@@ -664,7 +664,7 @@ export function createScriptSchedules(rt) {
 
   // Enforce both `tools/pre-execute` and `tools/execute` (`privacy.js` mounts its
   // `run_code` private-Bot/host-file/escape scanner on `tools/execute`).
-  async function checkScriptPolicy(script, title, agent, signal) {
+  async function checkScriptPolicy(script, title, agent, signal, sandboxPermissions = 'read-only') {
     if (typeof ctx.waterfall !== 'function') return
     const toolsSvc = serviceOf(ctx, 'tools')
     const carrier = toolsSvc !== undefined && agent !== undefined ? scopeTarget(toolsSvc, agent) : toolsSvc
@@ -672,7 +672,7 @@ export function createScriptSchedules(rt) {
       callId: `sc-policy:${randomUUID()}`,
       rootCallId: `sc-policy:${randomUUID()}`,
       name: 'run_code',
-      arguments: { code: script, description: title || 'Scheduled check', sandbox_permissions: 'read-only' },
+      arguments: { code: script, description: title || 'Scheduled check', sandbox_permissions: sandboxPermissions },
       ...(agent === undefined ? {} : { agent }),
       signal,
     }
@@ -902,7 +902,7 @@ export function createScriptSchedules(rt) {
         if (agent === undefined) {
           throw new Error(`Could not activate target session ${sessionId ?? ''}`.trim())
         }
-        await checkScriptPolicy(script, task.title, agent, controller.signal)
+        await scriptCheckScope.run(true, () => checkScriptPolicy(script, task.title, agent, controller.signal, 'read-only'))
         const toolFunctions = buildToolBindings(agent, sessionId, isGroup, controller.signal)
         const stateBox = buildStateBindings(task.state)
         const taskFunctions = Object.assign(Object.create(null), {
@@ -929,19 +929,43 @@ export function createScriptSchedules(rt) {
         ]
         const program = wrapHardenedProgram(script, runtime.programFormat)
         const basePolicy = ctx.get?.('sandboxPolicy')?.resolve?.({ session: agent?.session })
-        const sandboxPolicy = basePolicy && typeof basePolicy === 'object'
-          ? { ...basePolicy, mode: 'read-only', workspaceRoot: cwd }
-          : undefined
-        const spec = {
+        const makeSpec = (policy) => ({
           program,
           bindings,
           cwd,
           timeoutMs,
-          ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
+          ...(policy === undefined ? {} : { sandboxPolicy: policy }),
           signal: controller.signal,
+        })
+        const runWithPolicy = async (policy) => {
+          const spec = makeSpec(policy)
+          const resolved = typeof runtime.resolve === 'function' ? await runtime.resolve(spec) : spec
+          return await scriptCheckScope.run(true, () => runtime.run(resolved))
         }
-        const resolved = typeof runtime.resolve === 'function' ? await runtime.resolve(spec) : spec
-        const result = await scriptCheckScope.run(true, () => runtime.run(resolved))
+        const readOnlyPolicy = basePolicy && typeof basePolicy === 'object'
+          ? { ...basePolicy, mode: 'read-only', workspaceRoot: cwd }
+          : undefined
+        let result = await runWithPolicy(readOnlyPolicy)
+        // On unprivileged Linux/Docker containers lacking bwrap userns or Landlock, DSH 0.4's
+        // NodePtcRuntime fails closed with `sandbox-unavailable` for `read-only`. Only when
+        // the session/host itself already operates in `danger-full-access` (e.g. Docker's
+        // `DSH_PERMISSION_MODE=danger-full-access`) fall back once while keeping all check
+        // fences (`wrapHardenedProgram`, `DISALLOWED_SCRIPT_TOOLS`, `privacy.js`, `scriptCheckScope`).
+        const initialFailure = result?.error ?? result?.failure
+        const isPrivateTarget = (task.target?.kind === 'bot' && rt.isPrivate?.(task.target.botId) === true)
+          || (sessionId !== undefined && rt.isPrivate?.(rt.selfOf?.(sessionId)) === true)
+        if (!controller.signal.aborted
+          && initialFailure?.kind === 'sandbox-unavailable'
+          && !isPrivateTarget
+          && basePolicy && typeof basePolicy === 'object' && basePolicy.mode === 'danger-full-access') {
+          // Private Bots stay strictly fail-closed on `sandbox-unavailable` (never drop OS
+          // `read-only` confinement on automated scheduled checks, matching both dry-run and
+          // idle background timer ticks). For non-Private Full-access sessions, re-evaluate
+          // security/privacy policy under `danger-full-access` inside `scriptCheckScope` first.
+          await scriptCheckScope.run(true, () => checkScriptPolicy(script, task.title, agent, controller.signal, 'danger-full-access'))
+          rt.warn?.('ds-bot: scheduled check script %s fell back from read-only to danger-full-access (no OS sandbox backend usable on this host)', task.id ?? 'draft')
+          result = await runWithPolicy({ ...basePolicy, mode: 'danger-full-access', workspaceRoot: cwd })
+        }
         const durationMs = Date.now() - startedAt
         const rawLogs = Array.isArray(result?.output)
           ? result.output.map(entry => (typeof entry === 'string' ? entry : (typeof entry?.text === 'string' ? entry.text : String(entry))))
