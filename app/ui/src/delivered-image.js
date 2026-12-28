@@ -78,7 +78,6 @@ export function UserImageThumb({ sessionId, parent, mode, ancestors, attachment,
       setLoadedState(nextKeyedUrl(cacheKey, url))
       setPendingLoad(false)
     }
-    const reqGen = previewImageCache.getGen(cacheKey)
     const unsubInv = previewImageCache.subscribeInvalidation(cacheKey, () => {
       if (!alive) return
       alive = false
@@ -88,6 +87,7 @@ export function UserImageThumb({ sessionId, parent, mode, ancestors, attachment,
       setPendingLoad(false)
       setZoomed(false)
     })
+    const reqGen = previewImageCache.getGen(cacheKey)
     const fresh = freshLoadRef.current
     freshLoadRef.current = false
     const initialDelay = delayLoadRef.current
