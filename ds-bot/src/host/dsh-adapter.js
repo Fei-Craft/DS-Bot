@@ -9196,7 +9196,7 @@ export function install(rt) {
             const checked = check(raw)
             if (checked !== undefined) originsFound.push(checked)
           }
-          for (const key of [...new Set([replyTo, reportId].filter(Boolean))]) {
+          for (const key of new Set([replyTo, reportId].filter(Boolean))) {
             collectOrigin(rt.coordWorkImOrigin?.(key))
             collectOrigin(rt.coordWorkImOrigin?.(`room-report:${key}`))
             collectOrigin(rt.workImOrigin?.(key))

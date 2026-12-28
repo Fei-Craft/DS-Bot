@@ -2265,7 +2265,7 @@ test('groups provenance: clean DM postToRoom, clean lateRoomReply race, replay f
   t.after(stop)
 
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -2659,7 +2659,7 @@ test('groups taint P1s: unclosed turn T with turnless Watch before closed turn T
   t.after(stop)
 
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -2839,7 +2839,7 @@ test('groups Watch isolation: stale pending.roomSeq stays pinned after abnormal 
   t.after(stop)
 
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -2908,7 +2908,7 @@ test('groups Watch isolation: stale pending.roomSeq stays pinned after abnormal 
     type: 'user/message',
     data: { turn: 1, source: { kind: 'bot', role: 'room', userOriginated: true }, content: [{ type: 'text', text: 'Owner post waking g2 Turn 1' }] },
   })
-  for (const listener of [...(ctx.listeners.get('agent/disposed') ?? [])]) {
+  for (const listener of Array.from(ctx.listeners.get('agent/disposed') ?? [])) {
     listener({ agent: { id: 'g2', session: { id: 'g2' } } })
   }
   emitSessionEvent({ id: 'g2' }, { seq: 3, type: 'turn/start', data: { turn: 2 } })
@@ -3125,7 +3125,7 @@ test('groups P2s: non-SOURCE_KIND role=event taints session and settleRoomCallWo
   t.after(stop)
 
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -3232,7 +3232,7 @@ test('R11: Watch taint is per-session (never cleared by @otherBot or schedule:tr
   t.after(stop)
 
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -3486,7 +3486,7 @@ test('R12: snapshot mid-turn steer in seeking/earlier stays tainted, clean compl
   t.after(stop)
 
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -3710,7 +3710,7 @@ test('R14: pre-turn non-clean messages stay tainted across TTFT steers and pre-t
   t.after(stop)
 
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -3950,7 +3950,7 @@ test('R15: eventAt error fails closed before clearedTargetTurn, abnormal Watch e
   t.after(stop)
 
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -4115,7 +4115,7 @@ test('PR4707-R16: Owner REPLY_KIND card replies clear Watch taint and DSH contex
   t.after(stop)
 
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -4282,7 +4282,7 @@ test('PR4707-R17: live scheduled group reminders preserve schedule:true across f
   t.after(stop)
 
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -4510,7 +4510,7 @@ test('PR4707-R18: groupBatch internal Watch never clears IM externalTurn, skippe
   t.after(stop)
 
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -4735,7 +4735,7 @@ test('PR4707-R20: unattributed continuation after Watch stays tainted, adopted l
   })
   t.after(stop)
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -4777,7 +4777,7 @@ test('PR4707-R20: unattributed continuation after Watch stays tainted, adopted l
   //    subsequent group post MUST carry `trust: 'external_untrusted'`.
   const adoptedEvents = []
   const adoptedSession = { id: 'g3', snapshotEvents: () => adoptedEvents }
-  rt.live.set('g3', { texts: [], shown: 0, ...(rt.live.get('g3') ?? {}), turn: 7 })
+  rt.live.set('g3', { texts: [], shown: 0, ...rt.live.get('g3'), turn: 7 })
   const steerEv = { seq: 10, type: 'user/message', data: { turn: 7, source: { kind: 'user' }, content: [{ type: 'text', text: 'Owner steer on adopted turn 7' }] } }
   adoptedEvents.push(steerEv)
   emitSessionEvent(adoptedSession, steerEv)
@@ -4799,7 +4799,7 @@ test('PR4707-R20: unattributed continuation after Watch stays tainted, adopted l
   adoptedEvents.push(apiTrigger)
   emitSessionEvent(adoptedSession, apiTrigger)
   const start8 = { seq: 14, type: 'turn/start', data: { turn: 8 } }
-  rt.live.set('g3', { texts: [], shown: 0, ...(rt.live.get('g3') ?? {}), turn: 8 })
+  rt.live.set('g3', { texts: [], shown: 0, ...rt.live.get('g3'), turn: 8 })
   adoptedEvents.push(start8)
   emitSessionEvent(adoptedSession, start8)
   await rt.postToRoom(room, chief, 'R20_API_RPCID_MUST_NOT_CLEAR_TAINT_POST', { callerSessionId: 'g3', route: { kind: 'visible' } })
@@ -4846,7 +4846,7 @@ test('PR4707-R21: turn/start passes session override & skips unreadable sessions
   })
   t.after(stop)
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -4951,7 +4951,7 @@ test('PR4707-R22: IM/API external origins taint Bot sessions for cross-chat post
   })
   t.after(stop)
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -5117,7 +5117,7 @@ test('PR4707-R24: roomPrompt taints co-round waiting/joining Bot slots whenever 
     return res
   }
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
@@ -5213,7 +5213,7 @@ test('PR4707-R25: abnormal exit without turn/end followed by turnless non-clean 
   })
   t.after(stop)
   const emitSessionEvent = (session, event) => {
-    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+    for (const listener of Array.from(ctx.listeners.get('session/event') ?? [])) {
       listener(session, event)
     }
   }
