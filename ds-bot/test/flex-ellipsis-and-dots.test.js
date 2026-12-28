@@ -287,7 +287,8 @@ test('flex containers never apply text-overflow: ellipsis directly and circular 
   assert.equal(findFlexEllipsisRules('x.js', '.ok{transition:${fn({ a: 1 })}}.bad{display:flex;text-overflow:ellipsis}').length, 1)
   // `/*` inside JS `//` comments, strings, or regex literals must not swallow subsequent CSS rules.
   assert.equal(findFlexEllipsisRules('x.js', '// https://example.com/v1/tools/*\nconst CSS = `.bad{display:flex;text-overflow:ellipsis}`\n/* end */').length, 1)
-  assert.equal(findFlexEllipsisRules('x.js', 'const glob = "api/*"; const re = /\\/\\*/;\nconst CSS = `.bad{display:flex;text-overflow:ellipsis}`\n/* end */').length, 1)
+  assert.equal(findFlexEllipsisRules('x.js', 'const glob = "api/*";\nconst CSS = `.bad{display:flex;text-overflow:ellipsis}`\n/* end */').length, 1)
+  assert.equal(findFlexEllipsisRules('x.js', 'const re = /[/*]/;\nconst CSS = `.bad{display:flex;text-overflow:ellipsis}`\n/* end */').length, 1)
   assert.equal(findFlexEllipsisRules('x.js', 'const CSS = `/* .ignored{display:flex;text-overflow:ellipsis} */ .ok{display:flex}`').length, 0)
 
   assert.equal(findShrinkableCircularDots('x.css', '.bt-foo-dot{width:6px;height:6px;border-radius:50%;background:var(--bt-green)}').length, 1)
