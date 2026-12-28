@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import { AGENT_NAME, AGENT_SESSION_TITLE_MAX } from './constants.js'
+import { serviceOf } from './services.js'
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -214,7 +215,11 @@ export function install(rt) {
     if (clean === '') throw new Error('A session needs a title')
     await (rt.withSessionLease ?? ((_id, fn) => fn()))(sessionId, async () => {
       const agent_ = await rt.resolveAgent(sessionId)
-      await ctx.sessionTitle.rename(agent_.session, clean.slice(0, AGENT_SESSION_TITLE_MAX))
+      const sessionTitle = serviceOf(ctx, 'sessionTitle')
+      if (typeof sessionTitle?.rename !== 'function') {
+        throw new Error('Session title service is unavailable')
+      }
+      await sessionTitle.rename(agent_.session, clean.slice(0, AGENT_SESSION_TITLE_MAX))
     })
   }
 
