@@ -309,7 +309,6 @@ export const MOBILE_ZH_TW: Record<string, string> = {
   "Restricted by ROM": "系統版本受限",
   "Open iOS Settings": "開啟 iOS 設定",
   "Open notification settings": "開啟通知設定",
-  "Open system settings": "開啟系統設定",
   "Open Live Updates settings": "開啟即時更新設定",
   "Dynamic Island and Lock Screen Live Activities are enabled.": "已開啟靈動島與鎖屏即時活動。",
   "Turn on Live Activities for DS Bot in iOS Settings to show Bot progress on the Dynamic Island and Lock Screen.": "請在 iOS 設定中為 DS Bot 開啟「即時活動」，即可在靈動島和鎖屏檢視 Bot 進度。",

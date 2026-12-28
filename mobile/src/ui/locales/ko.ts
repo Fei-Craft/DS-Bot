@@ -291,7 +291,6 @@ export const MOBILE_KO: Record<string, string> = {
   'Restricted by ROM': 'ROM에서 제한됨',
   'Open iOS Settings': 'iOS 설정 열기',
   'Open notification settings': '알림 설정 열기',
-  'Open system settings': '시스템 설정 열기',
   'Open Live Updates settings': '실시간 업데이트 설정 열기',
   'Dynamic Island and Lock Screen Live Activities are enabled.': 'Dynamic Island 및 잠금 화면 실시간 현황이 활성화되어 있습니다.',
   'Turn on Live Activities for DS Bot in iOS Settings to show Bot progress on the Dynamic Island and Lock Screen.': 'iOS 설정에서 DS Bot의 실시간 현황을 켜면 Dynamic Island와 잠금 화면에 Bot 진행 상황이 표시됩니다.',

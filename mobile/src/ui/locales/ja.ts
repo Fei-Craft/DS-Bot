@@ -291,7 +291,6 @@ export const MOBILE_JA: Record<string, string> = {
   'Restricted by ROM': 'ROM により制限されています',
   'Open iOS Settings': 'iOS 設定を開く',
   'Open notification settings': '通知設定を開く',
-  'Open system settings': 'システム設定を開く',
   'Open Live Updates settings': 'ライブアップデート設定を開く',
   'Dynamic Island and Lock Screen Live Activities are enabled.': 'Dynamic Island とロック画面のライブアクティビティが有効です。',
   'Turn on Live Activities for DS Bot in iOS Settings to show Bot progress on the Dynamic Island and Lock Screen.': 'iOS 設定で DS Bot の「ライブアクティビティ」をオンにすると、Dynamic Island やロック画面に Bot の進捗が表示されます。',
