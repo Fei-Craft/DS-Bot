@@ -8,6 +8,9 @@ import * as ReactDomClient from 'react-dom/client'
 import * as Cordis from '@deepseek-ai/cordis'
 import * as DshClientStore from './dsh-client-store-compat.js'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
+import { effectiveBackground, onSafeAppearance, safeAppearance } from '../../../ds-bot/src/client/appearance.js'
+import { accentIn, allThemes, registry as themeRegistry, surfaceVars, themesOf, themeVars } from '../../../ds-bot/src/client/themes.js'
+import { fontStack, readAppearance, SURFACE } from '../../../ds-bot/src/shared/appearance.js'
 import { getAppLocale } from './locale.js'
 import * as OwnPrimitives from './primitives.js'
 
@@ -19,17 +22,17 @@ const DSH_TOKEN_BRIDGE_CSS = `
 html body {
   --dsw-font-family: var(--bt-font, system-ui, -apple-system, sans-serif);
   --dsw-font-markdown-code-font-family: var(--bt-mono, ui-monospace, SFMono-Regular, monospace);
-  --dsw-font-xs-13: 13px;
-  --dsw-font-markdown-base: 14px;
+  --dsw-font-xs-13: calc(13px * var(--bt-fs, 1));
+  --dsw-font-markdown-base: var(--bt-content-fs, 14px);
   --dsw-font-markdown-base-strong: 600;
-  --dsw-font-markdown-code: 13px;
-  --dsw-font-markdown-code-block: 13px;
-  --dsw-font-markdown-h1: 20px;
-  --dsw-font-markdown-h2: 17px;
-  --dsw-font-markdown-h3: 15px;
-  --dsw-font-markdown-h4: 14px;
-  --dsw-font-markdown-table: 13px;
-  --dsw-font-markdown-table-head: 13px;
+  --dsw-font-markdown-code: calc(13px * var(--bt-fs, 1));
+  --dsw-font-markdown-code-block: calc(13px * var(--bt-fs, 1));
+  --dsw-font-markdown-h1: calc(20px * var(--bt-fs, 1));
+  --dsw-font-markdown-h2: calc(17px * var(--bt-fs, 1));
+  --dsw-font-markdown-h3: calc(15px * var(--bt-fs, 1));
+  --dsw-font-markdown-h4: var(--bt-content-fs, 14px);
+  --dsw-font-markdown-table: calc(13px * var(--bt-fs, 1));
+  --dsw-font-markdown-table-head: calc(13px * var(--bt-fs, 1));
   --dsw-radius-xs: 4px;
   --dsw-radius-sm: 6px;
   --dsw-radius-md: 8px;
@@ -187,18 +190,27 @@ function assertRpcTarget(channel, endpoint) {
 function createStaticObservable(initial) {
   const listeners = new Set()
   let value = initial
+  let closed = false
   return {
     getSnapshot: () => value,
     subscribe: (listener) => {
+      if (closed || typeof listener !== 'function') return () => {}
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
     set(next) {
-      if (Object.is(value, next)) return
+      if (closed || Object.is(value, next)) return
       value = next
       for (const listener of Array.from(listeners)) {
+        if (closed || !listeners.has(listener)) continue
         try { listener() } catch { /* ignore */ }
       }
+    },
+    dispose(finalValue) {
+      if (closed) return
+      if (arguments.length > 0) value = finalValue
+      closed = true
+      listeners.clear()
     },
   }
 }
@@ -336,23 +348,327 @@ export function createDshRemote(rpc) {
   })
 }
 
-function createThemeBridge(doc = typeof document !== 'undefined' ? document : null) {
-  const readMode = () => (doc?.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light')
-  const mode = createStaticObservable(readMode())
-  let observer = null
-  if (doc?.body && typeof globalThis.MutationObserver === 'function') {
-    observer = new globalThis.MutationObserver(() => { mode.set(readMode()) })
-    observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+const EMPTY_TOKENS = Object.freeze({})
+const BUILTIN_THEME_DEFS = Object.freeze([
+  Object.freeze({ id: 'light', colorScheme: 'light', tokens: EMPTY_TOKENS }),
+  Object.freeze({ id: 'dark', colorScheme: 'dark', tokens: EMPTY_TOKENS }),
+])
+const DEFAULT_FONT_SIZES = Object.freeze({ text: 14, code: 11, terminal: 13 })
+const DEFAULT_FONT_FAMILIES = Object.freeze({ text: '', code: '', terminal: '' })
+const THEME_HEX = /^#[0-9a-f]{6}$/i
+const DANGER_LIGHT = '#e02135'
+const DANGER_DARK = '#ff6b72'
+const SUCCESS_COLOR = '#16a34a'
+const SKIN_MAIN_RE = /--bt-skin-main:([^;]+)/
+const SKIN_SIDEBAR_RE = /--bt-skin-sidebar:([^;]+)/
+const SKIN_CARD_RE = /--bt-skin-card:([^;]+)/
+
+const readDomMode = doc => (doc?.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light')
+
+const readDomPreference = (doc, currentMode) => {
+  const raw = doc?.documentElement?.dataset?.dsThemeSource
+    ?? doc?.documentElement?.getAttribute?.('data-ds-theme-source')
+  return raw === 'light' || raw === 'dark' || raw === 'system' ? raw : currentMode
+}
+
+const observeThemeDocument = (doc, callback) => {
+  if (typeof globalThis.MutationObserver !== 'function' || (!doc?.body && !doc?.documentElement)) return null
+  const observer = new globalThis.MutationObserver(callback)
+  if (doc?.body && doc.body === doc.documentElement) {
+    observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'data-ds-theme-source'] })
+  } else {
+    if (doc?.body) observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+    if (doc?.documentElement) observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-ds-theme-source'] })
   }
+  return observer
+}
+
+const clampThemeInt = (value, min, max, fallback) => {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(min, Math.min(max, Math.round(n)))
+}
+
+// DSH FONT_SIZE_SPECS validates integer px (`z.number().step(1)`) across text 10..22,
+// code 10..16, and terminal 10..20.
+function deriveFontSizes(appearance) {
+  const text = clampThemeInt(appearance.fontSize, 10, 22, 14)
+  if (text === 14) return DEFAULT_FONT_SIZES
+  return Object.freeze({
+    text,
+    code: clampThemeInt((11 * text) / 14, 10, 16, 11),
+    terminal: clampThemeInt((13 * text) / 14, 10, 20, 13),
+  })
+}
+
+function deriveFontFamilies(appearance) {
+  const text = appearance.uiFont ? fontStack(appearance.uiFont) : ''
+  const code = appearance.codeFont ? fontStack(appearance.codeFont) : ''
+  if (!text && !code) return DEFAULT_FONT_FAMILIES
+  return Object.freeze({ text, code, terminal: code })
+}
+
+function resolveSurfaceColors(modeColors, paintedBg) {
+  if (!paintedBg) return { main: modeColors.bg, sidebar: modeColors.sidebar, card: modeColors.card }
+  const css = surfaceVars(modeColors, (paintedBg.surface ?? SURFACE.initial) / 100)
+  return {
+    main: SKIN_MAIN_RE.exec(css)?.[1] ?? modeColors.bg,
+    sidebar: SKIN_SIDEBAR_RE.exec(css)?.[1] ?? modeColors.sidebar,
+    card: SKIN_CARD_RE.exec(css)?.[1] ?? modeColors.card,
+  }
+}
+
+function deriveDshTokens(modeColors, dark, accent, paintedBg) {
+  const v = themeVars(modeColors, dark, accent)
+  const surfaces = resolveSurfaceColors(modeColors, paintedBg)
+  return Object.freeze({
+    '--dsw-alias-bg-base': surfaces.main,
+    '--dsw-alias-bg-layer-1': surfaces.sidebar,
+    '--dsw-alias-bg-layer-2': surfaces.card,
+    '--dsw-alias-bg-layer-3': v['--bt-hover'],
+    '--dsw-alias-bg-layer-4': v['--bt-active'],
+    '--dsw-alias-bg-overlay': surfaces.card,
+    '--dsw-alias-border-l1': v['--bt-line'],
+    '--dsw-alias-border-l2': v['--bt-line-2'],
+    '--dsw-alias-brand-primary': v['--bt-accent'],
+    '--dsw-alias-link': v['--bt-accent'],
+    '--dsw-alias-label-primary': v['--bt-ink'],
+    '--dsw-alias-label-secondary': v['--bt-ink-2'],
+    '--dsw-alias-label-tertiary': v['--bt-ink-3'],
+    '--dsw-alias-state-business-primary': v['--bt-accent'],
+    '--dsw-alias-state-error-primary': dark ? DANGER_DARK : DANGER_LIGHT,
+    '--dsw-alias-state-idle-primary': v['--bt-ink-3'],
+    '--dsw-alias-state-success-primary': SUCCESS_COLOR,
+    '--dsw-alias-state-warn-primary': v['--bt-warn'],
+    '--dsw-specific-sidebar-fill': surfaces.sidebar,
+    '--dsw-specific-input-major': surfaces.card,
+  })
+}
+
+const isValidThemeColors = mode => Boolean(
+  mode && typeof mode === 'object' && THEME_HEX.test(mode.bg) && THEME_HEX.test(mode.sidebar)
+  && THEME_HEX.test(mode.bubble) && THEME_HEX.test(mode.card) && THEME_HEX.test(mode.text)
+  && THEME_HEX.test(mode.user) && THEME_HEX.test(mode.userText) && THEME_HEX.test(mode.accent),
+)
+
+const shallowEqual = (a, b) => {
+  if (a === b) return true
+  if (!a || !b) return false
+  const ka = Object.keys(a)
+  const kb = Object.keys(b)
+  if (ka.length !== kb.length) return false
+  for (const k of ka) {
+    if (!Object.hasOwn(b, k) || !Object.is(a[k], b[k])) return false
+  }
+  return true
+}
+
+const themeDefEqual = (a, b) => (
+  a === b || (Boolean(a && b) && a.id === b.id && a.colorScheme === b.colorScheme && shallowEqual(a.tokens, b.tokens))
+)
+
+const themesEqual = (a, b) => {
+  if (a === b) return true
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (!themeDefEqual(a[i], b[i])) return false
+  }
+  return true
+}
+
+const themeSnapshotEqual = (a, b) => Boolean(a && b)
+  && a.preference === b.preference
+  && shallowEqual(a.fontSizes, b.fontSizes)
+  && shallowEqual(a.fontFamilies, b.fontFamilies)
+  && themeDefEqual(a.active, b.active)
+  && themesEqual(a.themes, b.themes)
+
+function buildFullThemeSnapshotState(currentMode, preference, prefs, safe) {
+  if (!prefs || typeof prefs !== 'object') {
+    return {
+      preference,
+      fontSizes: DEFAULT_FONT_SIZES,
+      fontFamilies: DEFAULT_FONT_FAMILIES,
+      active: BUILTIN_THEME_DEFS[currentMode === 'dark' ? 1 : 0],
+      themes: BUILTIN_THEME_DEFS,
+    }
+  }
+  const dark = currentMode === 'dark'
+  const appearance = readAppearance(prefs.appearance)
+  const shownBg = effectiveBackground(appearance, undefined, safe)
+  const paintedBg = shownBg && (shownBg.kind === 'color' || shownBg.kind === 'gradient') ? shownBg : null
+  // Preserve case so `darkAccent()` matches uppercase preset hexes in `INKS`.
+  const accent = typeof prefs.accent === 'string' && THEME_HEX.test(prefs.accent)
+    ? prefs.accent
+    : undefined
+  const themes = themesOf(prefs)
+  const wantedId = typeof prefs.theme === 'string' && Object.hasOwn(themes, prefs.theme) ? prefs.theme : 'deepseek'
+  const list = []
+  let active = null
+  for (const [id, def] of Object.entries(themes)) {
+    if (id === 'system' || !isValidThemeColors(def?.[currentMode])) continue
+    const entry = Object.freeze({
+      id,
+      colorScheme: currentMode,
+      tokens: deriveDshTokens(def[currentMode], dark, accentIn(def, currentMode, accent), paintedBg),
+    })
+    list.push(entry)
+    if (id === wantedId) active = entry
+  }
+  if (!active) {
+    const fallbackTheme = allThemes().deepseek
+    if (isValidThemeColors(fallbackTheme?.[currentMode])) {
+      active = Object.freeze({
+        id: 'deepseek',
+        colorScheme: currentMode,
+        tokens: deriveDshTokens(fallbackTheme[currentMode], dark, accentIn(fallbackTheme, currentMode, accent), paintedBg),
+      })
+      if (!list.some(item => item.id === 'deepseek')) list.push(active)
+    }
+  }
+  if (!active) active = list[0] ?? BUILTIN_THEME_DEFS[dark ? 1 : 0]
+  return {
+    preference,
+    fontSizes: deriveFontSizes(appearance),
+    fontFamilies: deriveFontFamilies(appearance),
+    active,
+    themes: list.length > 0 ? Object.freeze(list) : BUILTIN_THEME_DEFS,
+  }
+}
+
+function createThemeBridge(doc = undefined, onChange = null, hostPrefsSource = null) {
+  const globalDoc = typeof document !== 'undefined' ? document : null
+  const targetDoc = doc === undefined ? globalDoc : doc
+  const prefsSource = hostPrefsSource && typeof hostPrefsSource.getSnapshot === 'function'
+    ? hostPrefsSource
+    : null
+
+  const readState = () => {
+    const nextMode = readDomMode(targetDoc)
+    const nextPref = readDomPreference(targetDoc, nextMode)
+    const nextPrefs = prefsSource ? (prefsSource.getSnapshot() ?? null) : null
+    const nextReg = prefsSource ? themeRegistry.getSnapshot() : 0
+    const nextSafe = prefsSource ? safeAppearance() : false
+    return { nextMode, nextPref, nextPrefs, nextReg, nextSafe }
+  }
+
+  const initial = readState()
+  let currentMode = initial.nextMode
+  let currentPreference = initial.nextPref
+  let lastMode = initial.nextMode
+  let lastPref = initial.nextPref
+  let lastPrefs = initial.nextPrefs
+  let lastReg = initial.nextReg
+  let lastSafe = initial.nextSafe
+  let revision = 0
+  let disposed = false
+  let dispatching = false
+  let pendingSync = false
+  const buildSnapshot = state => Object.freeze({ ...state, revision })
+
+  // Keep a referentially stable snapshot between theme/appearance changes so React
+  // `useSyncExternalStore` consumers (e.g. `() => ctx.theme.getTheme()`) do not loop.
+  let snapshot = buildSnapshot(buildFullThemeSnapshotState(currentMode, currentPreference, lastPrefs, lastSafe))
+  let notifiedRevision = revision
+  const mode = createStaticObservable(currentMode)
+
+  const refresh = () => {
+    const { nextMode, nextPref, nextPrefs, nextReg, nextSafe } = readState()
+    if (
+      nextMode === lastMode
+      && nextPref === lastPref
+      && Object.is(nextPrefs, lastPrefs)
+      && nextReg === lastReg
+      && nextSafe === lastSafe
+    ) {
+      return false
+    }
+    lastMode = nextMode
+    lastPref = nextPref
+    lastPrefs = nextPrefs
+    lastReg = nextReg
+    lastSafe = nextSafe
+    const nextState = buildFullThemeSnapshotState(nextMode, nextPref, nextPrefs, nextSafe)
+    if (themeSnapshotEqual(snapshot, nextState)) return false
+    currentMode = nextMode
+    currentPreference = nextPref
+    revision += 1
+    snapshot = buildSnapshot(nextState)
+    return true
+  }
+
+  const sync = () => {
+    if (disposed) return
+    if (dispatching) {
+      pendingSync = true
+      return
+    }
+    dispatching = true
+    try {
+      do {
+        pendingSync = false
+        refresh()
+        // Capture the batch state before notifying listeners so a re-entrant DOM
+        // mutation, hostPrefs update, or eager getTheme() read cannot consume this
+        // batch's revision, reorder deliveries, or skip the follow-up update.
+        const batchMode = currentMode
+        const batchSnapshot = snapshot
+        mode.set(batchMode)
+        if (!disposed && notifiedRevision < batchSnapshot.revision) {
+          notifiedRevision = batchSnapshot.revision
+          onChange?.(batchSnapshot)
+        }
+      } while (pendingSync && !disposed)
+    } finally {
+      dispatching = false
+    }
+  }
+
+  const getTheme = () => {
+    if (!disposed) refresh()
+    return snapshot
+  }
+
+  let observer = observeThemeDocument(targetDoc, sync)
+  let unsubscribePrefs = prefsSource?.subscribe ? prefsSource.subscribe(sync) : null
+  let unsubscribeRegistry = prefsSource ? themeRegistry.subscribe(sync) : null
+  let unsubscribeSafe = prefsSource ? onSafeAppearance(sync) : null
+
+  const hasObserver = observer !== null
+  // Without MutationObserver DOM mutations have no sync() push path, so keep polling
+  // getters consistent lazily without invoking subscriber callbacks during a getter read.
+  // Reactive DOM subscribe / theme/change notifications still require MutationObserver;
+  // hostPrefs, registry, and safe-appearance updates continue to push through sync().
+  const modeService = hasObserver
+    ? mode
+    : {
+        getSnapshot: () => {
+          if (!disposed) refresh()
+          return currentMode
+        },
+        subscribe: mode.subscribe,
+      }
+
   return {
     service: {
-      mode,
-      getSnapshot: mode.getSnapshot,
-      subscribe: mode.subscribe,
+      mode: modeService,
+      getSnapshot: modeService.getSnapshot,
+      subscribe: modeService.subscribe,
+      getTheme,
     },
     dispose() {
+      disposed = true
+      unsubscribePrefs?.()
+      unsubscribePrefs = null
+      unsubscribeRegistry?.()
+      unsubscribeRegistry = null
+      unsubscribeSafe?.()
+      unsubscribeSafe = null
       observer?.disconnect()
       observer = null
+      // Silently align mode's stored value with currentMode so eager getTheme() reads
+      // followed by dispose() before MutationObserver fires keep all getters consistent.
+      mode.dispose(currentMode)
     },
   }
 }
@@ -825,9 +1141,6 @@ export function createDshClientLoader({
       on: () => () => {},
     }
     const remote = createDshRemote(rpc)
-    const themeBridge = createThemeBridge()
-    ctx.effect(() => () => themeBridge.dispose())
-
     const locale = getAppLocale()
     const uiResponsive = {
       isMobile: () => (
@@ -852,6 +1165,29 @@ export function createDshClientLoader({
     }
     const resources = { resolve: () => undefined, read: () => undefined }
     const eventBus = new Map()
+    const runIsolated = (label, fn, ...args) => {
+      try {
+        return fn(...args)
+      } catch (error) {
+        console.error(`ds-bot: third-party plugin "${ownerId}" (${label}) failed`, error)
+        noteClientError?.(`dsh-plugin:${ownerId}:${label}`, error)
+        return undefined
+      }
+    }
+    const emit = (event, ...args) => {
+      const set = eventBus.get(event)
+      if (!set) return
+      for (const listener of Array.from(set)) {
+        if (!set.has(listener)) continue
+        runIsolated(`event:${String(event)}`, listener, ...args)
+      }
+    }
+    const hostPrefsSource = runtime?.get?.('hostPrefs') ?? ctx.get?.('hostPrefs') ?? null
+    const themeBridge = createThemeBridge(undefined, (snapshot) => {
+      emit('theme/change', snapshot)
+    }, hostPrefsSource)
+    ctx.effect(() => () => themeBridge.dispose())
+
     const localServices = new Map([
       ['slots', ctx.slots],
       ['locale', locale],
@@ -899,16 +1235,6 @@ export function createDshClientLoader({
       warn: (...args) => console.warn(`[dsh-plugin:${ownerId}]`, ...args),
       error: (...args) => console.error(`[dsh-plugin:${ownerId}]`, ...args),
       debug: (...args) => console.debug(`[dsh-plugin:${ownerId}]`, ...args),
-    }
-
-    const runIsolated = (label, fn, ...args) => {
-      try {
-        return fn(...args)
-      } catch (error) {
-        console.error(`ds-bot: third-party plugin "${ownerId}" (${label}) failed`, error)
-        noteClientError?.(`dsh-plugin:${ownerId}:${label}`, error)
-        return undefined
-      }
     }
 
     const dshCtx = {
@@ -977,13 +1303,18 @@ export function createDshClientLoader({
       },
       on: (event, listener) => {
         if (typeof listener !== 'function') return () => {}
-        let set = eventBus.get(event)
-        if (!set) {
-          set = new Set()
-          eventBus.set(event, set)
-        }
-        set.add(listener)
-        return ctx.effect(() => () => { set.delete(listener) })
+        return ctx.effect(() => {
+          let set = eventBus.get(event)
+          if (!set) {
+            set = new Set()
+            eventBus.set(event, set)
+          }
+          set.add(listener)
+          return () => {
+            set.delete(listener)
+            if (set.size === 0 && eventBus.get(event) === set) eventBus.delete(event)
+          }
+        })
       },
       once: (event, listener) => {
         if (typeof listener !== 'function') return () => {}
@@ -994,13 +1325,7 @@ export function createDshClientLoader({
         })
         return off
       },
-      emit: (event, ...args) => {
-        const set = eventBus.get(event)
-        if (!set) return
-        for (const listener of Array.from(set)) {
-          runIsolated(`event:${String(event)}`, listener, ...args)
-        }
-      },
+      emit,
     }
 
     return dshCtx

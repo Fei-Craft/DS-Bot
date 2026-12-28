@@ -169,10 +169,11 @@ void initialSystemLanguage.then(async () => {
   let dshServicesReady = null
   setExternalServicePreparer(pluginRuntime, () => {
     dshServicesReady ??= import('./dsh-session-services.js').then(({ createDshSessionServices }) => {
-      const { uiSession, sessions, workspaces } = targetTeam.attachDshSessionServices(createDshSessionServices)
+      const { uiSession, sessions, workspaces, hostPrefs } = targetTeam.attachDshSessionServices(createDshSessionServices)
       pluginRuntime.provide('uiSession', uiSession)
       pluginRuntime.provide('sessions', sessions)
       pluginRuntime.provide('workspaces', workspaces)
+      if (hostPrefs) pluginRuntime.provide('hostPrefs', hostPrefs)
     }).catch((err) => {
       dshServicesReady = null
       throw err
