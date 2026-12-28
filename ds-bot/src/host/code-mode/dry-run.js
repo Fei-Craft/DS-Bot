@@ -439,6 +439,7 @@ export async function dryRunScript({
   if (rawErrors.length === 0) {
     return {
       ok: true,
+      ...(dryRes.callsOverflowed ? { callsOverflowed: true } : {}),
       errors: [],
       calls: recordedCalls,
       message: '',

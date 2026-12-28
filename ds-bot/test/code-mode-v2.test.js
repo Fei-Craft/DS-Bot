@@ -1152,7 +1152,7 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
     const own = ctx.tools.selectExecutor(agent).workerPool
     own.runDryRun = heldCheck
     reached = Promise.withResolvers()
-    const stopped = start(call('run_code', { code: `${first}while (true) await new Promise(r => setTimeout(r, 20))` }, `switch-4${first && '-background'}`))
+    const stopped = start(call('run_code', { code: `${first}if (false) await tools.mcp.test.hold({}); while (true) await new Promise(r => setTimeout(r, 20))` }, `switch-4${first && '-background'}`))
     await reached.promise
     switchTo('off')
     release()
