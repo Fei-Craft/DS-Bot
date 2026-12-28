@@ -50,6 +50,8 @@ function makeFakeEnv({
   autoLeaveFullScreen = false,
   throwOnSetFullScreen = false,
   fullScreenExitTimeoutMs = 1000,
+  initTimeoutMs = 5000,
+  throwOnInitSend = false,
 } = {}) {
   const windows = []
   const ipcListeners = new Map()
@@ -120,7 +122,12 @@ function makeFakeEnv({
       const mainFrame = { id: `main-frame-${windows.length}` }
       this.webContents = {
         mainFrame,
-        send: (channel, payload) => { this.sent.push([channel, payload]) },
+        send: (channel, payload) => {
+          if (throwOnInitSend && channel === 'ds-bot:screen-capture:init') {
+            throw new Error('webContents send failed')
+          }
+          this.sent.push([channel, payload])
+        },
         setWindowOpenHandler: (fn) => { this.windowOpenHandler = fn },
         on: (event, fn) => { (this.wcListeners.get(event) ?? this.wcListeners.set(event, []).get(event)).push(fn) },
       }
@@ -217,6 +224,7 @@ function makeFakeEnv({
     preload: '/app/src/screen-capture-preload.cjs',
     hideDelayMs: 0,
     fullScreenExitTimeoutMs,
+    initTimeoutMs,
     now: () => Date.UTC(2026, 11, 19, 12, 0, 0),
     log: { warn: () => {} },
   })
@@ -755,7 +763,14 @@ test('overlay reload re-delivers init payload and blocks reload shortcuts', asyn
   await promise
 })
 
-function runOverlayScriptHarness({ width = 1280, height = 800, scaleFactor = 2 } = {}) {
+function runOverlayScriptHarness({
+  width = 1280,
+  height = 800,
+  scaleFactor = 2,
+  autoLoadBackdrop = true,
+  backdropNaturalWidth = 0,
+  backdropNaturalHeight = 0,
+} = {}) {
   const html = overlayHtml()
   const match = html.match(/<script>([\s\S]*?)<\/script>/)
   assert.ok(match, 'overlayHtml must contain inline script')
@@ -768,6 +783,11 @@ function runOverlayScriptHarness({ width = 1280, height = 800, scaleFactor = 2 }
       dataset,
       style: {},
       src: '',
+      complete: false,
+      naturalWidth: 0,
+      naturalHeight: 0,
+      onload: null,
+      onerror: null,
       textContent: '',
       offsetWidth: id === 'actionBar' ? 200 : 92,
       offsetHeight: id === 'actionBar' ? 42 : 24,
@@ -796,6 +816,24 @@ function runOverlayScriptHarness({ width = 1280, height = 800, scaleFactor = 2 }
         return null
       },
     }
+    if (id === 'backdrop') {
+      let _src = ''
+      Object.defineProperty(el, 'src', {
+        get: () => _src,
+        set: (val) => {
+          _src = val
+          el.complete = false
+          el.naturalWidth = 0
+          el.naturalHeight = 0
+          if (autoLoadBackdrop && val) {
+            el.complete = true
+            el.naturalWidth = backdropNaturalWidth
+            el.naturalHeight = backdropNaturalHeight
+            el.onload?.()
+          }
+        },
+      })
+    }
     return el
   }
 
@@ -820,6 +858,7 @@ function runOverlayScriptHarness({ width = 1280, height = 800, scaleFactor = 2 }
 
   const windowListeners = new Map()
   const confirmed = []
+  const reportedErrors = []
   let canceled = 0
   let readyCalls = 0
   let focusCalls = 0
@@ -842,6 +881,7 @@ function runOverlayScriptHarness({ width = 1280, height = 800, scaleFactor = 2 }
       focusDisplay: () => { focusCalls += 1 },
       confirm: (payload) => { confirmed.push({ ...payload }) },
       cancel: () => { canceled += 1 },
+      reportError: (reason) => { reportedErrors.push(reason) },
     },
   }
 
@@ -854,6 +894,7 @@ function runOverlayScriptHarness({ width = 1280, height = 800, scaleFactor = 2 }
     window: winObj,
     document: docObj,
     Math,
+    Promise,
   })
 
   const dispatchWindow = (type, event = {}) => {
@@ -865,6 +906,7 @@ function runOverlayScriptHarness({ width = 1280, height = 800, scaleFactor = 2 }
     elements,
     handleBr,
     confirmed,
+    reportedErrors,
     getCanceled: () => canceled,
     getReadyCalls: () => readyCalls,
     getFocusCalls: () => focusCalls,
@@ -943,4 +985,209 @@ test('overlay drag-selection preserves dragMode across <2px intermediate mousemo
   h.dispatchWindow('mouseup')
   assert.equal(h.confirmed.length, 3, 'sub-4px drag must not confirm')
   assert.equal(h.elements.get('frame').style.display, 'none')
+})
+
+test('overlay webContents render-process-gone and preload-error tear down session, release lock, and restore main window', async () => {
+  // 1. render-process-gone
+  const crashEnv = makeFakeEnv()
+  const crashPromise = crashEnv.controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(crashEnv.controller.isActive(), true)
+  const crashWin = crashEnv.windows[0]
+  const goneHandlers = crashWin.wcListeners.get('render-process-gone') ?? []
+  assert.ok(goneHandlers.length > 0, 'overlay must listen for render-process-gone')
+  goneHandlers[0]({}, { reason: 'crashed' })
+
+  const crashRes = await crashPromise
+  assert.deepEqual(crashRes, { ok: false, error: 'overlay-crashed' })
+  assert.equal(crashEnv.controller.isActive(), false)
+  assert.equal(crashWin.destroyed, true)
+  assert.equal(crashEnv.mainWin.shows, 1)
+  assert.equal(crashEnv.mainWin.focuses, 1)
+
+  // 2. preload-error
+  const preloadEnv = makeFakeEnv()
+  const preloadPromise = preloadEnv.controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(preloadEnv.controller.isActive(), true)
+  const preloadWin = preloadEnv.windows[0]
+  const preloadHandlers = preloadWin.wcListeners.get('preload-error') ?? []
+  assert.ok(preloadHandlers.length > 0, 'overlay must listen for preload-error')
+  preloadHandlers[0]({}, '/app/src/screen-capture-preload.cjs', new Error('failed to load preload'))
+
+  const preloadRes = await preloadPromise
+  assert.deepEqual(preloadRes, { ok: false, error: 'overlay-preload-failed' })
+  assert.equal(preloadEnv.controller.isActive(), false)
+  assert.equal(preloadWin.destroyed, true)
+  assert.equal(preloadEnv.mainWin.shows, 1)
+  assert.equal(preloadEnv.mainWin.focuses, 1)
+})
+
+test('overlay init handshake timeout cleans up stuck overlay, releases busy lock, and restores main window', async () => {
+  // 1. Times out when overlay never sends ready
+  const env = makeFakeEnv({ initTimeoutMs: 25 })
+  const promise = env.controller.capture()
+  const res = await promise
+  assert.deepEqual(res, { ok: false, error: 'overlay-init-timeout' })
+  assert.equal(env.controller.isActive(), false)
+  assert.equal(env.windows[0].destroyed, true)
+  assert.equal(env.mainWin.shows, 1)
+  assert.equal(env.mainWin.focuses, 1)
+
+  // 2. Completing ready handshake clears the timeout so user can select after timeout window
+  const okEnv = makeFakeEnv({ initTimeoutMs: 25 })
+  const okPromise = okEnv.controller.capture()
+  await new Promise(r => setImmediate(r))
+  const win = okEnv.windows[0]
+  okEnv.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  await new Promise(r => setTimeout(r, 45))
+  assert.equal(okEnv.controller.isActive(), true, 'session must remain active after init handshake completes')
+  okEnv.ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  const okRes = await okPromise
+  assert.deepEqual(okRes, { ok: false, canceled: true })
+})
+
+test('overlay init-send failure, uninitialized confirm, and overlay preview error IPC are handled safely', async () => {
+  // 1. Throwing on webContents.send('ds-bot:screen-capture:init') finishes session immediately
+  const failEnv = makeFakeEnv({ throwOnInitSend: true })
+  const failPromise = failEnv.controller.capture()
+  await new Promise(r => setImmediate(r))
+  const failWin = failEnv.windows[0]
+  failEnv.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: failWin.webContents,
+    senderFrame: failWin.webContents.mainFrame,
+  })
+  const failRes = await failPromise
+  assert.deepEqual(failRes, { ok: false, error: 'overlay-init-failed' })
+  assert.equal(failEnv.controller.isActive(), false)
+  assert.equal(failWin.destroyed, true)
+  assert.equal(failEnv.mainWin.shows, 1)
+
+  // 2. Confirm before ready is ignored; overlay error IPC tears down session
+  const errEnv = makeFakeEnv()
+  const errPromise = errEnv.controller.capture()
+  await new Promise(r => setImmediate(r))
+  const errWin = errEnv.windows[0]
+  errEnv.ipcListeners.get('ds-bot:screen-capture:confirm')(
+    { sender: errWin.webContents, senderFrame: errWin.webContents.mainFrame },
+    { x: 10, y: 10, width: 100, height: 100, viewportWidth: 1280, viewportHeight: 800 },
+  )
+  assert.equal(errEnv.controller.isActive(), true, 'confirm before ready must be ignored')
+
+  // Unauthorized sender on error channel is ignored
+  errEnv.ipcListeners.get('ds-bot:screen-capture:error')({ sender: {} }, 'overlay-preview-failed')
+  assert.equal(errEnv.controller.isActive(), true)
+
+  // Authorized overlay reports preview decode failure
+  errEnv.ipcListeners.get('ds-bot:screen-capture:error')(
+    { sender: errWin.webContents, senderFrame: errWin.webContents.mainFrame },
+    'overlay-preview-failed',
+  )
+  const errRes = await errPromise
+  assert.deepEqual(errRes, { ok: false, error: 'overlay-preview-failed' })
+  assert.equal(errEnv.controller.isActive(), false)
+  assert.equal(errWin.destroyed, true)
+  assert.equal(errEnv.mainWin.shows, 1)
+})
+
+test('overlay dimension badge scales from imageWidth/imageHeight over viewport ratio (Wayland cross-monitor placement)', async () => {
+  // Verify main process sends imageWidth and imageHeight from entry.image.getSize()
+  const env = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'wayland' },
+    displays: [
+      { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1200 }, scaleFactor: 1 },
+      { id: 2, bounds: { x: 1920, y: 0, width: 2560, height: 1440 }, scaleFactor: 1 },
+    ],
+    sources: [{ id: 'screen:2:0', display_id: '2', thumbnail: makeFakeImage(2560, 1440) }],
+  })
+  const promise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+  const win = env.windows[0]
+  env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  const initPayload = win.sent[0][1]
+  assert.equal(initPayload.imageWidth, 2560)
+  assert.equal(initPayload.imageHeight, 1440)
+  env.ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  await promise
+
+  // Simulate Wayland compositor placing the fullscreen overlay on monitor 1 (1920x1200, scaleFactor=1)
+  // while displaying the captured monitor 2 snapshot (2560x1440).
+  const h = runOverlayScriptHarness({ width: 1920, height: 1200, scaleFactor: 1 })
+  h.triggerInit({
+    dataUrl: 'data:image/jpeg;base64,abc',
+    scaleFactor: 1,
+    imageWidth: 2560,
+    imageHeight: 1440,
+  })
+  h.dispatchStage('mousedown', { button: 0, clientX: 300, clientY: 200, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 900, clientY: 700 }) // 600x500 CSS px
+  const expectedCrop = computeCropRect(
+    { x: 300, y: 200, width: 600, height: 500 },
+    { width: 1920, height: 1200 },
+    { width: 2560, height: 1440 },
+  )
+  // scaleX = 2560/1920 = 4/3 -> 800; scaleY = 1440/1200 = 1.2 -> 600
+  assert.deepEqual(expectedCrop, { x: 400, y: 240, width: 800, height: 600 })
+  assert.equal(h.elements.get('badge').textContent, `${expectedCrop.width} \u00d7 ${expectedCrop.height}`)
+})
+
+test('overlay gates drag-selection and confirm until preview image decodes, while allowing cancel and reporting decode failures', async () => {
+  const h = runOverlayScriptHarness({ width: 1280, height: 800, scaleFactor: 2, autoLoadBackdrop: false })
+  const backdrop = h.elements.get('backdrop')
+
+  // Before init: drag does not select or confirm, but Escape still cancels
+  h.dispatchStage('mousedown', { button: 0, clientX: 100, clientY: 100, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 300, clientY: 250 })
+  h.dispatchWindow('mouseup')
+  assert.equal(h.confirmed.length, 0)
+  assert.equal(h.elements.get('frame').style.display, undefined)
+  h.dispatchWindow('keydown', { key: 'Escape' })
+  assert.equal(h.getCanceled(), 1)
+
+  // After init, before backdrop finishes loading/decoding: drag is still blocked
+  let resolveDecode
+  backdrop.decode = () => new Promise((resolve) => { resolveDecode = resolve })
+  h.triggerInit({ dataUrl: 'data:image/jpeg;base64,abc', scaleFactor: 2, imageWidth: 2560, imageHeight: 1600 })
+  h.dispatchStage('mousedown', { button: 0, clientX: 100, clientY: 100, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 300, clientY: 250 })
+  h.dispatchWindow('mouseup')
+  assert.equal(h.confirmed.length, 0)
+
+  // Fire onload, still waiting on decode()
+  backdrop.onload()
+  h.dispatchStage('mousedown', { button: 0, clientX: 100, clientY: 100, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 300, clientY: 250 })
+  h.dispatchWindow('mouseup')
+  assert.equal(h.confirmed.length, 0)
+
+  // Resolve decode(): now selection and confirm succeed
+  resolveDecode()
+  await new Promise(r => setImmediate(r))
+  h.dispatchStage('mousedown', { button: 0, clientX: 100, clientY: 100, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 300, clientY: 250 })
+  h.dispatchWindow('mouseup')
+  assert.equal(h.confirmed.length, 1)
+
+  // Decode / image error reports failure via bridge and blocks further selection
+  const errHarness = runOverlayScriptHarness({ width: 1280, height: 800, scaleFactor: 2, autoLoadBackdrop: false })
+  errHarness.triggerInit({ dataUrl: 'data:image/jpeg;base64,corrupt', scaleFactor: 2 })
+  errHarness.elements.get('backdrop').onerror()
+  assert.deepEqual(errHarness.reportedErrors, ['overlay-preview-failed'])
+  errHarness.dispatchStage('mousedown', { button: 0, clientX: 100, clientY: 100, target: errHarness.elements.get('stage') })
+  errHarness.dispatchWindow('mousemove', { clientX: 300, clientY: 250 })
+  errHarness.dispatchWindow('mouseup')
+  assert.equal(errHarness.confirmed.length, 0)
 })

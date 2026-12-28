@@ -8,6 +8,7 @@ export const MACOS_SCREEN_RECORDING_URL = 'x-apple.systempreferences:com.apple.p
 
 const DEFAULT_HIDE_DELAY_MS = 120
 const DEFAULT_FULLSCREEN_EXIT_TIMEOUT_MS = 1000
+const DEFAULT_INIT_TIMEOUT_MS = 5000
 const DEFAULT_PREVIEW_JPEG_QUALITY = 90
 const WAYLAND_CANCEL_RE = /cancel|dismiss|abort|denied|not\s*allowed|user/i
 const DEFAULT_LABELS = {
@@ -121,6 +122,7 @@ export function createScreenCapture({
   preload,
   hideDelayMs = DEFAULT_HIDE_DELAY_MS,
   fullScreenExitTimeoutMs = DEFAULT_FULLSCREEN_EXIT_TIMEOUT_MS,
+  initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   now = () => Date.now(),
   log = console,
@@ -140,20 +142,35 @@ export function createScreenCapture({
   ipcMain?.on?.('ds-bot:screen-capture:ready', (event) => {
     const entry = senderEntryOf(event)
     if (!entry || entry.initialized) return
-    entry.initialized = true
     try {
+      const imgSize = typeof entry.image?.getSize === 'function' ? entry.image.getSize() : null
+      const imageWidth = Math.max(0, Math.round(Number(imgSize?.width) || 0))
+      const imageHeight = Math.max(0, Math.round(Number(imgSize?.height) || 0))
       entry.win.webContents.send('ds-bot:screen-capture:init', {
         displayId: entry.displayId,
         width: entry.bounds.width,
         height: entry.bounds.height,
+        ...(imageWidth > 0 && imageHeight > 0 ? { imageWidth, imageHeight } : {}),
         scaleFactor: entry.scaleFactor,
         dataUrl: entry.dataUrl,
         labels: active.labels,
         ...(active.theme ? { theme: active.theme } : {}),
       })
+      entry.initialized = true
+      if (active.overlays.every(e => e.initialized)) {
+        active.clearInitTimer?.()
+      }
     } catch (error) {
       log.warn?.(`DS Bot: screen capture overlay init failed: ${error instanceof Error ? error.message : String(error)}`)
+      active?.finish({ ok: false, error: 'overlay-init-failed' })
     }
+  })
+
+  ipcMain?.on?.('ds-bot:screen-capture:error', (event, reason) => {
+    if (!senderEntryOf(event)) return
+    const code = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 64) : 'overlay-preview-failed'
+    log.warn?.(`DS Bot: screen capture overlay reported error: ${code}`)
+    active?.finish({ ok: false, error: code })
   })
 
   ipcMain?.on?.('ds-bot:screen-capture:active-display', (event) => {
@@ -174,7 +191,7 @@ export function createScreenCapture({
 
   ipcMain?.on?.('ds-bot:screen-capture:confirm', (event, payload) => {
     const entry = senderEntryOf(event)
-    if (!entry || !active) return
+    if (!entry || !active || !entry.initialized) return
     try {
       const imgSize = entry.image.getSize()
       const viewport = {
@@ -259,18 +276,28 @@ export function createScreenCapture({
     let didHideMain = false
     let didExitFullScreen = false
     let cancelPendingHide = null
+    let initTimer = null
 
     let resolveSession
     const sessionPromise = new Promise((resolve) => { resolveSession = resolve })
     let settled = false
 
+    const clearInitTimer = () => {
+      if (initTimer !== null) {
+        clearTimeout(initTimer)
+        initTimer = null
+      }
+    }
+
     const session = {
       labels,
       theme,
       overlays: [],
+      clearInitTimer,
       finish(result, { restore = true } = {}) {
         if (settled) return
         settled = true
+        clearInitTimer()
         const cancelHide = cancelPendingHide
         cancelPendingHide = null
         try { cancelHide?.() } catch {}
@@ -281,6 +308,17 @@ export function createScreenCapture({
         if (restore) restoreMainWindow(mainWin, didHideMain, didExitFullScreen)
         resolveSession(result)
       },
+    }
+    const armInitTimer = () => {
+      if (settled || initTimeoutMs <= 0 || initTimer !== null) return
+      if (session.overlays.length > 0 && session.overlays.every(e => e.initialized)) return
+      initTimer = setTimeout(() => {
+        initTimer = null
+        if (!settled && active === session) {
+          log.warn?.('DS Bot: screen capture overlay init handshake timed out')
+          session.finish({ ok: false, error: 'overlay-init-timeout' })
+        }
+      }, initTimeoutMs)
     }
     active = session
 
@@ -556,11 +594,31 @@ export function createScreenCapture({
 
         // If the overlay is reloaded (e.g. via macOS app menu Reload / Cmd+R),
         // allow the fresh page to re-request its frozen backdrop and metadata.
-        try { win.webContents?.on?.('did-start-loading', () => { entry.initialized = false }) } catch {}
+        try {
+          win.webContents?.on?.('did-start-loading', () => {
+            entry.initialized = false
+            armInitTimer()
+          })
+        } catch {}
         try {
           win.webContents?.on?.('did-start-navigation', (event, _url, _isInPlace, isMainFrame) => {
             if (event?.isMainFrame === false || isMainFrame === false) return
             entry.initialized = false
+            armInitTimer()
+          })
+        } catch {}
+
+        // Clean up immediately if the overlay renderer crashes or preload fails to load.
+        try {
+          win.webContents?.on?.('render-process-gone', (_event, details) => {
+            log.warn?.(`DS Bot: screen capture overlay render process gone (${details?.reason ?? 'unknown'})`)
+            if (!settled && active === session) session.finish({ ok: false, error: 'overlay-crashed' })
+          })
+        } catch {}
+        try {
+          win.webContents?.on?.('preload-error', (_event, preloadPath, error) => {
+            log.warn?.(`DS Bot: screen capture overlay preload error (${preloadPath ?? 'unknown'}): ${error instanceof Error ? error.message : String(error)}`)
+            if (!settled && active === session) session.finish({ ok: false, error: 'overlay-preload-failed' })
           })
         } catch {}
 
@@ -583,6 +641,8 @@ export function createScreenCapture({
           if (!settled && active === session) session.finish({ ok: false, error: 'overlay-load-failed' })
         })
       }
+
+      armInitTimer()
 
       return await sessionPromise
     } catch (error) {
@@ -858,6 +918,9 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
       let startY = 0;
       let originRect = null;
       let scaleFactor = window.devicePixelRatio || 1;
+      let imageWidth = 0;
+      let imageHeight = 0;
+      let previewReady = !api;
 
       const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
       const vw = () => window.innerWidth || document.documentElement.clientWidth || 1;
@@ -923,8 +986,23 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
         frame.style.height = height + 'px';
         frame.style.display = 'block';
 
-        const pxW = Math.max(1, Math.round(width * scaleFactor));
-        const pxH = Math.max(1, Math.round(height * scaleFactor));
+        const imgW = imageWidth > 0 ? imageWidth : (backdrop.naturalWidth > 0 ? backdrop.naturalWidth : 0);
+        const imgH = imageHeight > 0 ? imageHeight : (backdrop.naturalHeight > 0 ? backdrop.naturalHeight : 0);
+        const vpW = vw();
+        const vpH = vh();
+        const scaleX = imgW > 0 ? imgW / vpW : scaleFactor;
+        const scaleY = imgH > 0 ? imgH / vpH : scaleFactor;
+        let pxW;
+        let pxH;
+        if (imgW > 0 && imgH > 0) {
+          const cropX = Math.max(0, Math.min(imgW - 1, Math.round(x * scaleX)));
+          const cropY = Math.max(0, Math.min(imgH - 1, Math.round(y * scaleY)));
+          pxW = Math.max(1, Math.min(imgW - cropX, Math.round(width * scaleX)));
+          pxH = Math.max(1, Math.min(imgH - cropY, Math.round(height * scaleY)));
+        } else {
+          pxW = Math.max(1, Math.round(width * scaleX));
+          pxH = Math.max(1, Math.round(height * scaleY));
+        }
         badge.textContent = pxW + ' \\u00d7 ' + pxH;
         badge.style.display = 'block';
         const badgeTop = y >= 36 ? y - 34 : y + 8;
@@ -949,7 +1027,7 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
       }
 
       function confirmCapture() {
-        if (!selection || selection.width < 2 || selection.height < 2) return;
+        if (!previewReady || !selection || selection.width < 2 || selection.height < 2) return;
         api?.confirm({
           x: selection.x,
           y: selection.y,
@@ -972,6 +1050,7 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
         }
         if (event.button !== 0) return;
         if (event.target.closest('#actionBar')) return;
+        if (!previewReady) return;
         api?.focusDisplay();
 
         const handle = event.target.closest('[data-handle]')?.dataset?.handle;
@@ -1081,14 +1160,48 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
 
       if (api) {
         api.onInit((payload) => {
+          previewReady = false;
+          clearSelection();
           if (payload?.theme === 'dark' || payload?.theme === 'light') {
             document.documentElement.dataset.theme = payload.theme;
           }
-          if (payload?.dataUrl) backdrop.src = payload.dataUrl;
           if (typeof payload?.scaleFactor === 'number' && payload.scaleFactor > 0) scaleFactor = payload.scaleFactor;
+          if (typeof payload?.imageWidth === 'number' && payload.imageWidth > 0) imageWidth = Math.round(payload.imageWidth);
+          if (typeof payload?.imageHeight === 'number' && payload.imageHeight > 0) imageHeight = Math.round(payload.imageHeight);
           if (payload?.labels?.instruction) instruction.textContent = payload.labels.instruction;
           if (payload?.labels?.cancel) labelCancel.textContent = payload.labels.cancel;
           if (payload?.labels?.confirm) labelConfirm.textContent = payload.labels.confirm;
+
+          if (!payload?.dataUrl) {
+            api.reportError?.('overlay-preview-missing');
+            return;
+          }
+
+          const expectedSrc = payload.dataUrl;
+          let settledLoad = false;
+          const markReady = () => {
+            if (settledLoad || backdrop.src !== expectedSrc) return;
+            settledLoad = true;
+            previewReady = true;
+          };
+          const markFailed = () => {
+            if (settledLoad || backdrop.src !== expectedSrc) return;
+            settledLoad = true;
+            previewReady = false;
+            api.reportError?.('overlay-preview-failed');
+          };
+          backdrop.onload = () => {
+            if (typeof backdrop.decode === 'function') {
+              Promise.resolve(backdrop.decode()).then(markReady, markFailed);
+            } else {
+              markReady();
+            }
+          };
+          backdrop.onerror = markFailed;
+          backdrop.src = expectedSrc;
+          if (backdrop.complete && backdrop.naturalWidth > 0) {
+            backdrop.onload();
+          }
         });
         api.onClear(() => { clearSelection(); });
         api.ready();
