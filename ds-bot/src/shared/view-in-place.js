@@ -38,28 +38,13 @@ const drewIt = (mark, call) => isCall(mark, call)
 
 // What a call tells the Bot about the view it drew, and the revision read back from it.
 export const viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`
-export function viewRevisionOf(text) {
-  const found = /, revision: (\d+)\)\s*$/.exec(typeof text === 'string' ? text : '')
-  return found === null ? undefined : Number(found[1])
-}
+export { isRefusedViewResult, isViewShownResult, viewRevisionOf } from './view-result.js'
 
 // An update that names a revision the view is not at is refused, with one of these.
 export const staleViewNote = (viewId, revision, baseRevision) => `View "${viewId}" is at revision ${revision}, not ${baseRevision}.`
 export const unknownViewNote = (viewId, baseRevision) => `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`
 export const isViewRefusal = text => typeof text === 'string'
   && (/^View "[^]*" is at revision \d+, not \S+\.$/.test(text) || /^Unknown view_id "[^]*" for base_revision \S+\.$/.test(text))
-
-// Every accepted show_view call returns a message starting with "The view is on screen".
-// Any non-empty tool result that does not (or an error result) was refused by the host
-// and must neither advance replay snapshots nor draw a card.
-export const isViewShownResult = text => typeof text === 'string' && /^The view is on screen(?:\.|;|$)/.test(text.trim())
-export function isRefusedViewResult(text, isError = false) {
-  if (isError === true) return true
-  if (typeof text !== 'string') return false
-  const trimmed = text.trim()
-  if (trimmed === '') return false
-  return !isViewShownResult(trimmed)
-}
 
 // Which keys/prefixes in resolvedViews a show_view call may depend on, for on-demand loading.
 export function savedViewQuery(call) {
