@@ -7,6 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
+import { install as installWorkers } from '../src/host/worker-sessions.js'
 import * as codeModePlugin from '../src/host/code-mode.js'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
 import {
@@ -51,6 +52,17 @@ function collectDefinedRealToolNames() {
       for (const m of src.matchAll(/defineTool\s*\(\s*\{[\s\S]{0,200}?name\s*:\s*['"]([a-z0-9_-]+)['"]/g)) {
         names.add(m[1])
       }
+      // Also resolve constant-backed tool names like `const TODO_WRITE_TOOL_NAME = "todo_write"` + `defineTool({ name: TODO_WRITE_TOOL_NAME })`.
+      const constNames = new Map()
+      for (const m of src.matchAll(/\bconst\s+([A-Z][A-Z0-9_]*)\s*=\s*['"]([a-z0-9_-]+)['"]/g)) {
+        constNames.set(m[1], m[2])
+      }
+      if (constNames.size > 0) {
+        for (const m of src.matchAll(/defineTool\s*\(\s*\{[\s\S]{0,200}?name\s*:\s*([A-Z][A-Z0-9_]*)\b/g)) {
+          const resolved = constNames.get(m[1])
+          if (resolved) names.add(resolved)
+        }
+      }
       // Browser ref/task/script tool descriptors are exported as plain objects in src/host/browser/ and wrapped by mount.js.
       if (file.includes(`${join('src', 'host', 'browser')}`)) {
         for (const m of src.matchAll(/\bname\s*:\s*['"](browser_[a-z0-9_]+)['"]/g)) {
@@ -76,8 +88,18 @@ function collectDefinedRealToolNames() {
   return names
 }
 
-test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_ONLY_TOOLS entry exists in DS-Bot or DSH (zero ghost tools)', () => {
+test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_ONLY_TOOLS entry exists in DS-Bot or DSH (zero ghost tools)', t => {
   const realTools = collectDefinedRealToolNames()
+  // The Worker registrar supplies names to defineTool dynamically. Exercise
+  // the real registration rather than assuming the constant list is correct.
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const teamTools = []
+  installWorkers({ ctx, teamTools, workerOwners: new Map(), onAdopted() {} })
+  for (const tool of teamTools) {
+    assert.equal(classifyToolTier(tool.name), 'control', tool.name)
+    realTools.add(tool.name)
+  }
   // Sanity check that real scan actually discovered DS-Bot & DSH tools.
   assert.ok(realTools.has('delegate_work'), 'real scan must discover delegate_work')
   assert.ok(realTools.has('read'), 'real scan must discover DSH read')
@@ -321,19 +343,33 @@ test('P2 regressions: custom mcp tool collision, Chinese multi-word search, DAG 
   cappedLedger.close()
   assert.ok(statSync(cappedLedger.logPath).size <= 1024, `active log exceeded maxSessionLogBytes: ${statSync(cappedLedger.logPath).size}`)
 
-  // 5. Standalone CodeModeExecutor isolates sessionStore across distinct sessionIds & preserves valid JSON for maxResultChars=512
+  // 5. Standalone CodeModeRegistry isolates sessionStore across distinct sessionIds & preserves valid JSON for maxResultChars=512
   const root = new Context()
   await mountAgentLoopTestDependencies(root)
   t.after(() => root.fiber?.dispose?.())
 
-  const exec = new codeModePlugin.CodeModeExecutor(root, { mode: 'layered', maxResultChars: 512, dryRunPreflight: false })
-  t.after(() => exec.dispose())
+  const { createScope } = await import('@deepseek-ai/dsh-scope')
+  const exec = new codeModePlugin.CodeModeRegistry(root, { mode: 'layered', maxResultChars: 512, dryRunPreflight: false })
+  exec.install()
+  const scopes = new Map()
+  t.after(() => {
+    exec.dispose()
+    for (const s of scopes.values()) s.dispose()
+  })
 
   const runForSession = async (sessionId, code) => {
-    const res = await exec.execute({
-      agent: { session: { id: sessionId } },
+    let agent = scopes.get(sessionId)?.agent
+    if (!agent) {
+      agent = { id: sessionId, session: { id: sessionId } }
+      let scope
+      await root.plugin({ inject: ['tools'], apply(inner) { scope = createScope(inner, agent); scope.ctx.tools.setRoot(exec) } })
+      agent.ctx = scope.ctx
+      scopes.set(sessionId, { agent, dispose: () => scope.dispose() })
+    }
+    const res = await root.tools.execute({
+      agent,
       signal: new AbortController().signal,
-      calls: [{ id: `call-${sessionId}-${Math.random()}`, name: 'run_code', arguments: { code } }],
+      calls: [{ type: 'tool-call', id: `call-${sessionId}-${Math.random()}`, name: 'run_code', arguments: JSON.stringify({ code }) }],
     })
     return res.results[0].result
   }
@@ -454,7 +490,7 @@ test('a larger maxResultChars never leaves less room for the text', async (t) =>
   t.after(() => root.fiber?.dispose?.())
   let previous = 0
   for (const maxResultChars of [256, 383, 384, 512, 1023, 1024, 1025, 4096, 65536]) {
-    const exec = new codeModePlugin.CodeModeExecutor(root, { mode: 'layered', maxResultChars, dryRunPreflight: false })
+    const exec = new codeModePlugin.CodeModeRegistry(root, { mode: 'layered', maxResultChars, dryRunPreflight: false })
     const { sharedTextBudget } = exec.config
     await exec.dispose()
     assert.ok(sharedTextBudget >= previous && sharedTextBudget < maxResultChars, `${maxResultChars}: ${sharedTextBudget} after ${previous}`)

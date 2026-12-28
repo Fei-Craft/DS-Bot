@@ -35,6 +35,7 @@ const PLUGIN_ACTION_ALLOWLIST = {
 }
 
 const DSH_SLOT_HOOK_REASONS = {
+  useChatNodeOf: 'Injected by the tool-call keyedHooks on DSH’s own page (ToolCell); DS Bot’s own chats give each call its id in session-transcript.js.',
   useConnectionState: 'Injected by DSH’s SettingsShell slot runtime, not by the team face.',
   useConversation: 'Injected by DSH’s conversation slot runtime (DraftKeeper only mounts in plugin mode).',
   useConversationViews: 'Injected by DSH’s header navigation slot in plugin mode.',
@@ -62,7 +63,6 @@ const DESKTOP_HOOK_ALLOWLIST = {
 const PLUGIN_HOOK_ALLOWLIST = {
   ...DSH_SLOT_HOOK_REASONS,
   useSessions: 'Provided by DSH’s own sessions slot injection in plugin mode.',
-  useSessionStatus: 'Provided by DSH’s own session-status slot injection in plugin mode.',
   useSessionRetainInfo: 'Provided by DSH’s own session-retain slot injection in plugin mode.',
   useConnection: 'Desktop-only connection state hook for ConnectionIslandPod in DynamicIsland; plugin mode uses DSH ConnectionIndicator in SettingsShell.',
 }
