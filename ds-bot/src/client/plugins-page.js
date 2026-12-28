@@ -618,7 +618,7 @@ function managedConflictText(conflict) {
 }
 
 function LocalPluginPreview({ result, onBack, onInstall, busy, busyMode = null, Section, Row }) {
-  const { preview, error, managedSource, migrationCandidate, migrationCandidates } = result
+  const { preview, error, registryError, managedSource, migrationCandidate, migrationCandidates } = result
   const candidates = useMemo(() => (
     Array.isArray(migrationCandidates) && migrationCandidates.length > 0
       ? migrationCandidates
@@ -666,7 +666,7 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, busyMode = null, 
     field(t('Dependencies'), component.dependencies.join(', ') || t('None')))),
     h(Section, { key: 'diagnostics', title: t('Diagnostics') },
       h(Row, { label: preview.diagnostics.map(pluginErrorText).join(' · ') || t('None') })),
-    onInstall && preview.components.length > 0 && h(DeepViewActions, {
+    !registryError && onInstall && preview.components.length > 0 && h(DeepViewActions, {
       key: 'install',
       start: migrating
         ? t('Migrating updates the saved source path and clears existing grants.')
@@ -1060,7 +1060,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   useEffect(() => {
     if (lastLiveKeyRef.current === livePluginsKey) return
     lastLiveKeyRef.current = livePluginsKey
-    if (hasViewRef.current && !busyRef.current) void load(false)
+    if (hasViewRef.current && !busyRef.current) void load(false, { keepError: true })
   }, [livePluginsKey, load])
 
   const exec = (id, promise, { onError } = {}) => {

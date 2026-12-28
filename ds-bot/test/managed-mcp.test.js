@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer, Server } from 'node:http'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,7 +12,7 @@ import { createManagedInstallStore } from '../src/host/plugins/managed-install.j
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
 import { createManagedMcpAdapter, describeManagedMcp } from '../src/host/plugins/managed-mcp.js'
 import { createGateway } from '../src/host/connectors/gateway.js'
-import { matchesRelayNonce } from '../src/host/plugins/managed-mcp-stdio.js'
+import { createManagedMcpStdio, matchesRelayNonce, terminateChildProcess } from '../src/host/plugins/managed-mcp-stdio.js'
 
 function reply({ id, method, params }, detail) {
   const results = {
@@ -378,7 +378,7 @@ test('real stdio child exit releases the authenticated relay without status noti
   let port, lifetime
   const handle = await f.open({
     approve(_, __, signal) { lifetime = signal; return true },
-    load: async () => ({ ...client, connectionStatusOf: undefined, apply(ctx, options) {
+    load: async () => ({ ...client, connectionStatusOf: undefined, McpClientHost: undefined, apply(ctx, options) {
       port = Number(options.args.at(-1))
       return client.apply(ctx, options)
     } }),
@@ -398,7 +398,7 @@ test('real stdio child exit releases the authenticated relay without status noti
 test('HTTP without a disconnect observer fails before binding or opening the gateway', async t => {
   const { server, requests } = await endpoint(t)
   const f = await fixture(t, server)
-  await assert.rejects(f.open({ load: async () => ({ ...client, connectionStatusOf: undefined }) }))
+  await assert.rejects(f.open({ load: async () => ({ ...client, connectionStatusOf: undefined, McpClientHost: undefined }) }))
   assert.equal(f.reads.length, 0)
   assert.equal(requests.length, 0)
 })
@@ -528,10 +528,15 @@ test('optional GET SSE loss preserves POST on the same managed session', async t
   })
   const f = await fixture(t, server)
   let gateway
-  const handle = await f.open({ load: async () => ({ ...client, apply(ctx, config) {
-    gateway = config
-    return client.apply(ctx, config)
-  } }) })
+  const handle = await f.open({ load: async () => ({
+    ...client,
+    McpClientHost: class extends client.McpClientHost {
+      mount(config) {
+        gateway = config
+        return super.mount(config)
+      }
+    },
+  }) })
   await assert.rejects(async () => {
     const response = await fetch(gateway.url, { headers: { ...gateway.headers, accept: 'text/event-stream' } })
     await response.text()
@@ -568,4 +573,76 @@ test('calling close() during an in-flight listen() allows an immediate follow-up
   await closing
   const firstError = await first
   assert.ok(firstError instanceof Error)
+})
+
+test('terminateChildProcess lets Windows taskkill finish before SIGKILL fallback and cleans POSIX exited child groups once', async () => {
+  // 1. Windows: taskkill succeeds (exit 0) -> must NOT synchronously SIGKILL the parent.
+  const winKills1 = []
+  let spawnedArgs = null
+  const killer1 = new EventEmitter()
+  const winProc1 = { pid: 4242, exitCode: null, signalCode: null, kill(sig) { winKills1.push(sig) } }
+  const done1 = terminateChildProcess(winProc1, {
+    platform: 'win32',
+    spawnImpl(cmd, args) {
+      spawnedArgs = [cmd, args]
+      return killer1
+    },
+    fallbackTimeoutMs: 200,
+  })
+  assert.deepEqual(spawnedArgs, ['taskkill', ['/PID', '4242', '/T', '/F']])
+  assert.deepEqual(winKills1, [], 'parent must not be SIGKILLed synchronously before taskkill runs')
+  killer1.emit('exit', 0)
+  await done1
+  assert.deepEqual(winKills1, [])
+
+  // 2. Windows: taskkill errors -> falls back to proc.kill('SIGKILL').
+  const winKills2 = []
+  const killer2 = new EventEmitter()
+  const winProc2 = { pid: 4243, exitCode: null, signalCode: null, kill(sig) { winKills2.push(sig) } }
+  const done2 = terminateChildProcess(winProc2, {
+    platform: 'win32',
+    spawnImpl: () => killer2,
+    fallbackTimeoutMs: 200,
+  })
+  killer2.emit('error', new Error('ENOENT'))
+  await done2
+  assert.deepEqual(winKills2, ['SIGKILL'])
+
+  // 3. Windows: taskkill times out -> falls back to proc.kill('SIGKILL').
+  const winKills3 = []
+  const killer3 = new EventEmitter()
+  const winProc3 = { pid: 4244, exitCode: null, signalCode: null, kill(sig) { winKills3.push(sig) } }
+  await terminateChildProcess(winProc3, {
+    platform: 'win32',
+    spawnImpl: () => killer3,
+    fallbackTimeoutMs: 20,
+  })
+  assert.deepEqual(winKills3, ['SIGKILL'])
+
+  // 4. POSIX: exited direct child still signals detached process group (-pid) exactly once.
+  const posixSignals = []
+  const posixProc = { pid: 9001, exitCode: 1, signalCode: null, kill() { throw new Error('direct kill not expected') } }
+  await terminateChildProcess(posixProc, { platform: 'linux', kill(pid, sig) { posixSignals.push([pid, sig]) } })
+  await terminateChildProcess(posixProc, { platform: 'linux', kill(pid, sig) { posixSignals.push([pid, sig]) } })
+  assert.deepEqual(posixSignals, [[-9001, 'SIGKILL']])
+})
+
+test('managed stdio relay disconnects slow-drip unauthenticated peers at the absolute handshake deadline', async t => {
+  const stdio = createManagedMcpStdio({
+    command: process.execPath, args: ['-e', ''], cwd: process.cwd(), env: {}, declared: [],
+  }, null, { handshakeTimeoutMs: 90 })
+  t.after(() => stdio.close())
+  const launched = await stdio.launcher()
+  const port = Number(launched.args.at(-1))
+  const socket = connect(port, '127.0.0.1')
+  t.after(() => socket.destroy())
+  await once(socket, 'connect')
+  const closed = once(socket, 'close')
+  // Trickle 1 byte every 25ms (well below the 90ms idle window); total deadline must still sever it.
+  const drip = setInterval(() => { if (!socket.destroyed) socket.write('a') }, 25)
+  t.after(() => clearInterval(drip))
+  const started = Date.now()
+  await closed
+  clearInterval(drip)
+  assert.ok(Date.now() - started < 1000, 'absolute handshake deadline must sever trickling unauthenticated sockets')
 })

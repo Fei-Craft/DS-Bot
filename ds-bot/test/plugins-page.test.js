@@ -425,6 +425,65 @@ test('managed preview with non-colliding or multiple same-name candidates scopes
   }])
 })
 
+test('LocalPluginPreview hides install actions on registryError and PluginsPage preserves durabilityPending warning across livePluginsKey polls', async () => {
+  const broken = mountPluginsPage({
+    actions: {
+      pluginsPreview: async () => ({
+        preview: {
+          sourceCandidate: '/pkg-corrupt', fingerprint: 'fp-c', name: 'pkg-c', schemaVersion: '1.0.0',
+          components: [{ type: 'skill', id: 'notes', dependencies: [] }],
+          diagnostics: ['Could not read the managed plugin registry'],
+        },
+        registryError: true,
+      }),
+      pluginsInstallManaged: async () => { throw new Error('must not install on registryError') },
+    },
+  })
+  const brokenBtn = label => findAll(broken.draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  broken.draw()
+  await flush()
+  brokenBtn('Custom').props.onClick()
+  await brokenBtn('Choose a folder…').props.onClick()
+  assert.equal(brokenBtn('Confirm installation'), undefined)
+  assert.match(textOf(broken.draw()), /Could not read the managed plugin registry/)
+
+  let listCalls = 0
+  const liveRoster = { ...DEFAULT_ROSTER, plugins: { managedRevision: 1 } }
+  const { draw } = mountPluginsPage({
+    roster: liveRoster,
+    actions: {
+      pluginsList: async () => {
+        listCalls += 1
+        return { ...SAMPLE_VIEW, managed: [] }
+      },
+      pluginsPreview: async () => ({
+        preview: {
+          sourceCandidate: '/pkg-b', fingerprint: 'fp-b', name: 'pkg-b', schemaVersion: '1.0.0',
+          components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+        },
+      }),
+      pluginsInstallManaged: async () => ({
+        managed: [],
+        installation: { sourceId: 'added-b', generation: 1, durabilityPending: true },
+      }),
+    },
+  })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  draw()
+  await flush()
+  assert.equal(listCalls, 1)
+  button('Custom').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  await button('Confirm installation').props.onClick()
+  await flush()
+  assert.ok(textOf(draw()).includes('Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.'))
+  liveRoster.plugins = { managedRevision: 2 }
+  draw()
+  await flush()
+  assert.equal(listCalls, 2)
+  assert.ok(textOf(draw()).includes('Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.'))
+})
+
 test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {
   const viewCache = { current: null }
   const first = mountPluginsPage({ viewCache })

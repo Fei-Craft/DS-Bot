@@ -5790,10 +5790,12 @@ function oversizedConsentMessage(hashError) {
         // Clean up any crash-orphaned managed plugin snapshots once per writable lease.
         const managedLease = rt.teamWriteLease?.()
         if (managedLease && !sameWriteLease(managedLease, lastRecoveredManagedLease)) {
-          lastRecoveredManagedLease = managedLease
-          await managedStore(managedLease).recover().catch(error => {
+          try {
+            await managedStore(managedLease).recover()
+            lastRecoveredManagedLease = managedLease
+          } catch (error) {
             rt.warn?.('ds-bot: could not recover the managed plugin registry: %s', error?.message ?? error)
-          })
+          }
           if (await abortPassIfReadOnly()) return
         }
         // Kill state lands before any activation gate evaluates, inside the same pass —

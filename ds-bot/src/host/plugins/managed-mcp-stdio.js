@@ -23,30 +23,75 @@ const relay = `
   })
 `
 
-export function createManagedMcpStdio({ command, args, cwd, env, declared }, bindingField) {
+const killedGroups = new WeakSet()
+
+export function terminateChildProcess(proc, {
+  platform = process.platform,
+  kill = process.kill,
+  spawnImpl = spawn,
+  fallbackTimeoutMs = 2000,
+} = {}) {
+  if (proc?.pid === undefined) return Promise.resolve()
+  if (platform !== 'win32') {
+    // On POSIX the child runs detached in its own process group (PGID === pid).
+    // Signal the group once even if the direct child already exited so surviving
+    // descendants cannot linger with bound credentials, while killedGroups avoids
+    // signaling a recycled PID later.
+    if (!killedGroups.has(proc)) {
+      killedGroups.add(proc)
+      try {
+        kill(-proc.pid, 'SIGKILL')
+        return Promise.resolve()
+      } catch { /* fall through to direct kill if still alive */ }
+    }
+    if (proc.exitCode === null && proc.signalCode === null) {
+      try { proc.kill('SIGKILL') } catch { /* already exited */ }
+    }
+    return Promise.resolve()
+  }
+  if (proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve()
+  // On Windows, let `taskkill /T /F` enumerate and terminate the full process tree
+  // before falling back to `proc.kill('SIGKILL')`, which would otherwise kill the
+  // parent synchronously and leave credential-bearing grandchildren orphaned.
+  return new Promise(resolve => {
+    let settled = false
+    const finish = (fallback) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (fallback && proc.exitCode === null && proc.signalCode === null) {
+        try { proc.kill('SIGKILL') } catch { /* already exited */ }
+      }
+      resolve()
+    }
+    const timer = setTimeout(() => finish(true), fallbackTimeoutMs)
+    try {
+      const killer = spawnImpl('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore', windowsHide: true,
+      })
+      killer.once('error', () => finish(true))
+      killer.once('exit', code => finish(code !== 0))
+    } catch {
+      finish(true)
+    }
+  })
+}
+
+export function createManagedMcpStdio({ command, args, cwd, env, declared }, bindingField, { handshakeTimeoutMs = 5000 } = {}) {
   const nonce = randomBytes(32).toString('hex')
   const expected = Buffer.from(nonce)
   const sockets = new Set()
-  let child, active, onDisconnect, exited, starting = false, stopping = false
+  let child, active, onDisconnect, exited, killing = Promise.resolve(), starting = false, stopping = false
   function killChild(proc) {
-    if (proc?.pid === undefined || proc.exitCode !== null || proc.signalCode !== null) return
-    if (process.platform !== 'win32') {
-      try {
-        process.kill(-proc.pid, 'SIGKILL')
-        return
-      } catch { /* fall through to direct kill */ }
-    } else {
-      try {
-        spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).unref()
-      } catch { /* best-effort tree kill */ }
-    }
-    try { proc.kill('SIGKILL') } catch { /* already exited */ }
+    const done = terminateChildProcess(proc)
+    killing = Promise.all([killing, done]).then(() => {})
+    return done
   }
 
   async function start(socket) {
     try {
       // SDK version negotiation may close the probe and open a fresh stdio transport.
-      killChild(child)
+      await killChild(child)
       await exited
       if (stopping || socket.destroyed) return socket.destroy()
       const childEnv = Object.fromEntries(Object.entries(env).filter(([key, value]) =>
@@ -64,6 +109,9 @@ export function createManagedMcpStdio({ command, args, cwd, env, declared }, bin
       }
       exited = new Promise(resolve => {
         childProc.once('exit', () => {
+          // Ensure any detached POSIX grandchildren in the child's process group
+          // cannot outlive the MCP server after exit or crash.
+          if (process.platform !== 'win32') void killChild(childProc)
           resolve()
           disconnected()
         })
@@ -76,7 +124,7 @@ export function createManagedMcpStdio({ command, args, cwd, env, declared }, bin
       childProc.stdout.on('error', () => socket.destroy())
       socket.once('close', () => {
         disconnected()
-        killChild(childProc)
+        void killChild(childProc)
         childProc.stdin.destroy()
         childProc.stdout.destroy()
       })
@@ -93,14 +141,23 @@ export function createManagedMcpStdio({ command, args, cwd, env, declared }, bin
   const server = createServer(socket => {
     if (stopping) return socket.destroy()
     sockets.add(socket)
+    // Enforce an absolute handshake deadline (not just an idle timeout) so a local
+    // peer trickling bytes below the idle interval cannot hold an unauthenticated socket.
+    const handshakeDeadline = setTimeout(() => socket.destroy(), handshakeTimeoutMs)
+    handshakeDeadline.unref?.()
+    const clearHandshakeDeadline = () => clearTimeout(handshakeDeadline)
     socket.on('error', () => socket.destroy())
-    socket.once('close', () => sockets.delete(socket))
-    socket.setTimeout(5000, () => socket.destroy())
+    socket.once('close', () => {
+      clearHandshakeDeadline()
+      sockets.delete(socket)
+    })
+    socket.setTimeout(handshakeTimeoutMs, () => socket.destroy())
     const rejectIncomplete = () => socket.destroy()
     socket.once('end', rejectIncomplete)
     function authenticate() {
       const received = socket.read(expected.length)
       if (!received) return socket.once('readable', authenticate)
+      clearHandshakeDeadline()
       if (stopping || starting || !matchesRelayNonce(received, expected)) return socket.destroy()
       starting = true
       socket.removeListener('end', rejectIncomplete)
@@ -138,10 +195,11 @@ export function createManagedMcpStdio({ command, args, cwd, env, declared }, bin
     async close() {
       stopping = true
       onDisconnect = undefined
-      killChild(child)
+      await killChild(child)
       for (const socket of sockets) socket.destroy()
       if (await ready.then(() => true, () => false)) await new Promise(resolve => server.close(resolve))
       await exited
+      await killing
     },
   }
 }

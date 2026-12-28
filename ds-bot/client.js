@@ -105614,7 +105614,7 @@ function managedConflictText(conflict) {
   }
 }
 function LocalPluginPreview({ result, onBack, onInstall, busy, busyMode = null, Section: Section2, Row: Row4 }) {
-  const { preview, error, managedSource, migrationCandidate, migrationCandidates } = result;
+  const { preview, error, registryError, managedSource, migrationCandidate, migrationCandidates } = result;
   const candidates = (0, import_react104.useMemo)(() => Array.isArray(migrationCandidates) && migrationCandidates.length > 0 ? migrationCandidates : migrationCandidate ? [migrationCandidate] : [], [migrationCandidate, migrationCandidates]);
   const defaultSourceId = migrationCandidate?.sourceId ?? candidates[0]?.sourceId ?? "";
   const [selectedSourceId, setSelectedSourceId] = (0, import_react104.useState)(defaultSourceId);
@@ -105671,7 +105671,7 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, busyMode = null, 
         { key: "diagnostics", title: t("Diagnostics") },
         (0, import_react104.createElement)(Row4, { label: preview.diagnostics.map(pluginErrorText).join(" · ") || t("None") })
       ),
-      onInstall && preview.components.length > 0 && (0, import_react104.createElement)(DeepViewActions, {
+      !registryError && onInstall && preview.components.length > 0 && (0, import_react104.createElement)(DeepViewActions, {
         key: "install",
         start: migrating ? t("Migrating updates the saved source path and clears existing grants.") : t("Installation grants no permissions and runs no code."),
         actions: [
@@ -106155,7 +106155,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   (0, import_react104.useEffect)(() => {
     if (lastLiveKeyRef.current === livePluginsKey) return;
     lastLiveKeyRef.current = livePluginsKey;
-    if (hasViewRef.current && !busyRef.current) void load(false);
+    if (hasViewRef.current && !busyRef.current) void load(false, { keepError: true });
   }, [livePluginsKey, load]);
   const exec = (id, promise, { onError } = {}) => {
     const seq = ++seqRef.current;

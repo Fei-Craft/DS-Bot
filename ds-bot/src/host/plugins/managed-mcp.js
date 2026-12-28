@@ -187,10 +187,12 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       const client = await load()
       controller.signal.throwIfAborted()
       const serverName = 'managed'
+      const hasStatusApi = typeof client.connectionStatusOf === 'function' || typeof client.McpClientHost === 'function'
       if (initial.transport === 'streamable-http') {
-        if (typeof client.connectionStatusOf !== 'function') throw denied()
+        if (!hasStatusApi) throw denied()
         gateway = createGateway({ credential: id => id === serverName && !controller.signal.aborted ? initial : undefined,
           onTransportLoss: release,
+          sessionRecovery: () => isCurrent => { if (isCurrent()) void release() },
           readOnly: () => false,
           onUnauthorized: () => false,
           unauthorizedMessage: 'The managed plugin MCP server rejected the credentials.',
@@ -230,10 +232,20 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       }
       const options = client.Config({ ...config, serverName, expandTemplates: false, reconnect: { enabled: false },
         failOnStartupError: true, startupTimeoutMs: 15000 })
-      fiber = registry.context.plugin(client, options)
-      await fiber.await()
+      let status
+      if (typeof client.connectionStatusOf === 'function') {
+        fiber = registry.context.plugin(client, options)
+        await fiber.await()
+        status = client.connectionStatusOf(fiber)
+      } else if (typeof client.McpClientHost === 'function') {
+        const host = new client.McpClientHost(registry.context)
+        fiber = host.mount(options)
+        status = await fiber.ready
+      } else {
+        fiber = registry.context.plugin(client, options)
+        await fiber.await()
+      }
       controller.signal.throwIfAborted()
-      const status = client.connectionStatusOf?.(fiber)
       if (stdio) stdio.watch(release)
       else if (!status) throw denied()
       if (status) {
