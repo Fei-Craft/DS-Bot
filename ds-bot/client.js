@@ -46121,6 +46121,17 @@ function createFeedController({
   return { onFeed, start, restart };
 }
 
+// src/client/browser-picker-cancel.js
+var ELEMENT_PICKER_CANCEL_SCRIPT = `(() => {
+  try {
+    if (typeof window.__dsbPickerCancel === 'function') {
+      window.__dsbPickerCancel();
+      return true;
+    }
+  } catch {}
+  return false;
+})()`;
+
 // src/client/bot-browsers.js
 var readPageScriptPromise;
 var loadReadPageScript = () => readPageScriptPromise ??= Promise.resolve().then(() => (init_read_page(), read_page_exports)).then(
@@ -46752,7 +46763,8 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     if (error.errno === -3 || error.code === "ERR_ABORTED") return true;
     return typeof error.message === "string" && error.message.includes("ERR_ABORTED");
   };
-  async function navigate(tabId, input) {
+  async function navigate(tabId, input, { fromUser = false } = {}) {
+    if (fromUser && lockFor(owner.get(tabId))) return false;
     const url = browserAddress(input);
     if (url === null || blockedAddress(url)) {
       publish2(tabId, { error: url === null ? "Only http and https addresses open here." : BLOCKED });
@@ -46836,9 +46848,21 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     pages,
     holds,
     controlling,
-    setHolds(value) {
+    setHolds(value, syncNative = true) {
       if (disposed) return;
-      holds.set(normalizeRecord(value));
+      const prev = holds.getSnapshot();
+      const next = normalizeRecord(value);
+      holds.set(next);
+      if (syncNative !== false && typeof bridge3.views?.hold === "function") {
+        for (const botId of Object.keys(prev)) {
+          if (prev[botId]?.by && !next[botId]?.by) {
+            void Promise.resolve(bridge3.views.hold(botId, false)).then(() => {
+              if (!disposed) sendLock(botId, lockFor(botId));
+            }).catch(() => {
+            });
+          }
+        }
+      }
     },
     setControlling: publishControlling,
     setLocked(botId, locked) {
@@ -46857,6 +46881,16 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       const current2 = holds.getSnapshot();
       if (current2[botId]?.by !== "user") holds.set({ ...current2, [botId]: { by: "user" } });
     },
+    /** Local escape hatch when Take over / Stop fails against an unreachable host. */
+    clearControlling(botId) {
+      if (disposed) return;
+      sendLock(botId, false, true);
+      const current2 = controlling.getSnapshot();
+      if (current2[botId]) {
+        const { [botId]: _drop, ...rest } = current2;
+        publishControlling(rest);
+      }
+    },
     releaseLocks,
     botIdOfTab: (tabId) => owner.get(tabId),
     /** Restore a Bot's saved strip (or an empty one) so the panel can render it. */
@@ -46868,6 +46902,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     show: show2,
     navigate,
     command(tabId, name) {
+      if (lockFor(owner.get(tabId))) return;
       const entry = views.get(tabId);
       if (!entry?.ready) return;
       if (name === "back" && entry.element.canGoBack()) entry.element.goBack();
@@ -46880,6 +46915,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     },
     /** Execute a script in a specific live tab (used by the in-page element picker). */
     async execute(tabId, script, { allowWhileLoading = false } = {}) {
+      if (lockFor(owner.get(tabId)) && script !== ELEMENT_PICKER_CANCEL_SCRIPT) return null;
       const entry = views.get(tabId);
       if (!entry || !entry.ready && !allowWhileLoading) return null;
       return await entry.element.executeJavaScript(String(script));
@@ -46887,6 +46923,10 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     /** Apply preview settings (viewport, bar override, zoom factor, prefers-color-scheme, or error reset) on a tab. */
     async setPreview(tabId, options = {}) {
       if (!tabId || !options || typeof options !== "object") return false;
+      if (lockFor(owner.get(tabId))) {
+        const keys = Object.keys(options);
+        if (!(keys.length === 1 && keys[0] === "picking" && options.picking === false)) return false;
+      }
       const patch = {};
       if (options.clearErrors === true) patch.consoleErrors = [];
       if (typeof options.viewport === "string") patch.previewViewport = options.viewport;
@@ -46915,6 +46955,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       return true;
     },
     clearConsoleErrors(tabId) {
+      if (lockFor(owner.get(tabId))) return;
       publish2(tabId, { consoleErrors: [] });
       const entry = views.get(tabId);
       if (entry?.appView) void Promise.resolve(entry.element.setPreview?.({ clearErrors: true })).catch(() => {
@@ -47027,7 +47068,7 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
       }, POLL_TIMEOUT_MS);
       try {
         const response = await post("browser-wait", { clientId, open }, current2.signal);
-        if (stopped || current2.signal.aborted) return;
+        if (stopped) return;
         browsers.setHolds?.(response?.holds);
         browsers.setControlling?.(response?.controlling);
         failures = 0;
@@ -47038,6 +47079,8 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
         if (stopped) return;
         if (current2.signal.aborted && !expired2 && error?.code !== "HTTP_503") continue;
         failures += 1;
+        browsers.setControlling?.({});
+        browsers.releaseLocks?.();
       } finally {
         clearTimeout(timeout);
       }
@@ -47067,17 +47110,6 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
     browsers.releaseLocks?.();
   };
 }
-
-// src/client/browser-picker-cancel.js
-var ELEMENT_PICKER_CANCEL_SCRIPT = `(() => {
-  try {
-    if (typeof window.__dsbPickerCancel === 'function') {
-      window.__dsbPickerCancel();
-      return true;
-    }
-  } catch {}
-  return false;
-})()`;
 
 // src/client/dsh-offer.js
 var APP_OFFER = /* @__PURE__ */ new Set(["available", "downloading", "verifying", "installing", "ready"]);
@@ -48389,6 +48421,17 @@ function createBrowserController({
       }
       return commit(inst);
     };
+    const takeoverOrStop = async (endpoint, botId) => {
+      try {
+        const result = await call2(endpoint, { botId });
+        await bridge3.views.hold(botId, true);
+        ensureBrowsers()?.unlockBot?.(botId);
+        return result;
+      } catch (error) {
+        if (botIdLocked(botId)) ensureBrowsers()?.clearControlling?.(botId);
+        throw error;
+      }
+    };
     Object.assign(actions, {
       openBrowser: (id) => {
         openBrowserWhenReady(id, (browsers) => {
@@ -48454,50 +48497,17 @@ function createBrowserController({
         if (!botIdLocked(botId)) return ensureBrowsers()?.activate(botId, tabId);
       },
       browserShow: (tabId, box) => ensureBrowsers()?.show(tabId, box),
-      browserNavigate: (tabId, input) => {
-        const inst = ensureBrowsers();
-        if (botIdLocked(inst?.botIdOfTab?.(tabId))) return Promise.resolve(false);
-        return inst?.navigate(tabId, input);
-      },
+      browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input, { fromUser: true }),
       // User-clicked chat preview links call browserOpenUrl (locked while Bot controls);
       // host `open_browser` reaches openBrowserUrlResult via serveBrowserReads without the user gate.
       browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url, true).then((result) => result.ok),
-      browserCommand: (tabId, name) => {
-        const inst = ensureBrowsers();
-        if (botIdLocked(inst?.botIdOfTab?.(tabId))) return;
-        return inst?.command(tabId, name);
-      },
+      browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: (tabId) => ensureBrowsers()?.focus(tabId),
-      browserExecute: (tabId, script, options) => {
-        const inst = ensureBrowsers();
-        if (botIdLocked(inst?.botIdOfTab?.(tabId)) && script !== ELEMENT_PICKER_CANCEL_SCRIPT) {
-          return Promise.resolve(null);
-        }
-        return inst?.execute(tabId, script, options);
-      },
-      browserPreview: (tabId, options) => {
-        const inst = ensureBrowsers();
-        if (botIdLocked(inst?.botIdOfTab?.(tabId))) {
-          const keys = options && typeof options === "object" ? Object.keys(options) : [];
-          if (!(keys.length === 1 && keys[0] === "picking" && options.picking === false)) {
-            return Promise.resolve(false);
-          }
-        }
-        return inst?.setPreview(tabId, options);
-      },
+      browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
+      browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
       browserClearErrors: (tabId) => ensureBrowsers()?.clearConsoleErrors(tabId),
-      browserTakeover: bridge3.views ? async (botId) => {
-        const result = await call2("browser-takeover", { botId });
-        await bridge3.views.hold(botId, true);
-        ensureBrowsers()?.unlockBot?.(botId);
-        return result;
-      } : void 0,
-      browserStop: bridge3.views ? async (botId) => {
-        const result = await call2("browser-stop", { botId });
-        await bridge3.views.hold(botId, true);
-        ensureBrowsers()?.unlockBot?.(botId);
-        return result;
-      } : void 0,
+      browserTakeover: bridge3.views ? (botId) => takeoverOrStop("browser-takeover", botId) : void 0,
+      browserStop: bridge3.views ? (botId) => takeoverOrStop("browser-stop", botId) : void 0,
       // `answer` is a handoff card's { callId, holdId, outcome }; the panel's Give back sends none.
       browserGiveBack: bridge3.views ? async (botId, answer = {}) => {
         const result = await call2("browser-give-back", { botId, ...answer });
@@ -48505,7 +48515,7 @@ function createBrowserController({
         const browsers = ensureBrowsers();
         if (browsers) {
           const { [botId]: _released, ...rest } = browsers.holds.getSnapshot();
-          browsers.setHolds(rest);
+          browsers.setHolds(rest, false);
           browsers.reconcileLocks?.(botId);
         }
         return result;
@@ -50765,6 +50775,67 @@ function installLastStyles(tag) {
   lastSheet = style;
   return style;
 }
+
+// src/client/managed-style.js
+var PLUGIN_ID2 = "ds-bot";
+var managedDocs = /* @__PURE__ */ new WeakMap();
+function ensureManagedStyle(text, tag, { afterLazy = false } = {}) {
+  if (typeof document === "undefined" || !document.head) return null;
+  let map = managedDocs.get(document);
+  if (!map) {
+    map = /* @__PURE__ */ new Map();
+    managedDocs.set(document, map);
+  }
+  let entry = map.get(tag);
+  if (entry && entry.raw === text && entry.afterLazy === afterLazy && entry.style.isConnected) {
+    return entry.style;
+  }
+  const scaled = entry && entry.raw === text ? entry.scaled : scaleCss(text);
+  const isNew = !entry;
+  const wasAfterLazy = Boolean(entry?.afterLazy);
+  if (!entry) {
+    let style = null;
+    for (const node of document.head.querySelectorAll(`style[data-plugin="${PLUGIN_ID2}"]`)) {
+      if (node.dataset?.dshBot === tag) {
+        style = node;
+        break;
+      }
+    }
+    if (!style) {
+      style = document.createElement("style");
+      style.dataset.dshBot = tag;
+      style.dataset.plugin = PLUGIN_ID2;
+    }
+    entry = { style, raw: text, scaled, afterLazy };
+    map.set(tag, entry);
+  } else {
+    entry.raw = text;
+    entry.scaled = scaled;
+    entry.afterLazy = afterLazy;
+  }
+  if (afterLazy) tailSheets.add(entry.style);
+  else tailSheets.delete(entry.style);
+  if (entry.style.textContent !== scaled) entry.style.textContent = scaled;
+  if (!entry.style.isConnected) {
+    document.head.appendChild(entry.style);
+    syncTailOrder();
+  } else if (afterLazy && (isNew || !wasAfterLazy)) {
+    syncTailOrder();
+  }
+  return entry.style;
+}
+function disposeManagedStyles(doc = typeof document !== "undefined" ? document : void 0) {
+  if (!doc) return;
+  const map = managedDocs.get(doc);
+  if (!map) return;
+  for (const entry of map.values()) {
+    tailSheets.delete(entry.style);
+    entry.style.remove();
+  }
+  map.clear();
+}
+
+// src/client/compiled-style.js
 var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
 var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
 function sheetClassNames(sheet) {
@@ -50889,65 +50960,6 @@ function installCompiledStyles(source, tag) {
     syncHeadWatchers();
     style.remove();
   };
-}
-
-// src/client/managed-style.js
-var PLUGIN_ID2 = "ds-bot";
-var managedDocs = /* @__PURE__ */ new WeakMap();
-function ensureManagedStyle(text, tag, { afterLazy = false } = {}) {
-  if (typeof document === "undefined" || !document.head) return null;
-  let map = managedDocs.get(document);
-  if (!map) {
-    map = /* @__PURE__ */ new Map();
-    managedDocs.set(document, map);
-  }
-  let entry = map.get(tag);
-  if (entry && entry.raw === text && entry.afterLazy === afterLazy && entry.style.isConnected) {
-    return entry.style;
-  }
-  const scaled = entry && entry.raw === text ? entry.scaled : scaleCss(text);
-  const isNew = !entry;
-  const wasAfterLazy = Boolean(entry?.afterLazy);
-  if (!entry) {
-    let style = null;
-    for (const node of document.head.querySelectorAll(`style[data-plugin="${PLUGIN_ID2}"]`)) {
-      if (node.dataset?.dshBot === tag) {
-        style = node;
-        break;
-      }
-    }
-    if (!style) {
-      style = document.createElement("style");
-      style.dataset.dshBot = tag;
-      style.dataset.plugin = PLUGIN_ID2;
-    }
-    entry = { style, raw: text, scaled, afterLazy };
-    map.set(tag, entry);
-  } else {
-    entry.raw = text;
-    entry.scaled = scaled;
-    entry.afterLazy = afterLazy;
-  }
-  if (afterLazy) tailSheets.add(entry.style);
-  else tailSheets.delete(entry.style);
-  if (entry.style.textContent !== scaled) entry.style.textContent = scaled;
-  if (!entry.style.isConnected) {
-    document.head.appendChild(entry.style);
-    syncTailOrder();
-  } else if (afterLazy && (isNew || !wasAfterLazy)) {
-    syncTailOrder();
-  }
-  return entry.style;
-}
-function disposeManagedStyles(doc = typeof document !== "undefined" ? document : void 0) {
-  if (!doc) return;
-  const map = managedDocs.get(doc);
-  if (!map) return;
-  for (const entry of map.values()) {
-    tailSheets.delete(entry.style);
-    entry.style.remove();
-  }
-  map.clear();
 }
 
 // src/client/styles.js
@@ -142893,12 +142905,14 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
               setErrorsOpen(false);
             }
           }, t("Copy")) : null,
-          typeof actions.browserClearErrors === "function" ? (0, import_react161.createElement)("button", {
+          !botLocked && typeof actions.browserClearErrors === "function" ? (0, import_react161.createElement)("button", {
             type: "button",
             className: "bt-picked-link",
             onClick: () => {
-              actions.browserClearErrors(tabId);
-              setErrorsOpen(false);
+              if (!botLocked) {
+                actions.browserClearErrors(tabId);
+                setErrorsOpen(false);
+              }
             }
           }, t("Clear")) : null,
           (0, import_react161.createElement)("button", {

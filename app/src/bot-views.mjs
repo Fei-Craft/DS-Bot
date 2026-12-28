@@ -1018,10 +1018,13 @@ export class BotViews {
     return true
   }
 
-  /** A fresh or recovering renderer starts with no lock knowledge; drop stale renderer-owned locks. */
-  resetLocks() {
-    if (this.#locked.size === 0) return
+  /** A fresh or recovering renderer starts with no lock knowledge; a restarted host also loses its in-memory holds. */
+  resetLocks({ clearHolds = false } = {}) {
+    const hadLocks = this.#locked.size > 0
+    const hadHolds = clearHolds && this.#held.size > 0
+    if (!hadLocks && !hadHolds) return
     this.#locked.clear()
+    if (clearHolds) this.#held.clear()
     this.#syncShield()
   }
 
@@ -1102,9 +1105,11 @@ export class BotViews {
       this.#syncShield()
     })
     contents.on?.('before-input-event', (event, input) => {
-      // Tab escapes the child view back to the main window so keyboard users can
-      // reach the toolbar's Take over / Stop controls outside the shield.
-      if (input?.type === 'keyDown' && (input.key === 'Tab' || input.code === 'Tab')) {
+      // Unmodified Tab escapes the child view back to the main window so keyboard users
+      // can reach the toolbar's Take over / Stop controls outside the shield.
+      if ((input?.type === 'keyDown' || input?.type === 'rawKeyDown')
+        && (input.key === 'Tab' || input.code === 'Tab')
+        && !input.control && !input.meta && !input.alt) {
         event.preventDefault?.()
         this.#returnFocusToWindow()
         return

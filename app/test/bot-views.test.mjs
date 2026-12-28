@@ -2363,7 +2363,8 @@ test('focused shield counts for hasFocusedView (menu Cmd+R), Tab escapes to main
   assert.equal(rebuilt.visible, true, 'replacement shield immediately covers still-locked tab')
   assert.equal(contentView.children.at(-1), rebuilt)
 
-  // Renderer reload/crash reset clears #locked so place()/setWindowHidden cannot resurrect a stale shield.
+  // Renderer reload/crash reset clears #locked so place()/setWindowHidden cannot resurrect a stale shield,
+  // while preserving active user #held; host restart resetLocks({ clearHolds: true }) clears both so future locks work.
   manager.resetLocks()
   assert.equal(rebuilt.visible, false)
   assert.equal(contentView.children.includes(rebuilt), false)
@@ -2371,6 +2372,13 @@ test('focused shield counts for hasFocusedView (menu Cmd+R), Tab escapes to main
   manager.place('A', { left: 0, top: 0, width: 400, height: 300 }, true)
   assert.equal(rebuilt.visible, false, 'resetLocks prevents stale shield from reappearing without a new setLocked(true)')
   assert.equal(manager.hasFocusedView(), false)
+
+  await manager.hold('a', true)
+  manager.resetLocks()
+  assert.equal(manager.setLocked('a', true), false, 'renderer-only resetLocks preserves active user hold')
+  manager.resetLocks({ clearHolds: true })
+  assert.equal(manager.setLocked('a', true), true, 'host-restart resetLocks({ clearHolds: true }) clears stale #held so new lock succeeds')
+  assert.equal(rebuilt.visible, true)
 })
 
 test('render-process-gone publishes crash error, detaches CDP child/root sessions, clears picking/loading/debugger state, and ignores clean-exit', async t => {

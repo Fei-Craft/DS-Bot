@@ -1179,3 +1179,49 @@ test('PanelStrip uses tab.title ?? tab.label tooltip, supports tab context menu 
   assert.deepEqual(openedExternal, ['https://example.com/docs'])
   bInst.unmount()
 })
+
+test('BrowserView hides Clear console errors button while Bot controls the browser', () => {
+  const h = createHarness()
+  const { BrowserView } = h.exports
+  const cleared = []
+  const useBrowserPages = sel => sel({
+    'tab-1': {
+      url: 'http://localhost:3000/',
+      title: 'Dev',
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: null,
+      previewBarOverride: true,
+      consoleErrors: [{ message: 'ReferenceError: x', source: 'app.js', line: 5, at: 1 }],
+    },
+  })
+  const actions = {
+    browserShow() {}, browserNavigate: async () => true, browserFocus() {}, browserCommand() {},
+    browserNewTab() {}, browserPreview: async () => true, browserExecute: async () => null,
+    browserClearErrors: tabId => cleared.push(tabId),
+    browserTakeover: async () => ({}), browserStop: async () => ({}), browserGiveBack: async () => ({}),
+    browserImport: { sources: async () => [], paste: async () => ({}) },
+  }
+  const base = {
+    bot: { id: 'b1', name: 'Bot' }, ownerId: 'b1', tabId: 'tab-1', leaving: false, landed: true,
+    actions, useBrowserPages, hold: null, controlling: {},
+    browserSlot: { active: 'builtin:bot-browser', activeName: 'Bot Browser', controlsPane: true, windowMode: 'pane' },
+  }
+  const findBtn = (t, label) => allNodes(t, n => n.type === 'button' && (n.props?.['aria-label'] === label || textOf(n) === label))[0]
+  const inst = h.mount(BrowserView, base)
+  let tree = inst.render()
+  // Open console errors bar while unlocked, verify Clear is visible.
+  const errBtn = allNodes(tree, n => n.type === 'button' && n.props?.className === 'bt-preview-err-btn')[0]
+  assert.ok(errBtn, 'console errors toggle rendered on local preview')
+  errBtn.props.onClick()
+  tree = inst.render(base)
+  assert.ok(findBtn(tree, 'Clear'), 'Clear button visible when unlocked')
+
+  // Lock the browser while errors bar is open: Clear button must disappear.
+  tree = inst.render({ ...base, controlling: { b1: true } })
+  assert.ok(allNodes(tree, n => n.props?.className === 'bt-browser-errors').length > 0, 'errors bar remains readable')
+  assert.equal(findBtn(tree, 'Clear'), undefined, 'Clear button hidden while Bot-locked')
+  assert.deepEqual(cleared, [])
+  inst.unmount()
+})

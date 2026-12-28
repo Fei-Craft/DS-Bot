@@ -1078,9 +1078,9 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
             type: 'button', className: 'bt-picked-link bt-picked-link-accent',
             onClick: () => { deliverToChat(formatConsoleErrorsMessage(consoleErrors, pageUrl), { send: false }); setErrorsOpen(false) },
           }, t('Copy')) : null,
-          typeof actions.browserClearErrors === 'function' ? h('button', {
+          !botLocked && typeof actions.browserClearErrors === 'function' ? h('button', {
             type: 'button', className: 'bt-picked-link',
-            onClick: () => { actions.browserClearErrors(tabId); setErrorsOpen(false) },
+            onClick: () => { if (!botLocked) { actions.browserClearErrors(tabId); setErrorsOpen(false) } },
           }, t('Clear')) : null,
           h('button', {
             type: 'button', className: 'bt-picked-close', 'aria-label': t('Close'), title: t('Close'),

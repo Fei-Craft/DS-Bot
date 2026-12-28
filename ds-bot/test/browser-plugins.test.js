@@ -3979,23 +3979,30 @@ test('third-party mountBrowserTools with controlsPane:false or external windowMo
   t.after(external.stop)
   await external.rt.load()
 
-  for (const [id, extra] of [
-    ['ext:controls-false', { controlsPane: false }],
-    ['ext:window-external', { controlsPane: false, windowMode: 'external' }],
-  ]) {
-    const unregister = external.rt.plugins.registerNative(defineBrowserProvider({
-      id,
-      name: id,
-      ...extra,
-      toolDefs: [{
-        name: `browser_probe_${id.replace(/[^a-z0-9]/g, '_')}`,
-        description: 'External browser window probe',
-        parameters: {},
-        needsBrowser: false,
-        execute: () => new Promise(resolve => { releaseCall = () => resolve('done') }),
-      }],
+  for (const [id, spec] of [
+    ['ext:controls-false', defineBrowserProvider({
+      id: 'ext:controls-false', name: 'ext:controls-false', controlsPane: false,
+      toolDefs: [{ name: 'browser_probe_controls_false', description: 'External browser window probe', parameters: {}, needsBrowser: false, execute: () => new Promise(resolve => { releaseCall = () => resolve('done') }) }],
       openSession: async () => ({ async close() {} }),
-    }))
+    })],
+    ['ext:window-external-only', defineBrowserProvider({
+      id: 'ext:window-external-only', name: 'ext:window-external-only', windowMode: 'external',
+      toolDefs: [{ name: 'browser_probe_window_external_only', description: 'External windowMode without controlsPane', parameters: {}, needsBrowser: false, execute: () => new Promise(resolve => { releaseCall = () => resolve('done') }) }],
+    })],
+    ['ext:custom-open-session-default', defineBrowserProvider({
+      id: 'ext:custom-open-session-default', name: 'ext:custom-open-session-default',
+      toolDefs: [{ name: 'browser_probe_custom_open', description: 'Custom external openSession omitting controlsPane', parameters: {}, needsBrowser: false, execute: () => new Promise(resolve => { releaseCall = () => resolve('done') }) }],
+      openSession: async () => ({ async close() {} }),
+    })],
+    ['ext:raw-omit-controls-pane', {
+      id: 'ext:raw-omit-controls-pane', name: 'ext:raw-omit-controls-pane', slot: 'browser', category: 'browser',
+      mount: (host) => host.mountBrowserTools({
+        toolDefs: [{ name: 'browser_probe_raw_omit', description: 'Raw native provider omitting controlsPane', parameters: {}, needsBrowser: false, execute: () => new Promise(resolve => { releaseCall = () => resolve('done') }) }],
+        openSession: async () => ({ async close() {} }),
+      }),
+    }],
+  ]) {
+    const unregister = external.rt.plugins.registerNative(spec)
     try {
       const activated = await external.call('plugins-slot-set', { slot: 'browser', id })
       assert.equal(activated.ok, true, JSON.stringify(activated))

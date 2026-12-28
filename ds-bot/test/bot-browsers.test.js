@@ -1278,3 +1278,103 @@ test('Bot lock blocks browserPreview mutations, browserExecute injections, and o
   assert.equal(executed.length, 2)
   inst.dispose()
 })
+
+test('serveBrowserReads survives aborted-after-resolve, drops locks on host disconnect, clears stale native holds, and guards browserClearErrors', async () => {
+  // 1. Aborted-after-resolve browser-wait must still apply snapshot and continue polling (never exit loop).
+  const desktop = fakeDesktop()
+  const lockCalls = []
+  const holdCalls = []
+  desktop.bridge.setLocked = (botId, locked) => { lockCalls.push([botId, locked]); return true }
+  desktop.bridge.views = {
+    subscribe() { return () => {} },
+    async hold(botId, held) { holdCalls.push([botId, held]); return true },
+  }
+  const browsers = createBotBrowsers({ bridge: desktop.bridge, createSource, storage: desktop.storage, document: desktop.doc })
+  const polls = []
+  const post = (endpoint, _payload, signal) => {
+    if (endpoint !== 'browser-wait') return Promise.resolve(true)
+    return new Promise((resolve, reject) => {
+      polls.push({ resolve, reject, signal })
+    })
+  }
+  const stop = serveBrowserReads({ browsers, post, clientId: 'race-w', retryMs: 5 })
+  await tick()
+  assert.equal(polls.length, 1)
+  browsers.setControlling({ a: true })
+  // Simulate reReport() aborting current.signal AFTER the response resolved (before microtask resumes):
+  const first = polls[0]
+  first.resolve({ requests: [], holds: {}, controlling: {} })
+  // Trigger reReport() via page change so current.signal.aborted becomes true before loop resumes:
+  const t = browsers.openTab('a')
+  browsers.pages.set(s => ({ ...s, [t]: { url: 'https://done.example/', title: 'Done', live: true } }))
+  await tick(); await tick(); await tick()
+  assert.deepEqual(browsers.controlling.getSnapshot(), {}, 'aborted-after-resolve still applies unlocked snapshot')
+  assert.equal(polls.length >= 2, true, 'serveBrowserReads must stay alive and start the next poll')
+
+  // 2. Host disconnect / poll rejection releases controlling & native locks during backoff.
+  browsers.setControlling({ a: true })
+  assert.deepEqual(lockCalls.at(-1), ['a', true])
+  polls.at(-1).reject(new Error('host offline'))
+  await tick(); await tick()
+  assert.deepEqual(browsers.controlling.getSnapshot(), {}, 'poll error drops controlling during backoff')
+  assert.deepEqual(lockCalls.at(-1), ['a', false], 'poll error unlocks native shield')
+  stop()
+
+  // 3. Authoritative host snapshot dropping a previously held Bot clears native #held so future locks apply.
+  holdCalls.length = 0
+  browsers.setHolds({ a: { by: 'user' } })
+  browsers.setHolds({})
+  await tick()
+  assert.deepEqual(holdCalls, [['a', false]], 'dropping host hold reconciles native bridge.views.hold(botId, false)')
+  browsers.dispose()
+
+  // 4. browserClearErrors is blocked while Bot-locked, and failed Take over / Stop unlocks locally.
+  const clearPreviewCalls = []
+  const locked2 = []
+  let failHostRpc = false
+  const bridge2 = {
+    setLocked: (botId, locked) => { locked2.push([botId, locked]); return true },
+    views: {
+      subscribe() { return () => {} },
+      async sync() { return [] },
+      async create() {},
+      async place() {},
+      async navigate() { return true },
+      async command() {},
+      async focus() {},
+      async read() { return 'ok' },
+      async preview(_botId, _tabId, opts) { clearPreviewCalls.push(opts); return true },
+      async close() {},
+      async hold() { return true },
+    },
+  }
+  const roster = createSource({ ready: true, browser: true, bots: [{ id: 'a' }], byId: { a: { id: 'a' } } })
+  const ui = createSource({ details: 'a', view: 'browser' })
+  const ctl = createBrowserController({
+    bridge: bridge2,
+    call: () => (failHostRpc ? Promise.reject(new Error('host down')) : Promise.resolve({ ok: true })),
+    store: { roster, ui },
+    resolveOwner: id => (id === 'a' ? { ownerId: 'a', detailsId: 'a', isClassic: false } : null),
+    yieldBrowser: () => false,
+  })
+  const inst = ctl.browsers
+  const tab = inst.openTab('a')
+  await inst.navigate(tab, 'http://localhost:4321/')
+  inst.pages.set(s => ({ ...s, [tab]: { ...s[tab], consoleErrors: [{ message: 'boom', source: '', line: 1, at: 1 }] } }))
+  inst.setControlling({ a: true })
+  ctl.actions.browserClearErrors(tab)
+  assert.equal(inst.pages.getSnapshot()[tab].consoleErrors.length, 1, 'browserClearErrors blocked while locked')
+  assert.equal(clearPreviewCalls.length, 0)
+
+  // Clicking Take over while host RPC is down still drops local lock/controlling before rethrowing.
+  failHostRpc = true
+  await assert.rejects(() => ctl.actions.browserTakeover('a'), /host down/)
+  assert.deepEqual(inst.controlling.getSnapshot(), {}, 'failed takeover clears local controlling')
+  assert.deepEqual(locked2.at(-1), ['a', false], 'failed takeover drops native shield')
+
+  // Once unlocked, browserClearErrors works normally.
+  ctl.actions.browserClearErrors(tab)
+  assert.deepEqual(inst.pages.getSnapshot()[tab].consoleErrors, [])
+  assert.deepEqual(clearPreviewCalls, [{ clearErrors: true }])
+  inst.dispose()
+})

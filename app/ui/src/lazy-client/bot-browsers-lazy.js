@@ -256,7 +256,7 @@ export function createBotBrowsers(options) {
     closeTab: (botId, tabId) => ensureReal().then(inst => inst?.closeTab(botId, tabId)),
     activate: (botId, tabId) => { runVoid(inst => inst.activate(botId, tabId)) },
     show: (tabId, box) => { runVoid(inst => inst.show(tabId, box)) },
-    navigate: (tabId, input) => ensureReal().then(inst => (inst ? inst.navigate(tabId, input) : false)),
+    navigate: (tabId, input, opts) => ensureReal().then(inst => (inst ? inst.navigate(tabId, input, opts) : false)),
     command: (tabId, name) => ensureReal().then(inst => inst?.command(tabId, name)),
     focus: tabId => ensureReal().then(inst => inst?.focus(tabId)),
     execute: (tabId, script, opts) => ensureReal().then(inst => inst?.execute(tabId, script, opts)),
@@ -265,10 +265,10 @@ export function createBotBrowsers(options) {
     openPages: () => (real !== null ? real.openPages() : {}),
     read: (...args) => ensureReal().then(inst => inst?.read(...args)),
     list: (...args) => ensureReal().then(inst => inst?.list(...args)),
-    setHolds: (next) => {
+    setHolds: (next, syncNative) => {
       pendingHolds = next
       hasPendingHolds = true
-      if (real !== null) real.setHolds(next)
+      if (real !== null) real.setHolds(next, syncNative)
       else holds.set(next && typeof next === 'object' ? next : {})
     },
     setControlling: (next) => {
@@ -284,6 +284,10 @@ export function createBotBrowsers(options) {
     unlockBot: (botId) => {
       if (real !== null) real.unlockBot?.(botId)
       else runVoid(inst => inst.unlockBot?.(botId))
+    },
+    clearControlling: (botId) => {
+      if (real !== null) real.clearControlling?.(botId)
+      else runVoid(inst => inst.clearControlling?.(botId))
     },
     setLocked: (botId, locked) => {
       if (real !== null) real.setLocked?.(botId, locked)

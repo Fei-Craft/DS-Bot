@@ -929,6 +929,7 @@ function forgetHost() {
   clearRecoveryState?.()
   stopReloadWatch?.()
   stopReloadWatch = undefined
+  botViews?.resetLocks?.({ clearHolds: true })
   hostReady = false
   bootstrap = undefined
 }

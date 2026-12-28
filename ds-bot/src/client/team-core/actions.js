@@ -1,7 +1,6 @@
 // Shared team action orchestration, update polling, Bot browser bridge actions,
 // navigation helpers, and computer-use desktop bridge shared by both hosts.
 import { blockedAddress, browserAddress, createBotBrowsers, serveBrowserReads } from '../bot-browsers.js'
-import { ELEMENT_PICKER_CANCEL_SCRIPT } from '../browser-picker-cancel.js'
 import { noteClientError } from '../diagnostics.js'
 import { chatOfSession } from '../draft-keep.js'
 import { sameVersion } from '../dsh-offer.js'
@@ -1243,6 +1242,18 @@ export function createBrowserController({
       return commit(inst)
     }
 
+    const takeoverOrStop = async (endpoint, botId) => {
+      try {
+        const result = await call(endpoint, { botId })
+        await bridge.views.hold(botId, true)
+        ensureBrowsers()?.unlockBot?.(botId)
+        return result
+      } catch (error) {
+        if (botIdLocked(botId)) ensureBrowsers()?.clearControlling?.(botId)
+        throw error
+      }
+    }
+
     Object.assign(actions, {
       openBrowser: (id) => {
         openBrowserWhenReady(id, (browsers) => {
@@ -1309,51 +1320,17 @@ export function createBrowserController({
         : (botId, tabId) => { if (!botIdLocked(botId)) return ensureBrowsers()?.closeTab(botId, tabId) },
       browserActivate: (botId, tabId) => { if (!botIdLocked(botId)) return ensureBrowsers()?.activate(botId, tabId) },
       browserShow: (tabId, box) => ensureBrowsers()?.show(tabId, box),
-      browserNavigate: (tabId, input) => {
-        const inst = ensureBrowsers()
-        if (botIdLocked(inst?.botIdOfTab?.(tabId))) return Promise.resolve(false)
-        return inst?.navigate(tabId, input)
-      },
+      browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input, { fromUser: true }),
       // User-clicked chat preview links call browserOpenUrl (locked while Bot controls);
       // host `open_browser` reaches openBrowserUrlResult via serveBrowserReads without the user gate.
       browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url, true).then(result => result.ok),
-      browserCommand: (tabId, name) => {
-        const inst = ensureBrowsers()
-        if (botIdLocked(inst?.botIdOfTab?.(tabId))) return
-        return inst?.command(tabId, name)
-      },
+      browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: tabId => ensureBrowsers()?.focus(tabId),
-      browserExecute: (tabId, script, options) => {
-        const inst = ensureBrowsers()
-        if (botIdLocked(inst?.botIdOfTab?.(tabId)) && script !== ELEMENT_PICKER_CANCEL_SCRIPT) {
-          return Promise.resolve(null)
-        }
-        return inst?.execute(tabId, script, options)
-      },
-      browserPreview: (tabId, options) => {
-        const inst = ensureBrowsers()
-        if (botIdLocked(inst?.botIdOfTab?.(tabId))) {
-          // Only allow cancelling an in-flight picker when entering read-only lock.
-          const keys = options && typeof options === 'object' ? Object.keys(options) : []
-          if (!(keys.length === 1 && keys[0] === 'picking' && options.picking === false)) {
-            return Promise.resolve(false)
-          }
-        }
-        return inst?.setPreview(tabId, options)
-      },
+      browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
+      browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
       browserClearErrors: tabId => ensureBrowsers()?.clearConsoleErrors(tabId),
-      browserTakeover: bridge.views ? async (botId) => {
-        const result = await call('browser-takeover', { botId })
-        await bridge.views.hold(botId, true)
-        ensureBrowsers()?.unlockBot?.(botId)
-        return result
-      } : undefined,
-      browserStop: bridge.views ? async (botId) => {
-        const result = await call('browser-stop', { botId })
-        await bridge.views.hold(botId, true)
-        ensureBrowsers()?.unlockBot?.(botId)
-        return result
-      } : undefined,
+      browserTakeover: bridge.views ? (botId) => takeoverOrStop('browser-takeover', botId) : undefined,
+      browserStop: bridge.views ? (botId) => takeoverOrStop('browser-stop', botId) : undefined,
       // `answer` is a handoff card's { callId, holdId, outcome }; the panel's Give back sends none.
       browserGiveBack: bridge.views ? async (botId, answer = {}) => {
         const result = await call('browser-give-back', { botId, ...answer })
@@ -1364,7 +1341,7 @@ export function createBrowserController({
           // re-locks immediately from last-known controlling while still busy, and a
           // stale idle false is deduped by sentLocks instead of forced onto the native lock.
           const { [botId]: _released, ...rest } = browsers.holds.getSnapshot()
-          browsers.setHolds(rest)
+          browsers.setHolds(rest, false)
           browsers.reconcileLocks?.(botId)
         }
         return result

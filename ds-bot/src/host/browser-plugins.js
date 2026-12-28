@@ -273,10 +273,10 @@ export function install(rt) {
     const resolvedOpenSession = openSession ?? (rt.config.browserWorkerIsolation === false ? openBotBrowser : undefined)
     const mounted = {}
     const controllingOwner = {}
-    // Only tools driving the app's sidebar pane lock that pane; a standalone window or
-    // provider declaring controlsPane:false / external / readonly never locks the sidebar.
+    // Only tools explicitly controlling the app's sidebar pane lock that pane (matches
+    // browser-plugin-mode.js where third-party providers default to external windows).
     const controlsSidebarPane = controlsAppPane
-      && descriptor?.controlsPane !== false
+      && descriptor?.controlsPane === true
       && descriptor?.windowMode !== 'external'
       && descriptor?.windowMode !== 'readonly'
     mountBrowserPlugin(rt.ctx, {

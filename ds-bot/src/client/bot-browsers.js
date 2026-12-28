@@ -7,6 +7,7 @@
 // it, and the others stay at the same size (their layout, and so what a read sees,
 // stays the same) but hidden.
 
+import { ELEMENT_PICKER_CANCEL_SCRIPT } from './browser-picker-cancel.js'
 import { setEntry, sharedMap } from './shared-map.js'
 import { createSource as createObservable } from './sources.js'
 import { STORAGE } from './storage.js'
@@ -660,7 +661,8 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     return typeof error.message === 'string' && error.message.includes('ERR_ABORTED')
   }
 
-  async function navigate(tabId, input) {
+  async function navigate(tabId, input, { fromUser = false } = {}) {
+    if (fromUser && lockFor(owner.get(tabId))) return false
     const url = browserAddress(input)
     if (url === null || blockedAddress(url)) {
       publish(tabId, { error: url === null ? 'Only http and https addresses open here.' : BLOCKED })
@@ -754,7 +756,23 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     pages,
     holds,
     controlling,
-    setHolds(value) { if (disposed) return; holds.set(normalizeRecord(value)) },
+    setHolds(value, syncNative = true) {
+      if (disposed) return
+      const prev = holds.getSnapshot()
+      const next = normalizeRecord(value)
+      holds.set(next)
+      // When the authoritative host drops a previously held Bot (e.g. host restart or
+      // another window gave back), clear main's native #held so future locks succeed.
+      if (syncNative !== false && typeof bridge.views?.hold === 'function') {
+        for (const botId of Object.keys(prev)) {
+          if (prev[botId]?.by && !next[botId]?.by) {
+            void Promise.resolve(bridge.views.hold(botId, false))
+              .then(() => { if (!disposed) sendLock(botId, lockFor(botId)) })
+              .catch(() => {})
+          }
+        }
+      }
+    },
     setControlling: publishControlling,
     setLocked(botId, locked) { if (!disposed) sendLock(botId, Boolean(locked), true) },
     /** Recompute a Bot's lock from latest controlling and holds (never force-sends false). */
@@ -770,6 +788,16 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       const current = holds.getSnapshot()
       if (current[botId]?.by !== 'user') holds.set({ ...current, [botId]: { by: 'user' } })
     },
+    /** Local escape hatch when Take over / Stop fails against an unreachable host. */
+    clearControlling(botId) {
+      if (disposed) return
+      sendLock(botId, false, true)
+      const current = controlling.getSnapshot()
+      if (current[botId]) {
+        const { [botId]: _drop, ...rest } = current
+        publishControlling(rest)
+      }
+    },
     releaseLocks,
     botIdOfTab: tabId => owner.get(tabId),
     /** Restore a Bot's saved strip (or an empty one) so the panel can render it. */
@@ -781,6 +809,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     show,
     navigate,
     command(tabId, name) {
+      if (lockFor(owner.get(tabId))) return
       const entry = views.get(tabId)
       if (!entry?.ready) return
       if (name === 'back' && entry.element.canGoBack()) entry.element.goBack()
@@ -791,6 +820,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     focus(tabId) { views.get(tabId)?.element.focus() },
     /** Execute a script in a specific live tab (used by the in-page element picker). */
     async execute(tabId, script, { allowWhileLoading = false } = {}) {
+      if (lockFor(owner.get(tabId)) && script !== ELEMENT_PICKER_CANCEL_SCRIPT) return null
       const entry = views.get(tabId)
       if (!entry || (!entry.ready && !allowWhileLoading)) return null
       return await entry.element.executeJavaScript(String(script))
@@ -798,6 +828,10 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     /** Apply preview settings (viewport, bar override, zoom factor, prefers-color-scheme, or error reset) on a tab. */
     async setPreview(tabId, options = {}) {
       if (!tabId || !options || typeof options !== 'object') return false
+      if (lockFor(owner.get(tabId))) {
+        const keys = Object.keys(options)
+        if (!(keys.length === 1 && keys[0] === 'picking' && options.picking === false)) return false
+      }
       const patch = {}
       if (options.clearErrors === true) patch.consoleErrors = []
       if (typeof options.viewport === 'string') patch.previewViewport = options.viewport
@@ -828,6 +862,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       return true
     },
     clearConsoleErrors(tabId) {
+      if (lockFor(owner.get(tabId))) return
       publish(tabId, { consoleErrors: [] })
       const entry = views.get(tabId)
       if (entry?.appView) void Promise.resolve(entry.element.setPreview?.({ clearErrors: true })).catch(() => {})
@@ -954,7 +989,7 @@ export function serveBrowserReads({ browsers, post, clientId = globalThis.crypto
       }, POLL_TIMEOUT_MS)
       try {
         const response = await post('browser-wait', { clientId, open }, current.signal)
-        if (stopped || current.signal.aborted) return
+        if (stopped) return
         browsers.setHolds?.(response?.holds)
         browsers.setControlling?.(response?.controlling)
         failures = 0
@@ -967,6 +1002,10 @@ export function serveBrowserReads({ browsers, post, clientId = globalThis.crypto
         // request should still back off even if the signal was aborted.
         if (current.signal.aborted && !expired && error?.code !== 'HTTP_503') continue
         failures += 1
+        // Drop read-only locks while disconnected or backing off so a host outage
+        // never leaves the user trapped behind an inescapable native shield.
+        browsers.setControlling?.({})
+        browsers.releaseLocks?.()
       } finally {
         clearTimeout(timeout)
       }
