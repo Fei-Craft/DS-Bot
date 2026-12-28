@@ -1090,6 +1090,19 @@ export const STORAGE_MANIFEST = Object.freeze([
     hideFromBots: false,
     moveWithData: true,
   }),
+  entry({
+    name: 'office-kit',
+    scope: 'dsh-home',
+    kind: 'dir',
+    owner: 'src/host/privacy.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: false,
+    recovery: 'Managed by DSH engine (@deepseek-ai/dsh-office-kit temporary converted/recalculated outputs, sharded by sha256(sessionId)); disposable cache fenced per session so Bots copy their own outputs while Private Bot outputs stay isolated.',
+    rebuildable: true,
+    hideFromBots: false,
+    moveWithData: false,
+    privacyTier: 'bot-region',
+  }),
 ])
 
 const uniqueFrozen = (items) => Object.freeze([...new Set(items)])

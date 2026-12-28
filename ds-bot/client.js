@@ -1278,7 +1278,7 @@ var init_zh = __esm({
       "Click a group row to change its members, admin, or shared folder.": "点击已有群聊可调整成员、管理员和群文件夹。",
       'Click "+ New task" to pick a Bot, schedule, and prompt.': "点「新建任务」，选好执行 Bot、时间和提示词即可自动运行。",
       'Click "+ Custom" to add your own MCP server.': "点「自定义」添加自己的 MCP 服务。",
-      'Click "Connect" on any card to sign in or paste credentials.': "点任意卡片右侧的「连接」，按提示授权或填写密钥。",
+      "Click + on any app to sign in or paste credentials.": "点应用右侧的 +，按提示登录或填写密钥。",
       'Click "New token", then choose the allowed targets and scopes before creating it.': "点「新建令牌」，选好允许的对象和权限再创建。",
       "Click a platform below and follow its steps to bind a Bot.": "选一个聊天平台点击「连接」，按步骤填好凭证并绑定 Bot。",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': "点「开启并配对」生成一次性二维码，用手机端扫码即可连上。",
@@ -1760,7 +1760,9 @@ var init_zh = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "这个页面不是 HTTPS：密钥会以明文经过网络。",
       "Let {bot} use {name}?": "允许 {bot} 使用 {name}？",
       "{name} needs a key": "{name} 需要一个密钥",
+      "Update existing secret": "更新已有密钥",
       "Saved for {scope}": "已保存，可用范围：{scope}",
+      "Replaces saved key · {scope}": "将替换已有密钥 · {scope}",
       "Value of {name}": "{name} 的值",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} 永远看不到这个值。它会作为下面的环境变量进入 {bot} 的 shell：",
       " At least {count} characters.": " 至少 {count} 个字符。",
@@ -1772,8 +1774,10 @@ var init_zh = __esm({
       "Allowing…": "允许中…",
       Allow: "允许",
       "{bot} asked for {name}": "{bot} 请求了 {name}",
+      "{bot} asked to update {name}": "{bot} 请求更新 {name}",
       "Allowed {bot} to use {name}": "已允许 {bot} 使用 {name}",
       "Saved {name}": "已保存 {name}",
+      "Updated {name}": "已更新 {name}",
       Canceled: "已取消",
       Done: "完成",
       "{bot} is using {name}": "{bot} 正在使用 {name}",
@@ -2457,6 +2461,8 @@ var init_zh = __esm({
       "No folders inside.": "里面没有文件夹。",
       "Some folders are not shown.": "还有一些文件夹没有显示。",
       "Waiting for sign-in…": "等待登录…",
+      "Connect {name}": "连接 {name}",
+      "{name} is connected": "{name} 已连接",
       "This service needs an app client ID": "该服务需要应用 Client ID",
       "Remote MCP unavailable": "暂不支持远程连接",
       "{name} remote MCP only allows approved clients.": "{name} 远程 MCP 目前仅对官方白名单客户端开放。",
@@ -3386,6 +3392,7 @@ var init_zh = __esm({
       "Proposal": "提议",
       "Alert": "提醒",
       "Asks for the secret {name}": "请求密钥 {name}",
+      "Asks to update the secret {name}": "请求更新密钥 {name}",
       "Asks to connect {name}": "请求连接 {name}",
       "Wants to send “{subject}” to {to}": "想把“{subject}”发给 {to}",
       "Wants to send “{subject}”": "想发送“{subject}”",
@@ -3613,6 +3620,12 @@ var init_zh = __esm({
       "Search plugins": "搜索插件"
     };
     HOST_ERRORS = [
+      [/^Could not connect$/, "连接失败"],
+      [/^Could not reach (.+)\. Check your network and try again\.$/, "连不上 $1，请检查网络后重试。"],
+      [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 没有接受这次连接，请检查密钥后重试。"],
+      [/^(.+) is getting too many requests\. Try again in a moment\.$/, "$1 请求太多，稍后再试。"],
+      [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, "$1 没有接受这次连接，请检查账号或密钥是否有权限。"],
+      [/^No MCP server answered at this address\. Check it and try again\.$/, "这个地址没有 MCP 服务器应答，请检查后重试。"],
       [/^No model is available yet\. Add one in Settings\.$/, "还没有可用的模型，请在设置里添加。"],
       [/^The request contains a secret$/, "这句话里有密钥，没有发给模型。"],
       [/^The request contains a saved secret$/, "这句话里有已保存的密钥，没有发给模型。"],
@@ -6075,7 +6088,9 @@ var init_ja = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "このページは HTTPS ではありません。シークレットは暗号化されずにネットワークを流れます。",
       "Let {bot} use {name}?": "{bot} に {name} の使用を許可しますか？",
       "{name} needs a key": "{name} にはシークレットが必要です",
+      "Update existing secret": "既存のシークレットを更新",
       "Saved for {scope}": "保存しました（対象: {scope}）",
+      "Replaces saved key · {scope}": "保存済みのキーを置換 · {scope}",
       "Value of {name}": "{name} の値",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} がこの値を直接見ることはありません。{bot} のシェルには次の環境変数として渡されます: ",
       " At least {count} characters.": " {count} 文字以上で入力してください。",
@@ -6087,8 +6102,10 @@ var init_ja = __esm({
       "Allowing…": "許可中…",
       "Allow": "許可",
       "{bot} asked for {name}": "{bot} が {name} をリクエストしました",
+      "{bot} asked to update {name}": "{bot} が {name} の更新をリクエストしました",
       "Allowed {bot} to use {name}": "{bot} に {name} の使用を許可しました",
       "Saved {name}": "{name} を保存しました",
+      "Updated {name}": "{name} を更新しました",
       "Canceled": "キャンセル済み",
       "Done": "完了",
       "{bot} is using {name}": "{bot} が {name} を使用中",
@@ -6754,6 +6771,8 @@ var init_ja = __esm({
       "No folders inside.": "中にフォルダはありません。",
       "Some folders are not shown.": "一部のフォルダは表示されていません。",
       "Waiting for sign-in…": "サインインを待っています…",
+      "Connect {name}": "{name} を接続",
+      "{name} is connected": "{name} を接続しました",
       "This service needs an app client ID": "このサービスにはアプリの Client ID が必要です",
       "Remote MCP unavailable": "リモート MCP は利用できません",
       "{name} remote MCP only allows approved clients.": "{name} のリモート MCP は承認済みクライアントのみ許可しています。",
@@ -7183,7 +7202,7 @@ var init_ja = __esm({
       "Click a group row to change its members, admin, or shared folder.": "グループ行をクリックするとメンバー・管理者・共有フォルダを変更できます。",
       'Click "+ New task" to pick a Bot, schedule, and prompt.': "「+ 新しいタスク」で実行する Bot・スケジュール・指示を設定します。",
       'Click "+ Custom" to add your own MCP server.': "「+ カスタム」をクリックして、独自の MCP サーバーを追加します。",
-      'Click "Connect" on any card to sign in or paste credentials.': "各カードの「接続」をクリックしてサインインまたは認証情報を入力します。",
+      "Click + on any app to sign in or paste credentials.": "アプリの + を押して、サインインするか認証情報を入力します。",
       'Click "New token", then choose the allowed targets and scopes before creating it.': "「新しいトークン」をクリックし、許可する対象とスコープを選んでから作成します。",
       "Click a platform below and follow its steps to bind a Bot.": "下のプラットフォームを選んで手順どおりに設定し、Bot を紐付けます。",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': "「オンにしてペアリング」で 1 回限りの QR コードを表示し、スマホで読み取ります。",
@@ -8069,6 +8088,7 @@ var init_ja = __esm({
       "Proposal": "提案",
       "Alert": "通知",
       "Asks for the secret {name}": "シークレット {name} を求めています",
+      "Asks to update the secret {name}": "シークレット {name} の更新を求めています",
       "Asks to connect {name}": "{name} への接続を求めています",
       "Wants to send “{subject}” to {to}": "「{subject}」を {to} に送信しようとしています",
       "Wants to send “{subject}”": "「{subject}」を送信しようとしています",
@@ -8507,6 +8527,12 @@ var init_ja = __esm({
       "Search plugins": "プラグインを検索"
     };
     HOST_ERRORS_JA = [
+      [/^Could not connect$/, "接続できませんでした"],
+      [/^Could not reach (.+)\. Check your network and try again\.$/, "$1 に接続できません。ネットワークを確認して、もう一度お試しください。"],
+      [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 が接続を受け付けませんでした。キーを確認して、もう一度お試しください。"],
+      [/^(.+) is getting too many requests\. Try again in a moment\.$/, "$1 へのリクエストが多すぎます。しばらくしてからもう一度お試しください。"],
+      [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, "$1 が接続を受け付けませんでした。アカウントまたはキーに権限があるか確認してください。"],
+      [/^No MCP server answered at this address\. Check it and try again\.$/, "このアドレスでは MCP サーバーが応答しませんでした。確認して、もう一度お試しください。"],
       [/^No model is available yet\. Add one in Settings\.$/, "使えるモデルがまだありません。設定で追加してください。"],
       [/^The request contains a secret$/, "シークレットが含まれているため、モデルには送っていません。"],
       [/^The request contains a saved secret$/, "保存済みのシークレットが含まれているため、モデルには送っていません。"],
@@ -10928,7 +10954,9 @@ var init_ko = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "이 페이지는 HTTPS가 아니므로 시크릿이 암호화되지 않은 채 네트워크로 전송됩니다.",
       "Let {bot} use {name}?": "{bot}이(가) {name}을(를) 사용하도록 허용하시겠습니까?",
       "{name} needs a key": "{name}에 시크릿이 필요합니다",
+      "Update existing secret": "기존 시크릿 업데이트",
       "Saved for {scope}": "저장됨 · 사용 범위: {scope}",
+      "Replaces saved key · {scope}": "저장된 키 교체 · {scope}",
       "Value of {name}": "{name}의 값",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot}은(는) 실제 값을 볼 수 없으며, {bot}의 셸에 다음 환경 변수로 전달됩니다: ",
       " At least {count} characters.": " 최소 {count}자 이상이어야 합니다.",
@@ -10940,8 +10968,10 @@ var init_ko = __esm({
       "Allowing…": "허용 중…",
       Allow: "허용",
       "{bot} asked for {name}": "{bot}이(가) {name}을(를) 요청했습니다",
+      "{bot} asked to update {name}": "{bot}이(가) {name} 업데이트를 요청했습니다",
       "Allowed {bot} to use {name}": "{bot}의 {name} 사용을 허용했습니다",
       "Saved {name}": "{name} 저장됨",
+      "Updated {name}": "{name} 업데이트됨",
       Canceled: "취소됨",
       Done: "완료",
       "{bot} is using {name}": "{bot}이(가) {name}을(를) 사용 중입니다",
@@ -11616,6 +11646,8 @@ var init_ko = __esm({
       "No folders inside.": "하위 폴더가 없습니다.",
       "Some folders are not shown.": "일부 폴더가 표시되지 않았습니다.",
       "Waiting for sign-in…": "로그인 대기 중…",
+      "Connect {name}": "{name} 연결",
+      "{name} is connected": "{name} 연결됨",
       "This service needs an app client ID": "이 서비스는 앱 Client ID가 필요합니다",
       "Remote MCP unavailable": "원격 MCP 사용 불가",
       "{name} remote MCP only allows approved clients.": "{name} 원격 MCP는 승인된 클라이언트만 허용합니다.",
@@ -12047,7 +12079,7 @@ var init_ko = __esm({
       "Click a group row to change its members, admin, or shared folder.": "그룹 행을 눌러 멤버, 관리자, 공유 폴더를 변경하세요.",
       'Click "+ New task" to pick a Bot, schedule, and prompt.': '"+ 새 작업"을 눌러 실행할 Bot, 일정, 프롬프트를 설정하세요.',
       'Click "+ Custom" to add your own MCP server.': '"+ 사용자 지정"을 눌러 MCP 서버를 추가하세요.',
-      'Click "Connect" on any card to sign in or paste credentials.': '카드의 "연결"을 눌러 로그인하거나 인증 정보를 입력하세요.',
+      "Click + on any app to sign in or paste credentials.": "앱의 +를 눌러 로그인하거나 인증 정보를 입력하세요.",
       'Click "New token", then choose the allowed targets and scopes before creating it.': '"새 토큰"을 누르고 허용할 대상과 범위를 선택한 뒤 만드세요.',
       "Click a platform below and follow its steps to bind a Bot.": "아래 플랫폼을 누르고 안내에 따라 Bot을 연결하세요.",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': '"켜고 페어링"을 눌러 일회용 QR 코드를 띄운 뒤 휴대폰으로 스캔하세요.',
@@ -12933,6 +12965,7 @@ var init_ko = __esm({
       "Proposal": "제안",
       "Alert": "알림",
       "Asks for the secret {name}": "시크릿 {name}을(를) 요청합니다",
+      "Asks to update the secret {name}": "시크릿 {name} 업데이트를 요청합니다",
       "Asks to connect {name}": "{name} 연결을 요청합니다",
       "Wants to send “{subject}” to {to}": "“{subject}”을(를) {to}에게 보내려고 합니다",
       "Wants to send “{subject}”": "“{subject}”을(를) 보내려고 합니다",
@@ -13371,6 +13404,12 @@ var init_ko = __esm({
       "Search plugins": "플러그인 검색"
     };
     HOST_ERRORS_KO = [
+      [/^Could not connect$/, "연결할 수 없습니다"],
+      [/^Could not reach (.+)\. Check your network and try again\.$/, "$1에 연결할 수 없습니다. 네트워크를 확인하고 다시 시도하세요."],
+      [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1에서 연결을 허용하지 않았습니다. 키를 확인하고 다시 시도하세요."],
+      [/^(.+) is getting too many requests\. Try again in a moment\.$/, "$1에 요청이 너무 많습니다. 잠시 후 다시 시도하세요."],
+      [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, "$1이(가) 연결을 허용하지 않았습니다. 계정이나 키에 권한이 있는지 확인하세요."],
+      [/^No MCP server answered at this address\. Check it and try again\.$/, "이 주소에서 MCP 서버가 응답하지 않았습니다. 주소를 확인하고 다시 시도하세요."],
       [/^No model is available yet\. Add one in Settings\.$/, "아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요."],
       [/^The request contains a secret$/, "비밀 값이 있어 모델에 보내지 않았습니다."],
       [/^The request contains a saved secret$/, "저장된 비밀 값이 있어 모델에 보내지 않았습니다."],
@@ -15793,7 +15832,9 @@ var init_es = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "Esta página no usa HTTPS: la clave viaja por la red sin cifrar.",
       "Let {bot} use {name}?": "¿Permitir que {bot} use {name}?",
       "{name} needs a key": "{name} necesita una clave",
+      "Update existing secret": "Actualizar secreto existente",
       "Saved for {scope}": "Guardado para {scope}",
+      "Replaces saved key · {scope}": "Reemplaza la clave guardada · {scope}",
       "Value of {name}": "Valor de {name}",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} nunca ve el valor. Llega al terminal de {bot} como ",
       " At least {count} characters.": " Al menos {count} caracteres.",
@@ -15805,8 +15846,10 @@ var init_es = __esm({
       "Allowing…": "Permitiendo…",
       Allow: "Permitir",
       "{bot} asked for {name}": "{bot} solicitó {name}",
+      "{bot} asked to update {name}": "{bot} pidió actualizar {name}",
       "Allowed {bot} to use {name}": "Se permitió a {bot} usar {name}",
       "Saved {name}": "Se guardó {name}",
+      "Updated {name}": "{name} actualizado",
       Canceled: "Cancelado",
       Done: "Listo",
       "{bot} is using {name}": "{bot} está usando {name}",
@@ -16481,6 +16524,8 @@ var init_es = __esm({
       "No folders inside.": "No hay carpetas dentro.",
       "Some folders are not shown.": "Algunas carpetas no se muestran.",
       "Waiting for sign-in…": "Esperando inicio de sesión…",
+      "Connect {name}": "Conectar {name}",
+      "{name} is connected": "{name} está conectado",
       "This service needs an app client ID": "Este servicio necesita un Client ID de aplicación",
       "Remote MCP unavailable": "MCP remoto no disponible",
       "{name} remote MCP only allows approved clients.": "El servidor MCP remoto de {name} solo permite clientes aprobados.",
@@ -16912,7 +16957,7 @@ var init_es = __esm({
       "Click a group row to change its members, admin, or shared folder.": "Haz clic en un grupo para cambiar miembros, administrador o carpeta compartida.",
       'Click "+ New task" to pick a Bot, schedule, and prompt.': 'Pulsa "+ Nueva tarea" para elegir Bot, horario e instrucción.',
       'Click "+ Custom" to add your own MCP server.': 'Pulsa "+ Personalizado" para añadir tu propio servidor MCP.',
-      'Click "Connect" on any card to sign in or paste credentials.': 'Pulsa "Conectar" en cualquier tarjeta para iniciar sesión o pegar credenciales.',
+      "Click + on any app to sign in or paste credentials.": "Pulsa + en cualquier aplicación para iniciar sesión o pegar credenciales.",
       'Click "New token", then choose the allowed targets and scopes before creating it.': 'Pulsa "Nuevo token" y elige los destinos y permisos antes de crearlo.',
       "Click a platform below and follow its steps to bind a Bot.": "Haz clic en una plataforma abajo y sigue los pasos para vincular un Bot.",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': 'Pulsa "Activar y vincular" para mostrar un código QR único y escanéalo con tu teléfono.',
@@ -17798,6 +17843,7 @@ var init_es = __esm({
       "Proposal": "Propuesta",
       "Alert": "Aviso",
       "Asks for the secret {name}": "Pide el secreto {name}",
+      "Asks to update the secret {name}": "Pide actualizar el secreto {name}",
       "Asks to connect {name}": "Pide conectar {name}",
       "Wants to send “{subject}” to {to}": "Quiere enviar «{subject}» a {to}",
       "Wants to send “{subject}”": "Quiere enviar «{subject}»",
@@ -18236,6 +18282,12 @@ var init_es = __esm({
       "Search plugins": "Buscar plugins"
     };
     HOST_ERRORS_ES = [
+      [/^Could not connect$/, "No se pudo conectar"],
+      [/^Could not reach (.+)\. Check your network and try again\.$/, "No se pudo conectar con $1. Revisa la red e inténtalo de nuevo."],
+      [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 no aceptó la conexión. Revisa la clave e inténtalo de nuevo."],
+      [/^(.+) is getting too many requests\. Try again in a moment\.$/, "$1 recibe demasiadas solicitudes. Inténtalo de nuevo en un momento."],
+      [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, "$1 no aceptó la conexión. Comprueba que tu cuenta o clave tenga acceso."],
+      [/^No MCP server answered at this address\. Check it and try again\.$/, "Ningún servidor MCP respondió en esta dirección. Revísala e inténtalo de nuevo."],
       [/^No model is available yet\. Add one in Settings\.$/, "Aún no hay ningún modelo disponible. Añade uno en Ajustes."],
       [/^The request contains a secret$/, "La petición contiene un secreto y no se envió."],
       [/^The request contains a saved secret$/, "La petición contiene un secreto guardado y no se envió."],
@@ -20625,7 +20677,9 @@ var init_fr = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "Cette page n’utilise pas HTTPS : la clé transite sur le réseau sans chiffrement.",
       "Let {bot} use {name}?": "Autoriser {bot} à utiliser {name} ?",
       "{name} needs a key": "{name} a besoin d’une clé",
+      "Update existing secret": "Mettre à jour le secret existant",
       "Saved for {scope}": "Enregistré pour {scope}",
+      "Replaces saved key · {scope}": "Remplace la clé enregistrée · {scope}",
       "Value of {name}": "Valeur de {name}",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} ne voit jamais la valeur. Elle est transmise au shell de {bot} sous la forme ",
       " At least {count} characters.": " Au moins {count} caractères.",
@@ -20637,8 +20691,10 @@ var init_fr = __esm({
       "Allowing…": "Autorisation…",
       "Allow": "Autoriser",
       "{bot} asked for {name}": "{bot} a demandé {name}",
+      "{bot} asked to update {name}": "{bot} a demandé à mettre à jour {name}",
       "Allowed {bot} to use {name}": "{bot} a été autorisé à utiliser {name}",
       "Saved {name}": "{name} enregistré",
+      "Updated {name}": "{name} mis à jour",
       "Canceled": "Annulé",
       "Done": "Terminé",
       "{bot} is using {name}": "{bot} utilise {name}",
@@ -21304,6 +21360,8 @@ var init_fr = __esm({
       "No folders inside.": "Aucun sous-dossier.",
       "Some folders are not shown.": "Certains dossiers ne sont pas affichés.",
       "Waiting for sign-in…": "En attente de connexion…",
+      "Connect {name}": "Connecter {name}",
+      "{name} is connected": "{name} est connecté",
       "This service needs an app client ID": "Ce service nécessite un Client ID d’application",
       "Remote MCP unavailable": "MCP distant indisponible",
       "{name} remote MCP only allows approved clients.": "Le MCP distant de {name} n’autorise que les clients approuvés.",
@@ -21733,7 +21791,7 @@ var init_fr = __esm({
       "Click a group row to change its members, admin, or shared folder.": "Cliquez sur un groupe pour modifier ses membres, son admin ou son dossier partagé.",
       'Click "+ New task" to pick a Bot, schedule, and prompt.': "Cliquez sur « + Nouvelle tâche » pour définir le Bot, la fréquence et la consigne.",
       'Click "+ Custom" to add your own MCP server.': "Cliquez sur « + Personnalisé » pour ajouter votre propre serveur MCP.",
-      'Click "Connect" on any card to sign in or paste credentials.': "Cliquez sur « Connecter » sur une carte pour vous connecter ou coller vos identifiants.",
+      "Click + on any app to sign in or paste credentials.": "Cliquez sur + à côté d’une application pour vous connecter ou coller des identifiants.",
       'Click "New token", then choose the allowed targets and scopes before creating it.': "Cliquez sur « Nouveau jeton », puis choisissez les cibles et les portées autorisées avant de le créer.",
       "Click a platform below and follow its steps to bind a Bot.": "Cliquez sur une plateforme ci-dessous et suivez les étapes pour lier un Bot.",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': "Cliquez sur « Activer et associer » pour afficher un QR code unique à scanner sur téléphone.",
@@ -22619,6 +22677,7 @@ var init_fr = __esm({
       "Proposal": "Proposition",
       "Alert": "Alerte",
       "Asks for the secret {name}": "Demande le secret {name}",
+      "Asks to update the secret {name}": "Demande de mettre à jour le secret {name}",
       "Asks to connect {name}": "Demande à connecter {name}",
       "Wants to send “{subject}” to {to}": "Veut envoyer « {subject} » à {to}",
       "Wants to send “{subject}”": "Veut envoyer « {subject} »",
@@ -23057,6 +23116,12 @@ var init_fr = __esm({
       "Search plugins": "Rechercher des extensions"
     };
     HOST_ERRORS_FR = [
+      [/^Could not connect$/, "Connexion impossible"],
+      [/^Could not reach (.+)\. Check your network and try again\.$/, "Impossible de joindre $1. Vérifiez le réseau et réessayez."],
+      [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 n’a pas accepté la connexion. Vérifiez la clé et réessayez."],
+      [/^(.+) is getting too many requests\. Try again in a moment\.$/, "$1 reçoit trop de requêtes. Réessayez dans un instant."],
+      [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, "$1 n’a pas accepté la connexion. Vérifiez que votre compte ou votre clé y a accès."],
+      [/^No MCP server answered at this address\. Check it and try again\.$/, "Aucun serveur MCP n’a répondu à cette adresse. Vérifiez-la et réessayez."],
       [/^No model is available yet\. Add one in Settings\.$/, "Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages."],
       [/^The request contains a secret$/, "La demande contient un secret et n’a pas été envoyée."],
       [/^The request contains a saved secret$/, "La demande contient un secret enregistré et n’a pas été envoyée."],
@@ -25478,7 +25543,9 @@ var init_de = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "Diese Seite nutzt kein HTTPS: Der Schlüssel wird unverschlüsselt über das Netzwerk übertragen.",
       "Let {bot} use {name}?": "{bot} erlauben, {name} zu nutzen?",
       "{name} needs a key": "{name} benötigt einen Schlüssel",
+      "Update existing secret": "Vorhandenes Geheimnis aktualisieren",
       "Saved for {scope}": "Gespeichert für {scope}",
+      "Replaces saved key · {scope}": "Ersetzt gespeicherten Schlüssel · {scope}",
       "Value of {name}": "Wert von {name}",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} sieht den Wert nie im Klartext. Er wird in der Shell von {bot} bereitgestellt als ",
       " At least {count} characters.": " Mindestens {count} Zeichen.",
@@ -25490,8 +25557,10 @@ var init_de = __esm({
       "Allowing…": "Wird erlaubt…",
       Allow: "Erlauben",
       "{bot} asked for {name}": "{bot} hat {name} angefordert",
+      "{bot} asked to update {name}": "{bot} hat um Aktualisierung von {name} gebeten",
       "Allowed {bot} to use {name}": "{bot} darf {name} verwenden",
       "Saved {name}": "{name} gespeichert",
+      "Updated {name}": "{name} aktualisiert",
       Canceled: "Abgebrochen",
       Done: "Fertig",
       "{bot} is using {name}": "{bot} verwendet {name}",
@@ -26166,6 +26235,8 @@ var init_de = __esm({
       "No folders inside.": "Keine Unterordner vorhanden.",
       "Some folders are not shown.": "Einige Ordner werden nicht angezeigt.",
       "Waiting for sign-in…": "Wartet auf Anmeldung…",
+      "Connect {name}": "{name} verbinden",
+      "{name} is connected": "{name} ist verbunden",
       "This service needs an app client ID": "Dieser Dienst benötigt eine App-Client-ID",
       "Remote MCP unavailable": "Remote-MCP nicht verfügbar",
       "{name} remote MCP only allows approved clients.": "Der Remote-MCP-Server von {name} lässt nur freigegebene Clients zu.",
@@ -26597,7 +26668,7 @@ var init_de = __esm({
       "Click a group row to change its members, admin, or shared folder.": "Klicke auf eine Gruppe, um Mitglieder, Admin oder gemeinsamen Ordner zu ändern.",
       'Click "+ New task" to pick a Bot, schedule, and prompt.': "Klicke auf „+ Neue Aufgabe“, um Bot, Zeitplan und Auftrag festzulegen.",
       'Click "+ Custom" to add your own MCP server.': "Klicke auf „+ Benutzerdefiniert“, um deinen eigenen MCP-Server hinzuzufügen.",
-      'Click "Connect" on any card to sign in or paste credentials.': "Klicke auf „Verbinden“ einer Karte, um dich anzumelden oder Zugangsdaten einzugeben.",
+      "Click + on any app to sign in or paste credentials.": "Klicke bei einer App auf +, um dich anzumelden oder Zugangsdaten einzugeben.",
       'Click "New token", then choose the allowed targets and scopes before creating it.': "Klicke auf „Neues Token“ und wähle vor dem Erstellen die erlaubten Ziele und Berechtigungen.",
       "Click a platform below and follow its steps to bind a Bot.": "Wähle unten eine Plattform und folge den Schritten, um einen Bot zu verbinden.",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': "Klicke auf „Aktivieren und koppeln“ für einen einmaligen QR-Code und scanne ihn am Handy.",
@@ -27483,6 +27554,7 @@ var init_de = __esm({
       "Proposal": "Vorschlag",
       "Alert": "Hinweis",
       "Asks for the secret {name}": "Fragt nach dem Geheimnis {name}",
+      "Asks to update the secret {name}": "Bittet um Aktualisierung des Geheimnisses {name}",
       "Asks to connect {name}": "Möchte {name} verbinden",
       "Wants to send “{subject}” to {to}": "Möchte „{subject}“ an {to} senden",
       "Wants to send “{subject}”": "Möchte „{subject}“ senden",
@@ -27921,6 +27993,12 @@ var init_de = __esm({
       "Search plugins": "Plugins durchsuchen"
     };
     HOST_ERRORS_DE = [
+      [/^Could not connect$/, "Verbindung fehlgeschlagen"],
+      [/^Could not reach (.+)\. Check your network and try again\.$/, "$1 ist nicht erreichbar. Prüfe dein Netzwerk und versuche es erneut."],
+      [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 hat die Verbindung nicht akzeptiert. Prüfe den Schlüssel und versuche es erneut."],
+      [/^(.+) is getting too many requests\. Try again in a moment\.$/, "$1 erhält zu viele Anfragen. Versuche es gleich noch einmal."],
+      [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, "$1 hat die Verbindung nicht akzeptiert. Prüfe, ob dein Konto oder Schlüssel Zugriff hat."],
+      [/^No MCP server answered at this address\. Check it and try again\.$/, "Unter dieser Adresse hat kein MCP-Server geantwortet. Prüfe sie und versuche es erneut."],
       [/^No model is available yet\. Add one in Settings\.$/, "Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu."],
       [/^The request contains a secret$/, "Die Anfrage enthält ein Geheimnis und wurde nicht gesendet."],
       [/^The request contains a saved secret$/, "Die Anfrage enthält ein gespeichertes Geheimnis und wurde nicht gesendet."],
@@ -47247,7 +47325,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       throw error;
     }),
     connectorSignInCode: (id, input) => after(call2("connector-sign-in-code", { id, input })),
-    connectorCancel: (id) => after(call2("connector-cancel", { id })),
+    connectorCancel: (id, which = {}) => after(call2("connector-cancel", { ...which, id })),
     connectorClient: (id, clientId, clientSecret) => after(call2("connector-client", { id, clientId, clientSecret })),
     connectorSet: (id, patch) => after(call2("connector-set", { id, ...patch })),
     connectorAdd: (spec) => after(call2("connector-add", spec)),
@@ -51159,23 +51237,25 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-banner[data-tone=error]{border-color:color-mix(in srgb,var(--bt-danger) 30%,transparent);background:color-mix(in srgb,var(--bt-danger) 7%,var(--bt-card));color:var(--bt-danger)}
 .bt-plg-banner[data-tone=warn]{border-color:color-mix(in srgb,var(--bt-warn) 34%,transparent);background:color-mix(in srgb,var(--bt-warn) 8%,var(--bt-card));color:var(--bt-warn)}
 .bt-plg-banner-actions{flex:none;display:inline-flex;align-items:center;gap:6px}
-.bt-plg-section{display:flex;flex-direction:column;gap:8px;margin-top:2px}
-.bt-plg-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px;padding:0 2px}
-.bt-plg-sec-head h3{margin:0;font-size:13px;line-height:18px;font-weight:600;color:var(--bt-ink-2)}
+.bt-plg-section{display:flex;flex-direction:column;gap:10px;margin-top:0}
+.bt-plg-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:22px;padding:0}
+.bt-plg-sec-head h3{margin:0;font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink-2)}
 .bt-plg-sec-meta{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
 .bt-plg-all{display:inline-flex;align-items:center;min-height:28px;border:0;border-radius:6px;background:none;padding:0 6px;color:var(--bt-ink-3);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-plg-all:hover{color:var(--bt-ink);background:var(--bt-hover)}
-.bt-plg-stage{position:relative;overflow:hidden;border-radius:12px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
-.bt-plg-stage-body{display:flex;align-items:center;gap:12px;padding:10px 12px}
+.bt-plg-stage{position:relative;overflow:hidden;border-radius:12px;border:1px solid var(--bt-line);background:var(--bt-card);box-shadow:var(--bt-card-shadow);transition:border-color .14s ease,background-color .14s ease,box-shadow .14s ease}
+.bt-plg-stage:hover{border-color:var(--bt-line-2)}
+.bt-plg-stage-body{display:flex;align-items:center;gap:14px;padding:14px 16px}
 .bt-plg-stage-end{flex:none;display:inline-flex;align-items:center;gap:10px}
-.bt-plg-stage-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.bt-plg-stage-main{flex:1;min-width:0;display:flex;align-items:center;gap:14px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .bt-plg-stage-main:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:10px}
 .bt-plg-stage .bt-plg-icon{border-radius:10px}
 .bt-plg-stage .bt-plg-icon svg{width:22px;height:22px}
+.bt-plg-stage[data-tone=ready] .bt-plg-icon{background:color-mix(in srgb,var(--bt-accent) 7%,var(--bt-card));box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 20%,var(--bt-line))}
 .bt-plg-stage[data-tone=off] .bt-plg-icon :is(svg,.bt-plg-mono),.bt-plg-stage[data-tone=error] .bt-plg-icon :is(svg,.bt-plg-mono){filter:grayscale(1);opacity:.55}
-.bt-plg-stage-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.bt-plg-stage-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .bt-plg-stage-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-width:0}
-.bt-plg-stage-name{font-size:14px;line-height:20px;font-weight:400;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-stage-name{font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-plg-stage-status{flex:none;display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;background:var(--bt-hover);font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-2);white-space:nowrap}
 .bt-plg-stage[data-tone=ready] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-green) 12%,transparent);color:var(--bt-ink-2)}
 .bt-plg-stage[data-tone=warn] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
@@ -51184,45 +51264,55 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-stage[data-tone=warn] .bt-plg-stage-dot{background:var(--bt-warn)}
 .bt-plg-stage[data-tone=error] .bt-plg-stage-dot{background:var(--bt-danger)}
 .bt-plg-stage[data-tone=off] .bt-plg-stage-dot{background:var(--bt-ink-3)}
-.bt-plg-stage-traits{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-plg-stage-alert{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:12px;margin-top:4px;border:.5px solid color-mix(in srgb,var(--bt-danger) 24%,transparent);background:color-mix(in srgb,var(--bt-danger) 6%,var(--bt-card))}
+.bt-plg-stage-traits{font-size:12px;line-height:18px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-stage-alert{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top:.5px solid color-mix(in srgb,var(--bt-danger) 20%,transparent);background:color-mix(in srgb,var(--bt-danger) 6%,var(--bt-card))}
 .bt-plg-stage-alert-text{flex:1;min-width:0;font-size:12px;line-height:18px;color:var(--bt-danger);text-wrap:pretty;overflow-wrap:anywhere}
 .bt-plg-stage[data-fresh] .bt-plg-icon{animation:bt-plg-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-plg-stage[data-fresh]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 44%,color-mix(in srgb,var(--bt-ink) 2%,transparent) 50%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 56%,transparent 72%);background-size:300% 100%;border-radius:inherit;animation:bt-plg-shine .9s cubic-bezier(.25,.8,.3,1) both}
-.bt-plg-list{display:flex;flex-direction:column;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);overflow:clip}
+.bt-plg-list{display:flex;flex-direction:column;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);overflow:clip}
 .bt-plg-list>.bt-plg-tile{margin:0;min-height:60px;padding:12px 16px;border-radius:0}
 .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:.5px solid var(--bt-line)}
-.bt-plg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start}
-.bt-plg-grid>.bt-plg-tile{margin:0;padding:10px 12px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
-.bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 40%,var(--bt-card))}
-@container (max-width:520px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
-.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
-.bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
-.bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.bt-plg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch}
+.bt-plg-grid>.bt-plg-tile{margin:0;flex-direction:column;align-items:stretch;gap:8px;min-height:0;padding:14px 16px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
+.bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 24%,var(--bt-card))}
+.bt-plg-grid>.bt-plg-tile[data-active]{border-color:color-mix(in srgb,var(--bt-accent) 26%,var(--bt-line))}
+.bt-plg-grid>.bt-plg-tile .bt-plg-main::after{content:"";position:absolute;inset:0;border-radius:inherit}
+.bt-plg-grid>.bt-plg-tile .bt-plg-btn,.bt-plg-grid>.bt-plg-tile [role=switch]{position:relative;z-index:1}
+.bt-plg-only .bt-plg-grid>.bt-plg-tile{flex-direction:row;align-items:center;gap:10px;min-height:60px;padding:10px 12px;box-shadow:none}
+.bt-plg-only .bt-plg-grid>.bt-plg-tile .bt-plg-main::after{content:none}
+.bt-plg-only .bt-plg-btn{min-width:72px;padding:0 14px;font-size:13px;font-weight:400;box-shadow:none}
+@container (max-width:560px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
+.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .14s ease,border-color .14s ease}
+.bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 45%,transparent)}
+.bt-plg-tile-head{display:flex;align-items:center;gap:10px;width:100%;min-width:0}
+.bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 :is(.bt-plg-main,.bt-plg-back,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-plg-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
-.bt-plg-icon svg{width:22px;height:22px;transition:filter .6s ease,opacity .6s ease}
-.bt-plg-mono{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:12px;font-weight:600;line-height:1;filter:hue-rotate(calc(var(--bt-hue,0)*1deg));transition:filter .6s ease,opacity .6s ease}
-.bt-plg-tile:not([data-active]) .bt-plg-icon :is(svg,.bt-plg-mono),.bt-plg-detail-top:not([data-active]) .bt-plg-icon :is(svg,.bt-plg-mono){filter:grayscale(1);opacity:.5}
+.bt-plg-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:color-mix(in srgb,var(--bt-hover) 55%,var(--bt-card));box-shadow:inset 0 0 0 .5px var(--bt-line)}
+.bt-plg-tile[data-active] .bt-plg-icon{background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-plg-icon svg{width:20px;height:20px;transition:filter .4s ease,opacity .4s ease}
+.bt-plg-mono{width:20px;height:20px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:12px;font-weight:600;line-height:1;filter:hue-rotate(calc(var(--bt-hue,0)*1deg));transition:filter .4s ease,opacity .4s ease}
+.bt-plg-tile[data-error] .bt-plg-icon :is(svg,.bt-plg-mono){filter:grayscale(1);opacity:.55}
 .bt-plg-tile[data-fresh] .bt-plg-icon{animation:bt-plg-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-plg-tile[data-fresh]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 44%,color-mix(in srgb,var(--bt-ink) 2%,transparent) 50%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 56%,transparent 72%);background-size:300% 100%;border-radius:inherit;animation:bt-plg-shine .9s cubic-bezier(.25,.8,.3,1) both}
 .bt-plg-tile[data-fresh] .bt-plg-btn-done{animation:bt-plg-done .4s ease-out}
 @keyframes bt-plg-pop{from{transform:scale(.86)}}
 @keyframes bt-plg-shine{0%{background-position:100% 0}100%{background-position:0 0}}
 @keyframes bt-plg-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
-.bt-plg-text{min-width:0;display:flex;flex-direction:column;gap:1px}
-.bt-plg-name{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px;min-width:0;font-size:14px;line-height:20px;font-weight:400;color:var(--bt-ink)}
+.bt-plg-text{min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-plg-name{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px;min-width:0;font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink)}
+.bt-plg-only .bt-plg-name{font-weight:400}
 .bt-plg-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-plg-name .bt-tag{flex:none}
 .bt-plg-sub{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-desc{margin:0;font-size:12px;line-height:18px;color:var(--bt-ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-wrap:pretty}
 .bt-plg-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:4px;padding-top:4px}
 .bt-plg-tile[data-error] .bt-plg-sub{color:var(--bt-danger)}
 .bt-plg-tile[data-warn] .bt-plg-sub{color:var(--bt-warn)}
-.bt-plg-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:72px;height:28px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.bt-plg-btn:hover:not(:disabled){background:var(--bt-active)}
+.bt-plg-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:64px;height:28px;padding:0 12px;border:0;border-radius:999px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease,box-shadow .12s ease}
+.bt-plg-btn:hover:not(:disabled):not(.bt-plg-btn-approve):not(.bt-plg-btn-done){background:var(--bt-ink);color:var(--bt-main);box-shadow:none}
 .bt-plg-btn:disabled{opacity:.5;cursor:default}
 .bt-plg-btn svg{width:13px;height:13px}
-.bt-plg-btn-done{background:none;color:var(--bt-ink-2);box-shadow:inset 0 0 0 1px var(--bt-line);cursor:default}
+.bt-plg-btn-done{background:color-mix(in srgb,var(--bt-green) 10%,transparent);color:var(--bt-ink-2);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-green) 24%,transparent);cursor:default}
 .bt-plg-btn-approve{background:var(--bt-accent-soft);color:var(--bt-accent)}
 .bt-plg-btn-approve:hover:not(:disabled){background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-tag[data-tone=error]{background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
@@ -74403,11 +74493,19 @@ function SourceSwitch({ value, onChange, className = "bt-secret-scope-seg" }) {
   );
 }
 function SecretCard({ sessionId, bot, request: request2, roster, actions, inline = false }) {
+  const secret = (roster.secrets ?? []).find((entry) => entry.name === request2.name);
+  const isReplace = request2.kind === "replace";
   const [value, setValue] = (0, import_react51.useState)("");
-  const [reference, setReference] = (0, import_react51.useState)("");
-  const [source, setSource] = (0, import_react51.useState)("value");
+  const [reference, setReference] = (0, import_react51.useState)(() => isReplace && secret?.kind === "external" && typeof secret.reference === "string" ? secret.reference : "");
+  const [source, setSource] = (0, import_react51.useState)(() => isReplace && secret?.kind === "external" ? "onepassword" : "value");
   const [scope, setScope] = (0, import_react51.useState)("all");
   const [replacing, setReplacing] = (0, import_react51.useState)(false);
+  const touchedRef = (0, import_react51.useRef)(false);
+  (0, import_react51.useEffect)(() => {
+    if (!isReplace || touchedRef.current || secret?.kind !== "external") return;
+    setSource("onepassword");
+    if (typeof secret.reference === "string" && secret.reference !== "") setReference(secret.reference);
+  }, [isReplace, secret?.kind, secret?.reference]);
   const hold = useDockHold(sessionId, "secret", request2.id, actions, inline);
   const noteId = (0, import_react51.useId)();
   const delivery = request2.delivery ?? "vault";
@@ -74415,7 +74513,6 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const isRef = delivery === "ref";
   const isFile = delivery === "file";
   const shellFileMode = roster?.prefs?.secretShellMode === "file";
-  const secret = (roster.secrets ?? []).find((entry) => entry.name === request2.name);
   const { busy, error, run: run2 } = useCardAction(
     (make) => {
       hold();
@@ -74432,7 +74529,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const cancel = () => {
     void run2(() => actions.secretCancel(request2.id));
   };
-  const filling = request2.kind === "fill" || replacing;
+  const filling = request2.kind === "fill" || isReplace || replacing;
   const usingExternal = isVault && filling && source === "onepassword";
   const long = value.trim().length >= MIN_VALUE;
   const refReady = validOpRef(reference);
@@ -74440,9 +74537,9 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const save = () => {
     if (!ready || busy) return;
     if (usingExternal) {
-      void run2(() => actions.secretSet({ requestId: request2.id, reference: reference.trim(), scope }));
+      void run2(() => actions.secretSet(isReplace ? { requestId: request2.id, reference: reference.trim(), expectedKind: "replace" } : { requestId: request2.id, reference: reference.trim(), scope }));
     } else if (isVault) {
-      void run2(() => actions.secretSet({ requestId: request2.id, value, scope }));
+      void run2(() => actions.secretSet(isReplace ? { requestId: request2.id, value, expectedKind: "replace" } : { requestId: request2.id, value, scope }));
     } else {
       void run2(() => actions.secretSet({ requestId: request2.id, value }));
     }
@@ -74468,7 +74565,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     ".",
     filling && value !== "" && !long ? t(" At least {count} characters.", { count: MIN_VALUE }) : ""
   ];
-  const submitLabel = busy ? t("Saving…") : isRef ? t("Provide once") : isFile ? t("Save to file") : t("Save");
+  const submitLabel = busy ? isReplace ? t("Updating…") : t("Saving…") : isReplace ? t("Update") : isRef ? t("Provide once") : isFile ? t("Save to file") : t("Save");
   const startReplace = () => {
     hold();
     if (secret?.kind === "external") {
@@ -74523,6 +74620,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     (0, import_react51.createElement)("span", { className: "bt-secret-note-text" }, ...note)
   );
   const fieldHeaderRight = isVault ? (0, import_react51.createElement)(SourceSwitch, { value: source, onChange: (next) => {
+    touchedRef.current = true;
     hold();
     setSource(next);
   }, className: "bt-secret-seg-compact" }) : null;
@@ -74539,6 +74637,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       headerRight: fieldHeaderRight,
       note: noteNode,
       onChange: (next) => {
+        touchedRef.current = true;
         hold();
         setReference(next);
       }
@@ -74546,13 +74645,14 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       id: "value",
       kind: "multiline-secret",
       label: t("Value"),
-      ariaLabel: t("Value of {name}", { name: request2.name }),
-      placeholder: t("Value of {name}", { name: request2.name }),
+      ariaLabel: isReplace ? t("New value of {name}", { name: request2.name }) : t("Value of {name}", { name: request2.name }),
+      placeholder: isReplace ? t("New value of {name}", { name: request2.name }) : t("Value of {name}", { name: request2.name }),
       value,
       autoFocus: replacing,
       headerRight: fieldHeaderRight,
       note: noteNode,
       onChange: (next) => {
+        touchedRef.current = true;
         hold();
         setValue(next);
       }
@@ -74569,7 +74669,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       onFocusCapture: hold,
       onPointerDownCapture: hold,
       icon: (0, import_react51.createElement)("span", { className: "bt-secret-who" }, (0, import_react51.createElement)(BotMark, { bot, size: 28 }), (0, import_react51.createElement)("span", { className: "bt-secret-lock" }, (0, import_react51.createElement)(LockIcon))),
-      title: request2.kind === "allow" ? t("Let {bot} use {name}?", { bot: bot.name, name: request2.name }) : t("{name} needs a key", { name: bot.name }),
+      title: isReplace ? t("Update existing secret") : request2.kind === "allow" ? t("Let {bot} use {name}?", { bot: bot.name, name: request2.name }) : t("{name} needs a key", { name: bot.name }),
       detail: (0, import_react51.createElement)(
         "span",
         { className: "bt-secret-meta" },
@@ -74583,7 +74683,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       error,
       footer
     },
-    request2.kind === "allow" ? (0, import_react51.createElement)("div", { className: "bt-secret-saved" }, (0, import_react51.createElement)(KeyIcon), t("Saved for {scope}", { scope: scopeLabel(secret?.scope, roster) })) : null,
+    request2.kind === "allow" || isReplace ? (0, import_react51.createElement)("div", { className: "bt-secret-saved" }, (0, import_react51.createElement)(KeyIcon), isReplace ? t("Replaces saved key · {scope}", { scope: scopeLabel(secret?.scope, roster) }) : t("Saved for {scope}", { scope: scopeLabel(secret?.scope, roster) })) : null,
     fileWarn,
     filling ? (0, import_react51.createElement)(DeepViewFields, { className: "bt-secret-body", fields, busy, onSubmit: save }) : noteNode,
     warn
@@ -74592,7 +74692,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
 function SettledSecret({ bot, request: request2, roster }) {
   const canceled = request2.status === "canceled";
   const delivery = request2.delivery ?? "vault";
-  const text = canceled ? t("{bot} asked for {name}", { bot: bot.name, name: request2.name }) : request2.status === "allowed" ? t("Allowed {bot} to use {name}", { bot: bot.name, name: request2.name }) : delivery === "ref" ? t("Provided {name} once", { name: request2.name }) : delivery === "file" ? t("Saved {name} to temp file", { name: request2.name }) : t("Saved {name}", { name: request2.name });
+  const text = canceled ? request2.kind === "replace" ? t("{bot} asked to update {name}", { bot: bot.name, name: request2.name }) : t("{bot} asked for {name}", { bot: bot.name, name: request2.name }) : request2.status === "allowed" ? t("Allowed {bot} to use {name}", { bot: bot.name, name: request2.name }) : delivery === "ref" ? t("Provided {name} once", { name: request2.name }) : delivery === "file" ? t("Saved {name} to temp file", { name: request2.name }) : request2.kind === "replace" ? t("Updated {name}", { name: request2.name }) : t("Saved {name}", { name: request2.name });
   return (0, import_react51.createElement)(DeepView, {
     settled: true,
     className: "bt-secret bt-secret-done",
@@ -81741,6 +81841,14 @@ function openPage(url) {
 // src/client/clipboard.js
 function fallbackCopyText(text) {
   if (typeof document === "undefined" || !document.body || typeof document.execCommand !== "function") return false;
+  let carried = false;
+  const onCopy = (event) => {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData("text/plain", String(text ?? ""));
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    carried = true;
+  };
   const area = document.createElement("textarea");
   area.value = String(text ?? "");
   area.setAttribute("readonly", "");
@@ -81752,11 +81860,14 @@ function fallbackCopyText(text) {
   area.focus();
   area.select();
   let ok = false;
+  document.addEventListener("copy", onCopy, true);
   try {
-    ok = document.execCommand("copy") === true;
+    const selected = document.activeElement === area;
+    ok = document.execCommand("copy") === true && (carried || selected);
   } catch {
     ok = false;
   }
+  document.removeEventListener("copy", onCopy, true);
   area.remove();
   if (previous && typeof previous.focus === "function") previous.focus();
   return ok;
@@ -81785,18 +81896,29 @@ var MAX_CODE_COPIES = 50;
 var codeCopies = /* @__PURE__ */ new Map();
 var autoCopyInFlight = /* @__PURE__ */ new Map();
 var copyWatchers = /* @__PURE__ */ new Set();
+var lastCopied = null;
+var copiedNow = (text) => text && lastCopied === text ? codeCopies.get(text) ?? 0 : 0;
+var noteCopied = (code) => {
+  lastCopied = code;
+  lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES);
+  for (const watcher of copyWatchers) watcher();
+};
 var copyCode = (code) => {
   if (!code) return Promise.resolve(false);
   return writeClipboardText(code).then((ok) => {
-    if (!ok) return false;
-    lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES);
-    for (const watcher of copyWatchers) watcher();
-    return true;
+    if (ok) noteCopied(code);
+    return ok;
   });
+};
+var copyCodeNow = (code) => {
+  if (!code || typeof window !== "undefined" && typeof window.dsBotApp?.copyText === "function") return false;
+  if (!fallbackCopyText(code)) return false;
+  noteCopied(code);
+  return true;
 };
 var autoCopyCode = (code) => {
   if (!code) return Promise.resolve(false);
-  if ((codeCopies.get(code) ?? 0) > 0) return Promise.resolve(true);
+  if (copiedNow(code) > 0) return Promise.resolve(true);
   const existing = autoCopyInFlight.get(code);
   if (existing) return existing;
   const pending = copyCode(code).finally(() => {
@@ -82053,12 +82175,56 @@ function statusText2(connector) {
   if ((connector.state === "off" || connector.state === "needs-sign-in") && connector.auth?.allowlist && !connector.auth.client?.id) return t("Remote MCP unavailable");
   if (connector.state === "needs-sign-in") return t("Sign in again");
   if (connector.state === "needs-client") return t("This service needs an app client ID");
-  if (connector.state === "error") return t("Could not connect: {error}", { error: hostText(connector.error ?? "") });
+  if (connector.state === "error") return hostText(connector.error || "Could not connect");
   if (connector.state === "ready") {
     const who = connector.account ? t("Connected as {account}", { account: connector.account }) : t("Connected");
     return connector.tools > 0 ? `${who} · ${t("{count} tools", { count: connector.tools })}` : who;
   }
   return connector.about ? t(connector.about) : "";
+}
+function SignInLink({ url, code = null, small = false, onLeave = null }) {
+  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => copiedNow(url));
+  const pendingWindow = (0, import_react68.useRef)(null);
+  (0, import_react68.useEffect)(() => () => {
+    pendingWindow.current?.close();
+    pendingWindow.current = null;
+  }, []);
+  const size = small ? " bt-soft-sm" : "";
+  const open = () => {
+    pendingWindow.current?.close();
+    pendingWindow.current = null;
+    if (!code || copyCodeNow(code)) {
+      onLeave?.();
+      return void openPage(url);
+    }
+    const copy2 = copyCode(code);
+    const win = reserveWindow();
+    pendingWindow.current = win;
+    onLeave?.();
+    const navigate = () => {
+      if (pendingWindow.current !== win) return;
+      pendingWindow.current = null;
+      try {
+        if (!win.go(url)) win.close();
+      } catch {
+        win.close();
+      }
+    };
+    void copy2.then(navigate, navigate);
+  };
+  return (0, import_react68.createElement)(
+    "span",
+    { className: small ? "bt-connector-form-actions" : "bt-cx-go" },
+    (0, import_react68.createElement)(
+      "button",
+      { type: "button", className: `bt-soft${size}`, onClick: () => {
+        onLeave?.();
+        void copyCode(url);
+      } },
+      copies > 0 ? (0, import_react68.createElement)("span", { key: copies, className: "bt-cx-link-copied", role: "status" }, (0, import_react68.createElement)(CheckIcon), t("Link copied")) : t("Copy link")
+    ),
+    (0, import_react68.createElement)("button", { type: "button", className: `bt-send${size}`, onClick: open }, t("Open in browser"))
+  );
 }
 function BrowserPanel({ connector, actions, run: run2 }) {
   const [pasting, setPasting] = (0, import_react68.useState)(false);
@@ -82066,11 +82232,8 @@ function BrowserPanel({ connector, actions, run: run2 }) {
   const controls2 = (0, import_react68.createElement)(
     "span",
     { className: "bt-connector-form-actions" },
-    (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(connector.pending.url) }, t("Open again")),
-    (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
-      cancelSignInEpoch(connector.id);
-      void run2(actions.connectorCancel(connector.id));
-    } }, t("Cancel"))
+    (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel")),
+    (0, import_react68.createElement)(SignInLink, { url: connector.pending.url, small: true })
   );
   return (0, import_react68.createElement)(
     "div",
@@ -82096,23 +82259,37 @@ function detailStatusText(connector) {
   if (connector.state === "off" && !(connector.auth?.allowlist && !connector.auth.client?.id)) return t("Not connected");
   return statusText2(connector);
 }
+function useCodeCopies(userCode) {
+  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => copiedNow(userCode));
+  (0, import_react68.useEffect)(() => {
+    if (!userCode) return void 0;
+    let done = false;
+    const unwatch2 = watchCopies(() => {
+      done = true;
+    });
+    void autoCopyCode(userCode).then((ok) => {
+      if (ok) done = true;
+    });
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return unwatch2;
+    const retry = (event) => {
+      if (event.target?.closest?.("button")) return;
+      if (!done) void autoCopyCode(userCode);
+    };
+    window.addEventListener("focus", retry);
+    window.addEventListener("pointerup", retry, true);
+    return () => {
+      unwatch2();
+      window.removeEventListener("focus", retry);
+      window.removeEventListener("pointerup", retry, true);
+    };
+  }, [userCode]);
+  return copies;
+}
 function DevicePanel({ connector, actions, run: run2, onUseToken }) {
   const { userCode, verificationUri, verificationUriComplete } = connector.pending;
   const openUrl = verificationUriComplete || verificationUri;
   const hostLabel = verificationUri.replace(/^https?:\/\//, "").split("?")[0];
-  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => codeCopies.get(userCode) ?? 0);
-  (0, import_react68.useEffect)(() => {
-    if (!userCode) return void 0;
-    void autoCopyCode(userCode);
-    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return void 0;
-    const onFocus = () => {
-      if ((codeCopies.get(userCode) ?? 0) === 0) void autoCopyCode(userCode);
-    };
-    window.addEventListener("focus", onFocus);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [userCode]);
+  const copies = useCodeCopies(userCode);
   return (0, import_react68.createElement)(
     "div",
     { className: "bt-connector-form bt-connector-device-panel" },
@@ -82139,18 +82316,9 @@ function DevicePanel({ connector, actions, run: run2, onUseToken }) {
       (0, import_react68.createElement)(
         "span",
         { className: "bt-connector-form-actions" },
-        (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => {
-          void copyCode(userCode);
-          openPage(openUrl);
-        } }, t("Open again")),
-        connector.auth?.token === true && onUseToken ? (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => {
-          cancelSignInEpoch(connector.id);
-          void run2(actions.connectorCancel(connector.id), onUseToken);
-        } }, t("Use a token instead")) : null,
-        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
-          cancelSignInEpoch(connector.id);
-          void run2(actions.connectorCancel(connector.id));
-        } }, t("Cancel"))
+        connector.auth?.token === true && onUseToken ? (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => void run2(actions.connectorCancel(connector.id), onUseToken) }, t("Use a token instead")) : null,
+        (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel")),
+        (0, import_react68.createElement)(SignInLink, { url: openUrl, code: userCode, small: true })
       )
     )
   );
@@ -82161,13 +82329,14 @@ function SignInPanel({ connector, actions, run: run2, onUseToken }) {
   if (kind === "device") return (0, import_react68.createElement)(DevicePanel, { connector, actions, run: run2, onUseToken });
   return null;
 }
-function ClientPanel({ connector, actions, run: run2 }) {
+function ClientPanel({ connector, actions, run: run2, onCancel = null, busy = false }) {
   const [clientId, setClientId] = (0, import_react68.useState)("");
   const [clientSecret, setClientSecret] = (0, import_react68.useState)("");
   const setup = connector.auth?.clientSetup;
   const app = setup?.appUrl?.replace(/^https?:\/\//, "");
   const uri = connector.redirectUri;
-  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => codeCopies.get(uri) ?? 0);
+  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => copiedNow(uri));
+  const submit = () => void run2(actions.connectorClient(connector.id, clientId.trim(), clientSecret.trim() || void 0));
   return (0, import_react68.createElement)(
     "div",
     { className: "bt-connector-form" },
@@ -82205,8 +82374,8 @@ function ClientPanel({ connector, actions, run: run2 }) {
       "div",
       { className: "bt-connector-form-row" },
       setup?.appUrl ? (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(setup.appUrl) }, t("Open app settings")) : (0, import_react68.createElement)("span", { className: "bt-connector-wait" }),
-      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel")),
-      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: clientId.trim() === "", onClick: () => void run2(actions.connectorClient(connector.id, clientId.trim(), clientSecret.trim() || void 0)) }, t("Continue"))
+      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onCancel ?? (() => void run2(actions.connectorCancel(connector.id))) }, t("Cancel")),
+      (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || clientId.trim() === "", onClick: submit }, t("Continue"))
     )
   );
 }
@@ -82214,7 +82383,7 @@ function AllowlistPanel({ connector, onUseLocal, readOnly = false }) {
   const allowlist = connector.auth?.allowlist;
   const localUrl = allowlist?.localUrl;
   const docsUrl = allowlist?.docsUrl;
-  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => localUrl ? codeCopies.get(localUrl) ?? 0 : 0);
+  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => copiedNow(localUrl));
   return (0, import_react68.createElement)(
     "div",
     { className: "bt-connector-form" },
@@ -82247,12 +82416,13 @@ function AllowlistPanel({ connector, onUseLocal, readOnly = false }) {
     ) : null
   );
 }
-function TokenPanel({ connector, actions, run: run2, onDone }) {
+function TokenPanel({ connector, actions, run: run2, onDone = null, busy = false }) {
   const [token, setToken] = (0, import_react68.useState)("");
   const isKey = connector.auth?.kind === "key";
   const connect = () => {
-    if (token.trim() === "") return;
-    void run2(isKey ? actions.connectorConnect(connector.id, { key: token.trim() }) : actions.connectorConnect(connector.id, { token: token.trim() }), () => {
+    if (busy || token.trim() === "") return;
+    void run2(isKey ? actions.connectorConnect(connector.id, { key: token.trim() }) : actions.connectorConnect(connector.id, { token: token.trim() }), (view) => {
+      if (view?.connectors?.find((entry) => entry.id === connector.id)?.state === "error") return;
       setToken("");
       onDone?.();
     });
@@ -82265,65 +82435,10 @@ function TokenPanel({ connector, actions, run: run2, onDone }) {
       "div",
       { className: "bt-connector-form-row" },
       connector.id === "github" ? (0, import_react68.createElement)("a", { className: "bt-connector-link", href: TOKEN_URL, target: "_blank", rel: "noopener noreferrer" }, t("Create a token on GitHub")) : connector.auth?.keyUrl ? (0, import_react68.createElement)("a", { className: "bt-connector-link", href: connector.auth.keyUrl, target: "_blank", rel: "noopener noreferrer" }, t("Get a key")) : (0, import_react68.createElement)("span", { className: "bt-connector-wait" }),
-      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onDone }, t("Cancel")),
-      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: token.trim() === "", onClick: connect }, t("Connect"))
+      onDone ? (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onDone }, t("Cancel")) : null,
+      (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || token.trim() === "", onClick: connect }, busy ? t("Connecting…") : t("Connect"))
     )
   );
-}
-var signInEpochs = /* @__PURE__ */ new Map();
-var epochOf = (id) => signInEpochs.get(id) ?? 0;
-var cancelSignInEpoch = (id) => {
-  signInEpochs.set(id, epochOf(id) + 1);
-};
-var openSignIn = (win, id, view, isActive = null) => {
-  if (isActive && !isActive()) {
-    win.close();
-    return;
-  }
-  const pending = view?.connectors?.find((entry) => entry.id === id)?.pending;
-  if (pending?.kind === "browser") return void win.go(pending.url);
-  if (pending?.kind === "device") {
-    const target = pending.verificationUriComplete || pending.verificationUri;
-    const epoch = epochOf(id);
-    return void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
-      if (epochOf(id) !== epoch || isActive && !isActive()) {
-        win.close();
-        return;
-      }
-      win.go(target);
-    });
-  }
-  win.close();
-};
-function useAutoOpenCliSignIn(connector, enabled = true) {
-  const sawInstall = (0, import_react68.useRef)(false);
-  const openedCode = (0, import_react68.useRef)("");
-  const phase = connector?.cli?.setup?.phase;
-  const pending = connector?.pending;
-  (0, import_react68.useEffect)(() => {
-    if (!enabled) return void 0;
-    let active2 = true;
-    if (phase === "downloading" || phase === "verifying") {
-      sawInstall.current = true;
-      return void 0;
-    }
-    if (sawInstall.current && pending?.kind === "device" && pending.userCode && openedCode.current !== pending.userCode) {
-      sawInstall.current = false;
-      openedCode.current = pending.userCode;
-      const target = pending.verificationUriComplete || pending.verificationUri;
-      const epoch = epochOf(connector.id);
-      void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
-        if (active2 && epochOf(connector.id) === epoch && target) openPage(target);
-      });
-      return () => {
-        active2 = false;
-      };
-    }
-    if (!pending && connector?.state !== "connecting") {
-      sawInstall.current = false;
-    }
-    return void 0;
-  }, [enabled, connector?.id, phase, pending?.kind, pending?.userCode, pending?.verificationUri, pending?.verificationUriComplete, connector?.state]);
 }
 var X_MODES = [["cli", "Grok CLI"], ["api", "X Platform API"]];
 var X_CONSOLE_URL = "https://console.x.com";
@@ -82338,7 +82453,7 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
   const [clientId, setClientId] = (0, import_react68.useState)(connector.clientId ?? "");
   const [clientSecret, setClientSecret] = (0, import_react68.useState)("");
   const [includeDms, setIncludeDms] = (0, import_react68.useState)(connector.includeDms === true);
-  const uriCopies = (0, import_react68.useSyncExternalStore)(watchCopies, () => codeCopies.get(redirectUri) ?? 0);
+  const uriCopies = (0, import_react68.useSyncExternalStore)(watchCopies, () => copiedNow(redirectUri));
   (0, import_react68.useEffect)(() => {
     setCommand(cli.command ?? "");
     if (cli.command) setShowPath(true);
@@ -82412,21 +82527,15 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
   };
   const connectOAuth = () => {
     if (busy || !oauthReady) return;
-    const win = reserveWindow();
     const payload = {
       mode: "oauth",
       clientId: clientId.trim(),
       includeDms,
       ...clientSecret.trim() !== "" ? { clientSecret: clientSecret.trim() } : {}
     };
-    void run2(
-      actions.connectorConnect(connector.id, payload),
-      (view) => {
-        setClientSecret("");
-        openSignIn(win, connector.id, view);
-      },
-      () => win.close()
-    );
+    void run2(actions.connectorConnect(connector.id, payload), () => {
+      setClientSecret("");
+    }, null, true);
   };
   return (0, import_react68.createElement)(
     "div",
@@ -82556,37 +82665,34 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
         "span",
         { className: "bt-x-links" },
         xMode === "api" ? (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(consoleUrl) }, t("Open X Developer Console")) : [
-          canInstallManaged ? (0, import_react68.createElement)("button", { key: "install", type: "button", className: "bt-connector-link", disabled: busy, onClick: () => void run2(actions.connectorConnect(connector.id, { mode: "cli", install: true })) }, t("Install Grok CLI")) : null,
+          canInstallManaged ? (0, import_react68.createElement)("button", { key: "install", type: "button", className: "bt-connector-link", disabled: busy, onClick: () => void run2(actions.connectorConnect(connector.id, { mode: "cli", install: true }), null, null, true) }, t("Install Grok CLI")) : null,
           !showPath ? (0, import_react68.createElement)("button", { key: "path", type: "button", className: "bt-connector-link", onClick: () => setShowPath(true) }, t("Custom CLI path")) : null
         ]
       ),
       xMode === "api" ? apiAuth === "oauth" ? (0, import_react68.createElement)("button", {
         type: "button",
-        className: "bt-soft bt-soft-sm",
+        className: "bt-send bt-soft-sm",
         disabled: busy || !oauthReady,
         onClick: connectOAuth
       }, busy ? t("Connecting…") : t("Sign in with X")) : (0, import_react68.createElement)("button", {
         type: "button",
-        className: "bt-soft bt-soft-sm",
+        className: "bt-send bt-soft-sm",
         disabled: busy || bearerToken.trim() === "",
         onClick: connectApi
       }, busy ? t("Connecting…") : t("Connect")) : (0, import_react68.createElement)("button", {
         type: "button",
-        className: "bt-soft bt-soft-sm",
+        className: "bt-send bt-soft-sm",
         disabled: busy,
         onClick: onCliConnect
       }, cliActionLabel)
     )
   );
 }
-function ConnectorRow({ connector, actions, readOnly = false, initialError = null, onUseLocal = null, detail = false }) {
+function ConnectorRow({ connector, actions, readOnly = false, onUseLocal = null, detail = false, onConnect = null }) {
   const [form, setForm] = (0, import_react68.useState)(null);
   const [busy, setBusy] = (0, import_react68.useState)(false);
-  const [error, setError] = (0, import_react68.useState)(initialError);
+  const [error, setError] = (0, import_react68.useState)(null);
   const [xMode, setXMode] = (0, import_react68.useState)(connector.mode === "api" || connector.mode === "oauth" ? "api" : "cli");
-  (0, import_react68.useEffect)(() => {
-    if (initialError) setError(initialError);
-  }, [initialError]);
   (0, import_react68.useEffect)(() => {
     if (connector.state === "ready") setError(null);
   }, [connector.state]);
@@ -82594,7 +82700,6 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     if (connector.mode === "api" || connector.mode === "oauth") setXMode("api");
     else if (connector.mode === "cli") setXMode("cli");
   }, [connector.mode]);
-  useAutoOpenCliSignIn(connector, connector.auth?.kind === "cli");
   const run2 = (task, after, failed) => {
     setBusy(true);
     setError(null);
@@ -82612,18 +82717,10 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
   const isDualSetup = connector.auth?.kind === "cli" && !readOnly && connector.state !== "ready" && !installingCli && !pending;
   const locked = busy || readOnly;
   const row = (0, import_react68.useRef)(null);
-  const liveRef = (0, import_react68.useRef)(true);
-  (0, import_react68.useEffect)(() => {
-    liveRef.current = true;
-    return () => {
-      liveRef.current = false;
-    };
-  }, []);
   useMorph(row, `${form}:${error !== null}:${connector.state}:${pending?.kind ?? ""}`);
   const signIn = () => {
     if (readOnly) return;
-    const win = reserveWindow();
-    void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}), (view) => openSignIn(win, connector.id, view, () => liveRef.current), () => win.close());
+    void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}));
   };
   const connect = () => {
     if (readOnly || allowlistBlocked) return void 0;
@@ -82637,15 +82734,20 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     if (!readOnly) onClick();
   } }, label);
   let actionsNode = null;
-  if (pending || form || connector.state === "needs-client") actionsNode = null;
+  if (onConnect && !allowlistBlocked && connector.state !== "ready") {
+    const waiting2 = pending || installingCli || connector.state === "connecting";
+    const neverConnected = connector.auth?.kind === "oauth" && !connector.custom && connector.readOnly === void 0;
+    actionsNode = [
+      waiting2 ? pending || installingCli ? (0, import_react68.createElement)("button", { key: "go", type: "button", className: "bt-send bt-soft-sm", disabled: locked, onClick: () => onConnect() }, t("Continue")) : null : (0, import_react68.createElement)("button", { key: "go", type: "button", className: "bt-send bt-soft-sm", disabled: locked, onClick: () => onConnect() }, connector.state === "needs-sign-in" ? t("Sign in again") : connector.state === "needs-client" ? t("Continue") : connector.state === "error" ? t("Try again") : t("Connect")),
+      // Nothing is saved for an app that has never been connected, so there is nothing to disconnect.
+      waiting2 && (pending || installingCli || neverConnected) || connector.state === "needs-client" && !connector.custom ? (0, import_react68.createElement)("button", { key: "end", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel")) : on2 || connector.custom ? (0, import_react68.createElement)("button", { key: "end", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => void run2(actions.connectorDisconnect(connector.id)) }, connector.custom ? t("Remove") : neverConnected ? t("Dismiss") : t("Disconnect")) : null
+    ];
+  } else if (pending || form || connector.state === "needs-client") actionsNode = null;
   else if (allowlistBlocked) actionsNode = connector.state === "needs-sign-in" ? button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
-  else if (installingCli) actionsNode = button(t("Cancel"), () => {
-    cancelSignInEpoch(connector.id);
-    void run2(actions.connectorCancel(connector.id));
-  });
+  else if (installingCli) actionsNode = button(t("Cancel"), () => void run2(actions.connectorCancel(connector.id)));
   else if (isDualSetup) actionsNode = on2 ? button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
   else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn, detail), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
-  else if (connector.state === "error") actionsNode = [button(t("Try again"), connector.auth?.kind === "cli" ? signIn : () => void run2(actions.connectorRetry(connector.id)), detail), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
+  else if (connector.state === "error") actionsNode = [button(t("Try again"), connector.auth?.kind === "cli" || connector.auth?.kind === "oauth" && signsInAgain(connector) ? signIn : () => void run2(actions.connectorRetry(connector.id)), detail), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
   else if (on2) actionsNode = button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)));
   else {
     actionsNode = [
@@ -82660,11 +82762,13 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     ];
   }
   const showReadOnly = connector.readOnly !== void 0 && on2 && connector.state === "ready";
-  const showCliPanel = connector.auth?.kind === "cli" && !installingCli && !pending && !readOnly && (connector.state !== "ready" || connector.mode !== "api" && connector.mode !== "oauth");
+  const inPlace = onConnect === null;
+  const showCliPanel = (inPlace || connector.state === "ready") && connector.auth?.kind === "cli" && !installingCli && !pending && !readOnly && (connector.state !== "ready" || connector.mode !== "api" && connector.mode !== "oauth");
   const showAllowlist = allowlistBlocked && !pending?.kind;
-  const showClient = !readOnly && connector.state === "needs-client" && !pending?.kind;
-  const showToken = !readOnly && form === "token";
-  const hasPanel = Boolean(pending?.kind || showCliPanel || showAllowlist || showClient || showToken);
+  const showClient = inPlace && !readOnly && connector.state === "needs-client" && !pending?.kind;
+  const showToken = inPlace && !readOnly && form === "token";
+  const showSignIn = inPlace && Boolean(pending?.kind);
+  const hasPanel = Boolean(showSignIn || showCliPanel || showAllowlist || showClient || showToken);
   if (detail) {
     return (0, import_react68.createElement)(
       "div",
@@ -82695,7 +82799,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       hasPanel ? (0, import_react68.createElement)(
         "div",
         { className: "bt-set-card bt-conn-panel-card" },
-        (0, import_react68.createElement)(SignInPanel, { connector, actions, run: run2, onUseToken: () => {
+        !showSignIn ? null : (0, import_react68.createElement)(SignInPanel, { connector, actions, run: run2, onUseToken: () => {
           if (!readOnly) setForm("token");
         } }),
         showCliPanel ? (0, import_react68.createElement)(CliPanel, { connector, actions, run: run2, onCliConnect: signIn, readOnly, busy, xMode, onModeChange: (next) => {
@@ -82703,8 +82807,8 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
           setError(null);
         } }) : null,
         showAllowlist ? (0, import_react68.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
-        showClient ? (0, import_react68.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
-        showToken ? (0, import_react68.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
+        showClient ? (0, import_react68.createElement)(ClientPanel, { connector, actions, run: run2, busy }) : null,
+        showToken ? (0, import_react68.createElement)(TokenPanel, { connector, actions, run: run2, busy, onDone: () => {
           setForm(null);
           setError(null);
         } }) : null
@@ -82749,8 +82853,8 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       setError(null);
     } }) : null,
     showAllowlist ? (0, import_react68.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
-    showClient ? (0, import_react68.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
-    showToken ? (0, import_react68.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
+    showClient ? (0, import_react68.createElement)(ClientPanel, { connector, actions, run: run2, busy }) : null,
+    showToken ? (0, import_react68.createElement)(TokenPanel, { connector, actions, run: run2, busy, onDone: () => {
       setForm(null);
       setError(null);
     } }) : null,
@@ -82843,10 +82947,29 @@ function MailPending({ pending }) {
         (0, import_react68.createElement)("span", { className: "bt-connector-name" }, pending.address ?? "Gmail"),
         (0, import_react68.createElement)("span", { className: "bt-connector-status" }, t("Finish signing in in your browser."))
       ),
+      (0, import_react68.createElement)("span", { className: "bt-connector-actions" }, (0, import_react68.createElement)(SignInLink, { url: pending.url, small: true }))
+    )
+  );
+}
+function MailFailure({ error, actions }) {
+  return (0, import_react68.createElement)(
+    "div",
+    { className: "bt-connector", "data-state": "error" },
+    (0, import_react68.createElement)(
+      "div",
+      { className: "bt-connector-head" },
+      (0, import_react68.createElement)("span", { className: "bt-connector-mark" }, (0, import_react68.createElement)(ConnectorMark, { connector: { id: "mail-gmail", name: "Google" } })),
+      (0, import_react68.createElement)(
+        "span",
+        { className: "bt-connector-text" },
+        (0, import_react68.createElement)("span", { className: "bt-connector-name" }, "Gmail"),
+        (0, import_react68.createElement)("span", { className: "bt-connector-status", role: "alert" }, hostText(error))
+      ),
       (0, import_react68.createElement)(
         "span",
         { className: "bt-connector-actions" },
-        (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(pending.url) }, t("Open again"))
+        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void Promise.resolve(actions.connectorCancel?.("mail", { read: true })).catch(() => {
+        }) }, t("Dismiss"))
       )
     )
   );
@@ -82905,7 +83028,7 @@ function mailDiagnostics(code, provider) {
     `Time: ${(/* @__PURE__ */ new Date()).toISOString()}`
   ].join("\n");
 }
-function MailForm({ mail, actions, onClose }) {
+function MailForm({ mail, actions, onClose, cancelable = true, onSigning = null }) {
   const [fields, setFields] = (0, import_react68.useState)({ address: "", password: "", provider: "", imapHost: "", smtpHost: "" });
   const [busy, setBusy] = (0, import_react68.useState)(false);
   const [error, setError] = (0, import_react68.useState)(null);
@@ -82935,18 +83058,14 @@ function MailForm({ mail, actions, onClose }) {
     });
   };
   const add = () => go(() => actions.mailAccountAdd({ address: fields.address.trim(), password: fields.password, provider: chosen, imapHost: fields.imapHost.trim(), smtpHost: fields.smtpHost.trim() }), onClose);
-  const signInWithGoogle = () => {
-    const win = reserveWindow();
-    go(() => actions.mailAccountAdd({ address: fields.address.trim(), google: true }).catch((failure) => {
-      win.close();
-      throw failure;
-    }), (view) => {
-      const url = view?.mail?.pending?.at(-1)?.url ?? view?.pending?.at(-1)?.url;
-      if (url) win.go(url);
-      else win.close();
-      onClose();
-    });
-  };
+  const signInWithGoogle = () => go(async () => {
+    onSigning?.(true);
+    try {
+      return await actions.mailAccountAdd({ address: fields.address.trim(), google: true });
+    } finally {
+      onSigning?.(false);
+    }
+  }, onClose);
   const input = (key, label, extra = {}) => (0, import_react68.createElement)("input", { className: "bt-input", "aria-label": label, placeholder: label, value: fields[key], autoComplete: "off", spellCheck: false, disabled: busy, onChange: (e) => set(key, e.target.value), ...extra });
   return (0, import_react68.createElement)(
     "div",
@@ -82987,8 +83106,8 @@ function MailForm({ mail, actions, onClose }) {
       { className: "bt-secret-row-actions" },
       google ? (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: signInWithGoogle }, t("Sign in with Google")) : null,
       (0, import_react68.createElement)("span", { className: "bt-set-hint" }),
-      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onClose }, t("Cancel")),
-      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || !fields.address.includes("@") || fields.password === "" || chosen === "other" && (fields.imapHost.trim() === "" || fields.smtpHost.trim() === ""), onClick: add }, busy ? t("Verifying…") : t("Add"))
+      cancelable ? (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onClose }, t("Cancel")) : null,
+      (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || !fields.address.includes("@") || fields.password === "" || chosen === "other" && (fields.imapHost.trim() === "" || fields.smtpHost.trim() === ""), onClick: add }, busy ? t("Verifying…") : t("Add"))
     )
   );
 }
@@ -83020,21 +83139,40 @@ function MailCatalogRow({ mail, actions, readOnly = false }) {
     !readOnly && open ? (0, import_react68.createElement)(MailForm, { mail, actions, onClose: () => setOpen(false) }) : null
   );
 }
-function AddMenu({ actions, run: run2, initialKind = null, initialName = "", initialUrl = "", onCancel = null, readOnly = false }) {
+function nameFromAddress(address) {
+  let host;
+  try {
+    host = new URL(address.trim()).hostname;
+  } catch {
+    return "";
+  }
+  if (!host.includes(".") || /^[\d.]+$/.test(host)) return host.replace(/^\[|\]$/g, "");
+  const parts = host.split(".").slice(0, -1).filter((part) => !/^(?:www|mcp|api|remote)$/.test(part));
+  const word = parts.at(-1) ?? host.split(".")[0];
+  return word.slice(0, 1).toUpperCase() + word.slice(1);
+}
+function AddMenu({ actions, run: run2, initialKind = null, initialName = "", initialUrl = "", onCancel = null, onAdded = null, titled = true, readOnly = false }) {
   const [kind, setKind] = (0, import_react68.useState)(initialKind);
   const [name, setName] = (0, import_react68.useState)(initialName);
   const [url, setUrl] = (0, import_react68.useState)(initialUrl);
-  const [oauth, setOauth] = (0, import_react68.useState)(false);
   const [command, setCommand] = (0, import_react68.useState)("");
   const [found, setFound] = (0, import_react68.useState)(null);
   const [picked, setPicked] = (0, import_react68.useState)([]);
+  const [busy, setBusy] = (0, import_react68.useState)(false);
   const row = (0, import_react68.useRef)(null);
+  const here = (0, import_react68.useRef)(true);
+  (0, import_react68.useEffect)(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
   useMorph(row, `${kind}:${found === null}`);
   const reset = () => {
+    if (!here.current) return;
     setKind(initialKind);
     setName("");
     setUrl("");
-    setOauth(false);
     setCommand("");
     setFound(null);
     setPicked([]);
@@ -83042,15 +83180,26 @@ function AddMenu({ actions, run: run2, initialKind = null, initialName = "", ini
   };
   const choose = (next) => {
     setKind(next);
-    if (next !== "url") setOauth(false);
     if (next === "import" && found === null) void Promise.resolve(actions.connectorImportScan()).then((list) => setFound(Array.isArray(list) ? list : list?.items ?? []), () => setFound([]));
   };
   const key = (item) => `${item.source}:${item.name}`;
-  const ready = name.trim() !== "" && (kind === "url" ? url.trim() !== "" : command.trim() !== "");
+  const suggested = kind === "url" ? nameFromAddress(url) : "";
+  const finalName = name.trim() || suggested;
+  const ready = finalName !== "" && (kind === "url" ? url.trim() !== "" : command.trim() !== "");
+  const add = () => {
+    if (readOnly || !ready || busy) return;
+    setBusy(true);
+    const task = kind === "url" ? actions.connectorAdd({ name: finalName, url: url.trim(), oauth: "auto" }) : actions.connectorAdd({ name: finalName, command: command.trim() });
+    void Promise.resolve(run2(task, (view) => {
+      if (!here.current) return;
+      onAdded?.(view);
+      reset();
+    })).finally(() => setBusy(false));
+  };
   return (0, import_react68.createElement)(
     "div",
     { ref: row, className: "bt-connector", "data-state": "off" },
-    (0, import_react68.createElement)(
+    !titled ? null : (0, import_react68.createElement)(
       "div",
       { className: "bt-connector-head" },
       (0, import_react68.createElement)("span", { className: "bt-connector-mark" }, (0, import_react68.createElement)(ConnectorMark, { connector: { id: "custom", name: "+" } })),
@@ -83085,23 +83234,264 @@ function AddMenu({ actions, run: run2, initialKind = null, initialName = "", ini
         ),
         (0, import_react68.createElement)(Switch, { label: item.name, disabled: readOnly, on: picked.some((p) => key(p) === key(item)), onChange: (on2) => setPicked((list) => on2 ? [...list, { source: item.source, name: item.name }] : list.filter((p) => key(p) !== key(item))) })
       ))) : [
-        (0, import_react68.createElement)("input", { key: "name", className: "bt-input", "aria-label": t("Name"), placeholder: t("Name"), value: name, disabled: readOnly, onChange: (e) => setName(e.target.value) }),
-        kind === "url" ? (0, import_react68.createElement)("input", { key: "url", className: "bt-input", "aria-label": t("Server address"), placeholder: "https://…", value: url, spellCheck: false, disabled: readOnly, onChange: (e) => setUrl(e.target.value) }) : (0, import_react68.createElement)("input", { key: "cmd", className: "bt-input", "aria-label": t("Command"), placeholder: t("Command, e.g. npx -y some-mcp"), value: command, spellCheck: false, disabled: readOnly, onChange: (e) => setCommand(e.target.value) }),
-        // A command has nowhere to send a browser sign-in; only an address offers it.
-        kind === "url" ? (0, import_react68.createElement)(SwitchRow, { key: "oauth", label: t("Sign in"), on: oauth, disabled: readOnly, onChange: setOauth }) : null
+        kind === "url" ? (0, import_react68.createElement)("input", { key: "url", className: "bt-input", "aria-label": t("Server address"), placeholder: "https://…", value: url, spellCheck: false, autoFocus: true, disabled: readOnly || busy, onChange: (e) => setUrl(e.target.value), onKeyDown: (e) => {
+          if (e.key === "Enter") add();
+        } }) : (0, import_react68.createElement)("input", { key: "cmd", className: "bt-input", "aria-label": t("Command"), placeholder: t("Command, e.g. npx -y some-mcp"), value: command, spellCheck: false, autoFocus: true, disabled: readOnly || busy, onChange: (e) => setCommand(e.target.value), onKeyDown: (e) => {
+          if (e.key === "Enter") add();
+        } }),
+        (0, import_react68.createElement)("input", { key: "name", className: "bt-input", "aria-label": t("Name"), placeholder: suggested || t("Name"), value: name, disabled: readOnly || busy, onChange: (e) => setName(e.target.value), onKeyDown: (e) => {
+          if (e.key === "Enter") add();
+        } })
       ],
       (0, import_react68.createElement)(
         "div",
         { className: "bt-secret-row-actions" },
-        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: reset }, t("Cancel")),
-        kind === "import" ? (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || picked.length === 0, onClick: () => {
+        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: reset }, t("Cancel")),
+        kind === "import" ? (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: readOnly || picked.length === 0, onClick: () => {
           if (!readOnly) void run2(actions.connectorImport(picked), reset);
-        } }, t("Import {count}", { count: picked.length })) : (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || !ready, onClick: () => {
-          if (!readOnly) void run2(kind === "url" ? actions.connectorAdd({ name: name.trim(), url: url.trim(), ...oauth ? { oauth: true } : {} }) : actions.connectorAdd({ name: name.trim(), command: command.trim() }), reset);
-        } }, t("Add"))
+        } }, t("Import {count}", { count: picked.length })) : (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: readOnly || !ready || busy, onClick: add }, busy ? t("Connecting…") : t("Add"))
       )
     )
   );
+}
+function mailboxOf(mail) {
+  const accounts = mail?.accounts ?? [];
+  const pending = mail?.pending ?? [];
+  return {
+    id: "mail",
+    name: t("Mailbox"),
+    category: "work",
+    about: t("QQ, 163, 126, Gmail, iCloud, and other IMAP mail"),
+    state: accounts.length > 0 ? "ready" : pending.length > 0 || mail?.finishing ? "connecting" : "off",
+    ...accounts.length === 0 && mail?.error ? { error: mail.error } : {},
+    account: accounts.length === 1 ? accounts[0].address : accounts.length > 1 ? t("{count} accounts", { count: accounts.length }) : null,
+    ...accounts.length === 0 && pending.length > 0 ? { pending: { kind: "browser", url: pending.at(-1).url } } : {}
+  };
+}
+var connectAppsOf = (roster) => [mailboxOf(roster?.connectors?.mail), ...(roster?.connectors?.connectors ?? []).filter((entry) => entry.id !== "mail")];
+var signsInAgain = (app) => app.readOnly === void 0 || app.signInFailed === true;
+var isAllowlisted = (app) => Boolean(app.auth?.allowlist && !app.auth.client?.id);
+function formOf(app) {
+  const auth = app.auth ?? {};
+  if (app.id === "mail") return "mail";
+  if (isAllowlisted(app)) return "allowlist";
+  if (auth.kind === "key" || auth.kind === "oauth" && auth.token && !auth.client?.id) return "token";
+  if (auth.kind === "cli") return "cli";
+  return null;
+}
+var DONE_MS = 1400;
+var visitedPage = null;
+function useConnect({ apps, mail = null, actions, readOnly = false, onUseLocal = null, rows: rows2 = false }) {
+  const [flow, setFlow] = (0, import_react68.useState)(null);
+  const seq = (0, import_react68.useRef)(0);
+  const live2 = (0, import_react68.useRef)(null);
+  const setLive = (next) => {
+    live2.current = next;
+    setFlow(next);
+  };
+  (0, import_react68.useEffect)(() => () => {
+    live2.current = null;
+  }, []);
+  const patch = (key, next) => {
+    if (key !== void 0 && live2.current?.key === key) setLive({ ...live2.current, ...next });
+  };
+  const run2 = (task, after, failed, signing = false) => {
+    const key = live2.current?.key;
+    patch(key, { busy: true, error: null, signing });
+    return Promise.resolve(task).then((value) => {
+      if (live2.current?.key === key && live2.current.quiet) setLive(null);
+      after?.(value);
+    }, (failure) => {
+      failed?.(failure);
+      patch(key, { quiet: false, error: failure?.message ?? String(failure) });
+    }).finally(() => patch(key, { busy: false, retrying: false, signing: false }));
+  };
+  const signIn = (app2, payload = {}) => void run2(actions.connectorConnect(app2.id, payload), null, null, true);
+  const go = (app2) => {
+    const auth = app2.auth ?? {};
+    if (auth.kind === "cli") return signIn(app2, { mode: "cli" });
+    if (auth.kind === "oauth" && (app2.state !== "error" || signsInAgain(app2))) return signIn(app2);
+    if (app2.state === "error") return void run2(actions.connectorRetry(app2.id));
+    return void run2(actions.connectorConnect(app2.id, {}));
+  };
+  const start = (app2) => {
+    if (readOnly) return;
+    seq.current += 1;
+    const form = formOf(app2);
+    const quiet2 = rows2 && !app2.pending && form === null && !["oauth", "cli"].includes(app2.auth?.kind) && app2.state === "off";
+    const saved = form === "token" && app2.state === "error" && (app2.auth.kind === "key" || app2.readOnly !== void 0);
+    setLive({ id: app2.id, key: seq.current, form, quiet: quiet2, retrying: saved, busy: false, error: null });
+    if (app2.pending || app2.state === "needs-client" || form !== null && !saved || app2.cli?.setup) return;
+    go(app2);
+  };
+  const close = (cancel = false) => {
+    const current2 = live2.current;
+    if (current2 === null) return;
+    const app2 = apps.find((entry) => entry.id === current2.id);
+    const read = app2?.id === "mail" && Boolean(app2.error) && !app2.pending;
+    if (cancel || read || current2.busy && (current2.form === null || current2.signing) && !app2?.pending && app2?.state !== "ready") {
+      const which = app2?.id !== "mail" ? [] : read && !cancel && !current2.busy ? [{ read: true }] : app2.pending ? [{ url: app2.pending.url }] : [];
+      void Promise.resolve(actions.connectorCancel?.(current2.id, ...which)).catch(() => {
+      });
+    }
+    setLive(null);
+  };
+  const app = flow === null ? null : apps.find((entry) => entry.id === flow.id) ?? null;
+  const dialog = (0, import_react68.createElement)(ConnectDialog, {
+    key: "connect",
+    flow: flow !== null && !flow.quiet && app !== null ? flow : null,
+    app,
+    mail,
+    actions,
+    run: run2,
+    onStart: () => app && go(app),
+    onForm: (key, form) => patch(key, { form, error: null }),
+    // The mail form sends its own request; closing the dialog has to end that one too.
+    onSigning: (key, on2) => patch(key, { busy: on2, signing: on2 }),
+    onClose: () => close(),
+    onCancel: () => close(true),
+    onUseLocal: onUseLocal ? (local) => {
+      setLive(null);
+      onUseLocal(local);
+    } : null
+  });
+  return { start, dialog, open: flow !== null, busyId: flow?.busy ? flow.id : null };
+}
+function ConnectDialog({ flow, app, mail, actions, run: run2, onStart, onForm, onSigning, onClose, onCancel, onUseLocal }) {
+  const current2 = (0, import_react68.useMemo)(() => flow === null ? null : { flow, app }, [flow, app]);
+  const [shown, leaving] = useLinger(current2, 160);
+  return shown ? (0, import_react68.createElement)(ConnectSteps, { key: shown.flow.key, ...shown, leaving, mail, actions, run: run2, onStart, onForm, onSigning, onClose, onCancel, onUseLocal }) : null;
+}
+function connectStep(app, flow) {
+  if (app.state === "ready") return "done";
+  if (app.pending?.kind === "browser" || app.pending?.kind === "device") return app.pending.kind;
+  if (app.state === "needs-client") return "client";
+  const sending = flow.busy && !flow.retrying && !app.cli?.setup;
+  if (flow.form !== null && (sending || app.state !== "connecting" && !flow.retrying)) return flow.form;
+  if (flow.busy || app.state === "connecting") return "busy";
+  return "stopped";
+}
+function ConnectSteps({ flow, app, leaving, mail, actions, run: run2, onStart, onForm, onSigning, onClose, onCancel, onUseLocal }) {
+  const [xMode, setXMode] = (0, import_react68.useState)(app.mode === "api" || app.mode === "oauth" || app.pending?.kind === "browser" ? "api" : "cli");
+  const [pasting, setPasting] = (0, import_react68.useState)(false);
+  const [left, setLeft] = (0, import_react68.useState)(visitedPage);
+  const body = (0, import_react68.useRef)(null);
+  const step = connectStep(app, flow);
+  const error = flow.error ?? (["stopped", "token", "cli", "mail"].includes(step) ? app.error ?? null : null);
+  useMorph(body, `${step}:${left}:${pasting}:${xMode}:${error !== null}`);
+  (0, import_react68.useEffect)(() => {
+    if (step !== "done" || leaving) return void 0;
+    const timer3 = setTimeout(onClose, DONE_MS);
+    return () => clearTimeout(timer3);
+  }, [step, leaving]);
+  const quiet2 = (label, onClick) => (0, import_react68.createElement)("button", { type: "button", className: "bt-cx-link", onClick }, label);
+  const page = app.pending?.url ?? app.pending?.userCode;
+  const away = (step === "browser" || step === "device") && left === page;
+  const leave = () => {
+    visitedPage = page;
+    setLeft(page);
+  };
+  const waiting2 = step === "busy" || away;
+  const line = {
+    done: app.account ?? null,
+    busy: cliSetupText(app.cli?.setup) ?? t("Connecting…"),
+    browser: away ? t("Finish signing in in your browser.") : null,
+    stopped: error === null && app.about ? t(app.about) : null,
+    token: app.about ? t(app.about) : null
+  }[step] ?? null;
+  const usesToken = app.auth?.kind === "oauth" && app.auth.token === true;
+  let content = null;
+  if (step === "browser") {
+    const own = app.id !== "mail";
+    content = [
+      pasting ? (0, import_react68.createElement)(PasteAddress, { key: "paste", app, actions, run: run2 }) : null,
+      (0, import_react68.createElement)(SignInLink, { key: "go", url: app.pending.url, onLeave: leave }),
+      (0, import_react68.createElement)(
+        "div",
+        { key: "links", className: "bt-cx-links" },
+        pasting || !own || !away ? null : quiet2(t("Did not come back here?"), () => setPasting(true)),
+        quiet2(t("Cancel"), onCancel)
+      )
+    ];
+  } else if (step === "device") {
+    content = (0, import_react68.createElement)(DeviceCode, { app, onLeave: leave, links: [
+      usesToken ? quiet2(t("Use a token instead"), () => void run2(actions.connectorCancel(app.id), () => onForm(flow.key, "token"))) : null,
+      quiet2(t("Cancel"), onCancel)
+    ] });
+  } else if (step === "stopped") {
+    content = [
+      (0, import_react68.createElement)("button", { key: "main", type: "button", className: "bt-send bt-cx-wide", onClick: onStart }, error === null ? t("Connect") : t("Try again")),
+      usesToken ? (0, import_react68.createElement)("div", { key: "links", className: "bt-cx-links" }, quiet2(t("Use a token instead"), () => onForm(flow.key, "token"))) : null
+    ];
+  } else if (step === "busy" && app.cli?.setup) {
+    content = (0, import_react68.createElement)("div", { className: "bt-cx-links" }, quiet2(t("Cancel"), onCancel));
+  } else if (step === "client") content = (0, import_react68.createElement)(ClientPanel, { connector: app, actions, run: run2, onCancel, busy: flow.busy });
+  else if (step === "token") content = (0, import_react68.createElement)(TokenPanel, { connector: app, actions, run: run2, busy: flow.busy });
+  else if (step === "allowlist") content = (0, import_react68.createElement)(AllowlistPanel, { connector: app, onUseLocal });
+  else if (step === "mail") content = (0, import_react68.createElement)(MailForm, { mail, actions, cancelable: false, onClose: () => {
+  }, onSigning: (on2) => onSigning(flow.key, on2) });
+  else if (step === "cli") content = (0, import_react68.createElement)(CliPanel, { connector: app, actions, run: run2, onCliConnect: onStart, readOnly: false, busy: flow.busy, xMode, onModeChange: setXMode });
+  return (0, import_react68.createElement)(
+    Dialog,
+    {
+      portal: true,
+      leaving,
+      label: t("Connect {name}", { name: app.name }),
+      size: "sm",
+      className: "bt-cx",
+      escapePriority: ESCAPE_PRIORITY.MODAL_CHILD,
+      onClose
+    },
+    (0, import_react68.createElement)("button", { type: "button", className: "bt-icon-btn bt-cx-close", "aria-label": t("Close"), onClick: onClose }, (0, import_react68.createElement)(CloseIcon)),
+    (0, import_react68.createElement)(
+      "div",
+      { ref: body, className: "bt-cx-body", "data-step": step },
+      (0, import_react68.createElement)(
+        "span",
+        { className: "bt-cx-icon" },
+        (0, import_react68.createElement)(ConnectorMark, { connector: app }),
+        step === "done" ? (0, import_react68.createElement)("span", { className: "bt-cx-badge bt-cx-badge-done" }, (0, import_react68.createElement)(CheckIcon)) : waiting2 ? (0, import_react68.createElement)("span", { className: "bt-cx-badge" }, (0, import_react68.createElement)("span", { className: "bt-spin bt-cx-spin" }, (0, import_react68.createElement)(SpinnerIcon))) : null
+      ),
+      (0, import_react68.createElement)(
+        "div",
+        { className: "bt-cx-head", role: "status" },
+        (0, import_react68.createElement)("h2", null, step === "done" ? t("{name} is connected", { name: app.name }) : t("Connect {name}", { name: app.name })),
+        line ? (0, import_react68.createElement)("p", null, line) : null
+      ),
+      error !== null ? (0, import_react68.createElement)("div", { className: "bt-cx-error", role: "alert" }, hostText(error)) : null,
+      content ? (0, import_react68.createElement)("div", { className: "bt-cx-content" }, content) : null
+    )
+  );
+}
+function PasteAddress({ app, actions, run: run2 }) {
+  const [input, setInput] = (0, import_react68.useState)("");
+  const finish = () => {
+    if (input.trim() !== "") void run2(actions.connectorSignInCode(app.id, input.trim()));
+  };
+  return (0, import_react68.createElement)(
+    "div",
+    { className: "bt-cx-paste" },
+    (0, import_react68.createElement)("input", { className: "bt-input", "aria-label": t("Paste the address you land on"), placeholder: t("Paste the address you land on"), value: input, spellCheck: false, autoComplete: "off", autoFocus: true, onChange: (e) => setInput(e.target.value), onKeyDown: (e) => {
+      if (e.key === "Enter") finish();
+    } }),
+    (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: input.trim() === "", onClick: finish }, t("Finish sign-in"))
+  );
+}
+function DeviceCode({ app, links, onLeave }) {
+  const { userCode, verificationUri, verificationUriComplete } = app.pending;
+  const host = verificationUri.replace(/^https?:\/\//, "").split("?")[0];
+  const copies = useCodeCopies(userCode);
+  return [
+    (0, import_react68.createElement)(
+      "button",
+      { key: "code", type: "button", className: "bt-cx-code", "aria-label": t("Copy"), onClick: () => void copyCode(userCode) },
+      (0, import_react68.createElement)("code", { className: "bt-connector-code" }, userCode),
+      (0, import_react68.createElement)("span", { className: "bt-cx-copied", role: "status" }, copies > 0 ? (0, import_react68.createElement)("span", { key: copies, className: "bt-connector-copied-text" }, (0, import_react68.createElement)(CheckIcon), t("Copied to clipboard")) : t("Copy"))
+    ),
+    (0, import_react68.createElement)("p", { key: "hint", className: "bt-cx-hint" }, t("Paste the code on {host} and authorize.", { host })),
+    (0, import_react68.createElement)(SignInLink, { key: "go", url: verificationUriComplete || verificationUri, code: userCode, onLeave }),
+    (0, import_react68.createElement)("div", { key: "links", className: "bt-cx-links" }, links)
+  ];
 }
 var MailIcon = () => (0, import_react68.createElement)(
   "svg",
@@ -83109,7 +83499,7 @@ var MailIcon = () => (0, import_react68.createElement)(
   (0, import_react68.createElement)("rect", { x: 2.5, y: 4.5, width: 15, height: 11, rx: 2 }),
   (0, import_react68.createElement)("path", { d: "M3 5.5l7 5 7-5" })
 );
-function ConnectorCard({ sessionId, bot, request: request2, actions, inline = false }) {
+function ConnectorCard({ sessionId, bot, request: request2, actions, onConnect = null, inline = false }) {
   const name = request2.name ?? request2.connectorId;
   const hold = useDockHold(sessionId, "connector", request2.id, actions, inline);
   const { busy, error, run: run2 } = useCardAction(() => {
@@ -83119,7 +83509,8 @@ function ConnectorCard({ sessionId, bot, request: request2, actions, inline = fa
   const connect = () => {
     if (busy) return;
     hold();
-    actions.openConnectors?.();
+    if (onConnect) onConnect();
+    else actions.openConnectors?.();
   };
   const dismiss = () => {
     void run2();
@@ -83152,15 +83543,29 @@ function SettledConnector({ bot, request: request2 }) {
     badge: (0, import_react68.createElement)("span", { className: "bt-q-badge" }, connected ? t("Connected") : t("Canceled"))
   });
 }
+function ConnectorRequest({ sessionId, bot, request: request2, roster, actions, inline = false, hidden = false, onOpen = null }) {
+  const mail = roster?.connectors?.mail ?? null;
+  const apps = connectAppsOf(roster);
+  const { start, dialog, open } = useConnect({ apps, mail, actions, readOnly: Boolean(roster?.readOnly) });
+  const app = apps.find((entry) => entry.id === request2.connectorId);
+  (0, import_react68.useEffect)(() => {
+    onOpen?.(open);
+  }, [open]);
+  (0, import_react68.useEffect)(() => () => {
+    onOpen?.(false);
+  }, []);
+  const card = hidden ? (0, import_react68.createElement)(CellEmpty) : (0, import_react68.createElement)("div", { className: "bt-q-inline" }, request2.status === "pending" ? (0, import_react68.createElement)(ConnectorCard, { sessionId, bot, request: request2, actions, inline, onConnect: app ? () => start(app) : null }) : (0, import_react68.createElement)(SettledConnector, { bot, request: request2 }));
+  return [(0, import_react68.createElement)(import_react68.Fragment, { key: "card" }, card), dialog];
+}
 var humanSize = (bytes) => bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`;
 var NONE2 = {};
 function ConnectorToolCell({ sessionId, callId, modelCallId, callSeq, callTime, done, content, roster, actions, heldCards = NONE2 }) {
   const bot = roster.byId[sessionId];
   if (!bot) return (0, import_react68.createElement)(CellEmpty);
   const request2 = requestOfCall(roster.connectorRequests?.[bot.id], sessionId, { callId, modelCallId, callSeq, callTime });
-  if (request2?.status === "pending" && heldCards[heldCardKey("connector", request2.id)] > 0) return (0, import_react68.createElement)(CellEmpty);
   if (request2) {
-    return request2.status === "pending" ? (0, import_react68.createElement)("div", { className: "bt-q-inline" }, (0, import_react68.createElement)(ConnectorCard, { sessionId, bot, request: request2, actions, inline: true })) : (0, import_react68.createElement)("div", { className: "bt-q-inline" }, (0, import_react68.createElement)(SettledConnector, { bot, request: request2 }));
+    const hidden = request2.status === "pending" && heldCards[heldCardKey("connector", request2.id)] > 0;
+    return (0, import_react68.createElement)(ConnectorRequest, { key: request2.id, sessionId, bot, request: request2, roster, actions, hidden, inline: true });
   }
   if (done && /already connected/.test(contentText(content))) return (0, import_react68.createElement)(CellEmpty);
   return (0, import_react68.createElement)(CellEmpty);
@@ -83170,16 +83575,24 @@ function ConnectorTail({ ctx }) {
   const roster = use.roster((value) => value);
   const shown = use.cards((state) => state[sessionId]) ?? NONE2;
   const held = use.heldCards((state) => state[sessionId]) ?? NONE2;
+  const [openId, setOpenId] = (0, import_react68.useState)(null);
+  const [keptId] = useLinger(openId, 200);
   const bot = roster.byId?.[sessionId];
   if (!bot || currentPart(bot) !== sessionId) return null;
   const drawn = (entry) => shown[entry.id] > 0 && !(held[heldCardKey("connector", entry.id)] > 0);
-  const waiting2 = (roster.connectorRequests?.[bot.id] ?? []).filter((entry) => entry.status === "pending" && !drawn(entry));
-  if (waiting2.length === 0) return null;
-  return waiting2.map((request2) => (0, import_react68.createElement)(
-    "div",
-    { key: request2.id, className: "bt-q-inline" },
-    (0, import_react68.createElement)(ConnectorCard, { sessionId, bot, request: request2, actions })
-  ));
+  const waiting2 = (entry) => entry.status === "pending" && !drawn(entry);
+  const requests = (roster.connectorRequests?.[bot.id] ?? []).filter((entry) => waiting2(entry) || entry.id === keptId);
+  if (requests.length === 0) return null;
+  return requests.map((request2) => (0, import_react68.createElement)(ConnectorRequest, {
+    key: request2.id,
+    sessionId,
+    bot,
+    request: request2,
+    roster,
+    actions,
+    hidden: !waiting2(request2),
+    onOpen: (open) => setOpenId((id) => open ? request2.id : id === request2.id ? null : id)
+  }));
 }
 var RULE_LABELS = {
   "allow-recipient": "Allow recipient",
@@ -83379,6 +83792,42 @@ var CONNECTOR_CSS = `
 .bt-connector-code-btn:hover .bt-connector-code{background:var(--bt-active)}
 .bt-connector-code-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-connector-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:15px;line-height:20px;font-weight:600;letter-spacing:.14em;padding:5px 12px;border-radius:8px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2);color:var(--bt-ink);transition:background-color .12s ease}
+.bt-cx{width:min(400px,100%)}
+.bt-cx:focus-visible{outline:none}
+.bt-cx-close{position:absolute;top:12px;right:12px;z-index:1}
+.bt-cx-body{display:flex;flex-direction:column;align-items:center;gap:16px;padding:32px 24px 24px;min-height:0;overflow-y:auto;box-sizing:border-box}
+.bt-cx-icon{--bt-mark-ink:var(--bt-ink);position:relative;flex:none;width:56px;height:56px;border-radius:16px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2),var(--bt-card-shadow)}
+.bt-cx-icon>svg,.bt-cx-icon>.bt-connector-mono{width:30px;height:30px}
+.bt-cx-icon>.bt-connector-mono{border-radius:8px;font-size:16px}
+.bt-cx-badge{position:absolute;right:-6px;bottom:-6px;width:22px;height:22px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-main);color:var(--bt-ink-2);box-shadow:0 0 0 .5px var(--bt-line-2)}
+.bt-cx-badge svg{width:14px;height:14px}
+.bt-cx-badge-done{background:var(--bt-green);color:var(--bt-main);box-shadow:0 0 0 2px var(--bt-main);animation:bt-cx-pop ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+@keyframes bt-cx-pop{0%{scale:.4;opacity:0}}
+.bt-cx-spin{display:inline-flex;animation:bt-mem-spin .9s linear infinite}
+.bt-cx-head{display:flex;flex-direction:column;gap:4px;max-width:100%;text-align:center}
+.bt-cx-head h2{margin:0;font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink)}
+.bt-cx-head p,.bt-cx-hint{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);text-align:center;text-wrap:pretty;overflow-wrap:anywhere}
+.bt-cx-error{align-self:stretch;padding:10px 12px;border-radius:10px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:12px;line-height:17px;overflow-wrap:anywhere}
+.bt-cx-content{align-self:stretch;display:flex;flex-direction:column;gap:12px;min-width:0}
+.bt-cx-content .bt-connector-form{padding-left:0;gap:12px;animation:none}
+.bt-cx-content .bt-seg{width:100%;align-self:stretch}
+.bt-cx-content .bt-x-body{height:auto;min-height:0}
+.bt-cx .bt-send,.bt-cx .bt-soft{font-family:inherit}
+.bt-cx-wide{width:100%;height:36px;font-size:13px;font-weight:500}
+.bt-cx-go{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.bt-cx-go>button{height:36px;padding:0 8px;font-size:13px;font-weight:500}
+.bt-cx-link-copied{display:inline-flex;align-items:center;gap:4px;animation:bt-veil-in .2s ease-out}
+.bt-cx-link-copied svg{flex:none;width:13px;height:13px;color:var(--bt-green)}
+.bt-cx-links{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 8px}
+.bt-cx-link{min-height:28px;padding:0 8px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-cx-link:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-cx-code{display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 12px 10px;border:0;border-radius:12px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:background-color .12s ease}
+.bt-cx-code:hover{background:var(--bt-active)}
+.bt-cx-code .bt-connector-code{padding:0;background:none;box-shadow:none;font-size:22px;line-height:28px}
+.bt-cx-copied{min-height:16px}
+.bt-cx-paste{display:flex;align-items:center;gap:8px}
+.bt-cx-paste .bt-input{flex:1;min-width:0}
+@media (prefers-reduced-motion:reduce){.bt-cx-badge-done{animation:none}}
 .bt-connector-bot .bt-set-copy{min-width:0}
 .bt-x-form{gap:10px}
 .bt-x-seg{align-self:flex-start}
@@ -93157,7 +93606,7 @@ var SECTION_TOURS = {
     }
   ],
   connectors: [
-    { target: "conn-grid", title: "Connectors", cue: 'Click "Connect" on any card to sign in or paste credentials.' },
+    { target: "conn-grid", title: "Connectors", cue: "Click + on any app to sign in or paste credentials." },
     { target: "conn-custom", title: "Custom", cue: 'Click "+ Custom" to add your own MCP server.' }
   ],
   im: [
@@ -97660,86 +98109,33 @@ function AppIcon({ app, size = 36 }) {
   return (0, import_react92.createElement)("span", { className: "bt-app-icon", style: { width: size, height: size } }, (0, import_react92.createElement)(ConnectorMark, { connector: app }));
 }
 function tileStatus(app) {
-  if (app.state === "ready") return app.account ?? null;
   if (app.state === "connecting") {
     if (app.pending) return t("Waiting for sign-in…");
     return cliSetupText(app.cli?.setup) ?? t("Connecting…");
   }
   if ((app.state === "off" || app.state === "needs-sign-in") && app.auth?.allowlist && !app.auth.client?.id) return t("Remote MCP unavailable");
-  if (app.state === "needs-sign-in") return t("Sign in again");
   if (app.state === "needs-client") return t("This service needs an app client ID");
-  if (app.state === "error") return t("Could not connect: {error}", { error: hostText(app.error ?? "") });
-  return null;
+  if (app.state === "error" || app.state === "off" && app.error) return hostText(app.error || "Could not connect");
+  if (app.state === "ready" && app.account) return app.account;
+  return app.about ? t(app.about) : null;
 }
-function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false }) {
-  const [busy, setBusy] = (0, import_react92.useState)(false);
-  const [error, setError] = (0, import_react92.useState)(null);
+function AppTile({ app, connect, busy = false, onOpen, readOnly = false }) {
   const fresh = useJustConnected(app.state);
-  const liveRef = (0, import_react92.useRef)(true);
-  (0, import_react92.useEffect)(() => {
-    liveRef.current = true;
-    return () => {
-      liveRef.current = false;
-    };
-  }, []);
-  useAutoOpenCliSignIn(app, app.auth?.kind === "cli" && showsSignIn);
-  const run2 = (task, after, failed) => {
-    setBusy(true);
-    setError(null);
-    return Promise.resolve(task).then((value) => after?.(value), (failure) => {
-      failed?.(failure);
-      setError(failure?.message ?? String(failure));
-    }).finally(() => setBusy(false));
-  };
-  const connect = () => {
-    if (readOnly) return void 0;
-    const auth = app.auth ?? {};
-    if (app.id === "mail" || auth.kind === "key" || auth.kind === "oauth" && auth.allowlist && !auth.client?.id || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
-    if (auth.kind === "cli") {
-      if (app.state === "off" || app.mode === "api" || app.mode === "oauth") return onOpen();
-      onSignIn();
-      const win = reserveWindow();
-      return void run2(actions.connectorConnect(app.id, { mode: "cli" }), (view) => openSignIn(win, app.id, view, () => liveRef.current), (failure) => {
-        win.close();
-        onOpen(failure?.message ?? String(failure));
-      });
-    }
-    if (auth.kind === "oauth") {
-      onSignIn();
-      const win = reserveWindow();
-      return void run2(actions.connectorConnect(app.id, {}), (view) => openSignIn(win, app.id, view, () => liveRef.current), () => win.close());
-    }
-    return void run2(actions.connectorConnect(app.id, {}));
-  };
   const ready = app.state === "ready";
-  const off = app.state === "off";
-  const allowlistBlocked = (off || app.state === "needs-sign-in") && Boolean(app.auth?.allowlist && !app.auth.client?.id);
-  const installingCli = app.state === "connecting" && Boolean(app.cli?.setup) && !app.pending;
-  const status = error ? hostText(error) : tileStatus(app);
-  const canRetry = app.state === "error";
-  const canCliSignIn = app.state === "needs-sign-in" && app.auth?.kind === "cli";
-  const label = busy ? t("Connecting…") : ready ? t("Connected") : allowlistBlocked ? t("Open") : off ? t("Connect") : installingCli ? t("Cancel") : canRetry ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");
-  const actionDisabled = busy || readOnly && (off && !allowlistBlocked || canRetry || canCliSignIn || installingCli);
-  const press = () => {
-    if (actionDisabled) return void 0;
-    if (allowlistBlocked) return onOpen();
-    if (off || canCliSignIn) return connect();
-    if (installingCli) {
-      cancelSignInEpoch(app.id);
-      return void run2(actions.connectorCancel(app.id));
-    }
-    if (canRetry) {
-      if (app.auth?.kind === "cli") return connect();
-      return void run2(actions.connectorRetry(app.id), void 0, (failure) => onOpen(failure?.message ?? String(failure)));
-    }
-    return onOpen();
-  };
-  const signIn = showsSignIn ? app.pending?.kind : void 0;
-  const tile = (0, import_react92.useRef)(null);
-  useMorph(tile, signIn ?? "");
+  const blocked = (app.state === "off" || app.state === "needs-sign-in") && Boolean(app.auth?.allowlist && !app.auth.client?.id);
+  const working = busy || app.state === "connecting";
+  const label = { error: t("Try again"), "needs-sign-in": t("Sign in again"), "needs-client": t("Continue") }[app.state];
+  const status = tileStatus(app);
+  let end;
+  if (ready) end = (0, import_react92.createElement)("span", { className: "bt-app-done", role: "img", "aria-label": t("Connected") }, (0, import_react92.createElement)(CheckIcon));
+  else if (blocked) end = (0, import_react92.createElement)("button", { type: "button", className: "bt-app-btn", onClick: () => onOpen() }, t("Open"));
+  else if (working) {
+    end = app.pending || app.cli?.setup ? (0, import_react92.createElement)("button", { type: "button", className: "bt-app-btn", disabled: readOnly, onClick: () => connect(app) }, t("Continue")) : (0, import_react92.createElement)("span", { className: "bt-app-wait" }, (0, import_react92.createElement)("span", { className: "bt-spin bt-app-spin" }, (0, import_react92.createElement)(SpinnerIcon)));
+  } else if (label) end = (0, import_react92.createElement)("button", { type: "button", className: "bt-app-btn", disabled: readOnly, onClick: () => connect(app) }, label);
+  else end = (0, import_react92.createElement)("button", { type: "button", className: "bt-app-add", "aria-label": t("Connect {name}", { name: app.name }), title: t("Connect"), disabled: readOnly, onClick: () => connect(app) }, (0, import_react92.createElement)(PlusIcon));
   return (0, import_react92.createElement)(
     "div",
-    { ref: tile, className: "bt-app", "data-state": app.state, "data-fresh": fresh ? "" : void 0, "data-error": error ? "" : void 0, "data-signing": signIn ? "" : void 0 },
+    { className: "bt-app", "data-state": app.state, "data-fresh": fresh ? "" : void 0 },
     (0, import_react92.createElement)(
       "button",
       { type: "button", className: "bt-app-main", onClick: () => onOpen() },
@@ -97747,34 +98143,24 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
       (0, import_react92.createElement)(
         "span",
         { className: "bt-app-text" },
-        (0, import_react92.createElement)("span", { className: "bt-app-name" }, app.name, app.custom ? (0, import_react92.createElement)("span", { className: "bt-tag" }, t("Added")) : null),
-        status ? (0, import_react92.createElement)("span", { className: "bt-app-status" }, status) : null
+        (0, import_react92.createElement)("span", { className: "bt-app-name" }, app.name),
+        status ? (0, import_react92.createElement)("span", { className: "bt-app-status", title: app.error ? status : void 0 }, status) : null
       )
     ),
-    signIn ? null : (0, import_react92.createElement)(
-      "button",
-      { type: "button", className: ready ? "bt-app-btn bt-app-btn-done" : "bt-app-btn", disabled: actionDisabled, onClick: press },
-      ready ? (0, import_react92.createElement)(CheckIcon) : null,
-      label
-    ),
-    signIn ? (0, import_react92.createElement)(SignInPanel, { connector: app, actions, run: run2 }) : null
+    end
   );
 }
-function Grid({ apps, actions, open, place = null, signInPlaces, readOnly = false }) {
-  const homePlace = (app) => FEATURED.includes(app.id) ? "featured" : app.category;
+function Grid({ apps, open, connect, busyId, readOnly = false }) {
   return (0, import_react92.createElement)("div", { className: "bt-app-grid" }, apps.map((app) => (0, import_react92.createElement)(AppTile, {
     key: app.id,
     app,
-    actions,
+    connect,
     readOnly,
-    onOpen: (initialError = null) => open(app.id, initialError),
-    showsSignIn: place === null || place === (signInPlaces.current[app.id] ?? homePlace(app)),
-    onSignIn: () => {
-      signInPlaces.current[app.id] = place;
-    }
+    busy: busyId === app.id,
+    onOpen: () => open(app.id)
   })));
 }
-function Section({ title, apps, actions, open, onAll, place, signInPlaces, readOnly = false, tour = null }) {
+function Section({ title, apps, onAll, tour = null, ...grid }) {
   if (apps.length === 0) return null;
   return (0, import_react92.createElement)(
     "section",
@@ -97785,7 +98171,7 @@ function Section({ title, apps, actions, open, onAll, place, signInPlaces, readO
       (0, import_react92.createElement)("h3", null, title),
       onAll && apps.length > PREVIEW ? (0, import_react92.createElement)("button", { type: "button", className: "bt-app-all", onClick: onAll }, t("See all")) : null
     ),
-    (0, import_react92.createElement)(Grid, { apps: onAll ? apps.slice(0, PREVIEW) : apps, actions, open, place, signInPlaces, readOnly })
+    (0, import_react92.createElement)(Grid, { apps: onAll ? apps.slice(0, PREVIEW) : apps, ...grid })
   );
 }
 function Subview({ title, onBack, rootRef, bare: bare3 = false, children }) {
@@ -97876,26 +98262,14 @@ function ConnectorBotsSection({ connector, bots, actions, run: run2, readOnly = 
     )
   );
 }
-function ConnectedSummary({ apps, count, onClick }) {
-  if (count === 0) return null;
-  return (0, import_react92.createElement)(
-    "button",
-    { type: "button", className: "bt-app-summary", onClick },
-    (0, import_react92.createElement)("span", { className: "bt-app-stack" }, apps.slice(0, 3).map((app) => (0, import_react92.createElement)(AppIcon, { key: app.id, app, size: 22 }))),
-    t("{count} connected", { count }),
-    (0, import_react92.createElement)(ChevronRightIcon)
-  );
-}
 function viewFromRoute(route, extra = null) {
   if (!route) return null;
-  if (route === "connected") return "connected";
   if (route === "custom") return { kind: "custom", name: extra?.name ?? "", url: extra?.url ?? "" };
-  if (route.startsWith("app:")) return { app: route.slice(4), ...extra?.initialError ? { initialError: extra.initialError } : {} };
+  if (route.startsWith("app:")) return { app: route.slice(4) };
   return null;
 }
 function routeFromView(next) {
   if (next === null || next === void 0) return null;
-  if (next === "connected") return "connected";
   if (next === "custom" || next?.kind === "custom") return "custom";
   if (next?.app) return `app:${next.app}`;
   return null;
@@ -97908,7 +98282,6 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
   const [localView, setLocalView] = (0, import_react92.useState)(null);
   const [routeExtra, setRouteExtra] = (0, import_react92.useState)(() => routed ? peekRouteState(routeStateRef, route) : null);
   const [error, setError] = (0, import_react92.useState)(null);
-  const signInPlaces = (0, import_react92.useRef)({});
   const rootRef = (0, import_react92.useRef)(null);
   const savedScroll = (0, import_react92.useRef)(null);
   const scrollIntent = (0, import_react92.useRef)(null);
@@ -97941,11 +98314,10 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
     if (useSettingsRoute && targetRoute) {
       if (routeStateRef?.current) {
         if (!routed) routeStateRef.current.scrollTop = scrollBox()?.scrollTop ?? null;
-        if (typeof next === "object" && next !== null && (next.initialError || next.name || next.url)) {
+        if (typeof next === "object" && next !== null && (next.name || next.url)) {
           routeStateRef.current.nav = {
             route: targetRoute,
             at: Date.now(),
-            ...next.initialError ? { initialError: next.initialError } : {},
             ...next.name ? { name: next.name } : {},
             ...next.url ? { url: next.url } : {}
           };
@@ -97971,19 +98343,9 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
   const data = roster?.connectors ?? { connectors: [], mail: { accounts: [], google: false } };
   const mail = data.mail ?? { accounts: [] };
   const accounts = mail.accounts ?? [];
-  const mailbox = {
-    id: "mail",
-    name: t("Mailbox"),
-    category: "work",
-    about: t("QQ, 163, 126, Gmail, iCloud, and other IMAP mail"),
-    state: accounts.length > 0 ? "ready" : (mail.pending?.length ?? 0) > 0 ? "connecting" : "off",
-    account: accounts.length === 1 ? accounts[0].address : accounts.length > 1 ? t("{count} accounts", { count: accounts.length }) : null
-  };
-  const apps = [mailbox, ...(data.connectors ?? []).filter((c) => c.id !== "mail")];
-  const connected = apps.filter((app) => app.state !== "off" || app.pending);
-  const marks2 = [...accounts.map((account) => ({ id: `mail-${account.provider}`, name: account.address })), ...connected.filter((app) => app.id !== "mail")];
-  const count = accounts.length + connected.filter((app) => app.id !== "mail").length;
-  const open = (id, initialError = null) => enterView({ app: id, ...typeof initialError === "string" && initialError !== "" ? { initialError } : {} });
+  const apps = [mailboxOf(mail), ...(data.connectors ?? []).filter((c) => c.id !== "mail")];
+  const connected = apps.filter((app) => app.state !== "off" && !(app.state === "connecting" && app.pending));
+  const open = (id) => enterView({ app: id });
   const back = () => {
     if (routed && useSettingsRoute) {
       actions.openSettings("connectors");
@@ -97993,12 +98355,29 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
     savedScroll.current = null;
     setLocalView(null);
   };
+  const { start: connect, dialog, busyId } = useConnect({
+    apps,
+    mail,
+    actions,
+    readOnly,
+    rows: true,
+    onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url })
+  });
+  (0, import_react92.useEffect)(() => {
+    const next = routed || only !== null ? null : routeStateRef?.current?.connect;
+    const id = next && Date.now() - next.at < 1e4 ? next.id : null;
+    const app = id ? apps.find((entry) => entry.id === id) : void 0;
+    if (!app) return;
+    routeStateRef.current.connect = null;
+    connect(app);
+  });
   const banner = error ? (0, import_react92.createElement)("div", { className: "bt-connector-error bt-connector-banner", role: "alert" }, hostText(error)) : null;
   const mailCard = () => (0, import_react92.createElement)(
     "div",
     { className: "bt-set-card bt-connectors-card" },
     accounts.map((account) => (0, import_react92.createElement)(MailAccount, { key: account.id, account, actions, run: run2, readOnly })),
     (mail.pending ?? []).map((p) => (0, import_react92.createElement)(MailPending, { key: p.address ?? "google", pending: p })),
+    mail.error ? (0, import_react92.createElement)(MailFailure, { error: mail.error, actions }) : null,
     (0, import_react92.createElement)(MailCatalogRow, { mail, actions, readOnly }),
     (0, import_react92.createElement)(MailRules, { mail, bots: roster?.bots, actions, run: run2, readOnly })
   );
@@ -98009,7 +98388,7 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
       "div",
       { className: "bt-set-card bt-connectors-card" },
       (0, import_react92.createElement)(ConnectorRow, { connector: app, actions, readOnly, onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url }) })
-    ));
+    ), dialog);
   }
   if (view?.app === "mail") return (0, import_react92.createElement)(Subview, { title: t("Mailbox"), onBack: back, rootRef, bare: routed }, banner, mailCard());
   const shown = view?.app ? apps.find((app) => app.id === view.app) : null;
@@ -98023,27 +98402,11 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
         actions,
         readOnly,
         detail: true,
-        initialError: view.initialError ?? null,
+        onConnect: () => connect(shown),
         onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url })
       }),
-      (0, import_react92.createElement)(ConnectorBotsSection, { connector: shown, bots: roster?.bots, actions, run: run2, readOnly })
-    );
-  }
-  if (view === "connected") {
-    const rows2 = connected.filter((app) => app.id !== "mail");
-    return (0, import_react92.createElement)(
-      Subview,
-      { title: t("Connected"), onBack: back, rootRef, bare: routed },
-      banner,
-      (0, import_react92.createElement)(
-        "div",
-        { className: "bt-set-card bt-connectors-card" },
-        count === 0 ? (0, import_react92.createElement)("div", { className: "bt-set-row" }, (0, import_react92.createElement)("span", { className: "bt-set-hint" }, t("No connectors connected"))) : null,
-        rows2.map((app) => (0, import_react92.createElement)(ConnectorRow, { key: app.id, connector: app, actions, readOnly })),
-        accounts.map((account) => (0, import_react92.createElement)(MailAccount, { key: account.id, account, actions, run: run2, readOnly })),
-        (mail.pending ?? []).map((p) => (0, import_react92.createElement)(MailPending, { key: p.address ?? "google", pending: p })),
-        (0, import_react92.createElement)(MailRules, { mail, bots: roster?.bots, actions, run: run2, readOnly })
-      )
+      (0, import_react92.createElement)(ConnectorBotsSection, { connector: shown, bots: roster?.bots, actions, run: run2, readOnly }),
+      dialog
     );
   }
   if (view === "custom" || view?.kind === "custom") {
@@ -98051,32 +98414,43 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
       Subview,
       { title: t("Other MCP server"), onBack: back, rootRef, bare: routed },
       banner,
-      (0, import_react92.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react92.createElement)(AddMenu, {
+      (0, import_react92.createElement)("div", { className: "bt-set-card bt-connectors-card bt-app-custom" }, (0, import_react92.createElement)(AddMenu, {
         key: `${view?.name ?? ""}:${view?.url ?? ""}`,
         actions,
         run: run2,
         initialKind: "url",
         initialName: view?.name ?? "",
         initialUrl: view?.url ?? "",
+        titled: false,
         onCancel: back,
+        // The new server is on the page behind this form; one that signs in goes straight on to it.
+        onAdded: (view2) => {
+          const added = view2?.connectors?.find((app) => app.id === view2.created);
+          if (added?.auth?.kind !== "oauth") return;
+          if (routed && routeStateRef?.current) routeStateRef.current.connect = { id: added.id, at: Date.now() };
+          else connect(added);
+        },
         readOnly
       }))
     );
   }
   const inCategory = (id) => apps.filter((app) => app.category === id);
+  const grid = { open, connect, busyId, readOnly };
   let body;
   if (category !== "") {
-    body = (0, import_react92.createElement)(Grid, { apps: inCategory(category), actions, open, signInPlaces, readOnly });
+    body = (0, import_react92.createElement)(Grid, { apps: inCategory(category), ...grid });
   } else {
-    const featured = FEATURED.map((id) => apps.find((app) => app.id === id)).filter(Boolean);
-    const rest = (id) => inCategory(id).filter((app) => !featured.includes(app));
+    const fresh = apps.filter((app) => !connected.includes(app));
+    const works = (app) => app.state === "ready" || app.state === "connecting";
+    const featured = FEATURED.map((id) => fresh.find((app) => app.id === id)).filter(Boolean);
+    const rest = (id) => fresh.filter((app) => app.category === id && !featured.includes(app));
     body = [
-      (0, import_react92.createElement)(Section, { key: "featured", place: "featured", signInPlaces, readOnly, title: t("Recommended"), apps: featured, actions, open, tour: "conn-grid" }),
-      ...CATEGORIES.map(([id, label]) => (0, import_react92.createElement)(Section, { key: id, place: id, signInPlaces, readOnly, title: t(label), apps: rest(id), actions, open, onAll: () => selectCategory(id) })),
-      // An added server has no catalog category. Without its own section a new OAuth
-      // entry, which stays off until its sign-in finishes, would be on neither the
-      // default page nor Connected, leaving Connect and Remove out of reach.
-      (0, import_react92.createElement)(Section, { key: "custom", place: "custom", signInPlaces, readOnly, title: t("Other MCP server"), apps: inCategory("custom"), actions, open, onAll: () => selectCategory("custom") })
+      (0, import_react92.createElement)(Section, { key: "attention", title: t("Needs your attention"), apps: connected.filter((app) => !works(app)), ...grid }),
+      (0, import_react92.createElement)(Section, { key: "connected", title: t("Connected"), apps: connected.filter(works), ...grid }),
+      // An added server that has not signed in yet has no catalog category to be found under.
+      (0, import_react92.createElement)(Section, { key: "custom", title: t("Other MCP server"), apps: rest("custom"), ...grid }),
+      (0, import_react92.createElement)(Section, { key: "featured", title: t("Recommended"), apps: featured, tour: "conn-grid", ...grid }),
+      ...CATEGORIES.map(([id, label]) => (0, import_react92.createElement)(Section, { key: id, title: t(label), apps: rest(id), onAll: () => selectCategory(id), ...grid }))
     ];
   }
   return (0, import_react92.createElement)(
@@ -98091,33 +98465,22 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
         { className: "bt-app-chips", role: "group", "aria-label": t("Category") },
         [["", "All"], ...CATEGORIES].map(([id, label]) => (0, import_react92.createElement)("button", { key: id || "all", type: "button", "aria-pressed": category === id, onClick: () => selectCategory(id) }, t(label)))
       ),
-      (0, import_react92.createElement)(
-        "div",
-        { className: "bt-app-bar-end" },
-        (0, import_react92.createElement)(ConnectedSummary, { apps: marks2, count, onClick: () => enterView("connected") }),
-        (0, import_react92.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "conn-custom", disabled: readOnly, onClick: () => {
-          if (!readOnly) enterView("custom");
-        } }, (0, import_react92.createElement)(PlusIcon), t("Custom"))
-      )
+      (0, import_react92.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "conn-custom", disabled: readOnly, onClick: () => {
+        if (!readOnly) enterView("custom");
+      } }, (0, import_react92.createElement)(PlusIcon), t("Custom"))
     ),
-    body
+    body,
+    dialog
   );
 }
 var CONNECTORS_PAGE_CSS = `
 .bt-apps{display:flex;flex-direction:column;gap:14px;container-type:inline-size}
 .bt-app-bar{display:flex;align-items:center;gap:8px 16px}
-.bt-app-bar-end{flex:none;display:flex;align-items:center;gap:8px;margin-left:auto}
-.bt-app-summary{flex:none;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px 0 6px;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease}
-.bt-app-summary:hover{background:var(--bt-hover)}
-.bt-app-summary svg{width:12px;height:12px}
-.bt-app-stack{display:inline-flex}
-.bt-app-stack .bt-app-icon{border-radius:6px;box-shadow:0 0 0 1.5px var(--bt-main)}
-.bt-app-stack .bt-app-icon+.bt-app-icon{margin-left:-6px}
-.bt-app-stack .bt-app-icon svg,.bt-app-stack .bt-connector-mono{width:13px;height:13px;font-size:9px}
-.bt-app-chips{display:flex;flex-wrap:wrap;gap:6px}
-.bt-app-chips button{height:28px;padding:0 12px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.bt-app-chips button:hover{background:var(--bt-active)}
-.bt-app-chips button[aria-pressed=true]{background:var(--bt-ink);color:var(--bt-main)}
+.bt-app-bar>.bt-with-icon{flex:none;margin-left:auto}
+.bt-app-chips{display:flex;flex-wrap:wrap;gap:2px;margin-left:-10px}
+.bt-app-chips button{height:28px;padding:0 10px;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-app-chips button:hover{color:var(--bt-ink)}
+.bt-app-chips button[aria-pressed=true]{background:var(--bt-active);color:var(--bt-ink)}
 .bt-app-section{display:flex;flex-direction:column;gap:4px;margin-top:6px}
 .bt-app-section-head{display:flex;align-items:center;justify-content:space-between;min-height:28px}
 .bt-app-section-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
@@ -98133,34 +98496,33 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app-text{min-width:0;display:flex;flex-direction:column;gap:1px}
 .bt-app-name{display:inline-flex;align-items:center;gap:6px;font-size:14px;line-height:20px;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-app-status{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-app[data-state=error] .bt-app-status,.bt-app[data-error] .bt-app-status{color:var(--bt-danger)}
-.bt-app-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:72px;height:28px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-app[data-state=error] .bt-app-status{color:var(--bt-danger)}
+.bt-app-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 12px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-app-btn:hover:not(:disabled){background:var(--bt-active)}
 .bt-app-btn:disabled{opacity:.5;cursor:default}
-.bt-app-btn svg{width:13px;height:13px}
-.bt-app-btn-done{background:none;color:var(--bt-ink-2);box-shadow:inset 0 0 0 1px var(--bt-line)}
-.bt-app-icon svg{transition:filter .6s ease,opacity .6s ease}
-.bt-app:not([data-state=ready]) .bt-app-icon svg{filter:grayscale(1);opacity:.5}
+.bt-app-add{flex:none;width:28px;height:28px;padding:0;border:0;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-hover);color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-app-add:hover:not(:disabled){background:var(--bt-active);color:var(--bt-ink)}
+.bt-app-add:disabled{opacity:.5;cursor:default}
+.bt-app-add svg{width:14px;height:14px}
+.bt-app-done,.bt-app-wait{flex:none;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3)}
+.bt-app-done{color:var(--bt-green)}
+.bt-app-done svg,.bt-app-wait svg{width:16px;height:16px}
+.bt-app-spin{display:inline-flex;animation:bt-mem-spin .9s linear infinite}
 .bt-app[data-fresh] .bt-app-icon{animation:bt-app-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-app[data-fresh]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 44%,color-mix(in srgb,var(--bt-ink) 2%,transparent) 50%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 56%,transparent 72%);background-size:300% 100%;border-radius:inherit;animation:bt-app-shine .9s cubic-bezier(.25,.8,.3,1) both}
-.bt-app[data-fresh] .bt-app-btn-done{animation:bt-app-done .4s ease-out}
+.bt-app[data-fresh] .bt-app-done{animation:bt-app-done .4s ease-out}
 @keyframes bt-app-pop{from{transform:scale(.86)}}
 @keyframes bt-app-shine{0%{background-position:100% 0}100%{background-position:0 0}}
 @keyframes bt-app-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
-.bt-app[data-signing]{flex-wrap:wrap;padding-bottom:12px}
-.bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:39px}
-.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0;padding-left:0}
-.bt-app[data-signing] .bt-connector-form-row{justify-content:flex-end}
-.bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
+.bt-app-custom .bt-connector-form{padding-left:0;gap:12px}
 .bt-app-sub{display:flex;flex-direction:column;gap:16px;container-type:inline-size}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
 .bt-conn-detail{display:flex;flex-direction:column;gap:16px}
 .bt-conn-hero{display:flex;align-items:center;gap:14px;padding:4px 2px}
 .bt-conn-hero-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:44px;height:44px;border-radius:12px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-card-shadow);display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink)}
-.bt-conn-hero-icon svg{width:24px;height:24px;transition:filter .3s ease,opacity .3s ease}
-.bt-conn-hero:not([data-state=ready]) .bt-conn-hero-icon svg{filter:grayscale(1);opacity:.6}
+.bt-conn-hero-icon svg{width:24px;height:24px}
 .bt-conn-hero-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-conn-hero-head{display:flex;align-items:center;gap:6px;min-width:0}
 .bt-conn-hero-name{font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -98188,7 +98550,7 @@ var CONNECTORS_PAGE_CSS = `
 .bt-conn-bot-name{font-size:13px;line-height:18px;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-connector-mark{--bt-mark-ink:var(--bt-ink)}
 [data-bt-effects=off] .bt-app,[data-bt-effects=off] .bt-app *,[data-bt-effects=off] .bt-app::after,[data-bt-effects=off] .bt-conn-dot{animation:none!important;transition:none!important}
-@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-btn-done,.bt-conn-dot{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-done,.bt-conn-dot{animation:none}}
 `;
 
 // src/client/create-bot.js
@@ -103194,6 +103556,23 @@ var DeckMark = () => svg2(
 var DivinationMark = () => svg2(
   (0, import_react101.createElement)("path", { d: "M5.5 7h13M5.5 12h4.8M13.7 12h4.8M5.5 17h13", stroke: "#D97706", strokeWidth: 2, strokeLinecap: "round" })
 );
+var MnemonMark = () => svg2(
+  (0, import_react101.createElement)("path", { d: "M12 3.8 18.8 7.7v8.6L12 20.2l-6.8-3.9V7.7L12 3.8Z", stroke: "#7C3AED", strokeWidth: 1.55, strokeLinejoin: "round" }),
+  (0, import_react101.createElement)("path", { d: "M12 8.2v3.8l3.2 1.9M12 12l-3.2 1.9", stroke: "#0EA5E9", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round" }),
+  (0, import_react101.createElement)("circle", { cx: 12, cy: 12, r: 2, fill: "#10B981" })
+);
+var EverOsMark = () => svg2(
+  (0, import_react101.createElement)("circle", { cx: 9.2, cy: 12, r: 5.2, stroke: "#0D9488", strokeWidth: 1.65 }),
+  (0, import_react101.createElement)("circle", { cx: 14.8, cy: 12, r: 5.2, stroke: "#2563EB", strokeWidth: 1.65 }),
+  (0, import_react101.createElement)("circle", { cx: 12, cy: 12, r: 1.6, fill: "#10B981" })
+);
+var NowledgeMemMark = () => svg2(
+  (0, import_react101.createElement)("path", { d: "M6.8 15.8 11.4 7.6l5.8 4.4-4.2 5.4-6.2-1.6Z", stroke: "#4F46E5", strokeWidth: 1.5, strokeLinejoin: "round" }),
+  (0, import_react101.createElement)("circle", { cx: 11.4, cy: 7.4, r: 2.1, fill: "#F59E0B" }),
+  (0, import_react101.createElement)("circle", { cx: 6.8, cy: 15.8, r: 2, fill: "#0EA5E9" }),
+  (0, import_react101.createElement)("circle", { cx: 17.2, cy: 12, r: 2, fill: "#6366F1" }),
+  (0, import_react101.createElement)("circle", { cx: 13, cy: 17.4, r: 1.7, fill: "#10B981" })
+);
 var PLUGIN_MARKS = {
   "builtin:bot-browser": BotBrowserMark,
   "builtin:readonly": ReadonlyBrowserMark,
@@ -103203,6 +103582,9 @@ var PLUGIN_MARKS = {
   "dsh:dsh-enhance": EnhanceMark,
   "dsh:dsh-reflex": ReflexMark,
   "dsh:dsbot-channel": ChannelMark,
+  "dsh:dsh-mnemon": MnemonMark,
+  "dsh:everos-dsh-plugin": EverOsMark,
+  "dsh:nowledge-mem-deepseek-harness": NowledgeMemMark,
   "dsh:ds-bot-plugin-model-panel": ModelPanelMark,
   "dsh:ds-bot-plugin-rhp-charts": ChartsMark,
   "dsh:ds-bot-plugin-pomodoro-timer": PomodoroMark,
@@ -103217,6 +103599,7 @@ var PLUGIN_MARKS = {
   "mcp:grok-bot-bridge": ProtocolMark
 };
 var DOMAIN_HINT_RULES = [
+  [/(?:^|[-_:/\s])(memory|mnemon|everos|nowledge|nmem|knowledge)(?:$|[-_:/\s])/i, MnemonMark],
   [/(?:^|[-_:/\s])(git|commit|branch|diff)(?:$|[-_:/\s])/i, GitTreeMark],
   [/(?:^|[-_:/\s])(chart|charts|graph|plot|metrics|usage)(?:$|[-_:/\s])/i, ChartsMark],
   [/(?:^|[-_:/\s])(timer|pomodoro|focus|clock)(?:$|[-_:/\s])/i, PomodoroMark],
@@ -103522,15 +103905,35 @@ function PluginIcon({ plugin, size = 36 }) {
     "aria-hidden": true
   }, (0, import_react103.createElement)(PluginMark, { plugin }));
 }
-function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
+function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, managerAvailable = false, busyId = null, readOnly = false, onActivateSlot = null, onInstall = null, onCopy = null, onConsent = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
   const fresh = useJustSwitched(isOff ? "off" : plugin?.id ?? "");
   if (!plugin) return null;
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const meta = browserMetaFor(plugin);
   const modeTrait = meta.traits[0] ? t(meta.traits[0]) : "";
-  const statusTone = slotStatus === "error" || slotStatus === "unavailable" || plugin.error ? "error" : slotStatus === "restart-required" || plugin.status === "restart-required" ? "warn" : isOff ? "off" : "ready";
-  const statusLabel = statusTone === "error" ? t("Unavailable") : statusTone === "warn" ? t("Restart required") : statusTone === "off" ? t("Off") : t("In use");
+  const unsupportedBlocked = isUnsupportedPlatform(plugin) && !plugin.enabled && !plugin.active;
+  const showConsent = Boolean(plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" && !unsupportedBlocked && !isReservedCuaPlugin(plugin));
+  const needsInstall = Boolean(!plugin.installed && (plugin.kind === "dsh" || plugin.kind === "mcp") && !plugin.killed && plugin.status !== "unverifiable" && !unsupportedBlocked && !isReservedCuaPlugin(plugin));
+  const statusTone = showConsent ? "warn" : slotStatus === "error" || slotStatus === "unavailable" || plugin.error ? "error" : slotStatus === "restart-required" || plugin.status === "restart-required" ? "warn" : isOff ? "off" : "ready";
+  const statusLabel = showConsent ? t("Approval needed") : statusTone === "error" ? t("Unavailable") : statusTone === "warn" ? t("Restart required") : statusTone === "off" ? t("Off") : t("In use");
+  const stageEnd = showConsent || needsInstall ? (0, import_react103.createElement)(PluginAction, {
+    plugin,
+    singleBrowser: false,
+    managerAvailable,
+    busyId,
+    readOnly,
+    onActivateSlot,
+    onInstall,
+    onToggle,
+    onCopy,
+    onConsent
+  }) : onToggle ? (0, import_react103.createElement)(Switch, {
+    on: Boolean(plugin.desired ?? !isOff),
+    label: name,
+    disabled: toggleDisabled,
+    onChange: (next) => onToggle(plugin.id, next)
+  }) : null;
   return (0, import_react103.createElement)(
     "div",
     {
@@ -103549,7 +103952,7 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
           title: desc || void 0,
           onClick: () => onOpen(plugin.id)
         },
-        (0, import_react103.createElement)(PluginIcon, { plugin, size: 36 }),
+        (0, import_react103.createElement)(PluginIcon, { plugin, size: 40 }),
         (0, import_react103.createElement)(
           "div",
           { className: "bt-plg-stage-copy" },
@@ -103564,19 +103967,14 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
               statusLabel
             )
           ),
-          modeTrait ? (0, import_react103.createElement)("span", { className: "bt-plg-stage-traits" }, modeTrait) : null
+          modeTrait || desc ? (0, import_react103.createElement)(
+            "span",
+            { className: "bt-plg-stage-traits" },
+            [modeTrait, desc].filter(Boolean).join(" · ")
+          ) : null
         )
       ),
-      onToggle ? (0, import_react103.createElement)(
-        "div",
-        { className: "bt-plg-stage-end" },
-        (0, import_react103.createElement)(Switch, {
-          on: Boolean(plugin.desired ?? !isOff),
-          label: name,
-          disabled: toggleDisabled,
-          onChange: (next) => onToggle(plugin.id, next)
-        })
-      ) : null
+      stageEnd ? (0, import_react103.createElement)("div", { className: "bt-plg-stage-end" }, stageEnd) : null
     ),
     slotError ? (0, import_react103.createElement)(
       "div",
@@ -103708,7 +104106,7 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
     onChange: (next) => onToggle(plugin.id, next)
   });
 }
-function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, compact: compact2 = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
@@ -103721,9 +104119,47 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hin
   const unsupportedSuppressesConsentError = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable";
   const tileSourceKey = sourceKeyOf(plugin);
   const sourceBadge = showSourceMeta && !plugin.installed && !plugin.slot && tileSourceKey && tileSourceKey !== "official" && tileSourceKey !== "bundled-community" ? plugin.sourceName || plugin.sourceId : "";
-  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge || hint || "";
+  const alertSubtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : "";
+  const subtitle = alertSubtitle || sourceBadge || (compact2 ? hint || desc : "");
+  const cardDesc = !compact2 && desc ? desc : "";
   const tone = plugin.status === "error" || plugin.status === "unavailable" && (plugin.installed || plugin.desired || plugin.error) || plugin.killed || plugin.status === "unverifiable" || unsupportedPlatform || plugin.error && !showConsentNeeded ? "error" : plugin.status === "restart-required" || showConsentNeeded ? "warn" : void 0;
   const blockedTag = plugin.killed || showConsentNeeded || plugin.status === "unverifiable" || unsupportedPlatform;
+  const mainButton = (0, import_react103.createElement)(
+    "button",
+    {
+      type: "button",
+      className: "bt-plg-main",
+      title: desc || void 0,
+      onClick: () => onOpen(plugin.id)
+    },
+    (0, import_react103.createElement)(PluginIcon, { plugin, size: 36 }),
+    (0, import_react103.createElement)(
+      "span",
+      { className: "bt-plg-text" },
+      (0, import_react103.createElement)(
+        "span",
+        { className: "bt-plg-name" },
+        (0, import_react103.createElement)("span", { className: "bt-plg-label" }, name),
+        externalBrowser && !blockedTag ? (0, import_react103.createElement)("span", { className: "bt-tag" }, t("External window")) : null,
+        plugin.custom && !blockedTag ? (0, import_react103.createElement)("span", { className: "bt-tag" }, t("Added")) : null,
+        plugin.killed ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Stopped")) : null,
+        showConsentNeeded ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "warn" }, t("Approval needed")) : null,
+        plugin.status === "unverifiable" ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Unverifiable")) : null,
+        !plugin.killed && !showConsentNeeded && plugin.status !== "unverifiable" && unsupportedPlatform ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Not supported")) : null
+      ),
+      subtitle ? (0, import_react103.createElement)("span", { className: "bt-plg-sub" }, subtitle) : null
+    )
+  );
+  const action = (0, import_react103.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent });
+  if (compact2) {
+    return (0, import_react103.createElement)("div", {
+      className: "bt-plg-tile",
+      "data-active": isActive ? "" : void 0,
+      "data-fresh": fresh ? "" : void 0,
+      "data-error": tone === "error" ? "" : void 0,
+      "data-warn": tone === "warn" ? "" : void 0
+    }, mainButton, action);
+  }
   return (0, import_react103.createElement)(
     "div",
     {
@@ -103733,33 +104169,8 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hin
       "data-error": tone === "error" ? "" : void 0,
       "data-warn": tone === "warn" ? "" : void 0
     },
-    (0, import_react103.createElement)(
-      "button",
-      {
-        type: "button",
-        className: "bt-plg-main",
-        title: desc || void 0,
-        onClick: () => onOpen(plugin.id)
-      },
-      (0, import_react103.createElement)(PluginIcon, { plugin }),
-      (0, import_react103.createElement)(
-        "span",
-        { className: "bt-plg-text" },
-        (0, import_react103.createElement)(
-          "span",
-          { className: "bt-plg-name" },
-          (0, import_react103.createElement)("span", { className: "bt-plg-label" }, name),
-          externalBrowser && !blockedTag ? (0, import_react103.createElement)("span", { className: "bt-tag" }, t("External window")) : null,
-          plugin.custom && !blockedTag ? (0, import_react103.createElement)("span", { className: "bt-tag" }, t("Added")) : null,
-          plugin.killed ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Stopped")) : null,
-          showConsentNeeded ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "warn" }, t("Approval needed")) : null,
-          plugin.status === "unverifiable" ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Unverifiable")) : null,
-          !plugin.killed && !showConsentNeeded && plugin.status !== "unverifiable" && unsupportedPlatform ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Not supported")) : null
-        ),
-        subtitle ? (0, import_react103.createElement)("span", { className: "bt-plg-sub" }, subtitle) : null
-      )
-    ),
-    (0, import_react103.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
+    (0, import_react103.createElement)("div", { className: "bt-plg-tile-head" }, mainButton, action),
+    cardDesc ? (0, import_react103.createElement)("p", { className: "bt-plg-desc" }, cardDesc) : null
   );
 }
 function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
@@ -104618,6 +105029,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             installedBrowser.map((plugin) => (0, import_react103.createElement)(PluginTile, {
               key: plugin.id,
               plugin,
+              compact: true,
               singleBrowser: singleBrowserMode,
               managerAvailable: view?.managerAvailable === true,
               busyId,
@@ -104641,6 +105053,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             installedOther.map((plugin) => (0, import_react103.createElement)(PluginTile, {
               key: plugin.id,
               plugin,
+              compact: true,
               managerAvailable: view?.managerAvailable === true,
               busyId,
               readOnly,
@@ -104660,10 +105073,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     const plugin = plugins.find((entry) => entry.id === only);
     return (0, import_react103.createElement)(
       "div",
-      { className: "bt-plugins-page" },
+      { className: "bt-plugins-page bt-plg-only" },
       banners,
       plugin ? (0, import_react103.createElement)("div", { className: "bt-plg-grid" }, (0, import_react103.createElement)(PluginTile, {
         plugin,
+        compact: true,
         singleBrowser: singleBrowserMode,
         hint: plugin.slot === "browser" ? t("Browser plugin") : t("Plugin"),
         managerAvailable: view?.managerAvailable === true,
@@ -104781,31 +105195,43 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           slotStatus: stageSlotStatus,
           slotError: browserSlotError,
           isOff: stageIsOff,
-          onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
+          onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && !(isUnsupportedPlatform(stagePlugin) && !stagePlugin.enabled && !stagePlugin.active) && !isReservedCuaPlugin(stagePlugin) && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
+          managerAvailable: view?.managerAvailable === true,
+          busyId,
+          readOnly,
+          onActivateSlot: handleActivateSlot,
+          onInstall: handleInstall,
+          onCopy: handleCopy,
+          onConsent: handleConsent,
           toggleDisabled: readOnly || busyId !== null,
           onRetry: handleRetry,
           onUseBotBrowser: handleUseBotBrowser,
           retryDisabled: readOnly || busyId !== null,
           onOpen: (id) => setSubview({ plugin: id })
         }) : null,
-        browserList.length > 1 || normalizedQuery || sourceFilter !== "all" ? (0, import_react103.createElement)(
-          "div",
-          { className: "bt-plg-grid" },
-          browserList.map((plugin) => (0, import_react103.createElement)(PluginTile, {
-            key: plugin.id,
-            plugin,
-            singleBrowser: singleBrowserMode,
-            managerAvailable: view?.managerAvailable === true,
-            busyId,
-            readOnly,
-            onOpen: (id) => setSubview({ plugin: id }),
-            onActivateSlot: handleActivateSlot,
-            onInstall: handleInstall,
-            onToggle: handleToggle,
-            onCopy: handleCopy,
-            onConsent: handleConsent
-          }))
-        ) : null
+        (() => {
+          const stageDisplayed = Boolean(stagePlugin && !normalizedQuery && sourceFilter === "all");
+          const browserCards = stageDisplayed ? browserList.filter((p) => p.id !== stagePlugin.id) : browserList;
+          if (browserCards.length === 0) return null;
+          return (0, import_react103.createElement)(
+            "div",
+            { className: "bt-plg-grid" },
+            browserCards.map((plugin) => (0, import_react103.createElement)(PluginTile, {
+              key: plugin.id,
+              plugin,
+              singleBrowser: singleBrowserMode,
+              managerAvailable: view?.managerAvailable === true,
+              busyId,
+              readOnly,
+              onOpen: (id) => setSubview({ plugin: id }),
+              onActivateSlot: handleActivateSlot,
+              onInstall: handleInstall,
+              onToggle: handleToggle,
+              onCopy: handleCopy,
+              onConsent: handleConsent
+            }))
+          );
+        })()
       ) : null,
       generalInstalled.length > 0 ? (0, import_react103.createElement)(
         "section",
@@ -104821,6 +105247,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           generalInstalled.map((plugin) => (0, import_react103.createElement)(PluginTile, {
             key: plugin.id,
             plugin,
+            compact: true,
             managerAvailable: view?.managerAvailable === true,
             busyId,
             readOnly,
@@ -114791,7 +115218,7 @@ function settingsRoute({ page, id = null, roster, actions, dsh }) {
   const bot = shown === "bots" && id && !creatingBot ? roster.byId[id] : void 0;
   const room2 = shown === "groups" && id ? roster.roomsById[id] : void 0;
   const provider = shown === "models" && /^(?:add|custom|(?:provider|new):.+)$/.test(text) ? text : null;
-  const rawConnector = shown === "connectors" && (text === "connected" || text === "custom" || /^app:./.test(text)) ? text : null;
+  const rawConnector = shown === "connectors" && (text === "custom" || /^app:./.test(text)) ? text : null;
   const connectorAppId = rawConnector?.startsWith("app:") ? rawConnector.slice(4) : null;
   const connectorEntry = connectorAppId && connectorAppId !== "mail" ? (roster?.connectors?.connectors ?? []).find((entry) => entry.id === connectorAppId) : null;
   const connector = rawConnector && (!connectorAppId || connectorAppId === "mail" || connectorEntry) ? rawConnector : null;
@@ -115203,10 +115630,12 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     };
     const same2 = (asked) => asked?.page === nextPage && (asked.id ?? null) === nextId;
     if (nextPage !== "connectors" || !nextId) connectorStateRef.current.nav = null;
+    if (nextPage !== "connectors") connectorStateRef.current.connect = null;
     if (nextPage !== "connectors" || counted) connectorStateRef.current.scrollTop = null;
     if (tourRef.current || same2(routeRef.current)) {
       if (transition.busy() && !same2(askedRef.current)) {
         connectorStateRef.current.nav = null;
+        connectorStateRef.current.connect = null;
         transition.cancel();
       }
       return apply2();
@@ -115236,6 +115665,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   }, []);
   const close = (0, import_react119.useCallback)(() => {
     connectorStateRef.current.nav = null;
+    connectorStateRef.current.connect = null;
     connectorStateRef.current.scrollTop = null;
     dismissTour();
     closeWindow();
@@ -115289,7 +115719,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const activeGroup = section ? null : groups.find((group) => group.pages.some(([key]) => key === shown)) ?? groups[0];
   const usageFocus = shown === "usage" && id ? id : null;
   const atHome = shown === "overview";
-  const connectorLabel = connectorRoute === "connected" ? t("Connected") : connectorRoute === "custom" ? t("Other MCP server") : connectorAppId === "mail" ? t("Mailbox") : connectorEntry?.name ?? null;
+  const connectorLabel = connectorRoute === "custom" ? t("Other MCP server") : connectorAppId === "mail" ? t("Mailbox") : connectorEntry?.name ?? null;
   const label = section ? section.label : creatingBot ? t("New Bot") : connectorLabel ?? (enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label));
   const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : connectorRoute ? t("Back to Connectors") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
   const goBack = () => {
@@ -115364,6 +115794,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     if (leaving) {
       pendingSettingRef.current = null;
       connectorStateRef.current.nav = null;
+      connectorStateRef.current.connect = null;
       connectorStateRef.current.scrollTop = null;
       clearSearchHighlight();
     }
@@ -116677,20 +117108,14 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
-/* Apps and plugins: a list in two columns, each a name and what can be done with it. */
-.bt-intent :is(.bt-app,.bt-plg-tile){border:0;background:none;box-shadow:none}
-.bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
-.bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
-.bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
-.bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
-.bt-intent .bt-plg-stage-alert{margin-inline:12px}
+/* Apps in two columns; Plugins keep surfaced catalog cards in full view, and stay borderless single rows in Settings Intent (only). */
+.bt-intent .bt-plugins-page:not(.bt-plg-only) .bt-plg-section{gap:8px}
+.bt-intent .bt-app,.bt-intent .bt-plg-only .bt-plg-tile{border:0;background:none;box-shadow:none}
+.bt-intent .bt-app:hover,.bt-intent .bt-plg-only .bt-plg-tile:hover{background:var(--bt-hover)}
+.bt-intent .bt-app-grid,.bt-intent .bt-plg-only .bt-plg-grid{gap:2px 20px;margin-inline:-12px}
 .bt-intent .bt-plg-detail-hero{margin-inline:0;padding:2px 0}
 .bt-intent .bt-plg-detail-hero>*+*{border-top:0}
 .bt-intent .bt-app-only .bt-connector-actions>.bt-soft-sm{min-width:72px;height:28px;padding:0 14px;font-size:13px}
-.bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
-.bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
 `;
 
 // src/client/settings-palette.js
@@ -117487,7 +117912,7 @@ init_motion();
 init_overlay_hooks();
 init_controls();
 var PREVIEW_DELAY = 140;
-var DONE_MS = 6e3;
+var DONE_MS2 = 6e3;
 var AGREE_AFTER = 350;
 var SLIDER_STEPS = 60;
 var INPUT_HEIGHT = 60;
@@ -118066,7 +118491,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
         setDone(null);
         show2("idle");
       }
-    }, DONE_MS);
+    }, DONE_MS2);
     return () => clearTimeout(timer3);
   }, [phase, done]);
   (0, import_react121.useEffect)(() => {
@@ -130180,7 +130605,7 @@ function inboxSummary(item, t2, nameOf2 = () => void 0) {
       return item.taskTitle ? `${item.taskTitle} · ${what}` : what;
     }
     case "secret":
-      return t2("Asks for the secret {name}", { name: text });
+      return item.need === "replace" ? t2("Asks to update the secret {name}", { name: text }) : t2("Asks for the secret {name}", { name: text });
     case "connector":
       return t2("Asks to connect {name}", { name: text });
     case "mail":
@@ -130370,9 +130795,9 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
     case "view":
       return payload ? (0, import_react146.createElement)(PendingView, { sessionId: item.sessionId, view: payload, actions, inline: true }) : openFallback();
     case "secret":
-      return payload && bot ? (0, import_react146.createElement)(SecretCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
+      return payload && bot ? (0, import_react146.createElement)(SecretCard, { key: JSON.stringify([payload.id, payload.kind]), sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
     case "connector":
-      return payload && bot ? (0, import_react146.createElement)(ConnectorCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
+      return payload && bot ? (0, import_react146.createElement)(ConnectorCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, actions, inline: true, onConnect: hooks.connect(payload.connectorId) }) : openFallback();
     case "mail":
       return payload && bot ? (0, import_react146.createElement)(MailSendCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
     case "handoff":
@@ -130722,7 +131147,13 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
   const asks = (useComputer ?? useNothing)((computer) => computer?.asks) ?? {};
   const computerHolds = (useComputer ?? useNothing)((computer) => computer?.holds) ?? {};
   const browserHolds = (useBrowserHolds ?? useNothing)((holds) => holds) ?? {};
-  const hooks = { approvals, asks, computerHolds, browserHolds, browser: { useBrowserTabs, useBrowserPages } };
+  const apps = connectAppsOf(roster);
+  const { start: startConnect, dialog: connectDialog } = useConnect({ apps, mail: roster?.connectors?.mail ?? null, actions, readOnly: Boolean(roster?.readOnly) });
+  const connect = (id) => {
+    const app = apps.find((entry) => entry.id === id);
+    return app ? () => startConnect(app) : null;
+  };
+  const hooks = { approvals, asks, computerHolds, browserHolds, connect, browser: { useBrowserTabs, useBrowserPages } };
   const visible = [...items, ...[...gone.values()].map((entry) => entry.item)].filter((item, index, all) => all.findIndex((other) => other.id === item.id) === index);
   const rawSources = [];
   for (const item of visible) {
@@ -131076,7 +131507,8 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
           )))
         )
       )
-    )
+    ),
+    connectDialog
   );
 }
 var INBOX_CSS = `
