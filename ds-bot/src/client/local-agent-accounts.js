@@ -6,7 +6,7 @@ import { createElement as h, useEffect, useRef, useState, useSyncExternalStore }
 import { AgentLogo, shortVersion } from './agent-cards.js'
 import { CheckIcon, CopyIcon, DotsIcon } from './icons.js'
 import { call } from './api.js'
-import { codeCopies, copyCode, watchCopies } from './clipboard.js'
+import { copiedNow, copyCode, watchCopies } from './clipboard.js'
 import { t } from './i18n.js'
 import { Dialog } from './ui/dialog.js'
 import { PopoverMenu, useAnchoredMenu } from './ui/popover.js'
@@ -183,12 +183,18 @@ const clock = (ms) => {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
 }
 
-// The code to type on the sign-in page. Pressing it copies it.
-function UserCode({ code }) {
-  const copied = useSyncExternalStore(watchCopies, () => codeCopies.get(code) ?? 0, () => 0) > 0
-  return h('button', { type: 'button', className: 'bt-la-usercode', 'aria-label': `${t('Your code')} ${code}`, title: t('Copy'), onClick: () => void copyCode(code) },
-    h('code', null, code),
-    h('span', { className: 'bt-la-usercode-mark', 'data-copied': copied ? '' : undefined }, h(copied ? CheckIcon : CopyIcon)))
+// The code to type on the sign-in page. Pressing anywhere on it copies it; when that fails it
+// is left selected to copy by hand, and only the button tries again.
+function UserCode({ code, failed, onCopy }) {
+  const copied = useSyncExternalStore(watchCopies, () => copiedNow(code), () => 0) > 0 && !failed
+  const text = useRef(null)
+  useEffect(() => { if (failed && text.current) globalThis.getSelection?.()?.selectAllChildren(text.current) }, [failed])
+  return [
+    h('div', { key: 'code', className: 'bt-la-usercode', 'data-failed': failed ? '' : undefined, onClick: failed ? undefined : onCopy },
+      h('code', { ref: text }, code),
+      h('button', { type: 'button', className: 'bt-icon-btn bt-la-usercode-copy', 'data-copied': copied ? '' : undefined, 'aria-label': `${t('Copy')} ${code}`, title: t('Copy'), onClick: failed ? onCopy : undefined }, h(copied ? CheckIcon : CopyIcon))),
+    failed ? h('p', { key: 'failed', className: 'bt-la-login-line bt-danger', role: 'alert' }, t('Copy failed')) : null,
+  ]
 }
 
 // The CLI's own sign-in, in a dialog over the page. The host owns the process: closing the
@@ -204,6 +210,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
   // The status reads kept failing. The sign-in itself may still be running, so `active` stays
   // set and closing the panel still asks the host to stop it.
   const [lost, setLost] = useState(false)
+  const [uncopied, setUncopied] = useState('') // the code whose last copy failed
   // `attempt` numbers each sign-in run; an answer that belongs to an earlier run is dropped.
   const live = useRef({ active: false, closed: false, attempt: 0, polling: false, misses: 0, cancelling: false, stopping: undefined })
   const route = account.route
@@ -318,6 +325,12 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
 
   const userCode = challenge?.userCode ? String(challenge.userCode) : ''
   const acceptsCode = challenge?.acceptsCode === true
+  const handingOver = submitting || shown === 'submitting'
+  const copyUserCode = () => {
+    if (userCode === '') return
+    setUncopied('')
+    void copyCode(userCode).then((ok) => { if (!ok && !live.current.closed) setUncopied(userCode) })
+  }
 
   let body
   if (retry) {
@@ -332,7 +345,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
     body = h('p', { className: 'bt-la-login-line', role: 'status' }, t('Starting sign-in…'))
   } else {
     body = [
-      userCode !== '' ? h(UserCode, { key: 'code', code: userCode }) : null,
+      userCode !== '' ? h(UserCode, { key: 'code', code: userCode, failed: uncopied === userCode, onCopy: copyUserCode }) : null,
       h('div', { key: 'wait', className: 'bt-la-login-wait' },
         h('span', { role: 'status' }, acceptsCode ? t('Open the page, sign in, then paste the code here.')
           : userCode !== '' ? t('Waiting for sign-in…') : t('Finish signing in in your browser.')),
@@ -342,7 +355,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
           key: 'paste',
           className: 'bt-input bt-la-code-input',
           value: code,
-          disabled: submitting,
+          disabled: handingOver,
           placeholder: t('Authorization code'),
           'aria-label': t('Authorization code'),
           spellCheck: false,
@@ -357,12 +370,12 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
   }
   // One main button at a time: open the page, then hand over the code it gave.
   const primary = challenge === null || retry || shown === 'done' ? null
-    : acceptsCode && (submitting || code.trim() !== '')
-      ? h('button', { key: 'submit', type: 'button', className: 'bt-send bt-soft-sm', disabled: submitting, onClick: submit }, t('Submit code'))
+    : acceptsCode && (handingOver || code.trim() !== '')
+      ? h('button', { key: 'submit', type: 'button', className: 'bt-send bt-soft-sm', disabled: handingOver, onClick: submit }, t('Submit code'))
       : url === null ? null
         : h('a', {
           key: 'open', className: 'bt-send bt-soft-sm', href: url, title: url, target: '_blank', rel: 'noopener noreferrer',
-          onClick: () => { if (userCode !== '') void copyCode(userCode) },
+          onClick: copyUserCode,
         }, t('Open sign-in page'))
   const again = action => h('button', { key: 'again', type: 'button', className: 'bt-send bt-soft-sm', disabled: cancelling, onClick: action }, t('Try again'))
   const close = shown === 'done' ? onClose : cancel
@@ -453,6 +466,7 @@ export function AccountRow({ account, readOnly = false, nested = false, quota = 
   }, [readOnly, open])
   useEffect(() => {
     if (wasOpen.current && !effectiveOpen && !readOnly) (actionsRef.current?.querySelector?.('button.bt-la-more') ?? actionsRef.current?.querySelector?.('button'))?.focus()
+    if (effectiveOpen || readOnly) followFocus.current = false
     if (wasOpen.current !== effectiveOpen) onLoginOpenRef.current?.(effectiveOpen)
     wasOpen.current = effectiveOpen
   }, [effectiveOpen, readOnly])
