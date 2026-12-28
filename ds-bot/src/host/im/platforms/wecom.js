@@ -1320,13 +1320,11 @@ export default {
         void sendActiveNotice(chatKey, message ?? `Hourly token budget reached (${used}/${budget}); please try again later.`)
       }
     }
-    // The core hands over localized copies and the diagnostics path once per
-    // connection (see index.js).
+    // The core hands over localized copies once per connection (see index.js).
     const setCopy = (copy) => {
       if (copy?.streamEmpty !== undefined) streamEmptyCopy = copy.streamEmpty
       if (copy?.queueBusy !== undefined) copyQueueBusy = copy.queueBusy
       if (copy?.inputTruncated !== undefined) copyInputTruncated = copy.inputTruncated
-      wireDiagLog = typeof copy?.wireLog === 'string' && copy.wireLog !== '' ? copy.wireLog : null
     }
     return {
       setCopy,

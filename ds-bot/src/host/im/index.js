@@ -5236,7 +5236,7 @@ export function install(rt) {
       // handed over once per connection, together with the deployment's wire
       // diagnostics path (`im.wireLog`, absent = off). Adapters without the
       // hook keep their built-in copy.
-      try { handle?.setCopy?.({ streamEmpty: text('streamEmpty'), queueBusy: text('queueBusy'), inputTruncated: chars => text('inputTruncated', { chars }), wireLog: rt.config?.im?.wireLog }) } catch { /* isolate adapter faults */ }
+      try { handle?.setCopy?.({ streamEmpty: text('streamEmpty'), queueBusy: text('queueBusy'), inputTruncated: chars => text('inputTruncated', { chars }) }) } catch { /* isolate adapter faults */ }
       // A stop() or disable/swap during connect took the slot or eligibility back:
       // undo the just-started adapter instead of leaving it running unreachable.
       if (runners.get(conn.id) !== runner || runner.stopped === true || canStartConnection(conn.id) !== conn || runtimes.get(conn.id) !== envHeld || runtimes.get(conn.id)?.epoch !== envEpoch || envEpoch !== runtimeEpoch || isHeldLeaseStale(conn.id, envHeld)) {
