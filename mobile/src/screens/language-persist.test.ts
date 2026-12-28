@@ -180,3 +180,30 @@ test('stale persistError for rolled-back locale does not mask a newer unloaded l
   assert.deepEqual(mod.readLanguageError(), { id: 'fr', message: 'chunk load failed' })
   assert.deepEqual(mod.readPersistError(), { id: 'ja', message: 'disk full' })
 })
+
+test('writePrefs rejection before subscriber mounts is still observable via readLanguageError() after subscribing', async ctx => {
+  let rejectWrite!: (err: Error) => void
+  const state: MockState = {
+    lang: 'ja',
+    loadError: null,
+    writeImpl: () => new Promise<void>((_, reject) => { rejectWrite = reject }),
+  }
+  const { mod, cleanup } = await loadFreshPersist(state)
+  ctx.after(cleanup)
+
+  // 1) Start persisting 'ja' while the remounted screen has rendered (initial readLanguageError() === null)
+  //    but has not yet executed its mount useEffect to subscribe.
+  const pending = mod.persistLanguagePref('ja')
+  assert.equal(mod.readLanguageError(), null)
+
+  // 2) writePrefs rejects during the render-to-effect remount window with zero subscribers.
+  rejectWrite(new Error('storage unavailable'))
+  assert.equal(await pending, false)
+
+  // 3) Mount effect subscribes and immediately reconciles via readLanguageError().
+  let notified = 0
+  const off = mod.onPersistErrorChange(() => { notified++ })
+  ctx.after(off)
+  assert.equal(notified, 0)
+  assert.deepEqual(mod.readLanguageError(), { id: 'ja', message: 'storage unavailable' })
+})

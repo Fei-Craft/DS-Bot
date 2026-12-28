@@ -42,6 +42,13 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
       if (!mountedRef.current) return
       setFailed(readLanguageError())
     })
+    setSelected(getLang())
+    setFailed(prev => {
+      const next = readLanguageError()
+      return prev !== null && next !== null && prev.id === next.id && prev.message === next.message
+        ? prev
+        : next
+    })
     return () => {
       mountedRef.current = false
       offLang()
