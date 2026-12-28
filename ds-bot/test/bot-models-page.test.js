@@ -83,6 +83,13 @@ test('a Bot with no model shows the team default, one whose model is gone says s
   assert.equal(modelLine({ id: 'n', name: 'N' }, roster), 'No model picked yet')
   assert.equal(modelLine({ id: 'g', name: 'G', model: 'official/gone' }, roster), 'gone · official · Unavailable')
   assert.equal(modelLine({ id: 'c', name: 'C', model: 'official/pro' }, roster), 'Pro · DeepSeek')
+  // A ref with no '/' and no catalog entry names nothing but itself: no empty name, no leading dot.
+  assert.equal(modelLine({ id: 'legacy', name: 'Legacy', model: 'gpt-4o' }, roster), 'gpt-4o · Unavailable')
+  assert.deepEqual(Array.from(modelLineNodes({ id: 'legacy', name: 'Legacy', model: 'gpt-4o' }, roster), shapeOf), [
+    ['bt-model-name', 'gpt-4o'],
+    ['bt-model-sep', ' · '],
+    ['bt-model-status', 'Unavailable'],
+  ])
 })
 
 test('the model line names its provider so same-name models stay apart, while a local-agent row keeps only its model', () => {
@@ -128,6 +135,8 @@ test('the model line renders the provider and the unavailable marker in their ow
     ['bt-model-sep', ' · '],
     ['bt-model-status', 'Unavailable'],
   ])
+  // No model picked: one shrinkable span, so the flex host ellipsizes it instead of hard-clipping a bare text node.
+  assert.deepEqual(shapeOf(modelLineNodes({ id: 'n', name: 'N' }, roster)), ['bt-model-name', 'No model picked yet'])
 })
 
 test('two providers that share a display name stay apart in the model line by their provider id', () => {

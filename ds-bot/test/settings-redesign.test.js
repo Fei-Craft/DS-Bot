@@ -1642,16 +1642,27 @@ test('the Overview card and the Bots list keep a long provider inside the line, 
       const rule = stylesSrc.split('\n').find(line => line.startsWith(host))
       assert.ok(rule.includes('overflow:hidden'), `${host} clips a too-wide line`)
     }
+    // The Overview host spans the card (short lines stay centered), so 70% resolves against the card, not the text.
+    assert.ok(stylesSrc.split('\n').find(line => line.startsWith('.bt-ov-bot-model{')).includes('width:100%'), 'the Overview host resolves the provider cap against the card width')
     assert.ok(stylesSrc.includes('.bt-ov-bot-model .bt-model-name{font:inherit;flex:0 1 auto;flex-shrink:1000;min-width:0;overflow:hidden;text-overflow:ellipsis}'))
     assert.ok(stylesSrc.includes('.bt-set-bot-model .bt-model-name{font:inherit;flex:0 1 auto;flex-shrink:1000;min-width:0;overflow:hidden;text-overflow:ellipsis}'))
     for (const host of ['.bt-ov-bot-model', '.bt-set-bot-model']) {
       const providerRule = stylesSrc.split('\n').find(line => line.startsWith(`${host} .bt-model-provider{`))
       assert.ok(providerRule.includes('flex:0 1 auto') && providerRule.includes('min-width:0') && providerRule.includes('overflow:hidden') && providerRule.includes('text-overflow:ellipsis') && !providerRule.includes('flex:none'), `${host} provider shrinks and ellipsizes instead of overflowing`)
       const sepRule = stylesSrc.split('\n').find(line => line.startsWith(`${host} .bt-model-sep{`))
-      assert.ok(sepRule.includes('white-space:pre'), `${host} separator keeps the spaces around the dot under flex layout`)
+      assert.ok(sepRule.includes('white-space:pre') && sepRule.includes('flex:0 0 auto'), `${host} separator keeps its spaces and never clips mid-glyph`)
       const statusRule = stylesSrc.split('\n').find(line => line.startsWith(`${host} .bt-model-status{`))
-      assert.ok(statusRule.includes('flex:0 0 auto') && statusRule.includes('overflow:hidden'), `${host} unavailable marker never shrinks away`)
+      assert.ok(statusRule.includes('flex:0 1 auto') && statusRule.includes('min-width:0') && statusRule.includes('overflow:hidden') && statusRule.includes('text-overflow:ellipsis'), `${host} unavailable marker keeps its own ellipsis and only gives way after the name`)
     }
+    // The Bots-list host is shrink-to-fit, so its provider cap reads the enclosing .bt-set-card (28cqi = 70% of the 40% row cap);
+    // phone width stretches the host across the grid track and goes back to a percentage.
+    assert.ok(stylesSrc.includes('.bt-set-bot-model .bt-model-provider{font:inherit;color:inherit;flex:0 1 auto;min-width:0;max-width:28cqi;overflow:hidden;text-overflow:ellipsis}'))
+    const mobile = stylesSrc.slice(stylesSrc.indexOf('@media (max-width:768px){'))
+    assert.ok(/\.bt-set-bot-model \.bt-model-provider\{max-width:70%\}/.test(mobile.slice(0, mobile.indexOf('\n}\n'))), 'phone width restores the percentage provider cap')
+    // Unavailable lines keep the name and the marker: the provider is capped harder and dropped in narrow hosts.
+    assert.ok(stylesSrc.includes('.bt-ov-bot-model:has(.bt-model-status) .bt-model-provider{max-width:35%}'))
+    assert.ok(stylesSrc.includes('.bt-ov-bot-model:has(.bt-model-status) .bt-model-provider,.bt-ov-bot-model:has(.bt-model-status) .bt-model-sep:has(+ .bt-model-provider){display:none}'))
+    assert.ok(stylesSrc.includes('.bt-set-bot-model:has(.bt-model-status) .bt-model-provider{max-width:14cqi}'))
     harness.unmount()
   })
 })

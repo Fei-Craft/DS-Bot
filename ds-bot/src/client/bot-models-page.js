@@ -21,6 +21,10 @@ const providerLabelOf = (roster, shown) => {
 export const modelLineParts = (bot, roster) => {
   const shown = modelOf(bot, roster)
   if (shown === undefined) return undefined
+  // A ref without a '/' has no name of its own, and when the catalog no longer serves it
+  // there is no provider either: show the whole ref as the name instead of an empty one
+  // that would lead the line with a separator.
+  if (shown.name === '') return { name: shown.ref, provider: undefined, served: shown.served }
   // A local-agent row already names the agent with its badge and tag, so the provider would repeat it.
   const provider = isLocalRoute(shown.ref) ? undefined : (providerLabelOf(roster, shown) ?? shown.provider)
   return { name: shown.name, provider, served: shown.served }
@@ -46,7 +50,7 @@ export const modelLine = (bot, roster) => {
 
 export const modelLineNodes = (bot, roster) => {
   const segments = modelLineSegments(bot, roster)
-  if (segments === undefined) return t('No model picked yet')
+  if (segments === undefined) return h('span', { key: 'name', className: 'bt-model-name' }, t('No model picked yet'))
   const nodes = []
   for (const segment of segments) {
     if (nodes.length > 0) nodes.push(h('span', { key: `sep-${segment.key}`, className: 'bt-model-sep' }, ' · '))
