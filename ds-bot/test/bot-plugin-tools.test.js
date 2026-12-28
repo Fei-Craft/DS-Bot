@@ -1007,14 +1007,14 @@ test('install_bundle manual fallback quotes &path: specs and suppresses CLI hint
     withoutPm: true,
     catalog: [
       {
-        id: 'dsh:ds-bot-plugin-pomodoro-timer',
-        name: 'Pomodoro Timer',
+        id: 'dsh:ds-bot-plugin-thread-map',
+        name: 'Thread Map',
         category: 'productivity',
         kind: 'dsh',
-        featured: true,
+        featured: false,
         install: {
-          spec: 'github:Fei-Craft/ds-bot-plugins#c4deb89268b8c04d33c09d6e4f2b82a596c4565a&path:plugins/pomodoro-timer',
-          packageName: 'ds-bot-plugin-pomodoro-timer',
+          spec: 'github:Fei-Craft/ds-bot-plugins#c4deb89268b8c04d33c09d6e4f2b82a596c4565a&path:plugins/thread-map',
+          packageName: 'ds-bot-plugin-thread-map',
         },
       },
       {
@@ -1035,12 +1035,12 @@ test('install_bundle manual fallback quotes &path: specs and suppresses CLI hint
   // 1. Pinned GitHub &path: plugin from catalog gets double-quoted CLI command.
   const pathRes = await env.invokePluginManager({
     action: 'install_bundle',
-    target: 'ds-bot-plugin-pomodoro-timer',
+    target: 'ds-bot-plugin-thread-map',
   })
   assert.equal(pathRes.parsed.application, 'failed')
   assert.match(
     pathRes.parsed.error.diagnostic,
-    /dsh plugin --profile <profile> add "github:Fei-Craft\/ds-bot-plugins#[0-9a-f]{40}&path:plugins\/pomodoro-timer"/,
+    /dsh plugin --profile <profile> add "github:Fei-Craft\/ds-bot-plugins#[0-9a-f]{40}&path:plugins\/thread-map"/,
   )
 
   // 2. Plain safe npm spec emits unquoted CLI command.
