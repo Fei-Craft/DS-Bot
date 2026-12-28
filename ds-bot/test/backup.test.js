@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, existsSync, rmSync, utimesSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, utimesSync } from 'node:fs'
 import http from 'node:http'
 import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
-import { createZipBuffer, createZipFile, normalizeZipPath, readZipBuffer, readZipFile } from '../src/host/zip.js'
+import { createZipBuffer, createZipFile, normalizeZipPath, readZipBuffer, readZipFile, writeBufferChunk } from '../src/host/zip.js'
 import { decryptSecrets, encryptSecrets, isEncryptedSecretsFile } from '../src/host/secrets-crypto.js'
 import { createRuntime } from '../index.js'
 import { install as installStore } from '../src/host/store.js'
@@ -3515,6 +3516,244 @@ test('rollbackMergeFiles forwards EXDEV source removal errors into warnings', as
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('mergeStates prunes private and missing Bot keys from room sessions/segments/memberDirs and assertNoPrivacyOverlaps rejects them on replace', async () => {
+  const localState = {
+    version: 1,
+    workspaceId: 'ws-local',
+    mainBotIds: ['bot-pub'],
+    bots: {
+      'bot-pub': { id: 'bot-pub', name: 'Public', workDir: '/tmp/pub' },
+      'bot-priv': { id: 'bot-priv', name: 'SecretBot', private: true, workDir: '/tmp/secret-priv' },
+    },
+    rooms: {},
+    privateArchives: [],
+  }
+  const incomingState = {
+    version: 1,
+    mainBotIds: ['bot-pub'],
+    bots: {
+      'bot-pub': { id: 'bot-pub', name: 'Public', workDir: '/tmp/pub' },
+      'bot-priv': { id: 'bot-priv', name: 'OldPublicName', workDir: '/tmp/other' },
+    },
+    rooms: {
+      'room-1': {
+        id: 'room-1',
+        name: 'Team Room',
+        members: ['bot-pub', 'bot-priv', 'bot-deleted'],
+        admin: 'bot-priv',
+        sessions: { 'bot-pub': 's-pub', 'bot-priv': 's-priv', 'bot-deleted': 's-del', 'bot-ghost': 's-ghost' },
+        segments: { 'bot-pub': ['seg-pub'], 'bot-priv': ['seg-priv'], 'bot-deleted': ['seg-del'] },
+        memberDirs: { 'bot-pub': '/tmp/pub-dir', 'bot-priv': '/tmp/not-overlapping', 'bot-deleted': '/tmp/del-dir' },
+        cleanFloor: { 'bot-pub': 1, 'bot-priv': 2, 'bot-deleted': 3 },
+        cleanFloorGaps: { 'bot-pub': [], 'bot-priv': [1] },
+        seen: { 'bot-pub': 5, 'bot-priv': 6, 'bot-deleted': 7 },
+        seenGaps: { 'bot-pub': [], 'bot-priv': [2] },
+      },
+    },
+  }
+
+  const { state: merged } = mergeStates(localState, incomingState)
+  const room = merged.rooms['room-1']
+  assert.deepEqual(room.members, ['bot-pub'])
+  assert.equal(room.admin, undefined)
+  assert.deepEqual(Object.keys(room.sessions), ['bot-pub'])
+  assert.deepEqual(Object.keys(room.segments), ['bot-pub'])
+  assert.deepEqual(Object.keys(room.memberDirs), ['bot-pub'])
+  assert.deepEqual(Object.keys(room.cleanFloor), ['bot-pub'])
+  assert.deepEqual(Object.keys(room.cleanFloorGaps), ['bot-pub'])
+  assert.deepEqual(Object.keys(room.seen), ['bot-pub'])
+  assert.deepEqual(Object.keys(room.seenGaps), ['bot-pub'])
+
+  // In replace / fresh-merge mode where room.members is empty, assertNoPrivacyOverlaps must still
+  // reject private Bot references lingering in room.sessions, room.segments, or room.memberDirs.
+  const targetHome = mkdtempSync(join(tmpdir(), 'ds-bot-priv-room-sessions-'))
+  try {
+    const manifest = JSON.stringify({
+      format: 'ds-bot-backup-v1',
+      version: 1,
+      createdAt: new Date().toISOString(),
+      entries: ['bot-home/state.json'],
+      botCount: 1,
+      roomCount: 1,
+    })
+    for (const field of ['sessions', 'segments', 'memberDirs']) {
+      const craftedState = {
+        version: 1,
+        bots: {
+          'bot-priv': { id: 'bot-priv', name: 'SecretBot', private: true, workDir: '/tmp/secret-only' },
+        },
+        rooms: {
+          'room-crafted': {
+            id: 'room-crafted',
+            name: 'Crafted Group',
+            members: [],
+            [field]: { 'bot-priv': field === 'segments' ? ['seg-1'] : 'val-1' },
+          },
+        },
+      }
+      const zipBuf = createZipBuffer([
+        { name: 'manifest.json', data: manifest },
+        { name: 'bot-home/state.json', data: JSON.stringify(craftedState) },
+      ])
+      await assert.rejects(
+        () => restoreBackupArchive({ home: targetHome, archiveBuffer: zipBuf, mode: 'replace' }),
+        new RegExp(`Privacy conflict.*${field}`, 'i'),
+      )
+    }
+  } finally {
+    rmSync(targetHome, { recursive: true, force: true })
+  }
+})
+
+test('writeBufferChunk rejects immediately on errored/destroyed streams and rejects on close before drain', async () => {
+  // 1. Already-errored stream rejects with the stream's error instead of hanging.
+  const enospc = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+  const erroredStream = Object.assign(new EventEmitter(), {
+    errored: enospc,
+    destroyed: true,
+    write() {
+      return false
+    },
+  })
+  await assert.rejects(
+    () => writeBufferChunk(erroredStream, Buffer.from('chunk')),
+    /ENOSPC/,
+  )
+
+  // 2. Destroyed/closed stream without errored rejects immediately.
+  const destroyedStream = Object.assign(new EventEmitter(), {
+    errored: null,
+    destroyed: true,
+    write() {
+      return false
+    },
+  })
+  await assert.rejects(
+    () => writeBufferChunk(destroyedStream, Buffer.from('chunk')),
+    /closed before write completed/i,
+  )
+
+  // 3. Stream returning backpressure (false) that emits 'close' without 'drain' rejects instead of hanging.
+  const closingStream = Object.assign(new EventEmitter(), {
+    errored: null,
+    destroyed: false,
+    write() {
+      queueMicrotask(() => {
+        this.destroyed = true
+        this.emit('close')
+      })
+      return false
+    },
+  })
+  await assert.rejects(
+    () => writeBufferChunk(closingStream, Buffer.from('chunk')),
+    /closed before write completed/i,
+  )
+})
+
+test('replace restore moves <home>/backups via same-filesystem rename (zero-copy) and rolls back cleanly on swap or dsh failure', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-backups-rename-'))
+  try {
+    const srcHome = makeTempHome()
+    const dshHome = join(root, 'dsh-home')
+    const targetHome = join(root, 'bot-home')
+    mkdirSync(join(targetHome, 'backups'), { recursive: true })
+    writeFileSync(join(targetHome, 'state.json'), JSON.stringify({
+      version: 1,
+      workspaceId: 'ws-orig',
+      mainBotIds: ['orig-bot'],
+      bots: { 'orig-bot': { id: 'orig-bot', name: 'Original' } },
+      rooms: {},
+    }))
+    const existingBackupFile = join(targetHome, 'backups', 'old-archive.zip')
+    writeFileSync(existingBackupFile, 'existing-historical-archive-payload')
+    const origIno = statSync(existingBackupFile).ino
+
+    try {
+      rmSync(join(srcHome, 'state.lock'), { force: true })
+      const archivePath = join(root, 'src-backup.zip')
+      const created = await createBackupArchive({ home: srcHome, outputPath: archivePath })
+      assert.equal(created.verified, true)
+
+      // 1. Simulated swapError via afterBackupOldHomeHook must roll back <home>/backups with same inode.
+      await assert.rejects(
+        () => restoreBackupArchive({
+          home: targetHome,
+          dshHome,
+          archivePath,
+          mode: 'replace',
+          afterBackupOldHomeHook: async ({ stageBotDir, backupOldDir }) => {
+            // Verify backups was moved into stageBotDir/backups (not duplicated in backupOldDir).
+            assert.equal(existsSync(join(stageBotDir, 'backups', 'old-archive.zip')), true)
+            assert.equal(existsSync(join(backupOldDir, 'backups')), false)
+            assert.equal(statSync(join(stageBotDir, 'backups', 'old-archive.zip')).ino, origIno)
+            throw new Error('simulated swap failure')
+          },
+        }),
+        /simulated swap failure/,
+      )
+      assert.equal(existsSync(existingBackupFile), true)
+      assert.equal(readFileSync(existingBackupFile, 'utf8'), 'existing-historical-archive-payload')
+      assert.equal(statSync(existingBackupFile).ino, origIno)
+
+      // 2. Simulated dshError (dsh-home/sessions is a file, not a directory) must also roll back <home>/backups.
+      const badDshRoot = join(root, 'bad-dsh')
+      mkdirSync(badDshRoot, { recursive: true })
+      writeFileSync(join(badDshRoot, 'sessions'), 'not-a-directory')
+      const zipWithSession = createZipBuffer([
+        {
+          name: 'manifest.json',
+          data: JSON.stringify({
+            format: 'ds-bot-backup-v1',
+            version: 1,
+            createdAt: new Date().toISOString(),
+            entries: ['bot-home/state.json', 'dsh-home/sessions/_no-cwd/sess-1/session.v4.jsonl'],
+            botCount: 1,
+            roomCount: 0,
+          }),
+        },
+        {
+          name: 'bot-home/state.json',
+          data: JSON.stringify({ version: 1, bots: { b1: { id: 'b1', name: 'B1' } }, rooms: {} }),
+        },
+        {
+          name: 'dsh-home/sessions/_no-cwd/sess-1/session.v4.jsonl',
+          data: `${JSON.stringify({ type: 'session', version: 4, id: 'sess-1', timestamp: 1700000000000 })}\n`,
+        },
+      ])
+      await assert.rejects(
+        () => restoreBackupArchive({
+          home: targetHome,
+          dshHome: badDshRoot,
+          archiveBuffer: zipWithSession,
+          mode: 'replace',
+        }),
+        /not a directory/i,
+      )
+      assert.equal(existsSync(existingBackupFile), true)
+      assert.equal(readFileSync(existingBackupFile, 'utf8'), 'existing-historical-archive-payload')
+      assert.equal(statSync(existingBackupFile).ino, origIno)
+
+      // 3. Successful replace restore preserves <home>/backups via zero-copy rename (same inode).
+      const okRes = await restoreBackupArchive({
+        home: targetHome,
+        dshHome,
+        archivePath,
+        mode: 'replace',
+      })
+      assert.equal(okRes.ok, true)
+      assert.equal(existsSync(existingBackupFile), true)
+      assert.equal(readFileSync(existingBackupFile, 'utf8'), 'existing-historical-archive-payload')
+      assert.equal(statSync(existingBackupFile).ino, origIno)
+    } finally {
+      rmSync(srcHome, { recursive: true, force: true })
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 
 
 

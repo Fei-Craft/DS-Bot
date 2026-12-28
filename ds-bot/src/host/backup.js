@@ -749,6 +749,18 @@ function assertNoPrivacyOverlaps(state) {
     if (typeof room.admin === 'string' && Object.hasOwn(bots, room.admin) && bots[room.admin]?.private === true) {
       throw new Error(`Privacy conflict: private Bot "${bots[room.admin].name || room.admin}" cannot be admin of group "${room.name || room.id}"`)
     }
+    for (const [fieldName, map] of [
+      ['sessions', room.sessions],
+      ['segments', room.segments],
+      ['memberDirs', room.memberDirs],
+    ]) {
+      if (!map || typeof map !== 'object' || Array.isArray(map)) continue
+      for (const botId of Object.keys(map)) {
+        if (Object.hasOwn(bots, botId) && bots[botId]?.private === true) {
+          throw new Error(`Privacy conflict: private Bot "${bots[botId].name || botId}" cannot be referenced in ${fieldName} of group "${room.name || room.id}"`)
+        }
+      }
+    }
   }
 
   const protectedList = [...protectedByKey.values()]
@@ -902,6 +914,16 @@ export function mergeStates(localState, incomingState) {
         clonedRoom.members = clonedRoom.members.filter(
           memberId => Object.hasOwn(base.bots, memberId) && base.bots[memberId]?.private !== true,
         )
+      }
+      const allowedMembers = new Set(Array.isArray(clonedRoom.members) ? clonedRoom.members : [])
+      for (const mapKey of ['sessions', 'segments', 'memberDirs', 'cleanFloor', 'cleanFloorGaps', 'seen', 'seenGaps']) {
+        const map = clonedRoom[mapKey]
+        if (!map || typeof map !== 'object' || Array.isArray(map)) continue
+        for (const botId of Object.keys(map)) {
+          if (!allowedMembers.has(botId)) {
+            delete map[botId]
+          }
+        }
       }
       if (typeof clonedRoom.admin === 'string'
         && (!Object.hasOwn(base.bots, clonedRoom.admin) || base.bots[clonedRoom.admin]?.private === true)) {
@@ -1693,6 +1715,7 @@ async function restoreBackupArchiveUnlocked({
       // Commit staged files into target directories.
       let backupOldDir = null
       let backupOldSessionsDir = null
+      let movedBackupsByRename = false
       const rollbackLog = []
       const rollbackBackupDir = join(stageDir, 'merge-rollback')
 
@@ -1741,12 +1764,40 @@ async function restoreBackupArchiveUnlocked({
           await rename(resolvedHome, backupOldDir)
         }
         try {
+          // Move existing <home>/backups into stageBotDir/backups via same-filesystem rename
+          // (falling back to cp only on EXDEV) so replace restore avoids duplicating multi-GB
+          // historical backup archives before swap.
+          const oldBackupsDir = join(backupOldDir, 'backups')
+          const stageBackupsDir = join(stageBotDir, 'backups')
+          if (existsSync(oldBackupsDir) && !existsSync(stageBackupsDir)) {
+            const moveRes = await moveDirWithExdevFallback(oldBackupsDir, stageBackupsDir)
+            movedBackupsByRename = !moveRes.fallbackUsed
+          }
           if (typeof afterBackupOldHomeHook === 'function') {
             await afterBackupOldHomeHook({ stageDir, stageBotDir, stageDshDir, backupOldDir })
           }
           await rename(stageBotDir, resolvedHome)
         } catch (swapError) {
           if (existsSync(backupOldDir)) {
+            const oldBackupsDir = join(backupOldDir, 'backups')
+            const stageBackupsDir = join(stageBotDir, 'backups')
+            if (movedBackupsByRename && existsSync(stageBackupsDir) && !existsSync(oldBackupsDir)) {
+              try {
+                await moveDirWithExdevFallback(stageBackupsDir, oldBackupsDir, { removeSrc: true })
+                movedBackupsByRename = false
+              } catch (backupsRbErr) {
+                preserveStageForRecovery = true
+                await rm(join(stageDir, RESTORE_STAGE_MARK), { force: true }).catch(() => {})
+                throw Object.assign(
+                  new Error(`Replace restore swap failed (${swapError?.message ?? swapError}) and restoring backups directory failed (${backupsRbErr?.message ?? backupsRbErr}). Original data is preserved at ${backupOldDir} and backups at ${stageBackupsDir}.`),
+                  {
+                    cause: swapError,
+                    rollbackError: backupsRbErr,
+                    rollbackBackupDir: backupOldDir,
+                  },
+                )
+              }
+            }
             if (!existsSync(resolvedHome)) {
               try {
                 await rename(backupOldDir, resolvedHome)
@@ -1875,6 +1926,12 @@ async function restoreBackupArchiveUnlocked({
               if (existsSync(resolvedHome)) {
                 await rename(resolvedHome, failedSwapDir)
               }
+              const failedBackupsDir = join(failedSwapDir, 'backups')
+              const oldBackupsDir = join(backupOldDir, 'backups')
+              if (movedBackupsByRename && existsSync(failedBackupsDir) && !existsSync(oldBackupsDir)) {
+                await moveDirWithExdevFallback(failedBackupsDir, oldBackupsDir, { removeSrc: true })
+                movedBackupsByRename = false
+              }
               await rename(backupOldDir, resolvedHome)
               await rm(failedSwapDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
             } catch (rbErr) {
@@ -1996,7 +2053,8 @@ async function restoreBackupArchiveUnlocked({
 
 async function preserveLocalFilesForReplace(existingHome, stageBotDir) {
   // Never copy live lock files (state.lock, secrets.lock); offline replace runs without live locks.
-  const preserveNames = new Set(['secrets.json', '.env', 'backups'])
+  // Skip `backups` here — it is moved via same-filesystem rename during the replace swap window.
+  const preserveNames = new Set(['secrets.json', '.env'])
   const sqliteSidecarParents = new Map()
   for (const item of STORAGE_MANIFEST) {
     if (item.scope !== 'bot-home' || item.kind === 'prefix') continue
@@ -2016,6 +2074,7 @@ async function preserveLocalFilesForReplace(existingHome, stageBotDir) {
     }
   }
   preserveNames.delete('state.json')
+  preserveNames.delete('backups')
 
   // Strictly propagate any copy failure BEFORE swapping directories so local secrets/.env/backups are never lost.
   for (const name of preserveNames) {

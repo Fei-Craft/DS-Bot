@@ -173,24 +173,46 @@ function buildEocdBuffers(entryCount, centralSize, centralOffset) {
   return parts
 }
 
-function writeBufferChunk(stream, buf) {
+export function writeBufferChunk(stream, buf) {
+  if (stream.errored) {
+    return Promise.reject(stream.errored)
+  }
+  if (stream.destroyed || stream.writableEnded || stream.closed) {
+    return Promise.reject(new Error('ZIP output stream closed before write completed'))
+  }
   return new Promise((resolve, reject) => {
+    let settled = false
     const onError = (err) => {
+      if (settled) return
+      settled = true
       cleanup()
       reject(err)
     }
+    const onClose = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(stream.errored ?? new Error('ZIP output stream closed before write completed'))
+    }
     const onDrain = () => {
+      if (settled) return
+      settled = true
       cleanup()
       resolve()
     }
     const cleanup = () => {
       stream.off('error', onError)
+      stream.off('close', onClose)
       stream.off('drain', onDrain)
     }
     stream.on('error', onError)
+    stream.once('close', onClose)
     if (stream.write(buf)) {
-      cleanup()
-      resolve()
+      if (!settled) {
+        settled = true
+        cleanup()
+        resolve()
+      }
     } else {
       stream.once('drain', onDrain)
     }
@@ -215,6 +237,7 @@ export async function createZipFile(outputPath, entries, { strictWindows = proce
 
   try {
     for (const entry of entries) {
+      if (outError) throw outError
       const name = normalizeZipPath(entry.name, { strictWindows })
       if (seen.has(name)) {
         throw new Error(`Duplicate ZIP entry: ${name}`)
@@ -260,6 +283,7 @@ export async function createZipFile(outputPath, entries, { strictWindows = proce
           let pipeErr = null
           const pipePromise = (async () => {
             for await (const chunk of deflater) {
+              if (outError) throw outError
               compSize += chunk.length
               await writeBufferChunk(out, chunk)
             }
@@ -277,22 +301,41 @@ export async function createZipFile(outputPath, entries, { strictWindows = proce
                 await new Promise((res, rej) => {
                   if (outError) return rej(outError)
                   if (pipeErr) return rej(pipeErr)
+                  if (out.errored) return rej(out.errored)
+                  if (out.destroyed || out.closed) return rej(new Error('ZIP output stream closed before write completed'))
+                  if (deflater.errored) return rej(deflater.errored)
+                  if (deflater.destroyed || deflater.closed) return rej(new Error('ZIP deflater stream closed before write completed'))
+                  let settled = false
                   const cleanup = () => {
                     deflater.off('drain', onDrain)
                     deflater.off('error', onErr)
+                    deflater.off('close', onClose)
                     out.off('error', onErr)
+                    out.off('close', onClose)
                   }
                   const onDrain = () => {
+                    if (settled) return
+                    settled = true
                     cleanup()
                     res()
                   }
                   const onErr = (err) => {
+                    if (settled) return
+                    settled = true
                     cleanup()
                     rej(err)
                   }
+                  const onClose = () => {
+                    if (settled) return
+                    settled = true
+                    cleanup()
+                    rej(outError ?? pipeErr ?? out.errored ?? deflater.errored ?? new Error('ZIP stream closed before write completed'))
+                  }
                   deflater.once('drain', onDrain)
                   deflater.once('error', onErr)
+                  deflater.once('close', onClose)
                   out.once('error', onErr)
+                  out.once('close', onClose)
                 })
               }
             }
@@ -308,6 +351,7 @@ export async function createZipFile(outputPath, entries, { strictWindows = proce
           }
         } else {
           for await (const chunk of src) {
+            if (outError) throw outError
             actualUncomp += chunk.length
             compSize += chunk.length
             checksum = crc32Update(checksum, chunk)
