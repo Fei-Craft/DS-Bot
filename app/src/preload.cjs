@@ -8,10 +8,13 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 const VALID_SETTINGS_PAGES = new Set([
-  'overview', 'account', 'general', 'shortcuts', 'appearance',
-  'models', 'providers', 'local-agents', 'team',
-  'plugins', 'connectors', 'connect', 'im', 'phone', 'api',
-  'tools', 'usage', 'about',
+  'overview', 'account', 'general', 'voice', 'shortcuts', 'appearance',
+  'models', 'local-agents', 'bot-models', 'deepseek-services',
+  'bots', 'groups', 'schedules', 'connectors', 'plugins', 'im', 'phone', 'api',
+  'computer', 'browser', 'web-search', 'capabilities', 'secrets',
+  'usage', 'about', 'privacy', 'feedback',
+  // Domain aliases accepted by settings-part.js (ALIASES).
+  'team', 'extensions', 'connect', 'tools', 'guide',
 ])
 
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3)

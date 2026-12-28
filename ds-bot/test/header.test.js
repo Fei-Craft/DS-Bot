@@ -982,9 +982,11 @@ test('HeaderSpendPill flags mixed priced/unpriced calls with +/warn and HeaderSp
   assert.equal(textOf(findAll(pillBtn, n => n.props?.className === 'bt-spend-text')[0]), '$1.42+')
   assert.equal(findAll(pillBtn, n => n.props?.className === 'bt-spend-dot')[0].props['data-tone'], 'warn')
 
-  // Opening popover shows pricing source, updated date, and '+' on daily budget used when unpriced tokens exist.
+  // Opening popover shows pricing source, updated date, '+' on Cloud spend tile, and '+' on daily budget used when unpriced tokens exist.
   pillBtn.props.onClick()
   tree = draw()
+  const summaryVals = findAll(tree, n => n.props?.className === 'bt-spend-val')
+  assert.equal(textOf(summaryVals[0]), '$1.42+')
   const foot = findAll(tree, n => n.props?.className === 'bt-spend-foot')[0]
   assert.ok(foot)
   assert.match(textOf(foot), /Daily budget: \$1\.42\+ \/ \$10\.00 \(14%\)/)
@@ -1029,5 +1031,86 @@ test('HeaderSpendPill flags mixed priced/unpriced calls with +/warn and HeaderSp
   const foot2 = findAll(tree, n => n.props?.className === 'bt-spend-foot')[0]
   assert.match(textOf(foot2), /Daily budget: Unpriced \/ \$10\.00 \(0%\)/)
   harness.unmount()
+})
+
+test('HeaderSpendPill filters unrelated usage-updated events, debounces bursts, passes AbortSignal, and retries incomplete syncs', async (t) => {
+  const { loadClientBundle, makeStatefulReact } = await import('./stateful-react.js')
+  const code = await loadClientBundle(`
+    export { HeaderSpendPill } from './src/client/header.js'
+    export { emitUsageUpdated } from './src/client/usage-events.js'
+  `)
+  const harness = makeStatefulReact()
+  t.after(() => harness.unmount())
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, (id) => {
+    if (id === 'react') return harness.React
+    if (id === 'react-dom') return { createPortal: el => el }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+    throw new Error(`unexpected require ${id}`)
+  })
+  const { HeaderSpendPill, emitUsageUpdated } = mod.exports
+
+  const calls = []
+  const signals = []
+  let nextIncomplete = false
+  const actions = {
+    sessionUsage: async (sid, signal) => {
+      calls.push(sid)
+      signals.push(signal)
+      const incomplete = nextIncomplete
+      nextIncomplete = false
+      return {
+        sessionId: sid,
+        calls: 1,
+        totalTokens: 1000,
+        localTokens: 0,
+        localShare: 0,
+        cloudSpend: 0.05,
+        avoidedCost: 0,
+        unpricedCount: 0,
+        unpricedTokens: 0,
+        models: [],
+        dailyBudget: { enabled: false, unit: 'usd', limit: 0, warnAt: 80, used: 0, usedUsd: 0, unpricedTokens: 0, pct: 0, warned: false, exceeded: false },
+        ...(incomplete ? { incomplete: true } : {}),
+      }
+    },
+  }
+  const bot = { id: 'bot-a', sessionId: 'bot-a-p2', parts: ['bot-a-p1', 'bot-a-p2'] }
+  const testRoster = { byId: { 'bot-a': bot, 'bot-a-p1': bot, 'bot-a-p2': bot }, roomsById: {}, prefs: {} }
+  const draw = (sid = 'bot-a') => harness.render(harness.React.createElement(HeaderSpendPill, { sessionId: sid, roster: testRoster, actions }))
+
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls.length, 1)
+  assert.ok(signals[0] instanceof AbortSignal)
+  assert.equal(signals[0].aborted, false)
+
+  // Unrelated session update with budget disabled must NOT trigger a refetch.
+  emitUsageUpdated({ sessionId: 'other-bot' })
+  await new Promise(resolve => setTimeout(resolve, 320))
+  draw()
+  assert.equal(calls.length, 1)
+
+  // Rapid burst of related session updates must debounce into a single refetch.
+  emitUsageUpdated({ sessionId: 'bot-a-p2' })
+  emitUsageUpdated({ sessionId: 'bot-a-p1' })
+  emitUsageUpdated({ sessionId: 'bot-a' })
+  await new Promise(resolve => setTimeout(resolve, 320))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls.length, 2)
+  assert.equal(signals[0].aborted, true, 'previous fetch AbortSignal should abort on re-fetch')
+
+  // When host returns `incomplete: true`, HeaderSpendPill schedules a follow-up refresh.
+  nextIncomplete = true
+  emitUsageUpdated({ sessionId: 'bot-a' })
+  await new Promise(resolve => setTimeout(resolve, 320))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls.length, 3)
+  await new Promise(resolve => setTimeout(resolve, 1600))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls.length, 4, 'incomplete: true should trigger an automatic follow-up refresh')
 })
 

@@ -754,11 +754,23 @@ function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
       setSaving(false)
     }
   }
+  const isSubscription = resolved.subscription === true || resolved.source === 'subscription'
   const badge = !resolved.priced
     ? h('span', { className: 'bt-us-badge bt-us-badge-warn' }, t('Unpriced'))
     : resolved.local
       ? h('span', { className: 'bt-us-badge bt-us-badge-local' }, t('Local'))
-      : h('span', { className: 'bt-us-badge' }, resolved.source === 'custom' ? t('Custom') : t('Default'))
+      : isSubscription
+        ? h('span', { className: 'bt-us-badge bt-us-badge-local' }, t('Subscription'))
+        : h('span', { className: 'bt-us-badge' }, resolved.source === 'custom' ? t('Custom') : t('Default'))
+  if (isSubscription) {
+    return h('div', { className: 'bt-us-price-row' },
+      h('div', { className: 'bt-us-price-head' },
+        h('span', { className: 'bt-us-price-who' },
+          model.glyph(24),
+          h('span', { className: 'bt-us-price-name' }, model.name),
+          model.sub ? h('span', { className: 'bt-us-row-sub' }, model.sub) : null,
+          badge)))
+  }
   const numField = (label, value, onChange) => h('label', { className: 'bt-us-rate-field' },
     h('span', null, label),
     h('input', {

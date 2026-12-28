@@ -1383,10 +1383,13 @@ function handleIpc() {
   const notifications = createNotifications({ Notification, systemPreferences, platform: process.platform, log: logs })
   ipcMain.handle(IPC.notifyStatus, (event) => (fromWindow(event) ? notifications.status() : 'unsupported'))
   const VALID_SETTINGS_PAGES = new Set([
-    'overview', 'account', 'general', 'shortcuts', 'appearance',
-    'models', 'providers', 'local-agents', 'team',
-    'plugins', 'connectors', 'connect', 'im', 'phone', 'api',
-    'tools', 'usage', 'about',
+    'overview', 'account', 'general', 'voice', 'shortcuts', 'appearance',
+    'models', 'local-agents', 'bot-models', 'deepseek-services',
+    'bots', 'groups', 'schedules', 'connectors', 'plugins', 'im', 'phone', 'api',
+    'computer', 'browser', 'web-search', 'capabilities', 'secrets',
+    'usage', 'about', 'privacy', 'feedback',
+    // Domain aliases accepted by settings-part.js (ALIASES).
+    'team', 'extensions', 'connect', 'tools', 'guide',
   ])
   ipcMain.handle(IPC.notify, (event, notice) => {
     if (!fromWindow(event)) return false

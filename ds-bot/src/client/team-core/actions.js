@@ -720,7 +720,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         ...(options.includeMeta === true ? { includeMeta: true } : {}),
       } : {}),
     }),
-    sessionUsage: sessionId => call('usage-session', { sessionId, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+    sessionUsage: (sessionId, signal) => call('usage-session', { sessionId, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }, signal),
     // The details panel's status line: turns, speed, cache hits and context for one Bot.
     runStats: botId => call('run-stats', { botId }),
     // `summarize` starts a summary when the entries changed; `regenerate` always does.

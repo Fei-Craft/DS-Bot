@@ -4502,8 +4502,8 @@ var init_zh_tw = __esm({
       ["配置文件", "設定檔"],
       ["折叠", "摺疊"]
     ];
-    HANS = "与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅";
-    HANT = "與專業東丟兩個豐臨為麼義書於雲產僅從倉們優會傳體側倆儲兒關內冊寫衝決況減湊幾憑擊則剛創刪別劃辦務動勢區協單佔歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊聲處備複夠頭夾學寶實審寬對導將嘗盡層屬師帶幫幹並廣庫應開異棄張彈強歸當錄徵徑憶態總惡懸願戶執擴掃護報攔擇掛擠損換據數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔檢橫歡殘氣匯沒洩潑潔淺測瀏漸潰滾滿潛燈點熱狀獨貓環現電畫蓋盤著碼礎確離種稱穩筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縮網聯腦腳節範薦獲營藍補裝見觀規視覽觸計訂認讓議記許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗賬貼費資賴讚贈趨躍蹤車軌轉輪軟載較輔輯輸邊達遷過運還這進遠連遲跡適選遞郵釋鑑釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯鍵鏡長閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須預頻題顏額風飛飾饋馬驗驟魚鯨麥黃齊誌裡餘門暢";
+    HANS = "与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅价万";
+    HANT = "與專業東丟兩個豐臨為麼義書於雲產僅從倉們優會傳體側倆儲兒關內冊寫衝決況減湊幾憑擊則剛創刪別劃辦務動勢區協單佔歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊聲處備複夠頭夾學寶實審寬對導將嘗盡層屬師帶幫幹並廣庫應開異棄張彈強歸當錄徵徑憶態總惡懸願戶執擴掃護報攔擇掛擠損換據數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔檢橫歡殘氣匯沒洩潑潔淺測瀏漸潰滾滿潛燈點熱狀獨貓環現電畫蓋盤著碼礎確離種稱穩筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縮網聯腦腳節範薦獲營藍補裝見觀規視覽觸計訂認讓議記許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗賬貼費資賴讚贈趨躍蹤車軌轉輪軟載較輔輯輸邊達遷過運還這進遠連遲跡適選遞郵釋鑑釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯鍵鏡長閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須預頻題顏額風飛飾饋馬驗驟魚鯨麥黃齊誌裡餘門暢價萬";
     CHAR_MAP = /* @__PURE__ */ new Map();
     for (let i = 0; i < HANS.length; i++) CHAR_MAP.set(HANS[i], HANT[i]);
     DICT_OVERRIDES = {
@@ -48028,7 +48028,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         ...options.includeMeta === true ? { includeMeta: true } : {}
       } : {}
     }),
-    sessionUsage: (sessionId) => call2("usage-session", { sessionId, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+    sessionUsage: (sessionId, signal) => call2("usage-session", { sessionId, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }, signal),
     // The details panel's status line: turns, speed, cache hits and context for one Bot.
     runStats: (botId) => call2("run-stats", { botId }),
     // `summarize` starts a summary when the entries changed; `regenerate` always does.
@@ -113722,7 +113722,52 @@ var import_react114 = require("react");
 init_scroll_fade();
 init_text();
 init_i18n();
+var USAGE_UPDATED_DEBOUNCE_MS = 250;
+var INCOMPLETE_RETRY_MS = 1500;
+var INCOMPLETE_MAX_RETRIES = 2;
 var SpendChevron = () => (0, import_react114.createElement)("svg", { width: 12, height: 12, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, (0, import_react114.createElement)("path", { d: "M4 6l4 4 4-4" }));
+function conversationSessionIdsFor(sessionId, roster) {
+  const ids = /* @__PURE__ */ new Set();
+  if (typeof sessionId !== "string" || sessionId === "") return ids;
+  ids.add(sessionId);
+  const bot = roster?.byId?.[sessionId];
+  if (bot) {
+    const foregroundIds = [
+      bot.id,
+      bot.sessionId,
+      ...bot.parts ?? [],
+      ...(bot.segments ?? []).map((segment) => segment?.sessionId)
+    ].filter((id) => typeof id === "string" && id !== "");
+    if (foregroundIds.includes(sessionId)) {
+      for (const id of foregroundIds) ids.add(id);
+    } else {
+      for (const task of bot.tasks ?? []) {
+        const taskIds = [
+          task?.sessionId,
+          ...task?.parts ?? [],
+          ...(task?.segments ?? []).map((segment) => segment?.sessionId)
+        ].filter((id) => typeof id === "string" && id !== "");
+        if (taskIds.includes(sessionId)) {
+          for (const id of taskIds) ids.add(id);
+          break;
+        }
+      }
+    }
+  }
+  const room2 = roster?.roomsById?.[sessionId];
+  if (room2) {
+    const roomIds = [
+      room2.id,
+      room2.sessionId,
+      ...room2.ownParts ?? [],
+      ...(room2.parts ?? []).map((part) => typeof part === "string" ? part : part?.sessionId),
+      ...Object.values(room2.sessions ?? {}),
+      ...Object.values(room2.segments ?? {}).flat().map((segment) => segment?.sessionId)
+    ].filter((id) => typeof id === "string" && id !== "");
+    for (const id of roomIds) ids.add(id);
+  }
+  return ids;
+}
 function formatPillUsd(amount) {
   if (amount === null || amount === void 0 || !Number.isFinite(amount)) return "—";
   const value = Math.max(0, amount);
@@ -113739,18 +113784,36 @@ function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
   const actionsRef = (0, import_react114.useRef)(actions);
   actionsRef.current = actions;
   const prevRunning = (0, import_react114.useRef)(running);
+  const incompleteRetriesRef = (0, import_react114.useRef)(0);
   const pricingSig = (0, import_react114.useMemo)(() => JSON.stringify(roster?.prefs?.usagePricing ?? null), [roster?.prefs?.usagePricing]);
   const budgetSig = (0, import_react114.useMemo)(() => JSON.stringify(roster?.prefs?.usageBudget ?? null), [roster?.prefs?.usageBudget]);
+  const budgetEnabled = roster?.prefs?.usageBudget?.enabled === true;
+  const relatedSessionIds = (0, import_react114.useMemo)(() => conversationSessionIdsFor(sessionId, roster), [sessionId, roster]);
   (0, import_react114.useEffect)(() => {
     setOpen(false);
     setData(null);
+    incompleteRetriesRef.current = 0;
   }, [sessionId]);
   (0, import_react114.useEffect)(() => {
     const wasRunning = prevRunning.current;
     prevRunning.current = running;
     if (wasRunning && !running) setRev((n) => n + 1);
   }, [running]);
-  (0, import_react114.useEffect)(() => onUsageUpdated(() => setRev((n) => n + 1)), []);
+  (0, import_react114.useEffect)(() => {
+    let debounceTimer;
+    const off = onUsageUpdated((payload) => {
+      const updatedId = typeof payload?.sessionId === "string" && payload.sessionId !== "" ? payload.sessionId : null;
+      if (updatedId && !budgetEnabled && !relatedSessionIds.has(updatedId)) return;
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        setRev((n) => n + 1);
+      }, USAGE_UPDATED_DEBOUNCE_MS);
+    });
+    return () => {
+      clearTimeout(debounceTimer);
+      off();
+    };
+  }, [relatedSessionIds, budgetEnabled]);
   (0, import_react114.useEffect)(() => {
     let timer3;
     let stopped = false;
@@ -113773,12 +113836,27 @@ function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
   (0, import_react114.useEffect)(() => {
     if (!sessionId || typeof actionsRef.current?.sessionUsage !== "function") return void 0;
     let cancelled = false;
-    void Promise.resolve(actionsRef.current.sessionUsage(sessionId)).then((result) => {
-      if (!cancelled && result && typeof result === "object") setData(result);
+    let retryTimer;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    void Promise.resolve(actionsRef.current.sessionUsage(sessionId, controller?.signal)).then((result) => {
+      if (cancelled || !result || typeof result !== "object") return;
+      setData(result);
+      if (result.incomplete === true) {
+        if (incompleteRetriesRef.current < INCOMPLETE_MAX_RETRIES) {
+          incompleteRetriesRef.current += 1;
+          retryTimer = setTimeout(() => {
+            if (!cancelled) setRev((n) => n + 1);
+          }, INCOMPLETE_RETRY_MS);
+        }
+      } else {
+        incompleteRetriesRef.current = 0;
+      }
     }, () => {
     });
     return () => {
       cancelled = true;
+      clearTimeout(retryTimer);
+      controller?.abort();
     };
   }, [sessionId, rev, pricingSig, budgetSig]);
   if (!data || !(data.calls > 0)) return null;
@@ -113844,6 +113922,8 @@ function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel,
   const updatedDates = models2.map((entry) => entry.updatedAt).filter((date) => typeof date === "string" && date !== "").sort();
   const pricingUpdatedAt = updatedDates.at(-1) ?? DEFAULT_PRICING_UPDATED_AT;
   const pricingCaption = allUnpriced && !hasCustom ? `${t("Estimated from model pricing")} · ${t("Unpriced")}` : `${t("Estimated from model pricing")} · ${hasCustom ? t("Custom") : t("Default")} (${pricingUpdatedAt})`;
+  const partialUnpriced = data.unpricedCount > 0 && !allUnpriced;
+  const cloudSpendVal = allUnpriced || partialUnpriced && !(data.cloudSpend > 0) ? (0, import_react114.createElement)("span", { className: "bt-spend-badge-warn" }, t("Unpriced")) : partialUnpriced ? `${formatUsd(data.cloudSpend)}+` : formatUsd(data.cloudSpend);
   return (0, import_react114.createElement)(
     Dialog,
     {
@@ -113866,7 +113946,7 @@ function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel,
       (0, import_react114.createElement)(
         "div",
         { className: "bt-spend-tile" },
-        (0, import_react114.createElement)("div", { className: "bt-spend-val" }, allUnpriced ? (0, import_react114.createElement)("span", { className: "bt-spend-badge-warn" }, t("Unpriced")) : formatUsd(data.cloudSpend)),
+        (0, import_react114.createElement)("div", { className: "bt-spend-val" }, cloudSpendVal),
         (0, import_react114.createElement)("div", { className: "bt-spend-sub" }, t("Cloud spend"))
       ),
       (0, import_react114.createElement)(
@@ -114768,7 +114848,26 @@ function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
       setSaving(false);
     }
   };
-  const badge = !resolved.priced ? (0, import_react115.createElement)("span", { className: "bt-us-badge bt-us-badge-warn" }, t("Unpriced")) : resolved.local ? (0, import_react115.createElement)("span", { className: "bt-us-badge bt-us-badge-local" }, t("Local")) : (0, import_react115.createElement)("span", { className: "bt-us-badge" }, resolved.source === "custom" ? t("Custom") : t("Default"));
+  const isSubscription = resolved.subscription === true || resolved.source === "subscription";
+  const badge = !resolved.priced ? (0, import_react115.createElement)("span", { className: "bt-us-badge bt-us-badge-warn" }, t("Unpriced")) : resolved.local ? (0, import_react115.createElement)("span", { className: "bt-us-badge bt-us-badge-local" }, t("Local")) : isSubscription ? (0, import_react115.createElement)("span", { className: "bt-us-badge bt-us-badge-local" }, t("Subscription")) : (0, import_react115.createElement)("span", { className: "bt-us-badge" }, resolved.source === "custom" ? t("Custom") : t("Default"));
+  if (isSubscription) {
+    return (0, import_react115.createElement)(
+      "div",
+      { className: "bt-us-price-row" },
+      (0, import_react115.createElement)(
+        "div",
+        { className: "bt-us-price-head" },
+        (0, import_react115.createElement)(
+          "span",
+          { className: "bt-us-price-who" },
+          model.glyph(24),
+          (0, import_react115.createElement)("span", { className: "bt-us-price-name" }, model.name),
+          model.sub ? (0, import_react115.createElement)("span", { className: "bt-us-row-sub" }, model.sub) : null,
+          badge
+        )
+      )
+    );
+  }
   const numField = (label, value, onChange) => (0, import_react115.createElement)(
     "label",
     { className: "bt-us-rate-field" },

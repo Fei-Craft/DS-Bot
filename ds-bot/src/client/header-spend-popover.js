@@ -10,7 +10,54 @@ import { elapsedLabel } from './text.js'
 import { onUsageUpdated } from './usage-events.js'
 import { t } from './i18n.js'
 
+const USAGE_UPDATED_DEBOUNCE_MS = 250
+const INCOMPLETE_RETRY_MS = 1500
+const INCOMPLETE_MAX_RETRIES = 2
+
 const SpendChevron = () => h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M4 6l4 4 4-4' }))
+
+function conversationSessionIdsFor(sessionId, roster) {
+  const ids = new Set()
+  if (typeof sessionId !== 'string' || sessionId === '') return ids
+  ids.add(sessionId)
+  const bot = roster?.byId?.[sessionId]
+  if (bot) {
+    const foregroundIds = [
+      bot.id,
+      bot.sessionId,
+      ...(bot.parts ?? []),
+      ...(bot.segments ?? []).map(segment => segment?.sessionId),
+    ].filter(id => typeof id === 'string' && id !== '')
+    if (foregroundIds.includes(sessionId)) {
+      for (const id of foregroundIds) ids.add(id)
+    } else {
+      for (const task of bot.tasks ?? []) {
+        const taskIds = [
+          task?.sessionId,
+          ...(task?.parts ?? []),
+          ...(task?.segments ?? []).map(segment => segment?.sessionId),
+        ].filter(id => typeof id === 'string' && id !== '')
+        if (taskIds.includes(sessionId)) {
+          for (const id of taskIds) ids.add(id)
+          break
+        }
+      }
+    }
+  }
+  const room = roster?.roomsById?.[sessionId]
+  if (room) {
+    const roomIds = [
+      room.id,
+      room.sessionId,
+      ...(room.ownParts ?? []),
+      ...(room.parts ?? []).map(part => (typeof part === 'string' ? part : part?.sessionId)),
+      ...Object.values(room.sessions ?? {}),
+      ...Object.values(room.segments ?? {}).flat().map(segment => segment?.sessionId),
+    ].filter(id => typeof id === 'string' && id !== '')
+    for (const id of roomIds) ids.add(id)
+  }
+  return ids
+}
 
 function formatPillUsd(amount) {
   if (amount === null || amount === undefined || !Number.isFinite(amount)) return '—'
@@ -29,12 +76,16 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
   const actionsRef = useRef(actions)
   actionsRef.current = actions
   const prevRunning = useRef(running)
+  const incompleteRetriesRef = useRef(0)
   const pricingSig = useMemo(() => JSON.stringify(roster?.prefs?.usagePricing ?? null), [roster?.prefs?.usagePricing])
   const budgetSig = useMemo(() => JSON.stringify(roster?.prefs?.usageBudget ?? null), [roster?.prefs?.usageBudget])
+  const budgetEnabled = roster?.prefs?.usageBudget?.enabled === true
+  const relatedSessionIds = useMemo(() => conversationSessionIdsFor(sessionId, roster), [sessionId, roster])
 
   useEffect(() => {
     setOpen(false)
     setData(null)
+    incompleteRetriesRef.current = 0
   }, [sessionId])
 
   useEffect(() => {
@@ -43,7 +94,19 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
     if (wasRunning && !running) setRev(n => n + 1)
   }, [running])
 
-  useEffect(() => onUsageUpdated(() => setRev(n => n + 1)), [])
+  useEffect(() => {
+    let debounceTimer
+    const off = onUsageUpdated((payload) => {
+      const updatedId = typeof payload?.sessionId === 'string' && payload.sessionId !== '' ? payload.sessionId : null
+      if (updatedId && !budgetEnabled && !relatedSessionIds.has(updatedId)) return
+      clearTimeout(debounceTimer)
+      debounceTimer = setTimeout(() => { setRev(n => n + 1) }, USAGE_UPDATED_DEBOUNCE_MS)
+    })
+    return () => {
+      clearTimeout(debounceTimer)
+      off()
+    }
+  }, [relatedSessionIds, budgetEnabled])
 
   useEffect(() => {
     let timer
@@ -68,10 +131,27 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
   useEffect(() => {
     if (!sessionId || typeof actionsRef.current?.sessionUsage !== 'function') return undefined
     let cancelled = false
-    void Promise.resolve(actionsRef.current.sessionUsage(sessionId)).then((result) => {
-      if (!cancelled && result && typeof result === 'object') setData(result)
+    let retryTimer
+    const controller = typeof AbortController === 'function' ? new AbortController() : null
+    void Promise.resolve(actionsRef.current.sessionUsage(sessionId, controller?.signal)).then((result) => {
+      if (cancelled || !result || typeof result !== 'object') return
+      setData(result)
+      if (result.incomplete === true) {
+        if (incompleteRetriesRef.current < INCOMPLETE_MAX_RETRIES) {
+          incompleteRetriesRef.current += 1
+          retryTimer = setTimeout(() => {
+            if (!cancelled) setRev(n => n + 1)
+          }, INCOMPLETE_RETRY_MS)
+        }
+      } else {
+        incompleteRetriesRef.current = 0
+      }
     }, () => {})
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      clearTimeout(retryTimer)
+      controller?.abort()
+    }
   }, [sessionId, rev, pricingSig, budgetSig])
 
   if (!data || !(data.calls > 0)) return null
@@ -140,6 +220,13 @@ export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, call
     ? `${t('Estimated from model pricing')} · ${t('Unpriced')}`
     : `${t('Estimated from model pricing')} · ${hasCustom ? t('Custom') : t('Default')} (${pricingUpdatedAt})`
 
+  const partialUnpriced = data.unpricedCount > 0 && !allUnpriced
+  const cloudSpendVal = allUnpriced || (partialUnpriced && !(data.cloudSpend > 0))
+    ? h('span', { className: 'bt-spend-badge-warn' }, t('Unpriced'))
+    : partialUnpriced
+      ? `${formatUsd(data.cloudSpend)}+`
+      : formatUsd(data.cloudSpend)
+
   return h(Dialog, {
     variant: 'anchored',
     local: true,
@@ -153,7 +240,7 @@ export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, call
       h('span', { className: 'bt-spend-calls' }, metaLabel)),
     h('div', { className: 'bt-spend-summary' },
       h('div', { className: 'bt-spend-tile' },
-        h('div', { className: 'bt-spend-val' }, allUnpriced ? h('span', { className: 'bt-spend-badge-warn' }, t('Unpriced')) : formatUsd(data.cloudSpend)),
+        h('div', { className: 'bt-spend-val' }, cloudSpendVal),
         h('div', { className: 'bt-spend-sub' }, t('Cloud spend'))),
       h('div', { className: 'bt-spend-tile bt-spend-tile-local' },
         h('div', { className: 'bt-spend-val' }, data.avoidedCost > 0 ? formatUsd(data.avoidedCost) : '—'),

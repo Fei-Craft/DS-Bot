@@ -258,6 +258,7 @@ function memoryLedger() {
   const marks = new Map()
   const owners = new Map()
   const kinds = new Map()
+  const roomSessionsMap = new Map()
   return {
     mark: session => marks.get(session),
     marks: () => new Map(marks),
@@ -286,6 +287,18 @@ function memoryLedger() {
     setOwner: (session, owner) => owners.set(session, owner),
     kinds: () => new Map(kinds),
     setKind: (session, kind) => kinds.set(session, kind),
+    roomSessions: roomId => [...(roomSessionsMap.get(roomId) ?? [])],
+    saveRoomSessions(roomId, sessionIds) {
+      if (typeof roomId !== 'string' || roomId === '') return
+      let set = roomSessionsMap.get(roomId)
+      if (!set) {
+        set = new Set()
+        roomSessionsMap.set(roomId, set)
+      }
+      for (const id of sessionIds ?? []) {
+        if (typeof id === 'string' && id !== '') set.add(id)
+      }
+    },
     groups() {
       const groups = new Map()
       for (const row of calls.values()) addTo(groups, row)
@@ -419,14 +432,16 @@ export function sqliteLedger(DatabaseSync, path) {
     const version = db.prepare('PRAGMA user_version').get().user_version
     const hasRevisionColumn = () => db.prepare('PRAGMA table_info(marks)').all().some(col => col.name === 'revision')
     const hasSlotIndex = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND tbl_name = 'call_slots' AND name = 'call_slots_slot'").get() !== undefined
-    if (version !== LEDGER_VERSION || !hasRevisionColumn() || !hasSlotIndex()) {
+    const hasRoomSessionsTable = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'room_sessions'").get() !== undefined
+    if (version !== LEDGER_VERSION || !hasRevisionColumn() || !hasSlotIndex() || !hasRoomSessionsTable()) {
       db.exec('BEGIN IMMEDIATE')
       try {
         const version = db.prepare('PRAGMA user_version').get().user_version
         if (version === LEDGER_VERSION) {
-          // Additive upgrades stay compatible with v5 readers (explicit column lists + optional index) so downgrades never drop metered calls.
+          // Additive upgrades stay compatible with v5 readers (explicit column lists + optional index/table) so downgrades never drop metered calls.
           if (!hasRevisionColumn()) db.exec('ALTER TABLE marks ADD COLUMN revision TEXT')
           if (!hasSlotIndex()) db.exec('CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot)')
+          if (!hasRoomSessionsTable()) db.exec('CREATE TABLE IF NOT EXISTS room_sessions (room TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (room, session)) WITHOUT ROWID')
         } else {
           if (version === 2 || version === 3 || version === 4) {
             const markCols = db.prepare('PRAGMA table_info(marks)').all().map(col => col.name)
@@ -434,6 +449,7 @@ export function sqliteLedger(DatabaseSync, path) {
             if (!markCols.includes('revision')) db.exec('ALTER TABLE marks ADD COLUMN revision TEXT')
             const cols = db.prepare('PRAGMA table_info(calls)').all().map(col => col.name)
             if (!cols.includes('calls')) db.exec('ALTER TABLE calls ADD COLUMN calls INTEGER NOT NULL DEFAULT 1')
+            db.exec('CREATE TABLE IF NOT EXISTS room_sessions (room TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (room, session)) WITHOUT ROWID')
           } else {
             db.exec(`
               DROP TABLE IF EXISTS calls;
@@ -441,11 +457,13 @@ export function sqliteLedger(DatabaseSync, path) {
               DROP TABLE IF EXISTS marks;
               DROP TABLE IF EXISTS owners;
               DROP TABLE IF EXISTS kinds;
+              DROP TABLE IF EXISTS room_sessions;
               CREATE TABLE calls (key TEXT PRIMARY KEY, session TEXT NOT NULL, time INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, live INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL DEFAULT 1);
               CREATE INDEX calls_session ON calls (session);
               CREATE TABLE marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, fold TEXT NOT NULL, sealed INTEGER NOT NULL, listed INTEGER, revision TEXT);
               CREATE TABLE owners (session TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL);
-              CREATE TABLE kinds (session TEXT PRIMARY KEY, kind TEXT NOT NULL);`)
+              CREATE TABLE kinds (session TEXT PRIMARY KEY, kind TEXT NOT NULL);
+              CREATE TABLE room_sessions (room TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (room, session)) WITHOUT ROWID;`)
           }
           const add = `
             INSERT INTO call_slots VALUES (new.session, new.provider, new.model, new.kind, new.time / ${SLOT_MS}, new.input, new.cache_read, new.cache_write, new.output, new.calls)
@@ -510,6 +528,8 @@ export function sqliteLedger(DatabaseSync, path) {
     const groupedInSlots = db.prepare('SELECT session, provider, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY session, provider')
     const groupedInSlotsByModel = db.prepare('SELECT provider, model, slot, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY provider, model, slot')
     const groupedForSession = db.prepare('SELECT provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE session = ? GROUP BY provider, model')
+    const getRoomSessions = db.prepare('SELECT session FROM room_sessions WHERE room = ?')
+    const putRoomSession = db.prepare('INSERT OR IGNORE INTO room_sessions (room, session) VALUES (?, ?)')
     const insert = (row, live) => put.run(row.key, row.session, row.time, row.provider, row.model, row.kind, live ? 1 : 0, row.input, row.cacheRead, row.cacheWrite, row.output, callCount(row.calls))
     const decodeMark = row => ({ through: row.through, fold: JSON.parse(row.fold), sealed: row.sealed === 1, listed: row.listed ?? null, revision: row.revision ?? null })
     const walPath = `${path}-wal`
@@ -581,6 +601,20 @@ export function sqliteLedger(DatabaseSync, path) {
       setOwner: (session, owner) => putOwner.run(session, owner.owner, owner.name),
       kinds: () => new Map(allKinds.all().map(row => [row.session, row.kind])),
       setKind: (session, kind) => putKind.run(session, kind),
+      roomSessions: roomId => (typeof roomId === 'string' && roomId !== '' ? getRoomSessions.all(roomId).map(row => row.session) : []),
+      saveRoomSessions(roomId, sessionIds) {
+        if (typeof roomId !== 'string' || roomId === '') return
+        const valid = (sessionIds ?? []).filter(id => typeof id === 'string' && id !== '')
+        if (valid.length === 0) return
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          for (const id of valid) putRoomSession.run(roomId, id)
+          db.exec('COMMIT')
+        } catch (error) {
+          try { db.exec('ROLLBACK') } catch { /* ignore if already rolled back */ }
+          throw error
+        }
+      },
       groups: () => grouped.all().map(row => ({ ...row, slot: Number(row.slot) })),
       groupsInRange(startSlot, endSlot, sessions) {
         if (sessions !== undefined && sessions.size === 0) return []
@@ -938,6 +972,11 @@ export function install(rt) {
         return memoryLedger()
       }
       for (const row of early.splice(0)) opened.add(row)
+      if (rt.readOnly?.() === undefined && formerRoomSessions.size > 0) {
+        for (const [roomId, ids] of formerRoomSessions) {
+          try { opened.saveRoomSessions?.(roomId, [...ids]) } catch { /* non-blocking */ }
+        }
+      }
       return ledger = opened
     })
     return job
@@ -1144,8 +1183,10 @@ export function install(rt) {
   // `scheduleTurnSync`, and background full `scan()` batches never roll back a newer
   // session commit with a stale snapshot or mark.
   const sessionCommitGen = new Map()
+  let totalCommitGen = 0
   const sessionGenOf = sessionId => sessionCommitGen.get(sessionId) ?? 0
   const bumpSessionGen = (sessionId) => {
+    totalCommitGen += 1
     const next = (sessionCommitGen.get(sessionId) ?? 0) + 1
     sessionCommitGen.set(sessionId, next)
     return next
@@ -1499,6 +1540,7 @@ export function install(rt) {
       }
 
       const existingMarks = book.marks()
+      const marksSnapshotGen = totalCommitGen
       if (!signal.aborted && listSucceeded && (typeof persistence?.list !== 'function' || persistenceSucceeded)) {
         const staleMarks = []
         for (const sessionId of existingMarks.keys()) {
@@ -1528,7 +1570,7 @@ export function install(rt) {
         const asOfSeq = listedCursor(item)
         const seal = sealOf(sessionId, item)
         const gen = sessionGenOf(sessionId)
-        const mark = existingMarks.get(sessionId)
+        const mark = totalCommitGen === marksSnapshotGen ? existingMarks.get(sessionId) : book.mark(sessionId)
         const stateHit = cacheState(mark, asOfSeq, seal)
         if (stateHit === 'hit') continue
         if (stateHit === 'backfill') {
@@ -2165,7 +2207,7 @@ export function install(rt) {
   // Resolve every session id that belongs to an active conversation (foreground direct chat + parts,
   // an individual background task + its parts, group chat + member sessions + parts, and any
   // subagent/forked child sessions). Foreground direct chat and background tasks stay isolated.
-  function conversationSessionsOf(sessionId) {
+  function conversationSessionsOf(sessionId, book = ledger) {
     const ids = new Set()
     if (typeof sessionId !== 'string' || sessionId === '') return ids
     ids.add(sessionId)
@@ -2194,6 +2236,7 @@ export function install(rt) {
         ...Object.values(room.sessions ?? {}),
         ...Object.values(room.segments ?? {}).flat().map(segment => segment.sessionId),
         ...(formerRoomSessions.get(room.id) ?? []),
+        ...(book?.roomSessions?.(room.id) ?? []),
       ].filter(Boolean)
       if (roomIds.includes(sessionId)) {
         for (const id of roomIds) ids.add(id)
@@ -2366,7 +2409,7 @@ export function install(rt) {
       return revision !== null || listedSeq !== null ? { listed: listedSeq, revision } : undefined
     }
 
-    const sessionIds = conversationSessionsOf(sessionId)
+    const sessionIds = conversationSessionsOf(sessionId, book)
     const backfill = []
     const pendingCommits = []
     const targetsById = new Map()
@@ -2420,6 +2463,9 @@ export function install(rt) {
         await scanSession(book, address, asOfSeq, seal, signal, mark, (entry) => {
           pendingCommits.push({ ...entry, expectedGen: gen })
         })
+        if (disposed || book !== ledger) return
+        unreadable.delete(id)
+        corruptRevisions.delete(id)
       } catch (error) {
         if (disposed || book !== ledger || signal.aborted) return
         if (isNotFoundError(error)) return
@@ -2430,7 +2476,6 @@ export function install(rt) {
     try {
       for (const id of sessionIds) {
         if (disposed || book !== ledger || signal.aborted) break
-        if (unreadable.has(id)) continue
         const item = itemById.get(id)
         const address = item !== undefined ? addressOf(item) : { kind: 'session', sessionId: id }
         if (address === undefined) continue
@@ -2559,7 +2604,7 @@ export function install(rt) {
     const book = (disposed || opened !== ledger) ? memoryLedger() : opened
     const syncIncomplete = await syncConversationSessions(book, sessionId, signal)
     if (disposed || signal?.aborted) return emptySummary()
-    const sessionIds = conversationSessionsOf(sessionId)
+    const sessionIds = conversationSessionsOf(sessionId, book)
     const catalog = rt.cachedCatalog()
     const customPricing = state.prefs?.usagePricing ?? null
     const byModel = new Map()
@@ -2904,8 +2949,15 @@ export function install(rt) {
       set = new Set()
       formerRoomSessions.set(roomId, set)
     }
+    const valid = []
     for (const id of sessionIds) {
-      if (typeof id === 'string' && id !== '') trackBounded(set, id)
+      if (typeof id === 'string' && id !== '') {
+        trackBounded(set, id)
+        valid.push(id)
+      }
+    }
+    if (valid.length > 0 && ledger !== undefined && rt.readOnly?.() === undefined) {
+      try { ledger.saveRoomSessions?.(roomId, valid) } catch { /* non-blocking */ }
     }
   })
 

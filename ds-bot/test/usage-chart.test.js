@@ -669,3 +669,42 @@ test('DailyBudgetCard disables cleanly with invalid draft warnAt and flags unpri
   assert.ok(budgetCard2)
   assert.match(textOf(budgetCard2), /Unpriced \/ \$10\.00 \(0%\)/)
 })
+
+test('PricingDrawer labels subscription models as Subscription without editable zero rate inputs and zh-tw converts 价/万', async (t) => {
+  const { harness, UsagePage } = await load()
+  t.after(() => harness.unmount())
+  const view = {
+    now: '2026-12-28 12',
+    owners: [{ key: 'b1', name: 'Ops' }],
+    models: [
+      { key: 'openai-chatgpt/gpt-4o', provider: 'openai-chatgpt', model: 'gpt-4o', name: 'GPT-4o', billing: 'subscription' },
+    ],
+    rows: [
+      ['2026-12-28 11', 0, 0, 0, 100_000, 0, 0, 50_000, 1],
+    ],
+    dailyBudget: { enabled: false, unit: 'usd', limit: 0, warnAt: 80, used: 0, usedUsd: 0, usedTokens: 150_000, unpricedTokens: 0, pct: 0, warned: false, exceeded: false },
+  }
+  const roster = { byId: { b1: { id: 'b1', name: 'Ops' } }, roomsById: {}, prefs: { usagePricing: null } }
+  const actions = { usage: async () => view, setPrefs: async () => {} }
+  const draw = () => harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let tree = draw()
+
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Cost')[0].props.onClick()
+  tree = draw()
+  const pricingBtn = findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Model pricing')[0]
+  assert.ok(pricingBtn)
+  pricingBtn.props.onClick()
+  tree = draw()
+
+  const priceRow = findAll(tree, n => n.props?.className === 'bt-us-price-row')[0]
+  assert.ok(priceRow)
+  assert.match(textOf(priceRow), /Subscription/)
+  assert.doesNotMatch(textOf(priceRow), /Default/)
+  assert.equal(findAll(priceRow, n => n.type === 'input').length, 0, 'subscription model should not show editable rate inputs')
+
+  const { toTraditional } = await import('../src/client/locales/zh-tw.js')
+  assert.equal(toTraditional('预算与定价'), '預算與定價')
+  assert.equal(toTraditional('美元 / 百万 Token'), '美元 / 百萬 Token')
+})

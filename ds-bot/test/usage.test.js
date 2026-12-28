@@ -810,7 +810,7 @@ test('usage incrementally syncs a session on turn/end into usage.sqlite without 
 })
 
 // #2668: helper mounting realistic DSH sessionPersistence + sessionQuery.observeSession.
-function startWithPersistence(home, { sessions, config = {}, liveIds = new Set(), corruptIds = new Map(), missingIds = new Set(), observeDelayMs = 0, observeGate } = {}) {
+function startWithPersistence(home, { sessions, config = {}, liveIds = new Set(), corruptIds = new Map(), missingIds = new Set(), observeDelayMs = 0, observeGate, rooms = {}, rtExtra = {}, observeOverride } = {}) {
   home ??= mkdtempSync(join(tmpdir(), 'ds-bot-usage-inc-'))
   const warnings = []
   const observed = []
@@ -853,28 +853,32 @@ function startWithPersistence(home, { sessions, config = {}, liveIds = new Set()
         throw err
       }
       observed.push(sessionId)
-      if (missingIds.has(sessionId) || !Object.hasOwn(sessions, sessionId)) {
-        const err = new Error(`session "${sessionId}" not found`)
-        err.code = 'SESSION_QUERY_SESSION_NOT_FOUND'
-        throw err
+      const defaultObserve = async () => {
+        if (missingIds.has(sessionId) || !Object.hasOwn(sessions, sessionId)) {
+          const err = new Error(`session "${sessionId}" not found`)
+          err.code = 'SESSION_QUERY_SESSION_NOT_FOUND'
+          throw err
+        }
+        if (corruptIds.has(sessionId)) {
+          const err = new Error(`stored session "${sessionId}" is corrupt: ${corruptIds.get(sessionId)}`)
+          err.code = 'SESSION_QUERY_CORRUPT_SESSION'
+          throw err
+        }
+        const entry = sessions[sessionId]
+        const events = entry.events.map((event, seq) => ({ ...event, seq }))
+        let disposed = false
+        return {
+          source: liveIds.has(sessionId) ? 'live' : 'prepared',
+          header: { id: sessionId, createdAt: entry.updatedAt ?? 1, cwd: '/workspace' },
+          events,
+          cursor: events.length - 1,
+          revision: liveIds.has(sessionId) ? undefined : entry.revision,
+          [Symbol.dispose]() { disposed = true },
+          get disposed() { return disposed },
+        }
       }
-      if (corruptIds.has(sessionId)) {
-        const err = new Error(`stored session "${sessionId}" is corrupt: ${corruptIds.get(sessionId)}`)
-        err.code = 'SESSION_QUERY_CORRUPT_SESSION'
-        throw err
-      }
-      const entry = sessions[sessionId]
-      const events = entry.events.map((event, seq) => ({ ...event, seq }))
-      let disposed = false
-      return {
-        source: liveIds.has(sessionId) ? 'live' : 'prepared',
-        header: { id: sessionId, createdAt: entry.updatedAt ?? 1, cwd: '/workspace' },
-        events,
-        cursor: events.length - 1,
-        revision: liveIds.has(sessionId) ? undefined : entry.revision,
-        [Symbol.dispose]() { disposed = true },
-        get disposed() { return disposed },
-      }
+      if (observeOverride) return observeOverride(sessionId, options, defaultObserve)
+      return defaultObserve()
     },
   }
   const ctx = fakeContext({
@@ -905,16 +909,18 @@ function startWithPersistence(home, { sessions, config = {}, liveIds = new Set()
     ctx,
     home,
     config: { usageRescanAfterMs: 0, ...config },
-    state: { revision: 1, bots: {}, rooms: {}, agents: {} },
+    state: { revision: 1, bots: {}, rooms, agents: {} },
     load: async () => {},
     hasLoaded: () => true,
     readOnly: () => undefined,
     chatOf: id => id,
-    roomOf: () => undefined,
+    roomOf: id => rooms[id],
+    sessionOfRoom: room => room?.sessionId,
     botOf: () => undefined,
     own: (obj, key) => (obj && Object.hasOwn(obj, key) ? obj[key] : undefined),
     cachedCatalog: () => [],
     warn: (...args) => warnings.push(args),
+    ...rtExtra,
   }
   installUsage(rt)
   return {
@@ -3300,4 +3306,86 @@ test('sqliteLedger applies excludeSessions even when sessions filter is also pro
   assert.deepEqual(ledger.activeSlotsBefore(slotLate, combined), [slotMid])
 })
 
+test('former room member sessions persist in sqlite room_sessions across host restart without bumping user_version', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-room-persist-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'room-1-main': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [header('anthropic', 'claude-sonnet-4'), message(1, 0, usage(100_000, 10_000), now - 5_000)],
+    },
+    'room-1-bot-a': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now,
+      events: [header('anthropic', 'claude-sonnet-4'), message(1, 0, usage(200_000, 20_000), now - 4_000)],
+    },
+  }
+  const dropListeners = []
+  const makeHost = (room) => {
+    const host = startWithPersistence(home, {
+      sessions,
+      rooms: { 'room-1': room },
+      rtExtra: {
+        onRoomMemberDropped: (fn) => { dropListeners.push(fn); return () => {} },
+      },
+    })
+    return host
+  }
 
+  // First host instance: bot-a is dropped from room-1.
+  const room1Before = { id: 'room-1', name: 'Ops', sessionId: 'room-1-main', sessions: { 'bot-a': 'room-1-bot-a' }, parts: [], segments: {} }
+  const host1 = makeHost(room1Before)
+  await host1.rt.sessionUsage('room-1', { timeZone: 'UTC' })
+  delete room1Before.sessions['bot-a']
+  for (const fn of dropListeners) fn({ roomId: 'room-1', sessionIds: ['room-1-bot-a'] })
+  await host1.ctx.dispose()
+
+  // Fresh host instance (simulated restart): room-1 no longer lists bot-a in state.rooms,
+  // but room_sessions in usage.sqlite preserves the dropped member's session attribution.
+  const room1After = { id: 'room-1', name: 'Ops', sessionId: 'room-1-main', sessions: {}, parts: [], segments: {} }
+  const host2 = makeHost(room1After)
+  t.after(() => host2.ctx.dispose())
+  const summary = await host2.rt.sessionUsage('room-1', { timeZone: 'UTC' })
+  assert.equal(summary.calls, 2)
+  assert.equal(summary.totalTokens, 330_000)
+
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(home, 'usage.sqlite'))
+  try {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 5)
+  } finally {
+    db.close()
+  }
+})
+
+test('sessionUsage retries and recovers sessions that transiently failed during an earlier scan', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-transient-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  let failOnce = true
+  const events = [header('anthropic', 'claude-sonnet-4'), message(1, 0, usage(100_000, 20_000), now - 2_000)]
+  const host = startWithPersistence(home, {
+    sessions: {
+      'bot-flaky': { revision: '1:1:100:1000:1000', updatedAt: now, events },
+    },
+    observeOverride: async (id, _opts, fallback) => {
+      if (id === 'bot-flaky' && failOnce) {
+        failOnce = false
+        throw new Error('EAGAIN transient read failure')
+      }
+      return fallback()
+    },
+  })
+  t.after(() => host.ctx.dispose())
+
+  // First full scan hits transient failure and marks bot-flaky unreadable for warning dedup.
+  await host.rt.usageView({ timeZone: 'UTC' })
+  assert.equal(failOnce, false)
+
+  // Subsequent sessionUsage must NOT skip bot-flaky permanently — it retries and recovers.
+  const summary = await host.rt.sessionUsage('bot-flaky', { timeZone: 'UTC' })
+  assert.equal(summary.calls, 1)
+  assert.equal(summary.totalTokens, 120_000)
+})
