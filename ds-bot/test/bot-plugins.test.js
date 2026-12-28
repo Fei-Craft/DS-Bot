@@ -153,6 +153,8 @@ test('managed install is local, lease-bound and separate from native consent and
   const endpoint = 'plugins-install-managed'
   assert.equal((await rt.channelCall(endpoint, payload, undefined, true)).error.code, 'bot/refused')
   assert.equal((await callHttp('https://remote.example/api/bot', endpoint, payload)).error.code, 'bot/refused')
+  assert.equal((await callHttp('https://remote.example/api/bot', endpoint, payload, { host: '127.0.0.1:4123' })).error.code, 'bot/refused')
+  assert.equal((await callHttp('http://dsh.internal/api/bot', endpoint, payload, { host: '127.0.0.1/evil.com' })).error.code, 'bot/refused')
   const nullBody = await rt.pluginEndpoint('install-managed', null).catch(error => error)
   assert.equal(nullBody.code, 'bot/invalid')
   const roMock = t.mock.method(rt, 'readOnly', () => 'Another window owns this team')

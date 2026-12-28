@@ -136,8 +136,8 @@ export async function previewPluginDirectory(path, signal) {
     throw error
   })
   if (!rootStat.isDirectory()) throw invalid('Choose a directory without links')
-  const rootReal = await realpath(root)
-  const current = await lstat(rootReal)
+  const rootReal = await realpath(root).catch(error => { throw mapEntryError(error) })
+  const current = await lstat(rootReal).catch(error => { throw mapEntryError(error) })
   if (!current.isDirectory() || current.dev !== rootStat.dev || current.ino !== rootStat.ino) throw invalid('Plugin directory changed')
   await walk(rootReal, '', 0, current)
   return { sourceCandidate: root, canonicalSourcePath: rootReal, fingerprint: hash.digest('hex'), ...parsePluginPreview(files, directories) }
