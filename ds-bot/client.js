@@ -29551,6 +29551,1928 @@ var init_i18n = __esm({
   }
 });
 
+// src/shared/failure-reason.js
+function isAuthLikeFailure(code, status) {
+  if (code === "AUTH" || code === "HTTP_401" || code === "HTTP_403") return true;
+  if (code === "CONTENT_POLICY" || code === "CONTENT_REFUSED") return false;
+  const numeric2 = Number(status);
+  return numeric2 === 401 || numeric2 === 403;
+}
+function shouldShowProviderReason(code, status, message) {
+  if (isAuthLikeFailure(code, status)) return false;
+  if (typeof code !== "string" || code === "") return true;
+  if (DETAIL_BEARING_CODES.has(code) || /^HTTP_\d{3}$/.test(code)) return true;
+  if (code === "LOCAL_AGENT_MISSING") return typeof message === "string" && LOCAL_AGENT_PROFILE_REMOVED.test(message.trim());
+  return !Object.hasOwn(FAILURE_SHORT_LABELS, code);
+}
+function jsonEmbeddedReason(text) {
+  const jsonStart = text.search(/[{[]/);
+  if (jsonStart < 0 || jsonStart > 0 && !/[:\s]$/.test(text.slice(0, jsonStart))) return "";
+  const candidate = text.slice(jsonStart);
+  try {
+    const picked = pickJsonReason(JSON.parse(candidate));
+    if (picked !== "") return picked;
+    return "";
+  } catch {
+    const match = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(candidate);
+    if (match !== null) return decodeJsonString(match[1]);
+    const cut = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\(?:u[0-9a-fA-F]{4}|[^u]))*)(?:\\(?:u[0-9a-fA-F]{0,3})?)?$/.exec(candidate);
+    if (cut === null) return "";
+    const partial = decodeJsonString(cut[1]).trim();
+    return partial === "" ? "" : `${partial}…`;
+  }
+}
+function htmlEmbeddedReason(text) {
+  const start = text.search(/<(?:!doctype|html|head|body)\b/i);
+  if (start < 0 || start > 0 && !/[:\s]$/.test(text.slice(0, start))) return "";
+  const page = text.slice(start);
+  const title = /<title[^>]*>([^<]+)<\/title>/i.exec(page)?.[1]?.trim();
+  return title || stripHtmlTags(page);
+}
+function extractEmbeddedReason(rawText, { code } = {}) {
+  let text = rawText.trim();
+  if (text === "") return "";
+  const exactCode = typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : void 0;
+  for (let guard = 0; guard < 6 && text !== ""; guard += 1) {
+    if (exactCode !== void 0) {
+      const own = new RegExp(`^${escapeRegExp(exactCode)}(?:\\s+\\d{3})?\\s*:\\s*`).exec(text);
+      if (own !== null) {
+        text = text.slice(own[0].length).trim();
+        continue;
+      }
+    }
+    const direct = structuredReason(text);
+    if (direct !== "") {
+      text = direct;
+      continue;
+    }
+    const status = STATUS_PREFIX.exec(text);
+    if (status !== null) {
+      const rest = text.slice(status[0].length);
+      if (structuredReason(rest) !== "" || CLASS_PREFIX.test(rest) || FOREIGN_PREFIX.test(rest) || /^\s*</.test(rest)) {
+        text = rest.trim();
+        continue;
+      }
+    }
+    const klass = CLASS_PREFIX.exec(text);
+    if (klass !== null) {
+      text = text.slice(klass[0].length).trim();
+      continue;
+    }
+    const foreign = FOREIGN_PREFIX.exec(text);
+    if (foreign !== null) {
+      const rest = text.slice(foreign[0].length).trim();
+      if (foreign[2] !== void 0 || structuredReason(rest) !== "") {
+        text = rest;
+        continue;
+      }
+    }
+    break;
+  }
+  return stripRequestId(text.replace(/\s+/g, " ")).trim();
+}
+function extractLocalAgentDetail(message) {
+  const stripped = message.trim();
+  for (const pattern of LOCAL_AGENT_DETAIL_WRAPPERS) {
+    const match = pattern.exec(stripped);
+    if (match === null) continue;
+    const [, prefix, inner] = match;
+    let cleanedInner = dropHostGuidance(extractEmbeddedReason(inner) || inner.trim().replace(/\s+/g, " "));
+    if (HTML_TAG.test(cleanedInner)) cleanedInner = stripHtmlTags(cleanedInner);
+    if (cleanedInner === "" || RAW_JSON_PAYLOAD.test(cleanedInner)) return prefix.replace(/:\s*$/, "").trim();
+    return `${prefix}${cleanedInner}`.replace(/\s+/g, " ").trim();
+  }
+  return null;
+}
+function extractFailureReason(raw, { code, max = PROVIDER_REASON_MAX } = {}) {
+  if (typeof raw !== "string") return "";
+  const text = raw.trim();
+  if (text === "") return "";
+  let extracted;
+  if (LOCAL_AGENT_HOST_REASON_CODES.has(code)) {
+    const withoutCode = typeof code === "string" ? text.replace(new RegExp(`^${escapeRegExp(code)}(?:\\s+\\d{3})?\\s*:\\s*`), "").trim() : text;
+    extracted = extractLocalAgentDetail(withoutCode) ?? extractEmbeddedReason(withoutCode, { code });
+  } else {
+    extracted = extractEmbeddedReason(text, { code });
+  }
+  if (extracted === "" || RAW_JSON_PAYLOAD.test(extracted) || GENERIC_NOISE_MESSAGE.test(extracted) || /^\d{3}\s+status\s+code\b(?:\s*\(no body\))?$/i.test(extracted)) return "";
+  return max !== false && extracted.length > max ? `${extracted.slice(0, max - 1).trimEnd()}…` : extracted;
+}
+var LOCAL_AGENT_FAILURE_CODES, LOCAL_AGENT_HOST_REASON_CODES, LOCAL_AGENT_DETAIL_WRAPPERS, LOCAL_AGENT_PROFILE_REMOVED, FAILURE_SHORT_LABELS, DETAIL_BEARING_CODES, PROVIDER_REASON_MAX, CLASS_PREFIX, STATUS_PREFIX, FOREIGN_PREFIX, escapeRegExp, pickJsonReason, decodeJsonString, stripHtmlTags, HTML_TAG, structuredReason, stripRequestId, HOST_GUIDANCE_TAILS, dropHostGuidance, RAW_JSON_PAYLOAD, GENERIC_NOISE_MESSAGE;
+var init_failure_reason = __esm({
+  "src/shared/failure-reason.js"() {
+    LOCAL_AGENT_FAILURE_CODES = /* @__PURE__ */ new Set([
+      "LOCAL_AGENT_MISSING",
+      "LOCAL_AGENT_SIGNIN",
+      "LOCAL_AGENT_QUOTA",
+      "LOCAL_AGENT_BUSY",
+      "LOCAL_AGENT_EXIT",
+      "LOCAL_AGENT_ERROR",
+      "LOCAL_AGENT_MODEL",
+      "LOCAL_AGENT_MODE",
+      "LOCAL_AGENT_SESSION_LOST"
+    ]);
+    LOCAL_AGENT_HOST_REASON_CODES = /* @__PURE__ */ new Set([
+      "LOCAL_AGENT_MISSING",
+      "LOCAL_AGENT_EXIT",
+      "LOCAL_AGENT_MODEL",
+      "LOCAL_AGENT_MODE",
+      "LOCAL_AGENT_SESSION_LOST"
+    ]);
+    LOCAL_AGENT_DETAIL_WRAPPERS = [
+      /^(.+? did not switch to the model .+?:\s+)([\s\S]+?)(\.\s*Pick another model in the Bot's settings\.?)?$/,
+      /^(.+? could not start:\s+)([\s\S]+)()$/,
+      /^(.+? stopped reading input:\s+)([\s\S]+)()$/,
+      /^(.+? exited with code [^:]+:\s+)([\s\S]+)()$/,
+      /^(.+? exited on [^:]+:\s+)([\s\S]+)()$/,
+      /^(.+? exited \([^)]+\):\s+)([\s\S]+)()$/,
+      /^(.+? exited:\s+)([\s\S]+)()$/
+    ];
+    LOCAL_AGENT_PROFILE_REMOVED = /\bstopped: the local agent profile was removed\.?\s*$/;
+    FAILURE_SHORT_LABELS = {
+      MISSING_CREDENTIAL: "The model has no API key",
+      INVALID_CREDENTIAL: "The API key is not in the right format",
+      AUTH: "The API key was rejected",
+      CONTENT_POLICY: "The model service blocked the content",
+      CONTENT_REFUSED: "The model service refused the content",
+      INPUT_CONTENT_BLOCKED: "The model service blocked this input",
+      QUOTA: "The account is out of quota",
+      ACCOUNT_QUOTA: "The account is out of quota",
+      ACCOUNT_SIGN_IN_REQUIRED: "The DeepSeek account needs a sign-in",
+      ACCOUNT_SIGNED_OUT: "The DeepSeek account is signed out",
+      ACCOUNT_TOKEN_INVALID: "The DeepSeek account sign-in has expired",
+      RATE_LIMIT: "Too many requests to the model",
+      CONTEXT_WINDOW_EXCEEDED: "The conversation is too long for the model",
+      IMAGE_REQUEST_TOO_LARGE: "An image in the request is too large for the model service",
+      REQUEST_TOO_LARGE: "The request is too large for the model service",
+      TOOL_HISTORY_INVALID: "The conversation history has an incomplete tool call",
+      LOCAL_AGENT_SESSION_LOST: "The local agent session could not be resumed",
+      LOCAL_AGENT_MISSING: "The local agent is not available",
+      LOCAL_AGENT_SIGNIN: "The local agent needs a sign-in",
+      LOCAL_AGENT_QUOTA: "The local agent is out of quota",
+      LOCAL_AGENT_BUSY: "The local agent is busy right now",
+      LOCAL_AGENT_EXIT: "The local agent closed unexpectedly",
+      LOCAL_AGENT_ERROR: "The local agent failed",
+      LOCAL_AGENT_MODEL: "The local agent could not switch to that model",
+      LOCAL_AGENT_MODE: "The local agent could not switch permission mode",
+      INVALID_REQUEST: "The model service refused the request",
+      BAD_REQUEST: "The model service refused the request",
+      SERVER: "The model service failed",
+      NO_ADAPTER: "The model service this Bot is set to no longer exists",
+      UNKNOWN_MODEL: "This model is unavailable or not found",
+      MODEL_UNSUPPORTED: "This model is not supported by the provider",
+      UNSUPPORTED_CONTENT: "This model does not support part of the message",
+      UNSUPPORTED_OPTION: "This model does not support one of the request settings",
+      UNSUPPORTED_REASONING_EFFORT: "This model does not support the chosen thinking level",
+      EMPTY_RESPONSE: "The model returned an empty reply",
+      STREAM_CLOSED: "The connection closed before the model finished",
+      INVALID_TOOL_ARGUMENTS: "The model returned an unreadable reply",
+      MALFORMED_RESPONSE: "The model returned an unreadable reply",
+      INVALID_REPLAY_STATE: "The conversation history could not be replayed",
+      INVALID_CONFIG: "The model configuration is invalid",
+      CLIENT_UPGRADE_REQUIRED: "DS Bot needs to be updated to use this model service",
+      TIMEOUT: "The model took too long to answer",
+      TRANSPORT: "Could not reach the model service",
+      INTERRUPTED: "DeepSeek Harness stopped before this turn finished",
+      MODEL_SWITCH_COMPACTION_FAILED: "The conversation could not be compacted for the model switch",
+      TURN_PAUSED_LOOP: "Paused to prevent a repeating loop",
+      TURN_PAUSED_SWITCH_LIMIT: "Paused after repeated automatic part switches",
+      COORDINATION: "The team coordination service hit an error",
+      SESSION: "Its group conversation could not open",
+      SESSION_RESET: "Its group conversation could not open, so it starts a new one next time"
+    };
+    DETAIL_BEARING_CODES = /* @__PURE__ */ new Set([
+      "INVALID_REQUEST",
+      "BAD_REQUEST",
+      "PI_AI_ERROR",
+      "UNKNOWN",
+      "SERVER",
+      "UNSUPPORTED_CONTENT",
+      "UNSUPPORTED_OPTION",
+      "UNSUPPORTED_REASONING_EFFORT",
+      "INVALID_CONFIG",
+      "INVALID_REPLAY_STATE",
+      "LOCAL_AGENT_ERROR",
+      "LOCAL_AGENT_EXIT",
+      "LOCAL_AGENT_MODEL",
+      "LOCAL_AGENT_MODE",
+      "LOCAL_AGENT_SESSION_LOST",
+      "COORDINATION",
+      "SESSION",
+      "SESSION_RESET"
+    ]);
+    PROVIDER_REASON_MAX = 180;
+    CLASS_PREFIX = /^(?:BadRequestError|AuthenticationError|PermissionDeniedError|NotFoundError|ConflictError|UnprocessableEntityError|RateLimitError|InternalServerError|APIConnectionError|APIError|LlmError|Error)\s*:\s*/i;
+    STATUS_PREFIX = /^(?:(?:HTTP\s*)?\d{3})(?::\s*|\s+)/i;
+    FOREIGN_PREFIX = /^([A-Z][A-Z0-9_]{2,})(?:\s+(\d{3}))?\s*:\s*/;
+    escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    pickJsonReason = (value, depth = 0) => {
+      if (depth > 4 || value === null || value === void 0) return "";
+      if (typeof value === "string") return value.trim();
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const picked = pickJsonReason(item, depth + 1);
+          if (picked !== "") return picked;
+        }
+        return "";
+      }
+      if (typeof value !== "object") return "";
+      if (value.error !== void 0) {
+        const nested = pickJsonReason(value.error, depth + 1);
+        if (nested !== "") return nested;
+      }
+      if (Array.isArray(value.errors)) {
+        const nested = pickJsonReason(value.errors, depth + 1);
+        if (nested !== "") return nested;
+      }
+      for (const key of ["message", "msg", "detail", "error_description", "reason"]) {
+        if (typeof value[key] === "string" && value[key].trim() !== "") return value[key].trim();
+      }
+      const code = typeof value.code === "string" ? value.code.trim() : "";
+      const type = typeof value.type === "string" ? value.type.trim() : "";
+      if (code !== "" && !/^invalid_request_error$/i.test(code)) return code;
+      if (type !== "" && !/^(?:error|invalid_request_error)$/i.test(type)) return type;
+      return "";
+    };
+    decodeJsonString = (body) => {
+      try {
+        return JSON.parse(`"${body}"`);
+      } catch {
+        return body;
+      }
+    };
+    stripHtmlTags = (text) => text.replace(/<[^>]*>/g, " ").replace(/<[^>]*$/, " ").replace(/\s+/g, " ").trim();
+    HTML_TAG = /<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/i;
+    structuredReason = (text) => jsonEmbeddedReason(text) || htmlEmbeddedReason(text);
+    stripRequestId = (text) => text.replace(/\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i, "");
+    HOST_GUIDANCE_TAILS = [
+      /(?:^|\s+)Pick another model in the Bot's settings\.?\s*$/i,
+      /(?:^|\s+)Pick a permission preset for this Session\.?\s*$/i
+    ];
+    dropHostGuidance = (text) => {
+      for (const tail of HOST_GUIDANCE_TAILS) {
+        if (tail.test(text)) return text.replace(tail, "").trim();
+      }
+      return text;
+    };
+    RAW_JSON_PAYLOAD = /^(?:(?:HTTP\s*)?\d{3}(?::\s*|\s+))?(?:\{|\[(?:\s*\{|\s*"|\s*\]))/i;
+    GENERIC_NOISE_MESSAGE = /^(?:(?:http\s*)?\d{3}(?:\s*[:\-–]\s*|\s+)?)?(?:bad request|invalid request|payload too large|request entity too large|content too large|internal server error|bad gateway|service unavailable|gateway timeout|forbidden|unauthorized|not found|too many requests|status code(?:\s*\(no body\))?|request failed|the model call failed|unknown error|error)\.?$/i;
+  }
+});
+
+// src/client/diagnostics.js
+function noteClientError(where, error) {
+  if (error !== null && typeof error === "object") {
+    if (noted.has(error)) return;
+    noted.add(error);
+  }
+  const message = String(error?.message ?? error ?? "error").slice(0, 300);
+  const code = typeof error?.code === "string" ? error.code : void 0;
+  const text = `${where}: ${message}`;
+  const now3 = Date.now();
+  const last = entries.at(-1);
+  if (last && last.text === text && now3 - last.time < REPEAT_MS) {
+    last.time = now3;
+    last.count = (last.count ?? 1) + 1;
+    return;
+  }
+  entries.push({ time: now3, level: "error", text, ...code ? { code } : {} });
+  if (entries.length > MAX) entries.splice(0, entries.length - MAX);
+}
+function clientFacts() {
+  return {
+    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
+    language: language(),
+    userAgent: navigator.userAgent
+  };
+}
+function extractProviderReason(raw, code, status) {
+  if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
+  const extracted = extractFailureReason(raw, { code, max: false });
+  if (extracted === "") return "";
+  const text = HOST_REASON_CODES.has(code) ? localAgentHostText(extracted) : extracted;
+  return text.length > PROVIDER_REASON_MAX ? `${text.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : text;
+}
+function failureLabel(code, message, status) {
+  if (isAuthLikeFailure(code, status)) return knownFailure("AUTH");
+  return knownFailure(code) ?? (message || code || t("Unknown error"));
+}
+function failureLabelWithStatus(code, status, message) {
+  const authLike = isAuthLikeFailure(code, status);
+  const base = authLike ? knownFailure("AUTH") : knownFailure(code) ?? (extractProviderReason(message, code, status) || message || code || t("Unknown error"));
+  if (status === void 0 || status === null || status === "") return base;
+  const codeText = String(status);
+  return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`;
+}
+function issueUrl(base, { what = "", diagnostics }) {
+  const text = what.trim().slice(0, WHAT_MAX);
+  const title = text.split("\n")[0].slice(0, 80);
+  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
+  const full2 = build(diagnostics);
+  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
+  const facts2 = build(`${diagnostics.split("\n\n")[0]}
+
+${REST_NOTE}`);
+  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
+}
+var MAX, REPEAT_MS, entries, noted, markNoted, quietly, clearClientErrors, clientErrors, HOST_REASON_CODES, knownFailure, URL_LIMIT, WHAT_MAX, PASTE_NOTE, REST_NOTE;
+var init_diagnostics = __esm({
+  "src/client/diagnostics.js"() {
+    init_i18n();
+    init_failure_reason();
+    MAX = 30;
+    REPEAT_MS = 5 * 60 * 1e3;
+    entries = [];
+    noted = /* @__PURE__ */ new WeakSet();
+    markNoted = (error) => {
+      if (error !== null && typeof error === "object") noted.add(error);
+      return error;
+    };
+    quietly = (where) => (error) => noteClientError(where, error);
+    clearClientErrors = () => {
+      entries.length = 0;
+    };
+    clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
+    HOST_REASON_CODES = LOCAL_AGENT_HOST_REASON_CODES;
+    knownFailure = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
+    URL_LIMIT = 7e3;
+    WHAT_MAX = 2e3;
+    PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
+    REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
+  }
+});
+
+// src/shared/learning-answer.js
+function proposalPlacement(proposal, turns2) {
+  const settled = proposal?.outcome !== void 0;
+  if (!Number.isFinite(proposal?.at) || typeof turns2?.values !== "function") return { kind: settled ? "none" : "dock" };
+  const lastBy = (time) => {
+    let found;
+    for (const location2 of turns2.values()) {
+      const end = location2?.end?.time;
+      if (location2?.status !== "closed" || !Number.isFinite(end) || end > time) continue;
+      if (found === void 0 || end > found.end.time || end === found.end.time && location2.turn > found.turn) found = location2;
+    }
+    return found;
+  };
+  const turn = (lastBy(proposal.at) ?? lastBy(settled ? proposal.settledAt ?? proposal.at : Infinity))?.turn;
+  if (turn === void 0) return { kind: settled ? "none" : "dock" };
+  return { kind: "turn", turn };
+}
+function failedLearningProposalsForBot(botId) {
+  if (!botId || failedAnswers.size === 0) return [];
+  const out = [];
+  for (const entry of failedAnswers.values()) {
+    if (entry?.proposal && entry.proposal.botId === botId) out.push(entry.proposal);
+  }
+  return out;
+}
+function mergeLearningProposals(proposals = [], settled = [], failedProposals = []) {
+  const pendingIds = /* @__PURE__ */ new Set();
+  for (const entry of proposals) if (entry?.id) pendingIds.add(entry.id);
+  const visible = [];
+  const seenIds = /* @__PURE__ */ new Set();
+  for (const entry of settled) {
+    if (!entry || entry.id && pendingIds.has(entry.id)) continue;
+    visible.push(entry);
+    if (entry.id) seenIds.add(entry.id);
+  }
+  for (const entry of proposals) {
+    if (!entry) continue;
+    visible.push(entry);
+    if (entry.id) seenIds.add(entry.id);
+  }
+  for (const entry of failedProposals) {
+    if (!entry || entry.id && seenIds.has(entry.id)) continue;
+    visible.push(entry);
+    if (entry.id) seenIds.add(entry.id);
+  }
+  return visible;
+}
+var answerKeepsCard, failedAnswers, failedAnswerListeners, failedAnswersRev, failedAnswersVersion, notifyFailedAnswers, subscribeFailedAnswers;
+var init_learning_answer = __esm({
+  "src/shared/learning-answer.js"() {
+    answerKeepsCard = (failure) => failure?.code !== "bot/stale";
+    failedAnswers = /* @__PURE__ */ new Map();
+    failedAnswerListeners = /* @__PURE__ */ new Set();
+    failedAnswersRev = 0;
+    failedAnswersVersion = () => failedAnswersRev;
+    notifyFailedAnswers = () => {
+      failedAnswersRev += 1;
+      for (const listener of failedAnswerListeners) listener();
+    };
+    subscribeFailedAnswers = (listener) => {
+      if (typeof listener !== "function") return () => {
+      };
+      failedAnswerListeners.add(listener);
+      return () => {
+        failedAnswerListeners.delete(listener);
+      };
+    };
+  }
+});
+
+// src/client/btw-model.js
+function seqNum(value) {
+  const seq = value !== null && typeof value === "object" ? value.seq : value;
+  if (typeof seq === "bigint") return Number(seq);
+  return typeof seq === "number" && Number.isFinite(seq) ? seq : void 0;
+}
+function turnClosed(turn) {
+  return seqNum(turn?.end) !== void 0;
+}
+function anchorOf(card) {
+  if (card == null || card.anchorSeq == null) return void 0;
+  return seqNum(card.anchorSeq);
+}
+function turnContaining(seq, turns2) {
+  let closed;
+  let closedStart = -Infinity;
+  let open;
+  let openStart = -Infinity;
+  for (const turn of turns2.values()) {
+    const start = seqNum(turn?.start);
+    if (start === void 0 || seq < start) continue;
+    const end = seqNum(turn?.end);
+    if (end !== void 0) {
+      if (seq > end || start < closedStart) continue;
+      closed = turn;
+      closedStart = start;
+      continue;
+    }
+    if (start < openStart) continue;
+    open = turn;
+    openStart = start;
+  }
+  return closed ?? open;
+}
+function turnStartedBy(seq, turns2) {
+  let best;
+  let bestStart = -Infinity;
+  for (const turn of turns2.values()) {
+    const start = seqNum(turn?.start);
+    if (start === void 0 || start > seq || start < bestStart) continue;
+    best = turn;
+    bestStart = start;
+  }
+  return best;
+}
+function owningTurn(card, turns2) {
+  if (!turns2 || typeof turns2.values !== "function") return void 0;
+  const anchor = anchorOf(card);
+  if (anchor !== void 0) return turnContaining(anchor, turns2);
+  const at3 = seqNum(card?.atSeq);
+  if (at3 === void 0) return void 0;
+  return turnStartedBy(at3, turns2);
+}
+function sameTurn(owner, turn) {
+  if (!owner || !turn) return false;
+  if (typeof owner.turn === "number" && typeof turn.turn === "number") return owner.turn === turn.turn;
+  return owner === turn;
+}
+function dockCards(cards, facts2) {
+  const turns2 = facts2?.turns;
+  return (Array.isArray(cards) ? cards : []).filter((card) => {
+    const owner = owningTurn(card, turns2);
+    return owner === void 0 || !turnClosed(owner);
+  });
+}
+function tailCards(cards, turn, turns2) {
+  if (!turn || !turnClosed(turn) || !turns2) return [];
+  return (Array.isArray(cards) ? cards : []).filter((card) => sameTurn(owningTurn(card, turns2), turn));
+}
+function sessionCards(roster, sessionId) {
+  if (!roster?.ready || roster.roomsById?.[sessionId]) return [];
+  const bot = roster.byId?.[sessionId];
+  if (!bot) return [];
+  const cards = roster.btwCards?.[bot.id];
+  return (Array.isArray(cards) ? cards : []).filter((card) => card?.partId === sessionId);
+}
+function partChain(bot) {
+  return [...bot?.parts ?? [], bot?.sessionId].filter((id) => typeof id === "string" && id !== "");
+}
+function partIndexOf(bot, sessionId, cursor) {
+  if (Number.isInteger(cursor?.part)) return cursor.part;
+  return partChain(bot).indexOf(sessionId) - 1;
+}
+function rowTurn(item) {
+  return typeof item?.turn === "number" && Number.isInteger(item.turn) ? item.turn : void 0;
+}
+function rowSeq(item) {
+  return seqNum(item?.seq ?? item?.atSeq);
+}
+function segmentsOf(items) {
+  const segments = [];
+  let current2 = null;
+  const close = () => {
+    if (current2) segments.push(current2);
+    current2 = null;
+  };
+  for (const item of items) {
+    if (item?.kind === "divider") {
+      close();
+      segments.push({ kind: "divider", items: [item] });
+      continue;
+    }
+    const turn = rowTurn(item);
+    if (!current2 || current2.turn !== turn) {
+      close();
+      current2 = { kind: "rows", items: [], turn, startSeq: void 0 };
+    }
+    current2.items.push(item);
+    const seq = rowSeq(item);
+    if (seq !== void 0 && (current2.startSeq === void 0 || seq < current2.startSeq)) current2.startSeq = seq;
+  }
+  close();
+  return segments;
+}
+function segmentAt(seq, content) {
+  let best;
+  let bestSeq = Infinity;
+  for (const segment of content) {
+    for (const item of segment.items) {
+      const row = rowSeq(item);
+      if (row === void 0 || row < seq || row >= bestSeq) continue;
+      best = segment;
+      bestSeq = row;
+    }
+  }
+  return best;
+}
+function segmentStartedBy(seq, content) {
+  let best;
+  let bestStart = -Infinity;
+  for (const segment of content) {
+    const start = segment.startSeq;
+    if (start === void 0 || start > seq || start < bestStart) continue;
+    best = segment;
+    bestStart = start;
+  }
+  return best;
+}
+function cardTurn(card) {
+  if (card == null || typeof card !== "object") return void 0;
+  const value = "turn" in card ? card.turn : card.atTurn;
+  return typeof value === "number" && Number.isInteger(value) ? value : void 0;
+}
+function segmentByTurn(turn, content) {
+  let match;
+  for (const segment of content) if (segment.turn === turn) match = segment;
+  return match;
+}
+function ownerSegment(card, content) {
+  const turn = cardTurn(card);
+  if (turn !== void 0) return segmentByTurn(turn, content);
+  const anchor = anchorOf(card);
+  if (anchor !== void 0) return segmentAt(anchor, content);
+  const at3 = seqNum(card?.atSeq);
+  if (at3 === void 0) return void 0;
+  return segmentStartedBy(at3, content);
+}
+function withBtwRows(items, cards) {
+  const list = Array.isArray(items) ? items : [];
+  const pending = (Array.isArray(cards) ? cards : []).filter((card) => card && card.id !== void 0 && card.id !== null);
+  if (pending.length === 0) return list;
+  const segments = segmentsOf(list);
+  const content = segments.filter((segment) => segment.kind === "rows");
+  let floor;
+  for (const segment of content) {
+    if (segment.startSeq === void 0) continue;
+    if (floor === void 0 || segment.startSeq < floor) floor = segment.startSeq;
+  }
+  const buckets = /* @__PURE__ */ new Map();
+  const aside = [];
+  for (const card of pending) {
+    const owner = ownerSegment(card, content);
+    if (owner) {
+      const bucket = buckets.get(owner) ?? [];
+      bucket.push(card);
+      buckets.set(owner, bucket);
+      continue;
+    }
+    if (cardTurn(card) !== void 0) {
+      aside.push(card);
+      continue;
+    }
+    const at3 = seqNum(card?.atSeq);
+    if (floor !== void 0 && at3 !== void 0 && at3 < floor) continue;
+    aside.push(card);
+  }
+  if (content.length === 0) return [...list, ...aside.map(btwRow)];
+  const out = [];
+  for (const segment of segments) {
+    out.push(...segment.items);
+    const bucket = buckets.get(segment);
+    if (bucket) for (const card of bucket) out.push(btwRow(card));
+  }
+  for (const card of aside) out.push(btwRow(card));
+  return out;
+}
+var btwRow;
+var init_btw_model = __esm({
+  "src/client/btw-model.js"() {
+    btwRow = (card) => ({ kind: "btw", card });
+  }
+});
+
+// src/shared/mentions.js
+function parseFenceLead(value, lineStart, fencePos) {
+  let i = lineStart;
+  let openQuotes = 0;
+  let afterLastQuote = lineStart;
+  let hasListMarker = false;
+  let sp = 0;
+  while (i < fencePos && value.charCodeAt(i) === 32 && sp < 3) {
+    i += 1;
+    sp += 1;
+  }
+  while (i < fencePos) {
+    const c = value.charCodeAt(i);
+    if (c === 62) {
+      openQuotes += 1;
+      i += 1;
+      if (i < fencePos && value.charCodeAt(i) === 32) i += 1;
+      afterLastQuote = i;
+      hasListMarker = false;
+    } else if (c === 45 || c === 42 || c === 43) {
+      i += 1;
+      if (i >= fencePos || value.charCodeAt(i) !== 32) return null;
+      while (i < fencePos && value.charCodeAt(i) === 32) i += 1;
+      hasListMarker = true;
+      continue;
+    } else if (c >= 48 && c <= 57) {
+      let d = 0;
+      while (i < fencePos && value.charCodeAt(i) >= 48 && value.charCodeAt(i) <= 57 && d < 9) {
+        i += 1;
+        d += 1;
+      }
+      if (i >= fencePos || value.charCodeAt(i) !== 46 && value.charCodeAt(i) !== 41) return null;
+      i += 1;
+      if (i >= fencePos || value.charCodeAt(i) !== 32) return null;
+      while (i < fencePos && value.charCodeAt(i) === 32) i += 1;
+      hasListMarker = true;
+      continue;
+    } else {
+      return null;
+    }
+    let leadSp = 0;
+    while (i < fencePos && value.charCodeAt(i) === 32 && leadSp < 3) {
+      i += 1;
+      leadSp += 1;
+    }
+  }
+  const maxCloseSpaces = hasListMarker ? fencePos - afterLastQuote + 3 : 3;
+  return { openQuotes, maxCloseSpaces };
+}
+function literalSpans(text) {
+  const value = String(text ?? "");
+  if (value === "") return [];
+  const hasLink = value.indexOf("](") !== -1 || value.indexOf("][") !== -1;
+  if (value.indexOf("`") === -1 && value.indexOf("~") === -1 && !hasLink) return [];
+  const spans = [];
+  const len2 = value.length;
+  const matchFenceLine = (lineStart, contentEnd) => {
+    let s = lineStart;
+    while (s < contentEnd) {
+      const c = value.charCodeAt(s);
+      if (c === 96 || c === 126) break;
+      s += 1;
+    }
+    if (s >= contentEnd) return null;
+    const fenceChar = value.charCodeAt(s);
+    if (s + 2 >= contentEnd || value.charCodeAt(s + 1) !== fenceChar || value.charCodeAt(s + 2) !== fenceChar) return null;
+    const leadInfo = parseFenceLead(value, lineStart, s);
+    if (leadInfo === null) return null;
+    let run2 = 3;
+    while (s + run2 < contentEnd && value.charCodeAt(s + run2) === fenceChar) run2 += 1;
+    if (fenceChar === 96) {
+      for (let j2 = s + run2; j2 < contentEnd; j2 += 1) {
+        if (value.charCodeAt(j2) === 96) return null;
+      }
+    }
+    const { openQuotes, maxCloseSpaces } = leadInfo;
+    let j = contentEnd;
+    while (j < len2 && value.charCodeAt(j) !== 10) j += 1;
+    let prevLineEnd = contentEnd;
+    let closeEnd = len2;
+    while (j < len2) {
+      if (value.charCodeAt(j) === 10) j += 1;
+      let cPos = j;
+      let matchedQuotes = 0;
+      while (matchedQuotes < openQuotes) {
+        let sp2 = 0;
+        while (cPos < len2 && value.charCodeAt(cPos) === 32 && sp2 < 3) {
+          cPos += 1;
+          sp2 += 1;
+        }
+        if (cPos < len2 && value.charCodeAt(cPos) === 62) {
+          cPos += 1;
+          if (cPos < len2 && value.charCodeAt(cPos) === 32) cPos += 1;
+          matchedQuotes += 1;
+        } else {
+          break;
+        }
+      }
+      if (matchedQuotes < openQuotes) {
+        closeEnd = prevLineEnd;
+        break;
+      }
+      let sp = 0;
+      while (cPos < len2 && value.charCodeAt(cPos) === 32 && sp < maxCloseSpaces) {
+        cPos += 1;
+        sp += 1;
+      }
+      let closeRun = 0;
+      while (cPos + closeRun < len2 && value.charCodeAt(cPos + closeRun) === fenceChar) closeRun += 1;
+      if (closeRun >= run2) {
+        let k = cPos + closeRun;
+        while (k < len2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9 || value.charCodeAt(k) === 13)) k += 1;
+        if (k === len2 || value.charCodeAt(k) === 10) {
+          closeEnd = k;
+          break;
+        }
+      }
+      while (j < len2 && value.charCodeAt(j) !== 10) j += 1;
+      prevLineEnd = j > 0 && value.charCodeAt(j - 1) === 13 ? j - 1 : j;
+    }
+    return { start: s, end: closeEnd };
+  };
+  const indexBacktickRuns = (lineStart, lineEnd2) => {
+    const runs = /* @__PURE__ */ new Map();
+    let j = lineStart;
+    while (j < lineEnd2) {
+      if (value.charCodeAt(j) === 96) {
+        const start = j;
+        while (j < lineEnd2 && value.charCodeAt(j) === 96) j += 1;
+        const runLen = j - start;
+        let entry = runs.get(runLen);
+        if (!entry) {
+          entry = { starts: [], cursor: 0 };
+          runs.set(runLen, entry);
+        }
+        entry.starts.push(start);
+      } else {
+        j += 1;
+      }
+    }
+    return runs;
+  };
+  const matchInlineCodeAt = (pos, lineEnd2, btRuns) => {
+    let run2 = 0;
+    while (pos + run2 < lineEnd2 && value.charCodeAt(pos + run2) === 96) run2 += 1;
+    const entry = btRuns.get(run2);
+    if (!entry) return -1;
+    const afterOpen = pos + run2;
+    while (entry.cursor < entry.starts.length && entry.starts[entry.cursor] < afterOpen) {
+      entry.cursor += 1;
+    }
+    if (entry.cursor < entry.starts.length) {
+      return entry.starts[entry.cursor] + run2;
+    }
+    return -1;
+  };
+  const matchLinkDestAfter = (pos, lineEnd2, lastCloseParen) => {
+    if (pos >= lineEnd2) return -1;
+    const next = value.charCodeAt(pos);
+    if (next === 40) {
+      if (lastCloseParen < pos) return -1;
+      let k = pos + 1;
+      while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+      if (k < lineEnd2 && value.charCodeAt(k) === 60) {
+        k += 1;
+        while (k < lineEnd2 && value.charCodeAt(k) !== 62) {
+          const c = value.charCodeAt(k);
+          if (c === 60) return -1;
+          if (c === 92 && k + 1 < lineEnd2) {
+            k += 2;
+            continue;
+          }
+          k += 1;
+        }
+        if (k >= lineEnd2 || value.charCodeAt(k) !== 62) return -1;
+        k += 1;
+        const hadSpace = k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9);
+        while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+        if (k >= lineEnd2) return -1;
+        const q2 = value.charCodeAt(k);
+        if (q2 === 41) return k + 1;
+        if (hadSpace && (q2 === 34 || q2 === 39)) {
+          k += 1;
+          while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
+            if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
+            else k += 1;
+          }
+          if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
+          k += 1;
+          while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+          return k < lineEnd2 && value.charCodeAt(k) === 41 ? k + 1 : -1;
+        }
+        return -1;
+      }
+      let pDepth = 1;
+      while (k < lineEnd2 && pDepth > 0) {
+        const c = value.charCodeAt(k);
+        if (c === 92 && k + 1 < lineEnd2) {
+          k += 2;
+          continue;
+        }
+        if (c === 32 || c === 9) {
+          while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+          if (k >= lineEnd2) return -1;
+          const q2 = value.charCodeAt(k);
+          if (q2 === 41 && pDepth === 1) return k + 1;
+          if (q2 === 34 || q2 === 39) {
+            k += 1;
+            while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
+              if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
+              else k += 1;
+            }
+            if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
+            k += 1;
+            while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+            return k < lineEnd2 && value.charCodeAt(k) === 41 && pDepth === 1 ? k + 1 : -1;
+          }
+          return -1;
+        }
+        if (c === 40) {
+          pDepth += 1;
+          if (pDepth > 33) return -1;
+        } else if (c === 41) {
+          pDepth -= 1;
+        }
+        k += 1;
+      }
+      return pDepth === 0 ? k : -1;
+    }
+    if (next === 91) {
+      let k = pos + 1;
+      while (k < lineEnd2) {
+        const c = value.charCodeAt(k);
+        if (c === 91) return -1;
+        if (c === 92 && k + 1 < lineEnd2) {
+          k += 2;
+          continue;
+        }
+        if (c === 93) return k + 1;
+        k += 1;
+      }
+      return -1;
+    }
+    return -1;
+  };
+  const pushSpan = (start, end) => {
+    while (spans.length > 0 && spans[spans.length - 1].start >= start) spans.pop();
+    spans.push({ start, end });
+  };
+  let i = 0;
+  while (i < len2) {
+    let lineEnd2 = value.indexOf("\n", i);
+    if (lineEnd2 === -1) lineEnd2 = len2;
+    const contentEnd = lineEnd2 > i && value.charCodeAt(lineEnd2 - 1) === 13 ? lineEnd2 - 1 : lineEnd2;
+    const fence = matchFenceLine(i, contentEnd);
+    if (fence !== null) {
+      pushSpan(fence.start, fence.end);
+      i = fence.end < len2 && value.charCodeAt(fence.end) === 10 ? fence.end + 1 : fence.end;
+      continue;
+    }
+    const bracketStack = [];
+    let btRuns = null;
+    let lastCloseParen = -2;
+    let p = i;
+    while (p < contentEnd) {
+      const c = value.charCodeAt(p);
+      if (c === 92 && p + 1 < contentEnd) {
+        p += 2;
+        continue;
+      }
+      if (c === 96) {
+        if (btRuns === null) btRuns = indexBacktickRuns(p, contentEnd);
+        const closeEnd = matchInlineCodeAt(p, contentEnd, btRuns);
+        if (closeEnd !== -1) {
+          pushSpan(p, closeEnd);
+          p = closeEnd;
+          continue;
+        }
+        while (p < contentEnd && value.charCodeAt(p) === 96) p += 1;
+        continue;
+      }
+      if (hasLink) {
+        if (c === 91) {
+          bracketStack.push(p);
+          p += 1;
+          continue;
+        }
+        if (c === 93 && bracketStack.length > 0) {
+          const open = bracketStack.pop();
+          if (lastCloseParen === -2 && p + 1 < contentEnd && value.charCodeAt(p + 1) === 40) {
+            let q2 = contentEnd - 1;
+            while (q2 >= i && value.charCodeAt(q2) !== 41) q2 -= 1;
+            lastCloseParen = q2 >= i ? q2 : -1;
+          }
+          const linkEnd = matchLinkDestAfter(p + 1, contentEnd, lastCloseParen);
+          if (linkEnd !== -1) {
+            pushSpan(open, linkEnd);
+            p = linkEnd;
+            continue;
+          }
+          p += 1;
+          continue;
+        }
+      }
+      p += 1;
+    }
+    i = lineEnd2 < len2 ? lineEnd2 + 1 : len2;
+  }
+  return spans;
+}
+function sortedBotEntries(bots) {
+  if (!Array.isArray(bots) || bots.length === 0) return [];
+  const cached = sortedBotsCache.get(bots);
+  if (cached !== void 0 && cached.sourceLen === bots.length) {
+    let valid = true;
+    const entries4 = cached.entries;
+    if (cached.validCount === bots.length) {
+      for (let i = 0; i < entries4.length; i += 1) {
+        const entry = entries4[i];
+        if (bots[entry.index] !== entry.bot || entry.bot?.name !== entry.name) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid) return entries4;
+    }
+  }
+  const entries3 = [];
+  for (let i = 0; i < bots.length; i += 1) {
+    const bot = bots[i];
+    const name = bot?.name;
+    if (!name) continue;
+    const lower = name.toLowerCase();
+    entries3.push({ bot, name, lower, len: name.length, first: lower.charCodeAt(0), index: i });
+  }
+  entries3.sort((a, b2) => b2.len - a.len);
+  sortedBotsCache.set(bots, { sourceLen: bots.length, validCount: entries3.length, entries: entries3 });
+  return entries3;
+}
+function nameProblem(name) {
+  const text = String(name ?? "").trim();
+  if (text === "") return "A Bot needs a name";
+  if (/[@`\r\n]/.test(text)) return "A Bot name cannot contain @, ` or a line break";
+  if (ALL_WORDS.includes(text.toLowerCase())) return `"${text}" calls everyone in a group, so it cannot be a Bot name`;
+  if (USER_NAMES.includes(text.toLowerCase())) return `"${text}" stands for the user in a chat, so it cannot be a Bot name`;
+  return void 0;
+}
+function referenceSpans(text, labels3 = []) {
+  if (!labels3 || labels3.length === 0 || text.indexOf("@") === -1) return [];
+  const spans = [];
+  for (const label of [...labels3].sort((a, b2) => b2.length - a.length)) {
+    const mention = `@${label}`;
+    for (let at3 = text.indexOf(mention); at3 !== -1; at3 = text.indexOf(mention, at3 + 1)) {
+      const end = at3 + mention.length;
+      if (at3 > 0 && isAddressBefore(text.charCodeAt(at3 - 1)) || isGoesOnAt(text, end) || overlaps(spans, at3, end)) continue;
+      spans.push({ start: at3, end, label });
+      break;
+    }
+  }
+  return spans.sort((a, b2) => a.start - b2.start);
+}
+function mentionSpans(text, bots, { references = [] } = {}) {
+  const value = String(text ?? "");
+  let at3 = value.indexOf("@");
+  if (at3 === -1) return [];
+  const skip = literalSpans(value);
+  if (references.length > 0) {
+    const refs = referenceSpans(value, references);
+    for (let i = 0; i < refs.length; i += 1) skip.push(refs[i]);
+    if (skip.length > 1) skip.sort((a, b2) => a.start - b2.start);
+  }
+  const byLength = sortedBotEntries(bots);
+  const spans = [];
+  let skipIdx = 0;
+  for (; at3 !== -1; at3 = value.indexOf("@", at3 + 1)) {
+    if (at3 > 0 && isAddressBefore(value.charCodeAt(at3 - 1))) continue;
+    while (skipIdx < skip.length && skip[skipIdx].end <= at3) skipIdx += 1;
+    if (skipIdx < skip.length && skip[skipIdx].start <= at3) {
+      at3 = skip[skipIdx].end - 1;
+      continue;
+    }
+    let bot;
+    for (let i = 0; i < byLength.length; i += 1) {
+      const c = byLength[i];
+      if (fitsAtLower(value, at3 + 1, c.lower, c.len, c.first)) {
+        bot = c.bot;
+        break;
+      }
+    }
+    let all;
+    if (!bot) {
+      for (let i = 0; i < ALL_ENTRIES.length; i += 1) {
+        const entry = ALL_ENTRIES[i];
+        if (fitsAtLower(value, at3 + 1, entry.lower, entry.len, entry.first)) {
+          all = entry.word;
+          break;
+        }
+      }
+    }
+    if (!bot && !all) continue;
+    const end = at3 + 1 + (bot ? bot.name.length : all.length);
+    spans.push(bot ? { start: at3, end, bot } : { start: at3, end, all: true });
+    at3 = end - 1;
+  }
+  return spans;
+}
+function historicalMentionSpans(text, bots, time, options) {
+  if (!Number.isFinite(time)) return mentionSpans(text, bots, options);
+  const names2 = [];
+  for (const bot of bots) {
+    if (!bot || Number.isFinite(bot.createdAt) && bot.createdAt > time) continue;
+    const prior = bot.mentionNames?.find((entry) => time < entry.until);
+    names2.push(prior ? { name: prior.name, bot } : { name: bot.name, bot });
+  }
+  return mentionSpans(text, names2, options).map((span) => span.bot ? { ...span, bot: span.bot.bot, renamed: span.bot.name !== span.bot.bot.name } : span);
+}
+function resolvedMentionSpans(text, bots, time, { references = [], refs } = {}) {
+  if (refs === void 0) return historicalMentionSpans(text, bots, time, { references });
+  const skip = referenceSpans(text, references);
+  return refs.flatMap(({ start, end, botId }) => {
+    if (end > text.length || text[start] !== "@" || overlaps(skip, start, end)) return [];
+    const bot = bots.find((item) => item?.id === botId);
+    return bot ? [{ start, end, bot, renamed: true }] : [];
+  });
+}
+var ALL_WORDS, USER_NAMES, speakerOf, isWordAscii, isGoesOnAt, isAddressBefore, ALL_ENTRIES, asciiLower, fitsAtLower, overlaps, sortedBotsCache, captureMentionRefs, sliceMentionRefs;
+var init_mentions = __esm({
+  "src/shared/mentions.js"() {
+    ALL_WORDS = ["all", "everyone", "所有人", "全体"];
+    USER_NAMES = ["user", "you"];
+    speakerOf = (line) => line.botId !== void 0 && USER_NAMES.includes(String(line.who ?? "").trim().toLowerCase()) ? `Bot "${line.who}"` : line.who;
+    isWordAscii = (c) => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 45;
+    isGoesOnAt = (text, pos) => {
+      if (pos >= text.length) return false;
+      const c = text.charCodeAt(pos);
+      if (isWordAscii(c) || c === 47 || c === 92) return true;
+      if (c === 46 && pos + 1 < text.length) return isWordAscii(text.charCodeAt(pos + 1));
+      return false;
+    };
+    isAddressBefore = (c) => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 46 || c === 47;
+    ALL_ENTRIES = ALL_WORDS.map((word) => ({ word, lower: word.toLowerCase(), len: word.length, first: word.toLowerCase().charCodeAt(0) }));
+    asciiLower = (c) => c >= 65 && c <= 90 ? c + 32 : c;
+    fitsAtLower = (text, at3, lower, len2, first) => {
+      if (at3 + len2 > text.length) return false;
+      const c0 = text.charCodeAt(at3);
+      if (c0 < 128 && first < 128 && asciiLower(c0) !== first) return false;
+      if (isGoesOnAt(text, at3 + len2)) return false;
+      return text.slice(at3, at3 + len2).toLowerCase() === lower;
+    };
+    overlaps = (spans, start, end) => spans.some((span) => start < span.end && span.start < end);
+    sortedBotsCache = /* @__PURE__ */ new WeakMap();
+    captureMentionRefs = (text, bots, options) => mentionSpans(text, bots, options).flatMap(({ start, end, bot }) => bot ? [{ start, end, botId: bot.id }] : []);
+    sliceMentionRefs = (refs, start, end) => refs?.flatMap((ref) => ref.start >= start && ref.end <= end ? [{ ...ref, start: ref.start - start, end: ref.end - start }] : []);
+  }
+});
+
+// src/shared/assistant-text.js
+var DSML_NAME, DSML_CLOSING_TAG, DSML_EDGE_TOP, DSML_EDGE_END, DSML_TAG_LINE, DSML_TAG_INLINE, stripLongNote, stripToolCallTags;
+var init_assistant_text = __esm({
+  "src/shared/assistant-text.js"() {
+    DSML_NAME = "(?:\\uFF5C\\uFF5C)?DSML(?:\\uFF5C\\uFF5C)?";
+    DSML_CLOSING_TAG = new RegExp(`<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>`, "i");
+    DSML_EDGE_TOP = new RegExp(`^(?:[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*(?:\\r?\\n|$))+`, "i");
+    DSML_EDGE_END = new RegExp(`(?:\\r?\\n[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*)+$`, "i");
+    DSML_TAG_LINE = new RegExp(`\\r?\\n[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*(?=\\r?\\n)`, "gi");
+    DSML_TAG_INLINE = new RegExp(`[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*`, "gi");
+    stripLongNote = (text) => typeof text === "string" ? text.replace(/^\[A long message: \d+ characters\.[^\]\n]*\]\n/, "") : "";
+    stripToolCallTags = (text) => {
+      const value = String(text ?? "");
+      if (!DSML_CLOSING_TAG.test(value)) return value;
+      return value.replace(DSML_EDGE_TOP, "").replace(DSML_EDGE_END, "").replace(DSML_TAG_LINE, "").replace(DSML_TAG_INLINE, (match, offset, whole2) => {
+        const before = offset > 0 ? whole2[offset - 1] : "";
+        const after = whole2[offset + match.length] ?? "";
+        return before && after && !/\s/.test(before) && !/\s/.test(after) ? " " : "";
+      });
+    };
+  }
+});
+
+// src/client/text.js
+function linkMentions(text, bots, selfId, time, refs) {
+  if (!text || !text.includes("@")) return text;
+  let out = "";
+  let cursor = 0;
+  for (const span of resolvedMentionSpans(text, bots, time, { refs })) {
+    if (!span.bot || span.bot.id === selfId) continue;
+    const label = span.renamed ? span.bot.name : text.slice(span.start + 1, span.end);
+    out += `${text.slice(cursor, span.start)}[${label.replace(/[[\]\\]/g, "\\$&")}](${MENTION_ORIGIN}${span.bot.id})`;
+    cursor = span.end;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+function fenceOpen(line) {
+  const match = /^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n?$/.exec(line);
+  if (!match) return null;
+  const marker = match[1];
+  if (marker[0] === "`" && match[2].includes("`")) return null;
+  return { char: marker[0], length: marker.length };
+}
+function fenceClose(line, fence) {
+  const match = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*\r?\n?$/.exec(line);
+  return Boolean(match && match[1][0] === fence.char && match[1].length >= fence.length);
+}
+function findCodeSpanEnd(text, from, ticks) {
+  let i = from;
+  while (i < text.length) {
+    if (text[i] === "\n") {
+      const next = i + 1;
+      const nextEnd = lineEnd(text, next);
+      if (next < text.length && isBlankLine(text, next, nextEnd)) return -1;
+      i = next;
+      continue;
+    }
+    if (text[i] === "`") {
+      let end = i;
+      while (end < text.length && text[end] === "`") end += 1;
+      if (end - i === ticks) return end;
+      i = end;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+function skipLinkWs(text, from) {
+  let i = from;
+  while (i < text.length && (text[i] === " " || text[i] === "	")) i += 1;
+  if (text[i] === "\r" && text[i + 1] === "\n") i += 2;
+  else if (text[i] === "\n") i += 1;
+  else return i;
+  while (i < text.length && (text[i] === " " || text[i] === "	")) i += 1;
+  return i;
+}
+function skipOptionalTitleAndClose(text, from) {
+  let i = skipLinkWs(text, from);
+  if (i >= text.length) return -1;
+  if (text[i] === ")") return i + 1;
+  const open = text[i];
+  if (open !== '"' && open !== "'" && open !== "(") return -1;
+  if (i === from) return -1;
+  const close = open === "(" ? ")" : open;
+  i += 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === "\n") {
+      const nextEnd = lineEnd(text, i + 1);
+      if (i + 1 < text.length && isBlankLine(text, i + 1, nextEnd)) return -1;
+      i += 1;
+      continue;
+    }
+    if (open === "(" && ch === "(") return -1;
+    if (ch === close) {
+      const after = skipLinkWs(text, i + 1);
+      return text[after] === ")" ? after + 1 : -1;
+    }
+    i += 1;
+  }
+  return -1;
+}
+function normalizeFileLinks(text) {
+  if (typeof text !== "string" || !text.includes("](") || !WINDOWS_DRIVE_LINK_RE.test(text)) return text;
+  let out = "";
+  let cursor = 0;
+  let i = 0;
+  let atLineStart = true;
+  let canIndentCode = true;
+  let fence = null;
+  while (i < text.length) {
+    if (atLineStart) {
+      const end = lineEnd(text, i);
+      const line = text.slice(i, end);
+      if (fence !== null) {
+        if (fenceClose(line, fence)) fence = null;
+        i = end;
+        canIndentCode = false;
+        continue;
+      }
+      if (isBlankLine(text, i, end)) {
+        i = end;
+        canIndentCode = true;
+        continue;
+      }
+      const opened = fenceOpen(line);
+      if (opened !== null) {
+        fence = opened;
+        i = end;
+        canIndentCode = false;
+        continue;
+      }
+      if (canIndentCode && /^(?: {4}|\t)/.test(line)) {
+        i = end;
+        continue;
+      }
+      atLineStart = false;
+      canIndentCode = false;
+    }
+    const ch = text[i];
+    if (ch === "\n") {
+      atLineStart = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "`" && !isEscaped(text, i)) {
+      let ticksEnd = i;
+      while (ticksEnd < text.length && text[ticksEnd] === "`") ticksEnd += 1;
+      const spanEnd = findCodeSpanEnd(text, ticksEnd, ticksEnd - i);
+      if (spanEnd !== -1) {
+        i = spanEnd;
+        atLineStart = text[i - 1] === "\n";
+        continue;
+      }
+      i = ticksEnd;
+      continue;
+    }
+    if (ch === "]" && text[i + 1] === "(" && !isEscaped(text, i)) {
+      const destStart = skipLinkWs(text, i + 2);
+      let destInnerStart = destStart;
+      let destInnerEnd = -1;
+      let afterDest = -1;
+      if (text[destStart] === "<") {
+        destInnerStart = destStart + 1;
+        let j = destInnerStart;
+        while (j < text.length && text[j] !== ">" && text[j] !== "\n" && text[j] !== "\r") {
+          if (text[j] === "\\" && j + 1 < text.length && !DRIVE_BACKSLASH_PATH.test(text.slice(destInnerStart, destInnerStart + 3))) {
+            j += 2;
+            continue;
+          }
+          j += 1;
+        }
+        if (text[j] === ">") {
+          destInnerEnd = j;
+          afterDest = j + 1;
+        }
+      } else {
+        const isWinDrive = DRIVE_BACKSLASH_PATH.test(text.slice(destStart, destStart + 3));
+        let j = destStart;
+        let depth = 0;
+        while (j < text.length) {
+          const c = text[j];
+          if (c === " " || c === "	" || c === "\n" || c === "\r") break;
+          if (!isWinDrive && c === "\\" && j + 1 < text.length) {
+            j += 2;
+            continue;
+          }
+          if (c === "(") depth += 1;
+          else if (c === ")") {
+            if (depth === 0) break;
+            depth -= 1;
+          }
+          j += 1;
+        }
+        if (j > destStart && depth === 0) {
+          destInnerEnd = j;
+          afterDest = j;
+        }
+      }
+      if (afterDest !== -1) {
+        const linkEnd = skipOptionalTitleAndClose(text, afterDest);
+        if (linkEnd !== -1) {
+          const dest = text.slice(destInnerStart, destInnerEnd);
+          if (DRIVE_BACKSLASH_PATH.test(dest)) {
+            out += text.slice(cursor, destInnerStart) + dest.replace(/\\/g, "/");
+            cursor = destInnerEnd;
+          }
+          i = linkEnd;
+          atLineStart = text[i - 1] === "\n";
+          continue;
+        }
+      }
+    }
+    i += 1;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+function mentionTarget(event) {
+  const anchor = event.target instanceof Element ? event.target.closest(`a[href^="${MENTION_ORIGIN}"]`) : null;
+  return anchor ? anchor.getAttribute("href").slice(MENTION_ORIGIN.length) : null;
+}
+function formatDateCached(ms, key, options) {
+  const value = ms instanceof Date ? ms.getTime() : ms;
+  if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > MAX_DATE_MS) return "Invalid Date";
+  const locale = dateLocale();
+  const cacheKey = `${locale}\0${key}`;
+  let fmt2 = dateFormatters.get(cacheKey);
+  if (fmt2 === void 0) {
+    fmt2 = new Intl.DateTimeFormat(locale, options);
+    if (dateFormatters.size > 32) dateFormatters.clear();
+    dateFormatters.set(cacheKey, fmt2);
+  }
+  return fmt2.format(value);
+}
+function clockTime(ms) {
+  return formatDateCached(ms, "hm", { hour: "numeric", minute: "2-digit" });
+}
+function dayLabel(ms) {
+  const date = new Date(ms);
+  const today = /* @__PURE__ */ new Date();
+  const sameDay = date.toDateString() === today.toDateString();
+  return sameDay ? t("Today {time}", { time: clock(ms) }) : `${formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" })} ${clock(ms)}`;
+}
+function clockLabel(time, now3 = Date.now()) {
+  const date = new Date(time);
+  const days = daysBefore(date, now3);
+  const stamp = clock(time);
+  if (days === 0) return t("Today {time}", { time: stamp });
+  if (days === 1) return t("Yesterday {time}", { time: stamp });
+  if (days === -1) return t("Tomorrow {time}", { time: stamp });
+  const sameYear = date.getFullYear() === new Date(now3).getFullYear();
+  const day = sameYear ? formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" }) : formatDateCached(date, "wmdy", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  return `${day} ${stamp}`;
+}
+function messageClock(time, now3 = Date.now()) {
+  return daysBefore(new Date(time), now3) === 0 ? clock(time) : clockLabel(time, now3);
+}
+function clockTitle(time, shown = messageClock(time), now3 = Date.now()) {
+  if (!Number.isFinite(time)) return void 0;
+  const full2 = clockLabel(time, now3);
+  return full2 && full2 !== shown ? full2 : void 0;
+}
+function relativeShort(ms) {
+  const diff = Math.max(0, Date.now() - ms);
+  if (diff < 6e4) return t("just now");
+  if (diff < 36e5) return t("{n} min", { n: Math.floor(diff / 6e4) });
+  if (diff < 864e5) return t("{n} h", { n: Math.floor(diff / 36e5) });
+  if (diff < 30 * 864e5) return t("{n} d", { n: Math.floor(diff / 864e5) });
+  return formatDateCached(ms, "md", { month: "short", day: "numeric" });
+}
+function elapsedLabel(ms) {
+  const total = Math.max(0, Math.floor(ms / 1e3));
+  const hours = Math.floor(total / 3600);
+  return `${hours > 0 ? `${hours}h ` : ""}${total >= 60 ? `${Math.floor(total / 60) % 60}m ` : ""}${total % 60}s`;
+}
+function reminderPrompts(text) {
+  const one = /^reminder_prompt_json: (.*)$/m.exec(text);
+  const batch = /^reminders_json: (.*)$/m.exec(text);
+  try {
+    const prompts = [...one ? [JSON.parse(one[1])] : [], ...batch ? JSON.parse(batch[1]).map((entry) => entry.reminder_prompt) : []];
+    return prompts.filter((prompt) => typeof prompt === "string" && prompt.trim() !== "");
+  } catch {
+    return [];
+  }
+}
+function latestMemoryChange(news, ids) {
+  const at3 = (id) => news?.[id]?.seen ? news[id].at ?? 0 : 0;
+  return ids.reduce((best, id) => at3(id) > at3(best) ? id : best, ids[0] ?? null);
+}
+function summaryBlocks(text) {
+  const blocks2 = [];
+  let paragraph = [];
+  const flush = () => {
+    if (paragraph.length > 0) blocks2.push({ kind: "p", text: paragraph.join(" ") });
+    paragraph = [];
+  };
+  for (const raw of String(text ?? "").split("\n")) {
+    const line = raw.trim().replace(/\*\*|__/g, "");
+    const heading = /^#{1,6}\s+(.+)$/.exec(line);
+    if (heading) {
+      flush();
+      blocks2.push({ kind: "h", text: heading[1].trim() });
+    } else if (line === "") {
+      flush();
+    } else {
+      paragraph.push(line.replace(/^[-*•]\s+/, ""));
+    }
+  }
+  flush();
+  return blocks2;
+}
+function isHiddenTurn(roster, sessionId, turn) {
+  if (sessionId === void 0 || turn === void 0) return false;
+  return (roster.exchangeTurns[sessionId] ?? []).includes(turn);
+}
+function toolArgs(root) {
+  const args = root?.args;
+  if (typeof args?.text === "function") {
+    return {
+      text: (k) => args.text(k) ?? void 0,
+      // DSH PartialArguments.value() returns undefined for strings; fall back to text().
+      value: (k) => {
+        const v = args.value?.(k);
+        return v !== void 0 ? v : args.text(k) ?? void 0;
+      }
+    };
+  }
+  let parsed;
+  const object = () => {
+    if (parsed === void 0) {
+      try {
+        parsed = JSON.parse(root?.argsRaw ?? root?.call?.argsRaw ?? "");
+      } catch {
+        parsed = null;
+      }
+      if (typeof parsed !== "object" || Array.isArray(parsed)) parsed = null;
+    }
+    return parsed;
+  };
+  return {
+    text: (key) => {
+      const value = object()?.[key];
+      return typeof value === "string" ? value : void 0;
+    },
+    value: (key) => object()?.[key]
+  };
+}
+function relaysBefore(contexts, steps, step) {
+  const index = steps.findIndex((entry) => entry?.step === step?.step);
+  if (index === -1) return [];
+  let prev = -Infinity;
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    if (stepShows(steps[cursor])) {
+      prev = steps[cursor].time;
+      break;
+    }
+  }
+  return (contexts ?? []).filter((data) => isRelayContext(data) && typeof data.time === "number" && data.time >= prev && data.time < step.time);
+}
+function commRunIndex(order2, peers, hiddenTurns = []) {
+  const turns2 = [];
+  for (const entry of order2) {
+    const peer = peers[entry];
+    const hidden = hiddenTurns.includes(entry);
+    if (hidden && peer === void 0) continue;
+    turns2.push({ turn: entry, peer, hidden });
+  }
+  const at3 = /* @__PURE__ */ new Map();
+  for (let index = 0; index < turns2.length; index += 1) {
+    const turn = turns2[index].turn;
+    if (!at3.has(turn)) at3.set(turn, index);
+  }
+  const countFrom = [];
+  const peerIdsFrom = [];
+  for (let index = turns2.length - 1; index >= 0; index -= 1) {
+    const entry = turns2[index];
+    if (entry.peer === void 0) continue;
+    const next = entry.hidden && index + 1 < turns2.length && turns2[index + 1].peer !== void 0 ? index + 1 : -1;
+    countFrom[index] = (entry.hidden ? 2 : 1) + (next >= 0 ? countFrom[next] : 0);
+    const rest = next >= 0 ? peerIdsFrom[next] : [];
+    peerIdsFrom[index] = [entry.peer, ...rest.filter((id) => id !== entry.peer)];
+  }
+  return { turns: turns2, at: at3, countFrom, peerIdsFrom };
+}
+function commRunFromIndex(index, turn) {
+  const at3 = index.at.get(turn);
+  if (at3 === void 0) return null;
+  const turns2 = index.turns;
+  if (turns2[at3].peer === void 0) return null;
+  const previous = turns2[at3 - 1];
+  if (previous?.peer !== void 0 && previous.hidden) return "folded";
+  return { count: index.countFrom[at3], peerIds: index.peerIdsFrom[at3] };
+}
+function commRunOf(order2, peers, turn, hiddenTurns = []) {
+  return commRunFromIndex(commRunIndex(order2, peers, hiddenTurns), turn);
+}
+function turnOutlineOf(list, id) {
+  return list.projectionsBySession?.[id]?.values?.turnOutline ?? list.byId[id]?.projectionValues?.turnOutline;
+}
+function previewOf(list, id, hiddenTurns = []) {
+  const outline2 = turnOutlineOf(list, id);
+  if (!Array.isArray(outline2)) return "";
+  for (let index = outline2.length - 1; index >= 0; index -= 1) {
+    const entry = outline2[index];
+    if (hiddenTurns.includes(entry.turn)) continue;
+    const text = entry.response || promptOf(entry);
+    if (text !== "") return stripHeader(text).replace(/\s+/g, " ").trim();
+  }
+  return "";
+}
+function mainViewSessionOf(list) {
+  const byId = list?.byId;
+  if (!byId || typeof byId !== "object") return void 0;
+  for (const key in byId) {
+    if (!Object.hasOwn(byId, key)) continue;
+    const session = byId[key];
+    if ((session?.retainedBy?.mainView ?? 0) > 0) return session;
+  }
+  return void 0;
+}
+var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, promptOf, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, SELF_START_ROLES, selfStartLabel, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart;
+var init_text = __esm({
+  "src/client/text.js"() {
+    init_i18n();
+    init_mentions();
+    init_assistant_text();
+    MENTION_ORIGIN = "https://bots.local/";
+    DRIVE_BACKSLASH_PATH = /^[A-Za-z]:\\/;
+    isEscaped = (text, index) => {
+      let slashes = 0;
+      for (let i = index - 1; i >= 0 && text[i] === "\\"; i -= 1) slashes += 1;
+      return (slashes & 1) === 1;
+    };
+    lineEnd = (text, from) => {
+      const nl = text.indexOf("\n", from);
+      return nl === -1 ? text.length : nl + 1;
+    };
+    isBlankLine = (text, start, end) => /^[ \t]*\r?\n?$/.test(text.slice(start, end));
+    WINDOWS_DRIVE_LINK_RE = /[A-Za-z]:\\/;
+    MAX_DATE_MS = 864e13;
+    dateFormatters = /* @__PURE__ */ new Map();
+    clock = clockTime;
+    midnight = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+    daysBefore = (date, now3) => Math.round((midnight(new Date(now3)) - midnight(date)) / 864e5);
+    contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
+    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · what you take care of|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    promptOf = (entry) => /^\[(?:Your own time · what you take care of|You are back, as you set)\]/.test(entry.prompt ?? "") ? "" : entry.prompt ?? "";
+    currentPart = (bot) => bot.sessionId ?? bot.id;
+    SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/;
+    isScheduleChangeText = (text) => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? "").trimStart());
+    LIVE_VOICE_HEADER_RE = /^\[Live voice · [^\r\n]*\]\r?\n/;
+    stripLiveVoiceHeader = (text) => String(text ?? "").replace(LIVE_VOICE_HEADER_RE, "");
+    stripHeader = (text) => text.replace(HEADER, "");
+    toolName = (root) => root.name || root.call?.name;
+    SELF_START_ROLES = /* @__PURE__ */ new Set(["own-time", "come-back"]);
+    selfStartLabel = (role, text) => {
+      const named = typeof text === "string" && text !== "";
+      if (role === "come-back") return named ? t("Back to it: {text}", { text }) : t("Back to it");
+      return named ? t("Working on its own: {text}", { text }) : t("Working on its own");
+    };
+    RELAY_ROLES = /* @__PURE__ */ new Set(["request", "reply", "stopped", "ask_back", "answer"]);
+    isRelayContext = (data) => {
+      const source = data?.source;
+      if (source === null || typeof source !== "object" || source.kind !== "bot" || source.handoff === true) return false;
+      if (source.deferred === true || source.resumed === true || source.retried === true || source.silent === true) return false;
+      return RELAY_ROLES.has(source.role) && typeof source.senderSessionId === "string";
+    };
+    stepShows = (step) => (step?.blocks ?? []).some((block) => {
+      if (block === void 0 || block.kind === "tool-call") return false;
+      return block.kind === "text" || block.kind === "reasoning" ? String(block.text ?? "").trim() !== "" : true;
+    });
+    stepHasReasoning = (step) => (step?.blocks ?? []).some((block) => block?.kind === "reasoning" && String(block.text ?? "").trim() !== "");
+    relayPart = (data, groupPart) => groupPart === void 0 || (stepHasReasoning(data) ? groupPart === "reasoning" : groupPart === "response");
+  }
+});
+
+// src/client/transcript-compaction.js
+function walkCalls(root) {
+  if (!root || typeof root !== "object") return [];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const st2 = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root];
+  while (st2.length > 0) {
+    const c = st2.pop();
+    if (!c || typeof c !== "object" || seen.has(c.callId ?? c)) continue;
+    seen.add(c.callId ?? c);
+    out.push(c);
+    if (Array.isArray(c.subCalls)) for (let i = c.subCalls.length - 1; i >= 0; i -= 1) st2.push(c.subCalls[i]);
+  }
+  return out;
+}
+function isEventOnlyTool(block, roster, sid, turn) {
+  if (!block || typeof block !== "object" || roster?.exchangeTurns && sid && isHiddenTurn(roster, sid, turn ?? block.turn)) return false;
+  let vis = 0;
+  for (const c of walkCalls(block)) {
+    const n = toolName(c);
+    if (CARD_TOOLS.has(n) || isCua(n)) return false;
+    if (!EVENT_TOOLS.has(n)) {
+      if (!isDone(c)) return false;
+      continue;
+    }
+    if (!isDone(c) || c.isError === true) return false;
+    const { text: arg } = toolArgs(c);
+    const res = contentText(c.content);
+    if (n === "create_bot") {
+      if (findBot(roster, arg("name"))) vis += 1;
+    } else if (n === "update_bot") {
+      if (!res.startsWith("Updated ")) return false;
+      if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || !arg("bot") && roster?.byId?.[sid]) vis += 1;
+    } else if (n === "read_group_chat") {
+      if (roster?.rooms?.some((r) => r?.name === arg("group"))) vis += 1;
+    } else if (n.endsWith("_group") || n === "post_to_group") {
+      if (!GRP_OK.test(res)) return false;
+      vis += 1;
+    } else if (n.includes("remember") || n.includes("forget")) {
+      if (!MEM_OK.test(res)) return false;
+      vis += 1;
+    } else vis += 1;
+  }
+  return vis > 0;
+}
+function learningProposalTurn(proposal, turns2) {
+  const placement = proposalPlacement(proposal, turns2);
+  return placement.kind === "turn" ? placement.turn : void 0;
+}
+function deriveTurnsFromRows(rows2) {
+  const turns2 = /* @__PURE__ */ new Map();
+  const bounds = /* @__PURE__ */ new Map();
+  for (const r of rows2) {
+    if (!r || typeof r !== "object") continue;
+    if (r.kind === "turn-tail" && r.turnInfo && Number.isInteger(r.turnInfo.turn)) {
+      turns2.set(r.turnInfo.turn, r.turnInfo);
+      continue;
+    }
+    if (!Number.isInteger(r.turn)) continue;
+    let entry = bounds.get(r.turn);
+    if (!entry) {
+      entry = { turn: r.turn, minSeq: void 0, maxSeq: void 0, minTime: void 0, maxTime: void 0, closed: false };
+      bounds.set(r.turn, entry);
+    }
+    if (Number.isFinite(r.seq)) {
+      if (entry.minSeq === void 0 || r.seq < entry.minSeq) entry.minSeq = r.seq;
+      if (entry.maxSeq === void 0 || r.seq > entry.maxSeq) entry.maxSeq = r.seq;
+    }
+    if (Array.isArray(r.seqs)) {
+      for (const s of r.seqs) {
+        if (!Number.isFinite(s)) continue;
+        if (entry.minSeq === void 0 || s < entry.minSeq) entry.minSeq = s;
+        if (entry.maxSeq === void 0 || s > entry.maxSeq) entry.maxSeq = s;
+      }
+    }
+    const ts = rowTime(r);
+    if (Number.isFinite(ts)) {
+      if (entry.minTime === void 0 || ts < entry.minTime) entry.minTime = ts;
+      if (entry.maxTime === void 0 || ts > entry.maxTime) entry.maxTime = ts;
+    }
+    if (r.kind === "turn-tail") entry.closed = true;
+  }
+  for (const entry of bounds.values()) {
+    if (turns2.has(entry.turn)) continue;
+    if (entry.minSeq === void 0 && entry.maxSeq === void 0 && entry.maxTime === void 0) continue;
+    const startSeq = entry.minSeq ?? entry.maxSeq;
+    const endSeq = entry.maxSeq ?? entry.minSeq;
+    if (entry.closed) {
+      turns2.set(entry.turn, {
+        turn: entry.turn,
+        status: "closed",
+        ...startSeq !== void 0 ? { start: { seq: startSeq, ...entry.minTime !== void 0 ? { time: entry.minTime } : {} } } : {},
+        end: {
+          ...endSeq !== void 0 ? { seq: endSeq } : {},
+          ...entry.maxTime !== void 0 ? { time: entry.maxTime } : {}
+        }
+      });
+    } else if (startSeq !== void 0) {
+      turns2.set(entry.turn, {
+        turn: entry.turn,
+        status: "open",
+        start: { seq: startSeq, ...entry.minTime !== void 0 ? { time: entry.minTime } : {} }
+      });
+    }
+  }
+  return turns2;
+}
+function visibleTurnTailSet(rows2, roster, sessionId, knownTurns = null) {
+  if (!Array.isArray(rows2) || !roster || !sessionId || roster.roomsById?.[sessionId]) return null;
+  const bot = roster.byId?.[sessionId];
+  if (!bot) return null;
+  const rawBtw = !roster?.ready ? null : roster.btwCards?.[bot.id];
+  const btwCards = Array.isArray(rawBtw) ? rawBtw.filter((card) => card && card.partId === sessionId) : [];
+  const onCurrentPart = currentPart(bot) === sessionId;
+  const rawLearning = onCurrentPart && Array.isArray(roster.learning?.[bot.id]) ? roster.learning[bot.id] : [];
+  const rawSettled = onCurrentPart && Array.isArray(roster.learningSettled?.[bot.id]) ? roster.learningSettled[bot.id] : [];
+  const rawFailed = onCurrentPart ? failedLearningProposalsForBot(bot.id) : [];
+  const learningCards = rawLearning.length > 0 || rawSettled.length > 0 || rawFailed.length > 0 ? mergeLearningProposals(rawLearning, rawSettled, rawFailed) : [];
+  const workerTurns = [];
+  if (Array.isArray(bot.workers)) {
+    for (const worker of bot.workers) {
+      if (!worker || (worker.resultSessionId ?? worker.parentSessionId) !== sessionId) continue;
+      if (worker.resultTurn === null || !isVisibleWorkerReceipt(worker)) continue;
+      const turn = worker.resultTurn ?? worker.parentTurn;
+      if (Number.isInteger(turn)) workerTurns.push(turn);
+    }
+  }
+  if (btwCards.length === 0 && learningCards.length === 0 && workerTurns.length === 0) return null;
+  const turns2 = knownTurns && typeof knownTurns.values === "function" && knownTurns.size > 0 ? knownTurns : deriveTurnsFromRows(rows2);
+  const visible = new Set(workerTurns);
+  for (const card of btwCards) {
+    if (turns2.size > 0) {
+      const owner = owningTurn(card, turns2);
+      if (owner && turnClosed(owner) && Number.isInteger(owner.turn)) visible.add(owner.turn);
+      continue;
+    }
+    const explicitTurn = Number.isInteger(card.turn) ? card.turn : Number.isInteger(card.atTurn) ? card.atTurn : void 0;
+    if (explicitTurn !== void 0) visible.add(explicitTurn);
+    else return "all";
+  }
+  for (const proposal of learningCards) {
+    if (turns2.size > 0) {
+      const targetTurn = learningProposalTurn(proposal, turns2);
+      if (targetTurn !== void 0) visible.add(targetTurn);
+      continue;
+    }
+    if (Number.isInteger(proposal?.turn)) visible.add(proposal.turn);
+    else return "all";
+  }
+  return visible.size > 0 ? visible : null;
+}
+function isInvisible(r, classic, showThinking, visibleTurnTails = null) {
+  if (!r) return true;
+  if (r.kind === "turn-tail") {
+    if (visibleTurnTails === "all") return false;
+    return !(visibleTurnTails !== null && Number.isInteger(r.turn) && visibleTurnTails.has(r.turn));
+  }
+  if (!classic && (r.kind === "compaction" || r.kind === "context")) return true;
+  if (!classic && r.kind === "tool" && !walkCalls(r.block).some((c) => {
+    const n = toolName(c);
+    return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n);
+  })) return r.block?.kind === "tool-result";
+  return r.kind === "assistant" && (r.texts?.length ?? 0) === 0 && (r.images?.length ?? 0) === 0 && !(showThinking && ((r.activity?.length ?? 0) > 0 || r.reasoning !== ""));
+}
+function turnErrorSignature(e) {
+  if (!e || typeof e !== "object") return "unknown\0\0";
+  const c = typeof e.code === "string" ? e.code.trim() : "";
+  const s = e.status != null && e.status !== "" ? String(e.status) : "";
+  const reason = shouldShowProviderReason(c, e.status, e.message) ? extractProviderReason(e.message, c, e.status) : "";
+  const detail = reason !== "" ? reason : (() => {
+    const m = normErrMsg(e.message);
+    return m !== "" ? `h:${hashText(m)}` : "";
+  })();
+  return `${c}\0${s}\0${detail}`;
+}
+function collectRun(list, start, { gap = GAP_MS, skip, keep, match }) {
+  const run2 = [list[start]];
+  const bridged = [];
+  let lastTs = rowTime(list[start]);
+  let cur = start + 1;
+  while (cur < list.length) {
+    let p = cur;
+    const step = [];
+    if (skip) while (p < list.length && skip(list[p], lastTs)) {
+      if (!keep || keep(list[p])) step.push(list[p]);
+      p += 1;
+    }
+    const next = list[p];
+    const ts = rowTime(next);
+    if (next && !hasGap(lastTs, ts, gap) && match(next, ts)) {
+      bridged.push(...step);
+      run2.push(next);
+      if (Number.isFinite(ts)) lastTs = ts;
+      cur = p + 1;
+    } else break;
+  }
+  return { run: run2, bridged, lastTs, end: cur - 1 };
+}
+function compactSessionRows(rows2, { classic = false, roster = null, sessionId = "", showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS, turns: turns2 = null } = {}) {
+  if (!Array.isArray(rows2) || rows2.length === 0) return rows2;
+  const visibleTurnTails = visibleTurnTailSet(rows2, roster, sessionId, turns2);
+  const inv = (r) => isInvisible(r, classic, showThinking, visibleTurnTails);
+  const isUnread = (r) => firstUnreadKey !== null && r?.key === firstUnreadKey;
+  const hostFailure = sessionId ? roster?.byId?.[sessionId]?.failures?.[sessionId] : void 0;
+  const errOf = (r) => hostFailure !== void 0 && hostFailure.turn === r?.turn ? { ...r.error, ...hostFailure } : r?.error;
+  const afterErr = [];
+  let changed = false;
+  for (let i = 0; i < rows2.length; i += 1) {
+    const row = rows2[i];
+    if (row?.kind !== "turn-error") {
+      afterErr.push(row);
+      continue;
+    }
+    const sig = turnErrorSignature(errOf(row));
+    const { run: run2, bridged, end } = collectRun(rows2, i, {
+      gap: separatorGapMs,
+      skip: (r, lastTs) => !isUnread(r) && (inv(r) || r?.kind === "event" && (r.eventKind === "continue" || r.eventKind === "retry") && !hasGap(lastTs, rowTime(r), separatorGapMs)),
+      keep: (r) => r?.kind !== "event",
+      match: (r) => !isUnread(r) && r.kind === "turn-error" && turnErrorSignature(errOf(r)) === sig
+    });
+    if (run2.length > 1) {
+      changed = true;
+      const latest = run2[run2.length - 1];
+      afterErr.push({ ...latest, repeatCount: run2.length, ...isUnread(row) && latest.key !== firstUnreadKey ? { unreadHere: true } : {} }, ...bridged);
+      i = end;
+    } else afterErr.push(row);
+  }
+  if (classic) return changed ? afterErr : rows2;
+  const afterEv = [];
+  for (let i = 0; i < afterErr.length; i += 1) {
+    const row = afterErr[i];
+    if (!isFoldSessionEv(row, roster, sessionId)) {
+      afterEv.push(row);
+      continue;
+    }
+    const { run: run2, bridged, lastTs, end } = collectRun(afterErr, i, {
+      gap: separatorGapMs,
+      skip: (r) => !isUnread(r) && inv(r),
+      match: (r) => !isUnread(r) && isFoldSessionEv(r, roster, sessionId)
+    });
+    if (run2.length >= 2) {
+      changed = true;
+      afterEv.push({ kind: "event-group", key: `event-group:${run2[0].key}`, items: run2, time: run2[0].time, endTime: lastTs ?? run2[0].time, ...isUnread(run2[0]) ? { unreadHere: true } : {} }, ...bridged);
+      i = end;
+    } else afterEv.push(row);
+  }
+  const out = afterEv.slice();
+  for (let i = 0; i < out.length; i += 1) {
+    const row = out[i];
+    if (row?.kind !== "assistant" || row.streaming || !Number.isInteger(row.turn) || (row.texts?.length ?? 0) === 0 && (row.images?.length ?? 0) === 0) continue;
+    let p = i + 1;
+    while (p < out.length && !isUnread(out[p]) && inv(out[p])) p += 1;
+    const next = out[p];
+    if (next?.kind === "changes" && next.turn === row.turn && !isUnread(next) && !hasGap(row.time, next.time, separatorGapMs)) {
+      changed = true;
+      const groupTime = Number.isFinite(row.time) ? row.time : next.time;
+      out[p] = { ...next, attachedToAssistant: true, ...Number.isFinite(groupTime) ? { groupTime } : {} };
+    }
+  }
+  return changed ? out : rows2;
+}
+function compactRelayList(list, o) {
+  if (!Array.isArray(list) || list.length === 0) return list;
+  const pass1 = [];
+  let changed = false;
+  let unreadFail = false;
+  for (let i = 0; i < list.length; i += 1) {
+    const cur = list[i];
+    if (o.visit && !unreadFail && cur?.kind !== "divider" && unseenAt(o.visit, rowTime(cur))) unreadFail = true;
+    if (!o.isFail(cur)) {
+      pass1.push(cur);
+      continue;
+    }
+    const sig = groupFailureSignature(cur.reply);
+    const { run: run2, lastTs, end } = collectRun(list, i, {
+      gap: o.gap,
+      match: (r, ts) => o.isFail(r) && !(o.visit && !unreadFail && unseenAt(o.visit, ts)) && groupFailureSignature(r.reply) === sig
+    });
+    if (run2.length > 1) {
+      changed = true;
+      pass1.push(o.mergeFail(cur, run2[run2.length - 1], run2.length, lastTs));
+      i = end;
+    } else pass1.push(cur);
+  }
+  const out = [];
+  let unreadEv = false;
+  for (let i = 0; i < pass1.length; i += 1) {
+    const cur = pass1[i];
+    if (o.visit && !unreadEv && cur?.kind !== "divider" && unseenAt(o.visit, rowTime(cur))) unreadEv = true;
+    if (!o.isEv(cur)) {
+      out.push(cur);
+      continue;
+    }
+    const { run: run2, lastTs, end } = collectRun(pass1, i, {
+      gap: o.gap,
+      match: (r, ts) => o.isEv(r) && !(o.visit && !unreadEv && unseenAt(o.visit, ts))
+    });
+    if (run2.length >= 2) {
+      changed = true;
+      out.push(o.group(run2, lastTs));
+      i = end;
+    } else out.push(cur);
+  }
+  return changed ? out : list;
+}
+var GAP_MS, EVENT_TOOLS, CARD_TOOLS, FOLD_EVENTS, FOLD_RELAYS, MEM_OK, GRP_OK, REQ_ID_TAIL, isCua, isDone, hasGap, unseenAt, rowTime, normErrMsg, hashText, findBot, isFoldSessionEv, isWorkerWaiting, isVisibleWorkerReceipt, groupFailureSignature, isFoldableRelay, isFoldableChatEventRow, compactChatRows, compactGroupReplies;
+var init_transcript_compaction = __esm({
+  "src/client/transcript-compaction.js"() {
+    init_learning_answer();
+    init_btw_model();
+    init_diagnostics();
+    init_text();
+    GAP_MS = 18e5;
+    EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
+    CARD_TOOLS = new Set("group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader".split(","));
+    FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer".split(","));
+    FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
+    MEM_OK = /^(?:Saved to|Updated in|Removed from|Already in) /;
+    GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/;
+    REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i;
+    isCua = (n) => n === "cua" || n === "cua_run_code" || n?.startsWith("cua_driver_native__") === true;
+    isDone = (c) => c?.kind === "tool-result" || c?.phase === "result";
+    hasGap = (a, b2, g) => Number.isFinite(a) && Number.isFinite(b2) && b2 - a >= g;
+    unseenAt = (v, ts) => typeof v?.seen === "number" && Number.isFinite(ts) && ts > v.seen && ts <= v.entered;
+    rowTime = (r) => Number.isFinite(r?.time) ? r.time : r?.reply?.time;
+    normErrMsg = (raw) => typeof raw === "string" ? raw.replace(REQ_ID_TAIL, "").replace(/\s+/g, " ").trim() : "";
+    hashText = (s) => {
+      let a = 2166136261;
+      let b2 = 2654435761;
+      for (let i = 0; i < s.length; i += 1) {
+        const ch = s.charCodeAt(i);
+        a = Math.imul(a ^ ch, 16777619) >>> 0;
+        b2 = Math.imul(b2 ^ ch, 2246822507) >>> 0;
+      }
+      return `${a.toString(36)}_${b2.toString(36)}`;
+    };
+    findBot = (roster, ref) => ref && roster ? roster.byId?.[ref] ?? roster.bots?.find((b2) => typeof b2?.name === "string" && b2.name.toLowerCase() === String(ref).toLowerCase()) : void 0;
+    isFoldSessionEv = (r, roster, sid) => Boolean(r && typeof r === "object" && (r.kind === "event" ? FOLD_EVENTS.has(r.eventKind) && !(r.eventKind === "schedule" && typeof r.fullText === "string" && r.fullText.trim() !== "") : r.kind === "tool" && isEventOnlyTool(r.block, roster, sid, r.turn)));
+    isWorkerWaiting = (w) => w?.status === "needs_input" || w?.status === "blocked";
+    isVisibleWorkerReceipt = (w) => Boolean(w?.report) && !isWorkerWaiting(w) && (!w.delivery || w.delivery === "direct" || ["failed", "needs_verification", "partial", "stopped"].includes(w.status));
+    groupFailureSignature = (r) => !r || typeof r !== "object" ? "" : `${r.botId ?? ""}\0${turnErrorSignature({ code: r.code, status: r.status, message: r.text })}`;
+    isFoldableRelay = (r) => Boolean(r && typeof r === "object" && FOLD_RELAYS.has(r.kind) && !(r.kind === "done" && r.changes !== void 0) && !(r.kind === "schedule" && isScheduleChangeText(r.text)));
+    isFoldableChatEventRow = (r) => Boolean(r && typeof r === "object" && (r.kind === "event" && FOLD_EVENTS.has(r.role) && !(r.role === "schedule" && (typeof r.text === "string" && r.text.trim() !== "" || typeof r.fullText === "string" && r.fullText.trim() !== "")) || r.kind === "relay" && isFoldableRelay(r.reply)));
+    compactChatRows = (rows2, { visit = null, separatorGapMs = GAP_MS } = {}) => compactRelayList(rows2, {
+      visit,
+      gap: separatorGapMs,
+      isFail: (r) => r?.kind === "relay" && r.reply?.kind === "failed",
+      isEv: isFoldableChatEventRow,
+      mergeFail: (a, b2, repeatCount, end) => ({ ...b2, reply: { ...b2.reply, repeatCount }, time: rowTime(a) ?? rowTime(b2), end: end ?? rowTime(b2) }),
+      group: (items, end) => ({ kind: "event-group", items, time: rowTime(items[0]), end: end ?? rowTime(items[0]) })
+    });
+    compactGroupReplies = (stacked, { separatorGapMs = GAP_MS } = {}) => compactRelayList(stacked, {
+      gap: separatorGapMs,
+      isFail: (e) => e?.reply?.kind === "failed",
+      isEv: (e) => isFoldableRelay(e?.reply),
+      mergeFail: (_a, b2, repeatCount) => ({ ...b2, reply: { ...b2.reply, repeatCount } }),
+      group: (items) => ({ kind: "event-group", index: items[0].index, items })
+    });
+  }
+});
+
 // src/client/line-icon.js
 var import_react, lineIcon;
 var init_line_icon = __esm({
@@ -30728,6 +32650,7 @@ function DeepViewFileRows({
   variant = "list",
   ariaLabel = void 0,
   className = "",
+  dataAttrs = null,
   moreCount = 0,
   onMore = null
 }) {
@@ -30762,7 +32685,8 @@ function DeepViewFileRows({
     {
       className: ["dsb-deliverables", className].filter(Boolean).join(" "),
       role: ariaLabel ? "region" : void 0,
-      "aria-label": ariaLabel
+      "aria-label": ariaLabel,
+      ...dataAttrs
     },
     visibleFiles.map((file, index) => {
       const name = file.name || baseNameOf(file.path);
@@ -31591,7 +33515,7 @@ function useModalFocusTrap(containerRef, active2 = true, { initialFocusRef, isol
       (controls2[0] ?? container).focus?.({ preventScroll: true });
     };
     const isAllowed = (element) => Boolean(element) && allowedRoots.some((root) => root.contains(element));
-    const sync2 = () => {
+    const sync = () => {
       if (disposed) return;
       if (hasHigherModalThan(container, doc)) {
         releaseAll();
@@ -31611,7 +33535,7 @@ function useModalFocusTrap(containerRef, active2 = true, { initialFocusRef, isol
       syncQueued = true;
       queueMicrotask(() => {
         syncQueued = false;
-        if (!disposed) sync2();
+        if (!disposed) sync();
       });
     };
     const onFocusIn = () => {
@@ -31620,7 +33544,7 @@ function useModalFocusTrap(containerRef, active2 = true, { initialFocusRef, isol
     const onKeyDown = (event) => {
       if (event.key !== "Tab") return;
       if (hasHigherModalThan(container, doc)) return;
-      sync2();
+      sync();
       const controls2 = collectFocusableControls(allowedRoots, doc);
       event.preventDefault();
       event.stopPropagation();
@@ -31632,7 +33556,7 @@ function useModalFocusTrap(containerRef, active2 = true, { initialFocusRef, isol
       const nextIndex = current2 < 0 ? event.shiftKey ? controls2.length - 1 : 0 : (current2 + (event.shiftKey ? -1 : 1) + controls2.length) % controls2.length;
       controls2[nextIndex]?.focus?.({ preventScroll: true });
     };
-    sync2();
+    sync();
     const onMutate = (records) => {
       if (disposed || !hasRelevantModalMutation(records, doc)) return;
       scheduleSync();
@@ -31796,7 +33720,7 @@ var init_overlay_hooks = __esm({
   }
 });
 
-// src/client/ui/scroll-fade.js
+// src/client/ui/scroll-fade-measure.js
 function measureScrollFade(el, axis = "y", threshold = 2) {
   if (!el) return "";
   if (axis === "x") {
@@ -31813,6 +33737,12 @@ function measureScrollFade(el, axis = "y", threshold = 2) {
   const bottom = (el.scrollTop ?? 0) < max - threshold;
   return top && bottom ? "both" : top ? "top" : bottom ? "bottom" : "";
 }
+var init_scroll_fade_measure = __esm({
+  "src/client/ui/scroll-fade-measure.js"() {
+  }
+});
+
+// src/client/ui/scroll-fade.js
 function useScrollFade(ref, { axis = "y", active: active2 = true, threshold = 2, syncKey = null } = {}) {
   (0, import_react10.useLayoutEffect)(() => {
     if (!active2) return void 0;
@@ -31823,7 +33753,7 @@ function useScrollFade(ref, { axis = "y", active: active2 = true, threshold = 2,
     let raf = null;
     let pending = false;
     let lastAttr = null;
-    const sync2 = () => {
+    const sync = () => {
       if (disposed) return;
       const next = measureScrollFade(el, axis, threshold);
       if (next === lastAttr) return;
@@ -31843,13 +33773,13 @@ function useScrollFade(ref, { axis = "y", active: active2 = true, threshold = 2,
         const id = requestAnimationFrame(() => {
           pending = false;
           raf = null;
-          sync2();
+          sync();
         });
         if (pending) raf = id;
       } else {
         queueMicrotask(() => {
           pending = false;
-          sync2();
+          sync();
         });
       }
     };
@@ -31878,7 +33808,7 @@ function useScrollFade(ref, { axis = "y", active: active2 = true, threshold = 2,
       });
       mutationObserver.observe(el, { childList: true, subtree: true, characterData: true });
     }
-    sync2();
+    sync();
     el.addEventListener?.("scroll", schedule, { passive: true });
     return () => {
       disposed = true;
@@ -31895,6 +33825,7 @@ var import_react10;
 var init_scroll_fade = __esm({
   "src/client/ui/scroll-fade.js"() {
     import_react10 = require("react");
+    init_scroll_fade_measure();
   }
 });
 
@@ -33922,12 +35853,16 @@ function WorkerQuestionTail({ ctx }) {
     return worker.resultSessionId === ctx.sessionId && worker.resultTurn === null && visibleReceipt(worker) ? (0, import_react16.createElement)(WorkerResult, props) : null;
   });
 }
-function WorkerResult({ botId, worker, actions }) {
+function WorkerResult({ botId, worker, actions, rowKey, rowSession }) {
   const [open, setOpen] = (0, import_react16.useState)(worker.resultTurn !== void 0);
   const { summary, gap } = worker.report;
   return (0, import_react16.createElement)(
     "div",
-    { className: "bt-q-inline" },
+    {
+      className: "bt-q-inline",
+      ...rowKey ? { "data-bt-row-key": rowKey } : {},
+      ...rowKey && rowSession ? { "data-bt-row-session": rowSession } : {}
+    },
     (0, import_react16.createElement)(DeepView, {
       settled: true,
       wide: true,
@@ -33947,958 +35882,31 @@ function WorkerResult({ botId, worker, actions }) {
     ))
   );
 }
-function WorkerTurnTail({ sessionId, turn, useRoster, actions }) {
+function WorkerTurnTail({ sessionId, turn, useRoster, actions, rowKey }) {
   const bot = useRoster((r) => r?.byId?.[sessionId]?.workers ? r.byId[sessionId] : null);
   if (!bot) return null;
-  return bot.workers.filter((w) => (w.resultSessionId ?? w.parentSessionId) === sessionId && w.resultTurn !== null && (w.resultTurn ?? w.parentTurn) === turn?.turn && visibleReceipt(w)).map((worker) => (0, import_react16.createElement)(WorkerResult, { key: worker.id, botId: bot.id, worker, actions }));
+  const matched = bot.workers.filter((w) => (w.resultSessionId ?? w.parentSessionId) === sessionId && w.resultTurn !== null && (w.resultTurn ?? w.parentTurn) === turn?.turn && visibleReceipt(w));
+  if (matched.length === 0) return null;
+  return matched.map((worker, index) => (0, import_react16.createElement)(WorkerResult, {
+    key: worker.id,
+    botId: bot.id,
+    worker,
+    actions,
+    rowKey: index === 0 ? rowKey : void 0,
+    rowSession: index === 0 ? sessionId : void 0
+  }));
 }
 var import_react16, visibleReceipt;
 var init_worker_result = __esm({
   "src/client/worker-result.js"() {
     import_react16 = require("react");
     init_i18n();
+    init_transcript_compaction();
     init_deep_view();
     init_deep_view_blocks();
     init_worker_island();
     init_worker_island();
-    visibleReceipt = (w) => w.report && !waiting(w) && (!w.delivery || w.delivery === "direct" || ["failed", "needs_verification", "partial", "stopped"].includes(w.status));
-  }
-});
-
-// src/shared/mentions.js
-function parseFenceLead(value, lineStart, fencePos) {
-  let i = lineStart;
-  let openQuotes = 0;
-  let afterLastQuote = lineStart;
-  let hasListMarker = false;
-  let sp = 0;
-  while (i < fencePos && value.charCodeAt(i) === 32 && sp < 3) {
-    i += 1;
-    sp += 1;
-  }
-  while (i < fencePos) {
-    const c = value.charCodeAt(i);
-    if (c === 62) {
-      openQuotes += 1;
-      i += 1;
-      if (i < fencePos && value.charCodeAt(i) === 32) i += 1;
-      afterLastQuote = i;
-      hasListMarker = false;
-    } else if (c === 45 || c === 42 || c === 43) {
-      i += 1;
-      if (i >= fencePos || value.charCodeAt(i) !== 32) return null;
-      while (i < fencePos && value.charCodeAt(i) === 32) i += 1;
-      hasListMarker = true;
-      continue;
-    } else if (c >= 48 && c <= 57) {
-      let d = 0;
-      while (i < fencePos && value.charCodeAt(i) >= 48 && value.charCodeAt(i) <= 57 && d < 9) {
-        i += 1;
-        d += 1;
-      }
-      if (i >= fencePos || value.charCodeAt(i) !== 46 && value.charCodeAt(i) !== 41) return null;
-      i += 1;
-      if (i >= fencePos || value.charCodeAt(i) !== 32) return null;
-      while (i < fencePos && value.charCodeAt(i) === 32) i += 1;
-      hasListMarker = true;
-      continue;
-    } else {
-      return null;
-    }
-    let leadSp = 0;
-    while (i < fencePos && value.charCodeAt(i) === 32 && leadSp < 3) {
-      i += 1;
-      leadSp += 1;
-    }
-  }
-  const maxCloseSpaces = hasListMarker ? fencePos - afterLastQuote + 3 : 3;
-  return { openQuotes, maxCloseSpaces };
-}
-function literalSpans(text) {
-  const value = String(text ?? "");
-  if (value === "") return [];
-  const hasLink = value.indexOf("](") !== -1 || value.indexOf("][") !== -1;
-  if (value.indexOf("`") === -1 && value.indexOf("~") === -1 && !hasLink) return [];
-  const spans = [];
-  const len2 = value.length;
-  const matchFenceLine = (lineStart, contentEnd) => {
-    let s = lineStart;
-    while (s < contentEnd) {
-      const c = value.charCodeAt(s);
-      if (c === 96 || c === 126) break;
-      s += 1;
-    }
-    if (s >= contentEnd) return null;
-    const fenceChar = value.charCodeAt(s);
-    if (s + 2 >= contentEnd || value.charCodeAt(s + 1) !== fenceChar || value.charCodeAt(s + 2) !== fenceChar) return null;
-    const leadInfo = parseFenceLead(value, lineStart, s);
-    if (leadInfo === null) return null;
-    let run2 = 3;
-    while (s + run2 < contentEnd && value.charCodeAt(s + run2) === fenceChar) run2 += 1;
-    if (fenceChar === 96) {
-      for (let j2 = s + run2; j2 < contentEnd; j2 += 1) {
-        if (value.charCodeAt(j2) === 96) return null;
-      }
-    }
-    const { openQuotes, maxCloseSpaces } = leadInfo;
-    let j = contentEnd;
-    while (j < len2 && value.charCodeAt(j) !== 10) j += 1;
-    let prevLineEnd = contentEnd;
-    let closeEnd = len2;
-    while (j < len2) {
-      if (value.charCodeAt(j) === 10) j += 1;
-      let cPos = j;
-      let matchedQuotes = 0;
-      while (matchedQuotes < openQuotes) {
-        let sp2 = 0;
-        while (cPos < len2 && value.charCodeAt(cPos) === 32 && sp2 < 3) {
-          cPos += 1;
-          sp2 += 1;
-        }
-        if (cPos < len2 && value.charCodeAt(cPos) === 62) {
-          cPos += 1;
-          if (cPos < len2 && value.charCodeAt(cPos) === 32) cPos += 1;
-          matchedQuotes += 1;
-        } else {
-          break;
-        }
-      }
-      if (matchedQuotes < openQuotes) {
-        closeEnd = prevLineEnd;
-        break;
-      }
-      let sp = 0;
-      while (cPos < len2 && value.charCodeAt(cPos) === 32 && sp < maxCloseSpaces) {
-        cPos += 1;
-        sp += 1;
-      }
-      let closeRun = 0;
-      while (cPos + closeRun < len2 && value.charCodeAt(cPos + closeRun) === fenceChar) closeRun += 1;
-      if (closeRun >= run2) {
-        let k = cPos + closeRun;
-        while (k < len2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9 || value.charCodeAt(k) === 13)) k += 1;
-        if (k === len2 || value.charCodeAt(k) === 10) {
-          closeEnd = k;
-          break;
-        }
-      }
-      while (j < len2 && value.charCodeAt(j) !== 10) j += 1;
-      prevLineEnd = j > 0 && value.charCodeAt(j - 1) === 13 ? j - 1 : j;
-    }
-    return { start: s, end: closeEnd };
-  };
-  const indexBacktickRuns = (lineStart, lineEnd2) => {
-    const runs = /* @__PURE__ */ new Map();
-    let j = lineStart;
-    while (j < lineEnd2) {
-      if (value.charCodeAt(j) === 96) {
-        const start = j;
-        while (j < lineEnd2 && value.charCodeAt(j) === 96) j += 1;
-        const runLen = j - start;
-        let entry = runs.get(runLen);
-        if (!entry) {
-          entry = { starts: [], cursor: 0 };
-          runs.set(runLen, entry);
-        }
-        entry.starts.push(start);
-      } else {
-        j += 1;
-      }
-    }
-    return runs;
-  };
-  const matchInlineCodeAt = (pos, lineEnd2, btRuns) => {
-    let run2 = 0;
-    while (pos + run2 < lineEnd2 && value.charCodeAt(pos + run2) === 96) run2 += 1;
-    const entry = btRuns.get(run2);
-    if (!entry) return -1;
-    const afterOpen = pos + run2;
-    while (entry.cursor < entry.starts.length && entry.starts[entry.cursor] < afterOpen) {
-      entry.cursor += 1;
-    }
-    if (entry.cursor < entry.starts.length) {
-      return entry.starts[entry.cursor] + run2;
-    }
-    return -1;
-  };
-  const matchLinkDestAfter = (pos, lineEnd2, lastCloseParen) => {
-    if (pos >= lineEnd2) return -1;
-    const next = value.charCodeAt(pos);
-    if (next === 40) {
-      if (lastCloseParen < pos) return -1;
-      let k = pos + 1;
-      while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
-      if (k < lineEnd2 && value.charCodeAt(k) === 60) {
-        k += 1;
-        while (k < lineEnd2 && value.charCodeAt(k) !== 62) {
-          const c = value.charCodeAt(k);
-          if (c === 60) return -1;
-          if (c === 92 && k + 1 < lineEnd2) {
-            k += 2;
-            continue;
-          }
-          k += 1;
-        }
-        if (k >= lineEnd2 || value.charCodeAt(k) !== 62) return -1;
-        k += 1;
-        const hadSpace = k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9);
-        while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
-        if (k >= lineEnd2) return -1;
-        const q2 = value.charCodeAt(k);
-        if (q2 === 41) return k + 1;
-        if (hadSpace && (q2 === 34 || q2 === 39)) {
-          k += 1;
-          while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
-            if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
-            else k += 1;
-          }
-          if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
-          k += 1;
-          while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
-          return k < lineEnd2 && value.charCodeAt(k) === 41 ? k + 1 : -1;
-        }
-        return -1;
-      }
-      let pDepth = 1;
-      while (k < lineEnd2 && pDepth > 0) {
-        const c = value.charCodeAt(k);
-        if (c === 92 && k + 1 < lineEnd2) {
-          k += 2;
-          continue;
-        }
-        if (c === 32 || c === 9) {
-          while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
-          if (k >= lineEnd2) return -1;
-          const q2 = value.charCodeAt(k);
-          if (q2 === 41 && pDepth === 1) return k + 1;
-          if (q2 === 34 || q2 === 39) {
-            k += 1;
-            while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
-              if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
-              else k += 1;
-            }
-            if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
-            k += 1;
-            while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
-            return k < lineEnd2 && value.charCodeAt(k) === 41 && pDepth === 1 ? k + 1 : -1;
-          }
-          return -1;
-        }
-        if (c === 40) {
-          pDepth += 1;
-          if (pDepth > 33) return -1;
-        } else if (c === 41) {
-          pDepth -= 1;
-        }
-        k += 1;
-      }
-      return pDepth === 0 ? k : -1;
-    }
-    if (next === 91) {
-      let k = pos + 1;
-      while (k < lineEnd2) {
-        const c = value.charCodeAt(k);
-        if (c === 91) return -1;
-        if (c === 92 && k + 1 < lineEnd2) {
-          k += 2;
-          continue;
-        }
-        if (c === 93) return k + 1;
-        k += 1;
-      }
-      return -1;
-    }
-    return -1;
-  };
-  const pushSpan = (start, end) => {
-    while (spans.length > 0 && spans[spans.length - 1].start >= start) spans.pop();
-    spans.push({ start, end });
-  };
-  let i = 0;
-  while (i < len2) {
-    let lineEnd2 = value.indexOf("\n", i);
-    if (lineEnd2 === -1) lineEnd2 = len2;
-    const contentEnd = lineEnd2 > i && value.charCodeAt(lineEnd2 - 1) === 13 ? lineEnd2 - 1 : lineEnd2;
-    const fence = matchFenceLine(i, contentEnd);
-    if (fence !== null) {
-      pushSpan(fence.start, fence.end);
-      i = fence.end < len2 && value.charCodeAt(fence.end) === 10 ? fence.end + 1 : fence.end;
-      continue;
-    }
-    const bracketStack = [];
-    let btRuns = null;
-    let lastCloseParen = -2;
-    let p = i;
-    while (p < contentEnd) {
-      const c = value.charCodeAt(p);
-      if (c === 92 && p + 1 < contentEnd) {
-        p += 2;
-        continue;
-      }
-      if (c === 96) {
-        if (btRuns === null) btRuns = indexBacktickRuns(p, contentEnd);
-        const closeEnd = matchInlineCodeAt(p, contentEnd, btRuns);
-        if (closeEnd !== -1) {
-          pushSpan(p, closeEnd);
-          p = closeEnd;
-          continue;
-        }
-        while (p < contentEnd && value.charCodeAt(p) === 96) p += 1;
-        continue;
-      }
-      if (hasLink) {
-        if (c === 91) {
-          bracketStack.push(p);
-          p += 1;
-          continue;
-        }
-        if (c === 93 && bracketStack.length > 0) {
-          const open = bracketStack.pop();
-          if (lastCloseParen === -2 && p + 1 < contentEnd && value.charCodeAt(p + 1) === 40) {
-            let q2 = contentEnd - 1;
-            while (q2 >= i && value.charCodeAt(q2) !== 41) q2 -= 1;
-            lastCloseParen = q2 >= i ? q2 : -1;
-          }
-          const linkEnd = matchLinkDestAfter(p + 1, contentEnd, lastCloseParen);
-          if (linkEnd !== -1) {
-            pushSpan(open, linkEnd);
-            p = linkEnd;
-            continue;
-          }
-          p += 1;
-          continue;
-        }
-      }
-      p += 1;
-    }
-    i = lineEnd2 < len2 ? lineEnd2 + 1 : len2;
-  }
-  return spans;
-}
-function sortedBotEntries(bots) {
-  if (!Array.isArray(bots) || bots.length === 0) return [];
-  const cached = sortedBotsCache.get(bots);
-  if (cached !== void 0 && cached.sourceLen === bots.length) {
-    let valid = true;
-    const entries4 = cached.entries;
-    if (cached.validCount === bots.length) {
-      for (let i = 0; i < entries4.length; i += 1) {
-        const entry = entries4[i];
-        if (bots[entry.index] !== entry.bot || entry.bot?.name !== entry.name) {
-          valid = false;
-          break;
-        }
-      }
-      if (valid) return entries4;
-    }
-  }
-  const entries3 = [];
-  for (let i = 0; i < bots.length; i += 1) {
-    const bot = bots[i];
-    const name = bot?.name;
-    if (!name) continue;
-    const lower = name.toLowerCase();
-    entries3.push({ bot, name, lower, len: name.length, first: lower.charCodeAt(0), index: i });
-  }
-  entries3.sort((a, b2) => b2.len - a.len);
-  sortedBotsCache.set(bots, { sourceLen: bots.length, validCount: entries3.length, entries: entries3 });
-  return entries3;
-}
-function nameProblem(name) {
-  const text = String(name ?? "").trim();
-  if (text === "") return "A Bot needs a name";
-  if (/[@`\r\n]/.test(text)) return "A Bot name cannot contain @, ` or a line break";
-  if (ALL_WORDS.includes(text.toLowerCase())) return `"${text}" calls everyone in a group, so it cannot be a Bot name`;
-  if (USER_NAMES.includes(text.toLowerCase())) return `"${text}" stands for the user in a chat, so it cannot be a Bot name`;
-  return void 0;
-}
-function referenceSpans(text, labels3 = []) {
-  if (!labels3 || labels3.length === 0 || text.indexOf("@") === -1) return [];
-  const spans = [];
-  for (const label of [...labels3].sort((a, b2) => b2.length - a.length)) {
-    const mention = `@${label}`;
-    for (let at3 = text.indexOf(mention); at3 !== -1; at3 = text.indexOf(mention, at3 + 1)) {
-      const end = at3 + mention.length;
-      if (at3 > 0 && isAddressBefore(text.charCodeAt(at3 - 1)) || isGoesOnAt(text, end) || overlaps(spans, at3, end)) continue;
-      spans.push({ start: at3, end, label });
-      break;
-    }
-  }
-  return spans.sort((a, b2) => a.start - b2.start);
-}
-function mentionSpans(text, bots, { references = [] } = {}) {
-  const value = String(text ?? "");
-  let at3 = value.indexOf("@");
-  if (at3 === -1) return [];
-  const skip = literalSpans(value);
-  if (references.length > 0) {
-    const refs = referenceSpans(value, references);
-    for (let i = 0; i < refs.length; i += 1) skip.push(refs[i]);
-    if (skip.length > 1) skip.sort((a, b2) => a.start - b2.start);
-  }
-  const byLength = sortedBotEntries(bots);
-  const spans = [];
-  let skipIdx = 0;
-  for (; at3 !== -1; at3 = value.indexOf("@", at3 + 1)) {
-    if (at3 > 0 && isAddressBefore(value.charCodeAt(at3 - 1))) continue;
-    while (skipIdx < skip.length && skip[skipIdx].end <= at3) skipIdx += 1;
-    if (skipIdx < skip.length && skip[skipIdx].start <= at3) {
-      at3 = skip[skipIdx].end - 1;
-      continue;
-    }
-    let bot;
-    for (let i = 0; i < byLength.length; i += 1) {
-      const c = byLength[i];
-      if (fitsAtLower(value, at3 + 1, c.lower, c.len, c.first)) {
-        bot = c.bot;
-        break;
-      }
-    }
-    let all;
-    if (!bot) {
-      for (let i = 0; i < ALL_ENTRIES.length; i += 1) {
-        const entry = ALL_ENTRIES[i];
-        if (fitsAtLower(value, at3 + 1, entry.lower, entry.len, entry.first)) {
-          all = entry.word;
-          break;
-        }
-      }
-    }
-    if (!bot && !all) continue;
-    const end = at3 + 1 + (bot ? bot.name.length : all.length);
-    spans.push(bot ? { start: at3, end, bot } : { start: at3, end, all: true });
-    at3 = end - 1;
-  }
-  return spans;
-}
-function historicalMentionSpans(text, bots, time, options) {
-  if (!Number.isFinite(time)) return mentionSpans(text, bots, options);
-  const names2 = [];
-  for (const bot of bots) {
-    if (!bot || Number.isFinite(bot.createdAt) && bot.createdAt > time) continue;
-    const prior = bot.mentionNames?.find((entry) => time < entry.until);
-    names2.push(prior ? { name: prior.name, bot } : { name: bot.name, bot });
-  }
-  return mentionSpans(text, names2, options).map((span) => span.bot ? { ...span, bot: span.bot.bot, renamed: span.bot.name !== span.bot.bot.name } : span);
-}
-function resolvedMentionSpans(text, bots, time, { references = [], refs } = {}) {
-  if (refs === void 0) return historicalMentionSpans(text, bots, time, { references });
-  const skip = referenceSpans(text, references);
-  return refs.flatMap(({ start, end, botId }) => {
-    if (end > text.length || text[start] !== "@" || overlaps(skip, start, end)) return [];
-    const bot = bots.find((item) => item?.id === botId);
-    return bot ? [{ start, end, bot, renamed: true }] : [];
-  });
-}
-var ALL_WORDS, USER_NAMES, speakerOf, isWordAscii, isGoesOnAt, isAddressBefore, ALL_ENTRIES, asciiLower, fitsAtLower, overlaps, sortedBotsCache, captureMentionRefs, sliceMentionRefs;
-var init_mentions = __esm({
-  "src/shared/mentions.js"() {
-    ALL_WORDS = ["all", "everyone", "所有人", "全体"];
-    USER_NAMES = ["user", "you"];
-    speakerOf = (line) => line.botId !== void 0 && USER_NAMES.includes(String(line.who ?? "").trim().toLowerCase()) ? `Bot "${line.who}"` : line.who;
-    isWordAscii = (c) => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 45;
-    isGoesOnAt = (text, pos) => {
-      if (pos >= text.length) return false;
-      const c = text.charCodeAt(pos);
-      if (isWordAscii(c) || c === 47 || c === 92) return true;
-      if (c === 46 && pos + 1 < text.length) return isWordAscii(text.charCodeAt(pos + 1));
-      return false;
-    };
-    isAddressBefore = (c) => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 46 || c === 47;
-    ALL_ENTRIES = ALL_WORDS.map((word) => ({ word, lower: word.toLowerCase(), len: word.length, first: word.toLowerCase().charCodeAt(0) }));
-    asciiLower = (c) => c >= 65 && c <= 90 ? c + 32 : c;
-    fitsAtLower = (text, at3, lower, len2, first) => {
-      if (at3 + len2 > text.length) return false;
-      const c0 = text.charCodeAt(at3);
-      if (c0 < 128 && first < 128 && asciiLower(c0) !== first) return false;
-      if (isGoesOnAt(text, at3 + len2)) return false;
-      return text.slice(at3, at3 + len2).toLowerCase() === lower;
-    };
-    overlaps = (spans, start, end) => spans.some((span) => start < span.end && span.start < end);
-    sortedBotsCache = /* @__PURE__ */ new WeakMap();
-    captureMentionRefs = (text, bots, options) => mentionSpans(text, bots, options).flatMap(({ start, end, bot }) => bot ? [{ start, end, botId: bot.id }] : []);
-    sliceMentionRefs = (refs, start, end) => refs?.flatMap((ref) => ref.start >= start && ref.end <= end ? [{ ...ref, start: ref.start - start, end: ref.end - start }] : []);
-  }
-});
-
-// src/shared/assistant-text.js
-var DSML_NAME, DSML_CLOSING_TAG, DSML_EDGE_TOP, DSML_EDGE_END, DSML_TAG_LINE, DSML_TAG_INLINE, stripLongNote, stripToolCallTags;
-var init_assistant_text = __esm({
-  "src/shared/assistant-text.js"() {
-    DSML_NAME = "(?:\\uFF5C\\uFF5C)?DSML(?:\\uFF5C\\uFF5C)?";
-    DSML_CLOSING_TAG = new RegExp(`<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>`, "i");
-    DSML_EDGE_TOP = new RegExp(`^(?:[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*(?:\\r?\\n|$))+`, "i");
-    DSML_EDGE_END = new RegExp(`(?:\\r?\\n[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*)+$`, "i");
-    DSML_TAG_LINE = new RegExp(`\\r?\\n[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*(?=\\r?\\n)`, "gi");
-    DSML_TAG_INLINE = new RegExp(`[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*`, "gi");
-    stripLongNote = (text) => typeof text === "string" ? text.replace(/^\[A long message: \d+ characters\.[^\]\n]*\]\n/, "") : "";
-    stripToolCallTags = (text) => {
-      const value = String(text ?? "");
-      if (!DSML_CLOSING_TAG.test(value)) return value;
-      return value.replace(DSML_EDGE_TOP, "").replace(DSML_EDGE_END, "").replace(DSML_TAG_LINE, "").replace(DSML_TAG_INLINE, (match, offset, whole2) => {
-        const before = offset > 0 ? whole2[offset - 1] : "";
-        const after = whole2[offset + match.length] ?? "";
-        return before && after && !/\s/.test(before) && !/\s/.test(after) ? " " : "";
-      });
-    };
-  }
-});
-
-// src/client/text.js
-function linkMentions(text, bots, selfId, time, refs) {
-  if (!text || !text.includes("@")) return text;
-  let out = "";
-  let cursor = 0;
-  for (const span of resolvedMentionSpans(text, bots, time, { refs })) {
-    if (!span.bot || span.bot.id === selfId) continue;
-    const label = span.renamed ? span.bot.name : text.slice(span.start + 1, span.end);
-    out += `${text.slice(cursor, span.start)}[${label.replace(/[[\]\\]/g, "\\$&")}](${MENTION_ORIGIN}${span.bot.id})`;
-    cursor = span.end;
-  }
-  return cursor === 0 ? text : out + text.slice(cursor);
-}
-function fenceOpen(line) {
-  const match = /^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n?$/.exec(line);
-  if (!match) return null;
-  const marker = match[1];
-  if (marker[0] === "`" && match[2].includes("`")) return null;
-  return { char: marker[0], length: marker.length };
-}
-function fenceClose(line, fence) {
-  const match = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*\r?\n?$/.exec(line);
-  return Boolean(match && match[1][0] === fence.char && match[1].length >= fence.length);
-}
-function findCodeSpanEnd(text, from, ticks) {
-  let i = from;
-  while (i < text.length) {
-    if (text[i] === "\n") {
-      const next = i + 1;
-      const nextEnd = lineEnd(text, next);
-      if (next < text.length && isBlankLine(text, next, nextEnd)) return -1;
-      i = next;
-      continue;
-    }
-    if (text[i] === "`") {
-      let end = i;
-      while (end < text.length && text[end] === "`") end += 1;
-      if (end - i === ticks) return end;
-      i = end;
-      continue;
-    }
-    i += 1;
-  }
-  return -1;
-}
-function skipLinkWs(text, from) {
-  let i = from;
-  while (i < text.length && (text[i] === " " || text[i] === "	")) i += 1;
-  if (text[i] === "\r" && text[i + 1] === "\n") i += 2;
-  else if (text[i] === "\n") i += 1;
-  else return i;
-  while (i < text.length && (text[i] === " " || text[i] === "	")) i += 1;
-  return i;
-}
-function skipOptionalTitleAndClose(text, from) {
-  let i = skipLinkWs(text, from);
-  if (i >= text.length) return -1;
-  if (text[i] === ")") return i + 1;
-  const open = text[i];
-  if (open !== '"' && open !== "'" && open !== "(") return -1;
-  if (i === from) return -1;
-  const close = open === "(" ? ")" : open;
-  i += 1;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === "\\" && i + 1 < text.length) {
-      i += 2;
-      continue;
-    }
-    if (ch === "\n") {
-      const nextEnd = lineEnd(text, i + 1);
-      if (i + 1 < text.length && isBlankLine(text, i + 1, nextEnd)) return -1;
-      i += 1;
-      continue;
-    }
-    if (open === "(" && ch === "(") return -1;
-    if (ch === close) {
-      const after = skipLinkWs(text, i + 1);
-      return text[after] === ")" ? after + 1 : -1;
-    }
-    i += 1;
-  }
-  return -1;
-}
-function normalizeFileLinks(text) {
-  if (typeof text !== "string" || !text.includes("](") || !WINDOWS_DRIVE_LINK_RE.test(text)) return text;
-  let out = "";
-  let cursor = 0;
-  let i = 0;
-  let atLineStart = true;
-  let canIndentCode = true;
-  let fence = null;
-  while (i < text.length) {
-    if (atLineStart) {
-      const end = lineEnd(text, i);
-      const line = text.slice(i, end);
-      if (fence !== null) {
-        if (fenceClose(line, fence)) fence = null;
-        i = end;
-        canIndentCode = false;
-        continue;
-      }
-      if (isBlankLine(text, i, end)) {
-        i = end;
-        canIndentCode = true;
-        continue;
-      }
-      const opened = fenceOpen(line);
-      if (opened !== null) {
-        fence = opened;
-        i = end;
-        canIndentCode = false;
-        continue;
-      }
-      if (canIndentCode && /^(?: {4}|\t)/.test(line)) {
-        i = end;
-        continue;
-      }
-      atLineStart = false;
-      canIndentCode = false;
-    }
-    const ch = text[i];
-    if (ch === "\n") {
-      atLineStart = true;
-      i += 1;
-      continue;
-    }
-    if (ch === "`" && !isEscaped(text, i)) {
-      let ticksEnd = i;
-      while (ticksEnd < text.length && text[ticksEnd] === "`") ticksEnd += 1;
-      const spanEnd = findCodeSpanEnd(text, ticksEnd, ticksEnd - i);
-      if (spanEnd !== -1) {
-        i = spanEnd;
-        atLineStart = text[i - 1] === "\n";
-        continue;
-      }
-      i = ticksEnd;
-      continue;
-    }
-    if (ch === "]" && text[i + 1] === "(" && !isEscaped(text, i)) {
-      const destStart = skipLinkWs(text, i + 2);
-      let destInnerStart = destStart;
-      let destInnerEnd = -1;
-      let afterDest = -1;
-      if (text[destStart] === "<") {
-        destInnerStart = destStart + 1;
-        let j = destInnerStart;
-        while (j < text.length && text[j] !== ">" && text[j] !== "\n" && text[j] !== "\r") {
-          if (text[j] === "\\" && j + 1 < text.length && !DRIVE_BACKSLASH_PATH.test(text.slice(destInnerStart, destInnerStart + 3))) {
-            j += 2;
-            continue;
-          }
-          j += 1;
-        }
-        if (text[j] === ">") {
-          destInnerEnd = j;
-          afterDest = j + 1;
-        }
-      } else {
-        const isWinDrive = DRIVE_BACKSLASH_PATH.test(text.slice(destStart, destStart + 3));
-        let j = destStart;
-        let depth = 0;
-        while (j < text.length) {
-          const c = text[j];
-          if (c === " " || c === "	" || c === "\n" || c === "\r") break;
-          if (!isWinDrive && c === "\\" && j + 1 < text.length) {
-            j += 2;
-            continue;
-          }
-          if (c === "(") depth += 1;
-          else if (c === ")") {
-            if (depth === 0) break;
-            depth -= 1;
-          }
-          j += 1;
-        }
-        if (j > destStart && depth === 0) {
-          destInnerEnd = j;
-          afterDest = j;
-        }
-      }
-      if (afterDest !== -1) {
-        const linkEnd = skipOptionalTitleAndClose(text, afterDest);
-        if (linkEnd !== -1) {
-          const dest = text.slice(destInnerStart, destInnerEnd);
-          if (DRIVE_BACKSLASH_PATH.test(dest)) {
-            out += text.slice(cursor, destInnerStart) + dest.replace(/\\/g, "/");
-            cursor = destInnerEnd;
-          }
-          i = linkEnd;
-          atLineStart = text[i - 1] === "\n";
-          continue;
-        }
-      }
-    }
-    i += 1;
-  }
-  return cursor === 0 ? text : out + text.slice(cursor);
-}
-function mentionTarget(event) {
-  const anchor = event.target instanceof Element ? event.target.closest(`a[href^="${MENTION_ORIGIN}"]`) : null;
-  return anchor ? anchor.getAttribute("href").slice(MENTION_ORIGIN.length) : null;
-}
-function formatDateCached(ms, key, options) {
-  const value = ms instanceof Date ? ms.getTime() : ms;
-  if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > MAX_DATE_MS) return "Invalid Date";
-  const locale = dateLocale();
-  const cacheKey = `${locale}\0${key}`;
-  let fmt2 = dateFormatters.get(cacheKey);
-  if (fmt2 === void 0) {
-    fmt2 = new Intl.DateTimeFormat(locale, options);
-    if (dateFormatters.size > 32) dateFormatters.clear();
-    dateFormatters.set(cacheKey, fmt2);
-  }
-  return fmt2.format(value);
-}
-function clockTime(ms) {
-  return formatDateCached(ms, "hm", { hour: "numeric", minute: "2-digit" });
-}
-function dayLabel(ms) {
-  const date = new Date(ms);
-  const today = /* @__PURE__ */ new Date();
-  const sameDay = date.toDateString() === today.toDateString();
-  return sameDay ? t("Today {time}", { time: clock(ms) }) : `${formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" })} ${clock(ms)}`;
-}
-function clockLabel(time, now3 = Date.now()) {
-  const date = new Date(time);
-  const days = daysBefore(date, now3);
-  const stamp = clock(time);
-  if (days === 0) return t("Today {time}", { time: stamp });
-  if (days === 1) return t("Yesterday {time}", { time: stamp });
-  if (days === -1) return t("Tomorrow {time}", { time: stamp });
-  const sameYear = date.getFullYear() === new Date(now3).getFullYear();
-  const day = sameYear ? formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" }) : formatDateCached(date, "wmdy", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
-  return `${day} ${stamp}`;
-}
-function messageClock(time, now3 = Date.now()) {
-  return daysBefore(new Date(time), now3) === 0 ? clock(time) : clockLabel(time, now3);
-}
-function clockTitle(time, shown = messageClock(time), now3 = Date.now()) {
-  if (!Number.isFinite(time)) return void 0;
-  const full2 = clockLabel(time, now3);
-  return full2 && full2 !== shown ? full2 : void 0;
-}
-function relativeShort(ms) {
-  const diff = Math.max(0, Date.now() - ms);
-  if (diff < 6e4) return t("just now");
-  if (diff < 36e5) return t("{n} min", { n: Math.floor(diff / 6e4) });
-  if (diff < 864e5) return t("{n} h", { n: Math.floor(diff / 36e5) });
-  if (diff < 30 * 864e5) return t("{n} d", { n: Math.floor(diff / 864e5) });
-  return formatDateCached(ms, "md", { month: "short", day: "numeric" });
-}
-function elapsedLabel(ms) {
-  const total = Math.max(0, Math.floor(ms / 1e3));
-  const hours = Math.floor(total / 3600);
-  return `${hours > 0 ? `${hours}h ` : ""}${total >= 60 ? `${Math.floor(total / 60) % 60}m ` : ""}${total % 60}s`;
-}
-function reminderPrompts(text) {
-  const one = /^reminder_prompt_json: (.*)$/m.exec(text);
-  const batch = /^reminders_json: (.*)$/m.exec(text);
-  try {
-    const prompts = [...one ? [JSON.parse(one[1])] : [], ...batch ? JSON.parse(batch[1]).map((entry) => entry.reminder_prompt) : []];
-    return prompts.filter((prompt) => typeof prompt === "string" && prompt.trim() !== "");
-  } catch {
-    return [];
-  }
-}
-function latestMemoryChange(news, ids) {
-  const at3 = (id) => news?.[id]?.seen ? news[id].at ?? 0 : 0;
-  return ids.reduce((best, id) => at3(id) > at3(best) ? id : best, ids[0] ?? null);
-}
-function summaryBlocks(text) {
-  const blocks2 = [];
-  let paragraph = [];
-  const flush = () => {
-    if (paragraph.length > 0) blocks2.push({ kind: "p", text: paragraph.join(" ") });
-    paragraph = [];
-  };
-  for (const raw of String(text ?? "").split("\n")) {
-    const line = raw.trim().replace(/\*\*|__/g, "");
-    const heading = /^#{1,6}\s+(.+)$/.exec(line);
-    if (heading) {
-      flush();
-      blocks2.push({ kind: "h", text: heading[1].trim() });
-    } else if (line === "") {
-      flush();
-    } else {
-      paragraph.push(line.replace(/^[-*•]\s+/, ""));
-    }
-  }
-  flush();
-  return blocks2;
-}
-function isHiddenTurn(roster, sessionId, turn) {
-  if (sessionId === void 0 || turn === void 0) return false;
-  return (roster.exchangeTurns[sessionId] ?? []).includes(turn);
-}
-function toolArgs(root) {
-  const args = root?.args;
-  if (typeof args?.text === "function") {
-    return {
-      text: (k) => args.text(k) ?? void 0,
-      // DSH PartialArguments.value() returns undefined for strings; fall back to text().
-      value: (k) => {
-        const v = args.value?.(k);
-        return v !== void 0 ? v : args.text(k) ?? void 0;
-      }
-    };
-  }
-  let parsed;
-  const object = () => {
-    if (parsed === void 0) {
-      try {
-        parsed = JSON.parse(root?.argsRaw ?? root?.call?.argsRaw ?? "");
-      } catch {
-        parsed = null;
-      }
-      if (typeof parsed !== "object" || Array.isArray(parsed)) parsed = null;
-    }
-    return parsed;
-  };
-  return {
-    text: (key) => {
-      const value = object()?.[key];
-      return typeof value === "string" ? value : void 0;
-    },
-    value: (key) => object()?.[key]
-  };
-}
-function relaysBefore(contexts, steps, step) {
-  const index = steps.findIndex((entry) => entry?.step === step?.step);
-  if (index === -1) return [];
-  let prev = -Infinity;
-  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-    if (stepShows(steps[cursor])) {
-      prev = steps[cursor].time;
-      break;
-    }
-  }
-  return (contexts ?? []).filter((data) => isRelayContext(data) && typeof data.time === "number" && data.time >= prev && data.time < step.time);
-}
-function commRunIndex(order2, peers, hiddenTurns = []) {
-  const turns2 = [];
-  for (const entry of order2) {
-    const peer = peers[entry];
-    const hidden = hiddenTurns.includes(entry);
-    if (hidden && peer === void 0) continue;
-    turns2.push({ turn: entry, peer, hidden });
-  }
-  const at3 = /* @__PURE__ */ new Map();
-  for (let index = 0; index < turns2.length; index += 1) {
-    const turn = turns2[index].turn;
-    if (!at3.has(turn)) at3.set(turn, index);
-  }
-  const countFrom = [];
-  const peerIdsFrom = [];
-  for (let index = turns2.length - 1; index >= 0; index -= 1) {
-    const entry = turns2[index];
-    if (entry.peer === void 0) continue;
-    const next = entry.hidden && index + 1 < turns2.length && turns2[index + 1].peer !== void 0 ? index + 1 : -1;
-    countFrom[index] = (entry.hidden ? 2 : 1) + (next >= 0 ? countFrom[next] : 0);
-    const rest = next >= 0 ? peerIdsFrom[next] : [];
-    peerIdsFrom[index] = [entry.peer, ...rest.filter((id) => id !== entry.peer)];
-  }
-  return { turns: turns2, at: at3, countFrom, peerIdsFrom };
-}
-function commRunFromIndex(index, turn) {
-  const at3 = index.at.get(turn);
-  if (at3 === void 0) return null;
-  const turns2 = index.turns;
-  if (turns2[at3].peer === void 0) return null;
-  const previous = turns2[at3 - 1];
-  if (previous?.peer !== void 0 && previous.hidden) return "folded";
-  return { count: index.countFrom[at3], peerIds: index.peerIdsFrom[at3] };
-}
-function commRunOf(order2, peers, turn, hiddenTurns = []) {
-  return commRunFromIndex(commRunIndex(order2, peers, hiddenTurns), turn);
-}
-function turnOutlineOf(list, id) {
-  return list.projectionsBySession?.[id]?.values?.turnOutline ?? list.byId[id]?.projectionValues?.turnOutline;
-}
-function previewOf(list, id, hiddenTurns = []) {
-  const outline2 = turnOutlineOf(list, id);
-  if (!Array.isArray(outline2)) return "";
-  for (let index = outline2.length - 1; index >= 0; index -= 1) {
-    const entry = outline2[index];
-    if (hiddenTurns.includes(entry.turn)) continue;
-    const text = entry.response || promptOf(entry);
-    if (text !== "") return stripHeader(text).replace(/\s+/g, " ").trim();
-  }
-  return "";
-}
-function mainViewSessionOf(list) {
-  const byId = list?.byId;
-  if (!byId || typeof byId !== "object") return void 0;
-  for (const key in byId) {
-    if (!Object.hasOwn(byId, key)) continue;
-    const session = byId[key];
-    if ((session?.retainedBy?.mainView ?? 0) > 0) return session;
-  }
-  return void 0;
-}
-var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, promptOf, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, SELF_START_ROLES, selfStartLabel, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart;
-var init_text = __esm({
-  "src/client/text.js"() {
-    init_i18n();
-    init_mentions();
-    init_assistant_text();
-    MENTION_ORIGIN = "https://bots.local/";
-    DRIVE_BACKSLASH_PATH = /^[A-Za-z]:\\/;
-    isEscaped = (text, index) => {
-      let slashes = 0;
-      for (let i = index - 1; i >= 0 && text[i] === "\\"; i -= 1) slashes += 1;
-      return (slashes & 1) === 1;
-    };
-    lineEnd = (text, from) => {
-      const nl = text.indexOf("\n", from);
-      return nl === -1 ? text.length : nl + 1;
-    };
-    isBlankLine = (text, start, end) => /^[ \t]*\r?\n?$/.test(text.slice(start, end));
-    WINDOWS_DRIVE_LINK_RE = /[A-Za-z]:\\/;
-    MAX_DATE_MS = 864e13;
-    dateFormatters = /* @__PURE__ */ new Map();
-    clock = clockTime;
-    midnight = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
-    daysBefore = (date, now3) => Math.round((midnight(new Date(now3)) - midnight(date)) / 864e5);
-    contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
-    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · what you take care of|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
-    promptOf = (entry) => /^\[(?:Your own time · what you take care of|You are back, as you set)\]/.test(entry.prompt ?? "") ? "" : entry.prompt ?? "";
-    currentPart = (bot) => bot.sessionId ?? bot.id;
-    SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/;
-    isScheduleChangeText = (text) => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? "").trimStart());
-    LIVE_VOICE_HEADER_RE = /^\[Live voice · [^\r\n]*\]\r?\n/;
-    stripLiveVoiceHeader = (text) => String(text ?? "").replace(LIVE_VOICE_HEADER_RE, "");
-    stripHeader = (text) => text.replace(HEADER, "");
-    toolName = (root) => root.name || root.call?.name;
-    SELF_START_ROLES = /* @__PURE__ */ new Set(["own-time", "come-back"]);
-    selfStartLabel = (role, text) => {
-      const named = typeof text === "string" && text !== "";
-      if (role === "come-back") return named ? t("Back to it: {text}", { text }) : t("Back to it");
-      return named ? t("Working on its own: {text}", { text }) : t("Working on its own");
-    };
-    RELAY_ROLES = /* @__PURE__ */ new Set(["request", "reply", "stopped", "ask_back", "answer"]);
-    isRelayContext = (data) => {
-      const source = data?.source;
-      if (source === null || typeof source !== "object" || source.kind !== "bot" || source.handoff === true) return false;
-      if (source.deferred === true || source.resumed === true || source.retried === true || source.silent === true) return false;
-      return RELAY_ROLES.has(source.role) && typeof source.senderSessionId === "string";
-    };
-    stepShows = (step) => (step?.blocks ?? []).some((block) => {
-      if (block === void 0 || block.kind === "tool-call") return false;
-      return block.kind === "text" || block.kind === "reasoning" ? String(block.text ?? "").trim() !== "" : true;
-    });
-    stepHasReasoning = (step) => (step?.blocks ?? []).some((block) => block?.kind === "reasoning" && String(block.text ?? "").trim() !== "");
-    relayPart = (data, groupPart) => groupPart === void 0 || (stepHasReasoning(data) ? groupPart === "reasoning" : groupPart === "response");
+    visibleReceipt = isVisibleWorkerReceipt;
   }
 });
 
@@ -35631,346 +36639,6 @@ __export(index_exports, {
 });
 module.exports = __toCommonJS(index_exports);
 
-// src/shared/failure-reason.js
-var LOCAL_AGENT_FAILURE_CODES = /* @__PURE__ */ new Set([
-  "LOCAL_AGENT_MISSING",
-  "LOCAL_AGENT_SIGNIN",
-  "LOCAL_AGENT_QUOTA",
-  "LOCAL_AGENT_BUSY",
-  "LOCAL_AGENT_EXIT",
-  "LOCAL_AGENT_ERROR",
-  "LOCAL_AGENT_MODEL",
-  "LOCAL_AGENT_MODE",
-  "LOCAL_AGENT_SESSION_LOST"
-]);
-var LOCAL_AGENT_HOST_REASON_CODES = /* @__PURE__ */ new Set([
-  "LOCAL_AGENT_MISSING",
-  "LOCAL_AGENT_EXIT",
-  "LOCAL_AGENT_MODEL",
-  "LOCAL_AGENT_MODE",
-  "LOCAL_AGENT_SESSION_LOST"
-]);
-var LOCAL_AGENT_DETAIL_WRAPPERS = [
-  /^(.+? did not switch to the model .+?:\s+)([\s\S]+?)(\.\s*Pick another model in the Bot's settings\.?)?$/,
-  /^(.+? could not start:\s+)([\s\S]+)()$/,
-  /^(.+? stopped reading input:\s+)([\s\S]+)()$/,
-  /^(.+? exited with code [^:]+:\s+)([\s\S]+)()$/,
-  /^(.+? exited on [^:]+:\s+)([\s\S]+)()$/,
-  /^(.+? exited \([^)]+\):\s+)([\s\S]+)()$/,
-  /^(.+? exited:\s+)([\s\S]+)()$/
-];
-var LOCAL_AGENT_PROFILE_REMOVED = /\bstopped: the local agent profile was removed\.?\s*$/;
-var FAILURE_SHORT_LABELS = {
-  MISSING_CREDENTIAL: "The model has no API key",
-  INVALID_CREDENTIAL: "The API key is not in the right format",
-  AUTH: "The API key was rejected",
-  CONTENT_POLICY: "The model service blocked the content",
-  CONTENT_REFUSED: "The model service refused the content",
-  INPUT_CONTENT_BLOCKED: "The model service blocked this input",
-  QUOTA: "The account is out of quota",
-  ACCOUNT_QUOTA: "The account is out of quota",
-  ACCOUNT_SIGN_IN_REQUIRED: "The DeepSeek account needs a sign-in",
-  ACCOUNT_SIGNED_OUT: "The DeepSeek account is signed out",
-  ACCOUNT_TOKEN_INVALID: "The DeepSeek account sign-in has expired",
-  RATE_LIMIT: "Too many requests to the model",
-  CONTEXT_WINDOW_EXCEEDED: "The conversation is too long for the model",
-  IMAGE_REQUEST_TOO_LARGE: "An image in the request is too large for the model service",
-  REQUEST_TOO_LARGE: "The request is too large for the model service",
-  TOOL_HISTORY_INVALID: "The conversation history has an incomplete tool call",
-  LOCAL_AGENT_SESSION_LOST: "The local agent session could not be resumed",
-  LOCAL_AGENT_MISSING: "The local agent is not available",
-  LOCAL_AGENT_SIGNIN: "The local agent needs a sign-in",
-  LOCAL_AGENT_QUOTA: "The local agent is out of quota",
-  LOCAL_AGENT_BUSY: "The local agent is busy right now",
-  LOCAL_AGENT_EXIT: "The local agent closed unexpectedly",
-  LOCAL_AGENT_ERROR: "The local agent failed",
-  LOCAL_AGENT_MODEL: "The local agent could not switch to that model",
-  LOCAL_AGENT_MODE: "The local agent could not switch permission mode",
-  INVALID_REQUEST: "The model service refused the request",
-  BAD_REQUEST: "The model service refused the request",
-  SERVER: "The model service failed",
-  NO_ADAPTER: "The model service this Bot is set to no longer exists",
-  UNKNOWN_MODEL: "This model is unavailable or not found",
-  MODEL_UNSUPPORTED: "This model is not supported by the provider",
-  UNSUPPORTED_CONTENT: "This model does not support part of the message",
-  UNSUPPORTED_OPTION: "This model does not support one of the request settings",
-  UNSUPPORTED_REASONING_EFFORT: "This model does not support the chosen thinking level",
-  EMPTY_RESPONSE: "The model returned an empty reply",
-  STREAM_CLOSED: "The connection closed before the model finished",
-  INVALID_TOOL_ARGUMENTS: "The model returned an unreadable reply",
-  MALFORMED_RESPONSE: "The model returned an unreadable reply",
-  INVALID_REPLAY_STATE: "The conversation history could not be replayed",
-  INVALID_CONFIG: "The model configuration is invalid",
-  CLIENT_UPGRADE_REQUIRED: "DS Bot needs to be updated to use this model service",
-  TIMEOUT: "The model took too long to answer",
-  TRANSPORT: "Could not reach the model service",
-  INTERRUPTED: "DeepSeek Harness stopped before this turn finished",
-  MODEL_SWITCH_COMPACTION_FAILED: "The conversation could not be compacted for the model switch",
-  TURN_PAUSED_LOOP: "Paused to prevent a repeating loop",
-  TURN_PAUSED_SWITCH_LIMIT: "Paused after repeated automatic part switches",
-  COORDINATION: "The team coordination service hit an error",
-  SESSION: "Its group conversation could not open",
-  SESSION_RESET: "Its group conversation could not open, so it starts a new one next time"
-};
-var DETAIL_BEARING_CODES = /* @__PURE__ */ new Set([
-  "INVALID_REQUEST",
-  "BAD_REQUEST",
-  "PI_AI_ERROR",
-  "UNKNOWN",
-  "SERVER",
-  "UNSUPPORTED_CONTENT",
-  "UNSUPPORTED_OPTION",
-  "UNSUPPORTED_REASONING_EFFORT",
-  "INVALID_CONFIG",
-  "INVALID_REPLAY_STATE",
-  "LOCAL_AGENT_ERROR",
-  "LOCAL_AGENT_EXIT",
-  "LOCAL_AGENT_MODEL",
-  "LOCAL_AGENT_MODE",
-  "LOCAL_AGENT_SESSION_LOST",
-  "COORDINATION",
-  "SESSION",
-  "SESSION_RESET"
-]);
-function isAuthLikeFailure(code, status) {
-  if (code === "AUTH" || code === "HTTP_401" || code === "HTTP_403") return true;
-  if (code === "CONTENT_POLICY" || code === "CONTENT_REFUSED") return false;
-  const numeric2 = Number(status);
-  return numeric2 === 401 || numeric2 === 403;
-}
-function shouldShowProviderReason(code, status, message) {
-  if (isAuthLikeFailure(code, status)) return false;
-  if (typeof code !== "string" || code === "") return true;
-  if (DETAIL_BEARING_CODES.has(code) || /^HTTP_\d{3}$/.test(code)) return true;
-  if (code === "LOCAL_AGENT_MISSING") return typeof message === "string" && LOCAL_AGENT_PROFILE_REMOVED.test(message.trim());
-  return !Object.hasOwn(FAILURE_SHORT_LABELS, code);
-}
-var PROVIDER_REASON_MAX = 180;
-var CLASS_PREFIX = /^(?:BadRequestError|AuthenticationError|PermissionDeniedError|NotFoundError|ConflictError|UnprocessableEntityError|RateLimitError|InternalServerError|APIConnectionError|APIError|LlmError|Error)\s*:\s*/i;
-var STATUS_PREFIX = /^(?:(?:HTTP\s*)?\d{3})(?::\s*|\s+)/i;
-var FOREIGN_PREFIX = /^([A-Z][A-Z0-9_]{2,})(?:\s+(\d{3}))?\s*:\s*/;
-var escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var pickJsonReason = (value, depth = 0) => {
-  if (depth > 4 || value === null || value === void 0) return "";
-  if (typeof value === "string") return value.trim();
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const picked = pickJsonReason(item, depth + 1);
-      if (picked !== "") return picked;
-    }
-    return "";
-  }
-  if (typeof value !== "object") return "";
-  if (value.error !== void 0) {
-    const nested = pickJsonReason(value.error, depth + 1);
-    if (nested !== "") return nested;
-  }
-  if (Array.isArray(value.errors)) {
-    const nested = pickJsonReason(value.errors, depth + 1);
-    if (nested !== "") return nested;
-  }
-  for (const key of ["message", "msg", "detail", "error_description", "reason"]) {
-    if (typeof value[key] === "string" && value[key].trim() !== "") return value[key].trim();
-  }
-  const code = typeof value.code === "string" ? value.code.trim() : "";
-  const type = typeof value.type === "string" ? value.type.trim() : "";
-  if (code !== "" && !/^invalid_request_error$/i.test(code)) return code;
-  if (type !== "" && !/^(?:error|invalid_request_error)$/i.test(type)) return type;
-  return "";
-};
-function jsonEmbeddedReason(text) {
-  const jsonStart = text.search(/[{[]/);
-  if (jsonStart < 0 || jsonStart > 0 && !/[:\s]$/.test(text.slice(0, jsonStart))) return "";
-  const candidate = text.slice(jsonStart);
-  try {
-    const picked = pickJsonReason(JSON.parse(candidate));
-    if (picked !== "") return picked;
-    return "";
-  } catch {
-    const match = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(candidate);
-    if (match !== null) return decodeJsonString(match[1]);
-    const cut = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\(?:u[0-9a-fA-F]{4}|[^u]))*)(?:\\(?:u[0-9a-fA-F]{0,3})?)?$/.exec(candidate);
-    if (cut === null) return "";
-    const partial = decodeJsonString(cut[1]).trim();
-    return partial === "" ? "" : `${partial}…`;
-  }
-}
-var decodeJsonString = (body) => {
-  try {
-    return JSON.parse(`"${body}"`);
-  } catch {
-    return body;
-  }
-};
-function htmlEmbeddedReason(text) {
-  const start = text.search(/<(?:!doctype|html|head|body)\b/i);
-  if (start < 0 || start > 0 && !/[:\s]$/.test(text.slice(0, start))) return "";
-  const page = text.slice(start);
-  const title = /<title[^>]*>([^<]+)<\/title>/i.exec(page)?.[1]?.trim();
-  return title || stripHtmlTags(page);
-}
-var stripHtmlTags = (text) => text.replace(/<[^>]*>/g, " ").replace(/<[^>]*$/, " ").replace(/\s+/g, " ").trim();
-var HTML_TAG = /<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/i;
-var structuredReason = (text) => jsonEmbeddedReason(text) || htmlEmbeddedReason(text);
-var stripRequestId = (text) => text.replace(/\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i, "");
-function extractEmbeddedReason(rawText, { code } = {}) {
-  let text = rawText.trim();
-  if (text === "") return "";
-  const exactCode = typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : void 0;
-  for (let guard = 0; guard < 6 && text !== ""; guard += 1) {
-    if (exactCode !== void 0) {
-      const own = new RegExp(`^${escapeRegExp(exactCode)}(?:\\s+\\d{3})?\\s*:\\s*`).exec(text);
-      if (own !== null) {
-        text = text.slice(own[0].length).trim();
-        continue;
-      }
-    }
-    const direct = structuredReason(text);
-    if (direct !== "") {
-      text = direct;
-      continue;
-    }
-    const status = STATUS_PREFIX.exec(text);
-    if (status !== null) {
-      const rest = text.slice(status[0].length);
-      if (structuredReason(rest) !== "" || CLASS_PREFIX.test(rest) || FOREIGN_PREFIX.test(rest) || /^\s*</.test(rest)) {
-        text = rest.trim();
-        continue;
-      }
-    }
-    const klass = CLASS_PREFIX.exec(text);
-    if (klass !== null) {
-      text = text.slice(klass[0].length).trim();
-      continue;
-    }
-    const foreign = FOREIGN_PREFIX.exec(text);
-    if (foreign !== null) {
-      const rest = text.slice(foreign[0].length).trim();
-      if (foreign[2] !== void 0 || structuredReason(rest) !== "") {
-        text = rest;
-        continue;
-      }
-    }
-    break;
-  }
-  return stripRequestId(text.replace(/\s+/g, " ")).trim();
-}
-var HOST_GUIDANCE_TAILS = [
-  /(?:^|\s+)Pick another model in the Bot's settings\.?\s*$/i,
-  /(?:^|\s+)Pick a permission preset for this Session\.?\s*$/i
-];
-var dropHostGuidance = (text) => {
-  for (const tail of HOST_GUIDANCE_TAILS) {
-    if (tail.test(text)) return text.replace(tail, "").trim();
-  }
-  return text;
-};
-var RAW_JSON_PAYLOAD = /^(?:(?:HTTP\s*)?\d{3}(?::\s*|\s+))?(?:\{|\[(?:\s*\{|\s*"|\s*\]))/i;
-function extractLocalAgentDetail(message) {
-  const stripped = message.trim();
-  for (const pattern of LOCAL_AGENT_DETAIL_WRAPPERS) {
-    const match = pattern.exec(stripped);
-    if (match === null) continue;
-    const [, prefix, inner] = match;
-    let cleanedInner = dropHostGuidance(extractEmbeddedReason(inner) || inner.trim().replace(/\s+/g, " "));
-    if (HTML_TAG.test(cleanedInner)) cleanedInner = stripHtmlTags(cleanedInner);
-    if (cleanedInner === "" || RAW_JSON_PAYLOAD.test(cleanedInner)) return prefix.replace(/:\s*$/, "").trim();
-    return `${prefix}${cleanedInner}`.replace(/\s+/g, " ").trim();
-  }
-  return null;
-}
-var GENERIC_NOISE_MESSAGE = /^(?:(?:http\s*)?\d{3}(?:\s*[:\-–]\s*|\s+)?)?(?:bad request|invalid request|payload too large|request entity too large|content too large|internal server error|bad gateway|service unavailable|gateway timeout|forbidden|unauthorized|not found|too many requests|status code(?:\s*\(no body\))?|request failed|the model call failed|unknown error|error)\.?$/i;
-function extractFailureReason(raw, { code, max = PROVIDER_REASON_MAX } = {}) {
-  if (typeof raw !== "string") return "";
-  const text = raw.trim();
-  if (text === "") return "";
-  let extracted;
-  if (LOCAL_AGENT_HOST_REASON_CODES.has(code)) {
-    const withoutCode = typeof code === "string" ? text.replace(new RegExp(`^${escapeRegExp(code)}(?:\\s+\\d{3})?\\s*:\\s*`), "").trim() : text;
-    extracted = extractLocalAgentDetail(withoutCode) ?? extractEmbeddedReason(withoutCode, { code });
-  } else {
-    extracted = extractEmbeddedReason(text, { code });
-  }
-  if (extracted === "" || RAW_JSON_PAYLOAD.test(extracted) || GENERIC_NOISE_MESSAGE.test(extracted) || /^\d{3}\s+status\s+code\b(?:\s*\(no body\))?$/i.test(extracted)) return "";
-  return max !== false && extracted.length > max ? `${extracted.slice(0, max - 1).trimEnd()}…` : extracted;
-}
-
-// src/client/diagnostics.js
-init_i18n();
-var MAX = 30;
-var REPEAT_MS = 5 * 60 * 1e3;
-var entries = [];
-var noted = /* @__PURE__ */ new WeakSet();
-var markNoted = (error) => {
-  if (error !== null && typeof error === "object") noted.add(error);
-  return error;
-};
-function noteClientError(where, error) {
-  if (error !== null && typeof error === "object") {
-    if (noted.has(error)) return;
-    noted.add(error);
-  }
-  const message = String(error?.message ?? error ?? "error").slice(0, 300);
-  const code = typeof error?.code === "string" ? error.code : void 0;
-  const text = `${where}: ${message}`;
-  const now3 = Date.now();
-  const last = entries.at(-1);
-  if (last && last.text === text && now3 - last.time < REPEAT_MS) {
-    last.time = now3;
-    last.count = (last.count ?? 1) + 1;
-    return;
-  }
-  entries.push({ time: now3, level: "error", text, ...code ? { code } : {} });
-  if (entries.length > MAX) entries.splice(0, entries.length - MAX);
-}
-var quietly = (where) => (error) => noteClientError(where, error);
-var clearClientErrors = () => {
-  entries.length = 0;
-};
-var clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
-function clientFacts() {
-  return {
-    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
-    language: language(),
-    userAgent: navigator.userAgent
-  };
-}
-var HOST_REASON_CODES = LOCAL_AGENT_HOST_REASON_CODES;
-function extractProviderReason(raw, code, status) {
-  if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
-  const extracted = extractFailureReason(raw, { code, max: false });
-  if (extracted === "") return "";
-  const text = HOST_REASON_CODES.has(code) ? localAgentHostText(extracted) : extracted;
-  return text.length > PROVIDER_REASON_MAX ? `${text.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : text;
-}
-var knownFailure = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
-function failureLabel(code, message, status) {
-  if (isAuthLikeFailure(code, status)) return knownFailure("AUTH");
-  return knownFailure(code) ?? (message || code || t("Unknown error"));
-}
-function failureLabelWithStatus(code, status, message) {
-  const authLike = isAuthLikeFailure(code, status);
-  const base = authLike ? knownFailure("AUTH") : knownFailure(code) ?? (extractProviderReason(message, code, status) || message || code || t("Unknown error"));
-  if (status === void 0 || status === null || status === "") return base;
-  const codeText = String(status);
-  return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`;
-}
-var URL_LIMIT = 7e3;
-var WHAT_MAX = 2e3;
-var PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
-var REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
-function issueUrl(base, { what = "", diagnostics }) {
-  const text = what.trim().slice(0, WHAT_MAX);
-  const title = text.split("\n")[0].slice(0, 80);
-  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
-  const full2 = build(diagnostics);
-  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
-  const facts2 = build(`${diagnostics.split("\n\n")[0]}
-
-${REST_NOTE}`);
-  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
-}
-
 // src/client/rpc-error.js
 var DELIVERY_PHASE = Object.freeze({
   NOT_DELIVERED: "not-delivered",
@@ -36019,6 +36687,7 @@ function classifyRpcFailure(error) {
 
 // src/client/api.js
 init_i18n();
+init_diagnostics();
 var ROUTE = "api/bot";
 var REFUSALS = /* @__PURE__ */ new Set([
   "bot/refused",
@@ -36677,12 +37346,10 @@ function migrateStorage(storage = globalThis.localStorage) {
   }
 }
 
-// src/client/side-apps.js
-var SIDE_MIN_CHAT = 420;
+// src/client/side-apps-core.js
 var FILE_TABS_MAX = 8;
-var SOURCE_SHOW_MAX = 512 * 1024;
 var builtin = (id, order2, min, initial, max, extra) => [id, { id, order: order2, width: { min, initial, max }, files: false, source: "builtin", ...extra }];
-var registry = new Map([
+var _sideAppRegistry = new Map([
   builtin("details", 0, 320, 320, 520),
   builtin("browser", 1, 360, 520, null),
   builtin("side", 2, 320, 320, 520),
@@ -36690,101 +37357,23 @@ var registry = new Map([
   builtin("canvas", 4, 400, 520, null, { title: "Canvas", files: true, extensions: [".html", ".htm"] }),
   builtin("reader", 5, 360, 520, 720, { title: "Reader", files: true, extensions: [".md", ".markdown", ".mdx"] })
 ]);
-var normWidth = (w) => {
-  const min = Number.isFinite(w?.min) && w.min >= 240 ? Math.round(w.min) : 360;
-  const max = w?.max === null ? null : Number.isFinite(w?.max) && w.max >= min ? Math.round(w.max) : null;
-  const raw = Number.isFinite(w?.initial) ? Math.round(w.initial) : Math.max(min, 480);
-  return { min, initial: max === null ? Math.max(min, raw) : Math.max(min, Math.min(max, raw)), max };
-};
-var listeners = /* @__PURE__ */ new Set();
-var version = 0;
 var SIDE_APPS = {};
 var PANEL_MINIMUMS = {};
-var sync = () => {
-  for (const k of Object.keys(SIDE_APPS)) if (!registry.has(k)) {
+var _syncSideApps = () => {
+  for (const k of Object.keys(SIDE_APPS)) if (!_sideAppRegistry.has(k)) {
     delete SIDE_APPS[k];
     delete PANEL_MINIMUMS[k];
   }
-  for (const [id, e] of registry) {
+  for (const [id, e] of _sideAppRegistry) {
     SIDE_APPS[id] = e;
     PANEL_MINIMUMS[id] = e.width.min;
   }
 };
-sync();
-var notify = () => {
-  version += 1;
-  sync();
-  for (const fn2 of [...listeners]) fn2();
-};
-var subscribeSideApps = (fn2) => {
-  if (typeof fn2 !== "function") return () => {
-  };
-  listeners.add(fn2);
-  return () => {
-    listeners.delete(fn2);
-  };
-};
-var sideAppsVersion = () => version;
-function registerSideApp(spec) {
-  const id = typeof spec?.id === "string" ? spec.id.trim() : "";
-  if (!id) throw new Error("Side App id must be non-empty");
-  if (registry.get(id)?.source === "builtin") throw new Error(`Cannot overwrite built-in Side App "${id}"`);
-  const entry = {
-    id,
-    order: Number.isFinite(spec.order) ? spec.order : 100,
-    width: normWidth(spec.width),
-    files: spec.files === true,
-    source: spec.source === "builtin" ? "builtin" : "plugin"
-  };
-  if (Array.isArray(spec.extensions)) entry.extensions = spec.extensions.map((e) => String(e).toLowerCase());
-  if (typeof spec.title === "string" && spec.title) entry.title = spec.title;
-  if (spec.icon !== void 0) entry.icon = spec.icon;
-  if (spec.label !== void 0) entry.label = spec.label;
-  if (typeof spec.render === "function") entry.render = spec.render;
-  if (typeof spec.onOpen === "function") entry.onOpen = spec.onOpen;
-  if (typeof spec.pluginId === "string" && spec.pluginId) entry.pluginId = spec.pluginId;
-  if (spec.teamOnly === true) entry.teamOnly = true;
-  registry.set(id, entry);
-  notify();
-  let active2 = true;
-  return () => {
-    if (!active2) return;
-    active2 = false;
-    if (registry.get(id) === entry) {
-      registry.delete(id);
-      notify();
-    }
-  };
-}
-function attachSideAppView(id, bindings) {
-  const cur = registry.get(id);
-  if (!cur || !bindings || typeof bindings !== "object") return void 0;
-  const next = { ...cur };
-  if (bindings.icon !== void 0) next.icon = bindings.icon;
-  if (bindings.label !== void 0) next.label = bindings.label;
-  if (typeof bindings.render === "function") next.render = bindings.render;
-  registry.set(id, next);
-  notify();
-  return next;
-}
-var getSideApp = (id) => typeof id === "string" ? registry.get(id) : void 0;
-var listSideApps = () => [...registry.values()].sort((a, b2) => a.order - b2.order || a.id.localeCompare(b2.id));
-var isSideApp = (id) => typeof id === "string" && registry.has(id);
+_syncSideApps();
+var getSideApp = (id) => typeof id === "string" ? _sideAppRegistry.get(id) : void 0;
+var isSideApp = (id) => typeof id === "string" && _sideAppRegistry.has(id);
 var isFileApp = (id) => getSideApp(id)?.files === true;
-var isSideAppAvailable = (app, { hasSubjectDetails = true } = {}) => Boolean(app && (!app.teamOnly || hasSubjectDetails));
-var menuSideApps = (options) => listSideApps().filter((app) => (app.source === "plugin" || app.menu === true) && !app.files && typeof app.render === "function" && isSideAppAvailable(app, options));
-function fileAppForPath(filePath) {
-  const ext = /[^./\\](\.[^./\\]+)$/.exec(String(filePath ?? "").trim().toLowerCase())?.[1];
-  return ext ? listSideApps().find((app) => app.files && app.extensions?.includes(ext)) : void 0;
-}
 var panelMinWidthOf = (view) => getSideApp(view)?.width.min ?? 320;
-var defaultWidthOf = (view) => getSideApp(view)?.width.initial ?? 320;
-function widthRangeOf(view, room2) {
-  const { min, max } = (getSideApp(view) ?? registry.get("details")).width;
-  const fits = room2 - SIDE_MIN_CHAT;
-  return [min, Math.max(min, max === null ? fits : Math.min(max, fits))];
-}
-var clampWidth = (width, [low, high]) => Math.round(Math.max(low, Math.min(width, high)));
 var fileTabKey = (app, workspaceTag, displayPath) => `${app}\0${workspaceTag}\0${displayPath}`;
 var MODES = ["preview", "source", "diff"];
 var modeOf = (value) => MODES.includes(value) ? value : "preview";
@@ -36802,15 +37391,6 @@ function parseDescriptor(value) {
     ...sessionId ? { sessionId } : {},
     ...MODES.includes(value.tab) ? { tab: value.tab } : {}
   };
-}
-function descriptorFromResult(text) {
-  const first = String(text ?? "").split("\n", 1)[0];
-  if (!first.startsWith("{")) return void 0;
-  try {
-    return parseDescriptor(JSON.parse(first));
-  } catch {
-    return void 0;
-  }
 }
 var tabFromDescriptor = (descriptor, sessionId) => ({
   key: fileTabKey(descriptor.app, descriptor.workspaceTag, descriptor.displayPath),
@@ -36836,26 +37416,6 @@ function openFileTab(tabs, tab) {
 }
 var closeFileTab = (tabs, key) => tabs.filter((item) => item.key !== key);
 var setTabMode = (tabs, key, mode) => tabs.map((item) => item.key === key ? { ...item, mode: modeOf(mode) } : item);
-var persistAll = (all) => Object.fromEntries(Object.entries(all ?? {}).filter(([, tabs]) => tabs.length > 0).map(([subject, tabs]) => [subject, persistTabs(tabs)]));
-function restoreAll(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
-  const all = {};
-  for (const [subject, tabs] of Object.entries(value)) {
-    const restored = restoreTabs(tabs);
-    if (restored.length > 0) all[subject] = restored;
-  }
-  return all;
-}
-function tabLabels(tabs) {
-  const name = (path2) => path2.split("/").pop();
-  const counts2 = /* @__PURE__ */ new Map();
-  for (const tab of tabs) counts2.set(name(tab.displayPath), (counts2.get(name(tab.displayPath)) ?? 0) + 1);
-  return new Map(tabs.map((tab) => {
-    const parts = tab.displayPath.split("/");
-    const own = parts.pop();
-    return [tab.key, counts2.get(own) > 1 && parts.length > 0 ? `${parts.at(-1)}/${own}` : own];
-  }));
-}
 var persistTabs = (tabs) => tabs.map(({ key, app, workspaceTag, displayPath, sessionId, mode }) => ({ key, app, workspaceTag, displayPath, sessionId, mode }));
 function restoreTabs(value) {
   if (!Array.isArray(value)) return [];
@@ -36869,6 +37429,16 @@ function restoreTabs(value) {
     if (tabs.length >= FILE_TABS_MAX) break;
   }
   return tabs;
+}
+var persistAll = (all) => Object.fromEntries(Object.entries(all ?? {}).filter(([, tabs]) => tabs.length > 0).map(([subject, tabs]) => [subject, persistTabs(tabs)]));
+function restoreAll(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+  const all = {};
+  for (const [subject, tabs] of Object.entries(value)) {
+    const restored = restoreTabs(tabs);
+    if (restored.length > 0) all[subject] = restored;
+  }
+  return all;
 }
 
 // src/client/frame-layout.js
@@ -37426,7 +37996,7 @@ var emptyCacheEntry = (raw = null) => ({
   unobservedKeys: /* @__PURE__ */ new Set(),
   timer: 0
 });
-var entryFor = (storage, { sync: sync2 = false } = {}) => {
+var entryFor = (storage, { sync = false } = {}) => {
   if (!storage || typeof storage !== "object") return emptyCacheEntry();
   if (storage === globalThis.localStorage) watchStorage();
   let entry = storageCache.get(storage);
@@ -37435,7 +38005,7 @@ var entryFor = (storage, { sync: sync2 = false } = {}) => {
     storageCache.set(storage, entry);
     return entry;
   }
-  if (sync2) {
+  if (sync) {
     const raw = safeGet(storage, STORAGE.drafts);
     if (raw !== entry.raw) {
       mergeIncoming(entry, raw, storage);
@@ -39200,7 +39770,7 @@ function watchPluginSurface(surface, call2, reportError2) {
   let mode;
   let pending = Promise.resolve();
   let stopped = false;
-  const sync2 = () => {
+  const sync = () => {
     const next = surface.getSnapshot().mode;
     if (mode === next) return;
     mode = next;
@@ -39213,8 +39783,8 @@ function watchPluginSurface(surface, call2, reportError2) {
       }
     });
   };
-  sync2();
-  const off = surface.subscribe(sync2);
+  sync();
+  const off = surface.subscribe(sync);
   return () => {
     stopped = true;
     off();
@@ -42669,7 +43239,7 @@ function installMotionRest({ doc = document, win = window, restMs = REST_MS, now
     inView.delete(element);
     observer2?.unobserve(element);
   };
-  const sync2 = () => {
+  const sync = () => {
     queued = false;
     if (stopped) return;
     const found = readCover();
@@ -42693,7 +43263,7 @@ function installMotionRest({ doc = document, win = window, restMs = REST_MS, now
   const later = () => {
     if (queued) return;
     queued = true;
-    void Promise.resolve().then(sync2);
+    void Promise.resolve().then(sync);
   };
   const onAnimationChange = (event) => {
     const target = event?.target;
@@ -42727,20 +43297,20 @@ function installMotionRest({ doc = document, win = window, restMs = REST_MS, now
       return;
     }
     resting2 = true;
-    sync2();
+    sync();
   };
   const touch = () => {
     last = now3();
     if (!timer3) timer3 = win.setTimeout(check, restMs);
     if (resting2 && doc.hidden !== true) {
       resting2 = false;
-      sync2();
+      sync();
     }
   };
   const shown = () => {
     if (doc.hidden === true) {
       resting2 = true;
-      sync2();
+      sync();
     } else touch();
   };
   for (const type of INPUTS) win.addEventListener(type, touch, { capture: true, passive: true });
@@ -42748,7 +43318,7 @@ function installMotionRest({ doc = document, win = window, restMs = REST_MS, now
   doc.addEventListener("visibilitychange", shown);
   for (const type of CHANGES) doc.addEventListener(type, onAnimationChange, true);
   timer3 = win.setTimeout(check, restMs);
-  sync2();
+  sync();
   return () => {
     stopped = true;
     for (const type of INPUTS) win.removeEventListener(type, touch, { capture: true });
@@ -46490,6 +47060,7 @@ function dropSession(tabKey, sessionId) {
 }
 
 // src/client/team-core/actions.js
+init_diagnostics();
 init_i18n();
 init_text();
 function sectionFoldWrites() {
@@ -47853,7 +48424,7 @@ function createBrowserController({
     const inst = ensureBrowsers();
     let stopped = false;
     let stopReads = null;
-    const sync2 = () => {
+    const sync = () => {
       if (stopped) return;
       const snapshot = roster.getSnapshot();
       if (!snapshot.ready) return;
@@ -47872,8 +48443,8 @@ function createBrowserController({
         ui.set((state) => state.details && state.view === "browser" && (!on2 || !snapshot.byId[state.details]) ? { ...state, view: "details" } : state);
       }
     };
-    sync2();
-    const offRoster = roster.subscribe(sync2);
+    sync();
+    const offRoster = roster.subscribe(sync);
     const stop = () => {
       if (stopped) return;
       stopped = true;
@@ -48601,7 +49172,7 @@ var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
 var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
 var toHex = (rgb) => `#${rgb.map((value) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, "0")).join("")}`;
 var distance = (a, b2) => Math.max(...channels(a).map((value, index) => Math.abs(value - channels(b2)[index])));
-var anchorOf = (color, mode) => {
+var anchorOf2 = (color, mode) => {
   const [toText, toBg] = [distance(color, mode.text), distance(color, mode.bg)];
   if (Math.min(toText, toBg) > 24) return void 0;
   return toText <= toBg ? "text" : "bg";
@@ -48618,7 +49189,7 @@ function followBasics(mode, change) {
     const mean = known.reduce((sum, value) => sum + value, 0) / known.length;
     next[key] = toHex(at3.map((value, index) => newBg[index] + (value ?? mean) * (newText[index] - newBg[index])));
   }
-  const [user, userText] = [anchorOf(mode.user, mode), anchorOf(mode.userText, mode)];
+  const [user, userText] = [anchorOf2(mode.user, mode), anchorOf2(mode.userText, mode)];
   if (user !== userText || user === void 0) {
     if (user !== void 0) next.user = next[user];
     if (userText !== void 0) next.userText = next[userText];
@@ -48735,7 +49306,7 @@ var shellTokens = ({ light, dark }, surfaces = { light, dark }) => ({
   "--dsw-alias-label-tertiary": { light: rgba(light.text, 0.6), dark: rgba(dark.text, 0.6) }
 });
 var customThemes = {};
-var registry2 = createSource(0);
+var registry = createSource(0);
 var isPoint = (point) => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite);
 function registerShape(id, shape) {
   if (typeof id !== "string" || !/^[a-z][\w-]{0,31}$/.test(id)) throw new Error("Shape ids are lowercase words");
@@ -48757,7 +49328,7 @@ function registerShape(id, shape) {
     markupCache.clear();
     maskCache.clear();
     bumpShapeRevision();
-    registry2.set((value) => value + 1);
+    registry.set((value) => value + 1);
   };
   refresh();
   return () => {
@@ -48773,11 +49344,11 @@ function registerTheme(id, theme) {
   }
   const previous = customThemes[id];
   customThemes[id] = { label: String(theme.label ?? id), light: theme.light, dark: theme.dark, css: typeof theme.css === "string" ? theme.css : "" };
-  registry2.set((value) => value + 1);
+  registry.set((value) => value + 1);
   return () => {
     if (previous) customThemes[id] = previous;
     else delete customThemes[id];
-    registry2.set((value) => value + 1);
+    registry.set((value) => value + 1);
   };
 }
 var allThemes = () => ({ ...THEMES, ...customThemes });
@@ -53550,13 +54121,18 @@ var DSH_CONVERSATION_CSS = `
 [data-trigger-menu] [role=option]>span{text-align:left}
 [data-conversation-scroll]{--bt-composer-h:var(--dsh-composer-height,152px);--bt-composer-inset:var(--dsh-composer-height,152px)}
 [class*="_scroll"]>[class*="_column"]::before{content:var(--bt-first-sep,none);display:block;flex:none;height:28px;margin:17px 0 12px;font-size:12px;line-height:28px;text-align:center;color:var(--bt-ink-2);white-space:nowrap}
+/* Keep step-process bodies visible because DSH's useSearchableHidden applies
+   hidden="until-found" (UA content-visibility: hidden), which would hide inline
+   DS Bot cards and replies. content-visibility is non-inherited, so individual
+   .bt-bubble/.bt-ububble rows still keep content-visibility: auto in styles.js
+   while avoiding issue 3625 blank unpainted message bodies inside process groups. */
 [data-step-process]>div:first-child{display:none!important}
 [data-step-process]>[data-step-process-body]{display:block!important;content-visibility:visible!important;max-height:none!important;overflow:visible!important;mask-image:none!important;scrollbar-gutter:auto!important}
-[data-step-process]:has(.bt-secret)>div:first-child{display:none!important}
-[data-step-process]:has(.bt-secret)>[data-step-process-body]{display:block!important;content-visibility:visible!important;max-height:none!important;overflow:visible!important;mask-image:none!important;scrollbar-gutter:auto!important}
 :is([data-step-process],[data-turn-process-hidden])[hidden]{content-visibility:visible!important}
-[class*="_flowItem"]:has(> [data-slot="conversation.chat.node"]:empty, > [data-slot="conversation.chat.node"][data-bt-emptied]){display:none!important}
-[data-step-process]:has(> [data-step-process-body] [data-slot="conversation.chat.node"][data-bt-emptied]):not(:has(> [data-step-process-body] [data-slot="conversation.chat.node"]:not([data-bt-emptied]))){display:none!important}
+/* adapter-dsh.js mirrors CellEmpty's data-bt-emptied onto _flowItem and
+   [data-step-process] so hiding empty tool groups avoids descendant :has(). */
+[class*="_flowItem"][data-bt-emptied],[class*="_flowItem"]:has(> [data-slot="conversation.chat.node"]:empty){display:none!important}
+[data-step-process][data-bt-emptied]{display:none!important}
 [class*="_header"]:has(.bt-head){border-bottom-color:transparent!important;box-shadow:none!important}
 header[class*="_header"]:has(.bt-head){position:absolute!important;top:0;left:0;right:0;z-index:8;display:flex!important;padding:10px 0 0!important;background:transparent!important;pointer-events:none;justify-content:center}
 header[class*="_header"]:has(.bt-head)::before{content:"";position:absolute;inset:0 0 auto;height:calc(74px + env(safe-area-inset-top,0px));background:linear-gradient(to bottom,var(--bt-main) 0%,var(--bt-main) calc(28px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 78%,transparent) calc(52px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 0%,transparent) 100%);pointer-events:none;z-index:-1}
@@ -53674,6 +54250,7 @@ function dshThemeCss(theme) {
 // src/client/chat-room.js
 var hostCollapsedReader = null;
 var hostNodeSync = null;
+var hostSlotEmptiedSync = null;
 function registerHostCollapsed(reader) {
   hostCollapsedReader = typeof reader === "function" ? reader : null;
   return () => {
@@ -53686,14 +54263,23 @@ function hasHostCollapsedReader() {
 function dshCollapsed() {
   return hostCollapsedReader ? hostCollapsedReader() : null;
 }
-function registerHostNodeSync(sync2) {
-  hostNodeSync = typeof sync2 === "function" ? sync2 : null;
+function registerHostNodeSync(sync) {
+  hostNodeSync = typeof sync === "function" ? sync : null;
   return () => {
-    if (hostNodeSync === sync2) hostNodeSync = null;
+    if (hostNodeSync === sync) hostNodeSync = null;
   };
 }
 function syncHostAncestors(node) {
   if (hostNodeSync && node) hostNodeSync(node);
+}
+function registerHostSlotSync(sync) {
+  hostSlotEmptiedSync = typeof sync === "function" ? sync : null;
+  return () => {
+    if (hostSlotEmptiedSync === sync) hostSlotEmptiedSync = null;
+  };
+}
+function syncHostSlotEmptied(slot, emptied2) {
+  if (hostSlotEmptiedSync && slot) hostSlotEmptiedSync(slot, emptied2);
 }
 var room = { rule: null };
 var roomRule = () => {
@@ -53952,25 +54538,36 @@ var FLAG_RULES = [
 ];
 var ALL_SOURCE_SELECTOR = [
   ...FLAG_RULES.flatMap(([, sels]) => sels),
-  ...MIRROR_ATTRS.map(([from]) => `[${from}]`)
+  ...MIRROR_ATTRS.map(([from]) => `[${from}]`),
+  "[data-chat-following-tail]"
 ].join(",");
-var TAIL_NODE_SELECTOR = '[data-chat-following-tail],[class*="_toBottomSlot"],[class*="_toBottomSlot"] > button';
-var TAIL_DESCENDANT_SELECTOR = '[data-chat-following-tail],[class*="_toBottomSlot"] > button';
+var FLOW_SOURCE_SELECTOR = [
+  "[data-chat-flow]",
+  "[data-chat-running]",
+  "[data-chat-flow-key]",
+  "[data-chat-flow-kind]",
+  "[data-chat-group-key]",
+  "[data-slot]"
+].join(",");
+var CHAT_NODE_SLOT_SELECTOR = '[data-slot="conversation.chat.node"]';
 var isElement = (node) => node != null && node.nodeType === 1;
+var classOf = (el) => typeof el.className === "string" ? el.className : "";
+var isCenterClass = (cls) => cls.includes("_centerCol") || cls.includes("dshDesktopConversationSurface");
+var isColumnClass = (cls) => cls.includes("_column") || cls.includes("_scrollBody");
+var isToBottomSlotClass = (cls) => cls.includes("_toBottomSlot");
+var isFlowItemClass = (cls) => cls.includes("_flowItem");
 function setAttrIfChanged(el, name, value) {
-  if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  if (el.getAttribute(name) === value) return false;
+  el.setAttribute(name, value);
+  return true;
 }
 function removeAttrIfPresent(el, name) {
-  if (el.hasAttribute(name)) el.removeAttribute(name);
+  if (!el.hasAttribute(name)) return false;
+  el.removeAttribute(name);
+  return true;
 }
-function syncTailState(scroller) {
-  if (!isElement(scroller)) return;
-  if (!scroller.hasAttribute("data-conversation-scroll")) {
-    removeAttrIfPresent(scroller, "data-bt-following-tail");
-    return;
-  }
-  const following = scroller.querySelector("[data-chat-following-tail]") !== null ? "true" : scroller.querySelector('[class*="_toBottomSlot"] > button') !== null ? "false" : "true";
-  setAttrIfChanged(scroller, "data-bt-following-tail", following);
+function setBoolFlag(el, name, matched) {
+  return matched ? setAttrIfChanged(el, name, "") : removeAttrIfPresent(el, name);
 }
 function syncFlag(el, attr, selectors) {
   let matched = false;
@@ -53980,34 +54577,7 @@ function syncFlag(el, attr, selectors) {
       break;
     }
   }
-  if (matched) setAttrIfChanged(el, attr, "");
-  else removeAttrIfPresent(el, attr);
-}
-function stampOne(el) {
-  if (!isElement(el)) return;
-  for (const [attr, selectors] of FLAG_RULES) syncFlag(el, attr, selectors);
-  for (const [from, to] of MIRROR_ATTRS) {
-    if (el.hasAttribute(from)) setAttrIfChanged(el, to, el.getAttribute(from) ?? "");
-    else removeAttrIfPresent(el, to);
-  }
-  syncTailState(el);
-}
-function syncDshAncestors(node) {
-  for (let cur = isElement(node) ? node : node?.parentElement; isElement(cur); cur = cur.parentElement) {
-    stampOne(cur);
-  }
-}
-function syncDshNode(root) {
-  if (!root) return;
-  if (isElement(root)) stampOne(root);
-  if (typeof root.querySelectorAll !== "function") return;
-  const matched = root.querySelectorAll(ALL_SOURCE_SELECTOR);
-  for (const el of matched) stampOne(el);
-}
-function touchesTailNode(node) {
-  if (!isElement(node)) return false;
-  if (node.matches?.(TAIL_NODE_SELECTOR)) return true;
-  return Boolean(node.querySelector?.(TAIL_DESCENDANT_SELECTOR));
+  return setBoolFlag(el, attr, matched);
 }
 var DIRECT_FLAG_ATTRS = /* @__PURE__ */ new Map([
   ["data-conversation-scroll", "data-bt-scroll"],
@@ -54018,14 +54588,310 @@ var DIRECT_FLAG_ATTRS = /* @__PURE__ */ new Map([
 ]);
 var COMPOSER_INPUT_SELS = FLAG_RULES.find(([attr]) => attr === "data-bt-composer-input")[1];
 var TO_BOTTOM_SELS = FLAG_RULES.find(([attr]) => attr === "data-bt-to-bottom")[1];
+function syncStepProcessEmpty(group, knownHasEmptied = false) {
+  if (!isElement(group) || !group.hasAttribute("data-step-process")) return;
+  if (!knownHasEmptied && group.querySelector('[data-step-process-body] [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+    removeAttrIfPresent(group, "data-bt-emptied");
+    return;
+  }
+  const hasNonEmptied = group.querySelector('[data-step-process-body] [data-slot="conversation.chat.node"]:not([data-bt-emptied])') !== null;
+  setBoolFlag(group, "data-bt-emptied", !hasNonEmptied);
+}
+function syncSlotEmptied(slot, isEmptied) {
+  if (!isElement(slot) || slot.getAttribute("data-slot") !== "conversation.chat.node") return;
+  const item = slot.parentElement;
+  if (isElement(item) && isFlowItemClass(classOf(item))) {
+    setBoolFlag(item, "data-bt-emptied", isEmptied);
+  }
+  const group = slot.closest?.("[data-step-process]");
+  if (!group) return;
+  if (!isEmptied) {
+    removeAttrIfPresent(group, "data-bt-emptied");
+    return;
+  }
+  syncStepProcessEmpty(group, true);
+}
+function createTailTracker() {
+  const refsByScroller = /* @__PURE__ */ new WeakMap();
+  const trackedScrollers = /* @__PURE__ */ new Set();
+  const toBottomSlots = /* @__PURE__ */ new WeakSet();
+  const ensureRefs = (scroller) => {
+    let refs = refsByScroller.get(scroller);
+    if (!refs) {
+      refs = { following: /* @__PURE__ */ new Set(), toBottom: /* @__PURE__ */ new Set(), seeded: false };
+      refsByScroller.set(scroller, refs);
+    }
+    return refs;
+  };
+  const updateTrackedMembership = (scroller, refs) => {
+    if (refs.following.size > 0 || refs.toBottom.size > 0) trackedScrollers.add(scroller);
+    else trackedScrollers.delete(scroller);
+  };
+  const seedScroller = (scroller) => {
+    if (!isElement(scroller)) return null;
+    const refs = ensureRefs(scroller);
+    refs.following.clear();
+    refs.toBottom.clear();
+    if (scroller.hasAttribute("data-chat-following-tail")) refs.following.add(scroller);
+    for (const el of scroller.querySelectorAll?.("[data-chat-following-tail]") ?? []) {
+      refs.following.add(el);
+    }
+    for (const btn of scroller.querySelectorAll?.('[class*="_toBottomSlot"] > button') ?? []) {
+      refs.toBottom.add(btn);
+      if (btn.parentElement) toBottomSlots.add(btn.parentElement);
+    }
+    refs.seeded = true;
+    updateTrackedMembership(scroller, refs);
+    return refs;
+  };
+  const recordFollowing = (el, present) => {
+    const scroller = el.closest?.("[data-conversation-scroll]");
+    if (!scroller) return null;
+    const refs = ensureRefs(scroller);
+    if (present) refs.following.add(el);
+    else refs.following.delete(el);
+    updateTrackedMembership(scroller, refs);
+    return scroller;
+  };
+  const recordToBottomButton = (btn, present, explicitScroller) => {
+    const scroller = explicitScroller ?? btn.closest?.("[data-conversation-scroll]");
+    if (btn.parentElement && present) toBottomSlots.add(btn.parentElement);
+    if (!scroller) return null;
+    const refs = ensureRefs(scroller);
+    if (present) refs.toBottom.add(btn);
+    else refs.toBottom.delete(btn);
+    updateTrackedMembership(scroller, refs);
+    return scroller;
+  };
+  const forgetScroller = (scroller) => {
+    refsByScroller.delete(scroller);
+    trackedScrollers.delete(scroller);
+  };
+  const pruneDetached = (dirtyScrollers) => {
+    for (const scroller of trackedScrollers) {
+      if (!scroller.isConnected || !scroller.hasAttribute("data-conversation-scroll")) {
+        trackedScrollers.delete(scroller);
+        if (scroller.isConnected) dirtyScrollers.add(scroller);
+        else refsByScroller.delete(scroller);
+        continue;
+      }
+      const refs = refsByScroller.get(scroller);
+      if (!refs) {
+        trackedScrollers.delete(scroller);
+        continue;
+      }
+      let changed = false;
+      for (const el of refs.following) {
+        if (!el.isConnected || !el.hasAttribute("data-chat-following-tail") || !scroller.contains(el)) {
+          refs.following.delete(el);
+          changed = true;
+        }
+      }
+      for (const btn of refs.toBottom) {
+        const parent2 = btn.parentElement;
+        if (!btn.isConnected || !parent2 || !isToBottomSlotClass(classOf(parent2)) || !scroller.contains(btn)) {
+          refs.toBottom.delete(btn);
+          changed = true;
+        }
+      }
+      updateTrackedMembership(scroller, refs);
+      if (changed) dirtyScrollers.add(scroller);
+    }
+  };
+  const applyTailState = (scroller) => {
+    if (!isElement(scroller)) return;
+    if (!scroller.hasAttribute("data-conversation-scroll")) {
+      removeAttrIfPresent(scroller, "data-bt-following-tail");
+      forgetScroller(scroller);
+      return;
+    }
+    let refs = refsByScroller.get(scroller);
+    if (!refs || !refs.seeded) refs = seedScroller(scroller);
+    let hasFollowing = false;
+    for (const el of refs.following) {
+      if (el.isConnected && el.hasAttribute("data-chat-following-tail") && scroller.contains(el)) {
+        hasFollowing = true;
+        break;
+      }
+      refs.following.delete(el);
+    }
+    let hasToBottom = false;
+    if (!hasFollowing) {
+      for (const btn of refs.toBottom) {
+        const parent2 = btn.parentElement;
+        if (btn.isConnected && parent2 && isToBottomSlotClass(classOf(parent2)) && scroller.contains(btn)) {
+          hasToBottom = true;
+          break;
+        }
+        refs.toBottom.delete(btn);
+      }
+    }
+    updateTrackedMembership(scroller, refs);
+    setAttrIfChanged(scroller, "data-bt-following-tail", hasFollowing ? "true" : hasToBottom ? "false" : "true");
+  };
+  return {
+    toBottomSlots,
+    seedScroller,
+    ensureRefs,
+    recordFollowing,
+    recordToBottomButton,
+    forgetScroller,
+    pruneDetached,
+    applyTailState
+  };
+}
+var defaultTracker = createTailTracker();
+function stampOneFast(el, tracker, dirtyScrollers, dirtyGroups, deferTail) {
+  if (!isElement(el)) return false;
+  const cls = classOf(el);
+  const centerChanged = isCenterClass(cls) || el.hasAttribute("data-bt-center") ? syncFlag(el, "data-bt-center", CENTER_SELECTORS) : false;
+  const hasScroll = el.hasAttribute("data-conversation-scroll");
+  setBoolFlag(el, "data-bt-scroll", hasScroll);
+  if (isColumnClass(cls) || el.hasAttribute("data-bt-column")) {
+    syncFlag(el, "data-bt-column", COLUMN_SELECTORS);
+  }
+  if (el.tagName === "BUTTON") {
+    const parent2 = el.parentElement;
+    if (parent2 && isToBottomSlotClass(classOf(parent2))) {
+      setAttrIfChanged(el, "data-bt-to-bottom", "");
+      const scroller = tracker?.recordToBottomButton(el, true);
+      if (scroller && dirtyScrollers) dirtyScrollers.add(scroller);
+    } else if (el.hasAttribute("data-bt-to-bottom")) {
+      removeAttrIfPresent(el, "data-bt-to-bottom");
+      const scroller = tracker?.recordToBottomButton(el, false);
+      if (scroller && dirtyScrollers) dirtyScrollers.add(scroller);
+    }
+  } else if (el.hasAttribute("data-bt-to-bottom")) {
+    removeAttrIfPresent(el, "data-bt-to-bottom");
+  }
+  setBoolFlag(el, "data-bt-flow", el.hasAttribute("data-chat-flow"));
+  setBoolFlag(el, "data-bt-running", el.hasAttribute("data-chat-running"));
+  setBoolFlag(el, "data-bt-composer", el.hasAttribute("data-composer-card"));
+  const isCandidateInput = el.hasAttribute("data-composer-input") || el.getAttribute("role") === "textbox" && el.getAttribute("contenteditable") === "true";
+  if (isCandidateInput) {
+    setBoolFlag(el, "data-bt-composer-input", el.hasAttribute("data-composer-input") || Boolean(el.closest?.("[data-composer-card]")));
+  } else if (el.hasAttribute("data-bt-composer-input")) {
+    removeAttrIfPresent(el, "data-bt-composer-input");
+  }
+  setBoolFlag(el, "data-bt-composing", el.hasAttribute("data-composer-composing"));
+  for (const [from, to] of MIRROR_ATTRS) {
+    if (el.hasAttribute(from)) setAttrIfChanged(el, to, el.getAttribute(from) ?? "");
+    else removeAttrIfPresent(el, to);
+  }
+  if (el.hasAttribute("data-chat-following-tail") && tracker) {
+    const scroller = tracker.recordFollowing(el, true);
+    if (scroller && dirtyScrollers) dirtyScrollers.add(scroller);
+  }
+  if (el.getAttribute("data-slot") === "conversation.chat.node") {
+    const isEmptied = el.hasAttribute("data-bt-emptied");
+    const item = el.parentElement;
+    if (isElement(item) && isFlowItemClass(classOf(item))) {
+      setBoolFlag(item, "data-bt-emptied", isEmptied);
+    }
+    const group = el.closest?.("[data-step-process]");
+    if (group && dirtyGroups && (isEmptied || group.hasAttribute("data-bt-emptied"))) {
+      dirtyGroups.add(group);
+    }
+  } else if (isFlowItemClass(cls) && el.hasAttribute("data-bt-emptied")) {
+    if (el.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+      removeAttrIfPresent(el, "data-bt-emptied");
+    }
+  }
+  if (hasScroll) {
+    if (deferTail && dirtyScrollers) dirtyScrollers.add(el);
+    else tracker.applyTailState(el);
+  } else if (el.hasAttribute("data-bt-following-tail")) {
+    removeAttrIfPresent(el, "data-bt-following-tail");
+    tracker.forgetScroller(el);
+  }
+  return centerChanged;
+}
+function stampFlowNodeFast(el, dirtyGroups) {
+  if (!isElement(el)) return;
+  setBoolFlag(el, "data-bt-flow", el.hasAttribute("data-chat-flow"));
+  setBoolFlag(el, "data-bt-running", el.hasAttribute("data-chat-running"));
+  for (const [from, to] of MIRROR_ATTRS) {
+    if (el.hasAttribute(from)) setAttrIfChanged(el, to, el.getAttribute(from) ?? "");
+    else removeAttrIfPresent(el, to);
+  }
+  if (el.getAttribute("data-slot") === "conversation.chat.node") {
+    const isEmptied = el.hasAttribute("data-bt-emptied");
+    const item = el.parentElement;
+    if (isElement(item) && isFlowItemClass(classOf(item))) {
+      setBoolFlag(item, "data-bt-emptied", isEmptied);
+    }
+    const group = el.closest?.("[data-step-process]");
+    if (group && dirtyGroups && (isEmptied || group.hasAttribute("data-bt-emptied"))) dirtyGroups.add(group);
+  } else if (isFlowItemClass(classOf(el)) && el.hasAttribute("data-bt-emptied")) {
+    if (el.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+      removeAttrIfPresent(el, "data-bt-emptied");
+    }
+  }
+}
+function syncDshAncestors(node) {
+  for (let cur = isElement(node) ? node : node?.parentElement; isElement(cur); cur = cur.parentElement) {
+    stampOneFast(cur, defaultTracker, null, null, false);
+  }
+}
+function syncDshNodeWithTracker(root, tracker, dirtyScrollers, dirtyGroups, { inFlow = false, deferTail = false } = {}) {
+  let centerChanged = false;
+  if (!root) return centerChanged;
+  if (inFlow) {
+    if (isElement(root)) stampFlowNodeFast(root, dirtyGroups);
+    if (root.firstElementChild !== null && typeof root.querySelectorAll === "function") {
+      for (const el of root.querySelectorAll(FLOW_SOURCE_SELECTOR)) stampFlowNodeFast(el, dirtyGroups);
+    }
+    return false;
+  }
+  const scrollers = deferTail && dirtyScrollers ? dirtyScrollers : /* @__PURE__ */ new Set();
+  const resetScrollerRefs = (el) => {
+    if (!el.hasAttribute("data-conversation-scroll")) return;
+    const refs = tracker.ensureRefs(el);
+    refs.following.clear();
+    refs.toBottom.clear();
+    refs.seeded = true;
+  };
+  if (isElement(root)) {
+    resetScrollerRefs(root);
+    if (stampOneFast(root, tracker, scrollers, dirtyGroups, true)) centerChanged = true;
+    if (root.hasAttribute("data-bt-center")) centerChanged = true;
+  }
+  if (root.firstElementChild !== null && typeof root.querySelectorAll === "function") {
+    const matched = root.querySelectorAll(ALL_SOURCE_SELECTOR);
+    for (const el of matched) {
+      resetScrollerRefs(el);
+      if (stampOneFast(el, tracker, scrollers, dirtyGroups, true)) centerChanged = true;
+      if (el.hasAttribute("data-bt-center")) centerChanged = true;
+    }
+  }
+  if (!deferTail) {
+    for (const scroller of scrollers) tracker.applyTailState(scroller);
+  }
+  return centerChanged;
+}
+function syncDshNode(root) {
+  const dirtyGroups = /* @__PURE__ */ new Set();
+  syncDshNodeWithTracker(root, defaultTracker, null, dirtyGroups, { deferTail: false });
+  for (const group of dirtyGroups) syncStepProcessEmpty(group);
+}
 function installDshAdapter(doc = document, subscribeCovered) {
   if (!doc) return () => {
   };
   const root = doc.body ?? doc.documentElement;
   if (!root) return () => {
   };
-  syncDshNode(root);
-  const unregisterSync = registerHostNodeSync(syncDshAncestors);
+  const tracker = createTailTracker();
+  {
+    const dirtyGroups = /* @__PURE__ */ new Set();
+    syncDshNodeWithTracker(root, tracker, null, dirtyGroups, { deferTail: false });
+    for (const group of dirtyGroups) syncStepProcessEmpty(group);
+  }
+  const unregisterSync = registerHostNodeSync((node) => {
+    for (let cur = isElement(node) ? node : node?.parentElement; isElement(cur); cur = cur.parentElement) {
+      stampOneFast(cur, tracker, null, null, false);
+    }
+  });
+  const unregisterSlotSync = registerHostSlotSync(syncSlotEmptied);
   let covered = false;
   const held = /* @__PURE__ */ new Map();
   const release2 = (column, ariaHidden) => {
@@ -54054,34 +54920,47 @@ function installDshAdapter(doc = document, subscribeCovered) {
   });
   const dispose = () => {
     unsubscribeCovered?.();
+    unregisterSlotSync();
     unregisterSync();
     for (const [column, ariaHidden] of held) release2(column, ariaHidden);
   };
   if (typeof MutationObserver !== "function") return dispose;
   const observer2 = new MutationObserver((records) => {
     const dirtyScrollers = /* @__PURE__ */ new Set();
+    const dirtyGroups = /* @__PURE__ */ new Set();
+    let centerChanged = false;
+    let hadRemoved = false;
     for (const record of records) {
       if (record.type === "attributes") {
         const target2 = record.target;
         if (!isElement(target2)) continue;
         const name = record.attributeName;
         if (name === "class") {
-          const cls = typeof target2.className === "string" ? target2.className : "";
-          syncFlag(target2, "data-bt-center", CENTER_SELECTORS);
-          syncFlag(target2, "data-bt-column", COLUMN_SELECTORS);
-          const isSlot = cls.includes("_toBottomSlot");
-          const hadSlotBtn = !isSlot && target2.querySelector?.(":scope > button[data-bt-to-bottom]") !== null;
-          if (isSlot || hadSlotBtn) {
-            for (const child of target2.children ?? []) {
-              if (child.tagName === "BUTTON") syncFlag(child, "data-bt-to-bottom", TO_BOTTOM_SELS);
-            }
+          const cls = classOf(target2);
+          if (isCenterClass(cls) || target2.hasAttribute("data-bt-center")) {
+            if (syncFlag(target2, "data-bt-center", CENTER_SELECTORS)) centerChanged = true;
+          }
+          if (isColumnClass(cls) || target2.hasAttribute("data-bt-column")) {
+            syncFlag(target2, "data-bt-column", COLUMN_SELECTORS);
+          }
+          const isSlot = isToBottomSlotClass(cls);
+          const wasSlot = !isSlot && tracker.toBottomSlots.has(target2);
+          if (isSlot || wasSlot) {
             const scroller = target2.closest?.("[data-conversation-scroll]");
+            if (isSlot) tracker.toBottomSlots.add(target2);
+            else tracker.toBottomSlots.delete(target2);
+            for (const child of target2.children ?? []) {
+              if (child.tagName === "BUTTON") {
+                syncFlag(child, "data-bt-to-bottom", TO_BOTTOM_SELS);
+                if (scroller) tracker.recordToBottomButton(child, isSlot, scroller);
+              }
+            }
             if (scroller) dirtyScrollers.add(scroller);
           }
           continue;
         }
         if (name === "data-chat-following-tail") {
-          const scroller = target2.closest?.("[data-conversation-scroll]");
+          const scroller = tracker.recordFollowing(target2, target2.hasAttribute("data-chat-following-tail"));
           if (scroller) dirtyScrollers.add(scroller);
           continue;
         }
@@ -54089,14 +54968,31 @@ function installDshAdapter(doc = document, subscribeCovered) {
         if (mirrored) {
           if (target2.hasAttribute(name)) setAttrIfChanged(target2, mirrored, target2.getAttribute(name) ?? "");
           else removeAttrIfPresent(target2, mirrored);
+          if (name === "data-slot") {
+            const item = target2.parentElement;
+            if (isElement(item) && isFlowItemClass(classOf(item)) && (target2.getAttribute("data-slot") === "conversation.chat.node" || item.hasAttribute("data-bt-emptied"))) {
+              const hasEmptied = item.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') !== null;
+              setBoolFlag(item, "data-bt-emptied", hasEmptied);
+            }
+            const group = target2.closest?.("[data-step-process]");
+            if (group && (target2.getAttribute("data-slot") === "conversation.chat.node" || group.hasAttribute("data-bt-emptied"))) {
+              dirtyGroups.add(group);
+            }
+          }
           continue;
         }
         const flag = DIRECT_FLAG_ATTRS.get(name);
         if (flag) {
-          if (target2.hasAttribute(name)) setAttrIfChanged(target2, flag, "");
-          else removeAttrIfPresent(target2, flag);
+          const present = target2.hasAttribute(name);
+          setBoolFlag(target2, flag, present);
           if (name === "data-conversation-scroll") {
-            syncTailState(target2);
+            if (present) {
+              tracker.seedScroller(target2);
+              dirtyScrollers.add(target2);
+            } else {
+              removeAttrIfPresent(target2, "data-bt-following-tail");
+              tracker.forgetScroller(target2);
+            }
             for (const col of target2.querySelectorAll?.('[class*="_column"], [class*="_scrollBody"], [data-bt-column]') ?? []) {
               syncFlag(col, "data-bt-column", COLUMN_SELECTORS);
             }
@@ -54109,30 +55005,58 @@ function installDshAdapter(doc = document, subscribeCovered) {
           continue;
         }
         if (name === "data-composer-input" || name === "role" || name === "contenteditable") {
-          syncFlag(target2, "data-bt-composer-input", COMPOSER_INPUT_SELS);
+          const isCandidate = target2.hasAttribute("data-composer-input") || target2.getAttribute("role") === "textbox" && target2.getAttribute("contenteditable") === "true";
+          if (isCandidate || target2.hasAttribute("data-bt-composer-input")) {
+            syncFlag(target2, "data-bt-composer-input", COMPOSER_INPUT_SELS);
+          }
         }
         continue;
       }
       if (record.type !== "childList") continue;
       const target = isElement(record.target) ? record.target : null;
+      const inFlow = target !== null && target.closest?.("[data-bt-flow]") !== null;
+      const parentGroup = target?.closest?.("[data-step-process]") ?? null;
       for (const added of record.addedNodes) {
         if (!isElement(added)) continue;
-        syncDshNode(added);
-        if (touchesTailNode(added)) {
-          const scroller = added.closest?.("[data-conversation-scroll]") ?? target?.closest?.("[data-conversation-scroll]");
-          if (scroller) dirtyScrollers.add(scroller);
+        const cls = classOf(added);
+        const staysInFlow = inFlow && !isCenterClass(cls) && !isColumnClass(cls) && !isToBottomSlotClass(cls) && !added.hasAttribute("data-conversation-scroll") && !added.hasAttribute("data-chat-following-tail") && !added.hasAttribute("data-composer-card") && !added.hasAttribute("data-composer-input") && !added.hasAttribute("data-composer-composing");
+        if (syncDshNodeWithTracker(added, tracker, dirtyScrollers, dirtyGroups, { inFlow: staysInFlow, deferTail: true })) {
+          centerChanged = true;
         }
       }
-      for (const removed of record.removedNodes) {
-        if (!isElement(removed)) continue;
-        if (touchesTailNode(removed)) {
-          const scroller = target?.closest?.("[data-conversation-scroll]");
-          if (scroller) dirtyScrollers.add(scroller);
+      if (record.removedNodes.length > 0) {
+        const targetIsFlowItem = target !== null && isFlowItemClass(classOf(target)) && target.hasAttribute("data-bt-emptied");
+        for (const removed of record.removedNodes) {
+          if (!isElement(removed)) continue;
+          hadRemoved = true;
+          const isChatNode = removed.getAttribute("data-slot") === "conversation.chat.node";
+          if (targetIsFlowItem && isChatNode) {
+            if (target.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+              removeAttrIfPresent(target, "data-bt-emptied");
+            }
+          }
+          if (parentGroup && (isChatNode || removed.firstElementChild !== null && removed.querySelector?.(CHAT_NODE_SLOT_SELECTOR) !== null)) {
+            dirtyGroups.add(parentGroup);
+          }
         }
       }
     }
-    for (const scroller of dirtyScrollers) syncTailState(scroller);
-    syncCover();
+    if (hadRemoved) {
+      tracker.pruneDetached(dirtyScrollers);
+      if (covered && !centerChanged) {
+        for (const col of held.keys()) {
+          if (!col.isConnected) {
+            centerChanged = true;
+            break;
+          }
+        }
+      }
+    }
+    for (const scroller of dirtyScrollers) tracker.applyTailState(scroller);
+    for (const group of dirtyGroups) {
+      if (group.isConnected) syncStepProcessEmpty(group);
+    }
+    if (centerChanged) syncCover();
   });
   observer2.observe(root, {
     childList: true,
@@ -55494,7 +56418,7 @@ function ChangesFilePath({ path: path2 }) {
     (0, import_react24.createElement)(MiddleEllipsis, { text: raw, kind: "path", minLength: 20, title: null })
   );
 }
-function ChangesCard({ changes, actions }) {
+function ChangesCard({ changes, actions, dataAttrs = null }) {
   if (changes === null || typeof changes !== "object") return null;
   const files = Array.isArray(changes.files) ? changes.files : [];
   if (files.length === 0) return null;
@@ -55507,6 +56431,7 @@ function ChangesCard({ changes, actions }) {
     DeepViewRow,
     {
       className: "bt-changes-row",
+      dataAttrs,
       headClassName: "bt-changes",
       headDataAttrs: { "data-bt-changes": "" },
       headTitle: t("Review these changes"),
@@ -55576,6 +56501,107 @@ var lineIcon2 = (paths) => function SideAppIcon() {
 var CanvasIcon = lineIcon2(["M4 6.5V5a1 1 0 0 1 1-1h1.5", "M13.5 4H15a1 1 0 0 1 1 1v1.5", "M16 13.5V15a1 1 0 0 1-1 1h-1.5", "M6.5 16H5a1 1 0 0 1-1-1v-1.5", "M7.5 12.5l2-2.5 1.5 1.5 1.5-2.5"]);
 var ReaderIcon = lineIcon2(["M10 6.2C8.6 5 6.6 4.6 4 4.8v9.4c2.6-.2 4.6.2 6 1.4", "M10 6.2c1.4-1.2 3.4-1.6 6-1.4v9.4c-2.6-.2-4.6.2-6 1.4z", "M10 6.2v9.4"]);
 
+// src/client/side-apps.js
+var SIDE_MIN_CHAT = 420;
+var SOURCE_SHOW_MAX = 512 * 1024;
+var normWidth = (w) => {
+  const min = Number.isFinite(w?.min) && w.min >= 240 ? Math.round(w.min) : 360;
+  const max = w?.max === null ? null : Number.isFinite(w?.max) && w.max >= min ? Math.round(w.max) : null;
+  const raw = Number.isFinite(w?.initial) ? Math.round(w.initial) : Math.max(min, 480);
+  return { min, initial: max === null ? Math.max(min, raw) : Math.max(min, Math.min(max, raw)), max };
+};
+var listeners = /* @__PURE__ */ new Set();
+var version = 0;
+var notify = () => {
+  version += 1;
+  _syncSideApps();
+  for (const fn2 of [...listeners]) fn2();
+};
+var subscribeSideApps = (fn2) => {
+  if (typeof fn2 !== "function") return () => {
+  };
+  listeners.add(fn2);
+  return () => {
+    listeners.delete(fn2);
+  };
+};
+var sideAppsVersion = () => version;
+function registerSideApp(spec) {
+  const id = typeof spec?.id === "string" ? spec.id.trim() : "";
+  if (!id) throw new Error("Side App id must be non-empty");
+  if (_sideAppRegistry.get(id)?.source === "builtin") throw new Error(`Cannot overwrite built-in Side App "${id}"`);
+  const entry = {
+    id,
+    order: Number.isFinite(spec.order) ? spec.order : 100,
+    width: normWidth(spec.width),
+    files: spec.files === true,
+    source: spec.source === "builtin" ? "builtin" : "plugin"
+  };
+  if (Array.isArray(spec.extensions)) entry.extensions = spec.extensions.map((e) => String(e).toLowerCase());
+  if (typeof spec.title === "string" && spec.title) entry.title = spec.title;
+  if (spec.icon !== void 0) entry.icon = spec.icon;
+  if (spec.label !== void 0) entry.label = spec.label;
+  if (typeof spec.render === "function") entry.render = spec.render;
+  if (typeof spec.onOpen === "function") entry.onOpen = spec.onOpen;
+  if (typeof spec.pluginId === "string" && spec.pluginId) entry.pluginId = spec.pluginId;
+  if (spec.teamOnly === true) entry.teamOnly = true;
+  _sideAppRegistry.set(id, entry);
+  notify();
+  let active2 = true;
+  return () => {
+    if (!active2) return;
+    active2 = false;
+    if (_sideAppRegistry.get(id) === entry) {
+      _sideAppRegistry.delete(id);
+      notify();
+    }
+  };
+}
+function attachSideAppView(id, bindings) {
+  const cur = _sideAppRegistry.get(id);
+  if (!cur || !bindings || typeof bindings !== "object") return void 0;
+  const next = { ...cur };
+  if (bindings.icon !== void 0) next.icon = bindings.icon;
+  if (bindings.label !== void 0) next.label = bindings.label;
+  if (typeof bindings.render === "function") next.render = bindings.render;
+  _sideAppRegistry.set(id, next);
+  notify();
+  return next;
+}
+var listSideApps = () => [..._sideAppRegistry.values()].sort((a, b2) => a.order - b2.order || a.id.localeCompare(b2.id));
+var isSideAppAvailable = (app, { hasSubjectDetails = true } = {}) => Boolean(app && (!app.teamOnly || hasSubjectDetails));
+var menuSideApps = (options) => listSideApps().filter((app) => (app.source === "plugin" || app.menu === true) && !app.files && typeof app.render === "function" && isSideAppAvailable(app, options));
+function fileAppForPath(filePath) {
+  const ext = /[^./\\](\.[^./\\]+)$/.exec(String(filePath ?? "").trim().toLowerCase())?.[1];
+  return ext ? listSideApps().find((app) => app.files && app.extensions?.includes(ext)) : void 0;
+}
+var defaultWidthOf = (view) => getSideApp(view)?.width.initial ?? 320;
+function widthRangeOf(view, room2) {
+  const { min, max } = (getSideApp(view) ?? _sideAppRegistry.get("details")).width;
+  const fits = room2 - SIDE_MIN_CHAT;
+  return [min, Math.max(min, max === null ? fits : Math.min(max, fits))];
+}
+var clampWidth = (width, [low, high]) => Math.round(Math.max(low, Math.min(width, high)));
+function descriptorFromResult(text) {
+  const first = String(text ?? "").split("\n", 1)[0];
+  if (!first.startsWith("{")) return void 0;
+  try {
+    return parseDescriptor(JSON.parse(first));
+  } catch {
+    return void 0;
+  }
+}
+function tabLabels(tabs) {
+  const name = (path2) => path2.split("/").pop();
+  const counts2 = /* @__PURE__ */ new Map();
+  for (const tab of tabs) counts2.set(name(tab.displayPath), (counts2.get(name(tab.displayPath)) ?? 0) + 1);
+  return new Map(tabs.map((tab) => {
+    const parts = tab.displayPath.split("/");
+    const own = parts.pop();
+    return [tab.key, counts2.get(own) > 1 && parts.length > 0 ? `${parts.at(-1)}/${own}` : own];
+  }));
+}
+
 // src/client/side-app-card.js
 var import_react26 = require("react");
 init_text();
@@ -55616,20 +56642,110 @@ var emptied = (slot, gone) => {
   }
   return marks2 > 0;
 };
+var hasSlotEmptied = (slot) => typeof slot.hasAttribute === "function" ? slot.hasAttribute("data-bt-emptied") : "btEmptied" in slot.dataset;
+function applySlotEmptied(slot, gone) {
+  const next = emptied(slot, gone);
+  const had = hasSlotEmptied(slot);
+  if (next) {
+    if (!had) slot.dataset.btEmptied = "";
+  } else if (had) {
+    delete slot.dataset.btEmptied;
+  }
+  if (next !== had) syncHostSlotEmptied(slot, next);
+}
+var observersByDoc = /* @__PURE__ */ new WeakMap();
+function retainSlotObserver(slot) {
+  if (typeof MutationObserver !== "function") return () => {
+  };
+  const owner = slot.ownerDocument || slot;
+  if (!owner) return () => {
+  };
+  let state = observersByDoc.get(owner);
+  if (!state) {
+    const counts2 = /* @__PURE__ */ new WeakMap();
+    const observed = /* @__PURE__ */ new WeakSet();
+    const refBySlot = /* @__PURE__ */ new WeakMap();
+    const activeRefs = /* @__PURE__ */ new Set();
+    const observer2 = new MutationObserver((records) => {
+      if (records != null && typeof records[Symbol.iterator] === "function") {
+        const dirty = /* @__PURE__ */ new Set();
+        for (const record of records) {
+          const target = record?.target;
+          if (target && (counts2.get(target) ?? 0) > 0) dirty.add(target);
+        }
+        for (const node of dirty) applySlotEmptied(node);
+        return;
+      }
+      for (const entry of activeRefs) {
+        const target = typeof entry?.deref === "function" ? entry.deref() : entry;
+        if (!target) {
+          activeRefs.delete(entry);
+        } else if ((counts2.get(target) ?? 0) > 0) {
+          applySlotEmptied(target);
+        }
+      }
+    });
+    state = { observer: observer2, counts: counts2, observed, refBySlot, activeRefs, activeCount: 0 };
+    observersByDoc.set(owner, state);
+  }
+  const prev = state.counts.get(slot) ?? 0;
+  state.counts.set(slot, prev + 1);
+  if (prev === 0) {
+    state.activeCount += 1;
+    if (typeof WeakRef === "function") {
+      const ref = new WeakRef(slot);
+      state.refBySlot.set(slot, ref);
+      state.activeRefs.add(ref);
+    } else {
+      state.activeRefs.add(slot);
+    }
+  }
+  if (!state.observed.has(slot)) {
+    state.observed.add(slot);
+    state.observer.observe(slot, { childList: true });
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const current2 = state.counts.get(slot) ?? 0;
+    if (current2 <= 1) {
+      if (current2 === 1) {
+        state.counts.delete(slot);
+        state.activeCount -= 1;
+        const ref = state.refBySlot.get(slot);
+        if (ref) {
+          state.activeRefs.delete(ref);
+          state.refBySlot.delete(slot);
+        } else {
+          state.activeRefs.delete(slot);
+        }
+      }
+    } else {
+      state.counts.set(slot, current2 - 1);
+    }
+    if (state.activeCount <= 0) {
+      state.observer.disconnect();
+      if (observersByDoc.get(owner) === state) observersByDoc.delete(owner);
+    }
+  };
+}
 function CellEmpty({ className }) {
   const ref = (0, import_react27.useRef)(null);
   (0, import_react27.useLayoutEffect)(() => {
     const marker = ref.current;
-    syncHostAncestors(marker);
-    const slot = marker?.closest("[data-bt-slot]");
+    if (!marker) return void 0;
+    let slot = marker.parentElement?.hasAttribute?.("data-bt-slot") ? marker.parentElement : null;
+    if (!slot) {
+      syncHostAncestors(marker);
+      slot = marker.closest("[data-bt-slot]");
+    }
     if (!slot) return void 0;
-    const sync2 = (gone) => emptied(slot, gone) ? slot.dataset.btEmptied = "" : delete slot.dataset.btEmptied;
-    sync2();
-    const observer2 = typeof MutationObserver === "function" ? new MutationObserver(() => sync2()) : null;
-    observer2?.observe(slot, { childList: true });
+    applySlotEmptied(slot);
+    const release2 = retainSlotObserver(slot);
     return () => {
-      observer2?.disconnect();
-      sync2(marker);
+      release2();
+      applySlotEmptied(slot, marker);
     };
   }, []);
   return (0, import_react27.createElement)("span", { ref, className, hidden: true, "data-bt-empty": true });
@@ -56300,32 +57416,11 @@ function AnsweredCell({ node }) {
   })));
 }
 
-// src/shared/view-in-place.js
-var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
-var isPlacedKey = (key) => key.startsWith("@");
-var savedCallKey = ({ turn, step, callId }) => Number.isInteger(turn) && Number.isInteger(step) ? `${callId}@${turn}.${step}` : callId;
-var placeOf = (value) => Number.isInteger(value) ? value : 0;
-var ownOf = (saved, key) => saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
-var KNOWN_BY = ["step", "callTime", "revision"];
-var markOf = (call2) => ({
-  callId: call2.callId,
-  base: placeOf(call2.baseRevision),
-  ...Object.fromEntries(KNOWN_BY.filter((key) => Number.isFinite(call2[key])).map((key) => [key, call2[key]]))
-});
-var isCall = (mark2, call2) => {
-  if (mark2.callId !== call2.callId) return false;
-  const known = KNOWN_BY.find((key) => Number.isFinite(mark2[key]) && Number.isFinite(call2[key]));
-  return known === void 0 ? mark2.base === placeOf(call2.baseRevision) : mark2[known] === call2[known];
-};
-var drewIt = (mark2, call2) => isCall(mark2, call2) && (KNOWN_BY.some((key) => Number.isFinite(call2[key])) || !Number.isInteger(mark2.revision));
-var viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`;
+// src/shared/view-result.js
 function viewRevisionOf(text) {
   const found = /, revision: (\d+)\)\s*$/.exec(typeof text === "string" ? text : "");
   return found === null ? void 0 : Number(found[1]);
 }
-var staleViewNote = (viewId, revision, baseRevision) => `View "${viewId}" is at revision ${revision}, not ${baseRevision}.`;
-var unknownViewNote = (viewId, baseRevision) => `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`;
-var isViewRefusal = (text) => typeof text === "string" && (/^View "[^]*" is at revision \d+, not \S+\.$/.test(text) || /^Unknown view_id "[^]*" for base_revision \S+\.$/.test(text));
 var isViewShownResult = (text) => typeof text === "string" && /^The view is on screen(?:\.|;|$)/.test(text.trim());
 function isRefusedViewResult(text, isError = false) {
   if (isError === true) return true;
@@ -56333,66 +57428,6 @@ function isRefusedViewResult(text, isError = false) {
   const trimmed2 = text.trim();
   if (trimmed2 === "") return false;
   return !isViewShownResult(trimmed2);
-}
-function savedViewQuery(call2) {
-  if (call2 === null || call2 === void 0 || call2.refused) return null;
-  const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
-  const hasPlaced = id !== "" && Number.isInteger(call2.turn);
-  const hasBase = call2.baseRevision !== void 0;
-  if (!hasPlaced && !hasBase) return null;
-  const keys = [];
-  const prefixes = [];
-  if (hasPlaced) keys.push(placedViewKey(call2.turn, id));
-  if (hasBase && call2.done !== false && typeof call2.callId === "string" && call2.callId !== "") {
-    if (Number.isInteger(call2.turn) && !Number.isInteger(call2.step)) {
-      prefixes.push(`${call2.callId}@${call2.turn}.`);
-    } else {
-      keys.push(savedCallKey(call2));
-    }
-    if (!keys.includes(call2.callId)) keys.push(call2.callId);
-  }
-  return keys.length > 0 || prefixes.length > 0 ? { keys, prefixes } : null;
-}
-var savedCallView = (call2, content) => ({ ...content, viewId: call2.viewId, ...markOf(call2) });
-function savedCall(saved, call2, viewId) {
-  const { turn, step, callId } = call2;
-  if (call2.baseRevision === void 0) return void 0;
-  const isOwn = (entry) => entry.viewId === viewId && entry.base === placeOf(call2.baseRevision) && isCall(entry, call2);
-  const keys = Number.isInteger(turn) && !Number.isInteger(step) ? Object.keys(saved).filter((item) => item.startsWith(`${callId}@${turn}.`)).reverse() : [savedCallKey(call2)];
-  const own = [...keys, callId].map((key) => ownOf(saved, key)).find((entry) => entry?.viewId !== void 0 && isOwn(entry));
-  if (own !== void 0) return own;
-  const bare3 = ownOf(saved, callId);
-  return bare3?.viewId === void 0 ? bare3 : void 0;
-}
-function savedView(saved, call2) {
-  if (call2.refused) return null;
-  if (saved === void 0 || saved === null || typeof saved !== "object") return void 0;
-  const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
-  const placed = id !== "" && Number.isInteger(call2.turn) ? ownOf(saved, placedViewKey(call2.turn, id)) : void 0;
-  if (placed === void 0) return savedCall(saved, call2, id);
-  if (drewIt(placed, call2)) return placed.view === void 0 ? void 0 : placed;
-  return placed.apart?.some((mark2) => isCall(mark2, call2)) ? savedCall(saved, call2, id) : null;
-}
-function placeView(saved, { turn, viewId, title, view, hidden = false, ...call2 }) {
-  const key = placedViewKey(turn, viewId);
-  const placed = ownOf(saved, key);
-  const drawn = isDrawn(placed) && (hidden || placed.hidden !== true);
-  const complete = !drawn && call2.baseRevision === void 0;
-  const kept = drawn ? placed : placed?.apart === void 0 ? {} : { apart: placed.apart };
-  return { ...saved, [key]: { ...kept, ...drawn ? {} : { ...markOf(call2), ...hidden ? { hidden: true } : {} }, ...complete ? {} : { title, view, interactive: false } } };
-}
-var isDrawn = (placed) => placed?.callId !== void 0;
-function keepViewApart(saved, { turn, viewId, ...call2 }) {
-  const key = placedViewKey(turn, viewId);
-  const placed = ownOf(saved, key);
-  return { ...saved, [key]: { ...placed, apart: [...placed?.apart ?? [], markOf(call2)] } };
-}
-function trimSavedCalls(saved, max) {
-  const calls = Object.keys(saved).filter((key) => !isPlacedKey(key));
-  if (calls.length <= max) return saved;
-  const kept = { ...saved };
-  for (const key of calls.slice(0, calls.length - max)) delete kept[key];
-  return kept;
 }
 
 // src/client/handoff-card.js
@@ -59135,6 +60170,89 @@ var DEEP_VIEW_CSS2 = [
   vendorCss,
   COMPAT_CSS
 ].join("\n");
+
+// src/shared/view-in-place.js
+var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
+var isPlacedKey = (key) => key.startsWith("@");
+var savedCallKey = ({ turn, step, callId }) => Number.isInteger(turn) && Number.isInteger(step) ? `${callId}@${turn}.${step}` : callId;
+var placeOf = (value) => Number.isInteger(value) ? value : 0;
+var ownOf = (saved, key) => saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
+var KNOWN_BY = ["step", "callTime", "revision"];
+var markOf = (call2) => ({
+  callId: call2.callId,
+  base: placeOf(call2.baseRevision),
+  ...Object.fromEntries(KNOWN_BY.filter((key) => Number.isFinite(call2[key])).map((key) => [key, call2[key]]))
+});
+var isCall = (mark2, call2) => {
+  if (mark2.callId !== call2.callId) return false;
+  const known = KNOWN_BY.find((key) => Number.isFinite(mark2[key]) && Number.isFinite(call2[key]));
+  return known === void 0 ? mark2.base === placeOf(call2.baseRevision) : mark2[known] === call2[known];
+};
+var drewIt = (mark2, call2) => isCall(mark2, call2) && (KNOWN_BY.some((key) => Number.isFinite(call2[key])) || !Number.isInteger(mark2.revision));
+var viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`;
+var staleViewNote = (viewId, revision, baseRevision) => `View "${viewId}" is at revision ${revision}, not ${baseRevision}.`;
+var unknownViewNote = (viewId, baseRevision) => `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`;
+var isViewRefusal = (text) => typeof text === "string" && (/^View "[^]*" is at revision \d+, not \S+\.$/.test(text) || /^Unknown view_id "[^]*" for base_revision \S+\.$/.test(text));
+function savedViewQuery(call2) {
+  if (call2 === null || call2 === void 0 || call2.refused) return null;
+  const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
+  const hasPlaced = id !== "" && Number.isInteger(call2.turn);
+  const hasBase = call2.baseRevision !== void 0;
+  if (!hasPlaced && !hasBase) return null;
+  const keys = [];
+  const prefixes = [];
+  if (hasPlaced) keys.push(placedViewKey(call2.turn, id));
+  if (hasBase && call2.done !== false && typeof call2.callId === "string" && call2.callId !== "") {
+    if (Number.isInteger(call2.turn) && !Number.isInteger(call2.step)) {
+      prefixes.push(`${call2.callId}@${call2.turn}.`);
+    } else {
+      keys.push(savedCallKey(call2));
+    }
+    if (!keys.includes(call2.callId)) keys.push(call2.callId);
+  }
+  return keys.length > 0 || prefixes.length > 0 ? { keys, prefixes } : null;
+}
+var savedCallView = (call2, content) => ({ ...content, viewId: call2.viewId, ...markOf(call2) });
+function savedCall(saved, call2, viewId) {
+  const { turn, step, callId } = call2;
+  if (call2.baseRevision === void 0) return void 0;
+  const isOwn = (entry) => entry.viewId === viewId && entry.base === placeOf(call2.baseRevision) && isCall(entry, call2);
+  const keys = Number.isInteger(turn) && !Number.isInteger(step) ? Object.keys(saved).filter((item) => item.startsWith(`${callId}@${turn}.`)).reverse() : [savedCallKey(call2)];
+  const own = [...keys, callId].map((key) => ownOf(saved, key)).find((entry) => entry?.viewId !== void 0 && isOwn(entry));
+  if (own !== void 0) return own;
+  const bare3 = ownOf(saved, callId);
+  return bare3?.viewId === void 0 ? bare3 : void 0;
+}
+function savedView(saved, call2) {
+  if (call2.refused) return null;
+  if (saved === void 0 || saved === null || typeof saved !== "object") return void 0;
+  const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
+  const placed = id !== "" && Number.isInteger(call2.turn) ? ownOf(saved, placedViewKey(call2.turn, id)) : void 0;
+  if (placed === void 0) return savedCall(saved, call2, id);
+  if (drewIt(placed, call2)) return placed.view === void 0 ? void 0 : placed;
+  return placed.apart?.some((mark2) => isCall(mark2, call2)) ? savedCall(saved, call2, id) : null;
+}
+function placeView(saved, { turn, viewId, title, view, hidden = false, ...call2 }) {
+  const key = placedViewKey(turn, viewId);
+  const placed = ownOf(saved, key);
+  const drawn = isDrawn(placed) && (hidden || placed.hidden !== true);
+  const complete = !drawn && call2.baseRevision === void 0;
+  const kept = drawn ? placed : placed?.apart === void 0 ? {} : { apart: placed.apart };
+  return { ...saved, [key]: { ...kept, ...drawn ? {} : { ...markOf(call2), ...hidden ? { hidden: true } : {} }, ...complete ? {} : { title, view, interactive: false } } };
+}
+var isDrawn = (placed) => placed?.callId !== void 0;
+function keepViewApart(saved, { turn, viewId, ...call2 }) {
+  const key = placedViewKey(turn, viewId);
+  const placed = ownOf(saved, key);
+  return { ...saved, [key]: { ...placed, apart: [...placed?.apart ?? [], markOf(call2)] } };
+}
+function trimSavedCalls(saved, max) {
+  const calls = Object.keys(saved).filter((key) => !isPlacedKey(key));
+  if (calls.length <= max) return saved;
+  const kept = { ...saved };
+  for (const key of calls.slice(0, calls.length - max)) delete kept[key];
+  return kept;
+}
 
 // src/client/resolved-views.js
 var import_react33 = require("react");
@@ -72969,6 +74087,7 @@ setBlueprintRenderer(BlueprintCard);
 
 // src/client/error-boundary.js
 var import_react49 = require("react");
+init_diagnostics();
 init_i18n();
 var HAS_COMPONENT = typeof import_react49.Component === "function";
 var BaseComponent = HAS_COMPONENT ? import_react49.Component : class {
@@ -79172,9 +80291,9 @@ function useDarkMode() {
   const [dark, setDark] = (0, import_react61.useState)(isDark);
   (0, import_react61.useEffect)(() => {
     if (typeof document === "undefined" || !document.body || typeof MutationObserver !== "function") return void 0;
-    const sync2 = () => setDark(isDark());
-    sync2();
-    const observer2 = new MutationObserver(sync2);
+    const sync = () => setDark(isDark());
+    sync();
+    const observer2 = new MutationObserver(sync);
     observer2.observe(document.body, { attributes: true, attributeFilter: ["data-ds-dark-theme"] });
     return () => observer2.disconnect();
   }, []);
@@ -81217,6 +82336,7 @@ init_icons();
 init_overlay_hooks();
 init_deep_view();
 init_deep_view_blocks();
+init_diagnostics();
 var TOKEN_URL = "https://github.com/settings/personal-access-tokens/new";
 function ConnectorMark({ connector }) {
   const Mark = MARKS[connector.id];
@@ -84107,246 +85227,6 @@ function peekEarlierPage(sessionId) {
   return entries3?.[0]?.page ?? null;
 }
 
-// src/client/transcript-compaction.js
-init_text();
-var GAP_MS = 18e5;
-var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
-var CARD_TOOLS = new Set("group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader".split(","));
-var FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer".split(","));
-var FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
-var MEM_OK = /^(?:Saved to|Updated in|Removed from|Already in) /;
-var GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/;
-var REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i;
-var isCua = (n) => n === "cua" || n === "cua_run_code" || n?.startsWith("cua_driver_native__") === true;
-var isDone = (c) => c?.kind === "tool-result" || c?.phase === "result";
-var hasGap = (a, b2, g) => Number.isFinite(a) && Number.isFinite(b2) && b2 - a >= g;
-var unseenAt = (v, ts) => typeof v?.seen === "number" && Number.isFinite(ts) && ts > v.seen && ts <= v.entered;
-var rowTime = (r) => Number.isFinite(r?.time) ? r.time : r?.reply?.time;
-var normErrMsg = (raw) => typeof raw === "string" ? raw.replace(REQ_ID_TAIL, "").replace(/\s+/g, " ").trim() : "";
-var hashText = (s) => {
-  let a = 2166136261;
-  let b2 = 2654435761;
-  for (let i = 0; i < s.length; i += 1) {
-    const ch = s.charCodeAt(i);
-    a = Math.imul(a ^ ch, 16777619) >>> 0;
-    b2 = Math.imul(b2 ^ ch, 2246822507) >>> 0;
-  }
-  return `${a.toString(36)}_${b2.toString(36)}`;
-};
-function walkCalls(root) {
-  if (!root || typeof root !== "object") return [];
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  const st2 = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root];
-  while (st2.length > 0) {
-    const c = st2.pop();
-    if (!c || typeof c !== "object" || seen.has(c.callId ?? c)) continue;
-    seen.add(c.callId ?? c);
-    out.push(c);
-    if (Array.isArray(c.subCalls)) for (let i = c.subCalls.length - 1; i >= 0; i -= 1) st2.push(c.subCalls[i]);
-  }
-  return out;
-}
-var findBot = (roster, ref) => ref && roster ? roster.byId?.[ref] ?? roster.bots?.find((b2) => typeof b2?.name === "string" && b2.name.toLowerCase() === String(ref).toLowerCase()) : void 0;
-function isEventOnlyTool(block, roster, sid, turn) {
-  if (!block || typeof block !== "object" || roster?.exchangeTurns && sid && isHiddenTurn(roster, sid, turn ?? block.turn)) return false;
-  let vis = 0;
-  for (const c of walkCalls(block)) {
-    const n = toolName(c);
-    if (CARD_TOOLS.has(n) || isCua(n)) return false;
-    if (!EVENT_TOOLS.has(n)) {
-      if (!isDone(c)) return false;
-      continue;
-    }
-    if (!isDone(c) || c.isError === true) return false;
-    const { text: arg } = toolArgs(c);
-    const res = contentText(c.content);
-    if (n === "create_bot") {
-      if (findBot(roster, arg("name"))) vis += 1;
-    } else if (n === "update_bot") {
-      if (!res.startsWith("Updated ")) return false;
-      if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || !arg("bot") && roster?.byId?.[sid]) vis += 1;
-    } else if (n === "read_group_chat") {
-      if (roster?.rooms?.some((r) => r?.name === arg("group"))) vis += 1;
-    } else if (n.endsWith("_group") || n === "post_to_group") {
-      if (!GRP_OK.test(res)) return false;
-      vis += 1;
-    } else if (n.includes("remember") || n.includes("forget")) {
-      if (!MEM_OK.test(res)) return false;
-      vis += 1;
-    } else vis += 1;
-  }
-  return vis > 0;
-}
-var isFoldSessionEv = (r, roster, sid) => Boolean(r && typeof r === "object" && (r.kind === "event" ? FOLD_EVENTS.has(r.eventKind) && !(r.eventKind === "schedule" && typeof r.fullText === "string" && r.fullText.trim() !== "") : r.kind === "tool" && isEventOnlyTool(r.block, roster, sid, r.turn)));
-function isInvisible(r, classic, showThinking) {
-  if (!r || r.kind === "turn-tail") return true;
-  if (!classic && (r.kind === "compaction" || r.kind === "context")) return true;
-  if (!classic && r.kind === "tool" && !walkCalls(r.block).some((c) => {
-    const n = toolName(c);
-    return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n);
-  })) return r.block?.kind === "tool-result";
-  return r.kind === "assistant" && (r.texts?.length ?? 0) === 0 && (r.images?.length ?? 0) === 0 && !(showThinking && ((r.activity?.length ?? 0) > 0 || r.reasoning !== ""));
-}
-function turnErrorSignature(e) {
-  if (!e || typeof e !== "object") return "unknown\0\0";
-  const c = typeof e.code === "string" ? e.code.trim() : "";
-  const s = e.status != null && e.status !== "" ? String(e.status) : "";
-  const reason = shouldShowProviderReason(c, e.status, e.message) ? extractProviderReason(e.message, c, e.status) : "";
-  const detail = reason !== "" ? reason : (() => {
-    const m = normErrMsg(e.message);
-    return m !== "" ? `h:${hashText(m)}` : "";
-  })();
-  return `${c}\0${s}\0${detail}`;
-}
-var groupFailureSignature = (r) => !r || typeof r !== "object" ? "" : `${r.botId ?? ""}\0${turnErrorSignature({ code: r.code, status: r.status, message: r.text })}`;
-var isFoldableRelay = (r) => Boolean(r && typeof r === "object" && FOLD_RELAYS.has(r.kind) && !(r.kind === "done" && r.changes !== void 0) && !(r.kind === "schedule" && isScheduleChangeText(r.text)));
-var isFoldableChatEventRow = (r) => Boolean(r && typeof r === "object" && (r.kind === "event" && FOLD_EVENTS.has(r.role) && !(r.role === "schedule" && (typeof r.text === "string" && r.text.trim() !== "" || typeof r.fullText === "string" && r.fullText.trim() !== "")) || r.kind === "relay" && isFoldableRelay(r.reply)));
-function collectRun(list, start, { gap = GAP_MS, skip, keep, match }) {
-  const run2 = [list[start]];
-  const bridged = [];
-  let lastTs = rowTime(list[start]);
-  let cur = start + 1;
-  while (cur < list.length) {
-    let p = cur;
-    const step = [];
-    if (skip) while (p < list.length && skip(list[p], lastTs)) {
-      if (!keep || keep(list[p])) step.push(list[p]);
-      p += 1;
-    }
-    const next = list[p];
-    const ts = rowTime(next);
-    if (next && !hasGap(lastTs, ts, gap) && match(next, ts)) {
-      bridged.push(...step);
-      run2.push(next);
-      if (Number.isFinite(ts)) lastTs = ts;
-      cur = p + 1;
-    } else break;
-  }
-  return { run: run2, bridged, lastTs, end: cur - 1 };
-}
-function compactSessionRows(rows2, { classic = false, roster = null, sessionId = "", showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS } = {}) {
-  if (!Array.isArray(rows2) || rows2.length === 0) return rows2;
-  const inv = (r) => isInvisible(r, classic, showThinking);
-  const isUnread = (r) => firstUnreadKey !== null && r?.key === firstUnreadKey;
-  const hostFailure = sessionId ? roster?.byId?.[sessionId]?.failures?.[sessionId] : void 0;
-  const errOf = (r) => hostFailure !== void 0 && hostFailure.turn === r?.turn ? { ...r.error, ...hostFailure } : r?.error;
-  const afterErr = [];
-  let changed = false;
-  for (let i = 0; i < rows2.length; i += 1) {
-    const row = rows2[i];
-    if (row?.kind !== "turn-error") {
-      afterErr.push(row);
-      continue;
-    }
-    const sig = turnErrorSignature(errOf(row));
-    const { run: run2, bridged, end } = collectRun(rows2, i, {
-      gap: separatorGapMs,
-      skip: (r, lastTs) => !isUnread(r) && (inv(r) || r?.kind === "event" && (r.eventKind === "continue" || r.eventKind === "retry") && !hasGap(lastTs, rowTime(r), separatorGapMs)),
-      keep: (r) => r?.kind !== "event",
-      match: (r) => !isUnread(r) && r.kind === "turn-error" && turnErrorSignature(errOf(r)) === sig
-    });
-    if (run2.length > 1) {
-      changed = true;
-      const latest = run2[run2.length - 1];
-      afterErr.push({ ...latest, repeatCount: run2.length, ...isUnread(row) && latest.key !== firstUnreadKey ? { unreadHere: true } : {} }, ...bridged);
-      i = end;
-    } else afterErr.push(row);
-  }
-  if (classic) return changed ? afterErr : rows2;
-  const afterEv = [];
-  for (let i = 0; i < afterErr.length; i += 1) {
-    const row = afterErr[i];
-    if (!isFoldSessionEv(row, roster, sessionId)) {
-      afterEv.push(row);
-      continue;
-    }
-    const { run: run2, bridged, lastTs, end } = collectRun(afterErr, i, {
-      gap: separatorGapMs,
-      skip: (r) => !isUnread(r) && inv(r),
-      match: (r) => !isUnread(r) && isFoldSessionEv(r, roster, sessionId)
-    });
-    if (run2.length >= 2) {
-      changed = true;
-      afterEv.push({ kind: "event-group", key: `event-group:${run2[0].key}`, items: run2, time: run2[0].time, endTime: lastTs ?? run2[0].time, ...isUnread(run2[0]) ? { unreadHere: true } : {} }, ...bridged);
-      i = end;
-    } else afterEv.push(row);
-  }
-  const out = afterEv.slice();
-  for (let i = 0; i < out.length; i += 1) {
-    const row = out[i];
-    if (row?.kind !== "assistant" || row.streaming || !Number.isInteger(row.turn) || (row.texts?.length ?? 0) === 0 && (row.images?.length ?? 0) === 0) continue;
-    let p = i + 1;
-    while (p < out.length && !isUnread(out[p]) && inv(out[p])) p += 1;
-    const next = out[p];
-    if (next?.kind === "changes" && next.turn === row.turn && !isUnread(next) && !hasGap(row.time, next.time, separatorGapMs)) {
-      changed = true;
-      const groupTime = Number.isFinite(row.time) ? row.time : next.time;
-      out[p] = { ...next, attachedToAssistant: true, ...Number.isFinite(groupTime) ? { groupTime } : {} };
-    }
-  }
-  return changed ? out : rows2;
-}
-function compactRelayList(list, o) {
-  if (!Array.isArray(list) || list.length === 0) return list;
-  const pass1 = [];
-  let changed = false;
-  let unreadFail = false;
-  for (let i = 0; i < list.length; i += 1) {
-    const cur = list[i];
-    if (o.visit && !unreadFail && cur?.kind !== "divider" && unseenAt(o.visit, rowTime(cur))) unreadFail = true;
-    if (!o.isFail(cur)) {
-      pass1.push(cur);
-      continue;
-    }
-    const sig = groupFailureSignature(cur.reply);
-    const { run: run2, lastTs, end } = collectRun(list, i, {
-      gap: o.gap,
-      match: (r, ts) => o.isFail(r) && !(o.visit && !unreadFail && unseenAt(o.visit, ts)) && groupFailureSignature(r.reply) === sig
-    });
-    if (run2.length > 1) {
-      changed = true;
-      pass1.push(o.mergeFail(cur, run2[run2.length - 1], run2.length, lastTs));
-      i = end;
-    } else pass1.push(cur);
-  }
-  const out = [];
-  let unreadEv = false;
-  for (let i = 0; i < pass1.length; i += 1) {
-    const cur = pass1[i];
-    if (o.visit && !unreadEv && cur?.kind !== "divider" && unseenAt(o.visit, rowTime(cur))) unreadEv = true;
-    if (!o.isEv(cur)) {
-      out.push(cur);
-      continue;
-    }
-    const { run: run2, lastTs, end } = collectRun(pass1, i, {
-      gap: o.gap,
-      match: (r, ts) => o.isEv(r) && !(o.visit && !unreadEv && unseenAt(o.visit, ts))
-    });
-    if (run2.length >= 2) {
-      changed = true;
-      out.push(o.group(run2, lastTs));
-      i = end;
-    } else out.push(cur);
-  }
-  return changed ? out : list;
-}
-var compactChatRows = (rows2, { visit = null, separatorGapMs = GAP_MS } = {}) => compactRelayList(rows2, {
-  visit,
-  gap: separatorGapMs,
-  isFail: (r) => r?.kind === "relay" && r.reply?.kind === "failed",
-  isEv: isFoldableChatEventRow,
-  mergeFail: (a, b2, repeatCount, end) => ({ ...b2, reply: { ...b2.reply, repeatCount }, time: rowTime(a) ?? rowTime(b2), end: end ?? rowTime(b2) }),
-  group: (items, end) => ({ kind: "event-group", items, time: rowTime(items[0]), end: end ?? rowTime(items[0]) })
-});
-var compactGroupReplies = (stacked, { separatorGapMs = GAP_MS } = {}) => compactRelayList(stacked, {
-  gap: separatorGapMs,
-  isFail: (e) => e?.reply?.kind === "failed",
-  isEv: (e) => isFoldableRelay(e?.reply),
-  mergeFail: (_a, b2, repeatCount) => ({ ...b2, reply: { ...b2.reply, repeatCount } }),
-  group: (items) => ({ kind: "event-group", index: items[0].index, items })
-});
-
 // src/client/goal-model.js
 init_i18n();
 var REPORTED = /* @__PURE__ */ new Set(["reported", "done"]);
@@ -84456,6 +85336,7 @@ var import_react72 = require("react");
 init_text();
 init_icons();
 init_motion();
+init_diagnostics();
 init_i18n();
 init_deep_view();
 var OFFICIAL = "deepseek-official";
@@ -84699,7 +85580,7 @@ function groupFailureOwner(roster, sessionId) {
   }
   return void 0;
 }
-function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
+function FailureCell({ node, sessionId, useRoster, useTurnClock, actions, dataAttrs = null }) {
   const roster = useRosterPick(useRoster, FAILURE_ROSTER_FIELDS);
   const failRow = node?.data ?? {};
   const chatBot = roster.byId?.[sessionId];
@@ -84757,7 +85638,7 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   const repeatBadge = renderRepeatBadge(mergedRepeat);
   const settled = () => (0, import_react72.createElement)(
     "div",
-    { className: "bt-fail", "data-settled": "", role: "status" },
+    { className: "bt-fail", "data-settled": "", role: "status", ...dataAttrs },
     (0, import_react72.createElement)("div", { className: "bt-fail-head" }, (0, import_react72.createElement)("span", { className: "bt-fail-dot", "aria-hidden": true }), (0, import_react72.createElement)("span", { className: "bt-fail-text" }, text), repeatBadge),
     reason ? (0, import_react72.createElement)("div", { className: "bt-fail-reason", "data-provider-reason": "" }, reason) : null,
     (0, import_react72.createElement)(TechnicalDetails, { facts: facts2 })
@@ -84832,7 +85713,7 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   if (!row.some(Boolean)) return settled();
   return (0, import_react72.createElement)(
     "div",
-    { className: "bt-fail", role: "status" },
+    { className: "bt-fail", role: "status", ...dataAttrs },
     (0, import_react72.createElement)("div", { className: "bt-fail-head" }, (0, import_react72.createElement)("span", { className: "bt-fail-dot", "aria-hidden": true }), (0, import_react72.createElement)("span", { className: "bt-fail-text" }, text), repeatBadge),
     reason ? (0, import_react72.createElement)("div", { className: "bt-fail-reason", "data-provider-reason": "" }, reason) : null,
     repeatedCleanPart ? (0, import_react72.createElement)("div", { className: "bt-fail-hint" }, t("Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.", { count: repeatedCount })) : null,
@@ -85118,6 +85999,8 @@ init_icons();
 init_motion();
 init_text();
 init_scroll_fade();
+init_transcript_compaction();
+init_transcript_compaction();
 var ROLE_PREFIX = { stopped: "Stopped by", cancelled: "Cancelled by", note: "Note from", ask_back: "Question from", answer: "Answer from", reply: "Reply from" };
 var GROUP_ACTION_RE = /^(Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/;
 var MEMORY_SAVED = /^(Saved to|Updated in|Removed from) /;
@@ -85455,7 +86338,7 @@ function revealExpandedGroup(root) {
   }, settleMs);
   return stop;
 }
-function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, preview, className = "", children }) {
+function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, preview, className = "", dataAttrs = null, children }) {
   const [open, setOpen] = (0, import_react73.useState)(() => Boolean(groupKey && expandedEventGroups.has(groupKey)));
   const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration);
   const rootRef = (0, import_react73.useRef)(null);
@@ -85531,6 +86414,7 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
       "data-leaving": leaving ? "" : void 0,
       "data-mode": isChips ? "chips" : "list",
       "data-event-count": String(total),
+      ...dataAttrs,
       onKeyDown
     },
     (0, import_react73.createElement)(
@@ -86023,209 +86907,12 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   );
 }
 
-// src/client/btw-model.js
-function seqNum(value) {
-  const seq = value !== null && typeof value === "object" ? value.seq : value;
-  if (typeof seq === "bigint") return Number(seq);
-  return typeof seq === "number" && Number.isFinite(seq) ? seq : void 0;
-}
-function turnClosed(turn) {
-  return seqNum(turn?.end) !== void 0;
-}
-function anchorOf2(card) {
-  if (card == null || card.anchorSeq == null) return void 0;
-  return seqNum(card.anchorSeq);
-}
-function turnContaining(seq, turns2) {
-  let closed;
-  let closedStart = -Infinity;
-  let open;
-  let openStart = -Infinity;
-  for (const turn of turns2.values()) {
-    const start = seqNum(turn?.start);
-    if (start === void 0 || seq < start) continue;
-    const end = seqNum(turn?.end);
-    if (end !== void 0) {
-      if (seq > end || start < closedStart) continue;
-      closed = turn;
-      closedStart = start;
-      continue;
-    }
-    if (start < openStart) continue;
-    open = turn;
-    openStart = start;
-  }
-  return closed ?? open;
-}
-function turnStartedBy(seq, turns2) {
-  let best;
-  let bestStart = -Infinity;
-  for (const turn of turns2.values()) {
-    const start = seqNum(turn?.start);
-    if (start === void 0 || start > seq || start < bestStart) continue;
-    best = turn;
-    bestStart = start;
-  }
-  return best;
-}
-function owningTurn(card, turns2) {
-  if (!turns2 || typeof turns2.values !== "function") return void 0;
-  const anchor = anchorOf2(card);
-  if (anchor !== void 0) return turnContaining(anchor, turns2);
-  const at3 = seqNum(card?.atSeq);
-  if (at3 === void 0) return void 0;
-  return turnStartedBy(at3, turns2);
-}
-function sameTurn(owner, turn) {
-  if (!owner || !turn) return false;
-  if (typeof owner.turn === "number" && typeof turn.turn === "number") return owner.turn === turn.turn;
-  return owner === turn;
-}
-function dockCards(cards, facts2) {
-  const turns2 = facts2?.turns;
-  return (Array.isArray(cards) ? cards : []).filter((card) => {
-    const owner = owningTurn(card, turns2);
-    return owner === void 0 || !turnClosed(owner);
-  });
-}
-function tailCards(cards, turn, turns2) {
-  if (!turn || !turnClosed(turn) || !turns2) return [];
-  return (Array.isArray(cards) ? cards : []).filter((card) => sameTurn(owningTurn(card, turns2), turn));
-}
-function sessionCards(roster, sessionId) {
-  if (!roster?.ready || roster.roomsById?.[sessionId]) return [];
-  const bot = roster.byId?.[sessionId];
-  if (!bot) return [];
-  const cards = roster.btwCards?.[bot.id];
-  return (Array.isArray(cards) ? cards : []).filter((card) => card?.partId === sessionId);
-}
-function partChain(bot) {
-  return [...bot?.parts ?? [], bot?.sessionId].filter((id) => typeof id === "string" && id !== "");
-}
-function partIndexOf(bot, sessionId, cursor) {
-  if (Number.isInteger(cursor?.part)) return cursor.part;
-  return partChain(bot).indexOf(sessionId) - 1;
-}
-function rowTurn(item) {
-  return typeof item?.turn === "number" && Number.isInteger(item.turn) ? item.turn : void 0;
-}
-function rowSeq(item) {
-  return seqNum(item?.seq ?? item?.atSeq);
-}
-function segmentsOf(items) {
-  const segments = [];
-  let current2 = null;
-  const close = () => {
-    if (current2) segments.push(current2);
-    current2 = null;
-  };
-  for (const item of items) {
-    if (item?.kind === "divider") {
-      close();
-      segments.push({ kind: "divider", items: [item] });
-      continue;
-    }
-    const turn = rowTurn(item);
-    if (!current2 || current2.turn !== turn) {
-      close();
-      current2 = { kind: "rows", items: [], turn, startSeq: void 0 };
-    }
-    current2.items.push(item);
-    const seq = rowSeq(item);
-    if (seq !== void 0 && (current2.startSeq === void 0 || seq < current2.startSeq)) current2.startSeq = seq;
-  }
-  close();
-  return segments;
-}
-function segmentAt(seq, content) {
-  let best;
-  let bestSeq = Infinity;
-  for (const segment of content) {
-    for (const item of segment.items) {
-      const row = rowSeq(item);
-      if (row === void 0 || row < seq || row >= bestSeq) continue;
-      best = segment;
-      bestSeq = row;
-    }
-  }
-  return best;
-}
-function segmentStartedBy(seq, content) {
-  let best;
-  let bestStart = -Infinity;
-  for (const segment of content) {
-    const start = segment.startSeq;
-    if (start === void 0 || start > seq || start < bestStart) continue;
-    best = segment;
-    bestStart = start;
-  }
-  return best;
-}
-function cardTurn(card) {
-  if (card == null || typeof card !== "object") return void 0;
-  const value = "turn" in card ? card.turn : card.atTurn;
-  return typeof value === "number" && Number.isInteger(value) ? value : void 0;
-}
-function segmentByTurn(turn, content) {
-  let match;
-  for (const segment of content) if (segment.turn === turn) match = segment;
-  return match;
-}
-function ownerSegment(card, content) {
-  const turn = cardTurn(card);
-  if (turn !== void 0) return segmentByTurn(turn, content);
-  const anchor = anchorOf2(card);
-  if (anchor !== void 0) return segmentAt(anchor, content);
-  const at3 = seqNum(card?.atSeq);
-  if (at3 === void 0) return void 0;
-  return segmentStartedBy(at3, content);
-}
-var btwRow = (card) => ({ kind: "btw", card });
-function withBtwRows(items, cards) {
-  const list = Array.isArray(items) ? items : [];
-  const pending = (Array.isArray(cards) ? cards : []).filter((card) => card && card.id !== void 0 && card.id !== null);
-  if (pending.length === 0) return list;
-  const segments = segmentsOf(list);
-  const content = segments.filter((segment) => segment.kind === "rows");
-  let floor;
-  for (const segment of content) {
-    if (segment.startSeq === void 0) continue;
-    if (floor === void 0 || segment.startSeq < floor) floor = segment.startSeq;
-  }
-  const buckets = /* @__PURE__ */ new Map();
-  const aside = [];
-  for (const card of pending) {
-    const owner = ownerSegment(card, content);
-    if (owner) {
-      const bucket = buckets.get(owner) ?? [];
-      bucket.push(card);
-      buckets.set(owner, bucket);
-      continue;
-    }
-    if (cardTurn(card) !== void 0) {
-      aside.push(card);
-      continue;
-    }
-    const at3 = seqNum(card?.atSeq);
-    if (floor !== void 0 && at3 !== void 0 && at3 < floor) continue;
-    aside.push(card);
-  }
-  if (content.length === 0) return [...list, ...aside.map(btwRow)];
-  const out = [];
-  for (const segment of segments) {
-    out.push(...segment.items);
-    const bucket = buckets.get(segment);
-    if (bucket) for (const card of bucket) out.push(btwRow(card));
-  }
-  for (const card of aside) out.push(btwRow(card));
-  return out;
-}
-
 // src/client/btw.js
 var import_react74 = require("react");
 init_i18n();
 init_icons();
 init_text();
+init_btw_model();
 init_deep_view();
 var EMPTY_TURN_FACTS2 = { turns: void 0, openTurn: void 0 };
 var EMPTY_CARDS = [];
@@ -86299,9 +86986,9 @@ function BtwCardView({ card, compact: compact2 = false, sessionId, actions, onDe
 }
 function useTurnFacts(sessionId, actions, active2 = true) {
   const [facts2, setFacts] = (0, import_react74.useState)(() => active2 ? actions.turnFacts(sessionId) : EMPTY_TURN_FACTS2);
-  (0, import_react74.useEffect)(() => {
+  (0, import_react74.useLayoutEffect)(() => {
     if (!active2) {
-      setFacts(EMPTY_TURN_FACTS2);
+      setFacts((current2) => current2 === EMPTY_TURN_FACTS2 ? current2 : EMPTY_TURN_FACTS2);
       return void 0;
     }
     let live2 = true;
@@ -86341,12 +87028,17 @@ function BtwTail({ ctx }) {
     (0, import_react74.createElement)(BtwCardView, { card, compact: true, sessionId, actions })
   ));
 }
-function BtwTurnTail({ turn, sessionId, useRoster, actions }) {
+function BtwTurnTail({ turn, sessionId, useRoster, actions, rowKey, facts: propFacts }) {
   const partCards = useSessionBtwCards(useRoster, sessionId);
-  const facts2 = useTurnFacts(sessionId, actions, partCards.length > 0);
+  const storeFacts = useTurnFacts(sessionId, actions, propFacts === void 0 && partCards.length > 0);
+  const facts2 = propFacts ?? storeFacts;
   const cards = partCards.length > 0 ? tailCards(partCards, turn, facts2?.turns) : EMPTY_CARDS;
   if (cards.length === 0) return null;
-  return (0, import_react74.createElement)("div", { className: "bt-btw-stack" }, cards.map((card) => (0, import_react74.createElement)(
+  return (0, import_react74.createElement)("div", {
+    className: "bt-btw-stack",
+    "data-bt-row-key": rowKey || void 0,
+    "data-bt-row-session": rowKey && sessionId ? sessionId : void 0
+  }, cards.map((card) => (0, import_react74.createElement)(
     "div",
     { key: card.id, className: "bt-q-inline" },
     (0, import_react74.createElement)(BtwCardView, { card, sessionId, actions })
@@ -87087,7 +87779,9 @@ init_text();
 init_icons();
 init_i18n();
 init_motion();
-init_scroll_fade();
+init_transcript_compaction();
+init_scroll_fade_measure();
+init_btw_model();
 init_overlay_hooks();
 init_popup_ownership();
 var useNullUi = () => null;
@@ -87505,13 +88199,13 @@ function useDisclosureBox(viewKey, contentDep) {
   }, [contentDep, open]);
   return { box, open, fade, measure, toggle };
 }
-function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionSource }) {
+function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionSource, dataAttrs = null }) {
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, text);
   const title = live2 ? t("Thinking") : t("Thought it through");
   const safeText = typeof text === "string" ? text : "";
   return (0, import_react76.createElement)(
     "details",
-    { className: "bt-think", open, onToggle: toggle },
+    { className: "bt-think", open, onToggle: toggle, ...dataAttrs },
     (0, import_react76.createElement)(
       "summary",
       null,
@@ -87526,13 +88220,13 @@ function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionS
     )
   );
 }
-function AgentActivityRow({ lines, viewKey }) {
+function AgentActivityRow({ lines, viewKey, dataAttrs = null }) {
   const signature = lines.join("\n");
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, signature);
   const title = lines.length === 1 ? t("1 action") : t("{count} actions", { count: lines.length });
   return (0, import_react76.createElement)(
     "details",
-    { className: "bt-think bt-agent-acts", open, onToggle: toggle },
+    { className: "bt-think bt-agent-acts", open, onToggle: toggle, ...dataAttrs },
     (0, import_react76.createElement)("summary", null, title),
     (0, import_react76.createElement)(
       "div",
@@ -88429,10 +89123,20 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
     }
     case "event-group": {
       const items = Array.isArray(row.items) ? row.items : [];
+      const partSessionId = row.sessionId ?? items[0]?.sessionId ?? sessionId;
       const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale };
       return (0, import_react76.createElement)(
         EventGroup,
-        { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId, actions, align: roster?.roomsById?.[sessionId] ? "center" : "start" },
+        {
+          key,
+          groupKey: `${sessionId}:${key}`,
+          items,
+          roster,
+          sessionId,
+          actions,
+          align: roster?.roomsById?.[sessionId] ? "center" : "start",
+          dataAttrs: partSessionId ? { "data-bt-row-session": partSessionId } : null
+        },
         items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, innerProps))
       );
     }
@@ -88700,6 +89404,16 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
   }
 }
 var newDividers = /* @__PURE__ */ new Set();
+var newDividerListeners = /* @__PURE__ */ new Set();
+function subscribeNewDividers(listener) {
+  newDividerListeners.add(listener);
+  return () => {
+    newDividerListeners.delete(listener);
+  };
+}
+function notifyNewDividers() {
+  for (const listener of newDividerListeners) listener();
+}
 function newDividerIn(scroller) {
   let first = null;
   for (const node of newDividers) {
@@ -88713,8 +89427,10 @@ function NewDivider() {
   (0, import_react76.useLayoutEffect)(() => {
     const node = ref.current;
     newDividers.add(node);
+    notifyNewDividers();
     return () => {
       newDividers.delete(node);
+      notifyNewDividers();
     };
   }, []);
   return (0, import_react76.createElement)("div", { ref, className: "bt-new-sep", role: "separator", "aria-label": t("New messages") }, (0, import_react76.createElement)("span", null, t("New")));
@@ -89351,6 +90067,7 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
 // src/client/activity-row.js
 var import_react77 = require("react");
 var import_react_dom14 = require("react-dom");
+init_diagnostics();
 init_motion();
 init_text();
 init_i18n();
@@ -89385,6 +90102,11 @@ function findHost() {
 function releaseHost() {
   runningSlot = null;
 }
+function nodeMatchesOrContains(node, selector) {
+  if (!node || node.nodeType !== 1) return false;
+  if (node.matches?.(selector)) return true;
+  return node.firstElementChild !== null && node.querySelector?.(selector) !== null;
+}
 function useRunningHost(active2) {
   const [host, setHost] = (0, import_react77.useState)(null);
   (0, import_react77.useEffect)(() => {
@@ -89396,36 +90118,115 @@ function useRunningHost(active2) {
     let frame3 = 0;
     let currentHost = null;
     let currentSlot = null;
-    let narrowMode = false;
-    const attachSubtree = () => {
-      narrowMode = false;
-      observer2.disconnect();
-      observer2.observe(document.querySelector("[data-bt-scroll]") ?? document.body, { childList: true, subtree: true });
+    let watchMode = "";
+    let watchRoot = null;
+    const hasValidSlot = () => Boolean(
+      currentHost?.isConnected && currentHost.hasAttribute("data-bt-flow") && currentSlot?.isConnected && currentSlot.hasAttribute("data-bt-running") && currentHost.contains(currentSlot)
+    );
+    const observeAncestors = (node) => {
+      for (let cur = node.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+        observer2.observe(cur, { childList: true });
+        if (cur === document.body) break;
+      }
     };
-    const attachNarrow = (node) => {
-      narrowMode = true;
+    const attachSubtree = (rootNode) => {
+      watchRoot = rootNode;
+      watchMode = "global-subtree";
       observer2.disconnect();
-      observer2.observe(node, { childList: true });
-      if (node.parentElement) observer2.observe(node.parentElement, { childList: true });
+      if (!rootNode) return;
+      observer2.observe(rootNode, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["data-bt-flow", "data-bt-running", "data-bt-scroll"]
+      });
+      if (rootNode !== document.body && rootNode !== document.documentElement) observeAncestors(rootNode);
+    };
+    const attachNarrow = (node, slot) => {
+      watchRoot = node;
+      watchMode = "narrow";
+      observer2.disconnect();
+      observer2.observe(node, { childList: true, attributes: true, attributeFilter: ["data-bt-flow"] });
+      observeAncestors(node);
+      observer2.observe(slot, { attributes: true, attributeFilter: ["data-bt-running"] });
+      for (let cur = slot.parentElement; cur && cur !== node; cur = cur.parentElement) {
+        observer2.observe(cur, { childList: true });
+      }
+    };
+    const syncObserver = () => {
+      if (hasValidSlot()) {
+        attachNarrow(currentHost, currentSlot);
+        return;
+      }
+      const scrollRoot = document.querySelector("[data-bt-scroll]") ?? document.body;
+      attachSubtree(scrollRoot);
     };
     const find = () => {
       frame3 = 0;
+      const prevHost = currentHost;
+      const prevSlot = currentSlot;
       const node = findHost();
       currentHost = node;
       currentSlot = node && runningSlot?.host === node ? runningSlot.slot : null;
-      if (currentHost?.isConnected && currentSlot?.isConnected && currentSlot.hasAttribute("data-bt-running") && currentHost.contains(currentSlot)) {
-        if (!narrowMode) attachNarrow(currentHost);
-      } else if (narrowMode) {
-        attachSubtree();
+      const staleRoot = watchMode === "global-subtree" && !watchRoot?.isConnected;
+      if (!watchMode || staleRoot || node !== prevHost || currentSlot !== prevSlot || (hasValidSlot() ? watchMode !== "narrow" : watchMode === "narrow")) {
+        syncObserver();
       }
       setHost((prev) => prev === node ? prev : node);
     };
-    const observer2 = new MutationObserver(() => {
-      if (currentHost?.isConnected && currentSlot?.isConnected && currentSlot.hasAttribute("data-bt-running") && currentHost.contains(currentSlot)) return;
-      if (narrowMode) attachSubtree();
+    const isRelevantAncestorChange = (record) => {
+      if (!watchRoot || watchRoot.contains?.(record.target)) return false;
+      if (!watchRoot.isConnected) return true;
+      for (const removed of record.removedNodes) {
+        if (removed.nodeType === 1 && removed.contains?.(watchRoot)) return true;
+      }
+      for (const added of record.addedNodes) {
+        if (nodeMatchesOrContains(added, "[data-bt-flow],[data-bt-running],[data-bt-scroll]")) return true;
+      }
+      return false;
+    };
+    const observer2 = new MutationObserver((records) => {
+      if (hasValidSlot()) return;
+      if (watchMode === "global-subtree") {
+        const selector = "[data-bt-flow],[data-bt-running]";
+        let relevant = false;
+        let ancestorChanged = false;
+        for (const record of records) {
+          if (record.type === "attributes") {
+            relevant = true;
+            if (record.attributeName === "data-bt-scroll") ancestorChanged = true;
+          } else if (watchRoot && !watchRoot.contains?.(record.target)) {
+            if (isRelevantAncestorChange(record)) {
+              relevant = true;
+              ancestorChanged = true;
+            }
+          } else if (currentHost && !currentHost.isConnected) {
+            relevant = true;
+          } else {
+            for (const added of record.addedNodes) {
+              if (nodeMatchesOrContains(added, selector)) {
+                relevant = true;
+                break;
+              }
+            }
+            if (!relevant && !currentHost) {
+              for (const removed of record.removedNodes) {
+                if (nodeMatchesOrContains(removed, selector)) {
+                  relevant = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (relevant && ancestorChanged) break;
+        }
+        if (!relevant) return;
+        if (ancestorChanged) syncObserver();
+      } else if (watchMode === "narrow") {
+        syncObserver();
+      }
       if (!frame3) frame3 = requestAnimationFrame(find);
     });
-    attachSubtree();
     find();
     return () => {
       cancelAnimationFrame(frame3);
@@ -89440,8 +90241,12 @@ function useRowEntrances(replacing) {
   check.current = replacing;
   (0, import_react77.useEffect)(() => {
     const seen = /* @__PURE__ */ new WeakSet();
+    const deferred = /* @__PURE__ */ new Set();
+    const pendingAdded = /* @__PURE__ */ new Set();
     const started = Date.now();
     let column = null;
+    let lastSeen = null;
+    let seeded = false;
     let frame3 = 0;
     let waiting2 = false;
     const settle = (event) => {
@@ -89449,12 +90254,52 @@ function useRowEntrances(replacing) {
       delete event.currentTarget.dataset.btEnter;
       event.currentTarget.removeEventListener("animationend", settle);
     };
+    const isAfterLastSeen = (item) => {
+      if (!lastSeen || !lastSeen.isConnected || lastSeen.parentElement !== column) return false;
+      return Boolean(lastSeen.compareDocumentPosition(item) & 4);
+    };
+    const seedFromTail = (col) => {
+      const trailingZero = [];
+      let found = null;
+      for (let el = col.lastElementChild; el; el = el.previousElementSibling) {
+        if (!el.hasAttribute("data-bt-flow-key")) continue;
+        if (el.offsetHeight > 0) {
+          seen.add(el);
+          found = el;
+          break;
+        }
+        trailingZero.push(el);
+      }
+      if (found) {
+        lastSeen = found;
+        for (let i = trailingZero.length - 1; i >= 0; i -= 1) deferred.add(trailingZero[i]);
+        return true;
+      }
+      for (let i = trailingZero.length - 1; i >= 0; i -= 1) deferred.add(trailingZero[i]);
+      return false;
+    };
+    const recoverLastSeen = (col) => {
+      let fallback = null;
+      for (let el = col.lastElementChild; el; el = el.previousElementSibling) {
+        if (!el.hasAttribute("data-bt-flow-key")) continue;
+        if (seen.has(el)) return el;
+        if (fallback === null && !pendingAdded.has(el) && !deferred.has(el) && el.offsetHeight > 0) {
+          fallback = el;
+        }
+      }
+      if (fallback) seen.add(fallback);
+      return fallback;
+    };
     const scan = () => {
       frame3 = 0;
       const next = column?.isConnected ? column : document.querySelector("[data-bt-flow]");
       if (next !== column) {
         observer2.disconnect();
         column = next;
+        lastSeen = null;
+        seeded = false;
+        deferred.clear();
+        pendingAdded.clear();
         if (column) {
           waiting2 = false;
           observer2.observe(column, { childList: true });
@@ -89463,41 +90308,117 @@ function useRowEntrances(replacing) {
       if (!column) {
         if (!waiting2) {
           waiting2 = true;
-          observer2.observe(document.querySelector("[data-bt-scroll]") ?? document.body, { childList: true, subtree: true });
+          observer2.observe(document.querySelector("[data-bt-scroll]") ?? document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["data-bt-flow"]
+          });
         }
         return;
       }
-      const items = [];
-      for (const child of column.children) {
-        if (child.hasAttribute("data-bt-flow-key")) items.push(child);
+      if (reducedEffects()) {
+        pendingAdded.clear();
+        deferred.clear();
+        return;
       }
-      let last = -1;
-      for (let index = 0; index < items.length; index += 1) {
-        if (seen.has(items[index])) last = index;
+      if (!seeded) {
+        seeded = seedFromTail(column);
+        pendingAdded.clear();
+        return;
       }
-      if (reducedEffects()) return;
-      if (last < 0 || Date.now() - started < 800) {
-        for (const item of items) {
-          if (!seen.has(item) && item.offsetHeight > 0) seen.add(item);
+      if (lastSeen && (!lastSeen.isConnected || lastSeen.parentElement !== column)) {
+        lastSeen = recoverLastSeen(column);
+      }
+      const candidates = /* @__PURE__ */ new Set();
+      for (const item of deferred) {
+        if (!item.isConnected || item.parentElement !== column) {
+          deferred.delete(item);
+          continue;
+        }
+        if (seen.has(item)) {
+          deferred.delete(item);
+          continue;
+        }
+        candidates.add(item);
+      }
+      for (const item of pendingAdded) {
+        if (!item.isConnected || item.parentElement !== column) continue;
+        if (!item.hasAttribute("data-bt-flow-key")) continue;
+        if (seen.has(item)) continue;
+        candidates.add(item);
+      }
+      pendingAdded.clear();
+      if (candidates.size === 0) return;
+      const inGrace = Date.now() - started < 800;
+      if (!lastSeen || inGrace) {
+        for (const item of candidates) {
+          if (item.offsetHeight > 0) {
+            seen.add(item);
+            deferred.delete(item);
+            if (!lastSeen || isAfterLastSeen(item)) lastSeen = item;
+          } else {
+            deferred.add(item);
+          }
         }
         return;
       }
       const fresh = [];
-      for (let index = 0; index < items.length; index += 1) {
-        const item = items[index];
-        if (seen.has(item)) continue;
-        if (item.offsetHeight > 0) fresh.push({ item, index });
+      for (const item of candidates) {
+        if (!isAfterLastSeen(item)) {
+          deferred.delete(item);
+          seen.add(item);
+          continue;
+        }
+        if (item.offsetHeight > 0) {
+          deferred.delete(item);
+          fresh.push(item);
+        } else {
+          deferred.add(item);
+        }
       }
-      for (const entry of fresh) seen.add(entry.item);
+      if (fresh.length === 0) return;
+      for (const item of fresh) {
+        seen.add(item);
+        if (!lastSeen || isAfterLastSeen(item)) lastSeen = item;
+      }
       if (fresh.length > 3) return;
-      for (const { item, index } of fresh) {
-        if (index < last) continue;
+      for (const item of fresh) {
         const reply = [void 0, "assistant-step", "tool-call"].includes(item.dataset.btFlowKind);
         item.dataset.btEnter = reply && check.current() ? "after-collapse" : "new";
         item.addEventListener("animationend", settle);
       }
     };
-    const observer2 = new MutationObserver(() => {
+    const observer2 = new MutationObserver((records) => {
+      if (waiting2) {
+        let foundFlow = false;
+        for (const record of records) {
+          if (record.type === "attributes") {
+            foundFlow = true;
+            break;
+          }
+          for (const added of record.addedNodes) {
+            if (nodeMatchesOrContains(added, "[data-bt-flow]")) {
+              foundFlow = true;
+              break;
+            }
+          }
+          if (foundFlow) break;
+        }
+        if (!foundFlow) return;
+      } else if (column) {
+        for (const record of records) {
+          for (const added of record.addedNodes) {
+            if (added.nodeType === 1 && !added.classList?.contains("bt-typing")) pendingAdded.add(added);
+          }
+          for (const removed of record.removedNodes) {
+            if (removed.nodeType !== 1) continue;
+            deferred.delete(removed);
+            pendingAdded.delete(removed);
+          }
+        }
+        if (seeded && pendingAdded.size === 0 && deferred.size === 0) return;
+      }
       if (!frame3) frame3 = requestAnimationFrame(scan);
     });
     scan();
@@ -89850,6 +90771,8 @@ init_text();
 init_icons();
 init_motion();
 init_i18n();
+init_diagnostics();
+init_diagnostics();
 init_overlay_hooks();
 var MAX_COLLAPSE_RETRIES = 3;
 function useMarkedUnread(id, active2, marked2, actions) {
@@ -92303,6 +93226,7 @@ function ErrorToast({ useUi, actions }) {
 
 // src/client/feedback.js
 var import_react82 = require("react");
+init_diagnostics();
 init_i18n();
 init_motion();
 var FeedbackIcon = () => (0, import_react82.createElement)(
@@ -92736,7 +93660,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     };
     const externalModalOpen = () => !settingsOwnsKeyboard(dialog, doc);
     const allowed2 = (element) => interactive.some((root) => root.contains(element));
-    const sync2 = () => {
+    const sync = () => {
       if (disposed) return;
       if (externalModalOpen()) {
         restore();
@@ -92777,7 +93701,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       syncQueued = true;
       queueMicrotask(() => {
         syncQueued = false;
-        if (!disposed) sync2();
+        if (!disposed) sync();
       });
     };
     const onFocus = () => {
@@ -92786,7 +93710,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     const onTab = (event) => {
       if (event.key !== "Tab") return;
       if (externalModalOpen()) return;
-      sync2();
+      sync();
       const selector = "button,input,select,textarea,a[href],[tabindex],[contenteditable],summary,audio[controls],video[controls]";
       const controls2 = interactive.flatMap((root) => [root, ...root.querySelectorAll(selector)]).filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && !element.closest("[inert]") && element.getClientRects().length > 0 && doc.defaultView.getComputedStyle(element).visibility === "visible");
       event.preventDefault();
@@ -92795,7 +93719,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       const nextIndex = current2 < 0 ? event.shiftKey ? controls2.length - 1 : 0 : (current2 + (event.shiftKey ? -1 : 1) + controls2.length) % controls2.length;
       (controls2[nextIndex] ?? card).focus({ preventScroll: true });
     };
-    sync2();
+    sync();
     const onMutate = (records) => {
       if (disposed || !hasRelevantModalMutation(records, doc)) return;
       scheduleSync();
@@ -92857,7 +93781,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     }
     let raf = 0;
     const stepKey3 = `${tourKey}:${index}`;
-    const sync2 = () => {
+    const sync = () => {
       const box = cardRef.current;
       if (box && box.offsetWidth > 0 && box.offsetHeight > 0) {
         setCardSize((prev2) => prev2.width === box.offsetWidth && prev2.height === box.offsetHeight ? prev2 : { width: box.offsetWidth, height: box.offsetHeight });
@@ -92875,16 +93799,16 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     };
     const schedule = () => {
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
-      if (typeof requestAnimationFrame === "function") raf = requestAnimationFrame(sync2);
-      else sync2();
+      if (typeof requestAnimationFrame === "function") raf = requestAnimationFrame(sync);
+      else sync();
     };
     const onMutate = (records) => {
       const layer = layerRef.current;
       if (layer && Array.isArray(records) && records.every((record) => layer.contains?.(record.target))) return;
       schedule();
     };
-    sync2();
-    const settleTimer = setTimeout(sync2, 580);
+    sync();
+    const settleTimer = setTimeout(sync, 580);
     window.addEventListener?.("resize", schedule);
     dialogEl.addEventListener?.("scroll", schedule, true);
     dialogEl.addEventListener?.("animationend", schedule, true);
@@ -114505,6 +115429,7 @@ var import_react118 = require("react");
 init_icons();
 init_collapse();
 init_controls();
+init_diagnostics();
 init_i18n();
 init_enter_key();
 var PAGES = /* @__PURE__ */ new Set(["overview", "account", "general", "shortcuts", "appearance", "models", "local-agents", "bot-models", "deepseek-services", "bots", "groups", "schedules", "connectors", "plugins", "im", "phone", "api", "computer", "browser", "web-search", "capabilities", "secrets", "usage", "backup", "about", "privacy", "feedback"]);
@@ -115580,10 +116505,10 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   (0, import_react120.useEffect)(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return void 0;
     const queryList = window.matchMedia("(max-width: 768px)");
-    const sync2 = () => setNarrowNav(queryList.matches);
-    sync2();
-    queryList.addEventListener?.("change", sync2);
-    return () => queryList.removeEventListener?.("change", sync2);
+    const sync = () => setNarrowNav(queryList.matches);
+    sync();
+    queryList.addEventListener?.("change", sync);
+    return () => queryList.removeEventListener?.("change", sync);
   }, []);
   const run2 = (0, import_react120.useCallback)((promise) => Promise.resolve(promise).then(() => {
     setError("");
@@ -117853,9 +118778,9 @@ var viewport = () => ({ width: window.innerWidth, height: window.innerHeight });
 function useWindowSize() {
   const [size, setSize] = (0, import_react122.useState)(viewport);
   (0, import_react122.useEffect)(() => {
-    const sync2 = () => setSize(viewport());
-    window.addEventListener("resize", sync2);
-    return () => window.removeEventListener("resize", sync2);
+    const sync = () => setSize(viewport());
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
   }, []);
   return size;
 }
@@ -120279,6 +121204,7 @@ function ReleaseNotesDialog({
 
 // src/client/overlay-boundary.js
 var import_react125 = require("react");
+init_diagnostics();
 init_i18n();
 var OverlayBoundary = class extends import_react125.Component {
   state = { failed: false, wasActive: this.props.active !== false, reset: this.props.reset };
@@ -122038,26 +122964,9 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 @media (prefers-reduced-motion:reduce){.bt-island,.bt-pill-swap>*,.bt-goal-segs i,.bt-goal-chev svg{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
 `;
 
-// src/shared/learning-answer.js
-var answerKeepsCard = (failure) => failure?.code !== "bot/stale";
-
 // src/shared/learning-card-model.js
-function proposalPlacement(proposal, turns2) {
-  const settled = proposal?.outcome !== void 0;
-  if (!Number.isFinite(proposal?.at) || typeof turns2?.values !== "function") return { kind: settled ? "none" : "dock" };
-  const lastBy = (time) => {
-    let found;
-    for (const location2 of turns2.values()) {
-      const end = location2?.end?.time;
-      if (location2?.status !== "closed" || !Number.isFinite(end) || end > time) continue;
-      if (found === void 0 || end > found.end.time || end === found.end.time && location2.turn > found.turn) found = location2;
-    }
-    return found;
-  };
-  const turn = (lastBy(proposal.at) ?? lastBy(settled ? proposal.settledAt ?? proposal.at : Infinity))?.turn;
-  if (turn === void 0) return { kind: settled ? "none" : "dock" };
-  return { kind: "turn", turn };
-}
+init_learning_answer();
+init_learning_answer();
 function fileLines(text) {
   const body = String(text ?? "").replace(/\n+$/, "");
   return body === "" ? [] : body.split("\n");
@@ -122132,17 +123041,29 @@ function proposalCards({ proposals = [], settled = [], failures = {} }) {
 
 // src/client/learning-state.js
 var import_react129 = require("react");
+init_learning_answer();
 init_text();
-var failedAnswers = /* @__PURE__ */ new Map();
 var MAX_FAILED_ANSWERS = 128;
 var recordFailedAnswer = (proposal, failure) => {
-  if (answerKeepsCard(failure)) lruSet(failedAnswers, proposal.id, { proposal, error: failure?.message ?? String(failure) }, MAX_FAILED_ANSWERS);
-  else failedAnswers.delete(proposal.id);
+  if (answerKeepsCard(failure)) {
+    lruSet(failedAnswers, proposal.id, { proposal, error: failure?.message ?? String(failure) }, MAX_FAILED_ANSWERS);
+    notifyFailedAnswers();
+  } else if (failedAnswers.delete(proposal.id)) {
+    notifyFailedAnswers();
+  }
 };
 var clearFailedAnswer = (id) => {
-  failedAnswers.delete(id);
+  if (failedAnswers.delete(id)) notifyFailedAnswers();
 };
 var failedAnswerError = (id) => lruGet(failedAnswers, id)?.error;
+function useFailedAnswersVersion() {
+  const [version2, setVersion] = (0, import_react129.useState)(failedAnswersVersion);
+  (0, import_react129.useEffect)(() => {
+    setVersion(failedAnswersVersion());
+    return subscribeFailedAnswers(() => setVersion(failedAnswersVersion()));
+  }, []);
+  return version2;
+}
 function usePendingLearning(sessionId, useRoster) {
   const roster = useRoster((value) => value);
   const bot = roster.byId?.[sessionId];
@@ -122150,7 +123071,7 @@ function usePendingLearning(sessionId, useRoster) {
   const settledIds = (bot === void 0 ? [] : roster.learningSettled?.[bot.id] ?? []).map((entry) => entry.id);
   (0, import_react129.useEffect)(() => {
     if (settledIds.length === 0) return;
-    for (const id of settledIds) failedAnswers.delete(id);
+    for (const id of settledIds) clearFailedAnswer(id);
   }, [settledIds.join("|")]);
   return { proposals, onFailure: recordFailedAnswer, onResolved: clearFailedAnswer };
 }
@@ -122311,43 +123232,40 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     })
   }, change);
 }
-function LearningProposals({ turn, dock, sessionId, useRoster, actions }) {
+function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey, facts: propFacts }) {
   const roster = useRoster((value) => value);
-  const facts2 = useTurnFacts(sessionId, actions);
-  const [failed, setFailed] = (0, import_react130.useState)({});
+  const storeFacts = useTurnFacts(sessionId, actions, propFacts === void 0);
+  const facts2 = propFacts ?? storeFacts;
+  useFailedAnswersVersion();
   const bot = roster.byId?.[sessionId];
   const settledIds = (bot === void 0 ? [] : roster.learningSettled?.[bot.id] ?? []).map((entry) => entry.id);
   (0, import_react130.useEffect)(() => {
     if (settledIds.length === 0) return;
-    for (const id of settledIds) failedAnswers.delete(id);
-    setFailed((current2) => settledIds.reduce((next, id) => withoutEntry(next, id), current2));
+    for (const id of settledIds) clearFailedAnswer(id);
   }, [settledIds.join("|")]);
   if (!bot || currentPart(bot) !== sessionId) return null;
   const proposals = roster.learning?.[bot.id] ?? [];
   const settled = roster.learningSettled?.[bot.id] ?? [];
-  const remembered = Object.fromEntries([...failedAnswers.values(), ...Object.values(failed)].filter((entry) => entry.proposal.botId === bot.id).map((entry) => [entry.proposal.id, entry]));
+  const settledIdSet = settledIds.length > 0 ? new Set(settledIds) : null;
+  const remembered = Object.fromEntries(Array.from(failedAnswers.values()).filter((entry) => entry.proposal.botId === bot.id && !settledIdSet?.has(entry.proposal.id)).map((entry) => [entry.proposal.id, entry]));
   const visible = proposalCards({ proposals, settled, failures: remembered });
   const cards = visible.filter((proposal) => {
     const placement = proposalPlacement(proposal, facts2?.turns);
     return dock ? placement.kind === "dock" : placement.kind === "turn" && placement.turn === turn?.turn;
   });
   if (cards.length === 0) return null;
-  const onFailure = (proposal, failure) => {
-    recordFailedAnswer(proposal, failure);
-    setFailed((current2) => answerFailure(current2, proposal, failure));
-  };
-  const onResolved = (id) => setFailed((current2) => {
-    clearFailedAnswer(id);
-    return withoutEntry(current2, id);
-  });
-  return (0, import_react130.createElement)("div", { className: "bt-learning-stack" }, cards.map((proposal) => (0, import_react130.createElement)(
+  return (0, import_react130.createElement)("div", {
+    className: "bt-learning-stack",
+    "data-bt-row-key": !dock && rowKey ? rowKey : void 0,
+    "data-bt-row-session": !dock && rowKey && sessionId ? sessionId : void 0
+  }, cards.map((proposal) => (0, import_react130.createElement)(
     "div",
     { className: "bt-q-inline", key: proposal.id },
     (0, import_react130.createElement)(ProposalCard, {
       proposal,
-      initialError: failed[proposal.id]?.error ?? failedAnswerError(proposal.id),
-      onFailure,
-      onResolved,
+      initialError: failedAnswerError(proposal.id),
+      onFailure: recordFailedAnswer,
+      onResolved: clearFailedAnswer,
       actions
     })
   )));
@@ -122392,6 +123310,7 @@ var LEARNING_CSS = `
 
 // src/client/task-board.js
 var import_react131 = require("react");
+init_diagnostics();
 init_text();
 init_i18n();
 var OPEN2 = ["active", "review", "blocked"];
@@ -125696,16 +126615,140 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
     let frame3 = 0;
     let scheduled = false;
     let active2 = true;
+    let watchedScope = null;
+    let watchedFlow = null;
+    let watchedMode = "";
+    const ATTR_FILTER = ["data-bt-center", "data-bt-flow", "data-bt-scroll", "data-bt-column"];
+    const STRUCTURE_SELECTOR = "[data-bt-flow],[data-bt-scroll],[data-bt-column]";
+    const isRelevantNode = (node, checkEarlier) => {
+      if (!node || node.nodeType !== 1) return false;
+      if (node === host || host.contains(node)) return false;
+      if (checkEarlier && (node.classList?.contains("bt-earlier") || node.firstElementChild !== null && node.querySelector?.(".bt-earlier") !== null)) return true;
+      if (node.hasAttribute?.("data-bt-flow") || node.hasAttribute?.("data-bt-scroll") || node.hasAttribute?.("data-bt-column")) return true;
+      return node.firstElementChild !== null && node.querySelector?.(STRUCTURE_SELECTOR) !== null;
+    };
     const scopeOf = () => {
       if (headRef) {
         const head = headRef.current;
         if (!head?.isConnected) return null;
-        syncHostAncestors(head);
-        return head.closest?.("[data-bt-center]") ?? null;
+        let scope = head.closest?.("[data-bt-center]") ?? null;
+        if (!scope) {
+          syncHostAncestors(head);
+          scope = head.closest?.("[data-bt-center]") ?? null;
+        }
+        return scope;
       }
       return document.querySelector("[data-bt-center]") ?? null;
     };
-    const sync2 = () => {
+    const root = document.body ?? document.documentElement;
+    const schedule = () => {
+      if (scheduled) return;
+      scheduled = true;
+      const id = typeof requestAnimationFrame === "function" ? requestAnimationFrame(sync) : setTimeout(sync, 0);
+      if (scheduled) frame3 = id;
+    };
+    const observer2 = typeof MutationObserver === "function" && root ? new MutationObserver((records) => {
+      if (records.every((record) => host.contains(record.target))) return;
+      const head = headRef?.current ?? null;
+      if (watchedMode === "scope" && watchedScope?.isConnected) {
+        let relevant = false;
+        for (const record of records) {
+          if (record.type === "attributes") {
+            relevant = true;
+            break;
+          }
+          const target = record.target;
+          if (watchedFlow?.isConnected && target !== watchedFlow && watchedFlow.contains(target)) {
+            for (const n of record.addedNodes) {
+              if (isRelevantNode(n, true)) {
+                relevant = true;
+                break;
+              }
+            }
+            if (!relevant) {
+              for (const n of record.removedNodes) {
+                if (isRelevantNode(n, true)) {
+                  relevant = true;
+                  break;
+                }
+              }
+            }
+            if (relevant) break;
+            continue;
+          }
+          if (watchedFlow && target === watchedFlow) {
+            for (const n of record.addedNodes) {
+              if (isRelevantNode(n, true)) {
+                relevant = true;
+                break;
+              }
+            }
+            if (!relevant) {
+              for (const n of record.removedNodes) {
+                if (isRelevantNode(n, true)) {
+                  relevant = true;
+                  break;
+                }
+              }
+            }
+            if (relevant) break;
+            continue;
+          }
+          const el = target?.nodeType === 1 ? target : target?.parentElement;
+          if (el?.closest?.("[data-bt-composer]")) continue;
+          relevant = true;
+          break;
+        }
+        if (!relevant) return;
+      } else if (watchedMode === "ancestors") {
+        let relevant = false;
+        for (const record of records) {
+          if (record.type === "attributes") {
+            relevant = true;
+            break;
+          }
+          if (head && [...record.removedNodes].some((n) => n === head || n.contains?.(head))) {
+            relevant = true;
+            break;
+          }
+        }
+        if (!relevant) return;
+      } else {
+        const scope = host.isConnected ? scopeOf() : null;
+        if (scope && scope.contains(host)) {
+          const touchesScope = records.some((record) => record.target === scope || scope.contains(record.target) || Boolean(record.target?.contains?.(scope)));
+          if (!touchesScope) return;
+        }
+      }
+      schedule();
+    }) : null;
+    const rebindObserver = (scope, flow) => {
+      if (!observer2) return;
+      observer2.disconnect();
+      watchedScope = scope;
+      watchedFlow = flow;
+      const head = headRef?.current ?? null;
+      if (scope?.isConnected) {
+        watchedMode = "scope";
+        observer2.observe(scope, { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER });
+        for (let cur = scope.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+          observer2.observe(cur, { childList: true });
+          if (cur === root) break;
+        }
+        return;
+      }
+      if (head?.isConnected) {
+        watchedMode = "ancestors";
+        for (let cur = head.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+          observer2.observe(cur, { childList: true, attributes: true, attributeFilter: ATTR_FILTER });
+          if (cur === root) break;
+        }
+        return;
+      }
+      watchedMode = "root";
+      observer2.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER });
+    };
+    const sync = () => {
       scheduled = false;
       frame3 = 0;
       if (!active2) return;
@@ -125715,34 +126758,20 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
         if (host.isConnected) host.remove();
         setPortal(null);
         report(false);
+        rebindObserver(scope, scope?.querySelector?.("[data-bt-flow]") ?? null);
         return;
       }
       const { parent: parent2, before } = target;
       if (before !== host && (host.parentElement !== parent2 || host.nextSibling !== before)) {
         parent2.insertBefore(host, before);
       }
+      const flow = scope.querySelector("[data-bt-flow]") ?? null;
       const scroller = scope.querySelector("[data-bt-scroll]") ?? parent2;
+      rebindObserver(scope, flow);
       setPortal((prev) => prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller });
       report(true);
     };
-    const schedule = () => {
-      if (scheduled) return;
-      scheduled = true;
-      const id = typeof requestAnimationFrame === "function" ? requestAnimationFrame(sync2) : setTimeout(sync2, 0);
-      if (scheduled) frame3 = id;
-    };
-    const root = document.body ?? document.documentElement;
-    const observer2 = typeof MutationObserver === "function" && root ? new MutationObserver((records) => {
-      if (records.every((record) => host.contains(record.target))) return;
-      const scope = host.isConnected ? scopeOf() : null;
-      if (scope && scope.contains(host)) {
-        const touchesScope = records.some((record) => record.target === scope || scope.contains(record.target) || Boolean(record.target?.contains?.(scope)));
-        if (!touchesScope) return;
-      }
-      schedule();
-    }) : null;
-    observer2?.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-center", "data-bt-flow", "data-bt-scroll", "data-bt-column"] });
-    sync2();
+    sync();
     return () => {
       active2 = false;
       if (frame3) {
@@ -126177,6 +127206,12 @@ function useTranscriptView(headRef) {
   (0, import_react135.useEffect)(() => {
     let frame3 = 0;
     let watched = null;
+    let watchedHead = null;
+    let watchedHasTailAttr = false;
+    let layoutDirty = true;
+    let cachedBox = null;
+    let cachedHeaderBottom = 0;
+    let cachedComposerInset = 0;
     const unpinned = pinWatch();
     const inComposer = (record) => {
       const target = record.target;
@@ -126184,65 +127219,109 @@ function useTranscriptView(headRef) {
       return typeof el?.closest === "function" && el.closest("[data-bt-composer]") !== null;
     };
     const observer2 = new MutationObserver((records) => {
-      if (records.length > 0 && records.every(inComposer)) return;
+      let relevant = false;
+      for (const record of records) {
+        if (record.type === "attributes") {
+          if (record.attributeName === "style") layoutDirty = true;
+          relevant = true;
+          continue;
+        }
+        if (!inComposer(record)) relevant = true;
+      }
+      if (!relevant) return;
       schedule();
     });
-    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => schedule()) : null;
+    const bindScrollerObserver = (scroller) => {
+      observer2.disconnect();
+      watchedHasTailAttr = Boolean(scroller?.hasAttribute?.("data-bt-following-tail"));
+      if (!scroller) return;
+      if (watchedHasTailAttr) {
+        observer2.observe(scroller, { attributes: true, attributeFilter: ["data-bt-following-tail", "style"] });
+      } else {
+        observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail", "style"] });
+      }
+    };
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+      layoutDirty = true;
+      schedule();
+    }) : null;
     const measure = () => {
       frame3 = 0;
       const scroller = watched?.isConnected ? watched : document.querySelector("[data-bt-scroll]");
+      const headNode = headRef?.current?.isConnected ? headRef.current : null;
       if (scroller !== watched) {
-        observer2.disconnect();
-        ro?.disconnect();
         watched = scroller;
+        watchedHead = headNode;
+        ro?.disconnect();
         if (scroller) {
-          observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail"] });
+          bindScrollerObserver(scroller);
           ro?.observe(scroller);
+          if (headNode) ro?.observe(headNode);
+        } else {
+          observer2.disconnect();
+        }
+        layoutDirty = true;
+      } else if (scroller) {
+        const hasTailAttr = Boolean(scroller.hasAttribute?.("data-bt-following-tail"));
+        if (hasTailAttr !== watchedHasTailAttr) bindScrollerObserver(scroller);
+        if (headNode !== watchedHead) {
+          if (watchedHead) ro?.unobserve?.(watchedHead);
+          watchedHead = headNode;
+          if (headNode) ro?.observe(headNode);
+          layoutDirty = true;
         }
       }
       if (!scroller) {
         setView(null);
         return;
       }
-      const box = scroller.getBoundingClientRect();
-      const headNode = headRef?.current?.isConnected ? headRef.current : null;
-      const headerBottom = headNode?.getBoundingClientRect?.().bottom ?? box.top + 50;
+      if (layoutDirty || !cachedBox) {
+        layoutDirty = false;
+        cachedBox = scroller.getBoundingClientRect();
+        cachedHeaderBottom = headNode?.getBoundingClientRect?.().bottom ?? cachedBox.top + 50;
+        cachedComposerInset = parseFloat(getComputedStyle(scroller).getPropertyValue("--bt-composer-inset")) || 0;
+      }
       const sep = newDividerIn(scroller);
       let divider = null;
       if (sep) {
         const at3 = sep.getBoundingClientRect();
-        divider = at3.bottom <= headerBottom ? "above" : at3.top >= box.bottom ? "below" : "in-view";
+        divider = at3.bottom <= cachedHeaderBottom ? "above" : at3.top >= cachedBox.bottom ? "below" : "in-view";
       }
-      const composerInset = parseFloat(getComputedStyle(scroller).getPropertyValue("--bt-composer-inset")) || 0;
       const next = {
         unpinned: unpinned(scroller),
         divider,
-        center: Math.round(box.left + box.width / 2),
-        top: Math.round(headerBottom + 8),
-        bottom: Math.round(viewBottom() - box.bottom + composerInset + 8)
+        center: Math.round(cachedBox.left + cachedBox.width / 2),
+        top: Math.round(cachedHeaderBottom + 8),
+        bottom: Math.round(viewBottom() - cachedBox.bottom + cachedComposerInset + 8)
       };
       setView((prev) => prev && Object.keys(next).every((key) => prev[key] === next[key]) ? prev : next);
     };
     const schedule = () => {
       if (!frame3) frame3 = requestAnimationFrame(measure);
     };
+    const scheduleLayout = () => {
+      layoutDirty = true;
+      schedule();
+    };
     const onScroll = (event) => {
       if (watched?.isConnected && event.target !== watched) return;
       schedule();
     };
+    const unsubscribeDividers = subscribeNewDividers(schedule);
     document.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", schedule);
-    window.visualViewport?.addEventListener("resize", schedule);
-    window.visualViewport?.addEventListener("scroll", schedule);
-    schedule();
+    window.addEventListener("resize", scheduleLayout);
+    window.visualViewport?.addEventListener("resize", scheduleLayout);
+    window.visualViewport?.addEventListener("scroll", scheduleLayout);
+    scheduleLayout();
     return () => {
       cancelAnimationFrame(frame3);
       observer2.disconnect();
       ro?.disconnect();
+      unsubscribeDividers();
       document.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", schedule);
-      window.visualViewport?.removeEventListener("resize", schedule);
-      window.visualViewport?.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", scheduleLayout);
+      window.visualViewport?.removeEventListener("resize", scheduleLayout);
+      window.visualViewport?.removeEventListener("scroll", scheduleLayout);
     };
   }, []);
   return view;
@@ -127805,6 +128884,7 @@ var SIDE_APP_CSS = `
 
 // src/client/request-registry.js
 init_text();
+init_learning_answer();
 var VALID_SCOPES = /* @__PURE__ */ new Set(["any", "dm", "room"]);
 var EMPTY_OBJ2 = Object.freeze({});
 var EMPTY_LIST = Object.freeze([]);
@@ -128018,6 +129098,7 @@ function probeLearning(roster, sessionId, includeSettled = true) {
   if (!bot || currentPart(bot) !== sessionId) return false;
   if ((roster.learning?.[bot.id]?.length ?? 0) > 0) return true;
   if (includeSettled && (roster.learningSettled?.[bot.id]?.length ?? 0) > 0) return true;
+  if (includeSettled && failedLearningProposalsForBot(bot.id).length > 0) return true;
   return false;
 }
 function probeBtw(roster, sessionId) {
@@ -129161,12 +130242,12 @@ function installBotConversationActive({ uiConversation, sessions: sessions3, uiS
         if (latest?.openState === "open") {
           stopWatchingSession(sessionId);
         }
-        sync2();
+        sync();
       });
       sessionUnsubs.set(sessionId, { binding, off });
     }
   };
-  const sync2 = () => {
+  const sync = () => {
     if (disposed) return;
     const rosterSnap = roster?.getSnapshot?.();
     if (!rosterSnap?.ready) return;
@@ -129207,7 +130288,7 @@ function installBotConversationActive({ uiConversation, sessions: sessions3, uiS
           wantedRetainIds.add(id);
           if (!retainUnsubs.has(id)) {
             try {
-              const off = sessions3.retainInfo(id)?.subscribe?.(sync2);
+              const off = sessions3.retainInfo(id)?.subscribe?.(sync);
               if (typeof off === "function") retainUnsubs.set(id, off);
             } catch {
             }
@@ -129226,10 +130307,10 @@ function installBotConversationActive({ uiConversation, sessions: sessions3, uiS
       if (!activeIds.has(id)) stopWatchingSession(id);
     }
   };
-  const offList = sessions3.list?.subscribe?.(sync2) ?? NOOP;
-  const offRoster = roster?.subscribe?.(sync2) ?? NOOP;
-  const offCurrent = uiSession?.adapter?.current?.subscribe?.(sync2) ?? NOOP;
-  sync2();
+  const offList = sessions3.list?.subscribe?.(sync) ?? NOOP;
+  const offRoster = roster?.subscribe?.(sync) ?? NOOP;
+  const offCurrent = uiSession?.adapter?.current?.subscribe?.(sync) ?? NOOP;
+  sync();
   return () => {
     if (disposed) return;
     disposed = true;
@@ -137156,9 +138237,9 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   const [pageVisible, setPageVisible] = (0, import_react160.useState)(() => typeof document === "undefined" ? true : !document.hidden);
   (0, import_react160.useEffect)(() => {
     if (typeof document === "undefined" || typeof document.addEventListener !== "function") return void 0;
-    const sync2 = () => setPageVisible(!document.hidden);
-    document.addEventListener("visibilitychange", sync2);
-    return () => document.removeEventListener("visibilitychange", sync2);
+    const sync = () => setPageVisible(!document.hidden);
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
   }, []);
   const opening = openingModel({ pending: ui.pendingOpen ?? null, current: current2, roster });
   const [autoReleaseNotes, setAutoReleaseNotes] = (0, import_react160.useState)(null);
@@ -137795,7 +138876,7 @@ function createSessionHistory({
     }
     return true;
   };
-  const sync2 = (raw) => {
+  const sync = (raw) => {
     if (!raw || typeof raw !== "object") return false;
     const entry = cloneEntry(raw);
     if (observed !== null && sameNavigationTarget(entry, observed)) return false;
@@ -137846,7 +138927,7 @@ function createSessionHistory({
   };
   return {
     record,
-    sync: sync2,
+    sync,
     step,
     canGo: (direction, isReachable = () => true) => findTargetIndex(direction, isReachable) >= 0,
     clearPending: () => {
@@ -137886,6 +138967,7 @@ registerLocalePack("fr", { dict: FR, hostErrors: HOST_ERRORS_FR, dsh: DSH_FR });
 registerLocalePack("de", { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE });
 
 // src/client/command-actions.js
+init_diagnostics();
 init_icons();
 init_i18n();
 init_new_part_syntax();
@@ -138202,7 +139284,7 @@ function botMentionRule(bots, { resolve: resolve2 = resolvedMentionSpans, maxCac
 function installBotMentionRule(userText, roster) {
   let key;
   let off;
-  const sync2 = () => {
+  const sync = () => {
     const bots = roster.getSnapshot().bots ?? [];
     const next = JSON.stringify(bots.filter((bot) => bot?.name).map((bot) => [bot.id, bot.name, bot.createdAt, bot.mentionNames]));
     if (next === key) return;
@@ -138210,8 +139292,8 @@ function installBotMentionRule(userText, roster) {
     off?.();
     off = userText.register(botMentionRule(bots));
   };
-  sync2();
-  const offRoster = roster.subscribe(sync2);
+  sync();
+  const offRoster = roster.subscribe(sync);
   return () => {
     offRoster();
     off?.();
@@ -138622,15 +139704,15 @@ function PasteGuard({ sessionId, inputActions, useInput, useUi, actions }) {
     if (!blocks2.some((block) => block.attachmentId === null)) return void 0;
     const card = anchor.current?.closest("[data-composer-card]");
     if (card === null || card === void 0) return void 0;
-    const sync2 = (records) => {
+    const sync = (records) => {
       if (Array.isArray(records) && isEditableOnly(records)) return;
       const { blocks: now3, ids: nowIds } = latest.current;
       if (!now3.some((block) => block.attachmentId === null)) return;
       const links = pasteLinks(now3, nowIds, composerLabels(card));
       if (links.length > 0) actions.linkPastes(sessionId, links);
     };
-    sync2();
-    const observer2 = new MutationObserver(sync2);
+    sync();
+    const observer2 = new MutationObserver(sync);
     observer2.observe(card, { childList: true, subtree: true });
     return () => observer2.disconnect();
   }, [idsKey, blocks2]);
@@ -139350,7 +140432,7 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
   const seen = /* @__PURE__ */ new Map();
   let lastTarget = null;
   let pendingTarget = null;
-  const sync2 = () => {
+  const sync = () => {
     const team = roster.getSnapshot();
     const list = sessions3.getSnapshot();
     const statusMap = statuses?.getSnapshot();
@@ -139402,18 +140484,18 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
     for (const id of seen.keys()) if (!parts.has(id)) seen.delete(id);
     if (Object.keys(next).length !== Object.keys(previous).length || Object.keys(next).some((id) => previous[id] !== true)) unread.set(next);
   };
-  const offRoster = roster.subscribe(sync2);
-  const offSessions = sessions3.subscribe(sync2);
-  const offStatus = statuses?.subscribe(sync2);
-  const offUi = ui?.subscribe?.(sync2);
+  const offRoster = roster.subscribe(sync);
+  const offSessions = sessions3.subscribe(sync);
+  const offStatus = statuses?.subscribe(sync);
+  const offUi = ui?.subscribe?.(sync);
   const offReconcile = typeof onReconcile === "function" ? onReconcile((sessionId, maxTurn) => {
     if (!seen.has(sessionId) || !Number.isInteger(maxTurn)) return;
     if (seen.get(sessionId) > maxTurn) {
       seen.set(sessionId, maxTurn);
-      sync2();
+      sync();
     }
   }) : null;
-  sync2();
+  sync();
   return () => {
     offRoster();
     offSessions();
@@ -139428,6 +140510,7 @@ var import_react164 = require("react");
 init_text();
 init_worker_result();
 init_i18n();
+init_diagnostics();
 var inject = ["sessions", "uiWorkspace", "uiConversation", "uiSession", "slots", "theme", "layout"];
 var WINDOWS = globalThis.navigator?.userAgentData?.platform === "Windows" || String(globalThis.navigator?.platform ?? "").startsWith("Win");
 var SuppressTakeover = () => (0, import_react164.createElement)("span", { "data-bt-suppress-takeover": "", hidden: true });
@@ -139614,7 +140697,7 @@ function apply(ctx) {
     let lastReg = null;
     let lastSig = null;
     const render = () => {
-      const reg = registry2.getSnapshot();
+      const reg = registry.getSnapshot();
       const bots = roster.getSnapshot().bots;
       if (lastSig !== null && reg === lastReg && bots.length === lastSig.length && bots.every((b2, i) => {
         const prev = lastSig[i];
@@ -139651,7 +140734,7 @@ ${rules.join("\n")}` : rules.join("\n");
     };
     render();
     const offRoster = roster.subscribe(render);
-    const offRegistry = registry2.subscribe(render);
+    const offRegistry = registry.subscribe(render);
     return () => {
       offRoster();
       offRegistry();
@@ -139725,7 +140808,7 @@ ${rules.join("\n")}` : rules.join("\n");
       const effects = effectsOf(prefs);
       const width = widthOf(prefs);
       const flatWidth = flatWidthOf(prefs);
-      const next = `${id}|${JSON.stringify(themes[id])}|${accent ?? ""}|${motion}|${layout}|${effects}|${width}|${flatWidth}|${through}|${registry2.getSnapshot()}`;
+      const next = `${id}|${JSON.stringify(themes[id])}|${accent ?? ""}|${motion}|${layout}|${effects}|${width}|${flatWidth}|${through}|${registry.getSnapshot()}`;
       if (next === key) return;
       key = next;
       if (document.body.dataset.btMotion !== motion) document.body.dataset.btMotion = motion;
@@ -139745,7 +140828,7 @@ ${rules.join("\n")}` : rules.join("\n");
     };
     render();
     const offRoster = roster.subscribe(render);
-    const offRegistry = registry2.subscribe(render);
+    const offRegistry = registry.subscribe(render);
     const offShown = ctx.sessions.list.subscribe(() => {
       const nextShown = shownSessionId();
       if (nextShown === lastShown) return;
@@ -140342,7 +141425,7 @@ ${rules.join("\n")}` : rules.join("\n");
     onStop: (botId, all) => actions.computerStop(botId, all),
     onAllowForeground: (botId) => actions.computerAllowForeground(botId)
   }), "ds-bot: computer bridge");
-  const face2 = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry: registry2, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, sessionStatus: sessionStatus.source, mergedSessionStatus: sessionStatus.source } });
+  const face2 = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, sessionStatus: sessionStatus.source, mergedSessionStatus: sessionStatus.source } });
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === "function";
   ctx.effect(() => installCommandActions(ctx, { roster, actions }), "ds-bot: bot command actions");
   ctx.inject(["shortcuts"], (scope) => {
@@ -140561,7 +141644,7 @@ ${rules.join("\n")}` : rules.join("\n");
   };
   const installFrameSync = () => {
     let lastDetails = ui.getSnapshot().details;
-    const sync2 = () => {
+    const sync = () => {
       const s = ui.getSnapshot();
       const f = frame3.getSnapshot();
       const opened = s.details !== null && lastDetails === null;
@@ -140573,7 +141656,7 @@ ${rules.join("\n")}` : rules.join("\n");
       else if (s.panelYield && layout.panel === "shown") actions.setPanelYield(false);
       if (s.leftDrawer === true && layout.left !== "drawer") actions.setLeftDrawer(false);
     };
-    const offs = [ui.subscribe(sync2), frame3.subscribe(sync2), sidebarPref.subscribe(sync2)];
+    const offs = [ui.subscribe(sync), frame3.subscribe(sync), sidebarPref.subscribe(sync)];
     return () => {
       for (const off of offs) off();
     };
@@ -140674,8 +141757,8 @@ ${rules.join("\n")}` : rules.join("\n");
       };
     },
     ...SHELL_SHEETS.map(([text, tag]) => () => installCompiledStyles(text, tag)),
-    () => installDshAdapter(document, (sync2) => {
-      const updateCover = () => sync2(coversConversation(ui.getSnapshot()));
+    () => installDshAdapter(document, (sync) => {
+      const updateCover = () => sync(coversConversation(ui.getSnapshot()));
       updateCover();
       return ui.subscribe(updateCover);
     }),
@@ -140847,7 +141930,7 @@ ${rules.join("\n")}` : rules.join("\n");
   }, "ds-bot: Agent forks");
   ctx.effect(() => {
     let previous;
-    const sync2 = () => {
+    const sync = () => {
       const list = ctx.sessions.list.getSnapshot();
       const main = mainViewSessionOf(list)?.id;
       const plain2 = isAgentSessionId(main);
@@ -140872,7 +141955,7 @@ ${rules.join("\n")}` : rules.join("\n");
       void call("agent-adopt", { agentId, sessionId: main }).then(() => pull()).catch((error) => {
         pendingAdopt.delete(main);
         console.warn("[ds-bot] agent-adopt", error);
-        sync2();
+        sync();
         actions.reportError(error, "agent-adopt");
       });
       const next = workspaceOf(main);
@@ -140881,9 +141964,9 @@ ${rules.join("\n")}` : rules.join("\n");
         });
       }
     };
-    const offList = ctx.sessions.list.subscribe(sync2);
-    const offRoster = roster.subscribe(sync2);
-    sync2();
+    const offList = ctx.sessions.list.subscribe(sync);
+    const offRoster = roster.subscribe(sync);
+    sync();
     return () => {
       offList();
       offRoster();
