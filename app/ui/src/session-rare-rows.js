@@ -1,7 +1,7 @@
 // Rarely-rendered transcript rows split out of eager session-chat.js so normal
 // cold start only pays for user/assistant rows and loads compaction, trigger, event,
 // context-injection, status, and model-retry rows on demand.
-import { Fragment, createElement as h, memo, useEffect, useMemo, useState } from 'react'
+import { Fragment, createElement as h, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { groupClassicTurnRows, splitClassicTrailingOpenTurn } from './classic-turn-groups.js'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
@@ -10,10 +10,11 @@ import { SaveFileAction } from '../../../ds-bot/src/client/file-save.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ChevronDownIcon, ChevronRightIcon, FolderIcon, LayersIcon } from '../../../ds-bot/src/client/icons.js'
 import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
-import { clockLabel, elapsedLabel, messageClock } from '../../../ds-bot/src/client/text.js'
+import { clockLabel, clockTitle, elapsedLabel, messageClock, selfStartLabel } from '../../../ds-bot/src/client/text.js'
 import { EventGroup } from '../../../ds-bot/src/client/transcript-grouping.js'
 import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
 import { DeepView, DeepViewFileRows } from '../../../ds-bot/src/client/ui/deep-view.js'
+import { Collapse, useScrollFade } from '../../../ds-bot/src/client/ui/popover.js'
 import { DeliveredImage } from './delivered-image.js'
 
 export const CompactionRow = memo(function CompactionRow({ row }) {
@@ -34,9 +35,10 @@ export const CompactionRow = memo(function CompactionRow({ row }) {
         h('span', null, label),
         h('span', { className: 'dsb-compaction-chev', 'aria-hidden': true }, h(ChevronRightIcon)))
         : h('span', { className: 'dsb-compaction-pill', 'data-static': '' }, label)),
-    open && hasSummary
-      ? h(DeepView, { settled: true, className: 'dsb-compaction-summary', ariaLabel: label },
-          h('div', { className: 'dsb-compaction-summary-text' }, row.summary))
+    hasSummary
+      ? h(Collapse, { open },
+          open ? h(DeepView, { settled: true, className: 'dsb-compaction-summary', ariaLabel: label },
+            h('div', { className: 'dsb-compaction-summary-text' }, row.summary)) : null)
       : null)
 })
 
@@ -46,6 +48,8 @@ export const SessionEventRow = memo(function SessionEventRow({ row, selfId, rost
     case 'resume': return h('div', { className: 'bt-event' }, t('Picked up its work after a restart'))
     case 'retry': return h('div', { className: 'bt-event' }, t('Asked to make the tool call it wrote as text'))
     case 'continue': return h('div', { className: 'bt-event' }, t('Went on after the failed turn'))
+    case 'own-time':
+    case 'come-back': return h('div', { className: 'bt-event' }, selfStartLabel(row.eventKind, row.text))
     case 'schedule': {
       const label = row.text ? t('Scheduled task: {text}', { text: row.text }) : t('Routine started')
       const body = typeof row.fullText === 'string' ? row.fullText.trim() : ''
@@ -53,7 +57,7 @@ export const SessionEventRow = memo(function SessionEventRow({ row, selfId, rost
       return h('details', { className: 'dsb-trigger-row dsb-schedule-trigger', 'data-turn-trigger': 'schedule' },
         h('summary', { className: 'dsb-trigger-head' },
           h('span', { className: 'dsb-trigger-title' }, label),
-          Number.isFinite(row.time) ? h('span', { className: 'dsb-trigger-time', title: clockLabel(row.time) }, messageClock(row.time)) : null,
+          Number.isFinite(row.time) ? h('span', { className: 'dsb-trigger-time', title: clockTitle(row.time) }, messageClock(row.time)) : null,
           h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
         h('div', { className: 'dsb-trigger-body' }, body))
     }
@@ -87,8 +91,8 @@ export const SessionEventRow = memo(function SessionEventRow({ row, selfId, rost
   }
 })
 
-export const SessionEventGroupRow = memo(function SessionEventGroupRow({ groupKey, items, roster, sessionId, children }) {
-  return h(EventGroup, { groupKey, items, roster, sessionId }, children)
+export const SessionEventGroupRow = memo(function SessionEventGroupRow({ groupKey, items, roster, sessionId, actions, align = 'start', children }) {
+  return h(EventGroup, { groupKey, items, roster, sessionId, actions, align }, children)
 })
 
 function triggerTitle(row) {
@@ -125,7 +129,7 @@ export const TurnTriggerRow = memo(function TurnTriggerRow({ row }) {
   return h('details', { className: 'dsb-trigger-row', 'data-turn-trigger': row.triggerKind },
     h('summary', { className: 'dsb-trigger-head' },
       h('span', { className: 'dsb-trigger-title' }, title),
-      hasTime ? h('span', { className: 'dsb-trigger-time', title: clockLabel(row.time) }, messageClock(row.time)) : null,
+      hasTime ? h('span', { className: 'dsb-trigger-time', title: clockTitle(row.time) }, messageClock(row.time)) : null,
       h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
     body !== '' ? h('div', { className: 'dsb-trigger-body' }, body) : null)
 })
@@ -183,16 +187,39 @@ export const ModelRetryRow = memo(function ModelRetryRow({ row }) {
   useEffect(() => {
     setRemainingSeconds(retrySeconds(deadline - Date.now()))
     if (!active) return undefined
+    let timer = 0
+    const doc = typeof document === 'undefined' ? null : document
+    const stop = () => {
+      if (timer) {
+        clearInterval(timer)
+        timer = 0
+      }
+    }
     const tickCountdown = () => {
       const next = retrySeconds(deadline - Date.now())
       setRemainingSeconds(prev => (prev === next ? prev : next))
       return next
     }
-    if (tickCountdown() <= 1) return undefined
-    const timer = setInterval(() => {
-      if (tickCountdown() <= 1) clearInterval(timer)
-    }, 250)
-    return () => clearInterval(timer)
+    const start = () => {
+      if (timer) return
+      if (tickCountdown() <= 1) return
+      timer = setInterval(() => {
+        if (doc?.hidden === true || tickCountdown() <= 1) stop()
+      }, 250)
+    }
+    const onVisibility = () => {
+      if (doc?.hidden === true) {
+        stop()
+      } else {
+        start()
+      }
+    }
+    if (doc?.hidden !== true) start()
+    doc?.addEventListener?.('visibilitychange', onVisibility)
+    return () => {
+      doc?.removeEventListener?.('visibilitychange', onVisibility)
+      stop()
+    }
   }, [active, deadline])
 
   if (!current) return null
@@ -409,15 +436,17 @@ export const SessionChangesRow = memo(function SessionChangesRow({ row, sessionI
     })
     return () => { alive = false }
   }, [cacheKey, sessionId, row.seq])
+  if (!changes) return null
   const hasGroupTime = showGroupTime && Number.isFinite(row.groupTime)
-  if (!changes && !hasGroupTime) return null
   if (!hasGroupTime) return h(ChangesCard, { changes, actions })
-  return h('div', { className: 'dsb-changes-group', 'data-attached': row.attachedToAssistant ? '' : undefined },
-    changes ? h(ChangesCard, { changes, actions }) : null,
-    h('div', { className: 'bt-utime', title: clockLabel(row.groupTime) }, messageClock(row.groupTime)))
+  return h('div', {
+    className: 'dsb-changes-group',
+    title: clockLabel(row.groupTime),
+    'data-attached': row.attachedToAssistant ? '' : undefined,
+  }, h(ChangesCard, { changes, actions }))
 })
 
-export const TurnProcessBar = memo(function TurnProcessBar({ group, overrides, wrapVirtualRow, children }) {
+export const TurnProcessBar = memo(function TurnProcessBar({ group, overrides, children }) {
   const autoOpen = Boolean(group.running || group.errored)
   const [local, setLocal] = useState(null)
   const open = (overrides ? overrides.get(group.key) : local?.open) ?? autoOpen
@@ -425,6 +454,7 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, overrides, w
     overrides?.set(group.key, !open)
     setLocal({ open: !open })
   }
+  const bodyRef = useRef(null)
   const duration = !group.running && !group.errored && Number.isFinite(group.durationMs) && group.durationMs > 0
     ? elapsedLabel(Math.max(1000, group.durationMs))
     : ''
@@ -432,10 +462,10 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, overrides, w
     ? t('Working…')
     : (group.stopped ? t('Stopped') : (group.failed || group.errored ? t('Failed') : t('Completed')))
 
+  useScrollFade(bodyRef, { axis: 'y', active: open, syncKey: `${group.turn}:${group.rows?.length ?? 0}` })
+
   return h('div', {
-    className: wrapVirtualRow ? 'dsb-turn-proc dsb-vrow' : 'dsb-turn-proc',
-    'data-bt-vrow': wrapVirtualRow === 'committed' ? group.key : undefined,
-    'data-bt-classic-row': wrapVirtualRow === 'classic' ? group.key : undefined,
+    className: 'dsb-turn-proc',
     'data-turn-process': String(group.turn),
     'data-open': open ? '' : undefined,
     'data-running': group.running ? '' : undefined,
@@ -451,19 +481,48 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, overrides, w
   h('span', { className: 'dsb-turn-proc-label' }, primaryLabel),
   duration ? h('span', { className: 'dsb-turn-proc-time' }, duration) : null,
   h('span', { className: 'dsb-turn-proc-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
-  open ? h('div', { className: 'dsb-turn-proc-body' }, children) : null)
+  h(Collapse, { open }, open ? h('div', { ref: bodyRef, className: 'dsb-turn-proc-body' }, children) : null))
 })
+
+const CLASSIC_TIME_SEPARATOR_GAP_MS = 18e5
+
+function projectClassicRows(source, isVisible, initialTime) {
+  let prevTime = initialTime
+  let visibleCount = 0
+  const rows = []
+  for (const segment of groupClassicTurnRows(source)) {
+    const grouped = segment.kind === 'turn-process'
+    const row = grouped ? segment : segment.row
+    const visible = grouped ? row.rows.some(isVisible) : isVisible(row)
+    if (visible) visibleCount += 1
+    if (!visible && (grouped || row.kind === 'assistant')) continue
+
+    let firstTime
+    let endTime = prevTime
+    for (const step of grouped ? row.rows : [row]) {
+      if (step.kind === 'part-start') { endTime = undefined; continue }
+      // The changes card may be empty until its own data arrives.
+      if (step.kind === 'changes' || (step.kind === 'assistant' && !isVisible(step))) continue
+      if (firstTime === undefined && Number.isFinite(step.time)) firstTime = step.time
+      const stepEnd = Number.isFinite(step.endTime) ? step.endTime : step.time
+      if (Number.isFinite(stepEnd)) endTime = stepEnd
+    }
+    const pause = firstTime !== undefined
+      && (prevTime === undefined || firstTime - prevTime >= CLASSIC_TIME_SEPARATOR_GAP_MS)
+    rows.push(pause ? { ...row, classicClockTime: firstTime } : row)
+    prevTime = endTime
+  }
+  return { rows, visibleCount, endTime: prevTime }
+}
 
 export function prepareClassicTranscript(committed, liveTurn, isVisible) {
   const { settled, trailing } = splitClassicTrailingOpenTurn(committed, liveTurn)
-  const rows = groupClassicTurnRows(settled).flatMap(segment => {
-    if (segment.kind === 'turn-process') return segment.rows.some(isVisible) ? [segment] : []
-    const row = segment.row
-    return row.kind === 'assistant' && !isVisible(row) ? [] : [row]
-  })
+  const timeline = projectClassicRows(settled, isVisible)
+  const rows = timeline.rows
   return {
     settled: rows,
-    trailing,
+    projectLive: live => projectClassicRows([...trailing, ...live], isVisible, timeline.endTime),
+    findProcess: matches => rows.findIndex(row => row.kind === 'turn-process' && row.rows.some(matches)),
     capturePageAnchor(scroller, flow, previousRows, captureViewportAnchor) {
       const anchor = captureViewportAnchor(scroller, flow ?? scroller?.querySelector?.('[data-bt-flow]'), { preserveProcessStep: true })
       const attrs = (anchor?.rowEl ?? anchor?.el)?.dataset
@@ -499,21 +558,36 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
   }
 }
 
-function renderClassicGrouped({ rows, overrides, ...props }, renderRows) {
+function renderClassicGrouped(rows, props, renderRows, overrides, wrapMode) {
+  const render = (items, inProcess) => renderRows({
+    ...props, rows: items, inProcess, timeSeparators: false,
+  })
   return rows.flatMap(row => {
-    if (row.kind === 'turn-process') {
-      const inner = renderRows({ ...props, rows: row.rows, inProcess: true, wrapVirtualRow: null })
-      if (inner.length === 0) return []
-      return [h(TurnProcessBar, { key: row.key, group: row, overrides, wrapVirtualRow: props.wrapVirtualRow }, inner)]
+    const grouped = row.kind === 'turn-process'
+    const content = render(grouped ? row.rows : [row], grouped)
+    if (content.length === 0) return []
+    const rendered = grouped
+      ? [h(TurnProcessBar, { key: `${props.sessionId}:${row.key}`, group: row, overrides }, content)]
+      : content
+    if (row.classicClockTime !== undefined) {
+      const separator = h('div', { key: `${row.key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(row.classicClockTime))
+      const afterUnread = typeof rendered[0]?.key === 'string' && rendered[0].key.endsWith(':new')
+      rendered.splice(afterUnread ? 1 : 0, 0, separator)
     }
-    return renderRows({ ...props, rows: [row] })
+    if (!wrapMode) return rendered
+    return [h('div', {
+      key: row.key,
+      className: 'dsb-vrow',
+      'data-bt-vrow': wrapMode === 'committed' ? row.key : undefined,
+      'data-bt-classic-row': wrapMode === 'classic' ? row.key : undefined,
+      'data-vkind': row.kind === 'user' ? 'u' : (row.kind === 'part-start' ? 'earlier' : undefined),
+    }, ...rendered)]
   })
 }
 
 export const ClassicGroupedRows = memo(function ClassicGroupedRows({
   visibleCommitted,
   live,
-  trailing = [],
   baseRowProps,
   rowProps,
   overrides,
@@ -521,21 +595,9 @@ export const ClassicGroupedRows = memo(function ClassicGroupedRows({
   bottomSpacer,
   renderRows,
 }) {
-  const committedElements = useMemo(() => renderClassicGrouped({
-    ...baseRowProps,
-    thinkingAt: undefined,
-    rows: visibleCommitted,
-    overrides,
-    wrapVirtualRow: virtualActive ? 'committed' : 'classic',
-    skipLeadingPartStartKey: null,
-  }, renderRows), [baseRowProps, visibleCommitted, overrides, virtualActive, renderRows])
-  const liveElements = live.length === 0 && trailing.length === 0
-    ? []
-    : renderClassicGrouped({
-      ...rowProps,
-      rows: groupClassicTurnRows([...trailing, ...live]).map(segment => segment.row ?? segment),
-      overrides,
-      wrapVirtualRow: virtualActive ? 'live' : null,
-    }, renderRows)
+  const committedElements = useMemo(() => renderClassicGrouped(
+    visibleCommitted, baseRowProps, renderRows, overrides, virtualActive ? 'committed' : 'classic',
+  ), [baseRowProps, visibleCommitted, overrides, virtualActive, renderRows])
+  const liveElements = renderClassicGrouped(live, rowProps, renderRows, overrides, virtualActive ? 'live' : null)
   return h(Fragment, null, ...committedElements, ...bottomSpacer, ...liveElements)
 })

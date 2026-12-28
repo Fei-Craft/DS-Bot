@@ -55,6 +55,9 @@
 
     - id: workspace-changes
       name: '@deepseek-ai/dsh-workspace-changes'
+      config:
+        # Tools wait for the baseline snapshot; use DSH's newer default on the pinned engine.
+        timeoutMs: 3000
 
     - id: session-controller
       name: '@deepseek-ai/dsh-api-session-controller'

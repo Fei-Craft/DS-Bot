@@ -22,15 +22,16 @@ import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
 import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
-import { clockLabel, contentText, messageClock, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
+import { clockLabel, contentText, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
-import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
+import { ViaTag, contentParts, mentionableBots, userMessageBody } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
 import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
 import { ComputerToolView, isComputerToolName } from './browser-computer-tool-views.js'
 import { ClassicFeedbackActions, ClassicFeedbackDialog, useSessionFeedback } from './classic-feedback.js'
 import { AssistantImages, UserImageThumb } from './delivered-image.js'
+import { WorkerTurnTail } from './lazy-client/worker-lazy.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { getAppLocale } from './locale.js'
 import { MarkdownImageSession } from './markdown-image.js'
@@ -130,6 +131,8 @@ function writeCachedRowHeights(sessionId, width, measuredMap, modeKey = '') {
     sessionRowHeights.delete(sessionKey)
   }
   for (const [key, height] of measuredMap) {
+    // Process expansion belongs to the current visit; a reopened session starts collapsed.
+    if (key.startsWith('turn-process:')) continue
     if (entry.map.has(key)) entry.map.delete(key)
     entry.map.set(key, height)
   }
@@ -1044,7 +1047,7 @@ export function UserAttachments({ attachments, sessionId, parent, mode, ancestor
 // the history behind it. Roster, actions, bot, hooks and thinkingAt keep their object
 // identity across stream chunks, which is what the memo relies on.
 const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors, roster, mentionBots, actions, classic = false, onOpenFile, onRevealFolder }) {
-  const { shown, folded, control, shownMentionRefs } = useFold(row.text ?? '', { markdown: false, mentionRefs: row.mentionRefs })
+  const { shown, folded, control, shownMentionRefs } = useFold(row.text ?? '', { markdown: false, mentionRefs: row.mentionRefs, compactQuotes: 'column0' })
   const container = useRef(null)
   const [toolsOpen, setToolsOpen] = useState(false)
   const [revealedSecrets, setRevealedSecrets] = useState(() => new Set())
@@ -1103,11 +1106,10 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   const pendingClaimed = row.pendingClaimed === true
   const steering = pendingSteering || (pendingClaimed && row.claimedFrom === 'next-step')
   const hasTime = Number.isFinite(row.time)
-  const sentAt = hasTime ? messageClock(row.time) : undefined
   const tooltipTime = hasTime ? row.time : (Number.isFinite(row.queuedAt) ? row.queuedAt : undefined)
   const timeTitle = tooltipTime !== undefined ? clockLabel(tooltipTime) : undefined
   const unreadLabel = pendingSteering ? t('Not read yet') : undefined
-  const metaText = unreadLabel ?? sentAt
+  const metaText = unreadLabel
   const pendingAttrs = {
     'data-steering': steering ? '' : undefined,
     'data-pending-steering': pendingSteering ? '' : undefined,
@@ -1116,13 +1118,12 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   const attachNode = h(UserAttachments, { attachments: row.attachments, sessionId, parent, mode, ancestors })
   const bubbleNode = (row.text !== '' || hasRest) ? h('div', {
     className: classic ? 'dsb-dsh-user-bubble' : 'bt-ubody',
-    title: timeTitle,
     'data-folded': folded || undefined,
     'data-text-interaction-source': row.text !== '' ? '' : undefined,
     onClick: tapTools,
   },
   row.text !== '' ? (control ? h('div', { className: 'bt-fold-body' }, body) : body) : null,
-  row.text !== '' ? control : null,
+  classic && row.text !== '' ? control : null,
   restBlocks) : null
   const anchor = (pendingSteering || pendingClaimed) ? {} : messageAnchor(sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq))
   if (classic) {
@@ -1134,7 +1135,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
       ...pendingAttrs,
       ...anchor,
     },
-    h('div', { className: 'dsb-dsh-user-stack' },
+    h('div', { className: 'dsb-dsh-user-stack', title: timeTitle },
       attachNode,
       bubbleNode,
       refLine,
@@ -1143,19 +1144,20 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
         'data-pending-steering-label': '',
         title: timeTitle,
       }, unreadLabel) : null),
-    (row.text !== '' || sentAt) ? h('div', { className: 'dsb-dsh-user-actions' },
-      sentAt ? h('span', { className: 'dsb-dsh-msg-time', title: timeTitle }, sentAt) : null,
-      row.text !== '' ? h(CopyTextButton, { text: copyText, className: 'dsb-dsh-act-btn' }) : null) : null)
+    row.text !== '' ? h('div', { className: 'dsb-dsh-user-actions' },
+      h(CopyTextButton, { text: copyText, className: 'dsb-dsh-act-btn' })) : null)
   }
+  const tools = row.text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyTextButton, { text: copyText }))
+  const bubbleLine = userMessageBody(bubbleNode, tools)
   return h('div', {
     ref: container,
     className: 'bt-umsg',
     ...pendingAttrs,
     ...anchor,
   },
-  h('div', { className: 'bt-ustack' },
+  h('div', { className: 'bt-ustack', title: timeTitle },
     attachNode,
-    bubbleNode,
+    row.text !== '' && control ? h('div', { className: 'bt-uhost' }, bubbleLine, control) : bubbleLine,
     refLine,
     (metaText || row.via) ? h('div', {
       className: 'bt-utime',
@@ -1163,14 +1165,12 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
       'data-pending-steering-label': pendingSteering ? '' : undefined,
     },
     row.via ? h(ViaTag, { via: row.via }) : null,
-    metaText) : null),
-  row.text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyTextButton, { text: copyText })))
+    metaText) : null))
 })
 
 function SpeakerHead({ bot, time }) {
-  return h('div', { className: 'bt-group-name' },
-    h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name,
-    Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null)
+  return h('div', { className: 'bt-group-name', title: Number.isFinite(time) ? clockLabel(time) : undefined },
+    h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name)
 }
 
 const MAX_TURN_THINKING_CACHE = 500
@@ -1294,6 +1294,7 @@ const AssistantRow = memo(function AssistantRow({
       h('div', {
         ref: classicBodyRef,
         className: 'dsb-dsh-asst-body',
+        title: hasTime ? clockLabel(row.time) : undefined,
         'data-text-interaction-source': !row.streaming && hasTexts ? '' : undefined,
       },
       h(MarkdownImageSession.Provider, { value: sessionId },
@@ -1309,7 +1310,7 @@ const AssistantRow = memo(function AssistantRow({
         }))),
       imageNodes),
       !inProcess && hasTexts ? h(ReplyGuide, { box: classicBodyRef, active: !row.streaming }) : null,
-      !inProcess && !row.streaming ? h('div', { className: 'dsb-dsh-asst-actions' },
+      !inProcess && !row.streaming && (hasTexts || showFeedback) ? h('div', { className: 'dsb-dsh-asst-actions' },
         hasTexts ? h(CopyTextButton, { text: combinedText, className: 'dsb-dsh-act-btn' }) : null,
         hasTexts ? h(ReadAloudButton, { readKey: `classic:${sessionId}:${row.messageId ?? row.seq ?? row.attemptId ?? row.turn ?? 'row'}:${row.step ?? ''}`, text: combinedText, roster, actions, className: 'dsb-dsh-act-btn' }) : null,
         showFeedback ? h(ClassicFeedbackActions, {
@@ -1320,8 +1321,7 @@ const AssistantRow = memo(function AssistantRow({
           readOnly: Boolean(readOnly || roster?.readOnly),
           onSelect: onSelectFeedback,
           onRetract: onRetractFeedback,
-        }) : null,
-        hasTime ? h('span', { className: 'dsb-dsh-msg-time dsb-dsh-asst-time', title: clockLabel(row.time) }, messageClock(row.time)) : null) : null) : null)
+        }) : null) : null) : null)
   }
   return h(Fragment, null,
     showSpeaker && flat && bot ? h(SpeakerHead, { bot, time: row.time }) : null,
@@ -1348,16 +1348,16 @@ const AssistantRow = memo(function AssistantRow({
       useUi,
       lang,
       fold: FOLD_HUGE,
-      time: flat || row.streaming || hasImages || row.suppressTime ? undefined : row.time,
+      time: flat || row.streaming || hasImages ? undefined : row.time,
+      tooltipTime: !row.streaming && Number.isFinite(row.time) ? row.time : undefined,
       mentionTime: row.time,
       mentionRefsByText: row.mentionRefsByText,
       textInteractionSource: !row.streaming,
     })) : null,
-    imageNodes ? h('div', { className: 'bt-astack dsb-asst-img-stack' },
-      imageNodes,
-      !flat && !row.streaming && !row.suppressTime && Number.isFinite(row.time)
-        ? h('div', { className: 'bt-utime', title: clockLabel(row.time) }, messageClock(row.time))
-        : null) : null)
+    imageNodes ? h('div', {
+      className: 'bt-astack dsb-asst-img-stack',
+      title: !row.streaming && Number.isFinite(row.time) ? clockLabel(row.time) : undefined,
+    }, imageNodes) : null)
 })
 
 // Bot-level tools whose `ToolCell` draws `CellEmpty` until their `tool-result` settles.
@@ -1514,7 +1514,7 @@ const SessionToolRow = memo(function SessionToolRow({
     return h('div', {
       className: 'dsb-tool-wrap',
       'data-bt-slot': '',
-      'data-bt-anchor-key': callId ? `call:${callId}` : undefined,
+      'data-bt-anchor-key': callId ? row.key : undefined,
       'data-bt-call-id': callId || undefined,
     }, h(ToolCell, {
       node: {
@@ -1609,6 +1609,7 @@ const TurnTailRow = memo(function TurnTailRow({ row, sessionId, useRoster, actio
   if (typeof actions?.turnFacts !== 'function' || typeof actions?.watchTurns !== 'function') return null
   return h(Fragment, null,
     h(BtwTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }),
+    h(WorkerTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }),
     h(LearningTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }))
 })
 
@@ -1624,7 +1625,7 @@ function FastSlotFallback({ render }) {
 
 function renderTranscriptRows(props) {
   const {
-    rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, skipLeadingPartStartKey = null, inlineEarlierRowKey = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false,
+    rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, skipLeadingPartStartKey = null, inlineEarlierRowKey = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false, timeSeparators = true,
     sessionId, bot, roster, mentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, thinkingAt, registry, hasChatNodeSlot = true, lang,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
@@ -1697,7 +1698,7 @@ function renderTranscriptRows(props) {
       }
     }
 
-    const pause = !classic && !silentTool && Number.isFinite(row.time) && (prevTime === undefined || row.time - prevTime >= SEPARATOR_GAP_MS)
+    const pause = timeSeparators && !silentTool && Number.isFinite(row.time) && (prevTime === undefined || row.time - prevTime >= SEPARATOR_GAP_MS)
     const rowEndTime = Number.isFinite(row.endTime) ? row.endTime : row.time
     if (!silentTool && Number.isFinite(rowEndTime)) prevTime = rowEndTime
     if (!silentTool) prevWasUser = row.kind === 'user'
@@ -1745,7 +1746,7 @@ function renderTranscriptRows(props) {
             wrapVirtualRow: null,
             firstUnreadKey: null,
           })
-          return h(SessionEventGroupRow, { groupKey: `${sessionId}:${row.key}`, items, roster, sessionId, lang }, inner)
+          return h(SessionEventGroupRow, { groupKey: `${sessionId}:${row.key}`, items, roster: safeRoster, sessionId, actions: toolActions, align: 'start', lang }, inner)
         }
         case 'event': return h(SessionEventRow, { row, selfId, roster, actions, lang, classic })
         case 'turn-trigger': return h(TurnTriggerRow, { row, lang })
@@ -1845,6 +1846,9 @@ function scanRowMeta(rows, end, classic, showThinking) {
   for (let i = 0; i < end; i += 1) {
     const row = rows[i]
     if (row.kind === 'part-start') { prevTime = undefined; prevWasUser = false; continue }
+    // Match classicRowMeta: SessionChangesRow hides async-empty changes rows, so they
+    // must not advance the classic timeline across a sliced/hydrated boundary.
+    if (classic && row.kind === 'changes') continue
     if ((row.kind === 'compaction' || row.kind === 'context') && !classic) continue
     let silent = false
     if (row.kind === 'tool' && !classic && !hasBotToolInTree(row.block)) {
@@ -1870,6 +1874,8 @@ const VIRTUAL_OVERSCAN_PX = 1600
 const VIRTUAL_MIN_ROWS = 20
 const VIRTUAL_ROW_GAP_PX = 6
 const CLASSIC_ROW_GAP_PX = 12
+const VIRTUAL_SYNC_TOP_TOL_PX = 16
+const VIRTUAL_SYNC_SIZE_TOL_PX = 16
 const TRANSCRIPT_FLOW = '[data-bt-flow]'
 
 function viewportSnapshot(sessionId, visit, scrollTop = 0, height = 0, flowTop = 0, scrollTopSynced = false) {
@@ -1952,7 +1958,7 @@ function estimateCommittedRowHeight(row, { classic, showThinking, roster, sessio
     case 'turn-tail': return 0
     default: base = 54; break
   }
-  return base > 0 ? base + rowGapPx : 0
+  return base > 0 ? base + rowGapPx + (row.classicClockTime === undefined ? 0 : 36) : 0
 }
 
 function findOffsetIndex(offsets, target, upper = false) {
@@ -2165,6 +2171,12 @@ function isVisibleSessionRow(row, { classic, showThinking, roster, sessionId, ro
   return row.kind !== 'assistant' || hasAssistantContent(row, showThinking)
 }
 
+function countVisibleRows(rows, ctx) {
+  let count = 0
+  for (const row of rows) if (isVisibleSessionRow(row, ctx)) count += 1
+  return count
+}
+
 export function SessionTranscript({
   log, sessionId, parent, mode, ancestors, bot, roster, actions, classic = false, feed, readOnly = false, onOpenSubagent,
   useUi, useRoster, useWork, useTurnClock, useHeldCards,
@@ -2219,13 +2231,14 @@ export function SessionTranscript({
   )
   const classicLiveTurn = classic ? rowParts.live.find(row => Number.isInteger(row.turn))?.turn : undefined
   const classicGroupingReady = ClassicGroupedRows.isReady?.() ?? true
-  const [classicGroupingSettled, setClassicGroupingSettled] = useState(classicGroupingReady)
+  const [classicGroupingResult, setClassicGroupingResult] = useState(null)
   const classicSplit = useMemo(() => {
     if (!classic || !classicGroupingReady) return null
     const visibility = { classic: true, showThinking }
     return prepareClassicTranscript(compacted, classicLiveTurn, row => isVisibleSessionRow(row, visibility))
   }, [compacted, classic, classicGroupingReady, classicLiveTurn, showThinking])
   const displayCommitted = classicSplit?.settled ?? compacted
+  const classicLive = useMemo(() => classicSplit?.projectLive(rowParts.live), [classicSplit, rowParts.live])
   const totalCommitted = displayCommitted.length
   const classicProcessOverrides = useMemo(() => new Map(), [sessionId])
   const rowGapPx = classic ? CLASSIC_ROW_GAP_PX : VIRTUAL_ROW_GAP_PX
@@ -2263,11 +2276,14 @@ export function SessionTranscript({
     mountedSessionRef.current = null
     sessionVisitRef.current += 1
   } else if (measuredHeightsRef.current.modeKey !== rowModeKey) {
-    // Only assistant rows change height with `showThinking`; keep every other measured
-    // row so toggling it does not bounce the whole virtual window.
     const keep = measuredHeightsRef.current.map
-    for (const row of [...rowParts.committed, ...rowParts.live]) {
-      if (row.kind === 'assistant' && (row.reasoning !== '' || (row.activity?.length ?? 0) > 0)) keep.delete(row.key)
+    if (classic) {
+      // Thinking visibility can change both the folded groups and their time separators.
+      keep.clear()
+    } else {
+      for (const row of [...rowParts.committed, ...rowParts.live]) {
+        if (row.kind === 'assistant' && (row.reasoning !== '' || (row.activity?.length ?? 0) > 0)) keep.delete(row.key)
+      }
     }
     measuredHeightsRef.current.modeKey = rowModeKey
     pendingShrinkKeysRef.current = new Set()
@@ -2281,7 +2297,9 @@ export function SessionTranscript({
       prev.visit === sessionVisitRef.current
         && !force
         && prev.scrollTopSynced === nextSynced
-        && (following || Math.abs(prev.scrollTop - nextTop) < topTol)
+        // Use the live unfollowed flag (`nextSynced = !followingNow`) rather than the render-closure
+        // `following` prop so an unfollow transition before React re-renders never drops scrollTop.
+        && (!nextSynced || Math.abs(prev.scrollTop - nextTop) < topTol)
         && Math.abs(prev.height - nextHeight) < sizeTol
         && Math.abs(prev.flowTop - nextFlowTop) < sizeTol
         ? prev
@@ -2302,7 +2320,7 @@ export function SessionTranscript({
   // must keep its existing contents while the window is being measured.
   const preparing = canVirtualize && !activeMetrics.height
     && mountedSessionRef.current !== sessionId && typeof onDeferState === 'function'
-  const classicDeferring = classic && !classicGroupingSettled && !classicGroupingReady
+  const classicDeferring = classic && !classicGroupingReady && classicGroupingResult === null
   const initialScrollTopRef = useRef(initialScrollTop)
   initialScrollTopRef.current = initialScrollTop
   const initVirtualWindow = useCallback((node) => {
@@ -2440,7 +2458,7 @@ export function SessionTranscript({
         && pendingPrependShiftRef.current.deltaPx !== 0
       if (hadPrependShift) pendingPrependShiftRef.current = emptyShift(sessionId)
       if (!followingNow) anchorRef.current = captureViewportAnchor(scroller, flow)
-      syncViewportMetrics(nextTop, nextHeight, nextFlowTop, nextSynced, hadPrependShift, 80, 16)
+      syncViewportMetrics(nextTop, nextHeight, nextFlowTop, nextSynced, hadPrependShift, VIRTUAL_SYNC_TOP_TOL_PX, VIRTUAL_SYNC_SIZE_TOL_PX)
       if (bumpHeights) setHeightTick(tick => tick + 1)
     }
     const schedule = () => {
@@ -2509,8 +2527,19 @@ export function SessionTranscript({
     }
     if (beforeBreakFollowRef) beforeBreakFollowRef.current = captureBreakAnchor
     if (reconcileAnchorRef) reconcileAnchorRef.current = reconcileAnchorDrift
+    const onVisibilityChange = () => {
+      if (typeof document === 'undefined' || document.hidden) return
+      // Hold the slot while `sync` measures: with `rafId` at 0 a deferred image shrink would
+      // queue a frame whose handle `sync` then overwrites, leaving it running after cleanup.
+      if (rafId !== 0) cancelAnimationFrame(rafId)
+      rafId = -1
+      sync()
+    }
     if (!preparing) sync()
     scroller.addEventListener('scroll', onScrollerScroll, { passive: true })
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
     if (flow) {
       flow.addEventListener('load', onMediaSettled, { capture: true, passive: true })
       flow.addEventListener('error', onMediaSettled, { capture: true, passive: true })
@@ -2526,6 +2555,9 @@ export function SessionTranscript({
       if (beforeBreakFollowRef?.current === captureBreakAnchor) beforeBreakFollowRef.current = null
       if (reconcileAnchorRef?.current === reconcileAnchorDrift) reconcileAnchorRef.current = null
       scroller.removeEventListener('scroll', onScrollerScroll)
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
       if (flow) {
         flow.removeEventListener('load', onMediaSettled, { capture: true })
         flow.removeEventListener('error', onMediaSettled, { capture: true })
@@ -2672,16 +2704,22 @@ export function SessionTranscript({
   const resolveRestoreAnchor = useCallback((anchor) => {
     if (!anchor || !virtualActive || !virtualLayout?.offsets) return null
     let index = -1
+    let foldedStep = false
     if (anchor.kind === 'vrow') {
       if (anchor.msgSession && anchor.msgSession !== sessionId) return null
       index = displayCommitted.findIndex(row => row.key === anchor.key)
     } else if (anchor.kind === 'msg') {
       if (anchor.session && anchor.session !== sessionId) return null
-      index = displayCommitted.findIndex(row => (
+      const matches = row => (
         sessionEventMessageId(row.seq) === anchor.key
         || (Array.isArray(row.seqs) && row.seqs.some(s => sessionEventMessageId(s) === anchor.key))
         || row.key === anchor.key
-      ))
+      )
+      index = displayCommitted.findIndex(matches)
+      if (index < 0 && classicSplit) {
+        index = classicSplit.findProcess(matches)
+        foldedStep = index >= 0
+      }
     }
     if (index < 0) return null
     // Zero-height rows (e.g. thinking-only rows hidden when showThinking toggles off) are skipped
@@ -2690,13 +2728,20 @@ export function SessionTranscript({
     const scroller = scrollerRef?.current
     const flow = scroller?.querySelector?.(TRANSCRIPT_FLOW)
     if (!scroller || !flow) return null
+    if (foldedStep) {
+      // The exact message was checked first by the caller. Land on its group
+      // header if the step is folded instead of paging past the owning turn.
+      const key = displayCommitted[index].key
+      const el = Array.from(flow.children).find(row => row.dataset.btVrow === key)
+      if (el?.getBoundingClientRect().height > 0) return { found: true, el, offset: 0 }
+    }
     const rowSpan = Math.max(0, virtualLayout.offsets[index + 1] - virtualLayout.offsets[index])
-    const offset = Number.isFinite(anchor.offset) ? anchor.offset : 0
+    const offset = !foldedStep && Number.isFinite(anchor.offset) ? anchor.offset : 0
     // Clamp negative intra-row offset to the current (possibly estimated) row span so an
     // unmeasured tall row always mounts inside the virtual window before exact DOM positioning.
     const seekOffset = offset < 0 ? Math.max(-Math.max(0, rowSpan - 1), offset) : offset
     return { found: true, top: computeVirtualOriginTop(scroller, flow, rowGapPx) + virtualLayout.offsets[index] - seekOffset }
-  }, [displayCommitted, virtualActive, virtualLayout, scrollerRef, sessionId, rowGapPx])
+  }, [displayCommitted, classicSplit, virtualActive, virtualLayout, scrollerRef, sessionId, rowGapPx])
   if (resolveAnchorRef) resolveAnchorRef.current = resolveRestoreAnchor
 
   // Idle-chunked tail-first mount fallback for short/classic/non-virtualized transcripts.
@@ -2826,15 +2871,15 @@ export function SessionTranscript({
           anchored = true
         }
       }
-      if (virtualLayout.livePrependDelta > 0 && scroller) {
+      if ((classicAnchored || virtualLayout.livePrependDelta > 0) && scroller) {
         if (hidden) {
           setHeightTick(tick => tick + 1)
         } else {
           const curTop = scroller.scrollTop || 0
           const curH = scroller.clientHeight || 0
           const curFlowTop = computeVirtualOriginTop(scroller, flow, rowGapPx)
-          // Always re-render once after prevHeadRef updates so livePrependDelta clears back to 0
-          // even when anchor restore keeps scrollTop within 1px of viewportMetrics.scrollTop.
+          // A render before the next animation frame must use the restored viewport,
+          // even when all mounted heights already match and no remeasurement is queued.
           setViewportMetrics(viewportSnapshot(sessionId, sessionVisitRef.current, curTop, curH, curFlowTop, !followingNow))
         }
       }
@@ -2850,14 +2895,20 @@ export function SessionTranscript({
       if (!hidden) {
         if (!followingNow && scroller && flow) {
           anchorRef.current = captureViewportAnchor(scroller, flow)
+          const curTop = scroller.scrollTop || 0
+          const curHeight = scroller.clientHeight || 0
           const curOrigin = computeVirtualOriginTop(scroller, flow, rowGapPx)
           const hasPrependShift = pendingPrependShiftRef.current.sessionId === sessionId
             && pendingPrependShiftRef.current.deltaPx !== 0
-          if (hasPrependShift
-            || !activeMetrics.scrollTopSynced
-            || Math.abs((scroller.scrollTop || 0) - activeMetrics.scrollTop) >= 80
-            || Math.abs(curOrigin - activeMetrics.flowTop) >= 16) {
+          const metricsDrifted = !activeMetrics.scrollTopSynced
+            || Math.abs(curTop - activeMetrics.scrollTop) >= VIRTUAL_SYNC_TOP_TOL_PX
+            || Math.abs(curHeight - activeMetrics.height) >= VIRTUAL_SYNC_SIZE_TOL_PX
+            || Math.abs(curOrigin - activeMetrics.flowTop) >= VIRTUAL_SYNC_SIZE_TOL_PX
+          if (hasPrependShift) {
             scheduleSyncRef.current?.()
+          } else if (!classicAnchored && metricsDrifted && !(keepRestored && curTop === 0 && activeMetrics.scrollTop > 0)) {
+            // Sync immediately on commit instead of waiting for a background-throttled rAF.
+            syncViewportMetrics(curTop, curHeight, curOrigin, true, false, VIRTUAL_SYNC_TOP_TOL_PX, VIRTUAL_SYNC_SIZE_TOL_PX)
           }
         } else {
           anchorRef.current = null
@@ -2872,7 +2923,7 @@ export function SessionTranscript({
     if (classic && (virtualActive || !canVirtualize)) {
       previousClassicRef.current = { sessionId, headSeq: classicHeadSeq, rows: displayCommitted }
     }
-  }, [mountedCount, deferHead, onTailHydrated, preparing, classic, classicDeferring, canVirtualize, virtualActive, following, followRef, scrollerRef, sessionId, classicHeadSeq, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, virtualLayout?.classicAnchor, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift, flushDeferState, rowGapPx])
+  }, [mountedCount, deferHead, onTailHydrated, preparing, classic, classicDeferring, canVirtualize, virtualActive, following, followRef, scrollerRef, sessionId, classicHeadSeq, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, virtualLayout?.classicAnchor, activeMetrics.scrollTop, activeMetrics.height, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift, flushDeferState, rowGapPx])
   useEffect(() => {
     if (hydrated && rawMountedCount !== Infinity) {
       setTailWindow({ sessionId, count: Infinity })
@@ -3118,12 +3169,11 @@ export function SessionTranscript({
   // When virtualizing a session whose opening committed row is `part-start`, hoist it into this
   // same persistent top slot so sliding `virtualLayout.start > 0` never unmounts loaded pages.
   const visibleRowCount = useMemo(() => {
-    let count = 0
-    for (const list of [rowParts.committed, rowParts.live, rowParts.pendingInbox]) {
-      for (const row of list) if (isVisibleSessionRow(row, { classic, showThinking, roster, sessionId, rooms: roster?.rooms })) count += 1
-    }
-    return count
-  }, [rowParts.committed, rowParts.live, rowParts.pendingInbox, classic, showThinking, roster, sessionId])
+    const ctx = { classic, showThinking, roster, sessionId, rooms: roster?.rooms }
+    return countVisibleRows(displayCommitted, ctx)
+      + (classicLive?.visibleCount ?? countVisibleRows(rowParts.live, ctx))
+      + countVisibleRows(rowParts.pendingInbox, ctx)
+  }, [displayCommitted, classicLive, rowParts.live, rowParts.pendingInbox, classic, showThinking, roster, sessionId])
   const canShowTopEarlier = log?.header !== null && !hasMore && canLoadEarlierParts
     && (hoistLeadingPartStart || (!hasPartStart && (bot?.parts?.length ?? 0) > 0))
   const atVirtualStart = !canVirtualize || (virtualActive && virtualLayout.start === 0) || forceEarlierParts || visibleRowCount === 0
@@ -3266,10 +3316,10 @@ export function SessionTranscript({
         rows: [...visibleCommitted, ...rowParts.live],
         wrapVirtualRow: 'classic',
       }),
-      onGroupingReady: setClassicGroupingSettled,
+      onGroupingReady: setClassicGroupingResult,
+      prepared: classicSplit !== null,
       visibleCommitted,
-      live: rowParts.live,
-      trailing: classicSplit?.trailing,
+      live: classicLive?.rows ?? rowParts.live,
       baseRowProps,
       rowProps,
       overrides: classicProcessOverrides,

@@ -9,9 +9,12 @@ const rawLoadRareRows = createChunkLoader(
 let cachedRareRows = null
 let inflightRareRows = null
 let inflightAttempt = -1
+let failedAttempt = -1
 
 function loadRareRows(attempt = 0) {
   if (cachedRareRows !== null) return Promise.resolve(cachedRareRows)
+  // A remounted transcript must not reuse a failed URL in Chromium's module map.
+  attempt = Math.max(attempt, failedAttempt + 1)
   if (inflightRareRows !== null && inflightAttempt === attempt) return inflightRareRows
   inflightAttempt = attempt
   const promise = Promise.resolve()
@@ -19,6 +22,10 @@ function loadRareRows(attempt = 0) {
     .then((mod) => {
       cachedRareRows = mod
       return mod
+    })
+    .catch(error => {
+      failedAttempt = Math.max(failedAttempt, attempt)
+      throw error
     })
     .finally(() => {
       if (inflightRareRows === promise) {
@@ -45,7 +52,7 @@ export const TurnProcessBar = lazy('TurnProcessBar')
 
 // Classic's main transcript must never be blank while this chunk loads or fails: keep
 // rendering the eager fallback until grouping is ready, and retry a failed chunk.
-export function ClassicGroupedRows({ fallback, onGroupingReady, ...props }) {
+export function ClassicGroupedRows({ fallback, onGroupingReady, prepared, ...props }) {
   const [mod, setMod] = useState(() => cachedRareRows)
   const [attempt, setAttempt] = useState(0)
   const [failed, setFailed] = useState(false)
@@ -53,7 +60,7 @@ export function ClassicGroupedRows({ fallback, onGroupingReady, ...props }) {
   onGroupingReadyRef.current = onGroupingReady
   useEffect(() => {
     if (mod !== null || failed) {
-      onGroupingReadyRef.current?.(true)
+      onGroupingReadyRef.current?.(mod !== null)
       return undefined
     }
     let live = true
@@ -66,15 +73,14 @@ export function ClassicGroupedRows({ fallback, onGroupingReady, ...props }) {
       if (attempt < 2) setAttempt(attempt + 1)
       else {
         setFailed(true)
-        onGroupingReadyRef.current?.(true)
+        onGroupingReadyRef.current?.(false)
       }
     })
     return () => { live = false }
   }, [mod, attempt, failed])
-  return mod === null ? fallback?.() : h(mod.ClassicGroupedRows, props)
+  return mod === null || !prepared ? fallback?.() : h(mod.ClassicGroupedRows, props)
 }
 ClassicGroupedRows.isReady = () => cachedRareRows !== null
-
-export function prepareClassicTranscript(committed, liveTurn, isVisible) {
-  return cachedRareRows?.prepareClassicTranscript(committed, liveTurn, isVisible)
+export function prepareClassicTranscript(...args) {
+  return cachedRareRows?.prepareClassicTranscript(...args)
 }

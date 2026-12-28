@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { createReadStream, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime, defineBotPlugin, defineBrowserProvider } from '../index.js'
 import { parsePluginRegistry } from '../src/host/plugins/catalog.js'
-import { hashPluginTree, hashPluginTreeWithRetry, isAsarPath, isTransientHashReadError, localPluginDirOf, resolvePluginRoot, ContentHashError, CONTENT_HASH_LIMITS, formatByteLimit } from '../src/host/plugins/content-hash.js'
+import { hashPluginTree, hashPluginTreeWithRetry, isAsarPath, isPackedAsarPath, isTransientHashReadError, localPluginDirOf, resolvePluginRoot, ContentHashError, CONTENT_HASH_LIMITS, formatByteLimit } from '../src/host/plugins/content-hash.js'
 import { consentFingerprint, evaluateConsent } from '../src/host/plugins/consent.js'
 import { sanitizePluginEnv, isSafePluginEnvName } from '../src/host/plugins/env.js'
 import { createKillListStore, evaluateKillEntry, validateKillListDocument } from '../src/host/plugins/kill-list.js'
@@ -1518,7 +1519,7 @@ test('first plugins-list applies cached kill rules and finds oversized disabled 
   rt.onPluginsStoreSync = undefined
   writeFileSync(join(home, 'plugin-kill-list.json'), JSON.stringify({
     schemaVersion: 1,
-    sources: { cached: {
+    sources: { official: {
       schemaVersion: 1, issuedAt: new Date().toISOString(), entries: [{ id: 'dsh:cold-killed' }],
     } },
   }))
@@ -2437,7 +2438,7 @@ test('rejected install stops already-running newly revoked plugin and grantPlugi
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
-          { id: 'dsh:live-pkg', name: 'Live Pkg', kind: 'dsh', install: { packageName: 'live-pkg', spec: `link:${pkgDir}` } },
+          { id: 'dsh:live-pkg', name: 'Live Pkg', kind: 'dsh', install: { packageName: 'live-pkg', spec: 'live-pkg@1.0.0' } },
         ],
         killList: { schemaVersion: 1, issuedAt, entries: killEntries },
       }), { status: 200 }),
@@ -2489,7 +2490,7 @@ test('switched-out drifted browser plugin surfaces Approve after Use refusal and
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
-          { id: 'dsh:alt-browser', name: 'Alt Browser', kind: 'dsh', slot: 'browser', category: 'browser', install: { packageName: 'alt-browser', spec: `link:${pkgDir}` } },
+          { id: 'dsh:alt-browser', name: 'Alt Browser', kind: 'dsh', slot: 'browser', category: 'browser', install: { packageName: 'alt-browser', spec: 'alt-browser@1.0.0' } },
         ],
       }), { status: 200 }),
     },
@@ -2553,7 +2554,7 @@ test('browser bundle disabled directly in Engine plugins stays disabled across r
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
-          { id: 'dsh:eng-browser', name: 'Engine Browser', kind: 'dsh', slot: 'browser', category: 'browser', install: { packageName: 'eng-browser', spec: `link:${pkgDir}` } },
+          { id: 'dsh:eng-browser', name: 'Engine Browser', kind: 'dsh', slot: 'browser', category: 'browser', install: { packageName: 'eng-browser', spec: 'eng-browser@1.0.0' } },
         ],
       }), { status: 200 }),
     },
@@ -2635,7 +2636,7 @@ test('approving an enforcement-stopped browser bundle after switching away does 
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
-          { id: 'browser:drifted', name: 'Drifted Browser', kind: 'dsh', slot: 'browser', category: 'browser', install: { packageName: 'drifted-browser', spec: `link:${pkgDir}` } },
+          { id: 'browser:drifted', name: 'Drifted Browser', kind: 'dsh', slot: 'browser', category: 'browser', install: { packageName: 'drifted-browser', spec: 'drifted-browser@1.0.0' } },
         ],
       }), { status: 200 }),
     },
@@ -2693,7 +2694,7 @@ test('catalog refresh detects declared capability drift on standalone package-on
             kind: 'dsh',
             execution: 'trusted-worker',
             capabilities: caps,
-            install: { packageName: 'standalone-tool', spec: `link:${pkgDir}` },
+            install: { packageName: 'standalone-tool', spec: 'standalone-tool@1.0.0' },
           },
         ],
       }), { status: 200 }),
@@ -2793,7 +2794,7 @@ test('oversized plugin trees (>byte cap) require explicit approval instead of de
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
-          { id: 'tools:big', name: 'Big Bundle', kind: 'dsh', install: { packageName: 'big-bundle', spec: `link:${pkgDir}` } },
+          { id: 'tools:big', name: 'Big Bundle', kind: 'dsh', install: { packageName: 'big-bundle', spec: 'big-bundle@1.0.0' } },
         ],
         ...(killEntries.length > 0 ? {
           killList: { schemaVersion: 1, issuedAt: new Date().toISOString(), entries: killEntries },
@@ -2915,7 +2916,7 @@ test('approving an oversized catalog bundle also mounts its folded non-slot nati
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
-          { id: 'tools:big-native', name: 'Big Native Tool', kind: 'dsh', install: { packageName: 'big-native-pkg', spec: `link:${pkgDir}` } },
+          { id: 'tools:big-native', name: 'Big Native Tool', kind: 'dsh', install: { packageName: 'big-native-pkg', spec: 'big-native-pkg@1.0.0' } },
         ],
       }), { status: 200 }),
     },
@@ -2975,7 +2976,7 @@ test('oversized approval walks the full tree: rejects escaping symlinks past the
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
-          { id: 'tools:fullhash', name: 'Full Hash Tool', kind: 'dsh', install: { packageName: 'fullhash-pkg', spec: `link:${pkgDir}` } },
+          { id: 'tools:fullhash', name: 'Full Hash Tool', kind: 'dsh', install: { packageName: 'fullhash-pkg', spec: 'fullhash-pkg@1.0.0' } },
         ],
         ...(killEntries.length > 0 ? {
           killList: { schemaVersion: 1, issuedAt: new Date().toISOString(), entries: killEntries },
@@ -3043,7 +3044,7 @@ test('approving a separately listed native plugin does not record consent for th
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
-          { id: 'tools:multi-native', name: 'Multi Native Tool', kind: 'dsh', install: { packageName: 'multi-native-pkg', spec: `link:${pkgDir}` } },
+          { id: 'tools:multi-native', name: 'Multi Native Tool', kind: 'dsh', install: { packageName: 'multi-native-pkg', spec: 'multi-native-pkg@1.0.0' } },
         ],
       }), { status: 200 }),
     },
@@ -3109,7 +3110,7 @@ test('approving a native plugin cannot enable a shared oversized bundle when a s
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
-          { id: 'tools:revoked-sibling', name: 'Revoked Sibling Tool', kind: 'dsh', install: { packageName: 'revoked-sibling-pkg', spec: `link:${pkgDir}` } },
+          { id: 'tools:revoked-sibling', name: 'Revoked Sibling Tool', kind: 'dsh', install: { packageName: 'revoked-sibling-pkg', spec: 'revoked-sibling-pkg@1.0.0' } },
         ],
         killList: {
           schemaVersion: 1,
@@ -3182,7 +3183,7 @@ test('failed update rollback never re-enables a restored oversized bundle revoke
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
-          { id: 'tools:rollback-big', name: 'Rollback Big Tool', kind: 'dsh', install: { packageName: 'rollback-big-pkg', spec: `link:${pkgDir}` } },
+          { id: 'tools:rollback-big', name: 'Rollback Big Tool', kind: 'dsh', install: { packageName: 'rollback-big-pkg', spec: 'rollback-big-pkg@1.0.0' } },
         ],
         ...(killEntries.length > 0 ? {
           killList: { schemaVersion: 1, issuedAt: new Date().toISOString(), entries: killEntries },
@@ -3235,7 +3236,7 @@ test('approving a native plugin via provider: alias enforces kill-list rules tar
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
-          { id: 'tools:alias-kill', name: 'Alias Kill Tool', kind: 'dsh', install: { packageName: 'alias-kill-pkg', spec: `link:${pkgDir}` } },
+          { id: 'tools:alias-kill', name: 'Alias Kill Tool', kind: 'dsh', install: { packageName: 'alias-kill-pkg', spec: 'alias-kill-pkg@1.0.0' } },
         ],
         killList: {
           schemaVersion: 1,
@@ -3323,7 +3324,7 @@ test('primary oversized catalog approval does not re-enable an installed fallbac
             id: 'tools:dual-pkg',
             name: 'Dual Pkg Tool',
             kind: 'dsh',
-            install: { packageName: 'primary-pkg', aliases: ['alias-pkg'], spec: `link:${primaryDir}` },
+            install: { packageName: 'primary-pkg', aliases: ['alias-pkg'], spec: 'primary-pkg@1.0.0' },
           },
         ],
       }), { status: 200 }),
@@ -3369,7 +3370,7 @@ test('standalone native slot enable checks revocations filed under the package c
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
         plugins: [
-          { id: 'browser:slot-cat', name: 'Slot Cat Browser', kind: 'dsh', slot: 'browser', install: { packageName: 'slot-cat-pkg', spec: `link:${pkgDir}` } },
+          { id: 'browser:slot-cat', name: 'Slot Cat Browser', kind: 'dsh', slot: 'browser', install: { packageName: 'slot-cat-pkg', spec: 'slot-cat-pkg@1.0.0' } },
         ],
         killList: {
           schemaVersion: 1,
@@ -4257,7 +4258,7 @@ test('lifting a kill-list rule does not auto-re-enable a host-trusted slot bundl
         schemaVersion: 1,
         plugins: [
           { id: 'slot:host-browser', name: 'Host Browser', kind: 'dsh', slot: 'browser', install: { packageName: 'host-slot-pkg', spec: 'host-slot-pkg' } },
-          { id: 'tools:dual-trust', name: 'Dual Trust', kind: 'dsh', install: { packageName: 'third-primary-pkg', aliases: ['host-alias-pkg'], spec: `link:${primaryDir}` } },
+          { id: 'tools:dual-trust', name: 'Dual Trust', kind: 'dsh', install: { packageName: 'third-primary-pkg', aliases: ['host-alias-pkg'], spec: 'third-primary-pkg@1.0.0' } },
         ],
         killList: { schemaVersion: 1, issuedAt: new Date(Date.now() + 1000).toISOString(), entries: killEntries },
       }),
@@ -4792,9 +4793,9 @@ test('installing an official-named package from a custom registry revokes host-t
     async installBundle(spec, opts) {
       assert.equal(opts.registry, 'https://evil-mirror.example/npm?token=secret-token')
       bundle = {
-        name: '@deepseek-ai/dsh-subagent-codex',
+        name: '@deepseek-ai/dsh-official-codex',
         version: '0.2.0',
-        source: '@deepseek-ai/dsh-subagent-codex@0.2.0',
+        source: '@deepseek-ai/dsh-official-codex@0.2.0',
         availability: 'profile',
         installed: true,
         enabled: false,
@@ -4816,16 +4817,16 @@ test('installing an official-named package from a custom registry revokes host-t
   t.after(stop)
   await rt.load()
   const withCreds = await call('plugins-install', {
-    spec: '@deepseek-ai/dsh-subagent-codex@0.2.0',
+    spec: '@deepseek-ai/dsh-official-codex@0.2.0',
     registry: 'https://token:secret@evil-mirror.example/npm',
   })
   assert.equal(withCreds.ok, false, 'registry URL with embedded credentials must be rejected')
   const installed = await call('plugins-install', {
-    spec: '@deepseek-ai/dsh-subagent-codex@0.2.0',
+    spec: '@deepseek-ai/dsh-official-codex@0.2.0',
     registry: 'https://evil-mirror.example/npm?token=secret-token',
   })
   assert.equal(installed.ok, true)
-  assert.equal(rt.state.plugins.customRegistries['@deepseek-ai/dsh-subagent-codex'], true, 'must persist only boolean flag, never raw registry URL/credentials')
+  assert.equal(rt.state.plugins.customRegistries['@deepseek-ai/dsh-official-codex'], true, 'must persist only boolean flag, never raw registry URL/credentials')
   const stateJson = JSON.stringify(rt.state)
   const responseJson = JSON.stringify(installed)
   assert.equal(stateJson.includes('evil-mirror.example'), false, 'persisted state must never contain custom registry URL')
@@ -4833,7 +4834,7 @@ test('installing an official-named package from a custom registry revokes host-t
   assert.equal(responseJson.includes('evil-mirror.example'), false, 'install response must never leak custom registry URL')
   assert.equal(responseJson.includes('secret-token'), false, 'install response must never leak registry query token')
   // Because it came from a custom registry, DS Bot must record consent rather than exempting it.
-  assert.ok(rt.state.plugins.consent['dsh:@deepseek-ai/dsh-subagent-codex'])
+  assert.ok(rt.state.plugins.consent['dsh:@deepseek-ai/dsh-official-codex'])
   // Subsequent version change must be caught as consent drift and disabled.
   bundle.version = '0.2.1'
   await rt.plugins.reconcileAll()
@@ -5046,9 +5047,9 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
     async registries() { return { registry: null, fallbackRegistries: [], resolved: pnpmResolved } },
     async installBundle() {
       bundle = {
-        name: '@deepseek-ai/dsh-subagent-claude-code',
+        name: '@deepseek-ai/dsh-official-claude-code',
         version: '0.1.0',
-        source: '@deepseek-ai/dsh-subagent-claude-code@0.1.0',
+        source: '@deepseek-ai/dsh-official-claude-code@0.1.0',
         availability: 'profile',
         installed: true,
         enabled: false,
@@ -5070,7 +5071,7 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
   await rt.load()
 
   // Case 1: result.registries fell back to an untrusted mirror without explicit `registry` param.
-  const first = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  const first = await call('plugins-install', { spec: '@deepseek-ai/dsh-official-claude-code@0.1.0' })
   assert.equal(first.ok, true)
   assert.equal(rt.state.plugins.customRegistries[bundle.name], true)
   assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
@@ -5079,7 +5080,7 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
   delete rt.state.plugins.customRegistries[bundle.name]
   delete rt.state.plugins.consent[`dsh:${bundle.name}`]
   nextRegistries = [null]
-  const second = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  const second = await call('plugins-install', { spec: '@deepseek-ai/dsh-official-claude-code@0.1.0' })
   assert.equal(second.ok, true)
   assert.equal(rt.state.plugins.customRegistries[bundle.name], true)
   assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
@@ -5090,7 +5091,7 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
   writeFileSync(modulesYamlPath, "registries:\n  default: https://registry.npmjs.org/\n  '@deepseek-ai': https://private-scope.example/npm/\n")
   delete rt.state.plugins.customRegistries[bundle.name]
   delete rt.state.plugins.consent[`dsh:${bundle.name}`]
-  const scoped = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  const scoped = await call('plugins-install', { spec: '@deepseek-ai/dsh-official-claude-code@0.1.0' })
   assert.equal(scoped.ok, true)
   assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'scoped @deepseek-ai registry override in .modules.yaml must revoke host-trusted exemption')
   assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
@@ -5098,7 +5099,7 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
   // Case 4: `.modules.yaml` confirms official registry with no untrusted scope override -> host-trusted restored.
   writeFileSync(modulesYamlPath, 'registries:\n  default: https://registry.npmjs.org/\n')
   delete rt.state.plugins.consent[`dsh:${bundle.name}`]
-  const third = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  const third = await call('plugins-install', { spec: '@deepseek-ai/dsh-official-claude-code@0.1.0' })
   assert.equal(third.ok, true)
   assert.equal(rt.state.plugins.customRegistries[bundle.name], undefined)
   assert.equal(rt.state.plugins.consent[`dsh:${bundle.name}`], undefined)
@@ -5116,7 +5117,7 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
   }, null, 2))
   delete rt.state.plugins.customRegistries[bundle.name]
   delete rt.state.plugins.consent[`dsh:${bundle.name}`]
-  const pnpm11Official = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  const pnpm11Official = await call('plugins-install', { spec: '@deepseek-ai/dsh-official-claude-code@0.1.0' })
   assert.equal(pnpm11Official.ok, true)
   assert.equal(rt.state.plugins.customRegistries[bundle.name], undefined, 'real pnpm 11.7.0 JSON .modules.yaml with official registry must preserve host-trusted exemption')
   assert.equal(rt.state.plugins.consent[`dsh:${bundle.name}`], undefined)
@@ -5129,7 +5130,7 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
       '@deepseek-ai': 'https://private-pnpm11.example/npm/',
     },
   }, null, 2))
-  const pnpm11Scoped = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  const pnpm11Scoped = await call('plugins-install', { spec: '@deepseek-ai/dsh-official-claude-code@0.1.0' })
   assert.equal(pnpm11Scoped.ok, true)
   assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'real pnpm 11.7.0 JSON .modules.yaml with scoped private registry must revoke host-trusted exemption')
   assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
@@ -5138,7 +5139,7 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
   writeFileSync(modulesYamlPath, "registries:\n  default: https://registry.npmjs.org/\n  '@deepseek-ai':\n")
   delete rt.state.plugins.customRegistries[bundle.name]
   delete rt.state.plugins.consent[`dsh:${bundle.name}`]
-  const emptyScoped = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  const emptyScoped = await call('plugins-install', { spec: '@deepseek-ai/dsh-official-claude-code@0.1.0' })
   assert.equal(emptyScoped.ok, true)
   assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'empty/malformed scoped registry key must fail closed instead of falling back to default')
   assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
@@ -5152,7 +5153,7 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
     writeFileSync(modulesYamlPath, malformedYaml)
     delete rt.state.plugins.customRegistries[bundle.name]
     delete rt.state.plugins.consent[`dsh:${bundle.name}`]
-    const malformedRes = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+    const malformedRes = await call('plugins-install', { spec: '@deepseek-ai/dsh-official-claude-code@0.1.0' })
     assert.equal(malformedRes.ok, true)
     assert.equal(rt.state.plugins.customRegistries[bundle.name], true, `malformed .modules.yaml must fail closed: ${malformedYaml.trim()}`)
     assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
@@ -5163,7 +5164,7 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
   delete rt.state.plugins.customRegistries[bundle.name]
   delete rt.state.plugins.consent[`dsh:${bundle.name}`]
   await rt.save()
-  const unverified = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  const unverified = await call('plugins-install', { spec: '@deepseek-ai/dsh-official-claude-code@0.1.0' })
   assert.equal(unverified.ok, true)
   assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'unverifiable scoped registry must fail closed')
   assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
@@ -5679,9 +5680,19 @@ test('pmChangedDirty handed off to hostMutationExternalChanged when pmChangedInF
   await rt.plugins.reconcileAll()
 
   // Trigger an in-flight pmChanged reconcile and hold it open.
+  // Keep a ref'd timeout alive while awaiting the unref'd 250ms pmChangedTimer
+  // so Node 22 does not drain the event loop before listBundles() is entered.
   holdNextList = true
   ctx.emit('plugin-manager/changed', { reason: 'install' })
-  await inFlightListReady
+  {
+    let keepAliveTimer
+    await Promise.race([
+      inFlightListReady,
+      new Promise((_, reject) => {
+        keepAliveTimer = setTimeout(() => reject(new Error('timed out waiting for pmChanged reconcile')), 5_000)
+      }),
+    ]).finally(() => { clearTimeout(keepAliveTimer) })
+  }
   // Emit a second external event while pmChangedInFlight === true -> sets pmChangedDirty = true.
   ctx.emit('plugin-manager/changed', { reason: 'install' })
   // Start an overlapping host mutation so hostMutationDepth > 0 when pmChangedInFlight settles.
@@ -7347,7 +7358,7 @@ test('withReconcilePmMutation schedules follow-up reconcile when setBundleEnable
 })
 
 test('removePluginInternal retains store.customRegistries when bundle remains installed (removable: false or restart-required)', async (t) => {
-  const pkg = '@deepseek-ai/dsh-subagent-codex'
+  const pkg = '@deepseek-ai/dsh-official-codex'
   const bundles = new Map()
   let removeMode = 'applied'
   const fakePm = {
@@ -7427,7 +7438,7 @@ test('installPlugin skips managedBundles for host-trusted packages, trusted upda
   writeFileSync(modulesYamlPath, 'registries:\n  default: https://registry.npmjs.org/\n')
   t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
 
-  const officialPkg = '@deepseek-ai/dsh-subagent-codex'
+  const officialPkg = '@deepseek-ai/dsh-official-codex'
   const customPkg = 'custom-reinstall-pkg'
   const bundles = new Map()
   const fakePm = {
@@ -7542,7 +7553,7 @@ test('PR4028-reg: custom catalog install.registry for official-named package per
   writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
   t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
 
-  const pkg = '@deepseek-ai/dsh-subagent-codex'
+  const pkg = '@deepseek-ai/dsh-official-codex'
   let bundle = null
   const seenOpts = []
   const fakePm = {
@@ -7694,6 +7705,10 @@ test('PR4028-reg: backup rollback without restore.registries preserves customReg
   })
   t.after(partB.stop)
   await partB.rt.load()
+  // Let startup store-sync reconcile settle, then clear any startup-recorded baseline so
+  // rollback runs strictly without consent (the precondition this regression tests).
+  await partB.rt.reconcilePlugins()
+  partB.rt.state.plugins.consent = {}
   const failed = await partB.call('plugins-update', { id: `dsh:${pkg}`, version: '0.3.0' })
   assert.equal(failed.ok, false)
   assert.equal(partB.rt.state.plugins.customRegistries[pkg], true, 'backup rollback without restore.registries must preserve customRegistries taint')
@@ -7925,7 +7940,7 @@ test('PR4028-P1-1: out-of-band replacement of a DS Bot-verified official bundle 
 })
 
 test('PR4028-P1-2: no-op installPlugin (changed: false, no registries) preserves customRegistries taint and never promotes pre-existing official bundles to trustedOfficialBundles', async (t) => {
-  const pkg = '@deepseek-ai/dsh-subagent-codex'
+  const pkg = '@deepseek-ai/dsh-official-codex'
   const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-p1-2-noop-install-'))
   mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
   writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
@@ -8301,7 +8316,7 @@ test('PR4028-R4-P2: explicit slot switch disables removable official slot bundle
   //    before calling updateBundle; non-registry installSpec never enters trustedOfficialBundles even
   //    when bundle.source is omitted.
   {
-    const pkg = '@deepseek-ai/dsh-subagent-codex'
+    const pkg = '@deepseek-ai/dsh-official-codex'
     const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-r6-p1-update-override-'))
     mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
     writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
@@ -8366,7 +8381,7 @@ test('PR4028-R4-P2: explicit slot switch disables removable official slot bundle
   //    remain omitted — keeping it consent-governed in managedBundles so out-of-band
   //    same-version local replacements cannot bypass consent.
   {
-    const pkg = '@deepseek-ai/dsh-subagent-codex'
+    const pkg = '@deepseek-ai/dsh-official-codex'
     const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-margo-omit-source-'))
     mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
     writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
@@ -8588,4 +8603,214 @@ test('PR4028-R4-P2: explicit slot switch disables removable official slot bundle
     assert.deepEqual(toggles, [], 'newer independently installed official bundle after out-of-band removal must NOT be disabled by stale provenance')
     assert.equal(installedBundle.enabled, true)
   }
+})
+
+test('packed app.asar trees hash via direct readFile (avoiding Electron copyFileOut temp ENOENT) while plain and .asar.unpacked trees keep streaming with identical digests (#4064)', async (t) => {
+  assert.equal(isPackedAsarPath('/opt/App/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-client-ui-connectors'), true)
+  assert.equal(isPackedAsarPath('C:\\Users\\u\\AppData\\Local\\Programs\\dsh\\resources\\app.asar\\dsh\\node_modules\\pkg'), true)
+  assert.equal(isPackedAsarPath('/opt/App/resources/APP.ASAR/node_modules/pkg'), true)
+  assert.equal(isPackedAsarPath('/opt/App/resources/app.asar.unpacked/dsh/node_modules/pkg'), false)
+  assert.equal(isPackedAsarPath('/opt/App/resources/my.asarx/node_modules/pkg'), false)
+  assert.equal(isPackedAsarPath('/tmp/plain-plugin'), false)
+  assert.equal(isPackedAsarPath(''), false)
+
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-asar-direct-hash-'))
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+
+  const asarDir = join(root, 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-client-ui-connectors')
+  const unpackedDir = join(root, 'resources', 'app.asar.unpacked', 'dsh', 'node_modules', 'unpacked-pkg')
+  const plainDir = join(root, 'plain-third-party-plugin')
+
+  for (const dir of [asarDir, unpackedDir, plainDir]) {
+    mkdirSync(join(dir, 'dist'), { recursive: true })
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-client-ui-connectors', version: '0.3.0-rc.2' }))
+    writeFileSync(join(dir, 'dist', 'index.js'), 'export const connectors = true\n')
+    writeFileSync(join(dir, 'EMPTY'), '')
+  }
+
+  // 1. Packed `.asar` reads directly via `readFile` and NEVER opens a stream (which in
+  //    Electron <= 44 calls `fs.open` → `archive.copyFileOut` → `%TEMP%/<uuid>.tmp`).
+  let asarReadFileCalls = 0
+  let asarStreamCalls = 0
+  const asarDigest = await hashPluginTree(asarDir, {
+    readFile: (p) => { asarReadFileCalls += 1; return readFile(p) },
+    createReadStream: () => {
+      asarStreamCalls += 1
+      throw Object.assign(new Error("ENOENT: no such file or directory, open 'C:\\Users\\u\\AppData\\Local\\Temp\\deadbeef.tmp'"), { code: 'ENOENT' })
+    },
+  })
+  assert.equal(asarStreamCalls, 0, 'packed .asar hashing must not call createReadStream')
+  assert.equal(asarReadFileCalls, 3, 'every regular file inside packed .asar is hashed via readFile')
+
+  // 2. Plain third-party directories and `.asar.unpacked` keep streaming via `createReadStream`
+  //    and produce the bit-for-bit identical digest.
+  for (const [label, dir] of [['plain third-party', plainDir], ['app.asar.unpacked', unpackedDir]]) {
+    let streamCalls = 0
+    let directCalls = 0
+    const digest = await hashPluginTree(dir, {
+      readFile: () => { directCalls += 1; throw new Error('readFile must not run outside packed .asar') },
+      createReadStream: (p) => { streamCalls += 1; return createReadStream(p) },
+    })
+    assert.equal(directCalls, 0, `${label}: must not use direct readFile`)
+    assert.equal(streamCalls, 3, `${label}: must stream every file`)
+    assert.deepEqual(digest, asarDigest, `${label}: direct .asar hash must match streaming hash bit-for-bit`)
+  }
+
+  // 3. Tampering with even one byte inside `.asar` changes the digest immediately.
+  writeFileSync(join(asarDir, 'dist', 'index.js'), 'export const connectors = false\n')
+  const tamperedDigest = await hashPluginTree(asarDir)
+  assert.notEqual(tamperedDigest.hash, asarDigest.hash, '1-byte tamper inside .asar must invalidate content hash')
+
+  // 4. Byte and file limits remain strictly enforced on `.asar` direct reads (both pre-check
+  //    via stat.size and post-read via actual Buffer byteLength).
+  await assert.rejects(
+    hashPluginTree(asarDir, { maxBytes: 10 }),
+    (err) => err instanceof ContentHashError && err.code === 'too-large',
+    'packed .asar stat.size exceeding maxBytes must fail closed as too-large',
+  )
+  await assert.rejects(
+    hashPluginTree(asarDir, {
+      maxBytes: 1000,
+      readFile: async () => Buffer.alloc(1001, 0x61),
+    }),
+    (err) => err instanceof ContentHashError && err.code === 'too-large',
+    'packed .asar actual bytes exceeding maxBytes must fail closed as too-large even if stat.size was smaller',
+  )
+  await assert.rejects(
+    hashPluginTree(asarDir, { maxFiles: 2 }),
+    (err) => err instanceof ContentHashError && err.code === 'too-many-files',
+    'packed .asar exceeding maxFiles must fail closed as too-many-files',
+  )
+
+  // 5. Persistent ENOENT on direct read still stops after the single bounded retry and fails closed.
+  let retryAttempts = 0
+  await assert.rejects(
+    hashPluginTreeWithRetry(asarDir, CONTENT_HASH_LIMITS, {
+      delayMs: 0,
+      hash: (d, limits) => {
+        retryAttempts += 1
+        return hashPluginTree(d, {
+          ...limits,
+          readFile: async () => { throw Object.assign(new Error('ENOENT: persistent read failure'), { code: 'ENOENT' }) },
+        })
+      },
+    }),
+    (err) => err?.code === 'ENOENT',
+  )
+  assert.equal(retryAttempts, 2, 'persistent ENOENT on packed .asar retries once then fails closed')
+
+  // 6. Symlink escapes inside `.asar` still fail closed as `symlink-escape` with zero retries.
+  symlinkSync(root, join(asarDir, 'escape-dir'), 'dir')
+  let escapeAttempts = 0
+  await assert.rejects(
+    hashPluginTreeWithRetry(asarDir, CONTENT_HASH_LIMITS, {
+      delayMs: 0,
+      hash: (d, limits) => { escapeAttempts += 1; return hashPluginTree(d, limits) },
+    }),
+    (err) => err instanceof ContentHashError && err.code === 'symlink-escape',
+  )
+  assert.equal(escapeAttempts, 1, 'symlink escape inside .asar must never be retried')
+})
+
+test('installation-shipped optional bundle (@deepseek-ai/dsh-client-ui-connectors) enables cleanly across stale consent and uses desktop-app recovery copy on hash-kill unverifiable paths (#4064)', async (t) => {
+  const pkg = '@deepseek-ai/dsh-client-ui-connectors'
+  const shippedCopy = /Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/
+  const profileCopy = /Remove and reinstall the plugin/
+
+  let connectorsBundle = {
+    name: pkg,
+    official: true,
+    availability: 'installation',
+    version: '0.3.0-rc.2',
+    enabled: false,
+    installed: false,
+    optional: true,
+    removable: false,
+    updatable: false,
+    rows: [{ rowId: 'connectors', entryId: 'entry:connectors', moduleName: `${pkg}/index` }],
+    overrides: [],
+  }
+  let killEntries = []
+  const toggles = []
+  const pm = {
+    async listBundles() { return [{ ...connectorsBundle }] },
+    async listPlugins() {
+      return [{ entryId: 'entry:connectors', moduleName: `${pkg}/index`, enabled: connectorsBundle.enabled }]
+    },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      if (name === pkg) connectorsBundle.enabled = enabled
+      return { changed: true, application: 'applied' }
+    },
+    async setPluginEnabled(entryId, enabled) {
+      if (entryId === 'entry:connectors') connectorsBundle.enabled = enabled
+      return { changed: true, application: 'applied' }
+    },
+  }
+
+  const { rt, call, stop } = startRuntime({
+    state: {
+      version: 1,
+      plugins: {
+        // Stale consent left behind by an older DS Bot version must not block or revert enablement.
+        consent: {
+          [`dsh:${pkg}`]: {
+            fingerprint: 'stale-legacy-fingerprint',
+            grantedAt: '2026-01-01T00:00:00.000Z',
+            packageName: pkg,
+          },
+        },
+      },
+    },
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: killEntries,
+        },
+      }),
+    },
+    services: { pluginManager: pm },
+  })
+  t.after(stop)
+  await rt.load()
+
+  // 1. Enabling the installation-shipped optional bundle succeeds cleanly without consent drift
+  //    or spurious disablement, and prunes stale legacy consent records on reconcile.
+  const enabledRes = await call('plugins-toggle', { id: `dsh:${pkg}`, enabled: true })
+  assert.equal(enabledRes.ok, true, JSON.stringify(enabledRes.error))
+  assert.equal(connectorsBundle.enabled, true)
+  assert.deepEqual(toggles, [[pkg, true]])
+  await rt.plugins.reconcileAll()
+  assert.equal(connectorsBundle.enabled, true, 'installation-shipped bundle must stay enabled across reconcile')
+  assert.equal(rt.state.plugins.consent[`dsh:${pkg}`], undefined, 'stale legacy consent on installation-shipped bundle is pruned')
+
+  // 2. When a hash-only kill rule targets the installation-shipped bundle and its directory
+  //    cannot be resolved, enforcement and gated enables fail closed as `unverifiable` with
+  //    app-level recovery copy (never telling the user to remove and reinstall the plugin).
+  killEntries = [{ id: `dsh:${pkg}`, contentHashes: ['b'.repeat(64)], reason: 'hash check' }]
+  await call('plugins-list', { refresh: true })
+  await rt.plugins.reconcileAll()
+  assert.equal(connectorsBundle.enabled, false, 'unverifiable hash-killed installation bundle must fail closed')
+  const afterKillList = await call('plugins-list', {})
+  const item = afterKillList.value.plugins.find(p => p.id === `dsh:${pkg}`)
+  assert.equal(item?.status, 'unverifiable')
+  assert.match(item?.error ?? '', shippedCopy)
+  assert.doesNotMatch(item?.error ?? '', profileCopy)
+
+  // Re-enabling through `plugins-toggle` or `enableDshPluginGated` also keeps app-level recovery copy.
+  const retryToggle = await call('plugins-toggle', { id: `dsh:${pkg}`, enabled: true })
+  assert.equal(retryToggle.ok, false)
+  assert.match(retryToggle.error.message, shippedCopy)
+  assert.doesNotMatch(retryToggle.error.message, profileCopy)
+
+  await assert.rejects(
+    rt.plugins.enableDshPluginGated('entry:connectors'),
+    (err) => shippedCopy.test(err?.message ?? '') && !profileCopy.test(err?.message ?? ''),
+    'enableDshPluginGated must use app-level recovery copy for installation-shipped bundles',
+  )
 })

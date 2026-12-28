@@ -1,5 +1,6 @@
 import * as acorn from 'acorn'
 import { TOP_LEVEL_ONLY_TOOLS, adaptToolInputSchema, safeIdent } from './sdk-gen.js'
+import { stripTypeScriptSyntax } from './ts-strip.js'
 import {
   CLOSING_LINE,
   classifyJsValue,
@@ -16,19 +17,56 @@ const MAX_DIAGNOSTICS = 8
 
 const MODULE_SYNTAX_RE = /\b(import|export)\b/i
 const ACORN_LOC_SUFFIX_RE = /\s*\(\d+:\d+\)\s*$/
+const TOOLS_REACH_IDENTIFIERS = new Set([
+  'tools',
+  'globalThis',
+  'self',
+  'window',
+  'global',
+  'eval',
+  'Function',
+  'constructor',
+  'prototype',
+  '__proto__',
+  '__defineGetter__',
+  'defineProperty',
+  'defineProperties',
+  'Reflect',
+  'Proxy',
+  'getPrototypeOf',
+  'getOwnPropertyDescriptor',
+  'getOwnPropertyDescriptors',
+])
+
+function isSafeStaticComputedKey(propNode) {
+  if (!propNode || propNode.type !== 'Literal') return false
+  if (typeof propNode.value === 'number') return true
+  if (typeof propNode.value === 'string') return !TOOLS_REACH_IDENTIFIERS.has(propNode.value)
+  return false
+}
 
 function normalizeBindings(bindings) {
   const map = new Map()
   if (!bindings) return map
+  const register = (key, value) => {
+    map.set(key, value)
+    if (
+      typeof value?.toolName === 'string' &&
+      value.toolName.startsWith('mcp__') &&
+      !map.has(value.toolName)
+    ) {
+      map.set(value.toolName, value)
+    }
+  }
   if (bindings instanceof Map) {
     for (const [key, value] of bindings.entries()) {
-      map.set(value?.dotPath ?? key, value)
+      register(value?.dotPath ?? key, value)
     }
     return map
   }
   for (const binding of bindings) {
     if (binding && typeof binding.dotPath === 'string') {
-      map.set(binding.dotPath, binding)
+      register(binding.dotPath, binding)
     }
   }
   return map
@@ -172,6 +210,7 @@ export function preflightScript({
   toolSchemas,
   topLevelTools,
   unloadedPacks = [],
+  erased,
 } = {}) {
   const source = typeof code === 'string' ? code : ''
   const lines = source.replace(/\r\n/g, '\n').split('\n')
@@ -183,16 +222,20 @@ export function preflightScript({
     return { line, column, message, lineText }
   }
 
+  const { code: jsCode, error: stripError } = erased ?? stripTypeScriptSyntax(source)
+
   let ast
   try {
-    ast = acorn.parse(source, {
+    ast = acorn.parse(jsCode, {
       ecmaVersion: 'latest',
       sourceType: 'script',
       allowAwaitOutsideFunction: true,
       allowReturnOutsideFunction: true,
       locations: true,
     })
-  } catch (error) {
+  } catch (parseError) {
+    // acorn stops at the first type annotation, so the stripper's error is the real one.
+    const error = stripError?.loc ? stripError : parseError
     const rawMsg = String(error?.message ?? 'Syntax error').replace(ACORN_LOC_SUFFIX_RE, '').trim()
     const diagMsg = MODULE_SYNTAX_RE.test(rawMsg)
       ? 'Module import/export syntax is not available in run_code scripts; use declared tools.* bindings instead.'
@@ -211,6 +254,7 @@ export function preflightScript({
 
   const diagnostics = []
   const calls = []
+  let mayInvokeTools = false
 
   function validateBoundCall(node, binding, dotPath) {
     const rawSchema = schemaMap.get(binding.toolName)
@@ -312,6 +356,21 @@ export function preflightScript({
 
   function walk(node, toolsShadowed) {
     if (!node || typeof node.type !== 'string') return
+    if (
+      !mayInvokeTools &&
+      (node.type === 'ThisExpression' ||
+        node.type === 'WithStatement' ||
+        node.type === 'MetaProperty' ||
+        (node.type === 'Identifier' && TOOLS_REACH_IDENTIFIERS.has(node.name)) ||
+        (node.type === 'Literal' && typeof node.value === 'string' && TOOLS_REACH_IDENTIFIERS.has(node.value)) ||
+        (node.type === 'TemplateElement' && typeof node.value?.cooked === 'string' && TOOLS_REACH_IDENTIFIERS.has(node.value.cooked)) ||
+        (node.type === 'MemberExpression' && node.computed === true && !isSafeStaticComputedKey(node.property)) ||
+        ((node.type === 'Property' || node.type === 'MethodDefinition' || node.type === 'PropertyDefinition') &&
+          node.computed === true &&
+          !isSafeStaticComputedKey(node.key)))
+    ) {
+      mayInvokeTools = true
+    }
 
     switch (node.type) {
       case 'Program': {
@@ -373,6 +432,7 @@ export function preflightScript({
         const declared = new Set()
         if (node.param) collectPatternNames(node.param, declared)
         const shadowed = toolsShadowed || declared.has('tools')
+        if (node.param) walk(node.param, shadowed)
         if (node.body) walk(node.body, shadowed)
         return
       }
@@ -468,7 +528,7 @@ export function preflightScript({
   walk(ast, false)
 
   if (diagnostics.length === 0) {
-    return { ok: true, calls }
+    return { ok: true, calls, mayInvokeTools }
   }
 
   // Deduplicate, sort deterministically by (line, column), and cap to 8 diagnostics.

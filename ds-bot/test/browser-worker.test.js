@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { fork } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
-import { redactBrowserDiagnosticUrl } from '../src/host/browser/url-safety.js'
+import { isMetadataBrowserHost, redactBrowserDiagnosticUrl, safeBrowserRequestUrl, safeOpenBrowserUrl } from '../src/host/browser/url-safety.js'
 import { buildBrowserWorkerEnv, openIsolatedBotBrowser } from '../src/host/browser/worker-client.js'
 import { gateScope } from '../src/host/browser/gate.js'
 
@@ -146,6 +147,89 @@ test('buildBrowserWorkerEnv allowlists browser/OS/proxy env and strips all host 
   assert.equal(env.MY_SECRET, undefined)
   assert.equal(env.DSH_AUTH_TOKEN, undefined)
   assert.equal(env.RANDOM_HOST_VAR, undefined)
+})
+
+test('isMetadataBrowserHost blocks IPv4, IPv4-mapped, IPv4-compatible, SIIT, NAT64, and uncompressed IPv6 cloud metadata addresses', () => {
+  for (const blocked of [
+    '169.254.169.254',
+    '169.254.170.2',
+    '168.63.129.16',
+    '100.100.100.200',
+    'metadata.google.internal',
+    'metadata.google.internal.',
+    '::ffff:169.254.169.254',
+    '0::ffff:169.254.169.254',
+    '::169.254.169.254',
+    '::ffff:0:169.254.169.254',
+    '::ffff:0:a9fe:a9fe',
+    '::a9fe:a9fe',
+    '::ffff:0:168.63.129.16',
+    '::100.100.100.200',
+    'fd00:ec2::254',
+    'fd00:0ec2::254',
+    'fd00:0ec2:0:0:0:0:0:254',
+    'fe80::1',
+    'fe80:0000::1%en0',
+    'febf::1',
+    '64:ff9b::a9fe:a9fe',
+    '64:ff9b::169.254.169.254',
+    '0064:ff9b:0:0:0:0:a9fe:a9fe',
+    '64:ff9b::6464:64c8',
+    '64:ff9b::a83f:8110',
+    '64:ff9b:1::a9fe:a9fe',
+    '64:ff9b:1::169.254.169.254',
+    '64:ff9b:1::6464:64c8',
+    '64:ff9b:1::a83f:8110',
+  ]) {
+    assert.equal(isMetadataBrowserHost(blocked), true, `expected metadata block for ${blocked}`)
+  }
+  for (const allowed of [
+    '93.184.216.34',
+    '127.0.0.1',
+    'fec0::1',
+    'fd00:ec2::255',
+    '::ffff:0:93.184.216.34',
+    '64:ff9b::0808:0808',
+    '64:ff9b::8.8.8.8',
+    '64:ff9b:1::0808:0808',
+    '64:ff9b:1::10.0.0.1',
+    '64:ff9b:2::a9fe:a9fe',
+    '64:ff9b::1:a9fe:a9fe',
+    'example.com',
+  ]) {
+    assert.equal(isMetadataBrowserHost(allowed), false, `expected non-metadata host for ${allowed}`)
+  }
+  assert.equal(safeOpenBrowserUrl('http://[::169.254.169.254]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[::ffff:0:169.254.169.254]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[0::ffff:169.254.169.254]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[fd00:0ec2:0:0:0:0:0:254]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b::a9fe:a9fe]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b::169.254.169.254]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b::6464:64c8]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b::a83f:8110]/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b:1::a9fe:a9fe]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b:1:1:2:3:a9fe:a9fe]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b:1:1:a9:fea9:fe00::]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b:1:a9fe:a9:fe00::]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b:1:01a9:00fe:a9fe::]/latest/meta-data/'), null)
+  assert.equal(safeBrowserRequestUrl('http://[::169.254.169.254]/'), false)
+  assert.equal(safeBrowserRequestUrl('ws://[::ffff:0:169.254.169.254]/ws'), false)
+  assert.equal(safeBrowserRequestUrl('http://[fd00:0ec2:0:0:0:0:0:254]/'), false)
+  assert.equal(safeBrowserRequestUrl('http://[64:ff9b::a9fe:a9fe]/'), false)
+  assert.equal(safeBrowserRequestUrl('ws://[64:ff9b:1::a9fe:a9fe]/ws'), false)
+  assert.equal(safeBrowserRequestUrl('http://[64:ff9b:1:1:a9:fea9:fe00::]/'), false)
+  assert.equal(safeBrowserRequestUrl('http://[64:ff9b:1:a9fe:a9:fe00::]/'), false)
+  assert.equal(safeBrowserRequestUrl('http://[64:ff9b:1:01a9:00fe:a9fe::]/'), false)
+  assert.equal(safeOpenBrowserUrl('http://[fec0::1]/'), 'http://[fec0::1]/')
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b::0808:0808]/'), 'http://[64:ff9b::808:808]/')
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b:1:1:08:0808:0800::]/'), 'http://[64:ff9b:1:1:8:808:800:0]/')
+  assert.equal(safeBrowserRequestUrl('http://[fd00:ec2::255]/'), true)
+  assert.equal(safeBrowserRequestUrl('http://[64:ff9b::0808:0808]/'), true)
+  assert.equal(safeBrowserRequestUrl('http://[64:ff9b:1::0808:0808]/'), true)
+  assert.equal(safeBrowserRequestUrl('http://[64:ff9b:1:1:08:0808:0800::]/'), true)
+  assert.equal(safeBrowserRequestUrl('http://[64:ff9b:1:0808:08:0800::]/'), true)
+  assert.equal(safeBrowserRequestUrl('http://[64:ff9b:1:0108:0008:0808::]/'), true)
+  assert.equal(safeBrowserRequestUrl('http://[64:ff9b:1:1:1a9:fea9:fe00::]/'), true)
 })
 
 test('redactBrowserDiagnosticUrl strips credentials, query strings, fragments, and non-http payloads', () => {
@@ -787,33 +871,54 @@ export const chromium = {
 }
 `)
   const pwUrl = pathToFileURL(stubFile).href
+  let spawnedChild = null
   const openPromise = openIsolatedBotBrowser({
     botId: 'b-inflight',
     profileRoot: join(dir, 'profiles'),
     playwrightUrl: pwUrl,
     logger: { warn: () => {} },
+    forkImpl: (...args) => {
+      spawnedChild = fork(...args)
+      return spawnedChild
+    },
   })
   // Wait until launchPersistentContext has created the context inside the worker.
+  const readMarker = () => {
+    if (!existsSync(markerPath)) return null
+    try {
+      return JSON.parse(readFileSync(markerPath, 'utf8'))
+    } catch {
+      return null
+    }
+  }
   const waitStart = Date.now() + 5_000
   let workerPid = null
   while (Date.now() < waitStart) {
-    if (existsSync(markerPath)) {
-      workerPid = JSON.parse(readFileSync(markerPath, 'utf8')).pid
+    const snap = readMarker()
+    if (snap?.pid) {
+      workerPid = snap.pid
       break
     }
     await new Promise(resolve => setTimeout(resolve, 15))
   }
   assert.ok(workerPid, 'worker should have started launchPersistentContext')
-  process.kill(workerPid, 'SIGTERM')
+  // On Windows, process.kill(pid, 'SIGTERM') calls TerminateProcess (uncatchable hard kill);
+  // graceful host-initiated teardown uses IPC disconnect (`worker.js` 'disconnect' -> shutdownAndExit).
+  if (process.platform === 'win32') {
+    assert.ok(spawnedChild?.connected, 'worker IPC channel should be connected before disconnect')
+    spawnedChild.disconnect()
+  } else {
+    process.kill(workerPid, 'SIGTERM')
+  }
   await assert.rejects(() => openPromise)
   // Worker must have waited for in-flight openBotBrowser to finish/abort and closed context before exiting.
   const closeDeadline = Date.now() + 3_000
-  let marker = JSON.parse(readFileSync(markerPath, 'utf8'))
-  while (Date.now() < closeDeadline && !marker.closed) {
+  let marker = readMarker()
+  while (Date.now() < closeDeadline && !marker?.closed) {
     await new Promise(resolve => setTimeout(resolve, 25))
-    marker = JSON.parse(readFileSync(markerPath, 'utf8'))
+    marker = readMarker()
   }
-  assert.equal(marker.closed, true, 'in-flight launched context must be closed before worker exits on SIGTERM')
+  assert.equal(marker?.closed, true, 'in-flight launched context must be closed before worker exits on graceful teardown')
 
   // Verify mountBrowserPlugin tracks early-aborted openSession() results in closingSessions
   // so the next tool call waits for teardown before launching a replacement session.

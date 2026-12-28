@@ -1,4 +1,5 @@
 import { TOP_LEVEL_ONLY_TOOLS, adaptToolInputSchema, safeIdent } from './sdk-gen.js'
+import { stripTypeScriptSyntax } from './ts-strip.js'
 import {
   CLOSING_LINE,
   classifyJsValue,
@@ -65,9 +66,14 @@ function validateValueAgainstSchema(
   call,
   errors,
   seen = new Set(),
+  dynamicCtx = null,
 ) {
   if (fieldPath && taintedSet.has(fieldPath)) return
   if (isTaintedRuntimeValue(value)) return
+  if (dynamicCtx?.hasDynamicSource) {
+    if (value === null) return
+    if (fieldPath && dynamicCtx.undefinedSet.has(fieldPath)) return
+  }
 
   const node = effectiveObjectSchema(fieldSchema, rootSchema, seen)
   if (!node || typeof node !== 'object' || seen.has(node)) return
@@ -94,6 +100,7 @@ function validateValueAgainstSchema(
         call,
         branchErrors,
         nextSeen,
+        dynamicCtx,
       )
       if (branchErrors.length === 0) return
       if (!firstBranchErr) firstBranchErr = branchErrors[0]
@@ -147,6 +154,7 @@ function validateValueAgainstSchema(
     for (let i = 0; i < value.length; i++) {
       const itemPath = fieldPath ? `${fieldPath}.${i}` : String(i)
       if (taintedSet.has(itemPath) || isTaintedRuntimeValue(value[i])) continue
+      if (dynamicCtx?.hasDynamicSource && (value[i] === null || dynamicCtx.undefinedSet.has(itemPath))) continue
       const childSchema = prefixItems && i < prefixItems.length ? prefixItems[i] : itemSchema
       if (childSchema) {
         validateValueAgainstSchema(
@@ -159,6 +167,7 @@ function validateValueAgainstSchema(
           call,
           errors,
           nextSeen,
+          dynamicCtx,
         )
       }
     }
@@ -176,6 +185,7 @@ function validateValueAgainstSchema(
         if (!Object.hasOwn(value, reqKey)) {
           const reqPath = fieldPath ? `${fieldPath}.${reqKey}` : reqKey
           if (taintedSet.has(reqPath)) continue
+          if (dynamicCtx?.hasDynamicSource && dynamicCtx.undefinedSet.has(reqPath)) continue
           errors.push(
             makeError(call, toolLabel, `${targetDesc} is missing required property "${reqKey}".`),
           )
@@ -209,6 +219,7 @@ function validateValueAgainstSchema(
           call,
           errors,
           nextSeen,
+          dynamicCtx,
         )
       } else if (node.additionalProperties && typeof node.additionalProperties === 'object') {
         validateValueAgainstSchema(
@@ -221,6 +232,7 @@ function validateValueAgainstSchema(
           call,
           errors,
           nextSeen,
+          dynamicCtx,
         )
       }
     }
@@ -239,7 +251,9 @@ function validateRecordedCall(call, schemaMap, errors) {
 
   const input = call.input && typeof call.input === 'object'
     ? call.input
-    : { value: undefined, tainted: false, taintedPaths: [] }
+    : { value: undefined, tainted: false, taintedPaths: [], undefinedPaths: [] }
+  const hasDynamicSource = Boolean(call.hasDynamicSource || input.hasDynamicSource)
+  const undefinedSet = new Set(Array.isArray(input.undefinedPaths) ? input.undefinedPaths : [])
 
   if (input.tainted === true || call.rawArgType === 'tainted' || isTaintedRuntimeValue(input.value)) {
     return
@@ -248,6 +262,7 @@ function validateRecordedCall(call, schemaMap, errors) {
   // Exempt bare-string sugar apply_patch(string) while still catching non-string/non-object scalars.
   if (call.toolName === 'apply_patch') {
     if (call.rawArgType === 'string') return
+    if (hasDynamicSource && call.argCount > 0 && (call.rawArgType === 'undefined' || call.rawArgType === 'null')) return
     if (call.rawArgType !== 'object' && call.rawArgType !== 'undefined') {
       errors.push(
         makeError(call, toolLabel, `${toolLabel} expects string or object, got ${call.rawArgType}.`),
@@ -258,6 +273,7 @@ function validateRecordedCall(call, schemaMap, errors) {
 
   const required = Array.isArray(schema.required) ? schema.required : []
   if (call.argCount === 0 || call.rawArgType === 'undefined' || input.value === undefined) {
+    if (hasDynamicSource && call.argCount > 0) return
     for (const reqKey of required) {
       errors.push(
         makeError(call, toolLabel, `${toolLabel} is missing required property "${reqKey}".`),
@@ -267,7 +283,18 @@ function validateRecordedCall(call, schemaMap, errors) {
   }
 
   const taintedSet = new Set(Array.isArray(input.taintedPaths) ? input.taintedPaths : [])
-  validateValueAgainstSchema(input.value, schema, rawSchema, '', taintedSet, dotPath, call, errors)
+  validateValueAgainstSchema(
+    input.value,
+    schema,
+    rawSchema,
+    '',
+    taintedSet,
+    dotPath,
+    call,
+    errors,
+    new Set(),
+    { hasDynamicSource, undefinedSet },
+  )
 }
 
 function formatErrors(errors) {
@@ -280,27 +307,67 @@ function formatErrors(errors) {
   return lines.join('\n')
 }
 
+function expandBindingsWithFlatMcpAliases(bindings) {
+  const list = Array.isArray(bindings) ? bindings : []
+  const effective = list.slice()
+  const existingFlat = new Set()
+  const flatAliases = new Map()
+
+  for (const binding of list) {
+    if (Array.isArray(binding?.path) && binding.path.length === 1) {
+      existingFlat.add(String(binding.path[0]))
+    }
+  }
+
+  for (const binding of list) {
+    if (typeof binding?.toolName !== 'string' || !binding.toolName.startsWith('mcp__')) continue
+    if (flatAliases.has(binding.toolName)) continue
+    flatAliases.set(binding.toolName, binding)
+    if (!existingFlat.has(binding.toolName)) {
+      existingFlat.add(binding.toolName)
+      effective.push({
+        path: [binding.toolName],
+        toolName: binding.toolName,
+        dotPath: binding.toolName,
+      })
+    }
+  }
+
+  return { effectiveBindings: effective, flatAliases }
+}
+
 export async function dryRunScript({
   workerPool,
   code,
   inputs,
   bindings = [],
+  catalog,
+  toolDocs,
+  storeKeysMeta,
   toolSchemas,
   topLevelTools,
   unloadedPacks = [],
   timeoutMs = 500,
   signal,
+  alreadyStripped = false,
 } = {}) {
   if (!workerPool || typeof workerPool.runDryRun !== 'function') {
     return { ok: true, truncated: true, errors: [], calls: [], message: '' }
   }
 
+  const source = typeof code === 'string' ? code : ''
+  const jsCode = alreadyStripped ? source : stripTypeScriptSyntax(source).code
+  const { effectiveBindings, flatAliases } = expandBindingsWithFlatMcpAliases(bindings)
+
   let dryRes
   try {
     dryRes = await workerPool.runDryRun({
-      code,
+      code: jsCode,
       inputs,
-      bindings,
+      bindings: effectiveBindings,
+      ...(catalog !== undefined ? { catalog } : {}),
+      ...(toolDocs !== undefined ? { toolDocs } : {}),
+      ...(storeKeysMeta !== undefined ? { storeKeysMeta } : {}),
       timeoutMs,
       signal,
     })
@@ -332,6 +399,7 @@ export async function dryRunScript({
       : String(entry.dotPath ?? '').split('.').filter(Boolean)
     const dotPath = entry.dotPath || segments.join('.')
     if (!dotPath) continue
+    if (segments.length === 1 && flatAliases.has(segments[0])) continue
     const toolLabel = `tools.${dotPath}`
 
     if (segments.length === 1 && topLevelSet.has(segments[0])) {
@@ -371,6 +439,7 @@ export async function dryRunScript({
   if (rawErrors.length === 0) {
     return {
       ok: true,
+      ...(dryRes.callsOverflowed ? { callsOverflowed: true } : {}),
       errors: [],
       calls: recordedCalls,
       message: '',
