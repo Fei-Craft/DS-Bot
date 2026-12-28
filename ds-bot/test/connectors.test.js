@@ -55,7 +55,7 @@ function setup({ fail = false, github = { api: 'https://gh.test' } } = {}) {
     const mount = { config, disposed: false }
     mounts.push(mount)
     return {
-      await: async () => { if (fail) throw new Error(`refused ${config.headers.Authorization}`) },
+      await: async () => { if (typeof fail === 'function' ? await fail() : fail) throw new Error(`refused ${config.headers.Authorization}`) },
       dispose: () => { mount.disposed = true },
     }
   }
@@ -195,6 +195,227 @@ test('a failed MCP connection shows the error without the token, and Try again m
   assert.match(github.error, /refused/)
   await call(ctx, 'connector-retry', { id: 'github' })
   assert.equal(mounts.length, 2)
+})
+
+test('connecting one server leaves the ones already running alone', async (t) => {
+  const { ctx, home, mounts } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await call(ctx, 'connector-add', { name: 'One', url: 'http://127.0.0.1:9/one' })
+  await call(ctx, 'connector-add', { name: 'Two', url: 'http://127.0.0.1:9/two' })
+  assert.deepEqual(mounts.map(mount => [mount.config.serverName, mount.disposed === true]), [['one', false], ['two', false]])
+  await call(ctx, 'connector-retry', { id: 'two' })
+  assert.deepEqual(mounts.map(mount => [mount.config.serverName, mount.disposed === true]), [['one', false], ['two', true], ['two', false]])
+})
+
+test('a sign-in whose token is refused at once asks to sign in again', async (t) => {
+  const realFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = realFetch })
+  globalThis.fetch = async (url) => {
+    url = String(url?.url ?? url)
+    if (url.endsWith('/device')) return answer(200, { device_code: 'DC', user_code: 'ABCD-1234', verification_uri: 'https://gh.test/login', interval: 0.02, expires_in: 600 })
+    if (url.endsWith('/token')) return answer(200, { access_token: fresh() })
+    return answer(200, { login: 'octo' })
+  }
+  let refused = 0
+  const { ctx, home, rt } = setup({
+    // What a 401 with a dead refresh token leaves behind.
+    fail: () => { refused += 1; rt.connectorsInternals.statuses.set('github', { state: 'needs-sign-in', error: 'Sign in again', owner: 'refresh' }); return true },
+    github: { clientId: 'client', api: 'https://gh.test', endpoints: { deviceCode: 'https://gh.test/device', accessToken: 'https://gh.test/token' } },
+  })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await call(ctx, 'state', {})
+  await call(ctx, 'connector-connect', { id: 'github' })
+  for (let i = 0; i < 400 && refused === 0; i++) await new Promise(resolve => setTimeout(resolve, 5))
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.equal(refused, 1)
+  assert.equal((await rt.connectorsView()).connectors.find(row => row.id === 'github').state, 'needs-sign-in')
+})
+
+test('a device sign-in canceled before its code arrives stays canceled', async (t) => {
+  const realFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = realFetch })
+  const asked = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  globalThis.fetch = async () => {
+    asked.resolve()
+    await gate.promise
+    return answer(200, { device_code: 'DC', user_code: 'ABCD-1234', verification_uri: 'https://gh.test/login', interval: 5, expires_in: 600 })
+  }
+  const { ctx, home, rt } = setup({ github: { clientId: 'client', api: 'https://gh.test', endpoints: { deviceCode: 'https://gh.test/device', accessToken: 'https://gh.test/token' } } })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await call(ctx, 'state', {})
+  const connect = call(ctx, 'connector-connect', { id: 'github' })
+  await asked.promise
+  await call(ctx, 'connector-cancel', { id: 'github' })
+  gate.resolve()
+  await connect
+  const row = (await rt.connectorsView()).connectors.find(entry => entry.id === 'github')
+  assert.equal(row.state, 'off')
+  assert.equal(row.pending, undefined)
+})
+
+test('a pasted token ends a device sign-in that was left waiting', async (t) => {
+  const realFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = realFetch })
+  let approved = false
+  let polls = 0
+  globalThis.fetch = async (url) => {
+    url = String(url?.url ?? url)
+    if (url.endsWith('/device')) return answer(200, { device_code: 'DC', user_code: 'ABCD-1234', verification_uri: 'https://gh.test/login', interval: 0.02, expires_in: 600 })
+    if (url.endsWith('/token')) { polls += 1; return answer(200, approved ? { access_token: 'late-token' } : { error: 'authorization_pending' }) }
+    return answer(200, { login: 'octo' })
+  }
+  const { ctx, home, rt } = setup({ github: { clientId: 'client', api: 'https://gh.test', endpoints: { deviceCode: 'https://gh.test/device', accessToken: 'https://gh.test/token' } } })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await call(ctx, 'state', {})
+  const row = view => view.connectors.find(entry => entry.id === 'github')
+  assert.equal(row((await call(ctx, 'connector-connect', { id: 'github' })).value).pending?.kind, 'device')
+  const token = fresh()
+  const connected = row((await call(ctx, 'connector-connect', { id: 'github', token })).value)
+  assert.equal(connected.state, 'ready')
+  assert.equal(connected.pending, undefined)
+  approved = true
+  const asked = polls
+  await new Promise(resolve => setTimeout(resolve, 150))
+  assert.ok(polls <= asked + 1, 'the waiting sign-in stopped asking')
+  assert.equal(rt.secretValue('GITHUB_TOKEN'), token, 'a late approval does not replace the pasted token')
+  assert.equal(row(await rt.connectorsView()).state, 'ready')
+})
+
+test('a token that replaces a refused one is not ready before it has connected', async (t) => {
+  const realFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = realFetch })
+  globalThis.fetch = async () => answer(200, { login: 'octo' })
+  const { ctx, home, rt, mounts } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await call(ctx, 'connector-connect', { id: 'github', token: fresh() })
+  const { statuses } = rt.connectorsInternals
+  statuses.set('github', { state: 'needs-sign-in', error: 'Sign in again', owner: 'refresh' })
+  const seen = []
+  const stateNow = async () => (await rt.connectorsView()).connectors.find(row => row.id === 'github').state
+  const secretEndpoint = rt.secretEndpoint
+  rt.secretEndpoint = async (...args) => { seen.push(await stateNow()); return secretEndpoint(...args) }
+  await call(ctx, 'connector-connect', { id: 'github', token: fresh() })
+  assert.ok(seen.length > 0)
+  assert.ok(!seen.includes('ready'), `it said ${seen} while the new token was still being saved`)
+  assert.equal(await stateNow(), 'ready')
+  assert.equal(mounts.length, 2)
+})
+
+test('the same key sent again clears an old refusal of a running connector', async (t) => {
+  const { ctx, home, rt, mounts } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const connect = async () => (await call(ctx, 'connector-connect', { id: 'amap', key: 'good-key' })).value.connectors.find(row => row.id === 'amap').state
+  assert.equal(await connect(), 'ready')
+  rt.connectorsInternals.statuses.set('amap', { state: 'needs-sign-in', error: 'Sign in again', owner: 'refresh' })
+  const request = { id: 'r1', connectorId: 'amap', status: 'pending' }
+  rt.state.connectorRequests = { m1: [request] }
+  assert.equal(await connect(), 'ready')
+  assert.equal(mounts.length, 1)
+  assert.equal(request.status, 'connected', 'the Bot that asked for it hears about it')
+})
+
+test('Try again on a running connector is not ready before it has started over', async (t) => {
+  const { ctx, home, rt, mounts } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await call(ctx, 'connector-connect', { id: 'amap', key: 'good-key' })
+  const { statuses } = rt.connectorsInternals
+  statuses.set('amap', { state: 'error', error: 'away', owner: 'refresh' })
+  const stateNow = async () => (await rt.connectorsView()).connectors.find(row => row.id === 'amap').state
+  const load = rt.loadSecrets
+  const waiting = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  rt.loadSecrets = async (...args) => {
+    if (statuses.get('amap')?.state !== 'error') { rt.loadSecrets = load; waiting.resolve(); await gate.promise }
+    return load(...args)
+  }
+  const retry = call(ctx, 'connector-retry', { id: 'amap' })
+  await waiting.promise
+  assert.equal(await stateNow(), 'connecting')
+  await call(ctx, 'connector-cancel', { id: 'amap' })
+  assert.equal(await stateNow(), 'error', 'a cancel puts back what was wrong')
+  gate.resolve()
+  await retry
+  assert.equal(await stateNow(), 'error')
+  assert.equal(mounts.length, 1)
+  await call(ctx, 'connector-retry', { id: 'amap' })
+  assert.equal(await stateNow(), 'ready')
+  assert.equal(mounts.length, 2)
+})
+
+test('a new key replaces one that was refused and connects at once', async (t) => {
+  let down = true
+  const { ctx, home, mounts } = setup({ fail: () => down })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const connect = async key => (await call(ctx, 'connector-connect', { id: 'amap', key })).value.connectors.find(row => row.id === 'amap').state
+  assert.equal(await connect('wrong-key'), 'error')
+  down = false
+  assert.equal(await connect('right-key'), 'ready')
+  assert.equal(mounts.length, 2)
+})
+
+test('the same key sent again after an outage connects', async (t) => {
+  let down = true
+  const { ctx, home } = setup({ fail: () => down })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const connect = async () => (await call(ctx, 'connector-connect', { id: 'amap', key: 'good-key' })).value.connectors.find(row => row.id === 'amap').state
+  assert.equal(await connect(), 'error')
+  down = false
+  assert.equal(await connect(), 'ready')
+})
+
+test('a new key saved while the old one is still failing is used', async (t) => {
+  const slow = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  let first = true
+  const { ctx, home } = setup({ fail: async () => {
+    if (!first) return false
+    first = false
+    started.resolve()
+    await slow.promise
+    return true
+  } })
+  t.after(async () => { slow.resolve(); await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const old = call(ctx, 'connector-connect', { id: 'amap', key: 'old-key' })
+  await started.promise
+  const next = call(ctx, 'connector-connect', { id: 'amap', key: 'new-key' })
+  setTimeout(slow.resolve, 60)
+  await old
+  assert.equal((await next).value.connectors.find(row => row.id === 'amap').state, 'ready')
+})
+
+test('a device sign-in reads as connecting from the approval until its tools are loaded', async (t) => {
+  const realFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = realFetch })
+  globalThis.fetch = async (url) => {
+    url = String(url?.url ?? url)
+    if (url.endsWith('/device')) return answer(200, { device_code: 'DC', user_code: 'ABCD-1234', verification_uri: 'https://gh.test/login', interval: 0.02, expires_in: 600 })
+    if (url.endsWith('/token')) return answer(200, { access_token: fresh() })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    return answer(200, { login: 'octo' })
+  }
+  const { ctx, home, rt, mounts } = setup({ github: { clientId: 'client', api: 'https://gh.test', endpoints: { deviceCode: 'https://gh.test/device', accessToken: 'https://gh.test/token' } } })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await call(ctx, 'state', {})
+  const seen = []
+  const stateNow = async () => (await rt.connectorsView()).connectors.find(row => row.id === 'github').state
+  await call(ctx, 'connector-connect', { id: 'github' })
+  for (let i = 0; i < 2000 && seen.at(-1) !== 'ready'; i++) {
+    seen.push(await stateNow())
+    await new Promise(resolve => setTimeout(resolve, 1))
+  }
+  assert.deepEqual([...new Set(seen)], ['connecting', 'ready'])
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.deepEqual(mounts.map(mount => mount.disposed), [false], 'one sign-in starts the server once')
+})
+
+test('retrying the mailbox never starts an MCP server', async (t) => {
+  const { ctx, home, mounts, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await call(ctx, 'state', {})
+  rt.state.connectors = { ...rt.state.connectors, mail: { offFor: [] } }
+  await call(ctx, 'connector-retry', { id: 'mail' })
+  assert.deepEqual(mounts, [])
 })
 
 test('deleting GITHUB_TOKEN on the Secrets page unmounts GitHub', async (t) => {
