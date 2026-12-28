@@ -312,6 +312,7 @@ test('ComposerVoice toggleMic catches lazy speech chunk rejection and surfaces d
         bundler.onResolve({ filter: /\/speech\.js$/ }, () => ({ path: 'speech-reject.js', namespace: 'stub' }))
         bundler.onLoad({ filter: /^speech-reject\.js$/, namespace: 'stub' }, () => ({
           contents: `
+            export const openCapture = () => Promise.reject(new Error('ChunkLoadError: speech.js failed'))
             export const startHostDictation = () => Promise.reject(new Error('ChunkLoadError: speech.js failed'))
             export const completeHostDictation = () => Promise.resolve()
           `,
@@ -417,6 +418,7 @@ test('ComposerVoice finishHostDictation catches lazy speech chunk rejection, can
         bundler.onResolve({ filter: /\/speech\.js$/ }, () => ({ path: 'speech-finish-reject.js', namespace: 'stub' }))
         bundler.onLoad({ filter: /^speech-finish-reject\.js$/, namespace: 'stub' }, () => ({
           contents: `
+            export const openCapture = () => Promise.reject(new Error('ChunkLoadError: speech.js failed'))
             export const startHostDictation = async ({ onStarted }) => {
               onStarted({}, {
                 level: () => 0,

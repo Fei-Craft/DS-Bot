@@ -3,9 +3,26 @@
 // plugin is on; the browser's own speech service stays the fallback. The
 // plugin takes one complete 16 kHz mono PCM16 WAV per request.
 import { t } from './i18n.js'
-export { speechController } from './speech-playback.js'
+export { listSystemVoices, onSystemVoicesChanged, replyTts, speechController } from './speech-playback.js'
 export const VOICE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle'
 const USABLE = new Set(['ready', 'standby', 'waking'])
+
+const isExplicitLocalProvider = item => (
+  typeof item?.id === 'string'
+  && item.id.trim() !== ''
+  && item.location === 'host-local'
+)
+const isLegacyImplicitLocalProvider = item => (
+  item?.location === undefined
+  && typeof item?.id === 'string'
+  && item.id.trim() !== ''
+  && item.id.trim() !== 'deepseek-asr'
+)
+
+export function findLocalSpeechProvider(providers) {
+  const list = Array.isArray(providers) ? providers : []
+  return list.find(isExplicitLocalProvider) ?? list.find(isLegacyImplicitLocalProvider)
+}
 
 // Resolve the active provider for a catalog across both DSH 0.2.2 (explicit `providerId`)
 // and DSH 0.3.0 (`selection.mode === 'auto'` with `providerId: null` or auto-picked
@@ -13,18 +30,47 @@ const USABLE = new Set(['ready', 'standby', 'waking'])
 // refused while `mode === 'auto'` falls back to an eligible non-DeepSeek recognizer.
 export function selectedSpeechProvider(catalog, options = undefined) {
   const providers = Array.isArray(catalog?.providers) ? catalog.providers : []
-  const allowDeepseek = options?.allowDeepseekAsr !== false
+  const preferredEngine = options?.preferredEngine === 'local' || options?.preferredEngine === 'deepseek'
+    ? options.preferredEngine
+    : 'auto'
+  const allowDeepseek = preferredEngine !== 'local' && options?.allowDeepseekAsr !== false
+  const isUsable = item => item !== undefined && (item.preparation === undefined || USABLE.has(item.preparation?.phase))
+  if (preferredEngine === 'deepseek') {
+    if (!allowDeepseek) return undefined
+    return providers.find(item => typeof item?.id === 'string' && item.id.trim() === 'deepseek-asr')
+  }
+  if (preferredEngine === 'local') {
+    const explicitLocals = providers.filter(isExplicitLocalProvider)
+    const legacyLocals = providers.filter(isLegacyImplicitLocalProvider)
+    return explicitLocals.find(isUsable)
+      ?? legacyLocals.find(isUsable)
+      ?? explicitLocals[0]
+      ?? legacyLocals[0]
+  }
   const allowed = provider => typeof provider?.id === 'string' && provider.id.trim() !== ''
     && (allowDeepseek || provider.id.trim() !== 'deepseek-asr')
   const rawId = typeof catalog?.selection?.providerId === 'string' ? catalog.selection.providerId.trim() : ''
   const isAuto = catalog?.selection?.mode === 'auto'
+  const explicitAuto = options?.preferredEngine === 'auto'
+  const candidates = providers.filter(allowed)
+  if (explicitAuto) {
+    // DS Bot explicit Auto mode chooses the best usable recognizer for DS Bot
+    // (on-device `location: 'host-local'` first when ready, falling back to an
+    // ID check only when older catalogs omit `location`, then any ready allowed
+    // cloud recognizer) without mutating the shared host speech controller.
+    const readyLocal = candidates.find(item => isExplicitLocalProvider(item) && isUsable(item))
+      ?? candidates.find(item => isLegacyImplicitLocalProvider(item) && isUsable(item))
+    if (readyLocal) return readyLocal
+    const readyAny = candidates.find(isUsable)
+    if (readyAny) return readyAny
+  }
   if (rawId !== '') {
     const exact = providers.find(item => item?.id === rawId)
     if (exact !== undefined && allowed(exact)) return exact
-    if (!isAuto) return undefined
+    if (!isAuto && !explicitAuto) return undefined
   }
-  const candidates = providers.filter(allowed)
-  return candidates.find(item => item.preparation === undefined || USABLE.has(item.preparation?.phase))
+  return candidates.find(item => isExplicitLocalProvider(item) && isUsable(item))
+    ?? candidates.find(isUsable)
     ?? candidates[0]
 }
 
@@ -111,15 +157,31 @@ export function base64Of(bytes) {
 }
 
 const captureError = (kind, cause) => Object.assign(new Error(kind), { kind, cause })
+const savedMicDeviceId = () => {
+  try {
+    const raw = globalThis.localStorage?.getItem?.('dsb.voice.inputDeviceId')
+    return typeof raw === 'string' ? raw.trim() : ''
+  } catch {
+    return ''
+  }
+}
 
 // One microphone recording. level() reads the live loudness (0–1); finish() returns
 // the WAV, or null when nothing was recorded; cancel() drops it.
-export async function openCapture() {
+export async function openCapture({ deviceId } = {}) {
   const devices = navigator.mediaDevices
   if (!devices?.getUserMedia || typeof MediaRecorder === 'undefined') throw captureError('unavailable')
+  const selected = typeof deviceId === 'string' ? deviceId.trim() : savedMicDeviceId()
   let stream
   try {
-    stream = await devices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false })
+    stream = await devices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        ...(selected ? { deviceId: { ideal: selected } } : {}),
+      },
+      video: false,
+    })
   } catch (error) {
     throw captureError(error?.name === 'NotAllowedError' ? 'blocked' : 'failed', error)
   }
@@ -181,6 +243,20 @@ export async function openCapture() {
 
 const DEEPSEEK_ASR_DISABLED_MESSAGE = 'DeepSeek speech recognition is off in DS Bot settings.'
 
+function resolveTranscribeLanguage(catalog, providerId, rawSelectionId, rawLanguage) {
+  if (!rawLanguage) return undefined
+  if (!providerId || providerId === rawSelectionId) return rawLanguage
+  const providers = Array.isArray(catalog?.providers) ? catalog.providers : []
+  const chosen = providers.find(item => typeof item?.id === 'string' && item.id.trim() === providerId)
+  const supported = Array.isArray(chosen?.languages)
+    ? chosen.languages.filter(lang => typeof lang === 'string' && lang.trim() !== '').map(lang => lang.trim())
+    : []
+  if (supported.length === 0) return rawLanguage
+  if (supported.includes(rawLanguage)) return rawLanguage
+  if (supported.includes('auto')) return 'auto'
+  return supported[0]
+}
+
 export async function transcribeWave(speech, catalog, wave, signal, options = undefined) {
   if (wave.byteLength > catalog.maxAudioBytes) throw captureError('too-long')
   // Pick only `providerId` and `language`: DSH 0.3.0 adds `mode: 'auto' | 'explicit'`
@@ -188,21 +264,58 @@ export async function transcribeWave(speech, catalog, wave, signal, options = un
   const sel = catalog.selection ?? {}
   const rawId = typeof sel.providerId === 'string' ? sel.providerId.trim() : ''
   const isAuto = sel.mode === 'auto'
-  const language = (typeof sel.language === 'string' ? sel.language.trim() : '') || undefined
+  const rawLanguage = (typeof sel.language === 'string' ? sel.language.trim() : '') || undefined
+  const preferredEngine = options?.preferredEngine === 'local' || options?.preferredEngine === 'deepseek'
+    ? options.preferredEngine
+    : 'auto'
   let providerId = rawId || undefined
-  if (options?.allowDeepseekAsr === false) {
-    if (isAuto || !providerId) {
-      const picked = selectedSpeechProvider(catalog, options)
+  if (preferredEngine === 'deepseek') {
+    if (options?.allowDeepseekAsr === false) {
+      throw Object.assign(new Error(DEEPSEEK_ASR_DISABLED_MESSAGE), { kind: 'service' })
+    }
+    const picked = selectedSpeechProvider(catalog, options)
+    providerId = picked && (picked.preparation === undefined || USABLE.has(picked.preparation?.phase)) ? picked.id.trim() : undefined
+    if (providerId !== 'deepseek-asr') {
+      throw Object.assign(new Error('DeepSeek speech recognition is not ready.'), { kind: 'service' })
+    }
+  } else if (preferredEngine === 'local' || options?.allowDeepseekAsr === false) {
+    if (preferredEngine === 'local' || isAuto || options?.preferredEngine === 'auto' || !providerId) {
+      const picked = selectedSpeechProvider(catalog, { ...options, allowDeepseekAsr: false })
       providerId = picked && (picked.preparation === undefined || USABLE.has(picked.preparation?.phase)) ? picked.id.trim() : undefined
     }
     if (!providerId || providerId === 'deepseek-asr') {
-      throw Object.assign(new Error(DEEPSEEK_ASR_DISABLED_MESSAGE), { kind: 'service' })
+      const message = preferredEngine === 'local' && options?.allowDeepseekAsr !== false
+        ? 'Local speech recognition is not ready.'
+        : DEEPSEEK_ASR_DISABLED_MESSAGE
+      throw Object.assign(new Error(message), { kind: 'service' })
+    }
+  } else if (options?.preferredEngine === 'auto') {
+    const picked = selectedSpeechProvider(catalog, options)
+    if (picked && (picked.preparation === undefined || USABLE.has(picked.preparation?.phase))) {
+      providerId = picked.id.trim()
     }
   }
+  const language = resolveTranscribeLanguage(catalog, providerId, rawId, rawLanguage)
   const request = { audioBase64: base64Of(wave), ...(providerId ? { providerId } : {}), ...(language ? { language } : {}) }
   const result = await speech.transcribe(request, signal)
   if (!result?.ok) throw Object.assign(new Error(result?.error?.message ?? 'Transcription failed'), { kind: 'service' })
   return String(result.value?.text ?? '').trim()
+}
+
+const OPENAI_ASR_MAX_BYTES = 8 * 1024 * 1024
+
+export async function transcribeOpenAiWave(transcribeVoice, wave, signal, options = undefined) {
+  if (typeof transcribeVoice !== 'function') throw captureError('service')
+  if (wave.byteLength > OPENAI_ASR_MAX_BYTES) throw captureError('too-long')
+  const language = typeof options?.language === 'string' && options.language.trim() !== '' && options.language !== 'auto'
+    ? options.language.trim()
+    : undefined
+  const result = await transcribeVoice({
+    audioBase64: base64Of(wave),
+    mediaType: 'audio/wav',
+    ...(language ? { language } : {}),
+  }, signal)
+  return String(result?.text ?? '').trim()
 }
 
 // The full closing Assistant text of a finished turn: what voice chat speaks.
@@ -237,45 +350,50 @@ function dictationLimitMs(catalog) {
   return Math.max(1000, Math.floor((Math.min(byDuration, byBytes) - 0.5) * 1000))
 }
 
-export async function startHostDictation({ speech, allowDeepseekAsr, isActive, onFallback, onStarted, onNotice }) {
-  try {
-    const { catalog, usable } = await speechCatalog(speech, { allowDeepseekAsr })
-    if (!isActive()) return
-    if (!usable) {
-      onFallback()
-      return
-    }
-    const cap = await openCapture()
-    if (!isActive()) { cap.cancel(); return }
-    onStarted(catalog, cap, dictationLimitMs(catalog))
-  } catch (error) {
-    if (!isActive()) return
-    const kind = error?.kind
-    onNotice(kind === 'blocked' ? t('Microphone access is blocked') : t("Couldn't start dictation"))
+export async function startHostDictation({ speech, allowDeepseekAsr, preferredEngine, isActive, onFallback, onStarted }) {
+  const { catalog, usable } = await speechCatalog(speech, { allowDeepseekAsr, preferredEngine })
+  if (!isActive()) return
+  if (!usable) {
+    onFallback()
+    return
   }
+  const cap = await openCapture()
+  if (!isActive()) { cap.cancel(); return }
+  onStarted(catalog, cap, dictationLimitMs(catalog))
 }
 
-export async function completeHostDictation({ cap, catalog, speech, signal, allowDeepseekAsr, limitReached, isMounted, onText, onNotice }) {
-  const maxSec = Math.min(
-    Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120,
-    Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32000) : 120,
-  )
-  try {
-    const wave = await cap.finish(maxSec)
-    if (!wave || signal.aborted || !isMounted()) return
-    const text = await transcribeWave(speech, catalog, wave, signal, { allowDeepseekAsr })
-    if (text && !signal.aborted && isMounted()) {
-      onText(text)
-    } else if (!text && !limitReached && isMounted() && !signal.aborted) {
-      // The service answered with an empty transcript for what it received: that
-      // is the recording, not the microphone or the service, so say so instead of
-      // finishing silently (#2425).
-      onNotice(t("Couldn't hear that"))
-    }
-    if (limitReached && isMounted()) onNotice(t('That was too long to recognize'))
-  } catch (error) {
-    if (signal.aborted || !isMounted()) return
-    const kind = error?.kind
-    onNotice(kind === 'too-long' ? t('That was too long to recognize') : t("Couldn't reach the speech service"))
+export async function completeHostDictation({
+  cap,
+  catalog,
+  mode,
+  speech,
+  transcribeVoice,
+  signal,
+  allowDeepseekAsr,
+  preferredEngine,
+  limitReached,
+  isMounted,
+  onText,
+  onNotice,
+}) {
+  const maxSec = mode === 'openai'
+    ? 120
+    : Math.min(
+      Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120,
+      Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32000) : 120,
+    )
+  const wave = await cap.finish(maxSec)
+  if (!wave || signal.aborted || !isMounted()) return
+  const text = mode === 'openai'
+    ? await transcribeOpenAiWave(transcribeVoice, wave, signal)
+    : await transcribeWave(speech, catalog, wave, signal, { allowDeepseekAsr, preferredEngine })
+  if (text && !signal.aborted && isMounted()) {
+    onText(text)
+  } else if (!text && !limitReached && isMounted() && !signal.aborted) {
+    // The service answered with an empty transcript for what it received: that
+    // is the recording, not the microphone or the service, so say so instead of
+    // finishing silently (#2425).
+    onNotice(t("Couldn't hear that"))
   }
+  if (limitReached && isMounted()) onNotice(t('That was too long to recognize'))
 }

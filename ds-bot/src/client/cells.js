@@ -116,6 +116,7 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
   && sameMentionBots(a.roster?.bots, b.roster?.bots)
   && a.roster?.byId?.[a.selfId]?.name === b.roster?.byId?.[b.selfId]?.name
   && a.roster?.prefs?.deepseekServices === b.roster?.prefs?.deepseekServices
+  && a.roster?.prefs?.voice === b.roster?.prefs?.voice
 
 // `lead` (a sender avatar in group chats) sits beside the last bubble, in the same
 // row, so it lines up with the bubble whether or not reactions hang below it.
@@ -228,6 +229,7 @@ const sameBubble = (a, b) => a.text === b.text
   && sameMentionBots(a.roster?.bots, b.roster?.bots)
   && a.roster?.byId?.[a.selfId]?.name === b.roster?.byId?.[b.selfId]?.name
   && a.roster?.prefs?.deepseekServices === b.roster?.prefs?.deepseekServices
+  && a.roster?.prefs?.voice === b.roster?.prefs?.voice
 
 // `lang` is compared in `sameBubble` to invalidate memoization on language switches;
 // `mdLabels()` is already content-addressed per language so Bubble reads it directly.
@@ -344,6 +346,7 @@ export function ReadAloudButton({ readKey, text, roster, actions, className = 'b
       text,
       prefs: roster?.prefs,
       synthesizeSpeech: actions?.synthesizeSpeech,
+      synthesizeVoice: actions?.synthesizeVoice,
       onError: message => actions?.notice?.(t(message), { tone: 'warn' }),
     })
   }
@@ -1821,6 +1824,14 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       return eventText(prompts.length > 0 ? t('Scheduled task: {text}', { text: prompts.join(' · ').slice(0, 80) }) : t('Routine started'))
     }
     if (source.kind === 'user-question-reply' || source.kind === 'goal') return null
+    if (source.kind === 'code-mode') {
+      // Only hide internal soft direct-call reminders (`[code-mode] ...`); keep
+      // background script completion (`[Background script ...]`) and progress
+      // (`[Script notify ...]`) trigger summaries visible in the chat stream.
+      if (source.reminder === true || source.form === 'soft-reminder' || /^\[code-mode\]\s/.test(contentText(data.content).trimStart())) {
+        return null
+      }
+    }
     return eventText(contentText(data.content).slice(0, 80) || t('Update'))
   }
 }

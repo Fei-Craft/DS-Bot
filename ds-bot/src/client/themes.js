@@ -3,10 +3,10 @@ import { SHAPES, markupCache, maskCache, bumpShapeRevision } from '../shared/cha
 import { createSource } from './sources.js'
 import { THEME_KEYS } from '../shared/appearance.js'
 import { FONT_RANGES, FONT_ROUTE, REPLY_FACES, REPLY_FAMILY } from '../shared/reply-fonts.js'
-import { accentIn, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, rgba, resolveThemes } from '../shared/theme-palette.js'
+import { bubbleFollows, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, lightAccent, rgba, resolveThemes } from '../shared/theme-palette.js'
 
-export { accentIn, darkAccent }
-export { BACKGROUND_STARTS, VSCODE_DEFAULTS, followBasics, moveBasics, deriveThemeMode } from '../shared/theme-edit.js'
+export { accentIn, botTintStyle, darkAccent } from '../shared/theme-palette.js'
+export { BACKGROUND_STARTS, VSCODE_DEFAULTS, followBasics, moveAccent, moveBasics, deriveThemeMode } from '../shared/theme-edit.js'
 
 // -------------------------------------------------------------------------
 // Themes. A theme names eight colors per mode; every `--bt-*` variable and the shell
@@ -68,9 +68,21 @@ export function themeVars(mode, dark, accent = mode.accent) {
 }
 const declarations = vars => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(';')
 // `html body` outranks the base sheet's `body` rules without !important.
-export const themeCss = (theme, accent) => `html body{${declarations(themeVars(theme.light, false, accent ?? theme.light.accent))}}
+// In a chat with one Bot your bubble takes that Bot's color, in the modes whose bubble follows
+// (bubbleFollows). The chat's root carries the Bot's tints (botTintStyle).
+const botBubbleCss = ({ light, dark }, accent) => {
+  if (!bubbleFollows(light) && !bubbleFollows(dark)) return ''
+  const rule = (mode, scope, own, pale, deep) => {
+    const { user, userOnDark, userFollows } = derivePaletteTokens(mode, scope !== '', own ?? mode.accent)
+    // The settings preview shows the team's look, not the open chat's Bot.
+    return `html body${scope}[data-bt-bot-tint],html body${scope} [data-bt-bot-tint]{--bt-user:${userFollows ? (userOnDark ? deep : pale) : user}}\nhtml body${scope} .bt-look{--bt-user:${user}}\n`
+  }
+  return rule(light, '', lightAccent(accent), 'var(--bt-bot-light-pale)', 'var(--bt-bot-light-deep)')
+    + rule(dark, '[data-ds-dark-theme]', darkAccent(accent), 'var(--bt-bot-dark-pale)', 'var(--bt-bot-dark-deep)')
+}
+export const themeCss = (theme, accent) => `html body{${declarations(themeVars(theme.light, false, lightAccent(accent) ?? theme.light.accent))}}
 html body[data-ds-dark-theme]{${declarations(themeVars(theme.dark, true, darkAccent(accent) ?? theme.dark.accent))}}
-${theme.css ?? ''}`
+${botBubbleCss(theme, accent)}${theme.css ?? ''}`
 // `surfaces` replaces the base and sidebar fills, so a background shows through DSH's frame too.
 export const shellTokens = ({ light, dark }, surfaces = { light, dark }) => ({
   '--dsw-alias-bg-base': { light: surfaces.light.bg, dark: surfaces.dark.bg },

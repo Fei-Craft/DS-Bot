@@ -204,6 +204,14 @@ const makeSession = (partition = 'default') => {
       state.closedConnections ??= new Map()
       state.closedConnections.set(partition, (state.closedConnections.get(partition) ?? 0) + 1)
     },
+    setPermissionRequestHandler: (handler) => {
+      state.permissionRequestHandlers ??= new Map()
+      state.permissionRequestHandlers.set(partition, handler)
+    },
+    setPermissionCheckHandler: (handler) => {
+      state.permissionCheckHandlers ??= new Map()
+      state.permissionCheckHandlers.set(partition, handler)
+    },
   })
 }
 
@@ -518,7 +526,16 @@ export const systemPreferences = {
   getAnimationSettings: () => ({ prefersReducedMotion: true }),
   // macOS reports the notification permission here; the shell reads it before showing.
   getNotificationSettings: () => ({ authorizationStatus: 'authorized' }),
-  getMediaAccessStatus: (mediaType) => state.mediaAccessStatus?.[mediaType] ?? 'granted',
+  getMediaAccessStatus: (mediaType) => {
+    if (state.mediaAccessStatus && Object.hasOwn(state.mediaAccessStatus, mediaType)) {
+      return state.mediaAccessStatus[mediaType]
+    }
+    if (mediaType === 'microphone' || mediaType === undefined) {
+      return state.microphoneStatus ?? 'granted'
+    }
+    return 'granted'
+  },
+  askForMediaAccess: async () => (state.microphoneGrant ?? true),
 }
 
 // Notifications the shell puts up: recorded, never shown (#1504).
