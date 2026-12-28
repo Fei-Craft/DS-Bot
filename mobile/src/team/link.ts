@@ -87,7 +87,7 @@ export interface TeamLinkHooks {
   onDisconnected?: () => void
   onBeforeClose?: (
     hostDeviceId: string,
-    rawCall: (endpoint: string, payload?: unknown) => Promise<unknown>,
+    rawCall: ((endpoint: string, payload?: unknown) => Promise<unknown>) | undefined,
     reason: 'host-switch' | 'unmount' | 'cloud-auth',
   ) => Promise<void> | void
   loadCursor?: () => Promise<{ boot: string; seq: number } | null>
@@ -192,6 +192,36 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     closingClientsRef.current.set(client, done)
     return done
   }, [])
+  const runBeforeCloseOffline = useCallback((
+    hostDeviceId: string,
+    reason: 'host-switch' | 'unmount' | 'cloud-auth',
+  ): Promise<void> => {
+    const beforeClose = hooksRef.current?.onBeforeClose
+    if (beforeClose === undefined) return Promise.resolve()
+    let pending: Promise<void> | void
+    try {
+      pending = beforeClose(hostDeviceId, undefined, reason)
+    } catch {
+      pending = undefined
+    }
+    if (pending !== undefined && typeof (pending as Promise<void>).then === 'function') {
+      return new Promise<void>(resolve => {
+        let finished = false
+        const finish = () => {
+          if (finished) return
+          finished = true
+          clearTimeout(timer)
+          resolve()
+        }
+        const timer = setTimeout(finish, CLOSE_FLUSH_TIMEOUT_MS)
+        if (typeof (timer as { unref?: () => void }).unref === 'function') {
+          ;(timer as { unref: () => void }).unref()
+        }
+        void Promise.resolve(pending).catch(() => {}).finally(finish)
+      })
+    }
+    return Promise.resolve()
+  }, [])
   const closeClientImmediately = useCallback((client: RpcClient): void => {
     if (closingClientsRef.current.has(client)) return
     closingClientsRef.current.set(client, Promise.resolve(client.close()).catch(() => {}))
@@ -230,14 +260,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const hostRef = useRef(computer.hostDeviceId)
   const switched = hostRef.current !== computer.hostDeviceId
   if (switched) {
-    const prevHostId = hostRef.current
     hostRef.current = computer.hostDeviceId
     syncPhotoCacheHost(computer.hostDeviceId)
-    const prevClient = clientRef.current
     clientRef.current = undefined
-    if (prevClient !== undefined) {
-      closeClientGracefully(prevClient, prevHostId, 'host-switch')
-    }
     revision.current = -1
     localAppliedRevision.current = -1
     lastFeedRevision.current = -1
@@ -970,8 +995,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
                 void connect()
               }
             })
-          } else if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
-            void connect()
+          } else {
+            const gen = connectAttempt
+            void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth').then(() => {
+              if (stopped || configBlocked || gen !== connectAttempt) return
+              if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+                void connect()
+              }
+            })
           }
         } else if (pendingReconnect && !stopped && clientRef.current === undefined && !bgDisconnected) {
           pendingReconnect = false
@@ -983,7 +1014,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       }
     }
     const offCloudAuth = hooksRef.current?.subscribeCloudAuth?.(() => {
-      if (stopped || configBlocked) return
+      if (stopped) return
+      if (configBlocked) {
+        void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth')
+        return
+      }
       setAuthError(null)
       failStreak = 0
       capacityStreak = 0
@@ -1010,9 +1045,13 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         })
         return
       }
-      if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
-        void connect()
-      }
+      const gen = connectAttempt
+      void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth').then(() => {
+        if (stopped || configBlocked || gen !== connectAttempt) return
+        if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+          void connect()
+        }
+      })
     })
     void connect()
     const foreground = AppState.addEventListener('change', status => {
@@ -1083,7 +1122,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         activeClient = undefined
         detach(current)
         hooksRef.current?.onDisconnected?.()
-        closeClientGracefully(current, computer.hostDeviceId, 'unmount')
+        const reason = hostRef.current !== computer.hostDeviceId ? 'host-switch' : 'unmount'
+        closeClientGracefully(current, computer.hostDeviceId, reason)
       }
     }
   }, [

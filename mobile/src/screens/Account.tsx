@@ -24,6 +24,7 @@ import { TopBar } from '../ui/top-bar.tsx'
 import { CloudSignInPending } from './CloudSignInPending.tsx'
 import { clearAllDraftAttachments, clearHostDraftAttachments } from './chat/draft-attachments.ts'
 import { clearAllChatDrafts } from './chat/draft-state.ts'
+import { clearAllDraftText } from './chat/draft-text.ts'
 
 const PROVIDER_LABELS: Record<CloudAuthProviderId, string> = {
   google: 'Google',
@@ -120,6 +121,7 @@ export function Account({ navigation }: { navigation?: any }) {
       if (computer?.hostDeviceId) await clearHostDraftAttachments(computer.hostDeviceId, call)
       await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
       clearAllChatDrafts()
+      clearAllDraftText()
       await signOutCloudAuth()
     } catch (failure) {
       setError(errorText(failure))

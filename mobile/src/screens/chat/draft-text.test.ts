@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   acquireSideSubmitLock,
+  clearAllDraftText,
   clearDraftTextIfUnchanged,
   draftEntryExists,
   draftSnapshotOf,
@@ -140,4 +141,34 @@ test('the /side submit lock is shared per chatKey across composer instances', ()
   const other = acquireSideSubmitLock('computer-a:bot:side-lock-other')
   assert.notEqual(other, null)
   other!.release()
+})
+
+test('clearAllDraftText clears all text drafts, notifies subscribers, and preserves in-flight side lock entry until released', () => {
+  const chatA = 'computer-a:bot:clear-a'
+  const chatB = 'computer-b:bot:clear-b'
+  const seenA: string[] = []
+  const seenB: string[] = []
+  const unsubA = subscribeDraftText(chatA, snap => seenA.push(snap.text))
+  const unsubB = subscribeDraftText(chatB, snap => seenB.push(snap.text))
+  try {
+    keepDraftText(chatA, 'secret draft A')
+    keepDraftText(chatB, 'secret draft B')
+    const lockB = acquireSideSubmitLock(chatB)
+    assert.notEqual(lockB, null)
+
+    clearAllDraftText()
+
+    assert.equal(draftTextOf(chatA), '')
+    assert.equal(draftTextOf(chatB), '')
+    assert.equal(draftEntryExists(chatA), false)
+    assert.equal(draftEntryExists(chatB), true, 'in-flight side lock keeps entry alive until released')
+    assert.equal(seenA.at(-1), '')
+    assert.equal(seenB.at(-1), '')
+
+    lockB!.release()
+    assert.equal(draftEntryExists(chatB), false)
+  } finally {
+    unsubA()
+    unsubB()
+  }
 })

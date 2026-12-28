@@ -36,6 +36,7 @@ import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-v
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
 import {
+  abortHostStagedAttachment,
   abortOutboxAttachments,
   abortOutboxStagedTarget,
   hostTeardownGeneration,
@@ -48,7 +49,7 @@ import {
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
-import { abortStagedAttachment, uploadAttachment } from '../team/upload.ts'
+import { uploadAttachment } from '../team/upload.ts'
 import { queueStagedSend } from './chat/staged-send.ts'
 import { createOutboxHistory, keepSame, keysOf, outboxWindow, reconcileOutbox, sendBaseline, type Outgoing } from './chat/rows.ts'
 import { startChainedPoll } from './chat/polling.ts'
@@ -769,9 +770,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       }
       // Best-effort abort for sent stagedIds: on a normal send the host already consumed them
       // (no-op), while on a duplicate-requestId retry (`alreadyAdmitted` + `restoreClaimed`)
-      // this immediately frees the restored staged copies instead of leaking them for 30 min.
+      // this immediately frees the restored staged copies (and queues for reconnect retry if
+      // the link drops) instead of leaking them for 30 min.
       for (const stagedId of [...images, ...files]) {
-        void abortStagedAttachment(call, { id: stagedId })
+        void abortHostStagedAttachment(hostId, { id: stagedId }, call)
       }
       if (saved === true) setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, confirmedAfter: lastRead } : o))
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
@@ -878,9 +880,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       setOutbox(chatKey, list => list.filter(o => o !== entry))
       return
     }
+    if (entry.item.local === 'sending') return
     setLoadError(null)
     void deliver(chatKey, entry)
-  }, [call, chatKey, deliver])
+  }, [call, chatKey, deliver, hostId])
   const startingPart = useRef(new Set<string>())
   const [commandError, setCommandError] = useState<{ key: string; text: string } | null>(null)
   const command = (text: string, attachments: number): 'none' | 'kept' | Promise<boolean> => {
@@ -1115,9 +1118,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const questionsSig = questions.map(q => `${q.sessionId}:${q.question.id}`).join()
   const viewsSig = waitingViewKeys.join()
   useEffect(() => {
+    if (team === null) return
     keepDrafts(drafts, 'question:', questions.map(q => `question:${q.sessionId}:${q.question.id}`))
     keepDrafts(drafts, 'view:', waitingViewKeys)
-  }, [drafts, questionsSig, viewsSig])
+  }, [team, drafts, questionsSig, viewsSig])
 
   const rowsRef = useRef(rows)
   rowsRef.current = rows

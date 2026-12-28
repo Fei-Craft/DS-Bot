@@ -8,6 +8,7 @@ import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
 import { loadCloudSession, onCloudAuthChange } from './cloud-auth.ts'
 import { clearAllDraftAttachments, clearHostDraftAttachments, flushPendingHostAborts } from '../screens/chat/draft-attachments.ts'
 import { clearAllChatDrafts, clearHostDrafts } from '../screens/chat/draft-state.ts'
+import { clearAllDraftText } from '../screens/chat/draft-text.ts'
 import { loadNoticeCursor, saveNoticeCursor } from './notice-cursor-store.ts'
 import { registerHostPushEndpoint, setForegroundLinkDialing, setForegroundLinkOnline, syncBackgroundConnectionSubtitle, syncPushEndpointWithHost, unregisterHostPushEndpoint } from './notification-bridge.ts'
 import { readNotifyPrefsFromRecord } from './notifications.ts'
@@ -73,11 +74,21 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
         return loadCloudSession().then(session => {
           if (session !== null) return
           clearAllChatDrafts()
-          return clearHostDraftAttachments(hostId, rawCall).then(() => clearAllDraftAttachments())
+          clearAllDraftText()
+          if (rawCall !== undefined) {
+            return clearHostDraftAttachments(hostId, rawCall)
+              .then(() => flushPendingHostAborts(hostId, rawCall))
+              .then(() => clearAllDraftAttachments())
+          }
+          return clearAllDraftAttachments()
         }).catch(() => {})
       }
       clearHostDrafts(hostId)
-      return clearHostDraftAttachments(hostId, rawCall)
+      if (rawCall !== undefined) {
+        return clearHostDraftAttachments(hostId, rawCall)
+          .then(() => flushPendingHostAborts(hostId, rawCall))
+      }
+      return clearHostDraftAttachments(hostId)
     },
     loadCursor: () => loadNoticeCursor(computer.hostDeviceId),
     onCursor: (boot, seq) => {
@@ -97,13 +108,6 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       setForegroundLinkOnline(hostId, false)
     }
   }, [computer.hostDeviceId])
-  useEffect(() => onCloudAuthChange(() => {
-    void loadCloudSession().then(session => {
-      if (session !== null) return
-      void clearAllDraftAttachments()
-      clearAllChatDrafts()
-    }).catch(() => {})
-  }), [computer.hostDeviceId])
   useEffect(() => {
     if (Platform.OS !== 'android') return
     return onUnifiedPushEvent(event => {

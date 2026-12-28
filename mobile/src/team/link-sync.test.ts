@@ -2290,6 +2290,48 @@ test('useTeamLink does not bypass closingClientsRef when hello settles during gr
   assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
 })
 
+test('useTeamLink invokes onBeforeClose(hostId, undefined, cloud-auth) when cloud-auth fires while offline', async (t) => {
+  const beforeCloseCalls: { hostId: string; hasCall: boolean; reason: string }[] = []
+  let cloudAuthListener: (() => void) | undefined
+  let resolveOfflineCleanup: (() => void) | undefined
+  let allowOpen = false
+
+  const h = mountUseTeamLink({
+    async onOpen() {
+      if (!allowOpen) throw Object.assign(new Error('offline'), { code: 'RELAY_OFFLINE' })
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+    linkHooks: {
+      subscribeCloudAuth(listener: () => void) {
+        cloudAuthListener = listener
+        return () => { cloudAuthListener = undefined }
+      },
+      onBeforeClose(hostId: string, rawCall: ((ep: string, payload?: unknown) => Promise<unknown>) | undefined, reason: string) {
+        beforeCloseCalls.push({ hostId, hasCall: rawCall !== undefined, reason })
+        return new Promise<void>(resolve => { resolveOfflineCleanup = resolve })
+      },
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render({ server: 's', hostDeviceId: 'h-offline', hostKey: 'k1', name: 'PC Offline' })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 1)
+
+  // Trigger cloud-auth change while offline (no activeClient).
+  allowOpen = true
+  cloudAuthListener?.()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(beforeCloseCalls, [{ hostId: 'h-offline', hasCall: false, reason: 'cloud-auth' }])
+  assert.equal(h.openArgs.length, 1, 'must await offline onBeforeClose before redialing')
+
+  resolveOfflineCleanup?.()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 2, 'redials after offline onBeforeClose finishes')
+})
+
 test('useTeamLink treats NOT_PAIRED closeReason as terminal both mid-session and during initial hello RPC', async (t) => {
   const origSetTimeout = globalThis.setTimeout
   const scheduledMs: number[] = []

@@ -5,18 +5,24 @@ import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import {
+  abortHostStagedAttachment,
   clearAllDraftAttachments,
+  clearPendingHostAborts,
   draftAttachmentsOf,
   enqueueDraftAttachments,
   hostOutboxAttachmentCount,
   onClearAllDraftAttachments,
+  pendingHostAbortCount,
+  subscribeDraftAttachments,
   takeDraftAttachments,
 } from '../screens/chat/draft-attachments.ts'
 import {
   clearAllChatDrafts,
   draftsForChat,
   hasChatDrafts,
+  subscribeChatDrafts,
 } from '../screens/chat/draft-state.ts'
+import { clearAllDraftText, draftTextOf, keepDraftText } from '../screens/chat/draft-text.ts'
 import type { PhoneIdentity, SavedComputer } from '../store.ts'
 import type { TeamLinkHooks } from './link.ts'
 import type { PickedAttachment } from './upload.ts'
@@ -405,39 +411,42 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
     await new Promise<void>(resolve => setTimeout(resolve, 10))
   }
 
+  let hostRef = 'host-a'
   const runtime = createRuntime((computer, _identity, linkHooks) => {
-    // Mirror link.ts: on host switch during render, detach clientRef immediately and
-    // run closeClientGracefully (which awaits hooks.onBeforeClose before client.close()).
-    if (activeClient !== undefined && activeClient.hostId !== computer.hostDeviceId) {
-      const departing = activeClient
-      activeClient = undefined
-      closeGracefully(departing, linkHooks, 'host-switch')
+    // Mirror link.ts: on host switch during render, ONLY update hostRef and detach
+    // clientRef — never invoke onBeforeClose synchronously during render.
+    const switched = hostRef !== computer.hostDeviceId
+    if (switched) {
+      hostRef = computer.hostDeviceId
     }
-    if (activeClient === undefined) {
-      activeClient = makeClient(computer.hostDeviceId)
-    }
-    const boundClient = activeClient
+    const boundHostId = computer.hostDeviceId
     const call = async (endpoint: string, payload?: unknown) => {
-      if (activeClient !== boundClient || boundClient.closed) {
-        events.push(`offline:${boundClient.hostId}:${endpoint}`)
+      if (activeClient === undefined || activeClient.hostId !== boundHostId || activeClient.closed) {
+        events.push(`offline:${boundHostId}:${endpoint}`)
         throw Object.assign(new Error('offline'), { code: 'link/offline' })
       }
-      return boundClient.rawCall(endpoint, payload)
+      return activeClient.rawCall(endpoint, payload)
     }
 
-    // Mirror useTeamLink's effect: cloud-auth teardown + unmount teardown.
+    // Mirror useTeamLink's effect: create client, single serialized cloud-auth teardown,
+    // and post-commit host-switch / unmount teardown in cleanup.
     runtime.useEffect(() => {
+      const boundClient = makeClient(boundHostId)
+      activeClient = boundClient
       const offCloud = linkHooks?.subscribeCloudAuth?.(() => {
         if (activeClient === boundClient) {
           activeClient = undefined
           closeGracefully(boundClient, linkHooks, 'cloud-auth')
+        } else {
+          void linkHooks?.onBeforeClose?.(boundHostId, undefined, 'cloud-auth')
         }
       })
       return () => {
         offCloud?.()
         if (activeClient === boundClient) {
           activeClient = undefined
-          closeGracefully(boundClient, linkHooks, 'unmount')
+          const reason = hostRef !== boundHostId ? 'host-switch' : 'unmount'
+          closeGracefully(boundClient, linkHooks, reason)
         }
       }
     }, [computer.hostDeviceId])
@@ -463,14 +472,17 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
   const hostA = { server: 's', hostDeviceId: 'host-a', hostKey: 'k-a', name: 'Mac A' }
   const hostB = { server: 's', hostDeviceId: 'host-b', hostKey: 'k-b', name: 'Mac B' }
 
-  const render = (computer: typeof hostA) => {
+  const render = (computer: typeof hostA, onAfterRenderBeforeCommit?: () => void) => {
     runtime.index = 0
     TeamProviderFn({ computer, identity, children: null })
+    onAfterRenderBeforeCommit?.()
     commitEffects(runtime)
   }
 
-  // 1. Host switch: stage both a draft attachment and an inflightOutbox attachment on host A.
+  // 1. Host switch: stage both a draft attachment and an inflightOutbox attachment on host A,
+  //    plus a previously queued pendingHostAbort for host A.
   render(hostA)
+  assert.equal(runtime.cloudAuthListeners.size, 1, 'TeamProvider must register only one serialized cloud-auth listener')
   const chatA = 'host-a:bot:chief'
   const chatAOutbox = 'host-a:bot:coder'
   const fileA = makeItem('a-1')
@@ -494,13 +506,28 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
     uploadFn: async () => ({ id: 'staged-a-out-1', kind: 'file', size: 512 }),
   })
   draftsForChat(chatA).set('question:s1:q1/custom', 'draft A')
+  await abortHostStagedAttachment('host-a', { id: 'queued-a-pending' })
+  assert.equal(pendingHostAbortCount('host-a'), 1)
   await new Promise<void>(resolve => setTimeout(resolve, 10))
   takeDraftAttachments(chatAOutbox)
   assert.equal(draftAttachmentsOf(chatA)[0]?.stagedId, 'staged-a-1')
   assert.equal(hostOutboxAttachmentCount('host-a'), 1)
 
-  // Switch computer prop from host A to host B.
-  render(hostB)
+  // Switch computer prop from host A to host B and verify NO store notifications or RPCs fire during render.
+  let notifiedDuringRender = 0
+  let inRender = true
+  const unsubDrafts = subscribeChatDrafts(() => { if (inRender) notifiedDuringRender += 1 })
+  const unsubAtts = subscribeDraftAttachments(chatA, () => { if (inRender) notifiedDuringRender += 1 })
+  try {
+    render(hostB, () => {
+      inRender = false
+      assert.equal(notifiedDuringRender, 0, 'host switch must not trigger store notifications during render')
+      assert.equal(events.length, 0, 'host switch must not dispatch abort RPCs during render')
+    })
+  } finally {
+    unsubDrafts()
+    unsubAtts()
+  }
 
   // Before the async abort RPCs resolve, host A's RpcClient MUST still be open (no close yet).
   assert.equal(events.includes('close:host-a'), false, 'close:host-a must wait for async abort RPCs')
@@ -512,8 +539,11 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
   assert.equal(outboxFileA.cleaned, false, 'in-flight outbox local file stays intact on host switch so failed bubble can retry')
   assert.equal(hasChatDrafts(chatA), false)
 
-  // Complete the async abort RPCs; only now should close:host-a fire, with zero rejected RPCs.
+  // Complete the async abort RPCs; flushPendingHostAborts runs before close:host-a.
   await flushResolvers()
+  await flushResolvers()
+  assert.equal(events.some(e => e.includes('queued-a-pending')), true, 'onBeforeClose must flush pendingHostAborts before close()')
+  assert.equal(pendingHostAbortCount('host-a'), 0)
   const doneAIdx = events.lastIndexOf('rpc-done:host-a:stage-upload-abort')
   const closeAIdx = events.indexOf('close:host-a')
   assert.ok(doneAIdx >= 0, `expected rpc-done on host-a, got: ${JSON.stringify(events)}`)
@@ -547,6 +577,7 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
     uploadFn: async () => ({ id: 'staged-b-out-1', kind: 'file', size: 512 }),
   })
   draftsForChat(chatB).set('question:s2:q2/custom', 'draft B')
+  keepDraftText(chatB, 'unsent text B')
   await new Promise<void>(resolve => setTimeout(resolve, 10))
   takeDraftAttachments(chatBOutbox)
   assert.equal(draftAttachmentsOf(chatB)[0]?.stagedId, 'staged-b-1')
@@ -562,6 +593,7 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
     assert.equal(events.some(e => e.includes('staged-b-1')), true)
     assert.equal(events.some(e => e.includes('staged-b-out-1')), true)
     await flushResolvers()
+    await flushResolvers()
   } finally {
     unsubClearOutbox()
   }
@@ -576,8 +608,9 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
   assert.equal(outboxFileB.cleaned, false, 'passive cloud-auth expiry must preserve outbox local file for retry')
   assert.equal(clearOutboxFired, 0, 'passive cloud-auth expiry must not clear Chat.tsx outbox rows')
   assert.equal(hasChatDrafts(chatB), false)
+  assert.equal(draftTextOf(chatB), '', 'passive cloud-auth expiry must clear text drafts')
 
-  // 3. Re-mount on host B and verify unmount flushes async stage-upload-abort before close.
+  // 3. Re-mount on host A and verify unmount flushes async stage-upload-abort before close.
   events.length = 0
   runtime.cloudSession = { token: 'ok' }
   render(hostA)
@@ -596,6 +629,7 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
   assert.equal(events.includes('close:host-a'), false, 'unmount close:host-a must wait for async abort RPC')
   assert.equal(events.some(e => e.includes('staged-a-unmount')), true)
   await flushResolvers()
+  await flushResolvers()
   const doneUnmountIdx = events.lastIndexOf('rpc-done:host-a:stage-upload-abort')
   const closeUnmountIdx = events.indexOf('close:host-a')
   assert.ok(doneUnmountIdx >= 0, `expected rpc-done on unmount, got: ${JSON.stringify(events)}`)
@@ -604,5 +638,7 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
   assert.equal(fileUnmount.cleaned, true)
 
   await clearAllDraftAttachments()
+  clearPendingHostAborts()
   clearAllChatDrafts()
+  clearAllDraftText()
 })

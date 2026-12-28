@@ -581,22 +581,22 @@ function evictChatEntry(chatKey: string, overrideCall?: AttachmentCall): Promise
   const aborts: Promise<void>[] = []
   for (const attachment of chatEntry.attachments) {
     const quota = quotaOfAttachment(attachment, chatEntry.transport.canChunkUpload)
-    aborts.push(abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId, { quota }))
+    aborts.push(abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId, { quota, reserveUntilConfirmed: true }))
   }
   notify(chatKey)
   return aborts
 }
 
-function evictChatKind(chatKey: string, kind: AttachmentKind, overrideCall?: AttachmentCall): void {
+function evictChatKind(chatKey: string, kind: AttachmentKind, overrideCall?: AttachmentCall): number {
   const chatEntry = entries.get(chatKey)
-  if (chatEntry === undefined) return
+  if (chatEntry === undefined) return 0
   const evicted: DraftAttachment[] = []
   const kept: DraftAttachment[] = []
   for (const attachment of chatEntry.attachments) {
     if (attachment.item.kind === kind && occupiesHostQuota(attachment)) evicted.push(attachment)
     else kept.push(attachment)
   }
-  if (evicted.length === 0) return
+  if (evicted.length === 0) return 0
   if (kept.length === 0) {
     entries.delete(chatKey)
   } else {
@@ -604,17 +604,22 @@ function evictChatKind(chatKey: string, kind: AttachmentKind, overrideCall?: Att
   }
   const call = overrideCall ?? chatEntry.transport.call
   const abortFn = chatEntry.transport.abortFn
+  let reservedCount = 0
   for (const attachment of evicted) {
     removeQueued(chatKey, attachment.item.id)
     const quota = quotaOfAttachment(attachment, chatEntry.transport.canChunkUpload)
-    void abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId, { quota })
+    if (attachment.handle?.uploadId ?? attachment.uploadId ?? attachment.handle?.stagedId ?? attachment.stagedId) {
+      reservedCount += 1
+    }
+    void abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId, { quota, reserveUntilConfirmed: true })
   }
   notify(chatKey)
+  return reservedCount
 }
 
-function evictChatPool(chatKey: string, pool: AttachmentQuotaPool, overrideCall?: AttachmentCall): void {
+function evictChatPool(chatKey: string, pool: AttachmentQuotaPool, overrideCall?: AttachmentCall): number {
   const chatEntry = entries.get(chatKey)
-  if (chatEntry === undefined) return
+  if (chatEntry === undefined) return 0
   const evicted: DraftAttachment[] = []
   const kept: DraftAttachment[] = []
   for (const attachment of chatEntry.attachments) {
@@ -624,7 +629,7 @@ function evictChatPool(chatKey: string, pool: AttachmentQuotaPool, overrideCall?
       kept.push(attachment)
     }
   }
-  if (evicted.length === 0) return
+  if (evicted.length === 0) return 0
   if (kept.length === 0) {
     entries.delete(chatKey)
   } else {
@@ -632,12 +637,17 @@ function evictChatPool(chatKey: string, pool: AttachmentQuotaPool, overrideCall?
   }
   const call = overrideCall ?? chatEntry.transport.call
   const abortFn = chatEntry.transport.abortFn
+  let reservedBytes = 0
   for (const attachment of evicted) {
     removeQueued(chatKey, attachment.item.id)
     const quota = quotaOfAttachment(attachment, chatEntry.transport.canChunkUpload)
-    void abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId, { quota })
+    if (quota !== undefined && (attachment.handle?.uploadId ?? attachment.uploadId ?? attachment.handle?.stagedId ?? attachment.stagedId)) {
+      reservedBytes += quota.stagedBytes
+    }
+    void abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId, { quota, reserveUntilConfirmed: true })
   }
   notify(chatKey)
+  return reservedBytes
 }
 
 function totalHostPendingAbortsByKind(hostId: string, kind: AttachmentKind): number {
@@ -755,7 +765,8 @@ function evictOldestInactiveForHost(
   incomingCount: number,
 ): void {
   if (incomingCount <= 0) return
-  while (totalHostAttachments(hostId, kind) + incomingCount > MAX_DOCUMENTS) {
+  let pendingAbortFreed = 0
+  while (totalHostAttachments(hostId, kind) - pendingAbortFreed + incomingCount > MAX_DOCUMENTS) {
     let victim: string | undefined
     for (const [key, entry] of entries.entries()) {
       if (key === activeChatKey || entry.hostId !== hostId) continue
@@ -764,7 +775,7 @@ function evictOldestInactiveForHost(
       break
     }
     if (victim === undefined) break
-    evictChatKind(victim, kind)
+    pendingAbortFreed += evictChatKind(victim, kind)
   }
 }
 
@@ -776,7 +787,8 @@ function evictOldestInactiveForHostBytes(
 ): void {
   if (incomingBytes <= 0) return
   const quota = quotaForPool(pool)
-  while (totalHostBytes(hostId, pool) + incomingBytes > quota) {
+  let pendingAbortFreedBytes = 0
+  while (totalHostBytes(hostId, pool) - pendingAbortFreedBytes + incomingBytes > quota) {
     let victim: string | undefined
     for (const [key, entry] of entries.entries()) {
       if (key === activeChatKey || entry.hostId !== hostId) continue
@@ -790,7 +802,7 @@ function evictOldestInactiveForHostBytes(
       break
     }
     if (victim === undefined) break
-    evictChatPool(victim, pool)
+    pendingAbortFreedBytes += evictChatPool(victim, pool)
   }
 }
 

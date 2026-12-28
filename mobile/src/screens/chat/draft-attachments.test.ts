@@ -320,6 +320,9 @@ test('per-host 20-slot accounting and cross-chat eviction are separated by kind 
   assert.equal(imagesA.some(img => img.cleaned), false)
   assert.equal(aborted.some(a => a.id === 'staged-fa-0'), true)
   assert.equal(aborted.some(a => a.id === 'staged-fa-1'), true)
+  // Staged evicted items stay reserved in inflightHostAborts until abort RPC settles.
+  assert.equal(hostAttachmentCount(hostA, 'file'), 12)
+  await flush()
   assert.equal(hostAttachmentCount(hostA, 'file'), 10)
   assert.equal(hostAttachmentCount(hostA, 'image'), 13)
 
@@ -414,6 +417,8 @@ test('host disk byte quota (128 MiB) evicts oldest inactive chats across kinds a
   assert.equal(filesA.every(f => f.cleaned), true)
   assert.equal(aborted.length, 10)
   assert.equal(draftAttachmentsOf(chatB).length, 10)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 200 * 1024 * 1024)
+  await flush()
   assert.equal(hostAttachmentBytes(hostA, 'disk'), 100 * 1024 * 1024)
 
   // Cross-kind disk eviction: Chat C staging 3 x 12 MiB chunked images (36 MiB) pushes
@@ -428,6 +433,7 @@ test('host disk byte quota (128 MiB) evicts oldest inactive chats across kinds a
   assert.equal(resC.error, null)
   assert.equal(draftAttachmentsOf(chatB).length, 0)
   assert.equal(filesB.every(f => f.cleaned), true)
+  await flush()
   assert.equal(hostAttachmentBytes(hostA, 'disk'), 36 * 1024 * 1024)
 
   // Move Chat C's 36 MiB into in-flight outbox, then stage 10 x 10 MiB (100 MiB) in Chat B.
@@ -442,6 +448,7 @@ test('host disk byte quota (128 MiB) evicts oldest inactive chats across kinds a
   assert.equal(hostAttachmentBytes(hostA, 'disk'), 36 * 1024 * 1024)
   assert.ok(HOST_STAGED_DISK_QUOTA_BYTES === 128 * 1024 * 1024)
 
+  for (const att of takenC) att.handle.abort?.abort()
   releaseOutboxAttachments(takenC)
   await clearAllDraftAttachments()
 })
@@ -659,6 +666,7 @@ test('updating transport.canChunkUpload does not reclassify already-staged legac
   assert.equal(draftAttachmentsOf(chatA)[0].item.id, 'chunk-file-1')
   assert.equal(chunkFile.cleaned, false)
   assert.equal(hostAttachmentBytes(hostA, 'disk'), 1024 * 1024)
+  await flush()
   assert.equal(hostAttachmentBytes(hostA, 'memory'), 10 * 256 * 1024)
 
   // 4. Outbox tracking locks pool/bytes for already-staged attachments (with stagedId/promise),
@@ -909,6 +917,8 @@ test('trackOutboxAttachments evicts oldest inactive drafts when newly tracking o
   trackOutboxAttachments(chatB, [outboxAtt], { call: baseOptions.call, canChunkUpload: true })
   assert.equal(draftAttachmentsOf(chatA).length, 0, 'trackOutboxAttachments must evict inactive draft exceeding disk quota')
   assert.equal(draftA.cleaned, true)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 140 * 1024 * 1024)
+  await flush()
   assert.equal(hostAttachmentBytes(hostA, 'disk'), 40 * 1024 * 1024)
 
   releaseOutboxAttachments([outboxAtt])
@@ -1156,13 +1166,19 @@ test('Chat.tsx deliver guards teardown generation, outbox quota rejection, failu
   assert.match(src, /if \(abort\.signal\.aborted \|\| tornDown\(\) \|\| !isOutboxAttachmentTracked\(att\)\) \{\s*if \(stagedId\) void abortOutboxStagedTarget\(hostId, att, \{ id: stagedId \}, call, canChunkUpload\)/)
   assert.match(src, /markOutboxAttachmentStaged\(att, stagedId\)/)
   assert.match(src, /await readChat\(call, kind, id\)[\s\S]*?if \(!outboxOf\(key\)\.some\(o => o\.item\.localId === localId\)\)/)
-  assert.match(src, /void abortStagedAttachment\(call, \{ id: stagedId \}\)/)
+  assert.match(src, /void abortHostStagedAttachment\(hostId, \{ id: stagedId \}, call\)/)
+  assert.match(src, /if \(entry\.item\.local === 'sending'\) return/)
+  assert.match(src, /useEffect\(\(\) => \{\s*if \(team === null\) return\s*keepDrafts\(drafts, 'question:'/)
   assert.match(src, /code === 'bot\/stale'/)
   assert.match(src, /void abortOutboxAttachments\(hostId, entry\.attachments, call, false\)/)
 
   const pairSrc = readFileSync(new URL('../Pair.tsx', import.meta.url), 'utf8')
   assert.match(pairSrc, /clearHostDraftAttachments\(computer\.hostDeviceId, call\)/)
   assert.match(pairSrc, /clearAllDraftAttachments\(undefined, undefined, \{ clearOutbox: true \}\)/)
+  assert.match(pairSrc, /clearAllDraftText\(\)/)
+
+  const accountSrc = readFileSync(new URL('../Account.tsx', import.meta.url), 'utf8')
+  assert.match(accountSrc, /clearAllDraftText\(\)/)
 })
 
 test('pruneExpiredOutbox does not expire uncommitted in-flight uploads, anchors TTL to commit time, and aborts host on expiry', async () => {
@@ -1538,6 +1554,65 @@ test('removeDraftAttachment and cross-chat eviction preserve quota when offline 
   assert.deepEqual(hostAAborts, [{ uploadId: undefined, id: 'staged-multi-a' }])
   assert.deepEqual(hostBAborts, [])
 
+  clearPendingHostAborts()
+})
+
+test('evictChatKind and evictChatPool reserve quota until abort confirms without over-evicting another inactive chat', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const hostA = 'host-evict-res'
+  const chatA = `${hostA}:bot:a`
+  const chatB = `${hostA}:bot:b`
+  const chatC = `${hostA}:bot:c`
+
+  const pendingAborts: Array<{ resolve: () => void; reject: (err: Error) => void }> = []
+  const call: AttachmentCall = (endpoint) => {
+    if (endpoint === 'stage-upload-abort') {
+      return new Promise((resolve, reject) => {
+        pendingAborts.push({ resolve: () => resolve({}), reject })
+      })
+    }
+    return Promise.resolve({})
+  }
+  const baseOptions = {
+    call,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 128 * 1024 * 1024,
+    uploadFn: async (item: PickedAttachment) => ({ id: `staged-${item.id}`, kind: item.kind, size: item.size }),
+  }
+
+  // Chat A has 6 staged files, Chat B has 8 staged files (total 14 <= 20).
+  enqueueDraftAttachments(chatA, Array.from({ length: 6 }, (_, i) => makeItem(`ea-${i}`, { size: 1024 })), baseOptions)
+  enqueueDraftAttachments(chatB, Array.from({ length: 8 }, (_, i) => makeItem(`eb-${i}`, { size: 1024 })), baseOptions)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(hostAttachmentCount(hostA, 'file'), 14)
+
+  // Chat C enqueues 10 files (14 + 10 = 24 > 20): evicting Chat A (6 files) suffices (8 + 10 = 18 <= 20).
+  // Chat B must NOT be over-evicted even though Chat A's 6 aborts stay reserved in inflightHostAborts!
+  const res = enqueueDraftAttachments(chatC, Array.from({ length: 10 }, (_, i) => makeItem(`ec-${i}`, { size: 1024 })), baseOptions)
+  assert.equal(res.error, null)
+  assert.equal(draftAttachmentsOf(chatA).length, 0)
+  assert.equal(draftAttachmentsOf(chatB).length, 8, 'Chat B must not be over-evicted while Chat A aborts are in flight')
+  assert.equal(draftAttachmentsOf(chatC).length, 10)
+  assert.equal(pendingAborts.length, 6)
+  // Quota stays reserved while abort RPCs are in flight: 8 (chatB) + 10 (chatC) + 6 (inflightHostAborts) = 24.
+  assert.equal(hostAttachmentCount(hostA, 'file'), 24)
+
+  // Rejecting Chat A's aborts moves them into pendingHostAborts (still reserved until reconnect).
+  for (const p of pendingAborts.splice(0)) p.reject(new Error('offline'))
+  await flush()
+  assert.equal(pendingHostAbortCount(hostA), 6)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 24)
+
+  // Reconnect flushes pendingHostAborts and releases quota back to 18.
+  await flushPendingHostAborts(hostA, async () => ({}))
+  assert.equal(pendingHostAbortCount(hostA), 0)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 18)
+
+  await clearAllDraftAttachments(async () => ({}))
   clearPendingHostAborts()
 })
 

@@ -122,6 +122,21 @@ export function sideSubmitInFlight(chatKey: string): boolean {
   return (entryOf(chatKey)?.inFlightSide ?? 0) > 0
 }
 
+export function clearAllDraftText(): void {
+  for (const chatKey of [...entries.keys()]) {
+    const current = entries.get(chatKey)
+    if (current === undefined) continue
+    const hadText = current.text !== ''
+    if (hadText) {
+      nextVersion += 1
+      current.text = ''
+      current.version = nextVersion
+    }
+    pruneEntry(chatKey)
+    if (hadText) notify(chatKey, { text: '', version: current.version })
+  }
+}
+
 export function subscribeDraftText(chatKey: string, listener: DraftListener): () => void {
   let set = listeners.get(chatKey)
   if (set === undefined) {
