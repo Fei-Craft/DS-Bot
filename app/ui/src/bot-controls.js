@@ -75,7 +75,7 @@ export function BotControls({
   }, [onSelectDone, fieldRef])
 
   const run = useCallback(task => Promise.resolve(task).then(
-    () => true,
+    value => value !== false,
     (failure) => {
       actions?.reportError?.(failure, 'bot-controls')
       return false

@@ -2013,6 +2013,28 @@ test('BotControls resets PermissionPicker, WorkingFolders, and ModelMenu state o
   await React.act(async () => { await Promise.resolve() })
   assert.equal(host.querySelector('.bt-model-trigger').getAttribute('aria-expanded'), 'false', 'ModelMenu auto-closes when disabled becomes true')
 
+  // 4. BotControls run() preserves resolve(false) so PermissionPicker rolls back optimistic pending state
+  const falseActions = {
+    ...actions,
+    updateBot: async () => false,
+  }
+  await React.act(async () => {
+    root.render(React.createElement(RealBotControls, { bot: botB, roster, actions: falseActions }))
+  })
+  await React.act(async () => { await Promise.resolve() })
+  const permTriggerFalse = host.querySelector('.bt-perm-trigger')
+  await React.act(async () => { permTriggerFalse.dispatchEvent(makeDomEvent('click')) })
+  await React.act(async () => { await Promise.resolve() })
+  const dangerOptFalse = Array.from(doc.body.querySelectorAll('.bt-perm-item'))
+    .find(el => el.getAttribute('data-value') === 'danger-full-access')
+  assert.ok(dangerOptFalse, 'renders danger-full-access option for rollback check')
+  await React.act(async () => {
+    dangerOptFalse.dispatchEvent(makeDomEvent('click'))
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  assert.equal(host.querySelector('.bt-perm-trigger').getAttribute('data-danger'), null, 'PermissionPicker rolls back pending state when updateBot resolves false')
+
   await React.act(async () => { root.unmount() })
 })
 
