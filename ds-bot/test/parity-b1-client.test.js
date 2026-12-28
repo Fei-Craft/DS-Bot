@@ -133,6 +133,11 @@ test('CommandPalette uses ESCAPE_PRIORITY.PALETTE and ReleaseNotesDialog uses re
   assert.match(hooksSrc, /useModalFocusTrap.*from '\.\/modal-focus-trap\.js'/)
 
   const focusTrapSrc = readFileSync(new URL('../src/client/modal-focus-trap.js', import.meta.url), 'utf8')
+  const ownershipImport = focusTrapSrc.match(/import\s*\{([^}]*)\}\s*from\s*'\.\/popup-ownership\.js'/)
+  assert.ok(ownershipImport, 'modal-focus-trap.js must import shared inert locks from ./popup-ownership.js')
+  assert.match(ownershipImport[1], /\bacquireInert\b/)
+  assert.match(ownershipImport[1], /\breleaseInert\b/)
+  assert.doesNotMatch(focusTrapSrc, /from\s*'\.\/overlay-hooks\.js'/)
   assert.match(focusTrapSrc, /acquireInert\(el\)/)
   assert.match(focusTrapSrc, /releaseInert\(el\)/)
 

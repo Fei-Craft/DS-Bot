@@ -1804,6 +1804,87 @@ test('Classic /permission async ensureClassicCommands does not clear Bot DM draf
   )
 })
 
+test('Classic /permission async ensureClassicCommands does not clear target Classic draft or open Classic permission picker after Classic-to-Classic switch', async () => {
+  const roster = makeRoster()
+  let resolveCommands = null
+  let permTriggerClicks = 0
+  let runCommandCalls = 0
+  const actions = {
+    ...makeActions(),
+    sessionCommands: () => new Promise((resolve) => { resolveCommands = resolve }),
+    runSessionCommand: async () => {
+      runCommandCalls += 1
+      return { ok: true }
+    },
+  }
+  const classicOneProps = {
+    sessionId: 'agent-1',
+    placeholder: 'Message Agent 1',
+    disabled: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(roster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  }
+  const classicTwoProps = {
+    ...classicOneProps,
+    sessionId: 'agent-2',
+    placeholder: 'Message Agent 2',
+  }
+
+  const mounted = mount(mod.Composer, classicOneProps)
+  let tree = mounted.render()
+  const textareaNode = {
+    focus() {},
+    closest(selector) {
+      if (selector !== '[data-bt-composer]') return null
+      return {
+        querySelector(sel) {
+          if (sel === '[data-classic-controls] .dsb-perm-btn') {
+            return {
+              focus() {},
+              click() { permTriggerClicks += 1 },
+            }
+          }
+          return null
+        },
+      }
+    },
+  }
+  const attachFieldRef = (renderedTree) => {
+    const ref = findOne(renderedTree, n => n.type === 'textarea')?.props?.ref
+    if (typeof ref === 'function') ref(textareaNode)
+    else if (ref && typeof ref === 'object') ref.current = textareaNode
+  }
+  attachFieldRef(tree)
+
+  findOne(tree, n => n.type === 'textarea').props.onChange({ target: { value: '/permission', selectionStart: 11 } })
+  tree = mounted.render()
+  const sendBtn = findOne(tree, n => String(n.props?.className ?? '').includes('dsb-send'))
+  assert.ok(sendBtn, 'renders send button in Classic chat 1')
+  const submitPromise = sendBtn.props.onClick()
+  assert.ok(typeof resolveCommands === 'function', 'ensureClassicCommands is awaiting host response')
+
+  // Switch to another Classic session (isAgentChat stays true, disabled stays false) and type a draft
+  tree = mounted.render(classicTwoProps)
+  attachFieldRef(tree)
+  assert.equal(findOne(tree, n => n.props?.['data-bot-controls'] !== undefined), undefined, 'target session is Classic, not Bot DM')
+  findOne(tree, n => n.type === 'textarea').props.onChange({ target: { value: 'keep classic 2 draft', selectionStart: 20 } })
+  tree = mounted.render(classicTwoProps)
+
+  // Resolve agent-1 sessionCommands with /permission after switching to agent-2
+  resolveCommands({ commands: [{ name: 'permission', description: 'Change permission' }] })
+  await submitPromise
+  tree = mounted.render(classicTwoProps)
+
+  assert.equal(findOne(tree, n => n.type === 'textarea').props.value, 'keep classic 2 draft', 'stale Classic /permission must not clear target Classic draft')
+  assert.equal(permTriggerClicks, 0, 'stale Classic /permission must not click target Classic permission picker')
+  assert.equal(runCommandCalls, 0, 'stale Classic /permission must not run session command in target Classic session')
+})
+
 test('BotControls resets PermissionPicker, WorkingFolders, and ModelMenu state on bot.id switch and closes open FolderMenu/ModelMenu when disabled', async () => {
   const { outputFiles: realFiles } = await build({
     stdin: {
