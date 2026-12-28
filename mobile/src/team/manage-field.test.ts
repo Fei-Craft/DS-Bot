@@ -870,3 +870,86 @@ test('subsequent write to another field or switch does not clear error while a f
   assert.equal(textContents(tree).includes('Name Taken is not available'), false, 'error clears once failed field succeeds')
   harness.unmount()
 })
+
+test('stale POP_TO is not dispatched onto a screen pushed while flush was in flight', async () => {
+  // 1. Focused screen receives POP_TO, then loses focus (e.g. Settings pushed) before flush settles.
+  {
+    const saveGate = deferred<unknown>()
+    const nav = createNavigation()
+    const harness = createHarness(botTeam(), async () => saveGate.promise)
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    const tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
+    nav.navigation.popToChat()
+    assert.equal(nav.isRemoved(), false)
+
+    // User pushes Settings modal before the flush settles.
+    nav.setFocused(false)
+    saveGate.resolve({})
+    await flushMicrotasks()
+
+    assert.equal(nav.dispatched.length, 0, 'does not replay stale POP_TO while unfocused after losing focus')
+    assert.equal(nav.isRemoved(), false)
+    harness.unmount()
+  }
+
+  // 2. Screen was already unfocused when POP_TO arrived (e.g. notification tapped from Settings on top).
+  {
+    const saveGate = deferred<unknown>()
+    const nav = createNavigation()
+    const harness = createHarness(botTeam(), async () => saveGate.promise)
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    const tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
+    nav.setFocused(false)
+    nav.navigation.popToChat()
+    assert.equal(nav.isRemoved(), false)
+
+    saveGate.resolve({})
+    await flushMicrotasks()
+
+    assert.equal(nav.dispatched.length, 1, 'completes POP_TO that originated while unfocused')
+    assert.equal(nav.isRemoved(), true)
+    harness.unmount()
+  }
+})
+
+test('overlapping older failed write does not permanently lock error state after newer write succeeds', async () => {
+  const firstGate = deferred<unknown>()
+  const secondGate = deferred<unknown>()
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async (_name, body) => {
+    if (body.name === 'Taken') return firstGate.promise
+    if (body.name === 'ValidName') return secondGate.promise
+    return {}
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // First commit ('Taken') starts and is still in flight.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Taken')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+
+  // User edits to 'ValidName' and blurs before 'Taken' settles.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('ValidName')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+
+  // Older write fails, then newer write succeeds and clears the draft.
+  firstGate.reject(new Error('Name Taken is not available'))
+  await flushMicrotasks()
+  secondGate.resolve({})
+  await flushMicrotasks()
+
+  // A subsequent successful write (e.g. toggling Private) must be able to clear the banner.
+  tree = harness.render('BotEdit', props)
+  const privateSwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && n.props.accessibilityLabel === 'Private')
+  assert.ok(privateSwitch)
+  privateSwitch.props.onPress()
+  await flushMicrotasks()
+
+  tree = harness.render('BotEdit', props)
+  assert.equal(textContents(tree).includes('Name Taken is not available'), false, 'error clears because stale failure did not lock hasFailed()')
+  harness.unmount()
+})

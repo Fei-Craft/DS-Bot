@@ -71,6 +71,7 @@ function useFieldFlush(navigation: any): {
     snapshot: Map<FieldEntry, string>
     action: unknown
     retryBack: boolean
+    wasFocused: boolean
   } | null>(null)
   const bypassRef = useRef(false)
   const failedRef = useRef<Map<FieldEntry, string> | null>(null)
@@ -94,7 +95,9 @@ function useFieldFlush(navigation: any): {
   useEffect(() => {
     const addListener = navigation?.addListener
     if (typeof addListener !== 'function') return
+    let active = true
     const registry = registryRef.current!
+    const isFocused = () => typeof navigation?.isFocused !== 'function' || navigation.isFocused()
     const snapshotDirty = (dirty: FieldEntry[]) => {
       const snap = new Map<FieldEntry, string>()
       for (const entry of dirty) snap.set(entry, entry.draftSnapshot())
@@ -104,13 +107,14 @@ function useFieldFlush(navigation: any): {
       if (saved === null || saved.size !== dirty.length) return false
       return dirty.every(entry => saved.get(entry) === entry.draftSnapshot())
     }
-    const dispatchLeave = (action: unknown) => {
-      // Only guard back actions (`GO_BACK` / `POP`) with `isFocused()` so a stale
-      // back never pops a modal pushed during a flush, while `POP_TO` still completes.
-      if (isBackAction(action) && typeof navigation?.isFocused === 'function' && !navigation.isFocused()) return
+    const dispatchLeave = (action: unknown, wasFocused: boolean) => {
+      // Do not replay a stale leave action (GO_BACK, POP, or POP_TO) if this screen
+      // lost focus while flushing (e.g. user pushed Settings or Folder), and never
+      // replay a back action while unfocused.
+      if (!isFocused() && (wasFocused || isBackAction(action))) return
       leave(() => navigation.dispatch(action))
     }
-    return addListener('beforeRemove', (event: { preventDefault: () => void; data: { action: unknown } }) => {
+    const unsubscribe = addListener('beforeRemove', (event: { preventDefault: () => void; data: { action: unknown } }) => {
       if (bypassRef.current) return
       const dirty = [...registry].filter(entry => entry.isDirty())
       if (dirty.length === 0) { failedRef.current = null; return }
@@ -119,6 +123,7 @@ function useFieldFlush(navigation: any): {
         if (matchesSnapshot(flushingRef.current.snapshot, dirty)) {
           flushingRef.current.retryBack = true
           flushingRef.current.action = event.data.action
+          flushingRef.current.wasFocused = isFocused()
         }
         return
       }
@@ -127,23 +132,28 @@ function useFieldFlush(navigation: any): {
         return
       }
       event.preventDefault()
-      const state = { snapshot: snapshotDirty(dirty), action: event.data.action, retryBack: false }
+      const state = { snapshot: snapshotDirty(dirty), action: event.data.action, retryBack: false, wasFocused: isFocused() }
       flushingRef.current = state
       failedRef.current = null
       void Promise.all(dirty.map(entry => entry.flush())).then(results => {
-        flushingRef.current = null
+        if (flushingRef.current === state) flushingRef.current = null
+        if (!active) return
         const remaining = [...registry].filter(entry => entry.isDirty())
         if (results.every(Boolean) && remaining.length === 0) {
-          dispatchLeave(state.action)
+          dispatchLeave(state.action, state.wasFocused)
           return
         }
         if (state.retryBack && matchesSnapshot(state.snapshot, remaining)) {
-          dispatchLeave(state.action)
+          dispatchLeave(state.action, state.wasFocused)
           return
         }
         failedRef.current = remaining.length > 0 ? snapshotDirty(remaining) : null
       })
     })
+    return () => {
+      active = false
+      unsubscribe?.()
+    }
   }, [navigation])
 
   return { registry: registryRef.current, leave, hasFailedFields }
