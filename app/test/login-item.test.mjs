@@ -1084,3 +1084,45 @@ test('interrupted Linux set(true) over a pre-existing Hidden=true .desktop file 
   }
 })
 
+test('Linux WAL recovery restoring v1 pendingDesktopContent on v2 preserves saved.lastExecPath for subsequent upgrade reconciliation', () => {
+  const dir = makeTempDir()
+  try {
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const xdgHome = join(dir, 'xdg-wal-upgrade')
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    const v1Exec = '/opt/dsbot-v1.AppImage'
+    const v2Exec = '/opt/dsbot-v2.AppImage'
+    const v1DesktopContent = buildLinuxDesktopEntry(v1Exec)
+
+    // Simulate a crash during set(false) on v2 right after unlinking dsbot.desktop and before final prefs commit:
+    // WAL pre-write recorded pendingTarget: true, lastExecPath: v1Exec, and pendingDesktopContent pointing to v1.
+    writeLoginItemPrefs(prefsFile, true, v1Exec, {
+      pendingTarget: true,
+      pendingDesktopContent: v1DesktopContent,
+    })
+    assert.equal(existsSync(desktopPath), false)
+
+    const upgraded = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: '/tmp/.mount_v2/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome, APPIMAGE: v2Exec },
+      homeDir: join(dir, 'home'),
+    })
+
+    // First reconcile() finishes WAL recovery: restores v1 desktop content and preserves v1 lastExecPath.
+    assert.deepEqual(upgraded.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), v1DesktopContent)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: true, lastExecPath: v1Exec })
+
+    // Next reconcile() on v2 sees pathChanged === true (v1 -> v2) and migrates the entry instead of disabling it.
+    assert.deepEqual(upgraded.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), buildLinuxDesktopEntry(v2Exec))
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: true, lastExecPath: v2Exec })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+

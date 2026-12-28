@@ -431,12 +431,16 @@ export function createLoginItemManager({
     // Finish any interrupted rollback recorded by a failed set() before normal reconciliation.
     if (typeof saved.pendingTarget === 'boolean') {
       const target = saved.pendingTarget
-      if (platform === 'linux' && typeof saved.pendingDesktopContent === 'string') {
+      const restoredDesktop = platform === 'linux' && typeof saved.pendingDesktopContent === 'string'
+      if (restoredDesktop) {
         writeFileAtomic(linuxAutostartFile({ env, homeDir }), saved.pendingDesktopContent)
       } else {
         applyOs(target)
       }
-      writeLoginItemPrefs(prefsPath, target, target ? currentExecPath : null)
+      const nextExecPath = target
+        ? (restoredDesktop ? (saved.lastExecPath ?? currentExecPath) : currentExecPath)
+        : null
+      writeLoginItemPrefs(prefsPath, target, nextExecPath)
       return { enabled: target, supported: true, reason: null }
     }
 
