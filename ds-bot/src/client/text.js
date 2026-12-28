@@ -5,6 +5,7 @@ import { resolvedMentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader } from '../shared/live-voice-header.js'
 export { agentDisplayName } from './brand.js'
+export { isWorkerResultSource } from '../shared/worker-source.js'
 
 export { LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripToolCallTags }
 
