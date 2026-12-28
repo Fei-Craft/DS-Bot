@@ -1284,7 +1284,7 @@ test('PR #3128 R6 P2: pre-step stripping stale committed nextTurn head re-wakes 
   const off = host.root.on('agent/pre-step', (payload, next) => {
     if (payload.agent.id === sid) observed.push(payload.messages.map(m => m.source?.rpcId))
     return next()
-  }, true)
+  }, { prepend: true })
   t.after(off)
 
   // Replay residual stale committed item to nextTurn head, then wake with a fresh nextTurn message.

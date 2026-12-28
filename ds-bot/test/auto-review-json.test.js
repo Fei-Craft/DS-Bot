@@ -426,11 +426,13 @@ test('end-to-end with @deepseek-ai/dsh-experimental-auto-review: rescues fenced/
       },
       set: () => {},
     })
+    const stream = options => ctx.waterfall({}, 'llm/stream', options, () => fromChunks([
+      { type: 'text-delta', index: 0, text: replyText },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ]))
     provide('llm', {
-      stream: options => ctx.waterfall({}, 'llm/stream', options, () => fromChunks([
-        { type: 'text-delta', index: 0, text: replyText },
-        { type: 'finish', reason: { kind: 'stop' } },
-      ])),
+      stream,
+      prepareCall: async config => ({ config, stream }),
     })
 
     if (withNormalizer === 'approvals') {

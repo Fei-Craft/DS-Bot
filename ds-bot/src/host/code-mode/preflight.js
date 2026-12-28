@@ -17,6 +17,33 @@ const MAX_DIAGNOSTICS = 8
 
 const MODULE_SYNTAX_RE = /\b(import|export)\b/i
 const ACORN_LOC_SUFFIX_RE = /\s*\(\d+:\d+\)\s*$/
+const TOOLS_REACH_IDENTIFIERS = new Set([
+  'tools',
+  'globalThis',
+  'self',
+  'window',
+  'global',
+  'eval',
+  'Function',
+  'constructor',
+  'prototype',
+  '__proto__',
+  '__defineGetter__',
+  'defineProperty',
+  'defineProperties',
+  'Reflect',
+  'Proxy',
+  'getPrototypeOf',
+  'getOwnPropertyDescriptor',
+  'getOwnPropertyDescriptors',
+])
+
+function isSafeStaticComputedKey(propNode) {
+  if (!propNode || propNode.type !== 'Literal') return false
+  if (typeof propNode.value === 'number') return true
+  if (typeof propNode.value === 'string') return !TOOLS_REACH_IDENTIFIERS.has(propNode.value)
+  return false
+}
 
 function normalizeBindings(bindings) {
   const map = new Map()
@@ -227,6 +254,7 @@ export function preflightScript({
 
   const diagnostics = []
   const calls = []
+  let mayInvokeTools = false
 
   function validateBoundCall(node, binding, dotPath) {
     const rawSchema = schemaMap.get(binding.toolName)
@@ -328,6 +356,21 @@ export function preflightScript({
 
   function walk(node, toolsShadowed) {
     if (!node || typeof node.type !== 'string') return
+    if (
+      !mayInvokeTools &&
+      (node.type === 'ThisExpression' ||
+        node.type === 'WithStatement' ||
+        node.type === 'MetaProperty' ||
+        (node.type === 'Identifier' && TOOLS_REACH_IDENTIFIERS.has(node.name)) ||
+        (node.type === 'Literal' && typeof node.value === 'string' && TOOLS_REACH_IDENTIFIERS.has(node.value)) ||
+        (node.type === 'TemplateElement' && typeof node.value?.cooked === 'string' && TOOLS_REACH_IDENTIFIERS.has(node.value.cooked)) ||
+        (node.type === 'MemberExpression' && node.computed === true && !isSafeStaticComputedKey(node.property)) ||
+        ((node.type === 'Property' || node.type === 'MethodDefinition' || node.type === 'PropertyDefinition') &&
+          node.computed === true &&
+          !isSafeStaticComputedKey(node.key)))
+    ) {
+      mayInvokeTools = true
+    }
 
     switch (node.type) {
       case 'Program': {
@@ -389,6 +432,7 @@ export function preflightScript({
         const declared = new Set()
         if (node.param) collectPatternNames(node.param, declared)
         const shadowed = toolsShadowed || declared.has('tools')
+        if (node.param) walk(node.param, shadowed)
         if (node.body) walk(node.body, shadowed)
         return
       }
@@ -484,7 +528,7 @@ export function preflightScript({
   walk(ast, false)
 
   if (diagnostics.length === 0) {
-    return { ok: true, calls }
+    return { ok: true, calls, mayInvokeTools }
   }
 
   // Deduplicate, sort deterministically by (line, column), and cap to 8 diagnostics.

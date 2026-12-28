@@ -17,7 +17,7 @@ import { ENGINES } from '../src/host/local-agents/engines.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
 import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
 import { install as partsInstall } from '../src/host/parts.js'
-import { runStatsOf } from '../src/client/text.js'
+import { runStatsOf } from '../src/client/bot-figures.js'
 import { fakeContext } from './fake-ctx.js'
 
 const FIXTURE = name => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url))
@@ -615,14 +615,14 @@ test('a note the CLI could not write: the part still moves on, with the package'
 test('a busy DSH maintenance owner defers local compaction without scheduling a switch', async t => {
   const { Context } = await import('@deepseek-ai/cordis')
   const { SessionId } = await import('@deepseek-ai/dsh-session')
-  const { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } = await import('@deepseek-ai/dsh-agent-loop-testkit')
+  const { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } = await import('@deepseek-ai/dsh-agent-loop-testkit')
   const ctx = new Context()
   const held = Promise.withResolvers()
   let work
   t.after(async () => { held.resolve(); await work; await ctx.fiber.dispose() })
   await mountAgentLoopTestDependencies(ctx)
   await mountAgentLoopTestHarness(ctx)
-  const actual = await ctx.agentLoop.create(SessionId('busy-maintenance'), { provider: 'test', model: 'test' })
+  const actual = await createTestAgent(ctx, SessionId('busy-maintenance'), { provider: 'test', model: 'test' })
   work = actual.runMaintenance(() => held.promise)
   const run = localPart({ context: { used: 220_000, size: 262_000, compactions: 0 }, decision: 'compact', after: { used: 30_000 } })
   const agent = await run.rt.resolveAgent('s1')
@@ -861,7 +861,7 @@ test('ask() finishing on a shared ACP engine does not close it underneath an in-
 
 // The model card's share is what the Session used over the window resolveModel reports:
 // the loop stamps that figure into request/context and the contextPressure view hands it
-// to `text.js`'s runStatsOf. Every local route answered DEFAULT_CONTEXT_WINDOW there, so a
+// to `bot-figures.js`'s runStatsOf. Every local route answered DEFAULT_CONTEXT_WINDOW there, so a
 // CLI that reports 1M -- antigravity-acp-1.5.9.json has 1048576 in every usage_update --
 // read "Context 100%" from 200K up, with 200.0K on hover (#1823).
 test('the window a CLI reports is the one its model card shows', async (t) => {
