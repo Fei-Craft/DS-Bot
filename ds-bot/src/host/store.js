@@ -74,7 +74,7 @@ async function eachLimited(items, limit, work) {
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane))
 }
 
-export function install(rt) {
+export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } = {}) {
   const { ctx, home, statePath } = rt
 
   /** @type {{version:1, lastSeenVersion?:string, workspaceId?:string, mainBotIds:string[], bots:Record<string,any>, privateArchives:any[], rooms:Record<string,any>, agents:Record<string,any>, sections:any[], capabilities:{items:Record<string,any>}, exchanges:any[], exchangeTurns:Record<string,number[]>, contextParts:Record<string,any>, revision:number}} */
@@ -268,33 +268,43 @@ export function install(rt) {
   }
   const writeSegmentNote = (sessionId, text) => {
     const sid = sessionIdOf(sessionId)
-    if (sid === undefined || typeof text !== 'string' || stopped || readOnly() !== undefined) return Promise.resolve(false)
-    const epoch = lockEpoch
+    if (sid === undefined || typeof text !== 'string') return Promise.resolve(false)
+    const lease = teamWriteLease()
+    if (lease === undefined) return Promise.resolve(false)
+    const ensureWritable = () => {
+      assertTeamWriteLease(lease, 'segment note write')
+    }
     const seq = (noteSeq.get(sid) ?? 0) + 1
     noteSeq.set(sid, seq)
     return queueNoteOp(sid, async () => {
-      if (readOnly() !== undefined || lockEpoch !== epoch) return false
+      try {
+        ensureWritable()
+      } catch {
+        return false
+      }
       const target = join(notesDir, segmentNoteFile(sid))
       const temp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
         await mkdir(notesDir, { recursive: true })
-        if (readOnly() !== undefined || lockEpoch !== epoch) return false
+        ensureWritable()
         await writeFile(temp, text, 'utf8')
-        if (readOnly() !== undefined || lockEpoch !== epoch) {
-          await unlink(temp).catch(() => {})
-          return false
-        }
-        await replaceFile(temp, target)
+        ensureWritable()
+        await replaceFile(temp, target, ensureWritable, { sync: true })
         // Confirmed write replacement: clear any prior tombstone/negative entry unless a
-        // newer write or delete was queued after us; only populate cache in the same epoch.
+        // newer write or delete was queued after us; only populate cache while lease holds.
         if (noteSeq.get(sid) === seq) {
           noteMissing.delete(sid)
-          if (lockEpoch === epoch) noteCache.set(sid, text)
+          try {
+            ensureWritable()
+            noteCache.set(sid, text)
+          } catch { /* lease lost after commit; avoid populating stale cache */ }
         }
         return true
       } catch (error) {
         await unlink(temp).catch(() => {})
-        warn('ds-bot: segment note for %s not written: %s', sid, error)
+        if (error?.code !== 'ELOCKLOST' && error?.code !== 'bot/read-only') {
+          warn('ds-bot: segment note for %s not written: %s', sid, error)
+        }
         return false
       }
     })
@@ -306,8 +316,8 @@ export function install(rt) {
     for (const sid of ids) {
       noteCache.delete(sid)
     }
-    if (stopped || readOnly() !== undefined) return Promise.resolve()
-    const epoch = lockEpoch
+    const lease = teamWriteLease()
+    if (lease === undefined) return Promise.resolve()
     return Promise.all(ids.map((sid) => {
       // Set the privacy-safe Infinity tombstone immediately on enqueue so synchronous reads
       // cannot resurrect the old on-disk note while the async unlink is still in flight.
@@ -315,7 +325,12 @@ export function install(rt) {
       const seq = (noteSeq.get(sid) ?? 0) + 1
       noteSeq.set(sid, seq)
       return queueNoteOp(sid, async () => {
-        if (readOnly() !== undefined || lockEpoch !== epoch) return
+        try {
+          assertTeamWriteLease(lease, 'segment note delete')
+        } catch {
+          if (noteSeq.get(sid) === seq) noteMissing.delete(sid)
+          return
+        }
         let deleteFailed = false
         await unlink(join(notesDir, segmentNoteFile(sid))).catch((error) => {
           if (error?.code !== 'ENOENT') {
@@ -360,11 +375,20 @@ export function install(rt) {
   // Fail-closed: if a disk write fails, the inline note stays intact on the segment.
   async function migrateSegmentNotes() {
     if (stopped || readOnly() !== undefined) return false
-    const epoch = lockEpoch
+    const lease = teamWriteLease()
+    if (lease === undefined) return false
+    const leaseValid = () => {
+      try {
+        assertTeamWriteLease(lease, 'segment note migration')
+        return true
+      } catch {
+        return false
+      }
+    }
     const writtenNotes = new Map()
     let changed = false
     for (const segment of allStateSegments()) {
-      if (stopped || readOnly() !== undefined || lockEpoch !== epoch) break
+      if (!leaseValid()) break
       const sid = sessionIdOf(segment.sessionId)
       if (sid === undefined || typeof segment.note !== 'string') continue
       const note = segment.note
@@ -374,7 +398,7 @@ export function install(rt) {
         if (ok) writtenNotes.set(sid, note)
       }
       if (!ok) continue
-      if (stopped || lockEpoch !== epoch) break
+      if (!leaseValid()) break
       if (segment.note === note) {
         delete segment.note
         segment.hasNote = true
@@ -1473,18 +1497,29 @@ export function install(rt) {
 
   let queued
   const save = ({ required = false, stage, commit, lease, beforeCommit, syncRename = false, requireDurable = false } = {}) => {
-    if (stopped) return required || lease !== undefined ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
+    if (stopped) {
+      if (lease !== undefined) {
+        try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
+      }
+      return required ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
+    }
     if (lease !== undefined) {
       try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
     }
     indexSessions()
     // A reading host keeps the file's revision, so its window does not skip the next change.
-    if (!writable()) return required ? Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`)) : writing
+    if (!writable()) {
+      if (lease !== undefined) {
+        try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
+      }
+      return required || lease !== undefined ? Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`)) : writing
+    }
     // If reclaiming the lock or an earlier check queued an external-state adoption,
     // a required save's pre-adopt mutation is superseded and must never report success
     // by riding the write of the adopted state (#2576).
     if ((required || lease !== undefined) && adopting !== undefined) {
       const rejectSuperseded = () => {
+        if (lease !== undefined) assertTeamWriteLease(lease)
         const ro = readOnly()
         if (ro !== undefined) throw new Error(`This host cannot save the Bot team: ${ro}`)
         throw adoptedSaveError()
@@ -1494,8 +1529,14 @@ export function install(rt) {
     const epoch = lockEpoch
     const serial = lockLeaseSerial
     const settle = result => {
-      if (result?.skipped !== undefined && required) throw new Error(`This host cannot save the Bot team: ${result.skipped}`)
-      if (required && (lockEpoch !== epoch || result?.epoch !== epoch)) throw adoptedSaveError()
+      if (result?.skipped !== undefined && (required || lease !== undefined)) {
+        if (lease !== undefined) assertTeamWriteLease(lease)
+        throw new Error(`This host cannot save the Bot team: ${result.skipped}`)
+      }
+      if ((required || lease !== undefined) && (lockEpoch !== epoch || result?.epoch !== epoch)) {
+        if (lease !== undefined) assertTeamWriteLease(lease)
+        throw adoptedSaveError()
+      }
       return result
     }
     // Transactional saves serialize on `writing` with their own dedicated write step,
@@ -1534,13 +1575,13 @@ export function install(rt) {
   const queueWrite = ({ stage, commit, beforeCommit, syncRename = false, requireDurable = false, expectedEpoch, expectedSerial, lease } = {}) => {
     const run = writing.then(async () => {
       if (queued === job) queued = undefined
+      if (lease !== undefined) assertTeamWriteLease(lease)
       // Re-check writability once the queued write runs: an adopt queued before
       // it may have made this host read-only (e.g. a file a newer DS Bot wrote).
       if (stuck !== undefined || holder !== undefined) {
         warnReadOnly()
         return { skipped: readOnly(), epoch: lockEpoch, durable: false }
       }
-      if (lease !== undefined) assertTeamWriteLease(lease)
       if (expectedEpoch !== undefined && lockEpoch !== expectedEpoch) {
         throw adoptedSaveError()
       }
@@ -1575,6 +1616,11 @@ export function install(rt) {
       try {
         await mkdir(home, { recursive: true })
         const ensureLock = () => {
+          if (lockReleased) {
+            const error = new Error('ds-bot lost the state lock during shutdown')
+            error.code = 'ELOCKLOST'
+            throw error
+          }
           if (lease !== undefined) assertTeamWriteLease(lease)
           if (lockEpoch !== epoch) throw adoptedSaveError()
           if (expectedSerial !== undefined && !lockBroken && lockLeaseSerial !== expectedSerial) {
@@ -1757,6 +1803,44 @@ export function install(rt) {
     }
   }
 
+  // Cover `local-agents` account manager's 8_000ms child/settlement cleanup budget with margin.
+  const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 10_000
+  const shutdownDrainTimeoutMs = Number.isFinite(explicitDrainTimeoutMs) && explicitDrainTimeoutMs > 0
+    ? explicitDrainTimeoutMs
+    : DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS
+  /** @type {Set<() => unknown>} */
+  const shutdownDrains = new Set()
+  /** @type {Set<() => unknown>} */
+  const postDrainClosers = new Set()
+  let shutdownPromise
+
+  // Registers a shutdown drain hook awaited by `store.js` (up to a bounded safety
+  // timeout) before closing storage/coordination DB handles and releasing `state.lock`.
+  // Pass `{ phase: 'storage' }` for handles such as `coordination.sqlite` that must
+  // close after business drains finish and before `state.lock` is released.
+  const registerShutdownDrain = (fn, options) => {
+    if (typeof fn !== 'function') return () => {}
+    const target = options?.phase === 'storage' ? postDrainClosers : shutdownDrains
+    target.add(fn)
+    const unregister = () => { target.delete(fn) }
+    unregister.shutdownPromise = () => shutdownPromise
+    return unregister
+  }
+
+  const settleShutdownPhase = (promises, timeoutMs, label) => {
+    if (promises.length === 0) return Promise.resolve()
+    let timer
+    const all = Promise.allSettled(promises)
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        rt.warn?.('ds-bot: %s timed out after %dms during shutdown', label, timeoutMs)
+        resolve('timeout')
+      }, timeoutMs)
+      timer.unref?.()
+    })
+    return Promise.race([all, timeout]).finally(() => clearTimeout(timer))
+  }
+
   ctx.effect(() => () => {
     stopped = true
     loadHooks.clear()
@@ -1775,20 +1859,56 @@ export function install(rt) {
     storageMigrations.clear()
     partRetirementHooks.clear()
     clearTimeout(waitingForSchedules)
-    const pendingLockHooks = [...beforeLockReleaseHooks].map((hook) => {
+    const drains = [...shutdownDrains]
+    shutdownDrains.clear()
+    const closers = [...postDrainClosers]
+    postDrainClosers.clear()
+    const lockHooks = [...beforeLockReleaseHooks]
+    beforeLockReleaseHooks.clear()
+    const invoke = (fn) => {
       try {
-        return hook()
+        return Promise.resolve(fn())
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    }
+    const invokeLockHook = (hook) => {
+      try {
+        return Promise.resolve(hook())
       } catch (error) {
         warn('ds-bot: before-lock-release hook failed: %s', error)
         return undefined
       }
-    })
-    beforeLockReleaseHooks.clear()
-    return Promise.allSettled([writing, retiring, sweeping, ...pendingLockHooks, ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => {
-      lockReleased = true
-      lockOwned = false
-      lock.release()
-    })
+    }
+    const businessDrains = [
+      ...lockHooks.map(invokeLockHook),
+      ...activePreloads,
+      ...noteReads.values(),
+      ...drains.map(invoke),
+    ]
+    // New state/note write submissions were already closed when `stopped = true` was set
+    // at teardown entry; loop until every already-submitted filesystem publish, retirement,
+    // or sweep has settled: `state.lock` must NEVER be released while an async
+    // `replaceFile`/rename or note mutation is still in flight, or an old rename could
+    // overwrite a new host's save.
+    const settleSubmittedWrites = async () => {
+      while (true) {
+        const snapshot = [writing, retiring, sweeping, ...noteOps.values()].filter(Boolean)
+        if (snapshot.length === 0) break
+        await Promise.allSettled(snapshot)
+        const next = [writing, retiring, sweeping, ...noteOps.values()].filter(Boolean)
+        if (next.length === snapshot.length && next.every((promise, idx) => promise === snapshot[idx])) break
+      }
+    }
+    shutdownPromise = settleShutdownPhase(businessDrains, shutdownDrainTimeoutMs, 'shutdown drains')
+      .then(() => settleShutdownPhase(closers.map(invoke), shutdownDrainTimeoutMs, 'storage close'))
+      .then(settleSubmittedWrites)
+      .finally(() => {
+        lockReleased = true
+        lockOwned = false
+        lock.release()
+      })
+    return shutdownPromise
   }, 'ds-bot: state lock')
 
   const botOf = id => (id === undefined ? undefined : own(state.bots, id))
@@ -2133,7 +2253,7 @@ export function install(rt) {
   Object.assign(rt, {
     state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own,
     onLoad, onRefresh, onSaved, onAdopted, onStoreSync, onStoreLoaded, onSessionsIndexed, onSessionForgotten, onRoomMemberDropped, onCardClosed, onBeforeLockRelease, onLockTakeover,
-    registerAdoptMigration, registerStorageMigration, registerPartRetirementHook,
+    registerAdoptMigration, registerStorageMigration, registerPartRetirementHook, registerShutdownDrain,
     closeCard,
     readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,

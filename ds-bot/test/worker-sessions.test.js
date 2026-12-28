@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { createRuntime } from '../index.js'
 import { openCoordinationDb } from '../src/host/coordination-db.js'
@@ -1721,7 +1721,7 @@ test('Router hands off to a real DSH loop and ACP adapter, independent of its ow
       resolveModel: async model => model,
       createSession: async () => {
         await gate.promise
-        const agent = await ctx.agentLoop.create(SessionId(`ws-${agents.size}`), { provider: 'local-acp-fake', model: 'default' }, { cwd: dir.path })
+        const agent = await createTestAgent(ctx, SessionId(`ws-${agents.size}`), { provider: 'local-acp-fake', model: 'default' }, { cwd: dir.path })
         agents.set(agent.id, agent)
         return agent.id
       },

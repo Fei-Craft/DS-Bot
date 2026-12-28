@@ -556,6 +556,17 @@ export function install(rt, host) {
     }
   }
 
+  const MAIL_UID_RE = /^[A-Za-z0-9_-]{1,256}$/
+  const validateMailUid = (raw) => {
+    const uid = typeof raw === 'string' || (typeof raw === 'number' && Number.isFinite(raw))
+      ? String(raw)
+      : ''
+    if (!MAIL_UID_RE.test(uid)) {
+      throw new Error('Invalid message uid.')
+    }
+    return uid
+  }
+
   const tools = [
     defineTool({
       name: 'mail_search',
@@ -587,8 +598,9 @@ export function install(rt, host) {
       },
       output,
       async execute(args, exec) {
+        const uid = validateMailUid(args.uid)
         return toolExec(exec, args, async (session) => {
-          const { messages } = await session.read({ uid: String(args.uid), folder: args.folder, thread: args.thread === true })
+          const { messages } = await session.read({ uid, folder: args.folder, thread: args.thread === true })
           const saved = []
           if (args.save_attachments === true) {
             const dir = workDir(exec)
@@ -724,8 +736,9 @@ export function install(rt, host) {
       },
       output,
       async execute(args, exec) {
+        const uid = validateMailUid(args.uid)
         return toolExec(exec, args, async (session) => {
-          await session.update({ uid: String(args.uid), folder: args.folder, seen: args.seen, flagged: args.flagged, move: args.move })
+          await session.update({ uid, folder: args.folder, seen: args.seen, flagged: args.flagged, move: args.move })
           return 'Done.'
         })
       },
@@ -1044,6 +1057,7 @@ export function install(rt, host) {
         return beginGoogle(address)
       }
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new Error('Enter an email address')
+      forgetGoogleFailure()
       if (adding.has(address)) return adding.get(address)
       const pending = (async () => {
         const passwordRef = typeof body.secretRef === 'string' ? body.secretRef.trim() : typeof body.passwordRef === 'string' ? body.passwordRef.trim() : ''
@@ -1087,12 +1101,14 @@ export function install(rt, host) {
           throw error
         }
         syncTools()
+        await tellBots()
         return mailView()
       })()
       adding.set(address, pending)
       try { return await pending } finally { adding.delete(address) }
     },
     async 'mail-account-remove'(body) {
+      forgetGoogleFailure()
       const account = accountOf(body.id ?? body.address)
       if (account === undefined) throw new Error('No such account')
       // Serialized with any in-flight refresh or re-login for the same address: the eager
@@ -1581,7 +1597,18 @@ export function install(rt, host) {
   // --- Google sign-in ------------------------------------------------------
 
   const SIGN_IN_TIMEOUT_MS = 10 * 60_000
-  const googlePendings = createTrackedMap(() => rt.bumpLive?.('connectors'))
+  const notifyConnectors = () => (rt.notifyLive ?? rt.bumpLive)?.('connectors')
+  const googlePendings = createTrackedMap(notifyConnectors)
+  // Back from Google, by attempt: 'finishing' while the account is being saved, 'failed' if it was not.
+  const googleResult = createTrackedMap(notifyConnectors)
+  // The Bots that asked for a mailbox hear about it. The mailbox is saved by now: a note that fails does not undo it.
+  const tellBots = async () => {
+    try { await host.settleRequests?.('mail') } catch (error) { rt.warn('ds-bot: mailbox note failed: %s', host.reason(error)) }
+  }
+  const googleOutcome = state => [...googleResult.values()].some(result => result.state === state)
+  const forgetGoogleFailure = () => {
+    for (const [key, result] of [...googleResult]) if (result.state === 'failed') googleResult.delete(key)
+  }
   const activeGoogleListeners = new Set()
   const closeGoogleListener = (listener, { immediate = false, response } = {}) => {
     if (!listener) return
@@ -1617,18 +1644,23 @@ export function install(rt, host) {
     if (disposed) throw new Error('Mail connector is closed')
     if (rt.readOnly?.() !== undefined) throw new Error(rt.readOnly())
     const client = googleClient()
-    const discovery = await discover(GOOGLE_ISSUER, { originFallback: true, fetch: rt.config.mail?.fetch ?? fetch })
-    if (disposed) throw new Error('Mail connector is closed')
-    if (discovery.metadata?.token_endpoint) {
-      googleDiscovery = { authorizationServerUrl: discovery.authorizationServerUrl, metadata: discovery.metadata, resource: undefined, scope: GOOGLE_SCOPES }
-    }
+    // Known from the first moment, so it can be canceled before Google has answered.
     dropGooglePending(address)
-    const pending = { discovery, address: address || undefined, key: address }
+    const pending = { address: address || undefined, key: address }
+    forgetGoogleFailure()
+    googleResult.delete(address)
     googlePendings.set(address, pending)
     let listener
     try {
+      const discovery = await discover(GOOGLE_ISSUER, { originFallback: true, fetch: rt.config.mail?.fetch ?? fetch })
+      if (disposed) throw new Error('Mail connector is closed')
+      if (discovery.metadata?.token_endpoint) {
+        googleDiscovery = { authorizationServerUrl: discovery.authorizationServerUrl, metadata: discovery.metadata, resource: undefined, scope: GOOGLE_SCOPES }
+      }
+      pending.discovery = discovery
       const { createServer } = await import('node:http')
       if (disposed) throw new Error('Mail connector is closed')
+      if (googlePendings.get(address) !== pending) return mailView()
       listener = createServer((req, res) => {
         req.on('error', () => res.destroy())
         res.on('error', () => req.destroy())
@@ -1646,6 +1678,13 @@ export function install(rt, host) {
             closeConnection: true,
           })
           rt.warn('ds-bot: mail Google sign-in failed: %s', url.searchParams.get('error') ?? 'no code')
+          // Google's own answer ends the attempt; anything else that calls this address does not.
+          if (url.searchParams.get('error') && url.searchParams.get('state') === pending.state && googlePendings.get(address) === pending) {
+            if (url.searchParams.get('error') !== 'access_denied') googleResult.set(address, { state: 'failed' })
+            clearTimeout(pending.timer)
+            googlePendings.delete(address)
+            closeGoogleListener(pending.listener, { response: res })
+          }
           return
         }
         sendOAuthCallbackPage(res, {
@@ -1687,7 +1726,7 @@ export function install(rt, host) {
       pending.url = authUrl.toString()
       pending.timer = setTimeout(() => dropGooglePending(address), SIGN_IN_TIMEOUT_MS)
       pending.timer.unref?.()
-      rt.bumpLive?.('connectors')
+      notifyConnectors()
     } catch (error) {
       closeGoogleListener(listener, { immediate: true })
       if (googlePendings.get(address) === pending) dropGooglePending(address)
@@ -1696,9 +1735,30 @@ export function install(rt, host) {
     return mailView()
   }
   async function googleCode(body, { response } = {}) {
+    const result = { state: 'finishing' }
+    let key
+    const settle = (next) => {
+      if (key === undefined || googleResult.get(key) !== result) return
+      if (next) googleResult.set(key, next)
+      else googleResult.delete(key)
+    }
+    try {
+      await saveGoogleAccount(body, response, (attempt) => {
+        key = attempt
+        googleResult.set(key, result)
+      })
+      settle()
+      return mailView()
+    } catch (error) {
+      settle({ state: 'failed' })
+      throw error
+    }
+  }
+  async function saveGoogleAccount(body, response, finishing) {
     if (rt.readOnly?.() !== undefined) throw new Error(rt.readOnly())
     const address = String(body.address ?? '').toLowerCase()
-    const pending = googlePendings.get(address) ?? [...googlePendings.values()][0]
+    // Only an attempt whose page was ready can have an answer.
+    const pending = [googlePendings.get(address), ...googlePendings.values()].find(attempt => attempt?.url)
     if (pending === undefined) throw new Error('No Google sign-in is waiting')
     const input = String(body.input ?? '').trim()
     const url = /^https?:/i.test(input) ? new URL(input) : undefined
@@ -1706,6 +1766,7 @@ export function install(rt, host) {
     if (!code) throw new Error('The address has no code')
     const given = url?.searchParams.get('state')
     if (given !== null && pending.state !== undefined && given !== pending.state) throw new Error('The sign-in answer is not for this attempt')
+    finishing(pending.key ?? pending.address)
     googlePendings.delete(pending.key ?? pending.address)
     if (pending.timer !== undefined) clearTimeout(pending.timer)
     closeGoogleListener(pending.listener, { response })
@@ -1739,7 +1800,7 @@ export function install(rt, host) {
       }
     })
     syncTools()
-    return mailView()
+    await tellBots()
   }
   async function googleEmail(token) {
     const response = await (rt.config.mail?.fetch ?? fetch)('https://openidconnect.googleapis.com/v1/userinfo', {
@@ -1765,7 +1826,8 @@ export function install(rt, host) {
     allowedRecipients: state.connectors?.mail?.allowedRecipients ?? [],
     noDraftFor: state.connectors?.mail?.noDraftFor ?? [],
     offFor: state.connectors?.mail?.offFor ?? [],
-    ...(googlePendings.size > 0 ? { pending: [...googlePendings.values()].map(p => ({ kind: 'browser', url: p.url, address: p.address })) } : {}),
+    ...(googleOutcome('finishing') ? { finishing: true } : googleOutcome('failed') ? { error: 'Could not connect' } : {}),
+    ...(googlePendings.size > 0 ? { pending: [...googlePendings.values()].filter(p => p.url).map(p => ({ kind: 'browser', url: p.url, address: p.address })) } : {}),
   })
 
   const searchUnread = async ({ botId, account: accountArg, folder = 'INBOX', from, subject, unread = true, limit = 20, perAccount = false } = {}) => {
@@ -1884,6 +1946,17 @@ export function install(rt, host) {
   return {
     hasAccounts,
     mailView,
+    // Several addresses may be signing in. `url` names the one on screen; without it, it is
+    // the latest whose page is not ready yet. `read`: only the failure was closed.
+    cancelSignIn({ url, read = false } = {}) {
+      forgetGoogleFailure()
+      if (read) return
+      const all = [...googlePendings]
+      const found = typeof url === 'string'
+        ? all.find(([, pending]) => pending.url === url)
+        : all.findLast(([, pending]) => !pending.url) ?? all.at(-1)
+      if (found !== undefined) dropGooglePending(found[0])
+    },
     searchUnread,
     connect,
     async endpoint(name, body) {
