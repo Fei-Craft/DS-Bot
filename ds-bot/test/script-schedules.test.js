@@ -1373,3 +1373,52 @@ test('a lease lost after the delete commits skips schedule cleanup instead of fa
   const store = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
   assert.equal(store.tasks.filter(task => task.target?.botId === 'w1').length, 1, 'unfenced cleanup is skipped; the due driver pauses the orphan')
 })
+
+test('a lease lost while the post-delete cleanup is queued never writes the schedules store unfenced', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const team = { ...TEAM, rooms: {} }
+  const { home, rt, call } = setupHost(t, { ptcRuntime, team })
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'w1',
+    title: 'Watch the depot',
+    script: 'return { wake: false, summary: "green" };',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true)
+
+  const origLease = rt.teamWriteLease
+  const origAssert = rt.assertTeamWriteLease
+  const origSave = rt.save
+  let leaseLost = false
+  let armLeaseLoss = false
+  // The delete's own commit completes while the lease is valid; the hook's entry
+  // fence also passes, and the lease is lost right after it, while the cleanup write
+  // waits in the serial write chain behind a slower disk write.
+  rt.save = async options => {
+    const result = await origSave.call(rt, options)
+    if (options?.required === true) armLeaseLoss = true
+    return result
+  }
+  rt.teamWriteLease = (...args) => (leaseLost ? undefined : origLease(...args))
+  rt.assertTeamWriteLease = (lease, context) => {
+    if (leaseLost && context === 'script-schedules') {
+      throw Object.assign(new Error(`ds-bot lost the state lock to another dsh (${context})`), { code: 'ELOCKLOST' })
+    }
+    if (armLeaseLoss && context === 'script-schedules') {
+      armLeaseLoss = false
+      leaseLost = true
+    }
+    return origAssert(lease, context)
+  }
+  try {
+    await rt.deleteBot('w1')
+  } finally {
+    rt.save = origSave
+    rt.teamWriteLease = origLease
+    rt.assertTeamWriteLease = origAssert
+  }
+  assert.equal(rt.botOf('w1'), undefined, 'the delete itself commits and reports success')
+  const store = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+  assert.equal(store.tasks.filter(task => task.target?.botId === 'w1').length, 1, 'the queued cleanup must refuse once the lease is gone; the due driver pauses the orphan')
+})

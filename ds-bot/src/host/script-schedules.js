@@ -543,14 +543,18 @@ export function createScriptSchedules(rt) {
     return cache
   }
 
-  function mutateStore(mutator, { signal, cancelMessage = 'The approval was cancelled.' } = {}) {
+  function mutateStore(mutator, { signal, cancelMessage = 'The approval was cancelled.', lease: capturedLease } = {}) {
     const run = writeChain.then(async () => {
       if (signal?.aborted) throw refused(cancelMessage)
       if (filePath === undefined) throw invalid('Bot home directory is not configured.')
       const readOnly = rt.readOnly?.()
       if (readOnly !== undefined) throw Object.assign(new Error(readOnly), { code: 'bot/read-only' })
-      const lease = typeof rt.teamWriteLease === 'function' ? rt.teamWriteLease() : undefined
-      const useLease = lease !== undefined && typeof rt.assertTeamWriteLease === 'function'
+      // A lease-aware host that has no lease by the time the queued write runs must
+      // refuse: falling back to an unfenced write would rewrite the shared store
+      // while another dsh owns the team. A captured lease is fenced by its identity.
+      const leaseAware = typeof rt.teamWriteLease === 'function'
+      const lease = capturedLease !== undefined ? capturedLease : (leaseAware ? rt.teamWriteLease() : undefined)
+      const useLease = (leaseAware || capturedLease !== undefined) && typeof rt.assertTeamWriteLease === 'function'
       const fence = useLease ? () => rt.assertTeamWriteLease(lease, 'script-schedules') : undefined
       fence?.()
       const current = loadStore()
@@ -1874,15 +1878,14 @@ export function createScriptSchedules(rt) {
     // I/O, lock contention) leaves orphaned tasks that the due driver pauses as
     // 'Target no longer exists' without waking anything.
     try {
-      if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
-        rt.assertTeamWriteLease(rt.teamWriteLease(), 'script-schedules')
-      }
+      const lease = typeof rt.teamWriteLease === 'function' ? rt.teamWriteLease() : undefined
+      if (typeof rt.assertTeamWriteLease === 'function') rt.assertTeamWriteLease(lease, 'script-schedules')
       if (!loadStore().tasks.some(task => task.target?.kind === 'bot' && task.target.botId === botId)) return
       await mutateStore((draft) => {
         const before = draft.tasks.length
         draft.tasks = draft.tasks.filter(task => !(task.target?.kind === 'bot' && task.target.botId === botId))
         if (draft.tasks.length === before) return false
-      })
+      }, { lease })
       armTimer()
     } catch (error) {
       rt.warn?.('ds-bot: skip schedule cleanup for deleted Bot %s: %s', botId, error.message)
