@@ -105,7 +105,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
   const workBeforeClose = typeof source.exchangeId === 'string' && Object.hasOwn(rt.state?.works ?? {}, source.exchangeId) ? rt.state.works[source.exchangeId] : undefined
   const workRef = source.workRef ?? workBeforeClose?.ref ?? rt.workRefOf?.(source.exchangeId)
   const workWorked = workBeforeClose?.worked === true || options.worked === true
-  const replyImOrigin = rt.workImOrigin?.(source.exchangeId)
+  const replyImOrigin = rt.imReplyOrigin?.(source.exchangeId) ?? rt.workImOrigin?.(source.exchangeId)
   if (replyImOrigin !== undefined) rt.rememberImReplyOrigin?.(source.exchangeId, replyImOrigin)
   const work = rt.closeWork?.(source.exchangeId, name, text, {
     ...(workWorked ? { worked: true } : {}),
@@ -4882,6 +4882,7 @@ export function install(rt) {
         ...(source.exchangeId ? { exchangeId: source.exchangeId } : {}),
         ...(source.eventId ? { eventId: source.eventId } : {}),
         ...(source.watchId ? { watchId: source.watchId } : {}),
+        ...(Number.isInteger(event.seq) ? { eventSeq: event.seq, eventSession: id } : {}),
         ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
         ...(source.sourceName ? { sourceName: source.sourceName } : {}),
         ...(source.trust ? { trust: source.trust } : {}),
@@ -5174,7 +5175,10 @@ export function install(rt) {
     if (source?.kind === SOURCE_KIND) {
       routeSourceKindUserMessage(id, entry, event, source, opened)
     } else if (source?.kind === 'schedule' && rt.roomOf(id)) {
-      queueRoomMessage(rt.roomOf(id).id, { text: reminderText(textOf(event.data.content)) })
+      queueRoomMessage(rt.roomOf(id).id, {
+        text: reminderText(textOf(event.data.content)),
+        ...(Number.isInteger(event.seq) ? { eventSeq: event.seq, eventSession: id } : {}),
+      })
     } else if (source?.kind === REFERENCE_KIND && rt.roomOf(id)) {
       attachReference(roomInbox.get(rt.roomOf(id).id), source, textOf(event.data.content))
     } else if (source?.kind === 'subagent-settled') {
