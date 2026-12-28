@@ -2399,10 +2399,14 @@ export function install(rt) {
         .filter(Boolean)
       // Questions and exchange turns are kept per Session, so every part of the chat is cleared.
       const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot)])
+      const extraDirs = Array.isArray(bot.extraDirs)
+        ? bot.extraDirs.filter(dir => typeof dir === 'string' && dir !== '')
+        : []
       const closedArchive = bot.private === true ? {
         id: bot.id,
         name: bot.name,
         ...(bot.workDir === undefined ? {} : { workDir: bot.workDir }),
+        ...(extraDirs.length > 0 ? { extraDirs: [...extraDirs] } : {}),
         sessionIds: [...new Set([...parts, ...knownWorkerParts, ...groupSessions, ...retiredTaskSessionIds(bot)])],
         ...(archivePath === undefined ? {} : { archivePath }),
       } : undefined
@@ -3692,18 +3696,24 @@ export function install(rt) {
 
   const deletedBotsView = () => [...(state.deletedBots ?? [])]
     .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0))
-    .map(entry => ({
-      id: entry.id,
-      name: typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name : 'Bot',
-      role: typeof entry.role === 'string' ? entry.role : '',
-      deletedAt: entry.deletedAt,
-      ...(entry.avatar === undefined ? {} : { avatar: entry.avatar }),
-      ...(entry.color === undefined ? {} : { color: entry.color }),
-      ...(entry.private === true ? { private: true } : {}),
-      ...(entry.workDir === undefined ? {} : { workDir: entry.workDir }),
-      hasMemory: Boolean(entry.archivePath),
-      hasSessions: Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0,
-    }))
+    .map((entry) => {
+      const extraDirs = Array.isArray(entry.extraDirs)
+        ? entry.extraDirs.filter(dir => typeof dir === 'string' && dir !== '')
+        : []
+      return {
+        id: entry.id,
+        name: typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name : 'Bot',
+        role: typeof entry.role === 'string' ? entry.role : '',
+        deletedAt: entry.deletedAt,
+        ...(entry.avatar === undefined ? {} : { avatar: entry.avatar }),
+        ...(entry.color === undefined ? {} : { color: entry.color }),
+        ...(entry.private === true ? { private: true } : {}),
+        ...(entry.workDir === undefined ? {} : { workDir: entry.workDir }),
+        ...(extraDirs.length > 0 ? { extraDirs } : {}),
+        hasMemory: Boolean(entry.archivePath),
+        hasSessions: Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0,
+      }
+    })
 
   async function bootstrap() {
     await rt.load()

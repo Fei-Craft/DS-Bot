@@ -5218,8 +5218,36 @@ export function install(rt) {
   const isPrivate = id => rt.botOf(id)?.private === true
   const privateBots = () => Object.values(state.bots).filter(bot => bot.private === true)
   const deletedPrivateBots = () => (state.deletedBots ?? []).filter(bot => bot.private === true)
+  const mergeProtectedEntry = (prev, next) => {
+    if (prev === undefined) return next
+    const extraDirs = [...new Set([
+      ...(Array.isArray(prev.extraDirs) ? prev.extraDirs : []),
+      ...(Array.isArray(next.extraDirs) ? next.extraDirs : []),
+    ].filter(dir => typeof dir === 'string' && dir !== ''))]
+    const sessionIds = Array.isArray(prev.sessionIds) || Array.isArray(next.sessionIds)
+      ? [...new Set([
+        ...(Array.isArray(prev.sessionIds) ? prev.sessionIds : []),
+        ...(Array.isArray(next.sessionIds) ? next.sessionIds : []),
+      ].filter(sid => typeof sid === 'string' && sid !== ''))]
+      : undefined
+    return {
+      ...prev,
+      ...next,
+      ...(next.workDir === undefined && prev.workDir !== undefined ? { workDir: prev.workDir } : {}),
+      ...(next.archivePath === undefined && prev.archivePath !== undefined ? { archivePath: prev.archivePath } : {}),
+      ...(extraDirs.length > 0 ? { extraDirs } : {}),
+      ...(sessionIds !== undefined ? { sessionIds } : {}),
+      private: true,
+    }
+  }
   // Deleting a private Bot does not make the files and memory it leaves behind public.
-  const protectedBots = () => [...new Map([...deletedPrivateBots(), ...(state.privateArchives ?? []), ...privateBots()].map(bot => [bot.id, bot])).values()]
+  const protectedBots = () => {
+    const byId = new Map()
+    for (const bot of deletedPrivateBots()) byId.set(bot.id, mergeProtectedEntry(byId.get(bot.id), bot))
+    for (const archive of state.privateArchives ?? []) byId.set(archive.id, mergeProtectedEntry(byId.get(archive.id), archive))
+    for (const bot of privateBots()) byId.set(bot.id, bot)
+    return [...byId.values()]
+  }
   const existingCoordDb = () => (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : (rt.coordDb && !rt.coordDb.isClosed?.() ? rt.coordDb : null))
   const coordSessionsOf = (botId) => {
     const db = existingCoordDb()
@@ -5484,6 +5512,7 @@ export function install(rt) {
   // Sessions and its id are in file names under DSH's and the team's data.
   const regionsOf = (bot, memo) => Promise.all([
     bot.workDir,
+    ...(Array.isArray(bot.extraDirs) ? bot.extraDirs : []),
     join(rt.home, 'memory', 'bots', bot.id),
     join(rt.home, 'browser-profiles', bot.id),
     join(rt.home, 'browser-downloads', bot.id),
@@ -7673,18 +7702,27 @@ export function install(rt) {
     return runExecution()
   })
 
+  const protectedDirsOf = bot => [
+    bot.workDir,
+    ...(Array.isArray(bot.extraDirs) ? bot.extraDirs : []),
+  ].filter(dir => typeof dir === 'string' && dir !== '')
+
   // A folder that a private Bot's folder would overlap, or that overlaps one.
   async function privateClash(path, { except, memo = new Map() } = {}) {
     const keys = await spellings(path, memo)
     for (const bot of protectedBots()) {
-      if (bot.id === except || bot.workDir === undefined) continue
-      const dirs = await spellings(bot.workDir, memo)
-      if (keys.some(key => dirs.some(dir => overlap(key, dir)))) return bot
+      if (bot.id === except) continue
+      for (const dirPath of protectedDirsOf(bot)) {
+        const dirs = await spellings(dirPath, memo)
+        if (keys.some(key => dirs.some(dir => overlap(key, dir)))) return bot
+      }
     }
     return undefined
   }
 
-  const protectedFolders = except => protectedBots().filter(other => other.id !== except && other.workDir !== undefined)
+  const protectedFolders = except => protectedBots()
+    .filter(other => other.id !== except)
+    .flatMap(bot => protectedDirsOf(bot).map(dir => ({ bot, dir })))
 
   async function prepareFolderOverlap(currentPaths) {
     const paths = new Map()
@@ -7702,11 +7740,11 @@ export function install(rt) {
   }
 
   async function prepareRoomFolderCheck(paths) {
-    const clashes = await prepareFolderOverlap(() => [...paths, ...protectedFolders().map(bot => bot.workDir)])
+    const clashes = await prepareFolderOverlap(() => [...paths, ...protectedFolders().map(entry => entry.dir)])
     return () => {
       for (const path of paths) {
-        const clash = protectedFolders().find(bot => clashes(path, bot.workDir))
-        if (clash) throw new Error(`${path} is in or around the folder of ${clash.name}, a private Bot, so a group cannot work there`)
+        const clash = protectedFolders().find(entry => clashes(path, entry.dir))
+        if (clash) throw new Error(`${path} is in or around the folder of ${clash.bot.name}, a private Bot, so a group cannot work there`)
       }
     }
   }
@@ -7732,7 +7770,7 @@ export function install(rt) {
     const clashes = await prepareFolderOverlap(() => {
       const asked = askedFolders()
       if (asked.length === 0) return []
-      const all = [...asked, ...protectedFolders(bot.id).map(other => other.workDir)]
+      const all = [...asked, ...protectedFolders(bot.id).map(entry => entry.dir)]
       if (makesPrivate()) all.push(...otherFolders().map(([, path]) => path))
       return all
     })
@@ -7744,8 +7782,8 @@ export function install(rt) {
         if (Object.values(state.rooms).some(room => room.members.includes(bot.id))) throw new Error(`${bot.name} is in a group chat, where every member reads what is said. Remove it from its groups first`)
       }
       for (const path of askedFolders()) {
-        const clash = protectedFolders(bot.id).find(other => clashes(path, other.workDir))
-        if (clash) throw new Error(`${path} is in or around the folder of ${clash.name}, a private Bot, so ${bot.name} cannot work there`)
+        const clash = protectedFolders(bot.id).find(entry => clashes(path, entry.dir))
+        if (clash) throw new Error(`${path} is in or around the folder of ${clash.bot.name}, a private Bot, so ${bot.name} cannot work there`)
       }
       if (!makesPrivate()) return
       const dir = workFolder()
@@ -7777,7 +7815,21 @@ export function install(rt) {
   }
 
   // What the settings list shows. Session ids stay on the host.
-  const archivesView = () => (state.privateArchives ?? []).map(({ id, name, workDir }) => ({ id, name, ...(workDir === undefined ? {} : { workDir }) }))
+  const archivesView = () => {
+    const deletedById = new Map(deletedPrivateBots().map(entry => [entry.id, entry]))
+    return (state.privateArchives ?? []).map(({ id, name, workDir, extraDirs }) => {
+      const mergedExtraDirs = [...new Set([
+        ...(Array.isArray(extraDirs) ? extraDirs : []),
+        ...(Array.isArray(deletedById.get(id)?.extraDirs) ? deletedById.get(id).extraDirs : []),
+      ].filter(dir => typeof dir === 'string' && dir !== ''))]
+      return {
+        id,
+        name,
+        ...(workDir === undefined ? {} : { workDir }),
+        ...(mergedExtraDirs.length > 0 ? { extraDirs: mergedExtraDirs } : {}),
+      }
+    })
+  }
 
   const isPrivatePathBlocked = async (path, self, base) => (typeof path === 'string' && path !== ''
     ? (await ownerOfPath(expandHome(path), { self, base })) !== undefined

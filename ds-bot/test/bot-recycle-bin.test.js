@@ -8,6 +8,7 @@ import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { teamActions } from '../src/client/team-core/actions.js'
 import { KeptPrivateSection } from '../src/client/kept-private.js'
+import { collectWorkspaceContext } from '../src/client/live/context-collector.js'
 import { BROWSER_ALLOWED } from '../src/shared/browser-endpoints.js'
 
 function startHost(initialState, { home: existingHome, ...config } = {}) {
@@ -4617,6 +4618,163 @@ test('restoreBotMemory does not clear caches or bump memoryNews when rejected (r
   assert.equal(newsBumps, 0, 'conflicting restoreBotMemory must not bump memoryNews')
   assert.equal(existsSync(deletedEntry.archivePath), true)
   host.rt.bumpLive = origBump
+})
+
+test('deleted private Bot preserves extraDirs protection across privateArchives, protectedBots, archivesView, deletedBotsView, and context-collector', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-priv-work-'))
+  const extraDir = mkdtempSync(join(tmpdir(), 'ds-bot-priv-extra-'))
+  const otherDir = mkdtempSync(join(tmpdir(), 'ds-bot-pub-work-'))
+  t.after(() => {
+    rmSync(workDir, { recursive: true, force: true })
+    rmSync(extraDir, { recursive: true, force: true })
+    rmSync(otherDir, { recursive: true, force: true })
+  })
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', workDir: otherDir, capabilities: [], packs: [] },
+      vault: {
+        id: 'vault',
+        name: 'Vault',
+        role: 'Secret',
+        instructions: 'Top secret',
+        private: true,
+        workDir,
+        extraDirs: [extraDir],
+        capabilities: [],
+        packs: [],
+      },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  await host.rt.deleteBot('vault')
+
+  // 1) closedArchive in state.privateArchives, archivesView(), and deletedBotsView() all preserve extraDirs.
+  const archive = host.rt.state.privateArchives.find(entry => entry.id === 'vault')
+  assert.ok(archive, 'privateArchives entry must exist for deleted private Bot')
+  assert.deepEqual(archive.extraDirs, [extraDir], 'closedArchive must retain extraDirs')
+  assert.deepEqual(host.rt.archivesView().find(entry => entry.id === 'vault')?.extraDirs, [extraDir])
+  assert.deepEqual(host.rt.deletedBotsView().find(entry => entry.id === 'vault')?.extraDirs, [extraDir])
+
+  // 2) Host privacy checks protect extraDir even if state.privateArchives has a legacy record missing extraDirs.
+  const extraFile = join(extraDir, 'secret.txt')
+  writeFileSync(extraFile, 'classified\n')
+  assert.equal(await host.rt.isPrivatePathBlocked(extraFile, 'chief'), true, 'extraDir must be blocked for other Bots')
+  await assert.rejects(
+    () => host.rt.checkPrivacyChange(host.rt.botOf('chief'), { flag: false, moving: true, workDir: extraDir }),
+    /private Bot/,
+    'other Bot must not be allowed to claim deleted private Bot extraDir',
+  )
+
+  delete archive.extraDirs
+  assert.equal(await host.rt.isPrivatePathBlocked(extraFile, 'chief'), true, 'protectedBots must merge deletedPrivateBots extraDirs when privateArchives omits it')
+  assert.deepEqual(host.rt.archivesView().find(entry => entry.id === 'vault')?.extraDirs, [extraDir], 'archivesView must merge deletedPrivateBots extraDirs for legacy archives')
+
+  // 3) Client context-collector blocks files in deleted private Bot's extraDir via both privateArchives and deletedBots.
+  const publicFile = join(otherDir, 'notes.txt')
+  writeFileSync(publicFile, 'public\n')
+  const ui = {
+    view: 'workspace',
+    details: 'chief',
+    rightPanel: {
+      sessionId: 'chief',
+      activeTabId: 'tab-secret',
+      tabs: [
+        { id: 'tab-secret', kind: 'file', path: extraFile, title: 'secret.txt' },
+        { id: 'tab-public', kind: 'file', path: publicFile, title: 'notes.txt' },
+      ],
+    },
+  }
+  const rosterFromArchives = {
+    bots: [{ id: 'chief', name: 'Chief', workDir: otherDir }],
+    privateArchives: host.rt.archivesView(),
+    deletedBots: [],
+  }
+  const ctxViaArchive = collectWorkspaceContext({ ui, roster: rosterFromArchives, sessionId: 'chief', panelVisible: true })
+  assert.equal(ctxViaArchive?.activeFile, undefined, 'context-collector must hide file inside privateArchives.extraDirs')
+  assert.equal(ctxViaArchive?.openFiles?.includes(extraFile) ?? false, false)
+
+  const rosterFromDeleted = {
+    bots: [{ id: 'chief', name: 'Chief', workDir: otherDir }],
+    privateArchives: [{ id: 'vault', name: 'Vault', workDir }],
+    deletedBots: host.rt.deletedBotsView(),
+  }
+  const ctxViaDeleted = collectWorkspaceContext({ ui, roster: rosterFromDeleted, sessionId: 'chief', panelVisible: true })
+  assert.equal(ctxViaDeleted?.activeFile, undefined, 'context-collector must hide file inside deletedBots.extraDirs even when privateArchives omits it')
+  assert.equal(ctxViaDeleted?.openFiles?.includes(extraFile) ?? false, false)
+})
+
+test('diagnostics redacts deleted private Bot extraDirs, task/segment workDirs, archivePath, and custom model refs', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-diag-work-'))
+  const extraDir = mkdtempSync(join(tmpdir(), 'ds-bot-diag-extra-'))
+  const taskDir = mkdtempSync(join(tmpdir(), 'ds-bot-diag-task-'))
+  const segDir = mkdtempSync(join(tmpdir(), 'ds-bot-diag-seg-'))
+  t.after(() => {
+    rmSync(workDir, { recursive: true, force: true })
+    rmSync(extraDir, { recursive: true, force: true })
+    rmSync(taskDir, { recursive: true, force: true })
+    rmSync(segDir, { recursive: true, force: true })
+  })
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      shadow: {
+        id: 'shadow',
+        name: 'ShadowVault',
+        role: 'Secret',
+        instructions: 'Hidden',
+        private: true,
+        workDir,
+        extraDirs: [extraDir],
+        model: 'acme-corp/secret-model-9',
+        appliedModel: 'acme-corp/secret-model-9',
+        tasks: [{ id: 't1', sessionId: 'shadow-task-1', workDir: taskDir }],
+        segments: [{ sessionId: 'shadow-seg-1', workDir: segDir }],
+        capabilities: [],
+        packs: [],
+      },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const activeMemDir = join(host.home, 'memory', 'bots', 'shadow')
+  mkdirSync(activeMemDir, { recursive: true })
+  writeFileSync(join(activeMemDir, 'MEMORY.md'), '# Secret memory\n')
+
+  await host.rt.deleteBot('shadow')
+  const deleted = host.rt.state.deletedBots.find(entry => entry.id === 'shadow')
+  assert.ok(deleted?.archivePath, 'deleted private Bot must have archivePath')
+
+  // Simulate legacy privateArchives missing extraDirs so redaction must rely on state.deletedBots too.
+  const archive = host.rt.state.privateArchives.find(entry => entry.id === 'shadow')
+  if (archive) delete archive.extraDirs
+
+  host.rt.noteFailure({
+    source: 'recycle-bin',
+    where: `restore "ShadowVault" at ${deleted.archivePath}`,
+    sessionId: 'shadow-task-1',
+    text: `Failed for ShadowVault using acme-corp/secret-model-9 across ${workDir}, ${extraDir}, ${taskDir}, and ${segDir}`,
+  })
+
+  const report = await host.rt.diagnostics.report()
+  const serialized = JSON.stringify(report)
+  assert.equal(serialized.includes(workDir), false, 'workDir must be redacted from diagnostics')
+  assert.equal(serialized.includes(extraDir), false, 'extraDir must be redacted from diagnostics')
+  assert.equal(serialized.includes(taskDir), false, 'tasks[].workDir must be redacted from diagnostics')
+  assert.equal(serialized.includes(segDir), false, 'segments[].workDir must be redacted from diagnostics')
+  assert.equal(serialized.includes(deleted.archivePath), false, 'archivePath must be redacted from diagnostics')
+  assert.equal(serialized.includes('acme-corp/secret-model-9'), false, 'custom model ref must be redacted from diagnostics')
+  assert.equal(serialized.includes('acme-corp'), false, 'custom model provider must be redacted from diagnostics')
+  assert.equal(serialized.includes('ShadowVault'), false, 'private deleted Bot name must be redacted from diagnostics')
+  assert.equal(serialized.includes('[extra folder]'), true, 'extraDir should be replaced with [extra folder]')
+  assert.equal(serialized.includes('[bot workspace]'), true, 'workDirs should be replaced with [bot workspace]')
+  assert.equal(serialized.includes('custom/[hidden]'), true, 'custom model should be replaced with custom/[hidden]')
 })
 
 

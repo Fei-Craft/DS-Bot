@@ -1626,6 +1626,13 @@ export function install(rt) {
       if (typeof bot.name === 'string') botNames.add(bot.name)
       addOwnedSessions(bot)
     }
+    for (const deleted of rt.state?.deletedBots ?? []) {
+      if (deleted?.private !== true) continue
+      if (typeof deleted.id === 'string') botIds.add(deleted.id)
+      if (typeof deleted.name === 'string') botNames.add(deleted.name)
+      addOwnedSessions(deleted)
+      addObjectSessions(deleted.sessionIds, '[private Bot]')
+    }
     for (const archive of rt.state?.privateArchives ?? []) {
       if (typeof archive?.id === 'string') {
         botIds.add(archive.id)
@@ -1666,6 +1673,11 @@ export function install(rt) {
       add(bot.name, '[private Bot]', 'name')
       add(bot.id, '[private Bot]', 'id')
     }
+    for (const deleted of rt.state?.deletedBots ?? []) {
+      if (deleted?.private !== true && !info.botIds.has(deleted?.id)) continue
+      add(deleted?.name, '[private Bot]', 'name')
+      add(deleted?.id, '[private Bot]', 'id')
+    }
     for (const archive of rt.state?.privateArchives ?? []) {
       add(archive?.name, '[private Bot]', 'name')
       add(archive?.id, '[private archive]', 'id')
@@ -1697,7 +1709,7 @@ export function install(rt) {
         if (slash < cleanRef.length - 1) models.add(cleanRef.slice(slash + 1))
       }
     }
-    for (const bot of Object.values(rt.state?.bots ?? {})) {
+    for (const bot of [...Object.values(rt.state?.bots ?? {}), ...(rt.state?.deletedBots ?? [])]) {
       addRef(bot?.model)
       addRef(bot?.appliedModel)
       addProvider(bot?.blocked?.provider)
@@ -1735,7 +1747,7 @@ export function install(rt) {
     add(rt.config?.workspace, '[workspace]')
     add(process.env.DS_BOT_WORKSPACE, '[workspace]')
     add(call(() => ctx.get?.('profileContext')?.dir), '[dsh-profile]')
-    for (const bot of Object.values(rt.state?.bots ?? {})) {
+    for (const bot of [...Object.values(rt.state?.bots ?? {}), ...(rt.state?.deletedBots ?? [])]) {
       add(bot?.workDir, '[bot workspace]')
       for (const dir of bot?.extraDirs ?? []) add(dir, '[extra folder]')
       for (const task of [...(bot?.tasks ?? []), ...(bot?.retiredTasks ?? [])]) add(task?.workDir, '[bot workspace]')
@@ -1744,12 +1756,17 @@ export function install(rt) {
         for (const segment of part?.segments ?? []) add(segment?.workDir, '[bot workspace]')
       }
       for (const segment of bot?.segments ?? []) add(segment?.workDir, '[bot workspace]')
+      if (bot?.archivePath) add(bot.archivePath, bot?.private === true ? '[private archive]' : '[bot workspace]')
     }
     for (const room of Object.values(rt.state?.rooms ?? {})) {
       add(room?.workDir, '[group workspace]')
       for (const dir of Object.values(room?.memberDirs ?? {})) add(dir, '[bot workspace]')
     }
-    for (const archive of rt.state?.privateArchives ?? []) add(archive?.archivePath, '[private archive]')
+    for (const archive of rt.state?.privateArchives ?? []) {
+      add(archive?.workDir, '[bot workspace]')
+      for (const dir of archive?.extraDirs ?? []) add(dir, '[extra folder]')
+      add(archive?.archivePath, '[private archive]')
+    }
     return paths
   }
 
@@ -1813,6 +1830,16 @@ export function install(rt) {
       for (const term of [key, room.id, room.name]) {
         if (typeof term !== 'string' || term === '') continue
         if (value === term || value.includes(`"${term}"`)) return true
+      }
+    }
+    for (const deleted of rt.state?.deletedBots ?? []) {
+      if (deleted?.private !== true) continue
+      for (const term of [deleted?.id, deleted?.name]) {
+        if (typeof term !== 'string' || term === '') continue
+        if (value === term || value.includes(`"${term}"`)) return true
+      }
+      if (typeof deleted?.archivePath === 'string' && deleted.archivePath !== '' && value.includes(deleted.archivePath)) {
+        return true
       }
     }
     for (const archive of rt.state?.privateArchives ?? []) {
