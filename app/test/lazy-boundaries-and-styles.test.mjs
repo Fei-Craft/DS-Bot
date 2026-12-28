@@ -1999,8 +1999,10 @@ test('P2-1: classic-adapter-lazy cancels stale Classic surface switch and openAg
 test('P2-2: main.js engine-settings plugin shares retryable loadEngineSettingsBridgeChunk and forwards runtime attempt', async () => {
   const mainSrc = readFileSync(new URL('../ui/src/main.js', import.meta.url), 'utf8')
   const entrySrc = readFileSync(new URL('../ui/src/settings-entry-lazy.js', import.meta.url), 'utf8')
-  assert.match(entrySrc, /export function loadEngineSettingsBridgeChunk/, 'settings-entry-lazy must export shared loadEngineSettingsBridgeChunk')
-  assert.match(mainSrc, /import\s*\{\s*loadEngineSettingsBridgeChunk\s*\}\s*from\s*['"]\.\/settings-entry-lazy\.js['"]/)
+  for (const src of [mainSrc, entrySrc]) {
+    assert.match(src, /import\s*\{\s*loadEngineSettingsBridgeChunk\s*\}\s*from\s*['"]\.\/engine-settings-loader\.js['"]/)
+  }
+  assert.doesNotMatch(mainSrc, /settings-entry-lazy/, 'the Settings window entry must not load at start')
   assert.match(mainSrc, /id:\s*['"]ds-bot\.engine-settings['"][\s\S]*load:\s*async\s*\(\{\s*attempt\s*=\s*0\s*\}\s*=\s*\{\}\)\s*=>[\s\S]*loadEngineSettingsBridgeChunk\(attempt\)/)
 
   // Runtime verification: attempt 0 fails with unbusted URL, runtime.retry passes attempt=1 and busts URL to recover.
@@ -2485,17 +2487,16 @@ async function buildSettingsEntryBundle() {
         // primitives pipeline into the test bundle; it is irrelevant for this wiring test.
         bundler.onResolve({ filter: /settings-pages-lazy\.js$/ }, () => ({ path: 'settings-pages-stub', namespace: 'stub' }))
         bundler.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export default null', loader: 'js' }))
-        bundler.onLoad({ filter: /settings-entry-lazy\.js$/ }, (args) => {
+        bundler.onLoad({ filter: /(?:settings-entry-lazy|engine-settings-loader)\.js$/ }, (args) => {
           const src = readFileSync(args.path, 'utf8')
-          let patched = src.replace(
+          const patched = src.replace(
             "() => import('../../../ds-bot/src/client/settings-home.js')",
             '() => globalThis.__TEST_LOAD_SETTINGS_CHUNK__()',
-          )
-          patched = patched.replace(
+          ).replace(
             "() => import('./engine-settings-bridge.js')",
             '() => globalThis.__TEST_LOAD_BRIDGE_CHUNK__()',
           )
-          assert.notEqual(patched, src, 'expected dynamic imports in settings-entry-lazy.js')
+          assert.notEqual(patched, src, `expected a dynamic import in ${args.path}`)
           return { contents: patched, loader: 'js' }
         })
       },
