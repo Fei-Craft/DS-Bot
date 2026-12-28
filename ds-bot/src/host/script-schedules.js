@@ -47,17 +47,18 @@ const DISALLOWED_SCRIPT_TOOLS = new Set([
   'run_code', 'browser_exec',
   'bash', 'pwsh', VAULT_SHELL_TOOL,
   'write', 'edit', 'apply_patch', 'str_replace_editor', 'working_directory',
-  'terminal_open', 'terminal_send', 'terminal_close',
+  'terminal_open', 'terminal_send', 'terminal_close', 'terminal_signal',
+  'enter_worktree', 'exit_worktree',
   'schedule_create', 'schedule_edit', 'schedule_delete', 'schedule_list', 'schedule_view',
   'group_schedule_create', 'schedule_script',
   'create_bot', 'update_bot', 'delete_bot', 'stop_bot', 'note_bot',
   'create_group', 'update_group', 'delete_group', 'delete_section', 'group_relay',
-  'delegate_work', 'cancel_work', 'ask_back', 'answer_work', 'post_to_group', 'send_message',
+  'delegate_work', 'cancel_work', 'ask_back', 'answer_work', 'post_to_group', 'send_message', 'session_send_message', 'timeline_reply',
   'ask_user', 'show_view', 'present', 'open_canvas', 'open_reader', 'prepare_ds_bot_issue',
   'request_secret', 'request_connector', 'retry_connector',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
   'use_pack', 'drop_pack',
-  'subagent', 'subagent_fork',
+  'subagent', 'subagent_fork', 'team_task_create', 'team_task_update',
   'install_plugin', 'uninstall_plugin', 'plugin_manager',
   'bot_remember', 'bot_forget',
   'group_goal', 'group_task', 'group_todo', 'come_back',
@@ -953,6 +954,7 @@ export function createScriptSchedules(rt) {
         // fences (`wrapHardenedProgram`, `DISALLOWED_SCRIPT_TOOLS`, `privacy.js`, `scriptCheckScope`).
         const initialFailure = result?.error ?? result?.failure
         const isPrivateTarget = (task.target?.kind === 'bot' && rt.isPrivate?.(task.target.botId) === true)
+          || (task.target?.kind === 'group' && (rt.roomOf?.(task.target.roomId)?.members ?? []).some(id => rt.isPrivate?.(id) === true))
           || (sessionId !== undefined && rt.isPrivate?.(rt.selfOf?.(sessionId)) === true)
         if (!controller.signal.aborted
           && initialFailure?.kind === 'sandbox-unavailable'
