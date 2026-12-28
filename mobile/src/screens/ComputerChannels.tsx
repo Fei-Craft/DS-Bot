@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native'
 import type { ClientPlatformHooks, ClientPlatformOs, StoredChannelEntry } from '../../../link/src/index.ts'
 import { clientChannelRegistry } from '../channels/registry.ts'
 import { openAndroidRelaySocket } from '../channels/ws-link.ts'
@@ -16,8 +16,10 @@ import {
 } from '../store.ts'
 import { useTeam } from '../team/context.tsx'
 import { getNetworkSnapshot } from '../team/network-state'
+import { Button, ErrorNote, InputRow, Page, PageScroll, PAGE_INSET, Row, Section } from '../ui/form.tsx'
 import { t } from '../ui/i18n.ts'
 import { ArrowDownIcon, ArrowUpIcon } from '../ui/icons.tsx'
+import { TopBar } from '../ui/top-bar.tsx'
 import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 import {
   addLocalChannel,
@@ -34,7 +36,6 @@ import {
   type ChannelProbeView,
   type ChannelStoreOps,
 } from './computer-channels-model.ts'
-import { SettingsBack, SettingsRow, SettingsScreen, SettingsSection } from './settings-primitives.tsx'
 
 const STORE_OPS: ChannelStoreOps = {
   setLocalChannelOrder,
@@ -231,6 +232,7 @@ export function ComputerChannels({ route, navigation }: any) {
     }
     if (!savedComputer || displayChannels.length === 0) return
 
+    probeAbortRef.current?.abort()
     const controller = new AbortController()
     probeAbortRef.current = controller
     setTesting(true)
@@ -239,7 +241,7 @@ export function ComputerChannels({ route, navigation }: any) {
 
     try {
       const [identity, network] = await Promise.all([loadIdentity(), getNetworkSnapshot()])
-      if (!mountedRef.current || controller.signal.aborted) return
+      if (!mountedRef.current || probeAbortRef.current !== controller || controller.signal.aborted) return
 
       const os = currentPlatformOs()
       const pageLocation = os === 'web' && typeof globalThis.location === 'object' && globalThis.location !== null
@@ -261,17 +263,21 @@ export function ComputerChannels({ route, navigation }: any) {
         platform,
         signal: controller.signal,
         onProgress: view => {
-          if (!mountedRef.current) return
+          if (!mountedRef.current || probeAbortRef.current !== controller || controller.signal.aborted) return
           setProbes(prev => ({ ...prev, [view.channelId]: view }))
         },
       })
     } catch (failure) {
-      if (mountedRef.current && !controller.signal.aborted) {
+      if (mountedRef.current && probeAbortRef.current === controller && !controller.signal.aborted) {
         setMutationError(t(failure instanceof Error ? failure.message : String(failure)))
       }
     } finally {
-      if (probeAbortRef.current === controller) probeAbortRef.current = null
-      if (mountedRef.current) setTesting(false)
+      // Only clear testing state if this probe run is still the active controller;
+      // a cancel-and-restart spawns a newer controller whose run must not be truncated.
+      if (probeAbortRef.current === controller) {
+        probeAbortRef.current = null
+        if (mountedRef.current) setTesting(false)
+      }
     }
   }, [testing, savedComputer, displayChannels])
 
@@ -299,36 +305,36 @@ export function ComputerChannels({ route, navigation }: any) {
   }
 
   return (
-    <SettingsScreen>
-      <SettingsBack title={title} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+    <Page>
+      <TopBar title={title} onBack={() => navigation.goBack()} />
+      <PageScroll>
         {!savedComputer ? (
-          <SettingsSection label={t('Overview')}>
-            <SettingsRow label={loaded ? t('Computer not found.') : t('Loading…')} />
-          </SettingsSection>
+          <Section label={t('Overview')}>
+            <Row label={loaded ? t('Computer not found.') : t('Loading…')} />
+          </Section>
         ) : (
           <>
-            <SettingsSection label={t('Overview')}>
-              <SettingsRow label={t('Status')} value={statusLabel} valueColor={statusColor} />
+            <Section label={t('Overview')}>
+              <Row label={t('Status')} value={statusLabel} valueColor={statusColor} />
               {isActiveHost && online && activeChannel ? (
-                <SettingsRow label={t('Active channel')} value={formatChannelBrief(activeChannel)} />
+                <Row label={t('Active channel')} value={formatChannelBrief(activeChannel)} />
               ) : null}
               {isActiveHost && online && activeRttMs !== undefined ? (
-                <SettingsRow label={t('Latency')} value={`${activeRttMs} ms`} />
+                <Row label={t('Latency')} value={`${activeRttMs} ms`} />
               ) : null}
               {!isActiveHost ? (
-                <SettingsRow label={t('Switch to this computer')} onPress={() => actions.switchTo(savedComputer.hostDeviceId)} />
+                <Row action label={t('Switch to this computer')} onPress={() => actions.switchTo(savedComputer.hostDeviceId)} />
               ) : null}
               {isActiveHost && !online && error ? (
                 <View style={styles.noteRow}>
                   <Text style={[typeScale.small, { color: p.danger }]} accessibilityRole="alert">{error}</Text>
                 </View>
               ) : null}
-            </SettingsSection>
+            </Section>
 
-            <SettingsSection label={t('Fallback order')}>
+            <Section label={t('Fallback order')}>
               {displayChannels.length === 0 ? (
-                <SettingsRow label={t('No channels configured')} />
+                <Row label={t('No channels configured')} />
               ) : (
                 displayChannels.map((ch, index) => {
                   const enabled = isChannelEffectivelyEnabled(ch)
@@ -415,22 +421,20 @@ export function ComputerChannels({ route, navigation }: any) {
                   )
                 })
               )}
-            </SettingsSection>
+            </Section>
 
-            {mutationError !== null ? (
-              <Text style={[typeScale.small, styles.errorText, { color: p.danger }]} accessibilityRole="alert">
-                {mutationError}
-              </Text>
-            ) : null}
+            <ErrorNote text={mutationError} />
 
-            <SettingsSection label={t('Actions')}>
-              <SettingsRow
+            <Section label={t('Actions')}>
+              <Row
+                action
                 label={testing ? t('Cancel test') : t('Test order')}
                 value={testing ? t('Testing…') : undefined}
                 end={testing ? <ActivityIndicator size="small" color={p.ink3} /> : undefined}
                 onPress={displayChannels.length > 0 ? () => void handleTestOrder() : undefined}
               />
-              <SettingsRow
+              <Row
+                action
                 label={adding ? t('Cancel adding channel') : t('Add local / companion channel')}
                 onPress={() => {
                   setAdding(prev => !prev)
@@ -438,72 +442,56 @@ export function ComputerChannels({ route, navigation }: any) {
                 }}
               />
               {isActiveHost && reconnectNow !== undefined ? (
-                <SettingsRow label={t('Reconnect now')} onPress={reconnectNow} />
+                <Row action label={t('Reconnect now')} onPress={reconnectNow} />
               ) : null}
-            </SettingsSection>
+            </Section>
 
             {adding ? (
               <>
-                <SettingsSection label={t('Add local / companion channel')}>
-                  <View style={styles.inputRow}>
-                    <TextInput
-                      accessibilityLabel={t('Label')}
-                      style={[typeScale.settingsRow, styles.input, { color: p.ink }]}
-                      value={labelDraft}
-                      onChangeText={setLabelDraft}
-                      placeholder={t('Label (optional, e.g. ADB USB)')}
-                      placeholderTextColor={p.ink3}
-                      editable={!busy}
-                    />
-                  </View>
-                  <View style={styles.inputRow}>
-                    <TextInput
-                      accessibilityLabel={t('URL')}
-                      style={[typeScale.settingsRow, styles.input, { color: p.ink }]}
-                      value={urlDraft}
-                      onChangeText={text => {
-                        setUrlDraft(text)
-                        if (formError !== null) setFormError(null)
-                      }}
-                      placeholder="ws://127.0.0.1:8789/v1/link"
-                      placeholderTextColor={p.ink3}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      keyboardType="url"
-                      editable={!busy}
-                    />
-                  </View>
-                </SettingsSection>
-                {formError !== null ? (
-                  <Text style={[typeScale.small, styles.errorText, { color: p.danger }]} accessibilityRole="alert">
-                    {formError}
-                  </Text>
-                ) : null}
+                <Section label={t('Add local / companion channel')}>
+                  <InputRow
+                    label={t('Label')}
+                    accessibilityLabel={t('Label')}
+                    value={labelDraft}
+                    onChangeText={setLabelDraft}
+                    placeholder={t('Label (optional, e.g. ADB USB)')}
+                    disabled={busy}
+                  />
+                  <InputRow
+                    label={t('URL')}
+                    accessibilityLabel={t('URL')}
+                    value={urlDraft}
+                    onChangeText={text => {
+                      setUrlDraft(text)
+                      if (formError !== null) setFormError(null)
+                    }}
+                    placeholder="ws://127.0.0.1:8789/v1/link"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    disabled={busy}
+                  />
+                </Section>
+                <ErrorNote text={formError} />
                 <View style={styles.formActions}>
-                  <Pressable
-                    accessibilityRole="button"
+                  <Button
+                    variant="primary"
+                    wide
+                    label={t('Add channel')}
                     disabled={busy || urlDraft.trim() === ''}
-                    accessibilityState={{ disabled: busy || urlDraft.trim() === '' }}
                     onPress={() => void handleAddLocal()}
-                    style={({ pressed }) => [
-                      styles.cta,
-                      { backgroundColor: p.accent, opacity: busy || urlDraft.trim() === '' ? 0.45 : pressed ? 0.85 : 1 },
-                    ]}
-                  >
-                    <Text style={[typeScale.settingsRow, { color: p.accentInk, fontWeight: '600' }]}>{t('Add channel')}</Text>
-                  </Pressable>
+                  />
                 </View>
               </>
             ) : null}
           </>
         )}
-      </ScrollView>
-    </SettingsScreen>
+      </PageScroll>
+    </Page>
   )
 }
 
 const styles = StyleSheet.create({
-  scrollContent: { paddingBottom: 40 },
   noteRow: { paddingHorizontal: 16, paddingVertical: 10 },
   channelRow: { paddingHorizontal: 16, paddingVertical: 12, gap: 8 },
   channelTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -512,9 +500,5 @@ const styles = StyleSheet.create({
   channelControls: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   controlBtn: { minWidth: 44, minHeight: 44, borderRadius: radius.input, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
   removeBtn: { minHeight: 44, borderRadius: radius.input, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center', marginLeft: 'auto' },
-  inputRow: { paddingHorizontal: 16, paddingVertical: 6, minHeight: 50, justifyContent: 'center' },
-  input: { minHeight: 44, paddingVertical: 6 },
-  formActions: { paddingHorizontal: 18, marginTop: 14 },
-  cta: { minHeight: 48, borderRadius: radius.pill, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
-  errorText: { paddingHorizontal: 18, marginTop: 10 },
+  formActions: { paddingHorizontal: PAGE_INSET, marginTop: 14 },
 })

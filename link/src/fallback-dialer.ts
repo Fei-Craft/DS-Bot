@@ -270,6 +270,12 @@ export function prefilterChannel(
 
   if (ch.scope === 'lan') {
     if (!network.hasWifi && !network.hasEthernet) {
+      // Split-tunnel VPNs (e.g. Android API 24-27 or VpnService without merged underlying
+      // transports) can report TRANSPORT_VPN alone without Wi-Fi or Cellular; fail open
+      // with a short probe budget instead of hard-skipping reachable LAN endpoints.
+      if (network.hasVpn && !network.hasCellular) {
+        return { eligible: true, budgetCapMs: VPN_SHORT_PROBE_MS }
+      }
       return { eligible: false, reasonCode: 'SKIP_NETWORK_SCOPE' }
     }
     return { eligible: true }
@@ -432,7 +438,9 @@ export async function dialWithFallback(
   let authFailure: AuthFailureInfo | undefined
   let configBlockedCount = 0
   let rateLimitedFailedCount = 0
-  let rateLimitedSkippedCount = 0
+  let nonRateLimitedFailedCount = 0
+  let networkOfflineSkippedCount = 0
+  let deadlineExceeded = false
   let lastFailureCode: string | undefined
 
   for (let i = 0; i < queue.length; i += 1) {
@@ -480,6 +488,7 @@ export async function dialWithFallback(
         durationMs: 0,
       })
       if (CONFIG_BLOCKED_CODES.has(precheck.reasonCode)) configBlockedCount += 1
+      else if (precheck.reasonCode === 'NETWORK_OFFLINE') networkOfflineSkippedCount += 1
       continue
     }
 
@@ -495,7 +504,6 @@ export async function dialWithFallback(
         code: 'CHANNEL_COOLDOWN',
         durationMs: 0,
       })
-      rateLimitedSkippedCount += 1
       continue
     }
 
@@ -509,6 +517,7 @@ export async function dialWithFallback(
         code: 'TOTAL_DEADLINE_EXCEEDED',
         durationMs: 0,
       })
+      deadlineExceeded = true
       break
     }
 
@@ -695,6 +704,8 @@ export async function dialWithFallback(
           rateLimitedFailedCount += 1
         } else if (CONFIG_BLOCKED_CODES.has(classification.code)) {
           configBlockedCount += 1
+        } else {
+          nonRateLimitedFailedCount += 1
         }
       }
     } finally {
@@ -703,12 +714,17 @@ export async function dialWithFallback(
     }
   }
 
-  // Only report allConfigBlocked / allRateLimited when every enabled channel in queue
-  // fell into that category; channels skipped for network scope, offline, or deadline
-  // remain valid once conditions change.
+  // Only report allConfigBlocked when every enabled channel in queue is deterministically
+  // config-blocked. Report allRateLimited whenever every actually dial-eligible channel
+  // failed due to relay capacity/rate-limiting (even if scope/platform pre-filters skipped
+  // unreachable LAN or unsupported channels), while staying false if any channel skipped
+  // for NETWORK_OFFLINE, hit TOTAL_DEADLINE_EXCEEDED, or failed for a non-rate-limit reason.
   const allConfigBlocked = configBlockedCount === queue.length
   const allRateLimited = authFailure === undefined
-    && (rateLimitedFailedCount + rateLimitedSkippedCount === queue.length)
+    && rateLimitedFailedCount > 0
+    && nonRateLimitedFailedCount === 0
+    && networkOfflineSkippedCount === 0
+    && !deadlineExceeded
   throw buildAggregateFailure(attempts, {
     authFailure,
     allConfigBlocked,

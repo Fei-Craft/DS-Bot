@@ -41,6 +41,7 @@ export const requestPreparation = async (...args) => {
 }
 export const openCapture = async (...args) => (await loadSpeech()).openCapture(...args)
 export const transcribeWave = async (...args) => (await loadSpeech()).transcribeWave(...args)
+export const transcribeOpenAiWave = async (...args) => (await loadSpeech()).transcribeOpenAiWave(...args)
 
 // Lazy proxy for speechController: stays zero-cost until a user actually clicks
 // Read Aloud, keeping speech-playback.js out of the desktop eager JS bundle.

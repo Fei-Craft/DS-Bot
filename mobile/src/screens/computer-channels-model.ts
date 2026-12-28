@@ -642,7 +642,9 @@ export async function toggleChannelEnabled(
   ctx: ChannelMutationContext,
 ): Promise<StoredComputer | undefined> {
   const updated = await ctx.store.setChannelLocalEnabled(ctx.hostDeviceId, channelId, nextEnabled)
-  const forceReconnect = !nextEnabled && ctx.activeChannelId === channelId
+  // Force reconnect when disabling the currently active channel OR while offline/dialing
+  // (`activeChannelId === null`) so an in-flight dial never attaches a disabled channel.
+  const forceReconnect = !nextEnabled && (ctx.activeChannelId === channelId || ctx.activeChannelId === null)
   return notifyActiveHostMutation(ctx, updated, forceReconnect)
 }
 
@@ -659,6 +661,6 @@ export async function deleteLocalChannel(
   ctx: ChannelMutationContext,
 ): Promise<StoredComputer | undefined> {
   const updated = await ctx.store.removeLocalChannel(ctx.hostDeviceId, channelId)
-  const forceReconnect = ctx.activeChannelId === channelId
+  const forceReconnect = ctx.activeChannelId === channelId || ctx.activeChannelId === null
   return notifyActiveHostMutation(ctx, updated, forceReconnect)
 }

@@ -583,11 +583,12 @@ test('ComputerChannels.tsx adheres strictly to canonical settings primitives, >=
   const text = readFileSync(filePath, 'utf8')
   const source = ts.createSourceFile('ComputerChannels.tsx', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
 
-  // Must compose from canonical settings-primitives.tsx
-  assert.match(text, /SettingsScreen/)
-  assert.match(text, /SettingsBack/)
-  assert.match(text, /SettingsSection/)
-  assert.match(text, /SettingsRow/)
+  // Must compose from canonical ui/form.tsx and ui/top-bar.tsx
+  assert.match(text, /<Page>/)
+  assert.match(text, /<TopBar\b/)
+  assert.match(text, /<PageScroll>/)
+  assert.match(text, /<Section\b/)
+  assert.match(text, /<Row\b/)
   assert.doesNotMatch(text, /(?:Dock|Strip|Banner)\b/)
 
   // Verify zero structural card shells (borderRadius + borderWidth + padding) and zero sub-44 touch heights
@@ -629,4 +630,69 @@ test('ComputerChannels.tsx adheres strictly to canonical settings primitives, >=
   inspect(source)
   assert.deepEqual(shellViolations, [], `ComputerChannels.tsx must not define private card shells: ${shellViolations.join(', ')}`)
   assert.deepEqual(heightViolations, [], `ComputerChannels.tsx must not define sub-44 heights: ${heightViolations.join(', ')}`)
+})
+
+test('toggleChannelEnabled(false) and deleteLocalChannel force reconnect when activeChannelId is null (dial in flight) and ComputerChannels guards cancel-and-restart probes', async () => {
+  storageMap.clear()
+  await storeMod.addComputer(
+    {
+      server: 'wss://relay.dsbot.app/v1/link',
+      hostDeviceId,
+      hostKey: hostKeys.publicKey,
+      code: 'c1',
+      name: 'Studio Mac',
+    },
+    [
+      {
+        id: 'official-relay',
+        type: 'builtin:official-relay',
+        label: 'Official relay',
+        priority: 50,
+        enabled: true,
+        driver: 'ws-link',
+        scope: 'wan',
+        dial: { driver: 'ws-link', url: 'wss://relay.dsbot.app/v1/link' },
+        capabilities: { binary: true },
+      },
+    ],
+    1,
+  )
+  await storeMod.upsertLocalChannel(hostDeviceId, {
+    id: 'local-adb',
+    type: 'local:loopback',
+    label: 'ADB',
+    priority: 5,
+    enabled: true,
+    driver: 'ws-link',
+    scope: 'loopback',
+    dial: { driver: 'ws-link', url: 'ws://127.0.0.1:8789/v1/link' },
+  })
+
+  const mutations: { computer?: SavedComputer; options?: { reconnect?: boolean } }[] = []
+  const offlineCtx: ChannelMutationContext = {
+    hostDeviceId,
+    activeHostDeviceId: hostDeviceId,
+    activeChannelId: null,
+    store: {
+      setLocalChannelOrder: storeMod.setLocalChannelOrder,
+      setChannelLocalEnabled: storeMod.setChannelLocalEnabled,
+      upsertLocalChannel: storeMod.upsertLocalChannel,
+      removeLocalChannel: storeMod.removeLocalChannel,
+    },
+    onChannelsMutated: (computer, options) => { mutations.push({ computer, options }) },
+  }
+
+  await toggleChannelEnabled('official-relay', false, offlineCtx)
+  assert.deepEqual(mutations[0]?.options, { reconnect: true }, 'disabling a channel while dialing (activeChannelId=null) must force reconnect')
+
+  await deleteLocalChannel('local-adb', offlineCtx)
+  assert.deepEqual(mutations[1]?.options, { reconnect: true }, 'deleting a local channel while dialing (activeChannelId=null) must force reconnect')
+
+  // Verify ComputerChannels.tsx uses canonical ui/form.tsx + TopBar and guards probe cancel-and-restart races.
+  const screenSource = readFileSync(new URL('./ComputerChannels.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(screenSource, /settings-primitives/)
+  assert.match(screenSource, /from '\.\.\/ui\/form\.tsx'/)
+  assert.match(screenSource, /from '\.\.\/ui\/top-bar\.tsx'/)
+  assert.match(screenSource, /probeAbortRef\.current !== controller \|\| controller\.signal\.aborted/)
+  assert.match(screenSource, /if \(probeAbortRef\.current === controller\) \{\s*probeAbortRef\.current = null\s*if \(mountedRef\.current\) setTesting\(false\)\s*\}/)
 })

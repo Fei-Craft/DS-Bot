@@ -5,7 +5,7 @@ const { join } = require('node:path')
 const { test } = require('node:test')
 const { applyArchs, sign } = require('./android-release-signing.js')
 const androidNativePlugin = require('./android-native.js')
-const { patchAppBuildGradle, patchMainApplication, patchManifest, REQUIRED_PERMISSIONS, KOTLIN_FILES, KOTLIN_TEST_FILES } = androidNativePlugin
+const { ACCENT, patchAppBuildGradle, patchMainApplication, patchManifest, patchStyles, REQUIRED_PERMISSIONS, KOTLIN_FILES, KOTLIN_TEST_FILES } = androidNativePlugin
 const appConfig = require('../app.config.js')
 const { versionCode } = appConfig
 
@@ -185,9 +185,12 @@ test('android-native plugin copies and wires DsBotNetworkModule with invalidate(
   assert.match(netMod, /const val NAME = "DsBotNetwork"/)
   assert.match(netMod, /const val EVENT_NETWORK_CHANGED = "DsBotNetworkChanged"/)
   assert.match(netMod, /lastStateKey = stateKeyFor\([\s\S]*registerDefaultNetworkCallback\(/)
+  assert.match(netMod, /registerNetworkCallback\(allRequest, allCallback\)/)
+  assert.match(netMod, /override fun onAvailable\(network: Network\)[\s\S]*readCapabilities\(cm, network\) \?: return/)
   assert.match(netMod, /override fun invalidate\(\)[\s\S]*unregisterCallbackLocked\(\)/)
   assert.match(netMod, /unregisterNetworkCallback\(/)
   assert.match(netMod, /putInt\("generation", gen\)/)
+  assert.ok(KOTLIN_TEST_FILES.includes('DsBotNetworkModuleTest.kt'))
   const netModCode = netMod.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, '')
   assert.doesNotMatch(netModCode, /ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|WifiManager|connectionInfo|ssid/i)
 
@@ -224,6 +227,14 @@ test('android-native plugin copies and wires DsBotNetworkModule with invalidate(
   } finally {
     rmSync(tempRoot, { recursive: true, force: true })
   }
+})
+
+test('fields and selected text take the app accent from the Android theme, once', async () => {
+  const { THEMES } = await import('../../ds-bot/src/shared/theme-palette.js').then(module => ({ THEMES: Object.values(module).flatMap(value => JSON.stringify(value) ?? '') }))
+  assert.ok(THEMES.some(text => text.includes(`"accent":"${ACCENT}"`)), 'the theme uses the palette accent')
+  const xml = { resources: { style: [{ $: { name: 'AppTheme', parent: 'Theme.AppCompat.DayNight.NoActionBar' }, item: [] }] } }
+  const items = patchStyles(patchStyles(xml)).resources.style[0].item
+  assert.deepEqual(items.map(item => [item.$.name, item._]), [['colorAccent', ACCENT], ['android:textColorHighlight', '#404d6bfe']])
 })
 
 test('android-native plugin patches app/build.gradle for JUnit JVM tests idempotently alongside release signing', () => {
