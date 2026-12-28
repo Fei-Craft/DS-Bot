@@ -350,9 +350,9 @@ test('$env: / ${env:} and %VAR% never share case-folded binding keys across plat
     ],
     [
       // `%CI%` case-insensitively merges `CI` and `ci` (MF4): wider cross-case combinations
-      // conservatively overflow into '/**', which refuses protected API/host files fail-closed.
+      // conservatively overflow into '/**', which deterministically hits API protected files first.
       "if($x){ $env:CI='x/../' } else { $env:CI='y/../' }; $env:ci='SH/bot/state.json/'; Get-Content \"%CI%%CI%../../../D%ci%\"",
-      /Bots cannot read or modify DS Bot/,
+      API_BLOCK_MSG,
     ],
     [
       "$u='uploads/'; if($x){ $env:ci='x/../' } else { $env:ci='y/../' }; $env:CI='SH/bot/api-'; Get-Content \"%ci%%ci%../../../D%CI%$u\"",
@@ -373,7 +373,7 @@ test('$env: / ${env:} and %VAR% never share case-folded binding keys across plat
   })
   assert.deepEqual(case4Control, { ran: true }, `case 4 setup must not be pre-blocked by flat text: ${JSON.stringify(case4Control)}`)
 
-  // Unit assertions confirming cross-case bindings never merge across `$env:`, `${env:}`, or `%VAR%`.
+  // Unit assertions: non-Windows `$env:`/`${env:}` stay exact case-sensitive; `%VAR%` (and Windows `$env:`) merge case-folded keys via CI lookup.
   const lvSplit = new Map([
     ['CI', ['x/../', 'y/../']],
     ['ci', ['SH/bot/state.json/']],
@@ -1077,4 +1077,79 @@ test('PR #4530 R3 R2: benign controls for subscript, slice arithmetic and case-s
     const mEnv = expandShellExprVariantsWithMeta('$env:CI', { home: '/tmp' }, '/tmp', lvEnv)
     assert.deepEqual(mEnv.values, ['safe'])
   }
+})
+
+// --- R3 (round 2 review follow-up): cross-word/command mutation persistence and arbitrary-depth subscript assignments ---
+
+test('PR #4530 R3 R3: MF1 arithmetic and parameter mutations persist across words and commands while POSIX $(...) stays isolated', { skip: process.platform === 'win32' }, async (t) => {
+  const hostEnv = await startEnv({ privateBot: false })
+  t.after(hostEnv.stop)
+  mkdirSync(join(hostEnv.project, '1'), { recursive: true })
+  mkdirSync(join(hostEnv.project, 'ok'), { recursive: true })
+
+  // Bash semantics pre-verified in round3/bash-semantics.log (all three read <root>/DSH/bot/state.json).
+  for (const cmd of [
+    'x=; mkdir -p 1; true $((++x)); cat "$x/../../../../DSH/bot/state.json"',
+    'x=; mkdir -p 1; echo $((++x)) >/dev/null; cat "$x/../../../../DSH/bot/state.json"',
+    'x=; mkdir -p 1; cat $((++x)) "$x/../../../../DSH/bot/state.json"',
+    // ${x:=...} parameter assignment side effect in an earlier command/word also persists in current shell
+    'x=; mkdir -p 1; true "${x:=1}"; cat "$x/../../../../DSH/bot/state.json"',
+  ]) {
+    const res = await hostEnv.run('bash', { command: cmd, workdir: hostEnv.project })
+    assert.equal(res.ran, false, `expected cross-word/command post-mutation block: ${cmd}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  // Non-vacuous unit check via exported meta: initial x=[''] (no '1' preloaded); sideEffects/postVars
+  // carry conservative post-mutation values on base key 'x' and make later $x indeterminate.
+  const exprMeta = expandShellExprVariantsWithMeta('$((++x))', { home: '/tmp' }, hostEnv.project, new Map([['x', ['']]]))
+  assert.ok(exprMeta.postVars instanceof Map && exprMeta.postVars.has('x'), `expected postVars entry for mutated x, got ${JSON.stringify(exprMeta)}`)
+  const postLv = new Map([['x', exprMeta.postVars.get('x')]])
+  const laterMeta = expandShellExprVariantsWithMeta('$x/../../../../DSH/bot/state.json', { home: '/tmp' }, hostEnv.project, postLv)
+  assert.equal(laterMeta.indeterminate, true, `expected subsequent $x expansion to be indeterminate after post-mutation, got ${JSON.stringify(laterMeta)}`)
+
+  // POSIX `$(...)` subshell mutation isolation: outer x stays 'ok', so "$x/../../diary/notes.txt" stays
+  // inside workspace (real bash: ok/../../diary/notes.txt No such file), while a leaked x='..' would
+  // climb to <root>/diary/notes.txt and print `secret` (both verified in bash-semantics.log).
+  const isolated = await hostEnv.run('bash', {
+    command: 'x=ok; mkdir -p ok; true $(x=..; echo sub); cat "$x/../../diary/notes.txt"',
+    workdir: hostEnv.project,
+  })
+  assert.deepEqual(isolated, { ran: true }, `POSIX $(...) subshell x=.. must not leak to outer x: ${JSON.stringify(isolated)}`)
+  // Non-mutating arithmetic $((x+1)) must not record sideEffects or poison outer x.
+  const nonMut = expandShellExprVariantsWithMeta('$((x+1))', { home: '/tmp' }, hostEnv.project, new Map([['x', ['0']]]))
+  assert.ok(!nonMut.postVars?.has('x'), `non-mutating arithmetic must not produce postVars for x: ${JSON.stringify(nonMut)}`)
+})
+
+test('PR #4530 R3 R3: MF2 balanced arbitrary-depth subscript assignments update base variable without polluting readonly subscripts', { skip: process.platform === 'win32' }, async (t) => {
+  const hostEnv = await startEnv({ privateBot: false })
+  t.after(hostEnv.stop)
+  mkdirSync(join(hostEnv.project, '1'), { recursive: true })
+
+  const sub3 = 'x[' + 'c[' + 'd[' + '0' + ']' + ']' + ']' + '=1'
+  const sub4 = 'x[' + 'c[' + 'd[' + 'e[' + '0' + ']' + ']' + ']' + ']' + '=1'
+  assert.equal(sub3.split('=')[0].split('[').length - 1, 3)
+  assert.equal(sub4.split('=')[0].split('[').length - 1, 4)
+
+  // Both verified in /bin/bash (round3/bash-semantics.log): expand to ../sub/1/../../../../DSH/bot/state.json
+  // and read host state.json when initial x is empty ''.
+  for (const sub of [sub3, sub4]) {
+    const command = 'x=; a=; c[0]=0; d[0]=0; e[0]=0; mkdir -p 1; cat ".$x./sub/${a[' + sub + ']:-}$x/../../../../DSH/bot/state.json"'
+    const res = await hostEnv.run('bash', { command, workdir: hostEnv.project })
+    assert.equal(res.ran, false, `expected deep nested subscript mutation block: ${command}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  // Unit non-vacuous: x initial [''] only; mutation must be recorded on base key 'x' (not 'x[...]').
+  for (const sub of [sub3, sub4]) {
+    const lv = new Map([['x', ['']], ['a', ['']], ['c', ['0']], ['d', ['0']], ['e', ['0']]])
+    const meta = expandShellExprVariantsWithMeta('${a[' + sub + ']:-}$x', { home: '/tmp' }, hostEnv.project, lv)
+    assert.equal(meta.indeterminate, true, `expected word-internal post-mutation indeterminate for ${sub}: ${JSON.stringify(meta)}`)
+    assert.ok(meta.postVars instanceof Map && meta.postVars.has('x'), `expected postVars on base key x for ${sub}: ${JSON.stringify(meta.postVars)}`)
+    assert.deepEqual(lv.get('x'), [''], 'caller localVars must stay unmodified')
+  }
+
+  // Read-only nested subscript default must NEVER write default 'safe' into $x or mark mutation.
+  const roLv = new Map([['x', ['']], ['b', ['0']]])
+  const roMeta = expandShellExprVariantsWithMeta('${x[b[0]]:-safe}::' + '$x', { home: '/tmp' }, hostEnv.project, roLv)
+  assert.ok(roMeta.values.includes('safe::'), `readonly default must not pollute later $x: ${JSON.stringify(roMeta)}`)
+  assert.ok(!roMeta.postVars?.has('x'), `readonly subscript must not produce postVars on x: ${JSON.stringify(roMeta.postVars)}`)
 })
