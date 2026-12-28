@@ -120,6 +120,8 @@ export interface AggregateDialErrorOptions {
   authFailure?: AuthFailureInfo
   allConfigBlocked?: boolean
   allRateLimited?: boolean
+  allTerminal?: boolean
+  terminalFailureCode?: string
   lastFailureCode?: string
 }
 
@@ -129,6 +131,8 @@ export class AggregateDialError extends Error {
   readonly authFailure?: AuthFailureInfo
   readonly allConfigBlocked: boolean
   readonly allRateLimited: boolean
+  readonly allTerminal: boolean
+  readonly terminalFailureCode?: string
   readonly lastFailureCode?: string
 
   constructor(
@@ -144,6 +148,8 @@ export class AggregateDialError extends Error {
     this.authFailure = options.authFailure
     this.allConfigBlocked = options.allConfigBlocked === true
     this.allRateLimited = options.allRateLimited === true
+    this.allTerminal = options.allTerminal === true
+    this.terminalFailureCode = options.terminalFailureCode
     this.lastFailureCode = options.lastFailureCode
   }
 }
@@ -335,16 +341,51 @@ function buildDialQueue(
   return { queue: reordered, fastPathChannelId: hint.id }
 }
 
+const TERMINAL_PRIORITY: Readonly<Record<string, number>> = {
+  PEER_IDENTITY_MISMATCH: 4,
+  DEVICE_REVOKED: 3,
+  NOT_PAIRED: 2,
+  PAIRING_REJECTED: 1,
+}
+
+function pickHigherSeverityTerminal(
+  current: { code: string; message: string } | undefined,
+  next: { code: string; message: string },
+): { code: string; message: string } {
+  if (current === undefined) return next
+  return (TERMINAL_PRIORITY[next.code] ?? 0) > (TERMINAL_PRIORITY[current.code] ?? 0) ? next : current
+}
+
 function buildAggregateFailure(
   attempts: ChannelAttemptRecord[],
   summary: {
     authFailure?: AuthFailureInfo
     allConfigBlocked: boolean
     allRateLimited: boolean
+    allTerminal: boolean
+    terminalFailure?: { code: string; message: string }
+    allAttemptedTerminal: boolean
     lastFailureCode?: string
   },
 ): AggregateDialError {
-  const { authFailure, allConfigBlocked, allRateLimited, lastFailureCode } = summary
+  const {
+    authFailure,
+    allConfigBlocked,
+    allRateLimited,
+    allTerminal,
+    terminalFailure,
+    allAttemptedTerminal,
+    lastFailureCode,
+  } = summary
+  if (allTerminal && terminalFailure !== undefined) {
+    return new AggregateDialError(terminalFailure.code, terminalFailure.message, attempts, {
+      allConfigBlocked: false,
+      allRateLimited: false,
+      allTerminal: true,
+      terminalFailureCode: terminalFailure.code,
+      lastFailureCode: terminalFailure.code,
+    })
+  }
   if (authFailure !== undefined) {
     const message = relayErrorMessage(
       authFailure.code,
@@ -354,6 +395,8 @@ function buildAggregateFailure(
       authFailure,
       allConfigBlocked,
       allRateLimited,
+      allTerminal: false,
+      ...(terminalFailure !== undefined ? { terminalFailureCode: terminalFailure.code } : {}),
       lastFailureCode: authFailure.code,
     })
   }
@@ -365,6 +408,7 @@ function buildAggregateFailure(
     return new AggregateDialError(code, message, attempts, {
       allConfigBlocked: true,
       allRateLimited: false,
+      allTerminal: false,
       lastFailureCode: code,
     })
   }
@@ -375,7 +419,17 @@ function buildAggregateFailure(
     return new AggregateDialError(code, relayErrorMessage(code), attempts, {
       allConfigBlocked: false,
       allRateLimited: true,
+      allTerminal: false,
       lastFailureCode: code,
+    })
+  }
+  if (allAttemptedTerminal && terminalFailure !== undefined) {
+    return new AggregateDialError(terminalFailure.code, terminalFailure.message, attempts, {
+      allConfigBlocked: false,
+      allRateLimited: false,
+      allTerminal: false,
+      terminalFailureCode: terminalFailure.code,
+      lastFailureCode: terminalFailure.code,
     })
   }
   const detail = lastFailureCode ?? attempts.at(-1)?.code
@@ -385,6 +439,8 @@ function buildAggregateFailure(
   return new AggregateDialError('ALL_CHANNELS_FAILED', message, attempts, {
     allConfigBlocked: false,
     allRateLimited: false,
+    allTerminal: false,
+    ...(terminalFailure !== undefined ? { terminalFailureCode: terminalFailure.code } : {}),
     ...(detail !== undefined ? { lastFailureCode: detail } : {}),
   })
 }
@@ -409,7 +465,13 @@ function hasEligibleLaterChannel(
 /**
  * Dials channels strictly sequentially in priority order, applying platform/network
  * pre-filtering, per-channel and total deadline budgets, leak-free transport cleanup,
- * single in-budget `ACCOUNT_AUTH_EXPIRED` token refresh retries, and 5-class error handling.
+ * single in-budget `ACCOUNT_AUTH_EXPIRED` token refresh retries, and fallback-safe error handling.
+ *
+ * Unauthenticated pre-Noise rejections (`NOT_PAIRED`, `DEVICE_REVOKED`, `PAIRING_REJECTED`)
+ * and single-channel `PEER_IDENTITY_MISMATCH` never abort remaining fallback channels because
+ * every candidate channel independently enforces identical Noise_IK static-key pinning against
+ * `ctx.hostKey`. They escalate to `allTerminal: true` only if all enabled channels fail with
+ * terminal mismatch/revocation.
  */
 export async function dialWithFallback(
   orderedChannels: readonly ChannelEndpointDescriptor[],
@@ -436,10 +498,13 @@ export async function dialWithFallback(
   }
 
   let authFailure: AuthFailureInfo | undefined
+  let terminalFailure: { code: string; message: string } | undefined
+  let terminalFailedCount = 0
   let configBlockedCount = 0
   let rateLimitedFailedCount = 0
   let nonRateLimitedFailedCount = 0
   let networkOfflineSkippedCount = 0
+  let scopeSkippedCount = 0
   let deadlineExceeded = false
   let lastFailureCode: string | undefined
 
@@ -489,6 +554,7 @@ export async function dialWithFallback(
       })
       if (CONFIG_BLOCKED_CODES.has(precheck.reasonCode)) configBlockedCount += 1
       else if (precheck.reasonCode === 'NETWORK_OFFLINE') networkOfflineSkippedCount += 1
+      else if (precheck.reasonCode === 'SKIP_NETWORK_SCOPE') scopeSkippedCount += 1
       continue
     }
 
@@ -635,7 +701,7 @@ export async function dialWithFallback(
         ctx.platform.invalidateRelayAuthInfo?.(ch)
       }
       // Classify rawError before checking timedOut so a timer firing during transport
-      // close() teardown never overwrites TerminalAll (e.g. MITM) or auth failures.
+      // close() teardown never overwrites PEER_IDENTITY_MISMATCH or auth failures.
       // When parent signal is NOT aborted, an internal per-channel AbortError stays per-channel
       // (SkipChannel) rather than aborting the remaining fallback candidates.
       const rawClassification = classifyDialError(rawError, parentAborted)
@@ -653,13 +719,14 @@ export async function dialWithFallback(
         classification = { action: 'SkipChannel', code }
       }
       const durationMs = Math.max(0, now() - attemptStart)
+      const message = effectiveError instanceof Error ? effectiveError.message : String(effectiveError)
       attempts.push({
         channelId: ch.id,
         type: ch.type,
         driver: ch.driver,
         outcome: classification.action === 'TerminalAll' ? 'terminal' : 'failed',
         code: classification.code,
-        message: effectiveError instanceof Error ? effectiveError.message : String(effectiveError),
+        message,
         durationMs,
       })
       emitAttempt({
@@ -671,10 +738,9 @@ export async function dialWithFallback(
         durationMs,
       })
 
-      if (classification.action === 'Aborted' || classification.action === 'TerminalAll') {
+      if (classification.action === 'Aborted') {
         // Wrap in a fresh Error instead of mutating caught instances via Object.assign,
         // because WebIDL DOMException.code (from aborted fetch()) is a getter-only property.
-        const message = effectiveError instanceof Error ? effectiveError.message : String(effectiveError)
         throw Object.assign(
           new Error(message, { cause: effectiveError }),
           { code: classification.code, attempts },
@@ -682,7 +748,14 @@ export async function dialWithFallback(
       }
 
       lastFailureCode = classification.code
-      if (classification.action === 'AuthRequiredChannel') {
+      if (classification.action === 'TerminalAll') {
+        // Do NOT abort remaining fallback channels on an unauthenticated pre-Noise
+        // rejection or single-channel identity mismatch (e.g. colliding RFC1918 LAN host
+        // or compromised higher-priority relay). Every later channel still enforces full
+        // Noise_IK pinning against ctx.hostKey; escalate to allTerminal only if all fail.
+        terminalFailedCount += 1
+        terminalFailure = pickHigherSeverityTerminal(terminalFailure, { code: classification.code, message })
+      } else if (classification.action === 'AuthRequiredChannel') {
         authFailure ??= {
           channelId: ch.id,
           url: isWsLinkDial(ch.dial) ? ch.dial.url : undefined,
@@ -716,19 +789,30 @@ export async function dialWithFallback(
 
   // Only report allConfigBlocked when every enabled channel in queue is deterministically
   // config-blocked. Report allRateLimited whenever every actually dial-eligible channel
-  // failed due to relay capacity/rate-limiting (even if scope/platform pre-filters skipped
-  // unreachable LAN or unsupported channels), while staying false if any channel skipped
-  // for NETWORK_OFFLINE, hit TOTAL_DEADLINE_EXCEEDED, or failed for a non-rate-limit reason.
+  // failed due to relay capacity/rate-limiting. Report allTerminal only when every enabled
+  // channel was attempted (none skipped for scope/offline/auth/deadline) and hit a terminal
+  // mismatch or pairing revocation code.
   const allConfigBlocked = configBlockedCount === queue.length
   const allRateLimited = authFailure === undefined
     && rateLimitedFailedCount > 0
     && nonRateLimitedFailedCount === 0
+    && terminalFailedCount === 0
     && networkOfflineSkippedCount === 0
     && !deadlineExceeded
+  const allAttemptedTerminal = authFailure === undefined
+    && terminalFailedCount > 0
+    && nonRateLimitedFailedCount === 0
+    && rateLimitedFailedCount === 0
+    && networkOfflineSkippedCount === 0
+    && !deadlineExceeded
+  const allTerminal = allAttemptedTerminal && scopeSkippedCount === 0
   throw buildAggregateFailure(attempts, {
     authFailure,
     allConfigBlocked,
     allRateLimited,
+    allTerminal,
+    terminalFailure,
+    allAttemptedTerminal,
     lastFailureCode,
   })
 }

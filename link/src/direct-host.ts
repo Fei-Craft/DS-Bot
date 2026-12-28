@@ -652,6 +652,7 @@ export class DirectHostLink {
       maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES,
       capabilities: hasBinaryRelay ? [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY] : [RELAY_CAPABILITY],
       authMode: 'off',
+      hostDeviceId: this.hub.hostDeviceId,
     } satisfies HelloAckPayload)
   }
 

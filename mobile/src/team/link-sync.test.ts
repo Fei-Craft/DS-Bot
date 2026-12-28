@@ -2987,3 +2987,98 @@ test('useTeamLink blocks automatic reconnect after terminal pairing rejection an
   assert.equal(blockedOpens, 2, 'updated SavedComputer prop for same host must clear configBlocked and reconnect')
   assert.equal(hBlocked.render(hostV2).online, true)
 })
+
+test('useTeamLink records authFailureUrl on post-connect ACCOUNT_AUTH_* close and clears relay upgrade cooldown when link-channels sets hostOnline=true', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 200_000 })
+  const fastRelay: ChannelEndpointDescriptor = {
+    id: 'fast-relay',
+    type: 'builtin:custom-relay',
+    label: 'Fast Relay',
+    priority: 10,
+    enabled: true,
+    driver: 'ws-link',
+    scope: 'wan',
+    hostOnline: false,
+    dial: { driver: 'ws-link', url: 'wss://fast-relay.example.com/v1/link' },
+  }
+  const backupRelay: ChannelEndpointDescriptor = {
+    id: 'backup-relay',
+    type: 'builtin:official-relay',
+    label: 'Backup Relay',
+    priority: 50,
+    enabled: true,
+    driver: 'ws-link',
+    scope: 'wan',
+    dial: { driver: 'ws-link', url: 'wss://backup-relay.example.com/v1/link' },
+  }
+  const computer = {
+    server: 'wss://backup-relay.example.com/v1/link',
+    hostDeviceId: 'h1',
+    hostKey: 'k1',
+    name: 'PC',
+    channels: [
+      { ...fastRelay, source: 'host' as const },
+      { ...backupRelay, source: 'host' as const },
+    ],
+  }
+
+  let probeCount = 0
+  const registry = new ClientChannelRegistry()
+  registry.register({
+    driverId: 'ws-link',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: () => { throw new Error('unused') },
+    async probeReachable() {
+      probeCount += 1
+      return { reachable: true, kind: 'relay-server', serverVersion: 'relay/1', authRequired: false }
+    },
+  })
+
+  let opens = 0
+  const h = mountUseTeamLink({
+    platform: 'android',
+    registry,
+    openChannel: attempt => (attempt === 1 ? backupRelay : fastRelay),
+    async onOpen(n) { opens = n },
+    async onMergeChannels(_hostId, incoming) {
+      return {
+        ...computer,
+        channels: (incoming as ChannelEndpointDescriptor[]).map(ch => ({ ...ch, source: 'host' as const })),
+      }
+    },
+    async onStateCall() { return { revision: 1, bots: [] } as TeamState },
+  })
+  t.after(h.cleanup)
+
+  h.render(computer)
+  await flushAsync()
+  assert.equal(opens, 1)
+  assert.equal(h.render(computer).activeChannel?.id, 'backup-relay')
+
+  // 1. Reachable fast-relay is rejected while hostOnline=false (enters 5m cooldown).
+  h.emitNetwork({ known: true, online: true, hasWifi: true, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 1 })
+  t.mock.timers.tick(3_000)
+  await flushAsync()
+  assert.equal(probeCount, 1)
+  assert.equal(opens, 1)
+
+  // 2. Live link-channels push marks fast-relay hostOnline=true -> clears its 5m cooldown immediately!
+  h.emit('link-channels', { version: 2, channels: [{ ...fastRelay, hostOnline: true }, backupRelay] })
+  await flushAsync()
+  h.emitNetwork({ known: true, online: true, hasWifi: true, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 2 })
+  t.mock.timers.tick(3_000)
+  await flushAsync()
+  t.mock.timers.tick(0)
+  await flushAsync()
+  assert.equal(probeCount, 2)
+  assert.equal(opens, 2, 'link-channels transitioning hostOnline=true must clear relay upgrade cooldown')
+  assert.equal(h.render(computer).activeChannel?.id, 'fast-relay')
+
+  // 3. Post-connect ACCOUNT_AUTH_EXPIRED close on fast-relay must capture its ws-link URL in authFailureUrl!
+  h.dropLink(Object.assign(new Error('session expired'), { code: 'ACCOUNT_AUTH_EXPIRED' }))
+  await flushAsync()
+  const afterAuthClose = h.render(computer)
+  assert.equal(afterAuthClose.authError, 'ACCOUNT_AUTH_EXPIRED')
+  assert.equal(afterAuthClose.authFailureUrl, 'wss://fast-relay.example.com/v1/link', 'post-connect auth close must preserve failing relay URL in authFailureUrl')
+})

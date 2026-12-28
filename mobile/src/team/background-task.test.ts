@@ -1095,10 +1095,20 @@ test('keepalive opportunistically upgrades to a verified direct-host channel at 
   assert.equal(probeCount, 1, 'keepalive 180s hysteresis must suppress upgrade probe at 90s')
   assert.equal(openCount, 2)
 
-  // Once 180s have elapsed since the first cutover, the next Wi-Fi event upgrades cleanly.
+  // At 180s, direct-lan is STILL suppressed by its 300s post-cutover failure cooldown (attempt 2 fell back to relay).
   t.mock.timers.tick(90_000)
   for (const listener of [...mocks.networkListeners]) {
     listener({ known: true, online: true, hasWifi: true, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 3 })
+  }
+  t.mock.timers.tick(3_000)
+  await flushAsync()
+  assert.equal(probeCount, 1, 'failed cutover candidate must stay in 300s failure cooldown at 180s')
+  assert.equal(openCount, 2)
+
+  // Once the 300s post-cutover failure cooldown expires, the next Wi-Fi event probes and upgrades cleanly.
+  t.mock.timers.tick(120_000)
+  for (const listener of [...mocks.networkListeners]) {
+    listener({ known: true, online: true, hasWifi: true, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 4 })
   }
   t.mock.timers.tick(3_000)
   await flushAsync()

@@ -646,3 +646,107 @@ test('findUpgradeCandidates returns empty when already on index 0, offline, or d
     [],
   )
 })
+
+test('isProbeApprovedForUpgrade rejects colliding hostDeviceId, hostOnline=false direct-host, relay-typed direct-host banners, and custom kind without hostOnline=true', () => {
+  const directLan = makeChannel('direct-lan', 10, 'lan', 'ws://192.168.1.42:8789/v1/link')
+  const offlineDirect = makeChannel('direct-lan', 10, 'lan', 'ws://192.168.1.42:8789/v1/link', { hostOnline: false })
+  const customRelay = makeChannel('custom-relay', 10, 'lan', 'ws://192.168.1.10:8789/v1/link', { type: 'builtin:custom-relay' })
+  const nonDirectPlugin = makeChannel('tunnel-1', 10, 'wan', 'wss://tunnel.example/v1/link', { capabilities: { directHost: false } })
+
+  // Colliding RFC1918 DS Bot host with different hostDeviceId must be rejected.
+  assert.equal(
+    isProbeApprovedForUpgrade(
+      directLan,
+      { reachable: true, kind: 'direct-host', serverVersion: 'ds-bot-direct/0.1.0', hostDeviceId: 'other-host', authRequired: false },
+      'd-host',
+    ),
+    false,
+  )
+  // Matching hostDeviceId passes.
+  assert.equal(
+    isProbeApprovedForUpgrade(
+      directLan,
+      { reachable: true, kind: 'direct-host', serverVersion: 'ds-bot-direct/0.1.0', hostDeviceId: 'd-host', authRequired: false },
+      'd-host',
+    ),
+    true,
+  )
+  // Explicit hostOnline === false rejects even direct-host probes.
+  assert.equal(
+    isProbeApprovedForUpgrade(offlineDirect, { reachable: true, kind: 'direct-host', serverVersion: 'ds-bot-direct/0.1.0' }, 'd-host'),
+    false,
+  )
+  // Known relay types or capabilities.directHost === false cannot bypass hostOnline === true with a forged direct-host banner.
+  assert.equal(
+    isProbeApprovedForUpgrade(customRelay, { reachable: true, kind: 'direct-host', serverVersion: 'ds-bot-direct/0.1.0' }, 'd-host'),
+    false,
+  )
+  assert.equal(
+    isProbeApprovedForUpgrade(nonDirectPlugin, { reachable: true, kind: 'direct-host', serverVersion: 'ds-bot-direct/0.1.0' }, 'd-host'),
+    false,
+  )
+  // Unrecognized kind: 'custom' requires hostOnline === true.
+  assert.equal(
+    isProbeApprovedForUpgrade(directLan, { reachable: true, kind: 'custom', authRequired: false }, 'd-host'),
+    false,
+  )
+  assert.equal(
+    isProbeApprovedForUpgrade({ ...directLan, hostOnline: true }, { reachable: true, kind: 'custom', authRequired: false }, 'd-host'),
+    true,
+  )
+})
+
+test('recordCutoverOutcome enforces 5-minute cooldown after failed direct-host cutover and onHostChannelOnline clears relay cooldown', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 50_000 })
+  const lan = makeChannel('direct-lan', 10, 'lan', 'ws://192.168.1.42:8789/v1/link')
+  const fastRelay = makeChannel('fast-relay', 20, 'wan', 'wss://fast.example/v1/link', { type: 'builtin:custom-relay', hostOnline: false })
+  const official = makeChannel('official-relay', 50, 'wan', 'wss://relay.example/v1/link', { type: 'builtin:official-relay' })
+  let computer = makeComputer([lan, fastRelay, official])
+  const probed: string[] = []
+  const upgraded: string[] = []
+
+  const coordinator = createChannelUpgradeCoordinator({
+    mode: 'foreground',
+    registry: makeRegistry(async desc => {
+      probed.push(desc.id)
+      if (desc.id === 'direct-lan') {
+        return { reachable: true, kind: 'direct-host', serverVersion: 'ds-bot-direct/0.1.0', hostDeviceId: 'd-host', authRequired: false }
+      }
+      return { reachable: true, kind: 'relay-server', serverVersion: 'relay/1', authRequired: false }
+    }),
+    getPlatform: () => ANDROID_PLATFORM,
+    getComputer: () => computer,
+    getIdentity: () => IDENTITY,
+    getActiveChannel: () => official,
+    canUpgradeNow: () => true,
+    onUpgrade: ch => { upgraded.push(ch.id) },
+  })
+  t.after(() => coordinator.dispose())
+
+  // 1. Spoofed/failed direct-lan cutover falls back to official-relay -> recordCutoverOutcome puts direct-lan in 5m cooldown.
+  coordinator.onNetworkChange(WIFI_ONLINE)
+  t.mock.timers.tick(UPGRADE_DEBOUNCE_MS)
+  await flushAsync()
+  assert.deepEqual(upgraded, ['direct-lan'])
+
+  coordinator.recordCutoverOutcome('official-relay', [
+    { channelId: 'direct-lan', type: 'builtin:direct-lan', driver: 'ws-link', outcome: 'failed', code: 'PEER_IDENTITY_MISMATCH', durationMs: 25 },
+    { channelId: 'official-relay', type: 'builtin:official-relay', driver: 'ws-link', outcome: 'connected', durationMs: 40 },
+  ])
+
+  // Even past 60s hysteresis, direct-lan stays in 300s failure cooldown (probing fast-relay instead, which is rejected for hostOnline=false).
+  t.mock.timers.tick(FOREGROUND_UPGRADE_HYSTERESIS_MS + 1_000)
+  coordinator.onNetworkChange({ ...WIFI_ONLINE, generation: 2 })
+  t.mock.timers.tick(UPGRADE_DEBOUNCE_MS)
+  await flushAsync()
+  assert.deepEqual(probed, ['direct-lan', 'fast-relay'], 'failed direct-lan must stay in 5-minute cooldown after hysteresis')
+  assert.deepEqual(upgraded, ['direct-lan'])
+
+  // 2. link-channels pushes hostOnline: true for fast-relay and calls onHostChannelOnline -> clears its 5m cooldown immediately!
+  computer = makeComputer([lan, { ...fastRelay, hostOnline: true }, official])
+  coordinator.onHostChannelOnline('fast-relay')
+  coordinator.onNetworkChange({ ...WIFI_ONLINE, generation: 3 })
+  t.mock.timers.tick(UPGRADE_DEBOUNCE_MS)
+  await flushAsync()
+  assert.deepEqual(upgraded, ['direct-lan', 'fast-relay'], 'onHostChannelOnline must clear cooldown so reachable relay upgrades immediately')
+})

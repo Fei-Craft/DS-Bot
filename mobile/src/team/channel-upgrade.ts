@@ -6,6 +6,7 @@
 import {
   prefilterChannel,
   resolveOrderedChannels,
+  type ChannelAttemptRecord,
   type ChannelEndpointDescriptor,
   type ClientChannelRegistry,
   type ClientPlatformHooks,
@@ -22,6 +23,11 @@ export const KEEPALIVE_UPGRADE_HYSTERESIS_MS = 180_000
 export const UPGRADE_PROBE_FAILURE_COOLDOWN_MS = 300_000
 export const UPGRADE_PROBE_TIMEOUT_MS = 2_500
 
+const RELAY_CHANNEL_TYPES = new Set([
+  'builtin:official-relay',
+  'builtin:custom-relay',
+])
+
 export interface FindUpgradeCandidatesInput {
   computer: SavedComputer
   activeChannel: ChannelEndpointDescriptor | null
@@ -35,20 +41,32 @@ export interface FindUpgradeCandidatesInput {
 
 /**
  * Strict non-invasive probe verification gate for opportunistic channel upgrades:
- * - Rule 1: `probe.reachable === true && probe.kind === 'direct-host'` (verified via
- *   `hello.ack.serverVersion?.startsWith('ds-bot-direct/')`) — NEVER loose `scope !== 'wan'`,
- *   because a self-hosted relay on a LAN/VPN IP returns `kind: 'relay-server'` and cannot
- *   prove the desktop host is online.
- * - Rule 2: `probe.reachable === true && !probe.authRequired && candidate.hostOnline === true`
+ * - Rejects unreachable probes, auth-required probes, colliding `hostDeviceId`s, and any
+ *   channel whose live encrypted `link-channels` snapshot explicitly reports `hostOnline === false`.
+ * - Rule 1 (direct-host allowlist): `probe.reachable === true && !probe.authRequired && probe.kind === 'direct-host'`
+ *   ONLY for non-relay direct channels (never `builtin:official-relay` / `builtin:custom-relay`
+ *   or `capabilities.directHost === false`, and never treating `probe.kind === 'custom'` as direct).
+ * - Rule 2 (relay / custom): `probe.reachable === true && !probe.authRequired && candidate.hostOnline === true`
  *   (cross-checked against live encrypted `link-channels` host status).
  */
 export function isProbeApprovedForUpgrade(
   candidate: ChannelEndpointDescriptor,
   probe: ProbeReachableResult,
+  expectedHostDeviceId?: string,
 ): boolean {
   if (probe.reachable !== true) return false
   if (probe.authRequired === true) return false
-  if (probe.kind === 'direct-host') return true
+  if (expectedHostDeviceId !== undefined
+    && probe.hostDeviceId !== undefined
+    && probe.hostDeviceId !== expectedHostDeviceId) {
+    return false
+  }
+  if (candidate.hostOnline === false) return false
+  if (probe.kind === 'direct-host') {
+    const isKnownRelay = RELAY_CHANNEL_TYPES.has(candidate.type) || candidate.capabilities?.directHost === false
+    if (!isKnownRelay) return true
+    return candidate.hostOnline === true
+  }
   return candidate.hostOnline === true
 }
 
@@ -116,6 +134,17 @@ export interface ChannelUpgradeCoordinatorOptions {
 
 export interface ChannelUpgradeCoordinator {
   onNetworkChange(snapshot: NetworkSnapshot): void
+  /**
+   * Feeds the post-cutover dial result back into the coordinator so a promoted candidate
+   * that fails Noise_IK / handshake / connect (e.g. a colliding or rogue LAN responder)
+   * enters the 5-minute cooldown instead of thrashing the healthy lower-priority link.
+   */
+  recordCutoverOutcome(connectedChannelId: string | null, attempts?: readonly ChannelAttemptRecord[]): void
+  /**
+   * Clears failure cooldowns for channels whose encrypted `link-channels` snapshot just
+   * transitioned `hostOnline` to `true`, so reachable relays are not stuck in 5m backoff.
+   */
+  onHostChannelOnline(channelIds: string | Iterable<string>): void
   /** Cancels pending debounce, transfer-hold wait, and in-flight probes while keeping cooldown/hysteresis state. */
   cancelPending(): void
   /** Clears per-channel probe-failure cooldowns (e.g. after explicit user channel edits or reconnectNow). */
@@ -138,6 +167,7 @@ export function createChannelUpgradeCoordinator(
   const subscribeTransferIdle = options.onTransferHoldsIdle ?? onTransferHoldsIdle
 
   const failureCooldowns = new Map<string, number>()
+  let pendingUpgradeChannelId: string | null = null
   let lastUpgradeAt: number | undefined
   let latestNetwork: NetworkSnapshot | undefined
   let debounceTimer: ReturnType<typeof setTimeout> | undefined
@@ -302,7 +332,7 @@ export function createChannelUpgradeCoordinator(
       const freshCandidate = freshCandidates.find(ch => ch.id === candidate.id)
       if (freshCandidate === undefined) continue
 
-      if (!isProbeApprovedForUpgrade(freshCandidate, probe)) {
+      if (!isProbeApprovedForUpgrade(freshCandidate, probe, freshComputer.hostDeviceId)) {
         failureCooldowns.set(candidate.id, now() + failureCooldownMs)
         continue
       }
@@ -315,7 +345,7 @@ export function createChannelUpgradeCoordinator(
       }
 
       lastUpgradeAt = cutoverNow
-      failureCooldowns.delete(freshCandidate.id)
+      pendingUpgradeChannelId = freshCandidate.id
       generation += 1
       try {
         await options.onUpgrade(freshCandidate, probe)
@@ -357,15 +387,43 @@ export function createChannelUpgradeCoordinator(
       ;(debounceTimer as { unref?: () => void }).unref?.()
     },
 
+    recordCutoverOutcome(connectedChannelId: string | null, attempts?: readonly ChannelAttemptRecord[]) {
+      if (disposed || pendingUpgradeChannelId === null) return
+      const targetId = pendingUpgradeChannelId
+      pendingUpgradeChannelId = null
+      if (connectedChannelId === targetId) {
+        failureCooldowns.delete(targetId)
+        return
+      }
+      // Put the promoted candidate into cooldown whenever the cutover did not land on it
+      // (including when the promoted direct-host candidate failed handshake/identity checks
+      // and FallbackDialer fell back to a lower-priority relay).
+      const targetAttempt = attempts?.find(a => a.channelId === targetId)
+      if (targetAttempt === undefined || targetAttempt.outcome !== 'connected') {
+        failureCooldowns.set(targetId, now() + failureCooldownMs)
+      }
+    },
+
+    onHostChannelOnline(channelIds: string | Iterable<string>) {
+      if (disposed) return
+      if (typeof channelIds === 'string') {
+        failureCooldowns.delete(channelIds)
+        return
+      }
+      for (const id of channelIds) failureCooldowns.delete(id)
+    },
+
     cancelPending,
 
     clearCooldowns() {
+      pendingUpgradeChannelId = null
       failureCooldowns.clear()
     },
 
     dispose() {
       if (disposed) return
       disposed = true
+      pendingUpgradeChannelId = null
       cancelPending()
       failureCooldowns.clear()
       latestNetwork = undefined

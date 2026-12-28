@@ -188,6 +188,7 @@ export function createWsLinkDriver(overrides: Partial<WsLinkAuthDeps> = {}): Cli
         deviceId: ctx.identity.deviceId,
         identityKey: ctx.identity.publicKey,
         accessToken: ctx.identity.accessToken,
+        expectedHostDeviceId: ctx.hostDeviceId,
         ...(getAccountToken !== undefined ? { getAccountToken } : {}),
         timeoutMs: ctx.handshakeTimeoutMs,
         signal: ctx.signal,

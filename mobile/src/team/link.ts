@@ -3,6 +3,7 @@ import { AppState, Platform } from 'react-native'
 import {
   AggregateDialError,
   classifyDialError,
+  isWsLinkDial,
   type ChannelAttemptRecord,
   type ChannelEndpointDescriptor,
   type DialProfile,
@@ -104,6 +105,7 @@ export interface TeamLinkHooks {
 }
 
 export function rejected(error: unknown): boolean {
+  if (error instanceof AggregateDialError && !error.allTerminal) return false
   const code = (error as { code?: unknown })?.code
   return code === 'NOT_PAIRED' || code === 'PAIRING_REJECTED' || code === 'DEVICE_REVOKED'
 }
@@ -114,6 +116,7 @@ export function nonRetryableConfigError(error: unknown): boolean {
 }
 
 export function isTerminalDialError(error: unknown): boolean {
+  if (error instanceof AggregateDialError && !error.allTerminal) return false
   return classifyDialError(error, false).action === 'TerminalAll'
 }
 
@@ -679,12 +682,19 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       const typed = snapshot as { version?: unknown; channels?: unknown }
       if (!Array.isArray(typed.channels)) return
       const hostId = computerRef.current.hostDeviceId
+      const prevOnlineById = new Map<string, boolean | undefined>(
+        (computerRef.current.channels ?? []).map(ch => [ch.id, ch.hostOnline]),
+      )
       const version = typeof typed.version === 'number' ? typed.version : undefined
       void mergeAndSaveHostChannels(hostId, typed.channels, version)
         .then(updated => {
           if (!stopped && updated !== undefined && computerRef.current.hostDeviceId === hostId) {
             computerRef.current = updated
             setCurrentComputer(updated)
+            const newlyOnline = (updated.channels ?? [])
+              .filter(ch => ch.hostOnline === true && prevOnlineById.get(ch.id) !== true)
+              .map(ch => ch.id)
+            if (newlyOnline.length > 0) upgradeCoordinator.onHostChannelOnline(newlyOnline)
           }
         })
         .catch(() => {})
@@ -721,6 +731,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         if (opened.attempts.length > 0) {
           recordAttemptsAndCooldowns(dialHostId, opened.attempts, cooldownsRef.current)
         }
+        upgradeCoordinator.recordCutoverOutcome(opened.channel?.id ?? null, opened.attempts)
         if (dialAbort === controller) dialAbort = undefined
         if (superseded() || (appStatus === 'background' && hooksRef.current?.keepAliveInBackground?.() !== true)) {
           if (!superseded() && upgradingCutover) {
@@ -804,6 +815,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             upgradingCutover = false
             setUpgrading(false)
           }
+          const closingChannel = activeChannelRef.current
+          const closingWsUrl = closingChannel !== null && isWsLinkDial(closingChannel.dial)
+            ? closingChannel.dial.url
+            : null
           const reason = client!.closeReason
           const reasonAuth = isAccountAuthError(reason)
           const reasonCapacity = isCapacityError(reason)
@@ -820,6 +835,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           if (reasonRejected) {
             setError(errorText(reason))
             setAuthError(null)
+            setAuthFailureUrl(null)
             pairingRejected = true
             pendingReconnect = false
             reconnectAfterConnect = false
@@ -831,6 +847,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           if (reasonTerminal || reasonConfigBlocked) {
             setError(errorText(reason))
             setAuthError(null)
+            setAuthFailureUrl(null)
             configBlocked = true
             pendingReconnect = false
             reconnectAfterConnect = false
@@ -841,7 +858,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           if (reasonAuth || reasonCapacity) {
             setError(errorText(reason))
             const code = (reason as { code?: unknown } | undefined)?.code
-            if (reasonAuth && typeof code === 'string') setAuthError(code)
+            if (reasonAuth && typeof code === 'string') {
+              setAuthError(code)
+              if (closingWsUrl !== null) setAuthFailureUrl(closingWsUrl)
+            }
           }
           hooksRef.current?.onDisconnected?.()
           clearTimeout(timer)
@@ -996,9 +1016,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         })
       } catch (failure) {
         const failedAttempts = (failure as { attempts?: unknown })?.attempts
-        if (Array.isArray(failedAttempts) && failedAttempts.length > 0) {
-          recordAttemptsAndCooldowns(dialHostId, failedAttempts as ChannelAttemptRecord[], cooldownsRef.current)
+        const typedAttempts = Array.isArray(failedAttempts) ? (failedAttempts as ChannelAttemptRecord[]) : undefined
+        if (typedAttempts !== undefined && typedAttempts.length > 0) {
+          recordAttemptsAndCooldowns(dialHostId, typedAttempts, cooldownsRef.current)
         }
+        upgradeCoordinator.recordCutoverOutcome(null, typedAttempts)
         if (superseded()) {
           if (client !== undefined && clientRef.current !== client) void client.close()
           return
@@ -1469,7 +1491,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
 
 export function errorText(error: unknown): string {
   const code = (error as { code?: unknown })?.code
-  if (rejected(error)) return t('The computer did not accept this phone. Show a new QR code on the computer and scan it again.')
+  if (code === 'NOT_PAIRED' || code === 'PAIRING_REJECTED' || code === 'DEVICE_REVOKED') {
+    return t('The computer did not accept this phone. Show a new QR code on the computer and scan it again.')
+  }
   if (code === 'PEER_IDENTITY_MISMATCH') return t('The computer identity key did not match. Connection blocked for your security. Verify the computer and pair again if it was reinstalled.')
   if (code === 'ACCOUNT_AUTH_REQUIRED') return t('Sign in with your DS Bot account to use this Relay Server.')
   if (code === 'ACCOUNT_AUTH_EXPIRED') return t('Your DS Bot session expired. Sign in again.')

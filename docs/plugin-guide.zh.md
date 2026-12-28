@@ -610,7 +610,7 @@ export function apply(ctx) {
 - **插件治理与同进程边界（`tiers.js` / `consent.js` / `kill-list.js`）**：所有第三方通道插件均须通过执行等级、SHA-256 同意指纹与离线优先 Kill-list 校验。`trusted-worker` 插件运行在桌面 Node 宿主同进程内，JS 闭包无法对抗*恶意*同进程代码，真正防线在于分级治理、指纹审批、Kill-list 熔断与人工安装授权；`HostLinkHubAcceptor`（不暴露私钥与 `DeviceRegistry`）属于最小权限与协议正确性边界；真正的零代码隔离层级为 `kind: 'channel-preset'`（`execution: 'data'`）。
 - **零明文密钥**：所有 `secret: true` 字段仅存放在 DS Bot Secret Vault，绝不落盘 `phone.json`，诊断输出自动脱敏，且绝不经由 `remoteState()` 或 `link-channels` 暴露；删除通道时同步清理对应 Vault 密钥。
 - **按通道独立校验 Cloud JWT 信任（`isRelayTrustedForIssuer`）**：移动端 `ws-link` 驱动对每条通道独立校验 `canSendCloudTokenToRelay(url)` 与 `isRelayTrustedForIssuer(...)`，不在可信列表内的第三方隧道或中继永远不会收到 Cloud Auth 账号令牌。
-- **安全升级与设备隔离**：`link-channels` 仅向手机端开放（拒绝浏览器设备），`DirectHostLink` 恒拒 `Origin` 头；机会主义高优先级自动升级仅在实证 `probe.kind === 'direct-host'`（`ds-bot-direct/`）或 `!probe.authRequired && candidate.hostOnline === true` 时触发，绝不放宽为 `scope !== 'wan'`。
+- **安全升级与设备隔离**：`link-channels` 仅向手机端开放（拒绝浏览器设备），`DirectHostLink` 恒拒 `Origin` 头；机会主义高优先级自动升级仅在非中继直连通道通过 `probe.kind === 'direct-host'`（`ds-bot-direct/`、匹配 `hostDeviceId` 且 `hostOnline !== false`）或 `!probe.authRequired && candidate.hostOnline === true` 时触发（绝不放宽为 `scope !== 'wan'`），切线失败后目标通道进入 5 分钟冷却。
 
 ---
 

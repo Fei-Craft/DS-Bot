@@ -422,6 +422,7 @@ async function handleKeepalive(): Promise<void> {
         liveClient = client
         liveChannel = activeChannel
         if (dialed.attempts.length > 0) recordBgAttempts(computer.hostDeviceId, dialed.attempts, cooldowns)
+        upgradeCoordinator?.recordCutoverOutcome(dialed.channel?.id ?? null, dialed.attempts)
         if (dialed.channel !== null) {
           void recordLastGoodChannel(computer.hostDeviceId, dialed.channel.id).catch(() => {})
         }
@@ -683,16 +684,20 @@ async function handleKeepalive(): Promise<void> {
         }
       } catch (failure) {
         const failedAttempts = (failure as { attempts?: unknown })?.attempts
-        if (Array.isArray(failedAttempts) && failedAttempts.length > 0) {
-          recordBgAttempts(computer.hostDeviceId, failedAttempts as ChannelAttemptRecord[], cooldowns)
+        const typedAttempts = Array.isArray(failedAttempts) ? (failedAttempts as ChannelAttemptRecord[]) : undefined
+        if (typedAttempts !== undefined && typedAttempts.length > 0) {
+          recordBgAttempts(computer.hostDeviceId, typedAttempts, cooldowns)
         }
+        upgradeCoordinator?.recordCutoverOutcome(null, typedAttempts)
         const classification = classifyDialError(failure, signal.aborted)
+        const isHardTerminal = classification.action === 'TerminalAll'
+          && (!(failure instanceof AggregateDialError) || failure.allTerminal)
         const allConfigBlocked = failure instanceof AggregateDialError
           ? failure.allConfigBlocked
           : (failure as { code?: unknown })?.code === 'ANDROID_RELAY_TLS_REQUIRED'
-        if (classification.action === 'Aborted' || classification.action === 'TerminalAll' || allConfigBlocked) {
+        if (classification.action === 'Aborted' || isHardTerminal || allConfigBlocked) {
           if (!signal.aborted) {
-            if (classification.action === 'TerminalAll') {
+            if (isHardTerminal) {
               await updateBackgroundStatusText(terminalBackgroundStatusText(classification.code)).catch(() => {})
             } else if (allConfigBlocked) {
               const code = (failure as { code?: unknown })?.code

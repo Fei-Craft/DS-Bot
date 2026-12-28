@@ -45,6 +45,8 @@ export interface ChannelEndpointDescriptor {
     binary?: boolean
     /** Hint only; clients still independently check relay trust before sending Cloud JWT. */
     cloudAuth?: boolean
+    /** Authoritatively set by host for end-to-end non-relay direct channels. */
+    directHost?: boolean
   }
   /** Live desktop online state carried on link-channels snapshots to gate safe upgrades. */
   hostOnline?: boolean
@@ -65,6 +67,8 @@ export interface ProbeReachableResult {
   kind: 'direct-host' | 'relay-server' | 'custom'
   rttMs?: number
   serverVersion?: string
+  /** Optional host device ID reported by DirectHostLink in hello.ack for collision rejection. */
+  hostDeviceId?: string
   authRequired?: boolean
   code?: string
 }
@@ -306,6 +310,10 @@ export function sanitizeChannelDescriptor(
     if (rawCaps.cloudAuth !== undefined) {
       if (typeof rawCaps.cloudAuth !== 'boolean') return null
       cleanCaps.cloudAuth = rawCaps.cloudAuth
+    }
+    if (rawCaps.directHost !== undefined) {
+      if (typeof rawCaps.directHost !== 'boolean') return null
+      cleanCaps.directHost = rawCaps.directHost
     }
     if (Object.keys(cleanCaps).length > 0) capabilities = cleanCaps
   }

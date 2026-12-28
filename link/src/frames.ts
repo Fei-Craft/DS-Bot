@@ -84,6 +84,8 @@ export interface HelloAckPayload {
   authMode?: 'off' | 'optional' | 'required'
   authIssuer?: string
   accountId?: string
+  /** Optional desktop host device ID emitted by DirectHostLink for collision-safe upgrade probes. */
+  hostDeviceId?: string
 }
 
 export interface ConnectRequestPayload {

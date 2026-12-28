@@ -315,19 +315,20 @@ test('dialWithFallback skips LAN on cellular, skips HANDSHAKE_FAILED and ANDROID
   }
 })
 
-test('dialWithFallback terminates immediately on MITM initiator Noise AEAD failure (PEER_IDENTITY_MISMATCH)', async () => {
+test('dialWithFallback isolates single-channel MITM and pre-Noise NOT_PAIRED to fall back to healthy pinned channels, escalating to allTerminal when all channels fail', async () => {
   const realHost = makeIdentity()
   const mitmHost = makeIdentity()
   const phone = makeIdentity()
-  const dialed: string[] = []
-  const registry = new ClientChannelRegistry()
 
-  registry.register({
+  // 1. Colliding/MITM channel 0 (PEER_IDENTITY_MISMATCH) falls back to healthy channel 1 pinned to realHost.
+  const dialedMitm: string[] = []
+  const mitmFallbackRegistry = new ClientChannelRegistry()
+  mitmFallbackRegistry.register({
     driverId: 'ws-link',
     supportedPlatforms: ['android'],
     validateDescriptor: () => null,
     createTransport: (ch) => {
-      dialed.push(ch.id)
+      dialedMitm.push(ch.id)
       if (ch.id === 'mitm-ch') {
         return makeWorkingLoopbackTransport(realHost, phone, {
           responderKeys: { publicKey: mitmHost.publicKey, privateKey: mitmHost.privateKey },
@@ -336,14 +337,75 @@ test('dialWithFallback terminates immediately on MITM initiator Noise AEAD failu
       return makeWorkingLoopbackTransport(realHost, phone)
     },
   })
+  const fallbackResult = await dialWithFallback(
+    [
+      makeChannel({ id: 'mitm-ch', priority: 10 }),
+      makeChannel({ id: 'fallback-ch', priority: 20 }),
+    ],
+    mitmFallbackRegistry,
+    {
+      hostDeviceId: realHost.deviceId,
+      hostKey: realHost.publicKey,
+      identity: phone,
+      profile: 'foreground',
+      network: WIFI_ONLINE,
+      platform: ANDROID_PLATFORM,
+    },
+  )
+  try {
+    assert.deepEqual(dialedMitm, ['mitm-ch', 'fallback-ch'])
+    assert.equal(fallbackResult.channel.id, 'fallback-ch')
+    assert.equal(fallbackResult.attempts[0]?.code, 'PEER_IDENTITY_MISMATCH')
+    assert.equal(fallbackResult.attempts[1]?.outcome, 'connected')
+  } finally {
+    await fallbackResult.client.close()
+  }
 
+  // 2. Unauthenticated pre-Noise NOT_PAIRED / DEVICE_REVOKED on channel 0 falls back to healthy channel 1.
+  const dialedPreNoise: string[] = []
+  const preNoiseRegistry = new ClientChannelRegistry()
+  preNoiseRegistry.register({
+    driverId: 'ws-link',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: (ch) => {
+      dialedPreNoise.push(ch.id)
+      if (ch.id === 'colliding-lan') {
+        return makeWorkingLoopbackTransport(realHost, phone, {
+          failConnectWith: Object.assign(new Error('not paired on colliding host'), { code: 'NOT_PAIRED' }),
+        })
+      }
+      return makeWorkingLoopbackTransport(realHost, phone)
+    },
+  })
+  const preNoiseResult = await dialWithFallback(
+    [
+      makeChannel({ id: 'colliding-lan', priority: 10, scope: 'lan', dial: { driver: 'ws-link', url: 'ws://192.168.1.50:8789/v1/link' } }),
+      makeChannel({ id: 'official-relay', priority: 20, scope: 'wan', dial: { driver: 'ws-link', url: 'wss://relay.dsbot.app/v1/link' } }),
+    ],
+    preNoiseRegistry,
+    {
+      hostDeviceId: realHost.deviceId,
+      hostKey: realHost.publicKey,
+      identity: phone,
+      profile: 'foreground',
+      network: WIFI_ONLINE,
+      platform: ANDROID_PLATFORM,
+    },
+  )
+  try {
+    assert.deepEqual(dialedPreNoise, ['colliding-lan', 'official-relay'])
+    assert.equal(preNoiseResult.channel.id, 'official-relay')
+    assert.equal(preNoiseResult.attempts[0]?.code, 'NOT_PAIRED')
+  } finally {
+    await preNoiseResult.client.close()
+  }
+
+  // 3. When all enabled channels fail with PEER_IDENTITY_MISMATCH / NOT_PAIRED, escalates with allTerminal: true.
   await assert.rejects(
     dialWithFallback(
-      [
-        makeChannel({ id: 'mitm-ch', priority: 10 }),
-        makeChannel({ id: 'fallback-ch', priority: 20 }),
-      ],
-      registry,
+      [makeChannel({ id: 'mitm-ch', priority: 10 })],
+      mitmFallbackRegistry,
       {
         hostDeviceId: realHost.deviceId,
         hostKey: realHost.publicKey,
@@ -353,9 +415,10 @@ test('dialWithFallback terminates immediately on MITM initiator Noise AEAD failu
         platform: ANDROID_PLATFORM,
       },
     ),
-    (err: unknown) => (err as { code?: unknown })?.code === 'PEER_IDENTITY_MISMATCH',
+    (err: unknown) => err instanceof AggregateDialError
+      && err.code === 'PEER_IDENTITY_MISMATCH'
+      && err.allTerminal === true,
   )
-  assert.deepEqual(dialed, ['mitm-ch'], 'MITM must never downgrade to subsequent channels')
 })
 
 test('dialWithFallback performs 1-shot ACCOUNT_AUTH_EXPIRED refresh retry and falls back if still unauthorized', async () => {
@@ -736,7 +799,7 @@ test('SecureTransport.connect rejects connectionInfo mismatch with PEER_IDENTITY
   assert.equal(waitClosed, true)
 })
 
-test('dialWithFallback preserves TerminalAll when channel timer fires during close() teardown', async () => {
+test('dialWithFallback preserves PEER_IDENTITY_MISMATCH when channel timer fires during close() teardown and probeRelayEndpoint rejects colliding DirectHostLink hostDeviceId', async (t) => {
   const realHost = makeIdentity()
   const mitmHost = makeIdentity()
   const phone = makeIdentity()
@@ -752,26 +815,20 @@ test('dialWithFallback preserves TerminalAll when channel timer fires during clo
       const base = makeWorkingLoopbackTransport(realHost, phone, {
         responderKeys: { publicKey: mitmHost.publicKey, privateKey: mitmHost.privateKey },
       })
-      if (ch.id === 'mitm-slow-close') {
-        return {
-          ...base,
-          async close() {
-            // Delay teardown past the 120ms channel timeout so timedOut becomes true during cleanup.
-            await new Promise(resolve => setTimeout(resolve, 180))
-            await base.close()
-          },
-        }
+      return {
+        ...base,
+        async close() {
+          // Delay teardown past the 120ms channel timeout so timedOut becomes true during cleanup.
+          await new Promise(resolve => setTimeout(resolve, 180))
+          await base.close()
+        },
       }
-      return makeWorkingLoopbackTransport(realHost, phone)
     },
   })
 
   await assert.rejects(
     dialWithFallback(
-      [
-        makeChannel({ id: 'mitm-slow-close', priority: 10, timeoutMs: 120 }),
-        makeChannel({ id: 'backup-ch', priority: 20 }),
-      ],
+      [makeChannel({ id: 'mitm-slow-close', priority: 10, timeoutMs: 120 })],
       registry,
       {
         hostDeviceId: realHost.deviceId,
@@ -782,9 +839,45 @@ test('dialWithFallback preserves TerminalAll when channel timer fires during clo
         platform: ANDROID_PLATFORM,
       },
     ),
-    (err: unknown) => (err as { code?: unknown })?.code === 'PEER_IDENTITY_MISMATCH',
+    (err: unknown) => err instanceof AggregateDialError
+      && err.code === 'PEER_IDENTITY_MISMATCH'
+      && err.allTerminal === true
+      && err.attempts[0]?.code === 'PEER_IDENTITY_MISMATCH',
   )
-  assert.deepEqual(dialed, ['mitm-slow-close'], 'timeout during teardown must never downgrade a MITM TerminalAll')
+  assert.deepEqual(dialed, ['mitm-slow-close'])
+
+  // DirectHostLink emits hostDeviceId in hello.ack; probeRelayEndpoint rejects colliding hosts.
+  const direct = new DirectHostLink({
+    host: '127.0.0.1',
+    port: 0,
+    identity: realHost,
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+  })
+  t.after(() => direct.stop())
+  direct.start()
+  await direct.waitOnline()
+
+  const okProbe = await probeRelayEndpoint(direct.url!, {
+    deviceId: phone.deviceId,
+    identityKey: phone.publicKey,
+    accessToken: phone.accessToken,
+    expectedHostDeviceId: realHost.deviceId,
+  })
+  assert.equal(okProbe.reachable, true)
+  assert.equal(okProbe.kind, 'direct-host')
+  assert.equal(okProbe.hostDeviceId, realHost.deviceId)
+
+  const collidingProbe = await probeRelayEndpoint(direct.url!, {
+    deviceId: phone.deviceId,
+    identityKey: phone.publicKey,
+    accessToken: phone.accessToken,
+    expectedHostDeviceId: mitmHost.deviceId,
+  })
+  assert.equal(collidingProbe.reachable, false)
+  assert.equal(collidingProbe.code, 'PEER_IDENTITY_MISMATCH')
+  assert.equal(collidingProbe.hostDeviceId, realHost.deviceId)
 })
 
 test('dialWithFallback does not set allConfigBlocked when valid LAN channel was skipped by network scope, and dials last eligible cooled-down channel', async () => {

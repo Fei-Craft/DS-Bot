@@ -4243,6 +4243,10 @@ function sanitizeChannelDescriptor(raw, options = {}) {
       if (typeof rawCaps.cloudAuth !== "boolean") return null;
       cleanCaps.cloudAuth = rawCaps.cloudAuth;
     }
+    if (rawCaps.directHost !== void 0) {
+      if (typeof rawCaps.directHost !== "boolean") return null;
+      cleanCaps.directHost = rawCaps.directHost;
+    }
     if (Object.keys(cleanCaps).length > 0) capabilities = cleanCaps;
   }
   let hostOnline;
@@ -12851,6 +12855,8 @@ var AggregateDialError = class extends Error {
   authFailure;
   allConfigBlocked;
   allRateLimited;
+  allTerminal;
+  terminalFailureCode;
   lastFailureCode;
   constructor(code, message, attempts, options = {}) {
     super(message);
@@ -12860,6 +12866,8 @@ var AggregateDialError = class extends Error {
     this.authFailure = options.authFailure;
     this.allConfigBlocked = options.allConfigBlocked === true;
     this.allRateLimited = options.allRateLimited === true;
+    this.allTerminal = options.allTerminal === true;
+    this.terminalFailureCode = options.terminalFailureCode;
     this.lastFailureCode = options.lastFailureCode;
   }
 };
@@ -12969,8 +12977,35 @@ function buildDialQueue(orderedChannels, registry, ctx, nowMs) {
   const reordered = [hint, ...enabled.slice(0, hintIndex), ...enabled.slice(hintIndex + 1)];
   return { queue: reordered, fastPathChannelId: hint.id };
 }
+var TERMINAL_PRIORITY = {
+  PEER_IDENTITY_MISMATCH: 4,
+  DEVICE_REVOKED: 3,
+  NOT_PAIRED: 2,
+  PAIRING_REJECTED: 1
+};
+function pickHigherSeverityTerminal(current, next) {
+  if (current === void 0) return next;
+  return (TERMINAL_PRIORITY[next.code] ?? 0) > (TERMINAL_PRIORITY[current.code] ?? 0) ? next : current;
+}
 function buildAggregateFailure(attempts, summary) {
-  const { authFailure, allConfigBlocked, allRateLimited, lastFailureCode } = summary;
+  const {
+    authFailure,
+    allConfigBlocked,
+    allRateLimited,
+    allTerminal,
+    terminalFailure,
+    allAttemptedTerminal,
+    lastFailureCode
+  } = summary;
+  if (allTerminal && terminalFailure !== void 0) {
+    return new AggregateDialError(terminalFailure.code, terminalFailure.message, attempts, {
+      allConfigBlocked: false,
+      allRateLimited: false,
+      allTerminal: true,
+      terminalFailureCode: terminalFailure.code,
+      lastFailureCode: terminalFailure.code
+    });
+  }
   if (authFailure !== void 0) {
     const message2 = relayErrorMessage(
       authFailure.code,
@@ -12980,6 +13015,8 @@ function buildAggregateFailure(attempts, summary) {
       authFailure,
       allConfigBlocked,
       allRateLimited,
+      allTerminal: false,
+      ...terminalFailure !== void 0 ? { terminalFailureCode: terminalFailure.code } : {},
       lastFailureCode: authFailure.code
     });
   }
@@ -12991,6 +13028,7 @@ function buildAggregateFailure(attempts, summary) {
     return new AggregateDialError(code, message2, attempts, {
       allConfigBlocked: true,
       allRateLimited: false,
+      allTerminal: false,
       lastFailureCode: code
     });
   }
@@ -12999,7 +13037,17 @@ function buildAggregateFailure(attempts, summary) {
     return new AggregateDialError(code, relayErrorMessage(code), attempts, {
       allConfigBlocked: false,
       allRateLimited: true,
+      allTerminal: false,
       lastFailureCode: code
+    });
+  }
+  if (allAttemptedTerminal && terminalFailure !== void 0) {
+    return new AggregateDialError(terminalFailure.code, terminalFailure.message, attempts, {
+      allConfigBlocked: false,
+      allRateLimited: false,
+      allTerminal: false,
+      terminalFailureCode: terminalFailure.code,
+      lastFailureCode: terminalFailure.code
     });
   }
   const detail = lastFailureCode ?? attempts.at(-1)?.code;
@@ -13007,6 +13055,8 @@ function buildAggregateFailure(attempts, summary) {
   return new AggregateDialError("ALL_CHANNELS_FAILED", message, attempts, {
     allConfigBlocked: false,
     allRateLimited: false,
+    allTerminal: false,
+    ...terminalFailure !== void 0 ? { terminalFailureCode: terminalFailure.code } : {},
     ...detail !== void 0 ? { lastFailureCode: detail } : {}
   });
 }
@@ -13038,10 +13088,13 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
     );
   }
   let authFailure;
+  let terminalFailure;
+  let terminalFailedCount = 0;
   let configBlockedCount = 0;
   let rateLimitedFailedCount = 0;
   let nonRateLimitedFailedCount = 0;
   let networkOfflineSkippedCount = 0;
+  let scopeSkippedCount = 0;
   let deadlineExceeded = false;
   let lastFailureCode;
   for (let i = 0; i < queue.length; i += 1) {
@@ -13087,6 +13140,7 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
       });
       if (CONFIG_BLOCKED_CODES.has(precheck.reasonCode)) configBlockedCount += 1;
       else if (precheck.reasonCode === "NETWORK_OFFLINE") networkOfflineSkippedCount += 1;
+      else if (precheck.reasonCode === "SKIP_NETWORK_SCOPE") scopeSkippedCount += 1;
       continue;
     }
     const cooldownUntil = ctx.cooldowns?.get(ch.id) ?? 0;
@@ -13241,13 +13295,14 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
         classification = { action: "SkipChannel", code };
       }
       const durationMs = Math.max(0, now() - attemptStart);
+      const message = effectiveError instanceof Error ? effectiveError.message : String(effectiveError);
       attempts.push({
         channelId: ch.id,
         type: ch.type,
         driver: ch.driver,
         outcome: classification.action === "TerminalAll" ? "terminal" : "failed",
         code: classification.code,
-        message: effectiveError instanceof Error ? effectiveError.message : String(effectiveError),
+        message,
         durationMs
       });
       emitAttempt({
@@ -13258,15 +13313,17 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
         code: classification.code,
         durationMs
       });
-      if (classification.action === "Aborted" || classification.action === "TerminalAll") {
-        const message = effectiveError instanceof Error ? effectiveError.message : String(effectiveError);
+      if (classification.action === "Aborted") {
         throw Object.assign(
           new Error(message, { cause: effectiveError }),
           { code: classification.code, attempts }
         );
       }
       lastFailureCode = classification.code;
-      if (classification.action === "AuthRequiredChannel") {
+      if (classification.action === "TerminalAll") {
+        terminalFailedCount += 1;
+        terminalFailure = pickHigherSeverityTerminal(terminalFailure, { code: classification.code, message });
+      } else if (classification.action === "AuthRequiredChannel") {
         authFailure ??= {
           channelId: ch.id,
           url: isWsLinkDial(ch.dial) ? ch.dial.url : void 0,
@@ -13296,11 +13353,16 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
     }
   }
   const allConfigBlocked = configBlockedCount === queue.length;
-  const allRateLimited = authFailure === void 0 && rateLimitedFailedCount > 0 && nonRateLimitedFailedCount === 0 && networkOfflineSkippedCount === 0 && !deadlineExceeded;
+  const allRateLimited = authFailure === void 0 && rateLimitedFailedCount > 0 && nonRateLimitedFailedCount === 0 && terminalFailedCount === 0 && networkOfflineSkippedCount === 0 && !deadlineExceeded;
+  const allAttemptedTerminal = authFailure === void 0 && terminalFailedCount > 0 && nonRateLimitedFailedCount === 0 && rateLimitedFailedCount === 0 && networkOfflineSkippedCount === 0 && !deadlineExceeded;
+  const allTerminal = allAttemptedTerminal && scopeSkippedCount === 0;
   throw buildAggregateFailure(attempts, {
     authFailure,
     allConfigBlocked,
     allRateLimited,
+    allTerminal,
+    terminalFailure,
+    allAttemptedTerminal,
     lastFailureCode
   });
 }
@@ -17647,12 +17709,25 @@ async function probeRelayEndpoint(url, options) {
             return;
           }
           const serverVersion = typeof payload.serverVersion === "string" && payload.serverVersion.length > 0 ? payload.serverVersion : void 0;
+          const ackHostDeviceId = typeof payload.hostDeviceId === "string" && payload.hostDeviceId.length > 0 ? payload.hostDeviceId : void 0;
           const kind = serverVersion?.startsWith("ds-bot-direct/") ? "direct-host" : "relay-server";
+          if (options.expectedHostDeviceId !== void 0 && ackHostDeviceId !== void 0 && ackHostDeviceId !== options.expectedHostDeviceId) {
+            finish({
+              reachable: false,
+              kind,
+              rttMs: elapsed(),
+              ...serverVersion !== void 0 ? { serverVersion } : {},
+              hostDeviceId: ackHostDeviceId,
+              code: "PEER_IDENTITY_MISMATCH"
+            });
+            return;
+          }
           finish({
             reachable: true,
             kind,
             rttMs: elapsed(),
             ...serverVersion !== void 0 ? { serverVersion } : {},
+            ...ackHostDeviceId !== void 0 ? { hostDeviceId: ackHostDeviceId } : {},
             authRequired: false
           });
           return;
@@ -18344,7 +18419,8 @@ Connection: close\r
       maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
       maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES,
       capabilities: hasBinaryRelay ? [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY] : [RELAY_CAPABILITY],
-      authMode: "off"
+      authMode: "off",
+      hostDeviceId: this.hub.hostDeviceId
     });
   }
   handleFrame(peer, frame) {

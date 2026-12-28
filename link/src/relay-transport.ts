@@ -61,6 +61,7 @@ export interface ProbeRelayEndpointOptions {
   deviceId: string
   identityKey: string
   accessToken: string
+  expectedHostDeviceId?: string
   accountToken?: string
   getAccountToken?: () => string | undefined | Promise<string | undefined>
   capabilities?: string[]
@@ -773,12 +774,29 @@ export async function probeRelayEndpoint(
           const serverVersion = typeof payload.serverVersion === 'string' && payload.serverVersion.length > 0
             ? payload.serverVersion
             : undefined
+          const ackHostDeviceId = typeof payload.hostDeviceId === 'string' && payload.hostDeviceId.length > 0
+            ? payload.hostDeviceId
+            : undefined
           const kind = serverVersion?.startsWith('ds-bot-direct/') ? 'direct-host' : 'relay-server'
+          if (options.expectedHostDeviceId !== undefined
+            && ackHostDeviceId !== undefined
+            && ackHostDeviceId !== options.expectedHostDeviceId) {
+            finish({
+              reachable: false,
+              kind,
+              rttMs: elapsed(),
+              ...(serverVersion !== undefined ? { serverVersion } : {}),
+              hostDeviceId: ackHostDeviceId,
+              code: 'PEER_IDENTITY_MISMATCH',
+            })
+            return
+          }
           finish({
             reachable: true,
             kind,
             rttMs: elapsed(),
             ...(serverVersion !== undefined ? { serverVersion } : {}),
+            ...(ackHostDeviceId !== undefined ? { hostDeviceId: ackHostDeviceId } : {}),
             authRequired: false,
           })
           return
