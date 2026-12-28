@@ -115,6 +115,7 @@ export function teamInUse(from, { host = hostname(), now = Date.now(), isAlive =
       // Being written right now.
       return true
     }
+    if (holder?.released === true) return false
     return holder?.host !== host || isAlive(holder.pid)
   }
   // The heartbeat stopped. On this machine a recorded process identity can still prove the
@@ -125,6 +126,7 @@ export function teamInUse(from, { host = hostname(), now = Date.now(), isAlive =
   } catch {
     return false
   }
+  if (holder?.released === true) return false
   if (holder?.host !== host || typeof holder.pid !== 'number') return false
   const startOf = (pid) => {
     try {
@@ -263,6 +265,7 @@ async function moveSessionDirs(stage, to, sessions, signal, rollback) {
     const targetDir = join(to, 'sessions', group)
     const target = join(targetDir, id)
     const staged = join(stage, 'sessions', group, id)
+    const groupRootCreated = rollback !== undefined ? firstMissingAncestor(targetDir) : undefined
     await mkdir(targetDir, { recursive: true })
     if (rollback !== undefined) {
       let saved
@@ -272,7 +275,7 @@ async function moveSessionDirs(stage, to, sessions, signal, rollback) {
         await rename(target, saved)
         rollback.sessionsBackedUp = true
       }
-      rollback.sessions.push({ target, saved, groupDir: targetDir })
+      rollback.sessions.push({ target, saved, groupDir: targetDir, groupRootCreated })
       await rename(staged, target)
     } else {
       // A copy that stopped can have moved the Session in already.
@@ -931,7 +934,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     await cleanupCreated(rollback.attachmentsCreated)
     let sessionsRestoreFailed = false
     for (let i = rollback.sessions.length - 1; i >= 0; i -= 1) {
-      const { target, saved } = rollback.sessions[i]
+      const { target, saved, groupDir, groupRootCreated } = rollback.sessions[i]
       await rm(target, { recursive: true, force: true }).catch(() => {})
       if (saved !== undefined) {
         try {
@@ -942,6 +945,8 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
           restoreErrors.push(`failed to restore session backup from ${saved}: ${restoreMessage}`)
           console.error(restoreError)
         }
+      } else if (groupRootCreated !== undefined) {
+        await cleanupEmptyAncestors(groupDir, groupRootCreated)
       }
     }
     if (rollback.sessionsBackedUp && !sessionsRestoreFailed) {

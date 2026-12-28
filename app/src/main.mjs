@@ -2243,6 +2243,7 @@ async function runImportFromSettings(offer, workspace) {
       progress: setProgress,
       lang: lang(),
       allowPick: false,
+      replace: true,
       signal,
     })
     importFlow = flow

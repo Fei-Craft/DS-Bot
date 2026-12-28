@@ -369,6 +369,18 @@ function fillBlock(name) {
     if (leadEl) leadEl.dataset.t = keys.lead
     if (doEl) doEl.dataset.t = keys.do
   }
+  if (name === 'importFailed') {
+    const replace = s.card?.replace === true
+    const doEl = el.querySelector('.do')
+    const skipEl = el.querySelector('[data-detail=startWithout]')
+    if (doEl) doEl.dataset.t = replace ? 'card.importFailed.doReplace' : 'card.importFailed.do'
+    if (skipEl) skipEl.dataset.t = replace ? 'btn.keepTeam' : 'btn.startWithout'
+  }
+  if (name === 'newer') {
+    const replace = s.card?.replace === true
+    const skipEl = el.querySelector('[data-detail=startWithout]')
+    if (skipEl) skipEl.dataset.t = replace ? 'btn.keepTeam' : 'btn.startWithout'
+  }
   // A card with variants shows the parts of its own (data-why) only; the others stay empty, so
   // that a screen reader does not read them.
   for (const node of el.querySelectorAll('[data-why]')) {

@@ -2404,4 +2404,61 @@ describe('finding the team', () => {
     assert.ok(summary.backup)
     assert.equal(readFileSync(join(summary.backup, 'state.json'), 'utf8'), '{truncated-corrupt-json')
   })
+
+  test('replace: true rollback removes newly created empty sessions/<group> and sessions/ directories', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-empty-session-dir-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({
+      bots: {
+        dsh1: { id: 'dsh1', name: 'Imported1', sessionId: 's-1' },
+        dsh2: { id: 'dsh2', name: 'Imported2', sessionId: 's-2' },
+      },
+      rooms: {},
+    }))
+    write(join(from, 'sessions', 'new-group', 's-1', 'notes.txt'), 'chat-1')
+    write(join(from, 'sessions', 'new-group', 's-2', 'notes.txt'), 'chat-2')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), '- id: agent-default-model\n  config:\n    model: imported-model\n')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (dst === join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')) throw new Error('simulated patch failure')
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithFailure } = await import('../src/import.mjs?empty-session-group-rollback')
+    await assert.rejects(() => importWithFailure({ from, to, workspace, profile: 'desktop', replace: true }), /simulated patch failure/)
+    assert.equal(existsSync(join(to, 'sessions', 'new-group')), false, 'newly created empty sessions/<group> should be removed on rollback')
+    assert.equal(existsSync(join(to, 'sessions')), false, 'newly created empty sessions/ root should be removed on rollback')
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+
+    // If sessions/ already existed with another group, rollback removes only the newly created group directory.
+    write(join(to, 'sessions', 'existing-group', 'keep-s', 'notes.txt'), 'keep')
+    await assert.rejects(() => importWithFailure({ from, to, workspace, profile: 'desktop', replace: true }), /simulated patch failure/)
+    assert.equal(existsSync(join(to, 'sessions', 'new-group')), false)
+    assert.equal(readFileSync(join(to, 'sessions', 'existing-group', 'keep-s', 'notes.txt'), 'utf8'), 'keep')
+  })
+
+  test('teamInUse returns false for released: true lock markers in both fresh and stale branches', (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-lock-released-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const lockPath = join(root, 'bot', 'state.lock')
+    write(lockPath, JSON.stringify({ host: 'this-host', pid: 4242, pidStart: 'boot-1', released: true }))
+    const mtimeMs = statSync(lockPath).mtimeMs
+    // Fresh lock (within LOCK_STALE_MS) with live PID and even foreign host is free when released: true.
+    assert.equal(teamInUse(root, { host: 'this-host', now: mtimeMs + 1000, isAlive: () => true }), false)
+    assert.equal(teamInUse(root, { host: 'other-host', now: mtimeMs + 1000, isAlive: () => true }), false)
+    // Stale lock (past LOCK_STALE_MS) with matching pidStart and live PID is also free when released: true.
+    assert.equal(
+      teamInUse(root, { host: 'this-host', now: mtimeMs + 120_000, isAlive: () => true, processStart: () => 'boot-1' }),
+      false,
+    )
+  })
 })

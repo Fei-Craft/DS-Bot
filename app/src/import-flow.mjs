@@ -87,6 +87,7 @@ export function etaMinutes(shown, { done, total, elapsedMs }) {
  *   now?: () => number,
  *   lang?: string,
  *   allowPick?: boolean,
+ *   replace?: boolean,
  *   signal: AbortSignal,
  * }} ImportIo
  */
@@ -226,7 +227,7 @@ export class ImportFlow {
         const unreadable = await this.#checked(signal)
         if (typeof unreadable === 'object') return unreadable
         if (unreadable > 0) {
-          const next = await io.ask({ kind: 'newer', n: unreadable })
+          const next = await io.ask({ kind: 'newer', n: unreadable, ...(io.replace ? { replace: true } : {}) })
           return next === 'startWithout' ? { outcome: 'skipped', newer: true } : { outcome: 'gone' }
         }
         const size = copySize(this.#sizes, this.#options)
@@ -252,7 +253,7 @@ export class ImportFlow {
         // A quit or another start: the copy stopped at a safe point and nothing of it stays.
         if (io.signal.aborted) return { outcome: 'gone' }
         const message = error instanceof Error ? error.message : String(error)
-        const next = await io.ask({ kind: 'importFailed', reason: io.reasonOf(error), log: message.split('\n') })
+        const next = await io.ask({ kind: 'importFailed', reason: io.reasonOf(error), log: message.split('\n'), ...(io.replace ? { replace: true } : {}) })
         if (next !== 'retry') return { outcome: next === 'startWithout' ? 'skipped' : 'gone' }
         this.#copyCard = undefined
       }

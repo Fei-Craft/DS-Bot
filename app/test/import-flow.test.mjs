@@ -288,3 +288,24 @@ test('a quit or another start while a card waits ends the import without an answ
   quit.abort()
   assert.deepEqual(await run, { outcome: 'gone' })
 })
+
+test('replace: true marks newer and importFailed cards with replace: true for Settings import', async () => {
+  const newerRun = harness({ check: async () => 2 })
+  const runNewer = new ImportFlow({ ...newerRun.io, replace: true }).run()
+  await tick()
+  newerRun.answer('copy')
+  while (newerRun.cards.length < 2) await tick()
+  assert.deepEqual(newerRun.cards[1], { kind: 'newer', n: 2, replace: true })
+  newerRun.answer('startWithout')
+  assert.deepEqual(await runNewer, { outcome: 'skipped', newer: true })
+
+  const failedRun = harness({ copy: async () => { throw new Error('ENOSPC: no space left') } })
+  failedRun.io.reasonOf = () => 'full'
+  const runFailed = new ImportFlow({ ...failedRun.io, replace: true }).run()
+  await tick()
+  failedRun.answer('copy')
+  while (failedRun.cards.length < 2) await tick()
+  assert.deepEqual(failedRun.cards[1], { kind: 'importFailed', reason: 'full', log: ['ENOSPC: no space left'], replace: true })
+  failedRun.answer('startWithout')
+  assert.deepEqual(await runFailed, { outcome: 'skipped' })
+})
