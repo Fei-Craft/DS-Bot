@@ -575,19 +575,21 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   Object.assign(latest.current, { context, catalog, phase, rows, paged, text, leaving })
   const [inFlight, setInFlight] = useState(0)
   const inFlightRef = useRef(0)
+  const actionsRef = useRef(actions)
+  actionsRef.current = actions
   const saving = phase === 'saving' || inFlight > 0
   const isSaving = useCallback(() => latest.current.phase === 'saving' || inFlightRef.current > 0, [])
   const trackSave = useCallback((promise) => {
     inFlightRef.current += 1
-    if (inFlightRef.current === 1) actions.setSettingsSaving?.(true)
+    if (inFlightRef.current === 1) actionsRef.current?.setSettingsSaving?.(true)
     setInFlight(count => count + 1)
     return Promise.resolve(promise).finally(() => {
       if (!mounted.current) return
       inFlightRef.current = Math.max(0, inFlightRef.current - 1)
-      if (inFlightRef.current === 0 && latest.current.phase !== 'saving') actions.setSettingsSaving?.(false)
+      if (inFlightRef.current === 0 && latest.current.phase !== 'saving') actionsRef.current?.setSettingsSaving?.(false)
       setInFlight(count => Math.max(0, count - 1))
     })
-  }, [actions])
+  }, [])
   // Share saving state with host/store close paths so shortcuts, surface switches, and external
   // callers cannot dismiss Settings mid-save; always clear on unmount so a crashed dialog never sticks.
   useLayoutEffect(() => {
@@ -595,8 +597,8 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   }, [saving, actions])
   useLayoutEffect(() => () => {
     inFlightRef.current = 0
-    actions.setSettingsSaving?.(false)
-  }, [actions])
+    actionsRef.current?.setSettingsSaving?.(false)
+  }, [])
   const closeIfIdle = useCallback(() => {
     if (!isSaving()) onClose()
   }, [isSaving, onClose])
@@ -661,15 +663,19 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     setDone(null)
     show('idle')
   }, [isSaving])
-  const open = useCallback((hit) => { clear(); onOpen(hit) }, [clear, onOpen])
+  const open = useCallback((hit) => {
+    if (isSaving()) return
+    clear()
+    onOpen(hit)
+  }, [clear, isSaving, onOpen])
   // What the words already name shows up while the user is still typing.
   useEffect(() => {
     if (phase !== 'idle' && phase !== 'preview') return undefined
     const wish = text.trim()
-    if (wish === '') { if (phase === 'preview') show('idle'); return undefined }
+    if (wish === '') { if (phase === 'preview' && !isSaving()) show('idle'); return undefined }
     const timer = setTimeout(() => {
       // The request went out before the pause ended: its answer decides what shows.
-      if (latest.current.phase !== 'idle' && latest.current.phase !== 'preview') return
+      if ((latest.current.phase !== 'idle' && latest.current.phase !== 'preview') || isSaving()) return
       const hits = previewRows(wish, latest.current.context, latest.current.catalog, latest.current.paged ? PAGE_ROWS : undefined)
       show(hits.length > 0 ? 'preview' : 'idle', hits)
     }, PREVIEW_DELAY)
@@ -701,7 +707,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     show('plan', previewRows(wish, fallbackContext, fallbackCatalog), message)
   const ask = async () => {
     const wish = text.trim()
-    if (wish === '' || phase === 'thinking' || phase === 'saving') return
+    if (wish === '' || phase === 'thinking' || isSaving()) return
     if (asked.current.settling && asked.current.text === wish && !asked.current.abort?.signal.aborted) return
     asked.current.abort?.abort()
     const abort = new AbortController()
@@ -729,7 +735,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     } finally {
       if (asked.current.abort === abort) asked.current.settling = false
     }
-    if (abort.signal.aborted || latest.current.leaving || latest.current.text.trim() !== wish) return
+    if (abort.signal.aborted || latest.current.leaving || isSaving() || latest.current.text.trim() !== wish) return
     const activeContext = settledDevice
       ? { ...latest.current.context, device: settledDevice }
       : latest.current.context
@@ -750,12 +756,12 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     try {
       plan = await actions.planSettings({ text: wish, settings: intentSpecs(activeCatalog), models: activeCatalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal)
     } catch (error) {
-      if (abort.signal.aborted || latest.current.leaving) return
+      if (abort.signal.aborted || latest.current.leaving || isSaving()) return
       const errorContext = { ...latest.current.context, device: readDevice() }
       fallBack(wish, hostText(error?.message ?? String(error)), errorContext, intentCatalog(errorContext))
       return
     }
-    if (abort.signal.aborted || latest.current.leaving) return
+    if (abort.signal.aborted || latest.current.leaving || isSaving()) return
     const resolvedContext = { ...latest.current.context, device: readDevice() }
     const resolvedCatalog = intentCatalog(resolvedContext)
     let next = planRows(plan.items ?? [], resolvedCatalog)
@@ -777,7 +783,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     after({ failed, undo: before.filter(({ control }) => kept.has(control.id)) })
   }
   const apply = () => {
-    if (proposals.length === 0 || readOnly || phase !== 'plan') return
+    if (proposals.length === 0 || readOnly || phase !== 'plan' || isSaving()) return
     setPhase('saving')
     void commit(proposals, ({ failed, undo: saved }) => {
       // A second try after a refusal is still the same round: Undo takes all of it back.
@@ -799,7 +805,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   }
   const undo = () => {
     const changes = done?.undo ?? []
-    if ((phase !== 'done' && phase !== 'plan') || changes.length === 0) return
+    if ((phase !== 'done' && phase !== 'plan') || changes.length === 0 || isSaving()) return
     setPhase('saving')
     void commit(changes, ({ failed }) => {
       if (failed.length > 0) {
@@ -817,7 +823,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     })
   }
   const setValue = (row, control, value) => {
-    if (readOnly || value === control.value && !('proposed' in row)) return
+    if (readOnly || isSaving() || (value === control.value && !('proposed' in row))) return
     if ('proposed' in row) { setRows(list => list.map(item => (item.id === row.id ? { ...item, proposed: value } : item))); return }
     const implied = impliedChange({ control, value }, catalog)
     void commit(implied ? [{ control, value }, implied] : [{ control, value }], () => {})
@@ -844,6 +850,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     void ask()
   }
   const type = (value) => {
+    if (isSaving()) return
     asked.current.abort?.abort()
     asked.current.settling = false
     if (latest.current.text === '' && value !== '') setAskEpoch(count => count + 1)
@@ -853,12 +860,12 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     if (phase === 'plan') { setDone(null); show('preview', rows.map(({ id, hit }) => ({ id, hit }))) }
   }
   // What was just changed stands where the input was; this brings it back.
-  latest.current.leaveDone = () => { if (phase === 'done' && !paged) flushSync(() => { setDone(null); show('idle') }) }
+  latest.current.leaveDone = () => { if (phase === 'done' && !paged && !isSaving()) flushSync(() => { setDone(null); show('idle') }) }
   // Typing with nothing to type in goes to the input: over a finished round, after a click
   // on a switch, on any settings page. The key just pressed is its first letter.
   latest.current.catchLetter = (event) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || (event.key?.length !== 1 && event.key !== 'Process') || event.key === ' ') return
-    if (phase === 'thinking' || phase === 'saving' || isShortcutRecording() || !settingsOwnsKeyboard(dialog.current)) return
+    if (phase === 'thinking' || isSaving() || isShortcutRecording() || !settingsOwnsKeyboard(dialog.current)) return
     if (event.target?.nodeType !== 1 || (event.target !== document.body && !dialog.current?.contains(event.target))) return
     if (event.target.closest('input,textarea,select,[contenteditable],[role=listbox],[role=menu],[aria-haspopup][aria-expanded=true],.bt-tour-layer')) return
     if (dialog.current.querySelector('.bt-tour-layer')) return
@@ -914,7 +921,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     const { key, kind, hit, row } = block
     if (kind === 'control') {
       const control = catalog.controls.get(row.id)
-      return h(ControlRow, { row, control, catalog, roster, actions, failure: failures[row.id], disabled: readOnly || phase === 'saving' || phase === 'thinking', order: row.id, set: value => setValue(row, control, value) })
+      return h(ControlRow, { row, control, catalog, roster, actions, failure: failures[row.id], disabled: readOnly || saving || phase === 'thinking', order: row.id, set: value => setValue(row, control, value) })
     }
     if (kind === 'settings') return h(LiveSettings, { hits: block.hits, env })
     if (kind === 'thing') return h(LiveThing, { hit, env })
@@ -932,14 +939,14 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   // Some of a plan was refused: what was saved can still go back.
   const undoable = phase === 'plan' && done?.undo?.length > 0
   const round = (key, label, icon, rest) => h('button', { key, type: 'button', className: 'bt-round bt-intent-go', 'aria-label': label, title: label, ...rest }, h(icon))
-  const send = () => h('button', { key: 'go', type: 'submit', className: 'bt-round bt-intent-go', 'data-kind': 'send', 'aria-label': t('Send') }, h(ArrowUpIcon))
+  const send = () => h('button', { key: 'go', type: 'submit', className: 'bt-round bt-intent-go', 'data-kind': 'send', 'aria-label': t('Send'), disabled: saving }, h(ArrowUpIcon))
 
   const askBar = h('form', { ref: barRef, className: 'bt-intent-ask', 'data-tour': 'search', onSubmit: (event) => { event.preventDefault(); submit() } },
     h('span', { className: 'bt-intent-lead' }, paged
       ? (filled ? round('back', t('Back'), ChevronLeftIcon, { disabled: saving, onClick: () => { clear(); toInput() } }) : h(SearchIcon))
       : null),
     h('input', {
-      ref: input, className: 'bt-intent-input', value: text, autoComplete: 'off', spellCheck: false, enterKeyHint: 'go', readOnly: phase === 'saving' || phase === 'thinking',
+      ref: input, className: 'bt-intent-input', value: text, autoComplete: 'off', spellCheck: false, enterKeyHint: 'go', readOnly: saving || phase === 'thinking',
       placeholder: t('What would you like to change?'), 'aria-label': t('What would you like to change?'), 'aria-keyshortcuts': isMac() ? 'Meta+K' : 'Control+K',
       onChange: event => type(event.target.value),
       onKeyDown: (event) => { if (event.key === 'Enter' && (isImeComposing(event) || event.repeat)) event.preventDefault(); else walk(event) },
@@ -947,12 +954,12 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     paged
       ? h(Fragment, null,
           phase === 'done' ? h('span', { className: 'bt-intent-said', role: 'status' }, doneLine)
-            : ready ? (phase === 'plan' || phase === 'saving' || phase === 'thinking' ? null : send())
+            : ready ? (phase === 'plan' || saving || phase === 'thinking' ? null : send())
               : h('kbd', { className: 'bt-intent-kbd', 'aria-hidden': true }, isMac() ? '⌘K' : 'Ctrl K'),
           h('button', { key: 'close', type: 'button', className: 'bt-round bt-intent-go bt-settings-close', 'aria-label': t('Close settings'), title: t('Close settings'), disabled: saving, onClick: closeIfIdle }, h(CloseIcon)))
-      : phase === 'plan' || phase === 'saving' ? round('drop', t('Cancel'), CloseIcon, { disabled: phase === 'saving', onClick: stop })
+      : phase === 'plan' || phase === 'saving' ? round('drop', t('Cancel'), CloseIcon, { disabled: saving, onClick: stop })
         : ready ? send()
-          : round('all', t('All settings'), SlidersIcon, { onClick: () => open(null) }))
+          : round('all', t('All settings'), SlidersIcon, { disabled: saving, onClick: () => open(null) }))
 
   const list = filled || (needsModel && !paged)
   const results = list ? h('div', { key: 'found', ref: found, className: paged ? 'bt-intent-found bt-intent-cover' : 'bt-intent-found', onKeyDown: walk },
@@ -962,7 +969,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
       needsModel && !rows.some(row => row.id === 'add-provider') && catalog.places.has('add-provider') ? blockRow({ key: 'add-provider', kind: 'page', hit: catalog.places.get('add-provider') }, rows.length) : null),
     proposals.length > 0 || undoable ? h('div', { className: 'bt-intent-foot' },
       undoable ? h('span', { className: 'bt-intent-said', role: 'status' }, doneLine) : null,
-      proposals.length === 0 ? null : h('button', { type: 'button', className: 'bt-send bt-intent-apply', disabled: phase === 'saving' || readOnly, onClick: apply },
+      proposals.length === 0 ? null : h('button', { type: 'button', className: 'bt-send bt-intent-apply', disabled: saving || readOnly, onClick: apply },
         proposals.length === 1 ? t('Apply') : t('Apply {count}', { count: proposals.length }))) : null) : null
 
   return h(Dialog, {

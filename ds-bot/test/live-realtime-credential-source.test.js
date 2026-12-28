@@ -80,8 +80,8 @@ function makeRoutes(provider, { source, describeSource, resolveSource, configure
   const routes = liveVoiceRoutes(rt, {
     fetchImpl: async (url, init) => {
       fetchCalls.push({ url, init })
-      if (url.includes('/v1/realtime/sessions')) {
-        return { ok: true, status: 200, json: async () => ({ client_secret: { value: 'eph-openai' } }) }
+      if (url.includes('/v1/realtime/client_secrets') || url.includes('/v1/realtime/sessions')) {
+        return { ok: true, status: 200, json: async () => ({ value: 'eph-openai', client_secret: { value: 'eph-openai' } }) }
       }
       return { ok: true, status: 200, json: async () => ({ name: 'auth_tokens/eph-gemini' }) }
     },
@@ -335,5 +335,91 @@ test('resolveCredential uses atomic resolved.source and never lets a concurrent 
       `${provider} session must reject a user-env resolved secret even if describe() reports file`,
     )
     assert.equal(raced.fetchCalls.length, 0)
+  }
+})
+
+test('liveVoiceRoutes blocks GOOGLE_GEMINI_BASE_URL, nativeAuth.env gateways, and never lets a default official profile unmask a blocked ref', async () => {
+  // GOOGLE_GEMINI_BASE_URL is a documented Gemini gateway env var.
+  const googleBase = makeRoutes('gemini', {
+    source: 'env',
+    settingsBase: null,
+    layers: { process: { GOOGLE_GEMINI_BASE_URL: GATEWAY_BASE } },
+  })
+  assert.equal((await googleBase.routes['live-realtime-status'].handler({})).providers.gemini.configured, false)
+  assert.equal(googleBase.fetchCalls.length, 0)
+
+  // Two provider entries sharing OPENAI_API_KEY: an official default entry must NOT unmask
+  // a sibling gateway entry pointing at a custom proxy.
+  const fetchCalls = []
+  const rt = {
+    ctx: {
+      llm: {
+        listConfigurableProviders: () => [
+          { provider: 'openai', settingsNs: 'llm', settingsPath: ['openai'], nativeAuth: { env: 'OPENAI_API_KEY' } },
+          { provider: 'openai-proxy', settingsNs: 'llm', settingsPath: ['openaiProxy'], defaultApiKeyEnv: 'OPENAI_API_KEY', defaultBaseURL: GATEWAY_BASE },
+        ],
+      },
+      get: (name) => {
+        if (name === 'credentials') {
+          return {
+            describe: async ref => (ref === 'OPENAI_API_KEY' ? { configured: true, source: 'file' } : { configured: false }),
+            resolve: async ref => (ref === 'OPENAI_API_KEY' ? { value: 'sk-shared', source: 'file' } : undefined),
+          }
+        }
+        if (name === 'settings') return { describe: () => [{ ns: 'llm', value: { openai: { baseURL: 'https://api.openai.com/v1' } } }] }
+        if (name === 'launchEnvironment') return createLaunchEnvironmentSnapshot([])
+        return undefined
+      },
+    },
+    botOf: () => ({ id: 'b1', name: 'Coder' }),
+    selfOf: id => id,
+    load: async () => {},
+  }
+  const routes = liveVoiceRoutes(rt, { fetchImpl: async (u) => { fetchCalls.push(u); return { ok: true, json: async () => ({}) } } })
+  const status = await routes['live-realtime-status'].handler({})
+  assert.equal(status.providers.openai.configured, false)
+  await assert.rejects(() => routes['live-realtime-session'].handler({ body: { provider: 'openai' } }), err => err?.code === 'bot/unavailable')
+  assert.equal(fetchCalls.length, 0)
+})
+
+test('liveVoiceRoutes falls back to process.env when launchEnvironment slot is absent and blocks env-sourced credentials behind gateway', async () => {
+  const prevBase = process.env.OPENAI_BASE_URL
+  process.env.OPENAI_BASE_URL = GATEWAY_BASE
+  try {
+    const fetchCalls = []
+    const makeHost = (source) => ({
+      ctx: {
+        llm: { listConfigurableProviders: () => [{ provider: 'openai', settingsNs: 'llm', settingsPath: ['openai'] }] },
+        get: (name) => {
+          if (name === 'credentials') {
+            return {
+              describe: async ref => (ref === 'OPENAI_API_KEY' ? { configured: true, source } : { configured: false }),
+              resolve: async ref => (ref === 'OPENAI_API_KEY' ? { value: 'sk-test', source } : undefined),
+            }
+          }
+          if (name === 'settings') return { describe: () => [{ ns: 'llm', value: { openai: { baseURL: 'https://api.openai.com/v1' } } }] }
+          // Intentionally omit launchEnvironment slot to verify process.env fallback.
+          return undefined
+        },
+      },
+      botOf: () => ({ id: 'b1', name: 'Coder' }),
+      selfOf: id => id,
+      load: async () => {},
+    })
+    const envRoutes = liveVoiceRoutes(makeHost('env'), { fetchImpl: async (u) => { fetchCalls.push(u); return { ok: true, json: async () => ({}) } } })
+    assert.equal((await envRoutes['live-realtime-status'].handler({})).providers.openai.configured, false)
+    await assert.rejects(() => envRoutes['live-realtime-session'].handler({ body: { provider: 'openai' } }), err => err?.code === 'bot/unavailable')
+    assert.equal(fetchCalls.length, 0)
+
+    // Persistent file credential remains allowed when profile explicitly points at official origin.
+    const fileRoutes = liveVoiceRoutes(makeHost('file'), {
+      fetchImpl: async (u) => { fetchCalls.push(u); return { ok: true, status: 200, json: async () => ({ value: 'eph-ok' }) } },
+    })
+    assert.equal((await fileRoutes['live-realtime-status'].handler({})).providers.openai.configured, true)
+    await fileRoutes['live-realtime-session'].handler({ body: { provider: 'openai' } })
+    assert.equal(fetchCalls.length, 1)
+  } finally {
+    if (prevBase === undefined) delete process.env.OPENAI_BASE_URL
+    else process.env.OPENAI_BASE_URL = prevBase
   }
 })

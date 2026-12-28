@@ -21,26 +21,15 @@ const quoted = text => (typeof CSS !== 'undefined' && typeof CSS.escape === 'fun
   ? CSS.escape(text)
   // eslint-disable-next-line no-control-regex
   : text.replace(/[\0-\x1f\x7f"\\]/g, ch => `\\${ch.codePointAt(0).toString(16)} `))
-function settingSelectorMatch(box, settingId) {
+/** The first selector that finds a setting on its page, or undefined while it is not there. */
+export function settingSelector(box, settingId) {
   const raw = String(settingId ?? '')
   if (!box || raw === '') return undefined
   const direct = ['data-setting', 'data-item', 'data-diagnostic-item'].map(name => `[${name}="${quoted(raw)}"]`)
-  const matchedDirect = direct.find((selector) => {
+  const standIn = STAND_INS[raw]
+  return [...direct, ...(standIn ? [standIn] : [])].find((selector) => {
     try { return box.querySelector?.(selector) != null } catch { return false }
   })
-  if (matchedDirect) return { selector: matchedDirect, direct: true }
-  const standIn = STAND_INS[raw]
-  if (standIn) {
-    try {
-      if (box.querySelector?.(standIn) != null) return { selector: standIn, direct: false }
-    } catch { return undefined }
-  }
-  return undefined
-}
-
-/** The first selector that finds a setting on its page, or undefined while it is not there. */
-export function settingSelector(box, settingId) {
-  return settingSelectorMatch(box, settingId)?.selector
 }
 
 // A page whose row never comes (it needs something this computer does not have) is shown whole.
@@ -136,6 +125,7 @@ export function LiveSettings({ hits, env }) {
   const [late, setLate] = useState(false)
   useLayoutEffect(() => {
     setLate(false)
+    if (live.moved) return undefined
     let observer = null
     let giveUpTimer = 0
     let gaveUp = false
@@ -152,39 +142,30 @@ export function LiveSettings({ hits, env }) {
         setLate(true)
       }, GIVE_UP_MS)
     }
-    const disconnect = () => {
-      if (!observer) return
-      observer.disconnect()
-      observer = null
-    }
-    // Conditional settings with STAND_INS can unmount after async provider state settles;
-    // keep observing them so removing a direct row falls back to its stand-in selector.
-    const hasStandIn = ids.some(id => Object.hasOwn(STAND_INS, String(id ?? '')))
     const look = () => {
-      const matches = ids.map(id => settingSelectorMatch(box.current, id))
-      const nextFound = [...new Set(matches.map(match => match?.selector).filter(Boolean))].join(',')
-      const allDirect = ids.length > 0 && matches.every(match => match?.direct === true)
+      const nextFound = [...new Set(ids.map(id => settingSelector(box.current, id)).filter(Boolean))].join(',')
       setFound(nextFound)
       if (nextFound !== '') clearGiveUp()
       else armGiveUp()
-      if (allDirect && !hasStandIn) disconnect()
-      return { nextFound, allDirect }
     }
-    const { allDirect } = look()
-    if (allDirect && !hasStandIn) return undefined
+    look()
     if (typeof MutationObserver === 'function' && box.current) {
       observer = new MutationObserver(look)
       observer.observe(box.current, { childList: true, subtree: true })
     }
-    return () => { disconnect(); clearGiveUp() }
-  }, [idsKey])
+    return () => {
+      observer?.disconnect()
+      clearGiveUp()
+    }
+  }, [idsKey, live.moved])
+  const waiting = !live.moved && found === '' && !late
   const alone = !live.moved && found !== ''
-  return h('div', { className: 'bt-live', 'data-live': scope, 'data-moved': live.moved ? '' : undefined, 'data-wait': !live.moved && found === '' && !late ? '' : undefined, 'aria-busy': found === '' && !late ? true : undefined },
+  return h('div', { className: 'bt-live', 'data-live': scope, 'data-moved': live.moved ? '' : undefined, 'data-wait': waiting ? '' : undefined, 'aria-busy': waiting ? true : undefined },
     alone ? h('style', null, aloneStyle(scope, found)) : null,
     h(Trail, { live, title: first.title }),
     live.error,
     h('div', { ref: box, className: 'bt-live-page', 'data-alone': alone ? '' : undefined }, h(PageBoundary, null, h(LivePage, { live }))),
-    !live.moved && found === '' && !late ? h('div', { className: 'bt-live-wait' }, h('span', { className: 'bt-shimmer' }, hits.map(hit => hit.title).join(' · '))) : null)
+    waiting ? h('div', { className: 'bt-live-wait' }, h('span', { className: 'bt-shimmer' }, hits.map(hit => hit.title).join(' · '))) : null)
 }
 
 /** One app, plugin or IM platform: its own row, with what it opens under it. */

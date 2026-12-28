@@ -14,6 +14,7 @@ import {
 } from './dsh-primitives.js'
 import { SettingsDialog } from './settings-home.js'
 import { ReleaseNotesDialog } from './release-notes-dialog.js'
+import { AnnouncementDialog } from './announcement-dialog.js'
 import { OverlayBoundary } from './overlay-boundary.js'
 import { Switch } from './bot-settings.js'
 import { NotificationsRow } from './notifications.js'
@@ -226,8 +227,14 @@ export function SettingsShell(props) {
   } = props
   const settings = useUi(state => state.settings)
   const releaseNotes = useUi(state => state.releaseNotes)
+  const announcements = useUi(state => state.announcements)
   const roster = useRoster(value => value)
   const updateNotesUrl = useUpdate(value => value?.notesUrl ?? null)
+  const updateChannel = useUpdate(value => (
+    value?.source === 'app' && typeof value?.ownApp?.channel === 'string'
+      ? (value.ownApp.channel === 'alpha' ? 'alpha' : 'stable')
+      : null
+  ))
   const sections = useSections(rows => rows)
   const items = useGeneralItems(rows => rows)
   const steps = useOnboardingSteps(rows => rows)
@@ -254,7 +261,8 @@ export function SettingsShell(props) {
   const installing = update.presentation?.phase === 'installing'
   const [kept, leaving] = useLinger(settings, DIALOG_EXIT_MS)
   const [rnKept, rnLeaving] = useLinger(releaseNotes, DIALOG_EXIT_MS)
-  const showing = Boolean(kept || rnKept)
+  const [anKept, anLeaving] = useLinger(announcements, DIALOG_EXIT_MS)
+  const showing = Boolean(kept || rnKept || anKept)
   useEffect(() => (showing ? actions.holdSettingsLook?.() : undefined), [showing])
   // A layout effect, so the Settings dialog changes hands before the next paint.
   useLayoutEffect(() => holdSeat?.(), [])
@@ -288,7 +296,7 @@ export function SettingsShell(props) {
       reset: `${kept.page}:${kept.id ?? ''}`,
       onDismiss: () => actions.closeSettings?.(), actions,
     }, createPortal(h(SettingsDialog, {
-      page: kept.page, id: kept.id, roster, actions, useUpdate, leaving,
+      key: kept.session, page: kept.page, id: kept.id, roster, actions, useUpdate, leaving,
       dsh: { sections, items, renderSlot, preferences },
     }), document.body)) : null,
     rnKept ? h(OverlayBoundary, {
@@ -301,8 +309,26 @@ export function SettingsShell(props) {
       notesUrl: rnKept.notesUrl ?? updateNotesUrl,
       leaving: rnLeaving,
       readOnly: Boolean(roster.readOnly),
+      prefs: roster.prefs ?? null,
+      updateChannel,
+      platform: 'plugin',
       actions,
       onClose: () => actions.closeReleaseNotes?.(),
+    }), document.body)) : null,
+    anKept ? h(OverlayBoundary, {
+      name: 'announcements', active: !anLeaving, notify: !anLeaving,
+      reset: `${anKept.mode ?? 'manual'}:${anKept.token ?? ''}`,
+      onDismiss: () => actions.closeAnnouncements?.(), actions,
+    }, createPortal(h(AnnouncementDialog, {
+      key: `${anKept.mode ?? 'manual'}:${anKept.token ?? ''}`,
+      mode: 'manual',
+      announcements: Array.isArray(roster.announcements?.active) ? roster.announcements.active : [],
+      enabled: roster.announcements?.enabled !== false,
+      disabledByEnv: roster.announcements?.disabledByEnv ?? null,
+      leaving: anLeaving,
+      onDismiss: id => actions.dismissAnnouncement?.(id),
+      onRefresh: () => actions.refreshAnnouncements?.(true),
+      onClose: () => actions.closeAnnouncements?.(),
     }), document.body)) : null,
     step !== undefined ? renderSlot('settings.onboarding', {
       stepId: step.id, explicit: requested !== undefined, complete: () => complete(step.id),
@@ -725,7 +751,7 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
             modals: ['settings'],
             resolve: ({ modal }) => {
               const snap = ui.getSnapshot()
-              if (snap.releaseNotes) return { status: 'blocked', reason: 'modal' }
+              if (snap.releaseNotes || snap.announcements) return { status: 'blocked', reason: 'modal' }
               if (snap.settings) {
                 if (snap.settingsSaving) return { status: 'blocked', reason: 'modal' }
                 return { status: 'handled', run: () => actions.closeSettings() }

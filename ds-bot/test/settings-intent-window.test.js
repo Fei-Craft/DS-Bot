@@ -21,7 +21,8 @@ const { outputFiles } = await build({
       export { settingsRoute, settingsRoutePage } from './src/client/settings-part.js'
       export { searchHits } from './src/client/settings-palette.js'
       export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'
-      export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } from './src/client/settings-intent-model.js'
+      export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, valueText } from './src/client/settings-intent-model.js'
+      export { acceptValue, cleanSpecs } from './src/shared/settings-intent.js'
       export { LiveSettings, liveBlocks, settingSelector } from './src/client/settings-live.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { drawRimMap } from './src/client/ui/liquid.js'
@@ -70,7 +71,7 @@ const trackedReact = {
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
   id === 'react' ? trackedReact : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, LiveSettings, SettingsDialog, SettingsPages, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingSelector, settingsRoute, settingsRoutePage } = loaded.exports
+const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, LiveSettings, SettingsDialog, SettingsPages, TOUR_SEEN_KEY, acceptValue, cleanSpecs, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingSelector, settingsRoute, settingsRoutePage, valueText } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -522,6 +523,31 @@ test('colors asked for together with a theme or a mode land there, in one save, 
   assert.deepEqual(moved[1], { theme: 'my-first', themes: { [moved[0].theme]: null } })
 })
 
+test('Settings Intent carries accent preset identities through specs and labels', () => {
+  const roster = makeRoster({ prefs: { theme: 'deepseek', accent: 'charcoal' } })
+  const catalog = intentCatalog({ roster, actions: {} })
+  const control = catalog.controls.get('accent')
+  assert.ok(control.presets.includes('charcoal'))
+  assert.equal(valueText(control, 'charcoal'), 'Charcoal')
+  assert.equal(valueText(control, 'graphite'), 'Graphite')
+  assert.equal(valueText(control, '#202225'), '#202225', 'a custom color still shows its hex')
+  assert.deepEqual(planRows([{ id: 'accent', value: 'graphite' }], catalog), [{ id: 'accent', proposed: 'graphite' }])
+  assert.deepEqual(planRows([{ id: 'accent', value: 'not-a-preset' }], catalog), [{ id: 'accent' }])
+  // A team that saved a preset's old color has that preset, so asking for it changes nothing.
+  const old = intentCatalog({ roster: makeRoster({ prefs: { theme: 'deepseek', accent: '#4D6BFE' } }), actions: {} })
+  assert.equal(old.controls.get('accent').value, 'deepseek')
+  assert.deepEqual(planRows([{ id: 'accent', value: 'deepseek' }], old), [{ id: 'accent' }])
+  const spec = intentSpecs(catalog).find(item => item.id === 'accent')
+  assert.deepEqual(spec.presets, control.presets)
+  assert.equal(spec.value, 'charcoal')
+  const contract = cleanSpecs([spec]).get('accent')
+  assert.deepEqual(contract.presets, control.presets)
+  assert.deepEqual(acceptValue(contract, 'graphite'), { value: 'graphite' })
+  assert.deepEqual(acceptValue(contract, '#AABBCC'), { value: '#aabbcc' })
+  assert.equal(acceptValue(contract, 'not-a-preset'), undefined)
+  assert.equal(acceptValue({ kind: 'color' }, 'graphite'), undefined, 'a color without presets only accepts hex')
+})
+
 test('a color asked for with another mode counts even when the mode on screen has it already', () => {
   const catalog = intentCatalog({ roster: makeRoster(), actions: {} })
   const { value } = catalog.controls.get('colors-bg')
@@ -935,7 +961,7 @@ test('unmounting Settings while saving releases the shared settingsSaving lock',
   assert.equal(savingLog.at(-1), false, 'unmounting releases settingsSaving so closeSettings never sticks')
 })
 
-test('LiveSettings resets late across same-page queries after timeout and disconnects MutationObserver on direct resolution', async (t) => {
+test('LiveSettings resets late across same-page queries, recovers when a direct row unmounts, and suspends observer/aria-busy on subpages', async (t) => {
   const RealObserver = globalThis.MutationObserver
   const created = []
   class TrackingObserver extends RealObserver {
@@ -969,13 +995,24 @@ test('LiveSettings resets late across same-page queries after timeout and discon
   const renderLive = hits => act(async () => root.render(React.createElement(LiveSettings, { hits, env })))
   const wait = ms => act(async () => { await new Promise(done => setTimeout(done, ms)) })
 
-  // 1. Direct match on initial render skips attaching a MutationObserver.
+  // 1. Direct match keeps observer active so if a conditional direct row unmounts later,
+  //    LiveSettings clears found, enters data-wait, and recovers after GIVE_UP_MS instead of going blank.
   await renderLive([{ page: 'general', settingId: 'enter-send', title: 'Enter sends message' }])
   assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false)
-  assert.equal(created.length, 0, 'no MutationObserver attached when all requested IDs match directly')
+  assert.equal(created.length, 1, 'keeps observer attached to detect conditional direct-row unmounts')
+  assert.equal(created[0].disconnected, false)
+  const directEnterRow = host.querySelector('[data-setting="enter-send"]')
+  await act(async () => {
+    directEnterRow.remove()
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), true, 'enters data-wait when direct row unmounts')
+  assert.equal(host.querySelector('.bt-live').getAttribute('aria-busy'), 'true')
+  await wait(2_600)
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false, 'recovers from data-wait after GIVE_UP_MS')
+  assert.equal(host.querySelector('.bt-live').getAttribute('aria-busy'), null)
 
-  // 2. STAND_INS match keeps observer active past GIVE_UP_MS for direct upgrade AND stays active
-  //    so if the conditional direct row unmounts later, found falls back to the STAND_INS selector.
+  // 2. STAND_INS match keeps observer active past GIVE_UP_MS for direct upgrade AND falls back on removal.
   created.length = 0
   await renderLive([{ page: 'general', settingId: 'enter-while-running', title: 'Enter while running' }])
   assert.equal(settingSelector(host.querySelector('.bt-live-page'), 'enter-while-running'), '[data-item="composer-enter"]')
@@ -998,7 +1035,39 @@ test('LiveSettings resets late across same-page queries after timeout and discon
   })
   assert.match(host.querySelector('.bt-live > style')?.textContent ?? '', /data-item="composer-enter"/, 'aloneStyle falls back to STAND_INS selector when conditional direct row unmounts')
 
-  // 3. After GIVE_UP_MS (2500 ms), late becomes true without disconnecting observer so late-arriving rows still isolate,
+  // 3. Drilling into a subpage (live.moved === true) disconnects observer and never sets aria-busy.
+  await act(async () => {
+    host.querySelector('[data-setting="team-workspace"] button, .bt-live-page button')?.click?.()
+  })
+  // Render a page with an internal openSettings link (deepseek-services -> web-search) to test live.moved directly.
+  created.length = 0
+  const servicesEnv = {
+    roster: makeRoster(),
+    actions: {
+      openSettings() {}, closeSettings() {},
+      deepseekServices: async () => ({ configured: true, preferences: { tts: 'system' } }),
+      setDeepseekServices: async () => ({}),
+    },
+    dsh: { items: [], sections: ['web-search'], renderSlot: () => null },
+  }
+  await act(async () => root.render(React.createElement(LiveSettings, {
+    hits: [{ page: 'deepseek-services', settingId: 'svc-voice', title: 'Voice' }],
+    env: servicesEnv,
+  })))
+  const observerBeforeMove = created.at(-1)
+  assert.equal(observerBeforeMove.disconnected, false)
+  const webSearchBtn = [...host.querySelectorAll('.bt-live-page button')].find(btn => /Web search|Open/i.test(btn.textContent ?? ''))
+  if (webSearchBtn) {
+    await act(async () => webSearchBtn.click())
+    assert.equal(host.querySelector('.bt-live').hasAttribute('data-moved'), true)
+    assert.equal(host.querySelector('.bt-live').getAttribute('aria-busy'), null, 'subpage never sets aria-busy')
+    assert.equal(observerBeforeMove.disconnected, true, 'observer disconnects while drilled into subpage')
+    await act(async () => host.querySelector('.bt-live-back')?.click())
+    assert.equal(host.querySelector('.bt-live').hasAttribute('data-moved'), false)
+    assert.equal(created.at(-1).disconnected, false, 'observer re-attaches after returning via Back')
+  }
+
+  // 4. After GIVE_UP_MS (2500 ms), late becomes true without disconnecting observer so late-arriving rows still isolate,
   //    and switching to another setting on the same page resets late to false.
   created.length = 0
   await renderLive([{ page: 'general', settingId: 'missing-first', title: 'Missing first' }])
@@ -1014,14 +1083,14 @@ test('LiveSettings resets late across same-page queries after timeout and discon
     await new Promise(done => setTimeout(done, 10))
   })
   assert.equal(host.querySelector('.bt-live-page').hasAttribute('data-alone'), true, 'late-arriving row is isolated after GIVE_UP_MS')
-  assert.equal(created[0].disconnected, true, 'disconnects observer once late-arriving direct row resolves')
 
   await renderLive([{ page: 'general', settingId: 'missing-second', title: 'Missing second' }])
   assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), true, 'late resets to false on same-page query change')
   assert.equal(created.length, 2)
+  assert.equal(created[0].disconnected, true, 'previous observer disconnects on idsKey change')
   assert.equal(created[1].disconnected, false)
 
-  // Resolving via mutation disconnects the observer and clears data-wait.
+  // Resolving via mutation clears data-wait while keeping observer active for unmount recovery.
   await act(async () => {
     const row = window.document.createElement('div')
     row.setAttribute('data-setting', 'missing-second')
@@ -1029,7 +1098,7 @@ test('LiveSettings resets late across same-page queries after timeout and discon
     await new Promise(done => setTimeout(done, 10))
   })
   assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false)
-  assert.equal(created[1].disconnected, true)
+  assert.equal(created[1].disconnected, false)
 })
 
 test('unmounting Settings while async saves or fetches are in flight causes no post-unmount updates', async (t) => {
@@ -1064,20 +1133,20 @@ test('unmounting Settings while async saves or fetches are in flight causes no p
       setPrefs: () => new Promise((done) => { prefResolvers.push(done) }),
     },
   })
-  // Trigger a paged SettingsPages.run() async call as well.
-  await act(async () => {
-    ui.$('[data-setting="enter-send"] [role="switch"]').click()
-  })
-  assert.equal(prefResolvers.length, 1, 'paged page switch triggers SettingsPages.run')
-
   // Trigger a multi-batch SettingsIntent save (prefs batch followed serially by proxy batch).
   await ui.type('dark and proxy')
   await ui.enter()
   await ui.wait(400)
   await ui.enter()
   assert.equal(ui.phase(), 'saving')
-  assert.equal(prefResolvers.length, 2, 'first saveChanges batch starts setPrefs')
+  assert.equal(prefResolvers.length, 1, 'first saveChanges batch starts setPrefs')
   assert.equal(proxySetCalls, 0, 'second saveChanges batch waits for first batch to settle')
+
+  // Trigger a paged SettingsPages.run() async call as well so both are in flight on unmount.
+  await act(async () => {
+    ui.$('[data-setting="enter-send"] [role="switch"]').click()
+  })
+  assert.equal(prefResolvers.length, 2, 'paged page switch triggers SettingsPages.run')
 
   await ui.close()
 
@@ -2003,4 +2072,97 @@ test('searching "fei" in Settings intent matches Theme, DS Headbot, and Feishu w
   assert.equal(ui.$('.bt-plg-sub-head h3'), null, 'detail subview does not duplicate the plugin name above the hero')
   await ui.click('.bt-plg-back')
   assert.equal(ui.$('.bt-plg-subview'), null, 'Back returns to the single-plugin row')
+})
+
+test('in-flight ControlRow save locks search input, Enter, and open() so the saving row is not unmounted mid-flight', async () => {
+  let failSave
+  const ui = await open({
+    page: 'overview',
+    more: {
+      setPrefs: () => new Promise((_, fail) => { failSave = () => fail(new Error('Prefs write failed')) }),
+    },
+  })
+  await ui.type('color mode')
+  await ui.wait(220)
+  assert.equal(ui.phase(), 'preview')
+  const darkBtn = [...window.document.querySelectorAll('.bt-intent-item button')].find(btn => /Dark/i.test(btn.textContent ?? ''))
+  assert.ok(darkBtn, 'color mode ControlRow renders Dark option')
+  await act(async () => darkBtn.click())
+
+  assert.equal(ui.$('.bt-intent-input').readOnly, true, 'search input becomes readOnly while direct ControlRow save is in flight')
+  assert.equal(darkBtn.disabled, true, 'ControlRow buttons are disabled while save is in flight')
+
+  // Attempting to edit the search query, press Enter, or click a PlaceRow must not unmount the saving row.
+  await ui.type('something else')
+  await ui.wait(220)
+  assert.equal(ui.$('.bt-intent-input').value, 'color mode', 'type() ignores edits while inFlight > 0')
+  await ui.enter()
+  assert.equal(ui.phase(), 'preview', 'Enter does not transition out of preview while inFlight > 0')
+  const placeBtn = ui.$('.bt-intent-place')
+  if (placeBtn) {
+    await act(async () => placeBtn.click())
+    assert.equal(ui.phase(), 'preview', 'clicking a PlaceRow does not open/clear while inFlight > 0')
+  }
+
+  await act(async () => failSave())
+  assert.deepEqual(ui.text('.bt-intent-item [role=alert]'), ['Prefs write failed'], 'failure alert is preserved on the ControlRow')
+  assert.equal(ui.$('.bt-intent-input').readOnly, false, 'search input unlocks after save settles')
+})
+
+test('re-rendering SettingsDialog with a new actions identity mid-save does not reset inFlightRef or drop settingsSaving', async () => {
+  let resolveFirst
+  let resolveSecond
+  let saveCount = 0
+  let settingsSaving = false
+  let closed = 0
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  const roster = makeRoster()
+  const makeActions = () => ({
+    openSettings() {},
+    closeSettings() { if (!settingsSaving) closed += 1 },
+    setSettingsSaving(value) { settingsSaving = Boolean(value) },
+    isSettingsSaving() { return settingsSaving },
+    setPrefs: () => new Promise((done) => {
+      saveCount += 1
+      if (saveCount === 1) resolveFirst = done
+      else resolveSecond = done
+    }),
+    folders: async () => ({ team: '/work' }),
+  })
+
+  const renderWith = actions => act(async () => root.render(React.createElement(SettingsDialog, {
+    page: 'appearance', id: null, roster, actions,
+  })))
+
+  await renderWith(makeActions())
+  // Trigger first page save via Appearance mode button (Light -> Dark).
+  const firstBtn = [...host.querySelectorAll('[data-setting="color-mode"] button')].find(btn => /Dark/i.test(btn.textContent ?? ''))
+  assert.ok(firstBtn, 'Appearance page renders color-mode buttons')
+  await act(async () => firstBtn.click())
+  assert.equal(saveCount, 1)
+  assert.equal(settingsSaving, true)
+
+  // Re-render with a fresh actions object identity while the first save is still in flight.
+  await renderWith(makeActions())
+  assert.equal(settingsSaving, true, 'settingsSaving remains true after actions identity change')
+
+  // Escape must still be blocked (proving inFlightRef was not zeroed).
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  assert.equal(closed, 0, 'Escape stays blocked when actions identity changes mid-save')
+
+  // Trigger a second concurrent save (Light -> System) and settle the first save first: settingsSaving must remain true until both settle.
+  const secondBtn = [...host.querySelectorAll('[data-setting="color-mode"] button')].find(btn => /System|Auto/i.test(btn.textContent ?? ''))
+  assert.ok(secondBtn, 'Appearance page renders System color-mode option')
+  await act(async () => secondBtn.click())
+  assert.equal(saveCount, 2, 'second concurrent save starts')
+  await act(async () => resolveFirst())
+  assert.equal(settingsSaving, true, 'settingsSaving stays true while second concurrent save is still in flight')
+  await act(async () => resolveSecond())
+  assert.equal(settingsSaving, false, 'settingsSaving clears once all concurrent saves settle')
 })
