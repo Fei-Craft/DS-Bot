@@ -14,7 +14,7 @@ async function call(url, messages, names = ['list_bots']) {
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model: 'mock', stream: true, tools: names.map(name => ({ name })), messages }),
+    body: JSON.stringify({ model: 'mock', stream: true, tools: names.map(name => typeof name === 'string' ? { name } : name), messages }),
   })
   assert.equal(res.status, 200)
   const events = (await res.text()).split('\n\n')
@@ -32,7 +32,7 @@ async function call(url, messages, names = ['list_bots']) {
 // Append the reply and its tool results, as the next model request would carry them.
 function fold(messages, out) {
   messages.push(
-    { role: 'assistant', content: [...(out.text ? [{ type: 'text', text: out.text }] : []), ...out.tools.map(used => ({ type: 'tool_use', id: used.id, name: used.name, input: {} }))] },
+    { role: 'assistant', content: [...(out.text ? [{ type: 'text', text: out.text }] : []), ...out.tools.map(used => ({ type: 'tool_use', id: used.id, name: used.name, input: used.input }))] },
     { role: 'user', content: out.tools.map(used => ({ type: 'tool_result', tool_use_id: used.id, content: '[]' })) },
   )
 }
@@ -85,6 +85,53 @@ test('a tool that Code Mode keeps for scripts is called in one, and its result r
     { role: 'user', content: [{ type: 'tool_result', tool_use_id: out.tools[0].id, content: 'Ship on Friday\n[Script completed · 0.1 s · 1 call · no log]' }] },
   )
   assert.equal((await call(url, messages, ['run_code'])).text, '记忆里有：\nShip on Friday')
+})
+
+test('layered index wraps group creation and reads the script result', async t => {
+  const { renderScriptSdk } = await import('../src/host/code-mode/sdk-gen.js')
+  const url = await startMock(t)
+  const sdk = renderScriptSdk([{ name: 'create_group' }, { name: 'update_group' }], { mode: 'layered' })
+  assert.match(sdk, /^- team \(2 tools\): create_group, update_group$/m)
+  const messages = [{ role: 'system', content: sdk }, { role: 'user', content: '建群 研发群: Writer, Coder' }]
+  const out = await call(url, messages, ['run_code'])
+  assert.deepEqual(out.tools.map(used => used.name), ['run_code'])
+  assert.equal(out.tools[0].input.code, 'return await tools.create_group({"name":"研发群","members":["Writer","Coder"]})')
+  fold(messages, out)
+  messages.at(-1).content[0].content = 'Created 研发群\n[Script completed · 0.1 s · 1 call · no log]'
+  assert.equal((await call(url, messages, ['run_code'])).text, '办好了：Created 研发群')
+})
+
+test('layered index accepts sampled names in tool descriptions and keeps direct tools direct', async t => {
+  const url = await startMock(t)
+  const messages = [{ role: 'user', content: '群发 研发群: Hello' }]
+  const description = 'More tools, listed by name only.\n- team (5 tools): create_group, post_to_group, update_group, delete_group, ...'
+  const runner = { name: 'run_code', description }
+  const out = await call(url, messages, [runner])
+  assert.deepEqual(out.tools.map(used => used.name), ['run_code'])
+  assert.equal(out.tools[0].input.code, 'return await tools.post_to_group({"group":"研发群","message":"Hello"})')
+  const direct = await call(url, messages, [runner, 'post_to_group'])
+  assert.deepEqual(direct.tools.map(used => used.name), ['post_to_group'])
+})
+
+test('layered index ignores unrelated lists, MCP leaves and truncated names', async t => {
+  const url = await startMock(t)
+  const header = 'More tools, listed by name only.'
+  const row = '- team (1 tool): create_group'
+  const request = [{ role: 'user', content: '建群 研发群: Writer, Coder' }]
+  const indexed = await call(url, request, [{ name: 'run_code', description: [header, row].join('\n') }])
+  assert.deepEqual(indexed.tools.map(used => used.name), ['run_code'])
+  const separate = await call(url, [{ role: 'system', content: header }, ...request], [{ name: 'run_code', description: row }])
+  assert.deepEqual(separate.tools.map(used => used.name), ['create_group'])
+  for (const content of [
+    [row, header, '- team (1 tool): update_group'],
+    [header, '- team (1 tool): update_group', '', row],
+    [header, '- mcp (1 tool): create_group', '- mcp.github (1 tool): create_group'],
+    [header, '- other (5 tools): create_group..., ...'],
+  ]) {
+    const messages = [{ role: 'system', content: content.join('\n') }, ...request]
+    const out = await call(url, messages, ['run_code'])
+    assert.deepEqual(out.tools.map(used => used.name), ['create_group'], content.join('\n'))
+  }
 })
 
 // "长任务 N [K]" adds about K×1000 characters per step, defaulting to 4. A missing K once

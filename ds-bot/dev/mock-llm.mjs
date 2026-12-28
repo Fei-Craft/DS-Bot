@@ -201,8 +201,21 @@ const SCRIPTED_CALL = /^return await tools\.(\w+)\((.*)\)$/s
 function decide(body) {
   const offered = new Set((body.tools ?? []).map(entry => entry.name))
   if (!offered.has('run_code')) return decideCalls(body)
-  const prompt = [systemOf(body), ...body.tools.map(entry => entry.description ?? '')].join('\n')
+  const prompt = [systemOf(body), ...body.tools.map(entry => entry.description ?? '')].join('\n\n')
   const scripted = new Set([...prompt.matchAll(/^ {2}(\w+)\(input\??: /gm)].map(match => match[1]).filter(name => !offered.has(name)))
+  // Layered mode also lists tools by name only. MCP rows contain leaf names, not callable names.
+  let inIndex = false
+  for (const line of prompt.split(/\r?\n/)) {
+    if (!line.trim()) inIndex = false
+    if (line.startsWith('More tools, listed by name only.')) inIndex = true
+    if (!inIndex) continue
+    const row = /^- ([\w.]+) \(\d+ tools?\): (.+)$/.exec(line)
+    if (!row || row[1] === 'mcp' || row[1].startsWith('mcp.')) continue
+    for (const item of row[2].split(',')) {
+      const name = item.trim()
+      if (/^[A-Za-z_]\w*$/.test(name) && !offered.has(name)) scripted.add(name)
+    }
+  }
   // Native DSH PTC lists input shapes by property, not method signatures.
   if (offered.size === 1 && /^  worker_report: \{/m.test(prompt)) {
     for (const match of prompt.matchAll(/^  (worker_\w+|write|bash|pwsh): \{/gm)) scripted.add(match[1])
