@@ -608,3 +608,50 @@ test('FeedbackPage handles empty error messages and synchronous throws in action
     mounted.unmount()
   }
 })
+
+test('FeedbackPage clears stale loadError while Copy retries initial diagnostics and treats falsy/missing diagnostics as errors', async () => {
+  // 1. After initial failure, clicking Copy clears stale loadError & Retry while in flight and shows DelayedLoading skeleton.
+  const deferred = []
+  const mounted = mountFeedbackPage({
+    diagnostics: () => new Promise((resolve, reject) => { deferred.push({ resolve, reject }) }),
+  })
+  try {
+    mounted.draw()
+    deferred[0].reject(new Error('Initial diagnostics offline'))
+    await new Promise(r => setTimeout(r, 0))
+    const failed = mounted.draw()
+    assert.match(nodeText(failed), /Initial diagnostics offline/)
+    assert.ok(findNodes(failed, n => n.type === 'button' && nodeText(n) === 'Retry')[0])
+
+    const copyBtn = findNodes(failed, n => n.type === 'button' && nodeText(n) === 'Copy')[0]
+    copyBtn.props.onClick()
+    const inFlight = mounted.draw()
+    assert.doesNotMatch(nodeText(inFlight), /Initial diagnostics offline/, 'stale loadError must clear while Copy retries initial fetch')
+    assert.equal(findNodes(inFlight, n => n.type === 'button' && nodeText(n) === 'Retry').length, 0, 'Retry button must not remain clickable while Copy fetch is in flight')
+
+    await new Promise(r => setTimeout(r, 180))
+    const delayed = mounted.draw()
+    assert.equal(findNodes(delayed, n => n.props?.className?.includes('bt-fb-skel-row')).length, 1, 'delayed skeleton must render while Copy retries initial fetch')
+
+    // Falsy resolution must surface Request failed + Retry instead of sticking on skeleton.
+    deferred[1].resolve(null)
+    await new Promise(r => setTimeout(r, 0))
+    const afterFalsy = mounted.draw()
+    assert.match(nodeText(afterFalsy), /Request failed/)
+    assert.ok(findNodes(afterFalsy, n => n.type === 'button' && nodeText(n) === 'Retry')[0])
+  } finally {
+    mounted.unmount()
+  }
+
+  // 2. Missing actions.diagnostics surfaces Request failed + Retry instead of permanent skeleton.
+  const missing = mountFeedbackPage({ diagnostics: undefined })
+  try {
+    missing.draw()
+    await new Promise(r => setTimeout(r, 0))
+    const tree = missing.draw()
+    assert.match(nodeText(tree), /Request failed/)
+    assert.ok(findNodes(tree, n => n.type === 'button' && nodeText(n) === 'Retry')[0])
+  } finally {
+    missing.unmount()
+  }
+})

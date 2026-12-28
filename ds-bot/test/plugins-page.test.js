@@ -1216,6 +1216,8 @@ test('PluginsPage falls back to generic error message with Retry on empty reject
     assert.ok(skeleton, 'only-mode must render PluginsSkeleton after 150ms while view === null')
     assert.equal(skeleton.props.role, 'status')
     assert.equal(skeleton.props['aria-busy'], true)
+    assert.equal(findAll(skeleton, n => n.props?.className === 'bt-plg-skel-tile').length, 1, 'only-mode must render a compact 1-tile skeleton')
+    assert.equal(findAll(skeleton, n => n.props?.className === 'bt-plg-sec-head').length, 0, 'only-mode skeleton must omit section header')
 
     resolveOnly(SAMPLE_VIEW)
     await flush()
@@ -1225,6 +1227,67 @@ test('PluginsPage falls back to generic error message with Retry on empty reject
     assert.match(textOf(loaded), /Bot Browser/)
   } finally {
     onlyRun.unmount()
+  }
+})
+
+test('PluginsPage catches sync throws and falsy/missing pluginsList, and keeps Custom disabled across retries', async () => {
+  // 1. Missing pluginsList renders Retry error card instead of blank body.
+  const missingRun = mountPluginsPage({ actions: { pluginsList: undefined } })
+  try {
+    missingRun.draw()
+    await flush()
+    const tree = missingRun.draw()
+    assert.match(textOf(tree), /Request failed/)
+    assert.ok(findAll(tree, n => n.type === 'button' && textOf(n) === 'Retry')[0])
+  } finally {
+    missingRun.unmount()
+  }
+
+  // 2. Sync throw on mount -> Retry with falsy resolution -> Retry pending keeps Custom disabled -> recovers.
+  let step = 0
+  let resolveRecovery
+  const syncRun = mountPluginsPage({
+    actions: {
+      pluginsList: () => {
+        step += 1
+        if (step === 1) throw new Error('Sync plugins crash')
+        if (step === 2) return Promise.resolve(null)
+        return new Promise((resolve) => { resolveRecovery = resolve })
+      },
+    },
+  })
+  try {
+    assert.doesNotThrow(() => syncRun.draw())
+    await flush()
+    const afterSyncThrow = syncRun.draw()
+    assert.match(textOf(afterSyncThrow), /Sync plugins crash/)
+    const customAfterFail = findAll(afterSyncThrow, n => n.type === 'button' && textOf(n) === 'Custom')[0]
+    assert.equal(customAfterFail.props.disabled, true)
+    const retry1 = findAll(afterSyncThrow, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.ok(retry1)
+
+    // Falsy resolution must show Request failed + Retry instead of blank body.
+    retry1.props.onClick()
+    await flush()
+    const afterFalsy = syncRun.draw()
+    assert.match(textOf(afterFalsy), /Request failed/)
+    const retry2 = findAll(afterFalsy, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.ok(retry2)
+
+    // While Retry is in flight after an initial failure, Custom stays disabled (no disabled->enabled->disabled flicker).
+    retry2.props.onClick()
+    const duringRetry = syncRun.draw()
+    const customDuringRetry = findAll(duringRetry, n => n.type === 'button' && textOf(n) === 'Custom')[0]
+    assert.equal(customDuringRetry.props.disabled, true, 'Custom must remain disabled while retrying initial load')
+
+    resolveRecovery(SAMPLE_VIEW)
+    await flush()
+    const recovered = syncRun.draw()
+    const customAfterRecover = findAll(recovered, n => n.type === 'button' && textOf(n) === 'Custom')[0]
+    assert.equal(customAfterRecover.props.disabled, false)
+    assert.match(textOf(recovered), /Browser control/)
+  } finally {
+    syncRun.unmount()
   }
 })
 

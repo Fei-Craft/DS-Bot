@@ -82,13 +82,21 @@ export function FeedbackPage({ actions, run, Section, Row }) {
   }, [])
   // Each action reads the report again, so it holds errors from the last few seconds.
   const fetchReport = (ticket = ++latestRef.current) => {
+    if (!hasReportRef.current) {
+      setLoading(true)
+      setLoadError('')
+    }
     let req
     try {
+      if (typeof actions?.diagnostics !== 'function') throw new Error('Request failed')
       req = Promise.resolve(actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }))
     } catch (failure) {
       req = Promise.reject(failure)
     }
     return req.then((next) => {
+      if (!next || typeof next !== 'object') throw new Error('Request failed')
+      return next
+    }).then((next) => {
       if (!aliveRef.current || ticket !== latestRef.current) return null
       hasReportRef.current = true
       setReport(next)

@@ -78847,10 +78847,18 @@ function useSchedulesState(actions) {
       inFlight = true;
       const seq = publishSeq;
       let latest = shared;
-      Promise.resolve(actions.schedules?.()).then((next) => {
+      let req;
+      try {
+        if (typeof actions?.schedules !== "function") throw new Error("Request failed");
+        req = Promise.resolve(actions.schedules());
+      } catch (failure) {
+        req = Promise.reject(failure);
+      }
+      req.then((next) => {
         if (stopped) return;
+        if (!next || typeof next !== "object") throw new Error("Request failed");
         setError("");
-        if (next !== void 0 && publishSeq === seq) {
+        if (publishSeq === seq) {
           latest = next;
           publish(next);
         } else {
@@ -94290,13 +94298,21 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
     };
   }, []);
   const fetchReport = (ticket = ++latestRef.current) => {
+    if (!hasReportRef.current) {
+      setLoading(true);
+      setLoadError("");
+    }
     let req;
     try {
+      if (typeof actions?.diagnostics !== "function") throw new Error("Request failed");
       req = Promise.resolve(actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }));
     } catch (failure) {
       req = Promise.reject(failure);
     }
     return req.then((next) => {
+      if (!next || typeof next !== "object") throw new Error("Request failed");
+      return next;
+    }).then((next) => {
       if (!aliveRef.current || ticket !== latestRef.current) return null;
       hasReportRef.current = true;
       setReport(next);
@@ -104795,11 +104811,27 @@ var import_react104 = require("react");
 init_icons();
 init_motion();
 init_i18n();
-function PluginsSkeleton() {
+function PluginsSkeleton({ count = 4, compact: compact2 = false } = {}) {
+  const tiles = (0, import_react104.createElement)(
+    "div",
+    { className: "bt-plg-grid" },
+    Array.from({ length: count }, (_, index) => (0, import_react104.createElement)(
+      "div",
+      { key: index, className: "bt-plg-skel-tile" },
+      (0, import_react104.createElement)("span", { className: "bt-plg-skel-icon" }),
+      (0, import_react104.createElement)(
+        "span",
+        { className: "bt-plg-skel-copy" },
+        (0, import_react104.createElement)("span", { className: "bt-plg-skel-bar bt-plg-skel-name" }),
+        (0, import_react104.createElement)("span", { className: "bt-plg-skel-bar bt-plg-skel-sub" })
+      ),
+      (0, import_react104.createElement)("span", { className: "bt-plg-skel-btn" })
+    ))
+  );
   return (0, import_react104.createElement)(
     "div",
     { className: "bt-plg-skeleton", role: "status", "aria-busy": true, "aria-label": t("Loading…") },
-    (0, import_react104.createElement)(
+    compact2 ? tiles : (0, import_react104.createElement)(
       "section",
       { className: "bt-plg-section" },
       (0, import_react104.createElement)(
@@ -104807,22 +104839,7 @@ function PluginsSkeleton() {
         { className: "bt-plg-sec-head" },
         (0, import_react104.createElement)("span", { className: "bt-plg-skel-bar bt-plg-skel-head" })
       ),
-      (0, import_react104.createElement)(
-        "div",
-        { className: "bt-plg-grid" },
-        Array.from({ length: 4 }, (_, index) => (0, import_react104.createElement)(
-          "div",
-          { key: index, className: "bt-plg-skel-tile" },
-          (0, import_react104.createElement)("span", { className: "bt-plg-skel-icon" }),
-          (0, import_react104.createElement)(
-            "span",
-            { className: "bt-plg-skel-copy" },
-            (0, import_react104.createElement)("span", { className: "bt-plg-skel-bar bt-plg-skel-name" }),
-            (0, import_react104.createElement)("span", { className: "bt-plg-skel-bar bt-plg-skel-sub" })
-          ),
-          (0, import_react104.createElement)("span", { className: "bt-plg-skel-btn" })
-        ))
-      )
+      tiles
     )
   );
 }
@@ -104854,7 +104871,7 @@ function pluginErrorText(raw) {
   if (!raw) return "";
   const text = String(raw).trim();
   if (text === "unsupported-platform") return t("Not supported on this platform.");
-  return hostText(text);
+  return hostText(text).trim() || t("Request failed");
 }
 function safeExternalUrl(raw) {
   if (typeof raw !== "string") return null;
@@ -105685,6 +105702,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   const [view, setView] = (0, import_react104.useState)(() => viewCache?.current ?? null);
   const [loading, setLoading] = (0, import_react104.useState)(view === null);
   const [error, setError] = (0, import_react104.useState)("");
+  const [initialLoadFailed, setInitialLoadFailed] = (0, import_react104.useState)(false);
   const [pendingApproval, setPendingApproval] = (0, import_react104.useState)(null);
   const [subview, setSubview] = (0, import_react104.useState)(null);
   const [category, setCategory] = (0, import_react104.useState)(initialFilter === "browser" ? "browser" : "all");
@@ -105705,6 +105723,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   const receiveView = (0, import_react104.useCallback)((next) => {
     hasViewRef.current = true;
     if (viewCache) viewCache.current = next;
+    setInitialLoadFailed(false);
     setView(next);
   }, [viewCache]);
   (0, import_react104.useEffect)(() => {
@@ -105720,21 +105739,27 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     }
   }, [initialFilter]);
   const load = (0, import_react104.useCallback)((refresh = false, { keepError = false } = {}) => {
-    if (!actions.pluginsList) {
-      setLoading(false);
-      return Promise.resolve();
-    }
     const seq = ++seqRef.current;
     if (refresh) setRefreshing(true);
     else if (!hasViewRef.current) setLoading(true);
     if (!keepError) setError("");
-    return Promise.resolve(refresh && actions.pluginsCatalogRefresh ? actions.pluginsCatalogRefresh() : actions.pluginsList(refresh)).then((next) => {
+    let req;
+    try {
+      const call2 = refresh && typeof actions?.pluginsCatalogRefresh === "function" ? () => actions.pluginsCatalogRefresh() : typeof actions?.pluginsList === "function" ? () => actions.pluginsList(refresh) : null;
+      if (!call2) throw new Error("Request failed");
+      req = Promise.resolve(call2());
+    } catch (failure) {
+      req = Promise.reject(failure);
+    }
+    return req.then((next) => {
       if (!aliveRef.current || seq !== seqRef.current) return;
-      if (next) receiveView(next);
+      if (!next || typeof next !== "object") throw new Error("Request failed");
+      receiveView(next);
     }).catch((failure) => {
       if (!aliveRef.current || seq !== seqRef.current) return;
       const raw = typeof failure?.message === "string" ? failure.message.trim() : String(failure ?? "").trim();
-      setError((raw ? hostText(raw).trim() : "") || t("Request failed"));
+      if (!hasViewRef.current) setInitialLoadFailed(true);
+      setError(raw || "Request failed");
     }).finally(() => {
       if (!aliveRef.current || seq !== seqRef.current) return;
       setLoading(false);
@@ -105766,7 +105791,10 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     }).catch((failure) => {
       if (!aliveRef.current || seq !== seqRef.current) throw failure;
       const handled = onError?.(failure) === true;
-      if (!handled) setError(hostText(failure?.message ?? String(failure)));
+      if (!handled) {
+        const raw = typeof failure?.message === "string" ? failure.message.trim() : String(failure ?? "").trim();
+        setError(raw || "Request failed");
+      }
       throw failure;
     }).finally(() => {
       if (aliveRef.current && busySeq === busySeqRef.current) setBusyId(null);
@@ -106098,65 +106126,68 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   if (subview === "installed") {
     const installedBrowser = installedAll.filter((p) => p.slot === "browser");
     const installedOther = installedAll.filter((p) => !p.slot);
+    const subviewLoading = (loading || refreshing) && !view;
     return (0, import_react104.createElement)(
       "div",
-      { className: "bt-plugins-page" },
+      { className: "bt-plugins-page", "aria-busy": subviewLoading || void 0 },
       banners,
       (0, import_react104.createElement)(
         Subview3,
         { title: t("Installed"), onBack: () => setSubview(null) },
-        installedBrowser.length > 0 ? (0, import_react104.createElement)(
-          "section",
-          { className: "bt-plg-section" },
-          (0, import_react104.createElement)(
-            "div",
-            { className: "bt-plg-sec-head" },
-            (0, import_react104.createElement)("h3", null, t("Browser plugins")),
-            stagePlugin && !stageIsOff ? (0, import_react104.createElement)("span", { className: "bt-plg-sec-meta" }, `${t("In use")}: ${pluginText(stagePlugin, "name") || stagePlugin.name}`) : null
-          ),
-          (0, import_react104.createElement)(
-            "div",
-            { className: "bt-plg-list" },
-            installedBrowser.map((plugin) => (0, import_react104.createElement)(PluginTile, {
-              key: plugin.id,
-              plugin,
-              compact: true,
-              singleBrowser: singleBrowserMode,
-              managerAvailable: view?.managerAvailable === true,
-              busyId,
-              readOnly,
-              onOpen: (id) => setSubview({ plugin: id }),
-              onActivateSlot: handleActivateSlot,
-              onInstall: handleInstall,
-              onToggle: handleToggle,
-              onCopy: handleCopy,
-              onConsent: handleConsent
-            }))
-          )
-        ) : null,
-        installedOther.length > 0 ? (0, import_react104.createElement)(
-          "section",
-          { className: "bt-plg-section" },
-          (0, import_react104.createElement)("div", { className: "bt-plg-sec-head" }, (0, import_react104.createElement)("h3", null, t("Installed plugins"))),
-          (0, import_react104.createElement)(
-            "div",
-            { className: "bt-plg-list" },
-            installedOther.map((plugin) => (0, import_react104.createElement)(PluginTile, {
-              key: plugin.id,
-              plugin,
-              compact: true,
-              managerAvailable: view?.managerAvailable === true,
-              busyId,
-              readOnly,
-              onOpen: (id) => setSubview({ plugin: id }),
-              onActivateSlot: handleActivateSlot,
-              onInstall: handleInstall,
-              onToggle: handleToggle,
-              onCopy: handleCopy,
-              onConsent: handleConsent
-            }))
-          )
-        ) : null
+        subviewLoading ? (0, import_react104.createElement)(DelayedLoading, null, (0, import_react104.createElement)(PluginsSkeleton)) : [
+          installedBrowser.length > 0 ? (0, import_react104.createElement)(
+            "section",
+            { key: "installed-browser", className: "bt-plg-section" },
+            (0, import_react104.createElement)(
+              "div",
+              { className: "bt-plg-sec-head" },
+              (0, import_react104.createElement)("h3", null, t("Browser plugins")),
+              stagePlugin && !stageIsOff ? (0, import_react104.createElement)("span", { className: "bt-plg-sec-meta" }, `${t("In use")}: ${pluginText(stagePlugin, "name") || stagePlugin.name}`) : null
+            ),
+            (0, import_react104.createElement)(
+              "div",
+              { className: "bt-plg-list" },
+              installedBrowser.map((plugin) => (0, import_react104.createElement)(PluginTile, {
+                key: plugin.id,
+                plugin,
+                compact: true,
+                singleBrowser: singleBrowserMode,
+                managerAvailable: view?.managerAvailable === true,
+                busyId,
+                readOnly,
+                onOpen: (id) => setSubview({ plugin: id }),
+                onActivateSlot: handleActivateSlot,
+                onInstall: handleInstall,
+                onToggle: handleToggle,
+                onCopy: handleCopy,
+                onConsent: handleConsent
+              }))
+            )
+          ) : null,
+          installedOther.length > 0 ? (0, import_react104.createElement)(
+            "section",
+            { key: "installed-other", className: "bt-plg-section" },
+            (0, import_react104.createElement)("div", { className: "bt-plg-sec-head" }, (0, import_react104.createElement)("h3", null, t("Installed plugins"))),
+            (0, import_react104.createElement)(
+              "div",
+              { className: "bt-plg-list" },
+              installedOther.map((plugin) => (0, import_react104.createElement)(PluginTile, {
+                key: plugin.id,
+                plugin,
+                compact: true,
+                managerAvailable: view?.managerAvailable === true,
+                busyId,
+                readOnly,
+                onOpen: (id) => setSubview({ plugin: id }),
+                onActivateSlot: handleActivateSlot,
+                onInstall: handleInstall,
+                onToggle: handleToggle,
+                onCopy: handleCopy,
+                onConsent: handleConsent
+              }))
+            )
+          ) : null
+        ]
       )
     );
   }
@@ -106167,7 +106198,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       "div",
       { className: "bt-plugins-page bt-plg-only", "aria-busy": onlyLoading || void 0 },
       banners,
-      onlyLoading ? (0, import_react104.createElement)(DelayedLoading, null, (0, import_react104.createElement)(PluginsSkeleton)) : plugin ? (0, import_react104.createElement)("div", { className: "bt-plg-grid" }, (0, import_react104.createElement)(PluginTile, {
+      onlyLoading ? (0, import_react104.createElement)(DelayedLoading, null, (0, import_react104.createElement)(PluginsSkeleton, { count: 1, compact: true })) : plugin ? (0, import_react104.createElement)("div", { className: "bt-plg-grid" }, (0, import_react104.createElement)(PluginTile, {
         plugin,
         compact: true,
         singleBrowser: singleBrowserMode,
@@ -106223,9 +106254,9 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         (0, import_react104.createElement)("button", {
           type: "button",
           className: "bt-soft bt-soft-sm bt-with-icon",
-          disabled: readOnly || initialLoadError,
+          disabled: readOnly || initialLoadError || initialLoadFailed,
           onClick: () => {
-            if (!readOnly && !initialLoadError) setSubview("add");
+            if (!readOnly && !initialLoadError && !initialLoadFailed) setSubview("add");
           }
         }, (0, import_react104.createElement)(PlusIcon), t("Custom"))
       )

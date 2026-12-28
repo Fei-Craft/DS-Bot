@@ -47,11 +47,19 @@ export function useSchedulesState(actions) {
       inFlight = true
       const seq = publishSeq
       let latest = shared
-      Promise.resolve(actions.schedules?.())
+      let req
+      try {
+        if (typeof actions?.schedules !== 'function') throw new Error('Request failed')
+        req = Promise.resolve(actions.schedules())
+      } catch (failure) {
+        req = Promise.reject(failure)
+      }
+      req
         .then((next) => {
           if (stopped) return
+          if (!next || typeof next !== 'object') throw new Error('Request failed')
           setError('')
-          if (next !== undefined && publishSeq === seq) {
+          if (publishSeq === seq) {
             latest = next
             publish(next)
           } else {

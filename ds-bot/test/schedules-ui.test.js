@@ -221,6 +221,51 @@ test('SchedulesPage falls back to generic error message with Retry when schedule
   assert.ok(retryBtn, 'empty error rejection must still offer a Retry button instead of sticking on skeleton')
 })
 
+test('SchedulesPage catches synchronous throws and falsy/missing schedules() results and recovers on Retry', async (t) => {
+  const code = await loadSchedulesModule()
+  const harness = makeReact()
+  t.after(() => harness.unmount())
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { SchedulesPage } = mod.exports
+
+  let step = 0
+  const actions = {
+    schedules: () => {
+      step += 1
+      if (step === 1) throw new Error('Sync schedules crash')
+      if (step === 2) return Promise.resolve(undefined)
+      return Promise.resolve({ available: true, canPause: true, tasks: [] })
+    },
+    openSettings() {},
+  }
+  const el = () => harness.React.createElement(SchedulesPage, { roster: ROSTER, actions })
+  assert.doesNotThrow(() => harness.render(el()))
+  await tick()
+  await tick()
+  const afterSync = harness.render(el())
+  assert.match(textOf(afterSync), /Sync schedules crash/)
+  const retry1 = findAll(afterSync, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+  assert.ok(retry1)
+
+  retry1.props.onClick()
+  await tick()
+  await tick()
+  const afterFalsy = harness.render(el())
+  assert.match(textOf(afterFalsy), /Request failed/, 'undefined schedules() resolution must surface error instead of sticking on skeleton')
+  const retry2 = findAll(afterFalsy, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+  assert.ok(retry2)
+
+  retry2.props.onClick()
+  await tick()
+  await tick()
+  const recovered = harness.render(el())
+  assert.equal(step, 3)
+  assert.match(textOf(recovered), /Scheduled tasks · /)
+})
+
 test('SchedulesPage enables a disabled DSH schedule plugin in one click and opens TaskForm when started for a Bot', async (t) => {
   const prevWindow = globalThis.window
   const prevRaf = globalThis.requestAnimationFrame
