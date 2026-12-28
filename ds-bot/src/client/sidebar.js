@@ -2211,12 +2211,15 @@ export const RETURN_CSS = `
 .bt-return-swap svg{width:16px;height:16px}
 `
 
+// A slot that hands over no roster shows DS Bot's own brand.
+const useNoRoster = () => undefined
+
 export function BrandMark({ size = 24, useRoster }) {
-  const brand = useRoster?.(value => value.brand)
+  const brand = (useRoster ?? useNoRoster)(value => value.brand)
   return h('span', { className: 'bt-brand-whale' }, h(BotMark, { look: brandLook(MAIN_LOOK, brand), size }))
 }
 export function BrandName({ useRoster }) {
-  const name = useRoster?.(value => shownName(value)) ?? shownName(undefined)
+  const name = (useRoster ?? useNoRoster)(value => shownName(value)) ?? shownName(undefined)
   return h('span', { className: 'bt-brand-name', title: name, style: { fontWeight: 600, fontSize: 14 } }, name)
 }
 

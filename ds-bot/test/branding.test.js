@@ -389,6 +389,7 @@ test('a PNG that is not whole is refused: no image data, a damaged chunk, no end
     'stream-twice.png': Buffer.concat([signature, ihdr, idat, idat, iend]),
     'split-run.png': Buffer.concat([signature, ihdr, head, chunk('tEXt', Buffer.from('a\0b')), tail, iend]),
     'full-end.png': Buffer.concat([signature, ihdr, idat, chunk('IEND', Buffer.from('tail'))]),
+    'two-headers.png': Buffer.concat([signature, ihdr, ihdr, idat, iend]),
     'header-only.png': Buffer.concat([signature, ihdr]),
     'no-data.png': Buffer.concat([signature, ihdr, iend]),
     'bad-crc.png': Buffer.concat([signature, ihdr, damaged, iend]),
@@ -401,7 +402,7 @@ test('a PNG that is not whole is refused: no image data, a damaged chunk, no end
     assert.equal(readIcon(join(dir, 'two-idat.png'), log.warn).sizes, '512x512')
     assert.deepEqual(log.lines, [])
     const why = {}
-    for (const name of ['header-only.png', 'no-data.png', 'bad-crc.png', 'no-end.png', 'after-end.png', 'stream-twice.png', 'split-run.png', 'full-end.png']) {
+    for (const name of ['header-only.png', 'no-data.png', 'bad-crc.png', 'no-end.png', 'after-end.png', 'stream-twice.png', 'split-run.png', 'full-end.png', 'two-headers.png']) {
       const before = log.lines.length
       assert.equal(readIcon(join(dir, name), log.warn), null, name)
       why[name] = log.lines[before]
@@ -411,6 +412,7 @@ test('a PNG that is not whole is refused: no image data, a damaged chunk, no end
     assert.match(why['stream-twice.png'], /data after its image data/)
     assert.match(why['split-run.png'], /split by another chunk/)
     assert.match(why['full-end.png'], /end chunk that is not empty/)
+    assert.match(why['two-headers.png'], /two headers/)
     assert.match(why['bad-crc.png'], /damaged IDAT chunk/)
     assert.match(why['no-end.png'], /cut short/)
     assert.match(why['after-end.png'], /data after its end/)
@@ -630,6 +632,6 @@ test('before the first state answer the sidebar name and the Back button use the
   assert.equal(shownName({ ready: true, brand: null }, page('Acme Desk')), 'DS Bot')
   assert.equal(shownName(undefined, page('Acme Desk')), 'DS Bot')
   const sidebar = readFileSync(new URL('../src/client/sidebar.js', import.meta.url), 'utf8')
-  assert.match(sidebar, /useRoster\?\.\(value => shownName\(value\)\)/)
+  assert.match(sidebar, /\(useRoster \?\? useNoRoster\)\(value => shownName\(value\)\)/)
   assert.match(sidebar, /const name = useRoster\(value => shownName\(value\)\)/)
 })

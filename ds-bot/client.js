@@ -93865,12 +93865,13 @@ var RETURN_CSS = `
 .bt-return-swap{display:inline-flex;flex:none;line-height:0;opacity:.55}
 .bt-return-swap svg{width:16px;height:16px}
 `;
+var useNoRoster = () => void 0;
 function BrandMark({ size = 24, useRoster }) {
-  const brand = useRoster?.((value) => value.brand);
+  const brand = (useRoster ?? useNoRoster)((value) => value.brand);
   return (0, import_react80.createElement)("span", { className: "bt-brand-whale" }, (0, import_react80.createElement)(BotMark, { look: brandLook(MAIN_LOOK, brand), size }));
 }
 function BrandName({ useRoster }) {
-  const name = useRoster?.((value) => shownName(value)) ?? shownName(void 0);
+  const name = (useRoster ?? useNoRoster)((value) => shownName(value)) ?? shownName(void 0);
   return (0, import_react80.createElement)("span", { className: "bt-brand-name", title: name, style: { fontWeight: 600, fontSize: 14 } }, name);
 }
 var SIDEBAR_CSS = `

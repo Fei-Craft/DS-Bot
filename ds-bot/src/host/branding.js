@@ -67,6 +67,7 @@ function pngProblem(bytes) {
     if (first && (type !== 'IHDR' || length !== 13)) return 'has a missing or damaged header'
     first = false
     if (crc32(bytes.subarray(at + 4, end - 4)) !== bytes.readUInt32BE(end - 4)) return `has a damaged ${type} chunk`
+    if (type === 'IHDR' && at !== 8) return 'has two headers'
     if (type === 'PLTE') {
       if (data.length > 0) return 'has a palette after its image data'
       if (palette !== null) return 'has two palettes'
