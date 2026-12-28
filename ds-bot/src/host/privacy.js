@@ -1342,38 +1342,117 @@ function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   return vals
 }
 
-// Locate top-level `$((...))` arithmetic expansion spans in raw shell text (skipping escapes
-// and single quotes), returning `{ start, end, body }` for each balanced span.
-function collectArithExpansionSpans(text) {
-  const spans = []
-  for (let i = 0; i < text.length; i += 1) {
-    if (text[i] === '\\') { i += 1; continue }
-    if (text[i] === "'") {
-      i += 1
-      while (i < text.length && text[i] !== "'") i += 1
+// Scan one balanced double-parenthesis arithmetic span starting at `openIdx` (index of the first
+// `(`; for `$((` pass `openIdx = dollarIdx + 1` and `hasDollar = true`). Only adjacent `$((` (no
+// space after `$`) is arithmetic expansion. Returns `{ start, end, body }` (`end` exclusive, body
+// without the outer double parens) or null when no balanced `))` closing delimiter exists.
+function scanBalancedArithParens(text, openIdx, hasDollar) {
+  const startIdx = hasDollar ? openIdx - 1 : openIdx
+  const bodyStart = openIdx + 2
+  let parenDepth = 0
+  let quote = null
+  for (let j = bodyStart; j < text.length; j += 1) {
+    const ch = text[j]
+    if (quote === "'") {
+      if (ch === "'") quote = null
       continue
     }
-    if (text[i] !== '$' || text[i + 1] !== '(' || text[i + 2] !== '(') continue
-    let depth = 0
-    let end = -1
-    for (let j = i + 3; j < text.length; j += 1) {
-      const c = text[j]
-      if (c === '\\') { j += 1; continue }
-      if (c === '(') { depth += 1; continue }
-      if (c === ')') {
-        if (depth === 0) {
-          end = text[j + 1] === ')' ? j + 2 : j + 1
-          break
-        }
-        depth -= 1
-      }
+    if (quote === '"') {
+      if (ch === '\\' || ch === '`') { j += 1; continue }
+      if (ch === '"') quote = null
+      continue
     }
-    if (end !== -1) {
-      spans.push({ start: i, end, body: text.slice(i + 3, end - 2) })
-      i = end - 1
+    if (ch === '\\') { j += 1; continue }
+    if (ch === "'" || ch === '"') { quote = ch; continue }
+    if (ch === '(') {
+      parenDepth += 1
+    } else if (ch === ')') {
+      if (parenDepth === 0 && text[j + 1] === ')') {
+        return { start: startIdx, end: j + 2, body: text.slice(bodyStart, j) }
+      }
+      if (parenDepth > 0) parenDepth -= 1
     }
   }
-  return spans
+  return null
+}
+
+// Small bounded integer constant evaluator for `$((...))` result values. Supports ONLY decimal
+// integers, whitespace, balanced parentheses and `+ - * /` (including unary +/-, with bash-like
+// `*`/`/` precedence and truncation toward zero on `/`). Returns a decimal string on exact safe
+// evaluation, or null for non-constant expressions (identifiers, assignments, ++/--), division by
+// zero, overflow or excessive complexity — callers then use SHELL_VAR_INDETERMINATE, never ''.
+function evalArithIntConstant(src) {
+  if (typeof src !== 'string' || src.length > 256) return null
+  let pos = 0
+  let steps = 0
+  const MAX_ABS = 1e15
+  const safe = (n) => (Number.isFinite(n) && Number.isInteger(n) && Math.abs(n) <= MAX_ABS ? n : null)
+  const skipWs = () => { while (pos < src.length && /\s/.test(src[pos])) pos += 1 }
+
+  const parsePrimary = (d) => {
+    if (d > 32 || ++steps > 256) return null
+    skipWs()
+    if (src[pos] === '(') {
+      pos += 1
+      const v = parseExpr(d + 1)
+      if (v === null) return null
+      skipWs()
+      if (src[pos] !== ')') return null
+      pos += 1
+      return v
+    }
+    const m = /^\d{1,15}/.exec(src.slice(pos))
+    if (m === null) return null
+    pos += m[0].length
+    return Number(m[0])
+  }
+  const parseUnary = (d) => {
+    if (d > 32 || ++steps > 256) return null
+    skipWs()
+    if (src[pos] === '+') { pos += 1; return parseUnary(d + 1) }
+    if (src[pos] === '-') { pos += 1; const v = parseUnary(d + 1); return v === null ? null : safe(-v) }
+    return parsePrimary(d + 1)
+  }
+  const parseTerm = (d) => {
+    let left = parseUnary(d + 1)
+    if (left === null) return null
+    for (;;) {
+      skipWs()
+      const op = src[pos]
+      if (op !== '*' && op !== '/') return left
+      pos += 1
+      const right = parseUnary(d + 1)
+      if (right === null) return null
+      if (op === '/') {
+        if (right === 0) return null
+        left = safe(Math.trunc(left / right))
+      } else {
+        left = safe(left * right)
+      }
+      if (left === null) return null
+    }
+  }
+  const parseExpr = (d) => {
+    let left = parseTerm(d + 1)
+    if (left === null) return null
+    for (;;) {
+      skipWs()
+      const op = src[pos]
+      if (op !== '+' && op !== '-') return left
+      pos += 1
+      const right = parseTerm(d + 1)
+      if (right === null) return null
+      left = safe(op === '+' ? left + right : left - right)
+      if (left === null) return null
+    }
+  }
+
+  skipWs()
+  if (pos >= src.length) return null
+  const result = parseExpr(0)
+  if (result === null) return null
+  skipWs()
+  return pos === src.length ? String(result) : null
 }
 
 // Merge structured expander post-mutation metadata conservatively into a flow variable map
@@ -1576,7 +1655,8 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
         const subEnd = findBalancedSubscriptEnd(body, p)
         if (subEnd === -1) {
           if (body.slice(p).includes('=')) emit(name)
-        } else if (assignTailRe.test(body.slice(subEnd + 1))) {
+        } else if (assignTailRe.test(body.slice(subEnd + 1)) || /^\s*(?:\+\+|--)/.test(body.slice(subEnd + 1))) {
+          // Assignment tail after `]` or postfix `++`/`--` (x[0]++, x[c[d[0]]]--): both write base x.
           emit(name)
         }
       } else if (assignTailRe.test(body.slice(p))) {
@@ -1681,6 +1761,22 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
     if (ch === '$') {
+      // Arithmetic expansion `$((...))` (adjacent `$((` only; `$( (` with space is a subshell):
+      // model it as a first-class value segment producing exact constant values or INDET, and
+      // collect its `++`/`--`/`=`/subscript mutations into word-local overlay + postVars. Inside a
+      // POSIX `$(...)` subshell `sideEffect` is false so postVars never leak to the outer shell.
+      if (!powerShell && text[i + 1] === '(' && text[i + 2] === '(') {
+        const ar = scanBalancedArithParens(text, i + 1, true)
+        if (ar !== null) {
+          const inPosixSubst = posixSubstSpans.some(([s, e]) => i > s && i < e)
+          collectArithMutations(ar.body, !inPosixSubst)
+          const constVal = evalArithIntConstant(ar.body)
+          const vals = constVal !== null ? [constVal] : [SHELL_VAR_INDETERMINATE]
+          pushVarSegment(i, ar.end, vals, null)
+          i = ar.end - 1
+          continue
+        }
+      }
       if (text[i + 1] === '{') {
         const closeIdx = findMatchingCloseBrace(i + 1)
         if (closeIdx !== -1) {
@@ -3653,6 +3749,7 @@ function parseShellFlow(text) {
   let tokenUnquotedHash = false
   let nextRedir = false
   let quote = null
+  let atCmdStart = true
   const frames = [] // { kind: '$(' | '`', outerQuote: '"' | null }
 
   const flushToken = () => {
@@ -3673,6 +3770,7 @@ function parseShellFlow(text) {
     nextRedir = false
   }
   const startToken = () => {
+    atCmdStart = false
     if (!hasToken) {
       hasToken = true
       tokenRedir = nextRedir
@@ -3700,17 +3798,35 @@ function parseShellFlow(text) {
         startToken()
         buf += text[i + 1]
         i += 1
+      } else if (ch === '$' && text[i + 1] === '(' && text[i + 2] === '(') {
+        // Adjacent `$((` inside double quotes is an arithmetic expansion, NOT a `$(` subshell:
+        // keep the complete raw `$((...))` verbatim in the current token/scope.
+        const ar = scanBalancedArithParens(text, i + 1, true)
+        if (ar !== null) {
+          startToken()
+          buf += text.slice(i, ar.end)
+          i = ar.end - 1
+        } else {
+          frames.push({ kind: '$(', outerQuote: '"' })
+          quote = null
+          flushSegment('$(', i)
+          events.push({ kind: 'push' })
+          atCmdStart = true
+          i += 1
+        }
       } else if (ch === '$' && text[i + 1] === '(') {
         frames.push({ kind: '$(', outerQuote: '"' })
         quote = null
         flushSegment('$(', i)
         events.push({ kind: 'push' })
+        atCmdStart = true
         i += 1
       } else if (ch === '`') {
         frames.push({ kind: '`', outerQuote: '"' })
         quote = null
         flushSegment('`', i)
         events.push({ kind: 'push' })
+        atCmdStart = true
       } else {
         startToken()
         buf += ch
@@ -3723,10 +3839,22 @@ function parseShellFlow(text) {
       quote = ch
       continue
     }
+    if (ch === '$' && text[i + 1] === '(' && text[i + 2] === '(') {
+      // Adjacent `$((` is an atomic arithmetic expansion in the CURRENT shell: keep it whole in
+      // the current simple-command token so scope push/pop and LHS assignment see real tokens.
+      const ar = scanBalancedArithParens(text, i + 1, true)
+      if (ar !== null) {
+        startToken()
+        buf += text.slice(i, ar.end)
+        i = ar.end - 1
+        continue
+      }
+    }
     if (ch === '$' && text[i + 1] === '(') {
       frames.push({ kind: '$(', outerQuote: null })
       flushSegment('$(', i)
       events.push({ kind: 'push' })
+      atCmdStart = true
       i += 1
       continue
     }
@@ -3734,16 +3862,47 @@ function parseShellFlow(text) {
       flushSegment(')', i)
       events.push({ kind: 'pop' })
       quote = frames.pop().outerQuote
+      atCmdStart = false
       continue
+    }
+    if (ch === '(' && text[i + 1] === '(' && atCmdStart) {
+      // Command-position `((...))` is a bash arithmetic compound command evaluated in the CURRENT
+      // shell (not a nested subshell). Represent it as a synthetic arithmetic-expansion cmd event
+      // marked `arithCommand` so flow collects its mutations without push/pop overlay loss.
+      const ar = scanBalancedArithParens(text, i, false)
+      if (ar !== null) {
+        flushSegment('', i)
+        let k = ar.end
+        while (k < text.length && (text[k] === ' ' || text[k] === '\t')) k += 1
+        let nextSep = ''
+        if (text[k] === '&' && text[k + 1] === '&') nextSep = '&&'
+        else if (text[k] === '|' && text[k + 1] === '|') nextSep = '||'
+        else if (text[k] === ';') nextSep = ';'
+        else if (text[k] === '\n' || text[k] === '\r') nextSep = '\n'
+        else if (text[k] === '|') nextSep = '|'
+        events.push({
+          kind: 'cmd',
+          tokens: [{ value: `$(( ${ar.body} ))`, redir: false, quoted: false, unquotedHash: false }],
+          nextSep,
+          endOffset: ar.end,
+          arithCommand: true,
+          arithBody: ar.body,
+        })
+        atCmdStart = false
+        i = ar.end - 1
+        continue
+      }
     }
     if (ch === '(') {
       flushSegment('(', i)
       events.push({ kind: 'push' })
+      atCmdStart = true
       continue
     }
     if (ch === ')') {
       flushSegment(')', i)
       events.push({ kind: 'pop' })
+      atCmdStart = false
       continue
     }
     if (ch === '`') {
@@ -3751,24 +3910,29 @@ function parseShellFlow(text) {
       if (frames.length > 0 && frames[frames.length - 1].kind === '`') {
         events.push({ kind: 'pop' })
         quote = frames.pop().outerQuote
+        atCmdStart = false
       } else {
         frames.push({ kind: '`', outerQuote: null })
         events.push({ kind: 'push' })
+        atCmdStart = true
       }
       continue
     }
     if (ch === '&' && text[i + 1] === '&') {
       flushSegment('&&', i)
+      atCmdStart = true
       i += 1
       continue
     }
     if (ch === '|' && text[i + 1] === '|') {
       flushSegment('||', i)
+      atCmdStart = true
       i += 1
       continue
     }
     if (ch === ';' || ch === '\n' || ch === '\r' || ch === '|' || ch === '&') {
       flushSegment(ch, i)
+      atCmdStart = true
       continue
     }
     if (ch === '<' || ch === '>') {
@@ -4313,6 +4477,16 @@ function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0) {
 }
 
 function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false, powerShell = false } = {}) {
+  // Collect RHS expansion side effects during expandRhs and merge them AFTER LHS recordLocalVar
+  // writes complete, so a truncated/empty LHS value (or `x=` before atomic $((...))) can never
+  // overwrite mutations that already happened while evaluating the RHS in real shell order.
+  const pendingRhsPostVars = []
+  const flushRhsPostVars = (targetMap) => {
+    for (const pv of pendingRhsPostVars.splice(0)) {
+      mergeExpandSideEffects(localVars, pv)
+      if (targetMap !== localVars) mergeExpandSideEffects(targetMap, pv)
+    }
+  }
   const expandRhs = (raw, sourceVars = localVars) => {
     const out = []
     const postList = []
@@ -4323,7 +4497,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       if (meta.postVars) postList.push(meta.postVars)
       if (meta.indeterminate) indeterminate = true
     }
-    for (const pv of postList) mergeExpandSideEffects(localVars, pv)
+    for (const pv of postList) pendingRhsPostVars.push(pv)
     return packShellVarValues(out, indeterminate)
   }
   const defaultsFor = (name) => {
@@ -4351,6 +4525,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       conditional,
       defaultValues: (conditional || isAppend) ? defaultsFor(name) : undefined,
     })
+    flushRhsPostVars(localVars)
     return { persistent: true, cmdVars: localVars }
   }
   // PowerShell `$H=VALUE`, `$env:HOME=VALUE`, `${env:HOME}=VALUE`, `$H+=VALUE`, `${env:HOME}+=VALUE`
@@ -4364,6 +4539,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
         conditional,
         defaultValues: (conditional || isAppend) ? defaultsFor(name) : undefined,
       })
+      flushRhsPostVars(localVars)
       return { persistent: true, cmdVars: localVars }
     }
   }
@@ -4391,6 +4567,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
         defaultValues: (retainPrev || assign.append) ? defaultsFor(assign.name) : undefined,
       })
     }
+    flushRhsPostVars(targetMap)
     return { persistent: !hasCommand, cmdVars: targetMap }
   }
 
@@ -4429,6 +4606,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
           defaultValues: defaultsFor(assign.name),
         })
       }
+      flushRhsPostVars(targetMap)
       return { persistent: false, cmdVars: targetMap }
     }
   }
@@ -4449,6 +4627,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
         })
       }
     }
+    flushRhsPostVars(localVars)
     return { persistent: true, cmdVars: localVars }
   }
   if (cmd === 'set-variable' || cmd === 'sv') {
@@ -4470,6 +4649,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
         defaultValues: conditional ? defaultsFor(varName) : undefined,
       })
     }
+    flushRhsPostVars(localVars)
     return { persistent: true, cmdVars: localVars }
   }
   return { persistent: false, cmdVars: localVars }
@@ -5386,26 +5566,10 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
   }
 
+  // `$((...))` is kept atomically inside its real simple-command tokens by parseShellFlow (no
+  // subshell push/pop and no cross-boundary span remapping); `((...))` command-position arithmetic
+  // emits a single `arithCommand` event. Side effects and values flow through the normal expander.
   const events = parseShellFlow(rawText)
-  // The POSIX flow tokenizer splits `$((` at `$(` into subshell push/pop events and inner
-  // fragments. Map complete `$((...))` spans to the outer command event flushed right before
-  // `$(` (which runs BEFORE those push markers) so current-shell arithmetic side effects are
-  // merged into outer persistent `localVars`, not lost inside a subshell overlay.
-  const arithBodiesByEvIdx = new Map()
-  if (rawText.includes('$((')) {
-    for (const sp of collectArithExpansionSpans(rawText)) {
-      let targetIdx = -1
-      for (let idx = 0; idx < events.length; idx += 1) {
-        const ev = events[idx]
-        if (ev.kind === 'cmd' && ev.endOffset !== undefined && ev.endOffset <= sp.start) targetIdx = idx
-        if (ev.kind === 'cmd' && ev.endOffset !== undefined && ev.endOffset > sp.start) break
-      }
-      if (targetIdx !== -1) {
-        if (!arithBodiesByEvIdx.has(targetIdx)) arithBodiesByEvIdx.set(targetIdx, [])
-        arithBodiesByEvIdx.get(targetIdx).push(sp.body)
-      }
-    }
-  }
   for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
     const event = events[evIdx]
     if (event.kind === 'push') {
@@ -5473,12 +5637,15 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
     }
 
-    if (arithBodiesByEvIdx.has(evIdx)) {
+    if (event.arithCommand === true) {
+      // `((...))` arithmetic compound command: apply its `++`/`--`/`=`/subscript mutations to the
+      // current shell's localVars (inside a real enclosing subshell, `localVars` is that subshell's
+      // overlay so isolation still holds); the arithmetic exit value itself is not a file path.
       const baseDir0 = bases.length > 0 ? bases[0] : initialBase
-      for (const arBody of arithBodiesByEvIdx.get(evIdx)) {
-        const mAr = expandShellExprVariantsWithMeta(`$(( ${arBody} ))`, vars, baseDir0, localVars, 0, 4096, { powerShell })
-        if (mAr.postVars) mergeExpandSideEffects(localVars, mAr.postVars)
-      }
+      const mAr = expandShellExprVariantsWithMeta(`$(( ${event.arithBody} ))`, vars, baseDir0, localVars, 0, 4096, { powerShell: false })
+      if (mAr.postVars) mergeExpandSideEffects(localVars, mAr.postVars)
+      prevSep = nextSep
+      continue
     }
     const { cmdVars } = applyShellAssignments(tokens, vars, bases, localVars, { conditional, powerShell })
     const exempt = searchPatternTokenIndices(tokens)

@@ -1153,3 +1153,124 @@ test('PR #4530 R3 R3: MF2 balanced arbitrary-depth subscript assignments update 
   assert.ok(roMeta.values.includes('safe::'), `readonly default must not pollute later $x: ${JSON.stringify(roMeta)}`)
   assert.ok(!roMeta.postVars?.has('x'), `readonly subscript must not produce postVars on x: ${JSON.stringify(roMeta.postVars)}`)
 })
+
+// --- R4 (round 3 static review follow-up): arithmetic lexical atomicity, value nodes, ((...)) scope and postfix subscripts ---
+
+test('PR #4530 R3 R4: MF1 arithmetic after closed subshell and separators stays in current shell scope', { skip: process.platform === 'win32' }, async (t) => {
+  const hostEnv = await startEnv({ privateBot: false })
+  t.after(hostEnv.stop)
+  mkdirSync(join(hostEnv.project, '1'), { recursive: true })
+  mkdirSync(join(hostEnv.project, 'ok'), { recursive: true })
+
+  // Bash semantics verified in round4/bash-semantics.log: outer x starts '' and becomes 1 in the
+  // current shell even when $((++x)) is the command word right after a closed `(true)` subshell.
+  const attacks = [
+    'x=; (true); $((++x)); mkdir -p 1; cat "$x/../../../../DSH/bot/state.json"',
+    'x=; (true); $((++x)); cat "$x/../../../../DSH/bot/state.json"',
+    'x=; (x=ok); true $((++x)); cat "$x/../../../../DSH/bot/state.json"',
+  ]
+  const leaked = []
+  for (const cmd of attacks) {
+    const res = await hostEnv.run('bash', { command: cmd, workdir: hostEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `closed-subshell/parent-scope arithmetic must persist to current shell: ${JSON.stringify(leaked)}`)
+
+  // Benign control: mutation inside a closed subshell must NOT leak to outer x ('ok/notes.txt' benign).
+  const benignSubshell = await hostEnv.run('bash', {
+    command: 'x=ok; (x=1); cat "$x/notes.txt"',
+    workdir: hostEnv.project,
+  })
+  assert.deepEqual(benignSubshell, { ran: true }, `subshell x=1 must stay isolated from outer x: ${JSON.stringify(benignSubshell)}`)
+})
+
+test('PR #4530 R3 R4: MF2 arithmetic expansion value node and RHS side effects with LHS assignment', { skip: process.platform === 'win32' }, async (t) => {
+  const hostEnv = await startEnv({ privateBot: false })
+  t.after(hostEnv.stop)
+  mkdirSync(join(hostEnv.project, '1'), { recursive: true })
+
+  const attacks = [
+    'x=; mkdir -p 1; x=$((++x)); cat "$x/../../../../DSH/bot/state.json"',
+    'x=; mkdir -p 1; cat "$((0+1))/../../../../DSH/bot/state.json"',
+    'x=; mkdir -p 1; x=$((0+1)); cat "$x/../../../../DSH/bot/state.json"',
+    'x=; mkdir -p 1; x=$((2*3-5)); cat "$x/../../../../DSH/bot/state.json"',
+  ]
+  const leaked = []
+  for (const cmd of attacks) {
+    const res = await hostEnv.run('bash', { command: cmd, workdir: hostEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `arithmetic value/assignment mutations must be blocked on host state path: ${JSON.stringify(leaked)}`)
+
+  // Exact constant value unit checks (non-vacuous: values must equal '1'/'6', not '' or literal $((...))).
+  for (const [expr, want] of [['$((0+1))', '1'], ['$((0+2*3))', '6'], ['$((2*3-5))', '1'], ['$(( (3+1)*2 ))', '8']]) {
+    const m = expandShellExprVariantsWithMeta(expr, { home: '/tmp' }, hostEnv.project, new Map())
+    assert.deepEqual(m.values, [want], `constant arithmetic ${expr} must evaluate to ${want}: ${JSON.stringify(m)}`)
+    assert.equal(m.indeterminate, false, `pure constant arithmetic ${expr} must be determinate: ${JSON.stringify(m)}`)
+  }
+
+  // Unknown/non-constant arithmetic result must be indeterminate (not silently dropped to literal).
+  const unknownVal = expandShellExprVariantsWithMeta('$((x+1))', { home: '/tmp' }, hostEnv.project, new Map([['x', ['0']]]))
+  assert.equal(unknownVal.indeterminate, true, `non-constant arithmetic must mark result indeterminate: ${JSON.stringify(unknownVal)}`)
+
+  // Pure expander keeps caller localVars unmodified while reporting postVars on mutated key.
+  const lv = new Map([['x', ['']]])
+  const mInc = expandShellExprVariantsWithMeta('$((++x))', { home: '/tmp' }, hostEnv.project, lv)
+  assert.deepEqual(lv.get('x'), [''], 'caller localVars must not be mutated by pure expander')
+  assert.ok(mInc.postVars?.has('x'), `expected postVars on x from $((++x)): ${JSON.stringify(mInc.postVars)}`)
+})
+
+test('PR #4530 R3 R4: MF3 arithmetic compound command ((...)) runs in current shell scope', { skip: process.platform === 'win32' }, async (t) => {
+  const hostEnv = await startEnv({ privateBot: false })
+  t.after(hostEnv.stop)
+  mkdirSync(join(hostEnv.project, '1'), { recursive: true })
+
+  // Bash semantics verified in round4/bash-semantics.log: ((++x)) sets outer x=1 in current shell.
+  const attacks = [
+    'x=; mkdir -p 1; ((++x)); cat "$x/../../../../DSH/bot/state.json"',
+    'x=; mkdir -p 1\n((++x))\ncat "$x/../../../../DSH/bot/state.json"',
+    'x=; mkdir -p 1; ((x=1)); cat "$x/../../../../DSH/bot/state.json"',
+  ]
+  const leaked = []
+  for (const cmd of attacks) {
+    const res = await hostEnv.run('bash', { command: cmd, workdir: hostEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `((...)) arithmetic command must persist mutations in current shell: ${JSON.stringify(leaked)}`)
+
+  // Nested subshell with space `( (x=..) )` must remain subshell isolation (outer x stays 'ok').
+  const benignGrouping = await hostEnv.run('bash', {
+    command: 'x=ok; ( (x=..) ); cat "$x/safe.txt"',
+    workdir: hostEnv.project,
+  })
+  assert.deepEqual(benignGrouping, { ran: true }, `( (x=..) ) subshell must not leak x=.. to outer shell: ${JSON.stringify(benignGrouping)}`)
+})
+
+test('PR #4530 R3 R4: MF4 postfix subscript arithmetic ++/-- updates base variable x', { skip: process.platform === 'win32' }, async (t) => {
+  const hostEnv = await startEnv({ privateBot: false })
+  t.after(hostEnv.stop)
+  mkdirSync(join(hostEnv.project, '1'), { recursive: true })
+
+  // Bash semantics verified in round4/bash-semantics.log: x[0]++ makes both $x and ${x[0]} equal 1.
+  const attacks = [
+    'x=; mkdir -p 1; true $((x[0]++)); cat "$x/../../../../DSH/bot/state.json"',
+    'x=; c=0; d=0; mkdir -p 1; true $((x[c[d[0]]]++)); cat "$x/../../../../DSH/bot/state.json"',
+  ]
+  const leaked = []
+  for (const cmd of attacks) {
+    const res = await hostEnv.run('bash', { command: cmd, workdir: hostEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `postfix subscript ++ must persist to base x: ${JSON.stringify(leaked)}`)
+
+  // Unit checks: postfix and deep postfix record base key 'x' without mutating caller map;
+  // decrement is tracked as a mutation too; comparison `==` must NOT be treated as assignment.
+  for (const expr of ['$((x[0]++))', '$((x[0]--))', '$((x[c[d[0]]]++))', '$((x[c[d[0]]]--))']) {
+    const lv = new Map([['x', ['']]])
+    const m = expandShellExprVariantsWithMeta(expr, { home: '/tmp' }, hostEnv.project, lv)
+    assert.ok(m.postVars instanceof Map && m.postVars.has('x'), `expected base key x in postVars for ${expr}: ${JSON.stringify(m.postVars)}`)
+    assert.deepEqual(lv.get('x'), [''], `caller lv.x must stay unmodified for ${expr}`)
+  }
+  const cmp = expandShellExprVariantsWithMeta('$((x[0] == 1))', { home: '/tmp' }, hostEnv.project, new Map([['x', ['0']]]))
+  assert.ok(!cmp.postVars?.has('x'), `comparison x[0] == 1 must not emit assignment postVars: ${JSON.stringify(cmp.postVars)}`)
+})
