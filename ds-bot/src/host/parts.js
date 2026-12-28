@@ -11483,7 +11483,9 @@ export function install(rt) {
           commit,
         })
       } catch (error) {
-        await archiveUnusedFresh(freshId)
+        // A save rejected after commit() ran already published freshId as the chat
+        // pointer; archiving it then would strand the Bot on an archived Session.
+        if (!commitCalled) await archiveUnusedFresh(freshId)
         throw error?.code === 'bot/stale' ? staleError() : error
       }
       if (!commitCalled) commit()

@@ -1984,6 +1984,11 @@ export function install(rt) {
         if (disposed || index !== chatIndex) { failed.add(id); return }
         try {
           index.db.exec('BEGIN IMMEDIATE')
+          // The FTS tables are external-content: write their 'delete' commands from the
+          // rows themselves in the same transaction, so a skipped or failed rebuild can
+          // never leave cleared text matchable in lines/tool_lines.
+          index.db.prepare("INSERT INTO lines(lines, rowid, text, via, session, seq, time, who) SELECT 'delete', id, text, COALESCE(via, ''), session, seq, time, who FROM messages WHERE session = ?").run(id)
+          index.deleteSessionToolLines.run(id)
           index.db.prepare('DELETE FROM messages WHERE session = ?').run(id)
           index.db.prepare('DELETE FROM tool_outputs WHERE session = ?').run(id)
           index.db.prepare('DELETE FROM tool_calls WHERE session = ?').run(id)
