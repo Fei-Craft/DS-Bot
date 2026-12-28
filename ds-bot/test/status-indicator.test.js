@@ -19,6 +19,7 @@ const { outputFiles } = await build({
       "export { TeamSidebar } from './src/client/sidebar.js'",
       "export { SettingsPages } from './src/client/settings.js'",
       "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'",
+      "export { appearanceCss } from './src/client/appearance.js'",
       "export { themeVars } from './src/client/themes.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
@@ -61,7 +62,7 @@ runInNewContext(outputFiles[0].text, {
       : new Proxy({}, { get: () => () => null })),
 })
 
-const { StatusIndicator, IndexedStatusIndicator, CONTROLS_CSS, STATUS_INDICATOR_CSS, UI_CSS, DeepViewRow, TeamSidebar, SettingsPages, SHELL_CSS, botOwnCss, themeVars } = mod.exports
+const { StatusIndicator, IndexedStatusIndicator, CONTROLS_CSS, STATUS_INDICATOR_CSS, UI_CSS, DeepViewRow, TeamSidebar, SettingsPages, SHELL_CSS, botOwnCss, appearanceCss, themeVars } = mod.exports
 
 const expand = (node) => {
   if (Array.isArray(node)) return node.map(expand)
@@ -186,9 +187,12 @@ test('DeepViewRow maps running, isError, tone, and completed states to StatusInd
   assert.equal(infoWarnBadgeInd.props['data-state'], 'ok')
 
   // `.bt-dot` must not paint an opaque `--bt-sidebar` disc over transparent material,
-  // tinted rail trays, or active rail folders.
+  // tinted rail trays, or active rail folders, and compact density rail offsets `.bt-dot`
+  // outward so it clears the 44px avatar inside the 48px row without clipping at top.
   assert.match(SHELL_CSS, /\.bt-dot\{position:absolute;top:2px;right:3px\}/)
   assert.doesNotMatch(SHELL_CSS, /\.bt-dot\{[^}]*--bt-sidebar/)
+  const compactCss = appearanceCss({ appearance: { density: 'compact' }, user: false })
+  assert.match(compactCss, /html body \.bt-rail \.bt-row>\.bt-dot\{top:0;right:-2px\}/)
 })
 
 test('collapsed rail folder button announces active statusKind in aria-label and renders StatusIndicator', () => {

@@ -806,12 +806,18 @@ test('Subagent card opens child session in viewer, and background job card strea
     })
     listInst.render()
     await tick()
-    assert.match(h.textOf(listInst.render()), /1 job/)
+    const activeListTree = listInst.render()
+    assert.match(h.textOf(activeListTree), /1 job/)
+    const [activeListDot] = h.all(activeListTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(activeListDot?.props?.['data-state'], 'working')
     assert.equal(listFeedListeners.size, 1)
     listLiveDone = true
     for (const fn of listFeedListeners) fn('jobs', { sessionId: 'parent-1' })
     await tick()
-    assert.match(h.textOf(listInst.render()), /Completed/)
+    const doneListTree = listInst.render()
+    assert.match(h.textOf(doneListTree), /Completed/)
+    const [doneListDot] = h.all(doneListTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(doneListDot?.props?.['data-state'], 'ok')
     assert.equal(listFeedListeners.size, 0, 'job_list must unsubscribe once no jobs remain active')
     listInst.unmount()
 
@@ -1108,6 +1114,34 @@ test('DSH 0.2.3 forward-compat tool cards: document_*, list_agents capacity, ent
     assert.match(exitTxt, /Exit worktree/)
     assert.match(exitTxt, /\.worktrees\/feat-x/)
     exitInst.unmount()
+
+    // 4. GoalWorkflowToolView and TeamTaskToolView pass explicit tone so non-error failed/blocked/paused rows do not show green ok checkmarks.
+    const extraCases = [
+      ['get_goal', { status: 'failed' }, 'error'],
+      ['get_goal', { status: 'paused' }, 'alert'],
+      ['get_goal', { status: 'cancelled' }, 'alert'],
+      ['get_goal', { status: 'completed' }, 'ok'],
+      ['team_task_get', { status: 'failed' }, 'error'],
+      ['team_task_get', { status: 'blocked' }, 'error'],
+      ['team_task_get', { status: 'in_progress' }, 'alert'],
+      ['team_task_get', { status: 'completed' }, 'ok'],
+    ]
+    for (const [toolName, payload, expectedState] of extraCases) {
+      const inst = h.mount(ToolCallCard, {
+        registry,
+        entry: {
+          kind: 'tool',
+          phase: 'result',
+          block: h.makeBlock(toolName, {}, {
+            content: [{ type: 'text', text: JSON.stringify(payload) }],
+          }),
+        },
+        cwd: '/ws',
+      })
+      const [dot] = h.all(inst.render(), n => n.props?.['data-status-ind'] !== undefined)
+      assert.equal(dot?.props?.['data-state'], expectedState, `${toolName} (${payload.status}) should map to ${expectedState}`)
+      inst.unmount()
+    }
   } finally {
     dispose()
   }

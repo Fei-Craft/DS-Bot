@@ -430,12 +430,12 @@ function GoalWorkflowToolView({ toolName, block, phase, useDisclosure }) {
   const prompt = readArgDisplay(block, 'prompt', 'instructions', 'completion_promise')
   const maxIter = readArgDisplay(block, 'max_iterations', 'maxIterations', 'max_rounds', 'maxRounds')
 
+  const statusTone = status === 'completed' || status === 'done' ? 'ok'
+    : status === 'failed' ? 'danger'
+      : status === 'paused' || status === 'cancelled' ? 'warn' : undefined
   const badges = []
   if (status) {
-    const tone = status === 'completed' || status === 'done' ? 'ok'
-      : status === 'failed' ? 'danger'
-        : status === 'paused' || status === 'cancelled' ? 'warn' : undefined
-    badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': tone }, status))
+    badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': statusTone }, status))
   }
   if (action && action !== status) badges.push(h('span', { key: 'act', className: 'dsb-tool-pill' }, action))
 
@@ -458,6 +458,7 @@ function GoalWorkflowToolView({ toolName, block, phase, useDisclosure }) {
     badges,
     phase,
     isError,
+    tone: statusTone,
     duration: formatToolDuration(block, phase),
     expanded: disclosure.expanded,
     onToggle: disclosure.toggle,
@@ -491,12 +492,12 @@ function TeamTaskToolView({ toolName, block, phase, useDisclosure }) {
   const owner = readArgDisplay(block, 'owner', 'assignee', 'agent') || readStringVal(parsed, 'owner', 'assignee')
   const description = readArgDisplay(block, 'description', 'details')
 
+  const statusTone = status === 'completed' || status === 'done' ? 'ok'
+    : status === 'failed' || status === 'blocked' ? 'danger'
+      : status === 'in_progress' ? 'warn' : undefined
   const badges = []
   if (status) {
-    const tone = status === 'completed' || status === 'done' ? 'ok'
-      : status === 'failed' || status === 'blocked' ? 'danger'
-        : status === 'in_progress' ? 'warn' : undefined
-    badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': tone }, status))
+    badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': statusTone }, status))
   }
   if (owner) badges.push(h('span', { key: 'own', className: 'dsb-tool-pill' }, owner))
 
@@ -518,6 +519,7 @@ function TeamTaskToolView({ toolName, block, phase, useDisclosure }) {
     badges,
     phase,
     isError,
+    tone: statusTone,
     duration: formatToolDuration(block, phase),
     expanded: disclosure.expanded,
     onToggle: disclosure.toggle,

@@ -478,14 +478,16 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     || showLivePanel
     || rawResult !== ''
 
-  const rowTone = toolName === 'job_output'
-    ? (effectiveOutputStatus === 'failed' ? 'danger'
-      : effectiveOutputStatus === 'running' ? 'working'
-        : effectiveOutputStatus === 'killed' || effectiveOutputStatus === 'stopping' || parsedOutput?.truncated ? 'warn'
-          : undefined)
-    : toolName === 'job_kill' && parsedKill?.outcome === 'stopping'
-      ? 'warn'
-      : undefined
+  const rowTone = toolName === 'job_list'
+    ? (phase === 'result' && activeCount > 0 ? 'working' : undefined)
+    : toolName === 'job_output'
+      ? (effectiveOutputStatus === 'failed' ? 'danger'
+        : effectiveOutputStatus === 'running' ? 'working'
+          : effectiveOutputStatus === 'killed' || effectiveOutputStatus === 'stopping' || parsedOutput?.truncated ? 'warn'
+            : undefined)
+      : toolName === 'job_kill' && parsedKill?.outcome === 'stopping'
+        ? 'warn'
+        : undefined
 
   return h(ToolCardShell, {
     icon: TerminalIcon,
