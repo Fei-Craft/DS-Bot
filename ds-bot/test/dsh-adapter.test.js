@@ -251,6 +251,26 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     assert.equal(canceled.consumed, false)
   })
 
+  it('D2 preserves an interrupted claim until DSH restores the message to the inbox', () => {
+    const query = { idempotencyKey: 'delivery' }
+    const message = { id: 'message', source: query }
+    const enqueue = seq => ({ seq, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [message] } })
+    const events = [
+      enqueue(1),
+      { seq: 2, type: 'turn/start', data: { turn: 1 } },
+      { seq: 3, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'claimed' } },
+      { seq: 4, type: 'turn/end', data: { turn: 1, reason: { kind: 'interrupted' } } },
+    ]
+    const interrupted = inspectDeliveryStatusFromEvents(events, query)
+    assert.equal(interrupted.status, 'aborted')
+    assert.equal(interrupted.turn, 1)
+    assert.equal(interrupted.consumed, false)
+    assert.equal(interrupted.restorableClaim, true)
+    const restored = inspectDeliveryStatusFromEvents([...events, enqueue(5)], query)
+    assert.equal(restored.status, 'queued')
+    assert.equal(restored.restorableClaim, undefined)
+  })
+
   it('D2 native deliveryStatus uses flat { sessionId, ...query }, disposes observeSession, and propagates I/O errors', async () => {
     const home = makeHome()
     const seenReqs = []
