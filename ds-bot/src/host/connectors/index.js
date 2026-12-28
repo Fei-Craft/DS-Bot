@@ -9,7 +9,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir, platform } from 'node:os'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { CATALOG, RETIRED_OAUTH_CATALOG, entryOf, customId, tokenSecretOf, refreshSecretOf, clientSecretOf, keySecretOf, envSecretOf } from './catalog.js'
+import { CATALOG, RETIRED_OAUTH_CATALOG, entryOf, customId, secretPrefix, tokenSecretOf, refreshSecretOf, clientSecretOf, keySecretOf, envSecretOf } from './catalog.js'
 import * as oauth from './oauth.js'
 import { createGateway, isAllowedConnectorUrl } from './gateway.js'
 import { install as installMail } from './mail/index.js'
@@ -197,6 +197,14 @@ export function install(rt) {
     if (entry === undefined) return undefined
     if (entry.auth.kind === 'none') return {}
     if (entry.auth.kind === 'oauth') {
+      // A custom connector's OAuth grant is pinned by the saved row. An address
+      // rewrite sets oauthCleared and clears the pin; a token secret that survived
+      // (for example a delete that could not run while the vault was locked) must
+      // never be attached to the new upstream. A saved oauth pin bound to another
+      // resource is likewise not this connector's credential.
+      const saved = state.connectors?.[id]
+      if (saved?.oauthCleared === true) return undefined
+      if (saved?.custom !== undefined && saved.oauth !== undefined && typeof saved.oauth.resource === 'string' && saved.oauth.resource !== entry.custom.url) return undefined
       const token = rt.secretValue(tokenSecretOf(id))
       return token === undefined ? undefined : { Authorization: `Bearer ${token}` }
     }
@@ -423,7 +431,7 @@ export function install(rt) {
     }
   }
 
-  function referencedConnectorSecrets(id) {
+  function referencedConnectorSecrets(id, excluding) {
     const names = new Set()
     const scan = (raw) => {
       if (typeof raw !== 'string') return
@@ -431,6 +439,7 @@ export function install(rt) {
     }
     for (const entry of entries()) {
       if (entry.id === 'mail' || entry.id === 'x' || id !== undefined && entry.id !== id) continue
+      if (excluding !== undefined && entry.id === excluding) continue
       if (state.connectors?.[entry.id] === undefined) continue
       if (entry.auth.kind === 'oauth') names.add(tokenSecretOf(entry.id))
       if (entry.auth.kind === 'key') names.add(keySecretOf(entry.id))
@@ -813,6 +822,7 @@ export function install(rt) {
           ...(clientPatch !== undefined ? { client: clientPatch } : {}),
         }
         delete nextRow.credentialsTainted
+        delete nextRow.oauthCleared
         state.connectors = { ...(state.connectors ?? {}), [id]: nextRow }
         await rt.save()
         taintedCredentials.delete(id)
@@ -1965,16 +1975,10 @@ export function install(rt) {
         rejectSecretRefText(text)
         return text
       }
-      let transportChanged = false
-      let savedCustom
-      // Look the row up, validate, merge and save inside the per-connector
-      // credential lock: a concurrent remove therefore wins or loses atomically
-      // (an update can never resurrect a deleted row), and concurrent edits merge
-      // against the latest saved custom fields instead of overwriting each other.
-      await updateCredentials(id, async () => {
-        const entry = known(id)
-        if (entry.custom === undefined) throw new Error('Only added connectors can be edited')
-        const oldHeaders = entry.custom.headers ?? {}
+      // Build the candidate custom fields against a saved entry. Pure: validates
+      // the request without touching state, secrets or connection epochs.
+      const buildCustom = (entry) => {
+        let changedTransport = false
         const custom = { ...entry.custom }
         if (body.name !== undefined) custom.name = cleanText(body.name, 'Name')
         if (entry.custom.url !== undefined) {
@@ -1984,12 +1988,12 @@ export function install(rt) {
           if (body.url !== undefined) {
             const url = cleanText(body.url, 'Address')
             if (!isAllowedConnectorUrl(url)) throw new Error('Connector addresses must start with https://')
-            transportChanged ||= url !== custom.url
+            changedTransport ||= url !== custom.url
             custom.url = url
           }
           if (body.headers !== undefined) {
             const headers = cleanMap(body.headers, 'Headers')
-            transportChanged ||= JSON.stringify(headers) !== JSON.stringify(custom.headers ?? {})
+            changedTransport ||= JSON.stringify(headers) !== JSON.stringify(custom.headers ?? {})
             custom.headers = headers
           }
         } else {
@@ -1998,18 +2002,18 @@ export function install(rt) {
           }
           if (body.command !== undefined) {
             const command = cleanText(body.command, 'Command')
-            transportChanged ||= command !== custom.command
+            changedTransport ||= command !== custom.command
             custom.command = command
           }
           if (body.args !== undefined) {
             if (!Array.isArray(body.args)) throw new Error('Arguments must be a list')
             const args = body.args.map(arg => { rejectSecretRefText(String(arg)); return String(arg) })
-            transportChanged ||= JSON.stringify(args) !== JSON.stringify(custom.args ?? [])
+            changedTransport ||= JSON.stringify(args) !== JSON.stringify(custom.args ?? [])
             custom.args = args
           }
           if (body.env !== undefined) {
             const env = cleanMap(body.env, 'Environment variables')
-            transportChanged ||= JSON.stringify(env) !== JSON.stringify(custom.env ?? {})
+            changedTransport ||= JSON.stringify(env) !== JSON.stringify(custom.env ?? {})
             custom.env = env
           }
         }
@@ -2020,58 +2024,128 @@ export function install(rt) {
         // gives no replacement headers with the new address, drop the saved ones
         // instead of forwarding them (and their secret refs) to the new server.
         if (urlRewritten && body.headers === undefined) custom.headers = {}
-        // No-op edits skip the write and the remount bookkeeping entirely.
-        if (JSON.stringify(custom) === JSON.stringify(entry.custom)) return
-        // envSecretOf(id, 'HEAD_<name>') secrets belong to the old headers. Delete
-        // only those no longer referenced by any field of the edited connector.
-        const keptRefs = new Set()
-        const scanRefs = (raw) => {
+        const unchanged = JSON.stringify(custom) === JSON.stringify(entry.custom)
+        return { custom, transportChanged: changedTransport, urlRewritten, unchanged }
+      }
+      // Reject unknown/catalog ids and no-op edits before updateCredentials: a
+      // refused request or an unchanged save must not bump connectionEpochs and
+      // discard an in-flight OAuth refresh, and an unknown id must not leave an
+      // epoch entry behind.
+      const previewEntry = known(id)
+      if (previewEntry.custom === undefined) throw new Error('Only added connectors can be edited')
+      if (buildCustom(previewEntry).unchanged) return connectorsView()
+
+      let transportChanged = false
+      let savedCustom
+      // Look the row up, validate, merge and save inside the per-connector
+      // credential lock: a concurrent remove therefore wins or loses atomically
+      // (an update can never resurrect a deleted row), and concurrent edits merge
+      // against the latest saved custom fields instead of overwriting each other.
+      await updateCredentials(id, async () => {
+        const entry = known(id)
+        if (entry.custom === undefined) throw new Error('Only added connectors can be edited')
+        const built = buildCustom(entry)
+        if (built.unchanged) return
+        const { custom, urlRewritten } = built
+        transportChanged = built.transportChanged
+        // Collect only secret names ACTUALLY referenced by the fields being
+        // removed (old header/env values), limited to this connector's own secret
+        // namespace. Never synthesize envSecretOf(id, 'HEAD_' + header): ids such
+        // as `foo` and `foo-head` share that textual prefix, so a plaintext header
+        // on `foo` could otherwise delete `foo-head`'s real credentials.
+        const scanRefs = (raw, into) => {
           if (typeof raw !== 'string') return
-          for (const match of raw.matchAll(SECRET_REF)) keptRefs.add(match[1])
+          for (const match of raw.matchAll(SECRET_REF)) into.add(match[1])
         }
-        for (const raw of Object.values(custom.headers ?? {})) scanRefs(raw)
-        for (const raw of Object.values(custom.env ?? {})) scanRefs(raw)
-        for (const arg of custom.args ?? []) scanRefs(arg)
-        const headerSecretPrefix = envSecretOf(id, 'HEAD_')
-        const staleHeaderSecrets = new Set()
-        for (const [header, raw] of Object.entries(oldHeaders)) {
-          const canonical = envSecretOf(id, `HEAD_${header}`)
-          if (canonical.startsWith(headerSecretPrefix)) staleHeaderSecrets.add(canonical)
-          if (typeof raw === 'string') for (const match of raw.matchAll(SECRET_REF)) if (match[1].startsWith(headerSecretPrefix)) staleHeaderSecrets.add(match[1])
+        const oldRefs = new Set()
+        for (const raw of Object.values(entry.custom.headers ?? {})) scanRefs(raw, oldRefs)
+        for (const raw of Object.values(entry.custom.env ?? {})) scanRefs(raw, oldRefs)
+        const newRefs = new Set()
+        for (const raw of Object.values(custom.headers ?? {})) scanRefs(raw, newRefs)
+        for (const raw of Object.values(custom.env ?? {})) scanRefs(raw, newRefs)
+        for (const arg of custom.args ?? []) scanRefs(arg, newRefs)
+        // Secrets still referenced by any OTHER connector stay untouched.
+        const otherRefs = referencedConnectorSecrets(undefined, id)
+        const ownPrefix = `${secretPrefix(id)}_`
+        const removable = new Set()
+        for (const name of oldRefs) {
+          if (!name.startsWith(ownPrefix)) continue
+          if (newRefs.has(name) || otherRefs.has(name)) continue
+          removable.add(name)
         }
-        for (const name of keptRefs) staleHeaderSecrets.delete(name)
-        const dropHeaderSecrets = async () => {
-          for (const name of staleHeaderSecrets) {
-            if (rt.secretValue(name) !== undefined) await rt.secretEndpoint('secret-delete', { name }).catch(() => {})
-          }
-        }
-        // Serialize against concurrent credential commits/refreshes, then remount
-        // only this connector: a forced full sync would bounce every unrelated
-        // server, and the gateway fingerprint for a proxied address never sees
-        // `custom.url`, so a plain sync() would keep the stale mount alive.
         if (urlRewritten) {
-          // An address rewrite invalidates whatever the old upstream was trusted
-          // with: the pinned OAuth grant, its refresh chain, and (per the same
-          // contract as connector-disconnect) any key credential stored for the
-          // old address. `dropSecrets` runs after `loadSecrets` so a cold host
-          // still deletes what is on disk, all inside this lock so an in-flight
-          // refresh of the old address cannot resurrect the tokens.
-          await rt.loadSecrets()
-          await endPending(id)
-          await dropSecrets(id)
-          await dropHeaderSecrets()
-          taintedCredentials.delete(id)
-          await saveState(id, {
-            custom,
-            account: undefined, oauth: undefined, client: undefined,
-            connectedAt: undefined, tokenExpiresAt: undefined, credentialsTainted: undefined,
-          })
-        } else {
-          if (body.headers !== undefined) {
-            await rt.loadSecrets()
-            await dropHeaderSecrets()
+          for (const name of [tokenSecretOf(id), refreshSecretOf(id), clientSecretOf(id), keySecretOf(id)]) {
+            if (id !== 'github' || name === GITHUB_SECRET || name !== tokenSecretOf(id)) removable.add(name)
           }
-          await saveState(id, { custom })
+        }
+        const vaultBlocked = () => rt.secretStoreStatus?.()?.locked === true || rt.groupVaultUnavailable?.() === true
+        const lockedMessage = 'The secrets store is locked. Unlock it in Settings → Secrets before changing this connector\'s address or credentials.'
+        // A rewrite can only be saved after the old upstream's secrets are gone.
+        // While the vault is locked we cannot even tell which are on disk, so fail
+        // closed instead of persisting the new address alongside an old token.
+        if (urlRewritten && vaultBlocked()) throw new Error(lockedMessage)
+        const needsCleanup = removable.size > 0
+        if (needsCleanup) {
+          if (vaultBlocked()) throw new Error(lockedMessage)
+          await rt.loadSecrets()
+          if (vaultBlocked()) throw new Error(lockedMessage)
+        }
+        const deletedSecrets = []
+        const restoreDeleted = async () => {
+          let ok = true
+          for (const { name, value } of [...deletedSecrets].reverse()) {
+            try {
+              await rt.secretEndpoint('secret-set', { name, value, purpose: `${entry.name} connector`, scope: [] })
+            } catch {
+              ok = false
+            }
+          }
+          deletedSecrets.length = 0
+          return ok
+        }
+        if (needsCleanup) {
+          for (const name of removable) {
+            const value = rt.secretValue(name)
+            if (value === undefined) continue
+            try {
+              await rt.secretEndpoint('secret-delete', { name })
+            } catch (error) {
+              await restoreDeleted()
+              throw error
+            }
+            deletedSecrets.push({ name, value })
+          }
+        }
+        const prevConnector = state.connectors?.[id]
+        const patch = urlRewritten
+          ? {
+              custom,
+              account: undefined, oauth: undefined, client: undefined,
+              connectedAt: undefined, tokenExpiresAt: undefined, credentialsTainted: undefined,
+              oauthCleared: true,
+            }
+          : { custom }
+        try {
+          await saveState(id, patch)
+        } catch (error) {
+          // saveState mutates memory before persisting. Put the old row back and
+          // restore every secret already deleted so a failed save is not destructive.
+          if (prevConnector === undefined) {
+            if (state.connectors?.[id] !== undefined) {
+              const next = { ...state.connectors }
+              delete next[id]
+              state.connectors = next
+            }
+          } else {
+            state.connectors = { ...(state.connectors ?? {}), [id]: prevConnector }
+          }
+          const restored = await restoreDeleted()
+          if (!restored) rt.warn('ds-bot: connector %s rollback could not restore every deleted secret', id)
+          throw error
+        }
+        if (urlRewritten) {
+          await endPending(id)
+          taintedCredentials.delete(id)
         }
         if (transportChanged) gateways.gw?.forget(id)
         savedCustom = custom
@@ -2098,9 +2172,10 @@ export function install(rt) {
     },
     async 'connector-detail'(body) {
       // Protected read backing the client edit form: the editable fields of an
-      // added connector. Deliberately NOT part of connectorsView()/state — those
-      // reach browser-paired remotes, which must not see a stdio command's
-      // plaintext headers/env. Catalog entries have nothing editable here.
+      // added connector. Deliberately NOT part of connectorsView()/state, and
+      // plaintext header/env VALUES never leave the host — the edit form only
+      // needs their counts (this endpoint is reachable by paired phones via
+      // TEAM_ENDPOINTS, so raw maps here would widen exposure unnecessarily).
       const entry = known(body.id)
       if (entry.custom === undefined) throw new Error('Only added connectors can be read this way')
       if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
@@ -2111,9 +2186,9 @@ export function install(rt) {
           ...(entry.custom.url !== undefined ? { url: entry.custom.url } : {}),
           ...(entry.custom.command !== undefined ? { command: entry.custom.command } : {}),
           ...(entry.custom.args !== undefined ? { args: entry.custom.args } : {}),
-          ...(entry.custom.env !== undefined ? { env: entry.custom.env } : {}),
-          ...(entry.custom.headers !== undefined ? { headers: entry.custom.headers } : {}),
           ...(entry.custom.oauth !== undefined ? { oauth: entry.custom.oauth } : {}),
+          headerCount: Object.keys(entry.custom.headers ?? {}).length,
+          envCount: Object.keys(entry.custom.env ?? {}).length,
         },
       }
     },
@@ -2274,6 +2349,6 @@ export function install(rt) {
       return prefixes
     },
     connectorSettleRequests: settleRequests,
-    connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf, configFor, sync },
+    connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf, configFor, sync, connectorMutations },
   })
 }

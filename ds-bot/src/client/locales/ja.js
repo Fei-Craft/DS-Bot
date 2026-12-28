@@ -625,6 +625,7 @@ export const JA = {
   "Saved headers: {count}": "保存済みヘッダー: {count}",
   "Saved environment variables: {count}": "保存済みの環境変数: {count}",
   "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "アドレスを変更すると、以前のサーバー向けに保存されたヘッダーとサインイン情報が消去されます。再度認証が必要です。",
+  "Changing the address clears the saved headers for the old server.": "アドレスを変更すると、以前のサーバー向けに保存されたヘッダーが消去されます。",
   "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "編集してもコネクターの ID と Bot ごとのアクセス設定は変わりません。変更されるのは名前とアドレス/コマンドのみです。",
   "Click again to delete.": "もう一度クリックすると削除します。",
   "Ready": "準備完了",

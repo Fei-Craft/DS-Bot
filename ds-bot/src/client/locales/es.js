@@ -627,6 +627,7 @@ export const ES = {
   'Saved headers: {count}': 'Encabezados guardados: {count}',
   'Saved environment variables: {count}': 'Variables de entorno guardadas: {count}',
   'Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.': 'Cambiar la dirección borra los encabezados guardados y el inicio de sesión del servidor anterior. Tendrás que volver a autorizar.',
+  'Changing the address clears the saved headers for the old server.': 'Cambiar la dirección borra los encabezados guardados del servidor anterior.',
   'Editing keeps this connector and its per-Bot access; only the name and address/command change.': 'La edición conserva este conector y su acceso por Bot; solo cambian el nombre y la dirección/comando.',
   Edit: 'Editar',
   'Click again to delete.': 'Haz clic de nuevo para eliminar.',

@@ -1365,15 +1365,20 @@ test('the edit form waits for connector detail, shows saved header/env counts an
   assert.ok(flatten(concrete).join(' ').includes('Loading…'))
   assert.equal(collect(n => n.type === 'input').length, 0, 'no name/command/argument inputs before the detail arrives')
 
-  pending.resolve({ id: 'mine', custom: { name: 'Mine', url: 'https://a.test/mcp', headers: { 'X-Api-Key': 'one', 'X-Team': 'two' } } })
+  pending.resolve({ id: 'mine', custom: { name: 'Mine', url: 'https://a.test/mcp', headerCount: 2, envCount: 0 } })
   await flush()
   const loadedText = flatten(concrete).join(' ')
   assert.ok(loadedText.includes('Saved headers: 2'), 'saved header count is shown')
   assert.ok(!loadedText.includes('X-Api-Key') && !loadedText.includes('X-Team'), 'header names and values are not shown')
   assert.equal(collect(n => n.type === 'input' && n.props?.value === 'one').length, 0, 'header values never reach the form')
+  assert.ok(loadedText.includes('Editing keeps this connector and its per-Bot access'), 'generic hint shows before an address change')
 
   fill('Server address', 'https://b.test/mcp')
-  assert.ok(flatten(concrete).join(' ').includes('Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.'), 'address change warning appears')
+  const changedText = flatten(concrete).join(' ')
+  // A non-OAuth address connector has no sign-in flow: warn only about headers.
+  assert.ok(changedText.includes('Changing the address clears the saved headers for the old server.'), 'non-OAuth address change warning appears')
+  assert.ok(!changedText.includes('You will need to authorize again'), 'no re-authorization warning without an OAuth sign-in')
+  assert.ok(!changedText.includes('only the name and address/command change'), 'generic hint is hidden while the warning applies')
   click('Save changes')
   await flush()
   // The edit form still sends only name+url: the host clears the old headers.
@@ -1383,7 +1388,7 @@ test('the edit form waits for connector detail, shows saved header/env counts an
   const command = { ...connector, id: 'cmdmine', name: 'CmdMine', about: 'npx -y cmd' }
   const commandActions = {
     ...actions,
-    connectorDetail: () => Promise.resolve({ id: 'cmdmine', custom: { name: 'CmdMine', command: 'npx -y cmd', args: [], env: { FIRST: '1', SECOND: '2' } } }),
+    connectorDetail: () => Promise.resolve({ id: 'cmdmine', custom: { name: 'CmdMine', command: 'npx -y cmd', args: [], envCount: 2, headerCount: 0 } }),
   }
   slots.length = 0
   effects.length = 0
@@ -1398,4 +1403,23 @@ test('the edit form waits for connector detail, shows saved header/env counts an
   assert.ok(commandText.includes('Saved environment variables: 2'), 'saved environment variable count is shown')
   assert.ok(!commandText.includes('FIRST') && !commandText.includes('SECOND'), 'environment variable names and values are not shown')
   assert.ok(!commandText.includes('Changing the address clears'), 'no address-change warning for a command connector')
+
+  // An OAuth address connector keeps the re-authorization warning on address change.
+  const oauthConnector = { ...connector, id: 'oauthmine', name: 'OAuthMine' }
+  const oauthActions = {
+    ...actions,
+    connectorDetail: () => Promise.resolve({ id: 'oauthmine', custom: { name: 'OAuthMine', url: 'https://a.test/mcp', oauth: true, headerCount: 1, envCount: 0 } }),
+  }
+  slots.length = 0
+  effects.length = 0
+  active = () => expand(ConnectorRow({ connector: oauthConnector, actions: oauthActions }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  runEffects()
+  await flush()
+  fill('Server address', 'https://b.test/mcp')
+  const oauthText = flatten(concrete).join(' ')
+  assert.ok(oauthText.includes('Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.'), 'OAuth warning includes re-authorization')
 })

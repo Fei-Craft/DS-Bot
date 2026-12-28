@@ -627,6 +627,7 @@ export const KO = {
   'Saved headers: {count}': '저장된 헤더: {count}',
   'Saved environment variables: {count}': '저장된 환경 변수: {count}',
   'Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.': '주소를 변경하면 이전 서버에 대해 저장된 헤더와 로그인 정보가 지워집니다. 다시 인증해야 합니다.',
+  'Changing the address clears the saved headers for the old server.': '주소를 변경하면 이전 서버에 대해 저장된 헤더가 지워집니다.',
   'Editing keeps this connector and its per-Bot access; only the name and address/command change.': '편집해도 커넥터의 ID와 Bot별 접근 권한은 유지되며, 이름과 주소/명령만 변경됩니다.',
   Edit: '편집',
   'Click again to delete.': '삭제하려면 한 번 더 클릭하세요.',

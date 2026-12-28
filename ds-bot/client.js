@@ -1869,6 +1869,7 @@ var init_zh = __esm({
       "Saved headers: {count}": "已保存的请求头：{count}",
       "Saved environment variables: {count}": "已保存的环境变量：{count}",
       "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "修改地址会清空为旧服务器保存的请求头和登录凭据，你需要重新授权。",
+      "Changing the address clears the saved headers for the old server.": "修改地址会清空为旧服务器保存的请求头。",
       "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "编辑不会改动该连接器的身份与各 Bot 的授权，只更新名称和地址/命令。",
       "Ask or update": "询问或更新",
       "Ask about or update {name}'s memory": "询问或更新 {name} 的记忆",
@@ -5089,6 +5090,7 @@ var init_ja = __esm({
       "Saved headers: {count}": "保存済みヘッダー: {count}",
       "Saved environment variables: {count}": "保存済みの環境変数: {count}",
       "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "アドレスを変更すると、以前のサーバー向けに保存されたヘッダーとサインイン情報が消去されます。再度認証が必要です。",
+      "Changing the address clears the saved headers for the old server.": "アドレスを変更すると、以前のサーバー向けに保存されたヘッダーが消去されます。",
       "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "編集してもコネクターの ID と Bot ごとのアクセス設定は変わりません。変更されるのは名前とアドレス/コマンドのみです。",
       "Click again to delete.": "もう一度クリックすると削除します。",
       "Ready": "準備完了",
@@ -9914,6 +9916,7 @@ var init_ko = __esm({
       "Saved headers: {count}": "저장된 헤더: {count}",
       "Saved environment variables: {count}": "저장된 환경 변수: {count}",
       "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "주소를 변경하면 이전 서버에 대해 저장된 헤더와 로그인 정보가 지워집니다. 다시 인증해야 합니다.",
+      "Changing the address clears the saved headers for the old server.": "주소를 변경하면 이전 서버에 대해 저장된 헤더가 지워집니다.",
       "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "편집해도 커넥터의 ID와 Bot별 접근 권한은 유지되며, 이름과 주소/명령만 변경됩니다.",
       Edit: "편집",
       "Click again to delete.": "삭제하려면 한 번 더 클릭하세요.",
@@ -14783,6 +14786,7 @@ var init_es = __esm({
       "Saved headers: {count}": "Encabezados guardados: {count}",
       "Saved environment variables: {count}": "Variables de entorno guardadas: {count}",
       "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "Cambiar la dirección borra los encabezados guardados y el inicio de sesión del servidor anterior. Tendrás que volver a autorizar.",
+      "Changing the address clears the saved headers for the old server.": "Cambiar la dirección borra los encabezados guardados del servidor anterior.",
       "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "La edición conserva este conector y su acceso por Bot; solo cambian el nombre y la dirección/comando.",
       Edit: "Editar",
       "Click again to delete.": "Haz clic de nuevo para eliminar.",
@@ -19651,6 +19655,7 @@ var init_fr = __esm({
       "Saved headers: {count}": "En-têtes enregistrés : {count}",
       "Saved environment variables: {count}": "Variables d’environnement enregistrées : {count}",
       "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "Changer l’adresse efface les en-têtes enregistrés et la connexion à l’ancien serveur. Vous devrez vous autoriser à nouveau.",
+      "Changing the address clears the saved headers for the old server.": "Changer l’adresse efface les en-têtes enregistrés pour l’ancien serveur.",
       "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "L'édition conserve ce connecteur et ses accès par Bot ; seuls le nom et l'adresse ou la commande changent.",
       "Click again to delete.": "Cliquez à nouveau pour supprimer.",
       "Ready": "Prêt",
@@ -24476,6 +24481,7 @@ var init_de = __esm({
       "Saved headers: {count}": "Gespeicherte Header: {count}",
       "Saved environment variables: {count}": "Gespeicherte Umgebungsvariablen: {count}",
       "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "Wenn du die Adresse änderst, werden die gespeicherten Header und die Anmeldung für den alten Server gelöscht. Du musst dich erneut autorisieren.",
+      "Changing the address clears the saved headers for the old server.": "Wenn du die Adresse änderst, werden die gespeicherten Header für den alten Server gelöscht.",
       "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "Die Bearbeitung behält diesen Connector samt Bot-Zugriffen bei; geändert werden nur Name und Adresse/Befehl.",
       Edit: "Bearbeiten",
       "Click again to delete.": "Zum Löschen erneut klicken.",
@@ -82175,9 +82181,10 @@ function EditPanel({ connector, actions, run: run2, onDone, disabled = false }) 
   const targetValue = target ?? (isUrl ? custom.url ?? "" : custom.command ?? "");
   const argsValue = argsText ?? JSON.stringify(custom.args ?? []);
   const locked = disabled || !loaded;
-  const headerCount = Object.keys(custom.headers ?? {}).length;
-  const envCount = Object.keys(custom.env ?? {}).length;
+  const headerCount = custom.headerCount ?? Object.keys(custom.headers ?? {}).length;
+  const envCount = custom.envCount ?? Object.keys(custom.env ?? {}).length;
   const urlChanged = isUrl && targetValue.trim() !== (custom.url ?? "");
+  const addressChangeWarning = !urlChanged ? null : custom.oauth === true ? t("Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.") : headerCount > 0 ? t("Changing the address clears the saved headers for the old server.") : null;
   const argsOk = isUrl || (() => {
     try {
       const parsed = JSON.parse(argsValue || "[]");
@@ -82232,8 +82239,8 @@ function EditPanel({ connector, actions, run: run2, onDone, disabled = false }) 
     // Counts only: saved header/env values never reach the edit form.
     isUrl && headerCount > 0 ? (0, import_react68.createElement)("span", { className: "bt-set-hint" }, t("Saved headers: {count}", { count: headerCount })) : null,
     !isUrl && envCount > 0 ? (0, import_react68.createElement)("span", { className: "bt-set-hint" }, t("Saved environment variables: {count}", { count: envCount })) : null,
-    urlChanged ? (0, import_react68.createElement)("span", { className: "bt-set-hint", "data-error": true, role: "alert" }, t("Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.")) : null,
-    (0, import_react68.createElement)("span", { className: "bt-set-hint" }, t("Editing keeps this connector and its per-Bot access; only the name and address/command change.")),
+    addressChangeWarning ? (0, import_react68.createElement)("span", { className: "bt-set-hint", "data-error": true, role: "alert" }, addressChangeWarning) : null,
+    urlChanged ? null : (0, import_react68.createElement)("span", { className: "bt-set-hint" }, t("Editing keeps this connector and its per-Bot access; only the name and address/command change.")),
     (0, import_react68.createElement)(
       "div",
       { className: "bt-connector-form-row" },

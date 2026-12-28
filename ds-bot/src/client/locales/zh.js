@@ -1809,6 +1809,7 @@ export const ZH = {
   'Saved headers: {count}': '已保存的请求头：{count}',
   'Saved environment variables: {count}': '已保存的环境变量：{count}',
   'Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.': '修改地址会清空为旧服务器保存的请求头和登录凭据，你需要重新授权。',
+  'Changing the address clears the saved headers for the old server.': '修改地址会清空为旧服务器保存的请求头。',
   'Editing keeps this connector and its per-Bot access; only the name and address/command change.': '编辑不会改动该连接器的身份与各 Bot 的授权，只更新名称和地址/命令。',
   'Ask or update': '询问或更新',
   "Ask about or update {name}'s memory": '询问或更新 {name} 的记忆',

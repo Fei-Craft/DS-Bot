@@ -625,6 +625,7 @@ export const FR = {
   "Saved headers: {count}": "En-têtes enregistrés : {count}",
   "Saved environment variables: {count}": "Variables d’environnement enregistrées : {count}",
   "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "Changer l’adresse efface les en-têtes enregistrés et la connexion à l’ancien serveur. Vous devrez vous autoriser à nouveau.",
+  "Changing the address clears the saved headers for the old server.": "Changer l’adresse efface les en-têtes enregistrés pour l’ancien serveur.",
   'Editing keeps this connector and its per-Bot access; only the name and address/command change.': "L'édition conserve ce connecteur et ses accès par Bot ; seuls le nom et l'adresse ou la commande changent.",
   "Click again to delete.": "Cliquez à nouveau pour supprimer.",
   "Ready": "Prêt",

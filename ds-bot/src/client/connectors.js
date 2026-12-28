@@ -254,9 +254,14 @@ function EditPanel({ connector, actions, run, onDone, disabled = false }) {
   const targetValue = target ?? (isUrl ? custom.url ?? '' : custom.command ?? '')
   const argsValue = argsText ?? JSON.stringify(custom.args ?? [])
   const locked = disabled || !loaded
-  const headerCount = Object.keys(custom.headers ?? {}).length
-  const envCount = Object.keys(custom.env ?? {}).length
+  // connector-detail returns counts only (raw header/env values stay host-side).
+  const headerCount = custom.headerCount ?? Object.keys(custom.headers ?? {}).length
+  const envCount = custom.envCount ?? Object.keys(custom.env ?? {}).length
   const urlChanged = isUrl && targetValue.trim() !== (custom.url ?? '')
+  const addressChangeWarning = !urlChanged ? null
+    : custom.oauth === true
+      ? t('Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.')
+      : headerCount > 0 ? t('Changing the address clears the saved headers for the old server.') : null
   const argsOk = isUrl || (() => { try { const parsed = JSON.parse(argsValue || '[]'); return Array.isArray(parsed) && parsed.every(item => typeof item === 'string') } catch { return false } })()
   const ready = nameValue.trim() !== '' && targetValue.trim() !== '' && argsOk
   const save = () => {
@@ -294,8 +299,8 @@ function EditPanel({ connector, actions, run, onDone, disabled = false }) {
     // Counts only: saved header/env values never reach the edit form.
     isUrl && headerCount > 0 ? h('span', { className: 'bt-set-hint' }, t('Saved headers: {count}', { count: headerCount })) : null,
     !isUrl && envCount > 0 ? h('span', { className: 'bt-set-hint' }, t('Saved environment variables: {count}', { count: envCount })) : null,
-    urlChanged ? h('span', { className: 'bt-set-hint', 'data-error': true, role: 'alert' }, t('Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.')) : null,
-    h('span', { className: 'bt-set-hint' }, t('Editing keeps this connector and its per-Bot access; only the name and address/command change.')),
+    addressChangeWarning ? h('span', { className: 'bt-set-hint', 'data-error': true, role: 'alert' }, addressChangeWarning) : null,
+    urlChanged ? null : h('span', { className: 'bt-set-hint' }, t('Editing keeps this connector and its per-Bot access; only the name and address/command change.')),
     h('div', { className: 'bt-connector-form-row' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked, onClick: onDone }, t('Cancel')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked || !ready, onClick: save }, t('Save changes'))))

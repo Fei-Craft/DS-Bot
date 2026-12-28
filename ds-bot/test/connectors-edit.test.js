@@ -25,6 +25,13 @@ const teamHome = (extra = {}) => {
 
 const ROW = async (rt, id) => (await rt.connectorsView()).connectors.find(entry => entry.id === id)
 const rmHome = home => rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+const waitUntil = async (predicate, label = 'condition') => {
+  for (let step = 0; step < 5000; step += 1) {
+    if (predicate()) return
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  throw new Error(`timed out waiting for ${label}`)
+}
 
 test('editing renames and rewrites a command connector, keeping id and per-bot access', async (t) => {
   const home = teamHome()
@@ -38,8 +45,8 @@ test('editing renames and rewrites a command connector, keeping id and per-bot a
   assert.match(id, /^ssh-38/)
 
   // Grant per-bot access to m1 (the "Bot detail → Connectors" toggle), then edit.
-  await rt.connectorEndpoint('connector-set', { id, offFor: [] })
-  assert.deepEqual((await ROW(rt, id)).offFor, [])
+  await rt.connectorEndpoint('connector-set', { id, offFor: ['m1'] })
+  assert.deepEqual((await ROW(rt, id)).offFor, ['m1'])
 
   const updated = await rt.connectorEndpoint('connector-update', {
     id, name: 'SSH 38 · fixed', command: 'python D:/tools/ssh-mcp/server.py --port 1933',
@@ -50,7 +57,7 @@ test('editing renames and rewrites a command connector, keeping id and per-bot a
   assert.equal(rt.state.connectors[id].custom.name, 'SSH 38 · fixed')
   assert.equal(rt.state.connectors[id].custom.command, 'python D:/tools/ssh-mcp/server.py --port 1933')
   // per-bot authorization survives (id-keyed), and no duplicate row appeared.
-  assert.deepEqual(row.offFor, [])
+  assert.deepEqual(row.offFor, ['m1'], 'non-default per-Bot authorization survives an edit')
   assert.equal(updated.connectors.filter(entry => entry.custom === true && entry.name === 'SSH 38 · fixed').length, 1)
   // The protected detail read backs the edit form prefill.
   const detail = await rt.connectorEndpoint('connector-detail', { id })
@@ -78,7 +85,8 @@ test('an address connector edits its url and headers but cannot switch kind', as
   assert.equal(row.custom, true)
   const detail = await rt.connectorEndpoint('connector-detail', { id })
   assert.equal(detail.custom.url, 'https://notion-custom-2.test/mcp')
-  assert.deepEqual(detail.custom.headers, { 'X-Team': 'two' })
+  assert.equal(detail.custom.headerCount, 1)
+  assert.deepEqual(rt.state.connectors[id].custom.headers, { 'X-Team': 'two' })
 
   await assert.rejects(
     () => rt.connectorEndpoint('connector-update', { id, command: 'npx -y some-mcp' }),
@@ -120,12 +128,17 @@ test('rewriting the address of a signed-in custom server drops its pinned creden
   // saved headers (with their HEAD_* secrets) forwarded to the new address.
   assert.equal(rt.secretValue(`CONNECTOR_${id.toUpperCase()}_TOKEN`), undefined, 'old access token must be dropped')
   assert.equal(rt.secretValue(`CONNECTOR_${id.toUpperCase()}_REFRESH`), undefined, 'old refresh token must be dropped')
-  assert.deepEqual(detail.custom.headers, {}, 'saved headers of the old address are cleared')
+  assert.equal(detail.custom.headerCount, 0, 'saved headers of the old address are cleared')
+  assert.deepEqual(rt.state.connectors[id].custom.headers, {}, 'saved headers of the old address are cleared')
   assert.equal(rt.secretValue(headerSecret), undefined, 'the old header secret must be dropped')
   const saved = rt.state.connectors[id]
   assert.equal(saved.oauth, undefined)
   assert.equal(saved.account, undefined)
   assert.equal(saved.tokenExpiresAt, undefined)
+  // Defense in depth: even if a stale token secret survived (an older host or an
+  // interrupted delete), a cleared oauth pin never attaches it to the new URL.
+  await rt.secretEndpoint('secret-set', { name: `CONNECTOR_${id.toUpperCase()}_TOKEN`, value: 'AT-LEFTOVER', scope: [] })
+  assert.equal(rt.connectorsInternals.upstreamOf(id), undefined, 'a cleared oauth pin never re-attaches a leftover token')
 })
 
 test('catalog connectors with accounts refuse edits; empty names are refused; no-op edits stay no-ops', async (t) => {
@@ -153,7 +166,9 @@ test('catalog connectors with accounts refuse edits; empty names are refused; no
   )
   // The prefill shape the client edit form reads back.
   const detail = await rt.connectorEndpoint('connector-detail', { id })
-  assert.deepEqual(detail.custom, { name: 'Keep', command: 'npx -y keep', args: [], env: {} })
+  assert.deepEqual(detail.custom, { name: 'Keep', command: 'npx -y keep', args: [], headerCount: 0, envCount: 0 })
+  assert.equal(Object.hasOwn(detail.custom, 'headers'), false, 'plaintext headers never leave the host')
+  assert.equal(Object.hasOwn(detail.custom, 'env'), false, 'plaintext env never leaves the host')
   // A no-op edit answers the view without touching the mount bookkeeping.
   const mountsBefore = rt.connectorsInternals.mounts.get(id)?.fp
   await rt.connectorEndpoint('connector-update', { id, name: 'Keep', command: 'npx -y keep' })
@@ -233,7 +248,8 @@ test('rewriting an address clears saved headers and their HEAD_* secrets; name-o
   // A rename is not an address rewrite: saved headers and their secret stay.
   await rt.connectorEndpoint('connector-update', { id, name: 'Headered · renamed' })
   let detail = await rt.connectorEndpoint('connector-detail', { id })
-  assert.deepEqual(detail.custom.headers, { 'X-Api-Key': `$DSH_SECRET_${headerSecret}` })
+  assert.equal(detail.custom.headerCount, 1)
+  assert.deepEqual(rt.state.connectors[id].custom.headers, { 'X-Api-Key': `$DSH_SECRET_${headerSecret}` })
   assert.equal(rt.secretValue(headerSecret), 'OLD-SECRET')
 
   // The edit form saves only {name,url} (no headers): the old headers must not
@@ -241,7 +257,8 @@ test('rewriting an address clears saved headers and their HEAD_* secrets; name-o
   await rt.connectorEndpoint('connector-update', { id, name: 'Headered · renamed', url: 'https://server-b.test/mcp' })
   detail = await rt.connectorEndpoint('connector-detail', { id })
   assert.equal(detail.custom.url, 'https://server-b.test/mcp')
-  assert.deepEqual(detail.custom.headers, {})
+  assert.equal(detail.custom.headerCount, 0)
+  assert.deepEqual(rt.state.connectors[id].custom.headers, {})
   assert.equal(rt.secretValue(headerSecret), undefined, 'orphaned HEAD_* secret is deleted')
   const upstream = rt.connectorsInternals.upstreamOf(id)
   assert.equal(upstream.url, 'https://server-b.test/mcp')
@@ -277,7 +294,8 @@ test('an explicit headers map on an address rewrite replaces the old ones and ke
   })
   const detail = await rt.connectorEndpoint('connector-detail', { id })
   assert.equal(detail.custom.url, 'https://server-b.test/mcp')
-  assert.deepEqual(detail.custom.headers, { 'X-Keep': `$DSH_SECRET_${keepSecret}`, 'X-New': 'new-plain' })
+  assert.equal(detail.custom.headerCount, 2)
+  assert.deepEqual(rt.state.connectors[id].custom.headers, { 'X-Keep': `$DSH_SECRET_${keepSecret}`, 'X-New': 'new-plain' })
   assert.equal(rt.secretValue(oldSecret), undefined, 'only the removed header secret is deleted')
   assert.equal(rt.secretValue(keepSecret), 'KEEP-SECRET', 'a still-referenced header secret is kept')
   assert.deepEqual(rt.connectorsInternals.upstreamOf(id).headers, { 'X-Keep': 'KEEP-SECRET', 'X-New': 'new-plain' })
@@ -312,9 +330,14 @@ test('a connector removed while an update waits on the credential lock is never 
 
   const removing = rt.connectorEndpoint('connector-remove', { id })
   await atDeletion.promise
+  const removeTask = rt.connectorsInternals.connectorMutations.get(id)
+  assert.ok(removeTask, 'the remove holds the per-connector mutation slot')
   const updating = rt.connectorEndpoint('connector-update', { id, url: 'https://resurrect.test/mcp' })
-  // Let the update reach the lock queue while remove still holds it.
-  await new Promise(resolve => setTimeout(resolve, 10))
+  let updateSettled = false
+  updating.then(() => { updateSettled = true }, () => { updateSettled = true })
+  // Deterministic: wait until the update is chained behind the remove's lock task.
+  await waitUntil(() => rt.connectorsInternals.connectorMutations.get(id) !== removeTask, 'update chained behind the remove lock')
+  assert.equal(updateSettled, false, 'the update is provably still pending while the remove holds the lock')
   gate.resolve()
   await removing
   await assert.rejects(() => updating, /No such connector/)
@@ -329,32 +352,205 @@ test('two concurrent updates merge against the latest saved fields instead of ov
   const rt = createRuntime(ctx, { home, github: false })
   t.after(async () => { await ctx.dispose(); rmHome(home) })
   await rt.load()
-  await rt.connectorEndpoint('connector-add', { name: 'Merge', command: 'npx -y merge' })
+  await rt.connectorEndpoint('connector-add', { name: 'Merge', url: 'https://merge-a.test/mcp' })
   const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Merge' && row.custom === true).id
+  const oldSecret = `CONNECTOR_${id.toUpperCase()}_HEAD_X_OLD`
+  await rt.secretEndpoint('secret-set', { name: oldSecret, value: 'OLD-SECRET', scope: [] })
+  rt.state.connectors[id] = {
+    ...rt.state.connectors[id],
+    custom: { ...rt.state.connectors[id].custom, headers: { 'X-Old': `$DSH_SECRET_${oldSecret}` } },
+  }
+  await rt.save()
 
-  // Hold the first update inside its lock at the state save, then start a second
-  // update while it is still pending: the second must merge against the saved
-  // arguments of the first, not a pre-update snapshot copied outside the lock.
-  const realSave = rt.save.bind(rt)
-  const atSave = Promise.withResolvers()
+  // Hold the first update inside its lock at the cleanup step (before it writes
+  // any state), then start a second update: it must queue behind the lock and
+  // merge against the first update's persisted headers, not the old snapshot.
+  const realLoadSecrets = rt.loadSecrets.bind(rt)
+  const atLoad = Promise.withResolvers()
   const gate = Promise.withResolvers()
-  let gated = false
-  rt.save = async (...args) => {
-    if (!gated) {
-      gated = true
-      atSave.resolve()
+  let loadCalls = 0
+  rt.loadSecrets = async (...args) => {
+    loadCalls += 1
+    // Call 1 is connectorEndpoint's pre-load; call 2 is the lock's cleanup load.
+    if (loadCalls === 2) {
+      atLoad.resolve()
       await gate.promise
+    }
+    return realLoadSecrets(...args)
+  }
+  t.after(() => { rt.loadSecrets = realLoadSecrets })
+
+  const first = rt.connectorEndpoint('connector-update', { id, headers: { 'X-New': 'new-plain' } })
+  await atLoad.promise
+  const firstTask = rt.connectorsInternals.connectorMutations.get(id)
+  assert.ok(firstTask, 'the first update holds the per-connector mutation slot')
+  assert.deepEqual(rt.state.connectors[id].custom.headers, { 'X-Old': `$DSH_SECRET_${oldSecret}` }, 'the first update is gated before mutating state')
+  const second = rt.connectorEndpoint('connector-update', { id, name: 'Merge renamed' })
+  let secondSettled = false
+  second.then(() => { secondSettled = true }, () => { secondSettled = true })
+  await waitUntil(() => rt.connectorsInternals.connectorMutations.get(id) !== firstTask, 'second update chained behind the first lock')
+  assert.equal(secondSettled, false, 'the second update is provably still pending while the first holds the lock')
+  gate.resolve()
+  await Promise.all([first, second])
+  assert.deepEqual(rt.state.connectors[id].custom.headers, { 'X-New': 'new-plain' }, 'headers from the first update survive the second')
+  assert.equal(rt.state.connectors[id].custom.name, 'Merge renamed', 'name from the second update is applied')
+  assert.equal(rt.secretValue(oldSecret), undefined, 'the replaced header secret is deleted')
+})
+
+test('an address rewrite fails closed while the secrets vault is locked', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'Locked', url: 'https://server-a.test/mcp', oauth: true })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Locked' && row.custom === true).id
+  const tokenName = `CONNECTOR_${id.toUpperCase()}_TOKEN`
+  await rt.secretEndpoint('secret-set', { name: tokenName, value: 'AT-OLD', scope: [] })
+  rt.state.connectors[id] = { ...rt.state.connectors[id], oauth: true, account: 'qa@old' }
+  await rt.save()
+
+  const realStatus = rt.secretStoreStatus
+  rt.secretStoreStatus = () => ({ ...(realStatus?.() ?? {}), locked: true })
+  t.after(() => { rt.secretStoreStatus = realStatus })
+  await assert.rejects(
+    () => rt.connectorEndpoint('connector-update', { id, url: 'https://server-b.test/mcp' }),
+    /locked/i,
+  )
+  assert.equal(rt.state.connectors[id].custom.url, 'https://server-a.test/mcp', 'the new address is not saved while the vault is locked')
+  assert.equal(rt.state.connectors[id].oauth, true, 'the oauth pin stays until the rewrite can safely clear secrets')
+  assert.equal(rt.secretValue(tokenName), 'AT-OLD')
+
+  rt.secretStoreStatus = realStatus
+  await rt.connectorEndpoint('connector-update', { id, url: 'https://server-b.test/mcp' })
+  assert.equal(rt.state.connectors[id].custom.url, 'https://server-b.test/mcp')
+  assert.equal(rt.secretValue(tokenName), undefined)
+})
+
+test('a failed secret deletion rejects the rewrite and restores already-deleted secrets', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'Rollback', url: 'https://server-a.test/mcp', oauth: true })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Rollback' && row.custom === true).id
+  const tokenName = `CONNECTOR_${id.toUpperCase()}_TOKEN`
+  const refreshName = `CONNECTOR_${id.toUpperCase()}_REFRESH`
+  await rt.secretEndpoint('secret-set', { name: tokenName, value: 'AT-OLD', scope: [] })
+  await rt.secretEndpoint('secret-set', { name: refreshName, value: 'RT-OLD', scope: [] })
+  rt.state.connectors[id] = { ...rt.state.connectors[id], oauth: true, account: 'qa@old' }
+  await rt.save()
+
+  const realEndpoint = rt.secretEndpoint
+  let failed = false
+  rt.secretEndpoint = async (action, body) => {
+    if (!failed && action === 'secret-delete' && body?.name === refreshName) {
+      failed = true
+      throw new Error('disk busy')
+    }
+    return realEndpoint(action, body)
+  }
+  t.after(() => { rt.secretEndpoint = realEndpoint })
+  await assert.rejects(
+    () => rt.connectorEndpoint('connector-update', { id, url: 'https://server-b.test/mcp' }),
+    /disk busy/,
+  )
+  assert.equal(rt.state.connectors[id].custom.url, 'https://server-a.test/mcp', 'the old address stays when a delete fails')
+  assert.equal(rt.state.connectors[id].oauth, true)
+  assert.equal(rt.secretValue(tokenName), 'AT-OLD', 'the already-deleted token is restored')
+  assert.equal(rt.secretValue(refreshName), 'RT-OLD')
+
+  rt.secretEndpoint = realEndpoint
+  await rt.connectorEndpoint('connector-update', { id, url: 'https://server-b.test/mcp' })
+  assert.equal(rt.secretValue(tokenName), undefined)
+  assert.equal(rt.secretValue(refreshName), undefined)
+})
+
+test('a failed state save rejects the rewrite and restores the row and deleted secrets', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'SaveFail', url: 'https://server-a.test/mcp', oauth: true })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'SaveFail' && row.custom === true).id
+  const tokenName = `CONNECTOR_${id.toUpperCase()}_TOKEN`
+  await rt.secretEndpoint('secret-set', { name: tokenName, value: 'AT-OLD', scope: [] })
+  rt.state.connectors[id] = { ...rt.state.connectors[id], oauth: true, account: 'qa@old' }
+  await rt.save()
+
+  const realSave = rt.save.bind(rt)
+  let failed = false
+  rt.save = async (...args) => {
+    if (!failed && rt.state.connectors?.[id]?.custom?.url === 'https://server-b.test/mcp') {
+      failed = true
+      throw new Error('save failed')
     }
     return realSave(...args)
   }
   t.after(() => { rt.save = realSave })
+  await assert.rejects(
+    () => rt.connectorEndpoint('connector-update', { id, url: 'https://server-b.test/mcp' }),
+    /save failed/,
+  )
+  assert.equal(rt.state.connectors[id].custom.url, 'https://server-a.test/mcp', 'the memory row is restored after a failed save')
+  assert.equal(rt.state.connectors[id].oauth, true)
+  assert.equal(rt.secretValue(tokenName), 'AT-OLD', 'the deleted token is restored after a failed save')
 
-  const first = rt.connectorEndpoint('connector-update', { id, args: ['--port', '1933'] })
-  await atSave.promise
-  const second = rt.connectorEndpoint('connector-update', { id, name: 'Merge renamed' })
-  await new Promise(resolve => setTimeout(resolve, 10))
-  gate.resolve()
-  await Promise.all([first, second])
-  assert.deepEqual(rt.state.connectors[id].custom.args, ['--port', '1933'], 'args from the first update survive the second')
-  assert.equal(rt.state.connectors[id].custom.name, 'Merge renamed', 'name from the second update is applied')
+  rt.save = realSave
+  await rt.connectorEndpoint('connector-update', { id, url: 'https://server-b.test/mcp' })
+  assert.equal(rt.state.connectors[id].custom.url, 'https://server-b.test/mcp')
+  assert.equal(rt.secretValue(tokenName), undefined)
+})
+
+test('rewriting a custom URL connector never deletes a sibling whose id shares the HEAD_ text prefix', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  // `api` with a plaintext header named `token`; `api-head` stores its token as
+  // CONNECTOR_API_HEAD_TOKEN, which the old envSecretOf('api', 'HEAD_token') guess
+  // would have synthesized and deleted.
+  await rt.connectorEndpoint('connector-add', { name: 'api', url: 'https://api.test/mcp', headers: { token: 'plain' } })
+  await rt.connectorEndpoint('connector-add', { name: 'api-head', url: 'https://api-head.test/mcp', oauth: true })
+  const view = await rt.connectorsView()
+  const id = view.connectors.find(row => row.name === 'api' && row.custom === true).id
+  const sibling = view.connectors.find(row => row.name === 'api-head' && row.custom === true).id
+  assert.equal(id, 'api')
+  assert.equal(sibling, 'api-head')
+  const siblingToken = 'CONNECTOR_API_HEAD_TOKEN'
+  await rt.secretEndpoint('secret-set', { name: siblingToken, value: 'SIBLING-TOKEN', scope: [] })
+  rt.state.connectors[sibling] = { ...rt.state.connectors[sibling], oauth: true, account: 'qa@sibling' }
+  await rt.save()
+
+  await rt.connectorEndpoint('connector-update', { id, url: 'https://api-2.test/mcp' })
+  assert.equal(rt.secretValue(siblingToken), 'SIBLING-TOKEN', 'the sibling connector credential is untouched')
+  assert.deepEqual(rt.connectorsInternals.upstreamOf(sibling).headers, { Authorization: 'Bearer SIBLING-TOKEN' })
+  assert.deepEqual(rt.state.connectors[id].custom.headers, {}, 'the edited connector still drops its own plaintext header on rewrite')
+})
+
+test('replacing a command connector env deletes imported env secrets that are no longer referenced', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'EnvCmd', command: 'npx -y envcmd' })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'EnvCmd' && row.custom === true).id
+  const envSecret = `CONNECTOR_${id.toUpperCase()}_MY_TOKEN`
+  await rt.secretEndpoint('secret-set', { name: envSecret, value: 'ENV-OLD', scope: [] })
+  rt.state.connectors[id] = {
+    ...rt.state.connectors[id],
+    custom: { ...rt.state.connectors[id].custom, env: { MY_TOKEN: `$DSH_SECRET_${envSecret}` } },
+  }
+  await rt.save()
+
+  await rt.connectorEndpoint('connector-update', { id, env: { NEW_FLAG: 'plain' } })
+  assert.equal(rt.secretValue(envSecret), undefined, 'the removed env import secret is deleted')
+  assert.deepEqual(rt.state.connectors[id].custom.env, { NEW_FLAG: 'plain' })
+  const detail = await rt.connectorEndpoint('connector-detail', { id })
+  assert.equal(detail.custom.envCount, 1)
+  assert.equal(Object.hasOwn(detail.custom, 'env'), false, 'plaintext env never leaves the host')
 })
