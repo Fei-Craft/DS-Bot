@@ -1,10 +1,18 @@
 // Compatibility tests for DeepSeek Harness (DSH) 0.4.0-alpha.1 changes while
 // preserving backward compatibility with DSH 0.2.2-rc.5 and 0.3.x.
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { Context } from '@deepseek-ai/cordis'
+import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
+import { scopeOf } from '@deepseek-ai/dsh-scope'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { createRuntime } from '../index.js'
 import {
   callServiceMethod,
@@ -15,9 +23,14 @@ import {
   resolveServiceInjectKeys,
   resolveServiceKey,
 } from '../src/client/host-service.js'
+import { installBotCodeMode } from '../src/host/bot-code-mode.js'
+import * as codeModePlugin from '../src/host/code-mode.js'
+import { codeModeRegistries } from '../src/host/code-mode/registry-view.js'
 import { install as installModels } from '../src/host/models.js'
 import { onAgentRequestFailure } from '../src/host/services.js'
 import { install as installSessionRecovery } from '../src/host/session-recovery.js'
+import { manifestEntry } from '../src/host/storage-manifest.js'
+import { toolNamesOf, toolSchemasOf } from '../src/host/tools.js'
 import { fakeContext } from './fake-ctx.js'
 
 function createObservable(initial) {
@@ -537,4 +550,302 @@ test('session-recovery inspectCorruptSession passes an AbortSignal to sessionCon
   assert.equal(calls[0].isAbortSignal, true)
   assert.deepEqual(calls[0].req, { address: { kind: 'session', sessionId: 'session-040-ok' }, maxMessages: 1 })
   ctx.dispose()
+})
+
+// --- 4. Deep-audit DSH 0.4.0-rc.1 regressions: office-kit privacy, session_send_message, setHosts/setRoot ---
+
+const officeOwnerDir = sid => `session-${createHash('sha256').update(String(sid)).digest('hex').slice(0, 24)}`
+
+test('privacy.js fences Private Bot office-kit/outputs while allowing Bots to read and copy their own outputs', async (t) => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'dsb-office-kit-test-'))
+  const dshHome = join(rootDir, 'dsh')
+  const home = join(dshHome, 'bot')
+  const vaultWorkDir = join(rootDir, 'vault-ws')
+  const pubWorkDir = join(rootDir, 'pub-ws')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(vaultWorkDir, { recursive: true })
+  mkdirSync(pubWorkDir, { recursive: true })
+
+  // Use mixed-case session IDs to confirm hashing uses raw session IDs before case-folding.
+  const vaultSid = 'Sess_Vault_Upper_01'
+  const pubSid = 'Sess_Public_Upper_02'
+  const vaultOutDir = join(dshHome, 'office-kit', 'outputs', officeOwnerDir(vaultSid), '11111111-1111-4111-8111-111111111111')
+  const pubOutDir = join(dshHome, 'office-kit', 'outputs', officeOwnerDir(pubSid), '22222222-2222-4222-8222-222222222222')
+  mkdirSync(vaultOutDir, { recursive: true })
+  mkdirSync(pubOutDir, { recursive: true })
+  const vaultPdf = join(vaultOutDir, 'secret.pdf')
+  const pubPdf = join(pubOutDir, 'report.pdf')
+  writeFileSync(vaultPdf, '%PDF-1.7 private')
+  writeFileSync(pubPdf, '%PDF-1.7 public')
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['bot-pub-1'],
+    revision: 1,
+    prefs: { workspace: pubWorkDir },
+    bots: {
+      'bot-pub-1': { id: 'bot-pub-1', sessionId: pubSid, name: 'Public', role: '', instructions: '', workDir: pubWorkDir, createdAt: 1 },
+      'bot-vault-2': { id: 'bot-vault-2', sessionId: vaultSid, name: 'Vault', role: '', instructions: '', workDir: vaultWorkDir, private: true, createdAt: 2 },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  const prevDshHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dshHome
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, memoryReview: false })
+  t.after(async () => {
+    if (prevDshHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevDshHome
+    await ctx.dispose()
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+  await rt.load()
+
+  const middleware = ctx.listeners.get('tools/execute') ?? []
+  const runTool = async (agentId, cwd, name, args) => {
+    let ran = false
+    const exec = { name, arguments: args, agent: { id: agentId, session: { id: agentId, cwd } } }
+    let idx = 0
+    const next = async () => {
+      if (idx < middleware.length) return middleware[idx++](exec, next)
+      ran = true
+      return { isError: false, content: [{ type: 'text', text: 'ok' }] }
+    }
+    try {
+      await next()
+      return { ran }
+    } catch (error) {
+      return { ran, error: error?.message ?? String(error) }
+    }
+  }
+
+  // Manifest tracks office-kit under dsh-home as bot-region.
+  assert.equal(manifestEntry('office-kit', 'dsh-home')?.privacyTier, 'bot-region')
+
+  // Normal Bot CAN read and copy its OWN office-kit output even while a Private Bot exists.
+  const pubRead = await runTool(pubSid, pubWorkDir, 'read', { file_path: pubPdf })
+  assert.equal(pubRead.ran, true, pubRead.error)
+  const pubCp = await runTool(pubSid, pubWorkDir, 'bash', { command: `cp "${pubPdf}" ./report.pdf` })
+  assert.equal(pubCp.ran, true, pubCp.error)
+
+  // Private Bot CAN read and copy its OWN office-kit output.
+  const vaultRead = await runTool(vaultSid, vaultWorkDir, 'read', { file_path: vaultPdf })
+  assert.equal(vaultRead.ran, true, vaultRead.error)
+  const vaultCp = await runTool(vaultSid, vaultWorkDir, 'bash', { command: `cp "${vaultPdf}" ./secret.pdf` })
+  assert.equal(vaultCp.ran, true, vaultCp.error)
+
+  // Normal Bot CANNOT read, glob, or shell-access Private Bot's office-kit output or the shared outputs root.
+  const blockedRead = await runTool(pubSid, pubWorkDir, 'read', { file_path: vaultPdf })
+  assert.equal(blockedRead.ran, false)
+  assert.match(blockedRead.error, /private Bot/i)
+
+  const blockedBash = await runTool(pubSid, pubWorkDir, 'bash', { command: `cat "${vaultPdf}"` })
+  assert.equal(blockedBash.ran, false)
+  assert.match(blockedBash.error, /private Bot/i)
+
+  const blockedGlob = await runTool(pubSid, pubWorkDir, 'glob', { path: join(dshHome, 'office-kit', 'outputs'), pattern: '**/*.pdf' })
+  assert.equal(blockedGlob.ran, false)
+  assert.match(blockedGlob.error, /private Bot/i)
+
+  // Unowned/subagent callerSessionId can present/patch its own office-kit output without false block,
+  // while still being blocked from presenting/patching a Private Bot's office-kit output.
+  const subSid = 'Sess_Subagent_Upper_03'
+  const subOutDir = join(dshHome, 'office-kit', 'outputs', officeOwnerDir(subSid), '33333333-3333-4333-8333-333333333333')
+  mkdirSync(subOutDir, { recursive: true })
+  const subPdf = join(subOutDir, 'sub.pdf')
+  writeFileSync(subPdf, '%PDF-1.7 subagent')
+  const ownPresent = await runTool(subSid, pubWorkDir, 'present', { files: [{ path: subPdf }] })
+  assert.equal(ownPresent.ran, true, ownPresent.error)
+  const ownPatch = await runTool(subSid, pubWorkDir, 'apply_patch', { input: `*** Begin Patch\n*** Update File: ${subPdf}\n*** End Patch` })
+  assert.equal(ownPatch.ran, true, ownPatch.error)
+  const blockedPresent = await runTool(subSid, pubWorkDir, 'present', { files: [{ path: vaultPdf }] })
+  assert.equal(blockedPresent.ran, false)
+  assert.match(blockedPresent.error, /private Bot/i)
+  const blockedPatch = await runTool(subSid, pubWorkDir, 'apply_patch', { input: `*** Begin Patch\n*** Update File: ${vaultPdf}\n*** End Patch` })
+  assert.equal(blockedPatch.ran, false)
+  assert.match(blockedPatch.error, /private Bot/i)
+})
+
+test('session_send_message is guarded in tools.js, privacy.js, and script-schedules.js', async (t) => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'dsb-session-send-040-'))
+  const home = join(rootDir, 'bot')
+  const privWorkDir = join(rootDir, 'priv-ws')
+  const pubWorkDir = join(rootDir, 'pub-ws')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(privWorkDir, { recursive: true })
+  mkdirSync(pubWorkDir, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['pub'],
+    revision: 1,
+    prefs: { workspace: pubWorkDir },
+    bots: {
+      pub: { id: 'pub', sessionId: 'pub', name: 'Public', role: '', instructions: '', workDir: pubWorkDir, createdAt: 1 },
+      priv: { id: 'priv', sessionId: 'priv', name: 'Vault', role: '', instructions: '', workDir: privWorkDir, private: true, createdAt: 2 },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  const approvalRequests = []
+  const ctx = fakeContext({
+    services: {
+      approval: {
+        request: async (req) => {
+          approvalRequests.push(req)
+          return 'rejected'
+        },
+      },
+    },
+  })
+  const rt = createRuntime(ctx, { home, memoryReview: false })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+  await rt.load()
+
+  // 1. tools.js delegation guard denies session_send_message for any Bot session.
+  const guards = ctx.guards ?? []
+  const denied = guards.map(fn => fn({ name: 'session_send_message', agent: { id: 'pub' }, arguments: { session_id: 'other', message: 'hi' } })).find(Boolean)
+  assert.match(String(denied ?? ''), /delegate_work/i)
+
+  // 2. privacy.js guardTeam blocks other Bots from targeting a Private Bot session and gates Private Bot outbound sends with approval.
+  const middleware = ctx.listeners.get('tools/execute') ?? []
+  const runExec = async (agentId, args) => {
+    const exec = { name: 'session_send_message', arguments: args, agent: { id: agentId, session: { id: agentId } } }
+    let idx = 0
+    const next = async () => (idx < middleware.length ? middleware[idx++](exec, next) : { isError: false, content: [] })
+    return next()
+  }
+  await assert.rejects(() => runExec('pub', { session_id: 'priv', message: 'leak?' }), /Vault is a private Bot/i)
+  await assert.rejects(() => runExec('priv', { session_id: 'pub', message: 'secret' }), /not allowed/i)
+  assert.equal(approvalRequests.length, 1)
+  assert.equal(approvalRequests[0].toolName, 'session_send_message')
+
+  // 3. script-schedules.js disallows DSH 0.4 mutating/messaging tools inside unattended check scripts.
+  const schedSrc = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/host/script-schedules.js'), 'utf8')
+  for (const forbidden of ['session_send_message', 'enter_worktree', 'exit_worktree', 'terminal_signal', 'team_task_create', 'team_task_update', 'timeline_reply']) {
+    assert.ok(schedSrc.includes(`'${forbidden}'`), `DISALLOWED_SCRIPT_TOOLS missing ${forbidden}`)
+  }
+})
+
+test('tools.js survives occupied ctx.tools.setHosts(), unwraps .origin on CodeModeRegistry, and hands off Router NativeToolRegistry to CodeModeRegistry', async (t) => {
+  const root = new Context()
+  await mountAgentLoopTestDependencies(root)
+  // Simulate @deepseek-ai/dsh-exec-host-policy claiming the global hosts slot before ds-bot boots.
+  root.tools.setHosts(new NativeToolRegistry('exec-host-policy'))
+  const home = mkdtempSync(join(tmpdir(), 'dsb-hosts-router-040-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['b1'],
+    revision: 1,
+    bots: {
+      b1: { id: 'b1', sessionId: 'b1', name: 'Lead', role: '', instructions: '', codeMode: 'layered', createdAt: 1 },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  const warnings = []
+  const ctx = fakeContext()
+  ctx.tools.setHosts = registry => root.tools.setHosts(registry)
+  ctx.logger.warn = (...args) => warnings.push(args.join(' '))
+  const rt = createRuntime(ctx, { home, memoryReview: false })
+  t.after(async () => {
+    await root.fiber.dispose()
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+  await rt.load()
+  assert.ok(warnings.some(msg => msg.includes('tools.setHosts() unavailable')), 'occupied setHosts must warn and degrade gracefully instead of crashing')
+
+  // Unexpected non-conflict errors from ctx.tools.setHosts() must NOT be swallowed.
+  const badCtx = fakeContext()
+  badCtx.tools.setHosts = () => { throw new TypeError('unexpected setHosts failure') }
+  assert.throws(() => createRuntime(badCtx, { home, memoryReview: false }), /unexpected setHosts failure/)
+  await badCtx.dispose()
+
+  // Wrapped `.origin` run_code entry (as produced by execution-host registries) still resolves CodeModeRegistry.
+  const rawRunCode = { name: 'run_code', description: 'run', parameters: { type: 'object', properties: {} } }
+  const wrappedRunCode = { ...rawRunCode, origin: rawRunCode }
+  const fakeReg = {
+    registrations: () => [
+      { name: 'read', description: 'Read file', parameters: { type: 'object', properties: {} } },
+    ],
+    visibleTools: list => list,
+  }
+  codeModeRegistries.set(rawRunCode, fakeReg)
+  t.after(() => { codeModeRegistries.delete(rawRunCode) })
+  const wrappedCtx = { tools: { getAll: () => [wrappedRunCode] } }
+  assert.ok(toolSchemasOf(wrappedCtx, {})?.some(item => item.name === 'read'), 'toolSchemasOf must unwrap .origin before consulting codeModeRegistries')
+  assert.equal(toolNamesOf(wrappedCtx, {})?.has('read'), true, 'toolNamesOf must unwrap .origin before consulting codeModeRegistries')
+
+  // Live Router on a real DSH 0.4 PTC root -> normal Bot with Code Mode ON must synchronously
+  // release the Router's NativeToolRegistry root without throwing "Only one root tool registry".
+  const ptcCtx = new Context()
+  t.after(async () => { await ptcCtx.fiber.dispose() })
+  class TestPtcRuntime extends PtcRuntime {
+    language = 'typescript'
+    isolation = 'test'
+    get programFormat() { return 'function-body' }
+    resolve(request) { return { ...request, cwd: process.cwd() } }
+    async run() { assert.fail('Router should never enter the PTC sandbox') }
+  }
+  await ptcCtx.plugin(TestPtcRuntime)
+  await mountAgentLoopTestDependencies(ptcCtx, { tools: { mode: 'ptc' } })
+  await mountAgentLoopTestHarness(ptcCtx)
+  const ptcAgent = await createTestAgent(ptcCtx, SessionId('b1'), { provider: 'mock', model: 'm' })
+  assert.deepEqual(ptcCtx.tools.getAll(ptcAgent).map(tool => tool.name), ['run_code'])
+
+  let routerActive = true
+  rt.isRouterPrimarySession = id => id === 'b1' && routerActive
+  ptcCtx.inject(['tools', 'systemPrompt'], (child) => {
+    installBotCodeMode(rt, { ctx: child, plugin: codeModePlugin, defaultEnabled: true })
+  })
+  const created = ctx.listeners.get('agent/created').find(listener => String(listener).includes('hideBotUnusedTools(agent)'))
+  await created({ agent: ptcAgent })
+  // While Router is active, tools.js replaced the PTC root with a NativeToolRegistry tracked in shared fallbacks.
+  assert.equal(ptcCtx.tools.getAll(ptcAgent).some(tool => tool.name === 'run_code'), false)
+  const sharedFallbacks = globalThis[Symbol.for('ds-bot:code-mode-fallbacks')]
+  assert.ok(sharedFallbacks?.has(scopeOf(ptcAgent.ctx)), 'tools.js Router native root must be tracked in shared fallbacks')
+
+  // Flip out of Router mode onto Code Mode on the SAME live Agent — must not throw "Only one root tool registry".
+  routerActive = false
+  rt.scopeCodeMode(ptcAgent)
+  assert.ok(ptcCtx.tools.get('wait_for_script', ptcAgent), 'CodeModeRegistry must mount cleanly after detaching Router NativeToolRegistry')
+
+  // Hybrid host exposing BOTH selectExecutor (outer host wrapper) and selectBaseRoot (inner root)
+  // must still dispose a tracked setRoot fallback cleanly when switching to Code Mode.
+  const hybridAgent = await createTestAgent(ptcCtx, SessionId('h1'), { provider: 'mock', model: 'm' })
+  const hybridScope = scopeOf(hybridAgent.ctx)
+  const baseExecutor = new NativeToolRegistry('hybrid-base')
+  const outerWrapper = new NativeToolRegistry('hybrid-outer')
+  const disposeBase = hybridAgent.ctx.tools.setRoot(baseExecutor)
+  let hybridDisposed = false
+  sharedFallbacks.set(hybridScope, {
+    executor: baseExecutor,
+    dispose: () => {
+      hybridDisposed = true
+      disposeBase()
+    },
+  })
+  rt.state.bots.h1 = { id: 'h1', sessionId: 'h1', name: 'Hybrid', role: '', instructions: '', codeMode: 'layered', createdAt: 2 }
+  rt.chatOwners.set('h1', 'h1')
+  ptcCtx.tools.selectExecutor = () => outerWrapper
+  try {
+    await rt.scopeCodeMode(hybridAgent)
+    assert.equal(hybridDisposed, true, 'clearFallback must check selectBaseRoot even when selectExecutor returns an outer wrapper')
+    assert.ok(ptcCtx.tools.get('wait_for_script', hybridAgent), 'CodeModeRegistry must mount after hybrid clearFallback detaches base root')
+  } finally {
+    delete ptcCtx.tools.selectExecutor
+  }
 })
