@@ -2130,7 +2130,7 @@ function resolveImportWorkspace(offer) {
   // Workspace must never equal or contain dataDir, nor write into managed dataDir subfolders.
   if (within(realData, realCandidate) || samePhysicalDir(realCandidate, realData)) return undefined
   if (within(realCandidate, realData)) {
-    const allowedInsideData = [real(join(places.dataDir, 'workspace')), real(join(places.dataDir, 'bot', 'workspace'))]
+    const allowedInsideData = [real(join(places.dataDir, 'workspace'))]
     if (!allowedInsideData.includes(realCandidate)) return undefined
   }
   return candidate

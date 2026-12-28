@@ -256,3 +256,30 @@ test('links into a folder starting with .. lead into the copy', async (t) => {
 
   assert.equal(readFileSync(join(into, 'notes', 'note.txt'), 'utf8'), 'a note')
 })
+
+test('copyTree rethrows non-ENOENT destination lstat errors without adding existing paths to created', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-copy-tree-lstat-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const from = join(root, 'from')
+  const into = join(root, 'into')
+  mkdirSync(from, { recursive: true })
+  mkdirSync(into, { recursive: true })
+  writeFileSync(join(from, 'existing.txt'), 'incoming')
+  const existingTarget = join(into, 'existing.txt')
+  writeFileSync(existingTarget, 'keep-existing')
+
+  const originalLstat = disk.promises.lstat
+  t.mock.method(disk.promises, 'lstat', async (path) => {
+    if (path === existingTarget) throw Object.assign(new Error('resource busy'), { code: 'EBUSY' })
+    return originalLstat(path)
+  })
+  const { copyTree: freshCopyTree } = await import(`../src/copy-tree.mjs?lstat-ebusy-${String(Date.now())}`)
+  const created = []
+
+  await assert.rejects(
+    () => freshCopyTree(from, into, { force: false, skip: true, created }),
+    (error) => error?.code === 'EBUSY',
+  )
+  assert.equal(created.includes(existingTarget), false, 'existing target must not be marked as newly created')
+  assert.equal(readFileSync(existingTarget, 'utf8'), 'keep-existing')
+})

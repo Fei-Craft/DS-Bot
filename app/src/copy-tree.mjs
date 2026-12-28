@@ -110,7 +110,13 @@ export async function copyTree(from, into, { force = true, skip = false, leave =
         if (info.isFile()) seen?.(info.size)
         if (created !== undefined) {
           const target = join(into, path)
-          const exists = await lstat(target).then(() => true, () => false)
+          let exists = true
+          try {
+            await lstat(target)
+          } catch (error) {
+            if (error?.code === 'ENOENT') exists = false
+            else throw error
+          }
           if (!exists) created.push(target)
         }
       }

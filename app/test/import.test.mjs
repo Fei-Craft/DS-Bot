@@ -2253,4 +2253,25 @@ describe('finding the team', () => {
       },
     )
   })
+
+  test('replace: true rejects workspace inside <to>/bot without moving or deleting existing workspace', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-workspace-inside-bot-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(to, 'bot', 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'bot', 'workspace', 'imported.txt'), 'from-dsh')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+    write(join(workspace, 'existing.txt'), 'keep-me')
+
+    await assert.rejects(
+      () => importTeam({ from, to, workspace, replace: true }),
+      /cannot be inside/u,
+    )
+    assert.equal(readFileSync(join(workspace, 'existing.txt'), 'utf8'), 'keep-me')
+    assert.equal(existsSync(join(workspace, 'imported.txt')), false)
+    assert.equal(JSON.parse(readFileSync(join(to, 'bot', 'state.json'), 'utf8')).bots.old1.name, 'Existing')
+  })
 })

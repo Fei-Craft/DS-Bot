@@ -6,7 +6,7 @@ import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { parseEntryYaml, stringifyEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import { pidAlive, processStartDefault } from 'ds-bot/process-identity'
 import { parse } from 'yaml'
-import { copyTree, disk, within } from './copy-tree.mjs'
+import { copyTree, disk, real, within } from './copy-tree.mjs'
 
 export { within }
 export { createWinProcessTimeProbe, processStartDefault, procStatStart, psLstart, WIN_NATIVE_UNAVAILABLE } from 'ds-bot/process-identity'
@@ -638,6 +638,9 @@ function uniqueBackupPath(to, prefix = 'bot-backup', stamp = new Date().toISOStr
 export async function importTeam({ from, to, workspace, profile, dsh, currentVersion, signal, leaveRegenerable = false, skipWork = false, replace = false, onProgress }) {
   const found = findTeam(from)
   if (found === undefined) throw new Error(`There is no Bot team in ${from}`)
+  if (within(real(workspace), real(join(to, 'bot')))) {
+    throw new Error(`Workspace ${workspace} cannot be inside ${join(to, 'bot')}`)
+  }
   const present = existsSync(join(to, 'bot', 'state.json')) ? readJson(join(to, 'bot', 'state.json')) : undefined
   if (!replace && Object.keys(present?.bots ?? {}).length > 0) throw new Error(`${to} already has a Bot team`)
   for (const name of (existsSync(to) ? readdirSync(to) : []).filter(entry => /^\.import-\d+$/u.test(entry))) {
