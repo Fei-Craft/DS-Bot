@@ -2428,10 +2428,24 @@ test('P1-1 (IM): a desktop turn on a historical group part never sends its appro
   assert.deepEqual(openWaits(stale.id), [], 'a waiting Work does not run this turn and must not hold its approval')
   assert.deepEqual(sent, [], 'the desktop approval must not reach the waiting Work\'s IM group')
 
-  // 2. A Work from the IM group still runs in the other old part when desktop input joins
-  //    that turn: the turn is no longer the IM chat's alone, so nothing goes to IM.
+  // 2. Control first: an untainted running IM Work on a historical group part asks its IM group.
   rt.coordDb.createWork({ workId: 'w_busy', botId: 'b1', roomId: 'r1', kind: 'room_work', logicalAddress: 'room:r1:b1:busy', status: 'running', title: 'Running IM work', sessionId: 'g-b1-busy', imOrigin })
   emitEvent('g-b1-busy', 'turn/start', { turn: 1 })
+  const pIm = rt.requestActionApproval({ agent: liveAgentOf('g-b1-busy'), toolName: 'bash', callId: 'im-busy', reason: 'IM_WORK_REASON' })
+  await flush()
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].chatKey, 'grp-r1')
+  assert.match(sent[0].text, /IM_WORK_REASON/)
+  const imCard = cardOf('g-b1-busy')
+  assert.ok(imCard)
+  rt.answerApproval(imCard.id, 'reject')
+  assert.equal(await pIm, 'rejected')
+  emitEvent('g-b1-busy', 'turn/end', { turn: 1, reason: { kind: 'done' } })
+
+  // 3. Once desktop input joins that running IM Work's historical part, both the active turn
+  //    AND subsequent turns of the now-tainted Work stay off IM (no cross-channel leak).
+  sent.length = 0
+  emitEvent('g-b1-busy', 'turn/start', { turn: 2 })
   emitEvent('g-b1-busy', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'desktop joins' }] })
   const pBusy = rt.requestActionApproval({ agent: liveAgentOf('g-b1-busy'), toolName: 'bash', callId: 'desk-busy', reason: 'DESKTOP_BUSY_REASON' })
   await flush()
@@ -2446,19 +2460,17 @@ test('P1-1 (IM): a desktop turn on a historical group part never sends its appro
   await flush()
   assert.deepEqual(sent, [])
 
-  // Control: once that turn ends, a turn the running IM Work drives still asks its IM group.
+  // After turn 2 ends, the tainted Work must stay off IM on turn 3 as well.
   rt.answerApproval(busy.id, 'reject')
   assert.equal(await pBusy, 'rejected')
-  emitEvent('g-b1-busy', 'turn/end', { turn: 1, reason: { kind: 'done' } })
-  emitEvent('g-b1-busy', 'turn/start', { turn: 2 })
-  const pIm = rt.requestActionApproval({ agent: liveAgentOf('g-b1-busy'), toolName: 'bash', callId: 'im-busy', reason: 'IM_WORK_REASON' })
+  emitEvent('g-b1-busy', 'turn/end', { turn: 2, reason: { kind: 'done' } })
+  emitEvent('g-b1-busy', 'turn/start', { turn: 3 })
+  const pAfterDesktop = rt.requestActionApproval({ agent: liveAgentOf('g-b1-busy'), toolName: 'bash', callId: 'im-busy-after-desktop', reason: 'AFTER_DESKTOP_REASON' })
   await flush()
-  assert.equal(sent.length, 1)
-  assert.equal(sent[0].chatKey, 'grp-r1')
-  assert.match(sent[0].text, /IM_WORK_REASON/)
+  assert.deepEqual(sent, [], 'once desktop input taints a running IM Work, subsequent turns must remain off IM')
 
   for (const entry of rt.approvalsView()) rt.answerApproval(entry.id, 'reject')
-  assert.deepEqual(await Promise.all([pStale, pIm]), ['rejected', 'rejected'])
+  assert.deepEqual(await Promise.all([pStale, pAfterDesktop]), ['rejected', 'rejected'])
 })
 
 test('P1-2 (extra folders): a write waiting on path checks is not auto-approved once the Session turns read-only or moves', async (t) => {

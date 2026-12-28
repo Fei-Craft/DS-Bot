@@ -21,7 +21,8 @@ const { outputFiles } = await build({
       export { settingsRoute, settingsRoutePage } from './src/client/settings-part.js'
       export { searchHits } from './src/client/settings-palette.js'
       export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'
-      export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } from './src/client/settings-intent-model.js'
+      export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, valueText } from './src/client/settings-intent-model.js'
+      export { acceptValue, cleanSpecs } from './src/shared/settings-intent.js'
       export { liveBlocks } from './src/client/settings-live.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { drawRimMap } from './src/client/ui/liquid.js'
@@ -52,7 +53,7 @@ after(() => window.close())
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
   id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsDialog, SettingsPages, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingsRoute, settingsRoutePage } = loaded.exports
+const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsDialog, SettingsPages, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingsRoute, settingsRoutePage, acceptValue, cleanSpecs, valueText } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -501,6 +502,31 @@ test('colors asked for together with a theme or a mode land there, in one save, 
   assert.match(moved[0].theme, /^my-(?!first$)/, 'a copy of the theme that was asked for')
   assert.equal(moved[0].themes['my-first'], undefined, 'the theme left behind is not touched')
   assert.deepEqual(moved[1], { theme: 'my-first', themes: { [moved[0].theme]: null } })
+})
+
+test('Settings Intent carries accent preset identities through specs and labels', () => {
+  const roster = makeRoster({ prefs: { theme: 'deepseek', accent: 'charcoal' } })
+  const catalog = intentCatalog({ roster, actions: {} })
+  const control = catalog.controls.get('accent')
+  assert.ok(control.presets.includes('charcoal'))
+  assert.equal(valueText(control, 'charcoal'), 'Charcoal')
+  assert.equal(valueText(control, 'graphite'), 'Graphite')
+  assert.equal(valueText(control, '#202225'), '#202225', 'a custom color still shows its hex')
+  assert.deepEqual(planRows([{ id: 'accent', value: 'graphite' }], catalog), [{ id: 'accent', proposed: 'graphite' }])
+  assert.deepEqual(planRows([{ id: 'accent', value: 'not-a-preset' }], catalog), [{ id: 'accent' }])
+  // A team that saved a preset's old color has that preset, so asking for it changes nothing.
+  const old = intentCatalog({ roster: makeRoster({ prefs: { theme: 'deepseek', accent: '#4D6BFE' } }), actions: {} })
+  assert.equal(old.controls.get('accent').value, 'deepseek')
+  assert.deepEqual(planRows([{ id: 'accent', value: 'deepseek' }], old), [{ id: 'accent' }])
+  const spec = intentSpecs(catalog).find(item => item.id === 'accent')
+  assert.deepEqual(spec.presets, control.presets)
+  assert.equal(spec.value, 'charcoal')
+  const contract = cleanSpecs([spec]).get('accent')
+  assert.deepEqual(contract.presets, control.presets)
+  assert.deepEqual(acceptValue(contract, 'graphite'), { value: 'graphite' })
+  assert.deepEqual(acceptValue(contract, '#AABBCC'), { value: '#aabbcc' })
+  assert.equal(acceptValue(contract, 'not-a-preset'), undefined)
+  assert.equal(acceptValue({ kind: 'color' }, 'graphite'), undefined, 'a color without presets only accepts hex')
 })
 
 test('a color asked for with another mode counts even when the mode on screen has it already', () => {
