@@ -74,6 +74,12 @@ if (startPage !== undefined) {
     updates: updatesBridge(),
     // The app's own network proxy setting (system / custom / direct), applied live.
     proxy: proxyBridge(),
+    // Native OS microphone permission status, request prompt, and privacy settings link.
+    microphone: {
+      status: () => ipcRenderer.invoke('ds-bot:microphone-status'),
+      request: () => ipcRenderer.invoke('ds-bot:microphone-request'),
+      openSettings: () => ipcRenderer.invoke('ds-bot:microphone-open-settings'),
+    },
     // Computer use: the OS idle time behind the foreground gate, and the floating
     // indicator's entries; the window answers its buttons.
     idleSeconds: () => ipcRenderer.invoke('ds-bot:idle-seconds'),
