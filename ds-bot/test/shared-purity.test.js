@@ -444,9 +444,9 @@ test('rgba and resolveThemes match the desktop behavior, including user themes',
 test('motion-springs numbers are the desktop springs, and motion.js consumes them', () => {
   assert.deepEqual(SPRINGS.shape, { stiffness: 400, damping: 31.2 })
   assert.deepEqual(SPRINGS.tap, { stiffness: 900, damping: 48 })
-  assert.deepEqual(SPRINGS.list, { stiffness: 484, damping: 35.2 })
+  assert.deepEqual(SPRINGS.list, { stiffness: 676, damping: 52 })
   assert.deepEqual(SPRINGS.stretch, { stiffness: 320, damping: 20 })
-  assert.deepEqual(SPRINGS.pop, { stiffness: 500, damping: 22 })
+  assert.deepEqual(SPRINGS.pop, { stiffness: 500, damping: 31.3 })
   assert.deepEqual(SPRINGS.lead, { stiffness: 784, damping: 48.2 })
   assert.deepEqual(SPRINGS.trail, { stiffness: 289, damping: 29.2 })
   assert.deepEqual(SPRINGS.glide, { stiffness: 1000, damping: 63 })
@@ -454,7 +454,7 @@ test('motion-springs numbers are the desktop springs, and motion.js consumes the
   // springOf: ω² stiffness and 2ζω damping reproduce each spring from its physical parameters.
   assert.deepEqual(springOf(20, 0.78), { mass: 1, stiffness: 400, damping: 31.2 })
   assert.deepEqual(springOf(30, 0.8), { mass: 1, stiffness: 900, damping: 48 })
-  assert.deepEqual(springOf(22, 0.8), { mass: 1, stiffness: 484, damping: 35.2 })
+  assert.deepEqual(springOf(26, 1), { mass: 1, stiffness: 676, damping: 52 })
   assert.deepEqual(springOf(28, 1), { mass: 1, stiffness: 784, damping: 56 })
   // The desktop client must derive its easings from the shared numbers, not restate them.
   const springs = readFileSync(new URL('../src/client/springs.js', import.meta.url), 'utf8')
