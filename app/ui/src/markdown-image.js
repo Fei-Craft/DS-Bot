@@ -5,7 +5,6 @@ import { ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { buildImageUrl, imageSizeCache, previewImageCache } from './image-cache.js'
 import { ImageContextMenu, ImageLightbox, defaultImageFilename } from './image-lightbox.js'
 import { MarkdownImageSession, isLocalMarkdownImage, normalizeMarkdownImageContext } from './markdown-image-context.js'
-
 export { MarkdownImageSession, isLocalMarkdownImage, normalizeMarkdownImageContext }
 
 function isAbsoluteOrHomePath(path) {

@@ -1,6 +1,6 @@
 import { createContext } from 'react'
 
-export const MarkdownImageSession = /* @__PURE__ */ createContext(null)
+export const MarkdownImageSession = createContext(null)
 
 export function normalizeMarkdownImageContext(value) {
   if (typeof value === 'string') {
