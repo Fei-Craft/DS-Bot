@@ -53,8 +53,8 @@ const SECTION_TOURS = {
     { target: 'bm-bar', title: 'Choose a model', cue: 'Click "Select all" or pick a model here to apply it in one click.' },
   ],
   'local-agents': [
-    { target: 'la-detected', title: 'Detected agents', cue: 'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.' },
-    { target: 'la-add', title: 'Custom agents', cue: 'Click "+ Add agent" to register an ACP-compatible command.' },
+    { target: 'la-detected', title: 'Local agents', cue: 'Click the refresh icon to scan local CLIs, or "Sign in" to log in through the official page.' },
+    { target: 'la-add', title: 'Add agent', cue: 'Click "+ Add agent" to register an ACP-compatible command.' },
   ],
   'deepseek-services': [
     { target: 'svc-key', title: 'DeepSeek API', cue: 'Confirm the API key is ready, or click "Manage models" to set it up.' },
@@ -83,7 +83,7 @@ const SECTION_TOURS = {
     },
   ],
   connectors: [
-    { target: 'conn-grid', title: 'Connectors', cue: 'Click "Connect" on any card to sign in or paste credentials.' },
+    { target: 'conn-grid', title: 'Connectors', cue: 'Click + on any app to sign in or paste credentials.' },
     { target: 'conn-custom', title: 'Custom', cue: 'Click "+ Custom" to add your own MCP server.' },
   ],
   im: [
