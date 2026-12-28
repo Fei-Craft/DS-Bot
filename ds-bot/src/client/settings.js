@@ -766,7 +766,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     diagnostics: diagSubTarget, diagnosticsToken: diagOpenToken,
   }
   // Beside its siblings a part keeps what it was asked for; the plugin filter goes with the route.
-  const partPage = key => settingsPage(key, request(key)?.id ?? (key === 'plugins' && shown === key ? id : null), { ...env, requestKey: request(key)?.key })
+  const partPage = key => settingsPage(key, request(key)?.id ?? (key === 'plugins' && shown === key ? id : null), { ...env, inlineFeedback: true, requestKey: request(key)?.key })
   const beta = key => (key === 'phone' ? h('span', { className: 'bt-tag bt-tab-tag' }, t('Beta')) : null)
 
   const body = () => {
