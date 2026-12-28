@@ -202,6 +202,7 @@ export function SettingCard({ title = null, children }) {
 }
 
 const NATIVE_LABELED_CONTROLS = new Set(['input', 'textarea', 'select', 'button'])
+const BUTTON_INPUT_TYPES = new Set(['button', 'submit', 'reset'])
 
 const isReactElement = node => (typeof isValidElement === 'function'
   ? isValidElement(node)
@@ -261,8 +262,13 @@ function wireSettingControl(children, labelId) {
     if (!NATIVE_LABELED_CONTROLS.has(child.type) && !props.role) {
       return { content: children, groupProps: { role: 'group', 'aria-labelledby': labelId } }
     }
+    const isButtonInput = child.type === 'input'
+      && BUTTON_INPUT_TYPES.has(String(props.type ?? '').toLowerCase())
+      && typeof props.value === 'string' && props.value.trim().length > 0
+    const hasOwnLabelText = isButtonInput
+      || ((child.type === 'button' || Boolean(props.role)) && hasVisibleText(props.children ?? child.children))
     let extra
-    if (child.type === 'button' && hasVisibleText(props.children ?? child.children)) {
+    if (hasOwnLabelText) {
       const ctrlId = props.id ?? `${labelId}-ctrl`
       extra = { id: ctrlId, 'aria-labelledby': `${labelId} ${ctrlId}` }
     } else {

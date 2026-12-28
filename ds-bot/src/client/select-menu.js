@@ -216,7 +216,8 @@ export function SelectMenu({
   const resolvedAriaLabel = ariaLabel ?? label
   const listboxId = useId()
   const valueId = `${listboxId}-val`
-  const triggerAriaLabelledby = ariaLabelledby && !resolvedAriaLabel ? `${ariaLabelledby} ${valueId}` : ariaLabelledby
+  const resolvedAriaLabelledby = resolvedAriaLabel ? undefined : ariaLabelledby
+  const triggerAriaLabelledby = resolvedAriaLabelledby ? `${resolvedAriaLabelledby} ${valueId}` : undefined
   const button = useRef(null)
   const menu = useRef(null)
   const list = useRef(null)
@@ -244,6 +245,7 @@ export function SelectMenu({
 
   const open = (intent = 'pointer') => {
     if (isDisabled) return
+    menu.current?.removeAttribute?.('data-leaving')
     openIntent.current = intent
     setPlace(measureSelectPlace(button.current, { variant, minMenuWidth }))
   }
@@ -271,6 +273,7 @@ export function SelectMenu({
     }
     const onKey = (event) => {
       if (event.key === 'Tab') {
+        menu.current?.setAttribute?.('data-leaving', '')
         button.current?.focus?.({ preventScroll: true })
         close()
         return
@@ -459,7 +462,7 @@ export function SelectMenu({
       tabIndex: -1,
       className: popupClass,
       'aria-label': resolvedAriaLabel,
-      'aria-labelledby': ariaLabelledby,
+      'aria-labelledby': resolvedAriaLabelledby,
       'data-compact': variant === 'compact' ? '' : undefined,
       'data-leaving': leaving ? '' : undefined,
       style: shownPlace,

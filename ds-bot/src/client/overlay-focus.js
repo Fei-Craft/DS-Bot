@@ -42,7 +42,7 @@ export function collectFocusableControls(roots, doc) {
 
 function activeModalsIn(doc) {
   if (!doc || typeof doc.querySelectorAll !== 'function') return []
-  return [...doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')]
+  return [...doc.querySelectorAll('[aria-modal="true"]')]
     .filter(modal => !(typeof modal.closest === 'function' && modal.closest('[data-leaving]')))
 }
 

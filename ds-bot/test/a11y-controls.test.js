@@ -54,6 +54,7 @@ test('SettingRow auto-wires label IDs via useId without overwriting explicit ari
     exports: mod.exports,
     setTimeout,
     clearTimeout,
+    document: { body: {} },
     window: { innerWidth: 1024, innerHeight: 768, addEventListener() {}, removeEventListener() {} },
     require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: n => n } : {}),
   })
@@ -125,6 +126,53 @@ test('SettingRow auto-wires label IDs via useId without overwriting explicit ari
   const selValueSpan = findAll(tree, n => n.type === 'span' && n.props?.className === 'bt-sel-label')[0]
   assert.ok(selValueSpan?.props.id, 'SelectMenu value span has a stable id')
   assert.equal(selTrigger.props['aria-labelledby'], `${selLabel.props.id} ${selValueSpan.props.id}`)
+
+  // 8b. SelectMenu clears aria-labelledby on both trigger and listbox portal when explicit label or aria-label is provided.
+  tree = harness.render(h(SelectMenu, {
+    label: 'Theme',
+    'aria-labelledby': 'heading-id',
+    value: 'dark',
+    options: [{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }],
+    onChange: () => {},
+  }))
+  const explicitSelTrigger = findAll(tree, n => n.type === 'button' && n.props?.['aria-haspopup'] === 'listbox')[0]
+  assert.equal(explicitSelTrigger.props['aria-label'], 'Theme')
+  assert.equal(explicitSelTrigger.props['aria-labelledby'], undefined)
+  // Open the menu so the listbox portal renders and verify its aria-labelledby is also cleared.
+  explicitSelTrigger.props.onClick({ detail: 0 })
+  const openTree = harness.render(h(SelectMenu, {
+    label: 'Theme',
+    'aria-labelledby': 'heading-id',
+    value: 'dark',
+    options: [{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }],
+    onChange: () => {},
+  }))
+  const listbox = findAll(openTree, n => n.props?.role === 'listbox')[0]
+  assert.ok(listbox, 'listbox portal renders when opened')
+  assert.equal(listbox.props['aria-label'], 'Theme')
+  assert.equal(listbox.props['aria-labelledby'], undefined)
+
+  // 8c. Native role controls and button-like inputs with visible text/value preserve Label in Name via compound aria-labelledby.
+  tree = harness.render(h(SettingRow, { label: 'Documentation' },
+    h('a', { role: 'button', href: 'https://example.com' }, 'Learn more')))
+  const linkRoleLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const linkRoleEl = findAll(tree, n => n.type === 'a')[0]
+  assert.ok(linkRoleEl.props.id, 'role="button" anchor gets an id for compound aria-labelledby')
+  assert.equal(linkRoleEl.props['aria-labelledby'], `${linkRoleLabel.props.id} ${linkRoleEl.props.id}`)
+
+  tree = harness.render(h(SettingRow, { label: 'Key' },
+    h('input', { type: 'button', value: 'Reset' })))
+  const btnInputLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const btnInputEl = findAll(tree, n => n.type === 'input')[0]
+  assert.ok(btnInputEl.props.id, 'input[type=button] with value gets an id for compound aria-labelledby')
+  assert.equal(btnInputEl.props['aria-labelledby'], `${btnInputLabel.props.id} ${btnInputEl.props.id}`)
+
+  tree = harness.render(h(SettingRow, { label: 'Proxy' },
+    h('input', { type: 'text', value: 'http://127.0.0.1:7890' })))
+  const textInputLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const textInputEl = findAll(tree, n => n.type === 'input')[0]
+  assert.equal(textInputEl.props['aria-labelledby'], textInputLabel.props.id)
+  assert.equal(textInputEl.props.id, undefined)
 
   // 9. Native button whose only text is inside aria-hidden does not get compound aria-labelledby.
   tree = harness.render(h(SettingRow, { label: 'Dismiss' },

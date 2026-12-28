@@ -19,6 +19,7 @@ const { outputFiles } = await build({
       export { settingsOwnsKeyboard } from './src/client/overlay-hooks.js'
       export { acquireInert, ESCAPE_PRIORITY, hasRelevantModalMutation, releaseInert, useEscape, useInert, useModalFocusTrap } from './src/client/overlay-hooks.js'
       export { registerPopupOwner } from './src/client/popup-ownership.js'
+      export { SelectMenu } from './src/client/select-menu.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { ShortcutsDialog } from '../app/ui/src/shortcuts-dialog.js'
     `,
@@ -777,6 +778,111 @@ test('hasRelevantModalMutation filters streaming chat/composer mutations and use
     globalThis.Element = prev.Element
     globalThis.Node = prev.Node
     globalThis.MutationObserver = prev.MutationObserver
+    globalThis.IS_REACT_ACT_ENVIRONMENT = prev.IS_REACT_ACT_ENVIRONMENT
+  }
+})
+
+test('useModalFocusTrap ignores inline non-modal alertdialogs and wraps Tab cleanly out of an open SelectMenu', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="bg"><button id="opener" type="button">Open</button></div><div id="root"></div><div id="inline-confirm" role="alertdialog"><button id="inline-cancel" type="button">Cancel</button></div></body></html>', { url: 'http://localhost/' })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    ResizeObserver: globalThis.ResizeObserver,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    Event: globalThis.Event,
+    getComputedStyle: globalThis.getComputedStyle,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.HTMLElement = dom.window.HTMLElement
+  globalThis.Element = dom.window.Element
+  globalThis.Node = dom.window.Node
+  globalThis.MutationObserver = dom.window.MutationObserver
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  globalThis.KeyboardEvent = dom.window.KeyboardEvent
+  globalThis.Event = dom.window.Event
+  globalThis.getComputedStyle = dom.window.getComputedStyle
+  globalThis.requestAnimationFrame = cb => setTimeout(cb, 0)
+  globalThis.cancelAnimationFrame = id => clearTimeout(id)
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const { createRoot } = await import('react-dom/client')
+  const { SelectMenu, useModalFocusTrap } = loadSettingsModule()
+  const doc = dom.window.document
+  const bg = doc.getElementById('bg')
+  const opener = doc.getElementById('opener')
+  const inlineConfirm = doc.getElementById('inline-confirm')
+  const root = createRoot(doc.getElementById('root'))
+
+  try {
+    function TrappedModal({ open }) {
+      const ref = React.useRef(null)
+      useModalFocusTrap(ref, open)
+      if (!open) return null
+      return React.createElement('div', { ref, role: 'dialog', 'aria-modal': 'true' },
+        React.createElement('button', { type: 'button', id: 'dlg-first' }, 'First'),
+        React.createElement(SelectMenu, {
+          id: 'dlg-sel',
+          label: 'Choice',
+          value: 'a',
+          options: [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }],
+          onChange: () => {},
+        }))
+    }
+
+    // 1. Focus opener before opening modal; inline non-modal role="alertdialog" is mounted AFTER #root in DOM order.
+    opener.focus()
+    assert.equal(doc.activeElement, opener)
+    act(() => root.render(React.createElement(TrappedModal, { open: true })))
+
+    // Inline non-modal alertdialog must NOT cause useModalFocusTrap to yield inertness or Tab trapping.
+    assert.equal(Boolean(bg.inert), true, 'background stays inert despite inline non-modal alertdialog')
+    assert.equal(Boolean(inlineConfirm.inert), true, 'inline non-modal alertdialog is isolated by trapped modal')
+    const firstBtn = doc.getElementById('dlg-first')
+    const selBtn = doc.getElementById('dlg-sel')
+    assert.equal(doc.activeElement, firstBtn)
+
+    // 2. Open SelectMenu inside the trapped modal, then press Tab.
+    act(() => { selBtn.click() })
+    const listbox = doc.querySelector('[role="listbox"]')
+    assert.ok(listbox, 'SelectMenu listbox portal mounts on document.body')
+    assert.equal(Boolean(listbox.inert), false, 'open SelectMenu popup stays interactive')
+
+    // Press Tab from inside the open SelectMenu: focus must wrap cleanly to firstBtn (NOT jump into closing listbox options).
+    act(() => {
+      listbox.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    })
+    assert.equal(listbox.hasAttribute('data-leaving'), true, 'Tab marks closing SelectMenu listbox data-leaving synchronously')
+    assert.equal(doc.activeElement, firstBtn, 'Tab wraps cleanly to first dialog control instead of landing in closing listbox')
+
+    // 3. Closing the trapped modal restores focus to opener (NOT into the inline non-modal alertdialog).
+    act(() => root.render(React.createElement(TrappedModal, { open: false })))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(Boolean(bg.inert), false)
+    assert.equal(doc.activeElement, opener, 'closing trapped modal restores focus to original trigger rather than inline alertdialog')
+  } finally {
+    act(() => root.unmount())
+    dom.window.close()
+    globalThis.window = prev.window
+    globalThis.document = prev.document
+    globalThis.HTMLElement = prev.HTMLElement
+    globalThis.Element = prev.Element
+    globalThis.Node = prev.Node
+    globalThis.MutationObserver = prev.MutationObserver
+    globalThis.ResizeObserver = prev.ResizeObserver
+    globalThis.KeyboardEvent = prev.KeyboardEvent
+    globalThis.Event = prev.Event
+    globalThis.getComputedStyle = prev.getComputedStyle
+    globalThis.requestAnimationFrame = prev.requestAnimationFrame
+    globalThis.cancelAnimationFrame = prev.cancelAnimationFrame
     globalThis.IS_REACT_ACT_ENVIRONMENT = prev.IS_REACT_ACT_ENVIRONMENT
   }
 })
