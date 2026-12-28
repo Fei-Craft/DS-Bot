@@ -2732,6 +2732,33 @@ test('FileRefMenu clamps to the 8px viewport margin using unscaled offsetWidth/o
     }))
     const fallbackLeft = Number.parseFloat(document.querySelector('.dsb-file-ref-menu').style.left)
     assert.equal(fallbackLeft, 1120 - 240 - 8, 'falls back to getBoundingClientRect when offset dimensions are 0')
+
+    // When visualViewport is smaller than layout innerHeight (e.g. on-screen keyboard or zoom),
+    // fixed-position CSS `bottom` is measured from window.innerHeight so the lifted menu stays
+    // inside the visible region rather than sinking behind the keyboard.
+    mockOffset = { width: 200, height: 48 }
+    window.innerWidth = 1280
+    window.innerHeight = 800
+    window.visualViewport = { width: 1280, height: 450, offsetTop: 0 }
+    view.update(React.createElement(FileRefMenu, {
+      target: { x: 160, y: 430, path: 'src/keyboard.js', sessionId: 's1' },
+      onReveal() {},
+      onClose() {},
+    }))
+    const kbMenu = document.querySelector('.dsb-file-ref-menu')
+    const kbBottom = Number.parseFloat(kbMenu.style.bottom)
+    assert.equal(kbMenu.classList.contains('bt-menu-up'), true, 'lifted menu keeps upward lift class')
+    assert.equal(kbBottom, 800 - (450 - 8), 'anchors fixed bottom from layout innerHeight so menu stays above visualViewport bottom')
+
+    // With non-zero visualViewport.offsetTop (e.g. zoomed & scrolled), bottom edge still aligns 8px above visual bottom.
+    window.visualViewport = { width: 640, height: 400, offsetTop: 150 }
+    view.update(React.createElement(FileRefMenu, {
+      target: { x: 160, y: 530, path: 'src/zoomed.js', sessionId: 's1' },
+      onReveal() {},
+      onClose() {},
+    }))
+    const zoomedBottom = Number.parseFloat(document.querySelector('.dsb-file-ref-menu').style.bottom)
+    assert.equal(zoomedBottom, 800 - (400 + 150 - 8), 'accounts for visualViewport.offsetTop when converting lifted position to layout bottom')
   } finally {
     view.unmount()
     window.innerWidth = prevInnerWidth

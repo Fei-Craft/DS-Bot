@@ -16,17 +16,21 @@ const ACTIVATION_KEYS = new Set(['Enter', ' ', 'Spacebar'])
 const MENU_ITEM = '[role="menuitem"]'
 
 // The visible viewport, mirroring `viewBottom()` (an on-screen keyboard shrinks the visual
-// viewport, not `innerHeight`) while staying finite in hosts that report no viewport at all.
+// viewport, not `innerHeight`), paired with `layoutHeight` because `position: fixed` `bottom`
+// is measured from the layout viewport bottom (`window.innerHeight`) rather than `visualViewport`.
 function viewportSize() {
-  if (typeof window === 'undefined') return { width: 1280, height: 800 }
+  if (typeof window === 'undefined') return { width: 1280, height: 800, layoutHeight: 800 }
   const visual = window.visualViewport
+  const rawLayoutHeight = Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : null
   const width = Number.isFinite(visual?.width) && visual.width > 0 ? visual.width : window.innerWidth
-  const height = Number.isFinite(visual?.height) && visual.height > 0
+  const rawHeight = Number.isFinite(visual?.height) && visual.height > 0
     ? visual.height + (Number.isFinite(visual.offsetTop) ? visual.offsetTop : 0)
-    : window.innerHeight
+    : rawLayoutHeight
+  const height = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 800
   return {
     width: Number.isFinite(width) && width > 0 ? width : 1280,
-    height: Number.isFinite(height) && height > 0 ? height : 800,
+    height,
+    layoutHeight: rawLayoutHeight ?? height,
   }
 }
 
@@ -47,14 +51,14 @@ function measuredSize(node) {
 // Top-left at the pointer, clamped inside the window. A menu pushed back past the pointer
 // anchors to the opposite corner and lifts, so the open animation still grows from the click.
 function placeAt(x, y, size) {
-  const { width: viewWidth, height: viewHeight } = viewportSize()
+  const { width: viewWidth, height: viewHeight, layoutHeight } = viewportSize()
   const pointerX = Number.isFinite(x) ? x : EDGE
   const pointerY = Number.isFinite(y) ? y : EDGE
   const left = Math.round(Math.min(Math.max(EDGE, pointerX), Math.max(EDGE, viewWidth - size.width - EDGE)))
   const top = Math.round(Math.min(Math.max(EDGE, pointerY), Math.max(EDGE, viewHeight - size.height - EDGE)))
   const origin = `${top < pointerY ? 'bottom' : 'top'} ${left < pointerX ? 'right' : 'left'}`
   return top < pointerY
-    ? { left, bottom: Math.max(EDGE, Math.round(viewHeight - top - size.height)), '--bt-origin': origin }
+    ? { left, bottom: Math.max(EDGE, Math.round(layoutHeight - top - size.height)), '--bt-origin': origin }
     : { left, top, '--bt-origin': origin }
 }
 
