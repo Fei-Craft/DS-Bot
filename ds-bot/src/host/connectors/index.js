@@ -502,7 +502,14 @@ export function install(rt) {
       if (entry.id === 'mail' || entry.id === 'x' || id !== undefined && entry.id !== id) continue
       if (excluding !== undefined && entry.id === excluding) continue
       if (state.connectors?.[entry.id] === undefined) continue
-      if (entry.auth.kind === 'oauth') names.add(tokenSecretOf(entry.id))
+      if (entry.auth.kind === 'oauth') {
+        names.add(tokenSecretOf(entry.id))
+        // A sibling connector id such as `api-head` shares the textual
+        // CONNECTOR_API_ prefix with `api`, so its refresh/client secrets must
+        // be protected from another connector's cleanup too.
+        names.add(refreshSecretOf(entry.id))
+        names.add(clientSecretOf(entry.id))
+      }
       if (entry.auth.kind === 'key') names.add(keySecretOf(entry.id))
       if (entry.custom !== undefined) {
         for (const val of Object.values(entry.custom.headers ?? {})) scan(val)
@@ -1921,7 +1928,7 @@ export function install(rt) {
           if (await keptSecret(refreshSecretOf(entry.id))) {
             await rt.secretEndpoint('secret-delete', { name: refreshSecretOf(entry.id) }).catch(() => {})
           }
-          await saveState(entry.id, { account, ...(entry.id === 'github' ? { login: account } : {}), connectedAt: Date.now(), oauth: undefined, tokenExpiresAt: undefined })
+          await saveState(entry.id, { account, ...(entry.id === 'github' ? { login: account } : {}), connectedAt: Date.now(), oauth: undefined, tokenExpiresAt: undefined, oauthCleared: undefined })
           // A sign-in left waiting would time out over the new token, or replace it when it finishes.
           if (pendings.has(entry.id)) await endPending(entry.id, loading(entry.id, before))
         })
@@ -2268,11 +2275,27 @@ export function install(rt) {
           if (vaultBlocked()) throw new Error(lockedMessage)
         }
         const deletedSecrets = []
+        // Remember the metadata we are about to erase so a rollback does not
+        // turn a scoped/external secret into a plaintext all-Bots one.
+        const restoreMeta = (name) => {
+          const view = typeof rt.secretsView === 'function'
+            ? rt.secretsView().find(item => item?.name === name)
+            : undefined
+          if (view === undefined) return { purpose: `${entry.name} connector`, scope: [] }
+          return {
+            purpose: typeof view.purpose === 'string' ? view.purpose : `${entry.name} connector`,
+            scope: view.scope === 'all' ? 'all' : Array.isArray(view.scope) ? [...view.scope] : [],
+            ...(view.kind === 'external' && typeof view.reference === 'string' && view.reference !== '' ? { reference: view.reference } : {}),
+          }
+        }
         const restoreDeleted = async () => {
           let ok = true
-          for (const { name, value } of [...deletedSecrets].reverse()) {
+          for (const { name, value, meta } of [...deletedSecrets].reverse()) {
             try {
-              await rt.secretEndpoint('secret-set', { name, value, purpose: `${entry.name} connector`, scope: [] })
+              const body = meta.reference !== undefined
+                ? { name, reference: meta.reference, purpose: meta.purpose, scope: meta.scope }
+                : { name, value, purpose: meta.purpose, scope: meta.scope }
+              await rt.secretEndpoint('secret-set', body)
             } catch {
               ok = false
             }
@@ -2284,13 +2307,14 @@ export function install(rt) {
           for (const name of removable) {
             const value = rt.secretValue(name)
             if (value === undefined) continue
+            const meta = restoreMeta(name)
             try {
               await rt.secretEndpoint('secret-delete', { name })
             } catch (error) {
               await restoreDeleted()
               throw error
             }
-            deletedSecrets.push({ name, value })
+            deletedSecrets.push({ name, value, meta })
           }
         }
         const prevConnector = state.connectors?.[id]

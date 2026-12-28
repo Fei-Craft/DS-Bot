@@ -299,20 +299,36 @@ export const openSignIn = (win, id, view, isActive = null) => {
 // transport kind is fixed at add time; a command connector's argument array
 // stays visible and editable as JSON.
 function EditPanel({ connector, actions, run, onDone, disabled = false }) {
-  const [detail, setDetail] = useState(null)
+  const [loadedDetail, setLoadedDetail] = useState(null)
   const [loadError, setLoadError] = useState(null)
-  useEffect(() => {
-    let live = true
-    void Promise.resolve(actions.connectorDetail(connector.id)).then(
-      value => { if (live) setDetail(value?.custom ?? value ?? {}) },
-      failure => { if (live) setLoadError(failure?.message ?? String(failure)) })
-    return () => { live = false }
-  }, [connector.id])
-  const custom = detail ?? {}
-  const isUrl = custom.url !== undefined
   const [name, setName] = useState(null)
   const [target, setTarget] = useState(null)
   const [argsText, setArgsText] = useState(null)
+  useEffect(() => {
+    let live = true
+    // Everything below belongs to the connector being edited: reset the edits
+    // when the id changes; a loaded detail is keyed by id so a stale one never renders.
+    setName(null)
+    setTarget(null)
+    setArgsText(null)
+    void Promise.resolve(actions.connectorDetail(connector.id)).then(
+      value => {
+        if (!live) return
+        const next = value?.custom ?? value
+        if (next === null || typeof next !== 'object' || (next.url === undefined && next.command === undefined)) {
+          setLoadError({ id: connector.id, message: t('Failed to load') })
+          return
+        }
+        setLoadError(null)
+        setLoadedDetail({ id: connector.id, custom: next })
+      },
+      failure => { if (live) setLoadError({ id: connector.id, message: failure?.message ?? String(failure) }) })
+    return () => { live = false }
+  }, [connector.id])
+  const detail = loadedDetail?.id === connector.id ? loadedDetail.custom : null
+  const loadErrorText = loadError?.id === connector.id ? loadError.message : null
+  const custom = detail ?? {}
+  const isUrl = custom.url !== undefined
   // Hold the controlled inputs until the protected detail arrives, so the form
   // prefills once from the truth instead of racing the fetch.
   const loaded = detail !== null
@@ -340,9 +356,9 @@ function EditPanel({ connector, actions, run, onDone, disabled = false }) {
     }
     void run(actions.connectorUpdate(connector.id, patch), onDone)
   }
-  if (loadError !== null) {
+  if (loadErrorText !== null) {
     return h('div', { className: 'bt-connector-form' },
-      h('div', { className: 'bt-connector-error', role: 'alert' }, hostText(loadError)),
+      h('div', { className: 'bt-connector-error', role: 'alert' }, hostText(loadErrorText)),
       h('div', { className: 'bt-connector-form-row' },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onDone }, t('Cancel'))))
   }

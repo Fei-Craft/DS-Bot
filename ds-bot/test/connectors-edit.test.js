@@ -141,6 +141,26 @@ test('rewriting the address of a signed-in custom server drops its pinned creden
   assert.equal(rt.connectorsInternals.upstreamOf(id), undefined, 'a cleared oauth pin never re-attaches a leftover token')
 })
 
+test('reconnecting a custom OAuth connector with a token after an address rewrite clears oauthCleared', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+
+  await rt.connectorEndpoint('connector-add', { name: 'Reconnect', url: 'https://server-a.test/mcp', oauth: true })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Reconnect' && row.custom === true).id
+  await rt.connectorEndpoint('connector-update', { id, url: 'https://server-b.test/mcp' })
+  assert.equal(rt.state.connectors[id].oauthCleared, true)
+
+  // A pasted static token is a complete sign-in for a custom OAuth connector: it
+  // must clear the rewrite latch or hasCredential()/upstreamOf() stay stuck off.
+  await rt.connectorEndpoint('connector-connect', { id, token: 'NEW-TOKEN' })
+  assert.notEqual(rt.state.connectors[id].oauthCleared, true, 'the rewrite latch is cleared when a token is saved')
+  assert.equal(rt.secretValue(`CONNECTOR_${id.toUpperCase()}_TOKEN`), 'NEW-TOKEN')
+  assert.equal(rt.connectorsInternals.upstreamOf(id)?.headers?.Authorization, 'Bearer NEW-TOKEN', 'the saved token is attached to the new address')
+})
+
 test('catalog connectors with accounts refuse edits; empty names are refused; no-op edits stay no-ops', async (t) => {
   const home = teamHome()
   const ctx = fakeContext()
@@ -476,7 +496,9 @@ test('a failed state save rejects the rewrite and restores the row and deleted s
   await rt.connectorEndpoint('connector-add', { name: 'SaveFail', url: 'https://server-a.test/mcp', oauth: true })
   const id = (await rt.connectorsView()).connectors.find(row => row.name === 'SaveFail' && row.custom === true).id
   const tokenName = `CONNECTOR_${id.toUpperCase()}_TOKEN`
-  await rt.secretEndpoint('secret-set', { name: tokenName, value: 'AT-OLD', scope: [] })
+  // Non-default scope and purpose must survive the rollback too (not reset to
+  // an all-Bots empty-scope connector secret).
+  await rt.secretEndpoint('secret-set', { name: tokenName, value: 'AT-OLD', scope: ['m1'], purpose: 'Scoped token' })
   rt.state.connectors[id] = { ...rt.state.connectors[id], oauth: true, account: 'qa@old' }
   await rt.save()
 
@@ -497,6 +519,9 @@ test('a failed state save rejects the rewrite and restores the row and deleted s
   assert.equal(rt.state.connectors[id].custom.url, 'https://server-a.test/mcp', 'the memory row is restored after a failed save')
   assert.equal(rt.state.connectors[id].oauth, true)
   assert.equal(rt.secretValue(tokenName), 'AT-OLD', 'the deleted token is restored after a failed save')
+  const restoredView = rt.secretsView().find(item => item.name === tokenName)
+  assert.deepEqual(restoredView?.scope, ['m1'], 'the restored secret keeps its original Bot scope')
+  assert.equal(restoredView?.purpose, 'Scoped token', 'the restored secret keeps its original purpose')
 
   rt.save = realSave
   await rt.connectorEndpoint('connector-update', { id, url: 'https://server-b.test/mcp' })
@@ -529,6 +554,38 @@ test('rewriting a custom URL connector never deletes a sibling whose id shares t
   assert.equal(rt.secretValue(siblingToken), 'SIBLING-TOKEN', 'the sibling connector credential is untouched')
   assert.deepEqual(rt.connectorsInternals.upstreamOf(sibling).headers, { Authorization: 'Bearer SIBLING-TOKEN' })
   assert.deepEqual(rt.state.connectors[id].custom.headers, {}, 'the edited connector still drops its own plaintext header on rewrite')
+})
+
+test('editing a connector protects a sibling OAuth connector refresh and client secrets', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'api', url: 'https://api.test/mcp' })
+  await rt.connectorEndpoint('connector-add', { name: 'api-head', url: 'https://api-head.test/mcp', oauth: true })
+  const view = await rt.connectorsView()
+  const id = view.connectors.find(row => row.name === 'api' && row.custom === true).id
+  const sibling = view.connectors.find(row => row.name === 'api-head' && row.custom === true).id
+  assert.equal(id, 'api')
+  assert.equal(sibling, 'api-head')
+  // `api-head`'s OAuth refresh/client secrets share the CONNECTOR_API_ text
+  // prefix with `api`'s imported header refs; removing those headers must keep them.
+  const refreshName = 'CONNECTOR_API_HEAD_REFRESH'
+  const clientName = 'CONNECTOR_API_HEAD_CLIENT_SECRET'
+  await rt.secretEndpoint('secret-set', { name: refreshName, value: 'SIBLING-REFRESH', scope: [] })
+  await rt.secretEndpoint('secret-set', { name: clientName, value: 'SIBLING-CLIENT', scope: [] })
+  rt.state.connectors[id] = {
+    ...rt.state.connectors[id],
+    custom: { ...rt.state.connectors[id].custom, headers: { 'X-Refresh': `$DSH_SECRET_${refreshName}`, 'X-Client': `$DSH_SECRET_${clientName}` } },
+  }
+  rt.state.connectors[sibling] = { ...rt.state.connectors[sibling], oauth: true, account: 'qa@sibling' }
+  await rt.save()
+
+  await rt.connectorEndpoint('connector-update', { id, headers: { 'X-New': 'plain' } })
+  assert.equal(rt.secretValue(refreshName), 'SIBLING-REFRESH', 'the sibling refresh token is untouched')
+  assert.equal(rt.secretValue(clientName), 'SIBLING-CLIENT', 'the sibling client secret is untouched')
+  assert.deepEqual(rt.state.connectors[id].custom.headers, { 'X-New': 'plain' })
 })
 
 test('replacing a command connector env deletes imported env secrets that are no longer referenced', async (t) => {

@@ -1496,3 +1496,63 @@ test('a failed app that was never connected signs in again in place, and an unfi
   await flush()
   assert.deepEqual(calls, [['connectorCancel', 'linear']])
 })
+
+test('the edit form resets when the connector changes and treats an empty detail response as a load error', async () => {
+  const one = Promise.withResolvers()
+  const details = {
+    one: one.promise,
+    two: Promise.resolve({ id: 'two', custom: { name: 'Two', url: 'https://two.test/mcp', headerCount: 0, envCount: 0 } }),
+    three: Promise.resolve({}),
+  }
+  const updates = []
+  const actions = {
+    connectorDetail: id => details[id],
+    connectorUpdate: (id, patch) => { updates.push({ id, patch }); return Promise.resolve({ connectors: [] }) },
+    connectorDisconnect: () => Promise.resolve(),
+    connectorRetry: () => Promise.resolve(),
+    connectorConnect: () => Promise.resolve(),
+  }
+  let connector = { id: 'one', name: 'One', category: 'custom', about: 'https://one.test/mcp', auth: { kind: 'custom' }, custom: true, state: 'off', offFor: [], tools: 0 }
+  slots.length = 0
+  effects.length = 0
+  active = () => expand(ConnectorRow({ connector, actions }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  runEffects()
+  one.resolve({ id: 'one', custom: { name: 'One', url: 'https://one.test/mcp', headerCount: 0, envCount: 0 } })
+  await flush()
+  fill('Name', 'Edited One')
+  assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Name')[0]?.props?.value, 'Edited One')
+
+  // The same EditPanel instance is handed another connector: it must drop the
+  // old detail and edits instead of showing or saving them for the new one.
+  connector = { ...connector, id: 'two', name: 'Two', about: 'https://two.test/mcp' }
+  effects.length = 0
+  collectEffects = true
+  rerender()
+  collectEffects = false
+  runEffects()
+  assert.ok(flatten(concrete).join(' ').includes('Loading…'), 'the new connector starts from a neutral loading state')
+  assert.equal(collect(n => n.type === 'input').length, 0, 'the previous connector edits are not shown for the new one')
+  await flush()
+  assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Name')[0]?.props?.value, 'Two', 'the new connector detail prefills fresh')
+  click('Save changes')
+  await flush()
+  assert.deepEqual(structuredClone(updates), [{ id: 'two', patch: { name: 'Two', url: 'https://two.test/mcp' } }], 'saving targets the new connector with its own fields')
+
+  // A detail response missing both url and command is a load error, not a blank stdio form.
+  slots.length = 0
+  effects.length = 0
+  connector = { ...connector, id: 'three', name: 'Three' }
+  active = () => expand(ConnectorRow({ connector, actions }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  runEffects()
+  await flush()
+  assert.ok(flatten(concrete).join(' ').includes('Failed to load'), 'an empty detail payload shows a load error')
+  assert.equal(collect(n => n.type === 'input').length, 0, 'no blank stdio form is rendered for an empty response')
+})

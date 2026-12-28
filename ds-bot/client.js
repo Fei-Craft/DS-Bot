@@ -83248,27 +83248,39 @@ var openSignIn = (win, id, view, isActive = null) => {
   win.close();
 };
 function EditPanel({ connector, actions, run: run2, onDone, disabled = false }) {
-  const [detail, setDetail] = (0, import_react68.useState)(null);
+  const [loadedDetail, setLoadedDetail] = (0, import_react68.useState)(null);
   const [loadError, setLoadError] = (0, import_react68.useState)(null);
+  const [name, setName] = (0, import_react68.useState)(null);
+  const [target, setTarget] = (0, import_react68.useState)(null);
+  const [argsText, setArgsText] = (0, import_react68.useState)(null);
   (0, import_react68.useEffect)(() => {
     let live2 = true;
+    setName(null);
+    setTarget(null);
+    setArgsText(null);
     void Promise.resolve(actions.connectorDetail(connector.id)).then(
       (value) => {
-        if (live2) setDetail(value?.custom ?? value ?? {});
+        if (!live2) return;
+        const next = value?.custom ?? value;
+        if (next === null || typeof next !== "object" || next.url === void 0 && next.command === void 0) {
+          setLoadError({ id: connector.id, message: t("Failed to load") });
+          return;
+        }
+        setLoadError(null);
+        setLoadedDetail({ id: connector.id, custom: next });
       },
       (failure) => {
-        if (live2) setLoadError(failure?.message ?? String(failure));
+        if (live2) setLoadError({ id: connector.id, message: failure?.message ?? String(failure) });
       }
     );
     return () => {
       live2 = false;
     };
   }, [connector.id]);
+  const detail = loadedDetail?.id === connector.id ? loadedDetail.custom : null;
+  const loadErrorText = loadError?.id === connector.id ? loadError.message : null;
   const custom = detail ?? {};
   const isUrl = custom.url !== void 0;
-  const [name, setName] = (0, import_react68.useState)(null);
-  const [target, setTarget] = (0, import_react68.useState)(null);
-  const [argsText, setArgsText] = (0, import_react68.useState)(null);
   const loaded = detail !== null;
   const nameValue = name ?? custom.name ?? "";
   const targetValue = target ?? (isUrl ? custom.url ?? "" : custom.command ?? "");
@@ -83297,11 +83309,11 @@ function EditPanel({ connector, actions, run: run2, onDone, disabled = false }) 
     }
     void run2(actions.connectorUpdate(connector.id, patch), onDone);
   };
-  if (loadError !== null) {
+  if (loadErrorText !== null) {
     return (0, import_react68.createElement)(
       "div",
       { className: "bt-connector-form" },
-      (0, import_react68.createElement)("div", { className: "bt-connector-error", role: "alert" }, hostText(loadError)),
+      (0, import_react68.createElement)("div", { className: "bt-connector-error", role: "alert" }, hostText(loadErrorText)),
       (0, import_react68.createElement)(
         "div",
         { className: "bt-connector-form-row" },
