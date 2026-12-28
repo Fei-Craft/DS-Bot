@@ -14,8 +14,8 @@ const ZH = DESKTOP_ZH as Record<string, string>
 const LOCAL_AGENT_HOST_ZH = DESKTOP_LOCAL_AGENT_HOST_ERRORS as unknown as readonly (readonly [RegExp, string])[]
 // Words the desktop uses in another sense (e.g. its "New" badge, "Light"
 // motion, browser "Back", "Files" file tree, "View" noun, "Private" privacy,
-// "Active" in-progress, "Blocked" task, "Month" noun, etc.); the phone's own
-// meaning wins for these.
+// "Active" in-progress, "Blocked" task, "Month" noun, "Steps" to follow, etc.);
+// the phone's own meaning wins for these.
 export const MOBILE_SENSE = new Set([
   'Active',
   'Back',
@@ -33,6 +33,7 @@ export const MOBILE_SENSE = new Set([
   'Question',
   'Side chat',
   'Status',
+  'Steps',
   'System',
   'Team workspace',
   'Unknown',
@@ -63,6 +64,7 @@ export const MOBILE_ZH: Record<string, string> = {
   'No camera? Paste the pairing link.': '没有相机？粘贴配对链接。',
   'Pair': '配对',
   'Turns': '轮次',
+  'Steps': '步数',
   'Context used': '上下文占用',
   'Poke': '戳一戳',
   'Pet': '摸一摸',
@@ -106,6 +108,13 @@ export const MOBILE_ZH: Record<string, string> = {
   'replied': '回复了',
   'reported back': '交回了工作',
   'stopped': '停下了',
+  'Yesterday': '昨天',
+  'Add instructions in Bot settings': '在 Bot 设置里写下它的职责',
+  'This image cannot be saved or shared': '这张图片无法保存或分享',
+  'Records': '记录',
+  'Edit memory': '编辑记忆',
+  'Add to memory': '添加记忆',
+  'DS Bot account': 'DS Bot 账号',
   'Effort': '强度',
   'Tap again to delete this Bot': '再点一次删除这个 Bot',
   'Tap again to delete this group': '再点一次删除这个群聊',
@@ -120,6 +129,7 @@ export const MOBILE_ZH: Record<string, string> = {
   'This file is too large to preview': '文件太大，无法预览',
   'Save {name}': '保存 {name}',
   'Saving to the device is not available on this phone': '这台手机还不能保存到本机',
+  'Not saved': '没有保存',
   'Share': '分享',
   'Sharing…': '正在分享…',
   'Could not share this photo': '分享这张图片失败',
@@ -503,5 +513,15 @@ export function clockLabel(time: number, now = Date.now()): string {
   const d = new Date(time)
   const year = d.getFullYear() === new Date(now).getFullYear() ? '' : isZh() ? `${d.getFullYear()}年` : `, ${d.getFullYear()}`
   return isZh() ? `${year}${d.getMonth() + 1}月${d.getDate()}日 ${WEEK_ZH[d.getDay()]} ${clock(time)}` : `${WEEK_EN[d.getDay()]}, ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}${year} ${clock(time)}`
+}
+// A chat list's stamp: the hour today, then the day, then the date.
+export function rowClock(time: number, now = Date.now()): string {
+  const days = daysBefore(time, now)
+  if (days <= 0) return clock(time)
+  if (days === 1) return t('Yesterday')
+  const d = new Date(time)
+  if (days < 7) return (isZh() ? WEEK_ZH : WEEK_EN)[d.getDay()]
+  if (d.getFullYear() !== new Date(now).getFullYear()) return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`
+  return isZh() ? `${d.getMonth() + 1}月${d.getDate()}日` : `${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}`
 }
 export const messageClock = (time: number, now = Date.now()) => (daysBefore(time, now) === 0 ? clock(time) : clockLabel(time, now))
