@@ -423,5 +423,7 @@ test('status-indicator.js evaluates without calling React.createElement at modul
   assert.equal(typeof leafMod.exports.StatusIndicator, 'function')
   assert.equal(leafMod.exports.STATUS_INDICATOR_CSS, undefined)
   assert.equal(typeof STATUS_INDICATOR_CSS, 'string')
+  const indexSrc = readFileSync(join(PLUGIN, 'src/client/index.js'), 'utf8')
+  assert.match(indexSrc, /offClassicCards \?\?= installCompiledStyles\(BOT_BASE_TOKENS \+ DEEP_VIEW_CSS \+ DEEP_VIEW_BLOCKS_CSS \+ STATUS_INDICATOR_CSS, 'classic-cards'\)/)
 })
 

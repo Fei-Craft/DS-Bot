@@ -416,6 +416,16 @@ const GOAL_WORKFLOW_LABELS = {
   workflow: 'Workflow',
 }
 
+function workflowStatusTone(status) {
+  const s = String(status ?? '').trim().toLowerCase()
+  if (s === 'completed' || s === 'done') return 'ok'
+  if (s === 'failed' || s === 'blocked') return 'danger'
+  if (s === 'running' || s === 'active' || s === 'in_progress') return 'working'
+  if (s === 'paused') return 'warn'
+  if (s === 'pending' || s === 'cancelled' || s === 'canceled') return 'muted'
+  return undefined
+}
+
 function GoalWorkflowToolView({ toolName, block, phase, useDisclosure }) {
   const disclosure = useDisclosure()
   const isError = phase === 'result' && block?.isError === true
@@ -426,13 +436,11 @@ function GoalWorkflowToolView({ toolName, block, phase, useDisclosure }) {
   const id = readArgDisplay(block, 'id', 'goal_id', 'goalId', 'workflow_id') || readStringVal(parsed, 'id')
   const title = readArgDisplay(block, 'title', 'name', 'goal', 'objective', 'description') || readStringVal(parsed, 'title', 'name')
   const action = readArgDisplay(block, 'action', 'mode', 'command')
-  const status = readArgDisplay(block, 'status', 'state') || readStringVal(parsed, 'status', 'state')
+  const status = (phase === 'result' ? readStringVal(parsed, 'status', 'state') : '') || readArgDisplay(block, 'status', 'state')
   const prompt = readArgDisplay(block, 'prompt', 'instructions', 'completion_promise')
   const maxIter = readArgDisplay(block, 'max_iterations', 'maxIterations', 'max_rounds', 'maxRounds')
 
-  const statusTone = status === 'completed' || status === 'done' ? 'ok'
-    : status === 'failed' ? 'danger'
-      : status === 'paused' || status === 'cancelled' ? 'warn' : undefined
+  const statusTone = workflowStatusTone(status)
   const badges = []
   if (status) {
     badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': statusTone }, status))
@@ -488,13 +496,11 @@ function TeamTaskToolView({ toolName, block, phase, useDisclosure }) {
 
   const taskId = readArgDisplay(block, 'task_id', 'taskId', 'id') || readStringVal(parsed, 'id', 'taskId')
   const subject = readArgDisplay(block, 'subject', 'title', 'name') || readStringVal(parsed, 'subject', 'title')
-  const status = readArgDisplay(block, 'status', 'state') || readStringVal(parsed, 'status', 'state')
+  const status = (phase === 'result' ? readStringVal(parsed, 'status', 'state') : '') || readArgDisplay(block, 'status', 'state')
   const owner = readArgDisplay(block, 'owner', 'assignee', 'agent') || readStringVal(parsed, 'owner', 'assignee')
   const description = readArgDisplay(block, 'description', 'details')
 
-  const statusTone = status === 'completed' || status === 'done' ? 'ok'
-    : status === 'failed' || status === 'blocked' ? 'danger'
-      : status === 'in_progress' ? 'warn' : undefined
+  const statusTone = workflowStatusTone(status)
   const badges = []
   if (status) {
     badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': statusTone }, status))

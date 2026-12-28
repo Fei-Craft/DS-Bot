@@ -112424,7 +112424,7 @@ var CODE_LABELS = {
 };
 var isMac = () => {
   if (typeof navigator === "undefined") return false;
-  return /Mac|iPhone|iPad|iPod/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || "");
 };
 var resolveMods = (binding, mac) => ({
   meta: Boolean(mac && binding.mod),
@@ -147740,7 +147740,7 @@ ${rules.join("\n")}` : rules.join("\n");
       const snapshot = surface.getSnapshot();
       groups.reconcile(groupsFor(snapshot));
       if (snapshot.mode === "agent") {
-        offClassicCards ??= installCompiledStyles(BOT_BASE_TOKENS + DEEP_VIEW_CSS + DEEP_VIEW_BLOCKS_CSS, "classic-cards");
+        offClassicCards ??= installCompiledStyles(BOT_BASE_TOKENS + DEEP_VIEW_CSS + DEEP_VIEW_BLOCKS_CSS + STATUS_INDICATOR_CSS, "classic-cards");
       } else {
         offClassicCards?.();
         offClassicCards = void 0;

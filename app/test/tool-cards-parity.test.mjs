@@ -1115,24 +1115,32 @@ test('DSH 0.2.3 forward-compat tool cards: document_*, list_agents capacity, ent
     assert.match(exitTxt, /\.worktrees\/feat-x/)
     exitInst.unmount()
 
-    // 4. GoalWorkflowToolView and TeamTaskToolView pass explicit tone so non-error failed/blocked/paused rows do not show green ok checkmarks.
+    // 4. GoalWorkflowToolView and TeamTaskToolView pass explicit tone so non-error failed/blocked/active/paused/pending/cancelled rows map accurately, and prefer result JSON status over request args when phase === 'result'.
     const extraCases = [
-      ['get_goal', { status: 'failed' }, 'error'],
-      ['get_goal', { status: 'paused' }, 'alert'],
-      ['get_goal', { status: 'cancelled' }, 'alert'],
-      ['get_goal', { status: 'completed' }, 'ok'],
-      ['team_task_get', { status: 'failed' }, 'error'],
-      ['team_task_get', { status: 'blocked' }, 'error'],
-      ['team_task_get', { status: 'in_progress' }, 'alert'],
-      ['team_task_get', { status: 'completed' }, 'ok'],
+      ['get_goal', {}, { status: 'failed' }, 'error'],
+      ['get_goal', {}, { status: 'running' }, 'working'],
+      ['create_goal', {}, { status: 'active' }, 'working'],
+      ['get_goal', {}, { status: 'paused' }, 'alert'],
+      ['get_goal', {}, { status: 'pending' }, 'muted'],
+      ['get_goal', {}, { status: 'cancelled' }, 'muted'],
+      ['get_goal', {}, { status: 'completed' }, 'ok'],
+      ['update_goal', { status: 'completed' }, { status: 'paused' }, 'alert'],
+      ['team_task_get', {}, { status: 'failed' }, 'error'],
+      ['team_task_get', {}, { status: 'blocked' }, 'error'],
+      ['team_task_get', {}, { status: 'in_progress' }, 'working'],
+      ['team_task_get', {}, { status: 'paused' }, 'alert'],
+      ['team_task_get', {}, { status: 'pending' }, 'muted'],
+      ['team_task_get', {}, { status: 'cancelled' }, 'muted'],
+      ['team_task_get', {}, { status: 'completed' }, 'ok'],
+      ['team_task_update', { status: 'completed' }, { status: 'blocked' }, 'error'],
     ]
-    for (const [toolName, payload, expectedState] of extraCases) {
+    for (const [toolName, args, payload, expectedState] of extraCases) {
       const inst = h.mount(ToolCallCard, {
         registry,
         entry: {
           kind: 'tool',
           phase: 'result',
-          block: h.makeBlock(toolName, {}, {
+          block: h.makeBlock(toolName, args, {
             content: [{ type: 'text', text: JSON.stringify(payload) }],
           }),
         },

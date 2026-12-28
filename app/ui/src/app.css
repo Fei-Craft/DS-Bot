@@ -1235,7 +1235,7 @@ body:has(.dsb-classic-conversation[inert])>.bt-reading{display:none}
 .dsb-classic-chat .dsb-tool-head{min-height:24px;padding:0;gap:6px;font-size:calc(var(--bt-content-fs,14px) - 1px);line-height:24px;color:var(--bt-ink-3);transition:color .1s ease}
 .dsb-classic-chat .dsb-tool-head:hover:not(:disabled){background:transparent;color:var(--bt-ink-2)}
 .dsb-classic-chat .dsb-tool-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:4px}
-.dsb-classic-chat .dsb-tool:not([data-phase=preparing]):not([data-phase=start]):not([data-error]) .dsb-tool-dot{display:none}
+.dsb-classic-chat .dsb-tool:not([data-phase=preparing]):not([data-phase=start]):not([data-error]) .dsb-tool-dot:is([data-state=ok],[data-state=muted]){display:none}
 .dsb-classic-chat .dsb-tool-icon{color:inherit}
 .dsb-classic-chat .dsb-tool-name{font-weight:400;color:inherit}
 .dsb-classic-chat .dsb-tool-summary{font-family:inherit;font-size:inherit;color:inherit}

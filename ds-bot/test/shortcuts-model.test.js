@@ -510,3 +510,24 @@ test('mouse side-button shortcuts integrate with validation, resolution, persist
   assert.deepEqual(reloaded.bindingOf('history-back'), altLeft)
   assert.deepEqual(reloaded.bindingOf('browser'), shiftBack)
 })
+
+test('shortcuts-display falls back to navigator.userAgent when platform strings are empty', () => {
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        userAgentData: { platform: '' },
+        platform: '',
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+      },
+    })
+    const binding = { code: 'KeyK', mod: true, ctrl: false, alt: false, shift: false }
+    assert.deepEqual(formatBindingCaps(binding), ['⌘', 'K'])
+    assert.equal(formatBindingAria(binding), 'Meta+K')
+  } finally {
+    if (prevDesc) Object.defineProperty(globalThis, 'navigator', prevDesc)
+    else delete globalThis.navigator
+  }
+})
+
