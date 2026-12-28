@@ -394,6 +394,38 @@ export function StandaloneIsland({ useConnection, onReconnect, sessionId = null,
 }
 
 const COVERING_DOM_SELECTOR = '[aria-modal="true"], .bt-opening, .bt-panel[data-overlay]'
+const STREAM_COVER_IGNORE_CONTAINERS = '[data-bt-flow], [data-bt-scroll], [data-bt-composer], .xterm'
+
+const matchesDomCover = node => Boolean(node?.nodeType === 1 && node.matches?.(COVERING_DOM_SELECTOR))
+
+const nodeTouchesDomCover = node => Boolean(
+  node?.nodeType === 1
+  && (matchesDomCover(node) || (node.firstElementChild !== null && node.querySelector?.(COVERING_DOM_SELECTOR) !== null)),
+)
+
+function hasRelevantDomCoverMutation(records, doc, openNow = false) {
+  if (!Array.isArray(records) || records.length === 0) return true
+  for (const r of records) {
+    const t = r.target
+    if (r.type === 'attributes') {
+      if (t?.nodeType !== 1) continue
+      const a = r.attributeName
+      if (a === 'aria-modal' || a === 'data-overlay'
+        || (a === 'data-leaving' && nodeTouchesDomCover(t))
+        || (a === 'aria-hidden' && matchesDomCover(t))
+        || (a === 'class' && (matchesDomCover(t) || (openNow && (t === doc?.body || t.parentNode === doc?.body || t.hasAttribute?.('data-overlay')))))) return true
+      continue
+    }
+    if (r.type !== 'childList') continue
+    const ignored = t?.nodeType === 1 && t.closest?.(STREAM_COVER_IGNORE_CONTAINERS) != null
+    for (const list of [r.addedNodes, r.removedNodes]) {
+      for (const n of list ?? []) {
+        if (nodeTouchesDomCover(n) || (!ignored && n?.nodeType === 1 && typeof n.matches !== 'function')) return true
+      }
+    }
+  }
+  return false
+}
 
 function hasActiveDomCover(doc = typeof document === 'undefined' ? null : document) {
   if (!doc) return false
@@ -412,17 +444,37 @@ function useDomCoverOpen() {
   const [open, setOpen] = useState(() => hasActiveDomCover())
   useEffect(() => {
     if (typeof document === 'undefined' || !document.body) return undefined
-    const sync = () => setOpen(hasActiveDomCover(document))
+    let active = true
+    let openNow = hasActiveDomCover(document)
+    let scheduled = false
+    const sync = () => {
+      scheduled = false
+      if (!active) return
+      openNow = hasActiveDomCover(document)
+      setOpen(openNow)
+    }
+    const scheduleSync = () => {
+      if (scheduled || !active) return
+      scheduled = true
+      if (typeof queueMicrotask === 'function') queueMicrotask(sync)
+      else sync()
+    }
     sync()
-    if (typeof MutationObserver !== 'function') return undefined
-    const observer = new MutationObserver(sync)
+    if (typeof MutationObserver !== 'function') return () => { active = false }
+    const observer = new MutationObserver((records) => {
+      if (!hasRelevantDomCoverMutation(records, document, openNow)) return
+      scheduleSync()
+    })
     observer.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
       attributeFilter: ['aria-modal', 'data-overlay', 'data-leaving', 'aria-hidden', 'class'],
     })
-    return () => observer.disconnect()
+    return () => {
+      active = false
+      observer.disconnect()
+    }
   }, [])
   return open
 }

@@ -45,15 +45,19 @@ function makeReactWithClone() {
 test('SettingRow auto-wires label IDs via useId without overwriting explicit aria-label', async () => {
   const code = await loadBundle(`
     export { SettingRow, Switch, Choice, InlineText } from './src/client/ui/controls.js'
+    export { SelectMenu } from './src/client/select-menu.js'
   `)
   const harness = makeReactWithClone()
   const mod = { exports: {} }
   runInNewContext(code, {
     module: mod,
     exports: mod.exports,
+    setTimeout,
+    clearTimeout,
+    window: { innerWidth: 1024, innerHeight: 768, addEventListener() {}, removeEventListener() {} },
     require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: n => n } : {}),
   })
-  const { SettingRow, Switch, Choice } = mod.exports
+  const { SettingRow, Switch, Choice, SelectMenu } = mod.exports
   const h = harness.React.createElement
 
   // 1. Single native input without aria-label gets aria-labelledby pointing to the label span id.
@@ -108,6 +112,41 @@ test('SettingRow auto-wires label IDs via useId without overwriting explicit ari
   // 7. asLabel: true renders a native <label> element.
   tree = harness.render(h(SettingRow, { label: 'Name', asLabel: true }, h('input', { type: 'text' })))
   assert.equal(tree.type, 'label')
+
+  // 8. SelectMenu inside SettingRow preserves selected value text in trigger accessible name via compound aria-labelledby.
+  tree = harness.render(h(SettingRow, { label: 'Theme' },
+    h(SelectMenu, {
+      value: 'dark',
+      options: [{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }],
+      onChange: () => {},
+    })))
+  const selLabel = findAll(tree, n => n.type === 'span' && n.props?.id && n.props.className !== 'bt-sel-label')[0]
+  const selTrigger = findAll(tree, n => n.type === 'button' && n.props?.['aria-haspopup'] === 'listbox')[0]
+  const selValueSpan = findAll(tree, n => n.type === 'span' && n.props?.className === 'bt-sel-label')[0]
+  assert.ok(selValueSpan?.props.id, 'SelectMenu value span has a stable id')
+  assert.equal(selTrigger.props['aria-labelledby'], `${selLabel.props.id} ${selValueSpan.props.id}`)
+
+  // 9. Native button whose only text is inside aria-hidden does not get compound aria-labelledby.
+  tree = harness.render(h(SettingRow, { label: 'Dismiss' },
+    h('button', { type: 'button' }, h('span', { 'aria-hidden': 'true' }, '×'))))
+  const iconBtnLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const iconBtn = findAll(tree, n => n.type === 'button')[0]
+  assert.equal(iconBtn.props['aria-labelledby'], iconBtnLabel.props.id)
+  assert.equal(iconBtn.props.id, undefined)
+
+  // 10. Nested array children (e.g. [items.map(...)]) are flattened for both single-control and group wiring.
+  tree = harness.render(h(SettingRow, { label: 'Mapped input' }, [[h('input', { type: 'text' })]]))
+  const mappedSingleLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const mappedSingleInput = findAll(tree, n => n.type === 'input')[0]
+  assert.equal(mappedSingleInput.props['aria-labelledby'], mappedSingleLabel.props.id)
+
+  tree = harness.render(h(SettingRow, { label: 'Mapped actions' }, [
+    [h('button', { type: 'button' }, 'One'), h('button', { type: 'button' }, 'Two')],
+  ]))
+  const mappedGroupLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const mappedGroupWrap = findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-set-control'))[0]
+  assert.equal(mappedGroupWrap.props.role, 'group')
+  assert.equal(mappedGroupWrap.props['aria-labelledby'], mappedGroupLabel.props.id)
   harness.unmount()
 })
 

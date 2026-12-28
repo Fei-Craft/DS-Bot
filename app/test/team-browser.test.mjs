@@ -1179,6 +1179,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   const docListeners = new Map()
   const observerCallbacks = []
   let domNodes = []
+  let querySelectorAllCalls = 0
   const matchesSimpleSelector = (node, raw) => {
     const sel = raw.trim()
     if (sel === '[aria-modal="true"]') return node.ariaModal === 'true'
@@ -1206,6 +1207,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     },
     querySelector: () => null,
     querySelectorAll: (selector) => {
+      querySelectorAllCalls += 1
       const parts = String(selector).split(',')
       return domNodes.filter(node => parts.some(part => matchesSimpleSelector(node, part)))
     },
@@ -1548,5 +1550,44 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   assert.equal(skipLink().props['aria-hidden'], undefined)
   clickSkip()
   assert.equal(mainFocusCalls, 5)
+
+  // Irrelevant streaming / terminal childList mutations and unrelated class/aria-hidden/data-leaving
+  // attribute mutations must NOT trigger document.querySelectorAll scans.
+  domNodes = []
+  syncObservers()
+  const qsaBeforeNoise = querySelectorAllCalls
+  const streamTarget = { nodeType: 1, closest: sel => (sel.includes('[data-bt-flow]') ? {} : null) }
+  const plainEl = {
+    nodeType: 1,
+    firstElementChild: null,
+    parentNode: streamTarget,
+    matches: () => false,
+    querySelector: () => null,
+    hasAttribute: () => false,
+  }
+  const textNode = { nodeType: 3 }
+  for (const cb of [...observerCallbacks]) {
+    cb([
+      { type: 'childList', target: streamTarget, addedNodes: [textNode, plainEl], removedNodes: [] },
+      { type: 'attributes', target: plainEl, attributeName: 'class' },
+      { type: 'attributes', target: plainEl, attributeName: 'aria-hidden' },
+      { type: 'attributes', target: plainEl, attributeName: 'data-leaving' },
+    ])
+  }
+  assert.equal(querySelectorAllCalls, qsaBeforeNoise, 'irrelevant streaming/class mutations must not scan DOM')
+
+  // Relevant cover mutation (e.g. .bt-opening added) triggers DOM scan and hides skip link.
+  const openingNode = makeDomNode({ classes: ['bt-opening'] })
+  openingNode.nodeType = 1
+  openingNode.firstElementChild = null
+  openingNode.matches = sel => sel.includes('.bt-opening')
+  domNodes = [openingNode]
+  for (const cb of [...observerCallbacks]) {
+    cb([{ type: 'childList', target: doc.body, addedNodes: [openingNode], removedNodes: [] }])
+  }
+  tree = render()
+  assert.ok(querySelectorAllCalls > qsaBeforeNoise, 'relevant cover mutation triggers DOM scan')
+  assert.equal(skipLink().props.tabIndex, -1)
+  assert.equal(skipLink().props['aria-hidden'], true)
 })
 

@@ -215,13 +215,17 @@ function hasVisibleText(node) {
   if (typeof node === 'string') return node.trim().length > 0
   if (typeof node === 'number') return true
   if (Array.isArray(node)) return node.some(hasVisibleText)
-  if (isReactElement(node)) return hasVisibleText(node.props?.children)
+  if (isReactElement(node)) {
+    const ariaHidden = node.props?.['aria-hidden']
+    if (ariaHidden === true || ariaHidden === 'true') return false
+    return hasVisibleText(node.props?.children ?? node.children)
+  }
   return false
 }
 
 function wireSettingControl(children, labelId) {
   if (!children) return { content: children, groupProps: null }
-  const list = Array.isArray(children) ? children : [children]
+  const list = Array.isArray(children) ? children.flat(Infinity) : [children]
   const validIndexes = []
   for (let i = 0; i < list.length; i += 1) {
     if (isReactElement(list[i])) validIndexes.push(i)

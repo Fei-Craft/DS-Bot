@@ -1015,7 +1015,10 @@ export function buildMergeLayout(merges) {
   const covered = new Set()
   const originOf = new Map()
   for (const m of merges ?? []) {
-    if (!m || m.r1 < 0 || m.c1 < 0 || m.r2 < m.r1 || m.c2 < m.c1) continue
+    if (!m
+      || !Number.isInteger(m.r1) || !Number.isInteger(m.c1)
+      || !Number.isInteger(m.r2) || !Number.isInteger(m.c2)
+      || m.r1 < 0 || m.c1 < 0 || m.r2 < m.r1 || m.c2 < m.c1) continue
     const rowSpan = (m.r2 - m.r1) + 1
     const colSpan = (m.c2 - m.c1) + 1
     if (rowSpan === 1 && colSpan === 1) continue

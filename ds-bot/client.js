@@ -33960,6 +33960,8 @@ function SelectMenu({
 }) {
   const resolvedAriaLabel = ariaLabel ?? label;
   const listboxId = (0, import_react11.useId)();
+  const valueId = `${listboxId}-val`;
+  const triggerAriaLabelledby = ariaLabelledby && !resolvedAriaLabel ? `${ariaLabelledby} ${valueId}` : ariaLabelledby;
   const button = (0, import_react11.useRef)(null);
   const menu = (0, import_react11.useRef)(null);
   const list = (0, import_react11.useRef)(null);
@@ -34165,7 +34167,7 @@ function SelectMenu({
         "aria-expanded": isOpen,
         "aria-controls": isOpen ? listboxId : void 0,
         "aria-label": resolvedAriaLabel,
-        "aria-labelledby": ariaLabelledby,
+        "aria-labelledby": triggerAriaLabelledby,
         title: title ?? (typeof displayLabel === "string" && displayLabel !== "" ? displayLabel : void 0),
         disabled: isDisabled,
         onFocus,
@@ -34189,7 +34191,7 @@ function SelectMenu({
           }
         }
       },
-      (0, import_react11.createElement)("span", { className: "bt-sel-label" }, displayLabel),
+      (0, import_react11.createElement)("span", { id: valueId, className: "bt-sel-label" }, displayLabel),
       (0, import_react11.createElement)("span", { className: "bt-sel-caret", "aria-hidden": true }, (0, import_react11.createElement)(ChevronDownIcon))
     ),
     shownPlace && portalTarget ? (0, import_react_dom2.createPortal)((0, import_react11.createElement)("div", {
@@ -34418,12 +34420,16 @@ function hasVisibleText(node) {
   if (typeof node === "string") return node.trim().length > 0;
   if (typeof node === "number") return true;
   if (Array.isArray(node)) return node.some(hasVisibleText);
-  if (isReactElement(node)) return hasVisibleText(node.props?.children);
+  if (isReactElement(node)) {
+    const ariaHidden = node.props?.["aria-hidden"];
+    if (ariaHidden === true || ariaHidden === "true") return false;
+    return hasVisibleText(node.props?.children ?? node.children);
+  }
   return false;
 }
 function wireSettingControl(children, labelId) {
   if (!children) return { content: children, groupProps: null };
-  const list = Array.isArray(children) ? children : [children];
+  const list = Array.isArray(children) ? children.flat(Infinity) : [children];
   const validIndexes = [];
   for (let i = 0; i < list.length; i += 1) {
     if (isReactElement(list[i])) validIndexes.push(i);

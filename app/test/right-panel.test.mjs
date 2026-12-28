@@ -6205,6 +6205,17 @@ test('SpreadsheetPreview exposes grid roles, roving tabIndex, Enter/Space select
     assert.equal(overlapB.covered.has(`${target.r}:${target.c}`), false)
   }
 
+  // Malformed merge entries with non-integer / NaN / undefined coordinates are ignored cleanly.
+  const malformed = buildMergeLayout([
+    { r1: Number.NaN, c1: 0, r2: 1, c2: 1 },
+    { r1: undefined, c1: 0, r2: 1, c2: 1 },
+    { r1: 0, c1: 1.5, r2: 1, c2: 2 },
+    { r1: 0, c1: 0, r2: Number.POSITIVE_INFINITY, c2: 1 },
+  ])
+  assert.equal(malformed.spans.size, 0)
+  assert.equal(malformed.covered.size, 0)
+  assert.equal(malformed.originOf.size, 0)
+
   const probe = mount(FilePreview)
   try {
     const file = {

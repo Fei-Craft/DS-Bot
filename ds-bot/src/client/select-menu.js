@@ -215,6 +215,8 @@ export function SelectMenu({
 }) {
   const resolvedAriaLabel = ariaLabel ?? label
   const listboxId = useId()
+  const valueId = `${listboxId}-val`
+  const triggerAriaLabelledby = ariaLabelledby && !resolvedAriaLabel ? `${ariaLabelledby} ${valueId}` : ariaLabelledby
   const button = useRef(null)
   const menu = useRef(null)
   const list = useRef(null)
@@ -427,7 +429,7 @@ export function SelectMenu({
       'aria-expanded': isOpen,
       'aria-controls': isOpen ? listboxId : undefined,
       'aria-label': resolvedAriaLabel,
-      'aria-labelledby': ariaLabelledby,
+      'aria-labelledby': triggerAriaLabelledby,
       title: title ?? (typeof displayLabel === 'string' && displayLabel !== '' ? displayLabel : undefined),
       disabled: isDisabled,
       onFocus,
@@ -448,7 +450,7 @@ export function SelectMenu({
         }
       },
     },
-    h('span', { className: 'bt-sel-label' }, displayLabel),
+    h('span', { id: valueId, className: 'bt-sel-label' }, displayLabel),
     h('span', { className: 'bt-sel-caret', 'aria-hidden': true }, h(ChevronDownIcon))),
     shownPlace && portalTarget ? createPortal(h('div', {
       ref: menu,
