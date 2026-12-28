@@ -593,8 +593,16 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 @keyframes bt-vt-to{to{translate:var(--bt-vt-to,0 0)}}
 .bt-settings-form{display:flex;flex-direction:column;gap:20px}
 .bt-set-section{display:flex;flex-direction:column;gap:8px}
+.bt-la-sec-head>:only-child:not(h3){margin-left:auto}
 .bt-set-section>h3,.bt-la-sec-head>h3{font-size:13px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2);margin:0;padding:0 4px}
 .bt-set-collapse{cursor:pointer}
+.bt-info{display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+.bt-info-head{display:inline-flex;align-items:center;gap:4px}
+.bt-info-btn{display:inline-grid;place-items:center;width:20px;height:20px;padding:0;border:0;border-radius:999px;background:none;color:var(--bt-ink-3);cursor:pointer}
+.bt-info-btn:hover,.bt-info-btn[aria-expanded=true]{color:var(--bt-ink)}
+.bt-info-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-info-btn svg{width:14px;height:14px}
+.bt-info-text{user-select:text}
 .bt-set-collapse-title{font-weight:500}
 /* Rail extras: a gap under Overview, the Engine heading over DSH's pages, About at the foot. */
 .bt-settings-gap{flex:none;height:14px}
