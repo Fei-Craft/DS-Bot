@@ -39,6 +39,9 @@ export function readLoginItemPrefs(file) {
         if (typeof parsed.pendingDesktopContent === 'string') {
           result.pendingDesktopContent = parsed.pendingDesktopContent
         }
+        if (parsed.pendingDesktopUnreadable === true) {
+          result.pendingDesktopUnreadable = true
+        }
       }
       return result
     }
@@ -46,12 +49,12 @@ export function readLoginItemPrefs(file) {
   return { openAtLogin: false }
 }
 
-/** Atomically persist `{ openAtLogin, lastExecPath?, pendingTarget?, pendingDesktopContent? }` under userData. */
+/** Atomically persist `{ openAtLogin, lastExecPath?, pendingTarget?, pendingDesktopContent?, pendingDesktopUnreadable? }` under userData. */
 export function writeLoginItemPrefs(
   file,
   openAtLogin,
   lastExecPath = null,
-  { pendingTarget = null, pendingDesktopContent = null } = {},
+  { pendingTarget = null, pendingDesktopContent = null, pendingDesktopUnreadable = false } = {},
 ) {
   const payload = { openAtLogin: openAtLogin === true }
   if (typeof lastExecPath === 'string' && lastExecPath.trim() !== '') {
@@ -61,6 +64,9 @@ export function writeLoginItemPrefs(
     payload.pendingTarget = pendingTarget
     if (typeof pendingDesktopContent === 'string') {
       payload.pendingDesktopContent = pendingDesktopContent
+    }
+    if (pendingDesktopUnreadable === true) {
+      payload.pendingDesktopUnreadable = true
     }
   }
   writeFileAtomic(file, `${JSON.stringify(payload, null, 2)}\n`)
@@ -366,9 +372,11 @@ export function createLoginItemManager({
     const pendingDesktopContent = platform === 'linux' && previousLinuxSnapshot?.exists === true
       ? previousLinuxSnapshot.content
       : null
+    const pendingDesktopUnreadable = platform === 'linux' && previousLinuxSnapshot?.exists === null
     writeLoginItemPrefs(prefsPath, rollbackTarget, rollbackLastExecPath, {
       pendingTarget: rollbackTarget,
       pendingDesktopContent,
+      pendingDesktopUnreadable,
     })
 
     let verified = { enabled, supported: true, reason: null }
@@ -434,6 +442,16 @@ export function createLoginItemManager({
       const restoredDesktop = platform === 'linux' && typeof saved.pendingDesktopContent === 'string'
       if (restoredDesktop) {
         writeFileAtomic(linuxAutostartFile({ env, homeDir }), saved.pendingDesktopContent)
+      } else if (platform === 'linux') {
+        const entry = readLinuxDesktopEntryState(linuxAutostartFile({ env, homeDir }), currentExecPath)
+        if (saved.pendingDesktopUnreadable === true || entry.status === 'unreadable') {
+          // Never blindly overwrite or unlink a Linux .desktop file whose pre-mutation
+          // snapshot was unreadable (or that is currently unreadable on disk).
+          const enabled = entry.status === 'enabled-current'
+          writeLoginItemPrefs(prefsPath, enabled, enabled ? currentExecPath : null)
+          return { enabled, supported: true, reason: null }
+        }
+        applyOs(target)
       } else {
         applyOs(target)
       }

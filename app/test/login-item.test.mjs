@@ -1126,3 +1126,76 @@ test('Linux WAL recovery restoring v1 pendingDesktopContent on v2 preserves save
   }
 })
 
+test('Linux WAL recovery does not overwrite or unlink an unreadable pre-existing .desktop file', () => {
+  if (process.platform === 'win32') return
+  const dir = makeTempDir()
+  const xdgHome = join(dir, 'xdg-wal-unreadable')
+  const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+  try {
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    const secretContent = '[Desktop Entry]\nName=Custom\nExec=/opt/custom\n'
+    writeFileSync(desktopPath, secretContent)
+    chmodSync(desktopPath, 0o000)
+
+    // Skip assertion if running with root privileges that bypass chmod 000.
+    let unreadable = false
+    try { readFileSync(desktopPath, 'utf8') } catch { unreadable = true }
+    if (!unreadable) return
+
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    writeLoginItemPrefs(prefsFile, false)
+    let xdgReads = 0
+    const envWithFault = {
+      get XDG_CONFIG_HOME() {
+        xdgReads++
+        // Calls 1-2: initial snapshot (unreadable -> exists: null) + get(); Call 3 (read 5): applyOs().
+        if (xdgReads === 5) {
+          throw new Error('simulated applyOs failure')
+        }
+        return xdgHome
+      },
+    }
+    const failing = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: '/opt/dsbot',
+      env: envWithFault,
+      homeDir: join(dir, 'home'),
+    })
+    assert.throws(() => failing.set(true), /simulated applyOs failure/)
+    const walPrefs = readLoginItemPrefs(prefsFile)
+    assert.equal(walPrefs.pendingTarget, false)
+    assert.equal(walPrefs.pendingDesktopUnreadable, true)
+
+    // Case 1: reconcile() runs while the .desktop file is still unreadable.
+    const recovery = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: '/opt/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(recovery.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(existsSync(desktopPath), true, 'reconcile() WAL recovery must not unlink unreadable .desktop file')
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+
+    // Case 2: even if the user later restores read permissions before reconcile() runs,
+    // pendingDesktopUnreadable prevents WAL recovery from unlinking or overwriting the file.
+    writeLoginItemPrefs(prefsFile, false, null, {
+      pendingTarget: false,
+      pendingDesktopUnreadable: true,
+    })
+    chmodSync(desktopPath, 0o644)
+    assert.deepEqual(recovery.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(existsSync(desktopPath), true, 'reconcile() must not unlink file after permissions are restored')
+    assert.equal(readFileSync(desktopPath, 'utf8'), secretContent, 'reconcile() must preserve original .desktop contents')
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+  } finally {
+    try { chmodSync(desktopPath, 0o644) } catch { /* ignore */ }
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+
