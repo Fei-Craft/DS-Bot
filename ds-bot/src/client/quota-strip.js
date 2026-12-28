@@ -813,7 +813,8 @@ export function QuotaHoverRow({
     }
   }, [open, closeNow])
 
-  if (!supportsQuota && !hasPaths) return children
+  // The same wrapper either way: the row inside keeps its state when a quota or path arrives later.
+  if (!supportsQuota && !hasPaths) return h('div', { ref: anchorRef, className: 'bt-la-item' }, children)
 
   const passThrough = pathsOnly && !pinned
   const popNode = showPopover
