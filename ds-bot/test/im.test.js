@@ -961,6 +961,52 @@ test('question card: buttons answer it, a stranger press is ignored, settled els
   assert.equal(s.fake.edited.length, 2)
 })
 
+test('onAction returns and caches the acceptance boolean when action.id is supplied', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const base = { chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, messageId: 1 }
+  const invalid = await s.fake.handlers.onAction({ ...base, data: 'q:q1:9', id: 'act-invalid' })
+  assert.equal(invalid, false, 'an invalid pick reports rejection through the id-bearing path')
+  const accepted = await s.fake.handlers.onAction({ ...base, data: 'q:q1:0', id: 'act-accept' })
+  assert.equal(accepted, true, 'an accepted pick reports acceptance through the id-bearing path')
+  assert.equal(s.rt.state.questions.a, undefined)
+  const replay = await s.fake.handlers.onAction({ ...base, data: 'q:q1:0', id: 'act-accept' })
+  assert.equal(replay, true, 'a completed action id replays its cached acceptance boolean')
+})
+
+test('a question whose flush succeeded is no longer reported in flight while its final save runs', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }] }
+  await s.rt.save()
+  const realSave = s.rt.save.bind(s.rt)
+  let duringSave
+  s.rt.save = async (...args) => {
+    if (s.rt.state.questions.a === undefined && duringSave === undefined) duringSave = s.rt.inFlightQuestionIds()
+    return realSave(...args)
+  }
+  t.after(() => { s.rt.save = realSave })
+  await s.rt.answerQuestion('a', 'q1', { selected: ['yes'] })
+  assert.ok(duringSave instanceof Set, 'the answer reached its final save')
+  assert.equal(duringSave.has('q1'), false, 'the answered question is not exposed as in-flight to settleGone during the save')
+})
+
 test('question card: a comma-separated multi-pick answers with every picked option', async (t) => {
   const s = await start()
   t.after(s.stop)

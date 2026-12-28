@@ -2638,7 +2638,11 @@ export function install(rt) {
   // The user's answer to an ask_user card, from the web or an IM chat. A Bot id or an
   // earlier part of its own chat means the current one.
   const questionAnswersInFlight = new Map()
-  const inFlightQuestionIds = () => new Set([...questionAnswersInFlight.values()].map(entry => entry.questionId))
+  // A question whose flush already succeeded is no longer restorable (the save
+  // that follows cannot put it back), so it must not keep reading as open to
+  // settleGone while rt.save() runs its onSaved pass. The gate entry stays
+  // until finally so concurrent submissions still serialize behind it.
+  const inFlightQuestionIds = () => new Set([...questionAnswersInFlight.values()].filter(entry => entry.settled !== true).map(entry => entry.questionId))
   // The in-progress gate for a question id lets IM wait for a first answer
   // attempt (including a flush failure + restore) instead of treating the
   // temporary absence from state.questions as "already answered".
@@ -2662,7 +2666,8 @@ export function install(rt) {
     }
     let release
     const gate = new Promise(resolve => { release = resolve })
-    questionAnswersInFlight.set(sessionId, { questionId, gate })
+    const inFlightEntry = { questionId, gate, settled: false }
+    questionAnswersInFlight.set(sessionId, inFlightEntry)
     try {
     const question = rt.own(state.questions, sessionId)
     if (question === undefined || question.id !== questionId) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
@@ -2702,6 +2707,7 @@ export function install(rt) {
       status: 'resolved',
       resolution: { answer },
     })
+    inFlightEntry.settled = true
     await rt.save()
     return true
     } finally {

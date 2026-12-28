@@ -327,6 +327,7 @@ export default {
     // the connection runtime so a restart can still rebuild the original card.
     const cardRegistry = new Map()
     const pendingGreys = new Map()
+    const pendingGreyInFlight = new Set()
     const savedCards = env.runtime?.get?.()?.wecomCardRegistry
     if (savedCards !== null && typeof savedCards === 'object' && !Array.isArray(savedCards)) {
       for (const [taskId, entry] of Object.entries(savedCards)) {
@@ -706,13 +707,22 @@ export default {
       if (taskId !== undefined) {
         const pendingIds = pendingGreyIds(taskId)
         if (pendingIds !== undefined) {
-          if (reqIdUsable()) {
-            const reg = cardRegistry.get(taskId)
-            const greyed = await sendGreyUpdate(headers.req_id, body, taskId, reg, pendingIds)
-            if (greyed) {
+          // One retry per task/event at a time: take the msgid and a per-task
+          // in-flight mark BEFORE awaiting the gateway receipt, so a duplicate
+          // copy arriving during the 15s wait is dropped instead of racing a
+          // second grey-out frame/markdown receipt.
+          if (pendingGreyInFlight.has(taskId)) return
+          pendingGreyInFlight.add(taskId)
+          try {
+            if (reqIdUsable()) {
               rememberSeenEvent(eventMsgId)
-              return
+              const reg = cardRegistry.get(taskId)
+              const greyed = await sendGreyUpdate(headers.req_id, body, taskId, reg, pendingIds)
+              if (greyed) return
+              releaseSeenEvent(eventMsgId)
             }
+          } finally {
+            pendingGreyInFlight.delete(taskId)
           }
           releaseSeenEvent(eventMsgId)
           return
@@ -723,13 +733,27 @@ export default {
       // selected_items wins over event_key: the submit button's key ("submit")
       // also arrives in event_key and must not shadow the real selection.
       let actionData = ''
-      const selItems = card.selected_items?.selected_item ?? []
-      const ids = selItems.flatMap(item => item?.option_ids?.option_id ?? item?.option_ids ?? [])
-      if (ids.length > 0) {
-        // Compose multi-pick answers as "q:<qid>:i1,i2" — the cardKey prefix is
-        // shared, the core splits the comma-separated indices.
-        const prefix = ids[0].slice(0, ids[0].lastIndexOf(':'))
-        actionData = ids.length === 1 ? String(ids[0]) : `${prefix}:${ids.map(id => id.slice(id.lastIndexOf(':') + 1)).join(',')}`
+      const selItems = Array.isArray(card.selected_items?.selected_item) ? card.selected_items.selected_item : []
+      const selectedIds = selItems.flatMap(item => {
+        const value = item?.option_ids?.option_id ?? item?.option_ids
+        return Array.isArray(value) ? value : value === undefined ? [] : [value]
+      })
+      const ids = selectedIds
+      if (selectedIds.length > 0) {
+        // Every selected id must be a string of the form <kind>:<cardId>:<suffix>,
+        // and all picks must share the exact same card prefix; a malformed or
+        // cross-card payload is ignored instead of being rewritten into a valid
+        // answer for ids[0]'s card.
+        const firstOk = typeof selectedIds[0] === 'string'
+        const firstAt = firstOk ? selectedIds[0].lastIndexOf(':') : -1
+        const prefix = firstAt > 0 ? selectedIds[0].slice(0, firstAt) : ''
+        const uniform = firstOk && firstAt > 0
+          && selectedIds.every(id => typeof id === 'string' && id.lastIndexOf(':') === firstAt
+            && id.slice(0, firstAt) === prefix && id.length > firstAt + 1)
+        if (!uniform || !/^[qav]:/.test(prefix)) return
+        // Compose multi-pick answers as "q:<qid>:i1,i2" — all picks share the
+        // cardKey prefix; the core splits the comma-separated indices.
+        actionData = selectedIds.length === 1 ? selectedIds[0] : `${prefix}:${selectedIds.map(id => id.slice(firstAt + 1)).join(',')}`
       }
       // A submit with nothing selected has no answer for the core to accept:
       // tell the user right away instead of forwarding a bare 'submit'.
@@ -1104,8 +1128,17 @@ export default {
                   && !/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(detailCode) && !/[$`{}()[\];|&<>*?!"']/.test(detailCode)
                   && /[\\/]/.test(detailCode))
               const codeCovered = detailCode === '' || detailCode === shortPath || (codePath && shortPath !== '')
+              const rawReason = String(cardMeta.reason ?? '').trim()
               const reason = stripEscalationReasonPrefix(cardMeta.reason)
-              const facts = [shortPath, String(cardMeta.tool ?? '').trim(), reason].filter(part => part !== '').join(' ｜ ')
+              const reasonOmitted = rawReason !== '' && reason.trim() === ''
+              const detailText = String(cardMeta.detailText ?? '').trim()
+              // The human-facing description/justification (detail.text) belongs
+              // on the card: append it to the facts when the reason does not
+              // already carry it, and force the full pre-card detail whenever the
+              // compact desc would lose it (or lose a stripped escalation reason).
+              const factsParts = [shortPath, String(cardMeta.tool ?? '').trim(), reason]
+              if (detailText !== '' && !reason.includes(detailText)) factsParts.push(detailText)
+              const facts = factsParts.filter(part => part !== '').join(' ｜ ')
               if (Array.from(facts).length > CARD_DESC_MAX) {
                 cardDesc = Array.from(facts).slice(0, CARD_DESC_MAX - 1).join('') + '…'
                 descTruncated = true
@@ -1120,6 +1153,7 @@ export default {
               // verbatim (and it isn't a safely shortened path), send the full plain
               // detail before the card.
               needDetail = descTruncated || !codeCovered || Array.from(chunk).length > 120
+                || reasonOmitted || (detailText !== '' && !cardDesc.includes(detailText))
             } else {
               // Manual/legacy messages without structured metadata: keep the
               // previous parsing fallback, without deleting literal * # > | `

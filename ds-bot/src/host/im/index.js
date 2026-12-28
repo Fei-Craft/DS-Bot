@@ -4156,13 +4156,15 @@ export function install(rt) {
   // Actions answered through this connection, by their platform id: telegram
   // redelivers a callback_query when the batch retries, and the second delivery
   // must resolve as a no-op instead of appending the same card answer twice.
-  const seenActionIds = new Set()
+  // Remember the acceptance boolean too, so a redelivery with action.id gets the
+  // same answer an id-less adapter would receive from processAction.
+  const seenActionIds = new Map()
   const actionInFlight = new Map()
   const MAX_SEEN_ACTION_IDS = 1000
-  const markActionSeen = (key) => {
-    seenActionIds.add(key)
+  const markActionSeen = (key, accepted) => {
+    seenActionIds.set(key, accepted)
     while (seenActionIds.size > MAX_SEEN_ACTION_IDS) {
-      seenActionIds.delete(seenActionIds.values().next().value)
+      seenActionIds.delete(seenActionIds.keys().next().value)
     }
   }
 
@@ -4171,18 +4173,20 @@ export function install(rt) {
     if (actionId === '') return processAction(conn, action, actionId, accountPin, expectedRunner)
     const accountKey = accountKeyOf(conn, accountPin)
     const actionKey = `${conn.id}:${accountKey}:${actionId}`
-    if (seenActionIds.has(actionKey)) return Promise.resolve()
+    if (seenActionIds.has(actionKey)) return Promise.resolve(seenActionIds.get(actionKey))
     const inFlight = actionInFlight.get(actionKey)
     if (inFlight !== undefined) return inFlight
     const delivery = (async () => {
+      let accepted = false
       try {
-        await processAction(conn, action, actionId, accountPin, expectedRunner)
+        accepted = await processAction(conn, action, actionId, accountPin, expectedRunner)
         // Only a completed handling earns the durable dedupe mark; a failure
         // releases it so the redelivery is processed for real.
-        markActionSeen(actionKey)
+        markActionSeen(actionKey, accepted)
       } finally {
         if (actionInFlight.get(actionKey) === delivery) actionInFlight.delete(actionKey)
       }
+      return accepted
     })()
     actionInFlight.set(actionKey, delivery)
     return delivery
