@@ -27,10 +27,12 @@ const ownProp = (obj, key) => (obj != null && typeof obj === 'object' && Object.
 
 // The persisted per-route sync record. `identity` binds the record to one exact
 // route shape so an endpoint/protocol change or a rebuild cannot inherit it.
-// `baseline` records known model ids and the last accepted gateway values.
+// `baseline` records the bounded live discovery window (up to MAX_SYNC_MODELS).
+// `savedBaseline` tracks the last accepted gateway values for saved models separately
+// so a temporarily absent saved model never loses capability sync under 500-model load.
 // `excluded` holds ids the user removed by
 // hand: an automatic round never adds them back.
-const emptyRecord = () => ({ identity: '', baseline: {}, excluded: [], added: [] })
+const emptyRecord = () => ({ identity: '', baseline: {}, savedBaseline: {}, excluded: [], added: [] })
 
 // The protocol a route really speaks: the explicit one when the user layer names it,
 // the catalog provider's own protocol for a built-in route (whose user layer normally
@@ -165,6 +167,7 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
     rowsById.set(id, row)
   }
   const baseline = { ...record?.baseline }
+  const prevSavedBaseline = { ...record?.savedBaseline }
   const excluded = new Set(record?.excluded ?? [])
   const addedIds = new Set(record?.added ?? [])
   const storedIds = new Set(stored.map(model => model.id))
@@ -200,12 +203,14 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
     // plus discovered non-stored candidates up to MAX_SYNC_MODELS, and the stored list
     // stays as is.
     const firstBaseline = {}
+    const firstSavedBaseline = {}
     let count = 0
     for (const model of stored) {
       if (count >= MAX_SYNC_MODELS) break
       const row = rowsById.get(model.id)
       if (row !== undefined && !Object.hasOwn(firstBaseline, row.id)) {
         firstBaseline[row.id] = row.fields
+        firstSavedBaseline[row.id] = row.fields
         count += 1
       }
     }
@@ -216,15 +221,23 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
         count += 1
       }
     }
-    return { models: undefined, baseline: firstBaseline, added: [] }
+    return { models: undefined, baseline: firstBaseline, savedBaseline: firstSavedBaseline, added: [] }
   }
 
+  const savedBaseline = {}
   const next = stored.map((model) => {
     const copy = { ...model }
     const id = copy.id
+    const prevSaved = ownProp(prevSavedBaseline, id) ?? ownProp(baseline, id)
     const row = rowsById.get(id)
-    if (row === undefined) return copy // the gateway no longer serves it: kept, never inferred
-    const base = ownProp(baseline, id) ?? {}
+    if (row === undefined) {
+      // Keep the saved model's last accepted sync values even while absent from the
+      // gateway so returning models continue receiving capability updates without
+      // occupying a live discovery slot in `baseline`.
+      if (prevSaved !== undefined) savedBaseline[id] = prevSaved
+      return copy // the gateway no longer serves it: kept, never inferred
+    }
+    const base = prevSaved ?? {}
     const accepted = { ...base }
     for (const field of SYNCED_FIELDS) {
       const remote = field === 'input' ? row.fields.input : row.fields[field]
@@ -264,6 +277,7 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
       else delete accepted[field]
     }
     baseline[id] = accepted
+    savedBaseline[id] = accepted
     return copy
   })
 
@@ -286,6 +300,7 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
     addedIds.add(row.id)
     const { id, ...accepted } = model
     baseline[id] = accepted
+    savedBaseline[id] = accepted
   }
 
   const merged = [...next, ...appended]
@@ -293,6 +308,7 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
   return {
     models: changed ? merged : undefined,
     baseline: pruneBaseline(baseline, merged, candidateRows, rowsById),
+    savedBaseline,
     added: [...addedIds],
   }
 }
@@ -309,15 +325,20 @@ export function recordManualModels(record, keptIds, previousIds = [], { resetIde
     const excluded = [...new Set(previousIds.filter(id => !kept.has(id)))]
     return { ...emptyRecord(), excluded }
   }
-  const baseline = record?.baseline ?? {}
+  const baseline = { ...record?.baseline }
+  const savedBaseline = { ...record?.savedBaseline }
   const excluded = new Set(record?.excluded ?? [])
   const added = new Set(record?.added ?? [])
   // Ids the route held before this save count as known even when no round has built a
   // baseline yet: a model dropped by hand before the first refresh must stay dropped.
-  for (const id of new Set([...Object.keys(baseline), ...previousIds])) {
+  // Clear stored capability baselines for removed models so a later bare re-add
+  // establishes a fresh baseline instead of locking pre-deletion values as customized.
+  for (const id of new Set([...Object.keys(baseline), ...Object.keys(savedBaseline), ...previousIds])) {
     if (!kept.has(id)) {
       excluded.add(id)
       added.delete(id)
+      delete baseline[id]
+      delete savedBaseline[id]
     } else {
       excluded.delete(id)
     }
@@ -326,7 +347,13 @@ export function recordManualModels(record, keptIds, previousIds = [], { resetIde
   // remembers it: a re-added model the gateway once served and the record forgot
   // must sync again.
   for (const id of kept) excluded.delete(id)
-  return { ...(record ?? emptyRecord()), excluded: [...excluded], added: [...added].filter(id => kept.has(id)) }
+  return {
+    ...(record ?? emptyRecord()),
+    baseline,
+    savedBaseline,
+    excluded: [...excluded],
+    added: [...added].filter(id => kept.has(id)),
+  }
 }
 
 export function install(rt) {
@@ -538,13 +565,20 @@ export function install(rt) {
       // `maxTokens` value that startup repair would strip and lock as customized.
       const contextWindowFor = modelId => installedWindows?.get(modelId) ?? baseWindows.get(modelId) ?? defaultContextWindow
 
+      const syncVersion = providerVersions.get(provider) ?? 0
       const record = ownProp(syncTable(), provider)
       const sameRoute = record?.identity === identity
       const firstSync = !sameRoute || record?.baseline === undefined
-      const merged = mergeDiscovered(stored, discovered, { ...(record ?? emptyRecord()), baseline: { ...record?.baseline } }, { firstSync, defaultContextWindow, contextWindowFor })
+      const merged = mergeDiscovered(
+        stored,
+        discovered,
+        { ...(record ?? emptyRecord()), baseline: { ...record?.baseline }, savedBaseline: { ...record?.savedBaseline } },
+        { firstSync, defaultContextWindow, contextWindowFor },
+      )
       const nextRecord = {
         identity,
         baseline: merged.baseline,
+        savedBaseline: merged.savedBaseline,
         // The exclusion list binds to the endpoint it was curated against: a rebuilt or
         // retargeted route starts without it, so the old gateway's removals never press
         // down on a same-named model of the new one. A record no round has bound to a
@@ -555,7 +589,7 @@ export function install(rt) {
 
       if (merged.models === undefined) {
         attemptedInRound?.add(provider)
-        await persistSyncRecord(provider, nextRecord, lease)
+        await persistSyncRecord(provider, nextRecord, lease, syncVersion)
         return
       }
 
@@ -571,13 +605,22 @@ export function install(rt) {
           // route — a manual save, an endpoint edit — it wins and this round is over.
           // Only a sibling's move earns the merge one re-read and retry, never a
           // blind write of the stale result.
+          if ((providerVersions.get(provider) ?? 0) !== syncVersion) return
           section = await currentSection()
-          if (section === undefined) return
+          if (section === undefined || (providerVersions.get(provider) ?? 0) !== syncVersion) return
         }
       }
       if (!wrote) return
-      attemptedInRound?.add(provider)
-      await persistSyncRecord(provider, nextRecord, lease)
+      // Re-verify that no concurrent key rotation or manual invalidation landed while
+      // settingsNow.mutate awaited before writing the sync record back to state.
+      const syncStillValid = (providerVersions.get(provider) ?? 0) === syncVersion
+        && await readKey(beforeProfile) === apiKey
+        && (providerVersions.get(provider) ?? 0) === syncVersion
+        && !stopped
+      if (syncStillValid) {
+        attemptedInRound?.add(provider)
+        await persistSyncRecord(provider, nextRecord, lease, syncVersion)
+      }
       rt.dropCatalog?.()
       rt.contextRuntime?.clearWindowCache?.()
       rt.contextRuntime?.clearLearnedCeiling?.(provider)
@@ -595,7 +638,8 @@ export function install(rt) {
   // as every other team mutation. Failed or skipped saves keep `provider` in
   // `dirtyProviders` so later rounds or manual saves retry persistence instead of
   // short-circuiting on `sameValue`.
-  async function persistSyncRecord(provider, record, lease) {
+  async function persistSyncRecord(provider, record, lease, expectedVersion) {
+    if (expectedVersion !== undefined && (providerVersions.get(provider) ?? 0) !== expectedVersion) return
     const table = syncTable()
     const before = ownProp(table, provider)
     if (sameValue(before, record) && !dirtyProviders.has(provider)) return
@@ -658,6 +702,9 @@ export function install(rt) {
     persistManual(provider)
   }
   rt.modelSyncInvalidate = (provider) => {
+    // Always advance the per-provider version so any in-flight refreshOne suspended in
+    // settings.mutate detects a concurrent key rotation even before a first record exists.
+    providerVersions.set(provider, (providerVersions.get(provider) ?? 0) + 1)
     const existed = Boolean(state.providerSync && Object.hasOwn(state.providerSync, provider))
     if (!existed && !dirtyProviders.has(provider)) return
     if (existed) delete state.providerSync[provider]
@@ -665,13 +712,16 @@ export function install(rt) {
   }
   rt.modelSyncDropBaselineField = (provider, modelIds, field) => {
     const record = ownProp(state.providerSync, provider)
-    if (!record?.baseline || typeof record.baseline !== 'object') return
+    if (!record || typeof record !== 'object') return
     let changed = false
-    for (const modelId of modelIds ?? []) {
-      const base = ownProp(record.baseline, modelId)
-      if (base && typeof base === 'object' && Object.hasOwn(base, field)) {
-        delete base[field]
-        changed = true
+    for (const map of [record.baseline, record.savedBaseline]) {
+      if (!map || typeof map !== 'object') continue
+      for (const modelId of modelIds ?? []) {
+        const base = ownProp(map, modelId)
+        if (base && typeof base === 'object' && Object.hasOwn(base, field)) {
+          delete base[field]
+          changed = true
+        }
       }
     }
     if (changed) persistManual(provider)

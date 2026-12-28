@@ -683,33 +683,151 @@ test('unchanged 501-model listing with a saved model past rank 500 does not appe
   assert.equal(fifth.models, undefined, 'identical listing after genuine append must stay quiet')
 })
 
-test('retiring a saved model at rank 500 does not block a replacement arrival at rank 500', () => {
+test('retiring a saved model at rank 500 does not block a replacement arrival at rank 500 and preserves capability sync if it returns', () => {
   const initialListing = Array.from({ length: 500 }, (_, i) => [`m-${i}`, { contextWindow: 100 }])
-  const saved = stored(['m-0', { contextWindow: 100 }], ['m-499', { contextWindow: 100 }])
+  const saved = stored(['m-0', { contextWindow: 100 }], ['m-499', { contextWindow: 100, name: 'Custom 499' }])
   const first = mergeDiscovered(saved, remote(...initialListing), undefined, { firstSync: true })
   assert.equal(first.models, undefined)
   assert.equal(Object.keys(first.baseline).length, 500)
+  assert.deepEqual(first.savedBaseline['m-499'], { contextWindow: 100 })
 
   // Gateway replaces m-499 at rank 500 with m-500-replacement: the retired saved id
-  // must not reserve a discovery slot or evict live candidates from the baseline.
+  // must not reserve a discovery slot or evict live candidates from the baseline, yet
+  // its last synced values remain in savedBaseline for when it returns.
   const replacedListing = [...initialListing.slice(0, 499), ['m-500-replacement', { contextWindow: 200 }]]
-  const second = mergeDiscovered(saved, remote(...replacedListing), { identity: 'x', baseline: first.baseline, excluded: [], added: [] })
+  const second = mergeDiscovered(
+    saved,
+    remote(...replacedListing),
+    { identity: 'x', baseline: first.baseline, savedBaseline: first.savedBaseline, excluded: [], added: [] },
+  )
   assert.deepEqual(second.models.map(m => m.id), ['m-0', 'm-499', 'm-500-replacement'])
   assert.equal(Object.keys(second.baseline).length, 500)
   assert.notEqual(second.baseline['m-500-replacement'], undefined)
   assert.notEqual(second.baseline['m-498'], undefined, 'live candidate must take priority over absent retired saved id in baseline')
   assert.equal(second.baseline['m-499'], undefined)
+  assert.deepEqual(second.savedBaseline['m-499'], { contextWindow: 100 }, 'absent saved model keeps its synced capability history')
 
   // Subsequent identical refresh stays quiet (no re-appends of m-498 or duplicates).
-  const third = mergeDiscovered(second.models, remote(...replacedListing), { identity: 'x', baseline: second.baseline, excluded: [], added: second.added })
+  const third = mergeDiscovered(
+    second.models,
+    remote(...replacedListing),
+    { identity: 'x', baseline: second.baseline, savedBaseline: second.savedBaseline, excluded: [], added: second.added },
+  )
   assert.equal(third.models, undefined, 'follow-up identical listing after rank-500 replacement must stay quiet')
+
+  // When m-499 returns with a changed capability, untouched synced fields update while user edits stay intact.
+  const returnedListing = [...initialListing.slice(0, 498), ['m-500-replacement', { contextWindow: 200 }], ['m-499', { contextWindow: 32_000, name: 'Upstream 499' }]]
+  const returned = mergeDiscovered(
+    second.models,
+    remote(...returnedListing),
+    { identity: 'x', baseline: third.baseline, savedBaseline: third.savedBaseline, excluded: [], added: third.added },
+  )
+  const returningModel = returned.models.find(m => m.id === 'm-499')
+  assert.equal(returningModel.contextWindow, 32_000, 'returning saved model must receive updated synced capability')
+  assert.equal(returningModel.name, 'Custom 499', 'user-customized name must remain intact when model returns')
 
   // When capacity permits (<500 live models), absent saved models remain in baseline ahead of stale keys.
   const smallerListing = Array.from({ length: 499 }, (_, i) => [`m-${i}`, { contextWindow: 100 }])
   const withStaleKey = { ...first.baseline, 'stale-extra-1': { contextWindow: 50 }, 'stale-extra-2': { contextWindow: 50 } }
-  const retained = mergeDiscovered(saved, remote(...smallerListing), { identity: 'x', baseline: withStaleKey, excluded: [], added: [] })
+  const retained = mergeDiscovered(saved, remote(...smallerListing), { identity: 'x', baseline: withStaleKey, savedBaseline: first.savedBaseline, excluded: [], added: [] })
   assert.equal(retained.models, undefined)
   assert.equal(Object.keys(retained.baseline).length, 500)
   assert.notEqual(retained.baseline['m-499'], undefined, 'absent saved model is retained in baseline when space permits')
   assert.equal(retained.baseline['stale-extra-1'], undefined)
+})
+
+test('deleting a model and later bare-re-adding it clears stale baseline so gateway capabilities sync again', () => {
+  const first = mergeDiscovered(
+    stored(['a', { contextWindow: 100 }], ['b', { contextWindow: 128_000 }]),
+    remote(['a', { contextWindow: 100 }], ['b', { contextWindow: 128_000 }]),
+    undefined,
+    { firstSync: true },
+  )
+  const afterDelete = recordManualModels(
+    { identity: 'x', baseline: first.baseline, savedBaseline: first.savedBaseline, excluded: [], added: [] },
+    ['a'],
+    ['a', 'b'],
+  )
+  assert.ok(afterDelete.excluded.includes('b'))
+  assert.equal(afterDelete.baseline.b, undefined)
+  assert.equal(afterDelete.savedBaseline.b, undefined)
+
+  // User later bare-re-adds `{ id: 'b' }` without an explicit contextWindow.
+  const afterReAdd = recordManualModels(afterDelete, ['a', 'b'], ['a'])
+  assert.equal(afterReAdd.excluded.includes('b'), false)
+  const synced = mergeDiscovered(
+    stored(['a', { contextWindow: 100 }], ['b']),
+    remote(['a', { contextWindow: 100 }], ['b', { contextWindow: 256_000 }]),
+    afterReAdd,
+  )
+  assert.equal(synced.models.find(m => m.id === 'b')?.contextWindow, 256_000, 'bare re-added model must receive gateway capabilities')
+})
+
+test('refreshOne skips writing stale sync record if credentials are invalidated while settings.mutate is in flight', async () => {
+  let currentKey = 'key-a'
+  let releaseMutate
+  const mutateGate = new Promise(resolve => { releaseMutate = resolve })
+  const route = { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', apiKeyEnv: 'MAGPIE_API_KEY', models: [{ id: 'a', contextWindow: 100 }] } } }
+  let revision = 0
+  let pi = { user: structuredClone(route), base: {} }
+  const state = { bots: {}, prefs: {}, providerSync: {} }
+  const ctx = {
+    on() { return () => {} },
+    effect() { return () => {} },
+    get: name => ({
+      credentials: { resolve: async () => currentKey },
+      settings: {
+        writable: true,
+        describe: () => [{ ns: 'llm-pi-ai', revision, value: { providers: structuredClone(pi.user.providers) }, user: structuredClone(pi.user), base: {} }],
+        mutate: async (ns, ops, expected) => {
+          assert.equal(expected, revision)
+          await mutateGate
+          const next = structuredClone(pi.user)
+          for (const op of ops) {
+            const parent = op.path.slice(0, -1).reduce((value, key) => (value[key] ??= {}), next)
+            if (op.op === 'set') parent[op.path.at(-1)] = op.value
+          }
+          pi = { ...pi, user: next }
+          revision += 1
+        },
+      },
+    }[name]),
+    llm: {
+      listConfigurableProviders: () => [{ provider: 'magpie', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'magpie'], declared: true }],
+      discoverModels: async () => [{ id: 'a', contextWindow: 200 }],
+    },
+  }
+  const rt = {
+    ctx,
+    state,
+    config: { modelRefresh: { discover: async () => [{ id: 'a', contextWindow: 200 }], intervalMs: 3600_000, firstDelayMs: 3600_000 } },
+    readOnly: () => undefined,
+    hasLoaded: () => true,
+    teamWriteLease: () => undefined,
+    assertTeamWriteLease: () => {},
+    save: async () => {},
+    dropCatalog: () => {},
+    notifyLive: () => {},
+    warn: () => {},
+  }
+  install(rt)
+  // Seed matching identity for key-a so refreshOne reaches settings.mutate.
+  const identityA = routeIdentity(
+    { provider: 'magpie', declared: true },
+    route.providers.magpie,
+    undefined,
+    (await import('node:crypto')).createHash('sha256').update('key-a').digest('hex'),
+  )
+  state.providerSync.magpie = { identity: identityA, baseline: { a: { contextWindow: 100 } }, savedBaseline: { a: { contextWindow: 100 } }, excluded: [], added: [] }
+
+  const round = rt.modelRefreshRound()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  // Key rotates to key-b while settings.mutate is suspended (revision unchanged).
+  currentKey = 'key-b'
+  rt.modelSyncInvalidate('magpie')
+  assert.equal(state.providerSync.magpie, undefined)
+  releaseMutate()
+  await round
+
+  assert.equal(state.providerSync.magpie, undefined, 'stale key-a sync record must not overwrite concurrent key invalidation')
 })
