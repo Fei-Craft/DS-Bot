@@ -145,14 +145,11 @@ export const SECOND_REVIEW_SYSTEM = [
 const SECOND_KEYS = ['outcome', 'rationale']
 
 export function parseSecondReview(text) {
-  let value
+  const invalid = () => reviewError('invalid-response', 'The second review model returned an invalid decision')
   // Same tolerance as the first review: a reply that is exactly one fenced JSON
   // object is accepted, prose outside the fence still is not.
-  try { value = JSON.parse(stripStandaloneFence(text)) } catch {
-    throw reviewError('invalid-response', 'The second review model returned an invalid decision')
-  }
-  const invalid = () => reviewError('invalid-response', 'The second review model returned an invalid decision')
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid()
+  const value = validateStrictJsonObject(stripStandaloneFence(text))
+  if (value === null) throw invalid()
   const keys = Object.keys(value)
   if (keys.length !== SECOND_KEYS.length || !SECOND_KEYS.every(key => keys.includes(key))) throw invalid()
   if (!['covered', 'not-covered'].includes(value.outcome)) throw invalid()
@@ -232,13 +229,19 @@ export async function reviewSecondApproval(rt, { request, firstDecision, grant, 
   if (text.length > INPUT_MAX) throw reviewError('input-limit', 'The action and grant are too large for the second review')
   const info = await rt.ctx.llm.resolveModelInfo(route.provider, route.model)
   const ownerSessionId = request.agent?.session?.id ?? 'owner'
-  const reviewSessionId = stableCacheKey('approval-second', ownerSessionId, request.callId ?? ownerSessionId)
+  const realOwnerSessionId = typeof request.agent?.session?.id === 'string' && request.agent.session.id !== ''
+    ? request.agent.session.id
+    : undefined
+  const reviewSessionId = rt.isPiAiProvider?.(route.provider) === true
+    ? stableCacheKey('approval-second', ownerSessionId, request.callId ?? ownerSessionId)
+    : realOwnerSessionId
   const messages = [createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })]
-  rt.tagUsage?.(messages, { sessionId: ownerSessionId, kind: 'approval' })
+  const taggedMessages = rt.tagUsage?.(messages, { sessionId: ownerSessionId, kind: 'approval' }) ?? messages
   const assembler = new BlockAssembler()
   try {
     for await (const chunk of rt.ctx.llm.stream({
-      ...route, system: SECOND_REVIEW_SYSTEM, messages, tools: [], sessionId: reviewSessionId,
+      ...route, system: SECOND_REVIEW_SYSTEM, messages: taggedMessages, tools: [],
+      ...(reviewSessionId === undefined ? {} : { sessionId: reviewSessionId }),
       maxTokens: Math.min(info?.defaultMaxTokens ?? 8000, 8000), signal,
     })) assembler.push(chunk)
   } catch (error) {

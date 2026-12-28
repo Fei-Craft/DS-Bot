@@ -1327,6 +1327,7 @@ test('parseSecondReview: the closed schema accepts only its two outcomes', () =>
     JSON.stringify({ outcome: 'allow', rationale: 'x' }),
     JSON.stringify({ outcome: 'covered', rationale: '' }),
     JSON.stringify({ outcome: 'covered', rationale: 'x'.repeat(1001) }),
+    '{"outcome":"not-covered","outcome":"covered","rationale":"ok"}',
     'sure: ```json\n' + covered + '\n```',
     '```json\n' + covered + '\n``` done',
   ]) {
@@ -1640,4 +1641,70 @@ test('already-aborted caller signal does not burn awaiting-grant candidate or wr
   const grant = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
   assert.equal(grant.ok, true)
   assert.equal(await outcome(result), 'allowed-once')
+})
+
+test('reviewSecondApproval: passes rt.tagUsage return value and gates cache-key sessionId on isPiAiProvider', async t => {
+  const { rt, calls } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const taggedSentinel = [{ role: 'user', content: [{ type: 'text', text: 'tagged-copy' }] }]
+  let tagCalls = 0
+  rt.tagUsage = (messages, meta) => {
+    tagCalls += 1
+    assert.equal(meta.sessionId, 'child-session')
+    assert.equal(meta.kind, 'approval')
+    assert.equal(Array.isArray(messages), true)
+    return taggedSentinel
+  }
+  const firstDecision = {
+    riskLevel: 'high', authorization: 'unknown', modelRef: 'mock/default',
+    action: { kind: 'tool', tool: 'bash', command: 'npm run build' },
+    escalation: { mode: 'workspace-write' },
+    context: [{ source: 'user', id: 'u1', seq: 1, text: 'Run the build.' }],
+    inspections: [],
+  }
+  const request = { toolName: 'bash', callId: 'c-session', agent: { session: { id: 'child-session' } } }
+  const grant = { grantor: 'm', role: 'main', scope: 'run npm run build once' }
+
+  // Non-PiAi provider passes the real sessionId instead of a synthetic hash.
+  rt.isPiAiProvider = () => false
+  await reviewSecondApproval(rt, { request, firstDecision, grant, signal: new AbortController().signal })
+  assert.equal(tagCalls, 1)
+  assert.equal(calls.at(-1).messages, taggedSentinel)
+  assert.equal(calls.at(-1).sessionId, 'child-session')
+
+  // PiAi provider hashes sessionId with stableCacheKey, matching reviewApproval.
+  rt.isPiAiProvider = () => true
+  await reviewSecondApproval(rt, { request, firstDecision, grant, signal: new AbortController().signal })
+  assert.equal(tagCalls, 2)
+  assert.equal(calls.at(-1).messages, taggedSentinel)
+  assert.notEqual(calls.at(-1).sessionId, 'child-session')
+  assert.equal(typeof calls.at(-1).sessionId, 'string')
+  assert.ok(calls.at(-1).sessionId.length > 0)
+})
+
+test('completion: manual answer and cancellation during in-flight chain report settlement reasonCodes', async t => {
+  for (const mode of ['manual', 'cancel']) {
+    let release
+    const hold = new Promise(resolve => { release = resolve })
+    t.after(() => release())
+    const { rt, ask, waitManual, waitForCalls, outcome } = setupV2(t, {
+      script: secondScript(highAllow(), { text: covered, hold }),
+    })
+    const controller = new AbortController()
+    const result = ask({
+      command: 'npm run build',
+      args: ESCALATED('npm run build'),
+      signal: controller.signal,
+    })
+    const entry = await waitManual()
+    const grant = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+    assert.equal(grant.ok, true)
+    await waitForCalls(2)
+    if (mode === 'manual') rt.answerApproval(entry.id, 'reject')
+    else controller.abort()
+    const terminal = await grant.completion
+    release()
+    assert.equal(await outcome(result), mode === 'manual' ? 'rejected' : 'cancelled')
+    assert.equal(terminal.outcome, mode === 'manual' ? 'rejected' : 'cancelled')
+    assert.equal(terminal.reasonCode, mode === 'manual' ? 'manual-answer' : 'cancelled')
+  }
 })

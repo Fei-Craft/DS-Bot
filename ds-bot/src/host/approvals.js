@@ -867,7 +867,10 @@ export function install(rt) {
         clearTimeout(timer)
         try { original?.removeEventListener('abort', abort) } catch {}
         reviewer.abort()
-        entry.secondReview?.finish?.(finishTerminal ?? entry.secondReview.terminal ?? { outcome, reviewed, reasonCode: entry.review?.reasonCode })
+        const fallbackReasonCode = outcome === 'cancelled'
+          ? 'cancelled'
+          : (reviewed ? entry.review?.reasonCode : 'manual-answer')
+        entry.secondReview?.finish?.(finishTerminal ?? entry.secondReview.terminal ?? { outcome, reviewed, reasonCode: fallbackReasonCode })
         entry.secondReview?.abort?.()
         linked.abort()
         if (request.signal === linked.signal) request.signal = original
@@ -987,7 +990,9 @@ export function install(rt) {
           // Do not consume the single awaiting-grant slot if the caller already aborted
           // (for example while awaiting rt.load() before entering authorizePendingEscalation).
           if (signal?.aborted) return false
-          // Bind before any asynchronous read can absorb a post-grant ledger write.
+          // Bind before any asynchronous read can absorb a post-grant ledger write
+          // or overwrite entry.escalation during a refreshed first review.
+          const grantedEscalationMode = entry.escalation?.mode
           const room = owner.roomId === undefined ? undefined : rt.roomOf(owner.roomId)
           const relay = rt.sessionOfRoom?.(room)
           const roomSeq = room?.seq
@@ -1131,7 +1136,7 @@ export function install(rt) {
               throw reviewError('grant-expired', 'The executor or its session and group ownership changed')
             }
             if (rt.botOf(owner.botId)?.private === true) throw reviewError('grant-expired', 'A private Bot approval stays with the user')
-            if (entry.escalation?.mode !== firstDecision.escalation?.mode) throw reviewError('grant-expired', 'The escalation no longer matches the grant')
+            if (grantedEscalationMode !== firstDecision.escalation?.mode) throw reviewError('grant-expired', 'The escalation no longer matches the grant')
             if (!readOnlyChild() || firstDecision.escalation?.mode !== 'workspace-write') {
               throw reviewError('grant-expired', 'The native sandbox policy no longer permits this one-time escalation')
             }

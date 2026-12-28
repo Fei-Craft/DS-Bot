@@ -2638,7 +2638,9 @@ export function install(rt) {
     if (!s.hasPacks) {
       for (const name of CATALOG_PACK_TOOLS) hidden.add(name)
     }
-    if (rt.state?.prefs?.botEscalationGrant !== true) hidden.add('authorize_pending_escalation')
+    if (rt.state?.prefs?.botEscalationGrant !== true || (!s.main && !s.isGroup && !s.hasTaskRoom)) {
+      hidden.add('authorize_pending_escalation')
+    }
     if (rt.isLazyMcpEnabled?.(id, scope) !== true) {
       for (const name of LAZY_MCP_TOOLS) hidden.add(name)
     }

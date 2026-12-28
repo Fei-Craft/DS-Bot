@@ -238,3 +238,26 @@ test('查能力 reports the skills of the last full catalog with the later chang
   assert.equal(await seen(full, changes, buildSkillCatalogDiffText(second, [skill('other', 'Not asked for')])), '无')
   assert.equal(await seen(full, changes, full), 'demo-a（First）, demo-b（Second）')
 })
+
+test('mock-llm workspace-write escalation triggers emit workspace-write while 提权 stays danger-full-access', async t => {
+  const url = await startMock(t)
+  const dmWs = await call(url, [{ role: 'user', content: '要工作区提权' }], ['bash'])
+  assert.equal(dmWs.tools.length, 1)
+  assert.equal(dmWs.tools[0].name, 'bash')
+  assert.equal(dmWs.tools[0].input.sandbox_permissions, 'workspace-write')
+
+  const groupWs = await call(url, [{
+    role: 'user',
+    content: '[Group chat "Dev"]\nMembers: the user, Chief (admin) and you.\n\nThis round so far:\nUser: 工作区提权',
+  }], ['bash'])
+  assert.equal(groupWs.tools.length, 1)
+  assert.equal(groupWs.tools[0].name, 'bash')
+  assert.equal(groupWs.tools[0].input.sandbox_permissions, 'workspace-write')
+
+  const groupFull = await call(url, [{
+    role: 'user',
+    content: '[Group chat "Dev"]\nMembers: the user, Chief (admin) and you.\n\nThis round so far:\nUser: 提权',
+  }], ['bash'])
+  assert.equal(groupFull.tools.length, 1)
+  assert.equal(groupFull.tools[0].input.sandbox_permissions, 'danger-full-access')
+})

@@ -102,7 +102,7 @@
 1. `approval-review.js`：新增 `SECOND_REVIEW_SYSTEM`、`parseSecondReview`（封闭 schema）、`sandboxEscalationOf`（候选判定）与 `reviewSecondApproval`（无取证轮、同超时预算、路由钉住、redactValue 出境收口）；一级决策携带 `action/modelRef/escalation` 供二审与结算复用。
 2. `approvals.js`：pending 增加 `secondReview` 状态（`awaiting-grant`/`reviewing`/`manual`）；候选路径延迟审计；`complete` 对非自动终态补写唯一的 `manual` 审计；`authorizePendingEscalation` 为宿主身份核验与最小权限发现入口；视图只暴露相位，内部闭包与决策载荷不出宿主。
 3. `tools.js`：注册 `authorize_pending_escalation` 团队工具，描述明确「身份由宿主解析、只限他人执行、单次、无持久权限」。
-4. `dev/mock-llm.mjs`：一审/二审脚本化应答（`MOCK_REVIEW_SCRIPT`，缺省低风险放行/covered），群内 `授权 <范围>` 先发现调用者有权授予的候选，再携带原 scope 与返回的 approval ID 发起真正的单次授权，覆盖完整二审链路。
+4. `dev/mock-llm.mjs`：一审/二审脚本化应答（`MOCK_REVIEW_SCRIPT`，缺省低风险放行/covered），`要工作区提权`/`工作区提权` 触发 `workspace-write` 提权请求，群内 `授权 <范围>` 先发现调用者有权授予的候选，再携带原 scope 与返回的 approval ID 发起真正的单次授权，覆盖完整二审链路。
 5. 验收矩阵新增：提权高风险授权不足进入候选；真实 Main Bot/群管理员可授权他人请求；自批/普通 Bot/伪造身份/别群管理员拒绝；二审 covered 后单次放行且下一次请求重新审批；not-covered/异常/超时/角色撤销/重复约定/人工竞态全部 fail-closed 且审计唯一。
 
 沿用 `autoApprove=true` 至 `review` 的迁移、群与 Bot 模式覆盖、子会话原策略恢复。旧审计无风险、授权或原因码字段仍可展示。保留最近 100 条审计以及按归属展示最近 20 条。宿主改动集中在审批、原有动作证据生产点及专用只读取证。仅在用户可见原因需调整时改客户端源码并重建生成文件。

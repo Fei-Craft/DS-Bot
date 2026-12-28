@@ -422,6 +422,32 @@ test('the grant tool reports a failed original request as failed rather than set
   assert.doesNotMatch(out, /settled separately/)
 })
 
+test('authorize_pending_escalation stays hidden for non-Main own-chat Bots even when enabled', async t => {
+  const { rt, call, stop } = start({
+    version: 1,
+    mainBotId: 'm1',
+    bots: {
+      m1: { id: 'm1', name: 'Chief', role: 'lead', appliedModel: 'mock/default', instructions: '', createdAt: 1 },
+      b2: { id: 'b2', name: 'Helper', role: 'helper', appliedModel: 'mock/default', instructions: '', createdAt: 2 },
+    },
+    rooms: {
+      r1: { id: 'r1', name: 'Dev', members: ['m1', 'b2'], admin: 'b2', sessions: { m1: 'g-m1', b2: 'g-b2' }, createdAt: 3 },
+    },
+    prefs: { botEscalationGrant: true },
+  })
+  t.after(stop)
+  await call('state')
+  rt.chatOwners.set('m1', 'm1')
+  rt.chatOwners.set('b2', 'b2')
+  rt.groupOwners.set('g-b2', { roomId: 'r1', botId: 'b2' })
+  rt.taskOwners.set('t-b2', { botId: 'b2', roomId: 'r1', taskId: 'task-1' })
+
+  assert.equal(rt.hiddenTeamToolsFor('m1').has('authorize_pending_escalation'), false, 'Main Bot own-chat sees grant tool when enabled')
+  assert.equal(rt.hiddenTeamToolsFor('b2').has('authorize_pending_escalation'), true, 'non-Main own-chat hides grant tool even when enabled')
+  assert.equal(rt.hiddenTeamToolsFor('g-b2').has('authorize_pending_escalation'), false, 'group session keeps grant tool visible when enabled')
+  assert.equal(rt.hiddenTeamToolsFor('t-b2').has('authorize_pending_escalation'), false, 'group task session keeps grant tool visible when enabled')
+})
+
 test('the client channel answers from the saved state', async (t) => {
   const { call, stop } = start({
     version: 1,

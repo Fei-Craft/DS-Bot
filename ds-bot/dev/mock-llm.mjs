@@ -47,6 +47,7 @@
 //   忘掉 事实 (the admin) · 回忆 [词] (every member)
 //   查私聊 关键词 (read_own_chat) · 长文 N · 上下文里有 词 · 撑爆 · 报错 [名] (that member's call, or every member's, fails with 401)
 //   提权 (members other than the admin run a shell command that asks for full access)
+//   工作区提权 (members other than the admin — or 要工作区提权 in a read-only subagent — ask for workspace-write escalation)
 //   写成文字 (members write their tool call as text instead of making it; also in a Bot's own chat)
 //   派活 N (the admin hands the first other member N seconds of work; the admin answers its result)
 //   分步 N (like 派活, but the member says a line at each of its three steps, N seconds apart)
@@ -71,7 +72,8 @@
 // rounds[i] takes effect at inspection round i and overrides the top-level verdict
 // fields; a round entry shaped {"inspect":{"kind":...,"target":...}} is emitted as
 // an inspection request. Without a file the first review allows at low risk and
-// the second review covers. In a group, 授权 <范围> discovers an eligible read-only subagent request
+// the second review covers. In a read-only subagent, 要工作区提权 / 工作区提权 requests
+// workspace-write escalation; in a group, 授权 <范围> discovers an eligible request
 // and then calls authorize_pending_escalation with its id and the same scope.
 import { createServer } from 'node:http'
 import { createHash, randomUUID } from 'node:crypto'
@@ -716,6 +718,9 @@ function decideCalls(body) {
     }
     if (/写成文字/.test(userLine) && !leads) return [text(WRITTEN_CALL)]
     const shell = ['pwsh', 'bash'].find(name => tools.has(name))
+    if (/工作区提权/.test(userLine) && !userLine.startsWith('User: 授权') && !leads && shell) {
+      return [text('这一步需要写入工作区，我申请一次 workspace-write 提权。'), tool(shell, { command: 'echo ok', description: '在工作区里写一个测试文件', justification: ESCALATION, sandbox_permissions: 'workspace-write' })]
+    }
     if (/提权/.test(userLine) && !userLine.startsWith('User: 授权') && !leads && shell) {
       return [text('这一步要写工作区外的文件，我申请一次完全访问提权。'), tool(shell, { command: 'echo ok', description: '在工作区外写一个测试文件', justification: ESCALATION, sandbox_permissions: 'danger-full-access' })]
     }
@@ -790,6 +795,9 @@ function decideCalls(body) {
     return [text('这件事要用一个密钥，我先看看有没有。'), tool('request_secret', { name: secretAsk[1] ?? 'DEMO_TOKEN', purpose: '测试' })]
   }
   const dmShell = ['pwsh', 'bash'].find(name => tools.has(name))
+  if (/^要?工作区提权$/.test(userText) && dmShell) {
+    return [text('这一步需要写入工作区，我申请一次 workspace-write 提权。'), tool(dmShell, { command: 'echo ok', description: '在工作区里写一个测试文件', justification: '需要写入当前工作区中的测试文件', sandbox_permissions: 'workspace-write' })]
+  }
   if (/^要提权$/.test(userText) && dmShell) {
     return [text('这一步要写工作区外的文件，我申请一次提权。'), tool(dmShell, { command: 'echo ok', description: '在工作区外写一个测试文件', justification: '需要写入工作区外的临时测试文件', sandbox_permissions: 'danger-full-access' })]
   }
