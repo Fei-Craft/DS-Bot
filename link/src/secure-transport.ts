@@ -355,7 +355,10 @@ export class SecureTransport implements RemoteTransport {
     let pc: P2pPeerConnection
     let dc: P2pDataChannel
     try {
-      const iceServers = buildIceServers(p2pOpts.stunServers)
+      const effectiveStunServers = p2pOpts.stunServers !== undefined
+        ? p2pOpts.stunServers
+        : this.remoteHello?.p2pStunServers
+      const iceServers = buildIceServers(effectiveStunServers)
       pc = p2pOpts.runtime.createPeerConnection({ iceServers })
       dc = pc.createDataChannel(P2P_DATA_CHANNEL_LABEL, { ordered: true })
     } catch {
@@ -583,6 +586,9 @@ export class SecureTransport implements RemoteTransport {
       session.stage = 'ready'
       this.activePath = 'p2p'
       this.setP2pState('active')
+      // onStateChange('active') may synchronously invoke fallbackToRelay() or close();
+      // skip arming the keepalive timer or emitting a stale 'p2p' path event if torn down.
+      if (this.p2pSession !== session || session.stage !== 'ready') return
       this.startP2pKeepalive(session)
       this.emitPathChange('p2p', 'upgraded')
       return

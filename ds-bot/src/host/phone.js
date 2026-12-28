@@ -1390,8 +1390,10 @@ export function install(rt, {
   const p2pConfig = () => {
     const raw = data.p2p && typeof data.p2p === 'object' ? data.p2p : {}
     let stunServers = [...DEFAULT_P2P_STUN_SERVERS]
-    if (Array.isArray(raw.stunServers)) {
-      try { stunServers = normalizeStunServers(raw.stunServers) } catch {}
+    if (Object.hasOwn(raw, 'stunServers') && raw.stunServers !== undefined && raw.stunServers !== null) {
+      // Fail closed to [] if persisted stunServers is malformed/corrupt so the host
+      // never silently contacts default public STUN servers against user intent.
+      try { stunServers = normalizeStunServers(raw.stunServers) } catch { stunServers = [] }
     }
     return {
       enabled: raw.enabled === true,
@@ -2543,7 +2545,7 @@ export function install(rt, {
     const ssh = sshConfig()
     const p2p = p2pConfig()
     if (p2p.enabled && p2pRuntime === undefined) {
-      void ensureP2pRuntime().then(() => rt.notifyLive?.())
+      void ensureP2pRuntime().then(() => rt.notifyLive?.('phone'))
     }
     const connected = new Set(link?.connectedDevices() ?? [])
     const devicePaths = typeof link?.connectedDevicePaths === 'function' ? link.connectedDevicePaths() : new Map()

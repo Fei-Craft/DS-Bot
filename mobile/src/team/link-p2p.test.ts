@@ -480,3 +480,142 @@ test('P2P fallback to Relay reconciles missed notices via notices catch-up witho
   )
   assert.deepEqual(cursors.at(-1), { boot: 'boot-1', seq: 7 })
 })
+
+test('offP2pPref(false) never cancels an armed cloud-auth reconnect during in-flight connect', async (t) => {
+  // Case 1: Both offCloudAuth and offP2pPref(false) fire while openLink() is still awaiting.
+  let p2pOn = true
+  let prefListener: ((enabled: boolean) => void) | undefined
+  let authListener: (() => void) | undefined
+  const gate1 = deferred()
+  const clients1: ReturnType<typeof makeClientMock>[] = []
+  const h1 = mountHarness({
+    linkHooks: {
+      p2pEnabled: () => p2pOn,
+      p2pRuntime: () => ({ fake: 'runtime' }),
+      subscribeP2pPref: (fn: (enabled: boolean) => void) => { prefListener = fn; return () => { prefListener = undefined } },
+      subscribeCloudAuth: (fn: () => void) => { authListener = fn; return () => { authListener = undefined } },
+    },
+    openLinkImpl: async (attempt) => {
+      if (attempt === 1) await gate1.promise
+      const c = makeClientMock('relay')
+      clients1.push(c)
+      return c
+    },
+  })
+  t.after(h1.cleanup)
+  h1.render()
+  await tick()
+  authListener?.()
+  p2pOn = false
+  prefListener?.(false)
+  gate1.resolve()
+  await tick(40)
+  assert.equal(h1.openArgs.length, 2, 'cloud-auth reconnect must still run even after offP2pPref(false) pre-openLink')
+  assert.equal(clients1[0].closeCount, 1)
+
+  // Case 2: Both offCloudAuth and offP2pPref(false) fire after openLink() while loadCursor is awaiting.
+  let p2pOn2 = true
+  let prefListener2: ((enabled: boolean) => void) | undefined
+  let authListener2: (() => void) | undefined
+  const cursorGate2 = deferred()
+  let cursorCalls = 0
+  const clients2: ReturnType<typeof makeClientMock>[] = []
+  const h2 = mountHarness({
+    linkHooks: {
+      p2pEnabled: () => p2pOn2,
+      p2pRuntime: () => ({ fake: 'runtime' }),
+      subscribeP2pPref: (fn: (enabled: boolean) => void) => { prefListener2 = fn; return () => { prefListener2 = undefined } },
+      subscribeCloudAuth: (fn: () => void) => { authListener2 = fn; return () => { authListener2 = undefined } },
+      loadCursor: () => {
+        cursorCalls += 1
+        return cursorCalls === 1 ? cursorGate2.promise.then(() => null) : Promise.resolve(null)
+      },
+    },
+    openLinkImpl: async () => {
+      const c = makeClientMock('p2p')
+      clients2.push(c)
+      return c
+    },
+  })
+  t.after(h2.cleanup)
+  h2.render()
+  await tick(30)
+  authListener2?.()
+  p2pOn2 = false
+  prefListener2?.(false)
+  assert.deepEqual(clients2[0].fallbackReasons, ['user_disabled'])
+  cursorGate2.resolve()
+  await tick(40)
+  assert.equal(h2.openArgs.length, 2, 'cloud-auth reconnect must still run even after offP2pPref(false) post-openLink')
+  assert.equal(clients2[0].closeCount, 1)
+})
+
+test('cold-start P2P opt-in skips duplicate hello/onConnected on initial dial and stays a no-op when p2pRuntime is unavailable', async (t) => {
+  // 1. Cold-start opt-in with runtime available swaps immediately after openLink() before hello/onConnected.
+  let p2pOn = false
+  let prefListener: ((enabled: boolean) => void) | undefined
+  const openGate = deferred()
+  let helloCalls = 0
+  let connectedCalls = 0
+  const h1 = mountHarness({
+    linkHooks: {
+      p2pEnabled: () => p2pOn,
+      p2pRuntime: () => ({ fake: 'runtime' }),
+      subscribeP2pPref: (fn: (enabled: boolean) => void) => { prefListener = fn; return () => { prefListener = undefined } },
+      onConnected: () => { connectedCalls += 1 },
+    },
+    openLinkImpl: async (attempt) => {
+      if (attempt === 1) await openGate.promise
+      return makeClientMock('relay')
+    },
+    callBotImpl: async (_c, endpoint) => {
+      if (endpoint === 'hello') {
+        helloCalls += 1
+        return { api: 1, capabilities: [], boot: 'boot-1', seq: 0 }
+      }
+      if (endpoint === 'state') return { revision: 1, liveKey: 'ok', bots: [], rooms: [] } as unknown as TeamState
+      if (endpoint === 'notices') return { reset: false, notices: [] }
+      return {}
+    },
+  })
+  t.after(h1.cleanup)
+  h1.render()
+  await tick()
+  p2pOn = true
+  prefListener?.(true)
+  openGate.resolve()
+  await tick(40)
+  assert.equal(h1.openArgs.length, 2)
+  assert.equal(helloCalls, 1, 'initial non-P2P dial must swap before running hello')
+  assert.equal(connectedCalls, 1, 'onConnected must run once on the P2P-enabled connection')
+
+  // 2. When native WebRTC runtime is unavailable (null), cold-start or live P2P opt-in causes ZERO reconnects.
+  let p2pOnNoRt = false
+  let prefListenerNoRt: ((enabled: boolean) => void) | undefined
+  const openGateNoRt = deferred()
+  const clientNoRt = makeClientMock('relay')
+  const h2 = mountHarness({
+    linkHooks: {
+      p2pEnabled: () => p2pOnNoRt,
+      p2pRuntime: () => null,
+      subscribeP2pPref: (fn: (enabled: boolean) => void) => { prefListenerNoRt = fn; return () => { prefListenerNoRt = undefined } },
+    },
+    openLinkImpl: async () => {
+      await openGateNoRt.promise
+      return clientNoRt
+    },
+  })
+  t.after(h2.cleanup)
+  h2.render()
+  await tick()
+  p2pOnNoRt = true
+  prefListenerNoRt?.(true)
+  openGateNoRt.resolve()
+  await tick(40)
+  // Also toggle again while connected on Relay.
+  prefListenerNoRt?.(false)
+  prefListenerNoRt?.(true)
+  await tick(30)
+  assert.equal(h2.openArgs.length, 1, 'unavailable P2P runtime must never trigger disconnect/reconnect churn')
+  assert.equal(clientNoRt.closeCount, 0)
+})

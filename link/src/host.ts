@@ -56,6 +56,7 @@ import {
   encodeP2pControlFrame,
   encodeP2pDataFrames,
   encodePingNonce,
+  normalizeStunServers,
   parseP2pSignal,
   waitForDataChannelCapacity,
   type P2pDataChannel,
@@ -1192,9 +1193,18 @@ export class HostLink {
       const replyFeatures: string[] = []
       if (tunnel.binaryRpc) replyFeatures.push(BINARY_RPC_FEATURE)
       if (tunnel.p2pNegotiated) replyFeatures.push(P2P_WEBRTC_FEATURE)
+      let p2pStunServers: string[] | undefined
+      if (tunnel.p2pNegotiated) {
+        try {
+          p2pStunServers = normalizeStunServers(this.options.p2p?.stunServers)
+        } catch {
+          p2pStunServers = []
+        }
+      }
       const replyHello: HandshakeHello = {
         ...(this.options.name === undefined ? {} : { name: this.options.name }),
         ...(replyFeatures.length > 0 ? { features: replyFeatures } : {}),
+        ...(p2pStunServers !== undefined ? { p2pStunServers } : {}),
       }
       const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello))
       if (tunnel.handshakeTimer !== undefined) {
@@ -1237,10 +1247,24 @@ export class HostLink {
     void this.tunnels.serve(tunnel, message, binary, 'relay')
   }
 
+  private safeAdmits(deviceId: string, identityKey: string): boolean {
+    try {
+      return this.options.admits(deviceId, identityKey) === true
+    } catch {
+      return false
+    }
+  }
+
   private canTunnelUpgradeP2p(tunnel: HostTunnel): boolean {
     const p2p = this.options.p2p
     if (p2p?.enabled !== true || p2p.runtime === undefined) return false
-    if (p2p.canUpgrade !== undefined && !p2p.canUpgrade(tunnel.deviceId, tunnel.identityKey)) return false
+    if (p2p.canUpgrade !== undefined) {
+      try {
+        if (!p2p.canUpgrade(tunnel.deviceId, tunnel.identityKey)) return false
+      } catch {
+        return false
+      }
+    }
     return true
   }
 
@@ -1266,7 +1290,7 @@ export class HostLink {
       }
       return
     }
-    if (!tunnel.p2pNegotiated || !this.canTunnelUpgradeP2p(tunnel) || !this.options.admits(tunnel.deviceId, tunnel.identityKey)) {
+    if (!tunnel.p2pNegotiated || !this.canTunnelUpgradeP2p(tunnel) || !this.safeAdmits(tunnel.deviceId, tunnel.identityKey)) {
       if (signal.kind === 'offer') {
         this.sendP2pSignal(tunnel, { upgradeId: signal.upgradeId, kind: 'reject', code: 'P2P_UNSUPPORTED' })
       }
@@ -1454,7 +1478,7 @@ export class HostLink {
       }
       // Live re-verification of identity, revocation, and device kind right before
       // establishing the upgraded Noise session on the DataChannel.
-      if (!this.options.admits(tunnel.deviceId, tunnel.identityKey)) {
+      if (!this.safeAdmits(tunnel.deviceId, tunnel.identityKey)) {
         this.dropTunnel(tunnel, 'DEVICE_REVOKED')
         return
       }

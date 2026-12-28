@@ -12278,7 +12278,7 @@ function decodeHandshakeHello(data) {
 }
 function checkHello(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("The handshake hello is invalid.");
-  const { name, pairingCode, features } = value;
+  const { name, pairingCode, features, p2pStunServers } = value;
   const hello = {};
   if (name !== void 0) {
     if (typeof name !== "string" || name.length > MAX_NAME) throw new Error("The device name is invalid.");
@@ -12295,6 +12295,12 @@ function checkHello(value) {
       throw new Error("The handshake features are invalid.");
     }
     hello.features = features;
+  }
+  if (p2pStunServers !== void 0) {
+    if (!Array.isArray(p2pStunServers) || p2pStunServers.length > P2P_MAX_STUN_SERVERS) {
+      throw new Error("The handshake STUN servers are invalid.");
+    }
+    hello.p2pStunServers = normalizeStunServers(p2pStunServers, []);
   }
   return hello;
 }
@@ -14635,9 +14641,18 @@ var HostLink = class {
       const replyFeatures = [];
       if (tunnel.binaryRpc) replyFeatures.push(BINARY_RPC_FEATURE);
       if (tunnel.p2pNegotiated) replyFeatures.push(P2P_WEBRTC_FEATURE);
+      let p2pStunServers;
+      if (tunnel.p2pNegotiated) {
+        try {
+          p2pStunServers = normalizeStunServers(this.options.p2p?.stunServers);
+        } catch {
+          p2pStunServers = [];
+        }
+      }
       const replyHello = {
         ...this.options.name === void 0 ? {} : { name: this.options.name },
-        ...replyFeatures.length > 0 ? { features: replyFeatures } : {}
+        ...replyFeatures.length > 0 ? { features: replyFeatures } : {},
+        ...p2pStunServers !== void 0 ? { p2pStunServers } : {}
       };
       const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
       if (tunnel.handshakeTimer !== void 0) {
@@ -14675,10 +14690,23 @@ var HostLink = class {
     }
     void this.tunnels.serve(tunnel, message, binary, "relay");
   }
+  safeAdmits(deviceId, identityKey) {
+    try {
+      return this.options.admits(deviceId, identityKey) === true;
+    } catch {
+      return false;
+    }
+  }
   canTunnelUpgradeP2p(tunnel) {
     const p2p = this.options.p2p;
     if (p2p?.enabled !== true || p2p.runtime === void 0) return false;
-    if (p2p.canUpgrade !== void 0 && !p2p.canUpgrade(tunnel.deviceId, tunnel.identityKey)) return false;
+    if (p2p.canUpgrade !== void 0) {
+      try {
+        if (!p2p.canUpgrade(tunnel.deviceId, tunnel.identityKey)) return false;
+      } catch {
+        return false;
+      }
+    }
     return true;
   }
   sendP2pSignal(tunnel, payload) {
@@ -14700,7 +14728,7 @@ var HostLink = class {
       }
       return;
     }
-    if (!tunnel.p2pNegotiated || !this.canTunnelUpgradeP2p(tunnel) || !this.options.admits(tunnel.deviceId, tunnel.identityKey)) {
+    if (!tunnel.p2pNegotiated || !this.canTunnelUpgradeP2p(tunnel) || !this.safeAdmits(tunnel.deviceId, tunnel.identityKey)) {
       if (signal.kind === "offer") {
         this.sendP2pSignal(tunnel, { upgradeId: signal.upgradeId, kind: "reject", code: "P2P_UNSUPPORTED" });
       }
@@ -14878,7 +14906,7 @@ var HostLink = class {
         this.teardownTunnelP2p(tunnel, "handshake_out_of_order", true);
         return;
       }
-      if (!this.options.admits(tunnel.deviceId, tunnel.identityKey)) {
+      if (!this.safeAdmits(tunnel.deviceId, tunnel.identityKey)) {
         this.dropTunnel(tunnel, "DEVICE_REVOKED");
         return;
       }
@@ -17013,7 +17041,8 @@ var SecureTransport = class {
     let pc;
     let dc;
     try {
-      const iceServers = buildIceServers(p2pOpts.stunServers);
+      const effectiveStunServers = p2pOpts.stunServers !== void 0 ? p2pOpts.stunServers : this.remoteHello?.p2pStunServers;
+      const iceServers = buildIceServers(effectiveStunServers);
       pc = p2pOpts.runtime.createPeerConnection({ iceServers });
       dc = pc.createDataChannel(P2P_DATA_CHANNEL_LABEL, { ordered: true });
     } catch {
@@ -17225,6 +17254,7 @@ var SecureTransport = class {
       session.stage = "ready";
       this.activePath = "p2p";
       this.setP2pState("active");
+      if (this.p2pSession !== session || session.stage !== "ready") return;
       this.startP2pKeepalive(session);
       this.emitPathChange("p2p", "upgraded");
       return;
@@ -18330,6 +18360,11 @@ function wrapDataChannel(raw) {
       raw.send(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
     },
     close() {
+      raw.onopen = null;
+      raw.onclose = null;
+      raw.onerror = null;
+      raw.onbufferedamountlow = null;
+      raw.onmessage = null;
       try {
         raw.close();
       } catch {

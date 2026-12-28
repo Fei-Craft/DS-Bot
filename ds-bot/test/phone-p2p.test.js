@@ -206,3 +206,37 @@ test('host without optional WebRTC runtime reports p2p.available=false and degra
   assert.equal(c2.client.transportPath(), 'relay')
   assert.equal((await c2.client.rpc('bot', { endpoint: 'state', payload: {} })).ok, true)
 })
+
+test('phoneView passes phone topic to notifyLive on runtime probe and p2pConfig fails closed to [] on invalid stored stunServers', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-p2p-invalid-stun-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  // Persist corrupted/TURN stunServers directly in phone.json with phone access OFF.
+  writeFileSync(join(home, 'phone.json'), JSON.stringify({
+    on: false,
+    p2p: { enabled: true, stunServers: ['turn:turn.example.com:3478'] },
+  }))
+
+  const notifyTopics = []
+  const disposers = []
+  const rt = {
+    home,
+    state: { revision: 1, bots: {}, rooms: {} },
+    readOnly: () => undefined,
+    load: async () => {},
+    feedTap: () => () => {},
+    notifyLive: (topic) => { notifyTopics.push(topic) },
+    ctx: { effect: (fn) => { disposers.push(fn()) } },
+  }
+  installPhone(rt, { loadWebRtcRuntimeFn: async () => null })
+  t.after(async () => {
+    for (const dispose of disposers) await dispose?.()
+  })
+
+  const initialView = rt.phoneView()
+  assert.equal(initialView.p2p.enabled, true)
+  assert.deepEqual(initialView.p2p.stunServers, [], 'invalid stored stunServers must fail closed to [] instead of contacting default public STUN')
+
+  await until(() => Promise.resolve(rt.phoneView()), v => v.p2p.available === false, 5_000)
+  assert.ok(notifyTopics.includes('phone'), `expected phoneView runtime probe to call notifyLive('phone'), got ${JSON.stringify(notifyTopics)}`)
+})

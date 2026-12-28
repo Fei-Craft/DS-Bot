@@ -1,13 +1,16 @@
 import { deviceIdFor, randomToken } from './keys.ts'
+import { P2P_MAX_STUN_SERVERS, P2P_WEBRTC_FEATURE, normalizeStunServers } from './p2p.ts'
 
 export const BINARY_RPC_FEATURE = 'binary-rpc'
-export { P2P_WEBRTC_FEATURE } from './p2p.ts'
+export { P2P_WEBRTC_FEATURE }
 
 /** What each side tells the other inside the encrypted handshake. */
 export interface HandshakeHello {
   name?: string
   pairingCode?: string
   features?: string[]
+  /** Host-validated STUN server list carried inside the encrypted reply when P2P is negotiated. */
+  p2pStunServers?: string[]
 }
 
 export interface PushSubscription {
@@ -50,7 +53,7 @@ export function decodeHandshakeHello(data: Uint8Array): HandshakeHello {
 
 function checkHello(value: unknown): HandshakeHello {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('The handshake hello is invalid.')
-  const { name, pairingCode, features } = value as Record<string, unknown>
+  const { name, pairingCode, features, p2pStunServers } = value as Record<string, unknown>
   const hello: HandshakeHello = {}
   if (name !== undefined) {
     if (typeof name !== 'string' || name.length > MAX_NAME) throw new Error('The device name is invalid.')
@@ -67,6 +70,12 @@ function checkHello(value: unknown): HandshakeHello {
       throw new Error('The handshake features are invalid.')
     }
     hello.features = features
+  }
+  if (p2pStunServers !== undefined) {
+    if (!Array.isArray(p2pStunServers) || p2pStunServers.length > P2P_MAX_STUN_SERVERS) {
+      throw new Error('The handshake STUN servers are invalid.')
+    }
+    hello.p2pStunServers = normalizeStunServers(p2pStunServers, [])
   }
   return hello
 }

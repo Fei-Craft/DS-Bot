@@ -752,3 +752,193 @@ test('HostLink.sendP2pSignal drops the Relay tunnel when sendSecure fails so Noi
   internalHost.sendP2pSignal(tunnel, { upgradeId: 'upg-fail', kind: 'close', reason: 'test' })
   await waitFor(() => host.connectedDevices().length === 0, 2_000, 'tunnel dropped on sendP2pSignal sendSecure failure')
 })
+
+test('HostLink negotiates validated p2pStunServers in encrypted HandshakeHello so clients without local stunServers honor empty or custom desktop STUN', async (t) => {
+  const { decodeHandshakeHello, encodeHandshakeHello } = await import('../src/pairing.ts')
+  // Malformed or TURN p2pStunServers in HandshakeHello are rejected fail-closed.
+  assert.throws(() => encodeHandshakeHello({ p2pStunServers: ['turn:turn.example.com:3478'] }))
+  assert.throws(() => decodeHandshakeHello(new TextEncoder().encode(JSON.stringify({ p2pStunServers: ['stun:u:p@bad.example:3478'] }))))
+  assert.deepEqual(decodeHandshakeHello(encodeHandshakeHello({ p2pStunServers: [] })).p2pStunServers, [])
+
+  for (const configuredStun of [[], ['stun:custom.example:3478']] as const) {
+    const hostId = makeIdentity()
+    const phoneId = makeIdentity()
+    const registry = new DeviceRegistry([
+      { deviceId: phoneId.deviceId, identityKey: phoneId.publicKey, name: 'Android', pairedAt: Date.now(), kind: 'phone' },
+    ])
+    const pair = createControllableWebRtcPair()
+    const clientIceConfigs: { urls: string }[][] = []
+    const wrappedClientRuntime: P2pWebRtcRuntime = {
+      createPeerConnection(config) {
+        clientIceConfigs.push(config.iceServers)
+        return pair.clientRuntime.createPeerConnection(config)
+      },
+    }
+    const host = new HostLink({
+      url: server.url,
+      identity: hostId,
+      accessToken: randomToken(),
+      admits: (id, key) => registry.admits(id, key),
+      authorize: (id, key, hello) => registry.authorize(id, key, hello),
+      handle: async (_m, params) => params,
+      p2p: { enabled: true, runtime: pair.hostRuntime, stunServers: [...configuredStun] },
+    })
+    host.start()
+    t.after(() => host.stop())
+    await host.waitOnline()
+
+    const relay = new RelayTransport(server.url, { deviceId: phoneId.deviceId, identityKey: phoneId.publicKey, accessToken: randomToken(), targetDeviceId: hostId.deviceId })
+    // Intentionally omit `stunServers` on the client (matching Android openLink).
+    const secure = new SecureTransport(relay, phoneId, { deviceId: hostId.deviceId, identityKey: hostId.publicKey }, {
+      p2p: { enabled: true, runtime: wrappedClientRuntime },
+    })
+    const client = new RpcClient(secure)
+    t.after(() => client.close())
+    await client.connect()
+    await waitFor(() => client.transportPath() === 'p2p', 5_000, 'P2P active with negotiated STUN')
+    assert.deepEqual(secure.hostHello()?.p2pStunServers, [...configuredStun])
+    assert.deepEqual(
+      clientIceConfigs[0],
+      configuredStun.map(urls => ({ urls })),
+      'client must honor host-negotiated STUN list instead of falling back to Cloudflare/Google defaults',
+    )
+    await client.close()
+    await host.stop()
+  }
+})
+
+test('onStateChange("active") synchronously calling fallbackToRelay() never emits a stale p2p path event or leaks keepalive', async (t) => {
+  const hostId = makeIdentity()
+  const phoneId = makeIdentity()
+  const registry = new DeviceRegistry([
+    { deviceId: phoneId.deviceId, identityKey: phoneId.publicKey, name: 'Phone', pairedAt: Date.now(), kind: 'phone' },
+  ])
+  const pair = createControllableWebRtcPair()
+  const host = new HostLink({
+    url: server.url,
+    identity: hostId,
+    accessToken: randomToken(),
+    admits: (id, key) => registry.admits(id, key),
+    authorize: (id, key, hello) => registry.authorize(id, key, hello),
+    handle: async (_m, params) => params,
+    p2p: { enabled: true, runtime: pair.hostRuntime, stunServers: [] },
+  })
+  host.start()
+  t.after(() => host.stop())
+  await host.waitOnline()
+
+  const pathEvents: TransportPath[] = []
+  let sawActive = false
+  const relay = new RelayTransport(server.url, { deviceId: phoneId.deviceId, identityKey: phoneId.publicKey, accessToken: randomToken(), targetDeviceId: hostId.deviceId })
+  let secureRef: SecureTransport | undefined
+  const secure = new SecureTransport(relay, phoneId, { deviceId: hostId.deviceId, identityKey: hostId.publicKey }, {
+    p2p: {
+      enabled: true,
+      runtime: pair.clientRuntime,
+      stunServers: [],
+      keepaliveIntervalMs: 25,
+      onStateChange(state) {
+        if (state === 'active') {
+          sawActive = true
+          secureRef?.fallbackToRelay('reentrant_disable')
+        }
+      },
+    },
+  })
+  secureRef = secure
+  secure.onPathChange(p => pathEvents.push(p))
+  const client = new RpcClient(secure)
+  t.after(() => client.close())
+  await client.connect()
+  await waitFor(() => sawActive, 5_000, 'onStateChange(active) triggered')
+  await new Promise(resolve => setTimeout(resolve, 60))
+
+  assert.equal(client.transportPath(), 'relay')
+  assert.deepEqual(pathEvents, ['relay'], 'must not emit a stale p2p path event after synchronous fallback')
+  assert.equal((secure as unknown as { p2pSession?: unknown }).p2pSession, undefined)
+  assert.deepEqual(await client.rpc('echo', { stillWorks: true }), { stillWorks: true })
+})
+
+test('HostLink P2P handshake fails closed when admits() or canUpgrade() throws', async (t) => {
+  for (const mode of ['admits_throws', 'canUpgrade_throws'] as const) {
+    const hostId = makeIdentity()
+    const phoneId = makeIdentity()
+    const registry = new DeviceRegistry([
+      { deviceId: phoneId.deviceId, identityKey: phoneId.publicKey, name: 'Phone', pairedAt: Date.now(), kind: 'phone' },
+    ])
+    const pair = createControllableWebRtcPair()
+    let throwNow = false
+    const host = new HostLink({
+      url: server.url,
+      identity: hostId,
+      accessToken: randomToken(),
+      admits: (id, key) => {
+        if (throwNow && mode === 'admits_throws') throw new Error('admits boom')
+        return registry.admits(id, key)
+      },
+      authorize: (id, key, hello) => registry.authorize(id, key, hello),
+      handle: async (_m, params) => params,
+      p2p: {
+        enabled: true,
+        runtime: pair.hostRuntime,
+        stunServers: [],
+        canUpgrade: () => {
+          if (throwNow && mode === 'canUpgrade_throws') throw new Error('canUpgrade boom')
+          return true
+        },
+      },
+    })
+    host.start()
+    t.after(() => host.stop())
+    await host.waitOnline()
+
+    const relay = new RelayTransport(server.url, { deviceId: phoneId.deviceId, identityKey: phoneId.publicKey, accessToken: randomToken(), targetDeviceId: hostId.deviceId })
+    const secure = new SecureTransport(relay, phoneId, { deviceId: hostId.deviceId, identityKey: hostId.publicKey }, {
+      p2p: { enabled: true, runtime: pair.clientRuntime, stunServers: [], upgradeTimeoutMs: 1_500 },
+    })
+    // Arm throw as soon as DataChannel opens on client (just before P2P_FRAME_HANDSHAKE_1 reaches host).
+    const origCreate = pair.clientRuntime.createPeerConnection
+    pair.clientRuntime.createPeerConnection = (cfg) => {
+      const pc = origCreate(cfg)
+      const origDc = pc.createDataChannel.bind(pc)
+      pc.createDataChannel = (label, init) => {
+        const dc = origDc(label, init)
+        const origSend = dc.send.bind(dc)
+        dc.send = (data) => {
+          if (data[0] === P2P_FRAME_HANDSHAKE_1) throwNow = true
+          origSend(data)
+        }
+        return dc
+      }
+      return pc
+    }
+    const client = new RpcClient(secure)
+    t.after(() => client.close())
+    await client.connect()
+    if (mode === 'admits_throws') {
+      await waitFor(() => host.connectedDevices().length === 0, 3_000, 'throwing admits() drops tunnel fail-closed')
+    } else {
+      await waitFor(() => pair.state.hostClosedCount >= 1, 3_000, 'throwing canUpgrade() tears down P2P fail-closed')
+      assert.equal(client.transportPath(), 'relay')
+      assert.deepEqual(await client.rpc('echo', { fallbackOk: true }), { fallbackOk: true })
+    }
+    await client.close()
+    await host.stop()
+  }
+})
+
+test('werift wrapDataChannel.close() clears raw DataChannel event handlers', async () => {
+  assert.ok(realWebRtc !== null)
+  const pc = realWebRtc.createPeerConnection({ iceServers: [] })
+  const dc = pc.createDataChannel(P2P_DATA_CHANNEL_LABEL, { ordered: true })
+  let firedAfterClose = false
+  dc.onopen = () => { firedAfterClose = true }
+  dc.onclose = () => { firedAfterClose = true }
+  dc.onerror = () => { firedAfterClose = true }
+  dc.onmessage = () => { firedAfterClose = true }
+  dc.onbufferedamountlow = () => { firedAfterClose = true }
+  dc.close()
+  await pc.close()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(firedAfterClose, false, 'closing wrapped werift DataChannel must not invoke callbacks post-close')
+})

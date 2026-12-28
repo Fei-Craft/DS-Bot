@@ -76,6 +76,11 @@ function wrapDataChannel(raw: WeriftDataChannel): P2pDataChannel {
       raw.send(Buffer.from(data.buffer, data.byteOffset, data.byteLength))
     },
     close() {
+      raw.onopen = null
+      raw.onclose = null
+      raw.onerror = null
+      raw.onbufferedamountlow = null
+      raw.onmessage = null
       try { raw.close() } catch {}
     },
   }

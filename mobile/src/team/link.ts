@@ -437,7 +437,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     let connecting = false
     let connectAttempt = 0
     let dialAbort: AbortController | undefined
-    let reconnectAfterConnect = false
+    let reconnectForAuth = false
+    let reconnectForP2p = false
+    const hasReconnectAfterConnect = () => reconnectForAuth || reconnectForP2p
+    const clearReconnectAfterConnect = () => { reconnectForAuth = false; reconnectForP2p = false }
+    const p2pRuntimeAvailable = () => (hooksRef.current?.p2pRuntime?.() ?? null) !== null
     let pendingReconnect = false
     let leftForeground = false
     let hadLink = false
@@ -530,7 +534,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           connecting = false
           hooksRef.current?.onDialState?.(false)
           pendingReconnect = false
-          reconnectAfterConnect = false
+          clearReconnectAfterConnect()
           bgDisconnected = true
         }
         return
@@ -612,10 +616,16 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
         // Re-check P2P consent after dialing: SecureTransport starts the P2P upgrade as soon
         // as the Relay Noise handshake finishes, so a mid-dial opt-out must drop P2P at once
-        // rather than wait for hello/notices to complete.
+        // rather than wait for hello/notices to complete. If P2P flipped ON during an initial
+        // non-P2P dial (e.g. cold-start prefs hydration) and native WebRTC is available, swap
+        // before running hello/state/notices/onConnected to avoid duplicate session handshakes.
         const stillWantP2p = hooksRef.current?.p2pEnabled?.() === true
         if (wantP2p && !stillWantP2p) client.fallbackToRelay('user_disabled')
-        if (!wantP2p && stillWantP2p) reconnectAfterConnect = true
+        if (!wantP2p && stillWantP2p && p2pRuntimeAvailable()) {
+          reconnectForP2p = true
+          void client.close()
+          return
+        }
         activeClient = client
         clientRef.current = client
         setLinked(true)
@@ -689,7 +699,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             setError(errorText(reason))
             setAuthError(null)
             pendingReconnect = false
-            reconnectAfterConnect = false
+            clearReconnectAfterConnect()
             clearTimeout(timer)
             setTeam(null)
             hooksRef.current?.onDisconnected?.()
@@ -700,7 +710,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             setAuthError(null)
             configBlocked = true
             pendingReconnect = false
-            reconnectAfterConnect = false
+            clearReconnectAfterConnect()
             clearTimeout(timer)
             hooksRef.current?.onDisconnected?.()
             return
@@ -946,9 +956,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           // Terminal pairing errors are final: unpairing must stop every form of automatic
           // reconnect, including one armed while this dial was still in flight (cloud account
           // state change) or already waiting on a timer. Otherwise the finally block below
-          // would honor `reconnectAfterConnect` and dial again at once.
+          // would honor `reconnectForAuth`/`reconnectForP2p` and dial again at once.
           pendingReconnect = false
-          reconnectAfterConnect = false
+          clearReconnectAfterConnect()
           clearTimeout(timer)
           setTeam(null)
         } else if (nonRetryableConfigError(effectiveFailure)) {
@@ -956,15 +966,15 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           // the user re-pairs; stop retrying without wiping saved team state.
           configBlocked = true
           pendingReconnect = false
-          reconnectAfterConnect = false
+          clearReconnectAfterConnect()
           clearTimeout(timer)
         } else if (!closedAlready && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
           connecting = false
           pendingReconnect = false
           // A bounded attempt that gave up early is retried at once, now with the full budget,
           // so a dial that stalled on waking costs the wait of the bound and not of the whole timeout.
-          if (reconnectAfterConnect || (budget !== undefined && !authFailed && !capacityFailed)) {
-            reconnectAfterConnect = false
+          if (hasReconnectAfterConnect() || (budget !== undefined && !authFailed && !capacityFailed)) {
+            clearReconnectAfterConnect()
             failStreak = 0
             capacityStreak = 0
             linkedAt = 0
@@ -981,8 +991,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         if (myAttempt !== connectAttempt) return
         connecting = false
         hooksRef.current?.onDialState?.(false)
-        if (reconnectAfterConnect && !stopped) {
-          reconnectAfterConnect = false
+        if (hasReconnectAfterConnect() && !stopped) {
+          clearReconnectAfterConnect()
           pendingReconnect = false
           failStreak = 0
           capacityStreak = 0
@@ -1019,7 +1029,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       linkedAt = 0
       clearTimeout(timer)
       if (connecting) {
-        reconnectAfterConnect = true
+        reconnectForAuth = true
         return
       }
       const current = activeClient
@@ -1041,24 +1051,25 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (stopped || configBlocked) return
       const current = activeClient
       if (current === undefined) {
-        // Only arm reconnectAfterConnect while an openLink() dial is actually in flight;
-        // when disconnected/backing off, the next connect() reads the fresh preference directly.
-        if (connecting) {
-          reconnectAfterConnect = enabled
-        } else if (!enabled) {
-          reconnectAfterConnect = false
+        // Only arm reconnectForP2p while an openLink() dial is in flight and native WebRTC
+        // is available; disabling P2P clears only reconnectForP2p without cancelling auth reconnects.
+        if (enabled) {
+          if (connecting && p2pRuntimeAvailable()) reconnectForP2p = true
+        } else {
+          reconnectForP2p = false
         }
         return
       }
       if (!enabled) {
-        reconnectAfterConnect = false
+        reconnectForP2p = false
         current.fallbackToRelay('user_disabled')
         return
       }
+      if (!p2pRuntimeAvailable()) return
       // Enabling P2P takes effect on a clean post-auth Noise handshake that advertises the capability.
       if (current.transportPath() !== 'p2p') {
         if (connecting) {
-          reconnectAfterConnect = true
+          reconnectForP2p = true
           return
         }
         failStreak = 0
@@ -1113,7 +1124,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           connecting = false
           hooksRef.current?.onDialState?.(false)
           pendingReconnect = false
-          reconnectAfterConnect = false
+          clearReconnectAfterConnect()
         }
         // The app is awake again: bound this fresh dial, as waking is when a dial stalls. A dial
         // still in flight keeps the budget it started with, so only the replacement armed above
