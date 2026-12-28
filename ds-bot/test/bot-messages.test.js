@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createTestSession } from './test-session.js'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { createRuntime } from '../index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
@@ -1541,7 +1541,7 @@ for (const id of ['b', 'gb']) {
     let made = 0
     ctx.sessionController.create = async () => ({ sessionId: `s${++made}` })
     const agent = agentOf(id)
-    const session = Session.create(id)
+    const session = await createTestSession(t, id)
     agent.session = session
     const events = []
     const record = (type, data, surface) => {
@@ -1579,7 +1579,7 @@ for (const id of ['b', 'gb']) {
     const handoff = agentOf('s1').calls.find(([, message]) => message.source?.handoff)?.[1]
     assert.ok(handoff, 'the shorter part can replace the model-priced images')
     assert.equal(made, 1)
-    const replacement = Session.create('replacement')
+    const replacement = await createTestSession(t, 'replacement')
     replacement.append('request/header', { header })
     replacement.append('system/message', { turn: 1, step: 1, message: system }, { surfaceOp: 'append' })
     replacement.append('user/message', handoff, { surfaceOp: 'append' })

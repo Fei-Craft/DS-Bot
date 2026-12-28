@@ -193,6 +193,9 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
         note: hold.note,
         ...(callId !== undefined ? { callId, at: Number.isFinite(hold.at) ? hold.at : Date.now() } : {}),
         ...(rootCallId !== undefined ? { rootCallId } : {}),
+        ...(callId !== undefined && typeof hold.id === 'string' ? { id: hold.id.slice(0, 200) } : {}),
+        ...(callId !== undefined && Number.isInteger(hold.callSeq) ? { callSeq: hold.callSeq } : {}),
+        ...(callId !== undefined && Number.isFinite(hold.callTime) ? { callTime: hold.callTime } : {}),
         ...(typeof hold.sessionId === 'string' ? { sessionId: hold.sessionId.slice(0, 200) } : {}),
       })
     }
