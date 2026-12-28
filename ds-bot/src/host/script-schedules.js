@@ -571,6 +571,7 @@ export function createScriptSchedules(rt) {
         fence?.()
       }
       checkNotAborted()
+      if (result === false) return false
       mkdirSync(rt.home, { recursive: true })
       const temp = join(rt.home, `.${SCRIPT_SCHEDULES_FILE}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`)
       try {

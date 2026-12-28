@@ -1230,6 +1230,33 @@ test('script-schedules mutateStore aborts Windows busy retry cleanly and removes
   }
 })
 
+test('a no-op store mutation does not rewrite script-schedules.json', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const team = { ...TEAM, rooms: {} }
+  const { home, rt, call } = setupHost(t, { ptcRuntime, team })
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'w1',
+    title: 'Watch the depot',
+    script: 'return { wake: false, summary: "green" };',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true)
+  const before = readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8')
+  const origRename = fsp.rename
+  let renames = 0
+  fsp.rename = async (...args) => { renames += 1; return origRename(...args) }
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(rt.scriptSchedules.deleteTask('sc_missing'), /No such task/)
+  } finally {
+    fsp.rename = origRename
+    syncBuiltinESMExports()
+  }
+  assert.equal(renames, 0, 'a no-op mutation must not replace the store file')
+  assert.equal(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'), before)
+})
+
 test('deleting a Bot drops its check scripts synchronously and skips the store when it has none', async (t) => {
   const ptcRuntime = await createRealPtcRuntime(t)
   const team = { ...TEAM, rooms: {} }
