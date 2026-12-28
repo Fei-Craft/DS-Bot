@@ -19,7 +19,7 @@ import {
   onPersistErrorChange,
   persistLanguagePref,
   readLanguageError,
-  readPersistError,
+  readLoadError,
   type LanguageError,
 } from './language-persist.ts'
 
@@ -71,9 +71,9 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
       if (!mountedRef.current) return
       setLoadingId(null)
       setSelected(getLang())
-      const currentPersistErr = readPersistError()
-      if (currentPersistErr !== null) {
-        setFailed(currentPersistErr)
+      const loadErr = readLoadError()
+      if (loadErr !== null) {
+        setFailed(loadErr)
         return
       }
       const detail = extractErrorDetail(err)

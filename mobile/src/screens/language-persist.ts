@@ -35,7 +35,7 @@ export function readLoadError(): LanguageError | null {
 }
 
 export function readLanguageError(): LanguageError | null {
-  return readPersistError() ?? readLoadError()
+  return readLoadError() ?? readPersistError()
 }
 
 export function persistLanguagePref(next: LangPref): Promise<boolean> {

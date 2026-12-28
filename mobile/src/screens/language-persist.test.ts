@@ -148,7 +148,35 @@ test('in-flight writePrefs failure is preserved when a subsequent unloaded pick 
   state.lang = 'fr'
   state.loadError = { pref: 'ja', locale: 'ja', message: 'offline' }
 
-  // The active preference ('fr') still failed to persist and must remain surfaced.
+  // The active preference ('fr') persist error is preserved on rollback, while the newer 'ja'
+  // load failure takes precedence in readLanguageError() so Retry targets 'ja'.
   assert.deepEqual(mod.readPersistError(), { id: 'fr', message: 'storage io error' })
+  assert.deepEqual(mod.readLanguageError(), { id: 'ja', message: 'offline' })
+
+  // Once the load error is cleared while 'fr' remains active, the preserved persist error surfaces.
+  state.loadError = null
   assert.deepEqual(mod.readLanguageError(), { id: 'fr', message: 'storage io error' })
+})
+
+test('stale persistError for rolled-back locale does not mask a newer unloaded locale load failure', async ctx => {
+  const state: MockState = {
+    lang: 'ja',
+    loadError: null,
+    writeImpl: async () => { throw new Error('disk full') },
+  }
+  const { mod, cleanup } = await loadFreshPersist(state)
+  ctx.after(cleanup)
+
+  // 1) Selecting 'ja' succeeds, then persisting 'ja' fails.
+  assert.equal(await mod.persistLanguagePref('ja'), false)
+  assert.deepEqual(mod.readLanguageError(), { id: 'ja', message: 'disk full' })
+
+  // 2) User taps unloaded 'fr', which fails to load and rolls back to 'ja'.
+  state.lang = 'ja'
+  state.loadError = { pref: 'fr', locale: 'fr', message: 'chunk load failed' }
+
+  // 3) readLanguageError() must surface the newer 'fr' load error so Retry retries 'fr', not 'ja'.
+  assert.deepEqual(mod.readLoadError(), { id: 'fr', message: 'chunk load failed' })
+  assert.deepEqual(mod.readLanguageError(), { id: 'fr', message: 'chunk load failed' })
+  assert.deepEqual(mod.readPersistError(), { id: 'ja', message: 'disk full' })
 })
