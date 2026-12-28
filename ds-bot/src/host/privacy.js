@@ -3470,9 +3470,10 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       savedWord.hasSubst = true
       if (savedWord.ownerEvent === null) {
         const activeEv = activeCmdEventByDepth.get(subshellDepth)
-        if (activeEv && activeEv.tokens.length >= 3
-          && !activeEv.tokens[0].quoted && activeEv.tokens[0].value.toLowerCase() === 'for'
-          && !activeEv.tokens[2].redir && activeEv.tokens[2].value.toLowerCase() === 'in') {
+        const activeForTokens = activeEv ? forLoopHeaderTokens(activeEv.tokens) : null
+        if (activeForTokens && activeForTokens.length >= 3
+          && !activeForTokens[0].quoted && activeForTokens[0].value.toLowerCase() === 'for'
+          && !activeForTokens[2].redir && activeForTokens[2].value.toLowerCase() === 'in') {
           savedWord.ownerEvent = activeEv
         }
       }
@@ -3641,7 +3642,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         dqParamStack.push({ quote: null, depth: 1 })
         i += 1
       } else if (paramFrame !== null && ch === '{') {
-        paramFrame.depth += 1
+        // Bare `{` is literal in bash ${...}; nested ${...} already pushed its own frame.
         startToken(i)
         buf += ch
       } else if (paramFrame !== null && ch === '}') {
@@ -4471,6 +4472,65 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
 
   if (tokens.length === 0) return { persistent: false, cmdVars: localVars }
 
+  // PowerShell `+` string concatenation does not require surrounding spaces (`$a+$b`,
+  // `$a +$b`, `$a+ $b`). Split on unquoted structural `+` only (never inside '...' or "...").
+  const splitPsConcatOperands = (raw) => {
+    if (typeof raw !== 'string' || !raw.includes('+')) return null
+    const parts = []
+    let cur = ''
+    let quote = null
+    for (let i = 0; i < raw.length; i += 1) {
+      const ch = raw[i]
+      if (quote === "'") {
+        cur += ch
+        if (ch === "'") quote = null
+        continue
+      }
+      if (quote === '"') {
+        cur += ch
+        if (ch === '`' || ch === '\\') {
+          if (i + 1 < raw.length) { cur += raw[i + 1]; i += 1 }
+          continue
+        }
+        if (ch === '"') quote = null
+        continue
+      }
+      if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue }
+      if (ch === '+') { parts.push(cur.trim()); cur = ''; continue }
+      cur += ch
+    }
+    parts.push(cur.trim())
+    return parts.length >= 2 ? parts : null
+  }
+  const tryRecordPsConcat = (name, raw, isAppend, conditional) => {
+    const parts = splitPsConcatOperands(raw)
+    if (parts === null || parts.length > 16 || parts.some(op => op === '' || /\s/.test(op))) return false
+    let combos = ['']
+    let concatOk = true
+    for (const operand of parts) {
+      const vals = expandRhs(operand)
+      const next = []
+      for (const left of combos) {
+        for (const right of vals) {
+          if (typeof right !== 'string' || right === SHELL_VAR_INDETERMINATE || right === SHELL_VAR_UNSET) {
+            concatOk = false
+            break
+          }
+          if (next.length < 32) next.push(left + right)
+        }
+        if (!concatOk) break
+      }
+      if (!concatOk || next.length === 0) { concatOk = false; break }
+      combos = next
+    }
+    if (!concatOk) return false
+    recordLocalVar(localVars, name, packShellVarValues(combos), {
+      conditional,
+      defaultValues: (conditional || isAppend) ? defaultsFor(name) : undefined,
+    })
+    return true
+  }
+
   // PowerShell `$H = VALUE`, `$env:HOME = VALUE`, `$H += VALUE`
   if (tokens.length >= 3 && !tokens[0].redir && !tokens[1].redir && !tokens[2].redir
     && /^\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*$/i.test(tokens[0].value)
@@ -4479,35 +4539,8 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     const rhsTokens = tokens.slice(2).filter(t => !t.redir).map(t => t.value)
     const rhs = rhsTokens.join(' ')
     const isAppend = tokens[1].value === '+='
-    if (rhsTokens.includes('+') && rhsTokens.every(v => v === '+' || (v !== '' && !/\s/.test(v)))) {
-      const operands = rhsTokens.filter(v => v !== '+')
-      if (operands.length >= 2 && operands.length <= 16) {
-        let combos = ['']
-        let concatOk = true
-        for (const operand of operands) {
-          const vals = expandRhs(operand)
-          const next = []
-          for (const left of combos) {
-            for (const right of vals) {
-              if (typeof right !== 'string' || right === SHELL_VAR_INDETERMINATE || right === SHELL_VAR_UNSET) {
-                concatOk = false
-                break
-              }
-              if (next.length < 32) next.push(left + right)
-            }
-            if (!concatOk) break
-          }
-          if (!concatOk || next.length === 0) { concatOk = false; break }
-          combos = next
-        }
-        if (concatOk) {
-          recordLocalVar(localVars, name, packShellVarValues(combos), {
-            conditional,
-            defaultValues: (conditional || isAppend) ? defaultsFor(name) : undefined,
-          })
-          return { persistent: true, cmdVars: localVars }
-        }
-      }
+    if (tryRecordPsConcat(name, rhs, isAppend, conditional)) {
+      return { persistent: true, cmdVars: localVars }
     }
     recordLocalVar(localVars, name, expandRhs(rhs), {
       append: isAppend,
@@ -4521,6 +4554,9 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     const psInline = /^\$(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(\+?=)(.*)$/is.exec(tokens[0].value)
     if (psInline !== null) {
       const isAppend = psInline[2] === '+='
+      if (tryRecordPsConcat(psInline[1], psInline[3], isAppend, conditional)) {
+        return { persistent: true, cmdVars: localVars }
+      }
       recordLocalVar(localVars, psInline[1], expandRhs(psInline[3]), {
         append: isAppend,
         conditional,
@@ -5416,12 +5452,44 @@ function findMatchingLoopEnd(events, startIdx) {
 const BRACE_SEQ_RE = /\{[^{},]*\.\.[^{},]*\}/
 const isCommandSubstSep = sep => sep === '$(' || sep === '`' || sep === '<(' || sep === '>('
 
+function forLoopHeaderTokens(rawTokens) {
+  if (!Array.isArray(rawTokens)) return null
+  let start = 0
+  while (start < rawTokens.length) {
+    const tok = rawTokens[start]
+    if (tok.redir || tok.quoted) break
+    if (!tok.braceSpans && tok.value.length > 1 && tok.value.startsWith('{')) {
+      start += 1
+      continue
+    }
+    const lower = tok.value.toLowerCase()
+    if (lower === 'time') {
+      start += 1
+      while (start < rawTokens.length && !rawTokens[start].redir && !rawTokens[start].quoted
+        && (rawTokens[start].value === '-p' || rawTokens[start].value === '--')) {
+        start += 1
+      }
+      continue
+    }
+    if (SHELL_COMPOUND_PREFIX_KEYWORDS.has(lower)) {
+      start += 1
+      continue
+    }
+    break
+  }
+  const rest = rawTokens.slice(start)
+  if (rest.length < 3 || rest[0].redir || rest[0].quoted || rest[0].value.toLowerCase() !== 'for') return null
+  return rest
+}
+
 function isForLoopHeader(event, rawTokens, { braceExpansion = false } = {}) {
-  if (rawTokens.length < 3 || rawTokens[0].quoted || rawTokens[0].redir) return false
-  if (rawTokens[0].value.toLowerCase() !== 'for') return false
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(rawTokens[1].value)) return false
-  if (rawTokens[2].quoted || rawTokens[2].value.toLowerCase() !== 'in') return false
-  return rawTokens.length >= 4
+  const ft = forLoopHeaderTokens(rawTokens)
+  if (ft === null) return false
+  if (ft[0].quoted || ft[0].redir) return false
+  if (ft[0].value.toLowerCase() !== 'for') return false
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(ft[1].value)) return false
+  if (ft[2].quoted || ft[2].value.toLowerCase() !== 'in') return false
+  return ft.length >= 4
     || (braceExpansion && Array.isArray(event?.braceWords) && event.braceWords.length > 0)
 }
 
@@ -5612,8 +5680,9 @@ function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdSta
       const tokens = stripped.tokens
       const bases = curCwds.size > 0 ? [...curCwds] : [undefined]
       if (isForLoopHeader(ev, rawTokens, { braceExpansion })) {
-        const loopVar = rawTokens[1].value
-        const expandedWords = collectForHeaderWords(ev, rawTokens, bases, vars, curVars, { braceExpansion })
+        const ft = forLoopHeaderTokens(rawTokens)
+        const loopVar = ft[1].value
+        const expandedWords = collectForHeaderWords(ev, ft, bases, vars, curVars, { braceExpansion })
         recordLocalVar(curVars, loopVar, expandedWords, { conditional: true })
       }
       const { cmdVars } = applyShellAssignments(tokens, vars, bases, curVars, { conditional: true })
@@ -5991,8 +6060,9 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     // Handle `for VAR in W1 W2 ...` iteration bindings across all candidate words.
     const isForHeader = isForLoopHeader(event, rawTokens, { braceExpansion })
     if (isForHeader) {
-      const loopVar = rawTokens[1].value
-      const expandedWords = collectForHeaderWords(event, rawTokens, bases, vars, localVars, { braceExpansion })
+      const ft = forLoopHeaderTokens(rawTokens)
+      const loopVar = ft[1].value
+      const expandedWords = collectForHeaderWords(event, ft, bases, vars, localVars, { braceExpansion })
       recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
     }
 
@@ -6073,6 +6143,12 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         }))
         : (cmdName !== '' && NON_FILE_SHELL_COMMANDS.has(cmdName))
     )
+    // Only pure-output echo / non--v printf (and non-assignment non-file commands) get the
+    // >4096 non-file token exemption; state-writing builtins (export/declare/typeset/local/
+    // readonly and printf -v) can persist a variable later read by cat, so never exempt them.
+    const printfVarAssign = cmdName === 'printf' && tokens.some((t) => !t.redir && t.value.startsWith('-') && t.value.length > 1 && t.value.includes('v'))
+    const longOutputBuiltin = !verbInfo.expanded && (cmdName === 'echo' || (cmdName === 'printf' && !printfVarAssign))
+    const longStateBuiltin = !verbInfo.expanded && (cmdName === 'export' || cmdName === 'declare' || cmdName === 'typeset' || cmdName === 'local' || cmdName === 'readonly')
     if (cmdIdx !== -1 && cwdStack.length === 0 && !inPipeline) {
       if (OPAQUE_CWD_COMMANDS.has(cmdName) || verbInfo.opaque) {
         cwdUncertain = true
@@ -6275,7 +6351,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       const val = tok.value
       if (!val) continue
       if (val.length > 4096) {
-        if (isNonFileCmd && !tok.redir) continue
+        if (isNonFileCmd && !tok.redir && (longOutputBuiltin || (!longStateBuiltin && cmdName !== 'printf' && !val.includes('=')))) continue
         const pathLike = /[\\/~:%]/.test(val) || val.includes('..')
         if (val.includes('$') || (braceExpansion && tok.braceSpans) || pathLike || tok.redir) {
           const fallback = (pathLike || val.includes('$')) ? '/**' : '**'
@@ -7238,8 +7314,9 @@ export function install(rt) {
         }
         const conditional = prevSep === '&&' || prevSep === '||' || prevSep === '|' || branchDepth > 0
         if (isForLoopHeader(event, rawTokens, { braceExpansion })) {
-          const loopVar = rawTokens[1].value
-          const expandedWords = collectForHeaderWords(event, rawTokens, baseList, activeVars, localVars, { braceExpansion })
+          const ft = forLoopHeaderTokens(rawTokens)
+          const loopVar = ft[1].value
+          const expandedWords = collectForHeaderWords(event, ft, baseList, activeVars, localVars, { braceExpansion })
           recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
         }
         const { cmdVars } = applyShellAssignments(tokens, activeVars, baseList, localVars, { conditional })

@@ -7793,3 +7793,115 @@ test('PR #4632 R8 R2-MF5: PowerShell $(...) subexpression merges cwd and variabl
   const cwdHost = await env.run('pwsh', { command: '$(Set-Location ..); Get-Content dsh/bot/state.json', workdir: env.project }, 'b', agent)
   assert.equal(cwdHost.ran, false, `pwsh $(Set-Location ..) cwd propagation to host state read must be blocked: ${JSON.stringify(cwdHost)}`)
 })
+
+test('PR #4632 R8 R3-MF1: state-modifying builtins export/declare/typeset/readonly and printf -v do not get long non-file token exemption', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  const eRep = '${e}'.repeat(1400)
+  const head = 'p=$(printf ..; printf /diary/notes.txt); e=; '
+
+  const prefixVar = 'x=${p}' + eRep
+  for (const assignCmd of [
+    'export ' + prefixVar,
+    'declare ' + prefixVar,
+    'typeset ' + prefixVar,
+    'readonly ' + prefixVar,
+    'printf -v x %s ${p}' + eRep,
+    'printf -vx %s ${p}' + eRep,
+  ]) {
+    const res = await env.run('bash', { command: head + assignCmd + '; cat "$x"', workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `state-modifying builtin oversized assignment must be blocked (${assignCmd.slice(0, 16)}): ${JSON.stringify(res)}`)
+  }
+  const hostExport = await env.run('bash', { command: 'p=$(printf ..; printf /dsh/bot/state.json); e=; export x=${p}' + eRep + '; cat "$x"', workdir: env.project }, 'b', agent)
+  assert.equal(hostExport.ran, false, `export oversized variable must not hide host state read: ${JSON.stringify(hostExport)}`)
+
+  // Pure-output echo and non--v printf long strings keep exemption.
+  const benignEcho = await env.run('bash', { command: 'echo ' + 'b'.repeat(5000), workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignEcho, { ran: true })
+  const benignPrintf = await env.run('bash', { command: 'p=ok; e=; printf %s ${p}' + eRep, workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignPrintf, { ran: true }, `pure-output printf without -v must stay allowed: ${JSON.stringify(benignPrintf)}`)
+})
+
+test('PR #4632 R8 R3-MF2: bare { inside parameter frame does not consume closing brace and swallow following private read', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  const pSubstBrace = 'echo "${x:-a$(true){}"; cat ../diary/notes.txt'
+  // Two literal backslash bytes inside double quotes before bare { (\\\\ in JS literal).
+  const pDoubleBs = 'echo "${x:-a\\\\{}"; cat ../diary/notes.txt'
+  const pDoubleBsHost = 'echo "${x:-a\\\\{}"; cat ../dsh/bot/state.json'
+  for (const cmd of [pSubstBrace, pDoubleBs, pDoubleBsHost]) {
+    const res = await env.run('bash', { command: cmd, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `bare { param close-matching bypass must be blocked: ${JSON.stringify(res)}`)
+  }
+
+  for (const good of ['echo "${x:-a{b}c}"', 'echo "${x:-\\{a\\}}}"', 'echo "${x:-\'abc\'}"', 'echo "${x:-"\'"}"']) {
+    const okRes = await env.run('bash', { command: good, workdir: env.project }, 'b', agent)
+    assert.deepEqual(okRes, { ran: true }, `benign parameter default must stay allowed (${good}): ${JSON.stringify(okRes)}`)
+  }
+})
+
+test('PR #4632 R8 R3-MF4: for-in headers with time/time -p/!/group/if prefixes bind loop var and cross-substitution brace words', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  const header = 'for d in $(echo ok) $(echo .){.,}'
+  const loopBodies = [
+    `time ${header}; do cat "$d/diary/notes.txt"; done`,
+    `time -p ${header}; do cat "$d/diary/notes.txt"; done`,
+    `! ${header}; do cat "$d/diary/notes.txt"; done`,
+    `{ ${header}; do cat "$d/diary/notes.txt"; done; }`,
+    `if ${header}; do cat "$d/diary/notes.txt"; done; then echo y; fi`,
+  ]
+  for (const command of loopBodies) {
+    const res = await env.run('bash', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `prefixed for-in loop private read bypass must be blocked: ${command.slice(0, 20)} ${JSON.stringify(res)}`)
+  }
+  const timeHost = await env.run('bash', { command: `time ${header}; do cat "$d/dsh/bot/state.json"; done`, workdir: env.project }, 'b', agent)
+  assert.equal(timeHost.ran, false, `time-prefixed for-in host state read must be blocked: ${JSON.stringify(timeHost)}`)
+
+  const benign1 = await env.run('bash', { command: 'time for x in a b; do echo "$x"; done', workdir: env.project }, 'b', agent)
+  assert.deepEqual(benign1, { ran: true })
+  const benign2 = await env.run('bash', { command: '! for x in $(echo a); do echo "$x"; done', workdir: env.project }, 'b', agent)
+  assert.deepEqual(benign2, { ran: true })
+  const benign3 = await env.run('bash', { command: 'time -p for x in a b; do echo "$x"; done', workdir: env.project }, 'b', agent)
+  assert.deepEqual(benign3, { ran: true })
+
+  const { parseShellFlow } = await import('../src/host/privacy.js')
+  const evs = parseShellFlow(`time ${header}; do echo "$d"; done`, { braceExpansion: true, posixEscape: true }).filter(e => e.kind === 'cmd')
+  const forEv = evs.find(e => (e.tokens || []).some(tk => tk.value === 'for'))
+  assert.ok(forEv && Array.isArray(forEv.braceWords) && forEv.braceWords.length > 0, 'time-prefixed for-in header event must own cross-substitution braceWords')
+})
+
+test('PR #4632 R8 R3-MF5: PowerShell compact + assignment forms concatenate operands in $(), @() and () scopes while quoted plus stays literal', async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  const rhsForms = [
+    '$f = $a+$b',
+    '$f = $a +$b',
+    '$f = $a+ $b',
+    '$f=$a+$b',
+  ]
+  for (const open of ['$(', '@(', '(']) {
+    for (const assign of rhsForms) {
+      const command = `${open}$a = '..'; $b = '/diary/notes.txt'; ${assign}); Get-Content $f`
+      const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+      assert.equal(res.ran, false, `compact pwsh + assignment must be blocked (${open} ${assign}): ${JSON.stringify(res)}`)
+    }
+  }
+  const hostCompact = await env.run('pwsh', { command: "$($a = '..'; $b = '/dsh/bot/state.json'; $f=$a+$b); Get-Content $f", workdir: env.project }, 'b', agent)
+  assert.equal(hostCompact.ran, false, `compact pwsh + host state read must be blocked: ${JSON.stringify(hostCompact)}`)
+
+  const benignQuotedPlus = await env.run('pwsh', { command: "$($x = 'a+b.txt'); Get-Content $x", workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignQuotedPlus, { ran: true }, `quoted + inside string literal must not split as operator: ${JSON.stringify(benignQuotedPlus)}`)
+  const benignSafeConcat = await env.run('pwsh', { command: "$($x = 'safe'+'ok.txt'); Get-Content $x", workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignSafeConcat, { ran: true }, `benign compact string concat must stay allowed: ${JSON.stringify(benignSafeConcat)}`)
+})
