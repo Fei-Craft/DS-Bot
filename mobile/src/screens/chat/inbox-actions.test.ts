@@ -1115,6 +1115,23 @@ test('ShellB NeedsSheet nests NeedsStack for BotBrowser and ApprovalBody keeps R
   assert.match(approvalBody, /label=\{t\('Allow once'\)\}/)
 })
 
+test('BotBrowser enforces team.readOnly on action buttons and surfaces non-canceled write errors', () => {
+  const manage = read('../manage.tsx')
+  const botBrowser = manage.slice(manage.indexOf('export function BotBrowser('))
+  assert.match(botBrowser, /const readOnly = Boolean\(team\?\.readOnly\)/)
+  assert.match(botBrowser, /if \(busyRef\.current \|\| readOnly\) return/)
+  assert.doesNotMatch(botBrowser, /\.catch\(\(\) => \{\}\)/)
+  assert.match(botBrowser, /err\?\.code === 'unlock\/canceled'/)
+  assert.match(botBrowser, /accessibilityRole="alert"[^>]*>\{actionError\}/)
+  for (const label of ['Done', 'Skip', 'Give back', 'Take over', 'Stop']) {
+    assert.match(
+      botBrowser,
+      new RegExp(`label=\\{t\\('${label}'\\)\\} disabled=\\{disabled\\}`),
+      `BotBrowser ${label} button must receive disabled={disabled}`,
+    )
+  }
+})
+
 test('PendingTailCard forwards readOnly to all mutating card bodies and ApprovalBody surfaces read-only errors', async () => {
   const calls: string[] = []
   let viewed = 0

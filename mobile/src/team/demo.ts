@@ -113,7 +113,10 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       case 'dismiss-blocked': {
         const rawItems = Array.isArray(body.items)
           ? (body.items as { botId?: unknown; at?: unknown }[]).slice(0, 200)
-          : [{ botId: body.botId, at: body.at }]
+          : typeof body.botId === 'string' && body.botId.trim() !== ''
+            ? [{ botId: body.botId.trim(), ...(typeof body.at === 'number' && Number.isFinite(body.at) ? { at: body.at } : {}) }]
+            : null
+        if (rawItems === null) throw Object.assign(new Error('Choose a Bot first'), { code: 'bot/invalid' })
         const dismissed: string[] = []
         const seen = new Set<string>()
         for (const entry of rawItems) {

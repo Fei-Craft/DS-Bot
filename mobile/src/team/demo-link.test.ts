@@ -105,6 +105,18 @@ test('demo handles dismiss-blocked and dismiss-question without throwing', async
   assert.ok(before.questions?.['s-researcher'], 'fixture researcher starts with an open question')
   const revisionBefore = before.revision
 
+  // Missing both `items` array and non-empty `botId` throws bot/invalid matching host inboxRoutes.
+  await assert.rejects(
+    render().call('dismiss-blocked', {}),
+    (err: unknown) => err instanceof Error && err.message === 'Choose a Bot first' && (err as { code?: string }).code === 'bot/invalid',
+  )
+  await assert.rejects(
+    render().call('dismiss-blocked', { botId: '   ' }),
+    (err: unknown) => err instanceof Error && err.message === 'Choose a Bot first' && (err as { code?: string }).code === 'bot/invalid',
+  )
+  assert.deepEqual(await render().call('dismiss-blocked', { items: [] }), { dismissed: [] })
+  assert.equal((render().team as unknown as typeof before).revision, revisionBefore)
+
   // Stale `at` older than bot.blocked.at skips dismissal cleanly without bumping revision.
   const staleRes = await render().call('dismiss-blocked', { botId: 'b-designer', at: designer.blocked.at - 1 }) as { dismissed: string[] }
   assert.deepEqual(staleRes.dismissed, [])

@@ -1173,8 +1173,12 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
   const { p, dark } = useTheme()
   const { team, call } = useTeam()
   const active = useForegroundActive()
+  const readOnly = Boolean(team?.readOnly)
   const [frame, setFrame] = useState<BrowserFrame | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const pollerRef = useRef<ChainedPoller | null>(null)
   const mountedRef = useRef(true)
   const fetchSeqRef = useRef(0)
@@ -1182,6 +1186,9 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+  useEffect(() => {
+    setActionError(null)
+  }, [bot.id])
   const hold = (team as { browserHolds?: Record<string, { by?: string; reason?: string; note?: string; callId?: string }> } | null)?.browserHolds?.[bot.id]
   useEffect(() => {
     let cancelled = false
@@ -1213,10 +1220,27 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
   useEffect(() => {
     pollerRef.current?.setActive(active, { immediate: true })
   }, [active, call, bot.id])
-  const act = (endpoint: string, payload: Record<string, unknown>) =>
-    void call(endpoint, payload).catch(() => {}).then(() => {
-      pollerRef.current?.trigger()
-    })
+  const disabled = busy || readOnly
+  const act = (endpoint: string, payload: Record<string, unknown>) => {
+    if (busyRef.current || readOnly) return
+    busyRef.current = true
+    setBusy(true)
+    setActionError(null)
+    void call(endpoint, payload)
+      .catch((failure: unknown) => {
+        if (!mountedRef.current) return
+        const err = failure as { code?: string; message?: string }
+        if (err?.code === 'unlock/canceled') return
+        setActionError(err?.message ? err.message : String(failure))
+      })
+      .finally(() => {
+        busyRef.current = false
+        if (mountedRef.current) {
+          setBusy(false)
+          pollerRef.current?.trigger()
+        }
+      })
+  }
   return (
     <Page>
       <TopBar title={t('Browser')} onBack={() => navigation.goBack()} />
@@ -1227,20 +1251,21 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
         {frame?.title ? <Text style={[typeScale.settingsRow, { color: p.ink, marginTop: 10 }]}>{frame.title}</Text> : null}
         {frame?.url ? <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]} numberOfLines={1}>{frame.url}</Text> : null}
         {error ? <Text style={[typeScale.small, { color: p.danger, marginTop: 12 }]}>{error}</Text> : null}
+        {actionError ? <Text accessibilityRole="alert" style={[typeScale.small, { color: p.danger, marginTop: 12 }]}>{actionError}</Text> : null}
         {hold?.note ? <Text style={[typeScale.small, { color: p.ink2, marginTop: 12 }]}>{hold.note}</Text> : null}
         {/* A host with Bot browsers off has nothing to take over or stop. */}
         {(team as { browser?: unknown } | null)?.browser === false ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 16 }}>
           {hold?.callId !== undefined ? (
             <>
-              <Button variant="primary" label={t('Done')} onPress={() => act('browser-give-back', { botId: bot.id, outcome: 'done', callId: hold.callId })} />
-              <Button label={t('Skip')} onPress={() => act('browser-give-back', { botId: bot.id, outcome: 'skip', callId: hold.callId })} />
+              <Button variant="primary" label={t('Done')} disabled={disabled} onPress={() => act('browser-give-back', { botId: bot.id, outcome: 'done', callId: hold.callId })} />
+              <Button label={t('Skip')} disabled={disabled} onPress={() => act('browser-give-back', { botId: bot.id, outcome: 'skip', callId: hold.callId })} />
             </>
           ) : hold?.by === 'user' ? (
-            <Button variant="primary" label={t('Give back')} onPress={() => act('browser-give-back', { botId: bot.id })} />
+            <Button variant="primary" label={t('Give back')} disabled={disabled} onPress={() => act('browser-give-back', { botId: bot.id })} />
           ) : (
-            <Button label={t('Take over')} onPress={() => act('browser-takeover', { botId: bot.id })} />
+            <Button label={t('Take over')} disabled={disabled} onPress={() => act('browser-takeover', { botId: bot.id })} />
           )}
-          <Button variant="danger" label={t('Stop')} onPress={() => act('browser-stop', { botId: bot.id })} />
+          <Button variant="danger" label={t('Stop')} disabled={disabled} onPress={() => act('browser-stop', { botId: bot.id })} />
         </View>}
       </ScrollView>
     </Page>
