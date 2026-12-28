@@ -1466,11 +1466,12 @@ export function install(rt, host) {
 
   async function startOAuthBrowserFlow({ clientId, clientSecret, clearClientSecret = false, includeDms = false, settings, myLifecycle }) {
     abortSetup({ force: true })
+    const setupId = ++setupEpoch
     await drainClosingServers({ force: true })
+    if (setupEpoch !== setupId) throw Object.assign(new Error('X connector connect was canceled.'), { code: 'x/aborted' })
     setupError = null
     probeEpoch += 1
     probeInFlight = null
-    const setupId = ++setupEpoch
     const stateParam = randomBytes(24).toString('base64url')
     const { verifier, challenge } = createPkcePair()
 
@@ -1563,7 +1564,7 @@ export function install(rt, host) {
       server.listen(callbackPortConfig, '127.0.0.1')
     })
 
-    if (disposed || myLifecycle !== lifecycleEpoch) {
+    if (disposed || myLifecycle !== lifecycleEpoch || setupEpoch !== setupId) {
       await closeServerSafe(server, { force: true })
       throw Object.assign(new Error('X connector connect was canceled.'), { code: 'x/aborted' })
     }
@@ -1764,8 +1765,12 @@ export function install(rt, host) {
         : 'cli'
     const settings = validateSettings(body)
 
+    // A cancel counts from now on, also while nothing is set up yet.
+    let begun = setupEpoch
+    const canceled = () => setupEpoch !== begun
     if (requestedMode === 'oauth') {
       await host.secrets?.load?.()
+      if (canceled()) throw Object.assign(new Error('X connector connect was canceled.'), { code: 'x/aborted' })
       const clientId = validateClientId(body.clientId ?? clientIdOf())
       const hasSecretInput = body.clientSecret !== undefined
       const providedSecret = validateClientSecret(body.clientSecret)
@@ -1838,6 +1843,7 @@ export function install(rt, host) {
     if (wantsManagedInstall) settings.command = undefined
     if (activeSetup !== null && activeSetup.kind !== 'oauth') return
     if (activeSetup?.kind === 'oauth') abortSetup({ force: true })
+    begun = setupEpoch
     setupError = null
     probeEpoch += 1
     probeInFlight = null
@@ -1847,7 +1853,7 @@ export function install(rt, host) {
     const myLifecycle = lifecycleEpoch
     const signal = disposeController.signal
     const rawProbe = await track(probeFn({ command: nextCommand, grokHome, signal }))
-    if (disposed || signal.aborted || myLifecycle !== lifecycleEpoch) {
+    if (disposed || signal.aborted || myLifecycle !== lifecycleEpoch || canceled()) {
       throw Object.assign(new Error('X connector connect was canceled.'), { code: 'x/aborted' })
     }
     const probe = applyRevokedAuthGuard(rawProbe)
@@ -1901,8 +1907,10 @@ export function install(rt, host) {
 
     if (wantsManagedInstall && prevCommand !== undefined) {
       await savePatch({ command: undefined })
+      // Canceled before the installer started: the user's own path is still theirs.
+      if (canceled() && !disposed && myLifecycle === lifecycleEpoch && commandOf() === undefined) await savePatch({ command: prevCommand })
     }
-    if (disposed || signal.aborted || myLifecycle !== lifecycleEpoch) {
+    if (disposed || signal.aborted || myLifecycle !== lifecycleEpoch || canceled()) {
       throw Object.assign(new Error('X connector connect was canceled.'), { code: 'x/aborted' })
     }
 

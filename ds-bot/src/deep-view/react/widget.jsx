@@ -129,7 +129,10 @@ function OptionsInput({ node, ctx, t }) {
   }
   const globalKeys = ctx.keys === true
   const globalHints = useOptionKeys(globalKeys && ctx.editable ? options.length : 0, index => choose(options[index].label), ownRef)
-  const showHints = globalKeys ? globalHints : true
+  // The letters stay while an answer is on its way, so the labels keep their place.
+  const lastHints = useRef(false)
+  if (ctx.editable) lastHints.current = globalHints
+  const showHints = globalKeys ? lastHints.current : true
   const customTrimmed = customText.trim()
   // A click or Enter picks the typed answer again; arrow keys only pass through it.
   const chooseCustom = () => {
@@ -166,7 +169,7 @@ function OptionsInput({ node, ctx, t }) {
               className="dvui-option dv-q-opt"
               disabled={!ctx.editable}
               aria-pressed={staged ? selected : undefined}
-              aria-keyshortcuts={showHints ? keyLetter(index).toLowerCase() : undefined}
+              aria-keyshortcuts={showHints && ctx.editable ? keyLetter(index).toLowerCase() : undefined}
               onClick={() => choose(option.label)}
             >
               {showHints ? <span className="dvui-key dv-key" aria-hidden="true">{keyLetter(index)}</span> : null}
