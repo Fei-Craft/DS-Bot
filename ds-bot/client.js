@@ -55804,36 +55804,36 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
   const diffChunks = (baseline, all) => {
     if (all.length === 0) return { fresh: [], nextBaseline: baseline };
     const fresh = [];
-    let b2 = 0;
+    let b3 = 0;
     let a = 0;
-    while (b2 < baseline.length && a < all.length) {
-      if (baseline[b2] === all[a]) {
-        b2 += 1;
+    while (b3 < baseline.length && a < all.length) {
+      if (baseline[b3] === all[a]) {
+        b3 += 1;
         a += 1;
         continue;
       }
-      const nb = normChunk(baseline[b2]);
+      const nb = normChunk(baseline[b3]);
       const na = normChunk(all[a]);
       if (nb !== "" && nb === na) {
-        b2 += 1;
+        b3 += 1;
         a += 1;
         continue;
       }
       let skippedB = -1;
-      for (let j = b2 + 1; j < baseline.length; j += 1) {
+      for (let j = b3 + 1; j < baseline.length; j += 1) {
         if (baseline[j] === all[a] || na !== "" && normChunk(baseline[j]) === na) {
           skippedB = j;
           break;
         }
       }
       if (skippedB !== -1) {
-        b2 = skippedB + 1;
+        b3 = skippedB + 1;
         a += 1;
         continue;
       }
       let rawTail = null;
-      if (all[a].length > baseline[b2].length && all[a].startsWith(baseline[b2])) {
-        rawTail = all[a].slice(baseline[b2].length);
+      if (all[a].length > baseline[b3].length && all[a].startsWith(baseline[b3])) {
+        rawTail = all[a].slice(baseline[b3].length);
       } else if (nb !== "" && na.length > nb.length && na.startsWith(nb) && !HAS_SPEAKABLE.test(na[nb.length])) {
         rawTail = na.slice(nb.length);
       }
@@ -55844,7 +55844,7 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
             if (HAS_SPEAKABLE.test(part)) fresh.push(part);
           }
         }
-        b2 += 1;
+        b3 += 1;
         a += 1;
         continue;
       }
@@ -55852,7 +55852,7 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       return { fresh, nextBaseline: all };
     }
     if (a < all.length) fresh.push(...all.slice(a));
-    return { fresh, nextBaseline: a === all.length && b2 < baseline.length ? baseline : all };
+    return { fresh, nextBaseline: a === all.length && b3 < baseline.length ? baseline : all };
   };
   const extractComplete = (clean, { hasTrailingSpace = false } = {}) => {
     const ready = [];
@@ -128020,25 +128020,25 @@ var sha256Hex24 = (str) => {
       const s1 = (w[i - 2] >>> 17 | w[i - 2] << 15) ^ (w[i - 2] >>> 19 | w[i - 2] << 13) ^ w[i - 2] >>> 10;
       w[i] = w[i - 16] + s0 + w[i - 7] + s1 | 0;
     }
-    let a = h0, b2 = h1, c = h210, d = h310, e = h410, f = h510, g = h610, h143 = h710;
+    let a = h0, b3 = h1, c = h210, d = h310, e = h410, f = h510, g = h610, h143 = h710;
     for (let i = 0; i < 64; i += 1) {
       const S1 = (e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7);
       const ch = e & f ^ ~e & g;
       const temp1 = h143 + S1 + ch + SHA256_K[i] + w[i] | 0;
       const S0 = (a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10);
-      const maj = a & b2 ^ a & c ^ b2 & c;
+      const maj = a & b3 ^ a & c ^ b3 & c;
       const temp2 = S0 + maj | 0;
       h143 = g;
       g = f;
       f = e;
       e = d + temp1 | 0;
       d = c;
-      c = b2;
-      b2 = a;
+      c = b3;
+      b3 = a;
       a = temp1 + temp2 | 0;
     }
     h0 = h0 + a | 0;
-    h1 = h1 + b2 | 0;
+    h1 = h1 + b3 | 0;
     h210 = h210 + c | 0;
     h310 = h310 + d | 0;
     h410 = h410 + e | 0;
