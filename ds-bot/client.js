@@ -1278,7 +1278,7 @@ var init_zh = __esm({
       "Click a group row to change its members, admin, or shared folder.": "点击已有群聊可调整成员、管理员和群文件夹。",
       'Click "+ New task" to pick a Bot, schedule, and prompt.': "点「新建任务」，选好执行 Bot、时间和提示词即可自动运行。",
       'Click "+ Custom" to add your own MCP server.': "点「自定义」添加自己的 MCP 服务。",
-      'Click "Connect" on any card to sign in or paste credentials.': "点任意卡片右侧的「连接」，按提示授权或填写密钥。",
+      "Click + on any app to sign in or paste credentials.": "点应用右侧的 +，按提示登录或填写密钥。",
       'Click "New token", then choose the allowed targets and scopes before creating it.': "点「新建令牌」，选好允许的对象和权限再创建。",
       "Click a platform below and follow its steps to bind a Bot.": "选一个聊天平台点击「连接」，按步骤填好凭证并绑定 Bot。",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': "点「开启并配对」生成一次性二维码，用手机端扫码即可连上。",
@@ -1760,7 +1760,9 @@ var init_zh = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "这个页面不是 HTTPS：密钥会以明文经过网络。",
       "Let {bot} use {name}?": "允许 {bot} 使用 {name}？",
       "{name} needs a key": "{name} 需要一个密钥",
+      "Update existing secret": "更新已有密钥",
       "Saved for {scope}": "已保存，可用范围：{scope}",
+      "Replaces saved key · {scope}": "将替换已有密钥 · {scope}",
       "Value of {name}": "{name} 的值",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} 永远看不到这个值。它会作为下面的环境变量进入 {bot} 的 shell：",
       " At least {count} characters.": " 至少 {count} 个字符。",
@@ -1772,8 +1774,10 @@ var init_zh = __esm({
       "Allowing…": "允许中…",
       Allow: "允许",
       "{bot} asked for {name}": "{bot} 请求了 {name}",
+      "{bot} asked to update {name}": "{bot} 请求更新 {name}",
       "Allowed {bot} to use {name}": "已允许 {bot} 使用 {name}",
       "Saved {name}": "已保存 {name}",
+      "Updated {name}": "已更新 {name}",
       Canceled: "已取消",
       Done: "完成",
       "{bot} is using {name}": "{bot} 正在使用 {name}",
@@ -2457,6 +2461,8 @@ var init_zh = __esm({
       "No folders inside.": "里面没有文件夹。",
       "Some folders are not shown.": "还有一些文件夹没有显示。",
       "Waiting for sign-in…": "等待登录…",
+      "Connect {name}": "连接 {name}",
+      "{name} is connected": "{name} 已连接",
       "This service needs an app client ID": "该服务需要应用 Client ID",
       "Remote MCP unavailable": "暂不支持远程连接",
       "{name} remote MCP only allows approved clients.": "{name} 远程 MCP 目前仅对官方白名单客户端开放。",
@@ -3386,6 +3392,7 @@ var init_zh = __esm({
       "Proposal": "提议",
       "Alert": "提醒",
       "Asks for the secret {name}": "请求密钥 {name}",
+      "Asks to update the secret {name}": "请求更新密钥 {name}",
       "Asks to connect {name}": "请求连接 {name}",
       "Wants to send “{subject}” to {to}": "想把“{subject}”发给 {to}",
       "Wants to send “{subject}”": "想发送“{subject}”",
@@ -3613,6 +3620,12 @@ var init_zh = __esm({
       "Search plugins": "搜索插件"
     };
     HOST_ERRORS = [
+      [/^Could not connect$/, "连接失败"],
+      [/^Could not reach (.+)\. Check your network and try again\.$/, "连不上 $1，请检查网络后重试。"],
+      [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 没有接受这次连接，请检查密钥后重试。"],
+      [/^(.+) is getting too many requests\. Try again in a moment\.$/, "$1 请求太多，稍后再试。"],
+      [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, "$1 没有接受这次连接，请检查账号或密钥是否有权限。"],
+      [/^No MCP server answered at this address\. Check it and try again\.$/, "这个地址没有 MCP 服务器应答，请检查后重试。"],
       [/^No model is available yet\. Add one in Settings\.$/, "还没有可用的模型，请在设置里添加。"],
       [/^The request contains a secret$/, "这句话里有密钥，没有发给模型。"],
       [/^The request contains a saved secret$/, "这句话里有已保存的密钥，没有发给模型。"],
@@ -6075,7 +6088,9 @@ var init_ja = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "このページは HTTPS ではありません。シークレットは暗号化されずにネットワークを流れます。",
       "Let {bot} use {name}?": "{bot} に {name} の使用を許可しますか？",
       "{name} needs a key": "{name} にはシークレットが必要です",
+      "Update existing secret": "既存のシークレットを更新",
       "Saved for {scope}": "保存しました（対象: {scope}）",
+      "Replaces saved key · {scope}": "保存済みのキーを置換 · {scope}",
       "Value of {name}": "{name} の値",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} がこの値を直接見ることはありません。{bot} のシェルには次の環境変数として渡されます: ",
       " At least {count} characters.": " {count} 文字以上で入力してください。",
@@ -6087,8 +6102,10 @@ var init_ja = __esm({
       "Allowing…": "許可中…",
       "Allow": "許可",
       "{bot} asked for {name}": "{bot} が {name} をリクエストしました",
+      "{bot} asked to update {name}": "{bot} が {name} の更新をリクエストしました",
       "Allowed {bot} to use {name}": "{bot} に {name} の使用を許可しました",
       "Saved {name}": "{name} を保存しました",
+      "Updated {name}": "{name} を更新しました",
       "Canceled": "キャンセル済み",
       "Done": "完了",
       "{bot} is using {name}": "{bot} が {name} を使用中",
@@ -6754,6 +6771,8 @@ var init_ja = __esm({
       "No folders inside.": "中にフォルダはありません。",
       "Some folders are not shown.": "一部のフォルダは表示されていません。",
       "Waiting for sign-in…": "サインインを待っています…",
+      "Connect {name}": "{name} を接続",
+      "{name} is connected": "{name} を接続しました",
       "This service needs an app client ID": "このサービスにはアプリの Client ID が必要です",
       "Remote MCP unavailable": "リモート MCP は利用できません",
       "{name} remote MCP only allows approved clients.": "{name} のリモート MCP は承認済みクライアントのみ許可しています。",
@@ -7183,7 +7202,7 @@ var init_ja = __esm({
       "Click a group row to change its members, admin, or shared folder.": "グループ行をクリックするとメンバー・管理者・共有フォルダを変更できます。",
       'Click "+ New task" to pick a Bot, schedule, and prompt.': "「+ 新しいタスク」で実行する Bot・スケジュール・指示を設定します。",
       'Click "+ Custom" to add your own MCP server.': "「+ カスタム」をクリックして、独自の MCP サーバーを追加します。",
-      'Click "Connect" on any card to sign in or paste credentials.': "各カードの「接続」をクリックしてサインインまたは認証情報を入力します。",
+      "Click + on any app to sign in or paste credentials.": "アプリの + を押して、サインインするか認証情報を入力します。",
       'Click "New token", then choose the allowed targets and scopes before creating it.': "「新しいトークン」をクリックし、許可する対象とスコープを選んでから作成します。",
       "Click a platform below and follow its steps to bind a Bot.": "下のプラットフォームを選んで手順どおりに設定し、Bot を紐付けます。",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': "「オンにしてペアリング」で 1 回限りの QR コードを表示し、スマホで読み取ります。",
@@ -8069,6 +8088,7 @@ var init_ja = __esm({
       "Proposal": "提案",
       "Alert": "通知",
       "Asks for the secret {name}": "シークレット {name} を求めています",
+      "Asks to update the secret {name}": "シークレット {name} の更新を求めています",
       "Asks to connect {name}": "{name} への接続を求めています",
       "Wants to send “{subject}” to {to}": "「{subject}」を {to} に送信しようとしています",
       "Wants to send “{subject}”": "「{subject}」を送信しようとしています",
@@ -8507,6 +8527,12 @@ var init_ja = __esm({
       "Search plugins": "プラグインを検索"
     };
     HOST_ERRORS_JA = [
+      [/^Could not connect$/, "接続できませんでした"],
+      [/^Could not reach (.+)\. Check your network and try again\.$/, "$1 に接続できません。ネットワークを確認して、もう一度お試しください。"],
+      [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 が接続を受け付けませんでした。キーを確認して、もう一度お試しください。"],
+      [/^(.+) is getting too many requests\. Try again in a moment\.$/, "$1 へのリクエストが多すぎます。しばらくしてからもう一度お試しください。"],
+      [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, "$1 が接続を受け付けませんでした。アカウントまたはキーに権限があるか確認してください。"],
+      [/^No MCP server answered at this address\. Check it and try again\.$/, "このアドレスでは MCP サーバーが応答しませんでした。確認して、もう一度お試しください。"],
       [/^No model is available yet\. Add one in Settings\.$/, "使えるモデルがまだありません。設定で追加してください。"],
       [/^The request contains a secret$/, "シークレットが含まれているため、モデルには送っていません。"],
       [/^The request contains a saved secret$/, "保存済みのシークレットが含まれているため、モデルには送っていません。"],
@@ -10928,7 +10954,9 @@ var init_ko = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "이 페이지는 HTTPS가 아니므로 시크릿이 암호화되지 않은 채 네트워크로 전송됩니다.",
       "Let {bot} use {name}?": "{bot}이(가) {name}을(를) 사용하도록 허용하시겠습니까?",
       "{name} needs a key": "{name}에 시크릿이 필요합니다",
+      "Update existing secret": "기존 시크릿 업데이트",
       "Saved for {scope}": "저장됨 · 사용 범위: {scope}",
+      "Replaces saved key · {scope}": "저장된 키 교체 · {scope}",
       "Value of {name}": "{name}의 값",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot}은(는) 실제 값을 볼 수 없으며, {bot}의 셸에 다음 환경 변수로 전달됩니다: ",
       " At least {count} characters.": " 최소 {count}자 이상이어야 합니다.",
@@ -10940,8 +10968,10 @@ var init_ko = __esm({
       "Allowing…": "허용 중…",
       Allow: "허용",
       "{bot} asked for {name}": "{bot}이(가) {name}을(를) 요청했습니다",
+      "{bot} asked to update {name}": "{bot}이(가) {name} 업데이트를 요청했습니다",
       "Allowed {bot} to use {name}": "{bot}의 {name} 사용을 허용했습니다",
       "Saved {name}": "{name} 저장됨",
+      "Updated {name}": "{name} 업데이트됨",
       Canceled: "취소됨",
       Done: "완료",
       "{bot} is using {name}": "{bot}이(가) {name}을(를) 사용 중입니다",
@@ -11616,6 +11646,8 @@ var init_ko = __esm({
       "No folders inside.": "하위 폴더가 없습니다.",
       "Some folders are not shown.": "일부 폴더가 표시되지 않았습니다.",
       "Waiting for sign-in…": "로그인 대기 중…",
+      "Connect {name}": "{name} 연결",
+      "{name} is connected": "{name} 연결됨",
       "This service needs an app client ID": "이 서비스는 앱 Client ID가 필요합니다",
       "Remote MCP unavailable": "원격 MCP 사용 불가",
       "{name} remote MCP only allows approved clients.": "{name} 원격 MCP는 승인된 클라이언트만 허용합니다.",
@@ -12047,7 +12079,7 @@ var init_ko = __esm({
       "Click a group row to change its members, admin, or shared folder.": "그룹 행을 눌러 멤버, 관리자, 공유 폴더를 변경하세요.",
       'Click "+ New task" to pick a Bot, schedule, and prompt.': '"+ 새 작업"을 눌러 실행할 Bot, 일정, 프롬프트를 설정하세요.',
       'Click "+ Custom" to add your own MCP server.': '"+ 사용자 지정"을 눌러 MCP 서버를 추가하세요.',
-      'Click "Connect" on any card to sign in or paste credentials.': '카드의 "연결"을 눌러 로그인하거나 인증 정보를 입력하세요.',
+      "Click + on any app to sign in or paste credentials.": "앱의 +를 눌러 로그인하거나 인증 정보를 입력하세요.",
       'Click "New token", then choose the allowed targets and scopes before creating it.': '"새 토큰"을 누르고 허용할 대상과 범위를 선택한 뒤 만드세요.',
       "Click a platform below and follow its steps to bind a Bot.": "아래 플랫폼을 누르고 안내에 따라 Bot을 연결하세요.",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': '"켜고 페어링"을 눌러 일회용 QR 코드를 띄운 뒤 휴대폰으로 스캔하세요.',
@@ -12933,6 +12965,7 @@ var init_ko = __esm({
       "Proposal": "제안",
       "Alert": "알림",
       "Asks for the secret {name}": "시크릿 {name}을(를) 요청합니다",
+      "Asks to update the secret {name}": "시크릿 {name} 업데이트를 요청합니다",
       "Asks to connect {name}": "{name} 연결을 요청합니다",
       "Wants to send “{subject}” to {to}": "“{subject}”을(를) {to}에게 보내려고 합니다",
       "Wants to send “{subject}”": "“{subject}”을(를) 보내려고 합니다",
@@ -13371,6 +13404,12 @@ var init_ko = __esm({
       "Search plugins": "플러그인 검색"
     };
     HOST_ERRORS_KO = [
+      [/^Could not connect$/, "연결할 수 없습니다"],
+      [/^Could not reach (.+)\. Check your network and try again\.$/, "$1에 연결할 수 없습니다. 네트워크를 확인하고 다시 시도하세요."],
+      [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1에서 연결을 허용하지 않았습니다. 키를 확인하고 다시 시도하세요."],
+      [/^(.+) is getting too many requests\. Try again in a moment\.$/, "$1에 요청이 너무 많습니다. 잠시 후 다시 시도하세요."],
+      [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, "$1이(가) 연결을 허용하지 않았습니다. 계정이나 키에 권한이 있는지 확인하세요."],
+      [/^No MCP server answered at this address\. Check it and try again\.$/, "이 주소에서 MCP 서버가 응답하지 않았습니다. 주소를 확인하고 다시 시도하세요."],
       [/^No model is available yet\. Add one in Settings\.$/, "아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요."],
       [/^The request contains a secret$/, "비밀 값이 있어 모델에 보내지 않았습니다."],
       [/^The request contains a saved secret$/, "저장된 비밀 값이 있어 모델에 보내지 않았습니다."],
@@ -15793,7 +15832,9 @@ var init_es = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "Esta página no usa HTTPS: la clave viaja por la red sin cifrar.",
       "Let {bot} use {name}?": "¿Permitir que {bot} use {name}?",
       "{name} needs a key": "{name} necesita una clave",
+      "Update existing secret": "Actualizar secreto existente",
       "Saved for {scope}": "Guardado para {scope}",
+      "Replaces saved key · {scope}": "Reemplaza la clave guardada · {scope}",
       "Value of {name}": "Valor de {name}",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} nunca ve el valor. Llega al terminal de {bot} como ",
       " At least {count} characters.": " Al menos {count} caracteres.",
@@ -15805,8 +15846,10 @@ var init_es = __esm({
       "Allowing…": "Permitiendo…",
       Allow: "Permitir",
       "{bot} asked for {name}": "{bot} solicitó {name}",
+      "{bot} asked to update {name}": "{bot} pidió actualizar {name}",
       "Allowed {bot} to use {name}": "Se permitió a {bot} usar {name}",
       "Saved {name}": "Se guardó {name}",
+      "Updated {name}": "{name} actualizado",
       Canceled: "Cancelado",
       Done: "Listo",
       "{bot} is using {name}": "{bot} está usando {name}",
@@ -16481,6 +16524,8 @@ var init_es = __esm({
       "No folders inside.": "No hay carpetas dentro.",
       "Some folders are not shown.": "Algunas carpetas no se muestran.",
       "Waiting for sign-in…": "Esperando inicio de sesión…",
+      "Connect {name}": "Conectar {name}",
+      "{name} is connected": "{name} está conectado",
       "This service needs an app client ID": "Este servicio necesita un Client ID de aplicación",
       "Remote MCP unavailable": "MCP remoto no disponible",
       "{name} remote MCP only allows approved clients.": "El servidor MCP remoto de {name} solo permite clientes aprobados.",
@@ -16912,7 +16957,7 @@ var init_es = __esm({
       "Click a group row to change its members, admin, or shared folder.": "Haz clic en un grupo para cambiar miembros, administrador o carpeta compartida.",
       'Click "+ New task" to pick a Bot, schedule, and prompt.': 'Pulsa "+ Nueva tarea" para elegir Bot, horario e instrucción.',
       'Click "+ Custom" to add your own MCP server.': 'Pulsa "+ Personalizado" para añadir tu propio servidor MCP.',
-      'Click "Connect" on any card to sign in or paste credentials.': 'Pulsa "Conectar" en cualquier tarjeta para iniciar sesión o pegar credenciales.',
+      "Click + on any app to sign in or paste credentials.": "Pulsa + en cualquier aplicación para iniciar sesión o pegar credenciales.",
       'Click "New token", then choose the allowed targets and scopes before creating it.': 'Pulsa "Nuevo token" y elige los destinos y permisos antes de crearlo.',
       "Click a platform below and follow its steps to bind a Bot.": "Haz clic en una plataforma abajo y sigue los pasos para vincular un Bot.",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': 'Pulsa "Activar y vincular" para mostrar un código QR único y escanéalo con tu teléfono.',
@@ -17798,6 +17843,7 @@ var init_es = __esm({
       "Proposal": "Propuesta",
       "Alert": "Aviso",
       "Asks for the secret {name}": "Pide el secreto {name}",
+      "Asks to update the secret {name}": "Pide actualizar el secreto {name}",
       "Asks to connect {name}": "Pide conectar {name}",
       "Wants to send “{subject}” to {to}": "Quiere enviar «{subject}» a {to}",
       "Wants to send “{subject}”": "Quiere enviar «{subject}»",
@@ -18236,6 +18282,12 @@ var init_es = __esm({
       "Search plugins": "Buscar plugins"
     };
     HOST_ERRORS_ES = [
+      [/^Could not connect$/, "No se pudo conectar"],
+      [/^Could not reach (.+)\. Check your network and try again\.$/, "No se pudo conectar con $1. Revisa la red e inténtalo de nuevo."],
+      [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 no aceptó la conexión. Revisa la clave e inténtalo de nuevo."],
+      [/^(.+) is getting too many requests\. Try again in a moment\.$/, "$1 recibe demasiadas solicitudes. Inténtalo de nuevo en un momento."],
+      [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, "$1 no aceptó la conexión. Comprueba que tu cuenta o clave tenga acceso."],
+      [/^No MCP server answered at this address\. Check it and try again\.$/, "Ningún servidor MCP respondió en esta dirección. Revísala e inténtalo de nuevo."],
       [/^No model is available yet\. Add one in Settings\.$/, "Aún no hay ningún modelo disponible. Añade uno en Ajustes."],
       [/^The request contains a secret$/, "La petición contiene un secreto y no se envió."],
       [/^The request contains a saved secret$/, "La petición contiene un secreto guardado y no se envió."],
@@ -20625,7 +20677,9 @@ var init_fr = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "Cette page n’utilise pas HTTPS : la clé transite sur le réseau sans chiffrement.",
       "Let {bot} use {name}?": "Autoriser {bot} à utiliser {name} ?",
       "{name} needs a key": "{name} a besoin d’une clé",
+      "Update existing secret": "Mettre à jour le secret existant",
       "Saved for {scope}": "Enregistré pour {scope}",
+      "Replaces saved key · {scope}": "Remplace la clé enregistrée · {scope}",
       "Value of {name}": "Valeur de {name}",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} ne voit jamais la valeur. Elle est transmise au shell de {bot} sous la forme ",
       " At least {count} characters.": " Au moins {count} caractères.",
@@ -20637,8 +20691,10 @@ var init_fr = __esm({
       "Allowing…": "Autorisation…",
       "Allow": "Autoriser",
       "{bot} asked for {name}": "{bot} a demandé {name}",
+      "{bot} asked to update {name}": "{bot} a demandé à mettre à jour {name}",
       "Allowed {bot} to use {name}": "{bot} a été autorisé à utiliser {name}",
       "Saved {name}": "{name} enregistré",
+      "Updated {name}": "{name} mis à jour",
       "Canceled": "Annulé",
       "Done": "Terminé",
       "{bot} is using {name}": "{bot} utilise {name}",
@@ -21304,6 +21360,8 @@ var init_fr = __esm({
       "No folders inside.": "Aucun sous-dossier.",
       "Some folders are not shown.": "Certains dossiers ne sont pas affichés.",
       "Waiting for sign-in…": "En attente de connexion…",
+      "Connect {name}": "Connecter {name}",
+      "{name} is connected": "{name} est connecté",
       "This service needs an app client ID": "Ce service nécessite un Client ID d’application",
       "Remote MCP unavailable": "MCP distant indisponible",
       "{name} remote MCP only allows approved clients.": "Le MCP distant de {name} n’autorise que les clients approuvés.",
@@ -21733,7 +21791,7 @@ var init_fr = __esm({
       "Click a group row to change its members, admin, or shared folder.": "Cliquez sur un groupe pour modifier ses membres, son admin ou son dossier partagé.",
       'Click "+ New task" to pick a Bot, schedule, and prompt.': "Cliquez sur « + Nouvelle tâche » pour définir le Bot, la fréquence et la consigne.",
       'Click "+ Custom" to add your own MCP server.': "Cliquez sur « + Personnalisé » pour ajouter votre propre serveur MCP.",
-      'Click "Connect" on any card to sign in or paste credentials.': "Cliquez sur « Connecter » sur une carte pour vous connecter ou coller vos identifiants.",
+      "Click + on any app to sign in or paste credentials.": "Cliquez sur + à côté d’une application pour vous connecter ou coller des identifiants.",
       'Click "New token", then choose the allowed targets and scopes before creating it.': "Cliquez sur « Nouveau jeton », puis choisissez les cibles et les portées autorisées avant de le créer.",
       "Click a platform below and follow its steps to bind a Bot.": "Cliquez sur une plateforme ci-dessous et suivez les étapes pour lier un Bot.",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': "Cliquez sur « Activer et associer » pour afficher un QR code unique à scanner sur téléphone.",
@@ -22619,6 +22677,7 @@ var init_fr = __esm({
       "Proposal": "Proposition",
       "Alert": "Alerte",
       "Asks for the secret {name}": "Demande le secret {name}",
+      "Asks to update the secret {name}": "Demande de mettre à jour le secret {name}",
       "Asks to connect {name}": "Demande à connecter {name}",
       "Wants to send “{subject}” to {to}": "Veut envoyer « {subject} » à {to}",
       "Wants to send “{subject}”": "Veut envoyer « {subject} »",
@@ -23057,6 +23116,12 @@ var init_fr = __esm({
       "Search plugins": "Rechercher des extensions"
     };
     HOST_ERRORS_FR = [
+      [/^Could not connect$/, "Connexion impossible"],
+      [/^Could not reach (.+)\. Check your network and try again\.$/, "Impossible de joindre $1. Vérifiez le réseau et réessayez."],
+      [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 n’a pas accepté la connexion. Vérifiez la clé et réessayez."],
+      [/^(.+) is getting too many requests\. Try again in a moment\.$/, "$1 reçoit trop de requêtes. Réessayez dans un instant."],
+      [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, "$1 n’a pas accepté la connexion. Vérifiez que votre compte ou votre clé y a accès."],
+      [/^No MCP server answered at this address\. Check it and try again\.$/, "Aucun serveur MCP n’a répondu à cette adresse. Vérifiez-la et réessayez."],
       [/^No model is available yet\. Add one in Settings\.$/, "Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages."],
       [/^The request contains a secret$/, "La demande contient un secret et n’a pas été envoyée."],
       [/^The request contains a saved secret$/, "La demande contient un secret enregistré et n’a pas été envoyée."],
@@ -25478,7 +25543,9 @@ var init_de = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "Diese Seite nutzt kein HTTPS: Der Schlüssel wird unverschlüsselt über das Netzwerk übertragen.",
       "Let {bot} use {name}?": "{bot} erlauben, {name} zu nutzen?",
       "{name} needs a key": "{name} benötigt einen Schlüssel",
+      "Update existing secret": "Vorhandenes Geheimnis aktualisieren",
       "Saved for {scope}": "Gespeichert für {scope}",
+      "Replaces saved key · {scope}": "Ersetzt gespeicherten Schlüssel · {scope}",
       "Value of {name}": "Wert von {name}",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} sieht den Wert nie im Klartext. Er wird in der Shell von {bot} bereitgestellt als ",
       " At least {count} characters.": " Mindestens {count} Zeichen.",
@@ -25490,8 +25557,10 @@ var init_de = __esm({
       "Allowing…": "Wird erlaubt…",
       Allow: "Erlauben",
       "{bot} asked for {name}": "{bot} hat {name} angefordert",
+      "{bot} asked to update {name}": "{bot} hat um Aktualisierung von {name} gebeten",
       "Allowed {bot} to use {name}": "{bot} darf {name} verwenden",
       "Saved {name}": "{name} gespeichert",
+      "Updated {name}": "{name} aktualisiert",
       Canceled: "Abgebrochen",
       Done: "Fertig",
       "{bot} is using {name}": "{bot} verwendet {name}",
@@ -26166,6 +26235,8 @@ var init_de = __esm({
       "No folders inside.": "Keine Unterordner vorhanden.",
       "Some folders are not shown.": "Einige Ordner werden nicht angezeigt.",
       "Waiting for sign-in…": "Wartet auf Anmeldung…",
+      "Connect {name}": "{name} verbinden",
+      "{name} is connected": "{name} ist verbunden",
       "This service needs an app client ID": "Dieser Dienst benötigt eine App-Client-ID",
       "Remote MCP unavailable": "Remote-MCP nicht verfügbar",
       "{name} remote MCP only allows approved clients.": "Der Remote-MCP-Server von {name} lässt nur freigegebene Clients zu.",
@@ -26597,7 +26668,7 @@ var init_de = __esm({
       "Click a group row to change its members, admin, or shared folder.": "Klicke auf eine Gruppe, um Mitglieder, Admin oder gemeinsamen Ordner zu ändern.",
       'Click "+ New task" to pick a Bot, schedule, and prompt.': "Klicke auf „+ Neue Aufgabe“, um Bot, Zeitplan und Auftrag festzulegen.",
       'Click "+ Custom" to add your own MCP server.': "Klicke auf „+ Benutzerdefiniert“, um deinen eigenen MCP-Server hinzuzufügen.",
-      'Click "Connect" on any card to sign in or paste credentials.': "Klicke auf „Verbinden“ einer Karte, um dich anzumelden oder Zugangsdaten einzugeben.",
+      "Click + on any app to sign in or paste credentials.": "Klicke bei einer App auf +, um dich anzumelden oder Zugangsdaten einzugeben.",
       'Click "New token", then choose the allowed targets and scopes before creating it.': "Klicke auf „Neues Token“ und wähle vor dem Erstellen die erlaubten Ziele und Berechtigungen.",
       "Click a platform below and follow its steps to bind a Bot.": "Wähle unten eine Plattform und folge den Schritten, um einen Bot zu verbinden.",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': "Klicke auf „Aktivieren und koppeln“ für einen einmaligen QR-Code und scanne ihn am Handy.",
@@ -27483,6 +27554,7 @@ var init_de = __esm({
       "Proposal": "Vorschlag",
       "Alert": "Hinweis",
       "Asks for the secret {name}": "Fragt nach dem Geheimnis {name}",
+      "Asks to update the secret {name}": "Bittet um Aktualisierung des Geheimnisses {name}",
       "Asks to connect {name}": "Möchte {name} verbinden",
       "Wants to send “{subject}” to {to}": "Möchte „{subject}“ an {to} senden",
       "Wants to send “{subject}”": "Möchte „{subject}“ senden",
@@ -27921,6 +27993,12 @@ var init_de = __esm({
       "Search plugins": "Plugins durchsuchen"
     };
     HOST_ERRORS_DE = [
+      [/^Could not connect$/, "Verbindung fehlgeschlagen"],
+      [/^Could not reach (.+)\. Check your network and try again\.$/, "$1 ist nicht erreichbar. Prüfe dein Netzwerk und versuche es erneut."],
+      [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 hat die Verbindung nicht akzeptiert. Prüfe den Schlüssel und versuche es erneut."],
+      [/^(.+) is getting too many requests\. Try again in a moment\.$/, "$1 erhält zu viele Anfragen. Versuche es gleich noch einmal."],
+      [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, "$1 hat die Verbindung nicht akzeptiert. Prüfe, ob dein Konto oder Schlüssel Zugriff hat."],
+      [/^No MCP server answered at this address\. Check it and try again\.$/, "Unter dieser Adresse hat kein MCP-Server geantwortet. Prüfe sie und versuche es erneut."],
       [/^No model is available yet\. Add one in Settings\.$/, "Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu."],
       [/^The request contains a secret$/, "Die Anfrage enthält ein Geheimnis und wurde nicht gesendet."],
       [/^The request contains a saved secret$/, "Die Anfrage enthält ein gespeichertes Geheimnis und wurde nicht gesendet."],
@@ -29071,6 +29149,1928 @@ var init_i18n = __esm({
   }
 });
 
+// src/shared/failure-reason.js
+function isAuthLikeFailure(code, status) {
+  if (code === "AUTH" || code === "HTTP_401" || code === "HTTP_403") return true;
+  if (code === "CONTENT_POLICY" || code === "CONTENT_REFUSED") return false;
+  const numeric2 = Number(status);
+  return numeric2 === 401 || numeric2 === 403;
+}
+function shouldShowProviderReason(code, status, message) {
+  if (isAuthLikeFailure(code, status)) return false;
+  if (typeof code !== "string" || code === "") return true;
+  if (DETAIL_BEARING_CODES.has(code) || /^HTTP_\d{3}$/.test(code)) return true;
+  if (code === "LOCAL_AGENT_MISSING") return typeof message === "string" && LOCAL_AGENT_PROFILE_REMOVED.test(message.trim());
+  return !Object.hasOwn(FAILURE_SHORT_LABELS, code);
+}
+function jsonEmbeddedReason(text) {
+  const jsonStart = text.search(/[{[]/);
+  if (jsonStart < 0 || jsonStart > 0 && !/[:\s]$/.test(text.slice(0, jsonStart))) return "";
+  const candidate = text.slice(jsonStart);
+  try {
+    const picked = pickJsonReason(JSON.parse(candidate));
+    if (picked !== "") return picked;
+    return "";
+  } catch {
+    const match = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(candidate);
+    if (match !== null) return decodeJsonString(match[1]);
+    const cut = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\(?:u[0-9a-fA-F]{4}|[^u]))*)(?:\\(?:u[0-9a-fA-F]{0,3})?)?$/.exec(candidate);
+    if (cut === null) return "";
+    const partial = decodeJsonString(cut[1]).trim();
+    return partial === "" ? "" : `${partial}…`;
+  }
+}
+function htmlEmbeddedReason(text) {
+  const start = text.search(/<(?:!doctype|html|head|body)\b/i);
+  if (start < 0 || start > 0 && !/[:\s]$/.test(text.slice(0, start))) return "";
+  const page = text.slice(start);
+  const title = /<title[^>]*>([^<]+)<\/title>/i.exec(page)?.[1]?.trim();
+  return title || stripHtmlTags(page);
+}
+function extractEmbeddedReason(rawText, { code } = {}) {
+  let text = rawText.trim();
+  if (text === "") return "";
+  const exactCode = typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : void 0;
+  for (let guard = 0; guard < 6 && text !== ""; guard += 1) {
+    if (exactCode !== void 0) {
+      const own = new RegExp(`^${escapeRegExp(exactCode)}(?:\\s+\\d{3})?\\s*:\\s*`).exec(text);
+      if (own !== null) {
+        text = text.slice(own[0].length).trim();
+        continue;
+      }
+    }
+    const direct = structuredReason(text);
+    if (direct !== "") {
+      text = direct;
+      continue;
+    }
+    const status = STATUS_PREFIX.exec(text);
+    if (status !== null) {
+      const rest = text.slice(status[0].length);
+      if (structuredReason(rest) !== "" || CLASS_PREFIX.test(rest) || FOREIGN_PREFIX.test(rest) || /^\s*</.test(rest)) {
+        text = rest.trim();
+        continue;
+      }
+    }
+    const klass = CLASS_PREFIX.exec(text);
+    if (klass !== null) {
+      text = text.slice(klass[0].length).trim();
+      continue;
+    }
+    const foreign = FOREIGN_PREFIX.exec(text);
+    if (foreign !== null) {
+      const rest = text.slice(foreign[0].length).trim();
+      if (foreign[2] !== void 0 || structuredReason(rest) !== "") {
+        text = rest;
+        continue;
+      }
+    }
+    break;
+  }
+  return stripRequestId(text.replace(/\s+/g, " ")).trim();
+}
+function extractLocalAgentDetail(message) {
+  const stripped = message.trim();
+  for (const pattern of LOCAL_AGENT_DETAIL_WRAPPERS) {
+    const match = pattern.exec(stripped);
+    if (match === null) continue;
+    const [, prefix, inner] = match;
+    let cleanedInner = dropHostGuidance(extractEmbeddedReason(inner) || inner.trim().replace(/\s+/g, " "));
+    if (HTML_TAG.test(cleanedInner)) cleanedInner = stripHtmlTags(cleanedInner);
+    if (cleanedInner === "" || RAW_JSON_PAYLOAD.test(cleanedInner)) return prefix.replace(/:\s*$/, "").trim();
+    return `${prefix}${cleanedInner}`.replace(/\s+/g, " ").trim();
+  }
+  return null;
+}
+function extractFailureReason(raw, { code, max = PROVIDER_REASON_MAX } = {}) {
+  if (typeof raw !== "string") return "";
+  const text = raw.trim();
+  if (text === "") return "";
+  let extracted;
+  if (LOCAL_AGENT_HOST_REASON_CODES.has(code)) {
+    const withoutCode = typeof code === "string" ? text.replace(new RegExp(`^${escapeRegExp(code)}(?:\\s+\\d{3})?\\s*:\\s*`), "").trim() : text;
+    extracted = extractLocalAgentDetail(withoutCode) ?? extractEmbeddedReason(withoutCode, { code });
+  } else {
+    extracted = extractEmbeddedReason(text, { code });
+  }
+  if (extracted === "" || RAW_JSON_PAYLOAD.test(extracted) || GENERIC_NOISE_MESSAGE.test(extracted) || /^\d{3}\s+status\s+code\b(?:\s*\(no body\))?$/i.test(extracted)) return "";
+  return max !== false && extracted.length > max ? `${extracted.slice(0, max - 1).trimEnd()}…` : extracted;
+}
+var LOCAL_AGENT_FAILURE_CODES, LOCAL_AGENT_HOST_REASON_CODES, LOCAL_AGENT_DETAIL_WRAPPERS, LOCAL_AGENT_PROFILE_REMOVED, FAILURE_SHORT_LABELS, DETAIL_BEARING_CODES, PROVIDER_REASON_MAX, CLASS_PREFIX, STATUS_PREFIX, FOREIGN_PREFIX, escapeRegExp, pickJsonReason, decodeJsonString, stripHtmlTags, HTML_TAG, structuredReason, stripRequestId, HOST_GUIDANCE_TAILS, dropHostGuidance, RAW_JSON_PAYLOAD, GENERIC_NOISE_MESSAGE;
+var init_failure_reason = __esm({
+  "src/shared/failure-reason.js"() {
+    LOCAL_AGENT_FAILURE_CODES = /* @__PURE__ */ new Set([
+      "LOCAL_AGENT_MISSING",
+      "LOCAL_AGENT_SIGNIN",
+      "LOCAL_AGENT_QUOTA",
+      "LOCAL_AGENT_BUSY",
+      "LOCAL_AGENT_EXIT",
+      "LOCAL_AGENT_ERROR",
+      "LOCAL_AGENT_MODEL",
+      "LOCAL_AGENT_MODE",
+      "LOCAL_AGENT_SESSION_LOST"
+    ]);
+    LOCAL_AGENT_HOST_REASON_CODES = /* @__PURE__ */ new Set([
+      "LOCAL_AGENT_MISSING",
+      "LOCAL_AGENT_EXIT",
+      "LOCAL_AGENT_MODEL",
+      "LOCAL_AGENT_MODE",
+      "LOCAL_AGENT_SESSION_LOST"
+    ]);
+    LOCAL_AGENT_DETAIL_WRAPPERS = [
+      /^(.+? did not switch to the model .+?:\s+)([\s\S]+?)(\.\s*Pick another model in the Bot's settings\.?)?$/,
+      /^(.+? could not start:\s+)([\s\S]+)()$/,
+      /^(.+? stopped reading input:\s+)([\s\S]+)()$/,
+      /^(.+? exited with code [^:]+:\s+)([\s\S]+)()$/,
+      /^(.+? exited on [^:]+:\s+)([\s\S]+)()$/,
+      /^(.+? exited \([^)]+\):\s+)([\s\S]+)()$/,
+      /^(.+? exited:\s+)([\s\S]+)()$/
+    ];
+    LOCAL_AGENT_PROFILE_REMOVED = /\bstopped: the local agent profile was removed\.?\s*$/;
+    FAILURE_SHORT_LABELS = {
+      MISSING_CREDENTIAL: "The model has no API key",
+      INVALID_CREDENTIAL: "The API key is not in the right format",
+      AUTH: "The API key was rejected",
+      CONTENT_POLICY: "The model service blocked the content",
+      CONTENT_REFUSED: "The model service refused the content",
+      INPUT_CONTENT_BLOCKED: "The model service blocked this input",
+      QUOTA: "The account is out of quota",
+      ACCOUNT_QUOTA: "The account is out of quota",
+      ACCOUNT_SIGN_IN_REQUIRED: "The DeepSeek account needs a sign-in",
+      ACCOUNT_SIGNED_OUT: "The DeepSeek account is signed out",
+      ACCOUNT_TOKEN_INVALID: "The DeepSeek account sign-in has expired",
+      RATE_LIMIT: "Too many requests to the model",
+      CONTEXT_WINDOW_EXCEEDED: "The conversation is too long for the model",
+      IMAGE_REQUEST_TOO_LARGE: "An image in the request is too large for the model service",
+      REQUEST_TOO_LARGE: "The request is too large for the model service",
+      TOOL_HISTORY_INVALID: "The conversation history has an incomplete tool call",
+      LOCAL_AGENT_SESSION_LOST: "The local agent session could not be resumed",
+      LOCAL_AGENT_MISSING: "The local agent is not available",
+      LOCAL_AGENT_SIGNIN: "The local agent needs a sign-in",
+      LOCAL_AGENT_QUOTA: "The local agent is out of quota",
+      LOCAL_AGENT_BUSY: "The local agent is busy right now",
+      LOCAL_AGENT_EXIT: "The local agent closed unexpectedly",
+      LOCAL_AGENT_ERROR: "The local agent failed",
+      LOCAL_AGENT_MODEL: "The local agent could not switch to that model",
+      LOCAL_AGENT_MODE: "The local agent could not switch permission mode",
+      INVALID_REQUEST: "The model service refused the request",
+      BAD_REQUEST: "The model service refused the request",
+      SERVER: "The model service failed",
+      NO_ADAPTER: "The model service this Bot is set to no longer exists",
+      UNKNOWN_MODEL: "This model is unavailable or not found",
+      MODEL_UNSUPPORTED: "This model is not supported by the provider",
+      UNSUPPORTED_CONTENT: "This model does not support part of the message",
+      UNSUPPORTED_OPTION: "This model does not support one of the request settings",
+      UNSUPPORTED_REASONING_EFFORT: "This model does not support the chosen thinking level",
+      EMPTY_RESPONSE: "The model returned an empty reply",
+      STREAM_CLOSED: "The connection closed before the model finished",
+      INVALID_TOOL_ARGUMENTS: "The model returned an unreadable reply",
+      MALFORMED_RESPONSE: "The model returned an unreadable reply",
+      INVALID_REPLAY_STATE: "The conversation history could not be replayed",
+      INVALID_CONFIG: "The model configuration is invalid",
+      CLIENT_UPGRADE_REQUIRED: "DS Bot needs to be updated to use this model service",
+      TIMEOUT: "The model took too long to answer",
+      TRANSPORT: "Could not reach the model service",
+      INTERRUPTED: "DeepSeek Harness stopped before this turn finished",
+      MODEL_SWITCH_COMPACTION_FAILED: "The conversation could not be compacted for the model switch",
+      TURN_PAUSED_LOOP: "Paused to prevent a repeating loop",
+      TURN_PAUSED_SWITCH_LIMIT: "Paused after repeated automatic part switches",
+      COORDINATION: "The team coordination service hit an error",
+      SESSION: "Its group conversation could not open",
+      SESSION_RESET: "Its group conversation could not open, so it starts a new one next time"
+    };
+    DETAIL_BEARING_CODES = /* @__PURE__ */ new Set([
+      "INVALID_REQUEST",
+      "BAD_REQUEST",
+      "PI_AI_ERROR",
+      "UNKNOWN",
+      "SERVER",
+      "UNSUPPORTED_CONTENT",
+      "UNSUPPORTED_OPTION",
+      "UNSUPPORTED_REASONING_EFFORT",
+      "INVALID_CONFIG",
+      "INVALID_REPLAY_STATE",
+      "LOCAL_AGENT_ERROR",
+      "LOCAL_AGENT_EXIT",
+      "LOCAL_AGENT_MODEL",
+      "LOCAL_AGENT_MODE",
+      "LOCAL_AGENT_SESSION_LOST",
+      "COORDINATION",
+      "SESSION",
+      "SESSION_RESET"
+    ]);
+    PROVIDER_REASON_MAX = 180;
+    CLASS_PREFIX = /^(?:BadRequestError|AuthenticationError|PermissionDeniedError|NotFoundError|ConflictError|UnprocessableEntityError|RateLimitError|InternalServerError|APIConnectionError|APIError|LlmError|Error)\s*:\s*/i;
+    STATUS_PREFIX = /^(?:(?:HTTP\s*)?\d{3})(?::\s*|\s+)/i;
+    FOREIGN_PREFIX = /^([A-Z][A-Z0-9_]{2,})(?:\s+(\d{3}))?\s*:\s*/;
+    escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    pickJsonReason = (value, depth = 0) => {
+      if (depth > 4 || value === null || value === void 0) return "";
+      if (typeof value === "string") return value.trim();
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const picked = pickJsonReason(item, depth + 1);
+          if (picked !== "") return picked;
+        }
+        return "";
+      }
+      if (typeof value !== "object") return "";
+      if (value.error !== void 0) {
+        const nested = pickJsonReason(value.error, depth + 1);
+        if (nested !== "") return nested;
+      }
+      if (Array.isArray(value.errors)) {
+        const nested = pickJsonReason(value.errors, depth + 1);
+        if (nested !== "") return nested;
+      }
+      for (const key of ["message", "msg", "detail", "error_description", "reason"]) {
+        if (typeof value[key] === "string" && value[key].trim() !== "") return value[key].trim();
+      }
+      const code = typeof value.code === "string" ? value.code.trim() : "";
+      const type = typeof value.type === "string" ? value.type.trim() : "";
+      if (code !== "" && !/^invalid_request_error$/i.test(code)) return code;
+      if (type !== "" && !/^(?:error|invalid_request_error)$/i.test(type)) return type;
+      return "";
+    };
+    decodeJsonString = (body) => {
+      try {
+        return JSON.parse(`"${body}"`);
+      } catch {
+        return body;
+      }
+    };
+    stripHtmlTags = (text) => text.replace(/<[^>]*>/g, " ").replace(/<[^>]*$/, " ").replace(/\s+/g, " ").trim();
+    HTML_TAG = /<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/i;
+    structuredReason = (text) => jsonEmbeddedReason(text) || htmlEmbeddedReason(text);
+    stripRequestId = (text) => text.replace(/\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i, "");
+    HOST_GUIDANCE_TAILS = [
+      /(?:^|\s+)Pick another model in the Bot's settings\.?\s*$/i,
+      /(?:^|\s+)Pick a permission preset for this Session\.?\s*$/i
+    ];
+    dropHostGuidance = (text) => {
+      for (const tail of HOST_GUIDANCE_TAILS) {
+        if (tail.test(text)) return text.replace(tail, "").trim();
+      }
+      return text;
+    };
+    RAW_JSON_PAYLOAD = /^(?:(?:HTTP\s*)?\d{3}(?::\s*|\s+))?(?:\{|\[(?:\s*\{|\s*"|\s*\]))/i;
+    GENERIC_NOISE_MESSAGE = /^(?:(?:http\s*)?\d{3}(?:\s*[:\-–]\s*|\s+)?)?(?:bad request|invalid request|payload too large|request entity too large|content too large|internal server error|bad gateway|service unavailable|gateway timeout|forbidden|unauthorized|not found|too many requests|status code(?:\s*\(no body\))?|request failed|the model call failed|unknown error|error)\.?$/i;
+  }
+});
+
+// src/client/diagnostics.js
+function noteClientError(where, error) {
+  if (error !== null && typeof error === "object") {
+    if (noted.has(error)) return;
+    noted.add(error);
+  }
+  const message = String(error?.message ?? error ?? "error").slice(0, 300);
+  const code = typeof error?.code === "string" ? error.code : void 0;
+  const text = `${where}: ${message}`;
+  const now3 = Date.now();
+  const last = entries.at(-1);
+  if (last && last.text === text && now3 - last.time < REPEAT_MS) {
+    last.time = now3;
+    last.count = (last.count ?? 1) + 1;
+    return;
+  }
+  entries.push({ time: now3, level: "error", text, ...code ? { code } : {} });
+  if (entries.length > MAX) entries.splice(0, entries.length - MAX);
+}
+function clientFacts() {
+  return {
+    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
+    language: language(),
+    userAgent: navigator.userAgent
+  };
+}
+function extractProviderReason(raw, code, status) {
+  if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
+  const extracted = extractFailureReason(raw, { code, max: false });
+  if (extracted === "") return "";
+  const text = HOST_REASON_CODES.has(code) ? localAgentHostText(extracted) : extracted;
+  return text.length > PROVIDER_REASON_MAX ? `${text.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : text;
+}
+function failureLabel(code, message, status) {
+  if (isAuthLikeFailure(code, status)) return knownFailure("AUTH");
+  return knownFailure(code) ?? (message || code || t("Unknown error"));
+}
+function failureLabelWithStatus(code, status, message) {
+  const authLike = isAuthLikeFailure(code, status);
+  const base = authLike ? knownFailure("AUTH") : knownFailure(code) ?? (extractProviderReason(message, code, status) || message || code || t("Unknown error"));
+  if (status === void 0 || status === null || status === "") return base;
+  const codeText = String(status);
+  return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`;
+}
+function issueUrl(base, { what = "", diagnostics }) {
+  const text = what.trim().slice(0, WHAT_MAX);
+  const title = text.split("\n")[0].slice(0, 80);
+  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
+  const full2 = build(diagnostics);
+  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
+  const facts2 = build(`${diagnostics.split("\n\n")[0]}
+
+${REST_NOTE}`);
+  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
+}
+var MAX, REPEAT_MS, entries, noted, markNoted, quietly, clearClientErrors, clientErrors, HOST_REASON_CODES, knownFailure, URL_LIMIT, WHAT_MAX, PASTE_NOTE, REST_NOTE;
+var init_diagnostics = __esm({
+  "src/client/diagnostics.js"() {
+    init_i18n();
+    init_failure_reason();
+    MAX = 30;
+    REPEAT_MS = 5 * 60 * 1e3;
+    entries = [];
+    noted = /* @__PURE__ */ new WeakSet();
+    markNoted = (error) => {
+      if (error !== null && typeof error === "object") noted.add(error);
+      return error;
+    };
+    quietly = (where) => (error) => noteClientError(where, error);
+    clearClientErrors = () => {
+      entries.length = 0;
+    };
+    clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
+    HOST_REASON_CODES = LOCAL_AGENT_HOST_REASON_CODES;
+    knownFailure = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
+    URL_LIMIT = 7e3;
+    WHAT_MAX = 2e3;
+    PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
+    REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
+  }
+});
+
+// src/shared/learning-answer.js
+function proposalPlacement(proposal, turns2) {
+  const settled = proposal?.outcome !== void 0;
+  if (!Number.isFinite(proposal?.at) || typeof turns2?.values !== "function") return { kind: settled ? "none" : "dock" };
+  const lastBy = (time) => {
+    let found;
+    for (const location2 of turns2.values()) {
+      const end = location2?.end?.time;
+      if (location2?.status !== "closed" || !Number.isFinite(end) || end > time) continue;
+      if (found === void 0 || end > found.end.time || end === found.end.time && location2.turn > found.turn) found = location2;
+    }
+    return found;
+  };
+  const turn = (lastBy(proposal.at) ?? lastBy(settled ? proposal.settledAt ?? proposal.at : Infinity))?.turn;
+  if (turn === void 0) return { kind: settled ? "none" : "dock" };
+  return { kind: "turn", turn };
+}
+function failedLearningProposalsForBot(botId) {
+  if (!botId || failedAnswers.size === 0) return [];
+  const out = [];
+  for (const entry of failedAnswers.values()) {
+    if (entry?.proposal && entry.proposal.botId === botId) out.push(entry.proposal);
+  }
+  return out;
+}
+function mergeLearningProposals(proposals = [], settled = [], failedProposals = []) {
+  const pendingIds = /* @__PURE__ */ new Set();
+  for (const entry of proposals) if (entry?.id) pendingIds.add(entry.id);
+  const visible = [];
+  const seenIds = /* @__PURE__ */ new Set();
+  for (const entry of settled) {
+    if (!entry || entry.id && pendingIds.has(entry.id)) continue;
+    visible.push(entry);
+    if (entry.id) seenIds.add(entry.id);
+  }
+  for (const entry of proposals) {
+    if (!entry) continue;
+    visible.push(entry);
+    if (entry.id) seenIds.add(entry.id);
+  }
+  for (const entry of failedProposals) {
+    if (!entry || entry.id && seenIds.has(entry.id)) continue;
+    visible.push(entry);
+    if (entry.id) seenIds.add(entry.id);
+  }
+  return visible;
+}
+var answerKeepsCard, failedAnswers, failedAnswerListeners, failedAnswersRev, failedAnswersVersion, notifyFailedAnswers, subscribeFailedAnswers;
+var init_learning_answer = __esm({
+  "src/shared/learning-answer.js"() {
+    answerKeepsCard = (failure) => failure?.code !== "bot/stale";
+    failedAnswers = /* @__PURE__ */ new Map();
+    failedAnswerListeners = /* @__PURE__ */ new Set();
+    failedAnswersRev = 0;
+    failedAnswersVersion = () => failedAnswersRev;
+    notifyFailedAnswers = () => {
+      failedAnswersRev += 1;
+      for (const listener of failedAnswerListeners) listener();
+    };
+    subscribeFailedAnswers = (listener) => {
+      if (typeof listener !== "function") return () => {
+      };
+      failedAnswerListeners.add(listener);
+      return () => {
+        failedAnswerListeners.delete(listener);
+      };
+    };
+  }
+});
+
+// src/client/btw-model.js
+function seqNum(value) {
+  const seq = value !== null && typeof value === "object" ? value.seq : value;
+  if (typeof seq === "bigint") return Number(seq);
+  return typeof seq === "number" && Number.isFinite(seq) ? seq : void 0;
+}
+function turnClosed(turn) {
+  return seqNum(turn?.end) !== void 0;
+}
+function anchorOf(card) {
+  if (card == null || card.anchorSeq == null) return void 0;
+  return seqNum(card.anchorSeq);
+}
+function turnContaining(seq, turns2) {
+  let closed;
+  let closedStart = -Infinity;
+  let open;
+  let openStart = -Infinity;
+  for (const turn of turns2.values()) {
+    const start = seqNum(turn?.start);
+    if (start === void 0 || seq < start) continue;
+    const end = seqNum(turn?.end);
+    if (end !== void 0) {
+      if (seq > end || start < closedStart) continue;
+      closed = turn;
+      closedStart = start;
+      continue;
+    }
+    if (start < openStart) continue;
+    open = turn;
+    openStart = start;
+  }
+  return closed ?? open;
+}
+function turnStartedBy(seq, turns2) {
+  let best;
+  let bestStart = -Infinity;
+  for (const turn of turns2.values()) {
+    const start = seqNum(turn?.start);
+    if (start === void 0 || start > seq || start < bestStart) continue;
+    best = turn;
+    bestStart = start;
+  }
+  return best;
+}
+function owningTurn(card, turns2) {
+  if (!turns2 || typeof turns2.values !== "function") return void 0;
+  const anchor = anchorOf(card);
+  if (anchor !== void 0) return turnContaining(anchor, turns2);
+  const at3 = seqNum(card?.atSeq);
+  if (at3 === void 0) return void 0;
+  return turnStartedBy(at3, turns2);
+}
+function sameTurn(owner, turn) {
+  if (!owner || !turn) return false;
+  if (typeof owner.turn === "number" && typeof turn.turn === "number") return owner.turn === turn.turn;
+  return owner === turn;
+}
+function dockCards(cards, facts2) {
+  const turns2 = facts2?.turns;
+  return (Array.isArray(cards) ? cards : []).filter((card) => {
+    const owner = owningTurn(card, turns2);
+    return owner === void 0 || !turnClosed(owner);
+  });
+}
+function tailCards(cards, turn, turns2) {
+  if (!turn || !turnClosed(turn) || !turns2) return [];
+  return (Array.isArray(cards) ? cards : []).filter((card) => sameTurn(owningTurn(card, turns2), turn));
+}
+function sessionCards(roster, sessionId) {
+  if (!roster?.ready || roster.roomsById?.[sessionId]) return [];
+  const bot = roster.byId?.[sessionId];
+  if (!bot) return [];
+  const cards = roster.btwCards?.[bot.id];
+  return (Array.isArray(cards) ? cards : []).filter((card) => card?.partId === sessionId);
+}
+function partChain(bot) {
+  return [...bot?.parts ?? [], bot?.sessionId].filter((id) => typeof id === "string" && id !== "");
+}
+function partIndexOf(bot, sessionId, cursor) {
+  if (Number.isInteger(cursor?.part)) return cursor.part;
+  return partChain(bot).indexOf(sessionId) - 1;
+}
+function rowTurn(item) {
+  return typeof item?.turn === "number" && Number.isInteger(item.turn) ? item.turn : void 0;
+}
+function rowSeq(item) {
+  return seqNum(item?.seq ?? item?.atSeq);
+}
+function segmentsOf(items) {
+  const segments = [];
+  let current2 = null;
+  const close = () => {
+    if (current2) segments.push(current2);
+    current2 = null;
+  };
+  for (const item of items) {
+    if (item?.kind === "divider") {
+      close();
+      segments.push({ kind: "divider", items: [item] });
+      continue;
+    }
+    const turn = rowTurn(item);
+    if (!current2 || current2.turn !== turn) {
+      close();
+      current2 = { kind: "rows", items: [], turn, startSeq: void 0 };
+    }
+    current2.items.push(item);
+    const seq = rowSeq(item);
+    if (seq !== void 0 && (current2.startSeq === void 0 || seq < current2.startSeq)) current2.startSeq = seq;
+  }
+  close();
+  return segments;
+}
+function segmentAt(seq, content) {
+  let best;
+  let bestSeq = Infinity;
+  for (const segment of content) {
+    for (const item of segment.items) {
+      const row = rowSeq(item);
+      if (row === void 0 || row < seq || row >= bestSeq) continue;
+      best = segment;
+      bestSeq = row;
+    }
+  }
+  return best;
+}
+function segmentStartedBy(seq, content) {
+  let best;
+  let bestStart = -Infinity;
+  for (const segment of content) {
+    const start = segment.startSeq;
+    if (start === void 0 || start > seq || start < bestStart) continue;
+    best = segment;
+    bestStart = start;
+  }
+  return best;
+}
+function cardTurn(card) {
+  if (card == null || typeof card !== "object") return void 0;
+  const value = "turn" in card ? card.turn : card.atTurn;
+  return typeof value === "number" && Number.isInteger(value) ? value : void 0;
+}
+function segmentByTurn(turn, content) {
+  let match;
+  for (const segment of content) if (segment.turn === turn) match = segment;
+  return match;
+}
+function ownerSegment(card, content) {
+  const turn = cardTurn(card);
+  if (turn !== void 0) return segmentByTurn(turn, content);
+  const anchor = anchorOf(card);
+  if (anchor !== void 0) return segmentAt(anchor, content);
+  const at3 = seqNum(card?.atSeq);
+  if (at3 === void 0) return void 0;
+  return segmentStartedBy(at3, content);
+}
+function withBtwRows(items, cards) {
+  const list = Array.isArray(items) ? items : [];
+  const pending = (Array.isArray(cards) ? cards : []).filter((card) => card && card.id !== void 0 && card.id !== null);
+  if (pending.length === 0) return list;
+  const segments = segmentsOf(list);
+  const content = segments.filter((segment) => segment.kind === "rows");
+  let floor;
+  for (const segment of content) {
+    if (segment.startSeq === void 0) continue;
+    if (floor === void 0 || segment.startSeq < floor) floor = segment.startSeq;
+  }
+  const buckets = /* @__PURE__ */ new Map();
+  const aside = [];
+  for (const card of pending) {
+    const owner = ownerSegment(card, content);
+    if (owner) {
+      const bucket = buckets.get(owner) ?? [];
+      bucket.push(card);
+      buckets.set(owner, bucket);
+      continue;
+    }
+    if (cardTurn(card) !== void 0) {
+      aside.push(card);
+      continue;
+    }
+    const at3 = seqNum(card?.atSeq);
+    if (floor !== void 0 && at3 !== void 0 && at3 < floor) continue;
+    aside.push(card);
+  }
+  if (content.length === 0) return [...list, ...aside.map(btwRow)];
+  const out = [];
+  for (const segment of segments) {
+    out.push(...segment.items);
+    const bucket = buckets.get(segment);
+    if (bucket) for (const card of bucket) out.push(btwRow(card));
+  }
+  for (const card of aside) out.push(btwRow(card));
+  return out;
+}
+var btwRow;
+var init_btw_model = __esm({
+  "src/client/btw-model.js"() {
+    btwRow = (card) => ({ kind: "btw", card });
+  }
+});
+
+// src/shared/mentions.js
+function parseFenceLead(value, lineStart, fencePos) {
+  let i = lineStart;
+  let openQuotes = 0;
+  let afterLastQuote = lineStart;
+  let hasListMarker = false;
+  let sp = 0;
+  while (i < fencePos && value.charCodeAt(i) === 32 && sp < 3) {
+    i += 1;
+    sp += 1;
+  }
+  while (i < fencePos) {
+    const c = value.charCodeAt(i);
+    if (c === 62) {
+      openQuotes += 1;
+      i += 1;
+      if (i < fencePos && value.charCodeAt(i) === 32) i += 1;
+      afterLastQuote = i;
+      hasListMarker = false;
+    } else if (c === 45 || c === 42 || c === 43) {
+      i += 1;
+      if (i >= fencePos || value.charCodeAt(i) !== 32) return null;
+      while (i < fencePos && value.charCodeAt(i) === 32) i += 1;
+      hasListMarker = true;
+      continue;
+    } else if (c >= 48 && c <= 57) {
+      let d = 0;
+      while (i < fencePos && value.charCodeAt(i) >= 48 && value.charCodeAt(i) <= 57 && d < 9) {
+        i += 1;
+        d += 1;
+      }
+      if (i >= fencePos || value.charCodeAt(i) !== 46 && value.charCodeAt(i) !== 41) return null;
+      i += 1;
+      if (i >= fencePos || value.charCodeAt(i) !== 32) return null;
+      while (i < fencePos && value.charCodeAt(i) === 32) i += 1;
+      hasListMarker = true;
+      continue;
+    } else {
+      return null;
+    }
+    let leadSp = 0;
+    while (i < fencePos && value.charCodeAt(i) === 32 && leadSp < 3) {
+      i += 1;
+      leadSp += 1;
+    }
+  }
+  const maxCloseSpaces = hasListMarker ? fencePos - afterLastQuote + 3 : 3;
+  return { openQuotes, maxCloseSpaces };
+}
+function literalSpans(text) {
+  const value = String(text ?? "");
+  if (value === "") return [];
+  const hasLink = value.indexOf("](") !== -1 || value.indexOf("][") !== -1;
+  if (value.indexOf("`") === -1 && value.indexOf("~") === -1 && !hasLink) return [];
+  const spans = [];
+  const len2 = value.length;
+  const matchFenceLine = (lineStart, contentEnd) => {
+    let s = lineStart;
+    while (s < contentEnd) {
+      const c = value.charCodeAt(s);
+      if (c === 96 || c === 126) break;
+      s += 1;
+    }
+    if (s >= contentEnd) return null;
+    const fenceChar = value.charCodeAt(s);
+    if (s + 2 >= contentEnd || value.charCodeAt(s + 1) !== fenceChar || value.charCodeAt(s + 2) !== fenceChar) return null;
+    const leadInfo = parseFenceLead(value, lineStart, s);
+    if (leadInfo === null) return null;
+    let run2 = 3;
+    while (s + run2 < contentEnd && value.charCodeAt(s + run2) === fenceChar) run2 += 1;
+    if (fenceChar === 96) {
+      for (let j2 = s + run2; j2 < contentEnd; j2 += 1) {
+        if (value.charCodeAt(j2) === 96) return null;
+      }
+    }
+    const { openQuotes, maxCloseSpaces } = leadInfo;
+    let j = contentEnd;
+    while (j < len2 && value.charCodeAt(j) !== 10) j += 1;
+    let prevLineEnd = contentEnd;
+    let closeEnd = len2;
+    while (j < len2) {
+      if (value.charCodeAt(j) === 10) j += 1;
+      let cPos = j;
+      let matchedQuotes = 0;
+      while (matchedQuotes < openQuotes) {
+        let sp2 = 0;
+        while (cPos < len2 && value.charCodeAt(cPos) === 32 && sp2 < 3) {
+          cPos += 1;
+          sp2 += 1;
+        }
+        if (cPos < len2 && value.charCodeAt(cPos) === 62) {
+          cPos += 1;
+          if (cPos < len2 && value.charCodeAt(cPos) === 32) cPos += 1;
+          matchedQuotes += 1;
+        } else {
+          break;
+        }
+      }
+      if (matchedQuotes < openQuotes) {
+        closeEnd = prevLineEnd;
+        break;
+      }
+      let sp = 0;
+      while (cPos < len2 && value.charCodeAt(cPos) === 32 && sp < maxCloseSpaces) {
+        cPos += 1;
+        sp += 1;
+      }
+      let closeRun = 0;
+      while (cPos + closeRun < len2 && value.charCodeAt(cPos + closeRun) === fenceChar) closeRun += 1;
+      if (closeRun >= run2) {
+        let k = cPos + closeRun;
+        while (k < len2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9 || value.charCodeAt(k) === 13)) k += 1;
+        if (k === len2 || value.charCodeAt(k) === 10) {
+          closeEnd = k;
+          break;
+        }
+      }
+      while (j < len2 && value.charCodeAt(j) !== 10) j += 1;
+      prevLineEnd = j > 0 && value.charCodeAt(j - 1) === 13 ? j - 1 : j;
+    }
+    return { start: s, end: closeEnd };
+  };
+  const indexBacktickRuns = (lineStart, lineEnd2) => {
+    const runs = /* @__PURE__ */ new Map();
+    let j = lineStart;
+    while (j < lineEnd2) {
+      if (value.charCodeAt(j) === 96) {
+        const start = j;
+        while (j < lineEnd2 && value.charCodeAt(j) === 96) j += 1;
+        const runLen = j - start;
+        let entry = runs.get(runLen);
+        if (!entry) {
+          entry = { starts: [], cursor: 0 };
+          runs.set(runLen, entry);
+        }
+        entry.starts.push(start);
+      } else {
+        j += 1;
+      }
+    }
+    return runs;
+  };
+  const matchInlineCodeAt = (pos, lineEnd2, btRuns) => {
+    let run2 = 0;
+    while (pos + run2 < lineEnd2 && value.charCodeAt(pos + run2) === 96) run2 += 1;
+    const entry = btRuns.get(run2);
+    if (!entry) return -1;
+    const afterOpen = pos + run2;
+    while (entry.cursor < entry.starts.length && entry.starts[entry.cursor] < afterOpen) {
+      entry.cursor += 1;
+    }
+    if (entry.cursor < entry.starts.length) {
+      return entry.starts[entry.cursor] + run2;
+    }
+    return -1;
+  };
+  const matchLinkDestAfter = (pos, lineEnd2, lastCloseParen) => {
+    if (pos >= lineEnd2) return -1;
+    const next = value.charCodeAt(pos);
+    if (next === 40) {
+      if (lastCloseParen < pos) return -1;
+      let k = pos + 1;
+      while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+      if (k < lineEnd2 && value.charCodeAt(k) === 60) {
+        k += 1;
+        while (k < lineEnd2 && value.charCodeAt(k) !== 62) {
+          const c = value.charCodeAt(k);
+          if (c === 60) return -1;
+          if (c === 92 && k + 1 < lineEnd2) {
+            k += 2;
+            continue;
+          }
+          k += 1;
+        }
+        if (k >= lineEnd2 || value.charCodeAt(k) !== 62) return -1;
+        k += 1;
+        const hadSpace = k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9);
+        while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+        if (k >= lineEnd2) return -1;
+        const q2 = value.charCodeAt(k);
+        if (q2 === 41) return k + 1;
+        if (hadSpace && (q2 === 34 || q2 === 39)) {
+          k += 1;
+          while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
+            if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
+            else k += 1;
+          }
+          if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
+          k += 1;
+          while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+          return k < lineEnd2 && value.charCodeAt(k) === 41 ? k + 1 : -1;
+        }
+        return -1;
+      }
+      let pDepth = 1;
+      while (k < lineEnd2 && pDepth > 0) {
+        const c = value.charCodeAt(k);
+        if (c === 92 && k + 1 < lineEnd2) {
+          k += 2;
+          continue;
+        }
+        if (c === 32 || c === 9) {
+          while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+          if (k >= lineEnd2) return -1;
+          const q2 = value.charCodeAt(k);
+          if (q2 === 41 && pDepth === 1) return k + 1;
+          if (q2 === 34 || q2 === 39) {
+            k += 1;
+            while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
+              if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
+              else k += 1;
+            }
+            if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
+            k += 1;
+            while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+            return k < lineEnd2 && value.charCodeAt(k) === 41 && pDepth === 1 ? k + 1 : -1;
+          }
+          return -1;
+        }
+        if (c === 40) {
+          pDepth += 1;
+          if (pDepth > 33) return -1;
+        } else if (c === 41) {
+          pDepth -= 1;
+        }
+        k += 1;
+      }
+      return pDepth === 0 ? k : -1;
+    }
+    if (next === 91) {
+      let k = pos + 1;
+      while (k < lineEnd2) {
+        const c = value.charCodeAt(k);
+        if (c === 91) return -1;
+        if (c === 92 && k + 1 < lineEnd2) {
+          k += 2;
+          continue;
+        }
+        if (c === 93) return k + 1;
+        k += 1;
+      }
+      return -1;
+    }
+    return -1;
+  };
+  const pushSpan = (start, end) => {
+    while (spans.length > 0 && spans[spans.length - 1].start >= start) spans.pop();
+    spans.push({ start, end });
+  };
+  let i = 0;
+  while (i < len2) {
+    let lineEnd2 = value.indexOf("\n", i);
+    if (lineEnd2 === -1) lineEnd2 = len2;
+    const contentEnd = lineEnd2 > i && value.charCodeAt(lineEnd2 - 1) === 13 ? lineEnd2 - 1 : lineEnd2;
+    const fence = matchFenceLine(i, contentEnd);
+    if (fence !== null) {
+      pushSpan(fence.start, fence.end);
+      i = fence.end < len2 && value.charCodeAt(fence.end) === 10 ? fence.end + 1 : fence.end;
+      continue;
+    }
+    const bracketStack = [];
+    let btRuns = null;
+    let lastCloseParen = -2;
+    let p = i;
+    while (p < contentEnd) {
+      const c = value.charCodeAt(p);
+      if (c === 92 && p + 1 < contentEnd) {
+        p += 2;
+        continue;
+      }
+      if (c === 96) {
+        if (btRuns === null) btRuns = indexBacktickRuns(p, contentEnd);
+        const closeEnd = matchInlineCodeAt(p, contentEnd, btRuns);
+        if (closeEnd !== -1) {
+          pushSpan(p, closeEnd);
+          p = closeEnd;
+          continue;
+        }
+        while (p < contentEnd && value.charCodeAt(p) === 96) p += 1;
+        continue;
+      }
+      if (hasLink) {
+        if (c === 91) {
+          bracketStack.push(p);
+          p += 1;
+          continue;
+        }
+        if (c === 93 && bracketStack.length > 0) {
+          const open = bracketStack.pop();
+          if (lastCloseParen === -2 && p + 1 < contentEnd && value.charCodeAt(p + 1) === 40) {
+            let q2 = contentEnd - 1;
+            while (q2 >= i && value.charCodeAt(q2) !== 41) q2 -= 1;
+            lastCloseParen = q2 >= i ? q2 : -1;
+          }
+          const linkEnd = matchLinkDestAfter(p + 1, contentEnd, lastCloseParen);
+          if (linkEnd !== -1) {
+            pushSpan(open, linkEnd);
+            p = linkEnd;
+            continue;
+          }
+          p += 1;
+          continue;
+        }
+      }
+      p += 1;
+    }
+    i = lineEnd2 < len2 ? lineEnd2 + 1 : len2;
+  }
+  return spans;
+}
+function sortedBotEntries(bots) {
+  if (!Array.isArray(bots) || bots.length === 0) return [];
+  const cached = sortedBotsCache.get(bots);
+  if (cached !== void 0 && cached.sourceLen === bots.length) {
+    let valid = true;
+    const entries4 = cached.entries;
+    if (cached.validCount === bots.length) {
+      for (let i = 0; i < entries4.length; i += 1) {
+        const entry = entries4[i];
+        if (bots[entry.index] !== entry.bot || entry.bot?.name !== entry.name) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid) return entries4;
+    }
+  }
+  const entries3 = [];
+  for (let i = 0; i < bots.length; i += 1) {
+    const bot = bots[i];
+    const name = bot?.name;
+    if (!name) continue;
+    const lower = name.toLowerCase();
+    entries3.push({ bot, name, lower, len: name.length, first: lower.charCodeAt(0), index: i });
+  }
+  entries3.sort((a, b2) => b2.len - a.len);
+  sortedBotsCache.set(bots, { sourceLen: bots.length, validCount: entries3.length, entries: entries3 });
+  return entries3;
+}
+function nameProblem(name) {
+  const text = String(name ?? "").trim();
+  if (text === "") return "A Bot needs a name";
+  if (/[@`\r\n]/.test(text)) return "A Bot name cannot contain @, ` or a line break";
+  if (ALL_WORDS.includes(text.toLowerCase())) return `"${text}" calls everyone in a group, so it cannot be a Bot name`;
+  if (USER_NAMES.includes(text.toLowerCase())) return `"${text}" stands for the user in a chat, so it cannot be a Bot name`;
+  return void 0;
+}
+function referenceSpans(text, labels3 = []) {
+  if (!labels3 || labels3.length === 0 || text.indexOf("@") === -1) return [];
+  const spans = [];
+  for (const label of [...labels3].sort((a, b2) => b2.length - a.length)) {
+    const mention = `@${label}`;
+    for (let at3 = text.indexOf(mention); at3 !== -1; at3 = text.indexOf(mention, at3 + 1)) {
+      const end = at3 + mention.length;
+      if (at3 > 0 && isAddressBefore(text.charCodeAt(at3 - 1)) || isGoesOnAt(text, end) || overlaps(spans, at3, end)) continue;
+      spans.push({ start: at3, end, label });
+      break;
+    }
+  }
+  return spans.sort((a, b2) => a.start - b2.start);
+}
+function mentionSpans(text, bots, { references = [] } = {}) {
+  const value = String(text ?? "");
+  let at3 = value.indexOf("@");
+  if (at3 === -1) return [];
+  const skip = literalSpans(value);
+  if (references.length > 0) {
+    const refs = referenceSpans(value, references);
+    for (let i = 0; i < refs.length; i += 1) skip.push(refs[i]);
+    if (skip.length > 1) skip.sort((a, b2) => a.start - b2.start);
+  }
+  const byLength = sortedBotEntries(bots);
+  const spans = [];
+  let skipIdx = 0;
+  for (; at3 !== -1; at3 = value.indexOf("@", at3 + 1)) {
+    if (at3 > 0 && isAddressBefore(value.charCodeAt(at3 - 1))) continue;
+    while (skipIdx < skip.length && skip[skipIdx].end <= at3) skipIdx += 1;
+    if (skipIdx < skip.length && skip[skipIdx].start <= at3) {
+      at3 = skip[skipIdx].end - 1;
+      continue;
+    }
+    let bot;
+    for (let i = 0; i < byLength.length; i += 1) {
+      const c = byLength[i];
+      if (fitsAtLower(value, at3 + 1, c.lower, c.len, c.first)) {
+        bot = c.bot;
+        break;
+      }
+    }
+    let all;
+    if (!bot) {
+      for (let i = 0; i < ALL_ENTRIES.length; i += 1) {
+        const entry = ALL_ENTRIES[i];
+        if (fitsAtLower(value, at3 + 1, entry.lower, entry.len, entry.first)) {
+          all = entry.word;
+          break;
+        }
+      }
+    }
+    if (!bot && !all) continue;
+    const end = at3 + 1 + (bot ? bot.name.length : all.length);
+    spans.push(bot ? { start: at3, end, bot } : { start: at3, end, all: true });
+    at3 = end - 1;
+  }
+  return spans;
+}
+function historicalMentionSpans(text, bots, time, options) {
+  if (!Number.isFinite(time)) return mentionSpans(text, bots, options);
+  const names2 = [];
+  for (const bot of bots) {
+    if (!bot || Number.isFinite(bot.createdAt) && bot.createdAt > time) continue;
+    const prior = bot.mentionNames?.find((entry) => time < entry.until);
+    names2.push(prior ? { name: prior.name, bot } : { name: bot.name, bot });
+  }
+  return mentionSpans(text, names2, options).map((span) => span.bot ? { ...span, bot: span.bot.bot, renamed: span.bot.name !== span.bot.bot.name } : span);
+}
+function resolvedMentionSpans(text, bots, time, { references = [], refs } = {}) {
+  if (refs === void 0) return historicalMentionSpans(text, bots, time, { references });
+  const skip = referenceSpans(text, references);
+  return refs.flatMap(({ start, end, botId }) => {
+    if (end > text.length || text[start] !== "@" || overlaps(skip, start, end)) return [];
+    const bot = bots.find((item) => item?.id === botId);
+    return bot ? [{ start, end, bot, renamed: true }] : [];
+  });
+}
+var ALL_WORDS, USER_NAMES, speakerOf, isWordAscii, isGoesOnAt, isAddressBefore, ALL_ENTRIES, asciiLower, fitsAtLower, overlaps, sortedBotsCache, captureMentionRefs, sliceMentionRefs;
+var init_mentions = __esm({
+  "src/shared/mentions.js"() {
+    ALL_WORDS = ["all", "everyone", "所有人", "全体"];
+    USER_NAMES = ["user", "you"];
+    speakerOf = (line) => line.botId !== void 0 && USER_NAMES.includes(String(line.who ?? "").trim().toLowerCase()) ? `Bot "${line.who}"` : line.who;
+    isWordAscii = (c) => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 45;
+    isGoesOnAt = (text, pos) => {
+      if (pos >= text.length) return false;
+      const c = text.charCodeAt(pos);
+      if (isWordAscii(c) || c === 47 || c === 92) return true;
+      if (c === 46 && pos + 1 < text.length) return isWordAscii(text.charCodeAt(pos + 1));
+      return false;
+    };
+    isAddressBefore = (c) => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 46 || c === 47;
+    ALL_ENTRIES = ALL_WORDS.map((word) => ({ word, lower: word.toLowerCase(), len: word.length, first: word.toLowerCase().charCodeAt(0) }));
+    asciiLower = (c) => c >= 65 && c <= 90 ? c + 32 : c;
+    fitsAtLower = (text, at3, lower, len2, first) => {
+      if (at3 + len2 > text.length) return false;
+      const c0 = text.charCodeAt(at3);
+      if (c0 < 128 && first < 128 && asciiLower(c0) !== first) return false;
+      if (isGoesOnAt(text, at3 + len2)) return false;
+      return text.slice(at3, at3 + len2).toLowerCase() === lower;
+    };
+    overlaps = (spans, start, end) => spans.some((span) => start < span.end && span.start < end);
+    sortedBotsCache = /* @__PURE__ */ new WeakMap();
+    captureMentionRefs = (text, bots, options) => mentionSpans(text, bots, options).flatMap(({ start, end, bot }) => bot ? [{ start, end, botId: bot.id }] : []);
+    sliceMentionRefs = (refs, start, end) => refs?.flatMap((ref) => ref.start >= start && ref.end <= end ? [{ ...ref, start: ref.start - start, end: ref.end - start }] : []);
+  }
+});
+
+// src/shared/assistant-text.js
+var DSML_NAME, DSML_CLOSING_TAG, DSML_EDGE_TOP, DSML_EDGE_END, DSML_TAG_LINE, DSML_TAG_INLINE, stripLongNote, stripToolCallTags;
+var init_assistant_text = __esm({
+  "src/shared/assistant-text.js"() {
+    DSML_NAME = "(?:\\uFF5C\\uFF5C)?DSML(?:\\uFF5C\\uFF5C)?";
+    DSML_CLOSING_TAG = new RegExp(`<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>`, "i");
+    DSML_EDGE_TOP = new RegExp(`^(?:[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*(?:\\r?\\n|$))+`, "i");
+    DSML_EDGE_END = new RegExp(`(?:\\r?\\n[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*)+$`, "i");
+    DSML_TAG_LINE = new RegExp(`\\r?\\n[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*(?=\\r?\\n)`, "gi");
+    DSML_TAG_INLINE = new RegExp(`[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*`, "gi");
+    stripLongNote = (text) => typeof text === "string" ? text.replace(/^\[A long message: \d+ characters\.[^\]\n]*\]\n/, "") : "";
+    stripToolCallTags = (text) => {
+      const value = String(text ?? "");
+      if (!DSML_CLOSING_TAG.test(value)) return value;
+      return value.replace(DSML_EDGE_TOP, "").replace(DSML_EDGE_END, "").replace(DSML_TAG_LINE, "").replace(DSML_TAG_INLINE, (match, offset, whole2) => {
+        const before = offset > 0 ? whole2[offset - 1] : "";
+        const after = whole2[offset + match.length] ?? "";
+        return before && after && !/\s/.test(before) && !/\s/.test(after) ? " " : "";
+      });
+    };
+  }
+});
+
+// src/client/text.js
+function linkMentions(text, bots, selfId, time, refs) {
+  if (!text || !text.includes("@")) return text;
+  let out = "";
+  let cursor = 0;
+  for (const span of resolvedMentionSpans(text, bots, time, { refs })) {
+    if (!span.bot || span.bot.id === selfId) continue;
+    const label = span.renamed ? span.bot.name : text.slice(span.start + 1, span.end);
+    out += `${text.slice(cursor, span.start)}[${label.replace(/[[\]\\]/g, "\\$&")}](${MENTION_ORIGIN}${span.bot.id})`;
+    cursor = span.end;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+function fenceOpen(line) {
+  const match = /^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n?$/.exec(line);
+  if (!match) return null;
+  const marker = match[1];
+  if (marker[0] === "`" && match[2].includes("`")) return null;
+  return { char: marker[0], length: marker.length };
+}
+function fenceClose(line, fence) {
+  const match = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*\r?\n?$/.exec(line);
+  return Boolean(match && match[1][0] === fence.char && match[1].length >= fence.length);
+}
+function findCodeSpanEnd(text, from, ticks) {
+  let i = from;
+  while (i < text.length) {
+    if (text[i] === "\n") {
+      const next = i + 1;
+      const nextEnd = lineEnd(text, next);
+      if (next < text.length && isBlankLine(text, next, nextEnd)) return -1;
+      i = next;
+      continue;
+    }
+    if (text[i] === "`") {
+      let end = i;
+      while (end < text.length && text[end] === "`") end += 1;
+      if (end - i === ticks) return end;
+      i = end;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+function skipLinkWs(text, from) {
+  let i = from;
+  while (i < text.length && (text[i] === " " || text[i] === "	")) i += 1;
+  if (text[i] === "\r" && text[i + 1] === "\n") i += 2;
+  else if (text[i] === "\n") i += 1;
+  else return i;
+  while (i < text.length && (text[i] === " " || text[i] === "	")) i += 1;
+  return i;
+}
+function skipOptionalTitleAndClose(text, from) {
+  let i = skipLinkWs(text, from);
+  if (i >= text.length) return -1;
+  if (text[i] === ")") return i + 1;
+  const open = text[i];
+  if (open !== '"' && open !== "'" && open !== "(") return -1;
+  if (i === from) return -1;
+  const close = open === "(" ? ")" : open;
+  i += 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === "\n") {
+      const nextEnd = lineEnd(text, i + 1);
+      if (i + 1 < text.length && isBlankLine(text, i + 1, nextEnd)) return -1;
+      i += 1;
+      continue;
+    }
+    if (open === "(" && ch === "(") return -1;
+    if (ch === close) {
+      const after = skipLinkWs(text, i + 1);
+      return text[after] === ")" ? after + 1 : -1;
+    }
+    i += 1;
+  }
+  return -1;
+}
+function normalizeFileLinks(text) {
+  if (typeof text !== "string" || !text.includes("](") || !WINDOWS_DRIVE_LINK_RE.test(text)) return text;
+  let out = "";
+  let cursor = 0;
+  let i = 0;
+  let atLineStart = true;
+  let canIndentCode = true;
+  let fence = null;
+  while (i < text.length) {
+    if (atLineStart) {
+      const end = lineEnd(text, i);
+      const line = text.slice(i, end);
+      if (fence !== null) {
+        if (fenceClose(line, fence)) fence = null;
+        i = end;
+        canIndentCode = false;
+        continue;
+      }
+      if (isBlankLine(text, i, end)) {
+        i = end;
+        canIndentCode = true;
+        continue;
+      }
+      const opened = fenceOpen(line);
+      if (opened !== null) {
+        fence = opened;
+        i = end;
+        canIndentCode = false;
+        continue;
+      }
+      if (canIndentCode && /^(?: {4}|\t)/.test(line)) {
+        i = end;
+        continue;
+      }
+      atLineStart = false;
+      canIndentCode = false;
+    }
+    const ch = text[i];
+    if (ch === "\n") {
+      atLineStart = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "`" && !isEscaped(text, i)) {
+      let ticksEnd = i;
+      while (ticksEnd < text.length && text[ticksEnd] === "`") ticksEnd += 1;
+      const spanEnd = findCodeSpanEnd(text, ticksEnd, ticksEnd - i);
+      if (spanEnd !== -1) {
+        i = spanEnd;
+        atLineStart = text[i - 1] === "\n";
+        continue;
+      }
+      i = ticksEnd;
+      continue;
+    }
+    if (ch === "]" && text[i + 1] === "(" && !isEscaped(text, i)) {
+      const destStart = skipLinkWs(text, i + 2);
+      let destInnerStart = destStart;
+      let destInnerEnd = -1;
+      let afterDest = -1;
+      if (text[destStart] === "<") {
+        destInnerStart = destStart + 1;
+        let j = destInnerStart;
+        while (j < text.length && text[j] !== ">" && text[j] !== "\n" && text[j] !== "\r") {
+          if (text[j] === "\\" && j + 1 < text.length && !DRIVE_BACKSLASH_PATH.test(text.slice(destInnerStart, destInnerStart + 3))) {
+            j += 2;
+            continue;
+          }
+          j += 1;
+        }
+        if (text[j] === ">") {
+          destInnerEnd = j;
+          afterDest = j + 1;
+        }
+      } else {
+        const isWinDrive = DRIVE_BACKSLASH_PATH.test(text.slice(destStart, destStart + 3));
+        let j = destStart;
+        let depth = 0;
+        while (j < text.length) {
+          const c = text[j];
+          if (c === " " || c === "	" || c === "\n" || c === "\r") break;
+          if (!isWinDrive && c === "\\" && j + 1 < text.length) {
+            j += 2;
+            continue;
+          }
+          if (c === "(") depth += 1;
+          else if (c === ")") {
+            if (depth === 0) break;
+            depth -= 1;
+          }
+          j += 1;
+        }
+        if (j > destStart && depth === 0) {
+          destInnerEnd = j;
+          afterDest = j;
+        }
+      }
+      if (afterDest !== -1) {
+        const linkEnd = skipOptionalTitleAndClose(text, afterDest);
+        if (linkEnd !== -1) {
+          const dest = text.slice(destInnerStart, destInnerEnd);
+          if (DRIVE_BACKSLASH_PATH.test(dest)) {
+            out += text.slice(cursor, destInnerStart) + dest.replace(/\\/g, "/");
+            cursor = destInnerEnd;
+          }
+          i = linkEnd;
+          atLineStart = text[i - 1] === "\n";
+          continue;
+        }
+      }
+    }
+    i += 1;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+function mentionTarget(event) {
+  const anchor = event.target instanceof Element ? event.target.closest(`a[href^="${MENTION_ORIGIN}"]`) : null;
+  return anchor ? anchor.getAttribute("href").slice(MENTION_ORIGIN.length) : null;
+}
+function formatDateCached(ms, key, options) {
+  const value = ms instanceof Date ? ms.getTime() : ms;
+  if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > MAX_DATE_MS) return "Invalid Date";
+  const locale = dateLocale();
+  const cacheKey = `${locale}\0${key}`;
+  let fmt2 = dateFormatters.get(cacheKey);
+  if (fmt2 === void 0) {
+    fmt2 = new Intl.DateTimeFormat(locale, options);
+    if (dateFormatters.size > 32) dateFormatters.clear();
+    dateFormatters.set(cacheKey, fmt2);
+  }
+  return fmt2.format(value);
+}
+function clockTime(ms) {
+  return formatDateCached(ms, "hm", { hour: "numeric", minute: "2-digit" });
+}
+function dayLabel(ms) {
+  const date = new Date(ms);
+  const today = /* @__PURE__ */ new Date();
+  const sameDay = date.toDateString() === today.toDateString();
+  return sameDay ? t("Today {time}", { time: clock(ms) }) : `${formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" })} ${clock(ms)}`;
+}
+function clockLabel(time, now3 = Date.now()) {
+  const date = new Date(time);
+  const days = daysBefore(date, now3);
+  const stamp = clock(time);
+  if (days === 0) return t("Today {time}", { time: stamp });
+  if (days === 1) return t("Yesterday {time}", { time: stamp });
+  if (days === -1) return t("Tomorrow {time}", { time: stamp });
+  const sameYear = date.getFullYear() === new Date(now3).getFullYear();
+  const day = sameYear ? formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" }) : formatDateCached(date, "wmdy", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  return `${day} ${stamp}`;
+}
+function messageClock(time, now3 = Date.now()) {
+  return daysBefore(new Date(time), now3) === 0 ? clock(time) : clockLabel(time, now3);
+}
+function clockTitle(time, shown = messageClock(time), now3 = Date.now()) {
+  if (!Number.isFinite(time)) return void 0;
+  const full2 = clockLabel(time, now3);
+  return full2 && full2 !== shown ? full2 : void 0;
+}
+function relativeShort(ms) {
+  const diff = Math.max(0, Date.now() - ms);
+  if (diff < 6e4) return t("just now");
+  if (diff < 36e5) return t("{n} min", { n: Math.floor(diff / 6e4) });
+  if (diff < 864e5) return t("{n} h", { n: Math.floor(diff / 36e5) });
+  if (diff < 30 * 864e5) return t("{n} d", { n: Math.floor(diff / 864e5) });
+  return formatDateCached(ms, "md", { month: "short", day: "numeric" });
+}
+function elapsedLabel(ms) {
+  const total = Math.max(0, Math.floor(ms / 1e3));
+  const hours = Math.floor(total / 3600);
+  return `${hours > 0 ? `${hours}h ` : ""}${total >= 60 ? `${Math.floor(total / 60) % 60}m ` : ""}${total % 60}s`;
+}
+function reminderPrompts(text) {
+  const one = /^reminder_prompt_json: (.*)$/m.exec(text);
+  const batch = /^reminders_json: (.*)$/m.exec(text);
+  try {
+    const prompts = [...one ? [JSON.parse(one[1])] : [], ...batch ? JSON.parse(batch[1]).map((entry) => entry.reminder_prompt) : []];
+    return prompts.filter((prompt) => typeof prompt === "string" && prompt.trim() !== "");
+  } catch {
+    return [];
+  }
+}
+function latestMemoryChange(news, ids) {
+  const at3 = (id) => news?.[id]?.seen ? news[id].at ?? 0 : 0;
+  return ids.reduce((best, id) => at3(id) > at3(best) ? id : best, ids[0] ?? null);
+}
+function summaryBlocks(text) {
+  const blocks2 = [];
+  let paragraph = [];
+  const flush = () => {
+    if (paragraph.length > 0) blocks2.push({ kind: "p", text: paragraph.join(" ") });
+    paragraph = [];
+  };
+  for (const raw of String(text ?? "").split("\n")) {
+    const line = raw.trim().replace(/\*\*|__/g, "");
+    const heading = /^#{1,6}\s+(.+)$/.exec(line);
+    if (heading) {
+      flush();
+      blocks2.push({ kind: "h", text: heading[1].trim() });
+    } else if (line === "") {
+      flush();
+    } else {
+      paragraph.push(line.replace(/^[-*•]\s+/, ""));
+    }
+  }
+  flush();
+  return blocks2;
+}
+function isHiddenTurn(roster, sessionId, turn) {
+  if (sessionId === void 0 || turn === void 0) return false;
+  return (roster.exchangeTurns[sessionId] ?? []).includes(turn);
+}
+function toolArgs(root) {
+  const args = root?.args;
+  if (typeof args?.text === "function") {
+    return {
+      text: (k) => args.text(k) ?? void 0,
+      // DSH PartialArguments.value() returns undefined for strings; fall back to text().
+      value: (k) => {
+        const v = args.value?.(k);
+        return v !== void 0 ? v : args.text(k) ?? void 0;
+      }
+    };
+  }
+  let parsed;
+  const object = () => {
+    if (parsed === void 0) {
+      try {
+        parsed = JSON.parse(root?.argsRaw ?? root?.call?.argsRaw ?? "");
+      } catch {
+        parsed = null;
+      }
+      if (typeof parsed !== "object" || Array.isArray(parsed)) parsed = null;
+    }
+    return parsed;
+  };
+  return {
+    text: (key) => {
+      const value = object()?.[key];
+      return typeof value === "string" ? value : void 0;
+    },
+    value: (key) => object()?.[key]
+  };
+}
+function relaysBefore(contexts, steps, step) {
+  const index = steps.findIndex((entry) => entry?.step === step?.step);
+  if (index === -1) return [];
+  let prev = -Infinity;
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    if (stepShows(steps[cursor])) {
+      prev = steps[cursor].time;
+      break;
+    }
+  }
+  return (contexts ?? []).filter((data) => isRelayContext(data) && typeof data.time === "number" && data.time >= prev && data.time < step.time);
+}
+function commRunIndex(order2, peers, hiddenTurns = []) {
+  const turns2 = [];
+  for (const entry of order2) {
+    const peer = peers[entry];
+    const hidden = hiddenTurns.includes(entry);
+    if (hidden && peer === void 0) continue;
+    turns2.push({ turn: entry, peer, hidden });
+  }
+  const at3 = /* @__PURE__ */ new Map();
+  for (let index = 0; index < turns2.length; index += 1) {
+    const turn = turns2[index].turn;
+    if (!at3.has(turn)) at3.set(turn, index);
+  }
+  const countFrom = [];
+  const peerIdsFrom = [];
+  for (let index = turns2.length - 1; index >= 0; index -= 1) {
+    const entry = turns2[index];
+    if (entry.peer === void 0) continue;
+    const next = entry.hidden && index + 1 < turns2.length && turns2[index + 1].peer !== void 0 ? index + 1 : -1;
+    countFrom[index] = (entry.hidden ? 2 : 1) + (next >= 0 ? countFrom[next] : 0);
+    const rest = next >= 0 ? peerIdsFrom[next] : [];
+    peerIdsFrom[index] = [entry.peer, ...rest.filter((id) => id !== entry.peer)];
+  }
+  return { turns: turns2, at: at3, countFrom, peerIdsFrom };
+}
+function commRunFromIndex(index, turn) {
+  const at3 = index.at.get(turn);
+  if (at3 === void 0) return null;
+  const turns2 = index.turns;
+  if (turns2[at3].peer === void 0) return null;
+  const previous = turns2[at3 - 1];
+  if (previous?.peer !== void 0 && previous.hidden) return "folded";
+  return { count: index.countFrom[at3], peerIds: index.peerIdsFrom[at3] };
+}
+function commRunOf(order2, peers, turn, hiddenTurns = []) {
+  return commRunFromIndex(commRunIndex(order2, peers, hiddenTurns), turn);
+}
+function turnOutlineOf(list, id) {
+  return list.projectionsBySession?.[id]?.values?.turnOutline ?? list.byId[id]?.projectionValues?.turnOutline;
+}
+function previewOf(list, id, hiddenTurns = []) {
+  const outline2 = turnOutlineOf(list, id);
+  if (!Array.isArray(outline2)) return "";
+  for (let index = outline2.length - 1; index >= 0; index -= 1) {
+    const entry = outline2[index];
+    if (hiddenTurns.includes(entry.turn)) continue;
+    const text = entry.response || promptOf(entry);
+    if (text !== "") return stripHeader(text).replace(/\s+/g, " ").trim();
+  }
+  return "";
+}
+function mainViewSessionOf(list) {
+  const byId = list?.byId;
+  if (!byId || typeof byId !== "object") return void 0;
+  for (const key in byId) {
+    if (!Object.hasOwn(byId, key)) continue;
+    const session = byId[key];
+    if ((session?.retainedBy?.mainView ?? 0) > 0) return session;
+  }
+  return void 0;
+}
+var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, promptOf, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, SELF_START_ROLES, selfStartLabel, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart;
+var init_text = __esm({
+  "src/client/text.js"() {
+    init_i18n();
+    init_mentions();
+    init_assistant_text();
+    MENTION_ORIGIN = "https://bots.local/";
+    DRIVE_BACKSLASH_PATH = /^[A-Za-z]:\\/;
+    isEscaped = (text, index) => {
+      let slashes = 0;
+      for (let i = index - 1; i >= 0 && text[i] === "\\"; i -= 1) slashes += 1;
+      return (slashes & 1) === 1;
+    };
+    lineEnd = (text, from) => {
+      const nl = text.indexOf("\n", from);
+      return nl === -1 ? text.length : nl + 1;
+    };
+    isBlankLine = (text, start, end) => /^[ \t]*\r?\n?$/.test(text.slice(start, end));
+    WINDOWS_DRIVE_LINK_RE = /[A-Za-z]:\\/;
+    MAX_DATE_MS = 864e13;
+    dateFormatters = /* @__PURE__ */ new Map();
+    clock = clockTime;
+    midnight = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+    daysBefore = (date, now3) => Math.round((midnight(new Date(now3)) - midnight(date)) / 864e5);
+    contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
+    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · what you take care of|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    promptOf = (entry) => /^\[(?:Your own time · what you take care of|You are back, as you set)\]/.test(entry.prompt ?? "") ? "" : entry.prompt ?? "";
+    currentPart = (bot) => bot.sessionId ?? bot.id;
+    SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/;
+    isScheduleChangeText = (text) => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? "").trimStart());
+    LIVE_VOICE_HEADER_RE = /^\[Live voice · [^\r\n]*\]\r?\n/;
+    stripLiveVoiceHeader = (text) => String(text ?? "").replace(LIVE_VOICE_HEADER_RE, "");
+    stripHeader = (text) => text.replace(HEADER, "");
+    toolName = (root) => root.name || root.call?.name;
+    SELF_START_ROLES = /* @__PURE__ */ new Set(["own-time", "come-back"]);
+    selfStartLabel = (role, text) => {
+      const named = typeof text === "string" && text !== "";
+      if (role === "come-back") return named ? t("Back to it: {text}", { text }) : t("Back to it");
+      return named ? t("Working on its own: {text}", { text }) : t("Working on its own");
+    };
+    RELAY_ROLES = /* @__PURE__ */ new Set(["request", "reply", "stopped", "ask_back", "answer"]);
+    isRelayContext = (data) => {
+      const source = data?.source;
+      if (source === null || typeof source !== "object" || source.kind !== "bot" || source.handoff === true) return false;
+      if (source.deferred === true || source.resumed === true || source.retried === true || source.silent === true) return false;
+      return RELAY_ROLES.has(source.role) && typeof source.senderSessionId === "string";
+    };
+    stepShows = (step) => (step?.blocks ?? []).some((block) => {
+      if (block === void 0 || block.kind === "tool-call") return false;
+      return block.kind === "text" || block.kind === "reasoning" ? String(block.text ?? "").trim() !== "" : true;
+    });
+    stepHasReasoning = (step) => (step?.blocks ?? []).some((block) => block?.kind === "reasoning" && String(block.text ?? "").trim() !== "");
+    relayPart = (data, groupPart) => groupPart === void 0 || (stepHasReasoning(data) ? groupPart === "reasoning" : groupPart === "response");
+  }
+});
+
+// src/client/transcript-compaction.js
+function walkCalls(root) {
+  if (!root || typeof root !== "object") return [];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const st2 = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root];
+  while (st2.length > 0) {
+    const c = st2.pop();
+    if (!c || typeof c !== "object" || seen.has(c.callId ?? c)) continue;
+    seen.add(c.callId ?? c);
+    out.push(c);
+    if (Array.isArray(c.subCalls)) for (let i = c.subCalls.length - 1; i >= 0; i -= 1) st2.push(c.subCalls[i]);
+  }
+  return out;
+}
+function isEventOnlyTool(block, roster, sid, turn) {
+  if (!block || typeof block !== "object" || roster?.exchangeTurns && sid && isHiddenTurn(roster, sid, turn ?? block.turn)) return false;
+  let vis = 0;
+  for (const c of walkCalls(block)) {
+    const n = toolName(c);
+    if (CARD_TOOLS.has(n) || isCua(n)) return false;
+    if (!EVENT_TOOLS.has(n)) {
+      if (!isDone(c)) return false;
+      continue;
+    }
+    if (!isDone(c) || c.isError === true) return false;
+    const { text: arg } = toolArgs(c);
+    const res = contentText(c.content);
+    if (n === "create_bot") {
+      if (findBot(roster, arg("name"))) vis += 1;
+    } else if (n === "update_bot") {
+      if (!res.startsWith("Updated ")) return false;
+      if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || !arg("bot") && roster?.byId?.[sid]) vis += 1;
+    } else if (n === "read_group_chat") {
+      if (roster?.rooms?.some((r) => r?.name === arg("group"))) vis += 1;
+    } else if (n.endsWith("_group") || n === "post_to_group") {
+      if (!GRP_OK.test(res)) return false;
+      vis += 1;
+    } else if (n.includes("remember") || n.includes("forget")) {
+      if (!MEM_OK.test(res)) return false;
+      vis += 1;
+    } else vis += 1;
+  }
+  return vis > 0;
+}
+function learningProposalTurn(proposal, turns2) {
+  const placement = proposalPlacement(proposal, turns2);
+  return placement.kind === "turn" ? placement.turn : void 0;
+}
+function deriveTurnsFromRows(rows2) {
+  const turns2 = /* @__PURE__ */ new Map();
+  const bounds = /* @__PURE__ */ new Map();
+  for (const r of rows2) {
+    if (!r || typeof r !== "object") continue;
+    if (r.kind === "turn-tail" && r.turnInfo && Number.isInteger(r.turnInfo.turn)) {
+      turns2.set(r.turnInfo.turn, r.turnInfo);
+      continue;
+    }
+    if (!Number.isInteger(r.turn)) continue;
+    let entry = bounds.get(r.turn);
+    if (!entry) {
+      entry = { turn: r.turn, minSeq: void 0, maxSeq: void 0, minTime: void 0, maxTime: void 0, closed: false };
+      bounds.set(r.turn, entry);
+    }
+    if (Number.isFinite(r.seq)) {
+      if (entry.minSeq === void 0 || r.seq < entry.minSeq) entry.minSeq = r.seq;
+      if (entry.maxSeq === void 0 || r.seq > entry.maxSeq) entry.maxSeq = r.seq;
+    }
+    if (Array.isArray(r.seqs)) {
+      for (const s of r.seqs) {
+        if (!Number.isFinite(s)) continue;
+        if (entry.minSeq === void 0 || s < entry.minSeq) entry.minSeq = s;
+        if (entry.maxSeq === void 0 || s > entry.maxSeq) entry.maxSeq = s;
+      }
+    }
+    const ts = rowTime(r);
+    if (Number.isFinite(ts)) {
+      if (entry.minTime === void 0 || ts < entry.minTime) entry.minTime = ts;
+      if (entry.maxTime === void 0 || ts > entry.maxTime) entry.maxTime = ts;
+    }
+    if (r.kind === "turn-tail") entry.closed = true;
+  }
+  for (const entry of bounds.values()) {
+    if (turns2.has(entry.turn)) continue;
+    if (entry.minSeq === void 0 && entry.maxSeq === void 0 && entry.maxTime === void 0) continue;
+    const startSeq = entry.minSeq ?? entry.maxSeq;
+    const endSeq = entry.maxSeq ?? entry.minSeq;
+    if (entry.closed) {
+      turns2.set(entry.turn, {
+        turn: entry.turn,
+        status: "closed",
+        ...startSeq !== void 0 ? { start: { seq: startSeq, ...entry.minTime !== void 0 ? { time: entry.minTime } : {} } } : {},
+        end: {
+          ...endSeq !== void 0 ? { seq: endSeq } : {},
+          ...entry.maxTime !== void 0 ? { time: entry.maxTime } : {}
+        }
+      });
+    } else if (startSeq !== void 0) {
+      turns2.set(entry.turn, {
+        turn: entry.turn,
+        status: "open",
+        start: { seq: startSeq, ...entry.minTime !== void 0 ? { time: entry.minTime } : {} }
+      });
+    }
+  }
+  return turns2;
+}
+function visibleTurnTailSet(rows2, roster, sessionId, knownTurns = null) {
+  if (!Array.isArray(rows2) || !roster || !sessionId || roster.roomsById?.[sessionId]) return null;
+  const bot = roster.byId?.[sessionId];
+  if (!bot) return null;
+  const rawBtw = !roster?.ready ? null : roster.btwCards?.[bot.id];
+  const btwCards = Array.isArray(rawBtw) ? rawBtw.filter((card) => card && card.partId === sessionId) : [];
+  const onCurrentPart = currentPart(bot) === sessionId;
+  const rawLearning = onCurrentPart && Array.isArray(roster.learning?.[bot.id]) ? roster.learning[bot.id] : [];
+  const rawSettled = onCurrentPart && Array.isArray(roster.learningSettled?.[bot.id]) ? roster.learningSettled[bot.id] : [];
+  const rawFailed = onCurrentPart ? failedLearningProposalsForBot(bot.id) : [];
+  const learningCards = rawLearning.length > 0 || rawSettled.length > 0 || rawFailed.length > 0 ? mergeLearningProposals(rawLearning, rawSettled, rawFailed) : [];
+  const workerTurns = [];
+  if (Array.isArray(bot.workers)) {
+    for (const worker of bot.workers) {
+      if (!worker || (worker.resultSessionId ?? worker.parentSessionId) !== sessionId) continue;
+      if (worker.resultTurn === null || !isVisibleWorkerReceipt(worker)) continue;
+      const turn = worker.resultTurn ?? worker.parentTurn;
+      if (Number.isInteger(turn)) workerTurns.push(turn);
+    }
+  }
+  if (btwCards.length === 0 && learningCards.length === 0 && workerTurns.length === 0) return null;
+  const turns2 = knownTurns && typeof knownTurns.values === "function" && knownTurns.size > 0 ? knownTurns : deriveTurnsFromRows(rows2);
+  const visible = new Set(workerTurns);
+  for (const card of btwCards) {
+    if (turns2.size > 0) {
+      const owner = owningTurn(card, turns2);
+      if (owner && turnClosed(owner) && Number.isInteger(owner.turn)) visible.add(owner.turn);
+      continue;
+    }
+    const explicitTurn = Number.isInteger(card.turn) ? card.turn : Number.isInteger(card.atTurn) ? card.atTurn : void 0;
+    if (explicitTurn !== void 0) visible.add(explicitTurn);
+    else return "all";
+  }
+  for (const proposal of learningCards) {
+    if (turns2.size > 0) {
+      const targetTurn = learningProposalTurn(proposal, turns2);
+      if (targetTurn !== void 0) visible.add(targetTurn);
+      continue;
+    }
+    if (Number.isInteger(proposal?.turn)) visible.add(proposal.turn);
+    else return "all";
+  }
+  return visible.size > 0 ? visible : null;
+}
+function isInvisible(r, classic, showThinking, visibleTurnTails = null) {
+  if (!r) return true;
+  if (r.kind === "turn-tail") {
+    if (visibleTurnTails === "all") return false;
+    return !(visibleTurnTails !== null && Number.isInteger(r.turn) && visibleTurnTails.has(r.turn));
+  }
+  if (!classic && (r.kind === "compaction" || r.kind === "context")) return true;
+  if (!classic && r.kind === "tool" && !walkCalls(r.block).some((c) => {
+    const n = toolName(c);
+    return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n);
+  })) return r.block?.kind === "tool-result";
+  return r.kind === "assistant" && (r.texts?.length ?? 0) === 0 && (r.images?.length ?? 0) === 0 && !(showThinking && ((r.activity?.length ?? 0) > 0 || r.reasoning !== ""));
+}
+function turnErrorSignature(e) {
+  if (!e || typeof e !== "object") return "unknown\0\0";
+  const c = typeof e.code === "string" ? e.code.trim() : "";
+  const s = e.status != null && e.status !== "" ? String(e.status) : "";
+  const reason = shouldShowProviderReason(c, e.status, e.message) ? extractProviderReason(e.message, c, e.status) : "";
+  const detail = reason !== "" ? reason : (() => {
+    const m = normErrMsg(e.message);
+    return m !== "" ? `h:${hashText(m)}` : "";
+  })();
+  return `${c}\0${s}\0${detail}`;
+}
+function collectRun(list, start, { gap = GAP_MS, skip, keep, match }) {
+  const run2 = [list[start]];
+  const bridged = [];
+  let lastTs = rowTime(list[start]);
+  let cur = start + 1;
+  while (cur < list.length) {
+    let p = cur;
+    const step = [];
+    if (skip) while (p < list.length && skip(list[p], lastTs)) {
+      if (!keep || keep(list[p])) step.push(list[p]);
+      p += 1;
+    }
+    const next = list[p];
+    const ts = rowTime(next);
+    if (next && !hasGap(lastTs, ts, gap) && match(next, ts)) {
+      bridged.push(...step);
+      run2.push(next);
+      if (Number.isFinite(ts)) lastTs = ts;
+      cur = p + 1;
+    } else break;
+  }
+  return { run: run2, bridged, lastTs, end: cur - 1 };
+}
+function compactSessionRows(rows2, { classic = false, roster = null, sessionId = "", showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS, turns: turns2 = null } = {}) {
+  if (!Array.isArray(rows2) || rows2.length === 0) return rows2;
+  const visibleTurnTails = visibleTurnTailSet(rows2, roster, sessionId, turns2);
+  const inv = (r) => isInvisible(r, classic, showThinking, visibleTurnTails);
+  const isUnread = (r) => firstUnreadKey !== null && r?.key === firstUnreadKey;
+  const hostFailure = sessionId ? roster?.byId?.[sessionId]?.failures?.[sessionId] : void 0;
+  const errOf = (r) => hostFailure !== void 0 && hostFailure.turn === r?.turn ? { ...r.error, ...hostFailure } : r?.error;
+  const afterErr = [];
+  let changed = false;
+  for (let i = 0; i < rows2.length; i += 1) {
+    const row = rows2[i];
+    if (row?.kind !== "turn-error") {
+      afterErr.push(row);
+      continue;
+    }
+    const sig = turnErrorSignature(errOf(row));
+    const { run: run2, bridged, end } = collectRun(rows2, i, {
+      gap: separatorGapMs,
+      skip: (r, lastTs) => !isUnread(r) && (inv(r) || r?.kind === "event" && (r.eventKind === "continue" || r.eventKind === "retry") && !hasGap(lastTs, rowTime(r), separatorGapMs)),
+      keep: (r) => r?.kind !== "event",
+      match: (r) => !isUnread(r) && r.kind === "turn-error" && turnErrorSignature(errOf(r)) === sig
+    });
+    if (run2.length > 1) {
+      changed = true;
+      const latest = run2[run2.length - 1];
+      afterErr.push({ ...latest, repeatCount: run2.length, ...isUnread(row) && latest.key !== firstUnreadKey ? { unreadHere: true } : {} }, ...bridged);
+      i = end;
+    } else afterErr.push(row);
+  }
+  if (classic) return changed ? afterErr : rows2;
+  const afterEv = [];
+  for (let i = 0; i < afterErr.length; i += 1) {
+    const row = afterErr[i];
+    if (!isFoldSessionEv(row, roster, sessionId)) {
+      afterEv.push(row);
+      continue;
+    }
+    const { run: run2, bridged, lastTs, end } = collectRun(afterErr, i, {
+      gap: separatorGapMs,
+      skip: (r) => !isUnread(r) && inv(r),
+      match: (r) => !isUnread(r) && isFoldSessionEv(r, roster, sessionId)
+    });
+    if (run2.length >= 2) {
+      changed = true;
+      afterEv.push({ kind: "event-group", key: `event-group:${run2[0].key}`, items: run2, time: run2[0].time, endTime: lastTs ?? run2[0].time, ...isUnread(run2[0]) ? { unreadHere: true } : {} }, ...bridged);
+      i = end;
+    } else afterEv.push(row);
+  }
+  const out = afterEv.slice();
+  for (let i = 0; i < out.length; i += 1) {
+    const row = out[i];
+    if (row?.kind !== "assistant" || row.streaming || !Number.isInteger(row.turn) || (row.texts?.length ?? 0) === 0 && (row.images?.length ?? 0) === 0) continue;
+    let p = i + 1;
+    while (p < out.length && !isUnread(out[p]) && inv(out[p])) p += 1;
+    const next = out[p];
+    if (next?.kind === "changes" && next.turn === row.turn && !isUnread(next) && !hasGap(row.time, next.time, separatorGapMs)) {
+      changed = true;
+      const groupTime = Number.isFinite(row.time) ? row.time : next.time;
+      out[p] = { ...next, attachedToAssistant: true, ...Number.isFinite(groupTime) ? { groupTime } : {} };
+    }
+  }
+  return changed ? out : rows2;
+}
+function compactRelayList(list, o) {
+  if (!Array.isArray(list) || list.length === 0) return list;
+  const pass1 = [];
+  let changed = false;
+  let unreadFail = false;
+  for (let i = 0; i < list.length; i += 1) {
+    const cur = list[i];
+    if (o.visit && !unreadFail && cur?.kind !== "divider" && unseenAt(o.visit, rowTime(cur))) unreadFail = true;
+    if (!o.isFail(cur)) {
+      pass1.push(cur);
+      continue;
+    }
+    const sig = groupFailureSignature(cur.reply);
+    const { run: run2, lastTs, end } = collectRun(list, i, {
+      gap: o.gap,
+      match: (r, ts) => o.isFail(r) && !(o.visit && !unreadFail && unseenAt(o.visit, ts)) && groupFailureSignature(r.reply) === sig
+    });
+    if (run2.length > 1) {
+      changed = true;
+      pass1.push(o.mergeFail(cur, run2[run2.length - 1], run2.length, lastTs));
+      i = end;
+    } else pass1.push(cur);
+  }
+  const out = [];
+  let unreadEv = false;
+  for (let i = 0; i < pass1.length; i += 1) {
+    const cur = pass1[i];
+    if (o.visit && !unreadEv && cur?.kind !== "divider" && unseenAt(o.visit, rowTime(cur))) unreadEv = true;
+    if (!o.isEv(cur)) {
+      out.push(cur);
+      continue;
+    }
+    const { run: run2, lastTs, end } = collectRun(pass1, i, {
+      gap: o.gap,
+      match: (r, ts) => o.isEv(r) && !(o.visit && !unreadEv && unseenAt(o.visit, ts))
+    });
+    if (run2.length >= 2) {
+      changed = true;
+      out.push(o.group(run2, lastTs));
+      i = end;
+    } else out.push(cur);
+  }
+  return changed ? out : list;
+}
+var GAP_MS, EVENT_TOOLS, CARD_TOOLS, FOLD_EVENTS, FOLD_RELAYS, MEM_OK, GRP_OK, REQ_ID_TAIL, isCua, isDone, hasGap, unseenAt, rowTime, normErrMsg, hashText, findBot, isFoldSessionEv, isWorkerWaiting, isVisibleWorkerReceipt, groupFailureSignature, isFoldableRelay, isFoldableChatEventRow, compactChatRows, compactGroupReplies;
+var init_transcript_compaction = __esm({
+  "src/client/transcript-compaction.js"() {
+    init_learning_answer();
+    init_btw_model();
+    init_diagnostics();
+    init_text();
+    GAP_MS = 18e5;
+    EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
+    CARD_TOOLS = new Set("group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader".split(","));
+    FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer".split(","));
+    FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
+    MEM_OK = /^(?:Saved to|Updated in|Removed from|Already in) /;
+    GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/;
+    REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i;
+    isCua = (n) => n === "cua" || n === "cua_run_code" || n?.startsWith("cua_driver_native__") === true;
+    isDone = (c) => c?.kind === "tool-result" || c?.phase === "result";
+    hasGap = (a, b2, g) => Number.isFinite(a) && Number.isFinite(b2) && b2 - a >= g;
+    unseenAt = (v, ts) => typeof v?.seen === "number" && Number.isFinite(ts) && ts > v.seen && ts <= v.entered;
+    rowTime = (r) => Number.isFinite(r?.time) ? r.time : r?.reply?.time;
+    normErrMsg = (raw) => typeof raw === "string" ? raw.replace(REQ_ID_TAIL, "").replace(/\s+/g, " ").trim() : "";
+    hashText = (s) => {
+      let a = 2166136261;
+      let b2 = 2654435761;
+      for (let i = 0; i < s.length; i += 1) {
+        const ch = s.charCodeAt(i);
+        a = Math.imul(a ^ ch, 16777619) >>> 0;
+        b2 = Math.imul(b2 ^ ch, 2246822507) >>> 0;
+      }
+      return `${a.toString(36)}_${b2.toString(36)}`;
+    };
+    findBot = (roster, ref) => ref && roster ? roster.byId?.[ref] ?? roster.bots?.find((b2) => typeof b2?.name === "string" && b2.name.toLowerCase() === String(ref).toLowerCase()) : void 0;
+    isFoldSessionEv = (r, roster, sid) => Boolean(r && typeof r === "object" && (r.kind === "event" ? FOLD_EVENTS.has(r.eventKind) && !(r.eventKind === "schedule" && typeof r.fullText === "string" && r.fullText.trim() !== "") : r.kind === "tool" && isEventOnlyTool(r.block, roster, sid, r.turn)));
+    isWorkerWaiting = (w) => w?.status === "needs_input" || w?.status === "blocked";
+    isVisibleWorkerReceipt = (w) => Boolean(w?.report) && !isWorkerWaiting(w) && (!w.delivery || w.delivery === "direct" || ["failed", "needs_verification", "partial", "stopped"].includes(w.status));
+    groupFailureSignature = (r) => !r || typeof r !== "object" ? "" : `${r.botId ?? ""}\0${turnErrorSignature({ code: r.code, status: r.status, message: r.text })}`;
+    isFoldableRelay = (r) => Boolean(r && typeof r === "object" && FOLD_RELAYS.has(r.kind) && !(r.kind === "done" && r.changes !== void 0) && !(r.kind === "schedule" && isScheduleChangeText(r.text)));
+    isFoldableChatEventRow = (r) => Boolean(r && typeof r === "object" && (r.kind === "event" && FOLD_EVENTS.has(r.role) && !(r.role === "schedule" && (typeof r.text === "string" && r.text.trim() !== "" || typeof r.fullText === "string" && r.fullText.trim() !== "")) || r.kind === "relay" && isFoldableRelay(r.reply)));
+    compactChatRows = (rows2, { visit = null, separatorGapMs = GAP_MS } = {}) => compactRelayList(rows2, {
+      visit,
+      gap: separatorGapMs,
+      isFail: (r) => r?.kind === "relay" && r.reply?.kind === "failed",
+      isEv: isFoldableChatEventRow,
+      mergeFail: (a, b2, repeatCount, end) => ({ ...b2, reply: { ...b2.reply, repeatCount }, time: rowTime(a) ?? rowTime(b2), end: end ?? rowTime(b2) }),
+      group: (items, end) => ({ kind: "event-group", items, time: rowTime(items[0]), end: end ?? rowTime(items[0]) })
+    });
+    compactGroupReplies = (stacked, { separatorGapMs = GAP_MS } = {}) => compactRelayList(stacked, {
+      gap: separatorGapMs,
+      isFail: (e) => e?.reply?.kind === "failed",
+      isEv: (e) => isFoldableRelay(e?.reply),
+      mergeFail: (_a, b2, repeatCount) => ({ ...b2, reply: { ...b2.reply, repeatCount } }),
+      group: (items) => ({ kind: "event-group", index: items[0].index, items })
+    });
+  }
+});
+
 // src/client/line-icon.js
 var import_react, lineIcon;
 var init_line_icon = __esm({
@@ -29327,9 +31327,10 @@ var init_motion_springs = __esm({
     SPRINGS = {
       shape: { stiffness: 400, damping: 31.2 },
       tap: { stiffness: 900, damping: 48 },
-      list: { stiffness: 484, damping: 35.2 },
+      // Critically damped (ω=26, ζ=1): rows that change places never bob past their new one.
+      list: { stiffness: 676, damping: 52 },
       stretch: { stiffness: 320, damping: 20 },
-      pop: { stiffness: 500, damping: 22 },
+      pop: { stiffness: 500, damping: 31.3 },
       // A thumb's two edges: the front runs the fast spring (ω=28), the back the slower
       // one (ω=17), so the thumb stretches into the move and settles behind it.
       lead: { stiffness: 784, damping: 48.2 },
@@ -29345,20 +31346,48 @@ var init_motion_springs = __esm({
 });
 
 // src/client/springs.js
-function springEasing(stiffness, damping) {
+function springEasing(stiffness, damping, velocity = 0) {
   const w0 = Math.sqrt(stiffness);
   const zeta = damping / (2 * w0);
   const at3 = (t2) => {
-    if (zeta >= 1) return 1 - (1 + w0 * t2) * Math.exp(-w0 * t2);
+    if (zeta >= 1) return 1 - (1 + (w0 - velocity) * t2) * Math.exp(-w0 * t2);
     const wd = w0 * Math.sqrt(1 - zeta * zeta);
-    return 1 - Math.exp(-zeta * w0 * t2) * (Math.cos(wd * t2) + zeta * w0 / wd * Math.sin(wd * t2));
+    return 1 - Math.exp(-zeta * w0 * t2) * (Math.cos(wd * t2) + (zeta * w0 - velocity) / wd * Math.sin(wd * t2));
   };
-  let end = 0.05;
-  while (end < 2 && Math.abs(1 - at3(end)) > 1e-3) end += 0.01;
-  const points = Array.from({ length: 25 }, (_, index) => (index === 24 ? 1 : at3(end * index / 24)).toFixed(4));
+  let steps = 200;
+  while (steps > 5 && Math.abs(1 - at3((steps - 1) / 100)) <= 1e-3) steps -= 1;
+  const end = steps / 100;
+  const points = Array.from({ length: 33 }, (_, index) => (index === 32 ? 1 : at3(end * index / 32)).toFixed(4));
   const duration = Math.round(end * 1e3);
   const progress = (ms) => ms >= duration ? 1 : ms <= 0 ? 0 : at3(ms / 1e3);
-  return { duration, easing: `linear(${points.join(",")})`, stiffness, damping, progress };
+  const speed = (ms) => ms >= duration || ms < 0 ? 0 : ms < 1 ? velocity : (at3((ms + 1) / 1e3) - at3((ms - 1) / 1e3)) * 500;
+  return { duration, easing: `linear(${points.join(",")})`, stiffness, damping, progress, speed };
+}
+function launch(node, frames, options) {
+  const animation = node.animate(frames, options);
+  const now3 = globalThis.document?.timeline?.currentTime;
+  if (animation && typeof now3 === "number") animation.startTime = now3;
+  return animation;
+}
+function stopGlide(node, track = "y") {
+  const last = flights.get(node)?.get(track);
+  const state = last?.animation?.playState;
+  if (!state || state === "finished" || state === "idle") return { offset: 0, velocity: 0 };
+  const ms = Number(last.animation.currentTime) || 0;
+  last.animation.cancel();
+  flights.get(node).delete(track);
+  return { offset: last.from * (1 - last.curve.progress(ms)), velocity: -last.from * last.curve.speed(ms) };
+}
+function glideHome(node, offset, curve, frame3, { velocity = 0, track = "y", id } = {}) {
+  let tracks = flights.get(node);
+  if (!tracks) flights.set(node, tracks = /* @__PURE__ */ new Map());
+  const rest = stopGlide(node, track);
+  const from = offset + rest.offset;
+  const v = velocity + rest.velocity;
+  const run2 = springFrom(curve, -from, v);
+  const animation = launch(node, [frame3(from), frame3(0)], { duration: run2.duration, easing: run2.easing, ...id ? { id } : {} });
+  tracks.set(track, { animation, from, curve: run2 });
+  return animation;
 }
 function liveSprings(apply2) {
   const values = /* @__PURE__ */ new Map();
@@ -29415,6 +31444,22 @@ function liveSprings(apply2) {
         current2[key] = x;
       }
     },
+    // Moves a value away from its rest at 0 and lets it spring back, keeping its speed.
+    shift(key, by, { stiffness: k, damping: c }) {
+      const value = values.get(key) ?? { x: 0, v: 0 };
+      values.set(key, Object.assign(value, { x: value.x + by, to: 0, k, c }));
+      if (typeof requestAnimationFrame !== "function") Object.assign(value, { x: 0, v: 0 });
+      current2[key] = value.x;
+      if (typeof requestAnimationFrame !== "function") {
+        apply2(current2, false);
+        return;
+      }
+      if (!frame3) {
+        fresh = true;
+        last = performance.now();
+        frame3 = requestAnimationFrame(step);
+      }
+    },
     set(targets, curves, jump) {
       const immediate = jump || typeof requestAnimationFrame !== "function";
       for (const [key, to] of Object.entries(targets)) {
@@ -29444,10 +31489,12 @@ function liveSprings(apply2) {
     stop: cancel
   };
 }
-var SPRING_SHAPE, SPRING_TAP, SPRING_LIST, SPRING_STRETCH, SPRING_POP, SPRING_LEAD, SPRING_TRAIL, SPRING_GLIDE, SPRING_SLIDE, QUICK_EDGES, spring;
+var springFrom, flights, SPRING_SHAPE, SPRING_TAP, SPRING_LIST, SPRING_STRETCH, SPRING_POP, SPRING_LEAD, SPRING_TRAIL, SPRING_GLIDE, SPRING_SLIDE, QUICK_EDGES, spring;
 var init_springs = __esm({
   "src/client/springs.js"() {
     init_motion_springs();
+    springFrom = (curve, distance2, velocity) => Math.abs(distance2) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance2);
+    flights = /* @__PURE__ */ new WeakMap();
     SPRING_SHAPE = springEasing(SPRINGS.shape.stiffness, SPRINGS.shape.damping);
     SPRING_TAP = springEasing(SPRINGS.tap.stiffness, SPRINGS.tap.damping);
     SPRING_LIST = springEasing(SPRINGS.list.stiffness, SPRINGS.list.damping);
@@ -29727,7 +31774,7 @@ function useFlip(list, key, selector, id = (node) => node.dataset.flip) {
         const noBlur = reducedEffects();
         node.animate([noBlur ? { opacity: 0 } : { opacity: 0, filter: "blur(4px)" }, noBlur ? { opacity: 1 } : { opacity: 1, filter: "blur(0)" }], { duration: 180, easing: "ease-out" });
       } else if (Math.abs(before - top) > 0.5) {
-        node.animate([{ transform: `translateY(${before - top}px)` }, { transform: "none" }], { duration: SPRING_LIST.duration, easing: SPRING_LIST.easing });
+        glideHome(node, before - top, SPRING_LIST, (y) => ({ transform: `translateY(${y}px)` }));
       }
     }
     tops.current = next;
@@ -29869,6 +31916,10 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
     const savedTop = scroller ? running.length > 0 ? scroller.scrollTop ?? 0 : scrollTrackers.get(scroller)?.top ?? null : null;
     const fromH = running.length ? node.offsetHeight : state.height;
     const fromW = running.length ? node.offsetWidth : state.width;
+    const flight = running.includes(state.flight?.animation) ? state.flight : null;
+    const flown = Number(flight?.animation.currentTime) || 0;
+    const speedH = flight ? flight.dh * flight.curveH.speed(flown) : 0;
+    const speedW = flight ? flight.dw * flight.curveW.speed(flown) : 0;
     for (const animation2 of running) animation2.cancel();
     delete node.dataset.morph;
     if (morphWidth) node.style?.removeProperty?.("--bt-morph-w");
@@ -29895,7 +31946,21 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
       delete node.dataset.morph;
       if (morphWidth) node.style?.removeProperty?.("--bt-morph-w");
     };
-    const animation = node.animate([start, end], { duration: curve.duration, easing: curve.easing, id: "bt-morph" });
+    const travelH = dh ? toH - fromH : 0;
+    const travelW = dw ? toW - fromW : 0;
+    const curveH = springFrom(curve, travelH, speedH);
+    const curveW = springFrom(curve, travelW, speedW);
+    const redirected = curveH !== curve || curveW !== curve;
+    const duration = Math.max(dh ? curveH.duration : 0, dw ? curveW.duration : 0);
+    const frames = redirected ? Array.from({ length: 33 }, (_, index) => {
+      const ms = duration * index / 32;
+      return {
+        ...dh ? { height: `${Math.max(0, fromH + travelH * curveH.progress(ms))}px` } : {},
+        ...dw ? { width: `${Math.max(0, fromW + travelW * curveW.progress(ms))}px` } : {}
+      };
+    }) : [start, end];
+    const animation = launch(node, frames, { duration, easing: redirected ? "linear" : curve.easing, id: "bt-morph" });
+    state.flight = { animation, dh: travelH, dw: travelW, curveH, curveW };
     if (dh && toH < fromH && savedTop !== null) restoreClampedScrollTop(scroller, savedTop, shrunkMax);
     animation.onfinish = clearMorph;
     animation.oncancel = () => {
@@ -30016,7 +32081,7 @@ function stepMenuFocus(menu, event, trigger, rows2 = MENU_ITEMS) {
   items[next]?.focus();
   return true;
 }
-var import_react5, noHover, viewBottom, VERTICAL_SCROLL_OVERFLOW, scrollTrackers, MENU_ITEMS;
+var import_react5, noHover, viewBottom, VERTICAL_SCROLL_OVERFLOW, scrollTrackers, scrollTopBefore, MENU_ITEMS;
 var init_motion = __esm({
   "src/client/motion.js"() {
     import_react5 = require("react");
@@ -30028,6 +32093,7 @@ var init_motion = __esm({
     viewBottom = () => window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : window.innerHeight;
     VERTICAL_SCROLL_OVERFLOW = /* @__PURE__ */ new Set(["auto", "scroll", "overlay"]);
     scrollTrackers = /* @__PURE__ */ new WeakMap();
+    scrollTopBefore = (scroller) => scrollTrackers.get(scroller)?.top ?? scroller.scrollTop ?? 0;
     MENU_ITEMS = 'button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)';
   }
 });
@@ -30248,6 +32314,7 @@ function DeepViewFileRows({
   variant = "list",
   ariaLabel = void 0,
   className = "",
+  dataAttrs = null,
   moreCount = 0,
   onMore = null
 }) {
@@ -30282,7 +32349,8 @@ function DeepViewFileRows({
     {
       className: ["dsb-deliverables", className].filter(Boolean).join(" "),
       role: ariaLabel ? "region" : void 0,
-      "aria-label": ariaLabel
+      "aria-label": ariaLabel,
+      ...dataAttrs
     },
     visibleFiles.map((file, index) => {
       const name = file.name || baseNameOf(file.path);
@@ -30723,10 +32791,12 @@ body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,t
 .bt-dialog-log .bt-q-inline{margin:8px 0 4px}
 .bt-q-hold{width:100%;display:flex}
 /* A pending card the settled reply already claimed hides in the same frame so the fold-in never shows two copies. */
-.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed]{display:none}
+.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed],.bt-q-inline:has(>[data-bt-empty]:only-child){display:none}
 .bt-q-hold>.bt-q{margin:0;max-width:min(550px,86%)}
 .bt-q-hold>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
 .bt-q-settled{animation:none}
+.bt-q-inline:has(>.bt-q-ghost){position:relative}
+.bt-q-inline>.bt-q.bt-q-ghost{position:absolute;margin:0;max-width:none;overflow:hidden;background:none;box-shadow:none;animation:none;pointer-events:none}
 .bt-q-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
 .bt-q-head-row{display:flex;align-items:center;gap:4px;min-width:0}
 .bt-q-head-row>.bt-q-head{flex:1 1 auto}
@@ -31111,7 +33181,7 @@ function useModalFocusTrap(containerRef, active2 = true, { initialFocusRef, isol
       (controls2[0] ?? container).focus?.({ preventScroll: true });
     };
     const isAllowed = (element) => Boolean(element) && allowedRoots.some((root) => root.contains(element));
-    const sync2 = () => {
+    const sync = () => {
       if (disposed) return;
       if (hasHigherModalThan(container, doc)) {
         releaseAll();
@@ -31131,7 +33201,7 @@ function useModalFocusTrap(containerRef, active2 = true, { initialFocusRef, isol
       syncQueued = true;
       queueMicrotask(() => {
         syncQueued = false;
-        if (!disposed) sync2();
+        if (!disposed) sync();
       });
     };
     const onFocusIn = () => {
@@ -31140,7 +33210,7 @@ function useModalFocusTrap(containerRef, active2 = true, { initialFocusRef, isol
     const onKeyDown = (event) => {
       if (event.key !== "Tab") return;
       if (hasHigherModalThan(container, doc)) return;
-      sync2();
+      sync();
       const controls2 = collectFocusableControls(allowedRoots, doc);
       event.preventDefault();
       event.stopPropagation();
@@ -31152,7 +33222,7 @@ function useModalFocusTrap(containerRef, active2 = true, { initialFocusRef, isol
       const nextIndex = current2 < 0 ? event.shiftKey ? controls2.length - 1 : 0 : (current2 + (event.shiftKey ? -1 : 1) + controls2.length) % controls2.length;
       controls2[nextIndex]?.focus?.({ preventScroll: true });
     };
-    sync2();
+    sync();
     const onMutate = (records) => {
       if (disposed || !hasRelevantModalMutation(records, doc)) return;
       scheduleSync();
@@ -31316,7 +33386,7 @@ var init_overlay_hooks = __esm({
   }
 });
 
-// src/client/ui/scroll-fade.js
+// src/client/ui/scroll-fade-measure.js
 function measureScrollFade(el, axis = "y", threshold = 2) {
   if (!el) return "";
   if (axis === "x") {
@@ -31333,6 +33403,12 @@ function measureScrollFade(el, axis = "y", threshold = 2) {
   const bottom = (el.scrollTop ?? 0) < max - threshold;
   return top && bottom ? "both" : top ? "top" : bottom ? "bottom" : "";
 }
+var init_scroll_fade_measure = __esm({
+  "src/client/ui/scroll-fade-measure.js"() {
+  }
+});
+
+// src/client/ui/scroll-fade.js
 function useScrollFade(ref, { axis = "y", active: active2 = true, threshold = 2, syncKey = null } = {}) {
   (0, import_react10.useLayoutEffect)(() => {
     if (!active2) return void 0;
@@ -31343,7 +33419,7 @@ function useScrollFade(ref, { axis = "y", active: active2 = true, threshold = 2,
     let raf = null;
     let pending = false;
     let lastAttr = null;
-    const sync2 = () => {
+    const sync = () => {
       if (disposed) return;
       const next = measureScrollFade(el, axis, threshold);
       if (next === lastAttr) return;
@@ -31363,13 +33439,13 @@ function useScrollFade(ref, { axis = "y", active: active2 = true, threshold = 2,
         const id = requestAnimationFrame(() => {
           pending = false;
           raf = null;
-          sync2();
+          sync();
         });
         if (pending) raf = id;
       } else {
         queueMicrotask(() => {
           pending = false;
-          sync2();
+          sync();
         });
       }
     };
@@ -31398,7 +33474,7 @@ function useScrollFade(ref, { axis = "y", active: active2 = true, threshold = 2,
       });
       mutationObserver.observe(el, { childList: true, subtree: true, characterData: true });
     }
-    sync2();
+    sync();
     el.addEventListener?.("scroll", schedule, { passive: true });
     return () => {
       disposed = true;
@@ -31415,6 +33491,7 @@ var import_react10;
 var init_scroll_fade = __esm({
   "src/client/ui/scroll-fade.js"() {
     import_react10 = require("react");
+    init_scroll_fade_measure();
   }
 });
 
@@ -32689,7 +34766,7 @@ button.bt-q-opt:hover::before,button.bt-q-opt:hover+.bt-q-opt::before,.bt-q-opt[
 button.bt-q-opt:hover:not(:disabled){background:var(--bt-hover)}
 button.bt-q-opt:active:not(:disabled){background:var(--bt-active)}
 button.bt-q-opt:disabled{cursor:default}
-button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
+button.bt-q-opt:disabled:not([aria-busy]){opacity:.5;transition:opacity .15s ease .3s}
 .bt-q-opt:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-q-opt[aria-pressed=true]{background:var(--bt-active)}
 .bt-q :is(button.bt-q-opt:hover,.bt-q-opt[aria-pressed=true]) .bt-key{background:var(--bt-card);color:var(--bt-ink)}
@@ -32841,7 +34918,7 @@ function useIslandExit(open, panel) {
       const timer3 = setTimeout(() => {
         setExiting(false);
         lastPanelRef.current = null;
-      }, ISLAND_EXIT_MS);
+      }, SPRING_SLIDE.duration);
       return () => clearTimeout(timer3);
     }
     lastPanelRef.current = null;
@@ -33056,7 +35133,7 @@ function DynamicIsland({
     )
   );
 }
-var import_react14, ISLAND_EXIT_MS, canAnimateExit, ISLAND_CSS;
+var import_react14, canAnimateExit, ISLAND_CSS;
 var init_island = __esm({
   "src/client/ui/island.js"() {
     import_react14 = require("react");
@@ -33064,7 +35141,6 @@ var init_island = __esm({
     init_motion();
     init_overlay_hooks();
     init_i18n();
-    ISLAND_EXIT_MS = 230;
     canAnimateExit = () => typeof Element !== "undefined" && typeof Element.prototype?.animate === "function" && !reducedEffects() && !reducedMotion();
     ISLAND_CSS = `
 :where(.bt-island-pod-bar){position:relative;z-index:1;display:flex;align-items:center;gap:8px;width:100%;min-width:0;min-height:36px;padding:6px 12px 6px 14px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;box-sizing:border-box;cursor:pointer;transition:background-color .12s ease}
@@ -33442,12 +35518,16 @@ function WorkerQuestionTail({ ctx }) {
     return worker.resultSessionId === ctx.sessionId && worker.resultTurn === null && visibleReceipt(worker) ? (0, import_react16.createElement)(WorkerResult, props) : null;
   });
 }
-function WorkerResult({ botId, worker, actions }) {
+function WorkerResult({ botId, worker, actions, rowKey, rowSession }) {
   const [open, setOpen] = (0, import_react16.useState)(worker.resultTurn !== void 0);
   const { summary, gap } = worker.report;
   return (0, import_react16.createElement)(
     "div",
-    { className: "bt-q-inline" },
+    {
+      className: "bt-q-inline",
+      ...rowKey ? { "data-bt-row-key": rowKey } : {},
+      ...rowKey && rowSession ? { "data-bt-row-session": rowSession } : {}
+    },
     (0, import_react16.createElement)(DeepView, {
       settled: true,
       wide: true,
@@ -33467,958 +35547,31 @@ function WorkerResult({ botId, worker, actions }) {
     ))
   );
 }
-function WorkerTurnTail({ sessionId, turn, useRoster, actions }) {
+function WorkerTurnTail({ sessionId, turn, useRoster, actions, rowKey }) {
   const bot = useRoster((r) => r?.byId?.[sessionId]?.workers ? r.byId[sessionId] : null);
   if (!bot) return null;
-  return bot.workers.filter((w) => (w.resultSessionId ?? w.parentSessionId) === sessionId && w.resultTurn !== null && (w.resultTurn ?? w.parentTurn) === turn?.turn && visibleReceipt(w)).map((worker) => (0, import_react16.createElement)(WorkerResult, { key: worker.id, botId: bot.id, worker, actions }));
+  const matched = bot.workers.filter((w) => (w.resultSessionId ?? w.parentSessionId) === sessionId && w.resultTurn !== null && (w.resultTurn ?? w.parentTurn) === turn?.turn && visibleReceipt(w));
+  if (matched.length === 0) return null;
+  return matched.map((worker, index) => (0, import_react16.createElement)(WorkerResult, {
+    key: worker.id,
+    botId: bot.id,
+    worker,
+    actions,
+    rowKey: index === 0 ? rowKey : void 0,
+    rowSession: index === 0 ? sessionId : void 0
+  }));
 }
 var import_react16, visibleReceipt;
 var init_worker_result = __esm({
   "src/client/worker-result.js"() {
     import_react16 = require("react");
     init_i18n();
+    init_transcript_compaction();
     init_deep_view();
     init_deep_view_blocks();
     init_worker_island();
     init_worker_island();
-    visibleReceipt = (w) => w.report && !waiting(w) && (!w.delivery || w.delivery === "direct" || ["failed", "needs_verification", "partial", "stopped"].includes(w.status));
-  }
-});
-
-// src/shared/mentions.js
-function parseFenceLead(value, lineStart, fencePos) {
-  let i = lineStart;
-  let openQuotes = 0;
-  let afterLastQuote = lineStart;
-  let hasListMarker = false;
-  let sp = 0;
-  while (i < fencePos && value.charCodeAt(i) === 32 && sp < 3) {
-    i += 1;
-    sp += 1;
-  }
-  while (i < fencePos) {
-    const c = value.charCodeAt(i);
-    if (c === 62) {
-      openQuotes += 1;
-      i += 1;
-      if (i < fencePos && value.charCodeAt(i) === 32) i += 1;
-      afterLastQuote = i;
-      hasListMarker = false;
-    } else if (c === 45 || c === 42 || c === 43) {
-      i += 1;
-      if (i >= fencePos || value.charCodeAt(i) !== 32) return null;
-      while (i < fencePos && value.charCodeAt(i) === 32) i += 1;
-      hasListMarker = true;
-      continue;
-    } else if (c >= 48 && c <= 57) {
-      let d = 0;
-      while (i < fencePos && value.charCodeAt(i) >= 48 && value.charCodeAt(i) <= 57 && d < 9) {
-        i += 1;
-        d += 1;
-      }
-      if (i >= fencePos || value.charCodeAt(i) !== 46 && value.charCodeAt(i) !== 41) return null;
-      i += 1;
-      if (i >= fencePos || value.charCodeAt(i) !== 32) return null;
-      while (i < fencePos && value.charCodeAt(i) === 32) i += 1;
-      hasListMarker = true;
-      continue;
-    } else {
-      return null;
-    }
-    let leadSp = 0;
-    while (i < fencePos && value.charCodeAt(i) === 32 && leadSp < 3) {
-      i += 1;
-      leadSp += 1;
-    }
-  }
-  const maxCloseSpaces = hasListMarker ? fencePos - afterLastQuote + 3 : 3;
-  return { openQuotes, maxCloseSpaces };
-}
-function literalSpans(text) {
-  const value = String(text ?? "");
-  if (value === "") return [];
-  const hasLink = value.indexOf("](") !== -1 || value.indexOf("][") !== -1;
-  if (value.indexOf("`") === -1 && value.indexOf("~") === -1 && !hasLink) return [];
-  const spans = [];
-  const len2 = value.length;
-  const matchFenceLine = (lineStart, contentEnd) => {
-    let s = lineStart;
-    while (s < contentEnd) {
-      const c = value.charCodeAt(s);
-      if (c === 96 || c === 126) break;
-      s += 1;
-    }
-    if (s >= contentEnd) return null;
-    const fenceChar = value.charCodeAt(s);
-    if (s + 2 >= contentEnd || value.charCodeAt(s + 1) !== fenceChar || value.charCodeAt(s + 2) !== fenceChar) return null;
-    const leadInfo = parseFenceLead(value, lineStart, s);
-    if (leadInfo === null) return null;
-    let run2 = 3;
-    while (s + run2 < contentEnd && value.charCodeAt(s + run2) === fenceChar) run2 += 1;
-    if (fenceChar === 96) {
-      for (let j2 = s + run2; j2 < contentEnd; j2 += 1) {
-        if (value.charCodeAt(j2) === 96) return null;
-      }
-    }
-    const { openQuotes, maxCloseSpaces } = leadInfo;
-    let j = contentEnd;
-    while (j < len2 && value.charCodeAt(j) !== 10) j += 1;
-    let prevLineEnd = contentEnd;
-    let closeEnd = len2;
-    while (j < len2) {
-      if (value.charCodeAt(j) === 10) j += 1;
-      let cPos = j;
-      let matchedQuotes = 0;
-      while (matchedQuotes < openQuotes) {
-        let sp2 = 0;
-        while (cPos < len2 && value.charCodeAt(cPos) === 32 && sp2 < 3) {
-          cPos += 1;
-          sp2 += 1;
-        }
-        if (cPos < len2 && value.charCodeAt(cPos) === 62) {
-          cPos += 1;
-          if (cPos < len2 && value.charCodeAt(cPos) === 32) cPos += 1;
-          matchedQuotes += 1;
-        } else {
-          break;
-        }
-      }
-      if (matchedQuotes < openQuotes) {
-        closeEnd = prevLineEnd;
-        break;
-      }
-      let sp = 0;
-      while (cPos < len2 && value.charCodeAt(cPos) === 32 && sp < maxCloseSpaces) {
-        cPos += 1;
-        sp += 1;
-      }
-      let closeRun = 0;
-      while (cPos + closeRun < len2 && value.charCodeAt(cPos + closeRun) === fenceChar) closeRun += 1;
-      if (closeRun >= run2) {
-        let k = cPos + closeRun;
-        while (k < len2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9 || value.charCodeAt(k) === 13)) k += 1;
-        if (k === len2 || value.charCodeAt(k) === 10) {
-          closeEnd = k;
-          break;
-        }
-      }
-      while (j < len2 && value.charCodeAt(j) !== 10) j += 1;
-      prevLineEnd = j > 0 && value.charCodeAt(j - 1) === 13 ? j - 1 : j;
-    }
-    return { start: s, end: closeEnd };
-  };
-  const indexBacktickRuns = (lineStart, lineEnd2) => {
-    const runs = /* @__PURE__ */ new Map();
-    let j = lineStart;
-    while (j < lineEnd2) {
-      if (value.charCodeAt(j) === 96) {
-        const start = j;
-        while (j < lineEnd2 && value.charCodeAt(j) === 96) j += 1;
-        const runLen = j - start;
-        let entry = runs.get(runLen);
-        if (!entry) {
-          entry = { starts: [], cursor: 0 };
-          runs.set(runLen, entry);
-        }
-        entry.starts.push(start);
-      } else {
-        j += 1;
-      }
-    }
-    return runs;
-  };
-  const matchInlineCodeAt = (pos, lineEnd2, btRuns) => {
-    let run2 = 0;
-    while (pos + run2 < lineEnd2 && value.charCodeAt(pos + run2) === 96) run2 += 1;
-    const entry = btRuns.get(run2);
-    if (!entry) return -1;
-    const afterOpen = pos + run2;
-    while (entry.cursor < entry.starts.length && entry.starts[entry.cursor] < afterOpen) {
-      entry.cursor += 1;
-    }
-    if (entry.cursor < entry.starts.length) {
-      return entry.starts[entry.cursor] + run2;
-    }
-    return -1;
-  };
-  const matchLinkDestAfter = (pos, lineEnd2, lastCloseParen) => {
-    if (pos >= lineEnd2) return -1;
-    const next = value.charCodeAt(pos);
-    if (next === 40) {
-      if (lastCloseParen < pos) return -1;
-      let k = pos + 1;
-      while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
-      if (k < lineEnd2 && value.charCodeAt(k) === 60) {
-        k += 1;
-        while (k < lineEnd2 && value.charCodeAt(k) !== 62) {
-          const c = value.charCodeAt(k);
-          if (c === 60) return -1;
-          if (c === 92 && k + 1 < lineEnd2) {
-            k += 2;
-            continue;
-          }
-          k += 1;
-        }
-        if (k >= lineEnd2 || value.charCodeAt(k) !== 62) return -1;
-        k += 1;
-        const hadSpace = k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9);
-        while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
-        if (k >= lineEnd2) return -1;
-        const q2 = value.charCodeAt(k);
-        if (q2 === 41) return k + 1;
-        if (hadSpace && (q2 === 34 || q2 === 39)) {
-          k += 1;
-          while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
-            if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
-            else k += 1;
-          }
-          if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
-          k += 1;
-          while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
-          return k < lineEnd2 && value.charCodeAt(k) === 41 ? k + 1 : -1;
-        }
-        return -1;
-      }
-      let pDepth = 1;
-      while (k < lineEnd2 && pDepth > 0) {
-        const c = value.charCodeAt(k);
-        if (c === 92 && k + 1 < lineEnd2) {
-          k += 2;
-          continue;
-        }
-        if (c === 32 || c === 9) {
-          while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
-          if (k >= lineEnd2) return -1;
-          const q2 = value.charCodeAt(k);
-          if (q2 === 41 && pDepth === 1) return k + 1;
-          if (q2 === 34 || q2 === 39) {
-            k += 1;
-            while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
-              if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
-              else k += 1;
-            }
-            if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
-            k += 1;
-            while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
-            return k < lineEnd2 && value.charCodeAt(k) === 41 && pDepth === 1 ? k + 1 : -1;
-          }
-          return -1;
-        }
-        if (c === 40) {
-          pDepth += 1;
-          if (pDepth > 33) return -1;
-        } else if (c === 41) {
-          pDepth -= 1;
-        }
-        k += 1;
-      }
-      return pDepth === 0 ? k : -1;
-    }
-    if (next === 91) {
-      let k = pos + 1;
-      while (k < lineEnd2) {
-        const c = value.charCodeAt(k);
-        if (c === 91) return -1;
-        if (c === 92 && k + 1 < lineEnd2) {
-          k += 2;
-          continue;
-        }
-        if (c === 93) return k + 1;
-        k += 1;
-      }
-      return -1;
-    }
-    return -1;
-  };
-  const pushSpan = (start, end) => {
-    while (spans.length > 0 && spans[spans.length - 1].start >= start) spans.pop();
-    spans.push({ start, end });
-  };
-  let i = 0;
-  while (i < len2) {
-    let lineEnd2 = value.indexOf("\n", i);
-    if (lineEnd2 === -1) lineEnd2 = len2;
-    const contentEnd = lineEnd2 > i && value.charCodeAt(lineEnd2 - 1) === 13 ? lineEnd2 - 1 : lineEnd2;
-    const fence = matchFenceLine(i, contentEnd);
-    if (fence !== null) {
-      pushSpan(fence.start, fence.end);
-      i = fence.end < len2 && value.charCodeAt(fence.end) === 10 ? fence.end + 1 : fence.end;
-      continue;
-    }
-    const bracketStack = [];
-    let btRuns = null;
-    let lastCloseParen = -2;
-    let p = i;
-    while (p < contentEnd) {
-      const c = value.charCodeAt(p);
-      if (c === 92 && p + 1 < contentEnd) {
-        p += 2;
-        continue;
-      }
-      if (c === 96) {
-        if (btRuns === null) btRuns = indexBacktickRuns(p, contentEnd);
-        const closeEnd = matchInlineCodeAt(p, contentEnd, btRuns);
-        if (closeEnd !== -1) {
-          pushSpan(p, closeEnd);
-          p = closeEnd;
-          continue;
-        }
-        while (p < contentEnd && value.charCodeAt(p) === 96) p += 1;
-        continue;
-      }
-      if (hasLink) {
-        if (c === 91) {
-          bracketStack.push(p);
-          p += 1;
-          continue;
-        }
-        if (c === 93 && bracketStack.length > 0) {
-          const open = bracketStack.pop();
-          if (lastCloseParen === -2 && p + 1 < contentEnd && value.charCodeAt(p + 1) === 40) {
-            let q2 = contentEnd - 1;
-            while (q2 >= i && value.charCodeAt(q2) !== 41) q2 -= 1;
-            lastCloseParen = q2 >= i ? q2 : -1;
-          }
-          const linkEnd = matchLinkDestAfter(p + 1, contentEnd, lastCloseParen);
-          if (linkEnd !== -1) {
-            pushSpan(open, linkEnd);
-            p = linkEnd;
-            continue;
-          }
-          p += 1;
-          continue;
-        }
-      }
-      p += 1;
-    }
-    i = lineEnd2 < len2 ? lineEnd2 + 1 : len2;
-  }
-  return spans;
-}
-function sortedBotEntries(bots) {
-  if (!Array.isArray(bots) || bots.length === 0) return [];
-  const cached = sortedBotsCache.get(bots);
-  if (cached !== void 0 && cached.sourceLen === bots.length) {
-    let valid = true;
-    const entries4 = cached.entries;
-    if (cached.validCount === bots.length) {
-      for (let i = 0; i < entries4.length; i += 1) {
-        const entry = entries4[i];
-        if (bots[entry.index] !== entry.bot || entry.bot?.name !== entry.name) {
-          valid = false;
-          break;
-        }
-      }
-      if (valid) return entries4;
-    }
-  }
-  const entries3 = [];
-  for (let i = 0; i < bots.length; i += 1) {
-    const bot = bots[i];
-    const name = bot?.name;
-    if (!name) continue;
-    const lower = name.toLowerCase();
-    entries3.push({ bot, name, lower, len: name.length, first: lower.charCodeAt(0), index: i });
-  }
-  entries3.sort((a, b2) => b2.len - a.len);
-  sortedBotsCache.set(bots, { sourceLen: bots.length, validCount: entries3.length, entries: entries3 });
-  return entries3;
-}
-function nameProblem(name) {
-  const text = String(name ?? "").trim();
-  if (text === "") return "A Bot needs a name";
-  if (/[@`\r\n]/.test(text)) return "A Bot name cannot contain @, ` or a line break";
-  if (ALL_WORDS.includes(text.toLowerCase())) return `"${text}" calls everyone in a group, so it cannot be a Bot name`;
-  if (USER_NAMES.includes(text.toLowerCase())) return `"${text}" stands for the user in a chat, so it cannot be a Bot name`;
-  return void 0;
-}
-function referenceSpans(text, labels3 = []) {
-  if (!labels3 || labels3.length === 0 || text.indexOf("@") === -1) return [];
-  const spans = [];
-  for (const label of [...labels3].sort((a, b2) => b2.length - a.length)) {
-    const mention = `@${label}`;
-    for (let at3 = text.indexOf(mention); at3 !== -1; at3 = text.indexOf(mention, at3 + 1)) {
-      const end = at3 + mention.length;
-      if (at3 > 0 && isAddressBefore(text.charCodeAt(at3 - 1)) || isGoesOnAt(text, end) || overlaps(spans, at3, end)) continue;
-      spans.push({ start: at3, end, label });
-      break;
-    }
-  }
-  return spans.sort((a, b2) => a.start - b2.start);
-}
-function mentionSpans(text, bots, { references = [] } = {}) {
-  const value = String(text ?? "");
-  let at3 = value.indexOf("@");
-  if (at3 === -1) return [];
-  const skip = literalSpans(value);
-  if (references.length > 0) {
-    const refs = referenceSpans(value, references);
-    for (let i = 0; i < refs.length; i += 1) skip.push(refs[i]);
-    if (skip.length > 1) skip.sort((a, b2) => a.start - b2.start);
-  }
-  const byLength = sortedBotEntries(bots);
-  const spans = [];
-  let skipIdx = 0;
-  for (; at3 !== -1; at3 = value.indexOf("@", at3 + 1)) {
-    if (at3 > 0 && isAddressBefore(value.charCodeAt(at3 - 1))) continue;
-    while (skipIdx < skip.length && skip[skipIdx].end <= at3) skipIdx += 1;
-    if (skipIdx < skip.length && skip[skipIdx].start <= at3) {
-      at3 = skip[skipIdx].end - 1;
-      continue;
-    }
-    let bot;
-    for (let i = 0; i < byLength.length; i += 1) {
-      const c = byLength[i];
-      if (fitsAtLower(value, at3 + 1, c.lower, c.len, c.first)) {
-        bot = c.bot;
-        break;
-      }
-    }
-    let all;
-    if (!bot) {
-      for (let i = 0; i < ALL_ENTRIES.length; i += 1) {
-        const entry = ALL_ENTRIES[i];
-        if (fitsAtLower(value, at3 + 1, entry.lower, entry.len, entry.first)) {
-          all = entry.word;
-          break;
-        }
-      }
-    }
-    if (!bot && !all) continue;
-    const end = at3 + 1 + (bot ? bot.name.length : all.length);
-    spans.push(bot ? { start: at3, end, bot } : { start: at3, end, all: true });
-    at3 = end - 1;
-  }
-  return spans;
-}
-function historicalMentionSpans(text, bots, time, options) {
-  if (!Number.isFinite(time)) return mentionSpans(text, bots, options);
-  const names2 = [];
-  for (const bot of bots) {
-    if (!bot || Number.isFinite(bot.createdAt) && bot.createdAt > time) continue;
-    const prior = bot.mentionNames?.find((entry) => time < entry.until);
-    names2.push(prior ? { name: prior.name, bot } : { name: bot.name, bot });
-  }
-  return mentionSpans(text, names2, options).map((span) => span.bot ? { ...span, bot: span.bot.bot, renamed: span.bot.name !== span.bot.bot.name } : span);
-}
-function resolvedMentionSpans(text, bots, time, { references = [], refs } = {}) {
-  if (refs === void 0) return historicalMentionSpans(text, bots, time, { references });
-  const skip = referenceSpans(text, references);
-  return refs.flatMap(({ start, end, botId }) => {
-    if (end > text.length || text[start] !== "@" || overlaps(skip, start, end)) return [];
-    const bot = bots.find((item) => item?.id === botId);
-    return bot ? [{ start, end, bot, renamed: true }] : [];
-  });
-}
-var ALL_WORDS, USER_NAMES, speakerOf, isWordAscii, isGoesOnAt, isAddressBefore, ALL_ENTRIES, asciiLower, fitsAtLower, overlaps, sortedBotsCache, captureMentionRefs, sliceMentionRefs;
-var init_mentions = __esm({
-  "src/shared/mentions.js"() {
-    ALL_WORDS = ["all", "everyone", "所有人", "全体"];
-    USER_NAMES = ["user", "you"];
-    speakerOf = (line) => line.botId !== void 0 && USER_NAMES.includes(String(line.who ?? "").trim().toLowerCase()) ? `Bot "${line.who}"` : line.who;
-    isWordAscii = (c) => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 45;
-    isGoesOnAt = (text, pos) => {
-      if (pos >= text.length) return false;
-      const c = text.charCodeAt(pos);
-      if (isWordAscii(c) || c === 47 || c === 92) return true;
-      if (c === 46 && pos + 1 < text.length) return isWordAscii(text.charCodeAt(pos + 1));
-      return false;
-    };
-    isAddressBefore = (c) => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 46 || c === 47;
-    ALL_ENTRIES = ALL_WORDS.map((word) => ({ word, lower: word.toLowerCase(), len: word.length, first: word.toLowerCase().charCodeAt(0) }));
-    asciiLower = (c) => c >= 65 && c <= 90 ? c + 32 : c;
-    fitsAtLower = (text, at3, lower, len2, first) => {
-      if (at3 + len2 > text.length) return false;
-      const c0 = text.charCodeAt(at3);
-      if (c0 < 128 && first < 128 && asciiLower(c0) !== first) return false;
-      if (isGoesOnAt(text, at3 + len2)) return false;
-      return text.slice(at3, at3 + len2).toLowerCase() === lower;
-    };
-    overlaps = (spans, start, end) => spans.some((span) => start < span.end && span.start < end);
-    sortedBotsCache = /* @__PURE__ */ new WeakMap();
-    captureMentionRefs = (text, bots, options) => mentionSpans(text, bots, options).flatMap(({ start, end, bot }) => bot ? [{ start, end, botId: bot.id }] : []);
-    sliceMentionRefs = (refs, start, end) => refs?.flatMap((ref) => ref.start >= start && ref.end <= end ? [{ ...ref, start: ref.start - start, end: ref.end - start }] : []);
-  }
-});
-
-// src/shared/assistant-text.js
-var DSML_NAME, DSML_CLOSING_TAG, DSML_EDGE_TOP, DSML_EDGE_END, DSML_TAG_LINE, DSML_TAG_INLINE, stripLongNote, stripToolCallTags;
-var init_assistant_text = __esm({
-  "src/shared/assistant-text.js"() {
-    DSML_NAME = "(?:\\uFF5C\\uFF5C)?DSML(?:\\uFF5C\\uFF5C)?";
-    DSML_CLOSING_TAG = new RegExp(`<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>`, "i");
-    DSML_EDGE_TOP = new RegExp(`^(?:[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*(?:\\r?\\n|$))+`, "i");
-    DSML_EDGE_END = new RegExp(`(?:\\r?\\n[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*)+$`, "i");
-    DSML_TAG_LINE = new RegExp(`\\r?\\n[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*(?=\\r?\\n)`, "gi");
-    DSML_TAG_INLINE = new RegExp(`[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*`, "gi");
-    stripLongNote = (text) => typeof text === "string" ? text.replace(/^\[A long message: \d+ characters\.[^\]\n]*\]\n/, "") : "";
-    stripToolCallTags = (text) => {
-      const value = String(text ?? "");
-      if (!DSML_CLOSING_TAG.test(value)) return value;
-      return value.replace(DSML_EDGE_TOP, "").replace(DSML_EDGE_END, "").replace(DSML_TAG_LINE, "").replace(DSML_TAG_INLINE, (match, offset, whole2) => {
-        const before = offset > 0 ? whole2[offset - 1] : "";
-        const after = whole2[offset + match.length] ?? "";
-        return before && after && !/\s/.test(before) && !/\s/.test(after) ? " " : "";
-      });
-    };
-  }
-});
-
-// src/client/text.js
-function linkMentions(text, bots, selfId, time, refs) {
-  if (!text || !text.includes("@")) return text;
-  let out = "";
-  let cursor = 0;
-  for (const span of resolvedMentionSpans(text, bots, time, { refs })) {
-    if (!span.bot || span.bot.id === selfId) continue;
-    const label = span.renamed ? span.bot.name : text.slice(span.start + 1, span.end);
-    out += `${text.slice(cursor, span.start)}[${label.replace(/[[\]\\]/g, "\\$&")}](${MENTION_ORIGIN}${span.bot.id})`;
-    cursor = span.end;
-  }
-  return cursor === 0 ? text : out + text.slice(cursor);
-}
-function fenceOpen(line) {
-  const match = /^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n?$/.exec(line);
-  if (!match) return null;
-  const marker = match[1];
-  if (marker[0] === "`" && match[2].includes("`")) return null;
-  return { char: marker[0], length: marker.length };
-}
-function fenceClose(line, fence) {
-  const match = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*\r?\n?$/.exec(line);
-  return Boolean(match && match[1][0] === fence.char && match[1].length >= fence.length);
-}
-function findCodeSpanEnd(text, from, ticks) {
-  let i = from;
-  while (i < text.length) {
-    if (text[i] === "\n") {
-      const next = i + 1;
-      const nextEnd = lineEnd(text, next);
-      if (next < text.length && isBlankLine(text, next, nextEnd)) return -1;
-      i = next;
-      continue;
-    }
-    if (text[i] === "`") {
-      let end = i;
-      while (end < text.length && text[end] === "`") end += 1;
-      if (end - i === ticks) return end;
-      i = end;
-      continue;
-    }
-    i += 1;
-  }
-  return -1;
-}
-function skipLinkWs(text, from) {
-  let i = from;
-  while (i < text.length && (text[i] === " " || text[i] === "	")) i += 1;
-  if (text[i] === "\r" && text[i + 1] === "\n") i += 2;
-  else if (text[i] === "\n") i += 1;
-  else return i;
-  while (i < text.length && (text[i] === " " || text[i] === "	")) i += 1;
-  return i;
-}
-function skipOptionalTitleAndClose(text, from) {
-  let i = skipLinkWs(text, from);
-  if (i >= text.length) return -1;
-  if (text[i] === ")") return i + 1;
-  const open = text[i];
-  if (open !== '"' && open !== "'" && open !== "(") return -1;
-  if (i === from) return -1;
-  const close = open === "(" ? ")" : open;
-  i += 1;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === "\\" && i + 1 < text.length) {
-      i += 2;
-      continue;
-    }
-    if (ch === "\n") {
-      const nextEnd = lineEnd(text, i + 1);
-      if (i + 1 < text.length && isBlankLine(text, i + 1, nextEnd)) return -1;
-      i += 1;
-      continue;
-    }
-    if (open === "(" && ch === "(") return -1;
-    if (ch === close) {
-      const after = skipLinkWs(text, i + 1);
-      return text[after] === ")" ? after + 1 : -1;
-    }
-    i += 1;
-  }
-  return -1;
-}
-function normalizeFileLinks(text) {
-  if (typeof text !== "string" || !text.includes("](") || !WINDOWS_DRIVE_LINK_RE.test(text)) return text;
-  let out = "";
-  let cursor = 0;
-  let i = 0;
-  let atLineStart = true;
-  let canIndentCode = true;
-  let fence = null;
-  while (i < text.length) {
-    if (atLineStart) {
-      const end = lineEnd(text, i);
-      const line = text.slice(i, end);
-      if (fence !== null) {
-        if (fenceClose(line, fence)) fence = null;
-        i = end;
-        canIndentCode = false;
-        continue;
-      }
-      if (isBlankLine(text, i, end)) {
-        i = end;
-        canIndentCode = true;
-        continue;
-      }
-      const opened = fenceOpen(line);
-      if (opened !== null) {
-        fence = opened;
-        i = end;
-        canIndentCode = false;
-        continue;
-      }
-      if (canIndentCode && /^(?: {4}|\t)/.test(line)) {
-        i = end;
-        continue;
-      }
-      atLineStart = false;
-      canIndentCode = false;
-    }
-    const ch = text[i];
-    if (ch === "\n") {
-      atLineStart = true;
-      i += 1;
-      continue;
-    }
-    if (ch === "`" && !isEscaped(text, i)) {
-      let ticksEnd = i;
-      while (ticksEnd < text.length && text[ticksEnd] === "`") ticksEnd += 1;
-      const spanEnd = findCodeSpanEnd(text, ticksEnd, ticksEnd - i);
-      if (spanEnd !== -1) {
-        i = spanEnd;
-        atLineStart = text[i - 1] === "\n";
-        continue;
-      }
-      i = ticksEnd;
-      continue;
-    }
-    if (ch === "]" && text[i + 1] === "(" && !isEscaped(text, i)) {
-      const destStart = skipLinkWs(text, i + 2);
-      let destInnerStart = destStart;
-      let destInnerEnd = -1;
-      let afterDest = -1;
-      if (text[destStart] === "<") {
-        destInnerStart = destStart + 1;
-        let j = destInnerStart;
-        while (j < text.length && text[j] !== ">" && text[j] !== "\n" && text[j] !== "\r") {
-          if (text[j] === "\\" && j + 1 < text.length && !DRIVE_BACKSLASH_PATH.test(text.slice(destInnerStart, destInnerStart + 3))) {
-            j += 2;
-            continue;
-          }
-          j += 1;
-        }
-        if (text[j] === ">") {
-          destInnerEnd = j;
-          afterDest = j + 1;
-        }
-      } else {
-        const isWinDrive = DRIVE_BACKSLASH_PATH.test(text.slice(destStart, destStart + 3));
-        let j = destStart;
-        let depth = 0;
-        while (j < text.length) {
-          const c = text[j];
-          if (c === " " || c === "	" || c === "\n" || c === "\r") break;
-          if (!isWinDrive && c === "\\" && j + 1 < text.length) {
-            j += 2;
-            continue;
-          }
-          if (c === "(") depth += 1;
-          else if (c === ")") {
-            if (depth === 0) break;
-            depth -= 1;
-          }
-          j += 1;
-        }
-        if (j > destStart && depth === 0) {
-          destInnerEnd = j;
-          afterDest = j;
-        }
-      }
-      if (afterDest !== -1) {
-        const linkEnd = skipOptionalTitleAndClose(text, afterDest);
-        if (linkEnd !== -1) {
-          const dest = text.slice(destInnerStart, destInnerEnd);
-          if (DRIVE_BACKSLASH_PATH.test(dest)) {
-            out += text.slice(cursor, destInnerStart) + dest.replace(/\\/g, "/");
-            cursor = destInnerEnd;
-          }
-          i = linkEnd;
-          atLineStart = text[i - 1] === "\n";
-          continue;
-        }
-      }
-    }
-    i += 1;
-  }
-  return cursor === 0 ? text : out + text.slice(cursor);
-}
-function mentionTarget(event) {
-  const anchor = event.target instanceof Element ? event.target.closest(`a[href^="${MENTION_ORIGIN}"]`) : null;
-  return anchor ? anchor.getAttribute("href").slice(MENTION_ORIGIN.length) : null;
-}
-function formatDateCached(ms, key, options) {
-  const value = ms instanceof Date ? ms.getTime() : ms;
-  if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > MAX_DATE_MS) return "Invalid Date";
-  const locale = dateLocale();
-  const cacheKey = `${locale}\0${key}`;
-  let fmt2 = dateFormatters.get(cacheKey);
-  if (fmt2 === void 0) {
-    fmt2 = new Intl.DateTimeFormat(locale, options);
-    if (dateFormatters.size > 32) dateFormatters.clear();
-    dateFormatters.set(cacheKey, fmt2);
-  }
-  return fmt2.format(value);
-}
-function clockTime(ms) {
-  return formatDateCached(ms, "hm", { hour: "numeric", minute: "2-digit" });
-}
-function dayLabel(ms) {
-  const date = new Date(ms);
-  const today = /* @__PURE__ */ new Date();
-  const sameDay = date.toDateString() === today.toDateString();
-  return sameDay ? t("Today {time}", { time: clock(ms) }) : `${formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" })} ${clock(ms)}`;
-}
-function clockLabel(time, now3 = Date.now()) {
-  const date = new Date(time);
-  const days = daysBefore(date, now3);
-  const stamp = clock(time);
-  if (days === 0) return t("Today {time}", { time: stamp });
-  if (days === 1) return t("Yesterday {time}", { time: stamp });
-  if (days === -1) return t("Tomorrow {time}", { time: stamp });
-  const sameYear = date.getFullYear() === new Date(now3).getFullYear();
-  const day = sameYear ? formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" }) : formatDateCached(date, "wmdy", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
-  return `${day} ${stamp}`;
-}
-function messageClock(time, now3 = Date.now()) {
-  return daysBefore(new Date(time), now3) === 0 ? clock(time) : clockLabel(time, now3);
-}
-function clockTitle(time, shown = messageClock(time), now3 = Date.now()) {
-  if (!Number.isFinite(time)) return void 0;
-  const full2 = clockLabel(time, now3);
-  return full2 && full2 !== shown ? full2 : void 0;
-}
-function relativeShort(ms) {
-  const diff = Math.max(0, Date.now() - ms);
-  if (diff < 6e4) return t("just now");
-  if (diff < 36e5) return t("{n} min", { n: Math.floor(diff / 6e4) });
-  if (diff < 864e5) return t("{n} h", { n: Math.floor(diff / 36e5) });
-  if (diff < 30 * 864e5) return t("{n} d", { n: Math.floor(diff / 864e5) });
-  return formatDateCached(ms, "md", { month: "short", day: "numeric" });
-}
-function elapsedLabel(ms) {
-  const total = Math.max(0, Math.floor(ms / 1e3));
-  const hours = Math.floor(total / 3600);
-  return `${hours > 0 ? `${hours}h ` : ""}${total >= 60 ? `${Math.floor(total / 60) % 60}m ` : ""}${total % 60}s`;
-}
-function reminderPrompts(text) {
-  const one = /^reminder_prompt_json: (.*)$/m.exec(text);
-  const batch = /^reminders_json: (.*)$/m.exec(text);
-  try {
-    const prompts = [...one ? [JSON.parse(one[1])] : [], ...batch ? JSON.parse(batch[1]).map((entry) => entry.reminder_prompt) : []];
-    return prompts.filter((prompt) => typeof prompt === "string" && prompt.trim() !== "");
-  } catch {
-    return [];
-  }
-}
-function latestMemoryChange(news, ids) {
-  const at3 = (id) => news?.[id]?.seen ? news[id].at ?? 0 : 0;
-  return ids.reduce((best, id) => at3(id) > at3(best) ? id : best, ids[0] ?? null);
-}
-function summaryBlocks(text) {
-  const blocks2 = [];
-  let paragraph = [];
-  const flush = () => {
-    if (paragraph.length > 0) blocks2.push({ kind: "p", text: paragraph.join(" ") });
-    paragraph = [];
-  };
-  for (const raw of String(text ?? "").split("\n")) {
-    const line = raw.trim().replace(/\*\*|__/g, "");
-    const heading = /^#{1,6}\s+(.+)$/.exec(line);
-    if (heading) {
-      flush();
-      blocks2.push({ kind: "h", text: heading[1].trim() });
-    } else if (line === "") {
-      flush();
-    } else {
-      paragraph.push(line.replace(/^[-*•]\s+/, ""));
-    }
-  }
-  flush();
-  return blocks2;
-}
-function isHiddenTurn(roster, sessionId, turn) {
-  if (sessionId === void 0 || turn === void 0) return false;
-  return (roster.exchangeTurns[sessionId] ?? []).includes(turn);
-}
-function toolArgs(root) {
-  const args = root?.args;
-  if (typeof args?.text === "function") {
-    return {
-      text: (k) => args.text(k) ?? void 0,
-      // DSH PartialArguments.value() returns undefined for strings; fall back to text().
-      value: (k) => {
-        const v = args.value?.(k);
-        return v !== void 0 ? v : args.text(k) ?? void 0;
-      }
-    };
-  }
-  let parsed;
-  const object = () => {
-    if (parsed === void 0) {
-      try {
-        parsed = JSON.parse(root?.argsRaw ?? root?.call?.argsRaw ?? "");
-      } catch {
-        parsed = null;
-      }
-      if (typeof parsed !== "object" || Array.isArray(parsed)) parsed = null;
-    }
-    return parsed;
-  };
-  return {
-    text: (key) => {
-      const value = object()?.[key];
-      return typeof value === "string" ? value : void 0;
-    },
-    value: (key) => object()?.[key]
-  };
-}
-function relaysBefore(contexts, steps, step) {
-  const index = steps.findIndex((entry) => entry?.step === step?.step);
-  if (index === -1) return [];
-  let prev = -Infinity;
-  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-    if (stepShows(steps[cursor])) {
-      prev = steps[cursor].time;
-      break;
-    }
-  }
-  return (contexts ?? []).filter((data) => isRelayContext(data) && typeof data.time === "number" && data.time >= prev && data.time < step.time);
-}
-function commRunIndex(order2, peers, hiddenTurns = []) {
-  const turns2 = [];
-  for (const entry of order2) {
-    const peer = peers[entry];
-    const hidden = hiddenTurns.includes(entry);
-    if (hidden && peer === void 0) continue;
-    turns2.push({ turn: entry, peer, hidden });
-  }
-  const at3 = /* @__PURE__ */ new Map();
-  for (let index = 0; index < turns2.length; index += 1) {
-    const turn = turns2[index].turn;
-    if (!at3.has(turn)) at3.set(turn, index);
-  }
-  const countFrom = [];
-  const peerIdsFrom = [];
-  for (let index = turns2.length - 1; index >= 0; index -= 1) {
-    const entry = turns2[index];
-    if (entry.peer === void 0) continue;
-    const next = entry.hidden && index + 1 < turns2.length && turns2[index + 1].peer !== void 0 ? index + 1 : -1;
-    countFrom[index] = (entry.hidden ? 2 : 1) + (next >= 0 ? countFrom[next] : 0);
-    const rest = next >= 0 ? peerIdsFrom[next] : [];
-    peerIdsFrom[index] = [entry.peer, ...rest.filter((id) => id !== entry.peer)];
-  }
-  return { turns: turns2, at: at3, countFrom, peerIdsFrom };
-}
-function commRunFromIndex(index, turn) {
-  const at3 = index.at.get(turn);
-  if (at3 === void 0) return null;
-  const turns2 = index.turns;
-  if (turns2[at3].peer === void 0) return null;
-  const previous = turns2[at3 - 1];
-  if (previous?.peer !== void 0 && previous.hidden) return "folded";
-  return { count: index.countFrom[at3], peerIds: index.peerIdsFrom[at3] };
-}
-function commRunOf(order2, peers, turn, hiddenTurns = []) {
-  return commRunFromIndex(commRunIndex(order2, peers, hiddenTurns), turn);
-}
-function turnOutlineOf(list, id) {
-  return list.projectionsBySession?.[id]?.values?.turnOutline ?? list.byId[id]?.projectionValues?.turnOutline;
-}
-function previewOf(list, id, hiddenTurns = []) {
-  const outline2 = turnOutlineOf(list, id);
-  if (!Array.isArray(outline2)) return "";
-  for (let index = outline2.length - 1; index >= 0; index -= 1) {
-    const entry = outline2[index];
-    if (hiddenTurns.includes(entry.turn)) continue;
-    const text = entry.response || promptOf(entry);
-    if (text !== "") return stripHeader(text).replace(/\s+/g, " ").trim();
-  }
-  return "";
-}
-function mainViewSessionOf(list) {
-  const byId = list?.byId;
-  if (!byId || typeof byId !== "object") return void 0;
-  for (const key in byId) {
-    if (!Object.hasOwn(byId, key)) continue;
-    const session = byId[key];
-    if ((session?.retainedBy?.mainView ?? 0) > 0) return session;
-  }
-  return void 0;
-}
-var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, promptOf, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, SELF_START_ROLES, selfStartLabel, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart;
-var init_text = __esm({
-  "src/client/text.js"() {
-    init_i18n();
-    init_mentions();
-    init_assistant_text();
-    MENTION_ORIGIN = "https://bots.local/";
-    DRIVE_BACKSLASH_PATH = /^[A-Za-z]:\\/;
-    isEscaped = (text, index) => {
-      let slashes = 0;
-      for (let i = index - 1; i >= 0 && text[i] === "\\"; i -= 1) slashes += 1;
-      return (slashes & 1) === 1;
-    };
-    lineEnd = (text, from) => {
-      const nl = text.indexOf("\n", from);
-      return nl === -1 ? text.length : nl + 1;
-    };
-    isBlankLine = (text, start, end) => /^[ \t]*\r?\n?$/.test(text.slice(start, end));
-    WINDOWS_DRIVE_LINK_RE = /[A-Za-z]:\\/;
-    MAX_DATE_MS = 864e13;
-    dateFormatters = /* @__PURE__ */ new Map();
-    clock = clockTime;
-    midnight = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
-    daysBefore = (date, now3) => Math.round((midnight(new Date(now3)) - midnight(date)) / 864e5);
-    contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
-    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · what you take care of|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
-    promptOf = (entry) => /^\[(?:Your own time · what you take care of|You are back, as you set)\]/.test(entry.prompt ?? "") ? "" : entry.prompt ?? "";
-    currentPart = (bot) => bot.sessionId ?? bot.id;
-    SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/;
-    isScheduleChangeText = (text) => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? "").trimStart());
-    LIVE_VOICE_HEADER_RE = /^\[Live voice · [^\r\n]*\]\r?\n/;
-    stripLiveVoiceHeader = (text) => String(text ?? "").replace(LIVE_VOICE_HEADER_RE, "");
-    stripHeader = (text) => text.replace(HEADER, "");
-    toolName = (root) => root.name || root.call?.name;
-    SELF_START_ROLES = /* @__PURE__ */ new Set(["own-time", "come-back"]);
-    selfStartLabel = (role, text) => {
-      const named = typeof text === "string" && text !== "";
-      if (role === "come-back") return named ? t("Back to it: {text}", { text }) : t("Back to it");
-      return named ? t("Working on its own: {text}", { text }) : t("Working on its own");
-    };
-    RELAY_ROLES = /* @__PURE__ */ new Set(["request", "reply", "stopped", "ask_back", "answer"]);
-    isRelayContext = (data) => {
-      const source = data?.source;
-      if (source === null || typeof source !== "object" || source.kind !== "bot" || source.handoff === true) return false;
-      if (source.deferred === true || source.resumed === true || source.retried === true || source.silent === true) return false;
-      return RELAY_ROLES.has(source.role) && typeof source.senderSessionId === "string";
-    };
-    stepShows = (step) => (step?.blocks ?? []).some((block) => {
-      if (block === void 0 || block.kind === "tool-call") return false;
-      return block.kind === "text" || block.kind === "reasoning" ? String(block.text ?? "").trim() !== "" : true;
-    });
-    stepHasReasoning = (step) => (step?.blocks ?? []).some((block) => block?.kind === "reasoning" && String(block.text ?? "").trim() !== "");
-    relayPart = (data, groupPart) => groupPart === void 0 || (stepHasReasoning(data) ? groupPart === "reasoning" : groupPart === "response");
+    visibleReceipt = isVisibleWorkerReceipt;
   }
 });
 
@@ -35151,346 +36304,6 @@ __export(index_exports, {
 });
 module.exports = __toCommonJS(index_exports);
 
-// src/shared/failure-reason.js
-var LOCAL_AGENT_FAILURE_CODES = /* @__PURE__ */ new Set([
-  "LOCAL_AGENT_MISSING",
-  "LOCAL_AGENT_SIGNIN",
-  "LOCAL_AGENT_QUOTA",
-  "LOCAL_AGENT_BUSY",
-  "LOCAL_AGENT_EXIT",
-  "LOCAL_AGENT_ERROR",
-  "LOCAL_AGENT_MODEL",
-  "LOCAL_AGENT_MODE",
-  "LOCAL_AGENT_SESSION_LOST"
-]);
-var LOCAL_AGENT_HOST_REASON_CODES = /* @__PURE__ */ new Set([
-  "LOCAL_AGENT_MISSING",
-  "LOCAL_AGENT_EXIT",
-  "LOCAL_AGENT_MODEL",
-  "LOCAL_AGENT_MODE",
-  "LOCAL_AGENT_SESSION_LOST"
-]);
-var LOCAL_AGENT_DETAIL_WRAPPERS = [
-  /^(.+? did not switch to the model .+?:\s+)([\s\S]+?)(\.\s*Pick another model in the Bot's settings\.?)?$/,
-  /^(.+? could not start:\s+)([\s\S]+)()$/,
-  /^(.+? stopped reading input:\s+)([\s\S]+)()$/,
-  /^(.+? exited with code [^:]+:\s+)([\s\S]+)()$/,
-  /^(.+? exited on [^:]+:\s+)([\s\S]+)()$/,
-  /^(.+? exited \([^)]+\):\s+)([\s\S]+)()$/,
-  /^(.+? exited:\s+)([\s\S]+)()$/
-];
-var LOCAL_AGENT_PROFILE_REMOVED = /\bstopped: the local agent profile was removed\.?\s*$/;
-var FAILURE_SHORT_LABELS = {
-  MISSING_CREDENTIAL: "The model has no API key",
-  INVALID_CREDENTIAL: "The API key is not in the right format",
-  AUTH: "The API key was rejected",
-  CONTENT_POLICY: "The model service blocked the content",
-  CONTENT_REFUSED: "The model service refused the content",
-  INPUT_CONTENT_BLOCKED: "The model service blocked this input",
-  QUOTA: "The account is out of quota",
-  ACCOUNT_QUOTA: "The account is out of quota",
-  ACCOUNT_SIGN_IN_REQUIRED: "The DeepSeek account needs a sign-in",
-  ACCOUNT_SIGNED_OUT: "The DeepSeek account is signed out",
-  ACCOUNT_TOKEN_INVALID: "The DeepSeek account sign-in has expired",
-  RATE_LIMIT: "Too many requests to the model",
-  CONTEXT_WINDOW_EXCEEDED: "The conversation is too long for the model",
-  IMAGE_REQUEST_TOO_LARGE: "An image in the request is too large for the model service",
-  REQUEST_TOO_LARGE: "The request is too large for the model service",
-  TOOL_HISTORY_INVALID: "The conversation history has an incomplete tool call",
-  LOCAL_AGENT_SESSION_LOST: "The local agent session could not be resumed",
-  LOCAL_AGENT_MISSING: "The local agent is not available",
-  LOCAL_AGENT_SIGNIN: "The local agent needs a sign-in",
-  LOCAL_AGENT_QUOTA: "The local agent is out of quota",
-  LOCAL_AGENT_BUSY: "The local agent is busy right now",
-  LOCAL_AGENT_EXIT: "The local agent closed unexpectedly",
-  LOCAL_AGENT_ERROR: "The local agent failed",
-  LOCAL_AGENT_MODEL: "The local agent could not switch to that model",
-  LOCAL_AGENT_MODE: "The local agent could not switch permission mode",
-  INVALID_REQUEST: "The model service refused the request",
-  BAD_REQUEST: "The model service refused the request",
-  SERVER: "The model service failed",
-  NO_ADAPTER: "The model service this Bot is set to no longer exists",
-  UNKNOWN_MODEL: "This model is unavailable or not found",
-  MODEL_UNSUPPORTED: "This model is not supported by the provider",
-  UNSUPPORTED_CONTENT: "This model does not support part of the message",
-  UNSUPPORTED_OPTION: "This model does not support one of the request settings",
-  UNSUPPORTED_REASONING_EFFORT: "This model does not support the chosen thinking level",
-  EMPTY_RESPONSE: "The model returned an empty reply",
-  STREAM_CLOSED: "The connection closed before the model finished",
-  INVALID_TOOL_ARGUMENTS: "The model returned an unreadable reply",
-  MALFORMED_RESPONSE: "The model returned an unreadable reply",
-  INVALID_REPLAY_STATE: "The conversation history could not be replayed",
-  INVALID_CONFIG: "The model configuration is invalid",
-  CLIENT_UPGRADE_REQUIRED: "DS Bot needs to be updated to use this model service",
-  TIMEOUT: "The model took too long to answer",
-  TRANSPORT: "Could not reach the model service",
-  INTERRUPTED: "DeepSeek Harness stopped before this turn finished",
-  MODEL_SWITCH_COMPACTION_FAILED: "The conversation could not be compacted for the model switch",
-  TURN_PAUSED_LOOP: "Paused to prevent a repeating loop",
-  TURN_PAUSED_SWITCH_LIMIT: "Paused after repeated automatic part switches",
-  COORDINATION: "The team coordination service hit an error",
-  SESSION: "Its group conversation could not open",
-  SESSION_RESET: "Its group conversation could not open, so it starts a new one next time"
-};
-var DETAIL_BEARING_CODES = /* @__PURE__ */ new Set([
-  "INVALID_REQUEST",
-  "BAD_REQUEST",
-  "PI_AI_ERROR",
-  "UNKNOWN",
-  "SERVER",
-  "UNSUPPORTED_CONTENT",
-  "UNSUPPORTED_OPTION",
-  "UNSUPPORTED_REASONING_EFFORT",
-  "INVALID_CONFIG",
-  "INVALID_REPLAY_STATE",
-  "LOCAL_AGENT_ERROR",
-  "LOCAL_AGENT_EXIT",
-  "LOCAL_AGENT_MODEL",
-  "LOCAL_AGENT_MODE",
-  "LOCAL_AGENT_SESSION_LOST",
-  "COORDINATION",
-  "SESSION",
-  "SESSION_RESET"
-]);
-function isAuthLikeFailure(code, status) {
-  if (code === "AUTH" || code === "HTTP_401" || code === "HTTP_403") return true;
-  if (code === "CONTENT_POLICY" || code === "CONTENT_REFUSED") return false;
-  const numeric2 = Number(status);
-  return numeric2 === 401 || numeric2 === 403;
-}
-function shouldShowProviderReason(code, status, message) {
-  if (isAuthLikeFailure(code, status)) return false;
-  if (typeof code !== "string" || code === "") return true;
-  if (DETAIL_BEARING_CODES.has(code) || /^HTTP_\d{3}$/.test(code)) return true;
-  if (code === "LOCAL_AGENT_MISSING") return typeof message === "string" && LOCAL_AGENT_PROFILE_REMOVED.test(message.trim());
-  return !Object.hasOwn(FAILURE_SHORT_LABELS, code);
-}
-var PROVIDER_REASON_MAX = 180;
-var CLASS_PREFIX = /^(?:BadRequestError|AuthenticationError|PermissionDeniedError|NotFoundError|ConflictError|UnprocessableEntityError|RateLimitError|InternalServerError|APIConnectionError|APIError|LlmError|Error)\s*:\s*/i;
-var STATUS_PREFIX = /^(?:(?:HTTP\s*)?\d{3})(?::\s*|\s+)/i;
-var FOREIGN_PREFIX = /^([A-Z][A-Z0-9_]{2,})(?:\s+(\d{3}))?\s*:\s*/;
-var escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var pickJsonReason = (value, depth = 0) => {
-  if (depth > 4 || value === null || value === void 0) return "";
-  if (typeof value === "string") return value.trim();
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const picked = pickJsonReason(item, depth + 1);
-      if (picked !== "") return picked;
-    }
-    return "";
-  }
-  if (typeof value !== "object") return "";
-  if (value.error !== void 0) {
-    const nested = pickJsonReason(value.error, depth + 1);
-    if (nested !== "") return nested;
-  }
-  if (Array.isArray(value.errors)) {
-    const nested = pickJsonReason(value.errors, depth + 1);
-    if (nested !== "") return nested;
-  }
-  for (const key of ["message", "msg", "detail", "error_description", "reason"]) {
-    if (typeof value[key] === "string" && value[key].trim() !== "") return value[key].trim();
-  }
-  const code = typeof value.code === "string" ? value.code.trim() : "";
-  const type = typeof value.type === "string" ? value.type.trim() : "";
-  if (code !== "" && !/^invalid_request_error$/i.test(code)) return code;
-  if (type !== "" && !/^(?:error|invalid_request_error)$/i.test(type)) return type;
-  return "";
-};
-function jsonEmbeddedReason(text) {
-  const jsonStart = text.search(/[{[]/);
-  if (jsonStart < 0 || jsonStart > 0 && !/[:\s]$/.test(text.slice(0, jsonStart))) return "";
-  const candidate = text.slice(jsonStart);
-  try {
-    const picked = pickJsonReason(JSON.parse(candidate));
-    if (picked !== "") return picked;
-    return "";
-  } catch {
-    const match = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(candidate);
-    if (match !== null) return decodeJsonString(match[1]);
-    const cut = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\(?:u[0-9a-fA-F]{4}|[^u]))*)(?:\\(?:u[0-9a-fA-F]{0,3})?)?$/.exec(candidate);
-    if (cut === null) return "";
-    const partial = decodeJsonString(cut[1]).trim();
-    return partial === "" ? "" : `${partial}…`;
-  }
-}
-var decodeJsonString = (body) => {
-  try {
-    return JSON.parse(`"${body}"`);
-  } catch {
-    return body;
-  }
-};
-function htmlEmbeddedReason(text) {
-  const start = text.search(/<(?:!doctype|html|head|body)\b/i);
-  if (start < 0 || start > 0 && !/[:\s]$/.test(text.slice(0, start))) return "";
-  const page = text.slice(start);
-  const title = /<title[^>]*>([^<]+)<\/title>/i.exec(page)?.[1]?.trim();
-  return title || stripHtmlTags(page);
-}
-var stripHtmlTags = (text) => text.replace(/<[^>]*>/g, " ").replace(/<[^>]*$/, " ").replace(/\s+/g, " ").trim();
-var HTML_TAG = /<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/i;
-var structuredReason = (text) => jsonEmbeddedReason(text) || htmlEmbeddedReason(text);
-var stripRequestId = (text) => text.replace(/\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i, "");
-function extractEmbeddedReason(rawText, { code } = {}) {
-  let text = rawText.trim();
-  if (text === "") return "";
-  const exactCode = typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : void 0;
-  for (let guard = 0; guard < 6 && text !== ""; guard += 1) {
-    if (exactCode !== void 0) {
-      const own = new RegExp(`^${escapeRegExp(exactCode)}(?:\\s+\\d{3})?\\s*:\\s*`).exec(text);
-      if (own !== null) {
-        text = text.slice(own[0].length).trim();
-        continue;
-      }
-    }
-    const direct = structuredReason(text);
-    if (direct !== "") {
-      text = direct;
-      continue;
-    }
-    const status = STATUS_PREFIX.exec(text);
-    if (status !== null) {
-      const rest = text.slice(status[0].length);
-      if (structuredReason(rest) !== "" || CLASS_PREFIX.test(rest) || FOREIGN_PREFIX.test(rest) || /^\s*</.test(rest)) {
-        text = rest.trim();
-        continue;
-      }
-    }
-    const klass = CLASS_PREFIX.exec(text);
-    if (klass !== null) {
-      text = text.slice(klass[0].length).trim();
-      continue;
-    }
-    const foreign = FOREIGN_PREFIX.exec(text);
-    if (foreign !== null) {
-      const rest = text.slice(foreign[0].length).trim();
-      if (foreign[2] !== void 0 || structuredReason(rest) !== "") {
-        text = rest;
-        continue;
-      }
-    }
-    break;
-  }
-  return stripRequestId(text.replace(/\s+/g, " ")).trim();
-}
-var HOST_GUIDANCE_TAILS = [
-  /(?:^|\s+)Pick another model in the Bot's settings\.?\s*$/i,
-  /(?:^|\s+)Pick a permission preset for this Session\.?\s*$/i
-];
-var dropHostGuidance = (text) => {
-  for (const tail of HOST_GUIDANCE_TAILS) {
-    if (tail.test(text)) return text.replace(tail, "").trim();
-  }
-  return text;
-};
-var RAW_JSON_PAYLOAD = /^(?:(?:HTTP\s*)?\d{3}(?::\s*|\s+))?(?:\{|\[(?:\s*\{|\s*"|\s*\]))/i;
-function extractLocalAgentDetail(message) {
-  const stripped = message.trim();
-  for (const pattern of LOCAL_AGENT_DETAIL_WRAPPERS) {
-    const match = pattern.exec(stripped);
-    if (match === null) continue;
-    const [, prefix, inner] = match;
-    let cleanedInner = dropHostGuidance(extractEmbeddedReason(inner) || inner.trim().replace(/\s+/g, " "));
-    if (HTML_TAG.test(cleanedInner)) cleanedInner = stripHtmlTags(cleanedInner);
-    if (cleanedInner === "" || RAW_JSON_PAYLOAD.test(cleanedInner)) return prefix.replace(/:\s*$/, "").trim();
-    return `${prefix}${cleanedInner}`.replace(/\s+/g, " ").trim();
-  }
-  return null;
-}
-var GENERIC_NOISE_MESSAGE = /^(?:(?:http\s*)?\d{3}(?:\s*[:\-–]\s*|\s+)?)?(?:bad request|invalid request|payload too large|request entity too large|content too large|internal server error|bad gateway|service unavailable|gateway timeout|forbidden|unauthorized|not found|too many requests|status code(?:\s*\(no body\))?|request failed|the model call failed|unknown error|error)\.?$/i;
-function extractFailureReason(raw, { code, max = PROVIDER_REASON_MAX } = {}) {
-  if (typeof raw !== "string") return "";
-  const text = raw.trim();
-  if (text === "") return "";
-  let extracted;
-  if (LOCAL_AGENT_HOST_REASON_CODES.has(code)) {
-    const withoutCode = typeof code === "string" ? text.replace(new RegExp(`^${escapeRegExp(code)}(?:\\s+\\d{3})?\\s*:\\s*`), "").trim() : text;
-    extracted = extractLocalAgentDetail(withoutCode) ?? extractEmbeddedReason(withoutCode, { code });
-  } else {
-    extracted = extractEmbeddedReason(text, { code });
-  }
-  if (extracted === "" || RAW_JSON_PAYLOAD.test(extracted) || GENERIC_NOISE_MESSAGE.test(extracted) || /^\d{3}\s+status\s+code\b(?:\s*\(no body\))?$/i.test(extracted)) return "";
-  return max !== false && extracted.length > max ? `${extracted.slice(0, max - 1).trimEnd()}…` : extracted;
-}
-
-// src/client/diagnostics.js
-init_i18n();
-var MAX = 30;
-var REPEAT_MS = 5 * 60 * 1e3;
-var entries = [];
-var noted = /* @__PURE__ */ new WeakSet();
-var markNoted = (error) => {
-  if (error !== null && typeof error === "object") noted.add(error);
-  return error;
-};
-function noteClientError(where, error) {
-  if (error !== null && typeof error === "object") {
-    if (noted.has(error)) return;
-    noted.add(error);
-  }
-  const message = String(error?.message ?? error ?? "error").slice(0, 300);
-  const code = typeof error?.code === "string" ? error.code : void 0;
-  const text = `${where}: ${message}`;
-  const now3 = Date.now();
-  const last = entries.at(-1);
-  if (last && last.text === text && now3 - last.time < REPEAT_MS) {
-    last.time = now3;
-    last.count = (last.count ?? 1) + 1;
-    return;
-  }
-  entries.push({ time: now3, level: "error", text, ...code ? { code } : {} });
-  if (entries.length > MAX) entries.splice(0, entries.length - MAX);
-}
-var quietly = (where) => (error) => noteClientError(where, error);
-var clearClientErrors = () => {
-  entries.length = 0;
-};
-var clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
-function clientFacts() {
-  return {
-    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
-    language: language(),
-    userAgent: navigator.userAgent
-  };
-}
-var HOST_REASON_CODES = LOCAL_AGENT_HOST_REASON_CODES;
-function extractProviderReason(raw, code, status) {
-  if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
-  const extracted = extractFailureReason(raw, { code, max: false });
-  if (extracted === "") return "";
-  const text = HOST_REASON_CODES.has(code) ? localAgentHostText(extracted) : extracted;
-  return text.length > PROVIDER_REASON_MAX ? `${text.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : text;
-}
-var knownFailure = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
-function failureLabel(code, message, status) {
-  if (isAuthLikeFailure(code, status)) return knownFailure("AUTH");
-  return knownFailure(code) ?? (message || code || t("Unknown error"));
-}
-function failureLabelWithStatus(code, status, message) {
-  const authLike = isAuthLikeFailure(code, status);
-  const base = authLike ? knownFailure("AUTH") : knownFailure(code) ?? (extractProviderReason(message, code, status) || message || code || t("Unknown error"));
-  if (status === void 0 || status === null || status === "") return base;
-  const codeText = String(status);
-  return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`;
-}
-var URL_LIMIT = 7e3;
-var WHAT_MAX = 2e3;
-var PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
-var REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
-function issueUrl(base, { what = "", diagnostics }) {
-  const text = what.trim().slice(0, WHAT_MAX);
-  const title = text.split("\n")[0].slice(0, 80);
-  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
-  const full2 = build(diagnostics);
-  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
-  const facts2 = build(`${diagnostics.split("\n\n")[0]}
-
-${REST_NOTE}`);
-  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
-}
-
 // src/client/rpc-error.js
 var DELIVERY_PHASE = Object.freeze({
   NOT_DELIVERED: "not-delivered",
@@ -35539,6 +36352,7 @@ function classifyRpcFailure(error) {
 
 // src/client/api.js
 init_i18n();
+init_diagnostics();
 var ROUTE = "api/bot";
 var REFUSALS = /* @__PURE__ */ new Set([
   "bot/refused",
@@ -36197,12 +37011,10 @@ function migrateStorage(storage = globalThis.localStorage) {
   }
 }
 
-// src/client/side-apps.js
-var SIDE_MIN_CHAT = 420;
+// src/client/side-apps-core.js
 var FILE_TABS_MAX = 8;
-var SOURCE_SHOW_MAX = 512 * 1024;
 var builtin = (id, order2, min, initial, max, extra) => [id, { id, order: order2, width: { min, initial, max }, files: false, source: "builtin", ...extra }];
-var registry = new Map([
+var _sideAppRegistry = new Map([
   builtin("details", 0, 320, 320, 520),
   builtin("browser", 1, 360, 520, null),
   builtin("side", 2, 320, 320, 520),
@@ -36210,101 +37022,23 @@ var registry = new Map([
   builtin("canvas", 4, 400, 520, null, { title: "Canvas", files: true, extensions: [".html", ".htm"] }),
   builtin("reader", 5, 360, 520, 720, { title: "Reader", files: true, extensions: [".md", ".markdown", ".mdx"] })
 ]);
-var normWidth = (w) => {
-  const min = Number.isFinite(w?.min) && w.min >= 240 ? Math.round(w.min) : 360;
-  const max = w?.max === null ? null : Number.isFinite(w?.max) && w.max >= min ? Math.round(w.max) : null;
-  const raw = Number.isFinite(w?.initial) ? Math.round(w.initial) : Math.max(min, 480);
-  return { min, initial: max === null ? Math.max(min, raw) : Math.max(min, Math.min(max, raw)), max };
-};
-var listeners = /* @__PURE__ */ new Set();
-var version = 0;
 var SIDE_APPS = {};
 var PANEL_MINIMUMS = {};
-var sync = () => {
-  for (const k of Object.keys(SIDE_APPS)) if (!registry.has(k)) {
+var _syncSideApps = () => {
+  for (const k of Object.keys(SIDE_APPS)) if (!_sideAppRegistry.has(k)) {
     delete SIDE_APPS[k];
     delete PANEL_MINIMUMS[k];
   }
-  for (const [id, e] of registry) {
+  for (const [id, e] of _sideAppRegistry) {
     SIDE_APPS[id] = e;
     PANEL_MINIMUMS[id] = e.width.min;
   }
 };
-sync();
-var notify = () => {
-  version += 1;
-  sync();
-  for (const fn2 of [...listeners]) fn2();
-};
-var subscribeSideApps = (fn2) => {
-  if (typeof fn2 !== "function") return () => {
-  };
-  listeners.add(fn2);
-  return () => {
-    listeners.delete(fn2);
-  };
-};
-var sideAppsVersion = () => version;
-function registerSideApp(spec) {
-  const id = typeof spec?.id === "string" ? spec.id.trim() : "";
-  if (!id) throw new Error("Side App id must be non-empty");
-  if (registry.get(id)?.source === "builtin") throw new Error(`Cannot overwrite built-in Side App "${id}"`);
-  const entry = {
-    id,
-    order: Number.isFinite(spec.order) ? spec.order : 100,
-    width: normWidth(spec.width),
-    files: spec.files === true,
-    source: spec.source === "builtin" ? "builtin" : "plugin"
-  };
-  if (Array.isArray(spec.extensions)) entry.extensions = spec.extensions.map((e) => String(e).toLowerCase());
-  if (typeof spec.title === "string" && spec.title) entry.title = spec.title;
-  if (spec.icon !== void 0) entry.icon = spec.icon;
-  if (spec.label !== void 0) entry.label = spec.label;
-  if (typeof spec.render === "function") entry.render = spec.render;
-  if (typeof spec.onOpen === "function") entry.onOpen = spec.onOpen;
-  if (typeof spec.pluginId === "string" && spec.pluginId) entry.pluginId = spec.pluginId;
-  if (spec.teamOnly === true) entry.teamOnly = true;
-  registry.set(id, entry);
-  notify();
-  let active2 = true;
-  return () => {
-    if (!active2) return;
-    active2 = false;
-    if (registry.get(id) === entry) {
-      registry.delete(id);
-      notify();
-    }
-  };
-}
-function attachSideAppView(id, bindings) {
-  const cur = registry.get(id);
-  if (!cur || !bindings || typeof bindings !== "object") return void 0;
-  const next = { ...cur };
-  if (bindings.icon !== void 0) next.icon = bindings.icon;
-  if (bindings.label !== void 0) next.label = bindings.label;
-  if (typeof bindings.render === "function") next.render = bindings.render;
-  registry.set(id, next);
-  notify();
-  return next;
-}
-var getSideApp = (id) => typeof id === "string" ? registry.get(id) : void 0;
-var listSideApps = () => [...registry.values()].sort((a, b2) => a.order - b2.order || a.id.localeCompare(b2.id));
-var isSideApp = (id) => typeof id === "string" && registry.has(id);
+_syncSideApps();
+var getSideApp = (id) => typeof id === "string" ? _sideAppRegistry.get(id) : void 0;
+var isSideApp = (id) => typeof id === "string" && _sideAppRegistry.has(id);
 var isFileApp = (id) => getSideApp(id)?.files === true;
-var isSideAppAvailable = (app, { hasSubjectDetails = true } = {}) => Boolean(app && (!app.teamOnly || hasSubjectDetails));
-var menuSideApps = (options) => listSideApps().filter((app) => (app.source === "plugin" || app.menu === true) && !app.files && typeof app.render === "function" && isSideAppAvailable(app, options));
-function fileAppForPath(filePath) {
-  const ext = /[^./\\](\.[^./\\]+)$/.exec(String(filePath ?? "").trim().toLowerCase())?.[1];
-  return ext ? listSideApps().find((app) => app.files && app.extensions?.includes(ext)) : void 0;
-}
 var panelMinWidthOf = (view) => getSideApp(view)?.width.min ?? 320;
-var defaultWidthOf = (view) => getSideApp(view)?.width.initial ?? 320;
-function widthRangeOf(view, room2) {
-  const { min, max } = (getSideApp(view) ?? registry.get("details")).width;
-  const fits = room2 - SIDE_MIN_CHAT;
-  return [min, Math.max(min, max === null ? fits : Math.min(max, fits))];
-}
-var clampWidth = (width, [low, high]) => Math.round(Math.max(low, Math.min(width, high)));
 var fileTabKey = (app, workspaceTag, displayPath) => `${app}\0${workspaceTag}\0${displayPath}`;
 var MODES = ["preview", "source", "diff"];
 var modeOf = (value) => MODES.includes(value) ? value : "preview";
@@ -36322,15 +37056,6 @@ function parseDescriptor(value) {
     ...sessionId ? { sessionId } : {},
     ...MODES.includes(value.tab) ? { tab: value.tab } : {}
   };
-}
-function descriptorFromResult(text) {
-  const first = String(text ?? "").split("\n", 1)[0];
-  if (!first.startsWith("{")) return void 0;
-  try {
-    return parseDescriptor(JSON.parse(first));
-  } catch {
-    return void 0;
-  }
 }
 var tabFromDescriptor = (descriptor, sessionId) => ({
   key: fileTabKey(descriptor.app, descriptor.workspaceTag, descriptor.displayPath),
@@ -36356,26 +37081,6 @@ function openFileTab(tabs, tab) {
 }
 var closeFileTab = (tabs, key) => tabs.filter((item) => item.key !== key);
 var setTabMode = (tabs, key, mode) => tabs.map((item) => item.key === key ? { ...item, mode: modeOf(mode) } : item);
-var persistAll = (all) => Object.fromEntries(Object.entries(all ?? {}).filter(([, tabs]) => tabs.length > 0).map(([subject, tabs]) => [subject, persistTabs(tabs)]));
-function restoreAll(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
-  const all = {};
-  for (const [subject, tabs] of Object.entries(value)) {
-    const restored = restoreTabs(tabs);
-    if (restored.length > 0) all[subject] = restored;
-  }
-  return all;
-}
-function tabLabels(tabs) {
-  const name = (path2) => path2.split("/").pop();
-  const counts2 = /* @__PURE__ */ new Map();
-  for (const tab of tabs) counts2.set(name(tab.displayPath), (counts2.get(name(tab.displayPath)) ?? 0) + 1);
-  return new Map(tabs.map((tab) => {
-    const parts = tab.displayPath.split("/");
-    const own = parts.pop();
-    return [tab.key, counts2.get(own) > 1 && parts.length > 0 ? `${parts.at(-1)}/${own}` : own];
-  }));
-}
 var persistTabs = (tabs) => tabs.map(({ key, app, workspaceTag, displayPath, sessionId, mode }) => ({ key, app, workspaceTag, displayPath, sessionId, mode }));
 function restoreTabs(value) {
   if (!Array.isArray(value)) return [];
@@ -36389,6 +37094,16 @@ function restoreTabs(value) {
     if (tabs.length >= FILE_TABS_MAX) break;
   }
   return tabs;
+}
+var persistAll = (all) => Object.fromEntries(Object.entries(all ?? {}).filter(([, tabs]) => tabs.length > 0).map(([subject, tabs]) => [subject, persistTabs(tabs)]));
+function restoreAll(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+  const all = {};
+  for (const [subject, tabs] of Object.entries(value)) {
+    const restored = restoreTabs(tabs);
+    if (restored.length > 0) all[subject] = restored;
+  }
+  return all;
 }
 
 // src/client/frame-layout.js
@@ -36946,7 +37661,7 @@ var emptyCacheEntry = (raw = null) => ({
   unobservedKeys: /* @__PURE__ */ new Set(),
   timer: 0
 });
-var entryFor = (storage, { sync: sync2 = false } = {}) => {
+var entryFor = (storage, { sync = false } = {}) => {
   if (!storage || typeof storage !== "object") return emptyCacheEntry();
   if (storage === globalThis.localStorage) watchStorage();
   let entry = storageCache.get(storage);
@@ -36955,7 +37670,7 @@ var entryFor = (storage, { sync: sync2 = false } = {}) => {
     storageCache.set(storage, entry);
     return entry;
   }
-  if (sync2) {
+  if (sync) {
     const raw = safeGet(storage, STORAGE.drafts);
     if (raw !== entry.raw) {
       mergeIncoming(entry, raw, storage);
@@ -38720,7 +39435,7 @@ function watchPluginSurface(surface, call2, reportError2) {
   let mode;
   let pending = Promise.resolve();
   let stopped = false;
-  const sync2 = () => {
+  const sync = () => {
     const next = surface.getSnapshot().mode;
     if (mode === next) return;
     mode = next;
@@ -38733,8 +39448,8 @@ function watchPluginSurface(surface, call2, reportError2) {
       }
     });
   };
-  sync2();
-  const off = surface.subscribe(sync2);
+  sync();
+  const off = surface.subscribe(sync);
   return () => {
     stopped = true;
     off();
@@ -42189,7 +42904,7 @@ function installMotionRest({ doc = document, win = window, restMs = REST_MS, now
     inView.delete(element);
     observer2?.unobserve(element);
   };
-  const sync2 = () => {
+  const sync = () => {
     queued = false;
     if (stopped) return;
     const found = readCover();
@@ -42213,7 +42928,7 @@ function installMotionRest({ doc = document, win = window, restMs = REST_MS, now
   const later = () => {
     if (queued) return;
     queued = true;
-    void Promise.resolve().then(sync2);
+    void Promise.resolve().then(sync);
   };
   const onAnimationChange = (event) => {
     const target = event?.target;
@@ -42247,20 +42962,20 @@ function installMotionRest({ doc = document, win = window, restMs = REST_MS, now
       return;
     }
     resting2 = true;
-    sync2();
+    sync();
   };
   const touch = () => {
     last = now3();
     if (!timer3) timer3 = win.setTimeout(check, restMs);
     if (resting2 && doc.hidden !== true) {
       resting2 = false;
-      sync2();
+      sync();
     }
   };
   const shown = () => {
     if (doc.hidden === true) {
       resting2 = true;
-      sync2();
+      sync();
     } else touch();
   };
   for (const type of INPUTS) win.addEventListener(type, touch, { capture: true, passive: true });
@@ -42268,7 +42983,7 @@ function installMotionRest({ doc = document, win = window, restMs = REST_MS, now
   doc.addEventListener("visibilitychange", shown);
   for (const type of CHANGES) doc.addEventListener(type, onAnimationChange, true);
   timer3 = win.setTimeout(check, restMs);
-  sync2();
+  sync();
   return () => {
     stopped = true;
     for (const type of INPUTS) win.removeEventListener(type, touch, { capture: true });
@@ -46010,6 +46725,7 @@ function dropSession(tabKey, sessionId) {
 }
 
 // src/client/team-core/actions.js
+init_diagnostics();
 init_i18n();
 init_text();
 function sectionFoldWrites() {
@@ -46609,7 +47325,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       throw error;
     }),
     connectorSignInCode: (id, input) => after(call2("connector-sign-in-code", { id, input })),
-    connectorCancel: (id) => after(call2("connector-cancel", { id })),
+    connectorCancel: (id, which = {}) => after(call2("connector-cancel", { ...which, id })),
     connectorClient: (id, clientId, clientSecret) => after(call2("connector-client", { id, clientId, clientSecret })),
     connectorSet: (id, patch) => after(call2("connector-set", { id, ...patch })),
     connectorAdd: (spec) => after(call2("connector-add", spec)),
@@ -47373,7 +48089,7 @@ function createBrowserController({
     const inst = ensureBrowsers();
     let stopped = false;
     let stopReads = null;
-    const sync2 = () => {
+    const sync = () => {
       if (stopped) return;
       const snapshot = roster.getSnapshot();
       if (!snapshot.ready) return;
@@ -47392,8 +48108,8 @@ function createBrowserController({
         ui.set((state) => state.details && state.view === "browser" && (!on2 || !snapshot.byId[state.details]) ? { ...state, view: "details" } : state);
       }
     };
-    sync2();
-    const offRoster = roster.subscribe(sync2);
+    sync();
+    const offRoster = roster.subscribe(sync);
     const stop = () => {
       if (stopped) return;
       stopped = true;
@@ -48121,7 +48837,7 @@ var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
 var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
 var toHex = (rgb) => `#${rgb.map((value) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, "0")).join("")}`;
 var distance = (a, b2) => Math.max(...channels(a).map((value, index) => Math.abs(value - channels(b2)[index])));
-var anchorOf = (color, mode) => {
+var anchorOf2 = (color, mode) => {
   const [toText, toBg] = [distance(color, mode.text), distance(color, mode.bg)];
   if (Math.min(toText, toBg) > 24) return void 0;
   return toText <= toBg ? "text" : "bg";
@@ -48138,7 +48854,7 @@ function followBasics(mode, change) {
     const mean = known.reduce((sum, value) => sum + value, 0) / known.length;
     next[key] = toHex(at3.map((value, index) => newBg[index] + (value ?? mean) * (newText[index] - newBg[index])));
   }
-  const [user, userText] = [anchorOf(mode.user, mode), anchorOf(mode.userText, mode)];
+  const [user, userText] = [anchorOf2(mode.user, mode), anchorOf2(mode.userText, mode)];
   if (user !== userText || user === void 0) {
     if (user !== void 0) next.user = next[user];
     if (userText !== void 0) next.userText = next[userText];
@@ -48255,7 +48971,7 @@ var shellTokens = ({ light, dark }, surfaces = { light, dark }) => ({
   "--dsw-alias-label-tertiary": { light: rgba(light.text, 0.6), dark: rgba(dark.text, 0.6) }
 });
 var customThemes = {};
-var registry2 = createSource(0);
+var registry = createSource(0);
 var isPoint = (point) => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite);
 function registerShape(id, shape) {
   if (typeof id !== "string" || !/^[a-z][\w-]{0,31}$/.test(id)) throw new Error("Shape ids are lowercase words");
@@ -48277,7 +48993,7 @@ function registerShape(id, shape) {
     markupCache.clear();
     maskCache.clear();
     bumpShapeRevision();
-    registry2.set((value) => value + 1);
+    registry.set((value) => value + 1);
   };
   refresh();
   return () => {
@@ -48293,11 +49009,11 @@ function registerTheme(id, theme) {
   }
   const previous = customThemes[id];
   customThemes[id] = { label: String(theme.label ?? id), light: theme.light, dark: theme.dark, css: typeof theme.css === "string" ? theme.css : "" };
-  registry2.set((value) => value + 1);
+  registry.set((value) => value + 1);
   return () => {
     if (previous) customThemes[id] = previous;
     else delete customThemes[id];
-    registry2.set((value) => value + 1);
+    registry.set((value) => value + 1);
   };
 }
 var allThemes = () => ({ ...THEMES, ...customThemes });
@@ -49819,7 +50535,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-pill:active{transform:scale(.965)}
 .bt-pill-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .bt-pill-mem{flex:none;display:inline-flex;width:0;margin-left:-8px;overflow:hidden;transition:${spring(SPRING_SHAPE, "width", "margin-left")}}
-.bt-pill[data-memory=updated] .bt-pill-mem{width:var(--bt-mem-w);margin-left:0;transition:${spring(SPRING_STRETCH, "width", "margin-left")}}
+.bt-pill[data-memory=updated] .bt-pill-mem{width:var(--bt-mem-w);margin-left:0;transition:${spring(SPRING_SHAPE, "width", "margin-left")}}
 .bt-pill-mem-in{flex:none;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:var(--bt-ink-2);font-size:13px;font-weight:500;opacity:0;filter:blur(6px);transform:translateX(-8px);transition:opacity .14s ease,filter .18s ease,${spring(SPRING_SHAPE, "transform")}}
 .bt-pill-mem-in::before{content:"";flex:none;width:1px;height:14px;margin-right:4px;background:var(--bt-line-2)}
 .bt-pill[data-memory=updated] .bt-pill-mem-in{opacity:1;filter:none;transform:none;transition-delay:70ms}
@@ -50265,15 +50981,16 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-main-pill:active:not(:disabled){transform:scale(.96)}
 .bt-main-pill[aria-pressed=true]{border-color:color-mix(in srgb,var(--bt-accent) 65%,var(--bt-line-2));background:color-mix(in srgb,var(--bt-accent) 12%,var(--bt-card));box-shadow:0 1px 2px color-mix(in srgb,var(--bt-accent) 14%,transparent);color:var(--bt-ink);font-weight:600}
 body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(in srgb,var(--bt-accent) 20%,var(--bt-card));border-color:color-mix(in srgb,var(--bt-accent) 55%,var(--bt-line-2))}
-.bt-main-pill[data-confirm]{animation:bt-main-confirm .34s cubic-bezier(.22,1,.36,1)}
-@keyframes bt-main-confirm{0%{transform:scale(.95);box-shadow:0 0 0 0 color-mix(in srgb,var(--bt-accent) 42%,transparent)}50%{transform:scale(1.025);box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 18%,transparent)}100%{transform:scale(1);box-shadow:0 1px 2px color-mix(in srgb,var(--bt-accent) 14%,transparent)}}
+.bt-main-pill[data-confirm]{animation:bt-main-confirm ${SPRING_POP.duration}ms ${SPRING_POP.easing},bt-main-confirm-ring .34s ease-out}
+@keyframes bt-main-confirm{from{transform:scale(.95)}}
+@keyframes bt-main-confirm-ring{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--bt-accent) 42%,transparent)}50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 18%,transparent)}}
 .bt-main-pill:disabled{cursor:default}
 .bt-main-pill:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-main-pill-name{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-main-pill-mark{flex:none;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3)}
 .bt-main-pill-mark svg{width:13px;height:13px}
 .bt-main-pill[aria-pressed=true] .bt-main-pill-mark{color:var(--bt-accent);animation:bt-main-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
-@keyframes bt-main-check-pop{0%{opacity:0;transform:scale(.45) rotate(-18deg)}60%{opacity:1;transform:scale(1.18) rotate(3deg)}100%{transform:scale(1) rotate(0)}}
+@keyframes bt-main-check-pop{from{opacity:0;transform:scale(.45) rotate(-18deg)}}
 /* Overview. */
 .bt-settings-page[data-page=overview]{gap:28px;padding-top:12px}
 .bt-ov-list{display:none}
@@ -50520,23 +51237,25 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-banner[data-tone=error]{border-color:color-mix(in srgb,var(--bt-danger) 30%,transparent);background:color-mix(in srgb,var(--bt-danger) 7%,var(--bt-card));color:var(--bt-danger)}
 .bt-plg-banner[data-tone=warn]{border-color:color-mix(in srgb,var(--bt-warn) 34%,transparent);background:color-mix(in srgb,var(--bt-warn) 8%,var(--bt-card));color:var(--bt-warn)}
 .bt-plg-banner-actions{flex:none;display:inline-flex;align-items:center;gap:6px}
-.bt-plg-section{display:flex;flex-direction:column;gap:8px;margin-top:2px}
-.bt-plg-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px;padding:0 2px}
-.bt-plg-sec-head h3{margin:0;font-size:13px;line-height:18px;font-weight:600;color:var(--bt-ink-2)}
+.bt-plg-section{display:flex;flex-direction:column;gap:10px;margin-top:0}
+.bt-plg-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:22px;padding:0}
+.bt-plg-sec-head h3{margin:0;font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink-2)}
 .bt-plg-sec-meta{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
 .bt-plg-all{display:inline-flex;align-items:center;min-height:28px;border:0;border-radius:6px;background:none;padding:0 6px;color:var(--bt-ink-3);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-plg-all:hover{color:var(--bt-ink);background:var(--bt-hover)}
-.bt-plg-stage{position:relative;overflow:hidden;border-radius:12px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
-.bt-plg-stage-body{display:flex;align-items:center;gap:12px;padding:10px 12px}
+.bt-plg-stage{position:relative;overflow:hidden;border-radius:12px;border:1px solid var(--bt-line);background:var(--bt-card);box-shadow:var(--bt-card-shadow);transition:border-color .14s ease,background-color .14s ease,box-shadow .14s ease}
+.bt-plg-stage:hover{border-color:var(--bt-line-2)}
+.bt-plg-stage-body{display:flex;align-items:center;gap:14px;padding:14px 16px}
 .bt-plg-stage-end{flex:none;display:inline-flex;align-items:center;gap:10px}
-.bt-plg-stage-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.bt-plg-stage-main{flex:1;min-width:0;display:flex;align-items:center;gap:14px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .bt-plg-stage-main:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:10px}
 .bt-plg-stage .bt-plg-icon{border-radius:10px}
 .bt-plg-stage .bt-plg-icon svg{width:22px;height:22px}
+.bt-plg-stage[data-tone=ready] .bt-plg-icon{background:color-mix(in srgb,var(--bt-accent) 7%,var(--bt-card));box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 20%,var(--bt-line))}
 .bt-plg-stage[data-tone=off] .bt-plg-icon :is(svg,.bt-plg-mono),.bt-plg-stage[data-tone=error] .bt-plg-icon :is(svg,.bt-plg-mono){filter:grayscale(1);opacity:.55}
-.bt-plg-stage-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.bt-plg-stage-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .bt-plg-stage-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-width:0}
-.bt-plg-stage-name{font-size:14px;line-height:20px;font-weight:400;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-stage-name{font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-plg-stage-status{flex:none;display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;background:var(--bt-hover);font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-2);white-space:nowrap}
 .bt-plg-stage[data-tone=ready] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-green) 12%,transparent);color:var(--bt-ink-2)}
 .bt-plg-stage[data-tone=warn] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
@@ -50545,45 +51264,55 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-stage[data-tone=warn] .bt-plg-stage-dot{background:var(--bt-warn)}
 .bt-plg-stage[data-tone=error] .bt-plg-stage-dot{background:var(--bt-danger)}
 .bt-plg-stage[data-tone=off] .bt-plg-stage-dot{background:var(--bt-ink-3)}
-.bt-plg-stage-traits{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-plg-stage-alert{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:12px;margin-top:4px;border:.5px solid color-mix(in srgb,var(--bt-danger) 24%,transparent);background:color-mix(in srgb,var(--bt-danger) 6%,var(--bt-card))}
+.bt-plg-stage-traits{font-size:12px;line-height:18px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-stage-alert{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top:.5px solid color-mix(in srgb,var(--bt-danger) 20%,transparent);background:color-mix(in srgb,var(--bt-danger) 6%,var(--bt-card))}
 .bt-plg-stage-alert-text{flex:1;min-width:0;font-size:12px;line-height:18px;color:var(--bt-danger);text-wrap:pretty;overflow-wrap:anywhere}
-.bt-plg-stage[data-fresh] .bt-plg-icon{animation:bt-plg-pop .5s cubic-bezier(.3,1.5,.5,1)}
+.bt-plg-stage[data-fresh] .bt-plg-icon{animation:bt-plg-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-plg-stage[data-fresh]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 44%,color-mix(in srgb,var(--bt-ink) 2%,transparent) 50%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 56%,transparent 72%);background-size:300% 100%;border-radius:inherit;animation:bt-plg-shine .9s cubic-bezier(.25,.8,.3,1) both}
-.bt-plg-list{display:flex;flex-direction:column;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);overflow:clip}
+.bt-plg-list{display:flex;flex-direction:column;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);overflow:clip}
 .bt-plg-list>.bt-plg-tile{margin:0;min-height:60px;padding:12px 16px;border-radius:0}
 .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:.5px solid var(--bt-line)}
-.bt-plg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start}
-.bt-plg-grid>.bt-plg-tile{margin:0;padding:10px 12px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
-.bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 40%,var(--bt-card))}
-@container (max-width:520px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
-.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
-.bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
-.bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.bt-plg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch}
+.bt-plg-grid>.bt-plg-tile{margin:0;flex-direction:column;align-items:stretch;gap:8px;min-height:0;padding:14px 16px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
+.bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 24%,var(--bt-card))}
+.bt-plg-grid>.bt-plg-tile[data-active]{border-color:color-mix(in srgb,var(--bt-accent) 26%,var(--bt-line))}
+.bt-plg-grid>.bt-plg-tile .bt-plg-main::after{content:"";position:absolute;inset:0;border-radius:inherit}
+.bt-plg-grid>.bt-plg-tile .bt-plg-btn,.bt-plg-grid>.bt-plg-tile [role=switch]{position:relative;z-index:1}
+.bt-plg-only .bt-plg-grid>.bt-plg-tile{flex-direction:row;align-items:center;gap:10px;min-height:60px;padding:10px 12px;box-shadow:none}
+.bt-plg-only .bt-plg-grid>.bt-plg-tile .bt-plg-main::after{content:none}
+.bt-plg-only .bt-plg-btn{min-width:72px;padding:0 14px;font-size:13px;font-weight:400;box-shadow:none}
+@container (max-width:560px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
+.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .14s ease,border-color .14s ease}
+.bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 45%,transparent)}
+.bt-plg-tile-head{display:flex;align-items:center;gap:10px;width:100%;min-width:0}
+.bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 :is(.bt-plg-main,.bt-plg-back,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-plg-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
-.bt-plg-icon svg{width:22px;height:22px;transition:filter .6s ease,opacity .6s ease}
-.bt-plg-mono{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:12px;font-weight:600;line-height:1;filter:hue-rotate(calc(var(--bt-hue,0)*1deg));transition:filter .6s ease,opacity .6s ease}
-.bt-plg-tile:not([data-active]) .bt-plg-icon :is(svg,.bt-plg-mono),.bt-plg-detail-top:not([data-active]) .bt-plg-icon :is(svg,.bt-plg-mono){filter:grayscale(1);opacity:.5}
-.bt-plg-tile[data-fresh] .bt-plg-icon{animation:bt-plg-pop .5s cubic-bezier(.3,1.5,.5,1)}
+.bt-plg-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:color-mix(in srgb,var(--bt-hover) 55%,var(--bt-card));box-shadow:inset 0 0 0 .5px var(--bt-line)}
+.bt-plg-tile[data-active] .bt-plg-icon{background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-plg-icon svg{width:20px;height:20px;transition:filter .4s ease,opacity .4s ease}
+.bt-plg-mono{width:20px;height:20px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:12px;font-weight:600;line-height:1;filter:hue-rotate(calc(var(--bt-hue,0)*1deg));transition:filter .4s ease,opacity .4s ease}
+.bt-plg-tile[data-error] .bt-plg-icon :is(svg,.bt-plg-mono){filter:grayscale(1);opacity:.55}
+.bt-plg-tile[data-fresh] .bt-plg-icon{animation:bt-plg-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-plg-tile[data-fresh]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 44%,color-mix(in srgb,var(--bt-ink) 2%,transparent) 50%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 56%,transparent 72%);background-size:300% 100%;border-radius:inherit;animation:bt-plg-shine .9s cubic-bezier(.25,.8,.3,1) both}
 .bt-plg-tile[data-fresh] .bt-plg-btn-done{animation:bt-plg-done .4s ease-out}
-@keyframes bt-plg-pop{0%{transform:scale(.86)}55%{transform:scale(1.07)}100%{transform:scale(1)}}
+@keyframes bt-plg-pop{from{transform:scale(.86)}}
 @keyframes bt-plg-shine{0%{background-position:100% 0}100%{background-position:0 0}}
 @keyframes bt-plg-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
-.bt-plg-text{min-width:0;display:flex;flex-direction:column;gap:1px}
-.bt-plg-name{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px;min-width:0;font-size:14px;line-height:20px;font-weight:400;color:var(--bt-ink)}
+.bt-plg-text{min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-plg-name{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px;min-width:0;font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink)}
+.bt-plg-only .bt-plg-name{font-weight:400}
 .bt-plg-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-plg-name .bt-tag{flex:none}
 .bt-plg-sub{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-desc{margin:0;font-size:12px;line-height:18px;color:var(--bt-ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-wrap:pretty}
 .bt-plg-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:4px;padding-top:4px}
 .bt-plg-tile[data-error] .bt-plg-sub{color:var(--bt-danger)}
 .bt-plg-tile[data-warn] .bt-plg-sub{color:var(--bt-warn)}
-.bt-plg-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:72px;height:28px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.bt-plg-btn:hover:not(:disabled){background:var(--bt-active)}
+.bt-plg-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:64px;height:28px;padding:0 12px;border:0;border-radius:999px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease,box-shadow .12s ease}
+.bt-plg-btn:hover:not(:disabled):not(.bt-plg-btn-approve):not(.bt-plg-btn-done){background:var(--bt-ink);color:var(--bt-main);box-shadow:none}
 .bt-plg-btn:disabled{opacity:.5;cursor:default}
 .bt-plg-btn svg{width:13px;height:13px}
-.bt-plg-btn-done{background:none;color:var(--bt-ink-2);box-shadow:inset 0 0 0 1px var(--bt-line);cursor:default}
+.bt-plg-btn-done{background:color-mix(in srgb,var(--bt-green) 10%,transparent);color:var(--bt-ink-2);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-green) 24%,transparent);cursor:default}
 .bt-plg-btn-approve{background:var(--bt-accent-soft);color:var(--bt-accent)}
 .bt-plg-btn-approve:hover:not(:disabled){background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-tag[data-tone=error]{background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
@@ -52188,6 +52917,46 @@ function useRestingValue(value, onCommit, delay) {
   };
   return [shown, pick2];
 }
+function useKnobGlide(track, ratio, dragging, inset) {
+  const own = (0, import_react19.useRef)(null);
+  if (own.current === null) {
+    const state = { ratio, dragging, left: 0, span: 1, paint: null, springs: null };
+    state.paint = () => track.current?.style?.setProperty?.("--bt-effort-p", clamp3(state.ratio + state.left / state.span, 0, 1));
+    state.springs = liveSprings(({ x }) => {
+      state.left = x;
+      state.paint();
+    });
+    own.current = state;
+  }
+  (0, import_react19.useLayoutEffect)(() => {
+    const state = own.current;
+    const follows = dragging && state.dragging;
+    const jump = state.ratio - ratio;
+    state.ratio = ratio;
+    state.dragging = dragging;
+    if (jump === 0) return;
+    const span = (track.current?.offsetWidth ?? 0) - inset * 2;
+    if (span <= 0 || reducedMotion()) {
+      state.left = 0;
+      state.springs.seed({ x: 0 });
+    } else {
+      const by = (follows ? 0 : jump * span) + state.left * (span / state.span - 1);
+      state.span = span;
+      if (by !== 0) {
+        state.left += by;
+        state.springs.shift("x", by, SPRING_TAP);
+      }
+    }
+    state.paint();
+  }, [ratio, dragging]);
+  (0, import_react19.useEffect)(() => () => own.current.springs.stop(), []);
+  return () => {
+    const { left, springs } = own.current;
+    if (left === 0) return;
+    springs.seed({ x: left });
+    springs.shift("x", 0, SPRING_TAP);
+  };
+}
 function Slider({
   label,
   value,
@@ -52235,10 +53004,11 @@ function Slider({
   const activeStop = isStepped ? stops[safeIndex] : null;
   const restRatio = isStepped ? count <= 1 ? 1 : safeIndex / (count - 1) : max > min ? clamp3((shownContinuous - min) / (max - min), 0, 1) : 0;
   const ratio = dragRatio ?? restRatio;
+  const inset = isStepped ? 11 : 8;
+  const arrest = useKnobGlide(track, ratio, dragRatio !== null, inset);
   const ratioAt = (clientX) => {
     const rect = track.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0) return restRatio;
-    const inset = isStepped ? 11 : 8;
     const span = Math.max(1, rect.width - inset * 2);
     return clamp3((clientX - rect.left - inset) / span, 0, 1);
   };
@@ -52264,15 +53034,20 @@ function Slider({
     } catch {
     }
     onDragChange?.(true);
-    const r = ratioAt(event.clientX);
-    const val = updateFromRatio(r, false);
-    drag.current = { id: event.pointerId, startX: event.clientX, moved: false, value: val };
+    const rect = track.current?.getBoundingClientRect();
+    const shown = Number.parseFloat(track.current?.style?.getPropertyValue?.("--bt-effort-p"));
+    const off = rect ? rect.left + inset + (Number.isFinite(shown) ? shown : restRatio) * (rect.width - inset * 2) - event.clientX : 0;
+    const held = rect && Math.hypot(off, rect.top + rect.height / 2 - event.clientY) <= 9;
+    const grab = held ? off : 0;
+    if (held) arrest();
+    const val = updateFromRatio(ratioAt(event.clientX + grab), false);
+    drag.current = { id: event.pointerId, startX: event.clientX, grab, moved: false, value: val };
   };
   const onPointerMove = (event) => {
     const state = drag.current;
     if (!state || state.id !== event.pointerId) return;
     if (!state.moved && Math.abs(event.clientX - state.startX) > 2) state.moved = true;
-    const r = ratioAt(event.clientX);
+    const r = ratioAt(event.clientX + state.grab);
     state.value = updateFromRatio(r, state.moved);
   };
   const finishDrag = (event) => {
@@ -52386,11 +53161,10 @@ var SLIDER_CSS = `
 :where(.bt-slider-track-slim)::before{content:"";position:absolute;left:0;right:0;top:50%;height:4px;transform:translateY(-50%);border-radius:999px;background:var(--bt-active)}
 :where(.bt-slider-track-slim:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
 :where(.bt-slider-track-slim[aria-disabled=true]){opacity:.45;cursor:default}
-:where(.bt-slider-fill-slim){position:absolute;left:0;top:50%;height:4px;transform:translateY(-50%);width:calc(8px + (100% - 16px) * var(--bt-effort-p,0));border-radius:999px;background:var(--bt-accent);pointer-events:none;transition:${spring(SPRING_SHAPE, "width")}}
-:where(.bt-slider-knob-slim){position:absolute;top:50%;left:calc(8px + (100% - 16px) * var(--bt-effort-p,0));width:16px;height:16px;transform:translate(-50%,-50%);border-radius:50%;corner-shape:round;background:var(--bt-knob);box-shadow:0 1px 4px rgba(0,0,0,.24),0 0 0 .5px var(--bt-line-2);pointer-events:none;transition:${spring(SPRING_SHAPE, "left")},${spring(SPRING_TAP, "scale")}}
-:where(.bt-slider-track-slim[data-dragging] .bt-slider-fill-slim,.bt-slider-track-slim[data-dragging] .bt-slider-knob-slim){transition:none}
+:where(.bt-slider-fill-slim){position:absolute;left:0;top:50%;height:4px;transform:translateY(-50%);width:calc(8px + (100% - 16px) * var(--bt-effort-p,0));border-radius:999px;background:var(--bt-accent);pointer-events:none}
+:where(.bt-slider-knob-slim){position:absolute;top:50%;left:calc(8px + (100% - 16px) * var(--bt-effort-p,0));width:16px;height:16px;transform:translate(-50%,-50%);border-radius:50%;corner-shape:round;background:var(--bt-knob);box-shadow:0 1px 4px rgba(0,0,0,.24),0 0 0 .5px var(--bt-line-2);pointer-events:none;transition:${spring(SPRING_TAP, "scale")}}
 :where(.bt-slider-track-slim:hover .bt-slider-knob-slim,.bt-slider-track-slim[data-dragging] .bt-slider-knob-slim){scale:1.12}
-@media (prefers-reduced-motion:reduce){:where(.bt-slider-fill-slim,.bt-slider-knob-slim){transition:none}}
+@media (prefers-reduced-motion:reduce){:where(.bt-slider-knob-slim){transition:none}}
 `;
 
 // src/client/ui/liquid.js
@@ -53069,13 +53843,18 @@ var DSH_CONVERSATION_CSS = `
 [data-trigger-menu] [role=option]>span{text-align:left}
 [data-conversation-scroll]{--bt-composer-h:var(--dsh-composer-height,152px);--bt-composer-inset:var(--dsh-composer-height,152px)}
 [class*="_scroll"]>[class*="_column"]::before{content:var(--bt-first-sep,none);display:block;flex:none;height:28px;margin:17px 0 12px;font-size:12px;line-height:28px;text-align:center;color:var(--bt-ink-2);white-space:nowrap}
+/* Keep step-process bodies visible because DSH's useSearchableHidden applies
+   hidden="until-found" (UA content-visibility: hidden), which would hide inline
+   DS Bot cards and replies. content-visibility is non-inherited, so individual
+   .bt-bubble/.bt-ububble rows still keep content-visibility: auto in styles.js
+   while avoiding issue 3625 blank unpainted message bodies inside process groups. */
 [data-step-process]>div:first-child{display:none!important}
 [data-step-process]>[data-step-process-body]{display:block!important;content-visibility:visible!important;max-height:none!important;overflow:visible!important;mask-image:none!important;scrollbar-gutter:auto!important}
-[data-step-process]:has(.bt-secret)>div:first-child{display:none!important}
-[data-step-process]:has(.bt-secret)>[data-step-process-body]{display:block!important;content-visibility:visible!important;max-height:none!important;overflow:visible!important;mask-image:none!important;scrollbar-gutter:auto!important}
 :is([data-step-process],[data-turn-process-hidden])[hidden]{content-visibility:visible!important}
-[class*="_flowItem"]:has(> [data-slot="conversation.chat.node"]:empty, > [data-slot="conversation.chat.node"][data-bt-emptied]){display:none!important}
-[data-step-process]:has(> [data-step-process-body] [data-slot="conversation.chat.node"][data-bt-emptied]):not(:has(> [data-step-process-body] [data-slot="conversation.chat.node"]:not([data-bt-emptied]))){display:none!important}
+/* adapter-dsh.js mirrors CellEmpty's data-bt-emptied onto _flowItem and
+   [data-step-process] so hiding empty tool groups avoids descendant :has(). */
+[class*="_flowItem"][data-bt-emptied],[class*="_flowItem"]:has(> [data-slot="conversation.chat.node"]:empty){display:none!important}
+[data-step-process][data-bt-emptied]{display:none!important}
 [class*="_header"]:has(.bt-head){border-bottom-color:transparent!important;box-shadow:none!important}
 header[class*="_header"]:has(.bt-head){position:absolute!important;top:0;left:0;right:0;z-index:8;display:flex!important;padding:10px 0 0!important;background:transparent!important;pointer-events:none;justify-content:center}
 header[class*="_header"]:has(.bt-head)::before{content:"";position:absolute;inset:0 0 auto;height:calc(74px + env(safe-area-inset-top,0px));background:linear-gradient(to bottom,var(--bt-main) 0%,var(--bt-main) calc(28px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 78%,transparent) calc(52px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 0%,transparent) 100%);pointer-events:none;z-index:-1}
@@ -53193,6 +53972,7 @@ function dshThemeCss(theme) {
 // src/client/chat-room.js
 var hostCollapsedReader = null;
 var hostNodeSync = null;
+var hostSlotEmptiedSync = null;
 function registerHostCollapsed(reader) {
   hostCollapsedReader = typeof reader === "function" ? reader : null;
   return () => {
@@ -53205,14 +53985,23 @@ function hasHostCollapsedReader() {
 function dshCollapsed() {
   return hostCollapsedReader ? hostCollapsedReader() : null;
 }
-function registerHostNodeSync(sync2) {
-  hostNodeSync = typeof sync2 === "function" ? sync2 : null;
+function registerHostNodeSync(sync) {
+  hostNodeSync = typeof sync === "function" ? sync : null;
   return () => {
-    if (hostNodeSync === sync2) hostNodeSync = null;
+    if (hostNodeSync === sync) hostNodeSync = null;
   };
 }
 function syncHostAncestors(node) {
   if (hostNodeSync && node) hostNodeSync(node);
+}
+function registerHostSlotSync(sync) {
+  hostSlotEmptiedSync = typeof sync === "function" ? sync : null;
+  return () => {
+    if (hostSlotEmptiedSync === sync) hostSlotEmptiedSync = null;
+  };
+}
+function syncHostSlotEmptied(slot, emptied2) {
+  if (hostSlotEmptiedSync && slot) hostSlotEmptiedSync(slot, emptied2);
 }
 var room = { rule: null };
 var roomRule = () => {
@@ -53471,25 +54260,36 @@ var FLAG_RULES = [
 ];
 var ALL_SOURCE_SELECTOR = [
   ...FLAG_RULES.flatMap(([, sels]) => sels),
-  ...MIRROR_ATTRS.map(([from]) => `[${from}]`)
+  ...MIRROR_ATTRS.map(([from]) => `[${from}]`),
+  "[data-chat-following-tail]"
 ].join(",");
-var TAIL_NODE_SELECTOR = '[data-chat-following-tail],[class*="_toBottomSlot"],[class*="_toBottomSlot"] > button';
-var TAIL_DESCENDANT_SELECTOR = '[data-chat-following-tail],[class*="_toBottomSlot"] > button';
+var FLOW_SOURCE_SELECTOR = [
+  "[data-chat-flow]",
+  "[data-chat-running]",
+  "[data-chat-flow-key]",
+  "[data-chat-flow-kind]",
+  "[data-chat-group-key]",
+  "[data-slot]"
+].join(",");
+var CHAT_NODE_SLOT_SELECTOR = '[data-slot="conversation.chat.node"]';
 var isElement = (node) => node != null && node.nodeType === 1;
+var classOf = (el) => typeof el.className === "string" ? el.className : "";
+var isCenterClass = (cls) => cls.includes("_centerCol") || cls.includes("dshDesktopConversationSurface");
+var isColumnClass = (cls) => cls.includes("_column") || cls.includes("_scrollBody");
+var isToBottomSlotClass = (cls) => cls.includes("_toBottomSlot");
+var isFlowItemClass = (cls) => cls.includes("_flowItem");
 function setAttrIfChanged(el, name, value) {
-  if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  if (el.getAttribute(name) === value) return false;
+  el.setAttribute(name, value);
+  return true;
 }
 function removeAttrIfPresent(el, name) {
-  if (el.hasAttribute(name)) el.removeAttribute(name);
+  if (!el.hasAttribute(name)) return false;
+  el.removeAttribute(name);
+  return true;
 }
-function syncTailState(scroller) {
-  if (!isElement(scroller)) return;
-  if (!scroller.hasAttribute("data-conversation-scroll")) {
-    removeAttrIfPresent(scroller, "data-bt-following-tail");
-    return;
-  }
-  const following = scroller.querySelector("[data-chat-following-tail]") !== null ? "true" : scroller.querySelector('[class*="_toBottomSlot"] > button') !== null ? "false" : "true";
-  setAttrIfChanged(scroller, "data-bt-following-tail", following);
+function setBoolFlag(el, name, matched) {
+  return matched ? setAttrIfChanged(el, name, "") : removeAttrIfPresent(el, name);
 }
 function syncFlag(el, attr, selectors) {
   let matched = false;
@@ -53499,34 +54299,7 @@ function syncFlag(el, attr, selectors) {
       break;
     }
   }
-  if (matched) setAttrIfChanged(el, attr, "");
-  else removeAttrIfPresent(el, attr);
-}
-function stampOne(el) {
-  if (!isElement(el)) return;
-  for (const [attr, selectors] of FLAG_RULES) syncFlag(el, attr, selectors);
-  for (const [from, to] of MIRROR_ATTRS) {
-    if (el.hasAttribute(from)) setAttrIfChanged(el, to, el.getAttribute(from) ?? "");
-    else removeAttrIfPresent(el, to);
-  }
-  syncTailState(el);
-}
-function syncDshAncestors(node) {
-  for (let cur = isElement(node) ? node : node?.parentElement; isElement(cur); cur = cur.parentElement) {
-    stampOne(cur);
-  }
-}
-function syncDshNode(root) {
-  if (!root) return;
-  if (isElement(root)) stampOne(root);
-  if (typeof root.querySelectorAll !== "function") return;
-  const matched = root.querySelectorAll(ALL_SOURCE_SELECTOR);
-  for (const el of matched) stampOne(el);
-}
-function touchesTailNode(node) {
-  if (!isElement(node)) return false;
-  if (node.matches?.(TAIL_NODE_SELECTOR)) return true;
-  return Boolean(node.querySelector?.(TAIL_DESCENDANT_SELECTOR));
+  return setBoolFlag(el, attr, matched);
 }
 var DIRECT_FLAG_ATTRS = /* @__PURE__ */ new Map([
   ["data-conversation-scroll", "data-bt-scroll"],
@@ -53537,14 +54310,310 @@ var DIRECT_FLAG_ATTRS = /* @__PURE__ */ new Map([
 ]);
 var COMPOSER_INPUT_SELS = FLAG_RULES.find(([attr]) => attr === "data-bt-composer-input")[1];
 var TO_BOTTOM_SELS = FLAG_RULES.find(([attr]) => attr === "data-bt-to-bottom")[1];
+function syncStepProcessEmpty(group, knownHasEmptied = false) {
+  if (!isElement(group) || !group.hasAttribute("data-step-process")) return;
+  if (!knownHasEmptied && group.querySelector('[data-step-process-body] [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+    removeAttrIfPresent(group, "data-bt-emptied");
+    return;
+  }
+  const hasNonEmptied = group.querySelector('[data-step-process-body] [data-slot="conversation.chat.node"]:not([data-bt-emptied])') !== null;
+  setBoolFlag(group, "data-bt-emptied", !hasNonEmptied);
+}
+function syncSlotEmptied(slot, isEmptied) {
+  if (!isElement(slot) || slot.getAttribute("data-slot") !== "conversation.chat.node") return;
+  const item = slot.parentElement;
+  if (isElement(item) && isFlowItemClass(classOf(item))) {
+    setBoolFlag(item, "data-bt-emptied", isEmptied);
+  }
+  const group = slot.closest?.("[data-step-process]");
+  if (!group) return;
+  if (!isEmptied) {
+    removeAttrIfPresent(group, "data-bt-emptied");
+    return;
+  }
+  syncStepProcessEmpty(group, true);
+}
+function createTailTracker() {
+  const refsByScroller = /* @__PURE__ */ new WeakMap();
+  const trackedScrollers = /* @__PURE__ */ new Set();
+  const toBottomSlots = /* @__PURE__ */ new WeakSet();
+  const ensureRefs = (scroller) => {
+    let refs = refsByScroller.get(scroller);
+    if (!refs) {
+      refs = { following: /* @__PURE__ */ new Set(), toBottom: /* @__PURE__ */ new Set(), seeded: false };
+      refsByScroller.set(scroller, refs);
+    }
+    return refs;
+  };
+  const updateTrackedMembership = (scroller, refs) => {
+    if (refs.following.size > 0 || refs.toBottom.size > 0) trackedScrollers.add(scroller);
+    else trackedScrollers.delete(scroller);
+  };
+  const seedScroller = (scroller) => {
+    if (!isElement(scroller)) return null;
+    const refs = ensureRefs(scroller);
+    refs.following.clear();
+    refs.toBottom.clear();
+    if (scroller.hasAttribute("data-chat-following-tail")) refs.following.add(scroller);
+    for (const el of scroller.querySelectorAll?.("[data-chat-following-tail]") ?? []) {
+      refs.following.add(el);
+    }
+    for (const btn of scroller.querySelectorAll?.('[class*="_toBottomSlot"] > button') ?? []) {
+      refs.toBottom.add(btn);
+      if (btn.parentElement) toBottomSlots.add(btn.parentElement);
+    }
+    refs.seeded = true;
+    updateTrackedMembership(scroller, refs);
+    return refs;
+  };
+  const recordFollowing = (el, present) => {
+    const scroller = el.closest?.("[data-conversation-scroll]");
+    if (!scroller) return null;
+    const refs = ensureRefs(scroller);
+    if (present) refs.following.add(el);
+    else refs.following.delete(el);
+    updateTrackedMembership(scroller, refs);
+    return scroller;
+  };
+  const recordToBottomButton = (btn, present, explicitScroller) => {
+    const scroller = explicitScroller ?? btn.closest?.("[data-conversation-scroll]");
+    if (btn.parentElement && present) toBottomSlots.add(btn.parentElement);
+    if (!scroller) return null;
+    const refs = ensureRefs(scroller);
+    if (present) refs.toBottom.add(btn);
+    else refs.toBottom.delete(btn);
+    updateTrackedMembership(scroller, refs);
+    return scroller;
+  };
+  const forgetScroller = (scroller) => {
+    refsByScroller.delete(scroller);
+    trackedScrollers.delete(scroller);
+  };
+  const pruneDetached = (dirtyScrollers) => {
+    for (const scroller of trackedScrollers) {
+      if (!scroller.isConnected || !scroller.hasAttribute("data-conversation-scroll")) {
+        trackedScrollers.delete(scroller);
+        if (scroller.isConnected) dirtyScrollers.add(scroller);
+        else refsByScroller.delete(scroller);
+        continue;
+      }
+      const refs = refsByScroller.get(scroller);
+      if (!refs) {
+        trackedScrollers.delete(scroller);
+        continue;
+      }
+      let changed = false;
+      for (const el of refs.following) {
+        if (!el.isConnected || !el.hasAttribute("data-chat-following-tail") || !scroller.contains(el)) {
+          refs.following.delete(el);
+          changed = true;
+        }
+      }
+      for (const btn of refs.toBottom) {
+        const parent2 = btn.parentElement;
+        if (!btn.isConnected || !parent2 || !isToBottomSlotClass(classOf(parent2)) || !scroller.contains(btn)) {
+          refs.toBottom.delete(btn);
+          changed = true;
+        }
+      }
+      updateTrackedMembership(scroller, refs);
+      if (changed) dirtyScrollers.add(scroller);
+    }
+  };
+  const applyTailState = (scroller) => {
+    if (!isElement(scroller)) return;
+    if (!scroller.hasAttribute("data-conversation-scroll")) {
+      removeAttrIfPresent(scroller, "data-bt-following-tail");
+      forgetScroller(scroller);
+      return;
+    }
+    let refs = refsByScroller.get(scroller);
+    if (!refs || !refs.seeded) refs = seedScroller(scroller);
+    let hasFollowing = false;
+    for (const el of refs.following) {
+      if (el.isConnected && el.hasAttribute("data-chat-following-tail") && scroller.contains(el)) {
+        hasFollowing = true;
+        break;
+      }
+      refs.following.delete(el);
+    }
+    let hasToBottom = false;
+    if (!hasFollowing) {
+      for (const btn of refs.toBottom) {
+        const parent2 = btn.parentElement;
+        if (btn.isConnected && parent2 && isToBottomSlotClass(classOf(parent2)) && scroller.contains(btn)) {
+          hasToBottom = true;
+          break;
+        }
+        refs.toBottom.delete(btn);
+      }
+    }
+    updateTrackedMembership(scroller, refs);
+    setAttrIfChanged(scroller, "data-bt-following-tail", hasFollowing ? "true" : hasToBottom ? "false" : "true");
+  };
+  return {
+    toBottomSlots,
+    seedScroller,
+    ensureRefs,
+    recordFollowing,
+    recordToBottomButton,
+    forgetScroller,
+    pruneDetached,
+    applyTailState
+  };
+}
+var defaultTracker = createTailTracker();
+function stampOneFast(el, tracker, dirtyScrollers, dirtyGroups, deferTail) {
+  if (!isElement(el)) return false;
+  const cls = classOf(el);
+  const centerChanged = isCenterClass(cls) || el.hasAttribute("data-bt-center") ? syncFlag(el, "data-bt-center", CENTER_SELECTORS) : false;
+  const hasScroll = el.hasAttribute("data-conversation-scroll");
+  setBoolFlag(el, "data-bt-scroll", hasScroll);
+  if (isColumnClass(cls) || el.hasAttribute("data-bt-column")) {
+    syncFlag(el, "data-bt-column", COLUMN_SELECTORS);
+  }
+  if (el.tagName === "BUTTON") {
+    const parent2 = el.parentElement;
+    if (parent2 && isToBottomSlotClass(classOf(parent2))) {
+      setAttrIfChanged(el, "data-bt-to-bottom", "");
+      const scroller = tracker?.recordToBottomButton(el, true);
+      if (scroller && dirtyScrollers) dirtyScrollers.add(scroller);
+    } else if (el.hasAttribute("data-bt-to-bottom")) {
+      removeAttrIfPresent(el, "data-bt-to-bottom");
+      const scroller = tracker?.recordToBottomButton(el, false);
+      if (scroller && dirtyScrollers) dirtyScrollers.add(scroller);
+    }
+  } else if (el.hasAttribute("data-bt-to-bottom")) {
+    removeAttrIfPresent(el, "data-bt-to-bottom");
+  }
+  setBoolFlag(el, "data-bt-flow", el.hasAttribute("data-chat-flow"));
+  setBoolFlag(el, "data-bt-running", el.hasAttribute("data-chat-running"));
+  setBoolFlag(el, "data-bt-composer", el.hasAttribute("data-composer-card"));
+  const isCandidateInput = el.hasAttribute("data-composer-input") || el.getAttribute("role") === "textbox" && el.getAttribute("contenteditable") === "true";
+  if (isCandidateInput) {
+    setBoolFlag(el, "data-bt-composer-input", el.hasAttribute("data-composer-input") || Boolean(el.closest?.("[data-composer-card]")));
+  } else if (el.hasAttribute("data-bt-composer-input")) {
+    removeAttrIfPresent(el, "data-bt-composer-input");
+  }
+  setBoolFlag(el, "data-bt-composing", el.hasAttribute("data-composer-composing"));
+  for (const [from, to] of MIRROR_ATTRS) {
+    if (el.hasAttribute(from)) setAttrIfChanged(el, to, el.getAttribute(from) ?? "");
+    else removeAttrIfPresent(el, to);
+  }
+  if (el.hasAttribute("data-chat-following-tail") && tracker) {
+    const scroller = tracker.recordFollowing(el, true);
+    if (scroller && dirtyScrollers) dirtyScrollers.add(scroller);
+  }
+  if (el.getAttribute("data-slot") === "conversation.chat.node") {
+    const isEmptied = el.hasAttribute("data-bt-emptied");
+    const item = el.parentElement;
+    if (isElement(item) && isFlowItemClass(classOf(item))) {
+      setBoolFlag(item, "data-bt-emptied", isEmptied);
+    }
+    const group = el.closest?.("[data-step-process]");
+    if (group && dirtyGroups && (isEmptied || group.hasAttribute("data-bt-emptied"))) {
+      dirtyGroups.add(group);
+    }
+  } else if (isFlowItemClass(cls) && el.hasAttribute("data-bt-emptied")) {
+    if (el.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+      removeAttrIfPresent(el, "data-bt-emptied");
+    }
+  }
+  if (hasScroll) {
+    if (deferTail && dirtyScrollers) dirtyScrollers.add(el);
+    else tracker.applyTailState(el);
+  } else if (el.hasAttribute("data-bt-following-tail")) {
+    removeAttrIfPresent(el, "data-bt-following-tail");
+    tracker.forgetScroller(el);
+  }
+  return centerChanged;
+}
+function stampFlowNodeFast(el, dirtyGroups) {
+  if (!isElement(el)) return;
+  setBoolFlag(el, "data-bt-flow", el.hasAttribute("data-chat-flow"));
+  setBoolFlag(el, "data-bt-running", el.hasAttribute("data-chat-running"));
+  for (const [from, to] of MIRROR_ATTRS) {
+    if (el.hasAttribute(from)) setAttrIfChanged(el, to, el.getAttribute(from) ?? "");
+    else removeAttrIfPresent(el, to);
+  }
+  if (el.getAttribute("data-slot") === "conversation.chat.node") {
+    const isEmptied = el.hasAttribute("data-bt-emptied");
+    const item = el.parentElement;
+    if (isElement(item) && isFlowItemClass(classOf(item))) {
+      setBoolFlag(item, "data-bt-emptied", isEmptied);
+    }
+    const group = el.closest?.("[data-step-process]");
+    if (group && dirtyGroups && (isEmptied || group.hasAttribute("data-bt-emptied"))) dirtyGroups.add(group);
+  } else if (isFlowItemClass(classOf(el)) && el.hasAttribute("data-bt-emptied")) {
+    if (el.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+      removeAttrIfPresent(el, "data-bt-emptied");
+    }
+  }
+}
+function syncDshAncestors(node) {
+  for (let cur = isElement(node) ? node : node?.parentElement; isElement(cur); cur = cur.parentElement) {
+    stampOneFast(cur, defaultTracker, null, null, false);
+  }
+}
+function syncDshNodeWithTracker(root, tracker, dirtyScrollers, dirtyGroups, { inFlow = false, deferTail = false } = {}) {
+  let centerChanged = false;
+  if (!root) return centerChanged;
+  if (inFlow) {
+    if (isElement(root)) stampFlowNodeFast(root, dirtyGroups);
+    if (root.firstElementChild !== null && typeof root.querySelectorAll === "function") {
+      for (const el of root.querySelectorAll(FLOW_SOURCE_SELECTOR)) stampFlowNodeFast(el, dirtyGroups);
+    }
+    return false;
+  }
+  const scrollers = deferTail && dirtyScrollers ? dirtyScrollers : /* @__PURE__ */ new Set();
+  const resetScrollerRefs = (el) => {
+    if (!el.hasAttribute("data-conversation-scroll")) return;
+    const refs = tracker.ensureRefs(el);
+    refs.following.clear();
+    refs.toBottom.clear();
+    refs.seeded = true;
+  };
+  if (isElement(root)) {
+    resetScrollerRefs(root);
+    if (stampOneFast(root, tracker, scrollers, dirtyGroups, true)) centerChanged = true;
+    if (root.hasAttribute("data-bt-center")) centerChanged = true;
+  }
+  if (root.firstElementChild !== null && typeof root.querySelectorAll === "function") {
+    const matched = root.querySelectorAll(ALL_SOURCE_SELECTOR);
+    for (const el of matched) {
+      resetScrollerRefs(el);
+      if (stampOneFast(el, tracker, scrollers, dirtyGroups, true)) centerChanged = true;
+      if (el.hasAttribute("data-bt-center")) centerChanged = true;
+    }
+  }
+  if (!deferTail) {
+    for (const scroller of scrollers) tracker.applyTailState(scroller);
+  }
+  return centerChanged;
+}
+function syncDshNode(root) {
+  const dirtyGroups = /* @__PURE__ */ new Set();
+  syncDshNodeWithTracker(root, defaultTracker, null, dirtyGroups, { deferTail: false });
+  for (const group of dirtyGroups) syncStepProcessEmpty(group);
+}
 function installDshAdapter(doc = document, subscribeCovered) {
   if (!doc) return () => {
   };
   const root = doc.body ?? doc.documentElement;
   if (!root) return () => {
   };
-  syncDshNode(root);
-  const unregisterSync = registerHostNodeSync(syncDshAncestors);
+  const tracker = createTailTracker();
+  {
+    const dirtyGroups = /* @__PURE__ */ new Set();
+    syncDshNodeWithTracker(root, tracker, null, dirtyGroups, { deferTail: false });
+    for (const group of dirtyGroups) syncStepProcessEmpty(group);
+  }
+  const unregisterSync = registerHostNodeSync((node) => {
+    for (let cur = isElement(node) ? node : node?.parentElement; isElement(cur); cur = cur.parentElement) {
+      stampOneFast(cur, tracker, null, null, false);
+    }
+  });
+  const unregisterSlotSync = registerHostSlotSync(syncSlotEmptied);
   let covered = false;
   const held = /* @__PURE__ */ new Map();
   const release2 = (column, ariaHidden) => {
@@ -53573,34 +54642,47 @@ function installDshAdapter(doc = document, subscribeCovered) {
   });
   const dispose = () => {
     unsubscribeCovered?.();
+    unregisterSlotSync();
     unregisterSync();
     for (const [column, ariaHidden] of held) release2(column, ariaHidden);
   };
   if (typeof MutationObserver !== "function") return dispose;
   const observer2 = new MutationObserver((records) => {
     const dirtyScrollers = /* @__PURE__ */ new Set();
+    const dirtyGroups = /* @__PURE__ */ new Set();
+    let centerChanged = false;
+    let hadRemoved = false;
     for (const record of records) {
       if (record.type === "attributes") {
         const target2 = record.target;
         if (!isElement(target2)) continue;
         const name = record.attributeName;
         if (name === "class") {
-          const cls = typeof target2.className === "string" ? target2.className : "";
-          syncFlag(target2, "data-bt-center", CENTER_SELECTORS);
-          syncFlag(target2, "data-bt-column", COLUMN_SELECTORS);
-          const isSlot = cls.includes("_toBottomSlot");
-          const hadSlotBtn = !isSlot && target2.querySelector?.(":scope > button[data-bt-to-bottom]") !== null;
-          if (isSlot || hadSlotBtn) {
-            for (const child of target2.children ?? []) {
-              if (child.tagName === "BUTTON") syncFlag(child, "data-bt-to-bottom", TO_BOTTOM_SELS);
-            }
+          const cls = classOf(target2);
+          if (isCenterClass(cls) || target2.hasAttribute("data-bt-center")) {
+            if (syncFlag(target2, "data-bt-center", CENTER_SELECTORS)) centerChanged = true;
+          }
+          if (isColumnClass(cls) || target2.hasAttribute("data-bt-column")) {
+            syncFlag(target2, "data-bt-column", COLUMN_SELECTORS);
+          }
+          const isSlot = isToBottomSlotClass(cls);
+          const wasSlot = !isSlot && tracker.toBottomSlots.has(target2);
+          if (isSlot || wasSlot) {
             const scroller = target2.closest?.("[data-conversation-scroll]");
+            if (isSlot) tracker.toBottomSlots.add(target2);
+            else tracker.toBottomSlots.delete(target2);
+            for (const child of target2.children ?? []) {
+              if (child.tagName === "BUTTON") {
+                syncFlag(child, "data-bt-to-bottom", TO_BOTTOM_SELS);
+                if (scroller) tracker.recordToBottomButton(child, isSlot, scroller);
+              }
+            }
             if (scroller) dirtyScrollers.add(scroller);
           }
           continue;
         }
         if (name === "data-chat-following-tail") {
-          const scroller = target2.closest?.("[data-conversation-scroll]");
+          const scroller = tracker.recordFollowing(target2, target2.hasAttribute("data-chat-following-tail"));
           if (scroller) dirtyScrollers.add(scroller);
           continue;
         }
@@ -53608,14 +54690,31 @@ function installDshAdapter(doc = document, subscribeCovered) {
         if (mirrored) {
           if (target2.hasAttribute(name)) setAttrIfChanged(target2, mirrored, target2.getAttribute(name) ?? "");
           else removeAttrIfPresent(target2, mirrored);
+          if (name === "data-slot") {
+            const item = target2.parentElement;
+            if (isElement(item) && isFlowItemClass(classOf(item)) && (target2.getAttribute("data-slot") === "conversation.chat.node" || item.hasAttribute("data-bt-emptied"))) {
+              const hasEmptied = item.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') !== null;
+              setBoolFlag(item, "data-bt-emptied", hasEmptied);
+            }
+            const group = target2.closest?.("[data-step-process]");
+            if (group && (target2.getAttribute("data-slot") === "conversation.chat.node" || group.hasAttribute("data-bt-emptied"))) {
+              dirtyGroups.add(group);
+            }
+          }
           continue;
         }
         const flag = DIRECT_FLAG_ATTRS.get(name);
         if (flag) {
-          if (target2.hasAttribute(name)) setAttrIfChanged(target2, flag, "");
-          else removeAttrIfPresent(target2, flag);
+          const present = target2.hasAttribute(name);
+          setBoolFlag(target2, flag, present);
           if (name === "data-conversation-scroll") {
-            syncTailState(target2);
+            if (present) {
+              tracker.seedScroller(target2);
+              dirtyScrollers.add(target2);
+            } else {
+              removeAttrIfPresent(target2, "data-bt-following-tail");
+              tracker.forgetScroller(target2);
+            }
             for (const col of target2.querySelectorAll?.('[class*="_column"], [class*="_scrollBody"], [data-bt-column]') ?? []) {
               syncFlag(col, "data-bt-column", COLUMN_SELECTORS);
             }
@@ -53628,30 +54727,58 @@ function installDshAdapter(doc = document, subscribeCovered) {
           continue;
         }
         if (name === "data-composer-input" || name === "role" || name === "contenteditable") {
-          syncFlag(target2, "data-bt-composer-input", COMPOSER_INPUT_SELS);
+          const isCandidate = target2.hasAttribute("data-composer-input") || target2.getAttribute("role") === "textbox" && target2.getAttribute("contenteditable") === "true";
+          if (isCandidate || target2.hasAttribute("data-bt-composer-input")) {
+            syncFlag(target2, "data-bt-composer-input", COMPOSER_INPUT_SELS);
+          }
         }
         continue;
       }
       if (record.type !== "childList") continue;
       const target = isElement(record.target) ? record.target : null;
+      const inFlow = target !== null && target.closest?.("[data-bt-flow]") !== null;
+      const parentGroup = target?.closest?.("[data-step-process]") ?? null;
       for (const added of record.addedNodes) {
         if (!isElement(added)) continue;
-        syncDshNode(added);
-        if (touchesTailNode(added)) {
-          const scroller = added.closest?.("[data-conversation-scroll]") ?? target?.closest?.("[data-conversation-scroll]");
-          if (scroller) dirtyScrollers.add(scroller);
+        const cls = classOf(added);
+        const staysInFlow = inFlow && !isCenterClass(cls) && !isColumnClass(cls) && !isToBottomSlotClass(cls) && !added.hasAttribute("data-conversation-scroll") && !added.hasAttribute("data-chat-following-tail") && !added.hasAttribute("data-composer-card") && !added.hasAttribute("data-composer-input") && !added.hasAttribute("data-composer-composing");
+        if (syncDshNodeWithTracker(added, tracker, dirtyScrollers, dirtyGroups, { inFlow: staysInFlow, deferTail: true })) {
+          centerChanged = true;
         }
       }
-      for (const removed of record.removedNodes) {
-        if (!isElement(removed)) continue;
-        if (touchesTailNode(removed)) {
-          const scroller = target?.closest?.("[data-conversation-scroll]");
-          if (scroller) dirtyScrollers.add(scroller);
+      if (record.removedNodes.length > 0) {
+        const targetIsFlowItem = target !== null && isFlowItemClass(classOf(target)) && target.hasAttribute("data-bt-emptied");
+        for (const removed of record.removedNodes) {
+          if (!isElement(removed)) continue;
+          hadRemoved = true;
+          const isChatNode = removed.getAttribute("data-slot") === "conversation.chat.node";
+          if (targetIsFlowItem && isChatNode) {
+            if (target.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+              removeAttrIfPresent(target, "data-bt-emptied");
+            }
+          }
+          if (parentGroup && (isChatNode || removed.firstElementChild !== null && removed.querySelector?.(CHAT_NODE_SLOT_SELECTOR) !== null)) {
+            dirtyGroups.add(parentGroup);
+          }
         }
       }
     }
-    for (const scroller of dirtyScrollers) syncTailState(scroller);
-    syncCover();
+    if (hadRemoved) {
+      tracker.pruneDetached(dirtyScrollers);
+      if (covered && !centerChanged) {
+        for (const col of held.keys()) {
+          if (!col.isConnected) {
+            centerChanged = true;
+            break;
+          }
+        }
+      }
+    }
+    for (const scroller of dirtyScrollers) tracker.applyTailState(scroller);
+    for (const group of dirtyGroups) {
+      if (group.isConnected) syncStepProcessEmpty(group);
+    }
+    if (centerChanged) syncCover();
   });
   observer2.observe(root, {
     childList: true,
@@ -55013,7 +56140,7 @@ function ChangesFilePath({ path: path2 }) {
     (0, import_react24.createElement)(MiddleEllipsis, { text: raw, kind: "path", minLength: 20, title: null })
   );
 }
-function ChangesCard({ changes, actions }) {
+function ChangesCard({ changes, actions, dataAttrs = null }) {
   if (changes === null || typeof changes !== "object") return null;
   const files = Array.isArray(changes.files) ? changes.files : [];
   if (files.length === 0) return null;
@@ -55026,6 +56153,7 @@ function ChangesCard({ changes, actions }) {
     DeepViewRow,
     {
       className: "bt-changes-row",
+      dataAttrs,
       headClassName: "bt-changes",
       headDataAttrs: { "data-bt-changes": "" },
       headTitle: t("Review these changes"),
@@ -55095,6 +56223,107 @@ var lineIcon2 = (paths) => function SideAppIcon() {
 var CanvasIcon = lineIcon2(["M4 6.5V5a1 1 0 0 1 1-1h1.5", "M13.5 4H15a1 1 0 0 1 1 1v1.5", "M16 13.5V15a1 1 0 0 1-1 1h-1.5", "M6.5 16H5a1 1 0 0 1-1-1v-1.5", "M7.5 12.5l2-2.5 1.5 1.5 1.5-2.5"]);
 var ReaderIcon = lineIcon2(["M10 6.2C8.6 5 6.6 4.6 4 4.8v9.4c2.6-.2 4.6.2 6 1.4", "M10 6.2c1.4-1.2 3.4-1.6 6-1.4v9.4c-2.6-.2-4.6.2-6 1.4z", "M10 6.2v9.4"]);
 
+// src/client/side-apps.js
+var SIDE_MIN_CHAT = 420;
+var SOURCE_SHOW_MAX = 512 * 1024;
+var normWidth = (w) => {
+  const min = Number.isFinite(w?.min) && w.min >= 240 ? Math.round(w.min) : 360;
+  const max = w?.max === null ? null : Number.isFinite(w?.max) && w.max >= min ? Math.round(w.max) : null;
+  const raw = Number.isFinite(w?.initial) ? Math.round(w.initial) : Math.max(min, 480);
+  return { min, initial: max === null ? Math.max(min, raw) : Math.max(min, Math.min(max, raw)), max };
+};
+var listeners = /* @__PURE__ */ new Set();
+var version = 0;
+var notify = () => {
+  version += 1;
+  _syncSideApps();
+  for (const fn2 of [...listeners]) fn2();
+};
+var subscribeSideApps = (fn2) => {
+  if (typeof fn2 !== "function") return () => {
+  };
+  listeners.add(fn2);
+  return () => {
+    listeners.delete(fn2);
+  };
+};
+var sideAppsVersion = () => version;
+function registerSideApp(spec) {
+  const id = typeof spec?.id === "string" ? spec.id.trim() : "";
+  if (!id) throw new Error("Side App id must be non-empty");
+  if (_sideAppRegistry.get(id)?.source === "builtin") throw new Error(`Cannot overwrite built-in Side App "${id}"`);
+  const entry = {
+    id,
+    order: Number.isFinite(spec.order) ? spec.order : 100,
+    width: normWidth(spec.width),
+    files: spec.files === true,
+    source: spec.source === "builtin" ? "builtin" : "plugin"
+  };
+  if (Array.isArray(spec.extensions)) entry.extensions = spec.extensions.map((e) => String(e).toLowerCase());
+  if (typeof spec.title === "string" && spec.title) entry.title = spec.title;
+  if (spec.icon !== void 0) entry.icon = spec.icon;
+  if (spec.label !== void 0) entry.label = spec.label;
+  if (typeof spec.render === "function") entry.render = spec.render;
+  if (typeof spec.onOpen === "function") entry.onOpen = spec.onOpen;
+  if (typeof spec.pluginId === "string" && spec.pluginId) entry.pluginId = spec.pluginId;
+  if (spec.teamOnly === true) entry.teamOnly = true;
+  _sideAppRegistry.set(id, entry);
+  notify();
+  let active2 = true;
+  return () => {
+    if (!active2) return;
+    active2 = false;
+    if (_sideAppRegistry.get(id) === entry) {
+      _sideAppRegistry.delete(id);
+      notify();
+    }
+  };
+}
+function attachSideAppView(id, bindings) {
+  const cur = _sideAppRegistry.get(id);
+  if (!cur || !bindings || typeof bindings !== "object") return void 0;
+  const next = { ...cur };
+  if (bindings.icon !== void 0) next.icon = bindings.icon;
+  if (bindings.label !== void 0) next.label = bindings.label;
+  if (typeof bindings.render === "function") next.render = bindings.render;
+  _sideAppRegistry.set(id, next);
+  notify();
+  return next;
+}
+var listSideApps = () => [..._sideAppRegistry.values()].sort((a, b2) => a.order - b2.order || a.id.localeCompare(b2.id));
+var isSideAppAvailable = (app, { hasSubjectDetails = true } = {}) => Boolean(app && (!app.teamOnly || hasSubjectDetails));
+var menuSideApps = (options) => listSideApps().filter((app) => (app.source === "plugin" || app.menu === true) && !app.files && typeof app.render === "function" && isSideAppAvailable(app, options));
+function fileAppForPath(filePath) {
+  const ext = /[^./\\](\.[^./\\]+)$/.exec(String(filePath ?? "").trim().toLowerCase())?.[1];
+  return ext ? listSideApps().find((app) => app.files && app.extensions?.includes(ext)) : void 0;
+}
+var defaultWidthOf = (view) => getSideApp(view)?.width.initial ?? 320;
+function widthRangeOf(view, room2) {
+  const { min, max } = (getSideApp(view) ?? _sideAppRegistry.get("details")).width;
+  const fits = room2 - SIDE_MIN_CHAT;
+  return [min, Math.max(min, max === null ? fits : Math.min(max, fits))];
+}
+var clampWidth = (width, [low, high]) => Math.round(Math.max(low, Math.min(width, high)));
+function descriptorFromResult(text) {
+  const first = String(text ?? "").split("\n", 1)[0];
+  if (!first.startsWith("{")) return void 0;
+  try {
+    return parseDescriptor(JSON.parse(first));
+  } catch {
+    return void 0;
+  }
+}
+function tabLabels(tabs) {
+  const name = (path2) => path2.split("/").pop();
+  const counts2 = /* @__PURE__ */ new Map();
+  for (const tab of tabs) counts2.set(name(tab.displayPath), (counts2.get(name(tab.displayPath)) ?? 0) + 1);
+  return new Map(tabs.map((tab) => {
+    const parts = tab.displayPath.split("/");
+    const own = parts.pop();
+    return [tab.key, counts2.get(own) > 1 && parts.length > 0 ? `${parts.at(-1)}/${own}` : own];
+  }));
+}
+
 // src/client/side-app-card.js
 var import_react26 = require("react");
 init_text();
@@ -55135,20 +56364,110 @@ var emptied = (slot, gone) => {
   }
   return marks2 > 0;
 };
+var hasSlotEmptied = (slot) => typeof slot.hasAttribute === "function" ? slot.hasAttribute("data-bt-emptied") : "btEmptied" in slot.dataset;
+function applySlotEmptied(slot, gone) {
+  const next = emptied(slot, gone);
+  const had = hasSlotEmptied(slot);
+  if (next) {
+    if (!had) slot.dataset.btEmptied = "";
+  } else if (had) {
+    delete slot.dataset.btEmptied;
+  }
+  if (next !== had) syncHostSlotEmptied(slot, next);
+}
+var observersByDoc = /* @__PURE__ */ new WeakMap();
+function retainSlotObserver(slot) {
+  if (typeof MutationObserver !== "function") return () => {
+  };
+  const owner = slot.ownerDocument || slot;
+  if (!owner) return () => {
+  };
+  let state = observersByDoc.get(owner);
+  if (!state) {
+    const counts2 = /* @__PURE__ */ new WeakMap();
+    const observed = /* @__PURE__ */ new WeakSet();
+    const refBySlot = /* @__PURE__ */ new WeakMap();
+    const activeRefs = /* @__PURE__ */ new Set();
+    const observer2 = new MutationObserver((records) => {
+      if (records != null && typeof records[Symbol.iterator] === "function") {
+        const dirty = /* @__PURE__ */ new Set();
+        for (const record of records) {
+          const target = record?.target;
+          if (target && (counts2.get(target) ?? 0) > 0) dirty.add(target);
+        }
+        for (const node of dirty) applySlotEmptied(node);
+        return;
+      }
+      for (const entry of activeRefs) {
+        const target = typeof entry?.deref === "function" ? entry.deref() : entry;
+        if (!target) {
+          activeRefs.delete(entry);
+        } else if ((counts2.get(target) ?? 0) > 0) {
+          applySlotEmptied(target);
+        }
+      }
+    });
+    state = { observer: observer2, counts: counts2, observed, refBySlot, activeRefs, activeCount: 0 };
+    observersByDoc.set(owner, state);
+  }
+  const prev = state.counts.get(slot) ?? 0;
+  state.counts.set(slot, prev + 1);
+  if (prev === 0) {
+    state.activeCount += 1;
+    if (typeof WeakRef === "function") {
+      const ref = new WeakRef(slot);
+      state.refBySlot.set(slot, ref);
+      state.activeRefs.add(ref);
+    } else {
+      state.activeRefs.add(slot);
+    }
+  }
+  if (!state.observed.has(slot)) {
+    state.observed.add(slot);
+    state.observer.observe(slot, { childList: true });
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const current2 = state.counts.get(slot) ?? 0;
+    if (current2 <= 1) {
+      if (current2 === 1) {
+        state.counts.delete(slot);
+        state.activeCount -= 1;
+        const ref = state.refBySlot.get(slot);
+        if (ref) {
+          state.activeRefs.delete(ref);
+          state.refBySlot.delete(slot);
+        } else {
+          state.activeRefs.delete(slot);
+        }
+      }
+    } else {
+      state.counts.set(slot, current2 - 1);
+    }
+    if (state.activeCount <= 0) {
+      state.observer.disconnect();
+      if (observersByDoc.get(owner) === state) observersByDoc.delete(owner);
+    }
+  };
+}
 function CellEmpty({ className }) {
   const ref = (0, import_react27.useRef)(null);
   (0, import_react27.useLayoutEffect)(() => {
     const marker = ref.current;
-    syncHostAncestors(marker);
-    const slot = marker?.closest("[data-bt-slot]");
+    if (!marker) return void 0;
+    let slot = marker.parentElement?.hasAttribute?.("data-bt-slot") ? marker.parentElement : null;
+    if (!slot) {
+      syncHostAncestors(marker);
+      slot = marker.closest("[data-bt-slot]");
+    }
     if (!slot) return void 0;
-    const sync2 = (gone) => emptied(slot, gone) ? slot.dataset.btEmptied = "" : delete slot.dataset.btEmptied;
-    sync2();
-    const observer2 = typeof MutationObserver === "function" ? new MutationObserver(() => sync2()) : null;
-    observer2?.observe(slot, { childList: true });
+    applySlotEmptied(slot);
+    const release2 = retainSlotObserver(slot);
     return () => {
-      observer2?.disconnect();
-      sync2(marker);
+      release2();
+      applySlotEmptied(slot, marker);
     };
   }, []);
   return (0, import_react27.createElement)("span", { ref, className, hidden: true, "data-bt-empty": true });
@@ -55418,14 +56737,69 @@ function pruneJustAnswered(now3) {
     }
   }
 }
-function noteJustAnswered(kind, id, height, onClaimed = null) {
+var LABELS = ".bt-q-label, .dv-q-label";
+var placeOf = (label, box) => {
+  const rect = label.getBoundingClientRect();
+  return { x: rect.left - box.left, y: rect.top - box.top };
+};
+function cardScene(card) {
+  if (typeof card?.cloneNode !== "function" || typeof card.querySelectorAll !== "function") return null;
+  const box = card.getBoundingClientRect();
+  const labels3 = [...card.querySelectorAll(LABELS)].map((label) => ({ text: label.textContent, ...placeOf(label, box) }));
+  const title = card.querySelector(".bt-q-title");
+  const look = title ? getComputedStyle(title) : null;
+  return { copy: card.cloneNode(true), labels: labels3, title: title ? { ...placeOf(title, box), size: parseFloat(look.fontSize), color: look.color } : null };
+}
+function playScene(node, height, { copy: copy2, labels: labels3, title }) {
+  if (!node.parentElement?.matches(".bt-q-inline")) return;
+  const box = node.getBoundingClientRect();
+  const frame3 = node.parentElement.getBoundingClientRect();
+  const rows2 = [...node.querySelectorAll(".bt-q-summary .bt-q-label")].map((label) => ({ label, row: label.closest(".bt-q-opt"), to: placeOf(label, box) })).filter((item) => item.row);
+  const glide2 = { duration: SPRING_SLIDE.duration, easing: SPRING_SLIDE.easing };
+  const heading = node.querySelector(".bt-q-title");
+  if (title && heading) {
+    const to = placeOf(heading, box);
+    const look = getComputedStyle(heading);
+    heading.animate([
+      { transformOrigin: "0 0", transform: `translate(${title.x - to.x}px, ${title.y - to.y}px) scale(${title.size / parseFloat(look.fontSize)})`, color: title.color },
+      { transformOrigin: "0 0", transform: "none", color: look.color }
+    ], glide2);
+    copy2.querySelector(".bt-q-title").style.visibility = "hidden";
+  }
+  const picked = /* @__PURE__ */ new Set();
+  for (const { label, row, to } of rows2) {
+    const from = labels3.find((item) => item.text === label.textContent && !picked.has(item));
+    if (!from) {
+      row.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: "ease-out" });
+      continue;
+    }
+    picked.add(from);
+    row.animate([{ transform: `translate(${from.x - to.x}px, ${from.y - to.y}px)` }, { transform: "none" }], glide2);
+  }
+  ;
+  [...copy2.querySelectorAll(LABELS)].forEach((label, index) => {
+    if (picked.has(labels3[index])) label.closest(".bt-q-opt, .dv-q-opt")?.style.setProperty("visibility", "hidden");
+  });
+  for (const item of [copy2, ...copy2.querySelectorAll("[id]")]) item.removeAttribute("id");
+  copy2.setAttribute("aria-hidden", "true");
+  copy2.inert = true;
+  copy2.classList.add("bt-q-ghost");
+  Object.assign(copy2.style, { left: `${box.left - frame3.left}px`, top: `${box.top - frame3.top}px`, width: `${box.width}px`, height: `${box.height}px` });
+  node.after(copy2);
+  copy2.animate([{ height: `${height}px` }, { height: `${box.height}px` }], glide2);
+  const fade = copy2.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 90, easing: "ease-out", fill: "forwards" });
+  const drop = () => copy2.remove();
+  fade.onfinish = drop;
+  fade.oncancel = drop;
+}
+function noteJustAnswered(kind, id, height, onClaimed = null, scene = null) {
   if (!id || typeof height !== "number" || height <= 0) return;
   const now3 = Date.now();
   pruneJustAnswered(now3);
   const key = answerKey(kind, id);
   const existing = justAnswered.get(key);
   if (existing?.timer && typeof clearTimeout === "function") clearTimeout(existing.timer);
-  const entry = { height, at: now3, onClaimed: typeof onClaimed === "function" ? onClaimed : null, timer: null };
+  const entry = { height, at: now3, onClaimed: typeof onClaimed === "function" ? onClaimed : null, scene, timer: null };
   if (typeof setTimeout === "function") {
     entry.timer = setTimeout(() => {
       if (justAnswered.get(key) === entry && Date.now() - entry.at >= JUST_ANSWERED_TTL) {
@@ -55469,11 +56843,13 @@ function useAnswerMorph(cardRef, kind, id) {
     if (!id || !justAnswered.has(answerKey(kind, id))) return void 0;
     const node = cardRef.current;
     const scroller = node ? findScrollParent(node) : null;
-    const savedTop = scroller ? scroller.scrollTop ?? 0 : null;
+    const savedTop = scroller ? scrollTopBefore(scroller) : null;
+    const { scene } = justAnswered.get(answerKey(kind, id));
     const from = takeJustAnswered(kind, id, node);
     if (from === void 0 || !node || reducedEffects() || typeof node.animate !== "function") return void 0;
     const to = node.offsetHeight;
     const shrunkMax = to < from && scroller ? Math.max(0, (scroller.scrollHeight ?? 0) - (scroller.clientHeight ?? 0)) : null;
+    if (scene) playScene(node, from, scene);
     if (Math.abs(from - to) < 1) return void 0;
     node.dataset.morph = "";
     const animation = node.animate([{ height: `${from}px` }, { height: `${to}px` }], {
@@ -55504,7 +56880,7 @@ function useFoldCard(cardRef, bodyRef, hasDetail) {
       setLeaving(false);
       return void 0;
     }
-    const timer3 = setTimeout(() => setLeaving(false), 220);
+    const timer3 = setTimeout(() => setLeaving(false), SPRING_SLIDE.duration);
     return () => clearTimeout(timer3);
   }, [open, leaving]);
   const toggle = () => {
@@ -55702,7 +57078,7 @@ function PendingQuestion({ sessionId, question, actions, inline, enterToSend = t
         if (current2.dataset) current2.dataset.claimed = "";
         setAnswered(question.id);
         return true;
-      });
+      }, reducedEffects() ? null : cardScene(boxRef.current?.firstElementChild));
     }
     void runAction({
       make: () => actions.answerQuestion(sessionId, question.id, { selected: answer.selected ?? [], custom: answer.custom ?? "" }),
@@ -55819,32 +57195,11 @@ function AnsweredCell({ node }) {
   })));
 }
 
-// src/shared/view-in-place.js
-var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
-var isPlacedKey = (key) => key.startsWith("@");
-var savedCallKey = ({ turn, step, callId }) => Number.isInteger(turn) && Number.isInteger(step) ? `${callId}@${turn}.${step}` : callId;
-var placeOf = (value) => Number.isInteger(value) ? value : 0;
-var ownOf = (saved, key) => saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
-var KNOWN_BY = ["step", "callTime", "revision"];
-var markOf = (call2) => ({
-  callId: call2.callId,
-  base: placeOf(call2.baseRevision),
-  ...Object.fromEntries(KNOWN_BY.filter((key) => Number.isFinite(call2[key])).map((key) => [key, call2[key]]))
-});
-var isCall = (mark2, call2) => {
-  if (mark2.callId !== call2.callId) return false;
-  const known = KNOWN_BY.find((key) => Number.isFinite(mark2[key]) && Number.isFinite(call2[key]));
-  return known === void 0 ? mark2.base === placeOf(call2.baseRevision) : mark2[known] === call2[known];
-};
-var drewIt = (mark2, call2) => isCall(mark2, call2) && (KNOWN_BY.some((key) => Number.isFinite(call2[key])) || !Number.isInteger(mark2.revision));
-var viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`;
+// src/shared/view-result.js
 function viewRevisionOf(text) {
   const found = /, revision: (\d+)\)\s*$/.exec(typeof text === "string" ? text : "");
   return found === null ? void 0 : Number(found[1]);
 }
-var staleViewNote = (viewId, revision, baseRevision) => `View "${viewId}" is at revision ${revision}, not ${baseRevision}.`;
-var unknownViewNote = (viewId, baseRevision) => `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`;
-var isViewRefusal = (text) => typeof text === "string" && (/^View "[^]*" is at revision \d+, not \S+\.$/.test(text) || /^Unknown view_id "[^]*" for base_revision \S+\.$/.test(text));
 var isViewShownResult = (text) => typeof text === "string" && /^The view is on screen(?:\.|;|$)/.test(text.trim());
 function isRefusedViewResult(text, isError = false) {
   if (isError === true) return true;
@@ -55852,66 +57207,6 @@ function isRefusedViewResult(text, isError = false) {
   const trimmed2 = text.trim();
   if (trimmed2 === "") return false;
   return !isViewShownResult(trimmed2);
-}
-function savedViewQuery(call2) {
-  if (call2 === null || call2 === void 0 || call2.refused) return null;
-  const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
-  const hasPlaced = id !== "" && Number.isInteger(call2.turn);
-  const hasBase = call2.baseRevision !== void 0;
-  if (!hasPlaced && !hasBase) return null;
-  const keys = [];
-  const prefixes = [];
-  if (hasPlaced) keys.push(placedViewKey(call2.turn, id));
-  if (hasBase && call2.done !== false && typeof call2.callId === "string" && call2.callId !== "") {
-    if (Number.isInteger(call2.turn) && !Number.isInteger(call2.step)) {
-      prefixes.push(`${call2.callId}@${call2.turn}.`);
-    } else {
-      keys.push(savedCallKey(call2));
-    }
-    if (!keys.includes(call2.callId)) keys.push(call2.callId);
-  }
-  return keys.length > 0 || prefixes.length > 0 ? { keys, prefixes } : null;
-}
-var savedCallView = (call2, content) => ({ ...content, viewId: call2.viewId, ...markOf(call2) });
-function savedCall(saved, call2, viewId) {
-  const { turn, step, callId } = call2;
-  if (call2.baseRevision === void 0) return void 0;
-  const isOwn = (entry) => entry.viewId === viewId && entry.base === placeOf(call2.baseRevision) && isCall(entry, call2);
-  const keys = Number.isInteger(turn) && !Number.isInteger(step) ? Object.keys(saved).filter((item) => item.startsWith(`${callId}@${turn}.`)).reverse() : [savedCallKey(call2)];
-  const own = [...keys, callId].map((key) => ownOf(saved, key)).find((entry) => entry?.viewId !== void 0 && isOwn(entry));
-  if (own !== void 0) return own;
-  const bare3 = ownOf(saved, callId);
-  return bare3?.viewId === void 0 ? bare3 : void 0;
-}
-function savedView(saved, call2) {
-  if (call2.refused) return null;
-  if (saved === void 0 || saved === null || typeof saved !== "object") return void 0;
-  const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
-  const placed = id !== "" && Number.isInteger(call2.turn) ? ownOf(saved, placedViewKey(call2.turn, id)) : void 0;
-  if (placed === void 0) return savedCall(saved, call2, id);
-  if (drewIt(placed, call2)) return placed.view === void 0 ? void 0 : placed;
-  return placed.apart?.some((mark2) => isCall(mark2, call2)) ? savedCall(saved, call2, id) : null;
-}
-function placeView(saved, { turn, viewId, title, view, hidden = false, ...call2 }) {
-  const key = placedViewKey(turn, viewId);
-  const placed = ownOf(saved, key);
-  const drawn = isDrawn(placed) && (hidden || placed.hidden !== true);
-  const complete = !drawn && call2.baseRevision === void 0;
-  const kept = drawn ? placed : placed?.apart === void 0 ? {} : { apart: placed.apart };
-  return { ...saved, [key]: { ...kept, ...drawn ? {} : { ...markOf(call2), ...hidden ? { hidden: true } : {} }, ...complete ? {} : { title, view, interactive: false } } };
-}
-var isDrawn = (placed) => placed?.callId !== void 0;
-function keepViewApart(saved, { turn, viewId, ...call2 }) {
-  const key = placedViewKey(turn, viewId);
-  const placed = ownOf(saved, key);
-  return { ...saved, [key]: { ...placed, apart: [...placed?.apart ?? [], markOf(call2)] } };
-}
-function trimSavedCalls(saved, max) {
-  const calls = Object.keys(saved).filter((key) => !isPlacedKey(key));
-  if (calls.length <= max) return saved;
-  const kept = { ...saved };
-  for (const key of calls.slice(0, calls.length - max)) delete kept[key];
-  return kept;
 }
 
 // src/client/handoff-card.js
@@ -57641,6 +58936,8 @@ var viewStyles = `
 .dvui-root .dvui-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
 .dvui-root .dvui-submit,.dvui-root .dvui-button { flex: none; }
 .dvui-root button:disabled { opacity: .45; cursor: default; }
+/* An answer that lands at once does not dim the options first. */
+.dvui-root button.dvui-option:disabled { transition: opacity .15s ease .3s; }
 .dvui-root .dvui-badge { display: inline-flex; align-items: center; min-height: 20px; padding: 1px 8px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
 .dvui-root .dvui-badge[data-tone=good] { background: var(--dvui-good-bg); color: var(--dvui-good-ink); }
 .dvui-root .dvui-badge[data-tone=warn] { background: var(--dvui-warn-bg); color: var(--dvui-warn-ink); }
@@ -58654,6 +59951,89 @@ var DEEP_VIEW_CSS2 = [
   vendorCss,
   COMPAT_CSS
 ].join("\n");
+
+// src/shared/view-in-place.js
+var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
+var isPlacedKey = (key) => key.startsWith("@");
+var savedCallKey = ({ turn, step, callId }) => Number.isInteger(turn) && Number.isInteger(step) ? `${callId}@${turn}.${step}` : callId;
+var placeOf2 = (value) => Number.isInteger(value) ? value : 0;
+var ownOf = (saved, key) => saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
+var KNOWN_BY = ["step", "callTime", "revision"];
+var markOf = (call2) => ({
+  callId: call2.callId,
+  base: placeOf2(call2.baseRevision),
+  ...Object.fromEntries(KNOWN_BY.filter((key) => Number.isFinite(call2[key])).map((key) => [key, call2[key]]))
+});
+var isCall = (mark2, call2) => {
+  if (mark2.callId !== call2.callId) return false;
+  const known = KNOWN_BY.find((key) => Number.isFinite(mark2[key]) && Number.isFinite(call2[key]));
+  return known === void 0 ? mark2.base === placeOf2(call2.baseRevision) : mark2[known] === call2[known];
+};
+var drewIt = (mark2, call2) => isCall(mark2, call2) && (KNOWN_BY.some((key) => Number.isFinite(call2[key])) || !Number.isInteger(mark2.revision));
+var viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`;
+var staleViewNote = (viewId, revision, baseRevision) => `View "${viewId}" is at revision ${revision}, not ${baseRevision}.`;
+var unknownViewNote = (viewId, baseRevision) => `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`;
+var isViewRefusal = (text) => typeof text === "string" && (/^View "[^]*" is at revision \d+, not \S+\.$/.test(text) || /^Unknown view_id "[^]*" for base_revision \S+\.$/.test(text));
+function savedViewQuery(call2) {
+  if (call2 === null || call2 === void 0 || call2.refused) return null;
+  const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
+  const hasPlaced = id !== "" && Number.isInteger(call2.turn);
+  const hasBase = call2.baseRevision !== void 0;
+  if (!hasPlaced && !hasBase) return null;
+  const keys = [];
+  const prefixes = [];
+  if (hasPlaced) keys.push(placedViewKey(call2.turn, id));
+  if (hasBase && call2.done !== false && typeof call2.callId === "string" && call2.callId !== "") {
+    if (Number.isInteger(call2.turn) && !Number.isInteger(call2.step)) {
+      prefixes.push(`${call2.callId}@${call2.turn}.`);
+    } else {
+      keys.push(savedCallKey(call2));
+    }
+    if (!keys.includes(call2.callId)) keys.push(call2.callId);
+  }
+  return keys.length > 0 || prefixes.length > 0 ? { keys, prefixes } : null;
+}
+var savedCallView = (call2, content) => ({ ...content, viewId: call2.viewId, ...markOf(call2) });
+function savedCall(saved, call2, viewId) {
+  const { turn, step, callId } = call2;
+  if (call2.baseRevision === void 0) return void 0;
+  const isOwn = (entry) => entry.viewId === viewId && entry.base === placeOf2(call2.baseRevision) && isCall(entry, call2);
+  const keys = Number.isInteger(turn) && !Number.isInteger(step) ? Object.keys(saved).filter((item) => item.startsWith(`${callId}@${turn}.`)).reverse() : [savedCallKey(call2)];
+  const own = [...keys, callId].map((key) => ownOf(saved, key)).find((entry) => entry?.viewId !== void 0 && isOwn(entry));
+  if (own !== void 0) return own;
+  const bare3 = ownOf(saved, callId);
+  return bare3?.viewId === void 0 ? bare3 : void 0;
+}
+function savedView(saved, call2) {
+  if (call2.refused) return null;
+  if (saved === void 0 || saved === null || typeof saved !== "object") return void 0;
+  const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
+  const placed = id !== "" && Number.isInteger(call2.turn) ? ownOf(saved, placedViewKey(call2.turn, id)) : void 0;
+  if (placed === void 0) return savedCall(saved, call2, id);
+  if (drewIt(placed, call2)) return placed.view === void 0 ? void 0 : placed;
+  return placed.apart?.some((mark2) => isCall(mark2, call2)) ? savedCall(saved, call2, id) : null;
+}
+function placeView(saved, { turn, viewId, title, view, hidden = false, ...call2 }) {
+  const key = placedViewKey(turn, viewId);
+  const placed = ownOf(saved, key);
+  const drawn = isDrawn(placed) && (hidden || placed.hidden !== true);
+  const complete = !drawn && call2.baseRevision === void 0;
+  const kept = drawn ? placed : placed?.apart === void 0 ? {} : { apart: placed.apart };
+  return { ...saved, [key]: { ...kept, ...drawn ? {} : { ...markOf(call2), ...hidden ? { hidden: true } : {} }, ...complete ? {} : { title, view, interactive: false } } };
+}
+var isDrawn = (placed) => placed?.callId !== void 0;
+function keepViewApart(saved, { turn, viewId, ...call2 }) {
+  const key = placedViewKey(turn, viewId);
+  const placed = ownOf(saved, key);
+  return { ...saved, [key]: { ...placed, apart: [...placed?.apart ?? [], markOf(call2)] } };
+}
+function trimSavedCalls(saved, max) {
+  const calls = Object.keys(saved).filter((key) => !isPlacedKey(key));
+  if (calls.length <= max) return saved;
+  const kept = { ...saved };
+  for (const key of calls.slice(0, calls.length - max)) delete kept[key];
+  return kept;
+}
 
 // src/client/resolved-views.js
 var import_react33 = require("react");
@@ -69716,7 +71096,9 @@ function OptionsInput({ node, ctx, t: t2 }) {
   };
   const globalKeys = ctx.keys === true;
   const globalHints = useOptionKeys2(globalKeys && ctx.editable ? options.length : 0, (index) => choose(options[index].label), ownRef);
-  const showHints = globalKeys ? globalHints : true;
+  const lastHints = (0, import_react43.useRef)(false);
+  if (ctx.editable) lastHints.current = globalHints;
+  const showHints = globalKeys ? lastHints.current : true;
   const customTrimmed = customText.trim();
   const chooseCustom = () => {
     if (!ctx.editable || customTrimmed === "") return;
@@ -69748,7 +71130,7 @@ function OptionsInput({ node, ctx, t: t2 }) {
         className: "dvui-option dv-q-opt",
         disabled: !ctx.editable,
         "aria-pressed": staged ? selected : void 0,
-        "aria-keyshortcuts": showHints ? keyLetter2(index).toLowerCase() : void 0,
+        "aria-keyshortcuts": showHints && ctx.editable ? keyLetter2(index).toLowerCase() : void 0,
         onClick: () => choose(option.label)
       },
       showHints ? /* @__PURE__ */ import_react43.default.createElement("span", { className: "dvui-key dv-key", "aria-hidden": "true" }, keyLetter2(index)) : null,
@@ -72488,6 +73870,7 @@ setBlueprintRenderer(BlueprintCard);
 
 // src/client/error-boundary.js
 var import_react49 = require("react");
+init_diagnostics();
 init_i18n();
 var HAS_COMPONENT = typeof import_react49.Component === "function";
 var BaseComponent = HAS_COMPONENT ? import_react49.Component : class {
@@ -72813,7 +74196,7 @@ function PendingView({ sessionId, view, actions, inline, bare: bare3 = false }) 
         if (current2.dataset) current2.dataset.claimed = "";
         setAnswered(view.id);
         return true;
-      });
+      }, reducedEffects() ? null : cardScene(boxRef.current?.firstElementChild));
     }
     void runAction({
       make: () => actions.answerView(sessionId, view.id, action, values),
@@ -73110,11 +74493,19 @@ function SourceSwitch({ value, onChange, className = "bt-secret-scope-seg" }) {
   );
 }
 function SecretCard({ sessionId, bot, request: request2, roster, actions, inline = false }) {
+  const secret = (roster.secrets ?? []).find((entry) => entry.name === request2.name);
+  const isReplace = request2.kind === "replace";
   const [value, setValue] = (0, import_react51.useState)("");
-  const [reference, setReference] = (0, import_react51.useState)("");
-  const [source, setSource] = (0, import_react51.useState)("value");
+  const [reference, setReference] = (0, import_react51.useState)(() => isReplace && secret?.kind === "external" && typeof secret.reference === "string" ? secret.reference : "");
+  const [source, setSource] = (0, import_react51.useState)(() => isReplace && secret?.kind === "external" ? "onepassword" : "value");
   const [scope, setScope] = (0, import_react51.useState)("all");
   const [replacing, setReplacing] = (0, import_react51.useState)(false);
+  const touchedRef = (0, import_react51.useRef)(false);
+  (0, import_react51.useEffect)(() => {
+    if (!isReplace || touchedRef.current || secret?.kind !== "external") return;
+    setSource("onepassword");
+    if (typeof secret.reference === "string" && secret.reference !== "") setReference(secret.reference);
+  }, [isReplace, secret?.kind, secret?.reference]);
   const hold = useDockHold(sessionId, "secret", request2.id, actions, inline);
   const noteId = (0, import_react51.useId)();
   const delivery = request2.delivery ?? "vault";
@@ -73122,7 +74513,6 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const isRef = delivery === "ref";
   const isFile = delivery === "file";
   const shellFileMode = roster?.prefs?.secretShellMode === "file";
-  const secret = (roster.secrets ?? []).find((entry) => entry.name === request2.name);
   const { busy, error, run: run2 } = useCardAction(
     (make) => {
       hold();
@@ -73139,7 +74529,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const cancel = () => {
     void run2(() => actions.secretCancel(request2.id));
   };
-  const filling = request2.kind === "fill" || replacing;
+  const filling = request2.kind === "fill" || isReplace || replacing;
   const usingExternal = isVault && filling && source === "onepassword";
   const long = value.trim().length >= MIN_VALUE;
   const refReady = validOpRef(reference);
@@ -73147,9 +74537,9 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const save = () => {
     if (!ready || busy) return;
     if (usingExternal) {
-      void run2(() => actions.secretSet({ requestId: request2.id, reference: reference.trim(), scope }));
+      void run2(() => actions.secretSet(isReplace ? { requestId: request2.id, reference: reference.trim(), expectedKind: "replace" } : { requestId: request2.id, reference: reference.trim(), scope }));
     } else if (isVault) {
-      void run2(() => actions.secretSet({ requestId: request2.id, value, scope }));
+      void run2(() => actions.secretSet(isReplace ? { requestId: request2.id, value, expectedKind: "replace" } : { requestId: request2.id, value, scope }));
     } else {
       void run2(() => actions.secretSet({ requestId: request2.id, value }));
     }
@@ -73175,7 +74565,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     ".",
     filling && value !== "" && !long ? t(" At least {count} characters.", { count: MIN_VALUE }) : ""
   ];
-  const submitLabel = busy ? t("Saving…") : isRef ? t("Provide once") : isFile ? t("Save to file") : t("Save");
+  const submitLabel = busy ? isReplace ? t("Updating…") : t("Saving…") : isReplace ? t("Update") : isRef ? t("Provide once") : isFile ? t("Save to file") : t("Save");
   const startReplace = () => {
     hold();
     if (secret?.kind === "external") {
@@ -73230,6 +74620,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     (0, import_react51.createElement)("span", { className: "bt-secret-note-text" }, ...note)
   );
   const fieldHeaderRight = isVault ? (0, import_react51.createElement)(SourceSwitch, { value: source, onChange: (next) => {
+    touchedRef.current = true;
     hold();
     setSource(next);
   }, className: "bt-secret-seg-compact" }) : null;
@@ -73246,6 +74637,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       headerRight: fieldHeaderRight,
       note: noteNode,
       onChange: (next) => {
+        touchedRef.current = true;
         hold();
         setReference(next);
       }
@@ -73253,13 +74645,14 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       id: "value",
       kind: "multiline-secret",
       label: t("Value"),
-      ariaLabel: t("Value of {name}", { name: request2.name }),
-      placeholder: t("Value of {name}", { name: request2.name }),
+      ariaLabel: isReplace ? t("New value of {name}", { name: request2.name }) : t("Value of {name}", { name: request2.name }),
+      placeholder: isReplace ? t("New value of {name}", { name: request2.name }) : t("Value of {name}", { name: request2.name }),
       value,
       autoFocus: replacing,
       headerRight: fieldHeaderRight,
       note: noteNode,
       onChange: (next) => {
+        touchedRef.current = true;
         hold();
         setValue(next);
       }
@@ -73276,7 +74669,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       onFocusCapture: hold,
       onPointerDownCapture: hold,
       icon: (0, import_react51.createElement)("span", { className: "bt-secret-who" }, (0, import_react51.createElement)(BotMark, { bot, size: 28 }), (0, import_react51.createElement)("span", { className: "bt-secret-lock" }, (0, import_react51.createElement)(LockIcon))),
-      title: request2.kind === "allow" ? t("Let {bot} use {name}?", { bot: bot.name, name: request2.name }) : t("{name} needs a key", { name: bot.name }),
+      title: isReplace ? t("Update existing secret") : request2.kind === "allow" ? t("Let {bot} use {name}?", { bot: bot.name, name: request2.name }) : t("{name} needs a key", { name: bot.name }),
       detail: (0, import_react51.createElement)(
         "span",
         { className: "bt-secret-meta" },
@@ -73290,7 +74683,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       error,
       footer
     },
-    request2.kind === "allow" ? (0, import_react51.createElement)("div", { className: "bt-secret-saved" }, (0, import_react51.createElement)(KeyIcon), t("Saved for {scope}", { scope: scopeLabel(secret?.scope, roster) })) : null,
+    request2.kind === "allow" || isReplace ? (0, import_react51.createElement)("div", { className: "bt-secret-saved" }, (0, import_react51.createElement)(KeyIcon), isReplace ? t("Replaces saved key · {scope}", { scope: scopeLabel(secret?.scope, roster) }) : t("Saved for {scope}", { scope: scopeLabel(secret?.scope, roster) })) : null,
     fileWarn,
     filling ? (0, import_react51.createElement)(DeepViewFields, { className: "bt-secret-body", fields, busy, onSubmit: save }) : noteNode,
     warn
@@ -73299,7 +74692,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
 function SettledSecret({ bot, request: request2, roster }) {
   const canceled = request2.status === "canceled";
   const delivery = request2.delivery ?? "vault";
-  const text = canceled ? t("{bot} asked for {name}", { bot: bot.name, name: request2.name }) : request2.status === "allowed" ? t("Allowed {bot} to use {name}", { bot: bot.name, name: request2.name }) : delivery === "ref" ? t("Provided {name} once", { name: request2.name }) : delivery === "file" ? t("Saved {name} to temp file", { name: request2.name }) : t("Saved {name}", { name: request2.name });
+  const text = canceled ? request2.kind === "replace" ? t("{bot} asked to update {name}", { bot: bot.name, name: request2.name }) : t("{bot} asked for {name}", { bot: bot.name, name: request2.name }) : request2.status === "allowed" ? t("Allowed {bot} to use {name}", { bot: bot.name, name: request2.name }) : delivery === "ref" ? t("Provided {name} once", { name: request2.name }) : delivery === "file" ? t("Saved {name} to temp file", { name: request2.name }) : request2.kind === "replace" ? t("Updated {name}", { name: request2.name }) : t("Saved {name}", { name: request2.name });
   return (0, import_react51.createElement)(DeepView, {
     settled: true,
     className: "bt-secret bt-secret-done",
@@ -75273,11 +76666,10 @@ var MODEL_CSS = `
 .bt-effort-track{position:relative;height:28px;margin:-3px 0;border-radius:999px;cursor:pointer;user-select:none;touch-action:none}
 .bt-effort-track::before{content:"";position:absolute;left:0;right:0;top:3px;bottom:3px;border-radius:999px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line)}
 .bt-effort-track:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-effort-fill{position:absolute;left:0;top:3px;bottom:3px;width:calc(22px + (100% - 22px) * var(--bt-effort-p,0));border-radius:999px;background:linear-gradient(90deg,color-mix(in srgb,var(--bt-accent) 76%,var(--bt-main)),var(--bt-accent));transition:${spring(SPRING_TAP, "width")}}
+.bt-effort-fill{position:absolute;left:0;top:3px;bottom:3px;width:calc(22px + (100% - 22px) * var(--bt-effort-p,0));border-radius:999px;background:linear-gradient(90deg,color-mix(in srgb,var(--bt-accent) 76%,var(--bt-main)),var(--bt-accent))}
 .bt-effort-dot{position:absolute;top:50%;left:calc(11px + (100% - 22px) * var(--bt-dot-p,0));width:4px;height:4px;margin:-2px 0 0 -2px;border-radius:50%;background:color-mix(in srgb,var(--bt-ink-3) 45%,transparent);pointer-events:none;transition:background-color .12s ease}
 .bt-effort-dot[data-filled]{background:color-mix(in srgb,var(--bt-accent-ink) 65%,transparent)}
-.bt-effort-knob{position:absolute;top:5px;left:calc(11px + (100% - 22px) * var(--bt-effort-p,0) - 9px);width:18px;height:18px;border-radius:50%;background:var(--bt-accent-ink);box-shadow:0 1px 3px rgba(0,0,0,.2),0 0 0 .5px rgba(0,0,0,.06);pointer-events:none;transition:${spring(SPRING_TAP, "left")},${spring(SPRING_TAP, "scale")}}
-.bt-effort-track[data-dragging] .bt-effort-fill,.bt-effort-track[data-dragging] .bt-effort-knob{transition:none}
+.bt-effort-knob{position:absolute;top:5px;left:calc(11px + (100% - 22px) * var(--bt-effort-p,0) - 9px);width:18px;height:18px;border-radius:50%;background:var(--bt-accent-ink);box-shadow:0 1px 3px rgba(0,0,0,.2),0 0 0 .5px rgba(0,0,0,.06);pointer-events:none;transition:${spring(SPRING_TAP, "scale")}}
 .bt-effort-track:hover .bt-effort-knob,.bt-effort-track[data-dragging] .bt-effort-knob{scale:1.08}
 .bt-model-group{flex:none;padding:8px 8px 2px;font-size:11px;line-height:14px;font-weight:500;color:var(--bt-ink-3);text-transform:none}
 .bt-model-group:first-child{padding-top:2px}
@@ -78691,9 +80083,9 @@ function useDarkMode() {
   const [dark, setDark] = (0, import_react61.useState)(isDark);
   (0, import_react61.useEffect)(() => {
     if (typeof document === "undefined" || !document.body || typeof MutationObserver !== "function") return void 0;
-    const sync2 = () => setDark(isDark());
-    sync2();
-    const observer2 = new MutationObserver(sync2);
+    const sync = () => setDark(isDark());
+    sync();
+    const observer2 = new MutationObserver(sync);
     observer2.observe(document.body, { attributes: true, attributeFilter: ["data-ds-dark-theme"] });
     return () => observer2.disconnect();
   }, []);
@@ -78832,8 +80224,8 @@ button.bt-look-theme:active,.bt-look-theme-pick:active{transform:scale(.98)}
 .bt-swatch{transition:transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},box-shadow .18s ease,border-color .18s ease}
 .bt-swatch:hover{transform:scale(1.12)}
 .bt-swatch:active{transform:scale(.92)}
-@keyframes bt-swatch-pop{0%{transform:scale(.84)}60%{transform:scale(1.14)}100%{transform:scale(1)}}
-.bt-swatch[aria-pressed=true],.bt-swatch[data-on=true]{animation:bt-swatch-pop .24s ease-out}
+@keyframes bt-swatch-pop{from{transform:scale(.84)}}
+.bt-swatch[aria-pressed=true],.bt-swatch[data-on=true]{animation:bt-swatch-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-look-well{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:8px;background:none;cursor:pointer}
 .bt-look-well::-webkit-color-swatch-wrapper{padding:0}
 .bt-look-well::-webkit-color-swatch{border:0;border-radius:8px}
@@ -79794,7 +81186,7 @@ function WorkMode({ mode, model, actions, roster, disabled, change, portalRef, e
 // src/client/approval-settings.js
 var import_react64 = require("react");
 init_i18n();
-var LABELS = { allow: "Approved once", reject: "Rejected", manual: "Manual review", cancelled: "Cancelled" };
+var LABELS2 = { allow: "Approved once", reject: "Rejected", manual: "Manual review", cancelled: "Cancelled" };
 var reviewsFor = (entries3, id, group) => (entries3 ?? []).filter((entry) => group ? entry.roomId === id : entry.botId === id && !entry.roomId).slice(-20).reverse();
 function ApprovalSettings({ target, group = false, roster, Card }) {
   const entries3 = reviewsFor(roster.approvalReviews, target.id, group);
@@ -79809,7 +81201,7 @@ function ApprovalSettings({ target, group = false, roster, Card }) {
       entries3.map((entry) => (0, import_react64.createElement)(
         "div",
         { key: entry.id, className: "bt-set-row bt-bs-stack" },
-        (0, import_react64.createElement)("span", { className: "bt-bs-label" }, entry.tool, " · ", t(LABELS[entry.outcome] ?? "Manual review")),
+        (0, import_react64.createElement)("span", { className: "bt-bs-label" }, entry.tool, " · ", t(LABELS2[entry.outcome] ?? "Manual review")),
         (0, import_react64.createElement)("span", { className: "bt-set-hint" }, entry.reason),
         (0, import_react64.createElement)("span", { className: "bt-set-hint" }, new Date(entry.at).toLocaleString(), entry.model ? " · " + entry.model : "")
       ))
@@ -80449,6 +81841,14 @@ function openPage(url) {
 // src/client/clipboard.js
 function fallbackCopyText(text) {
   if (typeof document === "undefined" || !document.body || typeof document.execCommand !== "function") return false;
+  let carried = false;
+  const onCopy = (event) => {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData("text/plain", String(text ?? ""));
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    carried = true;
+  };
   const area = document.createElement("textarea");
   area.value = String(text ?? "");
   area.setAttribute("readonly", "");
@@ -80460,11 +81860,14 @@ function fallbackCopyText(text) {
   area.focus();
   area.select();
   let ok = false;
+  document.addEventListener("copy", onCopy, true);
   try {
-    ok = document.execCommand("copy") === true;
+    const selected = document.activeElement === area;
+    ok = document.execCommand("copy") === true && (carried || selected);
   } catch {
     ok = false;
   }
+  document.removeEventListener("copy", onCopy, true);
   area.remove();
   if (previous && typeof previous.focus === "function") previous.focus();
   return ok;
@@ -80493,18 +81896,29 @@ var MAX_CODE_COPIES = 50;
 var codeCopies = /* @__PURE__ */ new Map();
 var autoCopyInFlight = /* @__PURE__ */ new Map();
 var copyWatchers = /* @__PURE__ */ new Set();
+var lastCopied = null;
+var copiedNow = (text) => text && lastCopied === text ? codeCopies.get(text) ?? 0 : 0;
+var noteCopied = (code) => {
+  lastCopied = code;
+  lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES);
+  for (const watcher of copyWatchers) watcher();
+};
 var copyCode = (code) => {
   if (!code) return Promise.resolve(false);
   return writeClipboardText(code).then((ok) => {
-    if (!ok) return false;
-    lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES);
-    for (const watcher of copyWatchers) watcher();
-    return true;
+    if (ok) noteCopied(code);
+    return ok;
   });
+};
+var copyCodeNow = (code) => {
+  if (!code || typeof window !== "undefined" && typeof window.dsBotApp?.copyText === "function") return false;
+  if (!fallbackCopyText(code)) return false;
+  noteCopied(code);
+  return true;
 };
 var autoCopyCode = (code) => {
   if (!code) return Promise.resolve(false);
-  if ((codeCopies.get(code) ?? 0) > 0) return Promise.resolve(true);
+  if (copiedNow(code) > 0) return Promise.resolve(true);
   const existing = autoCopyInFlight.get(code);
   if (existing) return existing;
   const pending = copyCode(code).finally(() => {
@@ -80736,6 +82150,7 @@ init_icons();
 init_overlay_hooks();
 init_deep_view();
 init_deep_view_blocks();
+init_diagnostics();
 var TOKEN_URL = "https://github.com/settings/personal-access-tokens/new";
 function ConnectorMark({ connector }) {
   const Mark = MARKS[connector.id];
@@ -80760,12 +82175,56 @@ function statusText2(connector) {
   if ((connector.state === "off" || connector.state === "needs-sign-in") && connector.auth?.allowlist && !connector.auth.client?.id) return t("Remote MCP unavailable");
   if (connector.state === "needs-sign-in") return t("Sign in again");
   if (connector.state === "needs-client") return t("This service needs an app client ID");
-  if (connector.state === "error") return t("Could not connect: {error}", { error: hostText(connector.error ?? "") });
+  if (connector.state === "error") return hostText(connector.error || "Could not connect");
   if (connector.state === "ready") {
     const who = connector.account ? t("Connected as {account}", { account: connector.account }) : t("Connected");
     return connector.tools > 0 ? `${who} · ${t("{count} tools", { count: connector.tools })}` : who;
   }
   return connector.about ? t(connector.about) : "";
+}
+function SignInLink({ url, code = null, small = false, onLeave = null }) {
+  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => copiedNow(url));
+  const pendingWindow = (0, import_react68.useRef)(null);
+  (0, import_react68.useEffect)(() => () => {
+    pendingWindow.current?.close();
+    pendingWindow.current = null;
+  }, []);
+  const size = small ? " bt-soft-sm" : "";
+  const open = () => {
+    pendingWindow.current?.close();
+    pendingWindow.current = null;
+    if (!code || copyCodeNow(code)) {
+      onLeave?.();
+      return void openPage(url);
+    }
+    const copy2 = copyCode(code);
+    const win = reserveWindow();
+    pendingWindow.current = win;
+    onLeave?.();
+    const navigate = () => {
+      if (pendingWindow.current !== win) return;
+      pendingWindow.current = null;
+      try {
+        if (!win.go(url)) win.close();
+      } catch {
+        win.close();
+      }
+    };
+    void copy2.then(navigate, navigate);
+  };
+  return (0, import_react68.createElement)(
+    "span",
+    { className: small ? "bt-connector-form-actions" : "bt-cx-go" },
+    (0, import_react68.createElement)(
+      "button",
+      { type: "button", className: `bt-soft${size}`, onClick: () => {
+        onLeave?.();
+        void copyCode(url);
+      } },
+      copies > 0 ? (0, import_react68.createElement)("span", { key: copies, className: "bt-cx-link-copied", role: "status" }, (0, import_react68.createElement)(CheckIcon), t("Link copied")) : t("Copy link")
+    ),
+    (0, import_react68.createElement)("button", { type: "button", className: `bt-send${size}`, onClick: open }, t("Open in browser"))
+  );
 }
 function BrowserPanel({ connector, actions, run: run2 }) {
   const [pasting, setPasting] = (0, import_react68.useState)(false);
@@ -80773,11 +82232,8 @@ function BrowserPanel({ connector, actions, run: run2 }) {
   const controls2 = (0, import_react68.createElement)(
     "span",
     { className: "bt-connector-form-actions" },
-    (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(connector.pending.url) }, t("Open again")),
-    (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
-      cancelSignInEpoch(connector.id);
-      void run2(actions.connectorCancel(connector.id));
-    } }, t("Cancel"))
+    (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel")),
+    (0, import_react68.createElement)(SignInLink, { url: connector.pending.url, small: true })
   );
   return (0, import_react68.createElement)(
     "div",
@@ -80803,23 +82259,37 @@ function detailStatusText(connector) {
   if (connector.state === "off" && !(connector.auth?.allowlist && !connector.auth.client?.id)) return t("Not connected");
   return statusText2(connector);
 }
+function useCodeCopies(userCode) {
+  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => copiedNow(userCode));
+  (0, import_react68.useEffect)(() => {
+    if (!userCode) return void 0;
+    let done = false;
+    const unwatch2 = watchCopies(() => {
+      done = true;
+    });
+    void autoCopyCode(userCode).then((ok) => {
+      if (ok) done = true;
+    });
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return unwatch2;
+    const retry = (event) => {
+      if (event.target?.closest?.("button")) return;
+      if (!done) void autoCopyCode(userCode);
+    };
+    window.addEventListener("focus", retry);
+    window.addEventListener("pointerup", retry, true);
+    return () => {
+      unwatch2();
+      window.removeEventListener("focus", retry);
+      window.removeEventListener("pointerup", retry, true);
+    };
+  }, [userCode]);
+  return copies;
+}
 function DevicePanel({ connector, actions, run: run2, onUseToken }) {
   const { userCode, verificationUri, verificationUriComplete } = connector.pending;
   const openUrl = verificationUriComplete || verificationUri;
   const hostLabel = verificationUri.replace(/^https?:\/\//, "").split("?")[0];
-  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => codeCopies.get(userCode) ?? 0);
-  (0, import_react68.useEffect)(() => {
-    if (!userCode) return void 0;
-    void autoCopyCode(userCode);
-    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return void 0;
-    const onFocus = () => {
-      if ((codeCopies.get(userCode) ?? 0) === 0) void autoCopyCode(userCode);
-    };
-    window.addEventListener("focus", onFocus);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [userCode]);
+  const copies = useCodeCopies(userCode);
   return (0, import_react68.createElement)(
     "div",
     { className: "bt-connector-form bt-connector-device-panel" },
@@ -80846,18 +82316,9 @@ function DevicePanel({ connector, actions, run: run2, onUseToken }) {
       (0, import_react68.createElement)(
         "span",
         { className: "bt-connector-form-actions" },
-        (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => {
-          void copyCode(userCode);
-          openPage(openUrl);
-        } }, t("Open again")),
-        connector.auth?.token === true && onUseToken ? (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => {
-          cancelSignInEpoch(connector.id);
-          void run2(actions.connectorCancel(connector.id), onUseToken);
-        } }, t("Use a token instead")) : null,
-        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
-          cancelSignInEpoch(connector.id);
-          void run2(actions.connectorCancel(connector.id));
-        } }, t("Cancel"))
+        connector.auth?.token === true && onUseToken ? (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => void run2(actions.connectorCancel(connector.id), onUseToken) }, t("Use a token instead")) : null,
+        (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel")),
+        (0, import_react68.createElement)(SignInLink, { url: openUrl, code: userCode, small: true })
       )
     )
   );
@@ -80868,13 +82329,14 @@ function SignInPanel({ connector, actions, run: run2, onUseToken }) {
   if (kind === "device") return (0, import_react68.createElement)(DevicePanel, { connector, actions, run: run2, onUseToken });
   return null;
 }
-function ClientPanel({ connector, actions, run: run2 }) {
+function ClientPanel({ connector, actions, run: run2, onCancel = null, busy = false }) {
   const [clientId, setClientId] = (0, import_react68.useState)("");
   const [clientSecret, setClientSecret] = (0, import_react68.useState)("");
   const setup = connector.auth?.clientSetup;
   const app = setup?.appUrl?.replace(/^https?:\/\//, "");
   const uri = connector.redirectUri;
-  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => codeCopies.get(uri) ?? 0);
+  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => copiedNow(uri));
+  const submit = () => void run2(actions.connectorClient(connector.id, clientId.trim(), clientSecret.trim() || void 0));
   return (0, import_react68.createElement)(
     "div",
     { className: "bt-connector-form" },
@@ -80912,8 +82374,8 @@ function ClientPanel({ connector, actions, run: run2 }) {
       "div",
       { className: "bt-connector-form-row" },
       setup?.appUrl ? (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(setup.appUrl) }, t("Open app settings")) : (0, import_react68.createElement)("span", { className: "bt-connector-wait" }),
-      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel")),
-      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: clientId.trim() === "", onClick: () => void run2(actions.connectorClient(connector.id, clientId.trim(), clientSecret.trim() || void 0)) }, t("Continue"))
+      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onCancel ?? (() => void run2(actions.connectorCancel(connector.id))) }, t("Cancel")),
+      (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || clientId.trim() === "", onClick: submit }, t("Continue"))
     )
   );
 }
@@ -80921,7 +82383,7 @@ function AllowlistPanel({ connector, onUseLocal, readOnly = false }) {
   const allowlist = connector.auth?.allowlist;
   const localUrl = allowlist?.localUrl;
   const docsUrl = allowlist?.docsUrl;
-  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => localUrl ? codeCopies.get(localUrl) ?? 0 : 0);
+  const copies = (0, import_react68.useSyncExternalStore)(watchCopies, () => copiedNow(localUrl));
   return (0, import_react68.createElement)(
     "div",
     { className: "bt-connector-form" },
@@ -80954,12 +82416,13 @@ function AllowlistPanel({ connector, onUseLocal, readOnly = false }) {
     ) : null
   );
 }
-function TokenPanel({ connector, actions, run: run2, onDone }) {
+function TokenPanel({ connector, actions, run: run2, onDone = null, busy = false }) {
   const [token, setToken] = (0, import_react68.useState)("");
   const isKey = connector.auth?.kind === "key";
   const connect = () => {
-    if (token.trim() === "") return;
-    void run2(isKey ? actions.connectorConnect(connector.id, { key: token.trim() }) : actions.connectorConnect(connector.id, { token: token.trim() }), () => {
+    if (busy || token.trim() === "") return;
+    void run2(isKey ? actions.connectorConnect(connector.id, { key: token.trim() }) : actions.connectorConnect(connector.id, { token: token.trim() }), (view) => {
+      if (view?.connectors?.find((entry) => entry.id === connector.id)?.state === "error") return;
       setToken("");
       onDone?.();
     });
@@ -80972,65 +82435,10 @@ function TokenPanel({ connector, actions, run: run2, onDone }) {
       "div",
       { className: "bt-connector-form-row" },
       connector.id === "github" ? (0, import_react68.createElement)("a", { className: "bt-connector-link", href: TOKEN_URL, target: "_blank", rel: "noopener noreferrer" }, t("Create a token on GitHub")) : connector.auth?.keyUrl ? (0, import_react68.createElement)("a", { className: "bt-connector-link", href: connector.auth.keyUrl, target: "_blank", rel: "noopener noreferrer" }, t("Get a key")) : (0, import_react68.createElement)("span", { className: "bt-connector-wait" }),
-      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onDone }, t("Cancel")),
-      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: token.trim() === "", onClick: connect }, t("Connect"))
+      onDone ? (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onDone }, t("Cancel")) : null,
+      (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || token.trim() === "", onClick: connect }, busy ? t("Connecting…") : t("Connect"))
     )
   );
-}
-var signInEpochs = /* @__PURE__ */ new Map();
-var epochOf = (id) => signInEpochs.get(id) ?? 0;
-var cancelSignInEpoch = (id) => {
-  signInEpochs.set(id, epochOf(id) + 1);
-};
-var openSignIn = (win, id, view, isActive = null) => {
-  if (isActive && !isActive()) {
-    win.close();
-    return;
-  }
-  const pending = view?.connectors?.find((entry) => entry.id === id)?.pending;
-  if (pending?.kind === "browser") return void win.go(pending.url);
-  if (pending?.kind === "device") {
-    const target = pending.verificationUriComplete || pending.verificationUri;
-    const epoch = epochOf(id);
-    return void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
-      if (epochOf(id) !== epoch || isActive && !isActive()) {
-        win.close();
-        return;
-      }
-      win.go(target);
-    });
-  }
-  win.close();
-};
-function useAutoOpenCliSignIn(connector, enabled = true) {
-  const sawInstall = (0, import_react68.useRef)(false);
-  const openedCode = (0, import_react68.useRef)("");
-  const phase = connector?.cli?.setup?.phase;
-  const pending = connector?.pending;
-  (0, import_react68.useEffect)(() => {
-    if (!enabled) return void 0;
-    let active2 = true;
-    if (phase === "downloading" || phase === "verifying") {
-      sawInstall.current = true;
-      return void 0;
-    }
-    if (sawInstall.current && pending?.kind === "device" && pending.userCode && openedCode.current !== pending.userCode) {
-      sawInstall.current = false;
-      openedCode.current = pending.userCode;
-      const target = pending.verificationUriComplete || pending.verificationUri;
-      const epoch = epochOf(connector.id);
-      void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
-        if (active2 && epochOf(connector.id) === epoch && target) openPage(target);
-      });
-      return () => {
-        active2 = false;
-      };
-    }
-    if (!pending && connector?.state !== "connecting") {
-      sawInstall.current = false;
-    }
-    return void 0;
-  }, [enabled, connector?.id, phase, pending?.kind, pending?.userCode, pending?.verificationUri, pending?.verificationUriComplete, connector?.state]);
 }
 var X_MODES = [["cli", "Grok CLI"], ["api", "X Platform API"]];
 var X_CONSOLE_URL = "https://console.x.com";
@@ -81045,7 +82453,7 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
   const [clientId, setClientId] = (0, import_react68.useState)(connector.clientId ?? "");
   const [clientSecret, setClientSecret] = (0, import_react68.useState)("");
   const [includeDms, setIncludeDms] = (0, import_react68.useState)(connector.includeDms === true);
-  const uriCopies = (0, import_react68.useSyncExternalStore)(watchCopies, () => codeCopies.get(redirectUri) ?? 0);
+  const uriCopies = (0, import_react68.useSyncExternalStore)(watchCopies, () => copiedNow(redirectUri));
   (0, import_react68.useEffect)(() => {
     setCommand(cli.command ?? "");
     if (cli.command) setShowPath(true);
@@ -81119,21 +82527,15 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
   };
   const connectOAuth = () => {
     if (busy || !oauthReady) return;
-    const win = reserveWindow();
     const payload = {
       mode: "oauth",
       clientId: clientId.trim(),
       includeDms,
       ...clientSecret.trim() !== "" ? { clientSecret: clientSecret.trim() } : {}
     };
-    void run2(
-      actions.connectorConnect(connector.id, payload),
-      (view) => {
-        setClientSecret("");
-        openSignIn(win, connector.id, view);
-      },
-      () => win.close()
-    );
+    void run2(actions.connectorConnect(connector.id, payload), () => {
+      setClientSecret("");
+    }, null, true);
   };
   return (0, import_react68.createElement)(
     "div",
@@ -81263,37 +82665,34 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
         "span",
         { className: "bt-x-links" },
         xMode === "api" ? (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(consoleUrl) }, t("Open X Developer Console")) : [
-          canInstallManaged ? (0, import_react68.createElement)("button", { key: "install", type: "button", className: "bt-connector-link", disabled: busy, onClick: () => void run2(actions.connectorConnect(connector.id, { mode: "cli", install: true })) }, t("Install Grok CLI")) : null,
+          canInstallManaged ? (0, import_react68.createElement)("button", { key: "install", type: "button", className: "bt-connector-link", disabled: busy, onClick: () => void run2(actions.connectorConnect(connector.id, { mode: "cli", install: true }), null, null, true) }, t("Install Grok CLI")) : null,
           !showPath ? (0, import_react68.createElement)("button", { key: "path", type: "button", className: "bt-connector-link", onClick: () => setShowPath(true) }, t("Custom CLI path")) : null
         ]
       ),
       xMode === "api" ? apiAuth === "oauth" ? (0, import_react68.createElement)("button", {
         type: "button",
-        className: "bt-soft bt-soft-sm",
+        className: "bt-send bt-soft-sm",
         disabled: busy || !oauthReady,
         onClick: connectOAuth
       }, busy ? t("Connecting…") : t("Sign in with X")) : (0, import_react68.createElement)("button", {
         type: "button",
-        className: "bt-soft bt-soft-sm",
+        className: "bt-send bt-soft-sm",
         disabled: busy || bearerToken.trim() === "",
         onClick: connectApi
       }, busy ? t("Connecting…") : t("Connect")) : (0, import_react68.createElement)("button", {
         type: "button",
-        className: "bt-soft bt-soft-sm",
+        className: "bt-send bt-soft-sm",
         disabled: busy,
         onClick: onCliConnect
       }, cliActionLabel)
     )
   );
 }
-function ConnectorRow({ connector, actions, readOnly = false, initialError = null, onUseLocal = null, detail = false }) {
+function ConnectorRow({ connector, actions, readOnly = false, onUseLocal = null, detail = false, onConnect = null }) {
   const [form, setForm] = (0, import_react68.useState)(null);
   const [busy, setBusy] = (0, import_react68.useState)(false);
-  const [error, setError] = (0, import_react68.useState)(initialError);
+  const [error, setError] = (0, import_react68.useState)(null);
   const [xMode, setXMode] = (0, import_react68.useState)(connector.mode === "api" || connector.mode === "oauth" ? "api" : "cli");
-  (0, import_react68.useEffect)(() => {
-    if (initialError) setError(initialError);
-  }, [initialError]);
   (0, import_react68.useEffect)(() => {
     if (connector.state === "ready") setError(null);
   }, [connector.state]);
@@ -81301,7 +82700,6 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     if (connector.mode === "api" || connector.mode === "oauth") setXMode("api");
     else if (connector.mode === "cli") setXMode("cli");
   }, [connector.mode]);
-  useAutoOpenCliSignIn(connector, connector.auth?.kind === "cli");
   const run2 = (task, after, failed) => {
     setBusy(true);
     setError(null);
@@ -81319,18 +82717,10 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
   const isDualSetup = connector.auth?.kind === "cli" && !readOnly && connector.state !== "ready" && !installingCli && !pending;
   const locked = busy || readOnly;
   const row = (0, import_react68.useRef)(null);
-  const liveRef = (0, import_react68.useRef)(true);
-  (0, import_react68.useEffect)(() => {
-    liveRef.current = true;
-    return () => {
-      liveRef.current = false;
-    };
-  }, []);
   useMorph(row, `${form}:${error !== null}:${connector.state}:${pending?.kind ?? ""}`);
   const signIn = () => {
     if (readOnly) return;
-    const win = reserveWindow();
-    void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}), (view) => openSignIn(win, connector.id, view, () => liveRef.current), () => win.close());
+    void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}));
   };
   const connect = () => {
     if (readOnly || allowlistBlocked) return void 0;
@@ -81344,15 +82734,20 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     if (!readOnly) onClick();
   } }, label);
   let actionsNode = null;
-  if (pending || form || connector.state === "needs-client") actionsNode = null;
+  if (onConnect && !allowlistBlocked && connector.state !== "ready") {
+    const waiting2 = pending || installingCli || connector.state === "connecting";
+    const neverConnected = connector.auth?.kind === "oauth" && !connector.custom && connector.readOnly === void 0;
+    actionsNode = [
+      waiting2 ? pending || installingCli ? (0, import_react68.createElement)("button", { key: "go", type: "button", className: "bt-send bt-soft-sm", disabled: locked, onClick: () => onConnect() }, t("Continue")) : null : (0, import_react68.createElement)("button", { key: "go", type: "button", className: "bt-send bt-soft-sm", disabled: locked, onClick: () => onConnect() }, connector.state === "needs-sign-in" ? t("Sign in again") : connector.state === "needs-client" ? t("Continue") : connector.state === "error" ? t("Try again") : t("Connect")),
+      // Nothing is saved for an app that has never been connected, so there is nothing to disconnect.
+      waiting2 && (pending || installingCli || neverConnected) || connector.state === "needs-client" && !connector.custom ? (0, import_react68.createElement)("button", { key: "end", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel")) : on2 || connector.custom ? (0, import_react68.createElement)("button", { key: "end", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => void run2(actions.connectorDisconnect(connector.id)) }, connector.custom ? t("Remove") : neverConnected ? t("Dismiss") : t("Disconnect")) : null
+    ];
+  } else if (pending || form || connector.state === "needs-client") actionsNode = null;
   else if (allowlistBlocked) actionsNode = connector.state === "needs-sign-in" ? button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
-  else if (installingCli) actionsNode = button(t("Cancel"), () => {
-    cancelSignInEpoch(connector.id);
-    void run2(actions.connectorCancel(connector.id));
-  });
+  else if (installingCli) actionsNode = button(t("Cancel"), () => void run2(actions.connectorCancel(connector.id)));
   else if (isDualSetup) actionsNode = on2 ? button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
   else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn, detail), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
-  else if (connector.state === "error") actionsNode = [button(t("Try again"), connector.auth?.kind === "cli" ? signIn : () => void run2(actions.connectorRetry(connector.id)), detail), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
+  else if (connector.state === "error") actionsNode = [button(t("Try again"), connector.auth?.kind === "cli" || connector.auth?.kind === "oauth" && signsInAgain(connector) ? signIn : () => void run2(actions.connectorRetry(connector.id)), detail), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
   else if (on2) actionsNode = button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)));
   else {
     actionsNode = [
@@ -81367,11 +82762,13 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     ];
   }
   const showReadOnly = connector.readOnly !== void 0 && on2 && connector.state === "ready";
-  const showCliPanel = connector.auth?.kind === "cli" && !installingCli && !pending && !readOnly && (connector.state !== "ready" || connector.mode !== "api" && connector.mode !== "oauth");
+  const inPlace = onConnect === null;
+  const showCliPanel = (inPlace || connector.state === "ready") && connector.auth?.kind === "cli" && !installingCli && !pending && !readOnly && (connector.state !== "ready" || connector.mode !== "api" && connector.mode !== "oauth");
   const showAllowlist = allowlistBlocked && !pending?.kind;
-  const showClient = !readOnly && connector.state === "needs-client" && !pending?.kind;
-  const showToken = !readOnly && form === "token";
-  const hasPanel = Boolean(pending?.kind || showCliPanel || showAllowlist || showClient || showToken);
+  const showClient = inPlace && !readOnly && connector.state === "needs-client" && !pending?.kind;
+  const showToken = inPlace && !readOnly && form === "token";
+  const showSignIn = inPlace && Boolean(pending?.kind);
+  const hasPanel = Boolean(showSignIn || showCliPanel || showAllowlist || showClient || showToken);
   if (detail) {
     return (0, import_react68.createElement)(
       "div",
@@ -81402,7 +82799,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       hasPanel ? (0, import_react68.createElement)(
         "div",
         { className: "bt-set-card bt-conn-panel-card" },
-        (0, import_react68.createElement)(SignInPanel, { connector, actions, run: run2, onUseToken: () => {
+        !showSignIn ? null : (0, import_react68.createElement)(SignInPanel, { connector, actions, run: run2, onUseToken: () => {
           if (!readOnly) setForm("token");
         } }),
         showCliPanel ? (0, import_react68.createElement)(CliPanel, { connector, actions, run: run2, onCliConnect: signIn, readOnly, busy, xMode, onModeChange: (next) => {
@@ -81410,8 +82807,8 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
           setError(null);
         } }) : null,
         showAllowlist ? (0, import_react68.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
-        showClient ? (0, import_react68.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
-        showToken ? (0, import_react68.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
+        showClient ? (0, import_react68.createElement)(ClientPanel, { connector, actions, run: run2, busy }) : null,
+        showToken ? (0, import_react68.createElement)(TokenPanel, { connector, actions, run: run2, busy, onDone: () => {
           setForm(null);
           setError(null);
         } }) : null
@@ -81456,8 +82853,8 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       setError(null);
     } }) : null,
     showAllowlist ? (0, import_react68.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
-    showClient ? (0, import_react68.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
-    showToken ? (0, import_react68.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
+    showClient ? (0, import_react68.createElement)(ClientPanel, { connector, actions, run: run2, busy }) : null,
+    showToken ? (0, import_react68.createElement)(TokenPanel, { connector, actions, run: run2, busy, onDone: () => {
       setForm(null);
       setError(null);
     } }) : null,
@@ -81550,10 +82947,29 @@ function MailPending({ pending }) {
         (0, import_react68.createElement)("span", { className: "bt-connector-name" }, pending.address ?? "Gmail"),
         (0, import_react68.createElement)("span", { className: "bt-connector-status" }, t("Finish signing in in your browser."))
       ),
+      (0, import_react68.createElement)("span", { className: "bt-connector-actions" }, (0, import_react68.createElement)(SignInLink, { url: pending.url, small: true }))
+    )
+  );
+}
+function MailFailure({ error, actions }) {
+  return (0, import_react68.createElement)(
+    "div",
+    { className: "bt-connector", "data-state": "error" },
+    (0, import_react68.createElement)(
+      "div",
+      { className: "bt-connector-head" },
+      (0, import_react68.createElement)("span", { className: "bt-connector-mark" }, (0, import_react68.createElement)(ConnectorMark, { connector: { id: "mail-gmail", name: "Google" } })),
+      (0, import_react68.createElement)(
+        "span",
+        { className: "bt-connector-text" },
+        (0, import_react68.createElement)("span", { className: "bt-connector-name" }, "Gmail"),
+        (0, import_react68.createElement)("span", { className: "bt-connector-status", role: "alert" }, hostText(error))
+      ),
       (0, import_react68.createElement)(
         "span",
         { className: "bt-connector-actions" },
-        (0, import_react68.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(pending.url) }, t("Open again"))
+        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void Promise.resolve(actions.connectorCancel?.("mail", { read: true })).catch(() => {
+        }) }, t("Dismiss"))
       )
     )
   );
@@ -81612,7 +83028,7 @@ function mailDiagnostics(code, provider) {
     `Time: ${(/* @__PURE__ */ new Date()).toISOString()}`
   ].join("\n");
 }
-function MailForm({ mail, actions, onClose }) {
+function MailForm({ mail, actions, onClose, cancelable = true, onSigning = null }) {
   const [fields, setFields] = (0, import_react68.useState)({ address: "", password: "", provider: "", imapHost: "", smtpHost: "" });
   const [busy, setBusy] = (0, import_react68.useState)(false);
   const [error, setError] = (0, import_react68.useState)(null);
@@ -81642,18 +83058,14 @@ function MailForm({ mail, actions, onClose }) {
     });
   };
   const add = () => go(() => actions.mailAccountAdd({ address: fields.address.trim(), password: fields.password, provider: chosen, imapHost: fields.imapHost.trim(), smtpHost: fields.smtpHost.trim() }), onClose);
-  const signInWithGoogle = () => {
-    const win = reserveWindow();
-    go(() => actions.mailAccountAdd({ address: fields.address.trim(), google: true }).catch((failure) => {
-      win.close();
-      throw failure;
-    }), (view) => {
-      const url = view?.mail?.pending?.at(-1)?.url ?? view?.pending?.at(-1)?.url;
-      if (url) win.go(url);
-      else win.close();
-      onClose();
-    });
-  };
+  const signInWithGoogle = () => go(async () => {
+    onSigning?.(true);
+    try {
+      return await actions.mailAccountAdd({ address: fields.address.trim(), google: true });
+    } finally {
+      onSigning?.(false);
+    }
+  }, onClose);
   const input = (key, label, extra = {}) => (0, import_react68.createElement)("input", { className: "bt-input", "aria-label": label, placeholder: label, value: fields[key], autoComplete: "off", spellCheck: false, disabled: busy, onChange: (e) => set(key, e.target.value), ...extra });
   return (0, import_react68.createElement)(
     "div",
@@ -81694,8 +83106,8 @@ function MailForm({ mail, actions, onClose }) {
       { className: "bt-secret-row-actions" },
       google ? (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: signInWithGoogle }, t("Sign in with Google")) : null,
       (0, import_react68.createElement)("span", { className: "bt-set-hint" }),
-      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onClose }, t("Cancel")),
-      (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || !fields.address.includes("@") || fields.password === "" || chosen === "other" && (fields.imapHost.trim() === "" || fields.smtpHost.trim() === ""), onClick: add }, busy ? t("Verifying…") : t("Add"))
+      cancelable ? (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onClose }, t("Cancel")) : null,
+      (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || !fields.address.includes("@") || fields.password === "" || chosen === "other" && (fields.imapHost.trim() === "" || fields.smtpHost.trim() === ""), onClick: add }, busy ? t("Verifying…") : t("Add"))
     )
   );
 }
@@ -81727,21 +83139,40 @@ function MailCatalogRow({ mail, actions, readOnly = false }) {
     !readOnly && open ? (0, import_react68.createElement)(MailForm, { mail, actions, onClose: () => setOpen(false) }) : null
   );
 }
-function AddMenu({ actions, run: run2, initialKind = null, initialName = "", initialUrl = "", onCancel = null, readOnly = false }) {
+function nameFromAddress(address) {
+  let host;
+  try {
+    host = new URL(address.trim()).hostname;
+  } catch {
+    return "";
+  }
+  if (!host.includes(".") || /^[\d.]+$/.test(host)) return host.replace(/^\[|\]$/g, "");
+  const parts = host.split(".").slice(0, -1).filter((part) => !/^(?:www|mcp|api|remote)$/.test(part));
+  const word = parts.at(-1) ?? host.split(".")[0];
+  return word.slice(0, 1).toUpperCase() + word.slice(1);
+}
+function AddMenu({ actions, run: run2, initialKind = null, initialName = "", initialUrl = "", onCancel = null, onAdded = null, titled = true, readOnly = false }) {
   const [kind, setKind] = (0, import_react68.useState)(initialKind);
   const [name, setName] = (0, import_react68.useState)(initialName);
   const [url, setUrl] = (0, import_react68.useState)(initialUrl);
-  const [oauth, setOauth] = (0, import_react68.useState)(false);
   const [command, setCommand] = (0, import_react68.useState)("");
   const [found, setFound] = (0, import_react68.useState)(null);
   const [picked, setPicked] = (0, import_react68.useState)([]);
+  const [busy, setBusy] = (0, import_react68.useState)(false);
   const row = (0, import_react68.useRef)(null);
+  const here = (0, import_react68.useRef)(true);
+  (0, import_react68.useEffect)(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
   useMorph(row, `${kind}:${found === null}`);
   const reset = () => {
+    if (!here.current) return;
     setKind(initialKind);
     setName("");
     setUrl("");
-    setOauth(false);
     setCommand("");
     setFound(null);
     setPicked([]);
@@ -81749,15 +83180,26 @@ function AddMenu({ actions, run: run2, initialKind = null, initialName = "", ini
   };
   const choose = (next) => {
     setKind(next);
-    if (next !== "url") setOauth(false);
     if (next === "import" && found === null) void Promise.resolve(actions.connectorImportScan()).then((list) => setFound(Array.isArray(list) ? list : list?.items ?? []), () => setFound([]));
   };
   const key = (item) => `${item.source}:${item.name}`;
-  const ready = name.trim() !== "" && (kind === "url" ? url.trim() !== "" : command.trim() !== "");
+  const suggested = kind === "url" ? nameFromAddress(url) : "";
+  const finalName = name.trim() || suggested;
+  const ready = finalName !== "" && (kind === "url" ? url.trim() !== "" : command.trim() !== "");
+  const add = () => {
+    if (readOnly || !ready || busy) return;
+    setBusy(true);
+    const task = kind === "url" ? actions.connectorAdd({ name: finalName, url: url.trim(), oauth: "auto" }) : actions.connectorAdd({ name: finalName, command: command.trim() });
+    void Promise.resolve(run2(task, (view) => {
+      if (!here.current) return;
+      onAdded?.(view);
+      reset();
+    })).finally(() => setBusy(false));
+  };
   return (0, import_react68.createElement)(
     "div",
     { ref: row, className: "bt-connector", "data-state": "off" },
-    (0, import_react68.createElement)(
+    !titled ? null : (0, import_react68.createElement)(
       "div",
       { className: "bt-connector-head" },
       (0, import_react68.createElement)("span", { className: "bt-connector-mark" }, (0, import_react68.createElement)(ConnectorMark, { connector: { id: "custom", name: "+" } })),
@@ -81792,23 +83234,264 @@ function AddMenu({ actions, run: run2, initialKind = null, initialName = "", ini
         ),
         (0, import_react68.createElement)(Switch, { label: item.name, disabled: readOnly, on: picked.some((p) => key(p) === key(item)), onChange: (on2) => setPicked((list) => on2 ? [...list, { source: item.source, name: item.name }] : list.filter((p) => key(p) !== key(item))) })
       ))) : [
-        (0, import_react68.createElement)("input", { key: "name", className: "bt-input", "aria-label": t("Name"), placeholder: t("Name"), value: name, disabled: readOnly, onChange: (e) => setName(e.target.value) }),
-        kind === "url" ? (0, import_react68.createElement)("input", { key: "url", className: "bt-input", "aria-label": t("Server address"), placeholder: "https://…", value: url, spellCheck: false, disabled: readOnly, onChange: (e) => setUrl(e.target.value) }) : (0, import_react68.createElement)("input", { key: "cmd", className: "bt-input", "aria-label": t("Command"), placeholder: t("Command, e.g. npx -y some-mcp"), value: command, spellCheck: false, disabled: readOnly, onChange: (e) => setCommand(e.target.value) }),
-        // A command has nowhere to send a browser sign-in; only an address offers it.
-        kind === "url" ? (0, import_react68.createElement)(SwitchRow, { key: "oauth", label: t("Sign in"), on: oauth, disabled: readOnly, onChange: setOauth }) : null
+        kind === "url" ? (0, import_react68.createElement)("input", { key: "url", className: "bt-input", "aria-label": t("Server address"), placeholder: "https://…", value: url, spellCheck: false, autoFocus: true, disabled: readOnly || busy, onChange: (e) => setUrl(e.target.value), onKeyDown: (e) => {
+          if (e.key === "Enter") add();
+        } }) : (0, import_react68.createElement)("input", { key: "cmd", className: "bt-input", "aria-label": t("Command"), placeholder: t("Command, e.g. npx -y some-mcp"), value: command, spellCheck: false, autoFocus: true, disabled: readOnly || busy, onChange: (e) => setCommand(e.target.value), onKeyDown: (e) => {
+          if (e.key === "Enter") add();
+        } }),
+        (0, import_react68.createElement)("input", { key: "name", className: "bt-input", "aria-label": t("Name"), placeholder: suggested || t("Name"), value: name, disabled: readOnly || busy, onChange: (e) => setName(e.target.value), onKeyDown: (e) => {
+          if (e.key === "Enter") add();
+        } })
       ],
       (0, import_react68.createElement)(
         "div",
         { className: "bt-secret-row-actions" },
-        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: reset }, t("Cancel")),
-        kind === "import" ? (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || picked.length === 0, onClick: () => {
+        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: reset }, t("Cancel")),
+        kind === "import" ? (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: readOnly || picked.length === 0, onClick: () => {
           if (!readOnly) void run2(actions.connectorImport(picked), reset);
-        } }, t("Import {count}", { count: picked.length })) : (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || !ready, onClick: () => {
-          if (!readOnly) void run2(kind === "url" ? actions.connectorAdd({ name: name.trim(), url: url.trim(), ...oauth ? { oauth: true } : {} }) : actions.connectorAdd({ name: name.trim(), command: command.trim() }), reset);
-        } }, t("Add"))
+        } }, t("Import {count}", { count: picked.length })) : (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: readOnly || !ready || busy, onClick: add }, busy ? t("Connecting…") : t("Add"))
       )
     )
   );
+}
+function mailboxOf(mail) {
+  const accounts = mail?.accounts ?? [];
+  const pending = mail?.pending ?? [];
+  return {
+    id: "mail",
+    name: t("Mailbox"),
+    category: "work",
+    about: t("QQ, 163, 126, Gmail, iCloud, and other IMAP mail"),
+    state: accounts.length > 0 ? "ready" : pending.length > 0 || mail?.finishing ? "connecting" : "off",
+    ...accounts.length === 0 && mail?.error ? { error: mail.error } : {},
+    account: accounts.length === 1 ? accounts[0].address : accounts.length > 1 ? t("{count} accounts", { count: accounts.length }) : null,
+    ...accounts.length === 0 && pending.length > 0 ? { pending: { kind: "browser", url: pending.at(-1).url } } : {}
+  };
+}
+var connectAppsOf = (roster) => [mailboxOf(roster?.connectors?.mail), ...(roster?.connectors?.connectors ?? []).filter((entry) => entry.id !== "mail")];
+var signsInAgain = (app) => app.readOnly === void 0 || app.signInFailed === true;
+var isAllowlisted = (app) => Boolean(app.auth?.allowlist && !app.auth.client?.id);
+function formOf(app) {
+  const auth = app.auth ?? {};
+  if (app.id === "mail") return "mail";
+  if (isAllowlisted(app)) return "allowlist";
+  if (auth.kind === "key" || auth.kind === "oauth" && auth.token && !auth.client?.id) return "token";
+  if (auth.kind === "cli") return "cli";
+  return null;
+}
+var DONE_MS = 1400;
+var visitedPage = null;
+function useConnect({ apps, mail = null, actions, readOnly = false, onUseLocal = null, rows: rows2 = false }) {
+  const [flow, setFlow] = (0, import_react68.useState)(null);
+  const seq = (0, import_react68.useRef)(0);
+  const live2 = (0, import_react68.useRef)(null);
+  const setLive = (next) => {
+    live2.current = next;
+    setFlow(next);
+  };
+  (0, import_react68.useEffect)(() => () => {
+    live2.current = null;
+  }, []);
+  const patch = (key, next) => {
+    if (key !== void 0 && live2.current?.key === key) setLive({ ...live2.current, ...next });
+  };
+  const run2 = (task, after, failed, signing = false) => {
+    const key = live2.current?.key;
+    patch(key, { busy: true, error: null, signing });
+    return Promise.resolve(task).then((value) => {
+      if (live2.current?.key === key && live2.current.quiet) setLive(null);
+      after?.(value);
+    }, (failure) => {
+      failed?.(failure);
+      patch(key, { quiet: false, error: failure?.message ?? String(failure) });
+    }).finally(() => patch(key, { busy: false, retrying: false, signing: false }));
+  };
+  const signIn = (app2, payload = {}) => void run2(actions.connectorConnect(app2.id, payload), null, null, true);
+  const go = (app2) => {
+    const auth = app2.auth ?? {};
+    if (auth.kind === "cli") return signIn(app2, { mode: "cli" });
+    if (auth.kind === "oauth" && (app2.state !== "error" || signsInAgain(app2))) return signIn(app2);
+    if (app2.state === "error") return void run2(actions.connectorRetry(app2.id));
+    return void run2(actions.connectorConnect(app2.id, {}));
+  };
+  const start = (app2) => {
+    if (readOnly) return;
+    seq.current += 1;
+    const form = formOf(app2);
+    const quiet2 = rows2 && !app2.pending && form === null && !["oauth", "cli"].includes(app2.auth?.kind) && app2.state === "off";
+    const saved = form === "token" && app2.state === "error" && (app2.auth.kind === "key" || app2.readOnly !== void 0);
+    setLive({ id: app2.id, key: seq.current, form, quiet: quiet2, retrying: saved, busy: false, error: null });
+    if (app2.pending || app2.state === "needs-client" || form !== null && !saved || app2.cli?.setup) return;
+    go(app2);
+  };
+  const close = (cancel = false) => {
+    const current2 = live2.current;
+    if (current2 === null) return;
+    const app2 = apps.find((entry) => entry.id === current2.id);
+    const read = app2?.id === "mail" && Boolean(app2.error) && !app2.pending;
+    if (cancel || read || current2.busy && (current2.form === null || current2.signing) && !app2?.pending && app2?.state !== "ready") {
+      const which = app2?.id !== "mail" ? [] : read && !cancel && !current2.busy ? [{ read: true }] : app2.pending ? [{ url: app2.pending.url }] : [];
+      void Promise.resolve(actions.connectorCancel?.(current2.id, ...which)).catch(() => {
+      });
+    }
+    setLive(null);
+  };
+  const app = flow === null ? null : apps.find((entry) => entry.id === flow.id) ?? null;
+  const dialog = (0, import_react68.createElement)(ConnectDialog, {
+    key: "connect",
+    flow: flow !== null && !flow.quiet && app !== null ? flow : null,
+    app,
+    mail,
+    actions,
+    run: run2,
+    onStart: () => app && go(app),
+    onForm: (key, form) => patch(key, { form, error: null }),
+    // The mail form sends its own request; closing the dialog has to end that one too.
+    onSigning: (key, on2) => patch(key, { busy: on2, signing: on2 }),
+    onClose: () => close(),
+    onCancel: () => close(true),
+    onUseLocal: onUseLocal ? (local) => {
+      setLive(null);
+      onUseLocal(local);
+    } : null
+  });
+  return { start, dialog, open: flow !== null, busyId: flow?.busy ? flow.id : null };
+}
+function ConnectDialog({ flow, app, mail, actions, run: run2, onStart, onForm, onSigning, onClose, onCancel, onUseLocal }) {
+  const current2 = (0, import_react68.useMemo)(() => flow === null ? null : { flow, app }, [flow, app]);
+  const [shown, leaving] = useLinger(current2, 160);
+  return shown ? (0, import_react68.createElement)(ConnectSteps, { key: shown.flow.key, ...shown, leaving, mail, actions, run: run2, onStart, onForm, onSigning, onClose, onCancel, onUseLocal }) : null;
+}
+function connectStep(app, flow) {
+  if (app.state === "ready") return "done";
+  if (app.pending?.kind === "browser" || app.pending?.kind === "device") return app.pending.kind;
+  if (app.state === "needs-client") return "client";
+  const sending = flow.busy && !flow.retrying && !app.cli?.setup;
+  if (flow.form !== null && (sending || app.state !== "connecting" && !flow.retrying)) return flow.form;
+  if (flow.busy || app.state === "connecting") return "busy";
+  return "stopped";
+}
+function ConnectSteps({ flow, app, leaving, mail, actions, run: run2, onStart, onForm, onSigning, onClose, onCancel, onUseLocal }) {
+  const [xMode, setXMode] = (0, import_react68.useState)(app.mode === "api" || app.mode === "oauth" || app.pending?.kind === "browser" ? "api" : "cli");
+  const [pasting, setPasting] = (0, import_react68.useState)(false);
+  const [left, setLeft] = (0, import_react68.useState)(visitedPage);
+  const body = (0, import_react68.useRef)(null);
+  const step = connectStep(app, flow);
+  const error = flow.error ?? (["stopped", "token", "cli", "mail"].includes(step) ? app.error ?? null : null);
+  useMorph(body, `${step}:${left}:${pasting}:${xMode}:${error !== null}`);
+  (0, import_react68.useEffect)(() => {
+    if (step !== "done" || leaving) return void 0;
+    const timer3 = setTimeout(onClose, DONE_MS);
+    return () => clearTimeout(timer3);
+  }, [step, leaving]);
+  const quiet2 = (label, onClick) => (0, import_react68.createElement)("button", { type: "button", className: "bt-cx-link", onClick }, label);
+  const page = app.pending?.url ?? app.pending?.userCode;
+  const away = (step === "browser" || step === "device") && left === page;
+  const leave = () => {
+    visitedPage = page;
+    setLeft(page);
+  };
+  const waiting2 = step === "busy" || away;
+  const line = {
+    done: app.account ?? null,
+    busy: cliSetupText(app.cli?.setup) ?? t("Connecting…"),
+    browser: away ? t("Finish signing in in your browser.") : null,
+    stopped: error === null && app.about ? t(app.about) : null,
+    token: app.about ? t(app.about) : null
+  }[step] ?? null;
+  const usesToken = app.auth?.kind === "oauth" && app.auth.token === true;
+  let content = null;
+  if (step === "browser") {
+    const own = app.id !== "mail";
+    content = [
+      pasting ? (0, import_react68.createElement)(PasteAddress, { key: "paste", app, actions, run: run2 }) : null,
+      (0, import_react68.createElement)(SignInLink, { key: "go", url: app.pending.url, onLeave: leave }),
+      (0, import_react68.createElement)(
+        "div",
+        { key: "links", className: "bt-cx-links" },
+        pasting || !own || !away ? null : quiet2(t("Did not come back here?"), () => setPasting(true)),
+        quiet2(t("Cancel"), onCancel)
+      )
+    ];
+  } else if (step === "device") {
+    content = (0, import_react68.createElement)(DeviceCode, { app, onLeave: leave, links: [
+      usesToken ? quiet2(t("Use a token instead"), () => void run2(actions.connectorCancel(app.id), () => onForm(flow.key, "token"))) : null,
+      quiet2(t("Cancel"), onCancel)
+    ] });
+  } else if (step === "stopped") {
+    content = [
+      (0, import_react68.createElement)("button", { key: "main", type: "button", className: "bt-send bt-cx-wide", onClick: onStart }, error === null ? t("Connect") : t("Try again")),
+      usesToken ? (0, import_react68.createElement)("div", { key: "links", className: "bt-cx-links" }, quiet2(t("Use a token instead"), () => onForm(flow.key, "token"))) : null
+    ];
+  } else if (step === "busy" && app.cli?.setup) {
+    content = (0, import_react68.createElement)("div", { className: "bt-cx-links" }, quiet2(t("Cancel"), onCancel));
+  } else if (step === "client") content = (0, import_react68.createElement)(ClientPanel, { connector: app, actions, run: run2, onCancel, busy: flow.busy });
+  else if (step === "token") content = (0, import_react68.createElement)(TokenPanel, { connector: app, actions, run: run2, busy: flow.busy });
+  else if (step === "allowlist") content = (0, import_react68.createElement)(AllowlistPanel, { connector: app, onUseLocal });
+  else if (step === "mail") content = (0, import_react68.createElement)(MailForm, { mail, actions, cancelable: false, onClose: () => {
+  }, onSigning: (on2) => onSigning(flow.key, on2) });
+  else if (step === "cli") content = (0, import_react68.createElement)(CliPanel, { connector: app, actions, run: run2, onCliConnect: onStart, readOnly: false, busy: flow.busy, xMode, onModeChange: setXMode });
+  return (0, import_react68.createElement)(
+    Dialog,
+    {
+      portal: true,
+      leaving,
+      label: t("Connect {name}", { name: app.name }),
+      size: "sm",
+      className: "bt-cx",
+      escapePriority: ESCAPE_PRIORITY.MODAL_CHILD,
+      onClose
+    },
+    (0, import_react68.createElement)("button", { type: "button", className: "bt-icon-btn bt-cx-close", "aria-label": t("Close"), onClick: onClose }, (0, import_react68.createElement)(CloseIcon)),
+    (0, import_react68.createElement)(
+      "div",
+      { ref: body, className: "bt-cx-body", "data-step": step },
+      (0, import_react68.createElement)(
+        "span",
+        { className: "bt-cx-icon" },
+        (0, import_react68.createElement)(ConnectorMark, { connector: app }),
+        step === "done" ? (0, import_react68.createElement)("span", { className: "bt-cx-badge bt-cx-badge-done" }, (0, import_react68.createElement)(CheckIcon)) : waiting2 ? (0, import_react68.createElement)("span", { className: "bt-cx-badge" }, (0, import_react68.createElement)("span", { className: "bt-spin bt-cx-spin" }, (0, import_react68.createElement)(SpinnerIcon))) : null
+      ),
+      (0, import_react68.createElement)(
+        "div",
+        { className: "bt-cx-head", role: "status" },
+        (0, import_react68.createElement)("h2", null, step === "done" ? t("{name} is connected", { name: app.name }) : t("Connect {name}", { name: app.name })),
+        line ? (0, import_react68.createElement)("p", null, line) : null
+      ),
+      error !== null ? (0, import_react68.createElement)("div", { className: "bt-cx-error", role: "alert" }, hostText(error)) : null,
+      content ? (0, import_react68.createElement)("div", { className: "bt-cx-content" }, content) : null
+    )
+  );
+}
+function PasteAddress({ app, actions, run: run2 }) {
+  const [input, setInput] = (0, import_react68.useState)("");
+  const finish = () => {
+    if (input.trim() !== "") void run2(actions.connectorSignInCode(app.id, input.trim()));
+  };
+  return (0, import_react68.createElement)(
+    "div",
+    { className: "bt-cx-paste" },
+    (0, import_react68.createElement)("input", { className: "bt-input", "aria-label": t("Paste the address you land on"), placeholder: t("Paste the address you land on"), value: input, spellCheck: false, autoComplete: "off", autoFocus: true, onChange: (e) => setInput(e.target.value), onKeyDown: (e) => {
+      if (e.key === "Enter") finish();
+    } }),
+    (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: input.trim() === "", onClick: finish }, t("Finish sign-in"))
+  );
+}
+function DeviceCode({ app, links, onLeave }) {
+  const { userCode, verificationUri, verificationUriComplete } = app.pending;
+  const host = verificationUri.replace(/^https?:\/\//, "").split("?")[0];
+  const copies = useCodeCopies(userCode);
+  return [
+    (0, import_react68.createElement)(
+      "button",
+      { key: "code", type: "button", className: "bt-cx-code", "aria-label": t("Copy"), onClick: () => void copyCode(userCode) },
+      (0, import_react68.createElement)("code", { className: "bt-connector-code" }, userCode),
+      (0, import_react68.createElement)("span", { className: "bt-cx-copied", role: "status" }, copies > 0 ? (0, import_react68.createElement)("span", { key: copies, className: "bt-connector-copied-text" }, (0, import_react68.createElement)(CheckIcon), t("Copied to clipboard")) : t("Copy"))
+    ),
+    (0, import_react68.createElement)("p", { key: "hint", className: "bt-cx-hint" }, t("Paste the code on {host} and authorize.", { host })),
+    (0, import_react68.createElement)(SignInLink, { key: "go", url: verificationUriComplete || verificationUri, code: userCode, onLeave }),
+    (0, import_react68.createElement)("div", { key: "links", className: "bt-cx-links" }, links)
+  ];
 }
 var MailIcon = () => (0, import_react68.createElement)(
   "svg",
@@ -81816,7 +83499,7 @@ var MailIcon = () => (0, import_react68.createElement)(
   (0, import_react68.createElement)("rect", { x: 2.5, y: 4.5, width: 15, height: 11, rx: 2 }),
   (0, import_react68.createElement)("path", { d: "M3 5.5l7 5 7-5" })
 );
-function ConnectorCard({ sessionId, bot, request: request2, actions, inline = false }) {
+function ConnectorCard({ sessionId, bot, request: request2, actions, onConnect = null, inline = false }) {
   const name = request2.name ?? request2.connectorId;
   const hold = useDockHold(sessionId, "connector", request2.id, actions, inline);
   const { busy, error, run: run2 } = useCardAction(() => {
@@ -81826,7 +83509,8 @@ function ConnectorCard({ sessionId, bot, request: request2, actions, inline = fa
   const connect = () => {
     if (busy) return;
     hold();
-    actions.openConnectors?.();
+    if (onConnect) onConnect();
+    else actions.openConnectors?.();
   };
   const dismiss = () => {
     void run2();
@@ -81859,15 +83543,29 @@ function SettledConnector({ bot, request: request2 }) {
     badge: (0, import_react68.createElement)("span", { className: "bt-q-badge" }, connected ? t("Connected") : t("Canceled"))
   });
 }
+function ConnectorRequest({ sessionId, bot, request: request2, roster, actions, inline = false, hidden = false, onOpen = null }) {
+  const mail = roster?.connectors?.mail ?? null;
+  const apps = connectAppsOf(roster);
+  const { start, dialog, open } = useConnect({ apps, mail, actions, readOnly: Boolean(roster?.readOnly) });
+  const app = apps.find((entry) => entry.id === request2.connectorId);
+  (0, import_react68.useEffect)(() => {
+    onOpen?.(open);
+  }, [open]);
+  (0, import_react68.useEffect)(() => () => {
+    onOpen?.(false);
+  }, []);
+  const card = hidden ? (0, import_react68.createElement)(CellEmpty) : (0, import_react68.createElement)("div", { className: "bt-q-inline" }, request2.status === "pending" ? (0, import_react68.createElement)(ConnectorCard, { sessionId, bot, request: request2, actions, inline, onConnect: app ? () => start(app) : null }) : (0, import_react68.createElement)(SettledConnector, { bot, request: request2 }));
+  return [(0, import_react68.createElement)(import_react68.Fragment, { key: "card" }, card), dialog];
+}
 var humanSize = (bytes) => bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`;
 var NONE2 = {};
 function ConnectorToolCell({ sessionId, callId, modelCallId, callSeq, callTime, done, content, roster, actions, heldCards = NONE2 }) {
   const bot = roster.byId[sessionId];
   if (!bot) return (0, import_react68.createElement)(CellEmpty);
   const request2 = requestOfCall(roster.connectorRequests?.[bot.id], sessionId, { callId, modelCallId, callSeq, callTime });
-  if (request2?.status === "pending" && heldCards[heldCardKey("connector", request2.id)] > 0) return (0, import_react68.createElement)(CellEmpty);
   if (request2) {
-    return request2.status === "pending" ? (0, import_react68.createElement)("div", { className: "bt-q-inline" }, (0, import_react68.createElement)(ConnectorCard, { sessionId, bot, request: request2, actions, inline: true })) : (0, import_react68.createElement)("div", { className: "bt-q-inline" }, (0, import_react68.createElement)(SettledConnector, { bot, request: request2 }));
+    const hidden = request2.status === "pending" && heldCards[heldCardKey("connector", request2.id)] > 0;
+    return (0, import_react68.createElement)(ConnectorRequest, { key: request2.id, sessionId, bot, request: request2, roster, actions, hidden, inline: true });
   }
   if (done && /already connected/.test(contentText(content))) return (0, import_react68.createElement)(CellEmpty);
   return (0, import_react68.createElement)(CellEmpty);
@@ -81877,16 +83575,24 @@ function ConnectorTail({ ctx }) {
   const roster = use.roster((value) => value);
   const shown = use.cards((state) => state[sessionId]) ?? NONE2;
   const held = use.heldCards((state) => state[sessionId]) ?? NONE2;
+  const [openId, setOpenId] = (0, import_react68.useState)(null);
+  const [keptId] = useLinger(openId, 200);
   const bot = roster.byId?.[sessionId];
   if (!bot || currentPart(bot) !== sessionId) return null;
   const drawn = (entry) => shown[entry.id] > 0 && !(held[heldCardKey("connector", entry.id)] > 0);
-  const waiting2 = (roster.connectorRequests?.[bot.id] ?? []).filter((entry) => entry.status === "pending" && !drawn(entry));
-  if (waiting2.length === 0) return null;
-  return waiting2.map((request2) => (0, import_react68.createElement)(
-    "div",
-    { key: request2.id, className: "bt-q-inline" },
-    (0, import_react68.createElement)(ConnectorCard, { sessionId, bot, request: request2, actions })
-  ));
+  const waiting2 = (entry) => entry.status === "pending" && !drawn(entry);
+  const requests = (roster.connectorRequests?.[bot.id] ?? []).filter((entry) => waiting2(entry) || entry.id === keptId);
+  if (requests.length === 0) return null;
+  return requests.map((request2) => (0, import_react68.createElement)(ConnectorRequest, {
+    key: request2.id,
+    sessionId,
+    bot,
+    request: request2,
+    roster,
+    actions,
+    hidden: !waiting2(request2),
+    onOpen: (open) => setOpenId((id) => open ? request2.id : id === request2.id ? null : id)
+  }));
 }
 var RULE_LABELS = {
   "allow-recipient": "Allow recipient",
@@ -82086,6 +83792,42 @@ var CONNECTOR_CSS = `
 .bt-connector-code-btn:hover .bt-connector-code{background:var(--bt-active)}
 .bt-connector-code-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-connector-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:15px;line-height:20px;font-weight:600;letter-spacing:.14em;padding:5px 12px;border-radius:8px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2);color:var(--bt-ink);transition:background-color .12s ease}
+.bt-cx{width:min(400px,100%)}
+.bt-cx:focus-visible{outline:none}
+.bt-cx-close{position:absolute;top:12px;right:12px;z-index:1}
+.bt-cx-body{display:flex;flex-direction:column;align-items:center;gap:16px;padding:32px 24px 24px;min-height:0;overflow-y:auto;box-sizing:border-box}
+.bt-cx-icon{--bt-mark-ink:var(--bt-ink);position:relative;flex:none;width:56px;height:56px;border-radius:16px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2),var(--bt-card-shadow)}
+.bt-cx-icon>svg,.bt-cx-icon>.bt-connector-mono{width:30px;height:30px}
+.bt-cx-icon>.bt-connector-mono{border-radius:8px;font-size:16px}
+.bt-cx-badge{position:absolute;right:-6px;bottom:-6px;width:22px;height:22px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-main);color:var(--bt-ink-2);box-shadow:0 0 0 .5px var(--bt-line-2)}
+.bt-cx-badge svg{width:14px;height:14px}
+.bt-cx-badge-done{background:var(--bt-green);color:var(--bt-main);box-shadow:0 0 0 2px var(--bt-main);animation:bt-cx-pop ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+@keyframes bt-cx-pop{0%{scale:.4;opacity:0}}
+.bt-cx-spin{display:inline-flex;animation:bt-mem-spin .9s linear infinite}
+.bt-cx-head{display:flex;flex-direction:column;gap:4px;max-width:100%;text-align:center}
+.bt-cx-head h2{margin:0;font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink)}
+.bt-cx-head p,.bt-cx-hint{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);text-align:center;text-wrap:pretty;overflow-wrap:anywhere}
+.bt-cx-error{align-self:stretch;padding:10px 12px;border-radius:10px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:12px;line-height:17px;overflow-wrap:anywhere}
+.bt-cx-content{align-self:stretch;display:flex;flex-direction:column;gap:12px;min-width:0}
+.bt-cx-content .bt-connector-form{padding-left:0;gap:12px;animation:none}
+.bt-cx-content .bt-seg{width:100%;align-self:stretch}
+.bt-cx-content .bt-x-body{height:auto;min-height:0}
+.bt-cx .bt-send,.bt-cx .bt-soft{font-family:inherit}
+.bt-cx-wide{width:100%;height:36px;font-size:13px;font-weight:500}
+.bt-cx-go{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.bt-cx-go>button{height:36px;padding:0 8px;font-size:13px;font-weight:500}
+.bt-cx-link-copied{display:inline-flex;align-items:center;gap:4px;animation:bt-veil-in .2s ease-out}
+.bt-cx-link-copied svg{flex:none;width:13px;height:13px;color:var(--bt-green)}
+.bt-cx-links{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 8px}
+.bt-cx-link{min-height:28px;padding:0 8px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-cx-link:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-cx-code{display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 12px 10px;border:0;border-radius:12px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:background-color .12s ease}
+.bt-cx-code:hover{background:var(--bt-active)}
+.bt-cx-code .bt-connector-code{padding:0;background:none;box-shadow:none;font-size:22px;line-height:28px}
+.bt-cx-copied{min-height:16px}
+.bt-cx-paste{display:flex;align-items:center;gap:8px}
+.bt-cx-paste .bt-input{flex:1;min-width:0}
+@media (prefers-reduced-motion:reduce){.bt-cx-badge-done{animation:none}}
 .bt-connector-bot .bt-set-copy{min-width:0}
 .bt-x-form{gap:10px}
 .bt-x-seg{align-self:flex-start}
@@ -83626,246 +85368,6 @@ function peekEarlierPage(sessionId) {
   return entries3?.[0]?.page ?? null;
 }
 
-// src/client/transcript-compaction.js
-init_text();
-var GAP_MS = 18e5;
-var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
-var CARD_TOOLS = new Set("group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader".split(","));
-var FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer".split(","));
-var FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
-var MEM_OK = /^(?:Saved to|Updated in|Removed from|Already in) /;
-var GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/;
-var REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i;
-var isCua = (n) => n === "cua" || n === "cua_run_code" || n?.startsWith("cua_driver_native__") === true;
-var isDone = (c) => c?.kind === "tool-result" || c?.phase === "result";
-var hasGap = (a, b2, g) => Number.isFinite(a) && Number.isFinite(b2) && b2 - a >= g;
-var unseenAt = (v, ts) => typeof v?.seen === "number" && Number.isFinite(ts) && ts > v.seen && ts <= v.entered;
-var rowTime = (r) => Number.isFinite(r?.time) ? r.time : r?.reply?.time;
-var normErrMsg = (raw) => typeof raw === "string" ? raw.replace(REQ_ID_TAIL, "").replace(/\s+/g, " ").trim() : "";
-var hashText = (s) => {
-  let a = 2166136261;
-  let b2 = 2654435761;
-  for (let i = 0; i < s.length; i += 1) {
-    const ch = s.charCodeAt(i);
-    a = Math.imul(a ^ ch, 16777619) >>> 0;
-    b2 = Math.imul(b2 ^ ch, 2246822507) >>> 0;
-  }
-  return `${a.toString(36)}_${b2.toString(36)}`;
-};
-function walkCalls(root) {
-  if (!root || typeof root !== "object") return [];
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  const st2 = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root];
-  while (st2.length > 0) {
-    const c = st2.pop();
-    if (!c || typeof c !== "object" || seen.has(c.callId ?? c)) continue;
-    seen.add(c.callId ?? c);
-    out.push(c);
-    if (Array.isArray(c.subCalls)) for (let i = c.subCalls.length - 1; i >= 0; i -= 1) st2.push(c.subCalls[i]);
-  }
-  return out;
-}
-var findBot = (roster, ref) => ref && roster ? roster.byId?.[ref] ?? roster.bots?.find((b2) => typeof b2?.name === "string" && b2.name.toLowerCase() === String(ref).toLowerCase()) : void 0;
-function isEventOnlyTool(block, roster, sid, turn) {
-  if (!block || typeof block !== "object" || roster?.exchangeTurns && sid && isHiddenTurn(roster, sid, turn ?? block.turn)) return false;
-  let vis = 0;
-  for (const c of walkCalls(block)) {
-    const n = toolName(c);
-    if (CARD_TOOLS.has(n) || isCua(n)) return false;
-    if (!EVENT_TOOLS.has(n)) {
-      if (!isDone(c)) return false;
-      continue;
-    }
-    if (!isDone(c) || c.isError === true) return false;
-    const { text: arg } = toolArgs(c);
-    const res = contentText(c.content);
-    if (n === "create_bot") {
-      if (findBot(roster, arg("name"))) vis += 1;
-    } else if (n === "update_bot") {
-      if (!res.startsWith("Updated ")) return false;
-      if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || !arg("bot") && roster?.byId?.[sid]) vis += 1;
-    } else if (n === "read_group_chat") {
-      if (roster?.rooms?.some((r) => r?.name === arg("group"))) vis += 1;
-    } else if (n.endsWith("_group") || n === "post_to_group") {
-      if (!GRP_OK.test(res)) return false;
-      vis += 1;
-    } else if (n.includes("remember") || n.includes("forget")) {
-      if (!MEM_OK.test(res)) return false;
-      vis += 1;
-    } else vis += 1;
-  }
-  return vis > 0;
-}
-var isFoldSessionEv = (r, roster, sid) => Boolean(r && typeof r === "object" && (r.kind === "event" ? FOLD_EVENTS.has(r.eventKind) && !(r.eventKind === "schedule" && typeof r.fullText === "string" && r.fullText.trim() !== "") : r.kind === "tool" && isEventOnlyTool(r.block, roster, sid, r.turn)));
-function isInvisible(r, classic, showThinking) {
-  if (!r || r.kind === "turn-tail") return true;
-  if (!classic && (r.kind === "compaction" || r.kind === "context")) return true;
-  if (!classic && r.kind === "tool" && !walkCalls(r.block).some((c) => {
-    const n = toolName(c);
-    return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n);
-  })) return r.block?.kind === "tool-result";
-  return r.kind === "assistant" && (r.texts?.length ?? 0) === 0 && (r.images?.length ?? 0) === 0 && !(showThinking && ((r.activity?.length ?? 0) > 0 || r.reasoning !== ""));
-}
-function turnErrorSignature(e) {
-  if (!e || typeof e !== "object") return "unknown\0\0";
-  const c = typeof e.code === "string" ? e.code.trim() : "";
-  const s = e.status != null && e.status !== "" ? String(e.status) : "";
-  const reason = shouldShowProviderReason(c, e.status, e.message) ? extractProviderReason(e.message, c, e.status) : "";
-  const detail = reason !== "" ? reason : (() => {
-    const m = normErrMsg(e.message);
-    return m !== "" ? `h:${hashText(m)}` : "";
-  })();
-  return `${c}\0${s}\0${detail}`;
-}
-var groupFailureSignature = (r) => !r || typeof r !== "object" ? "" : `${r.botId ?? ""}\0${turnErrorSignature({ code: r.code, status: r.status, message: r.text })}`;
-var isFoldableRelay = (r) => Boolean(r && typeof r === "object" && FOLD_RELAYS.has(r.kind) && !(r.kind === "done" && r.changes !== void 0) && !(r.kind === "schedule" && isScheduleChangeText(r.text)));
-var isFoldableChatEventRow = (r) => Boolean(r && typeof r === "object" && (r.kind === "event" && FOLD_EVENTS.has(r.role) && !(r.role === "schedule" && (typeof r.text === "string" && r.text.trim() !== "" || typeof r.fullText === "string" && r.fullText.trim() !== "")) || r.kind === "relay" && isFoldableRelay(r.reply)));
-function collectRun(list, start, { gap = GAP_MS, skip, keep, match }) {
-  const run2 = [list[start]];
-  const bridged = [];
-  let lastTs = rowTime(list[start]);
-  let cur = start + 1;
-  while (cur < list.length) {
-    let p = cur;
-    const step = [];
-    if (skip) while (p < list.length && skip(list[p], lastTs)) {
-      if (!keep || keep(list[p])) step.push(list[p]);
-      p += 1;
-    }
-    const next = list[p];
-    const ts = rowTime(next);
-    if (next && !hasGap(lastTs, ts, gap) && match(next, ts)) {
-      bridged.push(...step);
-      run2.push(next);
-      if (Number.isFinite(ts)) lastTs = ts;
-      cur = p + 1;
-    } else break;
-  }
-  return { run: run2, bridged, lastTs, end: cur - 1 };
-}
-function compactSessionRows(rows2, { classic = false, roster = null, sessionId = "", showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS } = {}) {
-  if (!Array.isArray(rows2) || rows2.length === 0) return rows2;
-  const inv = (r) => isInvisible(r, classic, showThinking);
-  const isUnread = (r) => firstUnreadKey !== null && r?.key === firstUnreadKey;
-  const hostFailure = sessionId ? roster?.byId?.[sessionId]?.failures?.[sessionId] : void 0;
-  const errOf = (r) => hostFailure !== void 0 && hostFailure.turn === r?.turn ? { ...r.error, ...hostFailure } : r?.error;
-  const afterErr = [];
-  let changed = false;
-  for (let i = 0; i < rows2.length; i += 1) {
-    const row = rows2[i];
-    if (row?.kind !== "turn-error") {
-      afterErr.push(row);
-      continue;
-    }
-    const sig = turnErrorSignature(errOf(row));
-    const { run: run2, bridged, end } = collectRun(rows2, i, {
-      gap: separatorGapMs,
-      skip: (r, lastTs) => !isUnread(r) && (inv(r) || r?.kind === "event" && (r.eventKind === "continue" || r.eventKind === "retry") && !hasGap(lastTs, rowTime(r), separatorGapMs)),
-      keep: (r) => r?.kind !== "event",
-      match: (r) => !isUnread(r) && r.kind === "turn-error" && turnErrorSignature(errOf(r)) === sig
-    });
-    if (run2.length > 1) {
-      changed = true;
-      const latest = run2[run2.length - 1];
-      afterErr.push({ ...latest, repeatCount: run2.length, ...isUnread(row) && latest.key !== firstUnreadKey ? { unreadHere: true } : {} }, ...bridged);
-      i = end;
-    } else afterErr.push(row);
-  }
-  if (classic) return changed ? afterErr : rows2;
-  const afterEv = [];
-  for (let i = 0; i < afterErr.length; i += 1) {
-    const row = afterErr[i];
-    if (!isFoldSessionEv(row, roster, sessionId)) {
-      afterEv.push(row);
-      continue;
-    }
-    const { run: run2, bridged, lastTs, end } = collectRun(afterErr, i, {
-      gap: separatorGapMs,
-      skip: (r) => !isUnread(r) && inv(r),
-      match: (r) => !isUnread(r) && isFoldSessionEv(r, roster, sessionId)
-    });
-    if (run2.length >= 2) {
-      changed = true;
-      afterEv.push({ kind: "event-group", key: `event-group:${run2[0].key}`, items: run2, time: run2[0].time, endTime: lastTs ?? run2[0].time, ...isUnread(run2[0]) ? { unreadHere: true } : {} }, ...bridged);
-      i = end;
-    } else afterEv.push(row);
-  }
-  const out = afterEv.slice();
-  for (let i = 0; i < out.length; i += 1) {
-    const row = out[i];
-    if (row?.kind !== "assistant" || row.streaming || !Number.isInteger(row.turn) || (row.texts?.length ?? 0) === 0 && (row.images?.length ?? 0) === 0) continue;
-    let p = i + 1;
-    while (p < out.length && !isUnread(out[p]) && inv(out[p])) p += 1;
-    const next = out[p];
-    if (next?.kind === "changes" && next.turn === row.turn && !isUnread(next) && !hasGap(row.time, next.time, separatorGapMs)) {
-      changed = true;
-      const groupTime = Number.isFinite(row.time) ? row.time : next.time;
-      out[p] = { ...next, attachedToAssistant: true, ...Number.isFinite(groupTime) ? { groupTime } : {} };
-    }
-  }
-  return changed ? out : rows2;
-}
-function compactRelayList(list, o) {
-  if (!Array.isArray(list) || list.length === 0) return list;
-  const pass1 = [];
-  let changed = false;
-  let unreadFail = false;
-  for (let i = 0; i < list.length; i += 1) {
-    const cur = list[i];
-    if (o.visit && !unreadFail && cur?.kind !== "divider" && unseenAt(o.visit, rowTime(cur))) unreadFail = true;
-    if (!o.isFail(cur)) {
-      pass1.push(cur);
-      continue;
-    }
-    const sig = groupFailureSignature(cur.reply);
-    const { run: run2, lastTs, end } = collectRun(list, i, {
-      gap: o.gap,
-      match: (r, ts) => o.isFail(r) && !(o.visit && !unreadFail && unseenAt(o.visit, ts)) && groupFailureSignature(r.reply) === sig
-    });
-    if (run2.length > 1) {
-      changed = true;
-      pass1.push(o.mergeFail(cur, run2[run2.length - 1], run2.length, lastTs));
-      i = end;
-    } else pass1.push(cur);
-  }
-  const out = [];
-  let unreadEv = false;
-  for (let i = 0; i < pass1.length; i += 1) {
-    const cur = pass1[i];
-    if (o.visit && !unreadEv && cur?.kind !== "divider" && unseenAt(o.visit, rowTime(cur))) unreadEv = true;
-    if (!o.isEv(cur)) {
-      out.push(cur);
-      continue;
-    }
-    const { run: run2, lastTs, end } = collectRun(pass1, i, {
-      gap: o.gap,
-      match: (r, ts) => o.isEv(r) && !(o.visit && !unreadEv && unseenAt(o.visit, ts))
-    });
-    if (run2.length >= 2) {
-      changed = true;
-      out.push(o.group(run2, lastTs));
-      i = end;
-    } else out.push(cur);
-  }
-  return changed ? out : list;
-}
-var compactChatRows = (rows2, { visit = null, separatorGapMs = GAP_MS } = {}) => compactRelayList(rows2, {
-  visit,
-  gap: separatorGapMs,
-  isFail: (r) => r?.kind === "relay" && r.reply?.kind === "failed",
-  isEv: isFoldableChatEventRow,
-  mergeFail: (a, b2, repeatCount, end) => ({ ...b2, reply: { ...b2.reply, repeatCount }, time: rowTime(a) ?? rowTime(b2), end: end ?? rowTime(b2) }),
-  group: (items, end) => ({ kind: "event-group", items, time: rowTime(items[0]), end: end ?? rowTime(items[0]) })
-});
-var compactGroupReplies = (stacked, { separatorGapMs = GAP_MS } = {}) => compactRelayList(stacked, {
-  gap: separatorGapMs,
-  isFail: (e) => e?.reply?.kind === "failed",
-  isEv: (e) => isFoldableRelay(e?.reply),
-  mergeFail: (_a, b2, repeatCount) => ({ ...b2, reply: { ...b2.reply, repeatCount } }),
-  group: (items) => ({ kind: "event-group", index: items[0].index, items })
-});
-
 // src/client/goal-model.js
 init_i18n();
 var REPORTED = /* @__PURE__ */ new Set(["reported", "done"]);
@@ -83975,6 +85477,7 @@ var import_react72 = require("react");
 init_text();
 init_icons();
 init_motion();
+init_diagnostics();
 init_i18n();
 init_deep_view();
 var OFFICIAL = "deepseek-official";
@@ -84218,7 +85721,7 @@ function groupFailureOwner(roster, sessionId) {
   }
   return void 0;
 }
-function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
+function FailureCell({ node, sessionId, useRoster, useTurnClock, actions, dataAttrs = null }) {
   const roster = useRosterPick(useRoster, FAILURE_ROSTER_FIELDS);
   const failRow = node?.data ?? {};
   const chatBot = roster.byId?.[sessionId];
@@ -84276,7 +85779,7 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   const repeatBadge = renderRepeatBadge(mergedRepeat);
   const settled = () => (0, import_react72.createElement)(
     "div",
-    { className: "bt-fail", "data-settled": "", role: "status" },
+    { className: "bt-fail", "data-settled": "", role: "status", ...dataAttrs },
     (0, import_react72.createElement)("div", { className: "bt-fail-head" }, (0, import_react72.createElement)("span", { className: "bt-fail-dot", "aria-hidden": true }), (0, import_react72.createElement)("span", { className: "bt-fail-text" }, text), repeatBadge),
     reason ? (0, import_react72.createElement)("div", { className: "bt-fail-reason", "data-provider-reason": "" }, reason) : null,
     (0, import_react72.createElement)(TechnicalDetails, { facts: facts2 })
@@ -84351,7 +85854,7 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   if (!row.some(Boolean)) return settled();
   return (0, import_react72.createElement)(
     "div",
-    { className: "bt-fail", role: "status" },
+    { className: "bt-fail", role: "status", ...dataAttrs },
     (0, import_react72.createElement)("div", { className: "bt-fail-head" }, (0, import_react72.createElement)("span", { className: "bt-fail-dot", "aria-hidden": true }), (0, import_react72.createElement)("span", { className: "bt-fail-text" }, text), repeatBadge),
     reason ? (0, import_react72.createElement)("div", { className: "bt-fail-reason", "data-provider-reason": "" }, reason) : null,
     repeatedCleanPart ? (0, import_react72.createElement)("div", { className: "bt-fail-hint" }, t("Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.", { count: repeatedCount })) : null,
@@ -84637,6 +86140,8 @@ init_icons();
 init_motion();
 init_text();
 init_scroll_fade();
+init_transcript_compaction();
+init_transcript_compaction();
 var ROLE_PREFIX = { stopped: "Stopped by", cancelled: "Cancelled by", note: "Note from", ask_back: "Question from", answer: "Answer from", reply: "Reply from" };
 var GROUP_ACTION_RE = /^(Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/;
 var MEMORY_SAVED = /^(Saved to|Updated in|Removed from) /;
@@ -84974,7 +86479,7 @@ function revealExpandedGroup(root) {
   }, settleMs);
   return stop;
 }
-function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, preview, className = "", children }) {
+function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, preview, className = "", dataAttrs = null, children }) {
   const [open, setOpen] = (0, import_react73.useState)(() => Boolean(groupKey && expandedEventGroups.has(groupKey)));
   const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration);
   const rootRef = (0, import_react73.useRef)(null);
@@ -85050,6 +86555,7 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
       "data-leaving": leaving ? "" : void 0,
       "data-mode": isChips ? "chips" : "list",
       "data-event-count": String(total),
+      ...dataAttrs,
       onKeyDown
     },
     (0, import_react73.createElement)(
@@ -85542,209 +87048,12 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   );
 }
 
-// src/client/btw-model.js
-function seqNum(value) {
-  const seq = value !== null && typeof value === "object" ? value.seq : value;
-  if (typeof seq === "bigint") return Number(seq);
-  return typeof seq === "number" && Number.isFinite(seq) ? seq : void 0;
-}
-function turnClosed(turn) {
-  return seqNum(turn?.end) !== void 0;
-}
-function anchorOf2(card) {
-  if (card == null || card.anchorSeq == null) return void 0;
-  return seqNum(card.anchorSeq);
-}
-function turnContaining(seq, turns2) {
-  let closed;
-  let closedStart = -Infinity;
-  let open;
-  let openStart = -Infinity;
-  for (const turn of turns2.values()) {
-    const start = seqNum(turn?.start);
-    if (start === void 0 || seq < start) continue;
-    const end = seqNum(turn?.end);
-    if (end !== void 0) {
-      if (seq > end || start < closedStart) continue;
-      closed = turn;
-      closedStart = start;
-      continue;
-    }
-    if (start < openStart) continue;
-    open = turn;
-    openStart = start;
-  }
-  return closed ?? open;
-}
-function turnStartedBy(seq, turns2) {
-  let best;
-  let bestStart = -Infinity;
-  for (const turn of turns2.values()) {
-    const start = seqNum(turn?.start);
-    if (start === void 0 || start > seq || start < bestStart) continue;
-    best = turn;
-    bestStart = start;
-  }
-  return best;
-}
-function owningTurn(card, turns2) {
-  if (!turns2 || typeof turns2.values !== "function") return void 0;
-  const anchor = anchorOf2(card);
-  if (anchor !== void 0) return turnContaining(anchor, turns2);
-  const at3 = seqNum(card?.atSeq);
-  if (at3 === void 0) return void 0;
-  return turnStartedBy(at3, turns2);
-}
-function sameTurn(owner, turn) {
-  if (!owner || !turn) return false;
-  if (typeof owner.turn === "number" && typeof turn.turn === "number") return owner.turn === turn.turn;
-  return owner === turn;
-}
-function dockCards(cards, facts2) {
-  const turns2 = facts2?.turns;
-  return (Array.isArray(cards) ? cards : []).filter((card) => {
-    const owner = owningTurn(card, turns2);
-    return owner === void 0 || !turnClosed(owner);
-  });
-}
-function tailCards(cards, turn, turns2) {
-  if (!turn || !turnClosed(turn) || !turns2) return [];
-  return (Array.isArray(cards) ? cards : []).filter((card) => sameTurn(owningTurn(card, turns2), turn));
-}
-function sessionCards(roster, sessionId) {
-  if (!roster?.ready || roster.roomsById?.[sessionId]) return [];
-  const bot = roster.byId?.[sessionId];
-  if (!bot) return [];
-  const cards = roster.btwCards?.[bot.id];
-  return (Array.isArray(cards) ? cards : []).filter((card) => card?.partId === sessionId);
-}
-function partChain(bot) {
-  return [...bot?.parts ?? [], bot?.sessionId].filter((id) => typeof id === "string" && id !== "");
-}
-function partIndexOf(bot, sessionId, cursor) {
-  if (Number.isInteger(cursor?.part)) return cursor.part;
-  return partChain(bot).indexOf(sessionId) - 1;
-}
-function rowTurn(item) {
-  return typeof item?.turn === "number" && Number.isInteger(item.turn) ? item.turn : void 0;
-}
-function rowSeq(item) {
-  return seqNum(item?.seq ?? item?.atSeq);
-}
-function segmentsOf(items) {
-  const segments = [];
-  let current2 = null;
-  const close = () => {
-    if (current2) segments.push(current2);
-    current2 = null;
-  };
-  for (const item of items) {
-    if (item?.kind === "divider") {
-      close();
-      segments.push({ kind: "divider", items: [item] });
-      continue;
-    }
-    const turn = rowTurn(item);
-    if (!current2 || current2.turn !== turn) {
-      close();
-      current2 = { kind: "rows", items: [], turn, startSeq: void 0 };
-    }
-    current2.items.push(item);
-    const seq = rowSeq(item);
-    if (seq !== void 0 && (current2.startSeq === void 0 || seq < current2.startSeq)) current2.startSeq = seq;
-  }
-  close();
-  return segments;
-}
-function segmentAt(seq, content) {
-  let best;
-  let bestSeq = Infinity;
-  for (const segment of content) {
-    for (const item of segment.items) {
-      const row = rowSeq(item);
-      if (row === void 0 || row < seq || row >= bestSeq) continue;
-      best = segment;
-      bestSeq = row;
-    }
-  }
-  return best;
-}
-function segmentStartedBy(seq, content) {
-  let best;
-  let bestStart = -Infinity;
-  for (const segment of content) {
-    const start = segment.startSeq;
-    if (start === void 0 || start > seq || start < bestStart) continue;
-    best = segment;
-    bestStart = start;
-  }
-  return best;
-}
-function cardTurn(card) {
-  if (card == null || typeof card !== "object") return void 0;
-  const value = "turn" in card ? card.turn : card.atTurn;
-  return typeof value === "number" && Number.isInteger(value) ? value : void 0;
-}
-function segmentByTurn(turn, content) {
-  let match;
-  for (const segment of content) if (segment.turn === turn) match = segment;
-  return match;
-}
-function ownerSegment(card, content) {
-  const turn = cardTurn(card);
-  if (turn !== void 0) return segmentByTurn(turn, content);
-  const anchor = anchorOf2(card);
-  if (anchor !== void 0) return segmentAt(anchor, content);
-  const at3 = seqNum(card?.atSeq);
-  if (at3 === void 0) return void 0;
-  return segmentStartedBy(at3, content);
-}
-var btwRow = (card) => ({ kind: "btw", card });
-function withBtwRows(items, cards) {
-  const list = Array.isArray(items) ? items : [];
-  const pending = (Array.isArray(cards) ? cards : []).filter((card) => card && card.id !== void 0 && card.id !== null);
-  if (pending.length === 0) return list;
-  const segments = segmentsOf(list);
-  const content = segments.filter((segment) => segment.kind === "rows");
-  let floor;
-  for (const segment of content) {
-    if (segment.startSeq === void 0) continue;
-    if (floor === void 0 || segment.startSeq < floor) floor = segment.startSeq;
-  }
-  const buckets = /* @__PURE__ */ new Map();
-  const aside = [];
-  for (const card of pending) {
-    const owner = ownerSegment(card, content);
-    if (owner) {
-      const bucket = buckets.get(owner) ?? [];
-      bucket.push(card);
-      buckets.set(owner, bucket);
-      continue;
-    }
-    if (cardTurn(card) !== void 0) {
-      aside.push(card);
-      continue;
-    }
-    const at3 = seqNum(card?.atSeq);
-    if (floor !== void 0 && at3 !== void 0 && at3 < floor) continue;
-    aside.push(card);
-  }
-  if (content.length === 0) return [...list, ...aside.map(btwRow)];
-  const out = [];
-  for (const segment of segments) {
-    out.push(...segment.items);
-    const bucket = buckets.get(segment);
-    if (bucket) for (const card of bucket) out.push(btwRow(card));
-  }
-  for (const card of aside) out.push(btwRow(card));
-  return out;
-}
-
 // src/client/btw.js
 var import_react74 = require("react");
 init_i18n();
 init_icons();
 init_text();
+init_btw_model();
 init_deep_view();
 var EMPTY_TURN_FACTS2 = { turns: void 0, openTurn: void 0 };
 var EMPTY_CARDS = [];
@@ -85818,9 +87127,9 @@ function BtwCardView({ card, compact: compact2 = false, sessionId, actions, onDe
 }
 function useTurnFacts(sessionId, actions, active2 = true) {
   const [facts2, setFacts] = (0, import_react74.useState)(() => active2 ? actions.turnFacts(sessionId) : EMPTY_TURN_FACTS2);
-  (0, import_react74.useEffect)(() => {
+  (0, import_react74.useLayoutEffect)(() => {
     if (!active2) {
-      setFacts(EMPTY_TURN_FACTS2);
+      setFacts((current2) => current2 === EMPTY_TURN_FACTS2 ? current2 : EMPTY_TURN_FACTS2);
       return void 0;
     }
     let live2 = true;
@@ -85860,12 +87169,17 @@ function BtwTail({ ctx }) {
     (0, import_react74.createElement)(BtwCardView, { card, compact: true, sessionId, actions })
   ));
 }
-function BtwTurnTail({ turn, sessionId, useRoster, actions }) {
+function BtwTurnTail({ turn, sessionId, useRoster, actions, rowKey, facts: propFacts }) {
   const partCards = useSessionBtwCards(useRoster, sessionId);
-  const facts2 = useTurnFacts(sessionId, actions, partCards.length > 0);
+  const storeFacts = useTurnFacts(sessionId, actions, propFacts === void 0 && partCards.length > 0);
+  const facts2 = propFacts ?? storeFacts;
   const cards = partCards.length > 0 ? tailCards(partCards, turn, facts2?.turns) : EMPTY_CARDS;
   if (cards.length === 0) return null;
-  return (0, import_react74.createElement)("div", { className: "bt-btw-stack" }, cards.map((card) => (0, import_react74.createElement)(
+  return (0, import_react74.createElement)("div", {
+    className: "bt-btw-stack",
+    "data-bt-row-key": rowKey || void 0,
+    "data-bt-row-session": rowKey && sessionId ? sessionId : void 0
+  }, cards.map((card) => (0, import_react74.createElement)(
     "div",
     { key: card.id, className: "bt-q-inline" },
     (0, import_react74.createElement)(BtwCardView, { card, sessionId, actions })
@@ -86606,7 +87920,9 @@ init_text();
 init_icons();
 init_i18n();
 init_motion();
-init_scroll_fade();
+init_transcript_compaction();
+init_scroll_fade_measure();
+init_btw_model();
 init_overlay_hooks();
 init_popup_ownership();
 var useNullUi = () => null;
@@ -87024,13 +88340,13 @@ function useDisclosureBox(viewKey, contentDep) {
   }, [contentDep, open]);
   return { box, open, fade, measure, toggle };
 }
-function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionSource }) {
+function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionSource, dataAttrs = null }) {
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, text);
   const title = live2 ? t("Thinking") : t("Thought it through");
   const safeText = typeof text === "string" ? text : "";
   return (0, import_react76.createElement)(
     "details",
-    { className: "bt-think", open, onToggle: toggle },
+    { className: "bt-think", open, onToggle: toggle, ...dataAttrs },
     (0, import_react76.createElement)(
       "summary",
       null,
@@ -87045,13 +88361,13 @@ function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionS
     )
   );
 }
-function AgentActivityRow({ lines, viewKey }) {
+function AgentActivityRow({ lines, viewKey, dataAttrs = null }) {
   const signature = lines.join("\n");
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, signature);
   const title = lines.length === 1 ? t("1 action") : t("{count} actions", { count: lines.length });
   return (0, import_react76.createElement)(
     "details",
-    { className: "bt-think bt-agent-acts", open, onToggle: toggle },
+    { className: "bt-think bt-agent-acts", open, onToggle: toggle, ...dataAttrs },
     (0, import_react76.createElement)("summary", null, title),
     (0, import_react76.createElement)(
       "div",
@@ -87948,10 +89264,20 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
     }
     case "event-group": {
       const items = Array.isArray(row.items) ? row.items : [];
+      const partSessionId = row.sessionId ?? items[0]?.sessionId ?? sessionId;
       const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale };
       return (0, import_react76.createElement)(
         EventGroup,
-        { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId, actions, align: roster?.roomsById?.[sessionId] ? "center" : "start" },
+        {
+          key,
+          groupKey: `${sessionId}:${key}`,
+          items,
+          roster,
+          sessionId,
+          actions,
+          align: roster?.roomsById?.[sessionId] ? "center" : "start",
+          dataAttrs: partSessionId ? { "data-bt-row-session": partSessionId } : null
+        },
         items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, innerProps))
       );
     }
@@ -88219,6 +89545,16 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
   }
 }
 var newDividers = /* @__PURE__ */ new Set();
+var newDividerListeners = /* @__PURE__ */ new Set();
+function subscribeNewDividers(listener) {
+  newDividerListeners.add(listener);
+  return () => {
+    newDividerListeners.delete(listener);
+  };
+}
+function notifyNewDividers() {
+  for (const listener of newDividerListeners) listener();
+}
 function newDividerIn(scroller) {
   let first = null;
   for (const node of newDividers) {
@@ -88232,8 +89568,10 @@ function NewDivider() {
   (0, import_react76.useLayoutEffect)(() => {
     const node = ref.current;
     newDividers.add(node);
+    notifyNewDividers();
     return () => {
       newDividers.delete(node);
+      notifyNewDividers();
     };
   }, []);
   return (0, import_react76.createElement)("div", { ref, className: "bt-new-sep", role: "separator", "aria-label": t("New messages") }, (0, import_react76.createElement)("span", null, t("New")));
@@ -88870,6 +90208,7 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
 // src/client/activity-row.js
 var import_react77 = require("react");
 var import_react_dom14 = require("react-dom");
+init_diagnostics();
 init_motion();
 init_text();
 init_i18n();
@@ -88904,6 +90243,11 @@ function findHost() {
 function releaseHost() {
   runningSlot = null;
 }
+function nodeMatchesOrContains(node, selector) {
+  if (!node || node.nodeType !== 1) return false;
+  if (node.matches?.(selector)) return true;
+  return node.firstElementChild !== null && node.querySelector?.(selector) !== null;
+}
 function useRunningHost(active2) {
   const [host, setHost] = (0, import_react77.useState)(null);
   (0, import_react77.useEffect)(() => {
@@ -88915,36 +90259,115 @@ function useRunningHost(active2) {
     let frame3 = 0;
     let currentHost = null;
     let currentSlot = null;
-    let narrowMode = false;
-    const attachSubtree = () => {
-      narrowMode = false;
-      observer2.disconnect();
-      observer2.observe(document.querySelector("[data-bt-scroll]") ?? document.body, { childList: true, subtree: true });
+    let watchMode = "";
+    let watchRoot = null;
+    const hasValidSlot = () => Boolean(
+      currentHost?.isConnected && currentHost.hasAttribute("data-bt-flow") && currentSlot?.isConnected && currentSlot.hasAttribute("data-bt-running") && currentHost.contains(currentSlot)
+    );
+    const observeAncestors = (node) => {
+      for (let cur = node.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+        observer2.observe(cur, { childList: true });
+        if (cur === document.body) break;
+      }
     };
-    const attachNarrow = (node) => {
-      narrowMode = true;
+    const attachSubtree = (rootNode) => {
+      watchRoot = rootNode;
+      watchMode = "global-subtree";
       observer2.disconnect();
-      observer2.observe(node, { childList: true });
-      if (node.parentElement) observer2.observe(node.parentElement, { childList: true });
+      if (!rootNode) return;
+      observer2.observe(rootNode, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["data-bt-flow", "data-bt-running", "data-bt-scroll"]
+      });
+      if (rootNode !== document.body && rootNode !== document.documentElement) observeAncestors(rootNode);
+    };
+    const attachNarrow = (node, slot) => {
+      watchRoot = node;
+      watchMode = "narrow";
+      observer2.disconnect();
+      observer2.observe(node, { childList: true, attributes: true, attributeFilter: ["data-bt-flow"] });
+      observeAncestors(node);
+      observer2.observe(slot, { attributes: true, attributeFilter: ["data-bt-running"] });
+      for (let cur = slot.parentElement; cur && cur !== node; cur = cur.parentElement) {
+        observer2.observe(cur, { childList: true });
+      }
+    };
+    const syncObserver = () => {
+      if (hasValidSlot()) {
+        attachNarrow(currentHost, currentSlot);
+        return;
+      }
+      const scrollRoot = document.querySelector("[data-bt-scroll]") ?? document.body;
+      attachSubtree(scrollRoot);
     };
     const find = () => {
       frame3 = 0;
+      const prevHost = currentHost;
+      const prevSlot = currentSlot;
       const node = findHost();
       currentHost = node;
       currentSlot = node && runningSlot?.host === node ? runningSlot.slot : null;
-      if (currentHost?.isConnected && currentSlot?.isConnected && currentSlot.hasAttribute("data-bt-running") && currentHost.contains(currentSlot)) {
-        if (!narrowMode) attachNarrow(currentHost);
-      } else if (narrowMode) {
-        attachSubtree();
+      const staleRoot = watchMode === "global-subtree" && !watchRoot?.isConnected;
+      if (!watchMode || staleRoot || node !== prevHost || currentSlot !== prevSlot || (hasValidSlot() ? watchMode !== "narrow" : watchMode === "narrow")) {
+        syncObserver();
       }
       setHost((prev) => prev === node ? prev : node);
     };
-    const observer2 = new MutationObserver(() => {
-      if (currentHost?.isConnected && currentSlot?.isConnected && currentSlot.hasAttribute("data-bt-running") && currentHost.contains(currentSlot)) return;
-      if (narrowMode) attachSubtree();
+    const isRelevantAncestorChange = (record) => {
+      if (!watchRoot || watchRoot.contains?.(record.target)) return false;
+      if (!watchRoot.isConnected) return true;
+      for (const removed of record.removedNodes) {
+        if (removed.nodeType === 1 && removed.contains?.(watchRoot)) return true;
+      }
+      for (const added of record.addedNodes) {
+        if (nodeMatchesOrContains(added, "[data-bt-flow],[data-bt-running],[data-bt-scroll]")) return true;
+      }
+      return false;
+    };
+    const observer2 = new MutationObserver((records) => {
+      if (hasValidSlot()) return;
+      if (watchMode === "global-subtree") {
+        const selector = "[data-bt-flow],[data-bt-running]";
+        let relevant = false;
+        let ancestorChanged = false;
+        for (const record of records) {
+          if (record.type === "attributes") {
+            relevant = true;
+            if (record.attributeName === "data-bt-scroll") ancestorChanged = true;
+          } else if (watchRoot && !watchRoot.contains?.(record.target)) {
+            if (isRelevantAncestorChange(record)) {
+              relevant = true;
+              ancestorChanged = true;
+            }
+          } else if (currentHost && !currentHost.isConnected) {
+            relevant = true;
+          } else {
+            for (const added of record.addedNodes) {
+              if (nodeMatchesOrContains(added, selector)) {
+                relevant = true;
+                break;
+              }
+            }
+            if (!relevant && !currentHost) {
+              for (const removed of record.removedNodes) {
+                if (nodeMatchesOrContains(removed, selector)) {
+                  relevant = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (relevant && ancestorChanged) break;
+        }
+        if (!relevant) return;
+        if (ancestorChanged) syncObserver();
+      } else if (watchMode === "narrow") {
+        syncObserver();
+      }
       if (!frame3) frame3 = requestAnimationFrame(find);
     });
-    attachSubtree();
     find();
     return () => {
       cancelAnimationFrame(frame3);
@@ -88959,8 +90382,12 @@ function useRowEntrances(replacing) {
   check.current = replacing;
   (0, import_react77.useEffect)(() => {
     const seen = /* @__PURE__ */ new WeakSet();
+    const deferred = /* @__PURE__ */ new Set();
+    const pendingAdded = /* @__PURE__ */ new Set();
     const started = Date.now();
     let column = null;
+    let lastSeen = null;
+    let seeded = false;
     let frame3 = 0;
     let waiting2 = false;
     const settle = (event) => {
@@ -88968,12 +90395,52 @@ function useRowEntrances(replacing) {
       delete event.currentTarget.dataset.btEnter;
       event.currentTarget.removeEventListener("animationend", settle);
     };
+    const isAfterLastSeen = (item) => {
+      if (!lastSeen || !lastSeen.isConnected || lastSeen.parentElement !== column) return false;
+      return Boolean(lastSeen.compareDocumentPosition(item) & 4);
+    };
+    const seedFromTail = (col) => {
+      const trailingZero = [];
+      let found = null;
+      for (let el = col.lastElementChild; el; el = el.previousElementSibling) {
+        if (!el.hasAttribute("data-bt-flow-key")) continue;
+        if (el.offsetHeight > 0) {
+          seen.add(el);
+          found = el;
+          break;
+        }
+        trailingZero.push(el);
+      }
+      if (found) {
+        lastSeen = found;
+        for (let i = trailingZero.length - 1; i >= 0; i -= 1) deferred.add(trailingZero[i]);
+        return true;
+      }
+      for (let i = trailingZero.length - 1; i >= 0; i -= 1) deferred.add(trailingZero[i]);
+      return false;
+    };
+    const recoverLastSeen = (col) => {
+      let fallback = null;
+      for (let el = col.lastElementChild; el; el = el.previousElementSibling) {
+        if (!el.hasAttribute("data-bt-flow-key")) continue;
+        if (seen.has(el)) return el;
+        if (fallback === null && !pendingAdded.has(el) && !deferred.has(el) && el.offsetHeight > 0) {
+          fallback = el;
+        }
+      }
+      if (fallback) seen.add(fallback);
+      return fallback;
+    };
     const scan = () => {
       frame3 = 0;
       const next = column?.isConnected ? column : document.querySelector("[data-bt-flow]");
       if (next !== column) {
         observer2.disconnect();
         column = next;
+        lastSeen = null;
+        seeded = false;
+        deferred.clear();
+        pendingAdded.clear();
         if (column) {
           waiting2 = false;
           observer2.observe(column, { childList: true });
@@ -88982,41 +90449,117 @@ function useRowEntrances(replacing) {
       if (!column) {
         if (!waiting2) {
           waiting2 = true;
-          observer2.observe(document.querySelector("[data-bt-scroll]") ?? document.body, { childList: true, subtree: true });
+          observer2.observe(document.querySelector("[data-bt-scroll]") ?? document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["data-bt-flow"]
+          });
         }
         return;
       }
-      const items = [];
-      for (const child of column.children) {
-        if (child.hasAttribute("data-bt-flow-key")) items.push(child);
+      if (reducedEffects()) {
+        pendingAdded.clear();
+        deferred.clear();
+        return;
       }
-      let last = -1;
-      for (let index = 0; index < items.length; index += 1) {
-        if (seen.has(items[index])) last = index;
+      if (!seeded) {
+        seeded = seedFromTail(column);
+        pendingAdded.clear();
+        return;
       }
-      if (reducedEffects()) return;
-      if (last < 0 || Date.now() - started < 800) {
-        for (const item of items) {
-          if (!seen.has(item) && item.offsetHeight > 0) seen.add(item);
+      if (lastSeen && (!lastSeen.isConnected || lastSeen.parentElement !== column)) {
+        lastSeen = recoverLastSeen(column);
+      }
+      const candidates = /* @__PURE__ */ new Set();
+      for (const item of deferred) {
+        if (!item.isConnected || item.parentElement !== column) {
+          deferred.delete(item);
+          continue;
+        }
+        if (seen.has(item)) {
+          deferred.delete(item);
+          continue;
+        }
+        candidates.add(item);
+      }
+      for (const item of pendingAdded) {
+        if (!item.isConnected || item.parentElement !== column) continue;
+        if (!item.hasAttribute("data-bt-flow-key")) continue;
+        if (seen.has(item)) continue;
+        candidates.add(item);
+      }
+      pendingAdded.clear();
+      if (candidates.size === 0) return;
+      const inGrace = Date.now() - started < 800;
+      if (!lastSeen || inGrace) {
+        for (const item of candidates) {
+          if (item.offsetHeight > 0) {
+            seen.add(item);
+            deferred.delete(item);
+            if (!lastSeen || isAfterLastSeen(item)) lastSeen = item;
+          } else {
+            deferred.add(item);
+          }
         }
         return;
       }
       const fresh = [];
-      for (let index = 0; index < items.length; index += 1) {
-        const item = items[index];
-        if (seen.has(item)) continue;
-        if (item.offsetHeight > 0) fresh.push({ item, index });
+      for (const item of candidates) {
+        if (!isAfterLastSeen(item)) {
+          deferred.delete(item);
+          seen.add(item);
+          continue;
+        }
+        if (item.offsetHeight > 0) {
+          deferred.delete(item);
+          fresh.push(item);
+        } else {
+          deferred.add(item);
+        }
       }
-      for (const entry of fresh) seen.add(entry.item);
+      if (fresh.length === 0) return;
+      for (const item of fresh) {
+        seen.add(item);
+        if (!lastSeen || isAfterLastSeen(item)) lastSeen = item;
+      }
       if (fresh.length > 3) return;
-      for (const { item, index } of fresh) {
-        if (index < last) continue;
+      for (const item of fresh) {
         const reply = [void 0, "assistant-step", "tool-call"].includes(item.dataset.btFlowKind);
         item.dataset.btEnter = reply && check.current() ? "after-collapse" : "new";
         item.addEventListener("animationend", settle);
       }
     };
-    const observer2 = new MutationObserver(() => {
+    const observer2 = new MutationObserver((records) => {
+      if (waiting2) {
+        let foundFlow = false;
+        for (const record of records) {
+          if (record.type === "attributes") {
+            foundFlow = true;
+            break;
+          }
+          for (const added of record.addedNodes) {
+            if (nodeMatchesOrContains(added, "[data-bt-flow]")) {
+              foundFlow = true;
+              break;
+            }
+          }
+          if (foundFlow) break;
+        }
+        if (!foundFlow) return;
+      } else if (column) {
+        for (const record of records) {
+          for (const added of record.addedNodes) {
+            if (added.nodeType === 1 && !added.classList?.contains("bt-typing")) pendingAdded.add(added);
+          }
+          for (const removed of record.removedNodes) {
+            if (removed.nodeType !== 1) continue;
+            deferred.delete(removed);
+            pendingAdded.delete(removed);
+          }
+        }
+        if (seeded && pendingAdded.size === 0 && deferred.size === 0) return;
+      }
       if (!frame3) frame3 = requestAnimationFrame(scan);
     });
     scan();
@@ -89179,7 +90722,7 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     const before = shift.current;
     shift.current = null;
     const scroller = document.querySelector("[data-bt-scroll]");
-    if (before === null || !scroller || reducedMotion()) return;
+    if (before === null || !scroller || scroller.dataset?.tailEase !== void 0 || reducedMotion()) return;
     const delta = before - scroller.scrollTop;
     if (delta > 0) scroller.querySelector("[data-bt-flow]")?.animate([{ transform: `translateY(${-delta}px)` }, { transform: "none" }], { duration: 140, easing: "cubic-bezier(.23,1,.32,1)" });
   }, [phase]);
@@ -89369,6 +90912,8 @@ init_text();
 init_icons();
 init_motion();
 init_i18n();
+init_diagnostics();
+init_diagnostics();
 init_overlay_hooks();
 var MAX_COLLAPSE_RETRIES = 3;
 function useMarkedUnread(id, active2, marked2, actions) {
@@ -90064,13 +91609,7 @@ function useListGlide(listRef, layout, key) {
             const localDelta = delta - parentDelta;
             if (isSec && Math.abs(delta) > 0.5) secDeltas.set(row, delta);
             if (Math.abs(localDelta) > 0.5) {
-              for (const running of row.getAnimations?.() ?? []) {
-                if (running.id === "bt-list-glide") running.cancel();
-              }
-              row.animate?.(
-                [{ transform: `translateY(${localDelta}px)` }, { transform: "none" }],
-                { duration: SPRING_GLIDE.duration, easing: SPRING_GLIDE.easing, id: "bt-list-glide" }
-              );
+              if (row.animate) glideHome(row, localDelta, SPRING_GLIDE, (y) => ({ transform: `translateY(${y}px)` }), { id: "bt-list-glide" });
             }
           }
         }
@@ -91822,6 +93361,7 @@ function ErrorToast({ useUi, actions }) {
 
 // src/client/feedback.js
 var import_react82 = require("react");
+init_diagnostics();
 init_i18n();
 init_motion();
 var FeedbackIcon = () => (0, import_react82.createElement)(
@@ -92066,7 +93606,7 @@ var SECTION_TOURS = {
     }
   ],
   connectors: [
-    { target: "conn-grid", title: "Connectors", cue: 'Click "Connect" on any card to sign in or paste credentials.' },
+    { target: "conn-grid", title: "Connectors", cue: "Click + on any app to sign in or paste credentials." },
     { target: "conn-custom", title: "Custom", cue: 'Click "+ Custom" to add your own MCP server.' }
   ],
   im: [
@@ -92255,7 +93795,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     };
     const externalModalOpen = () => !settingsOwnsKeyboard(dialog, doc);
     const allowed2 = (element) => interactive.some((root) => root.contains(element));
-    const sync2 = () => {
+    const sync = () => {
       if (disposed) return;
       if (externalModalOpen()) {
         restore();
@@ -92296,7 +93836,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       syncQueued = true;
       queueMicrotask(() => {
         syncQueued = false;
-        if (!disposed) sync2();
+        if (!disposed) sync();
       });
     };
     const onFocus = () => {
@@ -92305,7 +93845,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     const onTab = (event) => {
       if (event.key !== "Tab") return;
       if (externalModalOpen()) return;
-      sync2();
+      sync();
       const selector = "button,input,select,textarea,a[href],[tabindex],[contenteditable],summary,audio[controls],video[controls]";
       const controls2 = interactive.flatMap((root) => [root, ...root.querySelectorAll(selector)]).filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && !element.closest("[inert]") && element.getClientRects().length > 0 && doc.defaultView.getComputedStyle(element).visibility === "visible");
       event.preventDefault();
@@ -92314,7 +93854,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       const nextIndex = current2 < 0 ? event.shiftKey ? controls2.length - 1 : 0 : (current2 + (event.shiftKey ? -1 : 1) + controls2.length) % controls2.length;
       (controls2[nextIndex] ?? card).focus({ preventScroll: true });
     };
-    sync2();
+    sync();
     const onMutate = (records) => {
       if (disposed || !hasRelevantModalMutation(records, doc)) return;
       scheduleSync();
@@ -92376,7 +93916,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     }
     let raf = 0;
     const stepKey3 = `${tourKey}:${index}`;
-    const sync2 = () => {
+    const sync = () => {
       const box = cardRef.current;
       if (box && box.offsetWidth > 0 && box.offsetHeight > 0) {
         setCardSize((prev2) => prev2.width === box.offsetWidth && prev2.height === box.offsetHeight ? prev2 : { width: box.offsetWidth, height: box.offsetHeight });
@@ -92394,16 +93934,16 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     };
     const schedule = () => {
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
-      if (typeof requestAnimationFrame === "function") raf = requestAnimationFrame(sync2);
-      else sync2();
+      if (typeof requestAnimationFrame === "function") raf = requestAnimationFrame(sync);
+      else sync();
     };
     const onMutate = (records) => {
       const layer = layerRef.current;
       if (layer && Array.isArray(records) && records.every((record) => layer.contains?.(record.target))) return;
       schedule();
     };
-    sync2();
-    const settleTimer = setTimeout(sync2, 580);
+    sync();
+    const settleTimer = setTimeout(sync, 580);
     window.addEventListener?.("resize", schedule);
     dialogEl.addEventListener?.("scroll", schedule, true);
     dialogEl.addEventListener?.("animationend", schedule, true);
@@ -96569,86 +98109,33 @@ function AppIcon({ app, size = 36 }) {
   return (0, import_react92.createElement)("span", { className: "bt-app-icon", style: { width: size, height: size } }, (0, import_react92.createElement)(ConnectorMark, { connector: app }));
 }
 function tileStatus(app) {
-  if (app.state === "ready") return app.account ?? null;
   if (app.state === "connecting") {
     if (app.pending) return t("Waiting for sign-in…");
     return cliSetupText(app.cli?.setup) ?? t("Connecting…");
   }
   if ((app.state === "off" || app.state === "needs-sign-in") && app.auth?.allowlist && !app.auth.client?.id) return t("Remote MCP unavailable");
-  if (app.state === "needs-sign-in") return t("Sign in again");
   if (app.state === "needs-client") return t("This service needs an app client ID");
-  if (app.state === "error") return t("Could not connect: {error}", { error: hostText(app.error ?? "") });
-  return null;
+  if (app.state === "error" || app.state === "off" && app.error) return hostText(app.error || "Could not connect");
+  if (app.state === "ready" && app.account) return app.account;
+  return app.about ? t(app.about) : null;
 }
-function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false }) {
-  const [busy, setBusy] = (0, import_react92.useState)(false);
-  const [error, setError] = (0, import_react92.useState)(null);
+function AppTile({ app, connect, busy = false, onOpen, readOnly = false }) {
   const fresh = useJustConnected(app.state);
-  const liveRef = (0, import_react92.useRef)(true);
-  (0, import_react92.useEffect)(() => {
-    liveRef.current = true;
-    return () => {
-      liveRef.current = false;
-    };
-  }, []);
-  useAutoOpenCliSignIn(app, app.auth?.kind === "cli" && showsSignIn);
-  const run2 = (task, after, failed) => {
-    setBusy(true);
-    setError(null);
-    return Promise.resolve(task).then((value) => after?.(value), (failure) => {
-      failed?.(failure);
-      setError(failure?.message ?? String(failure));
-    }).finally(() => setBusy(false));
-  };
-  const connect = () => {
-    if (readOnly) return void 0;
-    const auth = app.auth ?? {};
-    if (app.id === "mail" || auth.kind === "key" || auth.kind === "oauth" && auth.allowlist && !auth.client?.id || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
-    if (auth.kind === "cli") {
-      if (app.state === "off" || app.mode === "api" || app.mode === "oauth") return onOpen();
-      onSignIn();
-      const win = reserveWindow();
-      return void run2(actions.connectorConnect(app.id, { mode: "cli" }), (view) => openSignIn(win, app.id, view, () => liveRef.current), (failure) => {
-        win.close();
-        onOpen(failure?.message ?? String(failure));
-      });
-    }
-    if (auth.kind === "oauth") {
-      onSignIn();
-      const win = reserveWindow();
-      return void run2(actions.connectorConnect(app.id, {}), (view) => openSignIn(win, app.id, view, () => liveRef.current), () => win.close());
-    }
-    return void run2(actions.connectorConnect(app.id, {}));
-  };
   const ready = app.state === "ready";
-  const off = app.state === "off";
-  const allowlistBlocked = (off || app.state === "needs-sign-in") && Boolean(app.auth?.allowlist && !app.auth.client?.id);
-  const installingCli = app.state === "connecting" && Boolean(app.cli?.setup) && !app.pending;
-  const status = error ? hostText(error) : tileStatus(app);
-  const canRetry = app.state === "error";
-  const canCliSignIn = app.state === "needs-sign-in" && app.auth?.kind === "cli";
-  const label = busy ? t("Connecting…") : ready ? t("Connected") : allowlistBlocked ? t("Open") : off ? t("Connect") : installingCli ? t("Cancel") : canRetry ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");
-  const actionDisabled = busy || readOnly && (off && !allowlistBlocked || canRetry || canCliSignIn || installingCli);
-  const press = () => {
-    if (actionDisabled) return void 0;
-    if (allowlistBlocked) return onOpen();
-    if (off || canCliSignIn) return connect();
-    if (installingCli) {
-      cancelSignInEpoch(app.id);
-      return void run2(actions.connectorCancel(app.id));
-    }
-    if (canRetry) {
-      if (app.auth?.kind === "cli") return connect();
-      return void run2(actions.connectorRetry(app.id), void 0, (failure) => onOpen(failure?.message ?? String(failure)));
-    }
-    return onOpen();
-  };
-  const signIn = showsSignIn ? app.pending?.kind : void 0;
-  const tile = (0, import_react92.useRef)(null);
-  useMorph(tile, signIn ?? "");
+  const blocked = (app.state === "off" || app.state === "needs-sign-in") && Boolean(app.auth?.allowlist && !app.auth.client?.id);
+  const working = busy || app.state === "connecting";
+  const label = { error: t("Try again"), "needs-sign-in": t("Sign in again"), "needs-client": t("Continue") }[app.state];
+  const status = tileStatus(app);
+  let end;
+  if (ready) end = (0, import_react92.createElement)("span", { className: "bt-app-done", role: "img", "aria-label": t("Connected") }, (0, import_react92.createElement)(CheckIcon));
+  else if (blocked) end = (0, import_react92.createElement)("button", { type: "button", className: "bt-app-btn", onClick: () => onOpen() }, t("Open"));
+  else if (working) {
+    end = app.pending || app.cli?.setup ? (0, import_react92.createElement)("button", { type: "button", className: "bt-app-btn", disabled: readOnly, onClick: () => connect(app) }, t("Continue")) : (0, import_react92.createElement)("span", { className: "bt-app-wait" }, (0, import_react92.createElement)("span", { className: "bt-spin bt-app-spin" }, (0, import_react92.createElement)(SpinnerIcon)));
+  } else if (label) end = (0, import_react92.createElement)("button", { type: "button", className: "bt-app-btn", disabled: readOnly, onClick: () => connect(app) }, label);
+  else end = (0, import_react92.createElement)("button", { type: "button", className: "bt-app-add", "aria-label": t("Connect {name}", { name: app.name }), title: t("Connect"), disabled: readOnly, onClick: () => connect(app) }, (0, import_react92.createElement)(PlusIcon));
   return (0, import_react92.createElement)(
     "div",
-    { ref: tile, className: "bt-app", "data-state": app.state, "data-fresh": fresh ? "" : void 0, "data-error": error ? "" : void 0, "data-signing": signIn ? "" : void 0 },
+    { className: "bt-app", "data-state": app.state, "data-fresh": fresh ? "" : void 0 },
     (0, import_react92.createElement)(
       "button",
       { type: "button", className: "bt-app-main", onClick: () => onOpen() },
@@ -96656,34 +98143,24 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
       (0, import_react92.createElement)(
         "span",
         { className: "bt-app-text" },
-        (0, import_react92.createElement)("span", { className: "bt-app-name" }, app.name, app.custom ? (0, import_react92.createElement)("span", { className: "bt-tag" }, t("Added")) : null),
-        status ? (0, import_react92.createElement)("span", { className: "bt-app-status" }, status) : null
+        (0, import_react92.createElement)("span", { className: "bt-app-name" }, app.name),
+        status ? (0, import_react92.createElement)("span", { className: "bt-app-status", title: app.error ? status : void 0 }, status) : null
       )
     ),
-    signIn ? null : (0, import_react92.createElement)(
-      "button",
-      { type: "button", className: ready ? "bt-app-btn bt-app-btn-done" : "bt-app-btn", disabled: actionDisabled, onClick: press },
-      ready ? (0, import_react92.createElement)(CheckIcon) : null,
-      label
-    ),
-    signIn ? (0, import_react92.createElement)(SignInPanel, { connector: app, actions, run: run2 }) : null
+    end
   );
 }
-function Grid({ apps, actions, open, place = null, signInPlaces, readOnly = false }) {
-  const homePlace = (app) => FEATURED.includes(app.id) ? "featured" : app.category;
+function Grid({ apps, open, connect, busyId, readOnly = false }) {
   return (0, import_react92.createElement)("div", { className: "bt-app-grid" }, apps.map((app) => (0, import_react92.createElement)(AppTile, {
     key: app.id,
     app,
-    actions,
+    connect,
     readOnly,
-    onOpen: (initialError = null) => open(app.id, initialError),
-    showsSignIn: place === null || place === (signInPlaces.current[app.id] ?? homePlace(app)),
-    onSignIn: () => {
-      signInPlaces.current[app.id] = place;
-    }
+    busy: busyId === app.id,
+    onOpen: () => open(app.id)
   })));
 }
-function Section({ title, apps, actions, open, onAll, place, signInPlaces, readOnly = false, tour = null }) {
+function Section({ title, apps, onAll, tour = null, ...grid }) {
   if (apps.length === 0) return null;
   return (0, import_react92.createElement)(
     "section",
@@ -96694,7 +98171,7 @@ function Section({ title, apps, actions, open, onAll, place, signInPlaces, readO
       (0, import_react92.createElement)("h3", null, title),
       onAll && apps.length > PREVIEW ? (0, import_react92.createElement)("button", { type: "button", className: "bt-app-all", onClick: onAll }, t("See all")) : null
     ),
-    (0, import_react92.createElement)(Grid, { apps: onAll ? apps.slice(0, PREVIEW) : apps, actions, open, place, signInPlaces, readOnly })
+    (0, import_react92.createElement)(Grid, { apps: onAll ? apps.slice(0, PREVIEW) : apps, ...grid })
   );
 }
 function Subview({ title, onBack, rootRef, bare: bare3 = false, children }) {
@@ -96785,26 +98262,14 @@ function ConnectorBotsSection({ connector, bots, actions, run: run2, readOnly = 
     )
   );
 }
-function ConnectedSummary({ apps, count, onClick }) {
-  if (count === 0) return null;
-  return (0, import_react92.createElement)(
-    "button",
-    { type: "button", className: "bt-app-summary", onClick },
-    (0, import_react92.createElement)("span", { className: "bt-app-stack" }, apps.slice(0, 3).map((app) => (0, import_react92.createElement)(AppIcon, { key: app.id, app, size: 22 }))),
-    t("{count} connected", { count }),
-    (0, import_react92.createElement)(ChevronRightIcon)
-  );
-}
 function viewFromRoute(route, extra = null) {
   if (!route) return null;
-  if (route === "connected") return "connected";
   if (route === "custom") return { kind: "custom", name: extra?.name ?? "", url: extra?.url ?? "" };
-  if (route.startsWith("app:")) return { app: route.slice(4), ...extra?.initialError ? { initialError: extra.initialError } : {} };
+  if (route.startsWith("app:")) return { app: route.slice(4) };
   return null;
 }
 function routeFromView(next) {
   if (next === null || next === void 0) return null;
-  if (next === "connected") return "connected";
   if (next === "custom" || next?.kind === "custom") return "custom";
   if (next?.app) return `app:${next.app}`;
   return null;
@@ -96817,7 +98282,6 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
   const [localView, setLocalView] = (0, import_react92.useState)(null);
   const [routeExtra, setRouteExtra] = (0, import_react92.useState)(() => routed ? peekRouteState(routeStateRef, route) : null);
   const [error, setError] = (0, import_react92.useState)(null);
-  const signInPlaces = (0, import_react92.useRef)({});
   const rootRef = (0, import_react92.useRef)(null);
   const savedScroll = (0, import_react92.useRef)(null);
   const scrollIntent = (0, import_react92.useRef)(null);
@@ -96850,11 +98314,10 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
     if (useSettingsRoute && targetRoute) {
       if (routeStateRef?.current) {
         if (!routed) routeStateRef.current.scrollTop = scrollBox()?.scrollTop ?? null;
-        if (typeof next === "object" && next !== null && (next.initialError || next.name || next.url)) {
+        if (typeof next === "object" && next !== null && (next.name || next.url)) {
           routeStateRef.current.nav = {
             route: targetRoute,
             at: Date.now(),
-            ...next.initialError ? { initialError: next.initialError } : {},
             ...next.name ? { name: next.name } : {},
             ...next.url ? { url: next.url } : {}
           };
@@ -96880,19 +98343,9 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
   const data = roster?.connectors ?? { connectors: [], mail: { accounts: [], google: false } };
   const mail = data.mail ?? { accounts: [] };
   const accounts = mail.accounts ?? [];
-  const mailbox = {
-    id: "mail",
-    name: t("Mailbox"),
-    category: "work",
-    about: t("QQ, 163, 126, Gmail, iCloud, and other IMAP mail"),
-    state: accounts.length > 0 ? "ready" : (mail.pending?.length ?? 0) > 0 ? "connecting" : "off",
-    account: accounts.length === 1 ? accounts[0].address : accounts.length > 1 ? t("{count} accounts", { count: accounts.length }) : null
-  };
-  const apps = [mailbox, ...(data.connectors ?? []).filter((c) => c.id !== "mail")];
-  const connected = apps.filter((app) => app.state !== "off" || app.pending);
-  const marks2 = [...accounts.map((account) => ({ id: `mail-${account.provider}`, name: account.address })), ...connected.filter((app) => app.id !== "mail")];
-  const count = accounts.length + connected.filter((app) => app.id !== "mail").length;
-  const open = (id, initialError = null) => enterView({ app: id, ...typeof initialError === "string" && initialError !== "" ? { initialError } : {} });
+  const apps = [mailboxOf(mail), ...(data.connectors ?? []).filter((c) => c.id !== "mail")];
+  const connected = apps.filter((app) => app.state !== "off" && !(app.state === "connecting" && app.pending));
+  const open = (id) => enterView({ app: id });
   const back = () => {
     if (routed && useSettingsRoute) {
       actions.openSettings("connectors");
@@ -96902,12 +98355,29 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
     savedScroll.current = null;
     setLocalView(null);
   };
+  const { start: connect, dialog, busyId } = useConnect({
+    apps,
+    mail,
+    actions,
+    readOnly,
+    rows: true,
+    onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url })
+  });
+  (0, import_react92.useEffect)(() => {
+    const next = routed || only !== null ? null : routeStateRef?.current?.connect;
+    const id = next && Date.now() - next.at < 1e4 ? next.id : null;
+    const app = id ? apps.find((entry) => entry.id === id) : void 0;
+    if (!app) return;
+    routeStateRef.current.connect = null;
+    connect(app);
+  });
   const banner = error ? (0, import_react92.createElement)("div", { className: "bt-connector-error bt-connector-banner", role: "alert" }, hostText(error)) : null;
   const mailCard = () => (0, import_react92.createElement)(
     "div",
     { className: "bt-set-card bt-connectors-card" },
     accounts.map((account) => (0, import_react92.createElement)(MailAccount, { key: account.id, account, actions, run: run2, readOnly })),
     (mail.pending ?? []).map((p) => (0, import_react92.createElement)(MailPending, { key: p.address ?? "google", pending: p })),
+    mail.error ? (0, import_react92.createElement)(MailFailure, { error: mail.error, actions }) : null,
     (0, import_react92.createElement)(MailCatalogRow, { mail, actions, readOnly }),
     (0, import_react92.createElement)(MailRules, { mail, bots: roster?.bots, actions, run: run2, readOnly })
   );
@@ -96918,7 +98388,7 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
       "div",
       { className: "bt-set-card bt-connectors-card" },
       (0, import_react92.createElement)(ConnectorRow, { connector: app, actions, readOnly, onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url }) })
-    ));
+    ), dialog);
   }
   if (view?.app === "mail") return (0, import_react92.createElement)(Subview, { title: t("Mailbox"), onBack: back, rootRef, bare: routed }, banner, mailCard());
   const shown = view?.app ? apps.find((app) => app.id === view.app) : null;
@@ -96932,27 +98402,11 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
         actions,
         readOnly,
         detail: true,
-        initialError: view.initialError ?? null,
+        onConnect: () => connect(shown),
         onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url })
       }),
-      (0, import_react92.createElement)(ConnectorBotsSection, { connector: shown, bots: roster?.bots, actions, run: run2, readOnly })
-    );
-  }
-  if (view === "connected") {
-    const rows2 = connected.filter((app) => app.id !== "mail");
-    return (0, import_react92.createElement)(
-      Subview,
-      { title: t("Connected"), onBack: back, rootRef, bare: routed },
-      banner,
-      (0, import_react92.createElement)(
-        "div",
-        { className: "bt-set-card bt-connectors-card" },
-        count === 0 ? (0, import_react92.createElement)("div", { className: "bt-set-row" }, (0, import_react92.createElement)("span", { className: "bt-set-hint" }, t("No connectors connected"))) : null,
-        rows2.map((app) => (0, import_react92.createElement)(ConnectorRow, { key: app.id, connector: app, actions, readOnly })),
-        accounts.map((account) => (0, import_react92.createElement)(MailAccount, { key: account.id, account, actions, run: run2, readOnly })),
-        (mail.pending ?? []).map((p) => (0, import_react92.createElement)(MailPending, { key: p.address ?? "google", pending: p })),
-        (0, import_react92.createElement)(MailRules, { mail, bots: roster?.bots, actions, run: run2, readOnly })
-      )
+      (0, import_react92.createElement)(ConnectorBotsSection, { connector: shown, bots: roster?.bots, actions, run: run2, readOnly }),
+      dialog
     );
   }
   if (view === "custom" || view?.kind === "custom") {
@@ -96960,32 +98414,43 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
       Subview,
       { title: t("Other MCP server"), onBack: back, rootRef, bare: routed },
       banner,
-      (0, import_react92.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react92.createElement)(AddMenu, {
+      (0, import_react92.createElement)("div", { className: "bt-set-card bt-connectors-card bt-app-custom" }, (0, import_react92.createElement)(AddMenu, {
         key: `${view?.name ?? ""}:${view?.url ?? ""}`,
         actions,
         run: run2,
         initialKind: "url",
         initialName: view?.name ?? "",
         initialUrl: view?.url ?? "",
+        titled: false,
         onCancel: back,
+        // The new server is on the page behind this form; one that signs in goes straight on to it.
+        onAdded: (view2) => {
+          const added = view2?.connectors?.find((app) => app.id === view2.created);
+          if (added?.auth?.kind !== "oauth") return;
+          if (routed && routeStateRef?.current) routeStateRef.current.connect = { id: added.id, at: Date.now() };
+          else connect(added);
+        },
         readOnly
       }))
     );
   }
   const inCategory = (id) => apps.filter((app) => app.category === id);
+  const grid = { open, connect, busyId, readOnly };
   let body;
   if (category !== "") {
-    body = (0, import_react92.createElement)(Grid, { apps: inCategory(category), actions, open, signInPlaces, readOnly });
+    body = (0, import_react92.createElement)(Grid, { apps: inCategory(category), ...grid });
   } else {
-    const featured = FEATURED.map((id) => apps.find((app) => app.id === id)).filter(Boolean);
-    const rest = (id) => inCategory(id).filter((app) => !featured.includes(app));
+    const fresh = apps.filter((app) => !connected.includes(app));
+    const works = (app) => app.state === "ready" || app.state === "connecting";
+    const featured = FEATURED.map((id) => fresh.find((app) => app.id === id)).filter(Boolean);
+    const rest = (id) => fresh.filter((app) => app.category === id && !featured.includes(app));
     body = [
-      (0, import_react92.createElement)(Section, { key: "featured", place: "featured", signInPlaces, readOnly, title: t("Recommended"), apps: featured, actions, open, tour: "conn-grid" }),
-      ...CATEGORIES.map(([id, label]) => (0, import_react92.createElement)(Section, { key: id, place: id, signInPlaces, readOnly, title: t(label), apps: rest(id), actions, open, onAll: () => selectCategory(id) })),
-      // An added server has no catalog category. Without its own section a new OAuth
-      // entry, which stays off until its sign-in finishes, would be on neither the
-      // default page nor Connected, leaving Connect and Remove out of reach.
-      (0, import_react92.createElement)(Section, { key: "custom", place: "custom", signInPlaces, readOnly, title: t("Other MCP server"), apps: inCategory("custom"), actions, open, onAll: () => selectCategory("custom") })
+      (0, import_react92.createElement)(Section, { key: "attention", title: t("Needs your attention"), apps: connected.filter((app) => !works(app)), ...grid }),
+      (0, import_react92.createElement)(Section, { key: "connected", title: t("Connected"), apps: connected.filter(works), ...grid }),
+      // An added server that has not signed in yet has no catalog category to be found under.
+      (0, import_react92.createElement)(Section, { key: "custom", title: t("Other MCP server"), apps: rest("custom"), ...grid }),
+      (0, import_react92.createElement)(Section, { key: "featured", title: t("Recommended"), apps: featured, tour: "conn-grid", ...grid }),
+      ...CATEGORIES.map(([id, label]) => (0, import_react92.createElement)(Section, { key: id, title: t(label), apps: rest(id), onAll: () => selectCategory(id), ...grid }))
     ];
   }
   return (0, import_react92.createElement)(
@@ -97000,33 +98465,22 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
         { className: "bt-app-chips", role: "group", "aria-label": t("Category") },
         [["", "All"], ...CATEGORIES].map(([id, label]) => (0, import_react92.createElement)("button", { key: id || "all", type: "button", "aria-pressed": category === id, onClick: () => selectCategory(id) }, t(label)))
       ),
-      (0, import_react92.createElement)(
-        "div",
-        { className: "bt-app-bar-end" },
-        (0, import_react92.createElement)(ConnectedSummary, { apps: marks2, count, onClick: () => enterView("connected") }),
-        (0, import_react92.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "conn-custom", disabled: readOnly, onClick: () => {
-          if (!readOnly) enterView("custom");
-        } }, (0, import_react92.createElement)(PlusIcon), t("Custom"))
-      )
+      (0, import_react92.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "conn-custom", disabled: readOnly, onClick: () => {
+        if (!readOnly) enterView("custom");
+      } }, (0, import_react92.createElement)(PlusIcon), t("Custom"))
     ),
-    body
+    body,
+    dialog
   );
 }
 var CONNECTORS_PAGE_CSS = `
 .bt-apps{display:flex;flex-direction:column;gap:14px;container-type:inline-size}
 .bt-app-bar{display:flex;align-items:center;gap:8px 16px}
-.bt-app-bar-end{flex:none;display:flex;align-items:center;gap:8px;margin-left:auto}
-.bt-app-summary{flex:none;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px 0 6px;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease}
-.bt-app-summary:hover{background:var(--bt-hover)}
-.bt-app-summary svg{width:12px;height:12px}
-.bt-app-stack{display:inline-flex}
-.bt-app-stack .bt-app-icon{border-radius:6px;box-shadow:0 0 0 1.5px var(--bt-main)}
-.bt-app-stack .bt-app-icon+.bt-app-icon{margin-left:-6px}
-.bt-app-stack .bt-app-icon svg,.bt-app-stack .bt-connector-mono{width:13px;height:13px;font-size:9px}
-.bt-app-chips{display:flex;flex-wrap:wrap;gap:6px}
-.bt-app-chips button{height:28px;padding:0 12px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.bt-app-chips button:hover{background:var(--bt-active)}
-.bt-app-chips button[aria-pressed=true]{background:var(--bt-ink);color:var(--bt-main)}
+.bt-app-bar>.bt-with-icon{flex:none;margin-left:auto}
+.bt-app-chips{display:flex;flex-wrap:wrap;gap:2px;margin-left:-10px}
+.bt-app-chips button{height:28px;padding:0 10px;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-app-chips button:hover{color:var(--bt-ink)}
+.bt-app-chips button[aria-pressed=true]{background:var(--bt-active);color:var(--bt-ink)}
 .bt-app-section{display:flex;flex-direction:column;gap:4px;margin-top:6px}
 .bt-app-section-head{display:flex;align-items:center;justify-content:space-between;min-height:28px}
 .bt-app-section-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
@@ -97042,34 +98496,33 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app-text{min-width:0;display:flex;flex-direction:column;gap:1px}
 .bt-app-name{display:inline-flex;align-items:center;gap:6px;font-size:14px;line-height:20px;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-app-status{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-app[data-state=error] .bt-app-status,.bt-app[data-error] .bt-app-status{color:var(--bt-danger)}
-.bt-app-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:72px;height:28px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-app[data-state=error] .bt-app-status{color:var(--bt-danger)}
+.bt-app-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 12px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-app-btn:hover:not(:disabled){background:var(--bt-active)}
 .bt-app-btn:disabled{opacity:.5;cursor:default}
-.bt-app-btn svg{width:13px;height:13px}
-.bt-app-btn-done{background:none;color:var(--bt-ink-2);box-shadow:inset 0 0 0 1px var(--bt-line)}
-.bt-app-icon svg{transition:filter .6s ease,opacity .6s ease}
-.bt-app:not([data-state=ready]) .bt-app-icon svg{filter:grayscale(1);opacity:.5}
-.bt-app[data-fresh] .bt-app-icon{animation:bt-app-pop .5s cubic-bezier(.3,1.5,.5,1)}
+.bt-app-add{flex:none;width:28px;height:28px;padding:0;border:0;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-hover);color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-app-add:hover:not(:disabled){background:var(--bt-active);color:var(--bt-ink)}
+.bt-app-add:disabled{opacity:.5;cursor:default}
+.bt-app-add svg{width:14px;height:14px}
+.bt-app-done,.bt-app-wait{flex:none;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3)}
+.bt-app-done{color:var(--bt-green)}
+.bt-app-done svg,.bt-app-wait svg{width:16px;height:16px}
+.bt-app-spin{display:inline-flex;animation:bt-mem-spin .9s linear infinite}
+.bt-app[data-fresh] .bt-app-icon{animation:bt-app-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-app[data-fresh]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 44%,color-mix(in srgb,var(--bt-ink) 2%,transparent) 50%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 56%,transparent 72%);background-size:300% 100%;border-radius:inherit;animation:bt-app-shine .9s cubic-bezier(.25,.8,.3,1) both}
-.bt-app[data-fresh] .bt-app-btn-done{animation:bt-app-done .4s ease-out}
-@keyframes bt-app-pop{0%{transform:scale(.86)}55%{transform:scale(1.07)}100%{transform:scale(1)}}
+.bt-app[data-fresh] .bt-app-done{animation:bt-app-done .4s ease-out}
+@keyframes bt-app-pop{from{transform:scale(.86)}}
 @keyframes bt-app-shine{0%{background-position:100% 0}100%{background-position:0 0}}
 @keyframes bt-app-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
-.bt-app[data-signing]{flex-wrap:wrap;padding-bottom:12px}
-.bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:39px}
-.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0;padding-left:0}
-.bt-app[data-signing] .bt-connector-form-row{justify-content:flex-end}
-.bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
+.bt-app-custom .bt-connector-form{padding-left:0;gap:12px}
 .bt-app-sub{display:flex;flex-direction:column;gap:16px;container-type:inline-size}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
 .bt-conn-detail{display:flex;flex-direction:column;gap:16px}
 .bt-conn-hero{display:flex;align-items:center;gap:14px;padding:4px 2px}
 .bt-conn-hero-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:44px;height:44px;border-radius:12px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-card-shadow);display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink)}
-.bt-conn-hero-icon svg{width:24px;height:24px;transition:filter .3s ease,opacity .3s ease}
-.bt-conn-hero:not([data-state=ready]) .bt-conn-hero-icon svg{filter:grayscale(1);opacity:.6}
+.bt-conn-hero-icon svg{width:24px;height:24px}
 .bt-conn-hero-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-conn-hero-head{display:flex;align-items:center;gap:6px;min-width:0}
 .bt-conn-hero-name{font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -97097,7 +98550,7 @@ var CONNECTORS_PAGE_CSS = `
 .bt-conn-bot-name{font-size:13px;line-height:18px;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-connector-mark{--bt-mark-ink:var(--bt-ink)}
 [data-bt-effects=off] .bt-app,[data-bt-effects=off] .bt-app *,[data-bt-effects=off] .bt-app::after,[data-bt-effects=off] .bt-conn-dot{animation:none!important;transition:none!important}
-@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-btn-done,.bt-conn-dot{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-done,.bt-conn-dot{animation:none}}
 `;
 
 // src/client/create-bot.js
@@ -97378,7 +98831,7 @@ var import_react94 = require("react");
 var import_react_dom17 = require("react-dom");
 init_icons();
 init_i18n();
-var LABELS2 = {
+var LABELS3 = {
   "read-only": "Read only",
   "workspace-write": "Workspace",
   "danger-full-access": "Full access",
@@ -97392,7 +98845,7 @@ var DESCRIPTIONS = {
 };
 var DANGER = /* @__PURE__ */ new Set(["danger-full-access"]);
 var presetDanger = (value) => DANGER.has(value);
-var presetName = (value, catalog) => LABELS2[value] ? t(LABELS2[value]) : catalog?.options?.find((option) => option.value === value)?.name ?? value;
+var presetName = (value, catalog) => LABELS3[value] ? t(LABELS3[value]) : catalog?.options?.find((option) => option.value === value)?.name ?? value;
 var presetDescription = (option) => DESCRIPTIONS[option.value] ? t(DESCRIPTIONS[option.value]) : option.description;
 function PresetIcon({ value }) {
   const props = { width: 15, height: 15, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true };
@@ -102103,6 +103556,23 @@ var DeckMark = () => svg2(
 var DivinationMark = () => svg2(
   (0, import_react101.createElement)("path", { d: "M5.5 7h13M5.5 12h4.8M13.7 12h4.8M5.5 17h13", stroke: "#D97706", strokeWidth: 2, strokeLinecap: "round" })
 );
+var MnemonMark = () => svg2(
+  (0, import_react101.createElement)("path", { d: "M12 3.8 18.8 7.7v8.6L12 20.2l-6.8-3.9V7.7L12 3.8Z", stroke: "#7C3AED", strokeWidth: 1.55, strokeLinejoin: "round" }),
+  (0, import_react101.createElement)("path", { d: "M12 8.2v3.8l3.2 1.9M12 12l-3.2 1.9", stroke: "#0EA5E9", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round" }),
+  (0, import_react101.createElement)("circle", { cx: 12, cy: 12, r: 2, fill: "#10B981" })
+);
+var EverOsMark = () => svg2(
+  (0, import_react101.createElement)("circle", { cx: 9.2, cy: 12, r: 5.2, stroke: "#0D9488", strokeWidth: 1.65 }),
+  (0, import_react101.createElement)("circle", { cx: 14.8, cy: 12, r: 5.2, stroke: "#2563EB", strokeWidth: 1.65 }),
+  (0, import_react101.createElement)("circle", { cx: 12, cy: 12, r: 1.6, fill: "#10B981" })
+);
+var NowledgeMemMark = () => svg2(
+  (0, import_react101.createElement)("path", { d: "M6.8 15.8 11.4 7.6l5.8 4.4-4.2 5.4-6.2-1.6Z", stroke: "#4F46E5", strokeWidth: 1.5, strokeLinejoin: "round" }),
+  (0, import_react101.createElement)("circle", { cx: 11.4, cy: 7.4, r: 2.1, fill: "#F59E0B" }),
+  (0, import_react101.createElement)("circle", { cx: 6.8, cy: 15.8, r: 2, fill: "#0EA5E9" }),
+  (0, import_react101.createElement)("circle", { cx: 17.2, cy: 12, r: 2, fill: "#6366F1" }),
+  (0, import_react101.createElement)("circle", { cx: 13, cy: 17.4, r: 1.7, fill: "#10B981" })
+);
 var PLUGIN_MARKS = {
   "builtin:bot-browser": BotBrowserMark,
   "builtin:readonly": ReadonlyBrowserMark,
@@ -102112,6 +103582,9 @@ var PLUGIN_MARKS = {
   "dsh:dsh-enhance": EnhanceMark,
   "dsh:dsh-reflex": ReflexMark,
   "dsh:dsbot-channel": ChannelMark,
+  "dsh:dsh-mnemon": MnemonMark,
+  "dsh:everos-dsh-plugin": EverOsMark,
+  "dsh:nowledge-mem-deepseek-harness": NowledgeMemMark,
   "dsh:ds-bot-plugin-model-panel": ModelPanelMark,
   "dsh:ds-bot-plugin-rhp-charts": ChartsMark,
   "dsh:ds-bot-plugin-pomodoro-timer": PomodoroMark,
@@ -102126,6 +103599,7 @@ var PLUGIN_MARKS = {
   "mcp:grok-bot-bridge": ProtocolMark
 };
 var DOMAIN_HINT_RULES = [
+  [/(?:^|[-_:/\s])(memory|mnemon|everos|nowledge|nmem|knowledge)(?:$|[-_:/\s])/i, MnemonMark],
   [/(?:^|[-_:/\s])(git|commit|branch|diff)(?:$|[-_:/\s])/i, GitTreeMark],
   [/(?:^|[-_:/\s])(chart|charts|graph|plot|metrics|usage)(?:$|[-_:/\s])/i, ChartsMark],
   [/(?:^|[-_:/\s])(timer|pomodoro|focus|clock)(?:$|[-_:/\s])/i, PomodoroMark],
@@ -102431,15 +103905,35 @@ function PluginIcon({ plugin, size = 36 }) {
     "aria-hidden": true
   }, (0, import_react103.createElement)(PluginMark, { plugin }));
 }
-function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
+function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, managerAvailable = false, busyId = null, readOnly = false, onActivateSlot = null, onInstall = null, onCopy = null, onConsent = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
   const fresh = useJustSwitched(isOff ? "off" : plugin?.id ?? "");
   if (!plugin) return null;
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const meta = browserMetaFor(plugin);
   const modeTrait = meta.traits[0] ? t(meta.traits[0]) : "";
-  const statusTone = slotStatus === "error" || slotStatus === "unavailable" || plugin.error ? "error" : slotStatus === "restart-required" || plugin.status === "restart-required" ? "warn" : isOff ? "off" : "ready";
-  const statusLabel = statusTone === "error" ? t("Unavailable") : statusTone === "warn" ? t("Restart required") : statusTone === "off" ? t("Off") : t("In use");
+  const unsupportedBlocked = isUnsupportedPlatform(plugin) && !plugin.enabled && !plugin.active;
+  const showConsent = Boolean(plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" && !unsupportedBlocked && !isReservedCuaPlugin(plugin));
+  const needsInstall = Boolean(!plugin.installed && (plugin.kind === "dsh" || plugin.kind === "mcp") && !plugin.killed && plugin.status !== "unverifiable" && !unsupportedBlocked && !isReservedCuaPlugin(plugin));
+  const statusTone = showConsent ? "warn" : slotStatus === "error" || slotStatus === "unavailable" || plugin.error ? "error" : slotStatus === "restart-required" || plugin.status === "restart-required" ? "warn" : isOff ? "off" : "ready";
+  const statusLabel = showConsent ? t("Approval needed") : statusTone === "error" ? t("Unavailable") : statusTone === "warn" ? t("Restart required") : statusTone === "off" ? t("Off") : t("In use");
+  const stageEnd = showConsent || needsInstall ? (0, import_react103.createElement)(PluginAction, {
+    plugin,
+    singleBrowser: false,
+    managerAvailable,
+    busyId,
+    readOnly,
+    onActivateSlot,
+    onInstall,
+    onToggle,
+    onCopy,
+    onConsent
+  }) : onToggle ? (0, import_react103.createElement)(Switch, {
+    on: Boolean(plugin.desired ?? !isOff),
+    label: name,
+    disabled: toggleDisabled,
+    onChange: (next) => onToggle(plugin.id, next)
+  }) : null;
   return (0, import_react103.createElement)(
     "div",
     {
@@ -102458,7 +103952,7 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
           title: desc || void 0,
           onClick: () => onOpen(plugin.id)
         },
-        (0, import_react103.createElement)(PluginIcon, { plugin, size: 36 }),
+        (0, import_react103.createElement)(PluginIcon, { plugin, size: 40 }),
         (0, import_react103.createElement)(
           "div",
           { className: "bt-plg-stage-copy" },
@@ -102473,19 +103967,14 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
               statusLabel
             )
           ),
-          modeTrait ? (0, import_react103.createElement)("span", { className: "bt-plg-stage-traits" }, modeTrait) : null
+          modeTrait || desc ? (0, import_react103.createElement)(
+            "span",
+            { className: "bt-plg-stage-traits" },
+            [modeTrait, desc].filter(Boolean).join(" · ")
+          ) : null
         )
       ),
-      onToggle ? (0, import_react103.createElement)(
-        "div",
-        { className: "bt-plg-stage-end" },
-        (0, import_react103.createElement)(Switch, {
-          on: Boolean(plugin.desired ?? !isOff),
-          label: name,
-          disabled: toggleDisabled,
-          onChange: (next) => onToggle(plugin.id, next)
-        })
-      ) : null
+      stageEnd ? (0, import_react103.createElement)("div", { className: "bt-plg-stage-end" }, stageEnd) : null
     ),
     slotError ? (0, import_react103.createElement)(
       "div",
@@ -102617,7 +104106,7 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
     onChange: (next) => onToggle(plugin.id, next)
   });
 }
-function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, compact: compact2 = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
@@ -102630,9 +104119,47 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hin
   const unsupportedSuppressesConsentError = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable";
   const tileSourceKey = sourceKeyOf(plugin);
   const sourceBadge = showSourceMeta && !plugin.installed && !plugin.slot && tileSourceKey && tileSourceKey !== "official" && tileSourceKey !== "bundled-community" ? plugin.sourceName || plugin.sourceId : "";
-  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge || hint || "";
+  const alertSubtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : "";
+  const subtitle = alertSubtitle || sourceBadge || (compact2 ? hint || desc : "");
+  const cardDesc = !compact2 && desc ? desc : "";
   const tone = plugin.status === "error" || plugin.status === "unavailable" && (plugin.installed || plugin.desired || plugin.error) || plugin.killed || plugin.status === "unverifiable" || unsupportedPlatform || plugin.error && !showConsentNeeded ? "error" : plugin.status === "restart-required" || showConsentNeeded ? "warn" : void 0;
   const blockedTag = plugin.killed || showConsentNeeded || plugin.status === "unverifiable" || unsupportedPlatform;
+  const mainButton = (0, import_react103.createElement)(
+    "button",
+    {
+      type: "button",
+      className: "bt-plg-main",
+      title: desc || void 0,
+      onClick: () => onOpen(plugin.id)
+    },
+    (0, import_react103.createElement)(PluginIcon, { plugin, size: 36 }),
+    (0, import_react103.createElement)(
+      "span",
+      { className: "bt-plg-text" },
+      (0, import_react103.createElement)(
+        "span",
+        { className: "bt-plg-name" },
+        (0, import_react103.createElement)("span", { className: "bt-plg-label" }, name),
+        externalBrowser && !blockedTag ? (0, import_react103.createElement)("span", { className: "bt-tag" }, t("External window")) : null,
+        plugin.custom && !blockedTag ? (0, import_react103.createElement)("span", { className: "bt-tag" }, t("Added")) : null,
+        plugin.killed ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Stopped")) : null,
+        showConsentNeeded ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "warn" }, t("Approval needed")) : null,
+        plugin.status === "unverifiable" ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Unverifiable")) : null,
+        !plugin.killed && !showConsentNeeded && plugin.status !== "unverifiable" && unsupportedPlatform ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Not supported")) : null
+      ),
+      subtitle ? (0, import_react103.createElement)("span", { className: "bt-plg-sub" }, subtitle) : null
+    )
+  );
+  const action = (0, import_react103.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent });
+  if (compact2) {
+    return (0, import_react103.createElement)("div", {
+      className: "bt-plg-tile",
+      "data-active": isActive ? "" : void 0,
+      "data-fresh": fresh ? "" : void 0,
+      "data-error": tone === "error" ? "" : void 0,
+      "data-warn": tone === "warn" ? "" : void 0
+    }, mainButton, action);
+  }
   return (0, import_react103.createElement)(
     "div",
     {
@@ -102642,33 +104169,8 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hin
       "data-error": tone === "error" ? "" : void 0,
       "data-warn": tone === "warn" ? "" : void 0
     },
-    (0, import_react103.createElement)(
-      "button",
-      {
-        type: "button",
-        className: "bt-plg-main",
-        title: desc || void 0,
-        onClick: () => onOpen(plugin.id)
-      },
-      (0, import_react103.createElement)(PluginIcon, { plugin }),
-      (0, import_react103.createElement)(
-        "span",
-        { className: "bt-plg-text" },
-        (0, import_react103.createElement)(
-          "span",
-          { className: "bt-plg-name" },
-          (0, import_react103.createElement)("span", { className: "bt-plg-label" }, name),
-          externalBrowser && !blockedTag ? (0, import_react103.createElement)("span", { className: "bt-tag" }, t("External window")) : null,
-          plugin.custom && !blockedTag ? (0, import_react103.createElement)("span", { className: "bt-tag" }, t("Added")) : null,
-          plugin.killed ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Stopped")) : null,
-          showConsentNeeded ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "warn" }, t("Approval needed")) : null,
-          plugin.status === "unverifiable" ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Unverifiable")) : null,
-          !plugin.killed && !showConsentNeeded && plugin.status !== "unverifiable" && unsupportedPlatform ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Not supported")) : null
-        ),
-        subtitle ? (0, import_react103.createElement)("span", { className: "bt-plg-sub" }, subtitle) : null
-      )
-    ),
-    (0, import_react103.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
+    (0, import_react103.createElement)("div", { className: "bt-plg-tile-head" }, mainButton, action),
+    cardDesc ? (0, import_react103.createElement)("p", { className: "bt-plg-desc" }, cardDesc) : null
   );
 }
 function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
@@ -103527,6 +105029,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             installedBrowser.map((plugin) => (0, import_react103.createElement)(PluginTile, {
               key: plugin.id,
               plugin,
+              compact: true,
               singleBrowser: singleBrowserMode,
               managerAvailable: view?.managerAvailable === true,
               busyId,
@@ -103550,6 +105053,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             installedOther.map((plugin) => (0, import_react103.createElement)(PluginTile, {
               key: plugin.id,
               plugin,
+              compact: true,
               managerAvailable: view?.managerAvailable === true,
               busyId,
               readOnly,
@@ -103569,10 +105073,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     const plugin = plugins.find((entry) => entry.id === only);
     return (0, import_react103.createElement)(
       "div",
-      { className: "bt-plugins-page" },
+      { className: "bt-plugins-page bt-plg-only" },
       banners,
       plugin ? (0, import_react103.createElement)("div", { className: "bt-plg-grid" }, (0, import_react103.createElement)(PluginTile, {
         plugin,
+        compact: true,
         singleBrowser: singleBrowserMode,
         hint: plugin.slot === "browser" ? t("Browser plugin") : t("Plugin"),
         managerAvailable: view?.managerAvailable === true,
@@ -103690,31 +105195,43 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           slotStatus: stageSlotStatus,
           slotError: browserSlotError,
           isOff: stageIsOff,
-          onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
+          onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && !(isUnsupportedPlatform(stagePlugin) && !stagePlugin.enabled && !stagePlugin.active) && !isReservedCuaPlugin(stagePlugin) && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
+          managerAvailable: view?.managerAvailable === true,
+          busyId,
+          readOnly,
+          onActivateSlot: handleActivateSlot,
+          onInstall: handleInstall,
+          onCopy: handleCopy,
+          onConsent: handleConsent,
           toggleDisabled: readOnly || busyId !== null,
           onRetry: handleRetry,
           onUseBotBrowser: handleUseBotBrowser,
           retryDisabled: readOnly || busyId !== null,
           onOpen: (id) => setSubview({ plugin: id })
         }) : null,
-        browserList.length > 1 || normalizedQuery || sourceFilter !== "all" ? (0, import_react103.createElement)(
-          "div",
-          { className: "bt-plg-grid" },
-          browserList.map((plugin) => (0, import_react103.createElement)(PluginTile, {
-            key: plugin.id,
-            plugin,
-            singleBrowser: singleBrowserMode,
-            managerAvailable: view?.managerAvailable === true,
-            busyId,
-            readOnly,
-            onOpen: (id) => setSubview({ plugin: id }),
-            onActivateSlot: handleActivateSlot,
-            onInstall: handleInstall,
-            onToggle: handleToggle,
-            onCopy: handleCopy,
-            onConsent: handleConsent
-          }))
-        ) : null
+        (() => {
+          const stageDisplayed = Boolean(stagePlugin && !normalizedQuery && sourceFilter === "all");
+          const browserCards = stageDisplayed ? browserList.filter((p) => p.id !== stagePlugin.id) : browserList;
+          if (browserCards.length === 0) return null;
+          return (0, import_react103.createElement)(
+            "div",
+            { className: "bt-plg-grid" },
+            browserCards.map((plugin) => (0, import_react103.createElement)(PluginTile, {
+              key: plugin.id,
+              plugin,
+              singleBrowser: singleBrowserMode,
+              managerAvailable: view?.managerAvailable === true,
+              busyId,
+              readOnly,
+              onOpen: (id) => setSubview({ plugin: id }),
+              onActivateSlot: handleActivateSlot,
+              onInstall: handleInstall,
+              onToggle: handleToggle,
+              onCopy: handleCopy,
+              onConsent: handleConsent
+            }))
+          );
+        })()
       ) : null,
       generalInstalled.length > 0 ? (0, import_react103.createElement)(
         "section",
@@ -103730,6 +105247,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           generalInstalled.map((plugin) => (0, import_react103.createElement)(PluginTile, {
             key: plugin.id,
             plugin,
+            compact: true,
             managerAvailable: view?.managerAvailable === true,
             busyId,
             readOnly,
@@ -107031,13 +108549,22 @@ function DragList({
     if (!node) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    drag.current = { id: row.id, node, startY: event.clientY, startTop: node.offsetTop, dy: 0 };
+    const caught = stopGlide(node, "drag").offset + stopGlide(node).offset;
+    drag.current = { id: row.id, node, startY: event.clientY, startTop: node.offsetTop + caught, dy: 0, at: event.timeStamp, from: 0, v: 0 };
     setDragging(row.id);
   };
   const move = (event) => {
     const state = drag.current;
     if (!state) return;
-    state.dy = event.clientY - state.startY;
+    const dy = event.clientY - state.startY;
+    const up = dy < state.dy;
+    const down = dy > state.dy;
+    state.dy = dy;
+    const elapsed = event.timeStamp - state.at;
+    if (elapsed >= 8) {
+      state.v = state.v * 0.4 + (state.dy - state.from) / elapsed * 600;
+      Object.assign(state, { at: event.timeStamp, from: state.dy });
+    }
     const container = listRef.current;
     const nodes = container ? [...container.querySelectorAll("[data-row]")] : [];
     const from = nodes.indexOf(state.node);
@@ -107046,13 +108573,13 @@ function DragList({
     nodes.forEach((node, index) => {
       if (node === state.node) return;
       const middle = node.offsetTop + node.offsetHeight / 2;
-      if (index < from && center < middle) to = Math.min(to, index);
-      if (index > from && center > middle) to = Math.max(to, index);
+      if (up && index < from && center < middle) to = Math.min(to, index);
+      if (down && index > from && center > middle) to = Math.max(to, index);
     });
     if (to !== from && from >= 0) onMove(rows2[from].index, rows2[to].index);
     else positionDragged();
   };
-  const end = () => {
+  const end = (event) => {
     const state = drag.current;
     if (!state) return;
     drag.current = null;
@@ -107060,7 +108587,8 @@ function DragList({
     const offset = state.startTop + state.dy - node.offsetTop;
     node.style.translate = "";
     if (Math.abs(offset) > 0.5 && !reducedMotion()) {
-      node.animate([{ translate: `0 ${offset}px` }, { translate: "0 0" }], { duration: SPRING_SHAPE.duration, easing: SPRING_SHAPE.easing });
+      const velocity = event.type === "pointerup" && event.timeStamp - state.at < 60 ? state.v : 0;
+      glideHome(node, offset, SPRING_SHAPE, (y) => ({ translate: `0 ${y}px` }), { velocity, track: "drag" });
     }
     setDragging(null);
   };
@@ -113093,6 +114621,7 @@ var import_react117 = require("react");
 init_icons();
 init_collapse();
 init_controls();
+init_diagnostics();
 init_i18n();
 init_enter_key();
 var PAGES = /* @__PURE__ */ new Set(["overview", "account", "general", "shortcuts", "appearance", "models", "local-agents", "bot-models", "deepseek-services", "bots", "groups", "schedules", "connectors", "plugins", "im", "phone", "api", "computer", "browser", "web-search", "capabilities", "secrets", "usage", "about", "privacy", "feedback"]);
@@ -113689,7 +115218,7 @@ function settingsRoute({ page, id = null, roster, actions, dsh }) {
   const bot = shown === "bots" && id && !creatingBot ? roster.byId[id] : void 0;
   const room2 = shown === "groups" && id ? roster.roomsById[id] : void 0;
   const provider = shown === "models" && /^(?:add|custom|(?:provider|new):.+)$/.test(text) ? text : null;
-  const rawConnector = shown === "connectors" && (text === "connected" || text === "custom" || /^app:./.test(text)) ? text : null;
+  const rawConnector = shown === "connectors" && (text === "custom" || /^app:./.test(text)) ? text : null;
   const connectorAppId = rawConnector?.startsWith("app:") ? rawConnector.slice(4) : null;
   const connectorEntry = connectorAppId && connectorAppId !== "mail" ? (roster?.connectors?.connectors ?? []).find((entry) => entry.id === connectorAppId) : null;
   const connector = rawConnector && (!connectorAppId || connectorAppId === "mail" || connectorEntry) ? rawConnector : null;
@@ -114101,10 +115630,12 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     };
     const same2 = (asked) => asked?.page === nextPage && (asked.id ?? null) === nextId;
     if (nextPage !== "connectors" || !nextId) connectorStateRef.current.nav = null;
+    if (nextPage !== "connectors") connectorStateRef.current.connect = null;
     if (nextPage !== "connectors" || counted) connectorStateRef.current.scrollTop = null;
     if (tourRef.current || same2(routeRef.current)) {
       if (transition.busy() && !same2(askedRef.current)) {
         connectorStateRef.current.nav = null;
+        connectorStateRef.current.connect = null;
         transition.cancel();
       }
       return apply2();
@@ -114134,6 +115665,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   }, []);
   const close = (0, import_react119.useCallback)(() => {
     connectorStateRef.current.nav = null;
+    connectorStateRef.current.connect = null;
     connectorStateRef.current.scrollTop = null;
     dismissTour();
     closeWindow();
@@ -114156,10 +115688,10 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   (0, import_react119.useEffect)(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return void 0;
     const queryList = window.matchMedia("(max-width: 768px)");
-    const sync2 = () => setNarrowNav(queryList.matches);
-    sync2();
-    queryList.addEventListener?.("change", sync2);
-    return () => queryList.removeEventListener?.("change", sync2);
+    const sync = () => setNarrowNav(queryList.matches);
+    sync();
+    queryList.addEventListener?.("change", sync);
+    return () => queryList.removeEventListener?.("change", sync);
   }, []);
   const run2 = (0, import_react119.useCallback)((promise) => Promise.resolve(promise).then(() => {
     setError("");
@@ -114187,7 +115719,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const activeGroup = section ? null : groups.find((group) => group.pages.some(([key]) => key === shown)) ?? groups[0];
   const usageFocus = shown === "usage" && id ? id : null;
   const atHome = shown === "overview";
-  const connectorLabel = connectorRoute === "connected" ? t("Connected") : connectorRoute === "custom" ? t("Other MCP server") : connectorAppId === "mail" ? t("Mailbox") : connectorEntry?.name ?? null;
+  const connectorLabel = connectorRoute === "custom" ? t("Other MCP server") : connectorAppId === "mail" ? t("Mailbox") : connectorEntry?.name ?? null;
   const label = section ? section.label : creatingBot ? t("New Bot") : connectorLabel ?? (enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label));
   const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : connectorRoute ? t("Back to Connectors") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
   const goBack = () => {
@@ -114262,6 +115794,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     if (leaving) {
       pendingSettingRef.current = null;
       connectorStateRef.current.nav = null;
+      connectorStateRef.current.connect = null;
       connectorStateRef.current.scrollTop = null;
       clearSearchHighlight();
     }
@@ -115575,20 +117108,14 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
-/* Apps and plugins: a list in two columns, each a name and what can be done with it. */
-.bt-intent :is(.bt-app,.bt-plg-tile){border:0;background:none;box-shadow:none}
-.bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
-.bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
-.bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
-.bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
-.bt-intent .bt-plg-stage-alert{margin-inline:12px}
+/* Apps in two columns; Plugins keep surfaced catalog cards in full view, and stay borderless single rows in Settings Intent (only). */
+.bt-intent .bt-plugins-page:not(.bt-plg-only) .bt-plg-section{gap:8px}
+.bt-intent .bt-app,.bt-intent .bt-plg-only .bt-plg-tile{border:0;background:none;box-shadow:none}
+.bt-intent .bt-app:hover,.bt-intent .bt-plg-only .bt-plg-tile:hover{background:var(--bt-hover)}
+.bt-intent .bt-app-grid,.bt-intent .bt-plg-only .bt-plg-grid{gap:2px 20px;margin-inline:-12px}
 .bt-intent .bt-plg-detail-hero{margin-inline:0;padding:2px 0}
 .bt-intent .bt-plg-detail-hero>*+*{border-top:0}
 .bt-intent .bt-app-only .bt-connector-actions>.bt-soft-sm{min-width:72px;height:28px;padding:0 14px;font-size:13px}
-.bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
-.bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
 `;
 
 // src/client/settings-palette.js
@@ -116385,7 +117912,7 @@ init_motion();
 init_overlay_hooks();
 init_controls();
 var PREVIEW_DELAY = 140;
-var DONE_MS = 6e3;
+var DONE_MS2 = 6e3;
 var AGREE_AFTER = 350;
 var SLIDER_STEPS = 60;
 var INPUT_HEIGHT = 60;
@@ -116424,9 +117951,9 @@ var viewport = () => ({ width: window.innerWidth, height: window.innerHeight });
 function useWindowSize() {
   const [size, setSize] = (0, import_react121.useState)(viewport);
   (0, import_react121.useEffect)(() => {
-    const sync2 = () => setSize(viewport());
-    window.addEventListener("resize", sync2);
-    return () => window.removeEventListener("resize", sync2);
+    const sync = () => setSize(viewport());
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
   }, []);
   return size;
 }
@@ -116964,7 +118491,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
         setDone(null);
         show2("idle");
       }
-    }, DONE_MS);
+    }, DONE_MS2);
     return () => clearTimeout(timer3);
   }, [phase, done]);
   (0, import_react121.useEffect)(() => {
@@ -118850,6 +120377,7 @@ function ReleaseNotesDialog({
 
 // src/client/overlay-boundary.js
 var import_react124 = require("react");
+init_diagnostics();
 init_i18n();
 var OverlayBoundary = class extends import_react124.Component {
   state = { failed: false, wasActive: this.props.active !== false, reset: this.props.reset };
@@ -120609,26 +122137,9 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 @media (prefers-reduced-motion:reduce){.bt-island,.bt-pill-swap>*,.bt-goal-segs i,.bt-goal-chev svg{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
 `;
 
-// src/shared/learning-answer.js
-var answerKeepsCard = (failure) => failure?.code !== "bot/stale";
-
 // src/shared/learning-card-model.js
-function proposalPlacement(proposal, turns2) {
-  const settled = proposal?.outcome !== void 0;
-  if (!Number.isFinite(proposal?.at) || typeof turns2?.values !== "function") return { kind: settled ? "none" : "dock" };
-  const lastBy = (time) => {
-    let found;
-    for (const location2 of turns2.values()) {
-      const end = location2?.end?.time;
-      if (location2?.status !== "closed" || !Number.isFinite(end) || end > time) continue;
-      if (found === void 0 || end > found.end.time || end === found.end.time && location2.turn > found.turn) found = location2;
-    }
-    return found;
-  };
-  const turn = (lastBy(proposal.at) ?? lastBy(settled ? proposal.settledAt ?? proposal.at : Infinity))?.turn;
-  if (turn === void 0) return { kind: settled ? "none" : "dock" };
-  return { kind: "turn", turn };
-}
+init_learning_answer();
+init_learning_answer();
 function fileLines(text) {
   const body = String(text ?? "").replace(/\n+$/, "");
   return body === "" ? [] : body.split("\n");
@@ -120703,17 +122214,29 @@ function proposalCards({ proposals = [], settled = [], failures = {} }) {
 
 // src/client/learning-state.js
 var import_react128 = require("react");
+init_learning_answer();
 init_text();
-var failedAnswers = /* @__PURE__ */ new Map();
 var MAX_FAILED_ANSWERS = 128;
 var recordFailedAnswer = (proposal, failure) => {
-  if (answerKeepsCard(failure)) lruSet(failedAnswers, proposal.id, { proposal, error: failure?.message ?? String(failure) }, MAX_FAILED_ANSWERS);
-  else failedAnswers.delete(proposal.id);
+  if (answerKeepsCard(failure)) {
+    lruSet(failedAnswers, proposal.id, { proposal, error: failure?.message ?? String(failure) }, MAX_FAILED_ANSWERS);
+    notifyFailedAnswers();
+  } else if (failedAnswers.delete(proposal.id)) {
+    notifyFailedAnswers();
+  }
 };
 var clearFailedAnswer = (id) => {
-  failedAnswers.delete(id);
+  if (failedAnswers.delete(id)) notifyFailedAnswers();
 };
 var failedAnswerError = (id) => lruGet(failedAnswers, id)?.error;
+function useFailedAnswersVersion() {
+  const [version2, setVersion] = (0, import_react128.useState)(failedAnswersVersion);
+  (0, import_react128.useEffect)(() => {
+    setVersion(failedAnswersVersion());
+    return subscribeFailedAnswers(() => setVersion(failedAnswersVersion()));
+  }, []);
+  return version2;
+}
 function usePendingLearning(sessionId, useRoster) {
   const roster = useRoster((value) => value);
   const bot = roster.byId?.[sessionId];
@@ -120721,7 +122244,7 @@ function usePendingLearning(sessionId, useRoster) {
   const settledIds = (bot === void 0 ? [] : roster.learningSettled?.[bot.id] ?? []).map((entry) => entry.id);
   (0, import_react128.useEffect)(() => {
     if (settledIds.length === 0) return;
-    for (const id of settledIds) failedAnswers.delete(id);
+    for (const id of settledIds) clearFailedAnswer(id);
   }, [settledIds.join("|")]);
   return { proposals, onFailure: recordFailedAnswer, onResolved: clearFailedAnswer };
 }
@@ -120882,43 +122405,40 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     })
   }, change);
 }
-function LearningProposals({ turn, dock, sessionId, useRoster, actions }) {
+function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey, facts: propFacts }) {
   const roster = useRoster((value) => value);
-  const facts2 = useTurnFacts(sessionId, actions);
-  const [failed, setFailed] = (0, import_react129.useState)({});
+  const storeFacts = useTurnFacts(sessionId, actions, propFacts === void 0);
+  const facts2 = propFacts ?? storeFacts;
+  useFailedAnswersVersion();
   const bot = roster.byId?.[sessionId];
   const settledIds = (bot === void 0 ? [] : roster.learningSettled?.[bot.id] ?? []).map((entry) => entry.id);
   (0, import_react129.useEffect)(() => {
     if (settledIds.length === 0) return;
-    for (const id of settledIds) failedAnswers.delete(id);
-    setFailed((current2) => settledIds.reduce((next, id) => withoutEntry(next, id), current2));
+    for (const id of settledIds) clearFailedAnswer(id);
   }, [settledIds.join("|")]);
   if (!bot || currentPart(bot) !== sessionId) return null;
   const proposals = roster.learning?.[bot.id] ?? [];
   const settled = roster.learningSettled?.[bot.id] ?? [];
-  const remembered = Object.fromEntries([...failedAnswers.values(), ...Object.values(failed)].filter((entry) => entry.proposal.botId === bot.id).map((entry) => [entry.proposal.id, entry]));
+  const settledIdSet = settledIds.length > 0 ? new Set(settledIds) : null;
+  const remembered = Object.fromEntries(Array.from(failedAnswers.values()).filter((entry) => entry.proposal.botId === bot.id && !settledIdSet?.has(entry.proposal.id)).map((entry) => [entry.proposal.id, entry]));
   const visible = proposalCards({ proposals, settled, failures: remembered });
   const cards = visible.filter((proposal) => {
     const placement = proposalPlacement(proposal, facts2?.turns);
     return dock ? placement.kind === "dock" : placement.kind === "turn" && placement.turn === turn?.turn;
   });
   if (cards.length === 0) return null;
-  const onFailure = (proposal, failure) => {
-    recordFailedAnswer(proposal, failure);
-    setFailed((current2) => answerFailure(current2, proposal, failure));
-  };
-  const onResolved = (id) => setFailed((current2) => {
-    clearFailedAnswer(id);
-    return withoutEntry(current2, id);
-  });
-  return (0, import_react129.createElement)("div", { className: "bt-learning-stack" }, cards.map((proposal) => (0, import_react129.createElement)(
+  return (0, import_react129.createElement)("div", {
+    className: "bt-learning-stack",
+    "data-bt-row-key": !dock && rowKey ? rowKey : void 0,
+    "data-bt-row-session": !dock && rowKey && sessionId ? sessionId : void 0
+  }, cards.map((proposal) => (0, import_react129.createElement)(
     "div",
     { className: "bt-q-inline", key: proposal.id },
     (0, import_react129.createElement)(ProposalCard, {
       proposal,
-      initialError: failed[proposal.id]?.error ?? failedAnswerError(proposal.id),
-      onFailure,
-      onResolved,
+      initialError: failedAnswerError(proposal.id),
+      onFailure: recordFailedAnswer,
+      onResolved: clearFailedAnswer,
       actions
     })
   )));
@@ -120963,6 +122483,7 @@ var LEARNING_CSS = `
 
 // src/client/task-board.js
 var import_react130 = require("react");
+init_diagnostics();
 init_text();
 init_i18n();
 var OPEN2 = ["active", "review", "blocked"];
@@ -124267,16 +125788,140 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
     let frame3 = 0;
     let scheduled = false;
     let active2 = true;
+    let watchedScope = null;
+    let watchedFlow = null;
+    let watchedMode = "";
+    const ATTR_FILTER = ["data-bt-center", "data-bt-flow", "data-bt-scroll", "data-bt-column"];
+    const STRUCTURE_SELECTOR = "[data-bt-flow],[data-bt-scroll],[data-bt-column]";
+    const isRelevantNode = (node, checkEarlier) => {
+      if (!node || node.nodeType !== 1) return false;
+      if (node === host || host.contains(node)) return false;
+      if (checkEarlier && (node.classList?.contains("bt-earlier") || node.firstElementChild !== null && node.querySelector?.(".bt-earlier") !== null)) return true;
+      if (node.hasAttribute?.("data-bt-flow") || node.hasAttribute?.("data-bt-scroll") || node.hasAttribute?.("data-bt-column")) return true;
+      return node.firstElementChild !== null && node.querySelector?.(STRUCTURE_SELECTOR) !== null;
+    };
     const scopeOf = () => {
       if (headRef) {
         const head = headRef.current;
         if (!head?.isConnected) return null;
-        syncHostAncestors(head);
-        return head.closest?.("[data-bt-center]") ?? null;
+        let scope = head.closest?.("[data-bt-center]") ?? null;
+        if (!scope) {
+          syncHostAncestors(head);
+          scope = head.closest?.("[data-bt-center]") ?? null;
+        }
+        return scope;
       }
       return document.querySelector("[data-bt-center]") ?? null;
     };
-    const sync2 = () => {
+    const root = document.body ?? document.documentElement;
+    const schedule = () => {
+      if (scheduled) return;
+      scheduled = true;
+      const id = typeof requestAnimationFrame === "function" ? requestAnimationFrame(sync) : setTimeout(sync, 0);
+      if (scheduled) frame3 = id;
+    };
+    const observer2 = typeof MutationObserver === "function" && root ? new MutationObserver((records) => {
+      if (records.every((record) => host.contains(record.target))) return;
+      const head = headRef?.current ?? null;
+      if (watchedMode === "scope" && watchedScope?.isConnected) {
+        let relevant = false;
+        for (const record of records) {
+          if (record.type === "attributes") {
+            relevant = true;
+            break;
+          }
+          const target = record.target;
+          if (watchedFlow?.isConnected && target !== watchedFlow && watchedFlow.contains(target)) {
+            for (const n of record.addedNodes) {
+              if (isRelevantNode(n, true)) {
+                relevant = true;
+                break;
+              }
+            }
+            if (!relevant) {
+              for (const n of record.removedNodes) {
+                if (isRelevantNode(n, true)) {
+                  relevant = true;
+                  break;
+                }
+              }
+            }
+            if (relevant) break;
+            continue;
+          }
+          if (watchedFlow && target === watchedFlow) {
+            for (const n of record.addedNodes) {
+              if (isRelevantNode(n, true)) {
+                relevant = true;
+                break;
+              }
+            }
+            if (!relevant) {
+              for (const n of record.removedNodes) {
+                if (isRelevantNode(n, true)) {
+                  relevant = true;
+                  break;
+                }
+              }
+            }
+            if (relevant) break;
+            continue;
+          }
+          const el = target?.nodeType === 1 ? target : target?.parentElement;
+          if (el?.closest?.("[data-bt-composer]")) continue;
+          relevant = true;
+          break;
+        }
+        if (!relevant) return;
+      } else if (watchedMode === "ancestors") {
+        let relevant = false;
+        for (const record of records) {
+          if (record.type === "attributes") {
+            relevant = true;
+            break;
+          }
+          if (head && [...record.removedNodes].some((n) => n === head || n.contains?.(head))) {
+            relevant = true;
+            break;
+          }
+        }
+        if (!relevant) return;
+      } else {
+        const scope = host.isConnected ? scopeOf() : null;
+        if (scope && scope.contains(host)) {
+          const touchesScope = records.some((record) => record.target === scope || scope.contains(record.target) || Boolean(record.target?.contains?.(scope)));
+          if (!touchesScope) return;
+        }
+      }
+      schedule();
+    }) : null;
+    const rebindObserver = (scope, flow) => {
+      if (!observer2) return;
+      observer2.disconnect();
+      watchedScope = scope;
+      watchedFlow = flow;
+      const head = headRef?.current ?? null;
+      if (scope?.isConnected) {
+        watchedMode = "scope";
+        observer2.observe(scope, { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER });
+        for (let cur = scope.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+          observer2.observe(cur, { childList: true });
+          if (cur === root) break;
+        }
+        return;
+      }
+      if (head?.isConnected) {
+        watchedMode = "ancestors";
+        for (let cur = head.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+          observer2.observe(cur, { childList: true, attributes: true, attributeFilter: ATTR_FILTER });
+          if (cur === root) break;
+        }
+        return;
+      }
+      watchedMode = "root";
+      observer2.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER });
+    };
+    const sync = () => {
       scheduled = false;
       frame3 = 0;
       if (!active2) return;
@@ -124286,34 +125931,20 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
         if (host.isConnected) host.remove();
         setPortal(null);
         report(false);
+        rebindObserver(scope, scope?.querySelector?.("[data-bt-flow]") ?? null);
         return;
       }
       const { parent: parent2, before } = target;
       if (before !== host && (host.parentElement !== parent2 || host.nextSibling !== before)) {
         parent2.insertBefore(host, before);
       }
+      const flow = scope.querySelector("[data-bt-flow]") ?? null;
       const scroller = scope.querySelector("[data-bt-scroll]") ?? parent2;
+      rebindObserver(scope, flow);
       setPortal((prev) => prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller });
       report(true);
     };
-    const schedule = () => {
-      if (scheduled) return;
-      scheduled = true;
-      const id = typeof requestAnimationFrame === "function" ? requestAnimationFrame(sync2) : setTimeout(sync2, 0);
-      if (scheduled) frame3 = id;
-    };
-    const root = document.body ?? document.documentElement;
-    const observer2 = typeof MutationObserver === "function" && root ? new MutationObserver((records) => {
-      if (records.every((record) => host.contains(record.target))) return;
-      const scope = host.isConnected ? scopeOf() : null;
-      if (scope && scope.contains(host)) {
-        const touchesScope = records.some((record) => record.target === scope || scope.contains(record.target) || Boolean(record.target?.contains?.(scope)));
-        if (!touchesScope) return;
-      }
-      schedule();
-    }) : null;
-    observer2?.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-center", "data-bt-flow", "data-bt-scroll", "data-bt-column"] });
-    sync2();
+    sync();
     return () => {
       active2 = false;
       if (frame3) {
@@ -124748,6 +126379,12 @@ function useTranscriptView(headRef) {
   (0, import_react134.useEffect)(() => {
     let frame3 = 0;
     let watched = null;
+    let watchedHead = null;
+    let watchedHasTailAttr = false;
+    let layoutDirty = true;
+    let cachedBox = null;
+    let cachedHeaderBottom = 0;
+    let cachedComposerInset = 0;
     const unpinned = pinWatch();
     const inComposer = (record) => {
       const target = record.target;
@@ -124755,65 +126392,109 @@ function useTranscriptView(headRef) {
       return typeof el?.closest === "function" && el.closest("[data-bt-composer]") !== null;
     };
     const observer2 = new MutationObserver((records) => {
-      if (records.length > 0 && records.every(inComposer)) return;
+      let relevant = false;
+      for (const record of records) {
+        if (record.type === "attributes") {
+          if (record.attributeName === "style") layoutDirty = true;
+          relevant = true;
+          continue;
+        }
+        if (!inComposer(record)) relevant = true;
+      }
+      if (!relevant) return;
       schedule();
     });
-    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => schedule()) : null;
+    const bindScrollerObserver = (scroller) => {
+      observer2.disconnect();
+      watchedHasTailAttr = Boolean(scroller?.hasAttribute?.("data-bt-following-tail"));
+      if (!scroller) return;
+      if (watchedHasTailAttr) {
+        observer2.observe(scroller, { attributes: true, attributeFilter: ["data-bt-following-tail", "style"] });
+      } else {
+        observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail", "style"] });
+      }
+    };
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+      layoutDirty = true;
+      schedule();
+    }) : null;
     const measure = () => {
       frame3 = 0;
       const scroller = watched?.isConnected ? watched : document.querySelector("[data-bt-scroll]");
+      const headNode = headRef?.current?.isConnected ? headRef.current : null;
       if (scroller !== watched) {
-        observer2.disconnect();
-        ro?.disconnect();
         watched = scroller;
+        watchedHead = headNode;
+        ro?.disconnect();
         if (scroller) {
-          observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail"] });
+          bindScrollerObserver(scroller);
           ro?.observe(scroller);
+          if (headNode) ro?.observe(headNode);
+        } else {
+          observer2.disconnect();
+        }
+        layoutDirty = true;
+      } else if (scroller) {
+        const hasTailAttr = Boolean(scroller.hasAttribute?.("data-bt-following-tail"));
+        if (hasTailAttr !== watchedHasTailAttr) bindScrollerObserver(scroller);
+        if (headNode !== watchedHead) {
+          if (watchedHead) ro?.unobserve?.(watchedHead);
+          watchedHead = headNode;
+          if (headNode) ro?.observe(headNode);
+          layoutDirty = true;
         }
       }
       if (!scroller) {
         setView(null);
         return;
       }
-      const box = scroller.getBoundingClientRect();
-      const headNode = headRef?.current?.isConnected ? headRef.current : null;
-      const headerBottom = headNode?.getBoundingClientRect?.().bottom ?? box.top + 50;
+      if (layoutDirty || !cachedBox) {
+        layoutDirty = false;
+        cachedBox = scroller.getBoundingClientRect();
+        cachedHeaderBottom = headNode?.getBoundingClientRect?.().bottom ?? cachedBox.top + 50;
+        cachedComposerInset = parseFloat(getComputedStyle(scroller).getPropertyValue("--bt-composer-inset")) || 0;
+      }
       const sep = newDividerIn(scroller);
       let divider = null;
       if (sep) {
         const at3 = sep.getBoundingClientRect();
-        divider = at3.bottom <= headerBottom ? "above" : at3.top >= box.bottom ? "below" : "in-view";
+        divider = at3.bottom <= cachedHeaderBottom ? "above" : at3.top >= cachedBox.bottom ? "below" : "in-view";
       }
-      const composerInset = parseFloat(getComputedStyle(scroller).getPropertyValue("--bt-composer-inset")) || 0;
       const next = {
         unpinned: unpinned(scroller),
         divider,
-        center: Math.round(box.left + box.width / 2),
-        top: Math.round(headerBottom + 8),
-        bottom: Math.round(viewBottom() - box.bottom + composerInset + 8)
+        center: Math.round(cachedBox.left + cachedBox.width / 2),
+        top: Math.round(cachedHeaderBottom + 8),
+        bottom: Math.round(viewBottom() - cachedBox.bottom + cachedComposerInset + 8)
       };
       setView((prev) => prev && Object.keys(next).every((key) => prev[key] === next[key]) ? prev : next);
     };
     const schedule = () => {
       if (!frame3) frame3 = requestAnimationFrame(measure);
     };
+    const scheduleLayout = () => {
+      layoutDirty = true;
+      schedule();
+    };
     const onScroll = (event) => {
       if (watched?.isConnected && event.target !== watched) return;
       schedule();
     };
+    const unsubscribeDividers = subscribeNewDividers(schedule);
     document.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", schedule);
-    window.visualViewport?.addEventListener("resize", schedule);
-    window.visualViewport?.addEventListener("scroll", schedule);
-    schedule();
+    window.addEventListener("resize", scheduleLayout);
+    window.visualViewport?.addEventListener("resize", scheduleLayout);
+    window.visualViewport?.addEventListener("scroll", scheduleLayout);
+    scheduleLayout();
     return () => {
       cancelAnimationFrame(frame3);
       observer2.disconnect();
       ro?.disconnect();
+      unsubscribeDividers();
       document.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", schedule);
-      window.visualViewport?.removeEventListener("resize", schedule);
-      window.visualViewport?.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", scheduleLayout);
+      window.visualViewport?.removeEventListener("resize", scheduleLayout);
+      window.visualViewport?.removeEventListener("scroll", scheduleLayout);
     };
   }, []);
   return view;
@@ -126376,6 +128057,7 @@ var SIDE_APP_CSS = `
 
 // src/client/request-registry.js
 init_text();
+init_learning_answer();
 var VALID_SCOPES = /* @__PURE__ */ new Set(["any", "dm", "room"]);
 var EMPTY_OBJ2 = Object.freeze({});
 var EMPTY_LIST = Object.freeze([]);
@@ -126589,6 +128271,7 @@ function probeLearning(roster, sessionId, includeSettled = true) {
   if (!bot || currentPart(bot) !== sessionId) return false;
   if ((roster.learning?.[bot.id]?.length ?? 0) > 0) return true;
   if (includeSettled && (roster.learningSettled?.[bot.id]?.length ?? 0) > 0) return true;
+  if (includeSettled && failedLearningProposalsForBot(bot.id).length > 0) return true;
   return false;
 }
 function probeBtw(roster, sessionId) {
@@ -127732,12 +129415,12 @@ function installBotConversationActive({ uiConversation, sessions: sessions3, uiS
         if (latest?.openState === "open") {
           stopWatchingSession(sessionId);
         }
-        sync2();
+        sync();
       });
       sessionUnsubs.set(sessionId, { binding, off });
     }
   };
-  const sync2 = () => {
+  const sync = () => {
     if (disposed) return;
     const rosterSnap = roster?.getSnapshot?.();
     if (!rosterSnap?.ready) return;
@@ -127778,7 +129461,7 @@ function installBotConversationActive({ uiConversation, sessions: sessions3, uiS
           wantedRetainIds.add(id);
           if (!retainUnsubs.has(id)) {
             try {
-              const off = sessions3.retainInfo(id)?.subscribe?.(sync2);
+              const off = sessions3.retainInfo(id)?.subscribe?.(sync);
               if (typeof off === "function") retainUnsubs.set(id, off);
             } catch {
             }
@@ -127797,10 +129480,10 @@ function installBotConversationActive({ uiConversation, sessions: sessions3, uiS
       if (!activeIds.has(id)) stopWatchingSession(id);
     }
   };
-  const offList = sessions3.list?.subscribe?.(sync2) ?? NOOP;
-  const offRoster = roster?.subscribe?.(sync2) ?? NOOP;
-  const offCurrent = uiSession?.adapter?.current?.subscribe?.(sync2) ?? NOOP;
-  sync2();
+  const offList = sessions3.list?.subscribe?.(sync) ?? NOOP;
+  const offRoster = roster?.subscribe?.(sync) ?? NOOP;
+  const offCurrent = uiSession?.adapter?.current?.subscribe?.(sync) ?? NOOP;
+  sync();
   return () => {
     if (disposed) return;
     disposed = true;
@@ -128922,7 +130605,7 @@ function inboxSummary(item, t2, nameOf2 = () => void 0) {
       return item.taskTitle ? `${item.taskTitle} · ${what}` : what;
     }
     case "secret":
-      return t2("Asks for the secret {name}", { name: text });
+      return item.need === "replace" ? t2("Asks to update the secret {name}", { name: text }) : t2("Asks for the secret {name}", { name: text });
     case "connector":
       return t2("Asks to connect {name}", { name: text });
     case "mail":
@@ -129112,9 +130795,9 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
     case "view":
       return payload ? (0, import_react146.createElement)(PendingView, { sessionId: item.sessionId, view: payload, actions, inline: true }) : openFallback();
     case "secret":
-      return payload && bot ? (0, import_react146.createElement)(SecretCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
+      return payload && bot ? (0, import_react146.createElement)(SecretCard, { key: JSON.stringify([payload.id, payload.kind]), sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
     case "connector":
-      return payload && bot ? (0, import_react146.createElement)(ConnectorCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
+      return payload && bot ? (0, import_react146.createElement)(ConnectorCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, actions, inline: true, onConnect: hooks.connect(payload.connectorId) }) : openFallback();
     case "mail":
       return payload && bot ? (0, import_react146.createElement)(MailSendCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
     case "handoff":
@@ -129464,7 +131147,13 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
   const asks = (useComputer ?? useNothing)((computer) => computer?.asks) ?? {};
   const computerHolds = (useComputer ?? useNothing)((computer) => computer?.holds) ?? {};
   const browserHolds = (useBrowserHolds ?? useNothing)((holds) => holds) ?? {};
-  const hooks = { approvals, asks, computerHolds, browserHolds, browser: { useBrowserTabs, useBrowserPages } };
+  const apps = connectAppsOf(roster);
+  const { start: startConnect, dialog: connectDialog } = useConnect({ apps, mail: roster?.connectors?.mail ?? null, actions, readOnly: Boolean(roster?.readOnly) });
+  const connect = (id) => {
+    const app = apps.find((entry) => entry.id === id);
+    return app ? () => startConnect(app) : null;
+  };
+  const hooks = { approvals, asks, computerHolds, browserHolds, connect, browser: { useBrowserTabs, useBrowserPages } };
   const visible = [...items, ...[...gone.values()].map((entry) => entry.item)].filter((item, index, all) => all.findIndex((other) => other.id === item.id) === index);
   const rawSources = [];
   for (const item of visible) {
@@ -129818,7 +131507,8 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
           )))
         )
       )
-    )
+    ),
+    connectDialog
   );
 }
 var INBOX_CSS = `
@@ -133567,6 +135257,26 @@ var measureTabSpot = (box, node, isStickyBot) => {
   const left = isStickyBot ? 0 : node.offsetLeft;
   return { left, right: box.offsetWidth - left - node.offsetWidth, boxWidth: box.offsetWidth };
 };
+var EDGES3 = ["left", "right"];
+function moveCapsule(capsule3, from, to, glide2) {
+  capsule3.style.left = `${to.left}px`;
+  capsule3.style.right = `${to.right}px`;
+  const rests = EDGES3.map((edge) => stopGlide(capsule3, edge));
+  if (from === null || reducedMotion()) return;
+  const by = [from.left - to.left, from.right + (to.boxWidth - from.boxWidth) - to.right];
+  const moving = rests.some((rest) => rest.offset !== 0);
+  if (!moving && (!glide2 || by.every((px) => px === 0))) return;
+  const ahead = by[0] + rests[0].offset < 0 ? "right" : "left";
+  EDGES3.forEach((edge, index) => {
+    glideHome(
+      capsule3,
+      by[index] + rests[index].offset,
+      edge === ahead ? SPRING_LEAD : SPRING_TRAIL,
+      (x) => ({ [edge]: `${to[edge] + x}px` }),
+      { velocity: rests[index].velocity, track: edge }
+    );
+  });
+}
 function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active: active2, sides, side: side2, workspace, files = [], fileKey = null, customApp = void 0, pinnedApps = [], onCloseSideApp = null, hasSubjectDetails = true, canBrowse, reading, onView, actions, useBrowserPages }) {
   const browserId = browserOwner ?? bot?.id ?? subject;
   (0, import_react156.useSyncExternalStore)(subscribeSideApps, sideAppsVersion, sideAppsVersion);
@@ -133636,6 +135346,10 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
     isStickyBot.current = sticky;
     syncObserved();
     if (!node) {
+      for (const edge of EDGES3) {
+        const { offset } = stopGlide(capsule3, edge);
+        if (offset !== 0 && spot.current !== null) capsule3.style[edge] = `${spot.current[edge] + offset}px`;
+      }
       capsule3.style.opacity = "0";
       spot.current = null;
       syncStripOverflow(box);
@@ -133645,21 +135359,10 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
     else node.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     syncStripOverflow(box);
     const to = measureTabSpot(box, node, sticky);
-    const rawFrom = spot.current;
-    const from = rawFrom === null ? null : { left: rawFrom.left, right: rawFrom.right + (to.boxWidth - rawFrom.boxWidth) };
-    spot.current = to;
     capsule3.style.opacity = sticky && (box.scrollLeft ?? 0) > 0 ? "0" : "1";
-    capsule3.style.left = `${to.left}px`;
-    capsule3.style.right = `${to.right}px`;
-    if (from === null || from.left === to.left && from.right === to.right || reducedMotion()) return void 0;
-    const ahead = to.left > from.left ? "right" : "left";
-    const behind = ahead === "right" ? "left" : "right";
-    const lead = capsule3.animate([{ [ahead]: `${from[ahead]}px` }, { [ahead]: `${to[ahead]}px` }], { duration: SPRING_LEAD.duration, easing: SPRING_LEAD.easing });
-    const trail = capsule3.animate([{ [behind]: `${from[behind]}px` }, { [behind]: `${to[behind]}px` }], { duration: SPRING_TRAIL.duration, easing: SPRING_TRAIL.easing });
-    return () => {
-      lead.cancel();
-      trail.cancel();
-    };
+    moveCapsule(capsule3, spot.current, to, true);
+    spot.current = to;
+    return void 0;
   }, [view, active2, side2, wsActive, fileKey, stripKey]);
   (0, import_react156.useEffect)(() => {
     const box = wrap3.current;
@@ -133669,9 +135372,9 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
       const node = under.current;
       const capsule3 = ind.current;
       if (!node?.isConnected || !capsule3 || spot.current === null) return;
-      spot.current = measureTabSpot(box, node, isStickyBot.current);
-      capsule3.style.left = `${spot.current.left}px`;
-      capsule3.style.right = `${spot.current.right}px`;
+      const to = measureTabSpot(box, node, isStickyBot.current);
+      moveCapsule(capsule3, spot.current, to, false);
+      spot.current = to;
       if (isStickyBot.current) capsule3.style.opacity = (box.scrollLeft ?? 0) > 0 ? "0" : "1";
     });
     const onScroll = () => {
@@ -135680,9 +137383,9 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   const [pageVisible, setPageVisible] = (0, import_react159.useState)(() => typeof document === "undefined" ? true : !document.hidden);
   (0, import_react159.useEffect)(() => {
     if (typeof document === "undefined" || typeof document.addEventListener !== "function") return void 0;
-    const sync2 = () => setPageVisible(!document.hidden);
-    document.addEventListener("visibilitychange", sync2);
-    return () => document.removeEventListener("visibilitychange", sync2);
+    const sync = () => setPageVisible(!document.hidden);
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
   }, []);
   const opening = openingModel({ pending: ui.pendingOpen ?? null, current: current2, roster });
   const [autoReleaseNotes, setAutoReleaseNotes] = (0, import_react159.useState)(null);
@@ -136319,7 +138022,7 @@ function createSessionHistory({
     }
     return true;
   };
-  const sync2 = (raw) => {
+  const sync = (raw) => {
     if (!raw || typeof raw !== "object") return false;
     const entry = cloneEntry(raw);
     if (observed !== null && sameNavigationTarget(entry, observed)) return false;
@@ -136370,7 +138073,7 @@ function createSessionHistory({
   };
   return {
     record,
-    sync: sync2,
+    sync,
     step,
     canGo: (direction, isReachable = () => true) => findTargetIndex(direction, isReachable) >= 0,
     clearPending: () => {
@@ -136410,6 +138113,7 @@ registerLocalePack("fr", { dict: FR, hostErrors: HOST_ERRORS_FR, dsh: DSH_FR });
 registerLocalePack("de", { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE });
 
 // src/client/command-actions.js
+init_diagnostics();
 init_icons();
 init_i18n();
 init_new_part_syntax();
@@ -136726,7 +138430,7 @@ function botMentionRule(bots, { resolve: resolve2 = resolvedMentionSpans, maxCac
 function installBotMentionRule(userText, roster) {
   let key;
   let off;
-  const sync2 = () => {
+  const sync = () => {
     const bots = roster.getSnapshot().bots ?? [];
     const next = JSON.stringify(bots.filter((bot) => bot?.name).map((bot) => [bot.id, bot.name, bot.createdAt, bot.mentionNames]));
     if (next === key) return;
@@ -136734,8 +138438,8 @@ function installBotMentionRule(userText, roster) {
     off?.();
     off = userText.register(botMentionRule(bots));
   };
-  sync2();
-  const offRoster = roster.subscribe(sync2);
+  sync();
+  const offRoster = roster.subscribe(sync);
   return () => {
     offRoster();
     off?.();
@@ -137146,15 +138850,15 @@ function PasteGuard({ sessionId, inputActions, useInput, useUi, actions }) {
     if (!blocks2.some((block) => block.attachmentId === null)) return void 0;
     const card = anchor.current?.closest("[data-composer-card]");
     if (card === null || card === void 0) return void 0;
-    const sync2 = (records) => {
+    const sync = (records) => {
       if (Array.isArray(records) && isEditableOnly(records)) return;
       const { blocks: now3, ids: nowIds } = latest.current;
       if (!now3.some((block) => block.attachmentId === null)) return;
       const links = pasteLinks(now3, nowIds, composerLabels(card));
       if (links.length > 0) actions.linkPastes(sessionId, links);
     };
-    sync2();
-    const observer2 = new MutationObserver(sync2);
+    sync();
+    const observer2 = new MutationObserver(sync);
     observer2.observe(card, { childList: true, subtree: true });
     return () => observer2.disconnect();
   }, [idsKey, blocks2]);
@@ -137874,7 +139578,7 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
   const seen = /* @__PURE__ */ new Map();
   let lastTarget = null;
   let pendingTarget = null;
-  const sync2 = () => {
+  const sync = () => {
     const team = roster.getSnapshot();
     const list = sessions3.getSnapshot();
     const statusMap = statuses?.getSnapshot();
@@ -137926,18 +139630,18 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
     for (const id of seen.keys()) if (!parts.has(id)) seen.delete(id);
     if (Object.keys(next).length !== Object.keys(previous).length || Object.keys(next).some((id) => previous[id] !== true)) unread.set(next);
   };
-  const offRoster = roster.subscribe(sync2);
-  const offSessions = sessions3.subscribe(sync2);
-  const offStatus = statuses?.subscribe(sync2);
-  const offUi = ui?.subscribe?.(sync2);
+  const offRoster = roster.subscribe(sync);
+  const offSessions = sessions3.subscribe(sync);
+  const offStatus = statuses?.subscribe(sync);
+  const offUi = ui?.subscribe?.(sync);
   const offReconcile = typeof onReconcile === "function" ? onReconcile((sessionId, maxTurn) => {
     if (!seen.has(sessionId) || !Number.isInteger(maxTurn)) return;
     if (seen.get(sessionId) > maxTurn) {
       seen.set(sessionId, maxTurn);
-      sync2();
+      sync();
     }
   }) : null;
-  sync2();
+  sync();
   return () => {
     offRoster();
     offSessions();
@@ -137952,6 +139656,7 @@ var import_react163 = require("react");
 init_text();
 init_worker_result();
 init_i18n();
+init_diagnostics();
 var inject = ["sessions", "uiWorkspace", "uiConversation", "uiSession", "slots", "theme", "layout"];
 var WINDOWS = globalThis.navigator?.userAgentData?.platform === "Windows" || String(globalThis.navigator?.platform ?? "").startsWith("Win");
 var SuppressTakeover = () => (0, import_react163.createElement)("span", { "data-bt-suppress-takeover": "", hidden: true });
@@ -138138,7 +139843,7 @@ function apply(ctx) {
     let lastReg = null;
     let lastSig = null;
     const render = () => {
-      const reg = registry2.getSnapshot();
+      const reg = registry.getSnapshot();
       const bots = roster.getSnapshot().bots;
       if (lastSig !== null && reg === lastReg && bots.length === lastSig.length && bots.every((b2, i) => {
         const prev = lastSig[i];
@@ -138175,7 +139880,7 @@ ${rules.join("\n")}` : rules.join("\n");
     };
     render();
     const offRoster = roster.subscribe(render);
-    const offRegistry = registry2.subscribe(render);
+    const offRegistry = registry.subscribe(render);
     return () => {
       offRoster();
       offRegistry();
@@ -138249,7 +139954,7 @@ ${rules.join("\n")}` : rules.join("\n");
       const effects = effectsOf(prefs);
       const width = widthOf(prefs);
       const flatWidth = flatWidthOf(prefs);
-      const next = `${id}|${JSON.stringify(themes[id])}|${accent ?? ""}|${motion}|${layout}|${effects}|${width}|${flatWidth}|${through}|${registry2.getSnapshot()}`;
+      const next = `${id}|${JSON.stringify(themes[id])}|${accent ?? ""}|${motion}|${layout}|${effects}|${width}|${flatWidth}|${through}|${registry.getSnapshot()}`;
       if (next === key) return;
       key = next;
       if (document.body.dataset.btMotion !== motion) document.body.dataset.btMotion = motion;
@@ -138269,7 +139974,7 @@ ${rules.join("\n")}` : rules.join("\n");
     };
     render();
     const offRoster = roster.subscribe(render);
-    const offRegistry = registry2.subscribe(render);
+    const offRegistry = registry.subscribe(render);
     const offShown = ctx.sessions.list.subscribe(() => {
       const nextShown = shownSessionId();
       if (nextShown === lastShown) return;
@@ -138866,7 +140571,7 @@ ${rules.join("\n")}` : rules.join("\n");
     onStop: (botId, all) => actions.computerStop(botId, all),
     onAllowForeground: (botId) => actions.computerAllowForeground(botId)
   }), "ds-bot: computer bridge");
-  const face2 = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry: registry2, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, sessionStatus: sessionStatus.source, mergedSessionStatus: sessionStatus.source } });
+  const face2 = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, sessionStatus: sessionStatus.source, mergedSessionStatus: sessionStatus.source } });
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === "function";
   ctx.effect(() => installCommandActions(ctx, { roster, actions }), "ds-bot: bot command actions");
   ctx.inject(["shortcuts"], (scope) => {
@@ -139085,7 +140790,7 @@ ${rules.join("\n")}` : rules.join("\n");
   };
   const installFrameSync = () => {
     let lastDetails = ui.getSnapshot().details;
-    const sync2 = () => {
+    const sync = () => {
       const s = ui.getSnapshot();
       const f = frame3.getSnapshot();
       const opened = s.details !== null && lastDetails === null;
@@ -139097,7 +140802,7 @@ ${rules.join("\n")}` : rules.join("\n");
       else if (s.panelYield && layout.panel === "shown") actions.setPanelYield(false);
       if (s.leftDrawer === true && layout.left !== "drawer") actions.setLeftDrawer(false);
     };
-    const offs = [ui.subscribe(sync2), frame3.subscribe(sync2), sidebarPref.subscribe(sync2)];
+    const offs = [ui.subscribe(sync), frame3.subscribe(sync), sidebarPref.subscribe(sync)];
     return () => {
       for (const off of offs) off();
     };
@@ -139197,8 +140902,8 @@ ${rules.join("\n")}` : rules.join("\n");
       };
     },
     ...SHELL_SHEETS.map(([text, tag]) => () => installCompiledStyles(text, tag)),
-    () => installDshAdapter(document, (sync2) => {
-      const updateCover = () => sync2(coversConversation(ui.getSnapshot()));
+    () => installDshAdapter(document, (sync) => {
+      const updateCover = () => sync(coversConversation(ui.getSnapshot()));
       updateCover();
       return ui.subscribe(updateCover);
     }),
@@ -139370,7 +141075,7 @@ ${rules.join("\n")}` : rules.join("\n");
   }, "ds-bot: Agent forks");
   ctx.effect(() => {
     let previous;
-    const sync2 = () => {
+    const sync = () => {
       const list = ctx.sessions.list.getSnapshot();
       const main = mainViewSessionOf(list)?.id;
       const plain2 = isAgentSessionId(main);
@@ -139395,7 +141100,7 @@ ${rules.join("\n")}` : rules.join("\n");
       void call("agent-adopt", { agentId, sessionId: main }).then(() => pull()).catch((error) => {
         pendingAdopt.delete(main);
         console.warn("[ds-bot] agent-adopt", error);
-        sync2();
+        sync();
         actions.reportError(error, "agent-adopt");
       });
       const next = workspaceOf(main);
@@ -139404,9 +141109,9 @@ ${rules.join("\n")}` : rules.join("\n");
         });
       }
     };
-    const offList = ctx.sessions.list.subscribe(sync2);
-    const offRoster = roster.subscribe(sync2);
-    sync2();
+    const offList = ctx.sessions.list.subscribe(sync);
+    const offRoster = roster.subscribe(sync);
+    sync();
     return () => {
       offList();
       offRoster();

@@ -125,6 +125,13 @@ const LEGACY_BROWSER_SLOT_ALIASES = new Set(['builtin:refs', 'builtin:script', '
 // against older remote registries or cached official snapshots), while preserving any
 // user-installed snapshot or manually added custom MCP server.
 const RETIRED_OFFICIAL_BROWSER_PRESETS = new Set(['mcp:playwright-mcp', 'mcp:chrome-devtools-mcp'])
+// Unrelated sidebar utility entries previously featured in the official registry:
+// hide from uninstalled discovery against older remote registries or cached snapshots,
+// while preserving management/removal for users who explicitly installed or added them.
+const RETIRED_OFFICIAL_CATALOG_PLUGINS = new Set([
+  'dsh:ds-bot-plugin-pomodoro-timer',
+  'dsh:ds-bot-plugin-timezone-guard',
+])
 
 function normalizeSlotTarget(slot, id) {
   if (typeof id !== 'string') return id
@@ -6493,10 +6500,11 @@ function oversizedConsentMessage(hashError) {
         : (installed && (bundle?.enabled || (nativeBacking && activeMounts.has(`plugin:${nativeStateKey(nativeBacking)}`)))))
       const desired = slot ? slotDesired(slot) === entry.id : Boolean(bundle?.enabled)
       const fromCatalog = catalogById.has(entry.id)
-      // Retired official/bundled catalog slot bundles (e.g. dsh-ego-browser) must never
-      // reappear in Discover from stale cached registries or old mirrors when uninstalled.
+      // Retired official/bundled catalog slot bundles (e.g. dsh-ego-browser) and
+      // unrelated legacy featured sidebar utilities must never reappear in Discover
+      // from stale cached registries or old mirrors when uninstalled.
       if (!entry.custom && !installed && !active && !desired && !pending
-        && findRetiredSlotBundle(pkgName)
+        && (findRetiredSlotBundle(pkgName) || RETIRED_OFFICIAL_CATALOG_PLUGINS.has(entry.id))
         && (entry.sourceId === 'official' || entry.sourceId === 'bundled' || !entry.sourceId)) {
         continue
       }
@@ -6632,9 +6640,15 @@ function oversizedConsentMessage(hashError) {
       // preserve its slot, browser surface, tool prefixes, and blocked states.
       const knownSlots = [...new Set([...slotDefaults.keys(), ...Object.keys(store.slots)])]
       const retired = findRetiredSlotBundle(bundle.name)
-      const occupiedSlot = knownSlots.find(s => activeSlotTarget(s) === id || slotDesired(s) === id) ?? retired?.slot ?? null
+      const explicitSlot = knownSlots.find(s => activeSlotTarget(s) === id || slotDesired(s) === id) ?? null
+      const occupiedSlot = explicitSlot ?? retired?.slot ?? null
       const unsupportedPlatform = bundle.error?.code === 'unsupported-platform'
-      if (!installed && !bundle.enabled && !occupiedSlot && (bundle.listedByDefault === false || unsupportedPlatform)) continue
+      const isActiveD = occupiedSlot ? activeSlotTarget(occupiedSlot) === id : Boolean(installed && bundle.enabled)
+      const isDesiredD = occupiedSlot ? slotDesired(occupiedSlot) === id : Boolean(bundle.enabled)
+      // Never surface an uninstalled, inactive, non-desired retired slot bundle (e.g. dsh-ego-browser)
+      // returned by DSH's bundle listing back into Discover.
+      if (!installed && !bundle.enabled && !isActiveD && !isDesiredD && !pending && retired) continue
+      if (!installed && !bundle.enabled && !explicitSlot && (bundle.listedByDefault === false || unsupportedPlatform)) continue
       const slotStatD = knownSlots
         .map(slot => runtimeStatus.get(`slot:${slot}`))
         .find(s => s?.desiredId === id) ?? null
@@ -6642,8 +6656,6 @@ function oversizedConsentMessage(hashError) {
       const statD = occupiedSlot
         ? (blockedStatInfo(slotStatD) ? slotStatD : (blockedStatInfo(ownStatD) ? ownStatD : (slotStatD ?? ownStatD)))
         : ownStatD
-      const isActiveD = occupiedSlot ? activeSlotTarget(occupiedSlot) === id : Boolean(installed && bundle.enabled)
-      const isDesiredD = occupiedSlot ? slotDesired(occupiedSlot) === id : Boolean(bundle.enabled)
       const desiredFailedD = isDesiredD && (statD?.status === 'error' || statD?.status === 'unavailable')
       items.push({
         id,
