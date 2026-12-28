@@ -1467,6 +1467,7 @@ var init_zh = __esm({
       "Restart DSH to start using DSH {version}.": "重启 DSH 后开始使用 DSH {version}。",
       "Update DS Bot {version} first.": "先更新 DS Bot {version}。",
       "Open updates": "打开更新",
+      "Could not open updates": "无法打开更新",
       // Command palette
       Messages: "消息",
       Commands: "命令",
@@ -5848,6 +5849,7 @@ var init_ja = __esm({
       "Restart DSH to start using DSH {version}.": "DSH を再起動して DSH {version} の使用を開始してください。",
       "Update DS Bot {version} first.": "先に DS Bot {version} を更新してください。",
       "Open updates": "アップデートを開く",
+      "Could not open updates": "アップデートを開けませんでした",
       "Messages": "メッセージ",
       "Commands": "コマンド",
       "Search Bots, chats and messages": "Bot、チャット、メッセージを検索",
@@ -10749,6 +10751,7 @@ var init_ko = __esm({
       "Restart DSH to start using DSH {version}.": "DSH {version} 사용을 시작하려면 DSH를 재시작하세요.",
       "Update DS Bot {version} first.": "먼저 DS Bot {version}을(를) 업데이트하세요.",
       "Open updates": "업데이트 열기",
+      "Could not open updates": "업데이트를 열 수 없습니다",
       // Command palette
       Messages: "메시지",
       Commands: "명령어",
@@ -15670,6 +15673,7 @@ var init_es = __esm({
       "Restart DSH to start using DSH {version}.": "Reinicia DSH para empezar a usar DSH {version}.",
       "Update DS Bot {version} first.": "Actualiza primero DS Bot {version}.",
       "Open updates": "Abrir actualizaciones",
+      "Could not open updates": "No se pudieron abrir las actualizaciones",
       // Command palette
       Messages: "Mensajes",
       Commands: "Comandos",
@@ -20566,6 +20570,7 @@ var init_fr = __esm({
       "Restart DSH to start using DSH {version}.": "Redémarrez DSH pour commencer à utiliser DSH {version}.",
       "Update DS Bot {version} first.": "Mettez d’abord à jour DS Bot {version}.",
       "Open updates": "Ouvrir les mises à jour",
+      "Could not open updates": "Impossible d’ouvrir les mises à jour",
       "Messages": "Messages",
       "Commands": "Commandes",
       "Search Bots, chats and messages": "Rechercher des Bots, discussions et messages",
@@ -25467,6 +25472,7 @@ var init_de = __esm({
       "Restart DSH to start using DSH {version}.": "Starte DSH neu, um DSH {version} zu verwenden.",
       "Update DS Bot {version} first.": "Aktualisiere zuerst DS Bot {version}.",
       "Open updates": "Updates öffnen",
+      "Could not open updates": "Updates konnten nicht geöffnet werden",
       // Command palette
       Messages: "Nachrichten",
       Commands: "Befehle",
@@ -36527,8 +36533,9 @@ var init_dialog = __esm({
 
 // src/client/error-toast.js
 function reportGlobalToastError(error, where = "action", options) {
-  if (typeof activeToastActions?.reportError === "function") {
-    activeToastActions.reportError(error, where, options);
+  const active2 = mountedToastSinks[mountedToastSinks.length - 1]?.actions;
+  if (typeof active2?.reportError === "function") {
+    active2.reportError(error, where, options);
     return true;
   }
   return false;
@@ -36537,10 +36544,11 @@ function ErrorToast({ useUi, actions }) {
   const toast = useUi((state) => state.toast);
   (0, import_react23.useEffect)(() => {
     if (typeof actions?.reportError !== "function") return void 0;
-    const prev = activeToastActions;
-    activeToastActions = actions;
+    const entry = { actions };
+    mountedToastSinks.push(entry);
     return () => {
-      if (activeToastActions === actions) activeToastActions = prev;
+      const idx = mountedToastSinks.lastIndexOf(entry);
+      if (idx !== -1) mountedToastSinks.splice(idx, 1);
     };
   }, [actions]);
   const [leaving, setLeaving] = (0, import_react23.useState)(false);
@@ -36588,14 +36596,14 @@ function ErrorToast({ useUi, actions }) {
     (0, import_react23.createElement)("button", { type: "button", className: "bt-icon-btn bt-toast-close", "aria-label": t("Dismiss"), onClick: () => setLeaving(true) }, (0, import_react23.createElement)(CloseIcon))
   );
 }
-var import_react23, TOAST_MS, activeToastActions;
+var import_react23, TOAST_MS, mountedToastSinks;
 var init_error_toast = __esm({
   "src/client/error-toast.js"() {
     import_react23 = require("react");
     init_i18n();
     init_icons();
     TOAST_MS = 6e3;
-    activeToastActions = null;
+    mountedToastSinks = [];
   }
 });
 
@@ -36706,6 +36714,7 @@ function UpdateButton({ useUpdate, actions }) {
     void runDesktopAction(() => actions.openAppUpdates(dsh.verified), {
       actions,
       where: "open-app-updates",
+      fallback: t("Could not open updates"),
       silentToast: true,
       onError: setDshError
     }).finally(() => setOpeningUpdates(false));

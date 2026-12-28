@@ -12,6 +12,7 @@ const { outputFiles } = await build({
       "export { ErrorToast, reportGlobalToastError } from './src/client/error-toast.js'",
       "export { SideChatView } from './src/client/side-chat.js'",
       "export { TechnicalDetails, GroupFailureEvent } from './src/client/turn-error.js'",
+      "export { UpdateButton } from './src/client/update-button.js'",
       "export { createSource, teamActions } from './src/client/team-core/index.js'",
     ].join('\n'),
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
@@ -106,9 +107,11 @@ const {
   clearClientErrors,
   markNoted,
   ErrorToast,
+  reportGlobalToastError,
   SideChatView,
   TechnicalDetails,
   GroupFailureEvent,
+  UpdateButton,
   createSource,
   teamActions,
 } = mod.exports
@@ -864,4 +867,86 @@ test('UpdateButton retry avoids stacking retry query params and reloads window s
   assert.equal(loadCalls.length, callsBeforeRetry, 'should not re-invoke cached dynamic import when reload handles recovery')
   unmountRender()
 })
+
+test('ErrorToast mounted sink stack handles out-of-order unmounts without restoring an unmounted sink', () => {
+  resetRender()
+  const callsA = []
+  const callsB = []
+  const actionsA = { reportError(err) { callsA.push(err?.message ?? String(err)) } }
+  const actionsB = { reportError(err) { callsB.push(err?.message ?? String(err)) } }
+  const useUi = pick => pick({ toast: null })
+
+  // Mount ErrorToast A, then ErrorToast B (with distinct keys so hooks stay separate).
+  expand([
+    react.createElement(ErrorToast, { key: 'a', useUi, actions: actionsA }),
+    react.createElement(ErrorToast, { key: 'b', useUi, actions: actionsB }),
+  ])
+  const [cleanupA, cleanupB] = effects.splice(0).map((run) => {
+    const before = new Set(activeCleanups)
+    run()
+    return Array.from(activeCleanups).find(fn => !before.has(fn))
+  }).filter(Boolean)
+  assert.ok(cleanupA && cleanupB)
+
+  // Both mounted -> B is topmost.
+  assert.equal(reportGlobalToastError(new Error('first')), true)
+  assert.deepEqual(callsB, ['first'])
+  assert.deepEqual(callsA, [])
+
+  // Unmount A first (non-LIFO) -> B remains active.
+  cleanupA()
+  activeCleanups.delete(cleanupA)
+  assert.equal(reportGlobalToastError(new Error('second')), true)
+  assert.deepEqual(callsB, ['first', 'second'])
+  assert.deepEqual(callsA, [])
+
+  // Unmount B later -> stack is empty; must NOT restore unmounted A.
+  cleanupB()
+  activeCleanups.delete(cleanupB)
+  assert.equal(reportGlobalToastError(new Error('third')), false)
+  assert.deepEqual(callsA, [], 'unmounted ErrorToast A must never receive global errors after B unmounts')
+  assert.deepEqual(callsB, ['first', 'second'])
+})
+
+test('UpdateButton openUpdates uses tailored fallback message when openAppUpdates resolves false', async () => {
+  resetRender()
+  const useUpdate = sel => sel({
+    available: false,
+    phase: 'idle',
+    app: { phase: 'available', version: '1.2.3' },
+    dsh: { kind: 'app', available: true, verified: '1.2.3', current: '1.2.0', phase: 'idle' },
+  })
+  const actions = {
+    openAppUpdates: async () => false,
+    reportError() {},
+  }
+
+  // First render: click the update button to open the popover.
+  const closedTree = expand(react.createElement(UpdateButton, { useUpdate, actions }))
+  flushEffects()
+  const triggerBtn = walk(closedTree, n => n.type === 'button' && n.props?.className?.includes('bt-update'))[0]
+  assert.ok(triggerBtn, 'UpdateButton trigger should render')
+  triggerBtn.props.onClick()
+
+  // Simulate button ref returning a bounding box so popover mounts.
+  const openTree = expand(react.createElement(UpdateButton, { useUpdate, actions }))
+  const refBtn = walk(openTree, n => n.type === 'button' && n.props?.ref)[0]
+  refBtn.props.ref.current = { getBoundingClientRect: () => ({ left: 20, bottom: 40 }), contains: () => false, focus() {} }
+  flushEffects()
+
+  const popoverTree = expand(react.createElement(UpdateButton, { useUpdate, actions }))
+  flushEffects()
+  const openUpdatesBtn = walk(popoverTree, n => n.type === 'button' && textOf(n) === 'Open updates')[0]
+  assert.ok(openUpdatesBtn, 'Open updates button should render inside popover')
+
+  openUpdatesBtn.props.onClick()
+  await tick()
+
+  const afterFailTree = expand(react.createElement(UpdateButton, { useUpdate, actions }))
+  const errorAlert = walk(afterFailTree, n => n.props?.role === 'alert' && n.props?.className?.includes('bt-update-error'))[0]
+  assert.ok(errorAlert, 'inline update error alert should render when openAppUpdates returns false')
+  assert.equal(textOf(errorAlert), 'Could not open updates')
+  unmountRender()
+})
+
 

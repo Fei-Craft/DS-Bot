@@ -65,6 +65,7 @@ export function UpdateButton({ useUpdate, actions }) {
     void runDesktopAction(() => actions.openAppUpdates(dsh.verified), {
       actions,
       where: 'open-app-updates',
+      fallback: t('Could not open updates'),
       silentToast: true,
       onError: setDshError,
     }).finally(() => setOpeningUpdates(false))

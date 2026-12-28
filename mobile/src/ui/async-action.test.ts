@@ -1193,7 +1193,7 @@ test('useAsyncAction run/once do not invoke done() after reset() when Schedules 
   }
 })
 
-test('Updates checkAction toast Retry allocates fresh generation so results apply after pollAction advances appliedCheckGen', async () => {
+test('Updates background poll clears stale checkAction toast and manual Retry allocates fresh generation', async () => {
   installMiniDom()
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -1207,10 +1207,11 @@ test('Updates checkAction toast Retry allocates fresh generation so results appl
       }
       if (checkCalls === 2) throw new Error('Check timed out')
       if (checkCalls === 3) {
-        // pollAction succeeds and advances appliedCheckGenRef to 3 while checkAction's Retry toast stays open.
+        // pollAction succeeds -> advances appliedCheckGenRef to 3 and clears stale checkAction toast.
         return { update: { current: '1.0.0', latest: '1.1.0', available: true, phase: 'installing' }, dsh: null }
       }
-      // Retry call (#4) returns the fresh installed state.
+      if (checkCalls === 4) throw new Error('Second check timed out')
+      // Retry call (#5) allocates fresh gen = 5 > 3 and returns installed 1.2.0.
       return { update: { current: '1.0.0', latest: '1.2.0', installed: '1.2.0', available: false, phase: 'installed' }, dsh: null }
     }
     return { ok: true }
@@ -1248,24 +1249,35 @@ test('Updates checkAction toast Retry allocates fresh generation so results appl
       await new Promise(resolve => setImmediate(resolve))
     })
     assert.equal(checkCalls, 2)
-    const alert = container.querySelector('[role="alert"]')
+    let alert = container.querySelector('[role="alert"]')
     assert.ok(alert && alert.textContent.includes('Check timed out'))
 
-    // 3. Background pollAction (#3) succeeds -> advances appliedCheckGenRef to 3 while Retry toast stays open.
+    // 3. Background pollAction (#3) succeeds -> advances appliedCheckGenRef to 3 and clears stale checkAction toast.
     await React.act(async () => {
       pollCb?.()
       await new Promise(resolve => setImmediate(resolve))
     })
     assert.equal(checkCalls, 3)
+    assert.equal(container.querySelector('[role="alert"]'), null, 'newer pollAction success must clear stale checkAction toast')
 
-    // 4. User taps Retry on checkAction's toast -> allocates fresh gen = 4 > 3 and applies installed 1.2.0.
+    // 4. Another manual check (#4) fails -> tapping Retry allocates fresh gen = 5 and applies installed 1.2.0.
+    const checkBtn2 = [...container.querySelectorAll('button')].find(b => b.textContent.includes('Check for updates'))
+    assert.ok(checkBtn2)
+    await React.act(async () => {
+      clickBtn(checkBtn2)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(checkCalls, 4)
+    alert = container.querySelector('[role="alert"]')
+    assert.ok(alert && alert.textContent.includes('Second check timed out'))
+
     const retryBtn = [...alert.querySelectorAll('button')].find(b => b.textContent === 'Retry')
     assert.ok(retryBtn)
     await React.act(async () => {
       clickBtn(retryBtn)
       await new Promise(resolve => setImmediate(resolve))
     })
-    assert.equal(checkCalls, 4)
+    assert.equal(checkCalls, 5)
     assert.ok(
       container.textContent.includes('Restart DSH to start using DS Bot 1.2.0.'),
       'Retry must allocate a fresh generation and apply the returned update state instead of discarding it',
@@ -2329,3 +2341,131 @@ test('Updates.clearDiag invalidates an in-flight pre-clear diagnostics fetch so 
     container.remove()
   }
 })
+
+test('latestOnly suppresses stale onSuccess after a newer failure or newer success', async () => {
+  const feedback = createFeedbackStore()
+  const ctrl = createAsyncActionController({ ownerId: 'latest-only-test', feedback })
+
+  let resolveA!: (value: string) => void
+  let rejectB!: (reason: unknown) => void
+  const applied: string[] = []
+
+  const runA = ctrl.execute(
+    () => new Promise<string>((resolve) => { resolveA = resolve }),
+    { dedupe: false, latestOnly: true },
+    (v) => { applied.push(v) },
+  )
+  const runB = ctrl.execute(
+    () => new Promise<string>((_res, reject) => { rejectB = reject }),
+    { dedupe: false, latestOnly: true },
+    (v) => { applied.push(v) },
+  )
+
+  rejectB(new Error('Newer B failed'))
+  const resB = await runB
+  assert.equal(resB.ok, false)
+  assert.equal(ctrl.getState().error, 'Newer B failed')
+  assert.equal(feedback.getSnapshot()?.message, 'Newer B failed')
+
+  // Older request A resolves after newer B already failed -> must be skipped without invoking onSuccess.
+  resolveA('stale-A')
+  const resA = await runA
+  assert.deepEqual(resA, { ok: false, skipped: true })
+  assert.equal(applied.length, 0, 'stale onSuccess must not run after a newer failure')
+  assert.equal(ctrl.getState().error, 'Newer B failed', 'newer failure state must stay intact')
+  assert.equal(feedback.getSnapshot()?.message, 'Newer B failed', 'newer failure toast must stay intact')
+
+  // Also verify older request C resolving after newer request D succeeded is skipped.
+  let resolveC!: (value: string) => void
+  let resolveD!: (value: string) => void
+  const runC = ctrl.execute(
+    () => new Promise<string>((resolve) => { resolveC = resolve }),
+    { dedupe: false, latestOnly: true },
+    (v) => { applied.push(v) },
+  )
+  const runD = ctrl.execute(
+    () => new Promise<string>((resolve) => { resolveD = resolve }),
+    { dedupe: false, latestOnly: true },
+    (v) => { applied.push(v) },
+  )
+
+  resolveD('fresh-D')
+  assert.deepEqual(await runD, { ok: true, value: 'fresh-D' })
+  assert.deepEqual(applied, ['fresh-D'])
+
+  resolveC('stale-C')
+  assert.deepEqual(await runC, { ok: false, skipped: true })
+  assert.deepEqual(applied, ['fresh-D'], 'stale onSuccess must not run after a newer success')
+})
+
+test('Updates background poll success clears stale manual checkAction error toast', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  const origSetInterval = globalThis.setInterval
+  const origClearInterval = globalThis.clearInterval
+  let pollCallback: (() => void) | null = null
+  ;(globalThis as any).setInterval = (fn: () => void) => {
+    pollCallback = fn
+    return 1 as any
+  }
+  ;(globalThis as any).clearInterval = () => { pollCallback = null }
+
+  let checkCount = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Updates } = loadMobileUiHarness(async (name) => {
+    if (name === 'diagnostics') return { total: 0, entries: [] }
+    if (name === 'update-check') {
+      checkCount += 1
+      if (checkCount === 1) {
+        // Initial load shows installing phase so 2s background poll interval starts.
+        return { update: { current: '1.0.0', latest: '1.1.0', phase: 'installing' }, dsh: null }
+      }
+      if (checkCount === 2) {
+        // Manual checkAction fails -> displays persistent error toast owned by checkAction.
+        throw new Error('Temporary check error')
+      }
+      // Background pollAction succeeds with newer state.
+      return { update: { current: '1.0.0', latest: '1.1.0', installed: '1.1.0', phase: 'updated' }, dsh: null }
+    }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Updates, { navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    assert.ok(pollCallback, 'installing state should start background poll interval')
+
+    // Trigger manual check -> fails and shows persistent error toast.
+    const checkBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Check for updates'))
+    assert.ok(checkBtn, 'Check for updates button should render')
+    await React.act(async () => {
+      clickBtn(checkBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    const alertBeforePoll = container.querySelector('[role="alert"]')
+    assert.ok(alertBeforePoll, 'manual check failure should display error toast')
+    assert.match(alertBeforePoll.textContent ?? '', /Temporary check error/)
+
+    // Trigger 2s background poll -> succeeds and must clear stale checkAction toast.
+    await React.act(async () => {
+      pollCallback?.()
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(container.querySelector('[role="alert"]'), null, 'successful background poll must clear stale manual checkAction toast')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+    globalThis.setInterval = origSetInterval
+    globalThis.clearInterval = origClearInterval
+  }
+})
+

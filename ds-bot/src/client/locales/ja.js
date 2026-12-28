@@ -1332,6 +1332,7 @@ export const JA = {
   "Restart DSH to start using DSH {version}.": "DSH を再起動して DSH {version} の使用を開始してください。",
   "Update DS Bot {version} first.": "先に DS Bot {version} を更新してください。",
   "Open updates": "アップデートを開く",
+  "Could not open updates": "アップデートを開けませんでした",
   "Messages": "メッセージ",
   "Commands": "コマンド",
   "Search Bots, chats and messages": "Bot、チャット、メッセージを検索",

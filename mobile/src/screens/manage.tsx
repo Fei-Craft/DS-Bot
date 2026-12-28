@@ -737,7 +737,7 @@ export function Memory({ route, navigation }: any) {
   const appliedLoadGenRef = useRef(0)
   const ownerGenRef = useRef(0)
   const prevOwnerKeyRef = useRef<string | null>(null)
-  const loadAction = useAsyncAction({ latestOnly: true })
+  const loadAction = useAsyncAction()
   const forgetAction = useAsyncAction({ surfaceAfterDispose: true })
   const saveAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const askAction = useAsyncAction()
@@ -749,10 +749,17 @@ export function Memory({ route, navigation }: any) {
     const targetOwner = isGroup ? { roomId: id } : { botId: id }
     void loadAction.execute(async () => {
       const gen = ++loadGenRef.current
-      const v = await call('memory-view', targetOwner)
-      return { gen, v }
-    }, { dedupe: false }, ({ gen, v }) => {
-      if (reqOwnerGen === ownerGenRef.current && gen > appliedLoadGenRef.current) {
+      try {
+        const v = await call('memory-view', targetOwner)
+        return { gen, v, stale: false }
+      } catch (err) {
+        if (reqOwnerGen !== ownerGenRef.current || gen <= appliedLoadGenRef.current) {
+          return { gen, v: undefined, stale: true }
+        }
+        throw err
+      }
+    }, { dedupe: false }, ({ gen, v, stale }) => {
+      if (!stale && reqOwnerGen === ownerGenRef.current && gen > appliedLoadGenRef.current) {
         appliedLoadGenRef.current = gen
         setView(v as typeof view)
       }

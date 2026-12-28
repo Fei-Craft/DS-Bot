@@ -582,6 +582,7 @@ export function Updates({ navigation }: any) {
     }, { dedupe: false }, ({ gen, v, stale }) => {
       if (!stale && gen > appliedCheckGenRef.current) {
         appliedCheckGenRef.current = gen
+        checkAction.clearError()
         applyCheckResult(v)
       }
     })

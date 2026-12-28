@@ -164,27 +164,39 @@ export async function convertBlobToPng(blob) {
  * Uses the Electron native bridge (`window.dsBotApp.copyImage`) when available, falling back
  * to `navigator.clipboard.write` with JPEG/WebP-to-PNG offscreen `<canvas>` conversion.
  */
-export async function copyImageSource(src) {
+async function copyImageSourceInternal(src) {
   const resolved = await resolveImageData(src)
-  if (!resolved) return false
+  if (!resolved) return { ok: false, noted: false }
   const bridge = typeof window !== 'undefined' ? window.dsBotApp : null
+  let nativeError = null
   if (typeof bridge?.copyImage === 'function' && resolved.base64) {
     try {
       const res = await bridge.copyImage(resolved.base64, resolved.mime)
-      if (res?.ok === true) return true
-    } catch { /* fall through to browser clipboard */ }
+      if (res?.ok === true) return { ok: true, noted: false }
+      if (res?.error) nativeError = res.error
+    } catch (err) {
+      nativeError = err
+    }
   }
   if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.write === 'function' && typeof ClipboardItem === 'function' && resolved.blob) {
     try {
       const pngBlob = resolved.blob.type === 'image/png' ? resolved.blob : await convertBlobToPng(resolved.blob)
       const type = pngBlob?.type || 'image/png'
       await navigator.clipboard.write([new ClipboardItem({ [type]: pngBlob })])
-      return true
+      return { ok: true, noted: false }
     } catch {
-      return false
+      // Fall through to report native bridge error if one occurred.
     }
   }
-  return false
+  if (nativeError !== null) {
+    noteClientError('image-copy', nativeError)
+    return { ok: false, noted: true }
+  }
+  return { ok: false, noted: false }
+}
+
+export async function copyImageSource(src) {
+  return (await copyImageSourceInternal(src)).ok
 }
 
 /**
@@ -284,8 +296,18 @@ export function ImageContextMenu({ menu, src, loadFull, filename, inLightbox = f
   const runCopy = async () => {
     onClose?.()
     const { url, owned } = await resolveLatestSrc()
+    let alreadyNoted = false
     try {
-      await runImageAction(() => copyImageSource(url), { where: 'image-copy', fallback: t('Copy failed'), forceNoAction: inLightbox })
+      await runImageAction(async () => {
+        const result = await copyImageSourceInternal(url)
+        alreadyNoted = result.noted
+        return result.ok
+      }, {
+        where: 'image-copy',
+        fallback: t('Copy failed'),
+        forceNoAction: inLightbox,
+        note: () => !alreadyNoted,
+      })
     } finally {
       if (owned) revokeBlobUrl(url)
     }
@@ -438,7 +460,17 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
       : t('Copy image')
 
   const handleCopy = async () => {
-    const result = await runDesktopAction(() => copyImageSource(shown), { where: 'image-copy', fallback: t('Copy failed'), action: false })
+    let alreadyNoted = false
+    const result = await runImageAction(async () => {
+      const copied = await copyImageSourceInternal(shown)
+      alreadyNoted = copied.noted
+      return copied.ok
+    }, {
+      where: 'image-copy',
+      fallback: t('Copy failed'),
+      forceNoAction: true,
+      note: () => !alreadyNoted,
+    })
     setCopyState(result.ok ? 'copied' : 'error')
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     copyTimerRef.current = setTimeout(() => { copyTimerRef.current = 0; setCopyState('idle') }, result.ok ? 1200 : 1800)

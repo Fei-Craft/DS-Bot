@@ -7,14 +7,15 @@ import { CloseIcon } from './icons.js'
 
 const TOAST_MS = 6000
 
-// Single active toast sink registered by the mounted ErrorToast so components
+// Ordered stack of mounted toast sinks registered by ErrorToast so components
 // without an `actions` prop (such as ImageLightbox) still route into the sole
-// `team-core` `ui.toast` store rather than maintaining a second toast store.
-let activeToastActions = null
+// `team-core` `ui.toast` store even if multiple ErrorToast roots unmount out of order.
+const mountedToastSinks = []
 
 export function reportGlobalToastError(error, where = 'action', options) {
-  if (typeof activeToastActions?.reportError === 'function') {
-    activeToastActions.reportError(error, where, options)
+  const active = mountedToastSinks[mountedToastSinks.length - 1]?.actions
+  if (typeof active?.reportError === 'function') {
+    active.reportError(error, where, options)
     return true
   }
   return false
@@ -29,9 +30,12 @@ export function ErrorToast({ useUi, actions }) {
 
   useEffect(() => {
     if (typeof actions?.reportError !== 'function') return undefined
-    const prev = activeToastActions
-    activeToastActions = actions
-    return () => { if (activeToastActions === actions) activeToastActions = prev }
+    const entry = { actions }
+    mountedToastSinks.push(entry)
+    return () => {
+      const idx = mountedToastSinks.lastIndexOf(entry)
+      if (idx !== -1) mountedToastSinks.splice(idx, 1)
+    }
   }, [actions])
 
   const [leaving, setLeaving] = useState(false)

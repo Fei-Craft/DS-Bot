@@ -165,6 +165,9 @@ export function createAsyncActionController(options: {
     try {
       value = await task()
       if (disposed || runSeq <= minAcceptSeq) return { ok: false, skipped: true }
+      if (runOptions.latestOnly === true && runSeq < Math.max(succeededSeq, failedSeq)) {
+        return { ok: false, skipped: true }
+      }
       if (runSeq > succeededSeq) succeededSeq = runSeq
       if (runSeq >= failedSeq) {
         error = null

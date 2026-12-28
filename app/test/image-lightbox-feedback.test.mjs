@@ -501,3 +501,117 @@ test('ImageLightbox with open=true and empty src does not increment openLightbox
     clearClientErrors()
   }
 })
+
+test('ImageLightbox and ImageContextMenu preserve native bridge.copyImage error in diagnostics once without double-logging', async () => {
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  clearClientErrors()
+
+  const prevBridge = window.dsBotApp
+  const prevClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  const prevClipboardItem = globalThis.ClipboardItem
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    // 1. bridge.copyImage returns { ok: false, error: 'unsupported-image' } and browser clipboard unavailable.
+    window.dsBotApp = {
+      copyImage: async () => ({ ok: false, error: 'unsupported-image' }),
+    }
+    await React.act(async () => {
+      root.render(React.createElement(ToastHarness, { key: 'case-1' },
+        React.createElement(ImageLightbox, {
+          open: true,
+          src: 'data:image/png;base64,iVBORw0KGgo=',
+          alt: 'sample.png',
+          onClose: () => {},
+        }),
+      ))
+    })
+
+    const copyBtn = document.body.querySelector('.dsb-lightbox-copy')
+    assert.ok(copyBtn, 'lightbox copy button should render')
+    await React.act(async () => {
+      clickEl(copyBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    const alert = container.querySelector('[role="alert"]')
+    assert.ok(alert, 'ErrorToast should render role="alert" on copy failure')
+    assert.match(alert.textContent, /Copy failed/)
+    assert.equal(clientErrors().length, 1, 'native copyImage { ok: false, error } must log only one diagnostics entry')
+    assert.ok(
+      clientErrors().some(entry => entry.text.includes('image-copy: unsupported-image')),
+      'diagnostics must preserve bridge.copyImage res.error',
+    )
+
+    // 2. bridge.copyImage rejects and browser clipboard fails -> ImageContextMenu preserves rejection once.
+    clearClientErrors()
+    window.dsBotApp = {
+      copyImage: async () => { throw new Error('clipboard-busy') },
+    }
+    await React.act(async () => {
+      root.render(React.createElement(ToastHarness, { key: 'case-2' },
+        React.createElement(ImageContextMenu, {
+          menu: { x: 20, y: 20 },
+          src: 'data:image/png;base64,iVBORw0KGgo=',
+          filename: 'sample.png',
+          onClose: () => {},
+        }),
+      ))
+    })
+
+    const menuCopyBtn = document.body.querySelector('[data-img-action="copy"]')
+    assert.ok(menuCopyBtn, 'context menu copy item should render')
+    await React.act(async () => {
+      clickEl(menuCopyBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(clientErrors().length, 1, 'native copyImage rejection must log only one diagnostics entry')
+    assert.ok(
+      clientErrors().some(entry => entry.text.includes('image-copy: clipboard-busy')),
+      'diagnostics must preserve bridge.copyImage rejection message',
+    )
+
+    // 3. bridge.copyImage fails, but browser clipboard fallback succeeds -> no error logged or toasted.
+    clearClientErrors()
+    globalThis.ClipboardItem = class ClipboardItem { constructor(data) { this.data = data } }
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { write: async () => {} },
+    })
+    window.dsBotApp = {
+      copyImage: async () => ({ ok: false, error: 'unsupported-image' }),
+    }
+    await React.act(async () => {
+      root.render(React.createElement(ToastHarness, { key: 'case-3' },
+        React.createElement(ImageContextMenu, {
+          menu: { x: 20, y: 20 },
+          src: 'data:image/png;base64,iVBORw0KGgo=',
+          filename: 'sample.png',
+          onClose: () => {},
+        }),
+      ))
+    })
+
+    const fallbackCopyBtn = document.body.querySelector('[data-img-action="copy"]')
+    assert.ok(fallbackCopyBtn)
+    await React.act(async () => {
+      clickEl(fallbackCopyBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(clientErrors().length, 0, 'successful browser clipboard fallback must not log native bridge error')
+    assert.equal(container.querySelector('[role="alert"]'), null, 'successful fallback must not show ErrorToast')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+    window.dsBotApp = prevBridge
+    if (prevClipboard) Object.defineProperty(navigator, 'clipboard', prevClipboard)
+    else delete navigator.clipboard
+    globalThis.ClipboardItem = prevClipboardItem
+    clearClientErrors()
+  }
+})
+
