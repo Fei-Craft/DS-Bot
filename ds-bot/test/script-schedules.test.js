@@ -1370,6 +1370,46 @@ test('a failed delete leaves the check scripts in the schedules store', async (t
   assert.equal(store.tasks.filter(task => task.target?.botId === 'w1').length, 1, 'the failed delete must not remove the schedules')
 })
 
+test('a transient save failure runs the deleted Bot\'s schedule cleanup after the next save persists it', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const team = { ...TEAM, rooms: {} }
+  const { home, rt, call } = setupHost(t, { ptcRuntime, team })
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'w1',
+    title: 'Watch the depot',
+    script: 'return { wake: false, summary: "green" };',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true)
+
+  const origSave = rt.save
+  let failOnce = true
+  rt.save = options => {
+    if (options?.required === true && failOnce) {
+      failOnce = false
+      return Promise.reject(Object.assign(new Error('EIO: disk write error'), { code: 'EIO' }))
+    }
+    return origSave(options)
+  }
+  const hooked = Promise.withResolvers()
+  const offHook = rt.onBotDelete(() => { hooked.resolve() }, { after: true })
+  try {
+    await assert.rejects(rt.deleteBot('w1'), /EIO: disk write error/)
+    assert.equal(rt.botOf('w1'), undefined)
+    let store = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+    assert.equal(store.tasks.filter(task => task.target?.botId === 'w1').length, 1, 'no cleanup before the deletion is persisted')
+
+    await rt.save()
+    await hooked.promise
+    store = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+    assert.equal(store.tasks.filter(task => task.target?.botId === 'w1').length, 0, 'the persisted deletion must run the schedule cleanup hook')
+  } finally {
+    offHook()
+    rt.save = origSave
+  }
+})
+
 test('a lease lost after the delete commits skips schedule cleanup instead of failing the delete', async (t) => {
   const ptcRuntime = await createRealPtcRuntime(t)
   const team = { ...TEAM, rooms: {} }

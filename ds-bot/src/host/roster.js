@@ -582,6 +582,13 @@ export function install(rt) {
   const deletingRooms = rt.deletingRooms instanceof Set ? rt.deletingRooms : new Set()
   const botDeleteHooks = []
   const botAfterDeleteHooks = []
+  const pendingAfterDelete = new Set()
+  let flushingAfterDelete = false
+  const offSavedAfterDelete = rt.onSaved?.(() => { void flushPendingAfterDelete() })
+  ctx.effect?.(() => () => {
+    offSavedAfterDelete?.()
+    pendingAfterDelete.clear()
+  }, 'ds-bot: roster after-delete hooks')
   const botUpdateHooks = []
   const roomDeleteHooks = []
   const notifyBotUpdate = async (bot, prev) => {
@@ -2500,13 +2507,41 @@ export function install(rt) {
             .catch(error => rt.warn('ds-bot: Bot %s not archived: %s', bot.name, error))
           rt.releaseSession?.(part, { reason: 'bot-deleted' })
         }
-        if (failed !== undefined) throw failed
+        if (failed !== undefined) {
+          pendingAfterDelete.add(id)
+          throw failed
+        }
         for (const entry of [...botAfterDeleteHooks]) await entry.hook(id)
       } finally {
         for (const release of releaseRetains) release?.()
       }
     } finally {
       deleting.delete(id)
+    }
+  }
+
+  async function flushPendingAfterDelete() {
+    if (flushingAfterDelete || pendingAfterDelete.size === 0) return
+    flushingAfterDelete = true
+    try {
+      for (const id of [...pendingAfterDelete]) {
+        if (rt.botOf(id) !== undefined) {
+          pendingAfterDelete.delete(id)
+          continue
+        }
+        let failed = false
+        for (const entry of [...botAfterDeleteHooks]) {
+          try {
+            await entry.hook(id)
+          } catch (error) {
+            failed = true
+            rt.warn?.('ds-bot: onBotDelete hook failed for %s: %s', id, error?.message ?? error)
+          }
+        }
+        if (!failed) pendingAfterDelete.delete(id)
+      }
+    } finally {
+      flushingAfterDelete = false
     }
   }
 
