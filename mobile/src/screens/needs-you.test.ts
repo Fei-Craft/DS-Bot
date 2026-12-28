@@ -684,6 +684,70 @@ test('Dismiss all and single-card blocked actions mutually exclude overlapping r
   await new Promise(resolve => setTimeout(resolve, 10))
 })
 
+test('in-flight single-card blocked Dismiss keeps Dismiss all and card actions disabled across tab switch', async (t) => {
+  const calls: { endpoint: string; payload: unknown }[] = []
+  let resolveSingle!: (value: unknown) => void
+  const team: TeamState = {
+    revision: 1,
+    bots: [
+      { id: 'b1', name: 'Chief', sessionId: 's1' },
+      { id: 'b2', name: 'Coder', sessionId: 's2' },
+    ],
+    inbox: {
+      count: 2,
+      counts: { decide: 0, fix: 2, suggest: 0 },
+      items: [
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', ref: 'b1', at: 100, botId: 'b1', text: 'auth' },
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', ref: 'b2', at: 200, botId: 'b2', text: 'rate_limit' },
+      ],
+    },
+  }
+  const app = mountNeedsYou({
+    team,
+    platform: 'ios',
+    call: (endpoint, payload) => {
+      calls.push({ endpoint, payload })
+      return new Promise(resolve => { resolveSingle = resolve })
+    },
+  })
+  t.after(app.cleanup)
+
+  const initialTree = app.render().tree
+  findButtons(initialTree, 'Dismiss')[0]!.props.onPress()
+  await Promise.resolve()
+  assert.equal(calls.length, 1)
+
+  // Switch to "New replies" (unmounts SectionList and all ItemBody instances) and back to "Waiting for you".
+  const repliesTab = initialTree.find(node => node.props?.accessibilityRole === 'tab' && textOf(node).includes('New replies'))
+  assert.ok(repliesTab, 'New replies tab exists')
+  ;(repliesTab.props.onPress as () => void)()
+  const onReplies = app.render().tree
+  assert.equal(findButton(onReplies, 'Dismiss all'), undefined, 'SectionList unmounted on New replies tab')
+
+  const waitTab = onReplies.find(node => node.props?.accessibilityRole === 'tab' && textOf(node).includes('Waiting for you'))
+  assert.ok(waitTab, 'Waiting for you tab exists')
+  ;(waitTab.props.onPress as () => void)()
+  const backOnWait = app.render().tree
+
+  // While the single-card Dismiss is still in flight, Dismiss all AND b1's remounted buttons remain disabled and guarded.
+  const dismissAllAfterReturn = findButton(backOnWait, 'Dismiss all')!
+  const b1DismissAfterReturn = findButtons(backOnWait, 'Dismiss')[0]!
+  const b1RetryAfterReturn = findButtons(backOnWait, 'Retry')[0]!
+  assert.equal(dismissAllAfterReturn.props.disabled, true, 'Dismiss all stays disabled after tab switch while single Dismiss is in flight')
+  assert.equal(b1DismissAfterReturn.props.disabled, true, 'remounted blocked card Dismiss stays disabled while in flight')
+  assert.equal(b1RetryAfterReturn.props.disabled, true, 'remounted blocked card Retry stays disabled while in flight')
+  ;(dismissAllAfterReturn.props.onPress as () => void)()
+  ;(b1DismissAfterReturn.props.onPress as () => void)()
+  await Promise.resolve()
+  assert.equal(calls.length, 1, 'neither Dismiss all nor remounted card submits a duplicate request while in flight')
+
+  // Once the in-flight request settles, the lock clears.
+  resolveSingle({ dismissed: ['b1'] })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const afterSettle = app.render().tree
+  assert.equal(findButton(afterSettle, 'Dismiss all')!.props.disabled, false, 'Dismiss all re-enables after in-flight single Dismiss settles')
+})
+
 test('browser handoff card wires onViewBrowser to HandoffBody onView', (t) => {
   const viewed: Bot[] = []
   const bot: Bot = { id: 'b1', name: 'Chief', sessionId: 's1' }

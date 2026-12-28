@@ -108,6 +108,42 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         touch()
         return true
       }
+      case 'dismiss-blocked': {
+        const targets = Array.isArray(body.items)
+          ? body.items.slice(0, 200)
+          : typeof body.botId === 'string' && body.botId.trim() !== ''
+            ? [{ botId: body.botId.trim(), ...(typeof body.at === 'number' && Number.isFinite(body.at) ? { at: body.at } : {}) }]
+            : null
+        if (targets === null) throw Object.assign(new Error('Choose a Bot first'), { code: 'bot/invalid' })
+        const dismissed: string[] = []
+        const seen = new Set<string>()
+        for (const entry of targets) {
+          const botId = typeof entry === 'string'
+            ? entry.trim()
+            : typeof (entry as { botId?: unknown })?.botId === 'string'
+              ? (entry as { botId: string }).botId.trim()
+              : ''
+          if (botId === '' || seen.has(botId)) continue
+          seen.add(botId)
+          const bot = state.bots.find(b => b.id === botId)
+          if (bot?.blocked == null) continue
+          const at = typeof entry === 'object' && entry !== null && typeof (entry as { at?: unknown }).at === 'number' && Number.isFinite((entry as { at: number }).at)
+            ? (entry as { at: number }).at
+            : undefined
+          if (at !== undefined && typeof bot.blocked.at === 'number' && Number.isFinite(bot.blocked.at) && bot.blocked.at > at) continue
+          delete bot.blocked
+          dismissed.push(botId)
+        }
+        if (dismissed.length > 0) {
+          if (state.inbox) {
+            const dismissedSet = new Set(dismissed)
+            const items = state.inbox.items.filter(item => !(item.kind === 'blocked' && typeof item.botId === 'string' && dismissedSet.has(item.botId)))
+            state.inbox = { ...state.inbox, items, count: items.length }
+          }
+          touch()
+        }
+        return { dismissed }
+      }
       case 'resume-room-pause': {
         if (state.inbox) {
           const items = state.inbox.items.filter(item => !(item.kind === 'room-paused' && item.roomId === body.roomId))
@@ -335,6 +371,25 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
           pages[0] = { ...pages[0], items: [...pages[0].items, item] }
         }
         touch()
+        return true
+      }
+      case 'dismiss-question': {
+        const sid = sessionOf(String(body.sessionId ?? ''))
+        const pending = state.questions?.[sid]
+        if (pending !== undefined) {
+          const pages = chatOf(sid)
+          if (pages?.[0] !== undefined) {
+            const item: ChatItem = { kind: 'closed', closed: 'dismissed', question: { question: pending.question }, time: Date.now(), seq: (pages[0].items.at(-1)?.seq ?? 0) + 1 }
+            pages[0] = { ...pages[0], items: [...pages[0].items, item] }
+          }
+          const { [sid]: _dismissed, ...restQuestions } = state.questions ?? {}
+          state.questions = restQuestions
+          if (state.inbox) {
+            const items = state.inbox.items.filter(item => !(item.kind === 'question' && item.sessionId === sid))
+            state.inbox = { ...state.inbox, items, count: items.length }
+          }
+          touch()
+        }
         return true
       }
       case 'approval-answer': {

@@ -81,3 +81,31 @@ test('the demo refuses an auto preset for a Bot or a group and keeps the revisio
   await render().call('update-room', { id: room.id, permission: 'workspace-write' })
   assert.equal((render().team as unknown as typeof team).rooms[0].permission, 'workspace-write')
 })
+
+test('demo handles dismiss-question and dismiss-blocked without throwing', async () => {
+  const before = render().team as unknown as {
+    bots: { id: string; blocked?: { at: number } }[]
+    questions?: Record<string, { id: string; question: string }>
+  }
+  assert.ok(before.questions?.['s-researcher'], 'demo fixture starts with an open question on s-researcher')
+  assert.ok(before.bots.find(bot => bot.id === 'b-designer')?.blocked, 'demo fixture starts with blocked b-designer')
+
+  // Dismissing the open question clears state.questions and appends a closed item to chat.
+  await render().call('dismiss-question', { sessionId: 's-researcher' })
+  const afterQuestion = render().team as unknown as typeof before
+  assert.equal(afterQuestion.questions?.['s-researcher'], undefined)
+  const chat = await render().call('chat', { botId: 'b-researcher' }) as { items: { kind: string; closed?: string }[] }
+  assert.equal(chat.items.at(-1)?.kind, 'closed')
+  assert.equal(chat.items.at(-1)?.closed, 'dismissed')
+
+  // Stale `at` on dismiss-blocked skips the bot and returns { dismissed: [] }.
+  const blockedAt = before.bots.find(bot => bot.id === 'b-designer')!.blocked!.at
+  const staleRes = await render().call('dismiss-blocked', { botId: 'b-designer', at: blockedAt - 1 }) as { dismissed: string[] }
+  assert.deepEqual(staleRes, { dismissed: [] })
+  assert.ok((render().team as unknown as typeof before).bots.find(bot => bot.id === 'b-designer')?.blocked)
+
+  // Matching `at` clears bot.blocked and returns { dismissed: ['b-designer'] }.
+  const okRes = await render().call('dismiss-blocked', { items: [{ botId: 'b-designer', at: blockedAt }] }) as { dismissed: string[] }
+  assert.deepEqual(okRes, { dismissed: ['b-designer'] })
+  assert.equal((render().team as unknown as typeof before).bots.find(bot => bot.id === 'b-designer')?.blocked, undefined)
+})

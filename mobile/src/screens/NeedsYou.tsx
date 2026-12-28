@@ -295,14 +295,16 @@ function GoalBody({ row, goalId, goal, busy, readOnly, error, onControl, p }: {
   )
 }
 
-function ItemBody({ row, bot, room, team, call, dismissingAll = false, isBatchDismissing, onBlockedBusyChange, onOpen, onOpenConnector, onViewBrowser, onOpenBotDetails, onSettled, p }: {
+function ItemBody({ row, bot, room, team, call, dismissingAll = false, blockedBusy = false, isBatchDismissing, isBlockedBusy, onBlockedBusyChange, onOpen, onOpenConnector, onViewBrowser, onOpenBotDetails, onSettled, p }: {
   row: PendingItem
   bot: Bot | undefined
   room: Room | undefined
   team: TeamState | null
   call: Call
   dismissingAll?: boolean
+  blockedBusy?: boolean
   isBatchDismissing?: () => boolean
+  isBlockedBusy?: (key: string) => boolean
   onBlockedBusyChange?: (key: string, active: boolean) => void
   onOpen: (target: ChatTarget) => void
   onOpenConnector?: (connectorId: string) => void
@@ -315,18 +317,16 @@ function ItemBody({ row, bot, room, team, call, dismissingAll = false, isBatchDi
   const [error, setError] = useState<string | null>(null)
   const busyRef = useRef(false)
   const isBlocked = row.kind === 'blocked'
-  useEffect(() => () => {
-    if (isBlocked) onBlockedBusyChange?.(row.key, false)
-  }, [isBlocked, row.key])
   const target = chatTargetOf(row)
   const openInChat = () => {
     if (target !== null) onOpen(target)
   }
   const runAction = (fn: () => Promise<unknown>, check?: (res: unknown) => string | null) => {
-    if (busyRef.current || (isBlocked && isBatchDismissing?.())) return
+    const key = row.key
+    if (busyRef.current || (isBlocked && (isBatchDismissing?.() || isBlockedBusy?.(key)))) return
     busyRef.current = true
     setBusy(true)
-    if (isBlocked) onBlockedBusyChange?.(row.key, true)
+    if (isBlocked) onBlockedBusyChange?.(key, true)
     setError(null)
     void Promise.resolve()
       .then(fn)
@@ -346,7 +346,7 @@ function ItemBody({ row, bot, room, team, call, dismissingAll = false, isBatchDi
       .finally(() => {
         busyRef.current = false
         setBusy(false)
-        if (isBlocked) onBlockedBusyChange?.(row.key, false)
+        if (isBlocked) onBlockedBusyChange?.(key, false)
       })
   }
   const fallback = target !== null
@@ -479,7 +479,7 @@ function ItemBody({ row, bot, room, team, call, dismissingAll = false, isBatchDi
       const canDismiss = canCallEndpoint('dismiss-blocked', Platform.OS)
       if (!row.botId || (!canRetry && !canDismiss)) return fallback
       const botId = row.botId
-      const locked = busy || dismissingAll || Boolean(team.readOnly)
+      const locked = busy || blockedBusy || dismissingAll || Boolean(team.readOnly)
       return (
         <CompactAction
           text={row.summary}
@@ -581,18 +581,19 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
   const [tab, setTab] = useState<Tab>('wait')
   const [who, setWho] = useState<string>('all')
   const [dismissingAll, setDismissingAll] = useState(false)
-  const [anyBlockedBusy, setAnyBlockedBusy] = useState(false)
+  const [blockedBusyKeys, setBlockedBusyKeys] = useState<ReadonlySet<string>>(() => new Set())
   const [dismissAllError, setDismissAllError] = useState<{ message: string; batchKey: string } | null>(null)
   const dismissingAllRef = useRef(false)
   const blockedBusyKeysRef = useRef(new Set<string>())
   const onBlockedBusyChange = (key: string, active: boolean) => {
     const keys = blockedBusyKeysRef.current
-    const before = keys.size > 0
+    const had = keys.has(key)
+    if (active === had) return
     if (active) keys.add(key)
     else keys.delete(key)
-    const after = keys.size > 0
-    if (before !== after) setAnyBlockedBusy(after)
+    setBlockedBusyKeys(new Set(keys))
   }
+  const anyBlockedBusy = blockedBusyKeys.size > 0
   const seenVer = useSyncExternalStore(subscribeSeen, seenVersion)
   useEffect(() => { refresh?.() }, [refresh])
 
@@ -909,7 +910,9 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
                       team={team}
                       call={call}
                       dismissingAll={dismissingAll}
+                      blockedBusy={row.kind === 'blocked' && blockedBusyKeys.has(row.key)}
                       isBatchDismissing={() => dismissingAllRef.current}
+                      isBlockedBusy={key => blockedBusyKeysRef.current.has(key)}
                       onBlockedBusyChange={onBlockedBusyChange}
                       onOpen={onOpen}
                       onOpenConnector={onOpenConnector}
