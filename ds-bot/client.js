@@ -84437,12 +84437,16 @@ function readDismissedListFrom(storage) {
     return [];
   }
 }
-function writeDismissedKeyTo(storage, key) {
+function writeDismissedKeysTo(storage, keys) {
   if (storage === null) return false;
   try {
-    const next = readDismissedListFrom(storage).filter((item) => item !== key);
-    next.push(key);
-    const list = next.slice(-DISMISSED_GROUP_FAILURES_MAX);
+    const next = new Set(readDismissedListFrom(storage));
+    for (const key of keys) {
+      if (!key) continue;
+      next.delete(key);
+      next.add(key);
+    }
+    const list = Array.from(next).slice(-DISMISSED_GROUP_FAILURES_MAX);
     storage.setItem(STORAGE.dismissedGroupFailures, JSON.stringify(list));
     return true;
   } catch {
@@ -84458,12 +84462,13 @@ function isGroupFailureDismissed(key) {
 }
 function recordDismissedGroupFailure(key) {
   if (!key) return;
-  if (writeDismissedKeyTo(storageOf("localStorage"), key)) {
-    dismissedGroupFailuresFallback.delete(key);
+  const pending = dismissedGroupFailuresFallback.size > 0 ? [...Array.from(dismissedGroupFailuresFallback).filter((item) => item !== key), key] : [key];
+  if (writeDismissedKeysTo(storageOf("localStorage"), pending)) {
+    dismissedGroupFailuresFallback.clear();
     return;
   }
-  if (writeDismissedKeyTo(storageOf("sessionStorage"), key)) {
-    dismissedGroupFailuresFallback.delete(key);
+  if (writeDismissedKeysTo(storageOf("sessionStorage"), pending)) {
+    dismissedGroupFailuresFallback.clear();
     return;
   }
   dismissedGroupFailuresFallback.delete(key);

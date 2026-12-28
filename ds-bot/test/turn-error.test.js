@@ -55,6 +55,7 @@ const timers = []
 const storageMap = new Map()
 const sessionStorageMap = new Map()
 let localStorageQuotaError = false
+let sessionStorageQuotaError = false
 const mockStorage = {
   getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
   setItem: (key, value) => {
@@ -65,7 +66,10 @@ const mockStorage = {
 }
 const mockSessionStorage = {
   getItem: key => (sessionStorageMap.has(key) ? sessionStorageMap.get(key) : null),
-  setItem: (key, value) => { sessionStorageMap.set(key, String(value)) },
+  setItem: (key, value) => {
+    if (sessionStorageQuotaError) throw new Error('QuotaExceededError')
+    sessionStorageMap.set(key, String(value))
+  },
   removeItem: (key) => { sessionStorageMap.delete(key) },
 }
 const module = { exports: {} }
@@ -1475,6 +1479,37 @@ test('GroupFailureEvent enforces readOnly string gate, timeless non-persistence,
   assert.ok(finalStored.includes(windowBKeys[199]), 'Window B recent dismissals must be preserved')
   assert.ok(finalStored.includes(windowBKeys[1]), 'Window B non-oldest dismissals must be preserved')
   assert.equal(finalStored.some(k => k.includes(':1001:')), false, 'Window A evicted keys must not be resurrected')
+
+  // 5. Pending failed-write records flush in dismissal order once storage recovers, and are cleared so later eviction cannot resurrect them.
+  storageMap.clear()
+  sessionStorageMap.clear()
+  localStorageQuotaError = true
+  sessionStorageQuotaError = true
+  try {
+    const failedWrite1 = groupCell({ code: 'TIMEOUT', time: 9101 })
+    failedWrite1.actionButtons(failedWrite1.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+    await tick()
+    assert.equal(failedWrite1.actionButtons(failedWrite1.render()).length, 0)
+    assert.equal(storageMap.has('ds-bot.dismissed-group-failures.v1'), false)
+  } finally {
+    localStorageQuotaError = false
+    sessionStorageQuotaError = false
+  }
+  const recoveredWrite = groupCell({ code: 'TIMEOUT', time: 9102 })
+  recoveredWrite.actionButtons(recoveredWrite.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  const flushed = JSON.parse(storageMap.get('ds-bot.dismissed-group-failures.v1') ?? '[]')
+  assert.equal(flushed.length, 2)
+  assert.ok(flushed[0].includes(':9101:'), 'pending failed-write key must flush before newer key')
+  assert.ok(flushed[1].includes(':9102:'), 'newer key must appear after flushed pending key')
+  const windowCKeys = Array.from({ length: 200 }, (_, idx) => `room-1:coder:::TIMEOUT:${9500 + idx}:::1`)
+  storageMap.set('ds-bot.dismissed-group-failures.v1', JSON.stringify(windowCKeys))
+  const afterEvict = groupCell({ code: 'TIMEOUT', time: 9999 })
+  afterEvict.actionButtons(afterEvict.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  const postEvictStored = JSON.parse(storageMap.get('ds-bot.dismissed-group-failures.v1') ?? '[]')
+  assert.equal(postEvictStored.length, 200)
+  assert.equal(postEvictStored.some(k => k.includes(':9101:')), false, 'flushed key must not be resurrected after eviction')
 })
 
 test('GroupFailureEvent isolates historical rows, settles rotated sessions, updates provider on account switch, cancels joining, keys ModelKeyCard, and hides Retry on delegated failures', async () => {
