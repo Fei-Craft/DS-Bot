@@ -68,9 +68,12 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
   leave: (action: () => void, discard?: boolean) => void
   hasFailedFields: () => boolean
 } {
-  const preventRemove = typeof useContext === 'function' && PreventRemoveContext !== undefined ? useContext(PreventRemoveContext) : undefined
-  const contextRoute = typeof useContext === 'function' && NavigationRouteContext !== undefined ? useContext(NavigationRouteContext) : undefined
-  const routeKey = route?.key ?? contextRoute?.key
+  const rawPreventRemove = useContext(PreventRemoveContext)
+  const preventRemove = typeof rawPreventRemove?.setPreventRemove === 'function' && typeof rawPreventRemove?.notifyPreventRemove === 'function'
+    ? rawPreventRemove
+    : undefined
+  const contextRoute = useContext(NavigationRouteContext)
+  const routeKey = route?.key ?? (typeof contextRoute?.key === 'string' ? contextRoute.key : undefined)
   const preventIdRef = useRef<string | null>(null)
   if (preventIdRef.current === null) preventIdRef.current = `field-flush-${++nextPreventRemoveId}`
   const preventCtxRef = useRef({ preventRemove, routeKey })

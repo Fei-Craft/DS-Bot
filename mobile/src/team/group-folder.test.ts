@@ -20,6 +20,7 @@ function screen(room: Record<string, unknown>, call = async (_name: string, _bod
   const modules: Record<string, unknown> = {
     'react/jsx-runtime': { jsx, jsxs: jsx },
     react: {
+      useContext: () => undefined,
       useRef: (initial: unknown) => {
         const index = cursor++
         if (!(index in states)) states[index] = { current: initial }
