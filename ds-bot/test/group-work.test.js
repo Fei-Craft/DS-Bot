@@ -6882,14 +6882,35 @@ test('startup settleRoomReports does not re-insert a relay consumed while resolv
 })
 
 test('startup settleRoomReports preserves a queued report deferred into laterPosts during finalizing (#1894)', async (t) => {
-  const host = await start(t)
+  const host = await start(t, undefined, undefined, undefined, undefined, undefined, {
+    im: {
+      connections: {
+        c1: {
+          id: 'c1',
+          platform: 'telegram',
+          botId: 'a',
+          enabled: true,
+          paired: [{ id: 'u1', name: 'U1', at: 1 }],
+          chats: { 'dm-u1': { kind: 'direct', title: 'U1', target: { botId: 'a' }, at: 1 } },
+        },
+      },
+    },
+  })
   let releaseFinalizing
   const gate = new Promise((resolve) => { releaseFinalizing = resolve })
   const origDrive = rt.goalDrive
   rt.goalDrive = async (...args) => { await gate; return origDrive?.(...args) }
 
-  // Run Round 1 and hold it in finalizing.
-  const first = host.round('c-fin-1', host.say('@Writer 先完成第一轮'))
+  // Both Round 1 and the deferred post originate from the same IM DM (`savedOrigin`),
+  // so the queued report stays clean while Round 1 is finalizing instead of mixing Web + IM.
+  const savedOrigin = { connId: 'c1', chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' }
+  const origCaptureImOrigin = rt.captureImOrigin
+  rt.captureImOrigin = sid => (sid === 'a' ? savedOrigin : origCaptureImOrigin?.(sid))
+
+  // Run Round 1 (from Chief's same IM origin) and hold it in finalizing.
+  await host.tool('post_to_group', { group: 'Ops', message: '@Writer 先完成第一轮' }, 'a')
+  const firstPost = host.takePost()
+  const first = host.round('c-fin-1', firstPost)
   await settle(() => host.agentOf('gb').calls.length === 1)
   host.begin('gb')
   host.finish('gb', '第一轮结束。')
@@ -6899,8 +6920,6 @@ test('startup settleRoomReports preserves a queued report deferred into laterPos
   await host.tool('post_to_group', { group: 'Ops', message: '@Tester 延迟进入下一轮的任务' }, 'a')
   const deferredPost = host.takePost()
   const reportId = deferredPost.source.reportId
-  const savedOrigin = { connId: 'c1', chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' }
-  rt.coordDb.updateApiMeta(`room-report:${reportId}`, prev => ({ ...prev, imOrigin: savedOrigin }))
   host.emit('r1', 'user/message', deferredPost)
   await host.tool('group_relay', {}, 'r1', { callId: 'c-fin-2', signal: new AbortController().signal })
   const deferredBefore = reportWork(reportId)
@@ -6919,8 +6938,8 @@ test('startup settleRoomReports preserves a queued report deferred into laterPos
   await settle(() => host.agentOf('gc').calls.length === 1)
   host.begin('gc')
   host.finish('gc', '延迟任务已完成。')
-  await settle(() => first() !== undefined && host.agentOf('a').calls.length === 1)
-  assert.match(text(host.agentOf('a').calls[0]), /Tester: 延迟任务已完成。/)
+  await settle(() => first() !== undefined && host.agentOf('a').calls.some(c => /Tester: 延迟任务已完成。/.test(text(c))))
+  assert.ok(host.agentOf('a').calls.some(c => /Tester: 延迟任务已完成。/.test(text(c))))
   assert.deepEqual(activeRoomReports('r1'), [])
 })
 
@@ -10732,4 +10751,98 @@ test('turns.js stopped uncommitted claimed room error skips lateRoomFailure and 
   assert.deepEqual(finishedLate, [{ id: exchangeId, opts: undefined }], 'stopped branch must call finishLateRoomExchange without publishing')
   assert.equal(clearedPresented.includes('gb'), true, 'stopped branch must clear group presented files')
   await settle(() => rt.coordDb.getWork(call.workId)?.status === 'stopped', 2000, 'stopped room_call must remain stopped')
+})
+
+test('R36: pure-visible postToRoom marks openingPost, taints before ledger.written, and holds settleRoomReports until pendingRoomPosts clears', async (t) => {
+  await start(t)
+  const room = rt.roomOf('r1')
+  const book = `group-${room.id}`
+  // Establish a ledger anchor so postToRoom enters the pure-visible zero-wake fast path.
+  rt.ledger.append(book, { event: 'anchor', id: 'r36-anchor', from: 1, time: Date.now() })
+  await rt.ledger.written?.(book)
+
+  const dmOrigin = { connId: 'c1', chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' }
+  rt.ensureForegroundWorkForBot('a')
+  rt.openRoomReportCall(room, {
+    id: 'rep-r36-visible',
+    botId: 'a',
+    name: 'Chief',
+    status: 'tracking',
+    fromSeq: room.seq + 1,
+    imOrigin: dmOrigin,
+  })
+
+  let releaseFlush
+  t.after(() => releaseFlush?.())
+  const flushStarted = new Promise((resolve) => {
+    const origWritten = rt.ledger.written.bind(rt.ledger)
+    let intercepted = false
+    rt.ledger.written = async (targetBook) => {
+      if (!intercepted && targetBook === book) {
+        intercepted = true
+        resolve()
+        await new Promise(done => { releaseFlush = done })
+      }
+      return origWritten(targetBook)
+    }
+    t.after(() => { rt.ledger.written = origWritten })
+  })
+
+  const postPromise = rt.postToRoom(room, rt.botOf('b'), 'UNRELATED_WEB_SECRET_R36', { route: { kind: 'visible' } })
+  await flushStarted
+
+  // During the `await rt.ledger.written` window:
+  // 1) Active IM report MUST already be tainted synchronously before the await!
+  assert.equal(
+    rt.coordDb.getWork('room-report:rep-r36-visible')?.apiMeta?.imOriginMixed,
+    true,
+    'R36: pure-visible opening post must taint active IM report BEFORE awaiting ledger.written',
+  )
+  // 2) The written ledger line MUST carry `openingPost: true` so deliverRoomReport excludes it!
+  const writtenRec = rt.ledger.records(book).find(r => r.text === 'UNRELATED_WEB_SECRET_R36')
+  assert.equal(writtenRec?.openingPost, true, 'R36: pure-visible opening post must set openingPost: true')
+  // 3) Concurrent settleRoomReports MUST respect pendingRoomPosts and defer settlement until flush finishes!
+  await rt.settleRoomReports(room.id)
+  assert.equal(
+    rt.coordDb.getWork('room-report:rep-r36-visible')?.status,
+    'waiting',
+    'R36: settleRoomReports must wait while pendingRoomPosts > 0',
+  )
+
+  // Release flush -> post finishes -> finally releases pendingRoomPosts and settles the tainted report!
+  releaseFlush()
+  await postPromise
+  await settle(() => rt.coordDb.getWork('room-report:rep-r36-visible')?.status === 'done', 2000, 'R36: report must settle once pure-visible post finishes')
+  const fgMsgs = rt.coordDb.listInbox('fg:a', { limit: 20 }).filter(m => m.payload?.replyTo === 'rep-r36-visible')
+  assert.equal(fgMsgs.length, 1, 'R36: report result must be delivered once after flush completes')
+  assert.equal(fgMsgs[0].payload?.imOrigin?.mixed, true, 'R36: settled report must carry imOrigin.mixed = true')
+  assert.equal(
+    String(fgMsgs[0].payload?.renderedText ?? '').includes('UNRELATED_WEB_SECRET_R36'),
+    false,
+    'R36: unrelated pure-visible opening post must never appear in report body',
+  )
+
+  // R37 (Helium P1): Even if `progress: true` is passed alongside `externalPost: true` or `reportBack: true`,
+  // `openingBotPost` must remain true so it still taints active IM reports and stamps `openingPost: true`.
+  rt.openRoomReportCall(room, {
+    id: 'rep-r37-progress-external',
+    botId: 'a',
+    name: 'Chief',
+    status: 'tracking',
+    fromSeq: room.seq + 1,
+    imOrigin: dmOrigin,
+  })
+  await rt.postToRoom(room, rt.botOf('b'), 'EXTERNAL_PROGRESS_POST_R37', {
+    progress: true,
+    externalPost: true,
+    route: { kind: 'visible' },
+  })
+  assert.equal(
+    rt.coordDb.getWork('room-report:rep-r37-progress-external')?.apiMeta?.imOriginMixed,
+    true,
+    'R37: externalPost with progress:true must still taint active IM report',
+  )
+  const extProgRec = rt.ledger.records(book).find(r => r.text === 'EXTERNAL_PROGRESS_POST_R37')
+  assert.equal(extProgRec?.openingPost, true, 'R37: externalPost with progress:true must still stamp openingPost: true')
+  rt.dropRoomReport('rep-r37-progress-external')
 })
