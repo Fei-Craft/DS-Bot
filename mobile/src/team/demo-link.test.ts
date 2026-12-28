@@ -109,3 +109,15 @@ test('demo handles dismiss-question and dismiss-blocked without throwing', async
   assert.deepEqual(okRes, { dismissed: ['b-designer'] })
   assert.equal((render().team as unknown as typeof before).bots.find(bot => bot.id === 'b-designer')?.blocked, undefined)
 })
+
+test('what the demo makes is listed anew and opens on an empty chat', async () => {
+  for (const [endpoint, body] of [['create-bot', { name: 'Fresh' }], ['duplicate-bot', { id: 'b-writer' }], ['create-room', { members: ['b-chief'] }]] as const) {
+    const listed = render().team
+    const { id } = await render().call(endpoint, body) as { id: string }
+    const list = (team: unknown) => (team as Record<string, { id: string }[]>)[endpoint === 'create-room' ? 'rooms' : 'bots']!
+    assert.notEqual(list(render().team), list(listed), `${endpoint}: a memo on the list must see the change`)
+    assert.ok(list(render().team).some(entry => entry.id === id))
+    const chat = await render().call(endpoint === 'create-room' ? 'room-chat' : 'chat', endpoint === 'create-room' ? { roomId: id } : { botId: id }) as { items: unknown[] }
+    assert.deepEqual(chat.items, [], endpoint)
+  }
+})
