@@ -43,15 +43,6 @@ export function PencilIcon({ size = 16, color }: IconProps) {
     h(Path, { d: 'M9 4H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-3' }),
     h(Path, { d: 'M14.3 3.7a1.6 1.6 0 0 1 2.3 2.3L10.5 12l-3 .8.8-3z' }))
 }
-export function TrashIcon({ size = 16, color }: IconProps) {
-  const { p } = useTheme()
-  const c = use(color, p.ink2)
-  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: c, strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },
-    h(Path, { d: 'M3.5 5.5h13' }),
-    h(Path, { d: 'M8 5.5V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5' }),
-    h(Path, { d: 'M5 5.5l.7 10A1.5 1.5 0 0 0 7.2 17h5.6a1.5 1.5 0 0 0 1.5-1.5l.7-10' }),
-    h(Path, { d: 'M8.5 9v4.5M11.5 9v4.5' }))
-}
 export function WithdrawIcon({ size = 16, color }: IconProps) {
   const { p } = useTheme()
   const c = use(color, p.ink2)
@@ -64,6 +55,47 @@ export function SteerIcon({ size = 16, color }: IconProps) {
   const c = use(color, p.accent)
   return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: c, strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' },
     h(Path, { d: 'M11.2 3.2L5.5 10.8h4.7l-1.4 6 5.7-7.6h-4.7l1.4-6z' }))
+}
+// Android's own way back: a full arrow, where iOS and the desktop use the chevron.
+export function ArrowBackIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink2), strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Path, { d: 'M16.5 10h-13M9 4.5L3.5 10 9 15.5' }))
+}
+export function MenuIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink2), strokeWidth: 1.6, strokeLinecap: 'round' },
+    h(Path, { d: 'M3 6.5h14M3 13.5h9' }))
+}
+export function CopyIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink2), strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Rect, { x: 7, y: 7, width: 10, height: 10, rx: 2.4 }), h(Path, { d: 'M13 4.6A1.8 1.8 0 0 0 11.2 3H5a2 2 0 0 0-2 2v6.2A1.8 1.8 0 0 0 4.6 13' }))
+}
+export function SelectTextIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink2), strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Path, { d: 'M4 3h2.2A1.8 1.8 0 0 1 8 4.8v10.4A1.8 1.8 0 0 1 6.2 17H4M12 3H9.8A1.8 1.8 0 0 0 8 4.8M12 17H9.8A1.8 1.8 0 0 1 8 15.2M12.5 7H16M12.5 10H17M12.5 13H15' }))
+}
+export function TrashIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink3), strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Path, { d: 'M3.5 5.5h13M8 5.5V4.2A1.2 1.2 0 0 1 9.2 3h1.6A1.2 1.2 0 0 1 12 4.2v1.3M5.2 5.5l.7 10a1.6 1.6 0 0 0 1.6 1.5h5a1.6 1.6 0 0 0 1.6-1.5l.7-10M8.4 8.8v5M11.6 8.8v5' }))
+}
+export function FolderIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink2), strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Path, { d: 'M3 14.5v-9A1.5 1.5 0 0 1 4.5 4h3.2l1.8 2h6A1.5 1.5 0 0 1 17 7.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z' }))
+}
+export function PauseIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink2), strokeWidth: 1.8, strokeLinecap: 'round' },
+    h(Path, { d: 'M7 5v10M13 5v10' }))
+}
+export function PlayIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink2), strokeWidth: 1.6, strokeLinejoin: 'round' },
+    h(Path, { d: 'M6.5 4.6v10.8L15.2 10z' }))
 }
 export function SidebarIcon({ size = 20, color }: IconProps) {
   const { p } = useTheme()
