@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Image, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { GestureHandlerRootView, ScrollView as GHScrollView } from 'react-native-gesture-handler'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -10,7 +10,7 @@ import { isDeepViewFenceLanguage, isDeepViewHtmlFenceLanguage } from '../../../.
 import { useTeam } from '../../team/context.tsx'
 import { fetchMarkdownImage, markdownImageCache, photoFromCachedImage, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
 import { t } from '../../ui/i18n.ts'
-import { MONO, radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
+import { MONO, radius, type as typeScale, useTheme, type Palette } from '../../ui/tokens.ts'
 import { photoFromDataUri, photoUri, type PhotoUnavailable } from '../../team/photo-bytes.ts'
 import { PhotoActions } from './photo-actions.tsx'
 import {
@@ -60,24 +60,30 @@ export function tint(color: string, alpha: number): string {
   return rgb !== undefined ? `rgba(${rgb},${alpha})` : color
 }
 
+// Off where the whole message answers a long press: iOS would open its own copy bubble over that menu.
+export const Selecting = createContext(true)
+
 interface Ink { text: string; muted: string; line: string; fill: string; bg: string }
 
-export function Markdown({ text, p, textColor, bg, fontSize = 16, lineHeight = 25, sessionId, botId, streaming = false }: {
-  text: string; p: Palette; textColor: string; bg?: string; fontSize?: number; lineHeight?: number; sessionId?: string; botId?: string; streaming?: boolean
+export function Markdown({ text, p, textColor, bg, fontSize = 16, lineHeight = 25, sessionId, botId, streaming = false, selectable }: {
+  text: string; p: Palette; textColor: string; bg?: string; fontSize?: number; lineHeight?: number; sessionId?: string; botId?: string; streaming?: boolean; selectable?: boolean
 }) {
   const blocks = useMemo(() => blockTokensOf(text, streaming), [text, streaming])
+  const around = useContext(Selecting)
   const resolvedBg = bg ?? p.bubble
   const ink = useMemo<Ink>(
     () => ({ text: textColor, muted: tint(textColor, 0.48), line: tint(textColor, 0.14), fill: tint(textColor, 0.07), bg: resolvedBg }),
     [textColor, resolvedBg],
   )
   return (
-    <View>
-      {blocks.map((token, index) => (
-        <Block key={index} token={token} p={p} ink={ink} textColor={textColor} fs={fontSize} lh={lineHeight}
-          sessionId={sessionId} botId={botId} listDepth={0} first={index === 0} last={index === blocks.length - 1} />
-      ))}
-    </View>
+    <Selecting.Provider value={selectable ?? around}>
+      <View>
+        {blocks.map((token, index) => (
+          <Block key={index} token={token} p={p} ink={ink} textColor={textColor} fs={fontSize} lh={lineHeight}
+            sessionId={sessionId} botId={botId} listDepth={0} first={index === 0} last={index === blocks.length - 1} />
+        ))}
+      </View>
+    </Selecting.Provider>
   )
 }
 
@@ -98,6 +104,7 @@ const Block = memo(function Block({ token, p, ink, textColor, fs, lh, sessionId,
   sessionId?: string; botId?: string; listDepth?: number; first?: boolean; last?: boolean
 }) {
   const base = { color: textColor, fontSize: fs, lineHeight: lh }
+  const selecting = useContext(Selecting)
   const top = (gap: number) => (first ? 0 : gap)
   const bottom = (gap: number) => (last ? 0 : gap)
   switch (token.type) {
@@ -106,7 +113,7 @@ const Block = memo(function Block({ token, p, ink, textColor, fs, lh, sessionId,
       const size = depth === 1 ? fs + 4 : depth === 2 ? fs + 2 : fs + 1
       const headingLh = Math.round(size * 1.4)
       return (
-        <Text selectable style={[base, { fontSize: size, lineHeight: headingLh, fontWeight: '600', marginTop: top(12), marginBottom: bottom(4) }]}>
+        <Text selectable={selecting} style={[base, { fontSize: size, lineHeight: headingLh, fontWeight: '600', marginTop: top(12), marginBottom: bottom(4) }]}>
           <Inlines tokens={(token as Tokens.Heading).tokens ?? []} p={p} color={textColor} fs={size} />
         </Text>
       )
@@ -116,7 +123,7 @@ const Block = memo(function Block({ token, p, ink, textColor, fs, lh, sessionId,
       return (
         <View style={{ marginTop: top(8), marginBottom: bottom(2), gap: 6 }}>
           {segments.map((seg, si) => seg.kind === 'inlines' ? (
-            <Text key={si} selectable style={base}>
+            <Text key={si} selectable={selecting} style={base}>
               <Inlines tokens={seg.tokens} p={p} color={textColor} fs={fs} />
             </Text>
           ) : (
@@ -149,7 +156,7 @@ const Block = memo(function Block({ token, p, ink, textColor, fs, lh, sessionId,
         <View style={{ backgroundColor: ink.fill, borderRadius: radius.input, marginTop: top(6), marginBottom: bottom(6), borderWidth: 1, borderColor: ink.line, overflow: 'hidden' }}>
           <HScroll fade={ink.bg}>
             {/* selectable on Android TextView intercepts horizontal drag gestures */}
-            <Text selectable={Platform.OS !== 'android'} style={{ fontFamily: Platform.OS === 'ios' ? 'Menlo' : MONO, fontSize: 13, lineHeight: 19, color: textColor, paddingHorizontal: 12, paddingVertical: 9 }}>{code.text}</Text>
+            <Text selectable={selecting && Platform.OS !== 'android'} style={{ fontFamily: Platform.OS === 'ios' ? 'Menlo' : MONO, fontSize: 13, lineHeight: 19, color: textColor, paddingHorizontal: 12, paddingVertical: 9 }}>{code.text}</Text>
           </HScroll>
         </View>
       )
@@ -201,7 +208,7 @@ const Block = memo(function Block({ token, p, ink, textColor, fs, lh, sessionId,
         return (
           <View style={{ gap: 4 }}>
             {segments.map((seg, si) => seg.kind === 'inlines' ? (
-              <Text key={si} selectable style={base}>
+              <Text key={si} selectable={selecting} style={base}>
                 <Inlines tokens={seg.tokens} p={p} color={textColor} fs={fs} />
               </Text>
             ) : (
@@ -210,21 +217,24 @@ const Block = memo(function Block({ token, p, ink, textColor, fs, lh, sessionId,
           </View>
         )
       }
-      return <Text selectable style={base}>{normalizeSoftBreaks(textToken.text)}</Text>
+      return <Text selectable={selecting} style={base}>{normalizeSoftBreaks(textToken.text)}</Text>
     }
     default:
       return 'raw' in token && typeof token.raw === 'string' && token.raw.trim() !== ''
-        ? <Text selectable style={base}>{normalizeSoftBreaks(token.raw)}</Text> : null
+        ? <Text selectable={selecting} style={base}>{normalizeSoftBreaks(token.raw)}</Text> : null
   }
 })
 
 function MarkdownTable({ table, p, ink, textColor, fs, lh, top, bottom }: {
   table: Tokens.Table; p: Palette; ink: Ink; textColor: string; fs: number; lh: number; top: number; bottom: number
 }) {
+  const selecting = useContext(Selecting)
   const [boxWidth, setBoxWidth] = useState(0)
   const [copied, setCopied] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const insets = useSafeAreaInsets()
+  // The expanded table is a page of its own, so it takes the app's colors, not the bubble's.
+  const { p: page } = useTheme()
 
   const headerTexts = useMemo(() => table.header.map(c => tokenPlainText(c.tokens)), [table.header])
   const rowTexts = useMemo(() => table.rows.map(r => r.map(c => tokenPlainText(c.tokens))), [table.rows])
@@ -268,7 +278,7 @@ function MarkdownTable({ table, p, ink, textColor, fs, lh, top, bottom }: {
   return (
     <View style={{ marginTop: top, marginBottom: bottom }} onLayout={e => setBoxWidth(e.nativeEvent.layout.width)}>
       <HScroll fade={ink.bg} showIndicator>
-        {renderGrid(Platform.OS !== 'android')}
+        {renderGrid(selecting && Platform.OS !== 'android')}
       </HScroll>
       <View style={styles.tableBar}>
         <Pressable accessibilityRole="button" onPress={copyTable} hitSlop={6} style={[styles.tableBtn, { backgroundColor: ink.fill, borderColor: ink.line }]}>
@@ -279,36 +289,36 @@ function MarkdownTable({ table, p, ink, textColor, fs, lh, top, bottom }: {
         </Pressable>
       </View>
       <Modal visible={expanded} animationType="slide" onRequestClose={() => setExpanded(false)} statusBarTranslucent>
-        <GestureHandlerRootView style={{ flex: 1, backgroundColor: p.main, paddingTop: insets.top + 8, paddingBottom: insets.bottom + 12 }}>
+        <GestureHandlerRootView style={{ flex: 1, backgroundColor: page.main, paddingTop: insets.top + 8, paddingBottom: insets.bottom + 12 }}>
           <View style={styles.modalHead}>
-            <Text style={[typeScale.headerTitle, { color: p.ink }]}>{t('Table')}</Text>
+            <Text style={[typeScale.headerTitle, { color: page.ink }]}>{t('Table')}</Text>
             <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Pressable accessibilityRole="button" onPress={copyTable} style={[styles.tableBtn, { backgroundColor: p.hover, borderColor: p.line }]}>
-                <Text style={[typeScale.small, { color: copied ? p.accent : p.ink2 }]}>{copied ? t('Copied') : t('Copy')}</Text>
+              <Pressable accessibilityRole="button" onPress={copyTable} style={[styles.tableBtn, { backgroundColor: page.hover, borderColor: page.line }]}>
+                <Text style={[typeScale.small, { color: copied ? page.accent : page.ink2 }]}>{copied ? t('Copied') : t('Copy')}</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" onPress={() => setExpanded(false)} style={[styles.tableBtn, { backgroundColor: p.accent, borderColor: p.accent }]}>
-                <Text style={[typeScale.small, { color: p.accentInk, fontWeight: '600' }]}>{t('Done')}</Text>
+              <Pressable accessibilityRole="button" onPress={() => setExpanded(false)} style={[styles.tableBtn, { backgroundColor: page.accent, borderColor: page.accent }]}>
+                <Text style={[typeScale.small, { color: page.accentInk, fontWeight: '600' }]}>{t('Done')}</Text>
               </Pressable>
             </View>
           </View>
           <ScrollView contentContainerStyle={{ padding: 14 }}>
             <GHScrollView horizontal nestedScrollEnabled directionalLockEnabled showsHorizontalScrollIndicator>
-              <View style={{ borderWidth: 1, borderColor: p.line2, borderRadius: radius.input, overflow: 'hidden', backgroundColor: p.card }}>
-                <View style={{ flexDirection: 'row', backgroundColor: p.hover }}>
+              <View style={{ borderWidth: 1, borderColor: page.line2, borderRadius: radius.input, overflow: 'hidden', backgroundColor: page.card }}>
+                <View style={{ flexDirection: 'row', backgroundColor: page.hover }}>
                   {table.header.map((cell, ci) => (
-                    <View key={ci} style={{ width: colWidths[ci] ?? 110, paddingHorizontal: 10, paddingVertical: 8, borderLeftWidth: ci > 0 ? StyleSheet.hairlineWidth : 0, borderLeftColor: p.line2 }}>
-                      <Text selectable style={{ color: p.ink, fontSize: fs - 1, lineHeight: lh - 4, fontWeight: '600' }}>
-                        <Inlines tokens={cell.tokens ?? []} p={p} color={p.ink} fs={fs - 1} />
+                    <View key={ci} style={{ width: colWidths[ci] ?? 110, paddingHorizontal: 10, paddingVertical: 8, borderLeftWidth: ci > 0 ? StyleSheet.hairlineWidth : 0, borderLeftColor: page.line2 }}>
+                      <Text selectable style={{ color: page.ink, fontSize: fs - 1, lineHeight: lh - 4, fontWeight: '600' }}>
+                        <Inlines tokens={cell.tokens ?? []} p={page} color={page.ink} fs={fs - 1} />
                       </Text>
                     </View>
                   ))}
                 </View>
                 {table.rows.map((row, ri) => (
-                  <View key={ri} style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: p.line }}>
+                  <View key={ri} style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: page.line }}>
                     {table.header.map((_, ci) => (
-                      <View key={ci} style={{ width: colWidths[ci] ?? 110, paddingHorizontal: 10, paddingVertical: 8, borderLeftWidth: ci > 0 ? StyleSheet.hairlineWidth : 0, borderLeftColor: p.line2 }}>
-                        <Text selectable style={{ color: p.ink, fontSize: fs - 1, lineHeight: lh - 4 }}>
-                          <Inlines tokens={row[ci]?.tokens ?? []} p={p} color={p.ink} fs={fs - 1} />
+                      <View key={ci} style={{ width: colWidths[ci] ?? 110, paddingHorizontal: 10, paddingVertical: 8, borderLeftWidth: ci > 0 ? StyleSheet.hairlineWidth : 0, borderLeftColor: page.line2 }}>
+                        <Text selectable style={{ color: page.ink, fontSize: fs - 1, lineHeight: lh - 4 }}>
+                          <Inlines tokens={row[ci]?.tokens ?? []} p={page} color={page.ink} fs={fs - 1} />
                         </Text>
                       </View>
                     ))}
