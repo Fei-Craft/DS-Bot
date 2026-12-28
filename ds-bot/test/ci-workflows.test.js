@@ -1326,6 +1326,18 @@ describe('CI workflow separation and path classification', () => {
       listedTests.has('test/composer-slot-guard.test.js'),
       'app cross-package guard must run test/composer-slot-guard.test.js directly',
     )
+    assert.ok(
+      listedTests.has('test/repo-invariants.test.js'),
+      'app cross-package guard must run test/repo-invariants.test.js so app/-only PRs cannot bypass the import.meta.dirname AST guard',
+    )
+    for (const file of [
+      'app/src/main.mjs',
+      'app/scripts/icon.mjs',
+      'app/test/desktop-selectors.test.mjs',
+    ]) {
+      const fast = runClassifier('test.yml', [file])
+      assert.equal(fast.app_unit, 'true', `${file} must trigger app_unit=true so repo-invariants.test.js runs in the app cross-package guard step`)
+    }
     // ci-workflows.test.js reads app/package.json, so app/package.json edits must trigger ds_bot=true.
     assert.equal(
       runClassifier('test.yml', ['app/package.json']).ds_bot,

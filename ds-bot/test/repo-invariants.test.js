@@ -403,12 +403,63 @@ const LEGACY_META_SCOPE_TYPES = new Set([
   'SwitchStatement',
 ])
 
+const VAR_SCOPE_NODE_TYPES = new Set([
+  'Program',
+  'FunctionDeclaration',
+  'FunctionExpression',
+  'ArrowFunctionExpression',
+])
+
+function collectVarHoistedNames(node, out) {
+  if (!node || typeof node !== 'object') return
+  if (
+    node.type === 'FunctionDeclaration'
+    || node.type === 'FunctionExpression'
+    || node.type === 'ArrowFunctionExpression'
+    || node.type === 'StaticBlock'
+  ) return
+  if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+    for (const decl of node.declarations) {
+      collectPatternIdentifiers(decl.id, out)
+    }
+    return
+  }
+  for (const [k, v] of Object.entries(node)) {
+    if (k === 'start' || k === 'end' || k === 'loc' || k === 'range') continue
+    if (Array.isArray(v)) {
+      for (const item of v) if (item && typeof item.type === 'string') collectVarHoistedNames(item, out)
+    } else if (v && typeof v.type === 'string') {
+      collectVarHoistedNames(v, out)
+    }
+  }
+}
+
+function collectDirectLexicalNames(stmts, scope) {
+  if (!Array.isArray(stmts)) return
+  for (const raw of stmts) {
+    if (!raw) continue
+    const stmt = (
+      (raw.type === 'ExportNamedDeclaration' || raw.type === 'ExportDefaultDeclaration')
+      && raw.declaration
+    ) ? raw.declaration : raw
+    if ((stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') && stmt.id?.name) {
+      scope.set(stmt.id.name, 'other')
+    } else if (stmt.type === 'VariableDeclaration' && stmt.kind !== 'var') {
+      const names = []
+      for (const decl of stmt.declarations) collectPatternIdentifiers(decl.id, names)
+      for (const name of names) scope.set(name, 'other')
+    }
+  }
+}
+
 export function findLegacyImportMetaUrl(file, source) {
   const ast = parseModule(source)
   const hits = []
   // Implicit global scope preserves detection of bare fileURLToPath(import.meta.url)
   // snippets while allowing module/local declarations or imports to shadow it.
   const scopes = [new Map([['fileURLToPath', 'fileURLToPath']])]
+  const varScopeIndices = [0]
+  let currentVarKind = null
 
   const isUrlNamespaceExpr = (expr) => (
     isUrlRequireCall(expr)
@@ -438,10 +489,11 @@ export function findLegacyImportMetaUrl(file, source) {
     return 'other'
   }
 
-  const setBinding = (name, kind, isAssignment) => {
+  const setBinding = (name, kind, { isAssignment = false, isVar = false } = {}) => {
     const currentScope = scopes[scopes.length - 1]
     if (!isAssignment) {
-      currentScope.set(name, kind)
+      const targetScope = isVar ? scopes[varScopeIndices[varScopeIndices.length - 1]] : currentScope
+      targetScope.set(name, kind)
       return
     }
     for (let i = scopes.length - 1; i >= 1; i -= 1) {
@@ -453,15 +505,15 @@ export function findLegacyImportMetaUrl(file, source) {
     currentScope.set(name, kind)
   }
 
-  const bindPattern = (pattern, init, isAssignment = false) => {
+  const bindPattern = (pattern, init, opts = {}) => {
     if (!pattern) return
     if (pattern.type === 'Identifier') {
-      setBinding(pattern.name, classifyExpr(init), isAssignment)
+      setBinding(pattern.name, classifyExpr(init), opts)
       return
     }
     const names = []
     collectPatternIdentifiers(pattern, names)
-    for (const name of names) setBinding(name, 'other', isAssignment)
+    for (const name of names) setBinding(name, 'other', opts)
     if (pattern.type === 'ObjectPattern' && init && isUrlNamespaceExpr(init)) {
       for (const prop of pattern.properties) {
         if (prop.type !== 'Property') continue
@@ -469,7 +521,7 @@ export function findLegacyImportMetaUrl(file, source) {
         if (keyName !== 'fileURLToPath') continue
         const target = prop.value?.type === 'AssignmentPattern' ? prop.value.left : prop.value
         if (target?.type === 'Identifier') {
-          setBinding(target.name, 'fileURLToPath', isAssignment)
+          setBinding(target.name, 'fileURLToPath', opts)
         }
       }
     }
@@ -490,60 +542,96 @@ export function findLegacyImportMetaUrl(file, source) {
     if (!node || typeof node !== 'object') return
 
     if (node.type === 'FunctionDeclaration' && node.id?.name) {
-      setBinding(node.id.name, 'other', false)
+      setBinding(node.id.name, 'other')
     } else if (node.type === 'ClassDeclaration' && node.id?.name) {
-      setBinding(node.id.name, 'other', false)
+      setBinding(node.id.name, 'other')
     }
 
     const pushed = LEGACY_META_SCOPE_TYPES.has(node.type)
+    const pushedVarScope = pushed && VAR_SCOPE_NODE_TYPES.has(node.type)
     if (pushed) scopes.push(new Map())
+    if (pushedVarScope) varScopeIndices.push(scopes.length - 1)
 
     if (node.type === 'Program') {
+      const currentScope = scopes[scopes.length - 1]
+      const varNames = []
+      for (const stmt of node.body) collectVarHoistedNames(stmt, varNames)
+      for (const name of varNames) currentScope.set(name, 'other')
+      collectDirectLexicalNames(node.body, currentScope)
       for (const stmt of node.body) {
         if (stmt.type !== 'ImportDeclaration') continue
         const isUrl = isUrlModuleSpecifier(stmt.source)
         for (const spec of stmt.specifiers) {
           if (!spec.local?.name) continue
-          if (isUrl && spec.type === 'ImportSpecifier' && spec.imported?.name === 'fileURLToPath') {
-            setBinding(spec.local.name, 'fileURLToPath', false)
+          const importedName = spec.imported?.type === 'Identifier' ? spec.imported.name : staticString(spec.imported)
+          if (isUrl && spec.type === 'ImportSpecifier' && importedName === 'fileURLToPath') {
+            setBinding(spec.local.name, 'fileURLToPath')
           } else if (isUrl && (spec.type === 'ImportNamespaceSpecifier' || spec.type === 'ImportDefaultSpecifier')) {
-            setBinding(spec.local.name, 'urlNamespace', false)
+            setBinding(spec.local.name, 'urlNamespace')
           } else {
-            setBinding(spec.local.name, 'other', false)
+            setBinding(spec.local.name, 'other')
           }
         }
       }
+    } else if (node.type === 'BlockStatement') {
+      collectDirectLexicalNames(node.body, scopes[scopes.length - 1])
+    } else if (node.type === 'SwitchStatement') {
+      const caseStmts = node.cases.flatMap((c) => c.consequent)
+      collectDirectLexicalNames(caseStmts, scopes[scopes.length - 1])
+    } else if (
+      (node.type === 'ForStatement' && node.init?.type === 'VariableDeclaration' && node.init.kind !== 'var')
+      || ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') && node.left?.type === 'VariableDeclaration' && node.left.kind !== 'var')
+    ) {
+      const declNode = node.type === 'ForStatement' ? node.init : node.left
+      const names = []
+      for (const decl of declNode.declarations) collectPatternIdentifiers(decl.id, names)
+      for (const name of names) scopes[scopes.length - 1].set(name, 'other')
     } else if (
       node.type === 'FunctionDeclaration'
       || node.type === 'FunctionExpression'
       || node.type === 'ArrowFunctionExpression'
     ) {
+      const currentScope = scopes[scopes.length - 1]
       if (node.type === 'FunctionExpression' && node.id?.name) {
-        setBinding(node.id.name, 'other', false)
+        setBinding(node.id.name, 'other')
       }
       for (const param of node.params) {
         const names = []
         collectPatternIdentifiers(param, names)
-        for (const name of names) setBinding(name, 'other', false)
+        for (const name of names) setBinding(name, 'other')
       }
+      const varNames = []
+      collectVarHoistedNames(node.body, varNames)
+      for (const name of varNames) currentScope.set(name, 'other')
     } else if (node.type === 'CatchClause' && node.param) {
       const names = []
       collectPatternIdentifiers(node.param, names)
-      for (const name of names) setBinding(name, 'other', false)
+      for (const name of names) setBinding(name, 'other')
+    } else if (node.type === 'VariableDeclaration') {
+      const prevKind = currentVarKind
+      currentVarKind = node.kind
+      visitChildren(node)
+      currentVarKind = prevKind
+      if (pushedVarScope) varScopeIndices.pop()
+      if (pushed) scopes.pop()
+      return
     } else if (node.type === 'VariableDeclarator') {
+      const isVar = currentVarKind === 'var'
       if (node.init) visit(node.init)
       visit(node.id)
-      bindPattern(node.id, node.init, false)
+      bindPattern(node.id, node.init, { isVar })
+      if (pushedVarScope) varScopeIndices.pop()
       if (pushed) scopes.pop()
       return
     } else if (node.type === 'AssignmentExpression') {
       visit(node.right)
       visit(node.left)
-      bindPattern(node.left, node.operator === '=' ? node.right : null, true)
+      bindPattern(node.left, node.operator === '=' ? node.right : null, { isAssignment: true })
+      if (pushedVarScope) varScopeIndices.pop()
       if (pushed) scopes.pop()
       return
     } else if (node.type === 'UpdateExpression' && node.argument?.type === 'Identifier') {
-      setBinding(node.argument.name, 'other', true)
+      setBinding(node.argument.name, 'other', { isAssignment: true })
     } else if (node.type === 'CallExpression' && node.arguments.length === 1) {
       if (isImportMetaUrlExpr(node.arguments[0]) && isFileUrlToPathExpr(node.callee)) {
         hits.push(`${file}: use import.meta.dirname or import.meta.filename instead of fileURLToPath(import.meta.url)`)
@@ -551,6 +639,7 @@ export function findLegacyImportMetaUrl(file, source) {
     }
 
     visitChildren(node)
+    if (pushedVarScope) varScopeIndices.pop()
     if (pushed) scopes.pop()
   }
 
@@ -607,6 +696,8 @@ test('Node ESM files use import.meta.dirname / import.meta.filename instead of f
   assert.equal(findLegacyImportMetaUrl('bad12.mjs', "const { fileURLToPath: toPath = fallback } = require('node:url')\nconst f = toPath(import.meta.url)").length, 1)
   assert.equal(findLegacyImportMetaUrl('bad13.mjs', "const f = (await import('node:url')).fileURLToPath(import.meta.url)").length, 1)
   assert.equal(findLegacyImportMetaUrl('bad14.mjs', "let u = 'other'\nu = import.meta.url\nconst f = fileURLToPath(u)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad15.mjs', "import { 'fileURLToPath' as toPath } from 'node:url'\nconst f = toPath(import.meta.url)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad16.mjs', "import { fileURLToPath } from 'node:url'\nfunction f(c) { if (c) { var toPath = fileURLToPath } return toPath(import.meta.url) }").length, 1)
   assert.equal(findLegacyImportMetaUrl('ok1.mjs', "const p = fileURLToPath(new URL('../foo.js', import.meta.url))").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok2.mjs', "const p = fileURLToPath(import.meta.resolve('pkg'))").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok3.mjs', 'const p = fileURLToPath(dynamicUrl)').length, 0)
@@ -617,4 +708,8 @@ test('Node ESM files use import.meta.dirname / import.meta.filename instead of f
   assert.equal(findLegacyImportMetaUrl('ok8.mjs', "import { fileURLToPath } from 'node:url'\nconst u = import.meta.url\n{ const u = dynamicUrl; fileURLToPath(u) }").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok9.mjs', "import { fileURLToPath } from 'node:url'\nlet u = import.meta.url\nu = dynamicUrl\nconst f = fileURLToPath(u)").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok10.mjs', "import { fileURLToPath } from './custom-url.js'\nconst f = fileURLToPath(import.meta.url)").length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok11.mjs', "import { fileURLToPath } from 'node:url'\n{ const fileURLToPath = () => fileURLToPath(import.meta.url) }").length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok12.mjs', "import { fileURLToPath } from 'node:url'\nfunction f() { const x = fileURLToPath(import.meta.url); var fileURLToPath = (u) => u; return x }").length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok13.mjs', "import { fileURLToPath } from 'node:url'\nfunction f() { const x = fileURLToPath(import.meta.url); function fileURLToPath(u) { return u } return x }").length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok14.mjs', "import { fileURLToPath } from 'node:url'\n{ const run = () => fileURLToPath(import.meta.url); const fileURLToPath = (u) => u; run() }").length, 0)
 })
