@@ -30,6 +30,7 @@ const { outputFiles } = await build({
 })
 
 const stateSlots = new Map()
+const pendingEffects = []
 let scope = ''
 let cursor = 0
 const hook = (make) => {
@@ -47,7 +48,13 @@ const react = {
     return [cell.v, (next) => { cell.v = typeof next === 'function' ? next(cell.v) : next }]
   },
   useRef: initial => hook(() => ({ current: initial })),
-  useEffect() {},
+  useEffect(fn, deps) {
+    const cell = hook(() => ({ deps: null }))
+    if (deps === undefined || cell.deps === null || deps.some((dep, i) => !Object.is(dep, cell.deps[i]))) {
+      cell.deps = deps ?? null
+      pendingEffects.push(fn)
+    }
+  },
   useLayoutEffect() {},
   useMemo: fn => fn(),
   useCallback: fn => fn,
@@ -578,23 +585,17 @@ test('PR #4486 review fixes: readComposerInset honors explicit 0px and update_bo
   assert.equal(unresolvedSummary.batchChips, null)
 })
 
-test('GroupReplies tracks latest unresolved failure per botId in open rounds and settles superseded or historical failures', () => {
+test('GroupReplies tracks latest unresolved failure per botId in open ledger rounds and settles superseded, pending, closed, or legacy completed failures', async () => {
   const b1 = { id: 'b1', name: 'Coder', color: 'blue', model: 'deepseek-official/deepseek-chat' }
   const b2 = { id: 'b2', name: 'Reviewer', color: 'green', model: 'deepseek-official/deepseek-chat' }
-  const room = { id: 'room-1', name: 'Release Squad', members: ['b1', 'b2'], memberSessions: { b1: 'r1-b1', b2: 'r1-b2' } }
+  const b3 = { id: 'b3', name: 'Writer', color: 'purple', model: 'deepseek-official/deepseek-chat' }
+  const room = { id: 'room-1', name: 'Release Squad', members: ['b1', 'b2', 'b3'], memberSessions: { b1: 'r1-b1', b2: 'r1-b2', b3: 'r1-b3' } }
   const groupRoster = {
-    byId: { b1, b2 },
-    bots: [b1, b2],
+    byId: { b1, b2, b3 },
+    bots: [b1, b2, b3],
     rooms: [room],
     roomsById: { 'room-1': room },
     models: [{ ref: 'deepseek-official/deepseek-chat', provider: 'deepseek-official', providerName: 'DeepSeek' }],
-  }
-  const actions = {
-    resume: async () => {},
-    dismissBlocked: async () => {},
-    showDetails: () => {},
-    roomProgress: async () => [],
-    groupRows: async () => ({ rows: [], open: true, active: false }),
   }
   const parts = {
     GroupMessage: ({ bot, texts }) => react.createElement('div', { className: 'test-msg' }, `${bot.name}:${texts.join('')}`),
@@ -602,44 +603,115 @@ test('GroupReplies tracks latest unresolved failure per botId in open rounds and
     Shimmer: ({ children }) => react.createElement('span', null, children),
     workPhrase: () => '',
   }
+  const rows = [
+    { kind: 'failed', botId: 'b1', code: 'TIMEOUT', text: 'first timeout', time: 1, roomSeq: 11 },
+    { botId: 'b1', text: 'Recovered answer', time: 2, roomSeq: 12 },
+    { kind: 'failed', botId: 'b2', code: 'TIMEOUT', text: 'older failure', time: 3, roomSeq: 13 },
+    { kind: 'failed', botId: 'b2', code: 'RATE_LIMIT', status: 429, text: 'latest failure', time: 4, roomSeq: 14 },
+    { kind: 'failed', botId: 'b3', code: 'SERVER', text: 'speaking again', time: 5, roomSeq: 15 },
+  ]
+  const flush = async () => {
+    const cleanups = []
+    for (const fn of pendingEffects.splice(0)) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+    }
+    await new Promise(resolve => setTimeout(resolve, 0))
+    for (const cleanup of cleanups) cleanup()
+  }
 
-  // Case 1: b1 fails, then b1 answers (resolved); b2 fails twice with different errors (only latest is live).
-  const content = [{
-    type: 'text',
-    text: JSON.stringify({
-      replies: [
-        { kind: 'failed', botId: 'b1', code: 'TIMEOUT', text: 'first timeout', time: 1 },
-        { botId: 'b1', text: 'Recovered answer', time: 2 },
-        { kind: 'failed', botId: 'b2', code: 'TIMEOUT', text: 'older failure', time: 3 },
-        { kind: 'failed', botId: 'b2', code: 'RATE_LIMIT', status: 429, text: 'latest failure', time: 4 },
-      ],
-    }),
-  }]
-  stateSlots.clear(); scope = ''; cursor = 0
-  const tree = expand(react.createElement(GroupReplies, {
+  // Case 1: Ledger-backed open round (`from` + `view.open: true`) marks latest unresolved failure for b2 as live,
+  // settles b1 (superseded by reply), settles earlier b2 failure, and settles b3 (currently speaking / pending).
+  const openActions = {
+    resume: async () => {},
+    dismissBlocked: async () => {},
+    showDetails: () => {},
+    roomProgress: async () => [],
+    groupRows: async () => ({ rows, open: true, active: false, speaking: ['b3'] }),
+  }
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  expand(react.createElement(GroupReplies, {
     sessionId: 'room-1',
-    callId: 'c1',
+    callId: 'c-open',
     done: true,
-    content,
+    content: [{ type: 'text', text: JSON.stringify({ from: 10 }) }],
     roster: groupRoster,
-    actions,
+    actions: openActions,
     parts,
   }))
-  const relayNodes = walk(tree, n => n.type === RelayEvent)
-  const failedRelays = relayNodes.filter(n => n.props.reply?.kind === 'failed')
-  assert.equal(failedRelays.length, 3)
-  assert.equal(failedRelays[0].props.liveFailure, false, 'b1 failure superseded by later reply must settle')
-  assert.equal(failedRelays[1].props.liveFailure, false, 'older b2 failure superseded by newer failure must settle')
-  assert.equal(failedRelays[2].props.liveFailure, true, 'latest unresolved b2 failure must be live')
-  assert.equal(failedRelays[2].props.room, room)
-  assert.equal(failedRelays[2].props.roster, groupRoster)
-  assert.equal(failedRelays[2].props.actions, actions)
-
-  // Live failure renders Retry + Dismiss buttons, while earlier failures render settled rows with no Retry.
-  const liveCards = walk(tree, n => typeof n.type === 'string' && String(n.props?.className ?? '').split(' ').includes('bt-group-fail'))
-  const settledRows = walk(tree, n => typeof n.type === 'string' && String(n.props?.className ?? '').split(' ').includes('bt-fail-row'))
+  await flush()
+  scope = ''; cursor = 0
+  const openTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-open',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 10 }) }],
+    roster: groupRoster,
+    actions: openActions,
+    parts,
+  }))
+  const openRelays = walk(openTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(openRelays.length, 4)
+  assert.equal(openRelays[0].props.liveFailure, false, 'b1 failure superseded by later reply must settle')
+  assert.equal(openRelays[1].props.liveFailure, false, 'older b2 failure superseded by newer failure must settle')
+  assert.equal(openRelays[2].props.liveFailure, true, 'latest unresolved b2 failure must be live')
+  assert.equal(openRelays[3].props.liveFailure, false, 'b3 failure must settle while b3 is speaking (pending)')
+  assert.equal(openRelays[2].props.room, room)
+  assert.equal(openRelays[2].props.roster, groupRoster)
+  assert.equal(openRelays[2].props.actions, openActions)
+  const liveCards = walk(openTree, n => typeof n.type === 'string' && String(n.props?.className ?? '').split(' ').includes('bt-group-fail'))
+  const settledRows = walk(openTree, n => typeof n.type === 'string' && String(n.props?.className ?? '').split(' ').includes('bt-fail-row'))
   assert.equal(liveCards.length, 1)
-  assert.equal(settledRows.length, 2)
+  assert.equal(settledRows.length, 3)
+
+  // Case 2: Ledger-backed closed round (`from` + `view.open: false`) renders all failures as read-only.
+  const closedActions = {
+    ...openActions,
+    groupRows: async () => ({ rows, open: false, active: false, speaking: [] }),
+  }
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-closed',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 20, to: 30 }) }],
+    roster: groupRoster,
+    actions: closedActions,
+    parts,
+  }))
+  await flush()
+  scope = ''; cursor = 0
+  const closedTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-closed',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 20, to: 30 }) }],
+    roster: groupRoster,
+    actions: closedActions,
+    parts,
+  }))
+  const closedRelays = walk(closedTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(closedRelays.length, 4)
+  assert.ok(closedRelays.every(n => n.props.liveFailure === false), 'closed ledger round must settle all failures')
+
+  // Case 3: Completed legacy inline group_relay (no `from`, `done: true`) defaults to read-only.
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  const legacyTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-legacy',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ replies: rows }) }],
+    roster: groupRoster,
+    actions: openActions,
+    parts,
+  }))
+  const legacyRelays = walk(legacyTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(legacyRelays.length, 4)
+  assert.ok(legacyRelays.every(n => n.props.liveFailure === false), 'completed legacy inline group_relay must stay read-only')
+
+  // Touch target CSS guard for new GroupFailureEvent controls (>= 28px).
+  assert.match(TURN_ERROR_CSS, /\.bt-fail-tech-toggle\{[^}]*min-height:28px/)
+  assert.match(TURN_ERROR_CSS, /\.bt-group-fail-details \.bt-fail-copy\{[^}]*min-height:28px/)
 })
 
 test('unified disclosure polish: eager Collapse CSS, Escape collapse on EventGroup, DeepViewRow Collapse, and non-redundant clockTitle', () => {

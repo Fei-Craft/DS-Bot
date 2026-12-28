@@ -1075,7 +1075,18 @@ export function install(rt) {
     if (record.kind === 'lookup') return { kind: 'lookup', ...who, text: record.text, time }
     if (record.kind !== 'notice') return { kind: record.kind, ...who, time, ...(record.changes === undefined ? {} : { changes: record.changes }) }
     switch (record.reason) {
-      case 'failed': return { kind: 'failed', ...who, code: record.code, ...(record.status ? { status: record.status } : {}), ...(record.requestId ? { requestId: record.requestId } : {}), text: record.message ?? record.detail, time }
+      case 'failed': return {
+        kind: 'failed',
+        ...who,
+        code: record.code,
+        ...(record.status ? { status: record.status } : {}),
+        ...(record.requestId ? { requestId: record.requestId } : {}),
+        ...(Number.isInteger(record.seq) ? { roomSeq: record.seq } : {}),
+        ...(typeof record.sessionId === 'string' && record.sessionId !== '' ? { sessionId: record.sessionId } : {}),
+        ...(record.delegated === true ? { delegated: true } : {}),
+        text: record.message ?? record.detail,
+        time,
+      }
       case 'helper-failed': return { kind: 'helper-failed', ...who, ...(record.stopReason ? { stopReason: record.stopReason } : {}), ...(record.helper ? { helper: record.helper } : {}), text: record.detail, time }
       case 'missed': return { kind: 'missed', ...who, time }
       case 'admin-passed': return { kind: 'admin-passed', ...who, time }
@@ -4994,9 +5005,24 @@ export function install(rt) {
     return find(room.log ?? []) ?? find(rt.ledger.records(bookOf(room.id)))
   }
 
-  const noteFailure = (room, member, failure) => {
+  const noteFailure = (room, member, failure, meta) => {
     const { code, status, requestId, message } = failure
-    say(room, { who: 'DS Bot', kind: 'notice', reason: 'failed', names: [member.name], about: member.id, detail: failureLine(failure), code, ...(status ? { status } : {}), ...(requestId ? { requestId } : {}), message })
+    const sessionId = typeof meta?.sessionId === 'string' && meta.sessionId !== '' ? meta.sessionId : room?.sessions?.[member.id]
+    const delegated = meta?.delegated === true
+    say(room, {
+      who: 'DS Bot',
+      kind: 'notice',
+      reason: 'failed',
+      names: [member.name],
+      about: member.id,
+      detail: failureLine(failure),
+      code,
+      ...(status ? { status } : {}),
+      ...(requestId ? { requestId } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      ...(delegated ? { delegated: true } : {}),
+      message,
+    })
   }
   const noteGroupFailure = (roomId, botId, failure) => {
     const room = rt.roomOf(roomId)
@@ -9186,7 +9212,10 @@ export function install(rt) {
           await settleRoomCallWork(room, slot.workId, 'failed', { round, signal, member, error: { code: 'SESSION', message: String(error?.message ?? error).slice(0, 300) } })
         }
         round.failed.push(member.name)
-        noteFailure(room, member, { code: 'SESSION', message: String(error?.message ?? error).slice(0, 300) })
+        noteFailure(room, member, { code: 'SESSION', message: String(error?.message ?? error).slice(0, 300) }, {
+          sessionId: room.sessions?.[member.id],
+          delegated: slot.workId !== undefined || slot.askedBy !== undefined,
+        })
         return
       }
       if (session === undefined) {
@@ -9335,7 +9364,10 @@ export function install(rt) {
       // Not a pass: the user sees why the member is silent, and the round goes on.
       slot.status = 'failed'
       round.failed.push(member.name)
-      noteFailure(room, member, reply.failure)
+      noteFailure(room, member, reply.failure, {
+        sessionId: activeSid,
+        delegated: slot.workId !== undefined || slot.askedBy !== undefined,
+      })
     } else if (reply?.answer) {
       const answerText = typeof reply.text === 'string' && !isPass(reply.text) ? reply.text : ''
       if (answerText !== '' || files.length > 0) {
@@ -13406,7 +13438,10 @@ export function install(rt) {
       const failText = `Could not finish: its model call failed (${failureLine(failure)}).`
       const failExtra = { late: true, failed: { code, ...(status ? { status } : {}), message } }
       rt.goalTaskReset?.(room.id, member.id, 'Could not finish: its model call failed')
-      noteFailure(room, member, failure)
+      noteFailure(room, member, failure, {
+        sessionId: sessionId ?? room.sessions?.[member.id],
+        delegated: workId !== undefined,
+      })
       if (workId !== undefined) {
         await settleRoomCallWork(room, workId, 'failed', {
           member,

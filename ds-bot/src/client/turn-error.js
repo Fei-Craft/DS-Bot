@@ -437,78 +437,98 @@ function groupFailureHint(code) {
 }
 
 const DISMISSED_GROUP_FAILURES_MAX = 200
-const dismissedGroupFailuresMemory = new Set()
+const dismissedGroupFailuresFallback = new Set()
 
-function dismissedFailureStorage() {
+function storageOf(name) {
   try {
-    if (typeof globalThis.localStorage?.getItem === 'function' && typeof globalThis.localStorage?.setItem === 'function') {
-      return globalThis.localStorage
-    }
-  } catch { /* storage unavailable */ }
-  try {
-    if (typeof globalThis.sessionStorage?.getItem === 'function' && typeof globalThis.sessionStorage?.setItem === 'function') {
-      return globalThis.sessionStorage
+    const store = globalThis[name]
+    if (typeof store?.getItem === 'function' && typeof store?.setItem === 'function') {
+      return store
     }
   } catch { /* storage unavailable */ }
   return null
 }
 
-function readDismissedGroupFailures() {
-  const storage = dismissedFailureStorage()
-  if (storage === null) return dismissedGroupFailuresMemory
+function readDismissedListFrom(storage) {
+  if (storage === null) return []
   try {
     const raw = storage.getItem(STORAGE.dismissedGroupFailures)
-    if (!raw) return dismissedGroupFailuresMemory
+    if (!raw) return []
     const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return dismissedGroupFailuresMemory
-    const merged = new Set()
-    for (const item of parsed) {
-      if (typeof item === 'string' && item !== '') merged.add(item)
-    }
-    for (const item of dismissedGroupFailuresMemory) merged.add(item)
-    return merged
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(item => typeof item === 'string' && item !== '')
   } catch {
-    return dismissedGroupFailuresMemory
+    return []
+  }
+}
+
+function writeDismissedKeyTo(storage, key) {
+  if (storage === null) return false
+  try {
+    const next = readDismissedListFrom(storage).filter(item => item !== key)
+    next.push(key)
+    const list = next.slice(-DISMISSED_GROUP_FAILURES_MAX)
+    storage.setItem(STORAGE.dismissedGroupFailures, JSON.stringify(list))
+    return true
+  } catch {
+    return false
   }
 }
 
 function isGroupFailureDismissed(key) {
   if (!key) return false
-  if (dismissedGroupFailuresMemory.has(key)) return true
-  return readDismissedGroupFailures().has(key)
+  if (dismissedGroupFailuresFallback.has(key)) return true
+  if (readDismissedListFrom(storageOf('localStorage')).includes(key)) return true
+  if (readDismissedListFrom(storageOf('sessionStorage')).includes(key)) return true
+  return false
 }
 
 function recordDismissedGroupFailure(key) {
   if (!key) return
-  dismissedGroupFailuresMemory.delete(key)
-  dismissedGroupFailuresMemory.add(key)
-  while (dismissedGroupFailuresMemory.size > DISMISSED_GROUP_FAILURES_MAX) {
-    const oldest = dismissedGroupFailuresMemory.values().next().value
+  if (writeDismissedKeyTo(storageOf('localStorage'), key)) {
+    dismissedGroupFailuresFallback.delete(key)
+    return
+  }
+  if (writeDismissedKeyTo(storageOf('sessionStorage'), key)) {
+    dismissedGroupFailuresFallback.delete(key)
+    return
+  }
+  dismissedGroupFailuresFallback.delete(key)
+  dismissedGroupFailuresFallback.add(key)
+  while (dismissedGroupFailuresFallback.size > DISMISSED_GROUP_FAILURES_MAX) {
+    const oldest = dismissedGroupFailuresFallback.values().next().value
     if (oldest === undefined) break
-    dismissedGroupFailuresMemory.delete(oldest)
+    dismissedGroupFailuresFallback.delete(oldest)
   }
-  const storage = dismissedFailureStorage()
-  if (storage === null) return
-  try {
-    const next = readDismissedGroupFailures()
-    next.delete(key)
-    next.add(key)
-    const list = Array.from(next).slice(-DISMISSED_GROUP_FAILURES_MAX)
-    storage.setItem(STORAGE.dismissedGroupFailures, JSON.stringify(list))
-  } catch { /* storage unavailable or quota exceeded */ }
 }
 
-function groupBlockedForFailure(bot, code, roomId, memberSessionId) {
+const BLOCKED_TIME_SLACK_MS = 5000
+
+function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
   const blocked = bot?.blocked
-  if (blocked == null || blocked.code !== code) return undefined
-  if (roomId !== undefined && blocked.roomId === roomId) return blocked
-  if (memberSessionId !== undefined && blocked.sessionId === memberSessionId && (blocked.roomId === undefined || blocked.roomId === roomId)) {
-    return blocked
+  if (blocked == null || blocked.code !== reply?.code) return undefined
+  const roomMatches = roomId !== undefined && (blocked.roomId === roomId
+    || (blocked.roomId === undefined && memberSessionId !== undefined && blocked.sessionId === memberSessionId))
+  if (!roomMatches) return undefined
+  const replySessionId = typeof reply?.sessionId === 'string' && reply.sessionId !== '' ? reply.sessionId : undefined
+  if (replySessionId !== undefined && blocked.sessionId !== undefined && blocked.sessionId !== replySessionId) {
+    return undefined
   }
-  return undefined
+  if (memberSessionId !== undefined && blocked.sessionId !== undefined && blocked.sessionId !== memberSessionId) {
+    return undefined
+  }
+  if (reply?.requestId && blocked.requestId && blocked.requestId !== reply.requestId) {
+    return undefined
+  }
+  if (typeof reply?.time === 'number' && Number.isFinite(reply.time)
+    && typeof blocked.at === 'number' && Number.isFinite(blocked.at)
+    && blocked.at > reply.time + BLOCKED_TIME_SLACK_MS) {
+    return undefined
+  }
+  return blocked
 }
 
-export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions, liveFailure = false }) {
+export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions, liveFailure = false, callId, replyIndex }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [keying, setKeying] = useState(false)
@@ -516,26 +536,35 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const [switching, setSwitching] = useState('idle')
   const [dismissing, setDismissing] = useState('idle')
   const [dismissedKey, setDismissedKey] = useState(null)
+  const [dismissedToken, setDismissedToken] = useState(null)
   const [joining, setJoining] = useState(null)
   const [error, setError] = useState('')
   const account = useAccountView(actions)
   const signedIn = account?.status === 'credential-stored'
   const topUp = topUpOf(account)
   const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1
-  const failureToken = `${reply.code ?? ''}:${reply.time ?? ''}:${repeatCount}`
-  const dismissKey = room?.id !== undefined && bot?.id !== undefined ? `${room.id}:${bot.id}:${failureToken}` : null
-  useEffect(() => {
-    setRetry('idle')
-    setSwitching('idle')
-    setDismissing('idle')
-    setError('')
-  }, [failureToken])
-  const memberSessionId = room?.memberSessions?.[bot?.id]
-    ?? room?.sessions?.[bot?.id]
-    ?? (room?.id !== undefined && bot?.blocked?.roomId === room.id ? bot.blocked.sessionId : undefined)
-  const blocked = groupBlockedForFailure(bot, reply.code, room?.id, memberSessionId)
-  const host = memberSessionId ? bot?.failures?.[memberSessionId] : undefined
-  const provider = blocked?.provider ?? host?.provider ?? providerOf(bot, roster)
+  const replySessionId = typeof reply.sessionId === 'string' && reply.sessionId !== '' ? reply.sessionId : undefined
+  const currentMemberSession = room?.memberSessions?.[bot?.id] ?? room?.sessions?.[bot?.id]
+  const staleSession = replySessionId !== undefined && currentMemberSession !== undefined && currentMemberSession !== replySessionId
+  const allowHostState = liveFailure && !staleSession
+  const memberSessionId = replySessionId
+    ?? currentMemberSession
+    ?? (allowHostState && room?.id !== undefined && bot?.blocked?.roomId === room.id ? bot.blocked.sessionId : undefined)
+  const hasReliableTime = (typeof reply.time === 'number' && Number.isFinite(reply.time))
+    || (typeof reply.time === 'string' && reply.time.trim() !== '')
+  const hasRoomSeq = Number.isInteger(reply.roomSeq)
+  const hasRequestId = typeof reply.requestId === 'string' && reply.requestId.trim() !== ''
+  const hasRowIdentity = callId !== undefined && callId !== '' && Number.isInteger(replyIndex)
+  const failureToken = `${hasRoomSeq ? reply.roomSeq : ''}:${replySessionId ?? ''}:${reply.code ?? ''}:${hasReliableTime ? reply.time : ''}:${hasRequestId ? reply.requestId : ''}:${hasRowIdentity ? `${callId}#${replyIndex}` : ''}:${repeatCount}`
+  const canPersistDismiss = hasRoomSeq || hasReliableTime || hasRequestId || hasRowIdentity
+  const dismissKey = room?.id !== undefined && bot?.id !== undefined && canPersistDismiss
+    ? `${room.id}:${bot.id}:${failureToken}`
+    : null
+  const blocked = allowHostState ? groupBlockedForFailure(bot, reply, room?.id, memberSessionId) : undefined
+  const host = allowHostState && memberSessionId ? bot?.failures?.[memberSessionId] : undefined
+  const currentProvider = providerOf(bot, roster)
+  const provider = blocked?.provider ?? currentProvider ?? host?.provider
+  const keyTarget = `${failureToken}:${bot?.id ?? ''}:${memberSessionId ?? ''}:${provider ?? ''}`
   const status = reply.status ?? blocked?.status
   const requestId = reply.requestId ?? blocked?.requestId
   const reason = failureLabelWithStatus(reply.code, status, reply.text)
@@ -555,6 +584,18 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
     if (typeof writer !== 'function') return
     void Promise.resolve(writer.call(navigator.clipboard, text)).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
   }
+  const memberInRoom = !Array.isArray(room?.members) || room.members.includes(bot?.id)
+  const dismissed = (dismissKey !== null && (dismissedKey === dismissKey || isGroupFailureDismissed(dismissKey)))
+    || dismissedToken === failureToken
+  const interactive = liveFailure
+    && !staleSession
+    && !dismissed
+    && room?.id !== undefined
+    && bot?.id !== undefined
+    && memberInRoom
+    && !roster?.readOnly
+    && actions !== undefined
+    && actions !== null
   const moveToAccount = () => {
     const model = accountModel(roster)
     if (model === undefined) { actions?.showDetails?.(bot?.id ?? sessionId); return }
@@ -564,13 +605,32 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   }
   const listed = accountModel(roster)
   useEffect(() => {
-    if (joining === null || !signedIn) return undefined
+    setRetry('idle')
+    setSwitching('idle')
+    setDismissing('idle')
+    setJoining(null)
+    setKeying(false)
+    setError('')
+  }, [failureToken])
+  useEffect(() => {
+    setKeying(false)
+  }, [keyTarget])
+  useEffect(() => {
+    if (!interactive) {
+      setJoining(null)
+      setKeying(false)
+    }
+  }, [interactive])
+  useEffect(() => {
+    if (joining === null) return undefined
+    if (!interactive || joining.token !== failureToken) { setJoining(null); return undefined }
+    if (!signedIn) return undefined
     if (bot === undefined || bot.model !== joining.from) { setJoining(null); return undefined }
     if (listed !== undefined) { setJoining(null); moveToAccount(); return undefined }
     void actions?.refreshModels?.()
     const timer = setTimeout(() => { setJoining(null); actions?.showDetails?.(bot.id ?? sessionId) }, ACCOUNT_MODELS_WAIT_MS)
     return () => clearTimeout(timer)
-  }, [joining, signedIn, listed])
+  }, [joining, interactive, failureToken, signedIn, listed, bot?.model])
   const label = t('{name} stopped: {reason}. {hint}', { name: bot.name, reason, hint })
   const settled = () => {
     const failBadges = [
@@ -596,16 +656,6 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
       h('dl', null, facts.map(([name, labelText, value]) => [h('dt', { key: `${name}:t` }, labelText), h('dd', { key: `${name}:d` }, value)])),
       h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy'))))
   }
-  const memberInRoom = !Array.isArray(room?.members) || room.members.includes(bot?.id)
-  const dismissed = dismissKey !== null && (dismissedKey === dismissKey || isGroupFailureDismissed(dismissKey))
-  const interactive = liveFailure
-    && !dismissed
-    && room?.id !== undefined
-    && bot?.id !== undefined
-    && memberInRoom
-    && roster?.readOnly !== true
-    && actions !== undefined
-    && actions !== null
   if (!interactive) return settled()
 
   const official = provider === OFFICIAL
@@ -614,14 +664,19 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const keyElsewhere = official && actions.openHarnessOnboarding ? () => actions.openHarnessOnboarding(OFFICIAL) : manageModels(actions)
   const viaAccount = () => {
     if (signedIn) { moveToAccount(); return }
-    setJoining({ from: bot.model })
+    setJoining({ from: bot.model, token: failureToken })
     actions.signIn()
+  }
+  const toggleKeying = () => {
+    setJoining(null)
+    setKeying(value => !value)
   }
   const withBotName = (list) => (Array.isArray(list)
     ? list.map(entry => (entry && typeof entry === 'object' && !entry.name && bot?.name ? { ...entry, name: bot.name } : entry))
     : [])
   const startCleanPart = () => {
     if (switching !== 'idle' || typeof actions.groupNewPart !== 'function') return
+    setJoining(null)
     setSwitching('busy')
     setError('')
     void Promise.resolve(actions.groupNewPart(room.id, { botIds: [bot.id] }))
@@ -643,13 +698,13 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
       }, (failure) => { setSwitching('idle'); setError(hostText(failure?.message ?? String(failure))) })
   }
   const runs = {
-    key: keyHere ? () => setKeying(value => !value) : keyElsewhere,
-    rekey: keyHere ? () => setKeying(value => !value) : keyElsewhere,
+    key: keyHere ? toggleKeying : keyElsewhere,
+    rekey: keyHere ? toggleKeying : keyElsewhere,
     'sign-in': viaAccount,
     'use-account': viaAccount,
     'sign-in-again': () => actions.signIn(),
     'new-part': typeof actions.groupNewPart === 'function' ? startCleanPart : undefined,
-    model: typeof actions.showDetails === 'function' ? () => actions.showDetails(bot.id) : undefined,
+    model: typeof actions.showDetails === 'function' ? () => { setJoining(null); actions.showDetails(bot.id) } : undefined,
     'model-settings': manageModels(actions),
   }
   const fixes = fixesFor(reply.code, { canSignIn, official, topUp: topUp !== undefined, onAccount: provider === ACCOUNT })
@@ -658,21 +713,39 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
     && repeatCount >= 2
     && isConsecutiveRecoverableCode(reply.code, status)
     && typeof actions.groupNewPart === 'function'
-  const retrying = typeof actions.resume === 'function' && retryShownForFailure(bot, reply.code, memberSessionId)
+  const hasResumeTarget = memberSessionId !== undefined || blocked?.code === 'PART_SWITCH_FAILED'
+  const retrying = reply.delegated !== true
+    && hasResumeTarget
+    && typeof actions.resume === 'function'
+    && retryShownForFailure(bot, reply.code, memberSessionId)
   const retryFirst = retrying && (fixes.length === 0 || CREDENTIAL_CODES.has(reply.code))
   const resume = () => {
     if (retry !== 'idle') return
     setRetry('busy')
     setError('')
     void Promise.resolve(actions.resume(bot.id, { ...(memberSessionId === undefined ? {} : { sessionId: memberSessionId }), roomId: room.id }))
-      .then(() => setRetry('sent'), (failure) => { setRetry('idle'); setError(hostText(failure?.message ?? String(failure))) })
+      .then((result) => {
+        if (result === false || result?.resumed === false) {
+          setRetry('idle')
+          return
+        }
+        setRetry('sent')
+      }, (failure) => { setRetry('idle'); setError(hostText(failure?.message ?? String(failure))) })
   }
   const markDismissed = () => {
-    recordDismissedGroupFailure(dismissKey)
-    setDismissedKey(dismissKey)
+    setJoining(null)
+    setKeying(false)
+    if (dismissKey !== null) {
+      recordDismissedGroupFailure(dismissKey)
+      setDismissedKey(dismissKey)
+    } else {
+      setDismissedToken(failureToken)
+    }
   }
   const dismiss = () => {
     if (dismissing !== 'idle') return
+    setJoining(null)
+    setKeying(false)
     if (blocked === undefined || typeof actions.dismissBlocked !== 'function') {
       markDismissed()
       return
@@ -730,7 +803,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
     detail ? h('div', { className: 'bt-fail-reason', 'data-provider-reason': '' }, detail) : null,
     repeatedCleanPart ? h('div', { className: 'bt-fail-hint' }, t('Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.', { count: repeatCount })) : null,
     h('div', { className: 'bt-fail-actions' }, actionRow),
-    keying && keyHere ? h(ModelKeyCard, { model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
+    keying && keyHere ? h(ModelKeyCard, { key: keyTarget, model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
     error ? h('div', { className: 'bt-fail-error', role: 'alert' }, error) : null,
     facts.length > 0
       ? h('div', { className: 'bt-fail-tech bt-group-fail-tech' },
@@ -789,13 +862,13 @@ body[data-bt-effects=off] .bt-fail-tech-chev{transition:none}
 .bt-fail-dismiss{background:transparent;color:var(--bt-ink-2)}
 .bt-fail-dismiss:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
 .bt-group-fail-tech{margin-left:0;padding-top:8px;border-top:1px solid var(--bt-line);display:flex;flex-direction:column;gap:8px}
-.bt-fail-tech-toggle{display:inline-flex;align-items:center;gap:4px;width:max-content;padding:2px 4px;margin-left:-4px;border:0;border-radius:6px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer}
+.bt-fail-tech-toggle{display:inline-flex;align-items:center;gap:4px;min-height:28px;width:max-content;padding:2px 4px;margin-left:-4px;border:0;border-radius:6px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer}
 .bt-fail-tech-toggle:hover{color:var(--bt-ink)}
 .bt-fail-tech-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-fail-tech-toggle .bt-fail-tech-chev{justify-content:center;width:14px;height:14px}
 .bt-group-fail-details{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:12px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line)}
 .bt-group-fail-details dl{margin:0;min-width:0;flex:1 1 auto}
-.bt-group-fail-details .bt-fail-copy{flex:none;height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer}
+.bt-group-fail-details .bt-fail-copy{flex:none;min-height:28px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer}
 .bt-group-fail-details .bt-fail-copy:hover{background:var(--bt-active);color:var(--bt-ink)}
 .bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
 .bt-event.bt-fail-row .bt-fail-row-details{font-size:12px;line-height:16px;color:var(--bt-ink-2)}

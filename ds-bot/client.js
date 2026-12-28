@@ -84414,75 +84414,88 @@ function groupFailureHint(code) {
   }
 }
 var DISMISSED_GROUP_FAILURES_MAX = 200;
-var dismissedGroupFailuresMemory = /* @__PURE__ */ new Set();
-function dismissedFailureStorage() {
+var dismissedGroupFailuresFallback = /* @__PURE__ */ new Set();
+function storageOf(name) {
   try {
-    if (typeof globalThis.localStorage?.getItem === "function" && typeof globalThis.localStorage?.setItem === "function") {
-      return globalThis.localStorage;
-    }
-  } catch {
-  }
-  try {
-    if (typeof globalThis.sessionStorage?.getItem === "function" && typeof globalThis.sessionStorage?.setItem === "function") {
-      return globalThis.sessionStorage;
+    const store = globalThis[name];
+    if (typeof store?.getItem === "function" && typeof store?.setItem === "function") {
+      return store;
     }
   } catch {
   }
   return null;
 }
-function readDismissedGroupFailures() {
-  const storage = dismissedFailureStorage();
-  if (storage === null) return dismissedGroupFailuresMemory;
+function readDismissedListFrom(storage) {
+  if (storage === null) return [];
   try {
     const raw = storage.getItem(STORAGE.dismissedGroupFailures);
-    if (!raw) return dismissedGroupFailuresMemory;
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return dismissedGroupFailuresMemory;
-    const merged = /* @__PURE__ */ new Set();
-    for (const item of parsed) {
-      if (typeof item === "string" && item !== "") merged.add(item);
-    }
-    for (const item of dismissedGroupFailuresMemory) merged.add(item);
-    return merged;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item) => typeof item === "string" && item !== "");
   } catch {
-    return dismissedGroupFailuresMemory;
+    return [];
+  }
+}
+function writeDismissedKeyTo(storage, key) {
+  if (storage === null) return false;
+  try {
+    const next = readDismissedListFrom(storage).filter((item) => item !== key);
+    next.push(key);
+    const list = next.slice(-DISMISSED_GROUP_FAILURES_MAX);
+    storage.setItem(STORAGE.dismissedGroupFailures, JSON.stringify(list));
+    return true;
+  } catch {
+    return false;
   }
 }
 function isGroupFailureDismissed(key) {
   if (!key) return false;
-  if (dismissedGroupFailuresMemory.has(key)) return true;
-  return readDismissedGroupFailures().has(key);
+  if (dismissedGroupFailuresFallback.has(key)) return true;
+  if (readDismissedListFrom(storageOf("localStorage")).includes(key)) return true;
+  if (readDismissedListFrom(storageOf("sessionStorage")).includes(key)) return true;
+  return false;
 }
 function recordDismissedGroupFailure(key) {
   if (!key) return;
-  dismissedGroupFailuresMemory.delete(key);
-  dismissedGroupFailuresMemory.add(key);
-  while (dismissedGroupFailuresMemory.size > DISMISSED_GROUP_FAILURES_MAX) {
-    const oldest = dismissedGroupFailuresMemory.values().next().value;
+  if (writeDismissedKeyTo(storageOf("localStorage"), key)) {
+    dismissedGroupFailuresFallback.delete(key);
+    return;
+  }
+  if (writeDismissedKeyTo(storageOf("sessionStorage"), key)) {
+    dismissedGroupFailuresFallback.delete(key);
+    return;
+  }
+  dismissedGroupFailuresFallback.delete(key);
+  dismissedGroupFailuresFallback.add(key);
+  while (dismissedGroupFailuresFallback.size > DISMISSED_GROUP_FAILURES_MAX) {
+    const oldest = dismissedGroupFailuresFallback.values().next().value;
     if (oldest === void 0) break;
-    dismissedGroupFailuresMemory.delete(oldest);
-  }
-  const storage = dismissedFailureStorage();
-  if (storage === null) return;
-  try {
-    const next = readDismissedGroupFailures();
-    next.delete(key);
-    next.add(key);
-    const list = Array.from(next).slice(-DISMISSED_GROUP_FAILURES_MAX);
-    storage.setItem(STORAGE.dismissedGroupFailures, JSON.stringify(list));
-  } catch {
+    dismissedGroupFailuresFallback.delete(oldest);
   }
 }
-function groupBlockedForFailure(bot, code, roomId, memberSessionId) {
+var BLOCKED_TIME_SLACK_MS = 5e3;
+function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
   const blocked = bot?.blocked;
-  if (blocked == null || blocked.code !== code) return void 0;
-  if (roomId !== void 0 && blocked.roomId === roomId) return blocked;
-  if (memberSessionId !== void 0 && blocked.sessionId === memberSessionId && (blocked.roomId === void 0 || blocked.roomId === roomId)) {
-    return blocked;
+  if (blocked == null || blocked.code !== reply?.code) return void 0;
+  const roomMatches = roomId !== void 0 && (blocked.roomId === roomId || blocked.roomId === void 0 && memberSessionId !== void 0 && blocked.sessionId === memberSessionId);
+  if (!roomMatches) return void 0;
+  const replySessionId = typeof reply?.sessionId === "string" && reply.sessionId !== "" ? reply.sessionId : void 0;
+  if (replySessionId !== void 0 && blocked.sessionId !== void 0 && blocked.sessionId !== replySessionId) {
+    return void 0;
   }
-  return void 0;
+  if (memberSessionId !== void 0 && blocked.sessionId !== void 0 && blocked.sessionId !== memberSessionId) {
+    return void 0;
+  }
+  if (reply?.requestId && blocked.requestId && blocked.requestId !== reply.requestId) {
+    return void 0;
+  }
+  if (typeof reply?.time === "number" && Number.isFinite(reply.time) && typeof blocked.at === "number" && Number.isFinite(blocked.at) && blocked.at > reply.time + BLOCKED_TIME_SLACK_MS) {
+    return void 0;
+  }
+  return blocked;
 }
-function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions, liveFailure = false }) {
+function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions, liveFailure = false, callId, replyIndex }) {
   const [open, setOpen] = (0, import_react72.useState)(false);
   const [copied, setCopied] = (0, import_react72.useState)(false);
   const [keying, setKeying] = (0, import_react72.useState)(false);
@@ -84490,24 +84503,30 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
   const [switching, setSwitching] = (0, import_react72.useState)("idle");
   const [dismissing, setDismissing] = (0, import_react72.useState)("idle");
   const [dismissedKey, setDismissedKey] = (0, import_react72.useState)(null);
+  const [dismissedToken, setDismissedToken] = (0, import_react72.useState)(null);
   const [joining, setJoining] = (0, import_react72.useState)(null);
   const [error, setError] = (0, import_react72.useState)("");
   const account = useAccountView(actions);
   const signedIn = account?.status === "credential-stored";
   const topUp = topUpOf(account);
   const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1;
-  const failureToken = `${reply.code ?? ""}:${reply.time ?? ""}:${repeatCount}`;
-  const dismissKey = room2?.id !== void 0 && bot?.id !== void 0 ? `${room2.id}:${bot.id}:${failureToken}` : null;
-  (0, import_react72.useEffect)(() => {
-    setRetry("idle");
-    setSwitching("idle");
-    setDismissing("idle");
-    setError("");
-  }, [failureToken]);
-  const memberSessionId = room2?.memberSessions?.[bot?.id] ?? room2?.sessions?.[bot?.id] ?? (room2?.id !== void 0 && bot?.blocked?.roomId === room2.id ? bot.blocked.sessionId : void 0);
-  const blocked = groupBlockedForFailure(bot, reply.code, room2?.id, memberSessionId);
-  const host = memberSessionId ? bot?.failures?.[memberSessionId] : void 0;
-  const provider = blocked?.provider ?? host?.provider ?? providerOf(bot, roster);
+  const replySessionId = typeof reply.sessionId === "string" && reply.sessionId !== "" ? reply.sessionId : void 0;
+  const currentMemberSession = room2?.memberSessions?.[bot?.id] ?? room2?.sessions?.[bot?.id];
+  const staleSession = replySessionId !== void 0 && currentMemberSession !== void 0 && currentMemberSession !== replySessionId;
+  const allowHostState = liveFailure && !staleSession;
+  const memberSessionId = replySessionId ?? currentMemberSession ?? (allowHostState && room2?.id !== void 0 && bot?.blocked?.roomId === room2.id ? bot.blocked.sessionId : void 0);
+  const hasReliableTime = typeof reply.time === "number" && Number.isFinite(reply.time) || typeof reply.time === "string" && reply.time.trim() !== "";
+  const hasRoomSeq = Number.isInteger(reply.roomSeq);
+  const hasRequestId = typeof reply.requestId === "string" && reply.requestId.trim() !== "";
+  const hasRowIdentity = callId !== void 0 && callId !== "" && Number.isInteger(replyIndex);
+  const failureToken = `${hasRoomSeq ? reply.roomSeq : ""}:${replySessionId ?? ""}:${reply.code ?? ""}:${hasReliableTime ? reply.time : ""}:${hasRequestId ? reply.requestId : ""}:${hasRowIdentity ? `${callId}#${replyIndex}` : ""}:${repeatCount}`;
+  const canPersistDismiss = hasRoomSeq || hasReliableTime || hasRequestId || hasRowIdentity;
+  const dismissKey = room2?.id !== void 0 && bot?.id !== void 0 && canPersistDismiss ? `${room2.id}:${bot.id}:${failureToken}` : null;
+  const blocked = allowHostState ? groupBlockedForFailure(bot, reply, room2?.id, memberSessionId) : void 0;
+  const host = allowHostState && memberSessionId ? bot?.failures?.[memberSessionId] : void 0;
+  const currentProvider = providerOf(bot, roster);
+  const provider = blocked?.provider ?? currentProvider ?? host?.provider;
+  const keyTarget = `${failureToken}:${bot?.id ?? ""}:${memberSessionId ?? ""}:${provider ?? ""}`;
   const status = reply.status ?? blocked?.status;
   const requestId = reply.requestId ?? blocked?.requestId;
   const reason = failureLabelWithStatus(reply.code, status, reply.text);
@@ -84531,6 +84550,9 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
     }).catch(() => {
     });
   };
+  const memberInRoom = !Array.isArray(room2?.members) || room2.members.includes(bot?.id);
+  const dismissed = dismissKey !== null && (dismissedKey === dismissKey || isGroupFailureDismissed(dismissKey)) || dismissedToken === failureToken;
+  const interactive = liveFailure && !staleSession && !dismissed && room2?.id !== void 0 && bot?.id !== void 0 && memberInRoom && !roster?.readOnly && actions !== void 0 && actions !== null;
   const moveToAccount = () => {
     const model = accountModel(roster);
     if (model === void 0) {
@@ -84543,7 +84565,29 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
   };
   const listed = accountModel(roster);
   (0, import_react72.useEffect)(() => {
-    if (joining === null || !signedIn) return void 0;
+    setRetry("idle");
+    setSwitching("idle");
+    setDismissing("idle");
+    setJoining(null);
+    setKeying(false);
+    setError("");
+  }, [failureToken]);
+  (0, import_react72.useEffect)(() => {
+    setKeying(false);
+  }, [keyTarget]);
+  (0, import_react72.useEffect)(() => {
+    if (!interactive) {
+      setJoining(null);
+      setKeying(false);
+    }
+  }, [interactive]);
+  (0, import_react72.useEffect)(() => {
+    if (joining === null) return void 0;
+    if (!interactive || joining.token !== failureToken) {
+      setJoining(null);
+      return void 0;
+    }
+    if (!signedIn) return void 0;
     if (bot === void 0 || bot.model !== joining.from) {
       setJoining(null);
       return void 0;
@@ -84559,7 +84603,7 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
       actions?.showDetails?.(bot.id ?? sessionId);
     }, ACCOUNT_MODELS_WAIT_MS);
     return () => clearTimeout(timer3);
-  }, [joining, signedIn, listed]);
+  }, [joining, interactive, failureToken, signedIn, listed, bot?.model]);
   const label = t("{name} stopped: {reason}. {hint}", { name: bot.name, reason, hint });
   const settled = () => {
     const failBadges = [
@@ -84589,9 +84633,6 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
       )
     );
   };
-  const memberInRoom = !Array.isArray(room2?.members) || room2.members.includes(bot?.id);
-  const dismissed = dismissKey !== null && (dismissedKey === dismissKey || isGroupFailureDismissed(dismissKey));
-  const interactive = liveFailure && !dismissed && room2?.id !== void 0 && bot?.id !== void 0 && memberInRoom && roster?.readOnly !== true && actions !== void 0 && actions !== null;
   if (!interactive) return settled();
   const official = provider === OFFICIAL;
   const canSignIn = typeof actions.signIn === "function" && actions.canSignIn?.() === true;
@@ -84602,12 +84643,17 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
       moveToAccount();
       return;
     }
-    setJoining({ from: bot.model });
+    setJoining({ from: bot.model, token: failureToken });
     actions.signIn();
+  };
+  const toggleKeying = () => {
+    setJoining(null);
+    setKeying((value) => !value);
   };
   const withBotName = (list) => Array.isArray(list) ? list.map((entry) => entry && typeof entry === "object" && !entry.name && bot?.name ? { ...entry, name: bot.name } : entry) : [];
   const startCleanPart = () => {
     if (switching !== "idle" || typeof actions.groupNewPart !== "function") return;
+    setJoining(null);
     setSwitching("busy");
     setError("");
     void Promise.resolve(actions.groupNewPart(room2.id, { botIds: [bot.id] })).then((result) => {
@@ -84629,34 +84675,52 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
     });
   };
   const runs = {
-    key: keyHere ? () => setKeying((value) => !value) : keyElsewhere,
-    rekey: keyHere ? () => setKeying((value) => !value) : keyElsewhere,
+    key: keyHere ? toggleKeying : keyElsewhere,
+    rekey: keyHere ? toggleKeying : keyElsewhere,
     "sign-in": viaAccount,
     "use-account": viaAccount,
     "sign-in-again": () => actions.signIn(),
     "new-part": typeof actions.groupNewPart === "function" ? startCleanPart : void 0,
-    model: typeof actions.showDetails === "function" ? () => actions.showDetails(bot.id) : void 0,
+    model: typeof actions.showDetails === "function" ? () => {
+      setJoining(null);
+      actions.showDetails(bot.id);
+    } : void 0,
     "model-settings": manageModels(actions)
   };
   const fixes = fixesFor(reply.code, { canSignIn, official, topUp: topUp !== void 0, onAccount: provider === ACCOUNT }).filter((fix) => fix === "top-up" || runs[fix] !== void 0);
   const repeatedCleanPart = !fixes.includes("new-part") && repeatCount >= 2 && isConsecutiveRecoverableCode(reply.code, status) && typeof actions.groupNewPart === "function";
-  const retrying = typeof actions.resume === "function" && retryShownForFailure(bot, reply.code, memberSessionId);
+  const hasResumeTarget = memberSessionId !== void 0 || blocked?.code === "PART_SWITCH_FAILED";
+  const retrying = reply.delegated !== true && hasResumeTarget && typeof actions.resume === "function" && retryShownForFailure(bot, reply.code, memberSessionId);
   const retryFirst = retrying && (fixes.length === 0 || CREDENTIAL_CODES.has(reply.code));
   const resume = () => {
     if (retry !== "idle") return;
     setRetry("busy");
     setError("");
-    void Promise.resolve(actions.resume(bot.id, { ...memberSessionId === void 0 ? {} : { sessionId: memberSessionId }, roomId: room2.id })).then(() => setRetry("sent"), (failure) => {
+    void Promise.resolve(actions.resume(bot.id, { ...memberSessionId === void 0 ? {} : { sessionId: memberSessionId }, roomId: room2.id })).then((result) => {
+      if (result === false || result?.resumed === false) {
+        setRetry("idle");
+        return;
+      }
+      setRetry("sent");
+    }, (failure) => {
       setRetry("idle");
       setError(hostText(failure?.message ?? String(failure)));
     });
   };
   const markDismissed = () => {
-    recordDismissedGroupFailure(dismissKey);
-    setDismissedKey(dismissKey);
+    setJoining(null);
+    setKeying(false);
+    if (dismissKey !== null) {
+      recordDismissedGroupFailure(dismissKey);
+      setDismissedKey(dismissKey);
+    } else {
+      setDismissedToken(failureToken);
+    }
   };
   const dismiss = () => {
     if (dismissing !== "idle") return;
+    setJoining(null);
+    setKeying(false);
     if (blocked === void 0 || typeof actions.dismissBlocked !== "function") {
       markDismissed();
       return;
@@ -84719,7 +84783,7 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
     detail ? (0, import_react72.createElement)("div", { className: "bt-fail-reason", "data-provider-reason": "" }, detail) : null,
     repeatedCleanPart ? (0, import_react72.createElement)("div", { className: "bt-fail-hint" }, t("Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.", { count: repeatCount })) : null,
     (0, import_react72.createElement)("div", { className: "bt-fail-actions" }, actionRow),
-    keying && keyHere ? (0, import_react72.createElement)(ModelKeyCard, { model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
+    keying && keyHere ? (0, import_react72.createElement)(ModelKeyCard, { key: keyTarget, model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
     error ? (0, import_react72.createElement)("div", { className: "bt-fail-error", role: "alert" }, error) : null,
     facts2.length > 0 ? (0, import_react72.createElement)(
       "div",
@@ -84783,13 +84847,13 @@ body[data-bt-effects=off] .bt-fail-tech-chev{transition:none}
 .bt-fail-dismiss{background:transparent;color:var(--bt-ink-2)}
 .bt-fail-dismiss:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
 .bt-group-fail-tech{margin-left:0;padding-top:8px;border-top:1px solid var(--bt-line);display:flex;flex-direction:column;gap:8px}
-.bt-fail-tech-toggle{display:inline-flex;align-items:center;gap:4px;width:max-content;padding:2px 4px;margin-left:-4px;border:0;border-radius:6px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer}
+.bt-fail-tech-toggle{display:inline-flex;align-items:center;gap:4px;min-height:28px;width:max-content;padding:2px 4px;margin-left:-4px;border:0;border-radius:6px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer}
 .bt-fail-tech-toggle:hover{color:var(--bt-ink)}
 .bt-fail-tech-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-fail-tech-toggle .bt-fail-tech-chev{justify-content:center;width:14px;height:14px}
 .bt-group-fail-details{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:12px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line)}
 .bt-group-fail-details dl{margin:0;min-width:0;flex:1 1 auto}
-.bt-group-fail-details .bt-fail-copy{flex:none;height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer}
+.bt-group-fail-details .bt-fail-copy{flex:none;min-height:28px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer}
 .bt-group-fail-details .bt-fail-copy:hover{background:var(--bt-active);color:var(--bt-ink)}
 .bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
 .bt-event.bt-fail-row .bt-fail-row-details{font-size:12px;line-height:16px;color:var(--bt-ink-2)}
@@ -85465,9 +85529,9 @@ function RoomPauseEvent({ reply, bot, room: room2, canResume, actions }) {
     canResume ? (0, import_react73.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onContinue }, t("Continue")) : null
   );
 }
-function RelayEvent({ reply, bot, room: room2, sessionId, roster, actions, latestPaused = false, liveFailure = false }) {
+function RelayEvent({ reply, bot, room: room2, sessionId, roster, actions, latestPaused = false, liveFailure = false, callId, replyIndex }) {
   if (reply.kind === "failed") {
-    return (0, import_react73.createElement)(GroupFailureEvent, { reply, bot, room: room2, sessionId, roster, actions, liveFailure });
+    return (0, import_react73.createElement)(GroupFailureEvent, { reply, bot, room: room2, sessionId, roster, actions, liveFailure, callId, replyIndex });
   }
   if (reply.kind === "helper-failed") {
     return (0, import_react73.createElement)(
@@ -85750,6 +85814,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   const stacked = stackReplies(replies);
   const compacted = compactGroupReplies(stacked);
   const latestRound = range === void 0 || view?.open === true;
+  const trackLiveFailures = range !== void 0 ? view?.open === true : done !== true;
   let lastPausedIndex = -1;
   const liveFailureIndexByBot = /* @__PURE__ */ new Map();
   if (latestRound) {
@@ -85757,8 +85822,10 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     for (let at3 = compacted.length - 1; at3 >= 0; at3 -= 1) {
       const entry = compacted[at3];
       if (entry.kind === "event-group") {
-        for (const sub2 of entry.items ?? []) {
-          if (resolvesBotFailure(sub2?.reply)) resolvedBots.add(sub2.reply.botId);
+        if (trackLiveFailures) {
+          for (const sub2 of entry.items ?? []) {
+            if (resolvesBotFailure(sub2?.reply)) resolvedBots.add(sub2.reply.botId);
+          }
         }
         continue;
       }
@@ -85767,7 +85834,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
       if (lastPausedIndex === -1 && reply.kind === "paused") {
         lastPausedIndex = at3;
       }
-      if (!resolvesBotFailure(reply)) continue;
+      if (!trackLiveFailures || !resolvesBotFailure(reply)) continue;
       if (reply.kind === "failed") {
         if (!resolvedBots.has(reply.botId) && !liveFailureIndexByBot.has(reply.botId)) {
           liveFailureIndexByBot.set(reply.botId, at3);
@@ -85790,7 +85857,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
       );
     }
     const liveFailure = reply.kind === "failed" && at3 >= 0 && liveFailureIndexByBot.get(reply.botId) === at3;
-    return (0, import_react73.createElement)(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room: room2, sessionId, roster, actions, latestPaused: at3 === lastPausedIndex, liveFailure });
+    return (0, import_react73.createElement)(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room: room2, sessionId, roster, actions, latestPaused: at3 === lastPausedIndex, liveFailure, callId, replyIndex: index });
   };
   return (0, import_react73.createElement)(
     "div",

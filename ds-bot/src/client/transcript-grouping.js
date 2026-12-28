@@ -530,9 +530,9 @@ function RoomPauseEvent({ reply, bot, room, canResume, actions }) {
       : null)
 }
 
-export function RelayEvent({ reply, bot, room, sessionId, roster, actions, latestPaused = false, liveFailure = false }) {
+export function RelayEvent({ reply, bot, room, sessionId, roster, actions, latestPaused = false, liveFailure = false, callId, replyIndex }) {
   if (reply.kind === 'failed') {
-    return h(GroupFailureEvent, { reply, bot, room, sessionId, roster, actions, liveFailure })
+    return h(GroupFailureEvent, { reply, bot, room, sessionId, roster, actions, liveFailure, callId, replyIndex })
   }
   if (reply.kind === 'helper-failed') {
     return h('div', { className: 'bt-event bt-event-error', role: 'status', title: reply.text || undefined },
@@ -786,6 +786,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
   const stacked = stackReplies(replies)
   const compacted = compactGroupReplies(stacked)
   const latestRound = range === undefined || view?.open === true
+  const trackLiveFailures = range !== undefined ? view?.open === true : done !== true
   let lastPausedIndex = -1
   const liveFailureIndexByBot = new Map()
   if (latestRound) {
@@ -793,8 +794,10 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
     for (let at = compacted.length - 1; at >= 0; at -= 1) {
       const entry = compacted[at]
       if (entry.kind === 'event-group') {
-        for (const sub of entry.items ?? []) {
-          if (resolvesBotFailure(sub?.reply)) resolvedBots.add(sub.reply.botId)
+        if (trackLiveFailures) {
+          for (const sub of entry.items ?? []) {
+            if (resolvesBotFailure(sub?.reply)) resolvedBots.add(sub.reply.botId)
+          }
         }
         continue
       }
@@ -803,7 +806,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
       if (lastPausedIndex === -1 && reply.kind === 'paused') {
         lastPausedIndex = at
       }
-      if (!resolvesBotFailure(reply)) continue
+      if (!trackLiveFailures || !resolvesBotFailure(reply)) continue
       if (reply.kind === 'failed') {
         if (!resolvedBots.has(reply.botId) && !liveFailureIndexByBot.has(reply.botId)) {
           liveFailureIndexByBot.set(reply.botId, at)
@@ -822,7 +825,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
         h('span', { className: 'bt-event-ico', 'aria-hidden': true }, h(GoalIcon)), goalEventText(reply))
     }
     const liveFailure = reply.kind === 'failed' && at >= 0 && liveFailureIndexByBot.get(reply.botId) === at
-    return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, sessionId, roster, actions, latestPaused: at === lastPausedIndex, liveFailure })
+    return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, sessionId, roster, actions, latestPaused: at === lastPausedIndex, liveFailure, callId, replyIndex: index })
   }
   return h('div', { className: 'bt-group-replies' },
     compacted.map((entry, at) => {
