@@ -548,17 +548,22 @@ export function sqliteLedger(DatabaseSync, path) {
         return out
       },
       minSlot(filter) {
-        if (filter?.sessions !== undefined) {
-          if (filter.sessions.size === 0) return null
-          if (filter.sessions.size <= SQL_SESSION_IN_LIMIT) {
-            const list = [...filter.sessions]
+        const sessions = filter?.sessions !== undefined
+          ? (filter.excludeSessions?.size > 0
+            ? new Set([...filter.sessions].filter(id => !filter.excludeSessions.has(id)))
+            : filter.sessions)
+          : undefined
+        if (sessions !== undefined) {
+          if (sessions.size === 0) return null
+          if (sessions.size <= SQL_SESSION_IN_LIMIT) {
+            const list = [...sessions]
             const placeholders = list.map(() => '?').join(',')
             const row = db.prepare(`SELECT MIN(slot) AS minSlot FROM call_slots WHERE session IN (${placeholders})`).get(...list)
             return row?.minSlot === null || row?.minSlot === undefined ? null : Number(row.minSlot)
           }
           let min = null
           for (const row of minSlotBySession.all()) {
-            if (!filter.sessions.has(row.session) || row.minSlot === null || row.minSlot === undefined) continue
+            if (!sessions.has(row.session) || row.minSlot === null || row.minSlot === undefined) continue
             const slot = Number(row.minSlot)
             if (min === null || slot < min) min = slot
           }
@@ -577,17 +582,22 @@ export function sqliteLedger(DatabaseSync, path) {
         return row?.minSlot === null || row?.minSlot === undefined ? null : Number(row.minSlot)
       },
       modelTotals(filter) {
-        if (filter?.sessions !== undefined) {
-          if (filter.sessions.size === 0) return []
-          if (filter.sessions.size <= SQL_SESSION_IN_LIMIT) {
-            const list = [...filter.sessions]
+        const sessions = filter?.sessions !== undefined
+          ? (filter.excludeSessions?.size > 0
+            ? new Set([...filter.sessions].filter(id => !filter.excludeSessions.has(id)))
+            : filter.sessions)
+          : undefined
+        if (sessions !== undefined) {
+          if (sessions.size === 0) return []
+          if (sessions.size <= SQL_SESSION_IN_LIMIT) {
+            const list = [...sessions]
             const placeholders = list.map(() => '?').join(',')
             const stmt = db.prepare(`SELECT provider, model, SUM(input + cache_read + cache_write + output) AS total FROM call_slots WHERE session IN (${placeholders}) GROUP BY provider, model`)
             return stmt.all(...list).map(row => ({ provider: row.provider, model: row.model, total: Number(row.total) || 0 }))
           }
           const totals = new Map()
           for (const row of modelTotalsBySession.all()) {
-            if (!filter.sessions.has(row.session)) continue
+            if (!sessions.has(row.session)) continue
             const key = `${row.provider}\n${row.model}`
             const prev = totals.get(key)
             const total = Number(row.total) || 0
@@ -612,10 +622,15 @@ export function sqliteLedger(DatabaseSync, path) {
       },
       slotTotals(startSlot, filter) {
         const hasModel = filter?.provider !== undefined
-        if (filter?.sessions !== undefined) {
-          if (filter.sessions.size === 0) return []
-          if (filter.sessions.size <= SQL_SESSION_IN_LIMIT) {
-            const list = [...filter.sessions]
+        const sessions = filter?.sessions !== undefined
+          ? (filter.excludeSessions?.size > 0
+            ? new Set([...filter.sessions].filter(id => !filter.excludeSessions.has(id)))
+            : filter.sessions)
+          : undefined
+        if (sessions !== undefined) {
+          if (sessions.size === 0) return []
+          if (sessions.size <= SQL_SESSION_IN_LIMIT) {
+            const list = [...sessions]
             const placeholders = list.map(() => '?').join(',')
             const clauses = [`session IN (${placeholders})`, 'slot >= ?']
             const params = [...list, startSlot]
@@ -626,7 +641,7 @@ export function sqliteLedger(DatabaseSync, path) {
           const bySlot = new Map()
           const rows = hasModel ? slotTotalsBySessionModel.all(filter.provider, filter.model, startSlot) : slotTotalsBySession.all(startSlot)
           for (const row of rows) {
-            if (!filter.sessions.has(row.session)) continue
+            if (!sessions.has(row.session)) continue
             const slot = Number(row.slot)
             bySlot.set(slot, (bySlot.get(slot) ?? 0) + (Number(row.total) || 0))
           }
@@ -649,10 +664,15 @@ export function sqliteLedger(DatabaseSync, path) {
       },
       activeSlotsBefore(endSlot, filter) {
         const hasModel = filter?.provider !== undefined
-        if (filter?.sessions !== undefined) {
-          if (filter.sessions.size === 0) return []
-          if (filter.sessions.size <= SQL_SESSION_IN_LIMIT) {
-            const list = [...filter.sessions]
+        const sessions = filter?.sessions !== undefined
+          ? (filter.excludeSessions?.size > 0
+            ? new Set([...filter.sessions].filter(id => !filter.excludeSessions.has(id)))
+            : filter.sessions)
+          : undefined
+        if (sessions !== undefined) {
+          if (sessions.size === 0) return []
+          if (sessions.size <= SQL_SESSION_IN_LIMIT) {
+            const list = [...sessions]
             const placeholders = list.map(() => '?').join(',')
             const clauses = [`session IN (${placeholders})`, 'slot < ?', '(input + cache_read + cache_write + output) > 0']
             const params = [...list, endSlot]
@@ -663,7 +683,7 @@ export function sqliteLedger(DatabaseSync, path) {
           const slots = new Set()
           const rows = hasModel ? activeSlotsBeforeSessionModel.all(filter.provider, filter.model, endSlot) : activeSlotsBeforeSession.all(endSlot)
           for (const row of rows) {
-            if (filter.sessions.has(row.session)) slots.add(Number(row.slot))
+            if (sessions.has(row.session)) slots.add(Number(row.slot))
           }
           return [...slots]
         }
@@ -1441,7 +1461,7 @@ export function install(rt) {
   }
 
   // Tokens per hour, owner, model, and use, for the browser to sum by day, week, or month.
-  async function usageView({ timeZone, sinceMs, untilMs, ownerKey, focusKey, includeMeta } = {}) {
+  async function usageView({ timeZone, sinceMs, untilMs, ownerKey, focusKey, includeMeta, excludeAgents = false } = {}) {
     if (!disposed) {
       const job = scan().catch(error => rt.warn('ds-bot: usage scan failed: %s', error))
       let timer
@@ -1528,12 +1548,24 @@ export function install(rt) {
       }
       return kindIndex.get(kind)
     }
+    const isAgentOwnerKey = key => typeof key === 'string' && key.startsWith('agent:')
+    const agentSessions = new Set()
+    if (excludeAgents) {
+      for (const [sessionId, entry] of live) {
+        if (isAgentOwnerKey(entry.owner)) agentSessions.add(sessionId)
+      }
+      for (const [sessionId, entry] of stored) {
+        if (!live.has(sessionId) && isAgentOwnerKey(entry.owner)) agentSessions.add(sessionId)
+      }
+    }
     const hasSince = typeof sinceMs === 'number' && Number.isFinite(sinceMs)
     const hasUntil = typeof untilMs === 'number' && Number.isFinite(untilMs)
     const hasOwner = typeof ownerKey === 'string' && ownerKey !== ''
     const startSlot = hasSince ? Math.floor((sinceMs - TZ_MARGIN_MS) / SLOT_MS) : undefined
     const endSlot = hasUntil ? Math.floor((untilMs + TZ_MARGIN_MS) / SLOT_MS) + 1 : undefined
-    const ownerFilter = hasOwner ? resolveOwnerFilter(ownerKey) : undefined
+    const ownerFilter = hasOwner
+      ? (excludeAgents && isAgentOwnerKey(ownerKey) ? { sessions: new Set(), name: '' } : resolveOwnerFilter(ownerKey))
+      : undefined
     const groups = hasSince || hasUntil || hasOwner
       ? book.groupsInRange(startSlot, endSlot, ownerFilter?.sessions)
       : book.groups()
@@ -1541,6 +1573,7 @@ export function install(rt) {
     const buckets = new Map()
     const storedKinds = book.kinds()
     for (const group of groups) {
+      if (excludeAgents && agentSessions.has(group.session)) continue
       if (ownerFilter?.excludeSessions !== undefined && ownerFilter.excludeSessions.has(group.session)) continue
       const kind = group.kind === 'turn' ? (groupSessions.has(group.session) || storedKinds.get(group.session) === 'group' ? 'group' : 'chat') : group.kind
       const row = [hourOf(group.slot * SLOT_MS), ownerOf(group.session), modelOf(group.provider, group.model), kindOf(kind)]
@@ -1564,9 +1597,19 @@ export function install(rt) {
       scanning: scanning !== undefined,
     }
     if (includeMeta === true) {
-      const baseMetaFilter = ownerFilter !== undefined
-        ? (ownerFilter.sessions !== undefined ? { sessions: ownerFilter.sessions } : { excludeSessions: ownerFilter.excludeSessions })
-        : undefined
+      const mergeExcluded = (filter) => {
+        if (!excludeAgents || agentSessions.size === 0) return filter
+        if (filter === undefined) return { excludeSessions: agentSessions }
+        const merged = filter.excludeSessions !== undefined
+          ? new Set([...filter.excludeSessions, ...agentSessions])
+          : agentSessions
+        return { ...filter, excludeSessions: merged }
+      }
+      const baseMetaFilter = mergeExcluded(
+        ownerFilter !== undefined
+          ? (ownerFilter.sessions !== undefined ? { sessions: ownerFilter.sessions } : { excludeSessions: ownerFilter.excludeSessions })
+          : undefined,
+      )
       const min = book.minSlot(baseMetaFilter)
       view.firstHour = min === null ? null : hourOf(min * SLOT_MS)
       const modelTotals = Object.create(null)
@@ -1580,9 +1623,11 @@ export function install(rt) {
       let metaFilter = baseMetaFilter
       if (metaFocus !== null && metaFocus.startsWith('owner:')) {
         const key = metaFocus.slice('owner:'.length)
-        if (!hasOwner || key === ownerKey) {
+        if ((!excludeAgents || !isAgentOwnerKey(key)) && (!hasOwner || key === ownerKey)) {
           focusOwner = { key, ...(hasOwner ? ownerFilter : resolveOwnerFilter(key)) }
-          metaFilter = focusOwner.sessions !== undefined ? { sessions: focusOwner.sessions } : { excludeSessions: focusOwner.excludeSessions }
+          metaFilter = mergeExcluded(
+            focusOwner.sessions !== undefined ? { sessions: focusOwner.sessions } : { excludeSessions: focusOwner.excludeSessions },
+          )
         }
       } else if (metaFocus !== null && metaFocus.startsWith('model:')) {
         const key = metaFocus.slice('model:'.length)
