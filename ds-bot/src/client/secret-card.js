@@ -102,6 +102,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   const ready = usingExternal ? refReady : long
   const save = () => {
     if (!ready || busy) {
+      // Triggered by Enter-key submit via DeepViewFields onSubmit (the Save button is disabled while !ready).
       if (usingExternal && reference !== '' && !refReady && !busy) {
         setTechOpen(true)
         setTechAutoOpened(true)
@@ -139,7 +140,12 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
       : usingExternal
         ? [
             t('{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.', { bot: bot.name }),
-            reference !== '' && !refReady ? h('span', { key: 'hint', className: 'bt-secret-note-hint' }, t('Enter a valid 1Password secret reference.')) : '',
+            reference !== '' && !refReady
+              ? h('span', { key: 'hint', className: 'bt-secret-note-hint' },
+                  t('Enter a valid 1Password secret reference.'),
+                  ' ',
+                  h('code', { className: 'bt-tech-code' }, 'op://vault/item/field'))
+              : '',
           ]
         : [
             t('{bot} never sees this value. It is delivered securely when needed.', { bot: bot.name }),

@@ -1707,18 +1707,71 @@ export function TeamSidebar(props) {
     shown === 'hidden' ? null : h(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content))
 }
 
-let updatePopoverPromise = null
-const loadUpdatePopover = () => {
-  if (!updatePopoverPromise) {
-    updatePopoverPromise = import('./update-popover.js')
-      .then(mod => mod.UpdatePopover)
-      .catch((error) => {
-        updatePopoverPromise = null
-        throw error
-      })
+const UPDATE_POPOVER_CHUNK_RE = /\/update-popover(?:-[^/?#]+)?\.js(?:$|[?#])/i
+
+function findUpdatePopoverUrl(error) {
+  const msg = String(error?.message ?? error ?? '')
+  for (const candidate of msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? []) {
+    if (UPDATE_POPOVER_CHUNK_RE.test(candidate)) return candidate
   }
-  return updatePopoverPromise
+  try {
+    const entries = globalThis.performance?.getEntriesByType?.('resource') ?? []
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const name = String(entries[i]?.name ?? '')
+      if (UPDATE_POPOVER_CHUNK_RE.test(name)) return name
+    }
+  } catch { /* ignore restricted performance API environments */ }
+  return null
 }
+
+function bustUpdatePopoverUrl(url, attempt) {
+  if (!url || attempt <= 0) return url
+  try {
+    const parsed = new URL(url, typeof location !== 'undefined' ? location.href : undefined)
+    parsed.searchParams.set('retry', String(attempt))
+    return parsed.href
+  } catch {
+    const hashIdx = url.indexOf('#')
+    const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url
+    const hash = hashIdx >= 0 ? url.slice(hashIdx) : ''
+    const sep = base.includes('?') ? '&' : '?'
+    return `${base}${sep}retry=${attempt}${hash}`
+  }
+}
+
+export function createUpdatePopoverLoader(
+  importChunk = () => import('./update-popover.js'),
+  importUrl = url => import(/* @vite-ignore */ url),
+) {
+  let inflight = null
+  let attempt = 0
+  let lastFailedUrl = null
+  return () => {
+    if (!inflight) {
+      const chunkUrl = attempt > 0 ? (lastFailedUrl || findUpdatePopoverUrl(null)) : null
+      const bustedUrl = chunkUrl ? bustUpdatePopoverUrl(chunkUrl, attempt) : null
+      inflight = Promise.resolve()
+        .then(() => (bustedUrl ? importUrl(bustedUrl) : importChunk()))
+        .then((mod) => {
+          const view = mod?.UpdatePopover ?? null
+          if (!view) {
+            attempt += 1
+            inflight = null
+          }
+          return view
+        })
+        .catch((error) => {
+          lastFailedUrl = findUpdatePopoverUrl(error) || lastFailedUrl
+          attempt += 1
+          inflight = null
+          throw error
+        })
+    }
+    return inflight
+  }
+}
+
+const loadUpdatePopover = createUpdatePopoverLoader()
 
 // The update button at the sidebar's top right: a cloud while a newer DS Bot —
 // or a newer verified DSH — is available, then the install's progress and

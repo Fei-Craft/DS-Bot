@@ -468,6 +468,10 @@ test('SecretCard uses plain-language copy by default and hides $DSH_SECRET_* and
     false,
     'Technical details must stay collapsed while typing the first character',
   )
+  const inlineHint = allNodes(opTree, n => n.props?.className === 'bt-secret-note-hint')[0]
+  assert.ok(inlineHint, 'inline validation hint must render for non-empty invalid 1Password reference')
+  assert.match(textOf(inlineHint), /Enter a valid 1Password secret reference\./)
+  assert.match(textOf(inlineHint), /op:\/\/vault\/item\/field/, 'inline validation hint must surface op:// format even while Save button is disabled')
 
   // Blurring with an invalid 1Password reference auto-expands Technical details so the op:// example is visible
   allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onChange({ target: { value: 'invalid-ref' } })
@@ -883,5 +887,108 @@ test('Settings Secrets 1Password TechnicalDetails rows use bt-tech-label and bt-
   assert.equal(allNodes(tree, n => n.props?.className === 'bt-tech-val').length, 0)
   assert.ok(allNodes(tree, n => n.props?.className === 'bt-tech-label' && textOf(n) === 'Reference format').length >= 2)
   assert.ok(allNodes(tree, n => n.props?.className === 'bt-tech-code' && textOf(n) === 'op://vault/item/field').length >= 2)
+})
+
+test('createUpdatePopoverLoader busts failed chunk URLs with incrementing ?retry=N across retries', async () => {
+  const { outputFiles: sidebarBundle } = await build({
+    stdin: {
+      contents: `export { createUpdatePopoverLoader } from './sidebar.js'`,
+      resolveDir: fileURLToPath(new URL('../src/client', import.meta.url)),
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+
+  const reactStub = {
+    Fragment: Symbol.for('react.fragment'),
+    createContext: (initial) => ({ value: initial, Provider: ({ children }) => children }),
+    useContext: ctx => ctx.value,
+    useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+    forwardRef: fn => fn,
+    memo: fn => fn,
+    useId: () => ':u:',
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect() {},
+    useLayoutEffect() {},
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useRef: val => ({ current: val }),
+  }
+  const m = { exports: {} }
+  const resourceEntries = []
+  const sandbox = {
+    module: m,
+    exports: m.exports,
+    require: name => (name === 'react' ? reactStub : name === 'react-dom' ? { createPortal: tree => tree } : {}),
+    window: { innerWidth: 1280, addEventListener() {}, removeEventListener() {} },
+    document: { addEventListener() {}, removeEventListener() {} },
+    location: { href: 'http://127.0.0.1:4123/' },
+    performance: { now: () => 0, getEntriesByType: type => (type === 'resource' ? resourceEntries : []) },
+    URL,
+    setTimeout,
+    clearTimeout,
+    console,
+  }
+  sandbox.globalThis = sandbox
+  runInNewContext(sidebarBundle[0].text, sandbox)
+  const { createUpdatePopoverLoader } = m.exports
+
+  // 1. Error-message URL discovery: retries use ?retry=1, then ?retry=2, and cache once loaded.
+  const StubPopover = () => null
+  const calls = []
+  let errAttempts = 0
+  const loaderFromError = createUpdatePopoverLoader(
+    () => {
+      calls.push({ kind: 'bare' })
+      errAttempts += 1
+      return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/update-popover-abc123.js'))
+    },
+    (url) => {
+      calls.push({ kind: 'url', url })
+      errAttempts += 1
+      if (errAttempts === 2) {
+        return Promise.reject(new Error(`Failed to fetch dynamically imported module: ${url}`))
+      }
+      return Promise.resolve({ UpdatePopover: StubPopover })
+    },
+  )
+
+  await assert.rejects(() => loaderFromError(), /update-popover-abc123\.js/)
+  await assert.rejects(() => loaderFromError(), /\?retry=1/)
+  const loaded = await loaderFromError()
+  assert.equal(loaded, StubPopover)
+  // Cached on subsequent calls
+  assert.equal(await loaderFromError(), StubPopover)
+  assert.deepEqual(calls, [
+    { kind: 'bare' },
+    { kind: 'url', url: 'http://127.0.0.1:4123/assets/update-popover-abc123.js?retry=1' },
+    { kind: 'url', url: 'http://127.0.0.1:4123/assets/update-popover-abc123.js?retry=2' },
+  ])
+
+  // 2. Performance resource timeline fallback when rejection message omits the URL.
+  resourceEntries.push({ name: 'dsh-app://bundle/assets/update-popover-xyz789.js' })
+  const perfCalls = []
+  const loaderFromPerf = createUpdatePopoverLoader(
+    () => {
+      perfCalls.push({ kind: 'bare' })
+      return Promise.reject(new Error('TypeError: Failed to fetch'))
+    },
+    (url) => {
+      perfCalls.push({ kind: 'url', url })
+      return Promise.resolve({ UpdatePopover: StubPopover })
+    },
+  )
+
+  await assert.rejects(() => loaderFromPerf(), /Failed to fetch/)
+  assert.equal(await loaderFromPerf(), StubPopover)
+  assert.deepEqual(perfCalls, [
+    { kind: 'bare' },
+    { kind: 'url', url: 'dsh-app://bundle/assets/update-popover-xyz789.js?retry=1' },
+  ])
 })
 

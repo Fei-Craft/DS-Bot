@@ -1456,6 +1456,89 @@ test('TextSelectionOverlay preserves skipMountCaptureRef suppression across effe
   }
 })
 
+test('TextSelectionOverlay preserves skipMountCaptureRef suppression across React.StrictMode double-effect mount', async () => {
+  const container = document.createElement('div')
+  const msg = document.createElement('p')
+  msg.className = 'bt-md'
+  msg.textContent = 'StrictMode double mount selection text'
+  container.appendChild(msg)
+  document.body.appendChild(container)
+  const textNode = msg.firstChild
+
+  const makeEvent = (type, extras = {}) => {
+    const ev = new window.Event(type, { bubbles: true })
+    Object.assign(ev, extras)
+    return ev
+  }
+
+  const previousSelection = window.getSelection
+  window.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    focusNode: textNode,
+    toString: () => 'StrictMode double mount',
+    getRangeAt: () => ({
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: msg,
+      getBoundingClientRect: () => ({ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }),
+      getClientRects: () => [{ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }],
+    }),
+    removeAllRanges() {},
+  })
+
+  const skipMountCaptureRef = { current: true }
+  const containerRef = { current: container }
+  const insertQuoteRef = { current: () => true }
+  const actions = { reportError() {} }
+  const useRoster = select => select({ byId: { 's-strict-1': { id: 'bot-1' }, 's-strict-2': { id: 'bot-1' } }, roomsById: {} })
+  let mountCalls = 0
+  const onMount = () => { mountCalls += 1 }
+
+  const view = mountDom(React.createElement(React.StrictMode, null, React.createElement(TextSelectionOverlay, {
+    sessionId: 's-strict-1',
+    containerRef,
+    insertQuoteRef,
+    canQuote: true,
+    actions,
+    useRoster,
+    skipMountCaptureRef,
+    onMount,
+  })))
+  try {
+    assert.equal(mountCalls, 2, 'StrictMode must run mount effect twice')
+    assert.equal(skipMountCaptureRef.current, false)
+    assert.equal(
+      document.body.querySelector('.bt-selection-action'),
+      null,
+      'StrictMode double-effect pass must not clear contextMenuOpenRef or open the floating pill over the native context menu',
+    )
+
+    // Switching to another session still resets context-menu suppression cleanly.
+    await React.act(async () => {
+      view.rerender(React.createElement(React.StrictMode, null, React.createElement(TextSelectionOverlay, {
+        sessionId: 's-strict-2',
+        containerRef,
+        insertQuoteRef,
+        canQuote: true,
+        actions,
+        useRoster,
+        skipMountCaptureRef,
+        onMount,
+      })))
+    })
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'changing sessionId resets suppression so new selection opens pill')
+  } finally {
+    view.unmount()
+    window.getSelection = previousSelection
+    container.remove()
+  }
+})
+
 test.after(() => {
   dom.restore?.()
 })

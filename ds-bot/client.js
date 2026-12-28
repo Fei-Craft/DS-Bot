@@ -76328,7 +76328,13 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     filling && value !== "" && !long ? t(" At least {count} characters.", { count: MIN_VALUE }) : ""
   ] : usingExternal ? [
     t("{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.", { bot: bot.name }),
-    reference !== "" && !refReady ? (0, import_react53.createElement)("span", { key: "hint", className: "bt-secret-note-hint" }, t("Enter a valid 1Password secret reference.")) : ""
+    reference !== "" && !refReady ? (0, import_react53.createElement)(
+      "span",
+      { key: "hint", className: "bt-secret-note-hint" },
+      t("Enter a valid 1Password secret reference."),
+      " ",
+      (0, import_react53.createElement)("code", { className: "bt-tech-code" }, "op://vault/item/field")
+    ) : ""
   ] : [
     t("{bot} never sees this value. It is delivered securely when needed.", { bot: bot.name }),
     filling && value !== "" && !long ? t(" At least {count} characters.", { count: MIN_VALUE }) : ""
@@ -94492,16 +94498,65 @@ function TeamSidebar(props) {
     shown === "hidden" ? null : (0, import_react82.createElement)(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content)
   );
 }
-var updatePopoverPromise = null;
-var loadUpdatePopover = () => {
-  if (!updatePopoverPromise) {
-    updatePopoverPromise = Promise.resolve().then(() => (init_update_popover(), update_popover_exports)).then((mod) => mod.UpdatePopover).catch((error) => {
-      updatePopoverPromise = null;
-      throw error;
-    });
+var UPDATE_POPOVER_CHUNK_RE = /\/update-popover(?:-[^/?#]+)?\.js(?:$|[?#])/i;
+function findUpdatePopoverUrl(error) {
+  const msg = String(error?.message ?? error ?? "");
+  for (const candidate of msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? []) {
+    if (UPDATE_POPOVER_CHUNK_RE.test(candidate)) return candidate;
   }
-  return updatePopoverPromise;
-};
+  try {
+    const entries3 = globalThis.performance?.getEntriesByType?.("resource") ?? [];
+    for (let i = entries3.length - 1; i >= 0; i -= 1) {
+      const name = String(entries3[i]?.name ?? "");
+      if (UPDATE_POPOVER_CHUNK_RE.test(name)) return name;
+    }
+  } catch {
+  }
+  return null;
+}
+function bustUpdatePopoverUrl(url, attempt) {
+  if (!url || attempt <= 0) return url;
+  try {
+    const parsed = new URL(url, typeof location !== "undefined" ? location.href : void 0);
+    parsed.searchParams.set("retry", String(attempt));
+    return parsed.href;
+  } catch {
+    const hashIdx = url.indexOf("#");
+    const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+    const hash = hashIdx >= 0 ? url.slice(hashIdx) : "";
+    const sep = base.includes("?") ? "&" : "?";
+    return `${base}${sep}retry=${attempt}${hash}`;
+  }
+}
+function createUpdatePopoverLoader(importChunk = () => Promise.resolve().then(() => (init_update_popover(), update_popover_exports)), importUrl = (url) => import(
+  /* @vite-ignore */
+  url
+)) {
+  let inflight = null;
+  let attempt = 0;
+  let lastFailedUrl = null;
+  return () => {
+    if (!inflight) {
+      const chunkUrl = attempt > 0 ? lastFailedUrl || findUpdatePopoverUrl(null) : null;
+      const bustedUrl = chunkUrl ? bustUpdatePopoverUrl(chunkUrl, attempt) : null;
+      inflight = Promise.resolve().then(() => bustedUrl ? importUrl(bustedUrl) : importChunk()).then((mod) => {
+        const view = mod?.UpdatePopover ?? null;
+        if (!view) {
+          attempt += 1;
+          inflight = null;
+        }
+        return view;
+      }).catch((error) => {
+        lastFailedUrl = findUpdatePopoverUrl(error) || lastFailedUrl;
+        attempt += 1;
+        inflight = null;
+        throw error;
+      });
+    }
+    return inflight;
+  };
+}
+var loadUpdatePopover = createUpdatePopoverLoader();
 function UpdateButton({ useUpdate, actions, loadPopover = loadUpdatePopover }) {
   const update = useUpdate((value) => value);
   const [open, setOpen] = (0, import_react82.useState)(false);

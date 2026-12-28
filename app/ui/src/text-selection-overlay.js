@@ -45,6 +45,7 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
   const interactingRef = useRef(false)
   const contextMenuOpenRef = useRef(false)
   const contextSelectionRef = useRef(null)
+  const prevSessionIdRef = useRef(sessionId)
 
   const dismiss = useCallback(() => {
     interactingRef.current = false
@@ -90,6 +91,8 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
   const hasSelection = selection !== null
 
   useEffect(() => {
+    if (prevSessionIdRef.current === sessionId) return
+    prevSessionIdRef.current = sessionId
     interactingRef.current = false
     contextMenuOpenRef.current = false
     contextSelectionRef.current = null
