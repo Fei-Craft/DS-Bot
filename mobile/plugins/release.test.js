@@ -169,6 +169,10 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   assert.ok(REQUIRED_PERMISSIONS.includes('android.permission.POST_PROMOTED_NOTIFICATIONS'))
 
   const systemBars = readFileSync(join(__dirname, 'android-native', 'DsBotSystemBarsModule.kt'), 'utf8')
+  assert.match(systemBars, /LifecycleEventListener/)
+  assert.match(systemBars, /addLifecycleEventListener\(this\)/)
+  assert.match(systemBars, /removeLifecycleEventListener\(this\)/)
+  assert.match(systemBars, /override fun onHostResume\(\)/)
   assert.match(systemBars, /WindowCompat\.getInsetsController/)
   assert.match(systemBars, /isAppearanceLightNavigationBars\s*=\s*lightButtons/)
   const pkg = readFileSync(join(__dirname, 'android-native', 'DsBotAndroidPackage.kt'), 'utf8')

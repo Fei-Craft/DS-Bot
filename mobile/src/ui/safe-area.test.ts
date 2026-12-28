@@ -184,7 +184,13 @@ test('migrated screens and modals use shared safe-area primitives without hardco
 
   const items = read('../screens/chat/items.tsx')
   assert.match(items, /<SafeModal\s+variant="sheet"/)
+  assert.match(items, /<SafeModal\s+variant="custom"/)
+  assert.doesNotMatch(items, /<Modal[\s>]/)
   assert.doesNotMatch(items, /marginBottom:\s*34/)
+
+  const modelMenu = read('../screens/model-menu.tsx')
+  assert.equal((modelMenu.match(/<SafeModal\s+variant="custom"/g) ?? []).length, 2)
+  assert.doesNotMatch(modelMenu, /<Modal\s/)
 
   const shell = read('../nav/ShellB.tsx')
   assert.match(shell, /<SafeModal\s+variant="sheet"/)
@@ -195,6 +201,7 @@ test('migrated screens and modals use shared safe-area primitives without hardco
   const chat = read('../screens/Chat.tsx')
   assert.match(chat, /import \{ SafeModal as Modal \} from '\.\.\/ui\/safe-area\.tsx'/)
   assert.match(chat, /<Modal\s+variant="fullscreen"\s+visible=\{readerText !== null\}/)
+  assert.match(chat, /reader:\s*\{\s*flex:\s*1\s*\}/)
 
   const manage = read('../screens/manage.tsx')
   assert.match(manage, /<Screen title=\{t\('Browser'\)\} edges=\{\['top', 'left', 'right'\]\}>/)
@@ -208,7 +215,10 @@ test('migrated screens and modals use shared safe-area primitives without hardco
   assert.match(app, /function AndroidSystemBarsSync\(\)/)
 
   // SafeModalProps should be discriminated by variant so fullscreen-only props
-  // are not accepted on sheet/card/custom variants.
+  // are not accepted on sheet/card/custom variants, and backdrop presses must not
+  // pass GestureResponderEvent into ModalProps['onRequestClose'].
   const safeArea = read('./safe-area.tsx')
   assert.match(safeArea, /export type SafeModalProps =/)
+  assert.match(safeArea, /onPress=\{backdropCloseHandler\(onRequestClose\)\}/)
+  assert.doesNotMatch(safeArea, /onPress=\{onRequestClose as/)
 })

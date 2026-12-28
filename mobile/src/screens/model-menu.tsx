@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Image,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -15,6 +14,7 @@ import {
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import Svg, { Path } from 'react-native-svg'
+import { SafeModal } from '../ui/safe-area.tsx'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { INKS } from '../../../ds-bot/src/shared/inks.js'
 import type { Bot } from '../connection.ts'
@@ -803,7 +803,7 @@ export function ModelPicker({ current, onPick }: { current?: string; onPick: (re
         </View>
         <ChevronDownIcon color={p.ink3} />
       </Pressable>
-      <Modal visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)}>
+      <SafeModal variant="custom" visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)}>
         {open ? (
           <ModelSheetContent
             current={current}
@@ -812,7 +812,7 @@ export function ModelPicker({ current, onPick }: { current?: string; onPick: (re
             onClose={() => setOpen(false)}
           />
         ) : null}
-      </Modal>
+      </SafeModal>
     </>
   )
 }
@@ -881,7 +881,7 @@ export function ModelMenu({ bot, onManage, inlineEffort = false }: { bot: Bot; o
         </View>
       ) : null}
       {error ? <Text accessibilityRole="alert" style={[typeScale.small, { color: p.danger, marginTop: 6 }]}>{error}</Text> : null}
-      <Modal visible={open} transparent animationType="slide" onRequestClose={() => { if (!sheetBusy) setOpen(false) }}>
+      <SafeModal variant="custom" visible={open} transparent animationType="slide" onRequestClose={() => { if (!sheetBusy) setOpen(false) }}>
         {open ? (
           <ModelSheetContent
             bot={bot}
@@ -892,7 +892,7 @@ export function ModelMenu({ bot, onManage, inlineEffort = false }: { bot: Bot; o
             onClose={() => setOpen(false)}
           />
         ) : null}
-      </Modal>
+      </SafeModal>
     </>
   )
 }

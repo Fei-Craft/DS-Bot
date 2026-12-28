@@ -366,6 +366,7 @@ function mountViewer() {
     useMemo: hooks.useMemo,
     useEffect: hooks.useEffect,
     Modal: 'Modal',
+    SafeModal: 'SafeModal',
     View: 'View',
     ScrollView: 'ScrollView',
     Pressable: 'Pressable',

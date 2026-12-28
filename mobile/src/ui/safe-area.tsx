@@ -101,6 +101,10 @@ export type SafeModalProps =
       dismissLabel?: string
     })
 
+function backdropCloseHandler(onRequestClose: ModalProps['onRequestClose']): (() => void) | undefined {
+  return onRequestClose ? () => { (onRequestClose as () => void)() } : undefined
+}
+
 // Shared edge-to-edge modal primitive: enables translucent system bars on
 // Android so dimmed backdrops and full-screen modals extend behind the status
 // and navigation bars while keeping interactive content inside safe areas.
@@ -184,7 +188,7 @@ export function SafeModal(props: SafeModalProps) {
         <View style={[styles.sheetBackdrop, { backgroundColor: backdropColor ?? 'rgba(0,0,0,0.35)' }, padding, backdropStyle]}>
           <Pressable
             style={StyleSheet.absoluteFill}
-            onPress={onRequestClose as (() => void) | undefined}
+            onPress={backdropCloseHandler(onRequestClose)}
             accessibilityLabel={dismissLabel ?? t('Close')}
           />
           {children}
@@ -227,7 +231,7 @@ export function SafeModal(props: SafeModalProps) {
         <View style={[styles.cardBackdrop, { backgroundColor: backdropColor ?? 'rgba(0,0,0,0.4)' }, padding, backdropStyle]}>
           <Pressable
             style={StyleSheet.absoluteFill}
-            onPress={onRequestClose as (() => void) | undefined}
+            onPress={backdropCloseHandler(onRequestClose)}
             accessibilityLabel={dismissLabel ?? t('Close')}
           />
           {children}

@@ -1,6 +1,6 @@
 import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { ActivityIndicator, Dimensions, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Dimensions, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import * as Haptics from 'expo-haptics'
 import { t, clockLabel } from '../../ui/i18n.ts'
@@ -422,7 +422,7 @@ export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs
   const activeName = refs[at]?.name
   const photo = useMemo(() => photoFromCachedImage(whole, activeName), [whole, activeName])
   return (
-    <Modal visible={open !== null} animationType="fade" onRequestClose={onClose} statusBarTranslucent>
+    <SafeModal variant="custom" visible={open !== null} animationType="fade" onRequestClose={onClose}>
       <View style={styles.viewer}>
         {open !== null ? (
           <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}
@@ -452,7 +452,7 @@ export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs
           />
         )}
       </View>
-    </Modal>
+    </SafeModal>
   )
 }
 
