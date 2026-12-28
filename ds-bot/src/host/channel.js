@@ -1077,7 +1077,10 @@ export function install(rt) {
     'restore-bot': {
       handler: async ({ body }) => {
         await rt.load()
-        const deletedAt = typeof body?.deletedAt === 'number' && Number.isFinite(body.deletedAt) ? body.deletedAt : undefined
+        if (body?.deletedAt !== undefined && (typeof body.deletedAt !== 'number' || !Number.isFinite(body.deletedAt))) {
+          throw invalid('Invalid deletedAt timestamp')
+        }
+        const deletedAt = body?.deletedAt
         const { bot, renamed, droppedCapabilities = [], sessionWarning = false } = await rt.restoreBot(
           String(body.id ?? ''),
           deletedAt === undefined ? undefined : { deletedAt },
@@ -1097,7 +1100,10 @@ export function install(rt) {
     'purge-deleted-bot': {
       handler: async ({ body }) => {
         await rt.load()
-        const deletedAt = typeof body?.deletedAt === 'number' && Number.isFinite(body.deletedAt) ? body.deletedAt : undefined
+        if (body?.deletedAt !== undefined && (typeof body.deletedAt !== 'number' || !Number.isFinite(body.deletedAt))) {
+          throw invalid('Invalid deletedAt timestamp')
+        }
+        const deletedAt = body?.deletedAt
         await rt.purgeDeletedBot(
           String(body.id ?? ''),
           deletedAt === undefined ? undefined : { deletedAt },
@@ -1108,9 +1114,15 @@ export function install(rt) {
     'empty-deleted-bots': {
       handler: async ({ body }) => {
         await rt.load()
-        const opts = Array.isArray(body?.entries)
+        if (body?.entries !== undefined && !Array.isArray(body.entries)) {
+          throw invalid('entries must be an array')
+        }
+        if (body?.ids !== undefined && !Array.isArray(body.ids)) {
+          throw invalid('ids must be an array')
+        }
+        const opts = body?.entries !== undefined
           ? { entries: body.entries }
-          : Array.isArray(body?.ids)
+          : body?.ids !== undefined
             ? { ids: body.ids }
             : undefined
         await rt.emptyDeletedBots(opts)
@@ -1188,35 +1200,90 @@ export function install(rt) {
       approvalModel = ref ? await rt.resolveModel(ref) : undefined
     }
     const before = structuredClone(state.prefs)
-    let secretChanges
-    try {
-      secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests)
-    } catch (error) {
-      for (const key of Object.keys(state.prefs)) delete state.prefs[key]
-      Object.assign(state.prefs, before)
-      throw error
-    }
-    if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
-    if (before.learning !== state.prefs.learning) rt.learningChanged?.()
-    // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
-    await rt.save()
-    if (body.workerConfig !== undefined) rt.syncLocalAgentRoutes?.()
-    if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
-      rt.onSecretPrefsChanged?.({
-        shellModeChanged: secretChanges.secretShellModeChanged,
-        providersChanged: secretChanges.secretProvidersChanged,
+    let confirmedExpiredEntries
+    let cleanupNow
+    if (body.confirmedExpiredEntries !== undefined) {
+      if (!Array.isArray(body.confirmedExpiredEntries)) throw invalid('confirmedExpiredEntries must be an array')
+      confirmedExpiredEntries = body.confirmedExpiredEntries.map((item) => {
+        if (!item || typeof item !== 'object' || typeof item.id !== 'string' || item.id.trim() === '') {
+          throw invalid('Invalid confirmedExpiredEntries entry')
+        }
+        if (item.deletedAt !== undefined && (typeof item.deletedAt !== 'number' || !Number.isFinite(item.deletedAt))) {
+          throw invalid('Invalid confirmedExpiredEntries deletedAt')
+        }
+        return { id: item.id, deletedAt: item.deletedAt }
       })
     }
-    if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
-    let recycleBinCleanup
-    if (body.deletedBotRetentionDays !== undefined && before.deletedBotRetentionDays !== state.prefs.deletedBotRetentionDays) {
-      try {
-        const res = await rt.purgeExpiredDeletedBots?.()
-        if (res !== undefined) recycleBinCleanup = { purged: res.purged ?? 0, skipped: res.skipped ?? 0, failed: false }
-      } catch (error) {
-        rt.warn('ds-bot: recycle bin cleanup after retention change failed: %s', error?.message ?? error)
-        recycleBinCleanup = { purged: 0, skipped: 0, failed: true }
+    if (body.deletedBotRetentionDays !== undefined && confirmedExpiredEntries !== undefined) {
+      const oldDays = Number.isInteger(before.deletedBotRetentionDays) && before.deletedBotRetentionDays >= 1 && before.deletedBotRetentionDays <= 365
+        ? before.deletedBotRetentionDays
+        : 30
+      const rawDays = body.deletedBotRetentionDays
+      const nextDays = rawDays === null ? 30 : rawDays
+      if (Number.isInteger(nextDays) && nextDays >= 1 && nextDays <= 365 && nextDays < oldDays) {
+        cleanupNow = Date.now()
+        const cutoff = cleanupNow - nextDays * 86_400_000
+        const hostExpiring = (state.deletedBots ?? [])
+          .filter(entry => !Number.isFinite(entry?.deletedAt) || entry.deletedAt <= cutoff)
+          .map(entry => ({ id: entry.id, ...(Number.isFinite(entry.deletedAt) ? { deletedAt: entry.deletedAt } : {}) }))
+        const confirmedKeys = new Set(confirmedExpiredEntries.map(item => `${item.id}\0${item.deletedAt ?? ''}`))
+        const unconfirmed = hostExpiring.some(entry => !confirmedKeys.has(`${entry.id}\0${entry.deletedAt ?? ''}`))
+        if (unconfirmed) {
+          return {
+            recycleBinCleanup: {
+              requiresConfirmation: true,
+              expiringEntries: hostExpiring,
+            },
+          }
+        }
       }
+    }
+    const releaseRetentionHold = body.deletedBotRetentionDays !== undefined ? rt.holdExpiredBotPurge?.() : undefined
+    let recycleBinCleanup
+    try {
+      let secretChanges
+      try {
+        secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests)
+      } catch (error) {
+        for (const key of Object.keys(state.prefs)) delete state.prefs[key]
+        Object.assign(state.prefs, before)
+        throw error
+      }
+      if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
+      if (before.learning !== state.prefs.learning) rt.learningChanged?.()
+      // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
+      const appliedRetentionDays = state.prefs.deletedBotRetentionDays
+      try {
+        await rt.save()
+      } catch (error) {
+        if (before.deletedBotRetentionDays !== appliedRetentionDays && state.prefs.deletedBotRetentionDays === appliedRetentionDays) {
+          if (before.deletedBotRetentionDays === undefined) delete state.prefs.deletedBotRetentionDays
+          else state.prefs.deletedBotRetentionDays = before.deletedBotRetentionDays
+        }
+        throw error
+      }
+      if (body.workerConfig !== undefined) rt.syncLocalAgentRoutes?.()
+      if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
+        rt.onSecretPrefsChanged?.({
+          shellModeChanged: secretChanges.secretShellModeChanged,
+          providersChanged: secretChanges.secretProvidersChanged,
+        })
+      }
+      if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
+      if (body.deletedBotRetentionDays !== undefined && before.deletedBotRetentionDays !== state.prefs.deletedBotRetentionDays) {
+        try {
+          const purgeOpts = confirmedExpiredEntries !== undefined
+            ? { allowedEntries: confirmedExpiredEntries, ...(cleanupNow === undefined ? {} : { now: cleanupNow }) }
+            : undefined
+          const res = await rt.purgeExpiredDeletedBots?.(purgeOpts)
+          if (res !== undefined) recycleBinCleanup = { purged: res.purged ?? 0, skipped: res.skipped ?? 0, failed: false }
+        } catch (error) {
+          rt.warn('ds-bot: recycle bin cleanup after retention change failed: %s', error?.message ?? error)
+          recycleBinCleanup = { purged: 0, skipped: 0, failed: true }
+        }
+      }
+    } finally {
+      releaseRetentionHold?.()
     }
     if (body.defaultBotModel !== undefined) await rt.syncRoomSessions?.()
     return recycleBinCleanup === undefined ? undefined : { recycleBinCleanup }

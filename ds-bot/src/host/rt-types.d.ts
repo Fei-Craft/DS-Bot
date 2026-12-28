@@ -876,6 +876,8 @@ export interface HostRuntime {
   hideBotUnusedTools: any
   /** @owner src/host/parts.js */
   historyEntry: any
+  /** @owner src/host/roster.js */
+  holdExpiredBotPurge: any
   /** @owner src/host/im/index.js */
   holdImOrigin: any
   /** @owner src/host/roster.js */

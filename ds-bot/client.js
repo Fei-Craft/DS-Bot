@@ -46897,7 +46897,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
   };
   const sectionSaves = /* @__PURE__ */ new Map();
   let offUndoWatch;
-  const watchUndoGeneration = (token, targetId, targetDeletedAt) => {
+  const watchUndoGeneration = (token, targetId, targetDeletedAt, minRevision) => {
     offUndoWatch?.();
     offUndoWatch = void 0;
     if (targetDeletedAt === void 0 || typeof roster?.subscribe !== "function") return;
@@ -46908,7 +46908,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         offUndoWatch = void 0;
         return;
       }
-      const deletedList = roster.getSnapshot?.()?.deletedBots;
+      const snap = roster.getSnapshot?.();
+      if (minRevision !== void 0 && !(Number.isFinite(snap?.revision) && snap.revision >= minRevision)) return;
+      const deletedList = snap?.deletedBots;
       if (Array.isArray(deletedList) && !deletedList.some((item) => item.id === targetId && item.deletedAt === targetDeletedAt)) {
         offUndoWatch?.();
         offUndoWatch = void 0;
@@ -47346,6 +47348,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         throw error;
       }
       const hasWarnings = Array.isArray(result?.warnings) && result.warnings.length > 0;
+      const deleteRevision = Number.isFinite(result?.revision) ? result.revision : void 0;
       const deletedEntry = (result?.deletedBots ?? roster.getSnapshot().deletedBots ?? []).find((item) => item.id === id);
       const deletedAt = Number.isFinite(deletedEntry?.deletedAt) ? deletedEntry.deletedAt : void 0;
       const undoToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -47360,8 +47363,10 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
               offUndoWatch?.();
               offUndoWatch = void 0;
               if (deletedAt !== void 0) {
-                const currentDeleted = roster.getSnapshot().deletedBots;
-                if (Array.isArray(currentDeleted) && !currentDeleted.some((item) => item.id === id && item.deletedAt === deletedAt)) {
+                const snap = roster.getSnapshot();
+                const snapshotFresh = deleteRevision === void 0 || Number.isFinite(snap?.revision) && snap.revision >= deleteRevision;
+                const currentDeleted = snap?.deletedBots;
+                if (snapshotFresh && Array.isArray(currentDeleted) && !currentDeleted.some((item) => item.id === id && item.deletedAt === deletedAt)) {
                   ui.set((cur) => cur.toast?.token === undoToken ? { ...cur, toast: null } : cur);
                   return;
                 }
@@ -47392,7 +47397,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
           token: undoToken
         }
       }));
-      watchUndoGeneration(undoToken, id, deletedAt);
+      watchUndoGeneration(undoToken, id, deletedAt, deleteRevision);
       return result;
     },
     restoreBot: (id, deletedAt) => after(call2("restore-bot", Number.isFinite(deletedAt) ? { id, deletedAt } : { id })),
@@ -114942,24 +114947,43 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
     return daysList.map((days) => ({ value: String(days), label: t("Keep {days} days", { days }) }));
   }, [retentionDays]);
   const now3 = Date.now();
-  const countExpiring = (days, at3) => {
+  const expiringEntriesFor = (days, at3) => {
     const cutoff = at3 - days * RECYCLE_BIN_DAY_MS;
-    return deleted.filter((entry) => !Number.isFinite(entry.deletedAt) || entry.deletedAt <= cutoff).length;
+    return deleted.filter((entry) => !Number.isFinite(entry.deletedAt) || entry.deletedAt <= cutoff).map((entry) => ({ id: entry.id, ...Number.isFinite(entry.deletedAt) ? { deletedAt: entry.deletedAt } : {} }));
   };
-  const livePendingCount = pendingRetention === null ? 0 : countExpiring(pendingRetention.days, now3);
+  const livePendingEntries = (0, import_react117.useMemo)(() => {
+    if (pendingRetention === null) return [];
+    const localEntries = expiringEntriesFor(pendingRetention.days, now3);
+    const hostEntries = Array.isArray(pendingRetention.entries) ? pendingRetention.entries : [];
+    const seen = /* @__PURE__ */ new Set();
+    const merged = [];
+    for (const item of [...hostEntries, ...localEntries]) {
+      const key = `${item.id}\0${item.deletedAt ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+    }
+    return merged;
+  }, [pendingRetention, deleted, now3]);
+  const livePendingCount = livePendingEntries.length;
   (0, import_react117.useEffect)(() => {
     if (pendingRetention === null) return;
     if (pendingRetention.days === retentionDays || livePendingCount === 0) {
       setPendingRetention(null);
     }
   }, [pendingRetention, retentionDays, livePendingCount]);
-  const applyRetention = (nextDays) => {
+  const applyRetention = (nextDays, confirmedEntries) => {
     if (readOnly || busy !== null) return;
     setConfirmAction(null);
     setPendingRetention(null);
     setBusy("retention");
-    void Promise.resolve(run2(actions.setPrefs({ deletedBotRetentionDays: nextDays }).then((res) => {
+    const payload = nextDays < retentionDays ? { deletedBotRetentionDays: nextDays, confirmedExpiredEntries: confirmedEntries ?? [] } : { deletedBotRetentionDays: nextDays };
+    void Promise.resolve(run2(actions.setPrefs(payload).then((res) => {
       const cleanup = res?.recycleBinCleanup;
+      if (cleanup?.requiresConfirmation === true && Array.isArray(cleanup.expiringEntries) && cleanup.expiringEntries.length > 0) {
+        setPendingRetention({ days: nextDays, entries: cleanup.expiringEntries });
+        return;
+      }
       if (cleanup?.failed === true) {
         actions.notice?.(t("Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted."), { tone: "info" });
       } else if (cleanup?.skipped > 0) {
@@ -115009,12 +115033,14 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
         const nextDays = Number(value);
         if (readOnly || busy !== null || !Number.isInteger(nextDays) || nextDays === retentionDays) return;
         if (nextDays < retentionDays) {
-          const expiringCount = countExpiring(nextDays, Date.now());
-          if (expiringCount > 0) {
+          const expiring = expiringEntriesFor(nextDays, Date.now());
+          if (expiring.length > 0) {
             setConfirmAction(null);
-            setPendingRetention({ days: nextDays, count: expiringCount });
+            setPendingRetention({ days: nextDays, entries: expiring });
             return;
           }
+          applyRetention(nextDays, []);
+          return;
         }
         applyRetention(nextDays);
       }
@@ -115100,12 +115126,14 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
           className: "bt-soft bt-soft-sm bt-danger-btn",
           disabled: readOnly || busy !== null,
           onClick: () => {
-            const currentCount = countExpiring(pendingRetention.days, Date.now());
-            if (currentCount > livePendingCount) {
-              setPendingRetention({ days: pendingRetention.days, count: currentCount });
+            const currentEntries = expiringEntriesFor(pendingRetention.days, Date.now());
+            const seen = new Set(livePendingEntries.map((item) => `${item.id}\0${item.deletedAt ?? ""}`));
+            const newlyExpired = currentEntries.filter((item) => !seen.has(`${item.id}\0${item.deletedAt ?? ""}`));
+            if (newlyExpired.length > 0) {
+              setPendingRetention({ days: pendingRetention.days, entries: [...livePendingEntries, ...newlyExpired] });
               return;
             }
-            applyRetention(pendingRetention.days);
+            applyRetention(pendingRetention.days, livePendingEntries);
           }
         }, t("Confirm"))
       )

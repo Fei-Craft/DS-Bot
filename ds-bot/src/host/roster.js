@@ -2997,6 +2997,7 @@ export function install(rt) {
       const purged = purgedEntries.get(item.id)
       if (purged === undefined || item.archivePath === undefined) return item
       if (purged.archivePath !== undefined && item.archivePath !== purged.archivePath) return item
+      if ((state.deletedBots ?? []).some(entry => entry.id === item.id && entry.archivePath === item.archivePath)) return item
       cleared.set(item.id, item)
       const { archivePath: _purged, ...rest } = item
       return rest
@@ -3123,14 +3124,23 @@ export function install(rt) {
         if (restoredAvatarImage !== undefined) {
           restoredFields.avatar = { ...restoredFields.avatar, image: restoredAvatarImage }
         }
-        const capabilityLibrary = mergeCapabilityLibrary(state.capabilities?.items)
-        const hasCapability = name => typeof name === 'string' && Object.hasOwn(capabilityLibrary, name)
+        const filterCapabilities = () => {
+          const capabilityLibrary = mergeCapabilityLibrary(state.capabilities?.items)
+          const hasCapability = name => typeof name === 'string' && Object.hasOwn(capabilityLibrary, name)
+          const isValidCapName = name => typeof name === 'string' && name.trim() !== ''
+          return {
+            capabilities: rawCapabilities.filter(hasCapability),
+            packs: rawPacks.filter(hasCapability),
+            dropped: [...new Set([
+              ...rawCapabilities.filter(name => isValidCapName(name) && !hasCapability(name)),
+              ...rawPacks.filter(name => isValidCapName(name) && !hasCapability(name)),
+            ])],
+          }
+        }
         const rawCapabilities = Array.isArray(restoredFields.capabilities) ? restoredFields.capabilities : []
         const rawPacks = Array.isArray(restoredFields.packs) ? restoredFields.packs : []
-        const droppedCapabilities = [...new Set([
-          ...rawCapabilities.filter(name => !hasCapability(name)),
-          ...rawPacks.filter(name => !hasCapability(name)),
-        ])]
+        const initialCaps = filterCapabilities()
+        let droppedCapabilities = initialCaps.dropped
         const bot = {
           ...restoredFields,
           id: stillThere.id,
@@ -3139,8 +3149,8 @@ export function install(rt) {
           instructions: typeof stillThere.instructions === 'string' ? stillThere.instructions : '',
           createdAt: Number.isFinite(stillThere.createdAt) ? stillThere.createdAt : Date.now(),
           createdBy: stillThere.createdBy ?? null,
-          capabilities: rawCapabilities.filter(hasCapability),
-          packs: rawPacks.filter(hasCapability),
+          capabilities: initialCaps.capabilities,
+          packs: initialCaps.packs,
         }
         if (stillThere.sectionId !== undefined && !sectionExists) {
           delete bot.sectionId
@@ -3203,10 +3213,20 @@ export function install(rt) {
           }
           throw preCommitError
         }
+        // Re-verify section existence and capability library synchronously right before
+        // committing to `state.bots` so concurrent section/capability deletions during
+        // restore awaits cannot leave dangling references.
+        if (bot.sectionId !== undefined && !(state.sections ?? []).some(sec => sec.id === bot.sectionId)) {
+          delete bot.sectionId
+          delete bot.pinOrder
+        }
+        const finalCaps = filterCapabilities()
+        bot.capabilities = finalCaps.capabilities
+        bot.packs = finalCaps.packs
+        droppedCapabilities = finalCaps.dropped
         // Prevent a corrupted or stale recycle-bin entry from hijacking a session ID
         // currently owned by another active Bot or group room.
         const ownedByOthers = collectActiveOwnedSessionIds(targetId)
-        const originalSessionId = bot.sessionId ?? targetId
         let sessionConflict = false
         if (bot.sessionId !== undefined && ownedByOthers.has(bot.sessionId)) {
           delete bot.sessionId
@@ -3228,12 +3248,17 @@ export function install(rt) {
             }
           }
         }
-        const primarySessionId = bot.sessionId ?? targetId
-        if (ownedByOthers.has(primarySessionId)) {
+        if (ownedByOthers.has(bot.sessionId ?? targetId)) {
           sessionConflict = true
+          let replacement = `${targetId}-restored-${randomUUID().slice(0, 8)}`
+          while (ownedByOthers.has(replacement)) {
+            replacement = `${targetId}-restored-${randomUUID().slice(0, 8)}`
+          }
+          bot.sessionId = replacement
         }
+        const primarySessionId = bot.sessionId ?? targetId
         if (sessionConflict) {
-          bot.sessionMissing = originalSessionId
+          bot.sessionMissing = primarySessionId
         }
         const allowedSessionIds = collectBotOwnSessionIds(stillThere, bot)
         const removedPrivateArchive = (state.privateArchives ?? []).find(item => item.id === targetId)
@@ -3427,6 +3452,7 @@ export function install(rt) {
       rollbackEntry()
       throw saveError
     }
+    if (!isSameLease(lease)) return false
     if (typeof rt.purgeBotMemory === 'function') {
       let purged = false
       try {
@@ -3437,8 +3463,17 @@ export function install(rt) {
       }
       if (!purged) {
         if (rollbackEntry()) {
-          await rt.save({ required: true, ...(lease === undefined ? {} : { lease }) })
-            .catch(err => rt.warn('ds-bot: could not roll back failed memory purge for %s: %s', entry.name || targetId, err))
+          try {
+            await rt.save({ required: true, ...(lease === undefined ? {} : { lease }) })
+          } catch (err) {
+            rt.warn('ds-bot: could not roll back failed memory purge for %s: %s', entry.name || targetId, err)
+            // Keep in-memory state aligned with Phase-1 persisted state so pendingPurges
+            // compensation can retry on the next sweep instead of drifting from disk.
+            if (isSameLease(lease)) {
+              state.deletedBots = (state.deletedBots ?? []).filter(item => !sameDeletedEntry(item, entry))
+              state.pendingPurges = [...(state.pendingPurges ?? []).filter(item => !samePendingPurge(item, pendingRecord)), pendingRecord]
+            }
+          }
         }
         return false
       }
@@ -3454,7 +3489,12 @@ export function install(rt) {
     for (const record of pending) {
       if (rt.readOnly?.() !== undefined) return
       if (deleting.has(record.id) || restoring.has(record.id) || purging.has(record.id)) continue
-      const lease = captureWriteLease('roster/drain-pending-purges')
+      let lease
+      try {
+        lease = captureWriteLease('roster/drain-pending-purges')
+      } catch {
+        return
+      }
       // If the Bot is now active or has a matching recycle-bin entry again, drop the stale intent.
       const stillActive = Object.hasOwn(state.bots ?? {}, record.id)
       const readdedSame = (state.deletedBots ?? []).some(item =>
@@ -3462,7 +3502,7 @@ export function install(rt) {
         || (record.archivePath !== undefined && item.id === record.id && item.archivePath === record.archivePath))
       if (stillActive || readdedSame) {
         removePendingPurge(record)
-        await rt.save().catch(() => {})
+        await rt.save(lease === undefined ? undefined : { lease }).catch(() => {})
         continue
       }
       await runTrackedPurge(record.id, async () => {
@@ -3508,37 +3548,53 @@ export function install(rt) {
   async function emptyDeletedBots({ ids, entries: targetEntries } = {}) {
     assertWritable()
     let entries
-    if (Array.isArray(targetEntries)) {
+    if (targetEntries !== undefined) {
+      if (!Array.isArray(targetEntries)) throw new Error('Invalid entries list')
       const targetGenerations = new Map()
       for (const item of targetEntries) {
-        if (item === null || typeof item !== 'object') continue
-        const id = String(item.id ?? '')
-        if (id !== '' && Number.isFinite(item.deletedAt)) {
-          targetGenerations.set(id, item.deletedAt)
+        if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+          throw new Error('Invalid recycle bin entry')
         }
+        if (typeof item.id !== 'string' || item.id.trim() === '' || typeof item.deletedAt !== 'number' || !Number.isFinite(item.deletedAt)) {
+          throw new Error('Invalid recycle bin entry')
+        }
+        targetGenerations.set(item.id, item.deletedAt)
       }
       const inFlight = [...targetGenerations.keys()].map(id => purgingOps.get(id)).filter(Boolean)
       if (inFlight.length > 0) await Promise.allSettled(inFlight)
       assertWritable()
       entries = [...(state.deletedBots ?? [])].filter(entry => targetGenerations.has(entry.id) && entry.deletedAt === targetGenerations.get(entry.id))
-    } else {
-      const filterIds = Array.isArray(ids) ? new Set(ids.map(id => String(id ?? '')).filter(Boolean)) : undefined
-      const inFlight = filterIds === undefined
-        ? [...purgingOps.values()]
-        : [...filterIds].map(id => purgingOps.get(id)).filter(Boolean)
+    } else if (ids !== undefined) {
+      if (!Array.isArray(ids)) throw new Error('Invalid ids list')
+      const filterIds = new Set()
+      for (const id of ids) {
+        if (typeof id !== 'string' || id.trim() === '') throw new Error('Invalid recycle bin id')
+        filterIds.add(id)
+      }
+      const inFlight = [...filterIds].map(id => purgingOps.get(id)).filter(Boolean)
       if (inFlight.length > 0) await Promise.allSettled(inFlight)
       assertWritable()
-      entries = [...(state.deletedBots ?? [])].filter(entry => filterIds === undefined || filterIds.has(entry.id))
+      entries = [...(state.deletedBots ?? [])].filter(entry => filterIds.has(entry.id))
+    } else {
+      const inFlight = [...purgingOps.values()]
+      if (inFlight.length > 0) await Promise.allSettled(inFlight)
+      assertWritable()
+      entries = [...(state.deletedBots ?? [])]
     }
     if (entries.length === 0) return { purged: 0 }
     let purgedCount = 0
     const failedNames = []
     for (const entry of entries) {
-      if (purgingOps.has(entry.id)) {
+      let gone = false
+      while (purgingOps.has(entry.id)) {
         await purgingOps.get(entry.id).catch(() => {})
         const afterConcurrent = (state.deletedBots ?? []).find(item => item.id === entry.id)
-        if (!sameDeletedEntry(afterConcurrent, entry)) continue
+        if (!sameDeletedEntry(afterConcurrent, entry)) {
+          gone = true
+          break
+        }
       }
+      if (gone) continue
       if (deleting.has(entry.id) || restoring.has(entry.id) || purging.has(entry.id)) {
         failedNames.push(entry.name || entry.id)
         continue
@@ -3558,32 +3614,67 @@ export function install(rt) {
     return { purged: purgedCount }
   }
 
-  async function purgeExpiredDeletedBots(now = Date.now()) {
+  let retentionUpdateHolds = 0
+  function holdExpiredBotPurge() {
+    retentionUpdateHolds += 1
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      retentionUpdateHolds = Math.max(0, retentionUpdateHolds - 1)
+    }
+  }
+
+  async function purgeExpiredDeletedBots(nowOrOpts = Date.now()) {
+    const isOpts = nowOrOpts !== null && typeof nowOrOpts === 'object'
+    const isBackground = isOpts && nowOrOpts.background === true
+    if (isBackground && retentionUpdateHolds > 0) return { purged: 0, skipped: 0 }
+    const now = isOpts ? (Number.isFinite(nowOrOpts.now) ? nowOrOpts.now : Date.now()) : nowOrOpts
+    const allowedEntries = isOpts && Array.isArray(nowOrOpts.allowedEntries) ? nowOrOpts.allowedEntries : undefined
+    const allowedKeys = allowedEntries === undefined
+      ? undefined
+      : new Set(allowedEntries.map(item => `${item.id}\0${item.deletedAt ?? ''}`))
     if (rt.readOnly?.() !== undefined) return { purged: 0, skipped: 0 }
     await drainPendingPurges()
     if (purgingOps.size > 0) {
       await Promise.allSettled(purgingOps.values())
     }
-    if (rt.readOnly?.() !== undefined) return { purged: 0, skipped: 0 }
+    if (rt.readOnly?.() !== undefined || (isBackground && retentionUpdateHolds > 0)) return { purged: 0, skipped: 0 }
     const entries = state.deletedBots ?? []
     if (entries.length === 0) return { purged: 0, skipped: 0 }
     const cutoff = now - retentionDays() * DAY_MS
-    const expired = entries.filter(entry => Number.isFinite(entry.deletedAt) && entry.deletedAt <= cutoff)
+    const expired = entries.filter((entry) => {
+      const isExpired = Number.isFinite(entry.deletedAt) ? entry.deletedAt <= cutoff : allowedKeys !== undefined
+      if (!isExpired) return false
+      if (allowedKeys !== undefined) {
+        return allowedKeys.has(`${entry.id}\0${Number.isFinite(entry.deletedAt) ? entry.deletedAt : ''}`)
+      }
+      return true
+    })
     if (expired.length === 0) return { purged: 0, skipped: 0 }
     let purgedCount = 0
     let skipped = 0
     for (const entry of expired) {
-      if (purgingOps.has(entry.id)) {
+      if (rt.readOnly?.() !== undefined || (isBackground && retentionUpdateHolds > 0)) break
+      let gone = false
+      while (purgingOps.has(entry.id)) {
         await purgingOps.get(entry.id).catch(() => {})
         const afterConcurrent = (state.deletedBots ?? []).find(item => item.id === entry.id)
-        if (!sameDeletedEntry(afterConcurrent, entry)) continue
+        if (!sameDeletedEntry(afterConcurrent, entry)) {
+          gone = true
+          break
+        }
       }
+      if (gone) continue
+      if (rt.readOnly?.() !== undefined || (isBackground && retentionUpdateHolds > 0)) break
       if (deleting.has(entry.id) || restoring.has(entry.id) || purging.has(entry.id)) {
         skipped += 1
         continue
       }
       const current = (state.deletedBots ?? []).find(item => item.id === entry.id)
       if (!sameDeletedEntry(current, entry)) continue
+      const currentCutoff = now - retentionDays() * DAY_MS
+      if (Number.isFinite(current.deletedAt) && current.deletedAt > currentCutoff) continue
       const purged = await runTrackedPurge(entry.id, () => commitPurgedEntry(current))
       if (!purged) {
         skipped += 1
@@ -3683,7 +3774,7 @@ export function install(rt) {
     saveSection, reorderSections, reorderPinned, deleteSection, deleteEmptySection, sectionEntryCounts,
     roomBusy, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, restoringBots: restoring, purgingBots: purging,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
-    setMain, deleteBot, restoreBot, purgeDeletedBot, emptyDeletedBots, purgeExpiredDeletedBots, deletedBotsView, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
+    setMain, deleteBot, restoreBot, purgeDeletedBot, emptyDeletedBots, holdExpiredBotPurge, purgeExpiredDeletedBots, deletedBotsView, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
   })
 
   // Not awaited: renaming a session must not hold up the first roster read.

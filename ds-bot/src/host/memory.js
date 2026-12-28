@@ -156,8 +156,9 @@ export function install(rt) {
     try {
       await stat(path)
       return true
-    } catch {
-      return false
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false
+      throw error
     }
   }
 
@@ -194,19 +195,6 @@ export function install(rt) {
     && typeof bots === 'object'
     && Object.hasOwn(bots, botId)
     && bots[botId] !== undefined
-
-  const assertNotSymlink = async (targetPath, { allowMissing = false } = {}) => {
-    try {
-      const info = await lstat(targetPath)
-      if (info.isSymbolicLink()) {
-        throw Object.assign(new Error('Memory path cannot be a symbolic link'), { code: 'bot/invalid-archive' })
-      }
-      return true
-    } catch (error) {
-      if (allowMissing && error?.code === 'ENOENT') return false
-      throw error
-    }
-  }
 
   // Verifies on disk via lstat + realpath that `<memoryRoot>/archive` is a regular
   // directory (never a symlink) directly inside `<memoryRoot>`.
@@ -276,6 +264,11 @@ export function install(rt) {
     if (botsInfo.isSymbolicLink() || !botsInfo.isDirectory()) {
       throw Object.assign(new Error('Bot memory root is not a regular directory'), { code: 'bot/invalid-archive' })
     }
+    const realMemoryRoot = await realpath(root)
+    const realBotsRoot = await realpath(botsRoot)
+    if (realBotsRoot === realMemoryRoot || dirname(realBotsRoot) !== realMemoryRoot || inside(realMemoryRoot, realBotsRoot) !== realBotsRoot) {
+      throw Object.assign(new Error('Bot memory root resolves outside memory root'), { code: 'bot/invalid-archive' })
+    }
     let targetInfo
     try {
       targetInfo = await lstat(targetDir)
@@ -285,11 +278,6 @@ export function install(rt) {
     }
     if (targetInfo.isSymbolicLink() || !targetInfo.isDirectory()) {
       throw Object.assign(new Error('Bot memory path is not a regular directory'), { code: 'bot/invalid-archive' })
-    }
-    const realMemoryRoot = await realpath(root)
-    const realBotsRoot = await realpath(botsRoot)
-    if (realBotsRoot === realMemoryRoot || dirname(realBotsRoot) !== realMemoryRoot || inside(realMemoryRoot, realBotsRoot) !== realBotsRoot) {
-      throw Object.assign(new Error('Bot memory root resolves outside memory root'), { code: 'bot/invalid-archive' })
     }
     const realTarget = await realpath(targetDir)
     if (realTarget === realBotsRoot || dirname(realTarget) !== realBotsRoot) {
@@ -306,19 +294,50 @@ export function install(rt) {
     return true
   }
 
-  // Atomically detaches `targetArchive` to a sibling `.purging-*` staging directory before
-  // running non-atomic recursive `rm`. If `rename` fails, `targetArchive` stays 100% intact
-  // for rollback; once `rename` succeeds, a partial `rm` failure cannot leave a half-deleted
-  // archive at `targetArchive` and the leftover `.purging-*` directory is swept on startup.
-  const removeArchiveStaged = async (targetArchive, botId, lease) => {
-    const staged = join(dirname(targetArchive), `.purging-${safeId(botId)}-${randomUUID()}`)
-    assertWriteLease(lease, 'memory/purge')
-    await rename(targetArchive, staged)
-    try {
-      await rm(staged, { recursive: true, force: true })
-    } catch (rmError) {
-      safeWarn('ds-bot: staged archive %s could not be fully removed yet (will retry on cleanup): %s', staged, rmError)
+  // Atomically stages any leftover `activeDir` and `targetArchive` to sibling `.purging-*`
+  // directories BEFORE running non-atomic recursive `rm`. Both paths are validated first;
+  // `activeDir` is staged and removed before touching `targetArchive` (renaming `stagedActive`
+  // back on `rm` failure) so an `activeDir` permission/lock error leaves `targetArchive` intact.
+  const purgeBotMemoryDirs = async (activeDir, targetArchive, botId, lease, onActiveRemoved) => {
+    const activeExists = await assertRealBotDir(activeDir, { allowMissing: true })
+    if (activeExists && !isDeletedWithoutActiveBot(botId)) return false
+    const archiveExists = targetArchive !== undefined
+      ? await assertRealArchiveDir(targetArchive, { allowMissing: true })
+      : false
+    if (activeExists) {
+      const stagedActive = join(dirname(activeDir), `.purging-${safeId(botId)}-${randomUUID()}`)
+      assertWriteLease(lease, 'memory/purge')
+      await rename(activeDir, stagedActive)
+      try {
+        await rm(stagedActive, { recursive: true, force: true })
+      } catch (rmError) {
+        await rename(stagedActive, activeDir).catch((restoreErr) => {
+          safeWarn('ds-bot: could not restore staged active memory %s after purge failure: %s', stagedActive, restoreErr)
+        })
+        throw rmError
+      }
+      onActiveRemoved?.()
     }
+    if (archiveExists) {
+      const stagedArchive = join(dirname(targetArchive), `.purging-${safeId(botId)}-${randomUUID()}`)
+      assertWriteLease(lease, 'memory/purge')
+      await rename(targetArchive, stagedArchive)
+      try {
+        await rm(stagedArchive, { recursive: true, force: true })
+      } catch (rmError) {
+        safeWarn('ds-bot: staged purge directory %s could not be fully removed yet (will retry on cleanup): %s', stagedArchive, rmError)
+      }
+    }
+    return true
+  }
+
+  async function discardPendingForBot(botId, lease) {
+    const record = await readPendingAsync(root).catch(() => undefined)
+    if (record?.row?.scope !== `bot:${botId}`) return
+    const pendingFile = pendingPath(root)
+    assertWriteLease(lease, 'memory/purge')
+    await unlink(pendingFile).catch(error => { if (error?.code !== 'ENOENT') throw error })
+    await syncDir(resolve(dirname(pendingFile)))
   }
 
   const isDeletedWithoutActiveBot = (botId, { allowRestoring = false } = {}) => typeof botId === 'string'
@@ -383,9 +402,10 @@ export function install(rt) {
   async function reconcileInterruptedRestore(botId, targetArchive, lease, context, opts) {
     if (!isDeletedOnlyArchive(botId, targetArchive, opts)) return false
     const dir = dirOf(ownScope(botId))
-    if (!await assertNotSymlink(dir, { allowMissing: true })) return false
-    await assertNotSymlink(dirname(targetArchive), { allowMissing: true })
+    if (!await assertRealBotDir(dir, { allowMissing: true })) return false
+    await assertRealArchiveRoot({ allowMissing: true })
     await mkdir(dirname(targetArchive), { recursive: true })
+    await assertRealArchiveRoot()
     assertWriteLease(lease, context)
     try {
       await rename(dir, targetArchive)
@@ -423,7 +443,7 @@ export function install(rt) {
         const archiveExists = await assertRealArchiveDir(targetArchive, { allowMissing: true })
         if (archiveExists) {
           const dir = dirOf(ownScope(entry.id))
-          if (await assertNotSymlink(dir, { allowMissing: true })) {
+          if (await assertRealBotDir(dir, { allowMissing: true })) {
             if (await isEmptyDir(dir)) {
               assertWriteLease(lease, 'memory/reconcile-archive')
               await rm(dir, { recursive: true, force: true })
@@ -492,13 +512,38 @@ export function install(rt) {
         const lease = captureWriteLease('memory/reconcile-live-archive')
         if (!await canRollbackBotArchive(botId, newestArchive)) return
         if (!await assertRealArchiveDir(newestArchive, { allowMissing: true })) return
-        if (await assertNotSymlink(dir, { allowMissing: true })) return
+        if (await assertRealBotDir(dir, { allowMissing: true })) return
         await mkdir(dirname(dir), { recursive: true })
+        await assertRealBotDir(dir, { allowMissing: true })
         assertWriteLease(lease, 'memory/reconcile-live-archive')
         if (!await canRollbackBotArchive(botId, newestArchive)) return
         await rename(newestArchive, dir)
         onReconciled?.(dir)
       }).catch(error => safeWarn('ds-bot: could not reconcile orphaned archive for live Bot %s: %s', botId, error))
+    }
+
+    // Also sweep any leftover `.purging-*` staging directories under `memory/bots/`.
+    if (disposed || !canWriteNow()) return
+    const botsRoot = resolve(join(root, 'bots'))
+    let botDirNames
+    try {
+      const botsRootInfo = await lstat(botsRoot)
+      if (botsRootInfo.isSymbolicLink() || !botsRootInfo.isDirectory()) return
+      botDirNames = await readdir(botsRoot)
+    } catch {
+      return
+    }
+    for (const name of botDirNames) {
+      if (disposed || !canWriteNow()) return
+      if (!name.startsWith('.purging-')) continue
+      const stagedPath = join(botsRoot, name)
+      await queued(async () => {
+        if (disposed || !canWriteNow()) return
+        const lease = captureWriteLease('memory/reconcile-purge')
+        if (!await assertRealBotDir(stagedPath, { allowMissing: true })) return
+        assertWriteLease(lease, 'memory/reconcile-purge')
+        await rm(stagedPath, { recursive: true, force: true })
+      }).catch(error => safeWarn('ds-bot: could not clean staged purge directory %s: %s', stagedPath, error))
     }
   }
 
@@ -515,7 +560,7 @@ export function install(rt) {
   }
   const sweepRecycleBin = () => {
     if (disposed) return Promise.resolve()
-    const run = Promise.resolve(rt.purgeExpiredDeletedBots?.())
+    const run = Promise.resolve(rt.purgeExpiredDeletedBots?.({ background: true }))
       .catch(error => safeWarn('ds-bot: recycle bin cleanup failed: %s', error?.message ?? error))
       .finally(() => activeSweeps.delete(run))
     activeSweeps.add(run)
@@ -578,7 +623,7 @@ export function install(rt) {
           if (!reconciled) return false
           await assertRealArchiveDir(targetArchive)
         }
-        if (await assertNotSymlink(dir, { allowMissing: true })) {
+        if (await assertRealBotDir(dir, { allowMissing: true })) {
           if (!isDeletedOnlyArchive(botId, targetArchive, { allowRestoring: true })) return false
           if (!await isEmptyDir(dir)) {
             throw Object.assign(new Error('Active memory folder already exists'), { code: 'bot/memory-conflict' })
@@ -587,6 +632,7 @@ export function install(rt) {
           await rm(dir, { recursive: true, force: true })
         }
         await mkdir(dirname(dir), { recursive: true })
+        await assertRealBotDir(dir, { allowMissing: true })
         assertWriteLease(lease, 'memory/restore')
         await rename(targetArchive, dir)
         return true
@@ -608,10 +654,11 @@ export function install(rt) {
         // only while still holding the write lease and after confirming both in-memory and
         // on-disk state still treat the Bot as deleted with this exact archivePath.
         if (!await canRollbackDeletedBotRestore(botId, targetArchive)) return false
-        if (!await assertNotSymlink(dir, { allowMissing: true })) return false
-        if (await assertNotSymlink(targetArchive, { allowMissing: true })) return false
-        await assertNotSymlink(dirname(targetArchive), { allowMissing: true })
+        if (!await assertRealBotDir(dir, { allowMissing: true })) return false
+        if (await assertRealArchiveDir(targetArchive, { allowMissing: true })) return false
+        await assertRealArchiveRoot({ allowMissing: true })
         await mkdir(dirname(targetArchive), { recursive: true })
+        await assertRealArchiveRoot()
         assertWriteLease(lease, 'memory/restore-rollback')
         if (!await canRollbackDeletedBotRestore(botId, targetArchive)) return false
         await rename(dir, targetArchive)
@@ -631,8 +678,9 @@ export function install(rt) {
         const lease = captureWriteLease('memory/archive-rollback')
         if (!await canRollbackBotArchive(botId, targetArchive)) return false
         if (!await assertRealArchiveDir(targetArchive, { allowMissing: true })) return false
-        if (await assertNotSymlink(dir, { allowMissing: true })) return false
+        if (await assertRealBotDir(dir, { allowMissing: true })) return false
         await mkdir(dirname(dir), { recursive: true })
+        await assertRealBotDir(dir, { allowMissing: true })
         assertWriteLease(lease, 'memory/archive-rollback')
         if (!await canRollbackBotArchive(botId, targetArchive)) return false
         await rename(targetArchive, dir)
@@ -653,20 +701,9 @@ export function install(rt) {
         if (!canWriteNow()) return false
         const lease = captureWriteLease('memory/purge')
         assertWriteLease(lease, 'memory/purge')
-        // Remove any leftover active memory folder BEFORE deleting `targetArchive`,
-        // so a permission/lock failure on `activeDir` leaves `targetArchive` intact for rollback.
-        const activeExists = await assertRealBotDir(activeDir, { allowMissing: true })
-        if (activeExists) {
-          if (!isDeletedWithoutActiveBot(botId)) return false
-          assertWriteLease(lease, 'memory/purge')
-          await rm(activeDir, { recursive: true, force: true })
-        }
-        if (targetArchive !== undefined) {
-          const archiveExists = await assertRealArchiveDir(targetArchive, { allowMissing: true })
-          if (archiveExists) {
-            await removeArchiveStaged(targetArchive, botId, lease)
-          }
-        }
+        const purged = await purgeBotMemoryDirs(activeDir, targetArchive, botId, lease)
+        if (!purged) return false
+        await discardPendingForBot(botId, lease)
         return true
       }).catch((error) => {
         rt.warn('ds-bot: archived memory %s not purged: %s', targetArchive ?? activeDir, error)
@@ -712,13 +749,16 @@ export function install(rt) {
   const journalFor = (scope, op) => {
     const botId = scope?.startsWith('bot:') ? scope.slice(4) : undefined
     const archived = (state.privateArchives ?? []).find(entry => entry.id === botId)
-    const deletedPrivate = (state.deletedBots ?? []).some(entry => entry.id === botId && entry.private === true)
+    const deletedPrivateEntry = (state.deletedBots ?? []).find(entry => entry.id === botId && entry.private === true)
+    const deletedPrivate = deletedPrivateEntry !== undefined
     if (op === 'archive' || (botId === undefined || (!rt.isPrivate(botId) && archived === undefined && !deletedPrivate))) return { path: journalPath, torn: tornPath }
     // When restoring a private Bot's archived memory, `rename(targetArchive, dir)` has already
     // moved the folder back to `dirOf(ownScope(botId))` while `state.privateArchives` is still
     // cleared only when state commits; writing to `archived.archivePath` would recreate an empty
     // orphan folder under `archive/`.
-    const dir = op === 'restore' ? dirOf(ownScope(botId)) : (archived?.archivePath ?? dirOf(ownScope(botId)))
+    const dir = op === 'restore'
+      ? dirOf(ownScope(botId))
+      : (archived?.archivePath ?? archivedPathInside(deletedPrivateEntry?.archivePath, botId) ?? dirOf(ownScope(botId)))
     return { path: join(dir, 'journal.jsonl'), torn: join(dir, 'journal.torn') }
   }
   // The group a Session speaks in, an earlier part of it included: none for a Bot's
@@ -1793,21 +1833,36 @@ export function install(rt) {
       await syncDir(pendingParent)
     }
     // If the WAL belongs to a Bot that was already deleted and archived (e.g. while
-    // `memory: false`), discard the stale WAL instead of recreating `memory/bots/<id>`.
+    // `memory: false`), replay the accepted WAL steps into its archived folder instead
+    // of dropping the write or recreating `memory/bots/<id>`. Only discard the WAL when
+    // the Bot has been permanently purged (absent from both `state.bots` and `state.deletedBots`).
     const pendingScope = typeof record.row?.scope === 'string' ? record.row.scope : ''
+    let stepsToApply = record.steps
     if (pendingScope.startsWith('bot:')) {
       const pendingBotId = pendingScope.slice(4)
-      const hasDeletedArchive = isDeletedWithoutActiveBot(pendingBotId, { allowRestoring: true })
-        && (state.deletedBots ?? []).some(entry => entry?.id === pendingBotId && archivedPathInside(entry.archivePath, pendingBotId) !== undefined)
-      if (hasDeletedArchive) {
-        assertWriteLease(lease, 'memory/recover')
-        await unlink(pendingFile).catch(error => { if (error?.code !== 'ENOENT') throw error })
-        await syncDir(pendingDir)
-        return
+      if (isDeletedWithoutActiveBot(pendingBotId, { allowRestoring: true })) {
+        const deletedEntry = (state.deletedBots ?? []).find(entry => entry?.id === pendingBotId)
+        if (deletedEntry === undefined) {
+          assertWriteLease(lease, 'memory/recover')
+          await unlink(pendingFile).catch(error => { if (error?.code !== 'ENOENT') throw error })
+          await syncDir(pendingDir)
+          return
+        }
+        const targetArchive = archivedPathInside(deletedEntry.archivePath, pendingBotId)
+        if (targetArchive !== undefined && await assertRealArchiveDir(targetArchive, { allowMissing: true })) {
+          const activePrefix = `${relativePath(root, dirOf(ownScope(pendingBotId)))}/`
+          const archivePrefix = `${relativePath(root, targetArchive)}/`
+          stepsToApply = record.steps.map((step) => {
+            if (typeof step.path !== 'string' || !step.path.startsWith(activePrefix)) return step
+            const remapped = `${archivePrefix}${step.path.slice(activePrefix.length)}`
+            inside(targetArchive, inside(root, remapped))
+            return { ...step, path: remapped }
+          })
+        }
       }
     }
     assertWriteLease(lease, 'memory/recover')
-    await applySteps(record.steps, lease)
+    await applySteps(stepsToApply, lease)
     await journalRow(record.row, lease)
     droppedCache.clear()
     assertWriteLease(lease, 'memory/recover')
@@ -2336,7 +2391,7 @@ export function install(rt) {
         if (!reconciled) return false
         await assertRealArchiveDir(targetArchive)
       }
-      if (await assertNotSymlink(dir, { allowMissing: true })) {
+      if (await assertRealBotDir(dir, { allowMissing: true })) {
         if (!isDeletedOnlyArchive(botId, targetArchive, { allowRestoring: true })) return false
         if (!await isEmptyDir(dir)) {
           throw Object.assign(new Error('Active memory folder already exists'), { code: 'bot/memory-conflict' })
@@ -2345,6 +2400,7 @@ export function install(rt) {
         await rm(dir, { recursive: true, force: true })
       }
       await mkdir(dirname(dir), { recursive: true })
+      await assertRealBotDir(dir, { allowMissing: true })
       assertWriteLease(lease, 'memory/restore')
       await rename(targetArchive, dir)
       mainCache.delete(dir)
@@ -2381,10 +2437,11 @@ export function install(rt) {
       // only while still holding the write lease and after confirming both in-memory and
       // on-disk state still treat the Bot as deleted with this exact archivePath.
       if (!await canRollbackDeletedBotRestore(botId, targetArchive)) return false
-      if (!await assertNotSymlink(dir, { allowMissing: true })) return false
-      if (await assertNotSymlink(targetArchive, { allowMissing: true })) return false
-      await assertNotSymlink(dirname(targetArchive), { allowMissing: true })
+      if (!await assertRealBotDir(dir, { allowMissing: true })) return false
+      if (await assertRealArchiveDir(targetArchive, { allowMissing: true })) return false
+      await assertRealArchiveRoot({ allowMissing: true })
       await mkdir(dirname(targetArchive), { recursive: true })
+      await assertRealArchiveRoot()
       assertWriteLease(lease, 'memory/restore-rollback')
       if (!await canRollbackDeletedBotRestore(botId, targetArchive)) return false
       await rename(dir, targetArchive)
@@ -2417,8 +2474,9 @@ export function install(rt) {
       const lease = captureWriteLease('memory/archive-rollback')
       if (!await canRollbackBotArchive(botId, targetArchive)) return false
       if (!await assertRealArchiveDir(targetArchive, { allowMissing: true })) return false
-      if (await assertNotSymlink(dir, { allowMissing: true })) return false
+      if (await assertRealBotDir(dir, { allowMissing: true })) return false
       await mkdir(dirname(dir), { recursive: true })
+      await assertRealBotDir(dir, { allowMissing: true })
       assertWriteLease(lease, 'memory/archive-rollback')
       if (!await canRollbackBotArchive(botId, targetArchive)) return false
       await rename(targetArchive, dir)
@@ -2445,23 +2503,13 @@ export function install(rt) {
       const lease = captureWriteLease('memory/purge')
       await recoverPending()
       assertWriteLease(lease, 'memory/purge')
-      // Remove any leftover active memory folder BEFORE deleting `targetArchive`,
-      // so a permission/lock failure on `activeDir` leaves `targetArchive` intact for rollback.
-      const activeExists = await assertRealBotDir(activeDir, { allowMissing: true })
-      if (activeExists) {
-        if (!isDeletedWithoutActiveBot(botId)) return false
-        assertWriteLease(lease, 'memory/purge')
-        await rm(activeDir, { recursive: true, force: true })
+      const purged = await purgeBotMemoryDirs(activeDir, targetArchive, botId, lease, () => {
         mainCache.delete(activeDir)
         recallCache.delete(activeDir)
         tailsRead.delete(join(activeDir, 'journal.jsonl'))
-      }
-      if (targetArchive !== undefined) {
-        const archiveExists = await assertRealArchiveDir(targetArchive, { allowMissing: true })
-        if (archiveExists) {
-          await removeArchiveStaged(targetArchive, botId, lease)
-        }
-      }
+      })
+      if (!purged) return false
+      await discardPendingForBot(botId, lease)
       return true
     }).catch((error) => {
       rt.warn('ds-bot: archived memory %s not purged: %s', targetArchive ?? activeDir, error)

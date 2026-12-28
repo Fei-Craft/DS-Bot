@@ -3126,7 +3126,7 @@ test('adopt and restoreBot sanitize corrupted sessionState, agentPresetDefaultPe
   const bot = host.rt.state.bots.corrupt
   assert.equal(res.sessionWarning, true, 'conflicting sessionId must trigger sessionWarning')
   assert.equal(bot.sessionId, undefined, 'conflicting sessionId owned by active Bot must be cleared')
-  assert.equal(bot.sessionMissing, 'chief-sid')
+  assert.equal(bot.sessionMissing, 'corrupt', 'sessionMissing must match rt.chatOf(bot.id) so recovery can clear it')
   assert.equal(bot.model, undefined)
   assert.equal(bot.appliedModel, undefined)
   assert.equal(bot.agentPresetDefaultPending, undefined)
@@ -4208,6 +4208,267 @@ test('deleteBot records knownWorkerParts and late retireWorkers sessionIds on de
     assert.ok(purgedViews.includes(sid), `finishPurgeCleanup must clean resolved views for ${sid}`)
   }
 })
+
+test('channel recycle-bin routes reject malformed entries/ids/deletedAt, roll back failed retention save, and enforce confirmedExpiredEntries', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      { id: 'old1', name: 'Old1', role: '', instructions: '', deletedAt: Date.now() - 10 * 86_400_000 },
+      { id: 'fresh1', name: 'Fresh1', role: '', instructions: '', deletedAt: Date.now() - 1 * 86_400_000 },
+    ],
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const callRoute = (name, body) => host.call(name, body)
+
+  // Non-array entries/ids must be rejected instead of emptying the entire bin.
+  const badEntries = await callRoute('empty-deleted-bots', { entries: 'not-an-array' })
+  assert.equal(badEntries.ok, false)
+  assert.match(String(badEntries.error?.message ?? badEntries.error), /entries must be an array/)
+  const badIds = await callRoute('empty-deleted-bots', { ids: 123 })
+  assert.equal(badIds.ok, false)
+  assert.match(String(badIds.error?.message ?? badIds.error), /ids must be an array/)
+  assert.equal(host.rt.state.deletedBots.length, 2, 'malformed empty-deleted-bots must not delete any entries')
+
+  // Non-finite deletedAt must be rejected instead of bypassing generation binding.
+  const badRestore = await callRoute('restore-bot', { id: 'old1', deletedAt: '12345' })
+  assert.equal(badRestore.ok, false)
+  assert.match(String(badRestore.error?.message ?? badRestore.error), /Invalid deletedAt/)
+  const badPurge = await callRoute('purge-deleted-bot', { id: 'old1', deletedAt: null })
+  assert.equal(badPurge.ok, false)
+  assert.match(String(badPurge.error?.message ?? badPurge.error), /Invalid deletedAt/)
+  assert.equal(host.rt.state.deletedBots.length, 2)
+
+  // Shortening retention with unconfirmed expired Bots must return requiresConfirmation without mutating prefs or purging.
+  const preview = await callRoute('set-prefs', { deletedBotRetentionDays: 7, confirmedExpiredEntries: [] })
+  assert.equal(preview.ok, true)
+  assert.equal(preview.value?.recycleBinCleanup?.requiresConfirmation, true)
+  assert.deepEqual(preview.value?.recycleBinCleanup?.expiringEntries?.map(e => e.id), ['old1'])
+  assert.equal(host.rt.state.prefs.deletedBotRetentionDays, undefined, 'prefs must not change before confirmation')
+  assert.equal(host.rt.state.deletedBots.length, 2, 'unconfirmed expired Bot must not be purged')
+
+  // Failed rt.save() must roll back state.prefs.deletedBotRetentionDays in memory.
+  const origSave = host.rt.save
+  host.rt.save = async () => { throw new Error('disk full') }
+  const failedSave = await callRoute('set-prefs', {
+    deletedBotRetentionDays: 7,
+    confirmedExpiredEntries: preview.value.recycleBinCleanup.expiringEntries,
+  })
+  assert.equal(failedSave.ok, false)
+  assert.match(String(failedSave.error?.message ?? failedSave.error), /disk full/)
+  assert.equal(host.rt.state.prefs.deletedBotRetentionDays, undefined, 'failed save must roll back retention days in memory')
+  host.rt.save = origSave
+
+  // Confirmed shortening saves prefs and purges only the confirmed expired entry.
+  const applied = await callRoute('set-prefs', {
+    deletedBotRetentionDays: 7,
+    confirmedExpiredEntries: preview.value.recycleBinCleanup.expiringEntries,
+  })
+  assert.equal(applied.ok, true)
+  assert.equal(applied.value?.recycleBinCleanup?.purged, 1)
+  assert.equal(host.rt.state.prefs.deletedBotRetentionDays, 7)
+  assert.deepEqual(host.rt.state.deletedBots.map(e => e.id), ['fresh1'])
+})
+
+test('recoverPending replays accepted WAL writes into archived Bot memory and offline purge clears pending.json', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-wal-archive-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const statePath = join(dir, 'state.json')
+  const archiveDir = join(dir, 'memory', 'archive', 'helper-2026-01-01T00-00-00-000Z')
+  mkdirSync(archiveDir, { recursive: true })
+  writeFileSync(join(archiveDir, 'MEMORY.md'), '# Existing\n')
+  writeFileSync(statePath, JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      { id: 'helper', name: 'Helper', role: '', instructions: 'Help', deletedAt: Date.now(), archivePath: archiveDir },
+    ],
+  }, null, 2))
+  // Seed an interrupted WAL for `bot:helper` (e.g. crash before delete while memory was off).
+  writeFileSync(join(dir, 'memory', 'pending.json'), JSON.stringify({
+    id: 'wal-1',
+    time: Date.now(),
+    op: 'add',
+    scope: 'bot:helper',
+    steps: [
+      { action: 'write', path: 'bots/helper/MEMORY.md', text: '# Existing\n- Important accepted memory\n' },
+    ],
+    row: { id: 'wal-1', time: Date.now(), op: 'add', scope: 'bot:helper', actor: 'helper', actorName: 'Helper', file: 'MEMORY.md', after: '- Important accepted memory' },
+  }))
+
+  const host = startHost(undefined, { home: dir, memory: true })
+  await host.rt.load()
+  // Trigger restoreBot so recoverPending runs before moving archive back to active folder.
+  await host.rt.restoreBot('helper')
+  const restoredMem = readFileSync(join(dir, 'memory', 'bots', 'helper', 'MEMORY.md'), 'utf8')
+  assert.ok(restoredMem.includes('Important accepted memory'), 'accepted pending.json write must be replayed into archived Bot memory')
+  assert.equal(existsSync(join(dir, 'memory', 'pending.json')), false)
+
+  // Verify offline purgeBotMemory clears matching pending.json.
+  await host.rt.deleteBot('helper')
+  await host.ctx.dispose()
+  writeFileSync(join(dir, 'memory', 'pending.json'), JSON.stringify({
+    id: 'wal-2',
+    time: Date.now(),
+    op: 'add',
+    scope: 'bot:helper',
+    steps: [
+      { action: 'write', path: 'bots/helper/MEMORY.md', text: '# Stale\n' },
+    ],
+    row: { id: 'wal-2', time: Date.now(), op: 'add', scope: 'bot:helper', actor: 'helper', actorName: 'Helper', file: 'MEMORY.md', after: '# Stale' },
+  }))
+  const offlineHost = startHost(undefined, { home: dir, memory: false })
+  t.after(() => offlineHost.stop())
+  await offlineHost.rt.load()
+  await offlineHost.rt.purgeDeletedBot('helper')
+  assert.equal(existsSync(join(dir, 'memory', 'pending.json')), false, 'offline purge must clear pending.json for purged Bot')
+})
+
+test('restoreBotMemory rejects symlinked memory/bots parent even when target dir is missing and privacy protects .purging-* staging dirs', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      vault: { id: 'vault', name: 'Vault', role: '', instructions: 'Secret', private: true, capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const activeDir = join(host.home, 'memory', 'bots', 'vault')
+  mkdirSync(activeDir, { recursive: true })
+  writeFileSync(join(activeDir, 'MEMORY.md'), '# Secret\n')
+  await host.rt.deleteBot('vault')
+  const archivePath = host.rt.state.deletedBots.find(e => e.id === 'vault')?.archivePath
+  assert.ok(archivePath)
+
+  // Replace memory/bots with a symlink to an outside directory while memory/bots/vault is absent.
+  const outside = mkdtempSync(join(tmpdir(), 'ds-bot-outside-bots-'))
+  t.after(() => rmSync(outside, { recursive: true, force: true }))
+  rmSync(join(host.home, 'memory', 'bots'), { recursive: true, force: true })
+  symlinkSync(outside, join(host.home, 'memory', 'bots'))
+
+  const ok = await host.rt.restoreBotMemory('vault', archivePath)
+  assert.equal(ok, false, 'restoreBotMemory must reject symlinked memory/bots parent even when target dir does not exist')
+  assert.equal(existsSync(join(outside, 'vault')), false)
+
+  // Restore real memory/bots dir and verify privacy protects leftover .purging-* staging dir.
+  rmSync(join(host.home, 'memory', 'bots'), { recursive: true, force: true })
+  mkdirSync(join(host.home, 'memory', 'bots'), { recursive: true })
+  const purgingDir = join(host.home, 'memory', 'archive', '.purging-vault-leftover')
+  mkdirSync(purgingDir, { recursive: true })
+  writeFileSync(join(purgingDir, 'MEMORY.md'), '# Leftover secret\n')
+  // Simulate privateArchives having archivePath cleared after purge.
+  await host.rt.purgeDeletedBot('vault')
+  const directOwner = await host.rt.privateOwnerOf(join(purgingDir, 'MEMORY.md'), { self: 'chief' })
+  assert.ok(directOwner, 'direct read of .purging-* staging dir must stay blocked by privacy')
+  const searchOwner = await host.rt.privateOwnerOf(join(host.home, 'memory', 'archive'), { self: 'chief', search: true })
+  assert.ok(searchOwner, 'searching memory/archive while .purging-* exists must stay blocked by privacy')
+})
+
+test('recoverMissingSession always confirms readiness via resolveAgent and preserves archived lostId in segments on fresh mode', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      vault: { id: 'vault', name: 'Vault', role: '', instructions: 'Secret', private: true, sessionId: 'vault-seg-1', sessionMissing: 'vault-seg-1', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  // Even if rt.liveAgent returns a provisional handle, resolveAgent must still be called.
+  let resolveCalled = 0
+  host.rt.liveAgent = (sid) => (sid === 'vault-seg-1' ? { session: { id: sid } } : undefined)
+  host.rt.resolveAgent = async (sid) => {
+    resolveCalled += 1
+    return { session: { id: sid } }
+  }
+  await host.rt.recoverMissingSession('vault', { mode: 'retry' })
+  assert.equal(resolveCalled, 1, 'recoverMissingSession must call resolveAgent even when liveAgent is present')
+
+  // In fresh mode against an archived session (lostId !== bot.id), lostId must be preserved in bot.segments.
+  host.rt.state.bots.vault.sessionMissing = 'vault-seg-1'
+  host.archivedIds.add('vault-seg-1')
+  host.rt.createSession = async () => 'vault-fresh-2'
+  const freshRes = await host.rt.recoverMissingSession('vault', { mode: 'fresh' })
+  assert.notEqual(freshRes.sessionId, 'vault-seg-1')
+  assert.ok(
+    (host.rt.state.bots.vault.segments ?? []).some(seg => seg.sessionId === 'vault-seg-1'),
+    'fresh mode must preserve archived lostId in bot.segments so private ownership is retained',
+  )
+})
+
+test('restoreBot re-checks section/capabilities before commit, resolves targetId session conflict, and purgeExpiredDeletedBots respects mid-sweep retention extension', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    sections: [{ id: 'sec-1', name: 'Work' }],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', sessionId: 'conflict-bot', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'conflict-bot',
+        name: 'Conflict',
+        role: '',
+        instructions: '',
+        sectionId: 'sec-1',
+        pinOrder: 2,
+        capabilities: ['missing-cap', null, 42, ''],
+        deletedAt: Date.now() - 1000,
+      },
+      { id: 'exp-a', name: 'ExpA', role: '', instructions: '', deletedAt: Date.now() - 10 * 86_400_000 },
+      { id: 'exp-b', name: 'ExpB', role: '', instructions: '', deletedAt: Date.now() - 10 * 86_400_000 },
+    ],
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  // Delete section mid-restore during checkPrivacyChange await.
+  const origCheck = host.rt.checkPrivacyChange
+  host.rt.checkPrivacyChange = async (bot, spec) => {
+    host.rt.state.sections = []
+    return origCheck?.(bot, spec)
+  }
+  const restored = await host.rt.restoreBot('conflict-bot')
+  host.rt.checkPrivacyChange = origCheck
+  const bot = host.rt.state.bots['conflict-bot']
+  assert.equal(bot.sectionId, undefined, 'section deleted during restore awaits must be stripped before commit')
+  assert.equal(bot.pinOrder, undefined)
+  assert.deepEqual(restored.droppedCapabilities, ['missing-cap'], 'non-string entries must not appear in droppedCapabilities')
+  assert.ok(bot.sessionId && bot.sessionId !== 'conflict-bot', 'conflicting targetId must get a unique non-conflicting sessionId')
+  assert.equal(bot.sessionMissing, bot.sessionId, 'sessionMissing must match the assigned sessionId')
+
+  // emptyDeletedBots must reject invalid entry elements.
+  await assert.rejects(() => host.rt.emptyDeletedBots({ entries: [{ id: 'exp-a', deletedAt: 'bad' }] }), /Invalid recycle bin entry/)
+  await assert.rejects(() => host.rt.emptyDeletedBots({ ids: [''] }), /Invalid recycle bin id/)
+
+  // purgeExpiredDeletedBots must stop purging remaining entries when retention is extended mid-sweep.
+  host.rt.state.prefs.deletedBotRetentionDays = 7
+  const origPurgeMem = host.rt.purgeBotMemory
+  let purgedCalls = 0
+  host.rt.purgeBotMemory = async (...args) => {
+    purgedCalls += 1
+    if (purgedCalls === 1) host.rt.state.prefs.deletedBotRetentionDays = 30
+    return origPurgeMem?.(...args) ?? true
+  }
+  const sweep = await host.rt.purgeExpiredDeletedBots(Date.now())
+  host.rt.purgeBotMemory = origPurgeMem
+  assert.equal(sweep.purged, 1, 'extending retention mid-sweep must prevent purging remaining non-expired Bots')
+  assert.equal(host.rt.state.deletedBots.length, 1)
+})
+
 
 
 

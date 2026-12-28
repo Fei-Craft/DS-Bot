@@ -2,7 +2,7 @@
 // what it sends out waits for the user. DSH does not fence reads, so this closes the
 // tools DS Bot owns and checks the paths that the file tools and the shell are given;
 // a shell can still reach any file the account can (see docs/plans).
-import { accessSync, constants as fsConstants, lstatSync, opendirSync, readFileSync, readlinkSync, statSync } from 'node:fs'
+import { accessSync, constants as fsConstants, lstatSync, opendirSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { GROUP_SECRET_REF_PREFIXES, SECRET_FILE_ENV_PREFIX, VAULT_SHELL_TOOL } from './constants.js'
@@ -5771,9 +5771,23 @@ export function install(rt) {
       }
       const ownBot = rt.botOf(self)
       const ownIds = ownBot === undefined ? [] : sessionsOf(ownBot).map(fold)
+      const archiveSpellings = await spellings(memoryArchive, memo)
+      const isPurgingArchiveKey = (key) => archiveSpellings.some((archiveRoot) => {
+        if (!within(key, archiveRoot) || key === archiveRoot) return false
+        const rel = normalizeSlashes(key.slice(archiveRoot.length)).replace(/^\/+/, '')
+        return rel.startsWith('.purging-')
+      })
+      if (keys.some(isPurgingArchiveKey)) return other
+      let hasPurgingArchive = false
+      if (search || globDir) {
+        try {
+          hasPurgingArchive = readdirSync(memoryArchive).some(name => name.startsWith('.purging-'))
+        } catch { /* ignore */ }
+      }
       // A walk of the archive stays closed while a private Bot's memory is on its way
-      // there: until the path is known, the walk cannot be told which folder to skip.
-      const moving = (search || globDir) && bots.some(bot => bot.archiving === true)
+      // there or while a `.purging-*` staging directory remains on disk: until the path
+      // is removed, the walk cannot be told which folder to skip.
+      const moving = (search || globDir) && (bots.some(bot => bot.archiving === true) || hasPurgingArchive)
       const folders = await openFoldersOf(self, ownBot, moving, memo)
       const roots = await spelledDataRoots(memo)
       for (const key of keys) {

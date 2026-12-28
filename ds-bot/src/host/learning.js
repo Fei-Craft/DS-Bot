@@ -835,7 +835,10 @@ export function install(rt) {
     }
     return pruned
   }
-  const botStillActive = (botId) => rt.botOf(botId) !== undefined
+  const botGenerations = new Map()
+  const botGenerationOf = botId => botGenerations.get(botId) ?? 0
+  const bumpBotGeneration = botId => botGenerations.set(botId, botGenerationOf(botId) + 1)
+  const botStillActive = (botId, gen) => rt.botOf(botId) !== undefined && (gen === undefined || botGenerationOf(botId) === gen)
 
   const canUpdateSkill = (botId, name) => canBotEditCapability({
     isMain: id => rt.isMain?.(id) === true,
@@ -1521,6 +1524,7 @@ export function install(rt) {
               group.botId = contributor.botId
               bot = rt.botOf(group.botId)
             }
+            const botGen = botGenerationOf(bot.id)
             if (Object.values(store.proposals).some(entry => entry.kind === 'agents' && entry.folder === folder)) {
               blockedByApproval = true
               continue
@@ -1591,7 +1595,7 @@ export function install(rt) {
               if (!active()) break
               if (proposal === VAULT_SKIPPED) break
               succeeded += 1
-              if (proposal !== undefined && botStillActive(bot.id)) {
+              if (proposal !== undefined && botStillActive(bot.id, botGen)) {
                 store.proposals[proposal.id] = proposal
                 rt.inboxChanged?.()
                 made += 1
@@ -1624,6 +1628,7 @@ export function install(rt) {
           delete store.pending[botId]
           continue
         }
+        const botGen = botGenerationOf(bot.id)
         // If Phase 2 already emitted an AGENTS.md proposal on this Bot, avoid double-proposing
         // a skill from the same turn; advance the cursor cleanly.
         if (waitingFor(botId).length > 0) {
@@ -1722,7 +1727,7 @@ export function install(rt) {
           })
           if (stopped) return made
           if (!active()) break
-          if (!botStillActive(bot.id)) continue
+          if (!botStillActive(bot.id, botGen)) continue
           succeeded += 1
           if (proposal !== undefined) {
             store.proposals[proposal.id] = proposal
@@ -1743,6 +1748,7 @@ export function install(rt) {
         const checkedFolders = new Set()
         for (const bot of Object.values(state.bots)) {
           if (!active()) break
+          const botGen = botGenerationOf(bot.id)
           const rawDir = hygieneWorkDirOf(bot)
           if (rawDir === undefined) continue
           if (waitingFor(bot.id).length > 0) continue
@@ -1816,7 +1822,7 @@ export function install(rt) {
             if (proposal === VAULT_SKIPPED) break
             succeeded += 1
             markHygieneChecked(store, rawDir, folder, now)
-            if (proposal !== undefined && botStillActive(bot.id)) {
+            if (proposal !== undefined && botStillActive(bot.id, botGen)) {
               store.proposals[proposal.id] = proposal
               rt.inboxChanged?.()
               made += 1
@@ -2123,6 +2129,7 @@ export function install(rt) {
   }
 
   async function dropBot(botId, deletedBot) {
+    bumpBotGeneration(botId)
     const bot = rt.botOf(botId) ?? deletedBot ?? (rt.state?.deletedBots ?? []).find(entry => entry?.id === botId)
     const sessions = new Set([
       botId,

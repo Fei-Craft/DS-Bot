@@ -10943,36 +10943,33 @@ export function install(rt) {
       }
       let resolveFailed = false
       let resolveError
-      // Fast path when the session is already live in memory: verify workspace archive state
-      // first so a live handle whose session is still archived in `workspaceRegistry` is
-      // explicitly unarchived (or replaced when `mode === 'fresh'`) instead of silently
-      // clearing `sessionMissing` while remaining archived.
-      if (rt.liveAgent?.(lostId) !== undefined) {
-        if (!isArchivedInWorkspace(lostId)) {
-          return await finishRestoredExisting()
-        }
-        if (mode === 'fresh' || typeof ctx.workspaceRegistry?.unarchiveSession !== 'function') {
-          resolveFailed = true
-          resolveError = Object.assign(new Error(`session "${lostId}" is no longer resumable`), { code: 'session/not-found', archived: true })
-        } else {
-          try {
-            await ctx.workspaceRegistry.unarchiveSession(lostId)
-            unarchiveSucceeded = true
-          } catch (unarchiveError) {
-            if (!isMissingSessionError(unarchiveError)) throw unarchiveError
-            resolveFailed = true
-            resolveError = unarchiveError
-          }
-          if (!resolveFailed && rt.liveAgent?.(lostId) !== undefined && !isArchivedInWorkspace(lostId)) {
-            return await finishRestoredExisting()
-          }
-        }
+      // In `fresh` mode, refuse to resume a session that is still archived in DSH so we
+      // always replace it with a clean session (while preserving archived segment ownership).
+      if (mode === 'fresh' && isArchivedInWorkspace(lostId)) {
+        resolveFailed = true
+        resolveError = Object.assign(new Error(`session "${lostId}" is no longer resumable`), { code: 'session/not-found', archived: true })
       }
+      const canUnarchive = mode !== 'fresh' && (mode === 'retry' || bot.sessionMissing === lostId)
       if (!resolveFailed) {
         try {
           await rt.resolveAgent(lostId)
+          if (isArchivedInWorkspace(lostId)) {
+            if (!canUnarchive || typeof ctx.workspaceRegistry?.unarchiveSession !== 'function') {
+              resolveFailed = true
+              resolveError = Object.assign(new Error(`session "${lostId}" is no longer resumable`), { code: 'session/not-found', archived: true })
+            } else {
+              try {
+                await ctx.workspaceRegistry.unarchiveSession(lostId)
+                unarchiveSucceeded = true
+              } catch (unarchiveError) {
+                if (!isMissingSessionError(unarchiveError)) throw unarchiveError
+                resolveFailed = true
+                resolveError = unarchiveError
+              }
+            }
+          }
         } catch (error) {
-          if (mode !== 'fresh' && !unarchiveSucceeded && error?.archived === true && typeof ctx.workspaceRegistry?.unarchiveSession === 'function') {
+          if (canUnarchive && !unarchiveSucceeded && (error?.archived === true || isArchivedInWorkspace(lostId)) && typeof ctx.workspaceRegistry?.unarchiveSession === 'function') {
             try {
               await ctx.workspaceRegistry.unarchiveSession(lostId)
               unarchiveSucceeded = true
@@ -11020,6 +11017,12 @@ export function install(rt) {
         await ctx.workspaceRegistry.archiveSession(freshId, { stopActivity: true })
           .catch(error => rt.warn('ds-bot: unused fresh part of %s not archived: %s', bot.name, error))
         return { sessionId: rt.chatOf(bot.id), recovered: false }
+      }
+      if (mode === 'fresh' && resolveError?.archived === true && lostId !== bot.id) {
+        bot.segments ??= []
+        if (!bot.segments.some(segment => segment?.sessionId === lostId)) {
+          bot.segments.push({ sessionId: lostId, endedAt: Date.now(), cleanPart: true })
+        }
       }
       bot.sessionId = freshId
       delete bot.cacheAffinitySessionId

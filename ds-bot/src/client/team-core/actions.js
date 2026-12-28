@@ -67,7 +67,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   }
   const sectionSaves = new Map()
   let offUndoWatch
-  const watchUndoGeneration = (token, targetId, targetDeletedAt) => {
+  const watchUndoGeneration = (token, targetId, targetDeletedAt, minRevision) => {
     offUndoWatch?.()
     offUndoWatch = undefined
     if (targetDeletedAt === undefined || typeof roster?.subscribe !== 'function') return
@@ -78,7 +78,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         offUndoWatch = undefined
         return
       }
-      const deletedList = roster.getSnapshot?.()?.deletedBots
+      const snap = roster.getSnapshot?.()
+      if (minRevision !== undefined && !(Number.isFinite(snap?.revision) && snap.revision >= minRevision)) return
+      const deletedList = snap?.deletedBots
       if (Array.isArray(deletedList) && !deletedList.some(item => item.id === targetId && item.deletedAt === targetDeletedAt)) {
         offUndoWatch?.()
         offUndoWatch = undefined
@@ -489,6 +491,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         throw error
       }
       const hasWarnings = Array.isArray(result?.warnings) && result.warnings.length > 0
+      const deleteRevision = Number.isFinite(result?.revision) ? result.revision : undefined
       const deletedEntry = (result?.deletedBots ?? roster.getSnapshot().deletedBots ?? []).find(item => item.id === id)
       const deletedAt = Number.isFinite(deletedEntry?.deletedAt) ? deletedEntry.deletedAt : undefined
       const undoToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -505,8 +508,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
               offUndoWatch?.()
               offUndoWatch = undefined
               if (deletedAt !== undefined) {
-                const currentDeleted = roster.getSnapshot().deletedBots
-                if (Array.isArray(currentDeleted) && !currentDeleted.some(item => item.id === id && item.deletedAt === deletedAt)) {
+                const snap = roster.getSnapshot()
+                const snapshotFresh = deleteRevision === undefined || (Number.isFinite(snap?.revision) && snap.revision >= deleteRevision)
+                const currentDeleted = snap?.deletedBots
+                if (snapshotFresh && Array.isArray(currentDeleted) && !currentDeleted.some(item => item.id === id && item.deletedAt === deletedAt)) {
                   ui.set(cur => (cur.toast?.token === undoToken ? { ...cur, toast: null } : cur))
                   return
                 }
@@ -541,7 +546,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           token: undoToken,
         },
       }))
-      watchUndoGeneration(undoToken, id, deletedAt)
+      watchUndoGeneration(undoToken, id, deletedAt, deleteRevision)
       return result
     },
     restoreBot: (id, deletedAt) => after(call('restore-bot', Number.isFinite(deletedAt) ? { id, deletedAt } : { id })),

@@ -393,8 +393,12 @@ export function install(rt) {
     await drain(ids)
   }
 
-  async function purgeBotDisk(botId) {
-    if (sideDir !== undefined && writes()) await rm(botFile(botId), { force: true }).catch(error => rt.warn('ds-bot: side chats of %s not removed: %s', botId, error))
+  function purgeBotDisk(botId) {
+    writing = writing.then(async () => {
+      if (sideDir === undefined || !writes() || !dropped.has(botId) || rt.botOf(botId) !== undefined) return
+      await rm(botFile(botId), { force: true }).catch(error => rt.warn('ds-bot: side chats of %s not removed: %s', botId, error))
+    })
+    return writing
   }
 
   // Channel can be installed without the roster (the thinking route test).

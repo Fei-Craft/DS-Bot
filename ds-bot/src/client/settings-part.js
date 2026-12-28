@@ -458,24 +458,47 @@ function RecentlyDeletedSection({ roster, actions, run }) {
     return daysList.map(days => ({ value: String(days), label: t('Keep {days} days', { days }) }))
   }, [retentionDays])
   const now = Date.now()
-  const countExpiring = (days, at) => {
+  const expiringEntriesFor = (days, at) => {
     const cutoff = at - days * RECYCLE_BIN_DAY_MS
-    return deleted.filter(entry => !Number.isFinite(entry.deletedAt) || entry.deletedAt <= cutoff).length
+    return deleted
+      .filter(entry => !Number.isFinite(entry.deletedAt) || entry.deletedAt <= cutoff)
+      .map(entry => ({ id: entry.id, ...(Number.isFinite(entry.deletedAt) ? { deletedAt: entry.deletedAt } : {}) }))
   }
-  const livePendingCount = pendingRetention === null ? 0 : countExpiring(pendingRetention.days, now)
+  const livePendingEntries = useMemo(() => {
+    if (pendingRetention === null) return []
+    const localEntries = expiringEntriesFor(pendingRetention.days, now)
+    const hostEntries = Array.isArray(pendingRetention.entries) ? pendingRetention.entries : []
+    const seen = new Set()
+    const merged = []
+    for (const item of [...hostEntries, ...localEntries]) {
+      const key = `${item.id}\0${item.deletedAt ?? ''}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      merged.push(item)
+    }
+    return merged
+  }, [pendingRetention, deleted, now])
+  const livePendingCount = livePendingEntries.length
   useEffect(() => {
     if (pendingRetention === null) return
     if (pendingRetention.days === retentionDays || livePendingCount === 0) {
       setPendingRetention(null)
     }
   }, [pendingRetention, retentionDays, livePendingCount])
-  const applyRetention = (nextDays) => {
+  const applyRetention = (nextDays, confirmedEntries) => {
     if (readOnly || busy !== null) return
     setConfirmAction(null)
     setPendingRetention(null)
     setBusy('retention')
-    void Promise.resolve(run(actions.setPrefs({ deletedBotRetentionDays: nextDays }).then((res) => {
+    const payload = nextDays < retentionDays
+      ? { deletedBotRetentionDays: nextDays, confirmedExpiredEntries: confirmedEntries ?? [] }
+      : { deletedBotRetentionDays: nextDays }
+    void Promise.resolve(run(actions.setPrefs(payload).then((res) => {
       const cleanup = res?.recycleBinCleanup
+      if (cleanup?.requiresConfirmation === true && Array.isArray(cleanup.expiringEntries) && cleanup.expiringEntries.length > 0) {
+        setPendingRetention({ days: nextDays, entries: cleanup.expiringEntries })
+        return
+      }
       if (cleanup?.failed === true) {
         actions.notice?.(t('Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.'), { tone: 'info' })
       } else if (cleanup?.skipped > 0) {
@@ -529,12 +552,14 @@ function RecentlyDeletedSection({ roster, actions, run }) {
         const nextDays = Number(value)
         if (readOnly || busy !== null || !Number.isInteger(nextDays) || nextDays === retentionDays) return
         if (nextDays < retentionDays) {
-          const expiringCount = countExpiring(nextDays, Date.now())
-          if (expiringCount > 0) {
+          const expiring = expiringEntriesFor(nextDays, Date.now())
+          if (expiring.length > 0) {
             setConfirmAction(null)
-            setPendingRetention({ days: nextDays, count: expiringCount })
+            setPendingRetention({ days: nextDays, entries: expiring })
             return
           }
+          applyRetention(nextDays, [])
+          return
         }
         applyRetention(nextDays)
       },
@@ -601,12 +626,14 @@ function RecentlyDeletedSection({ roster, actions, run }) {
           className: 'bt-soft bt-soft-sm bt-danger-btn',
           disabled: readOnly || busy !== null,
           onClick: () => {
-            const currentCount = countExpiring(pendingRetention.days, Date.now())
-            if (currentCount > livePendingCount) {
-              setPendingRetention({ days: pendingRetention.days, count: currentCount })
+            const currentEntries = expiringEntriesFor(pendingRetention.days, Date.now())
+            const seen = new Set(livePendingEntries.map(item => `${item.id}\0${item.deletedAt ?? ''}`))
+            const newlyExpired = currentEntries.filter(item => !seen.has(`${item.id}\0${item.deletedAt ?? ''}`))
+            if (newlyExpired.length > 0) {
+              setPendingRetention({ days: pendingRetention.days, entries: [...livePendingEntries, ...newlyExpired] })
               return
             }
-            applyRetention(pendingRetention.days)
+            applyRetention(pendingRetention.days, livePendingEntries)
           },
         }, t('Confirm')))) : null,
     deleted.length === 0
