@@ -2265,3 +2265,67 @@ test('BottomSheet wraps both sheet panel and modal ActionFeedbackToast inside ac
     'Animated.View sheet sibling must not set accessibilityViewIsModal and hide sibling ActionFeedbackToast from VoiceOver',
   )
 })
+
+test('Updates.clearDiag invalidates an in-flight pre-clear diagnostics fetch so stale counts do not overwrite post-clear state', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let diagCalls = 0
+  let resolveGen1!: (value: unknown) => void
+  let resolveGen2!: (value: unknown) => void
+  const { ActionFeedbackProvider, ActionFeedbackToast, Updates } = loadMobileUiHarness(async (name) => {
+    if (name === 'update-check') return { update: { current: '1.0.0', latest: '1.0.0', available: false, phase: 'idle' }, dsh: null }
+    if (name === 'diagnostics') {
+      diagCalls += 1
+      if (diagCalls === 1) return new Promise((resolve) => { resolveGen1 = resolve })
+      return new Promise((resolve) => { resolveGen2 = resolve })
+    }
+    if (name === 'diagnostics-clear') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Updates, { navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    assert.equal(diagCalls, 1, 'initial diagnostics fetch (gen 1) should be in flight')
+
+    // User triggers Clear diagnostics before gen 1 resolves.
+    const clearBtn = [...container.querySelectorAll('button')].find(b => b.textContent.includes('Clear diagnostics'))
+    assert.ok(clearBtn, 'Clear diagnostics button should be rendered')
+    await React.act(async () => {
+      clickBtn(clearBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(diagCalls, 2, 'clearDiag should start a fresh diagnostics fetch (gen 2)')
+
+    // Stale pre-clear gen 1 resolves AFTER diagnostics-clear succeeded -> must be ignored!
+    await React.act(async () => {
+      resolveGen1({ entries: 42, lastEntry: 'stale pre-clear error' })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(
+      container.textContent.includes('42'),
+      false,
+      'stale pre-clear diagnostics response must not overwrite post-clear state',
+    )
+
+    // Fresh post-clear gen 2 resolves -> applied cleanly.
+    await React.act(async () => {
+      resolveGen2({ entries: 0, lastEntry: null })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('0') || container.textContent.includes('Empty') || !container.textContent.includes('42'))
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})

@@ -14,7 +14,7 @@ const { outputFiles } = await build({
       "export { ImageLightbox, ImageContextMenu } from './app/ui/src/image-lightbox.js'",
       "export { downloadPreviewFile } from './app/ui/src/file-preview.js'",
       "export { ErrorToast } from './ds-bot/src/client/error-toast.js'",
-      "export { clientErrors, clearClientErrors } from './ds-bot/src/client/diagnostics.js'",
+      "export { clientErrors, clearClientErrors, noteClientError } from './ds-bot/src/client/diagnostics.js'",
     ].join('\n'),
     resolveDir: repoDir,
     loader: 'js',
@@ -37,7 +37,7 @@ fn((id) => {
   throw new Error(`unexpected require: ${id}`)
 }, mod, mod.exports)
 
-const { ImageLightbox, ImageContextMenu, downloadPreviewFile, ErrorToast, clientErrors, clearClientErrors } = mod.exports
+const { ImageLightbox, ImageContextMenu, downloadPreviewFile, ErrorToast, clientErrors, clearClientErrors, noteClientError } = mod.exports
 
 const clickEl = (el) => {
   el.dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }))
@@ -47,7 +47,8 @@ function ToastHarness({ children }) {
   const [toast, setToast] = React.useState(null)
   const tokenRef = React.useRef(0)
   const actions = React.useMemo(() => ({
-    reportError(err, _where, opts) {
+    reportError(err, where, opts) {
+      noteClientError(where ?? 'action', err)
       tokenRef.current = Math.max(Date.now(), tokenRef.current + 1)
       setToast({
         text: err?.message ?? String(err),
@@ -364,6 +365,7 @@ test('ImageLightbox handleSave preserves bridge.saveImage res.error in diagnosti
     assert.ok(alert, 'ErrorToast should render role="alert"')
     assert.match(alert.textContent, /Could not save this file/)
     const errors = clientErrors()
+    assert.equal(errors.length, 1, `expected exactly one diagnostics entry (no duplicate fallback), got: ${JSON.stringify(errors)}`)
     assert.ok(
       errors.some(entry => entry.text.includes('image-save: EACCES: permission denied')),
       `expected diagnostics to preserve raw bridge.saveImage error, got: ${JSON.stringify(errors)}`,
@@ -421,6 +423,7 @@ test('file-preview downloadPreviewFile handles Electron saveImage { ok: false },
     assert.ok(alert, 'file-preview saveImage { ok: false } must surface ErrorToast')
     assert.match(alert.textContent, /Could not save this file/)
     assert.equal(anchorClicks, 0, 'file-preview must not fall through to <a download> on { ok: false }')
+    assert.equal(clientErrors().length, 1, 'file-preview saveImage { ok: false, error } must log only one diagnostics entry')
     assert.ok(
       clientErrors().some(entry => entry.text.includes('image-save: ENOSPC: no space left on device')),
       'file-preview must preserve bridge.saveImage res.error in diagnostics',
@@ -434,6 +437,7 @@ test('file-preview downloadPreviewFile handles Electron saveImage { ok: false },
     })
     assert.ok(container.querySelector('[role="alert"]'), 'file-preview saveImage rejection must surface ErrorToast')
     assert.equal(anchorClicks, 0, 'file-preview must not fall through to <a download> on rejection')
+    assert.equal(clientErrors().length, 1, 'file-preview saveImage rejection must log only one diagnostics entry')
     assert.ok(
       clientErrors().some(entry => entry.text.includes('image-save: EROFS: read-only file system')),
       'file-preview must preserve bridge.saveImage rejection error in diagnostics',
@@ -443,6 +447,57 @@ test('file-preview downloadPreviewFile handles Electron saveImage { ok: false },
     container.remove()
     document.createElement = prevCreateElement
     window.dsBotApp = prevBridge
+    clearClientErrors()
+  }
+})
+
+test('ImageLightbox with open=true and empty src does not increment openLightboxCount or hide Details CTA', async () => {
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  clearClientErrors()
+
+  const prevBridge = window.dsBotApp
+  const prevFetch = globalThis.fetch
+  window.dsBotApp = null
+  globalThis.fetch = async () => ({ ok: false })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ToastHarness, null,
+        React.createElement(ImageLightbox, {
+          open: true,
+          src: '',
+          alt: 'empty.png',
+          onClose: () => {},
+        }),
+        React.createElement(ImageContextMenu, {
+          menu: { x: 20, y: 20 },
+          src: 'https://example.invalid/missing.png',
+          filename: 'missing.png',
+          onClose: () => {},
+        }),
+      ))
+    })
+
+    assert.equal(document.body.querySelector('.dsb-lightbox'), null, 'empty-src ImageLightbox should not render')
+    const copyItem = document.body.querySelector('[data-img-action="copy"]')
+    assert.ok(copyItem)
+    await React.act(async () => {
+      clickEl(copyItem)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    const alert = container.querySelector('[role="alert"]')
+    assert.ok(alert, 'ErrorToast should render role="alert"')
+    assert.ok(alert.querySelector('.bt-toast-link'), 'Details CTA must stay visible when ImageLightbox has empty src and renders nothing')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+    window.dsBotApp = prevBridge
+    globalThis.fetch = prevFetch
     clearClientErrors()
   }
 })

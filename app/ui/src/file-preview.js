@@ -1619,12 +1619,12 @@ export async function downloadPreviewFile(file) {
         if (res?.canceled === true) return
         if (res && res.ok === false) {
           if (res.error) noteClientError('image-save', res.error)
-          reportDesktopActionError(null, { where: 'image-save', fallback: t('Could not save this file') })
+          reportDesktopActionError(null, { where: 'image-save', fallback: t('Could not save this file'), note: !res.error })
         }
         return
       } catch (err) {
         noteClientError('image-save', err)
-        reportDesktopActionError(null, { where: 'image-save', fallback: t('Could not save this file') })
+        reportDesktopActionError(null, { where: 'image-save', fallback: t('Could not save this file'), note: false })
         return
       }
     }

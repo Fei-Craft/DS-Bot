@@ -36605,16 +36605,18 @@ function normalizeDesktopError(failure, fallback = "") {
   const out = raw && raw !== "[object Object]" ? hostText(raw) : "";
   return typeof out === "string" && out.trim() || typeof fallback === "string" && fallback.trim() || t("Something went wrong. Please check your network connection and try again.");
 }
-function reportDesktopActionError(failure, { actions, where = "action", fallback, action = null, persistent = false, silentToast = false } = {}) {
+function reportDesktopActionError(failure, { actions, where = "action", fallback, action = null, persistent = false, silentToast = false, note = true } = {}) {
   const text = normalizeDesktopError(failure, fallback);
+  if (note !== false) noteClientError(where, failure ?? text);
   if (!silentToast) {
     const opts = {
       ...persistent ? { persistent: true } : {},
       ...typeof action?.run === "function" || action === false ? { action } : {}
     };
     const hasOpts = Object.keys(opts).length > 0;
-    if (typeof actions?.reportError === "function") actions.reportError(new Error(text), where, hasOpts ? opts : void 0);
-    else reportGlobalToastError(new Error(text), where, hasOpts ? opts : void 0);
+    const toastError = failure instanceof Error && failure.message === text ? note === false ? markNoted(failure) : failure : markNoted(new Error(text));
+    if (typeof actions?.reportError === "function") actions.reportError(toastError, where, hasOpts ? opts : void 0);
+    else reportGlobalToastError(toastError, where, hasOpts ? opts : void 0);
   }
   return text;
 }
@@ -36634,6 +36636,7 @@ async function runDesktopAction(fn2, opts = {}) {
 }
 var init_action_feedback = __esm({
   "src/client/action-feedback.js"() {
+    init_diagnostics();
     init_error_toast();
     init_i18n();
   }
@@ -55515,6 +55518,9 @@ function installDshAdapter(doc = document, subscribeCovered) {
     dispose();
   };
 }
+
+// src/client/sidebar.js
+var import_meta = {};
 
 // src/client/dsh-primitives.js
 var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
@@ -93693,16 +93699,38 @@ function findUpdateChunkUrl(err) {
   }
   return null;
 }
+function bustUpdateChunkUrl(url, attempt) {
+  const raw = String(url ?? "");
+  if (!raw || attempt <= 0) return raw;
+  const hashIdx = raw.indexOf("#");
+  const hash = hashIdx >= 0 ? raw.slice(hashIdx) : "";
+  const withoutHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+  const queryIdx = withoutHash.indexOf("?");
+  if (queryIdx < 0) return `${withoutHash}?retry=${attempt}${hash}`;
+  const base = withoutHash.slice(0, queryIdx);
+  const params = new URLSearchParams(withoutHash.slice(queryIdx + 1));
+  params.set("retry", String(attempt));
+  return `${base}?${params.toString()}${hash}`;
+}
+function resolveUpdateChunkRetryUrl(attempt) {
+  const url = lastUpdateChunkUrl || findUpdateChunkUrl(null);
+  if (url) return bustUpdateChunkUrl(url, attempt);
+  try {
+    const selfUrl = import_meta?.url;
+    if (typeof selfUrl === "string" && /\/sidebar\.js(?:$|[?#])/i.test(selfUrl)) {
+      return bustUpdateChunkUrl(new URL("./update-button.js", selfUrl).href, attempt);
+    }
+  } catch {
+  }
+  return null;
+}
 function loadUpdateButtonChunk(attempt) {
   if (attempt > 0) {
-    const url = lastUpdateChunkUrl || findUpdateChunkUrl(null);
-    if (url) {
-      const sep = url.includes("?") ? "&" : "?";
-      return import(
-        /* @vite-ignore */
-        `${url}${sep}retry=${attempt}`
-      );
-    }
+    const retryUrl = resolveUpdateChunkRetryUrl(attempt);
+    if (retryUrl) return import(
+      /* @vite-ignore */
+      retryUrl
+    );
   }
   return Promise.resolve().then(() => (init_update_button(), update_button_exports));
 }
@@ -93729,9 +93757,13 @@ function UpdateButton2({ useUpdate, actions }) {
       setComp(() => loadedUpdateButton);
       return;
     }
+    if (!resolveUpdateChunkRetryUrl(loadAttempt + 1) && typeof globalThis.location?.reload === "function") {
+      const outcome = requestWindowReload();
+      if (outcome === "reloaded" || outcome === "confirming") return;
+    }
     setLoadFailed(false);
     setLoadAttempt((n) => n + 1);
-  }, [dismissLoadErrorToast]);
+  }, [dismissLoadErrorToast, loadAttempt]);
   (0, import_react82.useEffect)(() => {
     if (!visible) {
       dismissLoadErrorToast();

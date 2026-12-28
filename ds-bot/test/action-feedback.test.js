@@ -8,6 +8,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "export * from './src/client/action-feedback.js'",
+      "export { clientErrors, clearClientErrors, markNoted } from './src/client/diagnostics.js'",
       "export { ErrorToast, reportGlobalToastError } from './src/client/error-toast.js'",
       "export { SideChatView } from './src/client/side-chat.js'",
       "export { TechnicalDetails, GroupFailureEvent } from './src/client/turn-error.js'",
@@ -99,7 +100,11 @@ runInNewContext(outputFiles[0].text, {
 
 const {
   normalizeDesktopError,
+  reportDesktopActionError,
   runDesktopAction,
+  clientErrors,
+  clearClientErrors,
+  markNoted,
   ErrorToast,
   SideChatView,
   TechnicalDetails,
@@ -539,8 +544,8 @@ test('UpdateButton unmounted instance late chunk resolution does not dismiss a r
           src = src
             .replace("return import('./update-button.js')", "return globalThis.__loadUpdateChunk('./update-button.js')")
             .replace(
-              'return import(/* @vite-ignore */ `${url}${sep}retry=${attempt}`)',
-              'return globalThis.__loadUpdateChunk(`${url}${sep}retry=${attempt}`)',
+              'if (retryUrl) return import(/* @vite-ignore */ retryUrl)',
+              'if (retryUrl) return globalThis.__loadUpdateChunk(retryUrl)',
             )
           src += '\nexport { UpdateButton as __TestUpdateButton }\n'
           return { contents: src, loader: 'js', resolveDir: path.dirname(args.path) }
@@ -661,8 +666,8 @@ test('UpdateButton dismisses persistent chunk-load error toast when button hides
           let src = fs.readFileSync(args.path, 'utf8')
             .replace("return import('./update-button.js')", "return globalThis.__loadUpdateChunk('./update-button.js')")
             .replace(
-              'return import(/* @vite-ignore */ `${url}${sep}retry=${attempt}`)',
-              'return globalThis.__loadUpdateChunk(`${url}${sep}retry=${attempt}`)',
+              'if (retryUrl) return import(/* @vite-ignore */ retryUrl)',
+              'if (retryUrl) return globalThis.__loadUpdateChunk(retryUrl)',
             )
           src += '\nexport { UpdateButton as __TestUpdateButton }\n'
           return { contents: src, loader: 'js', resolveDir: path.dirname(args.path) }
@@ -728,5 +733,135 @@ test('UpdateButton dismisses persistent chunk-load error toast when button hides
   assert.ok(ui.getSnapshot().toast, 're-appearing UpdateButton failure emits toast')
   unmountRender()
   assert.equal(ui.getSnapshot().toast, null, 'unmounting UpdateButton must dismiss persistent load-error toast')
+})
+
+test('reportDesktopActionError preserves Error identity/code, honors markNoted dedup, and records silentToast errors under where', async () => {
+  resetRender()
+  clearClientErrors()
+  const { ui, actions, useUi } = makeTeamToastHarness()
+  expand(react.createElement(ErrorToast, { useUi, actions }))
+  flushEffects()
+
+  // 1. Fresh Error with code -> logged once with original code, not double-logged by actions.reportError.
+  const codedErr = Object.assign(new Error('Disk full'), { code: 'ENOSPC' })
+  reportDesktopActionError(codedErr, { actions, where: 'save-file' })
+  let errors = clientErrors()
+  assert.equal(errors.length, 1, 'should record exactly one diagnostics entry')
+  assert.equal(errors[0].text, 'save-file: Disk full')
+  assert.equal(errors[0].code, 'ENOSPC')
+  assert.equal(ui.getSnapshot().toast?.text, 'Disk full')
+
+  // 2. Already-noted Error -> skipped in diagnostics (WeakSet dedup), still displays toast.
+  clearClientErrors()
+  const notedErr = markNoted(Object.assign(new Error('Already logged'), { code: 'E_LOGGED' }))
+  reportDesktopActionError(notedErr, { actions, where: 'save-file' })
+  assert.equal(clientErrors().length, 0, 'markNoted error must not be logged again')
+  assert.equal(ui.getSnapshot().toast?.text, 'Already logged')
+
+  // 3. silentToast: true -> still records diagnostics under where without showing global toast.
+  clearClientErrors()
+  actions.dismissToast()
+  const silentErr = Object.assign(new Error('Cancel failed'), { code: 'E_CANCEL' })
+  await runDesktopAction(async () => { throw silentErr }, { where: 'side-cancel', silentToast: true })
+  errors = clientErrors()
+  assert.equal(errors.length, 1, 'silentToast failure must still be recorded in diagnostics')
+  assert.equal(errors[0].text, 'side-cancel: Cancel failed')
+  assert.equal(errors[0].code, 'E_CANCEL')
+  assert.equal(ui.getSnapshot().toast, null, 'silentToast must not emit global toast')
+
+  // 4. note: false -> suppresses diagnostics while still surfacing toast (used when caller already logged raw error).
+  clearClientErrors()
+  reportDesktopActionError(null, { actions, where: 'image-save', fallback: 'Could not save this file', note: false })
+  assert.equal(clientErrors().length, 0, 'note: false must not append a duplicate fallback entry')
+  assert.equal(ui.getSnapshot().toast?.text, 'Could not save this file')
+
+  clearClientErrors()
+  unmountRender()
+})
+
+test('UpdateButton retry avoids stacking retry query params and reloads window safely when chunk URL cannot be inferred', async () => {
+  const fs = await import('node:fs')
+  const path = await import('node:path')
+  const sidebarPath = fileURLToPath(new URL('../src/client/sidebar.js', import.meta.url))
+
+  const { outputFiles: sidebarOut } = await build({
+    stdin: {
+      contents: "export { __TestUpdateButton } from './src/client/sidebar.js'",
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+    plugins: [{
+      name: 'intercept-update-chunk-retry-fallback',
+      setup(b) {
+        b.onLoad({ filter: /sidebar\.js$/ }, (args) => {
+          if (path.resolve(args.path) !== path.resolve(sidebarPath)) return null
+          let src = fs.readFileSync(args.path, 'utf8')
+            .replace("return import('./update-button.js')", "return globalThis.__loadUpdateChunk('./update-button.js')")
+            .replace(
+              'if (retryUrl) return import(/* @vite-ignore */ retryUrl)',
+              'if (retryUrl) return globalThis.__loadUpdateChunk(retryUrl)',
+            )
+          src += '\nexport { UpdateButton as __TestUpdateButton }\n'
+          return { contents: src, loader: 'js', resolveDir: path.dirname(args.path) }
+        })
+      },
+    }],
+  })
+
+  const loadCalls = []
+  let reloadCalls = 0
+  const sidebarReact = {
+    ...react,
+    createContext: (v) => ({ Provider: ({ children }) => children, _v: v }),
+    useContext: (c) => c?._v,
+    forwardRef: fn => fn,
+    memo: fn => fn,
+  }
+  const sidebarMod = { exports: {} }
+  runInNewContext(sidebarOut[0].text, {
+    module: sidebarMod,
+    exports: sidebarMod.exports,
+    require(name) {
+      if (name === 'react') return sidebarReact
+      if (name === 'react-dom') return { createPortal: node => node }
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') {
+        return { FishLogo: 'fish', MarkdownText: () => null, writeClipboard: () => {} }
+      }
+      throw new Error(`unexpected require: ${name}`)
+    },
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: { querySelector: () => null, documentElement: { addEventListener() {}, removeEventListener() {} } },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    location: { reload() { reloadCalls += 1 } },
+    setTimeout,
+    clearTimeout,
+    console,
+    __loadUpdateChunk(specifier) {
+      loadCalls.push(specifier)
+      return Promise.reject(new Error('opaque module failure without url'))
+    },
+  })
+
+  const { __TestUpdateButton: TestUpdateButton } = sidebarMod.exports
+  const { ui, actions } = makeTeamToastHarness()
+  const useUpdate = (sel) => sel({ available: true, phase: 'idle', latest: '0.5.0', current: '0.4.0' })
+
+  resetRender()
+  expand(react.createElement(TestUpdateButton, { useUpdate, actions }))
+  flushEffects()
+  await tick()
+
+  const toast = ui.getSnapshot().toast
+  assert.ok(toast?.action?.run, 'initial chunk failure should offer Try again CTA')
+  const callsBeforeRetry = loadCalls.length
+  toast.action.run()
+  assert.equal(reloadCalls, 1, 'when chunk URL cannot be inferred, retry must trigger safe window reload instead of re-importing cached rejection')
+  assert.equal(loadCalls.length, callsBeforeRetry, 'should not re-invoke cached dynamic import when reload handles recovery')
+  unmountRender()
 })
 

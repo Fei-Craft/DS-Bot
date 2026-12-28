@@ -26,6 +26,7 @@ import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
+import { requestWindowReload } from './reload-action.js'
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -1720,13 +1721,36 @@ function findUpdateChunkUrl(err) {
   return null
 }
 
+function bustUpdateChunkUrl(url, attempt) {
+  const raw = String(url ?? '')
+  if (!raw || attempt <= 0) return raw
+  const hashIdx = raw.indexOf('#')
+  const hash = hashIdx >= 0 ? raw.slice(hashIdx) : ''
+  const withoutHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw
+  const queryIdx = withoutHash.indexOf('?')
+  if (queryIdx < 0) return `${withoutHash}?retry=${attempt}${hash}`
+  const base = withoutHash.slice(0, queryIdx)
+  const params = new URLSearchParams(withoutHash.slice(queryIdx + 1))
+  params.set('retry', String(attempt))
+  return `${base}?${params.toString()}${hash}`
+}
+
+function resolveUpdateChunkRetryUrl(attempt) {
+  const url = lastUpdateChunkUrl || findUpdateChunkUrl(null)
+  if (url) return bustUpdateChunkUrl(url, attempt)
+  try {
+    const selfUrl = import.meta?.url
+    if (typeof selfUrl === 'string' && /\/sidebar\.js(?:$|[?#])/i.test(selfUrl)) {
+      return bustUpdateChunkUrl(new URL('./update-button.js', selfUrl).href, attempt)
+    }
+  } catch { /* ignore */ }
+  return null
+}
+
 function loadUpdateButtonChunk(attempt) {
   if (attempt > 0) {
-    const url = lastUpdateChunkUrl || findUpdateChunkUrl(null)
-    if (url) {
-      const sep = url.includes('?') ? '&' : '?'
-      return import(/* @vite-ignore */ `${url}${sep}retry=${attempt}`)
-    }
+    const retryUrl = resolveUpdateChunkRetryUrl(attempt)
+    if (retryUrl) return import(/* @vite-ignore */ retryUrl)
   }
   return import('./update-button.js')
 }
@@ -1754,9 +1778,16 @@ function UpdateButton({ useUpdate, actions }) {
       setComp(() => loadedUpdateButton)
       return
     }
+    // Without a discoverable chunk URL to cache-bust, retrying the exact same
+    // dynamic import specifier hits the browser's cached rejected module record;
+    // reload the window safely (preserving drafts / confirming unsent files).
+    if (!resolveUpdateChunkRetryUrl(loadAttempt + 1) && typeof globalThis.location?.reload === 'function') {
+      const outcome = requestWindowReload()
+      if (outcome === 'reloaded' || outcome === 'confirming') return
+    }
     setLoadFailed(false)
     setLoadAttempt(n => n + 1)
-  }, [dismissLoadErrorToast])
+  }, [dismissLoadErrorToast, loadAttempt])
   useEffect(() => {
     if (!visible) {
       dismissLoadErrorToast()

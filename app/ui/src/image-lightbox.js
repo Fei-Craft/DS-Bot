@@ -29,14 +29,16 @@ const IMAGE_NAME_RE = /^[^/\\:*?"<>|]+\.(?:png|jpe?g|webp|gif|bmp|avif|svg)$/i
 let openLightboxCount = 0
 const isLightboxOpen = () => openLightboxCount > 0
 
-const runImageAction = (fn, { where, fallback, forceNoAction = false }) => runDesktopAction(fn, {
+const runImageAction = (fn, { where, fallback, forceNoAction = false, note = true }) => runDesktopAction(fn, {
   where,
   fallback,
   silentToast: true,
+  note: false,
   onError: (_message, rawErr) => {
     reportDesktopActionError(rawErr, {
       where,
       fallback,
+      note: typeof note === 'function' ? note() : note,
       ...(forceNoAction || isLightboxOpen() ? { action: false } : {}),
     })
   },
@@ -190,24 +192,27 @@ export async function copyImageSource(src) {
  * Uses Electron's native Save dialog (`window.dsBotApp.saveImage`) when available,
  * falling back to an anchor `download` trigger in the browser.
  */
-export async function saveImageSource(src, filename) {
-  if (typeof src !== 'string' || src === '') return false
+async function saveImageSourceInternal(src, filename) {
+  if (typeof src !== 'string' || src === '') return { ok: false, noted: false }
   const name = defaultImageFilename(src, '', filename)
   const bridge = typeof window !== 'undefined' ? window.dsBotApp : null
   if (typeof bridge?.saveImage === 'function') {
     const resolved = await resolveImageData(src)
-    if (!resolved?.base64) return false
+    if (!resolved?.base64) return { ok: false, noted: false }
     try {
       const res = await bridge.saveImage(resolved.base64, name)
-      if (res?.canceled === true) return true
+      if (res?.canceled === true) return { ok: true, noted: false }
       if (res && res.ok === false) {
-        if (res.error) noteClientError('image-save', res.error)
-        return false
+        if (res.error) {
+          noteClientError('image-save', res.error)
+          return { ok: false, noted: true }
+        }
+        return { ok: false, noted: false }
       }
-      return true
+      return { ok: true, noted: false }
     } catch (err) {
       noteClientError('image-save', err)
-      return false
+      return { ok: false, noted: true }
     }
   }
   if (typeof document !== 'undefined' && document.body) {
@@ -217,9 +222,13 @@ export async function saveImageSource(src, filename) {
     document.body.appendChild(link)
     link.click()
     link.remove()
-    return true
+    return { ok: true, noted: false }
   }
-  return false
+  return { ok: false, noted: false }
+}
+
+export async function saveImageSource(src, filename) {
+  return (await saveImageSourceInternal(src, filename)).ok
 }
 
 /**
@@ -285,8 +294,18 @@ export function ImageContextMenu({ menu, src, loadFull, filename, inLightbox = f
   const runSave = async () => {
     onClose?.()
     const { url, owned } = await resolveLatestSrc()
+    let alreadyNoted = false
     try {
-      await runImageAction(() => saveImageSource(url, filename), { where: 'image-save', fallback: t('Could not save this file'), forceNoAction: inLightbox })
+      await runImageAction(async () => {
+        const result = await saveImageSourceInternal(url, filename)
+        alreadyNoted = result.noted
+        return result.ok
+      }, {
+        where: 'image-save',
+        fallback: t('Could not save this file'),
+        forceNoAction: inLightbox,
+        note: () => !alreadyNoted,
+      })
     } finally {
       if (owned) revokeBlobUrl(url)
     }
@@ -345,11 +364,14 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
   useEscape(() => onClose?.(), open && !ctxMenu, { priority: ESCAPE_PRIORITY.LIGHTBOX })
   useCloseLayer(() => onClose?.(), open, { priority: ESCAPE_PRIORITY.LIGHTBOX })
 
+  const shown = fullSrc || src
+  const visible = Boolean(open && shown)
+
   useEffect(() => {
-    if (!open) return undefined
+    if (!visible) return undefined
     openLightboxCount += 1
     return () => { openLightboxCount = Math.max(0, openLightboxCount - 1) }
-  }, [open])
+  }, [visible])
 
   useEffect(() => {
     if (open) {
@@ -405,9 +427,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
     return () => { alive = false }
   }, [open])
 
-  if (!open) return null
-  const shown = fullSrc || src
-  if (!shown) return null
+  if (!visible) return null
 
   const label = alt || t('Image')
   const saveName = defaultImageFilename(shown, alt, downloadName)
@@ -429,8 +449,18 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
       event.preventDefault()
       if (saving) return
       setSaving(true)
+      let alreadyNoted = false
       try {
-        await runDesktopAction(() => saveImageSource(shown, saveName), { where: 'image-save', fallback: t('Could not save this file'), action: false })
+        await runImageAction(async () => {
+          const result = await saveImageSourceInternal(shown, saveName)
+          alreadyNoted = result.noted
+          return result.ok
+        }, {
+          where: 'image-save',
+          fallback: t('Could not save this file'),
+          forceNoAction: true,
+          note: () => !alreadyNoted,
+        })
       } finally {
         setSaving(false)
       }
