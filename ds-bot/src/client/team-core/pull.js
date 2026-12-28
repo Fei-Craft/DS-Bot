@@ -3,7 +3,7 @@
 // section fold writes, persists cold-start prefs, and reports removed chats.
 import { createAvatarRefCache } from '../avatar-refs.js'
 import { language } from '../i18n.js'
-import { deepEqual, shareMap, shareScopedMap } from '../sources.js'
+import { batchSources, deepEqual, shareMap, shareScopedMap } from '../sources.js'
 import { indexRoster } from './roster.js'
 import { persistPrefs } from './store.js'
 
@@ -26,44 +26,43 @@ function hasNonTailRosterDiff(changed, prevTails) {
 // Live roster fields sent by `ds-bot/src/host/channel.js` that can change without
 // bumping `state.revision`. Each entry specifies its comparison mode and default.
 export const LIVE_ROSTER_FIELDS = [
-  { key: 'readOnly', mode: 'nullable', fallback: null },
-  { key: 'secretStore', mode: 'json', fallback: {} },
-  { key: 'secrets', mode: 'json', fallback: [] },
-  { key: 'connectors', mode: 'json', fallback: [] },
-  { key: 'capabilityStatuses', mode: 'json', fallback: {} },
-  { key: 'phone', mode: 'json', fallback: null },
-  { key: 'cloudAuth', mode: 'json', fallback: null },
-  { key: 'api', mode: 'json', fallback: null },
-  { key: 'learning', mode: 'json', fallback: {} },
-  { key: 'learningSettled', mode: 'json', fallback: {} },
-  { key: 'btwCards', mode: 'json', fallback: {} },
-  { key: 'sideChats', mode: 'json', fallback: {} },
-  { key: 'sideAppOpens', mode: 'json', fallback: {} },
-  { key: 'imStatus', mode: 'json', fallback: {} },
-  { key: 'imVia', mode: 'json', fallback: {} },
-  { key: 'apiVia', mode: 'json', fallback: {} },
-  { key: 'memoryReviews', mode: 'json', fallback: {} },
-  { key: 'plugins', mode: 'json', fallback: null },
-  { key: 'inbox', mode: 'json', fallback: null },
-  { key: 'botTails', mode: 'json', fallback: {} },
-  { key: 'speech', mode: 'boolean', fallback: false },
-  { key: 'telemetryPrompt', mode: 'boolean', fallback: false },
-  { key: 'releaseNotes', mode: 'json', fallback: null },
-  { key: 'corruptSessions', mode: 'json', fallback: {} },
-]
+  ['readOnly', null, 'nullable'],
+  'secretStore', ['secrets', []], ['connectors', []], 'capabilityStatuses',
+  ['phone', null], ['cloudAuth', null], ['api', null], 'learning', 'learningSettled',
+  'btwCards', 'sideChats', 'sideAppOpens', 'imStatus', 'imVia',
+  'apiVia', 'memoryReviews', ['plugins', null], ['inbox', null], 'botTails',
+  ['speech', false, 'boolean'], ['telemetryPrompt', false, 'boolean'], ['releaseNotes', null], 'corruptSessions', 'resolvedViewsRev',
+].map(entry => (typeof entry === 'string'
+  ? { key: entry, mode: 'json', fallback: {} }
+  : { key: entry[0], mode: entry[2] ?? 'json', fallback: entry[1] }))
+
+const LIVE_ROSTER_FIELD_MAP = new Map(LIVE_ROSTER_FIELDS.map(field => [field.key, field]))
+
+function assignLiveField(next, field, incoming, current) {
+  if (incoming === undefined) return
+  if (field.mode === 'nullable') {
+    if ((incoming ?? null) !== (current ?? null)) next[field.key] = incoming
+  } else if (field.mode === 'boolean') {
+    if (Boolean(incoming) !== Boolean(current)) next[field.key] = Boolean(incoming)
+  } else if (!deepEqual(incoming, current ?? field.fallback)) {
+    next[field.key] = incoming
+  }
+}
 
 export function diffLiveRosterFields(value, base) {
   const next = {}
-  for (const field of LIVE_ROSTER_FIELDS) {
-    const incoming = value[field.key]
-    if (incoming === undefined) continue
-    if (field.mode === 'nullable') {
-      if ((incoming ?? null) !== (base[field.key] ?? null)) next[field.key] = incoming
-    } else if (field.mode === 'boolean') {
-      if (Boolean(incoming) !== Boolean(base[field.key])) next[field.key] = Boolean(incoming)
-    } else if (!deepEqual(incoming, base[field.key] ?? field.fallback)) {
-      next[field.key] = incoming
-    }
+  for (const field of LIVE_ROSTER_FIELDS) assignLiveField(next, field, value[field.key], base[field.key])
+  return next
+}
+
+// Fast delta merge for versioned `liveDelta` payloads: touches only keys present
+// in `value` (skipping omitted `LIVE_ROSTER_FIELDS`) while checking equality on
+// present keys so DAG-propagated unchanged domains preserve roster references.
+export function mergeLiveRosterDelta(value, base) {
+  const next = {}
+  for (const key of Object.keys(value)) {
+    const field = LIVE_ROSTER_FIELD_MAP.get(key)
+    if (field !== undefined) assignLiveField(next, field, value[key], base[key])
   }
   return next
 }
@@ -101,6 +100,7 @@ export function createTeamPull({
   let avatarIncomplete = false
   let liveKey
   let appliedRosterLiveKey
+  let appliedLiveVersions = {}
   let lastSessionQueues
 
   const pull = async () => {
@@ -111,24 +111,27 @@ export function createTeamPull({
       since,
       models: known.modelsKey ?? '',
       live: appliedRosterLiveKey,
+      liveVersions: known.ready ? appliedLiveVersions : {},
       locale: language(),
       avatars: 'ref',
     })
     if (order < applied) return false
     applied = order
 
-    const prevLiveKey = appliedRosterLiveKey
-    const liveSame = liveKey !== undefined && value.liveKey !== undefined && value.liveKey === liveKey
-    if (value.liveKey !== undefined) liveKey = value.liveKey
+    const isDelta = value.liveDelta === true && value.liveVersions !== null && typeof value.liveVersions === 'object' && !Array.isArray(value.liveVersions)
+    const deltaHasChanges = isDelta && Object.keys(value.liveVersions).length > 0
 
-    let nonTailLiveChanged = false
-    if (!liveSame) {
+    const applyLive = () => {
+      const liveSame = !isDelta && liveKey !== undefined && value.liveKey !== undefined && value.liveKey === liveKey
+      if (value.liveKey !== undefined) liveKey = value.liveKey
+      if (liveSame) return false
+      let changed = false
       if (value.activity !== undefined) {
         const prevActivity = activity.getSnapshot()
         const nextActivity = shareMap(value.activity, prevActivity)
         if (nextActivity !== prevActivity) {
           activity.set(nextActivity)
-          nonTailLiveChanged = true
+          changed = true
         }
       }
       if (value.work !== undefined) {
@@ -136,7 +139,7 @@ export function createTeamPull({
         const nextWork = shareScopedMap(value.work, prevWork, WORK_MAP_KEYS)
         if (nextWork !== prevWork) {
           work.set(nextWork)
-          nonTailLiveChanged = true
+          changed = true
         }
       }
       if (value.computerLive !== undefined) {
@@ -144,40 +147,51 @@ export function createTeamPull({
         const nextComputer = shareScopedMap(value.computerLive, prevComputer, COMPUTER_MAP_KEYS)
         if (nextComputer !== prevComputer) {
           computer.set(nextComputer)
-          nonTailLiveChanged = true
+          changed = true
         }
       }
       if (value.memoryNews !== undefined && store.noteMemoryNews(value.memoryNews) === true) {
-        nonTailLiveChanged = true
+        changed = true
       }
       let nextLiveValue = value
       if (value.sessionQueues !== undefined) {
         const nextQueues = shareMap(value.sessionQueues, lastSessionQueues)
         if (nextQueues !== lastSessionQueues) {
           lastSessionQueues = nextQueues
-          nonTailLiveChanged = true
+          changed = true
         }
         nextLiveValue = { ...value, sessionQueues: nextQueues }
-      } else {
+      } else if (!isDelta) {
         lastSessionQueues = undefined
       }
       onLiveValue?.(nextLiveValue)
+      return changed
+    }
+
+    const applyLiveOnly = (baseRoster) => {
+      const prevLiveKey = appliedRosterLiveKey
+      const liveChanged = deltaHasChanges || (value.liveKey !== undefined && value.liveKey !== prevLiveKey)
+      const rosterLiveSame = !isDelta && appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey
+      let nonTailLiveChanged = false
+      let rosterUrgent = false
+      batchSources(() => {
+        if (!rosterLiveSame) {
+          const changed = isDelta ? mergeLiveRosterDelta(value, baseRoster) : diffLiveRosterFields(value, baseRoster)
+          if (Object.keys(changed).length > 0 && baseRoster.ready) {
+            rosterUrgent = hasNonTailRosterDiff(changed, baseRoster.botTails)
+            roster.set({ ...baseRoster, ...changed })
+          }
+          if (deltaHasChanges && baseRoster.ready) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions }
+          if (value.liveKey !== undefined && baseRoster.ready) appliedRosterLiveKey = value.liveKey
+        }
+        nonTailLiveChanged = applyLive()
+      })
+      return liveChanged ? (nonTailLiveChanged || rosterUrgent) : false
     }
 
     const current = roster.getSnapshot()
-    const liveChanged = value.liveKey !== undefined && value.liveKey !== prevLiveKey
-    const rosterLiveSame = appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey
     if (value.unchanged || (!avatarIncomplete && value.revision === current.revision && value.modelsKey === current.modelsKey)) {
-      let rosterUrgent = false
-      if (!rosterLiveSame) {
-        const changed = diffLiveRosterFields(value, current)
-        if (Object.keys(changed).length > 0 && current.ready) {
-          rosterUrgent = hasNonTailRosterDiff(changed, current.botTails)
-          roster.set({ ...current, ...changed })
-        }
-        if (value.liveKey !== undefined && current.ready) appliedRosterLiveKey = value.liveKey
-      }
-      return liveChanged ? (nonTailLiveChanged || rosterUrgent) : false
+      return applyLiveOnly(current)
     }
 
     const { state: hydrated, incomplete } = await avatarRefs.hydrate(value)
@@ -191,17 +205,7 @@ export function createTeamPull({
       || (hydrated.rooms ?? []).some(room => room?.avatar?.image !== latest.roomsById?.[room.id]?.avatar?.image)
     )
     if (sameState && !avatarsChanged) {
-      let rosterUrgent = false
-      const latestRosterLiveSame = appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey
-      if (!latestRosterLiveSame) {
-        const changed = diffLiveRosterFields(value, latest)
-        if (Object.keys(changed).length > 0) {
-          rosterUrgent = hasNonTailRosterDiff(changed, latest.botTails)
-          roster.set({ ...latest, ...changed })
-        }
-        if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
-      }
-      return liveChanged ? (nonTailLiveChanged || rosterUrgent) : false
+      return applyLiveOnly(latest)
     }
 
     // In a window with no visit record yet, everything already there counts as seen.
@@ -210,12 +214,32 @@ export function createTeamPull({
     }
 
     const sections = foldWrites ? foldWrites.reconcile(hydrated.sections, hydrated.revision) : hydrated.sections
-    const indexed = indexRoster({ ...hydrated, sections }, latest.ready ? latest : null)
+    const nextState = { ...hydrated, sections }
+    // Preserve client model catalog when the host omitted unchanged `models` on a revision update.
+    if (nextState.models === undefined && latest.ready && nextState.modelsKey === latest.modelsKey) {
+      nextState.models = latest.models
+    }
+    // Preserve unchanged live roster slices omitted from delta revision responses.
+    if (isDelta && latest.ready) {
+      for (const field of LIVE_ROSTER_FIELDS) {
+        if (nextState[field.key] === undefined && latest[field.key] !== undefined) {
+          nextState[field.key] = latest[field.key]
+        }
+      }
+    }
+    const indexed = indexRoster(nextState, latest.ready ? latest : null)
     const removed = collectRemovedChatIds(latest, indexed)
     if (removed.length > 0) onChatsRemoved?.(removed, latest, indexed)
 
-    roster.set(indexed)
-    if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
+    // Commit `roster` and `work`/live updates together inside one batch so subscribers
+    // (especially `followWork`) never see a new `work` snapshot paired with an old `roster`
+    // (or vice versa) across foreground-to-task handoffs or part switches.
+    batchSources(() => {
+      roster.set(indexed)
+      if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions }
+      if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
+      applyLive()
+    })
     persistPrefs(indexed.prefs, storage)
     onHydrated?.(indexed, latest)
     return true
@@ -226,6 +250,7 @@ export function createTeamPull({
     avatarIncomplete = false
     liveKey = undefined
     appliedRosterLiveKey = undefined
+    appliedLiveVersions = {}
     lastSessionQueues = undefined
   }
 

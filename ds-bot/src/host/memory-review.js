@@ -942,7 +942,11 @@ export function installReview(rt, memory) {
       if (group) await rt.loadSecrets?.()
       if (group && rt.groupVaultUnavailable?.()) return
       const mask = group ? memory.groupMemoryMask(home.roomId) : undefined
-      const shotOptions = crossProviderRequest === undefined ? undefined : { crossProviderText: mask?.(crossProviderRequest) ?? crossProviderRequest }
+      const shotOptions = {
+        ...(group ? { roomId: home.roomId ?? '' } : {}),
+        ...(crossProviderRequest === undefined ? {} : { crossProviderText: mask?.(crossProviderRequest) ?? crossProviderRequest }),
+        validate: raw => parseReview(raw) !== undefined,
+      }
       reply = await reviewShot(keeper, reviewSystem({ teamWrites: teamWrites(), group, routes: !group && rt.isMain(keeper.id), rooms: group || !teamWrites() ? [] : writableRoomsOf(keeper).map(room => inlineUntrusted(room.name, 60)) }), mask?.(request) ?? request, tag, signal, shotOptions)
       if (interrupted() || !alive()) return
       const parsed = parseReview(reply)
@@ -1183,7 +1187,7 @@ export function installReview(rt, memory) {
     // whole round and all its members are idle.
     ctx.on('agent/status', ({ agent, status }) => {
       const id = agent?.id
-      if (id === undefined || (!rt.isBotSession(id) && !turnOwners.has(id))) return
+      if (id === undefined || rt.workerOwners?.has(id) || (!rt.isBotSession(id) && !turnOwners.has(id))) return
       if (status !== 'idle') {
         activeSessions.add(id)
         if (!turnOwners.has(id)) turnOwners.set(id, reviewOf(id))

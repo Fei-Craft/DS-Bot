@@ -382,17 +382,20 @@ export function LearningBody({ proposal, call, p }: { proposal: LearningProposal
     }
   }
   const agents = proposal.kind === 'agents'
+  const retire = proposal.action === 'retire'
   const rows = agents
     ? (proposal.edits ?? []).flatMap(agentEditRows)
-    : lineDiff(proposal.action === 'update' ? proposal.previous?.content ?? '' : '', proposal.content ?? '')
+    : lineDiff(proposal.action === 'update' || retire ? proposal.previous?.content ?? '' : '', retire ? '' : proposal.content ?? '')
   const folds = rows.length > LEARNING_COLLAPSE_ROWS
   const visibleRows = folds && !showAll ? rows.slice(0, LEARNING_COLLAPSE_ROWS) : rows
   return (
     <View>
       <Text selectable style={[type.small, { color: p.ink }]}>{agents ? proposal.folder : `skills/${proposal.name}/SKILL.md`}</Text>
       {proposal.description ? <Text style={[type.small, { color: p.ink2, marginTop: 6 }]}>{proposal.description}</Text> : null}
-      <View style={{ marginTop: 8 }}>
-        {visibleRows.map((row, index) => <Text selectable key={index} style={{ fontFamily: LEARNING_MONO, fontSize: 12, lineHeight: 19, color: row.kind === 'removed' ? p.danger : p.ink, backgroundColor: row.kind === 'added' ? p.hover : undefined }}>{row.kind === 'added' ? '+ ' : row.kind === 'removed' ? '− ' : '  '}{row.line}</Text>)}
+      <View style={{ marginTop: 10 }}>
+        <View style={{ paddingHorizontal: 12, paddingVertical: 10, borderRadius: radius.row, backgroundColor: p.hover }}>
+          {visibleRows.map((row, index) => <Text selectable key={index} style={{ fontFamily: LEARNING_MONO, fontSize: 12, lineHeight: 19, color: row.kind === 'removed' ? p.danger : row.kind === 'added' ? p.ink : p.ink2 }}>{row.kind === 'added' ? '+ ' : row.kind === 'removed' ? '− ' : '  '}{row.line}</Text>)}
+        </View>
         {folds
           ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: showAll }} hitSlop={8} onPress={() => setShowAll(v => !v)} style={{ alignSelf: 'flex-start', marginTop: 6, paddingVertical: 4 }}>
               <Text style={[type.caption, { color: p.accent }]}>{t(showAll ? 'Show less' : 'Show all {count} lines', { count: rows.length })}</Text>
@@ -414,7 +417,9 @@ export function LearningBody({ proposal, call, p }: { proposal: LearningProposal
 }
 
 export function learningTitle(proposal: LearningProposal): string {
-  return proposal.kind === 'agents' ? t('AGENTS.md update') : `${t(proposal.action === 'update' ? 'Skill update' : 'New skill')} · ${proposal.name}`
+  if (proposal.kind === 'agents') return t('AGENTS.md update')
+  const kind = proposal.action === 'retire' ? 'Retire skill' : proposal.action === 'update' ? 'Skill update' : 'New skill'
+  return `${t(kind)} · ${proposal.name}`
 }
 
 // ---------------------------------------------------------------------------
