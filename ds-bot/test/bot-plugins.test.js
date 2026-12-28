@@ -325,8 +325,14 @@ test('reconcileAll runs managed plugin recovery once per write-lease identity ac
   assert.equal(existsSync(orphan2), true, 'second reconcile with a fresh object for the same lease must skip recovery')
 
   serial = 101
+  const indexPath = join(managedDir, 'index.json')
+  const savedIndex = readFileSync(indexPath, 'utf8')
+  writeFileSync(indexPath, '{corrupt')
   await rt.plugins.reconcileAll()
-  assert.equal(existsSync(orphan2), false, 'reconcile after lease identity changes must run recovery again')
+  assert.equal(existsSync(orphan2), true, 'failed recover must not mark lease as recovered')
+  writeFileSync(indexPath, savedIndex)
+  await rt.plugins.reconcileAll()
+  assert.equal(existsSync(orphan2), false, 'reconcile must retry recovery on the same lease after transient failure')
 })
 
 test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot once', async (t) => {

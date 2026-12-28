@@ -106108,7 +106108,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   (0, import_react104.useEffect)(() => {
     if (lastLiveKeyRef.current === livePluginsKey) return;
     lastLiveKeyRef.current = livePluginsKey;
-    if (hasViewRef.current && !busyRef.current) void load(false);
+    if (hasViewRef.current && !busyRef.current) void load(false, { keepError: true });
   }, [livePluginsKey, load]);
   const exec = (id, promise, { onError } = {}) => {
     const seq = ++seqRef.current;

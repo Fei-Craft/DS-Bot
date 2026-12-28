@@ -392,13 +392,19 @@ test('post-rename directory sync failure preserves published snapshot and skips 
 
 test('recovery cleans crash-orphaned index temp files and tolerates unsupported dir fsync', async t => {
   const { root, candidate, open } = await fixture(t)
-  const noDirSync = open({ syncIndexDirectory: async () => false })
-  const first = await noDirSync.install(await candidate('a'))
-  const second = await noDirSync.install({ ...await candidate('a', ['next'], '2'), ...current(first) })
+  const posixNoDirSync = open({ syncIndexDirectory: async () => false, platform: 'linux' })
+  const first = await posixNoDirSync.install(await candidate('a'))
+  const second = await posixNoDirSync.install({ ...await candidate('a', ['next'], '2'), ...current(first) })
   const orphanTemp = join(root, 'index.json.11111111-2222-3333-4444-555555555555')
   await writeFile(orphanTemp, '{"partial":true}')
   await mkdir(join(root, 'snapshot-orphan'))
-  assert.deepEqual(await noDirSync.recover(), [second])
+  assert.deepEqual(await posixNoDirSync.recover(), [second])
+  // On POSIX without dir fsync, crash-orphaned index temp files are still removed
+  // while superseded/unreferenced snapshots stay intact until sync is confirmed.
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', first.snapshot, second.snapshot, 'snapshot-orphan'].sort())
+  const winNoDirSync = open({ syncIndexDirectory: async () => false, platform: 'win32' })
+  await writeFile(orphanTemp, '{"partial":true}')
+  assert.deepEqual(await winNoDirSync.recover(), [second])
   assert.deepEqual((await readdir(root)).sort(), ['index.json', second.snapshot].sort())
 })
 

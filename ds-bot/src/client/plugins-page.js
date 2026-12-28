@@ -1031,7 +1031,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   useEffect(() => {
     if (lastLiveKeyRef.current === livePluginsKey) return
     lastLiveKeyRef.current = livePluginsKey
-    if (hasViewRef.current && !busyRef.current) void load(false)
+    if (hasViewRef.current && !busyRef.current) void load(false, { keepError: true })
   }, [livePluginsKey, load])
 
   const exec = (id, promise, { onError } = {}) => {

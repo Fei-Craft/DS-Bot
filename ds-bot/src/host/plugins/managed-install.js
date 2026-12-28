@@ -159,6 +159,18 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     }
   }
 
+  async function cleanTempIndexes(root) {
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (!entry.isFile() || !tempIndexName.test(entry.name)) continue
+      try {
+        assertWritable()
+        await rm(join(root, entry.name), { force: true })
+      } catch {
+      }
+    }
+  }
+
   async function cleanSnapshots(root, records) {
     const referenced = new Set(records.map(record => record.snapshot.toLowerCase()))
     const referencedIds = new Set()
@@ -171,17 +183,10 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
         allReferencedStatted = false
       }
     }
+    if (!allReferencedStatted) return
     const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
-      if (entry.isFile() && tempIndexName.test(entry.name)) {
-        try {
-          assertWritable()
-          await rm(join(root, entry.name), { force: true })
-        } catch {
-        }
-        continue
-      }
-      if (!allReferencedStatted || !entry.isDirectory() || !snapshotName.test(entry.name) || referenced.has(entry.name.toLowerCase())) continue
+      if (!entry.isDirectory() || !snapshotName.test(entry.name) || referenced.has(entry.name.toLowerCase())) continue
       try {
         const stat = await lstat(join(root, entry.name))
         if (referencedIds.has(`${stat.dev}:${stat.ino}`)) continue
@@ -214,6 +219,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
 
   async function finishInstall(root, records, record) {
     const { record: published, canClean } = await syncPublished(root, record)
+    await cleanTempIndexes(root)
     if (canClean) await cleanSnapshots(root, records)
     return published
   }
@@ -355,6 +361,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       signal?.throwIfAborted()
       await verify(root, record, signal)
     }
+    await cleanTempIndexes(root)
     let canClean = true
     if (records.length) {
       const synced = await syncIndexDirectories(root)

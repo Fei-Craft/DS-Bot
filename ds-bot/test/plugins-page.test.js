@@ -352,7 +352,9 @@ test('managed install falling back to managed: null triggers pluginsList refresh
   let currentManaged = [existing]
   let listCalls = 0
   const cache = { current: null }
+  const liveRoster = { ...DEFAULT_ROSTER, plugins: { managedRevision: 1 } }
   const { draw } = mountPluginsPage({
+    roster: liveRoster,
     viewCache: cache,
     actions: {
       pluginsList: async () => {
@@ -385,6 +387,12 @@ test('managed install falling back to managed: null triggers pluginsList refresh
   assert.match(out, /pkg-a/)
   assert.match(out, /pkg-b/)
   assert.ok(out.includes('Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.'))
+  // Subsequent background livePluginsKey poll must not wipe the durabilityPending warning.
+  liveRoster.plugins = { managedRevision: 2 }
+  draw()
+  await flush()
+  assert.equal(listCalls, 3)
+  assert.ok(textOf(draw()).includes('Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.'))
 })
 
 test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {
