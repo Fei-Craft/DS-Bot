@@ -1,6 +1,6 @@
 // Unit tests for cross-platform launch-at-login management (Windows, macOS, Linux).
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -83,7 +83,7 @@ test('Windows packaged app uses process.execPath and PORTABLE_EXECUTABLE_FILE wh
 
     assert.deepEqual(standard.get(), { enabled: false, supported: true, reason: null })
     assert.deepEqual(standard.set(true), { enabled: true, supported: true, reason: null })
-    assert.deepEqual(fakeApp.calls.at(-1), {
+    assert.deepEqual(fakeApp.calls.filter(c => c.method === 'set').at(-1), {
       method: 'set',
       settings: { openAtLogin: true, path: 'C:\\Program Files\\DS Bot\\DS Bot.exe' },
     })
@@ -159,7 +159,7 @@ test('macOS packaged app calls setLoginItemSettings/getLoginItemSettings and ref
 
     assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
     assert.deepEqual(manager.set(true), { enabled: true, supported: true, reason: null })
-    assert.deepEqual(fakeApp.calls.at(-1), {
+    assert.deepEqual(fakeApp.calls.filter(c => c.method === 'set').at(-1), {
       method: 'set',
       settings: { openAtLogin: true },
     })
@@ -822,6 +822,191 @@ test('isolated DS_BOT_SHELL_DATA runtime does not overwrite another installation
     assert.equal(readFileSync(desktopPath, 'utf8'), realEntry, 'real dsbot.desktop must remain untouched')
     assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Windows and macOS set() verify live OS state and handle macOS requires-approval without rolling back', () => {
+  const dir = makeTempDir()
+  try {
+    // Windows silent OS rejection (e.g. Group Policy): setLoginItemSettings returns void, getLoginItemSettings stays false.
+    const winPrefs = join(dir, 'win-prefs.json')
+    writeLoginItemPrefs(winPrefs, false)
+    const silentRejectWinApp = {
+      isPackaged: true,
+      getLoginItemSettings: () => ({ openAtLogin: false }),
+      setLoginItemSettings: () => {},
+    }
+    const winManager = createLoginItemManager({
+      app: silentRejectWinApp,
+      prefsFile: winPrefs,
+      platform: 'win32',
+      execPath: 'C:\\Program Files\\DS Bot\\DS Bot.exe',
+      env: {},
+    })
+    assert.throws(() => winManager.set(true), /did not apply login item change/)
+    assert.deepEqual(readLoginItemPrefs(winPrefs), { openAtLogin: false })
+
+    // macOS silent OS rejection (status: 'not-registered', openAtLogin: false).
+    const macRejectPrefs = join(dir, 'mac-reject-prefs.json')
+    writeLoginItemPrefs(macRejectPrefs, false)
+    const silentRejectMacApp = {
+      isPackaged: true,
+      getLoginItemSettings: () => ({ openAtLogin: false, status: 'not-registered' }),
+      setLoginItemSettings: () => {},
+    }
+    const macRejectManager = createLoginItemManager({
+      app: silentRejectMacApp,
+      prefsFile: macRejectPrefs,
+      platform: 'darwin',
+      execPath: '/Applications/DS Bot.app/Contents/MacOS/DS Bot',
+      env: {},
+    })
+    assert.throws(() => macRejectManager.set(true), /did not apply login item change/)
+    assert.deepEqual(readLoginItemPrefs(macRejectPrefs), { openAtLogin: false })
+
+    // macOS SMAppService pending approval (status: 'requires-approval', openAtLogin: false):
+    // set(true) preserves pending approval without throwing or rolling back, and reconcile() respects it.
+    const macApprovalPrefs = join(dir, 'mac-approval-prefs.json')
+    let macStatus = 'not-registered'
+    const macSetCalls = []
+    const macApprovalApp = {
+      isPackaged: true,
+      getLoginItemSettings: () => ({ openAtLogin: false, status: macStatus }),
+      setLoginItemSettings: (settings) => {
+        macSetCalls.push(settings)
+        if (settings.openAtLogin === true) macStatus = 'requires-approval'
+        else macStatus = 'not-registered'
+      },
+    }
+    const macApprovalManager = createLoginItemManager({
+      app: macApprovalApp,
+      prefsFile: macApprovalPrefs,
+      platform: 'darwin',
+      execPath: '/Applications/DS Bot.app/Contents/MacOS/DS Bot',
+      env: {},
+    })
+    assert.deepEqual(macApprovalManager.set(true), {
+      enabled: false,
+      supported: true,
+      reason: 'requires-approval',
+    })
+    assert.deepEqual(readLoginItemPrefs(macApprovalPrefs), {
+      openAtLogin: true,
+      lastExecPath: '/Applications/DS Bot.app/Contents/MacOS/DS Bot',
+    })
+    const callsBeforeReconcile = macSetCalls.length
+    assert.deepEqual(macApprovalManager.reconcile(), {
+      enabled: false,
+      supported: true,
+      reason: 'requires-approval',
+    })
+    assert.equal(macSetCalls.length, callsBeforeReconcile, 'reconcile() does not spam setLoginItemSettings while awaiting approval')
+    assert.equal(readLoginItemPrefs(macApprovalPrefs).openAtLogin, true, 'reconcile() preserves pending approval prefs')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('malformed Linux .desktop file without Exec= is treated as disabled and never auto-enabled by reconcile()', () => {
+  const dir = makeTempDir()
+  try {
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const xdgHome = join(dir, 'xdg-malformed')
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    writeLoginItemPrefs(prefsFile, false)
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    const stubContent = '[Desktop Entry]\nType=Application\nName=DS Bot\n'
+    writeFileSync(desktopPath, stubContent)
+
+    const manager = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: '/opt/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), stubContent, 'stub .desktop without Exec= must not be overwritten')
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Linux reconcile() respects a user-deleted .desktop file even after an executable path change', () => {
+  const dir = makeTempDir()
+  try {
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const xdgHome = join(dir, 'xdg-deleted-upgrade')
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    // User previously enabled autostart on v1, then deleted dsbot.desktop externally, then upgraded to v2.
+    writeLoginItemPrefs(prefsFile, true, '/opt/dsbot-v1.AppImage')
+    assert.equal(existsSync(desktopPath), false)
+
+    const upgraded = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: '/tmp/.mount_v2/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome, APPIMAGE: '/opt/dsbot-v2.AppImage' },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(upgraded.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(existsSync(desktopPath), false, 'reconcile() must not re-create a user-deleted .desktop file after upgrade')
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Linux rollback does not overwrite or unlink an unreadable pre-existing .desktop file', () => {
+  if (process.platform === 'win32') return
+  const dir = makeTempDir()
+  const xdgHome = join(dir, 'xdg-unreadable-rollback')
+  const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+  try {
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    const secretContent = '[Desktop Entry]\nName=Custom\nExec=/opt/custom\n'
+    writeFileSync(desktopPath, secretContent)
+    chmodSync(desktopPath, 0o000)
+
+    // Skip assertion if running with root privileges that bypass chmod 000.
+    let unreadable = false
+    try { readFileSync(desktopPath, 'utf8') } catch { unreadable = true }
+    if (!unreadable) return
+
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    writeLoginItemPrefs(prefsFile, false)
+    // Force applyOs(true) to fail after WAL pre-write (linuxAutostartFile reads XDG_CONFIG_HOME twice per call).
+    let xdgReads = 0
+    const envWithFault = {
+      get XDG_CONFIG_HOME() {
+        xdgReads++
+        // Calls 1-2: initial snapshot (unreadable -> exists: null) + get(); Call 3 (read 5): applyOs().
+        if (xdgReads === 5) {
+          throw new Error('simulated applyOs failure')
+        }
+        return xdgHome
+      },
+    }
+    const manager = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: '/opt/dsbot',
+      env: envWithFault,
+      homeDir: join(dir, 'home'),
+    })
+    assert.throws(() => manager.set(true), /simulated applyOs failure/)
+    assert.equal(existsSync(desktopPath), true, 'unreadable pre-existing .desktop file must not be unlinked during rollback')
+    chmodSync(desktopPath, 0o644)
+    assert.equal(readFileSync(desktopPath, 'utf8'), secretContent, 'unreadable pre-existing .desktop file must not be overwritten')
+    assert.equal(readLoginItemPrefs(prefsFile).pendingTarget, false, 'pendingTarget stays recorded for startup/manual recovery')
+  } finally {
+    try { chmodSync(desktopPath, 0o644) } catch { /* ignore */ }
     rmSync(dir, { recursive: true, force: true })
   }
 })

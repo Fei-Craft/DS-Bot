@@ -276,6 +276,9 @@ export function setLoginItemEnabled(next) {
   const api = globalThis.dsBotApp?.loginItem ?? null
   syncLoginItemApi(api)
   if (!api || typeof api.set !== 'function') return Promise.resolve(loginItemState)
+  if (loginItemState.busy) {
+    return Promise.reject(new Error('DS Bot: loginItem update already in progress'))
+  }
   const prev = loginItemState.enabled
   const seq = loginItemState.seq + 1
   loginItemRefresh = null

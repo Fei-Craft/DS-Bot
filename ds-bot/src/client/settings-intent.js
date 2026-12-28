@@ -48,6 +48,7 @@ const ROOMY = 780
 // stalled desktop bridge or registry fetch never swallows Enter.
 export const DEVICE_SETTLE_TIMEOUT_MS = 450
 const DEVICE_SETTING_IDS = new Set([
+  'launch-at-login',
   'network',
   'network-proxy-address',
   'network-proxy-bypass',
@@ -745,6 +746,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   }
   const apply = () => {
     if (proposals.length === 0 || readOnly || phase !== 'plan' || proposals.some(({ control }) => control.busy === true)) return
+    if (proposals.some(({ control }) => control.id === 'launch-at-login') && readLoginItemState().busy) return
     setPhase('saving')
     void commit(proposals, ({ failed, undo: saved }) => {
       // A second try after a refusal is still the same round: Undo takes all of it back.
@@ -767,6 +769,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const undo = () => {
     const changes = done?.undo ?? []
     if ((phase !== 'done' && phase !== 'plan') || changes.length === 0) return
+    if (changes.some(({ control }) => control.id === 'launch-at-login') && readLoginItemState().busy) return
     setPhase('saving')
     void commit(changes, ({ failed }) => {
       if (failed.length > 0) {
@@ -785,6 +788,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   }
   const setValue = (row, control, value) => {
     if (readOnly || control.busy === true || (value === control.value && !('proposed' in row))) return
+    if (control.id === 'launch-at-login' && readLoginItemState().busy) return
     if ('proposed' in row) { setRows(list => list.map(item => (item.id === row.id ? { ...item, proposed: value } : item))); return }
     const implied = impliedChange({ control, value }, catalog)
     void commit(implied ? [{ control, value }, implied] : [{ control, value }], () => {})

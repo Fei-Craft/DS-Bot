@@ -1518,6 +1518,39 @@ test('SettingsIntent ControlRow disables launch-at-login switch while loginItem 
   }
 })
 
+test('SettingsIntent exact-name Enter on Launch at login awaits loginItem.get() via settleDevice before rendering', async () => {
+  const prevApp = globalThis.dsBotApp
+  let resolveGet
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: () => new Promise((resolve) => { resolveGet = resolve }),
+      set: async (next) => ({ enabled: next, supported: true, reason: null }),
+    },
+  }
+  try {
+    const ui = await open()
+    // Immediately type exact setting name and press Enter before loginItem.get() resolves.
+    await ui.type('Launch at login')
+    await ui.enter()
+    // Must not short-circuit into a live GeneralPage fallback while loginItem.get() is still settling.
+    assert.equal(ui.$('.bt-live-page'), null, 'does not mount GeneralPage fallback while loginItem.get() is in flight')
+
+    await act(async () => {
+      resolveGet({ enabled: true, supported: true, reason: null })
+      await Promise.resolve()
+    })
+    await ui.wait(10)
+
+    const sw = ui.$('[data-setting="intent:launch-at-login"] [role="switch"]')
+    assert.ok(sw, 'ControlRow renders directly once settleDevice resolves loginItem.get()')
+    assert.equal(sw.getAttribute('aria-checked'), 'true')
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+})
+
 test('searching "fei" in Settings intent matches Theme, DS Headbot, and Feishu without leaking an unrelated browser slot error', async () => {
   const brokenPluginsView = {
     managerAvailable: true,

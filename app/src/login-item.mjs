@@ -209,8 +209,10 @@ function readLinuxDesktopEntryState(file, expectedExecPath = null) {
   }
   const fields = parseLinuxDesktopEntry(content)
   if (hasLinuxDesktopDisableFlag(fields)) return { status: 'disabled' }
+  const argv0 = parseDesktopExecArgv0(fields.Exec)
+  if (argv0 === null) return { status: 'disabled' }
   if (typeof expectedExecPath === 'string' && expectedExecPath !== '') {
-    if (parseDesktopExecArgv0(fields.Exec) !== expectedExecPath) {
+    if (argv0 !== expectedExecPath) {
       return { status: 'enabled-stale' }
     }
   }
@@ -235,16 +237,16 @@ function linuxDesktopSnapshotMatches(a, b) {
 function linuxSnapshotRollbackTarget(snapshot, fallback) {
   if (snapshot.exists === true) {
     const fields = parseLinuxDesktopEntry(snapshot.content)
-    return !hasLinuxDesktopDisableFlag(fields)
+    return !hasLinuxDesktopDisableFlag(fields) && parseDesktopExecArgv0(fields.Exec) !== null
   }
   if (snapshot.exists === false) return false
   return fallback === true
 }
 
-function restoreLinuxDesktopFileSnapshot(file, snapshot, applyOs, rollbackTarget) {
+function restoreLinuxDesktopFileSnapshot(file, snapshot) {
   if (snapshot.exists === true) {
     writeFileAtomic(file, snapshot.content)
-    return
+    return true
   }
   if (snapshot.exists === false) {
     try {
@@ -252,9 +254,11 @@ function restoreLinuxDesktopFileSnapshot(file, snapshot, applyOs, rollbackTarget
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error
     }
-    return
+    return true
   }
-  applyOs(rollbackTarget)
+  // When the pre-existing file was unreadable (exists === null), avoid blindly
+  // overwriting or unlinking an unknown file; leave pendingTarget on disk instead.
+  return false
 }
 
 /**
@@ -317,7 +321,12 @@ export function createLoginItemManager({
       return { enabled: Boolean(settings?.openAtLogin), supported: true, reason: null }
     }
     const settings = app.getLoginItemSettings()
-    return { enabled: Boolean(settings?.openAtLogin), supported: true, reason: null }
+    const status = typeof settings?.status === 'string' ? settings.status : null
+    return {
+      enabled: Boolean(settings?.openAtLogin),
+      supported: true,
+      reason: status === 'requires-approval' ? 'requires-approval' : null,
+    }
   }
 
   const set = (enabled) => {
@@ -344,20 +353,32 @@ export function createLoginItemManager({
     // prefs commit still lets the next reconcile() restore the previous target.
     writeLoginItemPrefs(prefsPath, rollbackTarget, rollbackLastExecPath, { pendingTarget: rollbackTarget })
 
+    let verified = { enabled, supported: true, reason: null }
     try {
       applyOs(enabled)
+      if (platform === 'win32' || platform === 'darwin') {
+        const live = get()
+        const pendingApproval = platform === 'darwin' && enabled && live.reason === 'requires-approval'
+        if (live.enabled !== enabled && !pendingApproval) {
+          throw new Error('DS Bot: OS did not apply login item change')
+        }
+        verified = live
+      }
       writeLoginItemPrefs(prefsPath, enabled, targetPath)
     } catch (error) {
       let osMatchesPrevious = false
       if (platform === 'linux') {
-        try {
-          osMatchesPrevious = linuxDesktopSnapshotMatches(readLinuxDesktopFileSnapshot(desktopFile), previousLinuxSnapshot)
-        } catch { /* treat unreadable state as needing rollback */ }
-        if (!osMatchesPrevious) {
+        if (previousLinuxSnapshot.exists !== null) {
           try {
-            restoreLinuxDesktopFileSnapshot(desktopFile, previousLinuxSnapshot, applyOs, rollbackTarget)
             osMatchesPrevious = linuxDesktopSnapshotMatches(readLinuxDesktopFileSnapshot(desktopFile), previousLinuxSnapshot)
-          } catch { /* rollback failed; pre-written pendingTarget stays on disk */ }
+          } catch { /* treat unreadable state as needing rollback */ }
+          if (!osMatchesPrevious) {
+            try {
+              if (restoreLinuxDesktopFileSnapshot(desktopFile, previousLinuxSnapshot)) {
+                osMatchesPrevious = linuxDesktopSnapshotMatches(readLinuxDesktopFileSnapshot(desktopFile), previousLinuxSnapshot)
+              }
+            } catch { /* rollback failed; pre-written pendingTarget stays on disk */ }
+          }
         }
       } else {
         try {
@@ -378,7 +399,7 @@ export function createLoginItemManager({
       }
       throw error
     }
-    return { enabled, supported: true, reason: null }
+    return verified
   }
 
   const reconcile = () => {
@@ -435,13 +456,19 @@ export function createLoginItemManager({
         writeLoginItemPrefs(prefsPath, false)
         return { enabled: false, supported: true, reason: null }
       }
-      // When the executable path has not changed, align with Windows/macOS: treat missing,
-      // unreadable, or externally altered entries as disabled instead of overwriting them.
+      // If we previously registered a desktop entry and it is now missing, the user
+      // deleted it externally to disable autostart — respect that even across path changes.
+      if (hasRecordedPath && entry.status === 'missing') {
+        writeLoginItemPrefs(prefsPath, false)
+        return { enabled: false, supported: true, reason: null }
+      }
+      // When the executable path has not changed, align with Windows/macOS: treat
+      // unreadable or externally altered entries as disabled instead of overwriting them.
       if (hasRecordedPath && !pathChanged && entry.status !== 'enabled-current') {
         writeLoginItemPrefs(prefsPath, false)
         return { enabled: false, supported: true, reason: null }
       }
-      if (entry.status !== 'enabled-current' || pathChanged) {
+      if (entry.status !== 'enabled-current') {
         applyOs(true)
       }
       if (!hasRecordedPath || pathChanged) {
@@ -453,6 +480,12 @@ export function createLoginItemManager({
     // On Windows and macOS, respect external OS-level disabling when the executable path
     // has not changed; only re-register on first write or after an upgrade/relocation.
     const current = get()
+    if (platform === 'darwin' && current.reason === 'requires-approval') {
+      if (!hasRecordedPath || pathChanged) {
+        writeLoginItemPrefs(prefsPath, true, currentExecPath)
+      }
+      return current
+    }
     if (!current.enabled && hasRecordedPath && !pathChanged) {
       writeLoginItemPrefs(prefsPath, false)
       return { enabled: false, supported: true, reason: null }

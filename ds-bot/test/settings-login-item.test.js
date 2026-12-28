@@ -143,6 +143,7 @@ function runInSandbox(code, React) {
 
 const bundleCode = await loadBundle(`
   export { GeneralPage } from './src/client/settings.js'
+  export { readLoginItemState, refreshLoginItem, setLoginItemEnabled } from './src/client/settings-part.js'
   export { searchHits } from './src/client/settings-palette.js'
   export { settingControls, saveChanges } from './src/client/settings-intent-model.js'
 `)
@@ -630,6 +631,49 @@ test('Launch at login refreshes live OS state on remount without flicker and cle
     const switchAfter = collectNodes(rowAfter, n => n.props?.role === 'switch')[0]
     assert.equal(switchAfter.props['aria-checked'], false, 'remount reflects external OS disable')
     assert.equal(collectNodes(rowAfter, n => n.props?.role === 'alert').length, 0, 'successful refresh clears stale error alert')
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))
+
+test('setLoginItemEnabled() synchronously guards against overlapping calls without corrupting rollback state', () => withDomGlobals(async () => {
+  const prevApp = globalThis.dsBotApp
+  let setCalls = 0
+  let rejectFirst
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ enabled: false, supported: true, reason: null }),
+      set: () => new Promise((_, reject) => {
+        setCalls++
+        rejectFirst = reject
+      }),
+    },
+  }
+  try {
+    const { React } = makeStatefulReact()
+    const { readLoginItemState, refreshLoginItem, setLoginItemEnabled } = runInSandbox(bundleCode, React)
+    await refreshLoginItem()
+    assert.equal(readLoginItemState().enabled, false)
+
+    // Call #1 starts: enabled becomes optimistic true, busy becomes true.
+    const first = setLoginItemEnabled(true)
+    assert.equal(setCalls, 1)
+    assert.equal(readLoginItemState().busy, true)
+    assert.equal(readLoginItemState().enabled, true)
+
+    // Overlapping Call #2 while Call #1 is in flight is synchronously rejected without calling api.set() or mutating state.
+    await assert.rejects(() => setLoginItemEnabled(false), /already in progress/)
+    assert.equal(setCalls, 1)
+    assert.equal(readLoginItemState().busy, true)
+    assert.equal(readLoginItemState().enabled, true)
+
+    // When Call #1 rejects, state rolls back cleanly to the real pre-call OS value (false).
+    rejectFirst(new Error('OS rejected'))
+    await assert.rejects(() => first, /OS rejected/)
+    assert.equal(readLoginItemState().busy, false)
+    assert.equal(readLoginItemState().enabled, false)
   } finally {
     if (prevApp === undefined) delete globalThis.dsBotApp
     else globalThis.dsBotApp = prevApp

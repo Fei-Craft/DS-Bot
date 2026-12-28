@@ -114550,6 +114550,9 @@ function setLoginItemEnabled(next) {
   const api = globalThis.dsBotApp?.loginItem ?? null;
   syncLoginItemApi(api);
   if (!api || typeof api.set !== "function") return Promise.resolve(loginItemState);
+  if (loginItemState.busy) {
+    return Promise.reject(new Error("DS Bot: loginItem update already in progress"));
+  }
   const prev = loginItemState.enabled;
   const seq = loginItemState.seq + 1;
   loginItemRefresh = null;
@@ -117665,6 +117668,7 @@ var NARROW = 620;
 var ROOMY = 780;
 var DEVICE_SETTLE_TIMEOUT_MS = 450;
 var DEVICE_SETTING_IDS = /* @__PURE__ */ new Set([
+  "launch-at-login",
   "network",
   "network-proxy-address",
   "network-proxy-bypass",
@@ -118334,6 +118338,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   };
   const apply2 = () => {
     if (proposals.length === 0 || readOnly || phase !== "plan" || proposals.some(({ control }) => control.busy === true)) return;
+    if (proposals.some(({ control }) => control.id === "launch-at-login") && readLoginItemState().busy) return;
     setPhase("saving");
     void commit(proposals, ({ failed, undo: saved }) => {
       const undo2 = [...done?.undo ?? [], ...saved];
@@ -118354,6 +118359,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const undo = () => {
     const changes = done?.undo ?? [];
     if (phase !== "done" && phase !== "plan" || changes.length === 0) return;
+    if (changes.some(({ control }) => control.id === "launch-at-login") && readLoginItemState().busy) return;
     setPhase("saving");
     void commit(changes, ({ failed }) => {
       if (failed.length > 0) {
@@ -118371,6 +118377,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   };
   const setValue = (row, control, value) => {
     if (readOnly || control.busy === true || value === control.value && !("proposed" in row)) return;
+    if (control.id === "launch-at-login" && readLoginItemState().busy) return;
     if ("proposed" in row) {
       setRows((list2) => list2.map((item) => item.id === row.id ? { ...item, proposed: value } : item));
       return;
