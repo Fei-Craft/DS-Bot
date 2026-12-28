@@ -1,6 +1,10 @@
+import { createHash } from 'node:crypto'
 import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 
 const SCRIPT_TOOL_NAMES = new Set(['run_code', 'wait_for_script', 'tool_search'])
+// Safe across Anthropic (^[a-zA-Z0-9_-]{1,64}$), OpenAI Chat Completions (<= 40 chars),
+// OpenAI Responses (no `|` collision, no trailing `_`, <= 64 chars), Gemini (<= 64 chars), and Bedrock.
+const MAX_PROJECTED_CALL_ID_LEN = 40
 // What Code Mode adds after the output: the closing line or, for a script that is still
 // running, its progress, why the wait ended, and its status. Only at the end, because a
 // script can print lines of the same shape.
@@ -212,7 +216,7 @@ function extractMessagesFromEvents(events) {
     const message = eventToMessage(event)
     if (message === undefined) continue
     const op = event.surfaceOp
-    if (op && typeof op === 'object' && op.kind === 'replace' && typeof op.startSeq === 'number' && typeof op.endSeq === 'number') {
+    if (op && typeof op === 'object' && (op.op === 'replace' || op.kind === 'replace') && typeof op.startSeq === 'number' && typeof op.endSeq === 'number') {
       const startIdx = nodes.findIndex(node => node.seq === op.startSeq)
       const endIdx = nodes.findIndex(node => node.seq === op.endSeq)
       if (startIdx !== -1 && endIdx !== -1 && startIdx <= endIdx) {
@@ -248,12 +252,58 @@ function collectRemovedScriptCallIds(messages) {
   return ids
 }
 
+function collectDirectToolCallIds(messages) {
+  const ids = new Set()
+  for (const message of messages) {
+    if (message?.role !== 'assistant' || !Array.isArray(message.content)) continue
+    for (const block of message.content) {
+      if (block?.type === 'tool-call' && !SCRIPT_TOOL_NAMES.has(block.name) && typeof block.id === 'string' && block.id !== '') {
+        ids.add(block.id)
+      }
+    }
+  }
+  return ids
+}
+
+function createSubCallIdProjector(existingIds) {
+  const used = new Set(existingIds)
+  return rawId => {
+    const key = String(rawId ?? '')
+    const sanitized = key.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+$/, '')
+    let candidate
+    if (sanitized.length > 0 && sanitized.length <= MAX_PROJECTED_CALL_ID_LEN && !used.has(sanitized)) {
+      candidate = sanitized
+    } else {
+      const hash = createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 12)
+      const maxPrefix = MAX_PROJECTED_CALL_ID_LEN - 1 - hash.length
+      const prefix = sanitized.slice(0, maxPrefix).replace(/_+$/, '') || 'ptc'
+      candidate = `${prefix}_${hash}`
+      let suffix = 2
+      while (used.has(candidate)) {
+        const tag = `_${suffix}`
+        const baseMax = MAX_PROJECTED_CALL_ID_LEN - tag.length
+        candidate = `${prefix.slice(0, Math.max(1, baseMax - 1 - hash.length)).replace(/_+$/, '') || 'ptc'}_${hash}${tag}`
+        suffix += 1
+      }
+    }
+    used.add(candidate)
+    return candidate
+  }
+}
+
+function stripReplayState(source) {
+  if (!source || typeof source !== 'object' || !Object.hasOwn(source, 'replayState')) return source
+  const { replayState: _omitted, ...rest } = source
+  return rest
+}
+
 export function projectMessagesFromScriptRuns(messages, events = []) {
   if (!Array.isArray(messages) || messages.length === 0) return []
   if (!hasScriptToolCalls(messages)) return messages
 
   const dispatchesByParent = indexPtcDispatches(events)
   const removedScriptCallIds = collectRemovedScriptCallIds(messages)
+  const projectSubCallId = createSubCallIdProjector(collectDirectToolCallIds(messages))
   const projected = []
   const resultsOfScript = new Map()
 
@@ -309,14 +359,15 @@ export function projectMessagesFromScriptRuns(messages, events = []) {
 
         const dispatchResults = []
         for (const dispatch of dispatches) {
+          const projectedId = projectSubCallId(dispatch.subCallId)
           nextContent.push({
             type: 'tool-call',
-            id: dispatch.subCallId,
+            id: projectedId,
             name: dispatch.name,
             arguments: serializeToolArguments(dispatch.arguments),
           })
           dispatchResults.push(createToolResultMessage({
-            callId: dispatch.subCallId,
+            callId: projectedId,
             content: dispatch.settled
               ? normalizeToolContent(dispatch.content)
               : [{ type: 'text', text: UNSETTLED_DISPATCH_TEXT }],
@@ -352,7 +403,10 @@ export function projectMessagesFromScriptRuns(messages, events = []) {
     for (const note of notes) nextContent.push(note)
 
     if (hasSubstantiveContent(nextContent)) {
-      projected.push({ ...message, content: nextContent })
+      const nextSource = stripReplayState(message.source)
+      projected.push(nextSource === message.source
+        ? { ...message, content: nextContent }
+        : { ...message, content: nextContent, source: nextSource })
       for (const toolMsg of nextToolResults) projected.push(toolMsg)
     }
     const images = scriptImagesMessage(scriptResults, [...earlierResults, ...nextToolResults])

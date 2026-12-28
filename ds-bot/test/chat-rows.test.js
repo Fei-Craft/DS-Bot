@@ -172,7 +172,7 @@ test('a reasoning row the reader opened stays open when the turn moves it to a l
   assert.equal(ThinkingRow({ text: 'other', viewKey: 's:8' }).props.open, false)
 })
 
-test('the reasoning row is a closed details with latest paragraph preview and renders Markdown when opened', () => {
+test('the reasoning row is a closed details without inline preview and renders Markdown when opened', () => {
   const row = ThinkingRow({ text: 'first paragraph\n\n**Latest** reasoning\nsecond line' })
   assert.equal(row.type, 'details')
   assert.equal(row.props.className, 'bt-think')
@@ -181,12 +181,11 @@ test('the reasoning row is a closed details with latest paragraph preview and re
   const [title, box] = row.children
   assert.equal(title.type, 'summary')
   assert.equal(title.children[0], 'Thought it through')
-  const preview = title.children.find(child => child?.props?.className === 'bt-think-preview')
-  assert.equal(preview?.children.join(''), 'Latest reasoning')
+  assert.equal(title.children.find(child => child?.props?.className === 'bt-think-preview'), undefined)
   assert.equal(box.props.className, 'bt-think-text')
   assert.equal(box.children.filter(Boolean).length, 0, 'collapsed reasoning defers Markdown rendering until expanded')
 
-  // Opening hides the collapsed preview and renders MarkdownText inside .bt-think-text.
+  // Opening renders MarkdownText inside .bt-think-text.
   const opened = ThinkingRow({ text: 'first paragraph\n\n**Latest** reasoning\nsecond line', viewKey: 's:open-md' })
   opened.props.onToggle({ currentTarget: { open: true } })
   const expanded = ThinkingRow({ text: 'first paragraph\n\n**Latest** reasoning\nsecond line', viewKey: 's:open-md' })
@@ -346,6 +345,8 @@ test('earlierClosedKey stays stable when newer parts without closed cards append
   // A closed card added to an earlier part still invalidates the key.
   const k4 = earlierClosedKey(['p1', 'p2', 'p3'], 'p3', { ...closed, p2: { c2: true } })
   assert.notEqual(k3, k4)
+  // So does a second card closed the same way under the same call id.
+  assert.notEqual(earlierClosedKey(['p1', 'p2'], 'p2', closed, { p1: { 'c1@5': true } }), earlierClosedKey(['p1', 'p2'], 'p2', closed, { p1: { 'c1@5': true, 'c1@20': true } }))
 })
 
 test('thinkingPreviewLine extracts cleaned first line of the latest reasoning paragraph', () => {
@@ -452,4 +453,29 @@ test('earlierJumpStep steers paging until the target mounts or history ends', ()
   assert.equal(earlierJumpStep({ ...base, failed: true }, { messageId: 'line:42', pages: 1, retried: false }), 'retry')
   assert.equal(earlierJumpStep({ ...base, failed: true }, { messageId: 'line:42', pages: 1, retried: true }), 'error')
   assert.equal(earlierJumpStep(base, { messageId: 'line:42', pages: 20, retried: false }), 'capped')
+})
+
+test('P1-23: EarlierUser defensively strips Live voice headers and drops shifted mentionRefs', () => {
+  const header = '[Live voice · Live voice mode: reply short. Visible workspace: file=/secret/a.js:9]\n'
+  const seen = []
+  const items = [{
+    kind: 'user',
+    text: `${header}Ask @Alpha to review`,
+    mentionRefs: [{ start: header.length + 4, end: header.length + 10, botId: 'a' }],
+    time: MINUTE,
+  }]
+  const rows = [...ChatRows({
+    items,
+    sessionId: 'b',
+    roster: { ...roster, bots: [{ id: 'a', name: 'Alpha' }], byId: { a: { id: 'a', name: 'Alpha' } } },
+    actions: {},
+    renderUserText: (args) => { seen.push(args); return args.text },
+  })]
+  const earlierUser = rows[0]
+  assert.equal(earlierUser.type.name, 'EarlierUser')
+  earlierUser.type(earlierUser.props)
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].text, 'Ask @Alpha to review')
+  assert.equal(seen[0].fullText, 'Ask @Alpha to review')
+  assert.equal(seen[0].mentionRefs, undefined, 'shifted mentionRefs must be dropped when Live voice header is stripped')
 })

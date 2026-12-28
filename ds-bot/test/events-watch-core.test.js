@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -46,6 +46,77 @@ function makeBaseTeam(workRoot) {
     revision: 1,
     _dirs: { b1Dir, b2Dir, privDir },
   }
+}
+
+const testDisposers = new WeakMap()
+
+// Hosts are grouped by the home directory they share: manual mid-test disposal of one
+// independent host must never tear down unrelated hosts living in OTHER temp homes, while
+// sibling hosts re-opening the SAME home (read-only shadow, restart simulation) must always
+// be flushed together before that home's rmSync.
+function registerHostDisposer(t, home, fn) {
+  let byHome = testDisposers.get(t)
+  if (!byHome) {
+    byHome = new Map()
+    testDisposers.set(t, byHome)
+  }
+  let set = byHome.get(home)
+  if (!set) {
+    set = new Set()
+    byHome.set(home, set)
+  }
+  set.add(fn)
+  return async () => {
+    set.delete(fn)
+    if (set.size === 0) byHome.delete(home)
+    await fn()
+  }
+}
+
+async function disposeTrackedHosts(t, home = null) {
+  const byHome = testDisposers.get(t)
+  if (!byHome) return
+  const homes = home === null || home === undefined ? Array.from(byHome.keys()) : [home]
+  // Run every disposer to completion even when one throws: a failed dispose must never
+  // strand the remaining hosts (open handles keep later temp-dir cleanup red on Windows).
+  let firstError = null
+  for (const key of homes) {
+    const set = byHome.get(key)
+    if (!set) continue
+    for (const fn of Array.from(set)) {
+      set.delete(fn)
+      try {
+        await fn()
+      } catch (error) {
+        firstError ??= error
+      }
+    }
+    if (set.size === 0) byHome.delete(key)
+  }
+  if (firstError !== null) throw firstError
+}
+
+async function cleanupHomeDirs(t, home, wRoot = null) {
+  let firstError = null
+  try {
+    await disposeTrackedHosts(t, home)
+  } catch (error) {
+    firstError = error
+  } finally {
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    } catch (error) {
+      firstError ??= error
+    }
+    if (wRoot) {
+      try {
+        rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      } catch (error) {
+        firstError ??= error
+      }
+    }
+  }
+  if (firstError !== null) throw firstError
 }
 
 function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = false } = {}) {
@@ -108,17 +179,42 @@ function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = fal
   }
 
   let disposed = false
-  const dispose = async () => {
+  const disposeHost = registerHostDisposer(t, dir, async () => {
     if (disposed) return
     disposed = true
-    await rt.ledger?.flush?.()
-    await ctx.dispose()
-    if (ownsHome) {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-      if (!workRoot) rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    let firstError = null
+    try {
+      await rt.ledger?.flush?.()
+    } catch (error) {
+      firstError = error
+    } finally {
+      try {
+        await ctx.dispose()
+      } catch (error) {
+        firstError ??= error
+      }
     }
+    if (firstError !== null) throw firstError
+  })
+  const dispose = async () => {
+    let firstError = null
+    try {
+      await disposeHost()
+    } catch (error) {
+      firstError = error
+    } finally {
+      if (ownsHome) {
+        try {
+          // Dispose any secondary hosts sharing this home (e.g., read-only shadow host) before rmSync on Windows.
+          await cleanupHomeDirs(t, dir, workRoot ? null : wRoot)
+        } catch (error) {
+          firstError ??= error
+        }
+      }
+    }
+    if (firstError !== null) throw firstError
   }
-  if (ownsHome) t.after(dispose)
+  t.after(dispose)
 
   const call = async (endpoint, payload = {}) => {
     const res = await botRoute.fetch(new Request('http://localhost/api/bot', {
@@ -174,10 +270,7 @@ async function startHttpServer(t, handler) {
 test('frozen Watch channel contract CRUD, summary, events-read, and legacy subscriptions.json migration', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-migrate-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-migrate-ws-'))
-  t.after(() => {
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  t.after(() => cleanupHomeDirs(t, home, wRoot))
   const team = makeBaseTeam(wRoot)
   const clean = { ...team }
   delete clean._dirs
@@ -487,10 +580,7 @@ test('internal Watchdog alerts once when a Bot turn or #W work stalls and resets
 test('mode: context persists across restart and silently injects into agent/pre-step; mode: notify writes Inbox without LLM wake', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-modes-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-modes-ws-'))
-  t.after(() => {
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  t.after(() => cleanupHomeDirs(t, home, wRoot))
   const team = makeBaseTeam(wRoot)
   const clean = { ...team }
   delete clean._dirs
@@ -770,10 +860,7 @@ test('Bot tools enforce ownership, private Bot isolation (including privacy.js g
 test('Watchdog on #W work, rate-limit pause + DLQ + resume + full restart persistence', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-persist-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-persist-ws-'))
-  t.after(() => {
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  t.after(() => cleanupHomeDirs(t, home, wRoot))
   const team = makeBaseTeam(wRoot)
   const clean = { ...team }
   delete clean._dirs
@@ -971,4 +1058,52 @@ test('internal room Watch tracks Group Task Board (task_change) with zero-flood 
   )
   await delay(50)
   assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, b1BeforeOwnTask, 'self-trigger suppression must skip own task changes')
+})
+
+test('disposeTrackedHosts isolates hosts by home: manual disposal of one independent host never tears down another home', async (t) => {
+  const h1 = createHost(t)
+  await h1.rt.load()
+  const h2 = createHost(t)
+  await h2.rt.load()
+
+  // Mid-test manual disposal of h1 must flush only h1's own home bucket; h2 lives in an
+  // independent temp home and must stay fully operational.
+  await h1.dispose()
+
+  const h2Save = await h2.call('events-watch-save', {
+    watch: {
+      name: 'h2 still alive watch',
+      kind: 'session',
+      persistent: true,
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { botId: 'b2', events: ['turn_done'] },
+    },
+  })
+  assert.equal(h2Save.ok, true, 'h2 must still accept watch writes after h1 was manually disposed')
+
+  const emitted = await h2.rt.eventsOnSessionSignal({ type: 'turn_done', botId: 'b2', sessionId: 'b2', reply: 'h2 alive' })
+  assert.equal(emitted, 1, 'h2 runtime must still process session signals after h1 disposal')
+  const h2Events = h2.rt.events.ledger.listEvents({ watchId: h2Save.value.watch.id })
+  assert.equal(h2Events.length, 1, 'h2 ledger must still record events after h1 disposal')
+})
+
+test('disposeHost and cleanupHomeDirs run ctx.dispose and rmSync even when ledger.flush rejects', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  let ctxDisposed = false
+  const origDispose = h.ctx.dispose
+  h.ctx.dispose = async (...args) => {
+    ctxDisposed = true
+    return await origDispose.apply(h.ctx, args)
+  }
+  h.rt.ledger.flush = async () => {
+    throw new Error('simulated flush failure')
+  }
+
+  await assert.rejects(() => h.dispose(), /simulated flush failure/)
+  assert.equal(ctxDisposed, true, 'ctx.dispose must still run when ledger.flush rejects')
+  assert.equal(existsSync(h.home), false, 'temp home directory must still be removed when ledger.flush rejects')
+  assert.equal(existsSync(h.workRoot), false, 'temp workRoot directory must still be removed when ledger.flush rejects')
 })
