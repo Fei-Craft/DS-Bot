@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useSyncExternalStore } from 'react'
+import { Alert, Platform } from 'react-native'
 import { useTeam } from '../team/context.tsx'
 import { useActionFeedback } from './action-feedback.tsx'
 import {
@@ -10,6 +11,16 @@ import {
 import { t } from './i18n.ts'
 
 export { isUnlockCanceledError, normalizeActionError, type AsyncActionResult, type AsyncActionRunOptions } from './async-action-core.ts'
+
+function fallbackUnmountedAlert(message: string) {
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+      window.alert(`${t('Not saved')}\n\n${message}`)
+    }
+    return
+  }
+  Alert.alert(t('Not saved'), message)
+}
 
 export function useAsyncAction(defaultOptions?: AsyncActionRunOptions) {
   const { call } = useTeam()
@@ -28,6 +39,8 @@ export function useAsyncAction(defaultOptions?: AsyncActionRunOptions) {
       ownerId,
       feedback: storeRef.current,
       defaultFallback: () => t('Something went wrong'),
+      translateError: (message) => t(message),
+      onUnmountedError: fallbackUnmountedAlert,
     })
   }
   const controller = controllerRef.current

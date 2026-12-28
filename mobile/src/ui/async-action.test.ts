@@ -143,15 +143,17 @@ const transpileCached = (rel: string) => {
 function loadMobileUiHarness(
   callImpl: (name: string, body?: Record<string, unknown>) => Promise<unknown>,
   teamOverride?: Record<string, unknown>,
+  options?: { translate?: (s: string, params?: Record<string, unknown>) => string },
 ) {
   // Real React DOM primitives mimicking React Native host components.
   // Crucially, Modal keeps children mounted even when visible={false} to catch any
   // assumption that RN Modal unmounts its subtree on close.
   const announcements: string[] = []
+  const alerts: { title: string; message?: string }[] = []
   const rnMock = {
     AccessibilityInfo: { announceForAccessibility(msg: string) { announcements.push(msg) } },
     ActivityIndicator: () => React.createElement('span', { 'data-rn': 'ActivityIndicator' }),
-    Alert: { alert() {} },
+    Alert: { alert(title: string, message?: string) { alerts.push({ title, message }) } },
     Image: (props: any) => React.createElement('img', { src: props.source?.uri }),
     KeyboardAvoidingView: (props: any) => React.createElement('div', { 'data-rn': 'KeyboardAvoidingView' }, props.children),
     Modal: (props: any) => React.createElement('div', {
@@ -246,8 +248,8 @@ function loadMobileUiHarness(
       'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) },
       '@react-navigation/native': { useIsFocused: () => true },
       './async-action-core.ts': { createAsyncActionController, createFeedbackStore, isUnlockCanceledError, normalizeActionError },
-      './i18n.ts': { t: (s: string, params?: Record<string, unknown>) => params ? s.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? '')) : s, timeLabel: () => '' },
-      '../ui/i18n.ts': { t: (s: string, params?: Record<string, unknown>) => params ? s.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? '')) : s, timeLabel: () => '' },
+      './i18n.ts': { t: options?.translate ?? ((s: string, params?: Record<string, unknown>) => params ? s.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? '')) : s), timeLabel: () => '' },
+      '../ui/i18n.ts': { t: options?.translate ?? ((s: string, params?: Record<string, unknown>) => params ? s.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? '')) : s), timeLabel: () => '' },
       './tokens.ts': { MONO: 'monospace', typedRow: {}, radius: { card: 12, row: 8, dialog: 12, item: 6 }, shadow: () => ({}), type: { small: {}, caption: {}, settingsRow: {}, rowPreview: {}, pageTitle: {} }, useTheme: () => ({ p: { card: '#fff', danger: '#c00', green: '#0a0', accent: '#06f', accentInk: '#fff', ink: '#111', ink2: '#666', ink3: '#999', line: '#eee', hover: '#f5f5f5' }, dark: false }) },
       '../ui/tokens.ts': { MONO: 'monospace', typedRow: {}, radius: { card: 12, row: 8, dialog: 12, item: 6 }, shadow: () => ({}), type: { small: {}, caption: {}, settingsRow: {}, rowPreview: {}, pageTitle: {} }, inkColor: () => '#111', useTheme: () => ({ p: { card: '#fff', danger: '#c00', green: '#0a0', accent: '#06f', accentInk: '#fff', ink: '#111', ink2: '#666', ink3: '#999', line: '#eee', hover: '#f5f5f5', bg: '#fff' }, dark: false }) },
       '../team/context.tsx': { useTeam: () => ({ team: teamOverride ?? { bots: [], rooms: [] }, call: callImpl }) },
@@ -293,7 +295,7 @@ function loadMobileUiHarness(
     '../ui/action-feedback.tsx': feedbackMod,
     '../ui/async-action.ts': asyncActionMod,
   })
-  return { ...feedbackMod, ...asyncActionMod, ...manageMod, ...settingsPagesMod, announcements } as Record<string, any>
+  return { ...feedbackMod, ...asyncActionMod, ...manageMod, ...settingsPagesMod, announcements, alerts } as Record<string, any>
 }
 
 const clickBtn = (el: any) => {
@@ -1815,4 +1817,292 @@ test('Updates disables install row while phase is installing and polls until ins
     await React.act(async () => { root.unmount() })
     container.remove()
   }
+})
+
+test('createAsyncActionController surfaceAfterDispose routes unmount write errors to feedback or fallback while honoring reset()', async () => {
+  const feedback = createFeedbackStore()
+  const controller = createAsyncActionController({
+    ownerId: 'write-owner',
+    feedback,
+    translateError: (msg) => (msg === 'Name already taken' ? '名称已被占用' : msg),
+  })
+
+  // 1. In-flight write rejects after unmount dispose() -> surfaces translated global toast without ownerId/onRetry.
+  let rejectWrite!: (err: unknown) => void
+  const p1 = controller.execute(
+    () => new Promise((_, reject) => { rejectWrite = reject }),
+    { showFeedback: false, surfaceAfterDispose: true },
+  )
+  controller.dispose()
+  rejectWrite(new Error('Name already taken'))
+  const res1 = await p1
+  assert.equal(res1.ok, false)
+  assert.equal(res1.error, '名称已被占用')
+  const notice = feedback.getSnapshot()
+  assert.ok(notice, 'unmounted mutation rejection must surface global feedback banner')
+  assert.equal(notice.tone, 'error')
+  assert.equal(notice.message, '名称已被占用')
+  assert.equal(notice.ownerId, undefined, 'unmounted banner must not be tied to disposed ownerId')
+  assert.equal(notice.onRetry, undefined, 'unmounted banner must not expose stale Retry closure')
+
+  // 2. Unlock cancel after dispose() stays silent.
+  feedback.dismiss()
+  controller.activate()
+  let rejectCancel!: (err: unknown) => void
+  const p2 = controller.execute(
+    () => new Promise((_, reject) => { rejectCancel = reject }),
+    { showFeedback: false, surfaceAfterDispose: true },
+  )
+  controller.dispose()
+  rejectCancel({ code: 'unlock/canceled', message: 'Canceled' })
+  const res2 = await p2
+  assert.equal(res2.canceled, true)
+  assert.equal(feedback.getSnapshot(), null, 'unlock/canceled after dispose must stay silent')
+
+  // 3. Reset-invalidated write (owner switch) stays silent even if later disposed.
+  controller.activate()
+  let rejectReset!: (err: unknown) => void
+  const p3 = controller.execute(
+    () => new Promise((_, reject) => { rejectReset = reject }),
+    { showFeedback: false, surfaceAfterDispose: true },
+  )
+  controller.reset()
+  controller.dispose()
+  rejectReset(new Error('Stale owner error'))
+  const res3 = await p3
+  assert.equal(res3.skipped, true)
+  assert.equal(feedback.getSnapshot(), null, 'reset-invalidated write must not surface after dispose')
+
+  // 4. Without a FeedbackStore, falls back to onUnmountedError.
+  const fallbackMessages: string[] = []
+  const noStoreController = createAsyncActionController({
+    ownerId: 'no-store',
+    feedback: null,
+    onUnmountedError: (msg) => fallbackMessages.push(msg),
+  })
+  let rejectFallback!: (err: unknown) => void
+  const p4 = noStoreController.execute(
+    () => new Promise((_, reject) => { rejectFallback = reject }),
+    { showFeedback: false, surfaceAfterDispose: true },
+  )
+  noStoreController.dispose()
+  rejectFallback(new Error('Host offline'))
+  await p4
+  assert.deepEqual(fallbackMessages, ['Host offline'])
+})
+
+test('useAsyncAction localizes errors via t() and falls back to Alert.alert when unmounted without provider', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let rejectWrite!: (err: unknown) => void
+  const dict: Record<string, string> = {
+    'Host is read-only': '主机处于只读模式',
+    'Not saved': '未保存',
+  }
+  const { ActionFeedbackProvider, ActionFeedbackToast, useAsyncAction, alerts } = loadMobileUiHarness(
+    () => new Promise((_, reject) => { rejectWrite = reject }),
+    undefined,
+    { translate: (s) => dict[s] ?? s },
+  )
+
+  let latestAction: any = null
+  function Harness() {
+    latestAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+    return React.createElement('div', { 'data-testid': 'err' }, latestAction.error ?? '')
+  }
+
+  // Case A: Mounted with provider -> translates inline error via t(), and unmounted rejection surfaces translated banner.
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Harness),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+    })
+    let pending!: Promise<unknown>
+    await React.act(async () => {
+      pending = latestAction.run('update-bot', { id: 'b1' })
+    })
+    await React.act(async () => {
+      rejectWrite(new Error('Host is read-only'))
+      await pending
+    })
+    assert.equal(container.querySelector('[data-testid="err"]')?.textContent, '主机处于只读模式')
+
+    // Now trigger another write, unmount Harness (keeping provider + root toast mounted), then reject.
+    await React.act(async () => {
+      pending = latestAction.run('update-bot', { id: 'b1' })
+    })
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+    })
+    await React.act(async () => {
+      rejectWrite(new Error('Host is read-only'))
+      await pending
+    })
+    const alert = container.querySelector('[role="alert"]')
+    assert.ok(alert, 'unmounted write error must render in root ActionFeedbackToast')
+    assert.ok(alert.textContent.includes('主机处于只读模式'))
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+
+  // Case B: No ActionFeedbackProvider -> unmounted write rejection falls back to Alert.alert(t('Not saved'), t(msg)).
+  const container2 = document.createElement('div')
+  document.body.appendChild(container2)
+  const root2 = createRoot(container2)
+  try {
+    await React.act(async () => {
+      root2.render(React.createElement(Harness))
+    })
+    let pending!: Promise<unknown>
+    await React.act(async () => {
+      pending = latestAction.run('update-bot', { id: 'b1' })
+    })
+    await React.act(async () => {
+      root2.unmount()
+    })
+    rejectWrite(new Error('Host is read-only'))
+    await pending
+    assert.deepEqual(alerts, [{ title: '未保存', message: '主机处于只读模式' }])
+  } finally {
+    container2.remove()
+  }
+})
+
+test('BotEdit disables Delete Bot while duplicate-bot is in flight', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  const calls: string[] = []
+  let resolveDuplicate!: (value: unknown) => void
+  const { ActionFeedbackProvider, BotEdit } = loadMobileUiHarness(
+    (name) => {
+      calls.push(name)
+      if (name === 'duplicate-bot') return new Promise((resolve) => { resolveDuplicate = resolve })
+      return Promise.resolve({ ok: true })
+    },
+    { bots: [{ id: 'b1', name: 'Alpha', role: 'Dev', color: 'blue', avatar: { shape: 'star' } }], rooms: [] },
+  )
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(BotEdit, { route: { params: { botId: 'b1' } }, navigation: { goBack() {}, navigate() {} } }),
+      ))
+    })
+    const dupBtn = [...container.querySelectorAll('button')].find(b => b.textContent.includes('Duplicate'))
+    assert.ok(dupBtn)
+    await React.act(async () => {
+      clickBtn(dupBtn)
+    })
+    assert.deepEqual(calls, ['duplicate-bot'])
+
+    const delBtn = [...container.querySelectorAll('button')].find(b => b.textContent.includes('Delete Bot'))
+    assert.ok(delBtn)
+    assert.equal(delBtn.hasAttribute('disabled'), true, 'Delete Bot must be disabled while duplicate-bot is in flight')
+    await React.act(async () => {
+      clickBtn(delBtn)
+    })
+    assert.deepEqual(calls, ['duplicate-bot'], 'delete-bot must not fire concurrently with duplicate-bot')
+
+    await React.act(async () => {
+      resolveDuplicate({ id: 'b2' })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Updates suppresses stale manual update-check rejection after a newer background poll succeeds', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let checkCall = 0
+  let rejectManualCheck!: (err: unknown) => void
+  let resolvePollCheck!: (value: unknown) => void
+  const { ActionFeedbackProvider, ActionFeedbackToast, Updates } = loadMobileUiHarness((name) => {
+    if (name === 'diagnostics') return Promise.resolve({ total: 0, entries: [] })
+    if (name === 'update-check') {
+      checkCall += 1
+      if (checkCall === 1) {
+        return Promise.resolve({ update: { current: '1.0.0', latest: '1.1.0', available: true, phase: 'installing' }, dsh: null })
+      }
+      if (checkCall === 2) {
+        return new Promise((_, reject) => { rejectManualCheck = reject })
+      }
+      return new Promise((resolve) => { resolvePollCheck = resolve })
+    }
+    return Promise.resolve({ ok: true })
+  })
+
+  const origSetInterval = globalThis.setInterval
+  const origClearInterval = globalThis.clearInterval
+  let pollCb: (() => void) | null = null
+  ;(globalThis as any).setInterval = (cb: () => void) => {
+    pollCb = cb
+    return 99 as any
+  }
+  ;(globalThis as any).clearInterval = () => {}
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Updates, { navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Start manual check (gen N) while installing.
+    const checkBtn = [...container.querySelectorAll('button')].find(b => b.textContent.includes('Check for updates'))
+    assert.ok(checkBtn)
+    await React.act(async () => {
+      clickBtn(checkBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Newer poll (gen N + 1) starts and succeeds first.
+    await React.act(async () => {
+      pollCb?.()
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    await React.act(async () => {
+      resolvePollCheck({ update: { current: '1.0.0', latest: '1.1.0', installed: '1.1.0', available: false, phase: 'installed' }, dsh: null })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Superseded manual check (gen N) now rejects -> must NOT show an error toast.
+    await React.act(async () => {
+      rejectManualCheck(new Error('Timed out'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(container.querySelector('[role="alert"]'), null, 'stale manual update-check failure must not show toast after newer poll succeeded')
+  } finally {
+    ;(globalThis as any).setInterval = origSetInterval
+    ;(globalThis as any).clearInterval = origClearInterval
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('BottomSheet mounts ActionFeedbackToast inModal active={visible}', () => {
+  const src = readFileSync(new URL('./bottom-sheet.tsx', import.meta.url), 'utf8')
+  assert.match(src, /import\s*\{\s*ActionFeedbackToast\s*\}\s*from\s*'\.\/action-feedback\.tsx'/)
+  assert.match(src, /<ActionFeedbackToast\s+inModal\s+active=\{visible\}\s*\/>/)
 })

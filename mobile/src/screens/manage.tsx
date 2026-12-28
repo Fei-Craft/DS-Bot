@@ -75,8 +75,8 @@ function useOpenWhenListed(navigation: any) {
 export function BotDetails({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, refresh } = useTeam()
-  const editAction = useAsyncAction({ showFeedback: false })
-  const newPartAction = useAsyncAction({ showFeedback: false })
+  const editAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const newPartAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const runEdit = (endpoint: string, body: Record<string, unknown>) => {
     newPartAction.clearError()
     return editAction.run(endpoint, body)
@@ -293,13 +293,15 @@ function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null;
 export function BotEdit({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const editAction = useAsyncAction({ showFeedback: false })
-  const duplicateAction = useAsyncAction({ showFeedback: false })
-  const deleteAction = useAsyncAction({ showFeedback: false })
+  const editAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const duplicateAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const deleteAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const [photoError, setPhotoError] = useState('')
   const [open, opening] = useOpenWhenListed(navigation)
   // What is still being typed goes with the Bot, not after it.
   const deleting = useRef(false)
+  const duplicatingNow = useRef(false)
+  duplicatingNow.current = duplicateAction.busy || opening
   // A text sent alone switches the duty on; one still being typed when it is switched off must not.
   const dutyOn = useRef(false)
   const bot = botOf(team, route.params?.botId ?? '')
@@ -320,7 +322,7 @@ export function BotEdit({ route, navigation }: any) {
   }
   const save = async (patch: Record<string, unknown>) => !readOnlyNow.current && !deleting.current && !gone.current && (await runEdit('update-bot', { id: bot.id, ...patch })).ok
   const remove = () => {
-    if (readOnlyNow.current || deleting.current || gone.current) return
+    if (readOnlyNow.current || deleting.current || duplicatingNow.current || gone.current) return
     deleting.current = true
     editAction.clearError()
     duplicateAction.clearError()
@@ -379,8 +381,8 @@ export function BotEdit({ route, navigation }: any) {
         </Section>
         <BotCapabilities bot={bot} team={team} run={runEdit} />
         <Section>
-          {bot.private === true ? null : <Row action disabled={duplicateAction.busy || deleteAction.busy || opening || readOnly} label={t('Duplicate')} hint={t('A copy with the same job and model, and fresh memory.')} onPress={() => { editAction.clearError(); deleteAction.clearError(); void duplicateAction.once('duplicate-bot', { id: bot.id }, value => open({ kind: 'bot', id: (value as Bot).id })) }} />}
-          <Row danger label={t('Delete Bot')} disabled={readOnly || deleteAction.busy} onPress={() => confirmDanger(t('Delete {name}?', { name: bot.name }), t('Delete Bot'), remove)} />
+          {bot.private === true ? null : <Row action disabled={duplicateAction.busy || deleteAction.busy || opening || readOnly} label={t('Duplicate')} hint={t('A copy with the same job and model, and fresh memory.')} onPress={() => { if (deleting.current) return; editAction.clearError(); deleteAction.clearError(); void duplicateAction.once('duplicate-bot', { id: bot.id }, value => open({ kind: 'bot', id: (value as Bot).id })) }} />}
+          <Row danger label={t('Delete Bot')} disabled={readOnly || deleteAction.busy || duplicateAction.busy || opening} onPress={() => confirmDanger(t('Delete {name}?', { name: bot.name }), t('Delete Bot'), remove)} />
         </Section>
       </PageScroll>
     </Page>
@@ -414,7 +416,7 @@ function PickGrid({ columns, ids, name, picked, disabled = false, onPick, draw }
 export function NewBot({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { once, error, clearError, busy } = useAsyncAction({ showFeedback: false })
+  const { once, error, clearError, busy } = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const [name, setName] = useState('')
   const [shape, setShape] = useState('star')
   const [color, setColor] = useState('blue')
@@ -520,8 +522,8 @@ export function GroupDetails({ route, navigation }: any) {
 export function GroupSettings({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, hello } = useTeam()
-  const editAction = useAsyncAction({ showFeedback: false })
-  const deleteAction = useAsyncAction({ showFeedback: false })
+  const editAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const deleteAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const [photoError, setPhotoError] = useState('')
   // The host can turn read-only while a photo picker or a delete confirm is open:
   // those check the latest state when they finish, not the one they opened with.
@@ -657,7 +659,7 @@ export function GroupSettings({ route, navigation }: any) {
 export function NewGroup({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { once, error, clearError, busy } = useAsyncAction({ showFeedback: false })
+  const { once, error, clearError, busy } = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [admin, setAdmin] = useState<string | null>(null)
   const bots = team?.bots ?? []
@@ -732,8 +734,8 @@ export function Memory({ route, navigation }: any) {
   const ownerGenRef = useRef(0)
   const prevOwnerKeyRef = useRef<string | null>(null)
   const loadAction = useAsyncAction({ latestOnly: true })
-  const forgetAction = useAsyncAction()
-  const saveAction = useAsyncAction({ showFeedback: false })
+  const forgetAction = useAsyncAction({ surfaceAfterDispose: true })
+  const saveAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const askAction = useAsyncAction()
   const { call } = useTeam()
   const owner = isGroup ? { roomId: id } : { botId: id }
@@ -924,8 +926,8 @@ export function Schedules({ route, navigation }: any) {
   const { p } = useTheme()
   const { call } = useTeam()
   const loadAction = useAsyncAction({ latestOnly: true })
-  const createAction = useAsyncAction({ showFeedback: false })
-  const mutateAction = useAsyncAction({ showFeedback: false })
+  const createAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const mutateAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const loadGenRef = useRef(0)
   const appliedLoadGenRef = useRef(0)
   const botId = String(route.params?.botId ?? '')
@@ -1051,7 +1053,7 @@ export function Folder({ route, navigation }: any) {
   const { p } = useTheme()
   const insets = useSafeAreaInsets()
   const { call, team } = useTeam()
-  const { once, error, busy } = useAsyncAction({ showFeedback: false })
+  const { once, error, busy } = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   // Read live: the computer can turn read-only while this page is open.
   const readOnly = Boolean(team?.readOnly)
   const [path, setPath] = useState(String(route.params?.current ?? ''))
@@ -1225,7 +1227,7 @@ export function Computers({ navigation }: any) {
 export function Secrets({ navigation }: any) {
   const { p } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useAsyncAction({ showFeedback: false })
+  const { run, error } = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const [name, setName] = useState('')
   const [value, setValue] = useState('')
   const secrets = (team as { secrets?: { name: string; description?: string; scope?: string | string[] }[] } | null)?.secrets ?? []
@@ -1331,7 +1333,7 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
   useEffect(() => {
     pollerRef.current?.setActive(active, { immediate: true })
   }, [active, call, bot.id])
-  const action = useAsyncAction()
+  const action = useAsyncAction({ surfaceAfterDispose: true })
   const act = (endpoint: string, payload: Record<string, unknown>) => {
     void action.once(endpoint, payload, () => {
       pollerRef.current?.trigger()

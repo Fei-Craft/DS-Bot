@@ -3,6 +3,7 @@ import { AppState, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, S
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler'
 import Animated, { interpolate, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated'
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context'
+import { ActionFeedbackToast } from './action-feedback.tsx'
 import { t } from './i18n.ts'
 import { CheckIcon } from './icons.tsx'
 import { Press } from './press.tsx'
@@ -156,6 +157,7 @@ export function BottomSheet({ visible, onClose, onWindow, title, locked = false,
             </View>
           </Animated.View>
         </KeyboardAvoidingView>
+        <ActionFeedbackToast inModal active={visible} />
       </GestureHandlerRootView>
     </Modal>
   )

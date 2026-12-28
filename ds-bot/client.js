@@ -92506,8 +92506,13 @@ function UpdateButton2({ useUpdate, actions }) {
     setLoadAttempt((n) => n + 1);
   }, [dismissLoadErrorToast]);
   (0, import_react82.useEffect)(() => {
-    if (!visible || Comp) return void 0;
+    if (!visible) {
+      dismissLoadErrorToast();
+      return void 0;
+    }
+    if (Comp) return void 0;
     let live2 = true;
+    let myToken = null;
     void loadUpdateButtonChunk(loadAttempt).then(({ UpdateButton: Loaded }) => {
       loadedUpdateButton = Loaded;
       if (live2) {
@@ -92522,10 +92527,14 @@ function UpdateButton2({ useUpdate, actions }) {
       const token = actions?.reportError?.(err, "update-button", {
         action: { label: t("Try again"), run: retryLoad }
       });
-      loadErrorToastToken = token ?? null;
+      myToken = token ?? null;
+      loadErrorToastToken = myToken;
     });
     return () => {
       live2 = false;
+      if (myToken !== null && loadErrorToastToken === myToken) {
+        dismissLoadErrorToast();
+      }
     };
   }, [visible, Comp, loadAttempt, actions, retryLoad, dismissLoadErrorToast]);
   if (!visible) return null;

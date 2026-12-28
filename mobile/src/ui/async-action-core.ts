@@ -87,6 +87,7 @@ export interface AsyncActionRunOptions {
   showFeedback?: boolean
   retryable?: boolean
   latestOnly?: boolean
+  surfaceAfterDispose?: boolean
 }
 
 export interface AsyncActionControllerState {
@@ -111,13 +112,16 @@ export function createAsyncActionController(options: {
   ownerId: string
   feedback?: FeedbackStore | null
   defaultFallback?: () => string
+  translateError?: (message: string) => string
+  onUnmountedError?: (message: string) => void
 }): AsyncActionController {
-  const { ownerId, feedback = null, defaultFallback } = options
+  const { ownerId, feedback = null, defaultFallback, translateError, onUnmountedError } = options
   let inflight = 0
   let nextSeq = 0
   let failedSeq = 0
   let succeededSeq = 0
   let minAcceptSeq = 0
+  let resetSeq = 0
   let disposed = false
   let error: string | null = null
   let lastTask: (() => Promise<unknown>) | null = null
@@ -136,6 +140,13 @@ export function createAsyncActionController(options: {
     if (next.busy === state.busy && next.error === state.error && next.canRetry === state.canRetry) return
     state = next
     for (const listener of listeners) listener()
+  }
+
+  const formatFailure = (failure: unknown, runOptions: AsyncActionRunOptions): string | null => {
+    const fallback = runOptions.fallback ?? defaultFallback?.() ?? 'Something went wrong'
+    const raw = normalizeActionError(failure, fallback)
+    if (raw === null) return null
+    return translateError && raw !== fallback ? translateError(raw) : raw
   }
 
   const execute = async <T,>(
@@ -163,9 +174,20 @@ export function createAsyncActionController(options: {
       onSuccess?.(value)
       return { ok: true, value }
     } catch (failure) {
-      if (disposed || runSeq <= minAcceptSeq) return { ok: false, skipped: true }
-      const fallback = runOptions.fallback ?? defaultFallback?.() ?? 'Something went wrong'
-      const normalized = normalizeActionError(failure, fallback)
+      if (runSeq <= resetSeq) return { ok: false, skipped: true }
+      if (disposed) {
+        if (runOptions.surfaceAfterDispose !== true) return { ok: false, skipped: true }
+        const normalized = formatFailure(failure, runOptions)
+        if (normalized === null) return { ok: false, canceled: true }
+        if (feedback) {
+          feedback.show({ tone: 'error', message: normalized })
+        } else {
+          onUnmountedError?.(normalized)
+        }
+        return { ok: false, error: normalized }
+      }
+      if (runSeq <= minAcceptSeq) return { ok: false, skipped: true }
+      const normalized = formatFailure(failure, runOptions)
       if (normalized === null) {
         return { ok: false, canceled: true }
       }
@@ -210,6 +232,7 @@ export function createAsyncActionController(options: {
 
   const reset = () => {
     if (disposed) return
+    resetSeq = nextSeq
     minAcceptSeq = nextSeq
     error = null
     lastTask = null

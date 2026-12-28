@@ -1758,8 +1758,13 @@ function UpdateButton({ useUpdate, actions }) {
     setLoadAttempt(n => n + 1)
   }, [dismissLoadErrorToast])
   useEffect(() => {
-    if (!visible || Comp) return undefined
+    if (!visible) {
+      dismissLoadErrorToast()
+      return undefined
+    }
+    if (Comp) return undefined
     let live = true
+    let myToken = null
     void loadUpdateButtonChunk(loadAttempt).then(({ UpdateButton: Loaded }) => {
       loadedUpdateButton = Loaded
       if (live) {
@@ -1774,9 +1779,15 @@ function UpdateButton({ useUpdate, actions }) {
       const token = actions?.reportError?.(err, 'update-button', {
         action: { label: t('Try again'), run: retryLoad },
       })
-      loadErrorToastToken = token ?? null
+      myToken = token ?? null
+      loadErrorToastToken = myToken
     })
-    return () => { live = false }
+    return () => {
+      live = false
+      if (myToken !== null && loadErrorToastToken === myToken) {
+        dismissLoadErrorToast()
+      }
+    }
   }, [visible, Comp, loadAttempt, actions, retryLoad, dismissLoadErrorToast])
   if (!visible) return null
   if (Comp) return h(Comp, { useUpdate, actions })

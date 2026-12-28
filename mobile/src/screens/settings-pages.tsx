@@ -543,9 +543,9 @@ export function Updates({ navigation }: any) {
   const pollAction = useAsyncAction({ showFeedback: false, latestOnly: true })
   const diagAction = useAsyncAction({ latestOnly: true })
   const logAction = useAsyncAction()
-  const clearAction = useAsyncAction()
-  const installAction = useAsyncAction()
-  const installDshAction = useAsyncAction()
+  const clearAction = useAsyncAction({ surfaceAfterDispose: true })
+  const installAction = useAsyncAction({ surfaceAfterDispose: true })
+  const installDshAction = useAsyncAction({ surfaceAfterDispose: true })
   const diagGenRef = useRef(0)
   const appliedDiagGenRef = useRef(0)
   const checkGenRef = useRef(0)
@@ -570,10 +570,15 @@ export function Updates({ navigation }: any) {
   const refreshUpdate = (action = checkAction) => {
     void action.execute(async () => {
       const gen = ++checkGenRef.current
-      const v = await call('update-check')
-      return { gen, v }
-    }, { dedupe: false }, ({ gen, v }) => {
-      if (gen > appliedCheckGenRef.current) {
+      try {
+        const v = await call('update-check')
+        return { gen, v, stale: false }
+      } catch (err) {
+        if (gen <= appliedCheckGenRef.current) return { gen, v: undefined, stale: true }
+        throw err
+      }
+    }, { dedupe: false }, ({ gen, v, stale }) => {
+      if (!stale && gen > appliedCheckGenRef.current) {
         appliedCheckGenRef.current = gen
         applyCheckResult(v)
       }

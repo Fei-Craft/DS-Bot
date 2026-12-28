@@ -637,3 +637,96 @@ test('UpdateButton unmounted instance late chunk resolution does not dismiss a r
   unmountRender()
 })
 
+test('UpdateButton dismisses persistent chunk-load error toast when button hides or unmounts', async () => {
+  const fs = await import('node:fs')
+  const path = await import('node:path')
+  const sidebarPath = fileURLToPath(new URL('../src/client/sidebar.js', import.meta.url))
+
+  const { outputFiles: sidebarOut } = await build({
+    stdin: {
+      contents: "export { __TestUpdateButton } from './src/client/sidebar.js'",
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+    plugins: [{
+      name: 'intercept-update-chunk-hide',
+      setup(b) {
+        b.onLoad({ filter: /sidebar\.js$/ }, (args) => {
+          if (path.resolve(args.path) !== path.resolve(sidebarPath)) return null
+          let src = fs.readFileSync(args.path, 'utf8')
+            .replace("return import('./update-button.js')", "return globalThis.__loadUpdateChunk('./update-button.js')")
+            .replace(
+              'return import(/* @vite-ignore */ `${url}${sep}retry=${attempt}`)',
+              'return globalThis.__loadUpdateChunk(`${url}${sep}retry=${attempt}`)',
+            )
+          src += '\nexport { UpdateButton as __TestUpdateButton }\n'
+          return { contents: src, loader: 'js', resolveDir: path.dirname(args.path) }
+        })
+      },
+    }],
+  })
+
+  const sidebarReact = {
+    ...react,
+    createContext: (v) => ({ Provider: ({ children }) => children, _v: v }),
+    useContext: (c) => c?._v,
+    forwardRef: fn => fn,
+    memo: fn => fn,
+  }
+  const sidebarMod = { exports: {} }
+  runInNewContext(sidebarOut[0].text, {
+    module: sidebarMod,
+    exports: sidebarMod.exports,
+    require(name) {
+      if (name === 'react') return sidebarReact
+      if (name === 'react-dom') return { createPortal: node => node }
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') {
+        return { FishLogo: 'fish', MarkdownText: () => null, writeClipboard: () => {} }
+      }
+      throw new Error(`unexpected require: ${name}`)
+    },
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: { querySelector: () => null, documentElement: { addEventListener() {}, removeEventListener() {} } },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    setTimeout,
+    clearTimeout,
+    console,
+    __loadUpdateChunk() {
+      return Promise.reject(new Error('Failed to fetch update-button chunk'))
+    },
+  })
+
+  const { __TestUpdateButton: TestUpdateButton } = sidebarMod.exports
+  const { ui, actions } = makeTeamToastHarness()
+  let updateState = { available: true, phase: 'idle', latest: '0.5.0', current: '0.4.0' }
+  const useUpdate = (sel) => sel(updateState)
+
+  // 1. Visible UpdateButton fails chunk load -> persistent toast shown.
+  resetRender()
+  expand(react.createElement(TestUpdateButton, { useUpdate, actions }))
+  flushEffects()
+  await tick()
+  assert.ok(ui.getSnapshot().toast, 'chunk load failure must emit persistent error toast')
+
+  // 2. Update disappears (visible flips to false) -> toast is dismissed immediately.
+  updateState = { available: false, phase: 'idle', latest: '0.4.0', current: '0.4.0' }
+  expand(react.createElement(TestUpdateButton, { useUpdate, actions }))
+  flushEffects()
+  await tick()
+  assert.equal(ui.getSnapshot().toast, null, 'hiding UpdateButton must dismiss persistent load-error toast')
+
+  // 3. Visible again -> fails -> unmounting UpdateButton also dismisses the toast.
+  updateState = { available: true, phase: 'idle', latest: '0.5.0', current: '0.4.0' }
+  expand(react.createElement(TestUpdateButton, { useUpdate, actions }))
+  flushEffects()
+  await tick()
+  assert.ok(ui.getSnapshot().toast, 're-appearing UpdateButton failure emits toast')
+  unmountRender()
+  assert.equal(ui.getSnapshot().toast, null, 'unmounting UpdateButton must dismiss persistent load-error toast')
+})
+
