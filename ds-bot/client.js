@@ -84530,7 +84530,7 @@ function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
 function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions, liveFailure = false, callId, replyIndex }) {
   const [open, setOpen] = (0, import_react72.useState)(false);
   const [copied, setCopied] = (0, import_react72.useState)(false);
-  const [keying, setKeying] = (0, import_react72.useState)(false);
+  const [keyingTarget, setKeyingTarget] = (0, import_react72.useState)(null);
   const [retry, setRetry] = (0, import_react72.useState)("idle");
   const [switching, setSwitching] = (0, import_react72.useState)("idle");
   const [dismissing, setDismissing] = (0, import_react72.useState)("idle");
@@ -84563,7 +84563,8 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
   const host = interactive && memberSessionId ? bot?.failures?.[memberSessionId] : void 0;
   const currentProvider = providerOf(bot, roster);
   const provider = blocked?.provider ?? currentProvider ?? host?.provider;
-  const keyTarget = `${failureToken}:${bot?.id ?? ""}:${memberSessionId ?? ""}:${provider ?? ""}`;
+  const keyTarget = `${failureToken}:${room2?.id ?? ""}:${bot?.id ?? ""}:${memberSessionId ?? ""}:${provider ?? ""}`;
+  const keying = interactive && keyingTarget === keyTarget;
   const status = interactive ? reply.status ?? blocked?.status : reply.status;
   const requestId = interactive ? reply.requestId ?? blocked?.requestId : reply.requestId;
   const reason = failureLabelWithStatus(reply.code, status, reply.text);
@@ -84603,16 +84604,16 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
     setSwitching("idle");
     setDismissing("idle");
     setJoining(null);
-    setKeying(false);
+    setKeyingTarget(null);
     setError("");
   }, [failureToken]);
   (0, import_react72.useEffect)(() => {
-    setKeying(false);
+    setKeyingTarget(null);
   }, [keyTarget]);
   (0, import_react72.useEffect)(() => {
     if (!interactive) {
       setJoining(null);
-      setKeying(false);
+      setKeyingTarget(null);
     }
   }, [interactive]);
   (0, import_react72.useEffect)(() => {
@@ -84698,7 +84699,7 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
   } : void 0;
   const toggleKeying = () => {
     setJoining(null);
-    setKeying((value) => !value);
+    setKeyingTarget((value) => value === keyTarget ? null : keyTarget);
   };
   const withBotName = (list) => Array.isArray(list) ? list.map((entry) => entry && typeof entry === "object" && !entry.name && bot?.name ? { ...entry, name: bot.name } : entry) : [];
   const startCleanPart = () => {
@@ -84760,7 +84761,7 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
   };
   const markDismissed = () => {
     setJoining(null);
-    setKeying(false);
+    setKeyingTarget(null);
     if (dismissKey !== null) {
       recordDismissedGroupFailure(dismissKey);
       setDismissedKey(dismissKey);
@@ -84771,7 +84772,7 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
   const dismiss = () => {
     if (dismissing !== "idle") return;
     setJoining(null);
-    setKeying(false);
+    setKeyingTarget(null);
     if (blocked === void 0 || typeof actions.dismissBlocked !== "function") {
       markDismissed();
       return;
@@ -84834,7 +84835,7 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
     detail ? (0, import_react72.createElement)("div", { className: "bt-fail-reason", "data-provider-reason": "" }, detail) : null,
     repeatedCleanPart ? (0, import_react72.createElement)("div", { className: "bt-fail-hint" }, t("Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.", { count: repeatCount })) : null,
     (0, import_react72.createElement)("div", { className: "bt-fail-actions" }, actionRow),
-    keying && keyHere ? (0, import_react72.createElement)(ModelKeyCard, { key: keyTarget, model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
+    keying && keyHere ? (0, import_react72.createElement)(ModelKeyCard, { key: keyTarget, model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeyingTarget(null) }) : null,
     error ? (0, import_react72.createElement)("div", { className: "bt-fail-error", role: "alert" }, error) : null,
     facts2.length > 0 ? (0, import_react72.createElement)(
       "div",

@@ -1568,7 +1568,7 @@ test('GroupFailureEvent isolates historical rows, settles rotated sessions, upda
   joinSide.render()
   assert.equal(joinSide.calls.some(call => call[0] === 'updateBot'), false, 'dismissed card must not trigger updateBot on later sign-in')
 
-  // 5. ModelKeyCard gets a target-bound key and closes when provider changes.
+  // 5. ModelKeyCard gets a target-bound key (failureToken + memberSessionId + provider) and closes immediately on provider or session change.
   const keySide = groupCell({
     code: 'AUTH',
     time: 1004,
@@ -1579,12 +1579,27 @@ test('GroupFailureEvent isolates historical rows, settles rotated sessions, upda
   const openKeyTree = keySide.render()
   const keyCards = walk(openKeyTree, node => node.type?.name === 'ModelKeyCard')
   assert.equal(keyCards.length, 1)
-  assert.ok(String(keyCards[0].props.key ?? '').includes('deepseek-official'))
+  const initialKey = String(keyCards[0].props.key ?? '')
+  assert.ok(initialKey.includes('1004'), 'ModelKeyCard key must include failureToken')
+  assert.ok(initialKey.includes('room-1-coder'), 'ModelKeyCard key must include memberSessionId')
+  assert.ok(initialKey.includes('deepseek-official'), 'ModelKeyCard key must include provider')
+  // Switching provider closes ModelKeyCard synchronously on the first render (never mounts for the new provider).
   keySide.bot.blocked = undefined
   keySide.bot.model = 'router/flash'
-  keySide.render()
-  const afterSwitchTree = keySide.render()
-  assert.equal(walk(afterSwitchTree, node => node.type?.name === 'ModelKeyCard').length, 0, 'ModelKeyCard must close when target provider changes')
+  const firstSwitchTree = keySide.render()
+  assert.equal(walk(firstSwitchTree, node => node.type?.name === 'ModelKeyCard').length, 0, 'ModelKeyCard must close immediately when target provider changes')
+  // Reverting back to the original provider must stay closed.
+  keySide.bot.model = 'deepseek-official/deepseek-chat'
+  assert.equal(walk(keySide.render(), node => node.type?.name === 'ModelKeyCard').length, 0, 'ModelKeyCard must stay closed after provider reverts')
+  // Re-open, then rotate memberSessionId while keeping the same provider: must close immediately on first render.
+  keySide.actionButtons(keySide.render()).find(b => b.label === 'Enter the key again').node.props.onClick()
+  const reopenedKeyCards = walk(keySide.render(), node => node.type?.name === 'ModelKeyCard')
+  assert.equal(reopenedKeyCards.length, 1)
+  keySide.room.memberSessions.coder = 'room-1-coder-2'
+  const firstRotatedTree = keySide.render()
+  assert.equal(walk(firstRotatedTree, node => node.type?.name === 'ModelKeyCard').length, 0, 'ModelKeyCard must close immediately when memberSessionId rotates')
+  keySide.room.memberSessions.coder = 'room-1-coder'
+  assert.equal(walk(keySide.render(), node => node.type?.name === 'ModelKeyCard').length, 0, 'ModelKeyCard must stay closed after session reverts')
 
   // 6. Delegated failure hides Retry while keeping fix actions and Dismiss.
   const delegatedServer = groupCell({ code: 'SERVER', status: 500, time: 1005, delegated: true })

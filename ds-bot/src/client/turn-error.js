@@ -556,7 +556,7 @@ function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
 export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions, liveFailure = false, callId, replyIndex }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [keying, setKeying] = useState(false)
+  const [keyingTarget, setKeyingTarget] = useState(null)
   const [retry, setRetry] = useState('idle')
   const [switching, setSwitching] = useState('idle')
   const [dismissing, setDismissing] = useState('idle')
@@ -601,7 +601,8 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const host = interactive && memberSessionId ? bot?.failures?.[memberSessionId] : undefined
   const currentProvider = providerOf(bot, roster)
   const provider = blocked?.provider ?? currentProvider ?? host?.provider
-  const keyTarget = `${failureToken}:${bot?.id ?? ''}:${memberSessionId ?? ''}:${provider ?? ''}`
+  const keyTarget = `${failureToken}:${room?.id ?? ''}:${bot?.id ?? ''}:${memberSessionId ?? ''}:${provider ?? ''}`
+  const keying = interactive && keyingTarget === keyTarget
   const status = interactive ? (reply.status ?? blocked?.status) : reply.status
   const requestId = interactive ? (reply.requestId ?? blocked?.requestId) : reply.requestId
   const reason = failureLabelWithStatus(reply.code, status, reply.text)
@@ -634,16 +635,16 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
     setSwitching('idle')
     setDismissing('idle')
     setJoining(null)
-    setKeying(false)
+    setKeyingTarget(null)
     setError('')
   }, [failureToken])
   useEffect(() => {
-    setKeying(false)
+    setKeyingTarget(null)
   }, [keyTarget])
   useEffect(() => {
     if (!interactive) {
       setJoining(null)
-      setKeying(false)
+      setKeyingTarget(null)
     }
   }, [interactive])
   useEffect(() => {
@@ -712,7 +713,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
     : undefined)
   const toggleKeying = () => {
     setJoining(null)
-    setKeying(value => !value)
+    setKeyingTarget(value => (value === keyTarget ? null : keyTarget))
   }
   const withBotName = (list) => (Array.isArray(list)
     ? list.map(entry => (entry && typeof entry === 'object' && !entry.name && bot?.name ? { ...entry, name: bot.name } : entry))
@@ -778,7 +779,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   }
   const markDismissed = () => {
     setJoining(null)
-    setKeying(false)
+    setKeyingTarget(null)
     if (dismissKey !== null) {
       recordDismissedGroupFailure(dismissKey)
       setDismissedKey(dismissKey)
@@ -789,7 +790,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const dismiss = () => {
     if (dismissing !== 'idle') return
     setJoining(null)
-    setKeying(false)
+    setKeyingTarget(null)
     if (blocked === undefined || typeof actions.dismissBlocked !== 'function') {
       markDismissed()
       return
@@ -847,7 +848,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
     detail ? h('div', { className: 'bt-fail-reason', 'data-provider-reason': '' }, detail) : null,
     repeatedCleanPart ? h('div', { className: 'bt-fail-hint' }, t('Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.', { count: repeatCount })) : null,
     h('div', { className: 'bt-fail-actions' }, actionRow),
-    keying && keyHere ? h(ModelKeyCard, { key: keyTarget, model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
+    keying && keyHere ? h(ModelKeyCard, { key: keyTarget, model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeyingTarget(null) }) : null,
     error ? h('div', { className: 'bt-fail-error', role: 'alert' }, error) : null,
     facts.length > 0
       ? h('div', { className: 'bt-fail-tech bt-group-fail-tech' },
