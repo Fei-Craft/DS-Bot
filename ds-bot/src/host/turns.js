@@ -3609,7 +3609,9 @@ export function install(rt) {
     }
     for (const check of rt.contextCheckJobs?.() ?? []) {
       if (check.botId !== undefined) {
-        bots[check.botId] ??= { since: check.since, checking: true, ...(check.roomId ? { roomId: check.roomId } : {}) }
+        const work = { since: check.since, checking: true, ...(check.roomId ? { roomId: check.roomId } : {}) }
+        if (check.roomId === undefined && bots[check.botId]?.roomId !== undefined) bots[check.botId] = work
+        else bots[check.botId] ??= work
       }
     }
     for (const [id, prep] of preparing) {

@@ -1397,6 +1397,73 @@ test('real DSH R6 chat Stop upgrades external cancellation during the final flus
   }
 })
 
+test('#3384 own context check stays visible over a group switch', async t => {
+  const { rt } = await bootRealDshBot(t, { onTurn: firstPartStep })
+  rt.switchJobs = () => [{ botId: 'm1', roomId: 'ops', since: 11 }]
+  rt.contextCheckJobs = () => [{ botId: 'm1', since: 12 }]
+  assert.deepEqual(rt.workView().m1, { checking: true, since: 12 })
+  rt.switchJobs = () => [{ botId: 'm1', since: 13 }]
+  assert.equal(rt.workView().m1.switching, true)
+})
+
+test('#3384 Stop settles an overflow recovery before any joining pre-step', async t => {
+  const { rt, agent } = await bootRealDshBot(t, {
+    onTurn: async () => ({ error: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Context window exceeded' } }),
+    onSteward: requestPartSwitch,
+  })
+  const move = holdPartCreation(rt, t)
+  const replies = []
+  const deliver = rt.deliver
+  rt.deliver = async input => {
+    if (input.replyTo === 'overflow-call') { replies.push(input); return }
+    return deliver(input)
+  }
+  agent.followup(createUserMessage({
+    content: [{ type: 'text', text: 'Inspect the build' }],
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'request', exchangeId: 'overflow-call', senderSessionId: 'caller', senderName: 'Caller' },
+  }))
+  try {
+    assert.ok(await waitFor(() => rt.isSwitchingPart(agent.id)))
+    await move.entered
+    const [job] = rt.switchJobs()
+    assert.equal(job.preStep, false)
+    assert.equal(job.resume, true)
+    const visible = rt.inTurnPartSwitch(agent.id) === job
+    assert.equal(await rt.stopChat('m1'), true)
+    move.release()
+    assert.ok(await waitFor(() => !rt.isSwitchingPart(agent.id)))
+    assert.equal(replies.length, 1)
+    assert.match(replies[0].text, /stop|abort/i)
+    assert.ok(visible)
+  } finally {
+    move.release()
+  }
+})
+
+test('#3384 member Stop settles work if cleanup already declined escalation', async t => {
+  const { rt, roomAgent, roomMember } = await bootRealDshBot(t, {
+    groupMemberMoves: true,
+    onTurn: async () => ({ text: 'unexpected model call' }),
+  })
+  const move = holdPartCreation(rt, t)
+  roomAgent.followup(createUserMessage({ content: [{ type: 'text', text: '@Chief check the build' }], source: { kind: 'user' } }))
+  try {
+    await move.entered
+    const { work } = rt.openRoomCall(rt.roomOf('ops'), 'caller', [rt.botOf('m1')], { goalText: 'Check deployment' }).children[0]
+    const job = rt.inTurnPartSwitch(roomMember.id)
+    assert.ok([...job.exchangeIds].some(id => rt.roomWaiters.has(id)))
+    job.cancelled = job.settlingCancellation = true
+    job.cancelCause = { kind: 'hook', reason: STEER_CUT }
+    assert.equal(rt.cancelPartWork(roomMember.id), undefined)
+    assert.equal(await rt.stopMemberWork('ops', 'm1'), true)
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'stopped')
+  } finally {
+    move.release()
+    rt.stopRoomRound('ops')
+    await waitFor(() => !rt.isSwitchingPart(roomMember.id) && !rt.roomActive('ops'))
+  }
+})
+
 test('real DSH R6 member Stop widens a pinned cancellation during the final flush', { timeout: 10_000 }, async (t) => {
   const { root, rt, roomAgent, roomMember } = await bootRealDshBot(t, {
     groupMemberMoves: true,

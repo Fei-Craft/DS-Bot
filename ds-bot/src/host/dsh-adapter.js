@@ -10275,12 +10275,13 @@ export function install(rt) {
         return
       }
       const isYielded = event.type === 'turn/yielded' || fallbackYield !== undefined || event.reasonKind === 'yielded'
-      const deliveryCommitted = (event.hadUserMessage === true && !parkedSwitchClaim)
-        || event.verifiedConsumed === true
-        || sourceClaimsDeliveryKey(event.info, active.deliveryKey)
-        || sourceClaimsDeliveryKey(event.source, active.deliveryKey)
+      // A parked opening identifies the claim to cancel, not a consumed delivery.
+      const deliveryCommitted = event.verifiedConsumed === true
         || turnEvidence?.has(active.deliveryKey) === true
-        || infoMatchesClaim(event.info, active)
+        || (!parkedSwitchClaim && (event.hadUserMessage === true
+          || sourceClaimsDeliveryKey(event.info, active.deliveryKey)
+          || sourceClaimsDeliveryKey(event.source, active.deliveryKey)
+          || infoMatchesClaim(event.info, active)))
       if (event.type === 'turn/ended' || event.type === 'turn/yielded') resetTransientRetryCount(coordDb, active.workId)
 
       const buildResultMeta = (outcome, bodyText, failure, long, targetWork = work) => (

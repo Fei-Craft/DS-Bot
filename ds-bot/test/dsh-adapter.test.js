@@ -2652,6 +2652,37 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     ctx.dispose()
   })
 
+  for (const verifiedConsumed of [false, true]) {
+    it(`#3384 parked foreground delivery requires consumption evidence (verified=${verifiedConsumed})`, async () => {
+      const sessionId = 'parked-foreground'
+      const agent = makeFakeAgent(sessionId)
+      const agentsMap = new Map([[sessionId, agent]])
+      const rt = {
+        ctx: makeFakeCtx({ agentsMap }), home: makeHome(),
+        state: { bots: { botA: { id: 'botA', name: 'Alpha', sessionId } }, rooms: {}, exchanges: [] },
+        readOnly: () => undefined, warn: () => {},
+        botOf: id => rt.state.bots[id], roomOf: () => undefined, chatOf: id => rt.state.bots[id]?.sessionId,
+        resolveAgent: async sid => agentsMap.get(sid),
+        ledger: { importer() {}, records: () => [], append() {}, written: async () => {}, drop() {} },
+      }
+      installCoordDb(rt)
+      installAdapter(rt)
+      const { work } = rt.coordDb.ensureForegroundWork({ botId: 'botA', sessionId })
+      const row = rt.coordDb.receiveMessage({
+        workId: work.workId, kind: 'result', bodyPreview: 'Build done', payload: { renderedText: 'Build done' }, wake: true,
+      }).message
+      await rt.kickScheduler({ workId: work.workId, throwOnError: true })
+      const source = agent.followups[0].msg.source
+      assert.ok(source.coordClaimToken && source.coordDeliveryKey)
+      rt.notifyTurnLifecycle({ type: 'turn/started', sessionId, turn: 1 })
+      rt.notifyTurnLifecycle({
+        type: 'turn/aborted', sessionId, turn: 1, cancelCause: 'user', reasonKind: 'aborted',
+        info: source, source, parkedClaimSources: [source], verifiedConsumed,
+      })
+      assert.deepEqual(rt.coordDb.listInbox(work.workId, { unreadOnly: true }).map(m => m.seq), verifiedConsumed ? [] : [row.seq])
+    })
+  }
+
   it('D1 R15 guards: turn/ended yieldWork excludes notes, exact row coords and coord-note: keys never cross-ack via exchangeId, timed-out read closes handle immediately, and delayed note ack never clobbers activeTurn', async () => {
     const home = makeHome()
     const fgSession = 'sess-fg-r15-guards'

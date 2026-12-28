@@ -5551,6 +5551,7 @@ export function install(rt) {
       if (typeof info?.exchangeId === 'string' && info.exchangeId !== '') job.exchangeIds.add(info.exchangeId)
     }
     job.turn = entry?.turn ?? job.turn
+    if (entry?.hadUserMessage === true) job.hadUserMessage = true
     add(job.info)
     add(entry?.info)
     for (const item of [...(job.joined ?? []), ...(entry?.joined ?? [])]) add(item?.info)
@@ -5667,7 +5668,7 @@ export function install(rt) {
             job.settlingCancellation = true
             // Even a failed cleanup must release this turn's waiters and claims.
             try {
-              if (job.preStep && Number.isInteger(job.turn)) await rt.settleCancelledPartSwitch?.(agent.id, job)
+              if ((job.preStep || job.resume) && Number.isInteger(job.turn)) await rt.settleCancelledPartSwitch?.(agent.id, job)
             } finally {
               try {
                 if (job.stoppedExchanges !== undefined) {
@@ -5691,7 +5692,7 @@ export function install(rt) {
             }
           }
           if (flushed && job.unloaded !== true && job.kept !== true && !isStalledSwitchingEntry(agent.id)) {
-            if (job.cancelCause?.kind === 'user' || (job.cancelCause?.kind === 'hook' && job.cancelCause.reason === 'ds-bot/stopped')) {
+            if (isStop(job.cancelCause)) {
               rt.reconcileScheduler?.({ reason: 'part_switch_cancelled' })
             } else {
               rt.scanPendingDirectContinuations?.()
@@ -6004,7 +6005,7 @@ export function install(rt) {
     if (runningSwitch || cancellingSwitch) {
       job.cancelled = true
       const cause = job.cancelCause
-      if (cause?.kind !== 'user' && !(cause?.kind === 'hook' && cause.reason === 'ds-bot/stopped')) {
+      if (!isStop(cause)) {
         job.cancelCause = { kind: 'user' }
       }
       if (roomCallIds?.length) {
@@ -7043,7 +7044,18 @@ export function install(rt) {
   }
 
   // DSH claims this batch before pre-step and throws on abort without putting it back.
-  async function restoreAbortedStep({ agent, messages }) {
+  async function restoreAbortedStep({ agent, messages, signal }) {
+    if (!rt.isBotSession(agent.id) && !rt.roomOwners.has(agent.id)) return { kind: 'reject' }
+    if (isStop(signal?.reason) && Array.isArray(messages)) {
+      // There is no switch job yet. Stop owns the claimed relays, but not
+      // user input or deliveries whose work is still active.
+      messages = messages.filter(({ source }) => {
+        if (!isWakingSource(source)) return true
+        if (source.coordWorkId === undefined) return !isStopRelay(source)
+        const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+        return db?.isClosed?.() || db?.getWork(source.coordWorkId)?.status !== 'stopped'
+      })
+    }
     if (Array.isArray(messages) && messages.length > 0) {
       if (agent?.id !== undefined && rt.isBotSession(agent.id)) {
         const ids = restoredPreStepAgents.get(agent.id) ?? new Set()
@@ -7083,13 +7095,14 @@ export function install(rt) {
     return (id !== undefined && (job.carriedIds.has(id) || job.carry?.some(held => held.id === id)))
       || job.exchangeIds.has(source.exchangeId)
   }
+  const isStop = cause => cause?.kind === 'user' || (cause?.kind === 'hook' && cause.reason === 'ds-bot/stopped')
+  const isStopRelay = source => source.kind === SOURCE_KIND && (source.role === 'room' || (source.role === 'request' && source.audience !== 'user'))
   const stoppedParkedInput = (job, { source }) => {
     if (!isWakingSource(source)) return false
     if (source.coordWorkId !== undefined) {
       return job.stoppedClaimKeys?.has(parkedClaimKeyOf(source)) === true
     }
-    return source.kind === SOURCE_KIND && (source.role === 'room' || (source.role === 'request' && source.audience !== 'user'))
-      && job.stoppedExchanges?.has(source.exchangeId) === true
+    return isStopRelay(source) && job.stoppedExchanges?.has(source.exchangeId) === true
   }
   function stoppedSwitchInputs(agent, job) {
     if (job.parkedClaimSources?.size) {
@@ -7113,6 +7126,7 @@ export function install(rt) {
       cancelledSwitchTails.set(agent, tail)
       void agent.whenIdle().catch(() => {}).finally(() => cancelledSwitchTails.delete(agent))
     }
+    if (isStop(job.cancelCause)) tail.cancelCause = job.cancelCause
     for (const id of job.carriedIds) tail.carriedIds.add(id)
     for (const { id } of job.carry) if (id !== undefined) tail.carriedIds.add(id)
     for (const id of job.exchangeIds) tail.exchangeIds.add(id)
@@ -7136,6 +7150,10 @@ export function install(rt) {
       }
       return
     }
+    // With no newer input to prioritize, let the driver admit this batch
+    // normally. An explicit Stop must still leave user input parked.
+    if (restorable.length === parked.length && !jobs.some(job => isStop(job.cancelCause))
+      && !agent.inbox.nextTurn.some(message => isWakingSource(message.source) && !isParked(message))) return
     // DSH claims one next-turn message at a time. If the opening batch only
     // claimed old input, redrive newer input first at the idle boundary.
     restore(agent, payload.messages.filter(message => !isParked(message) || restorable.includes(message)))
@@ -7145,7 +7163,10 @@ export function install(rt) {
         .map(message => message.id))
       if (ids.size > 0 && agent.status === 'idle') wake(agent, ids)
     }).catch(error => rt.warn('ds-bot: waking new input on %s after a stopped switch failed: %s', agent.id, error))
-    return takeOverStep(agent, payload, { rejectOpening: true })
+    const decision = takeOverStep(agent, payload, { rejectOpening: true })
+    return ctx.sessions.flush(agent.session).catch(error => {
+      if (!unloaded(error)) rt.warn('ds-bot: flushing parked input on part %s failed: %s', agent.id, error)
+    }).then(() => decision)
   }
 
   // Hands a step's claimed messages to an already-running switch job. If a turn was
@@ -7157,7 +7178,6 @@ export function install(rt) {
     const midTurn = payload.step > 1 || entry?.carried === true
     if (!job.moved) {
       job.preStep = true
-      if (entry?.hadUserMessage === true) job.hadUserMessage = true
       if (!midTurn) (job.openingSources ??= []).push(...openingSourcesOf(payload.messages))
     }
     if (midTurn) {
@@ -7272,7 +7292,7 @@ export function install(rt) {
       return takeOverStep(agent, payload)
     }
     const place = placeOf(agent.id)
-    if (place === undefined) return passThrough()
+    if (place === undefined) return next()
     adoptCompaction(agent)
     const job = switches.get(agent.id)
     const cancelled = cancelledSwitchTails.get(agent)
@@ -7876,6 +7896,7 @@ export function install(rt) {
         const entry = rt.liveOf(agent.id)
         entry.switched = true
         running.resume = true
+        recordSwitchExchanges(running, entry)
         running.toolHistoryRepair = true
         running.hard = true
         if (state.switching[agent.id] !== undefined) state.switching[agent.id].toolHistoryRepair = true
@@ -11485,7 +11506,7 @@ export function install(rt) {
     check.since !== undefined && !rt.taskOwners?.has(id) ? [check] : [])
   const inTurnPartSwitch = (sessionId) => {
     const job = switches.get(sessionId)
-    if (job?.preStep !== true || !Number.isInteger(job.turn)) return undefined
+    if ((!job?.preStep && !(job?.resume && !job.moved)) || !Number.isInteger(job.turn)) return undefined
     const turn = rt.live?.get(sessionId)?.turn
     if (job.cancelled && turn !== undefined && turn !== job.turn) return undefined
     return job

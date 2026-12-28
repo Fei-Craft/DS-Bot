@@ -12398,7 +12398,7 @@ export function install(rt) {
     }
     if (wake) {
       const closedPrivate = closePrivateRequests()
-      if (!takenOverByNewTurn && (!switchHasWaiter || !part.cancelled)) {
+      if (!takenOverByNewTurn && (!switchHasWaiter || stoppedPart !== 'switch')) {
         await finishStoppedRoomMember(roomId, botId)
       } else if (closedPrivate) {
         await rt.save()

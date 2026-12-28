@@ -12,7 +12,7 @@ import { format } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { LlmError } from '@deepseek-ai/dsh-llm'
-import { STEER_CUT } from '../src/host/constants.js'
+import { SOURCE_KIND, STEER_CUT } from '../src/host/constants.js'
 import { buildReplayPack } from '../src/host/context-pack.js'
 import { isClockSource, isContextOnlyMessage, isContextOnlySource } from '../src/host/context-messages.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
@@ -762,6 +762,11 @@ test('STEER_CUT abort with empty inbox and mismatched agentPreset does not trigg
 })
 
 function attachInboxSendSpy(agent) {
+  // Restoring an inbox entry is not a send. Model the real DSH operation.
+  agent.inbox.prepend = (target, message) => {
+    const lane = target === 'next-step' ? agent.inbox.nextStep : agent.inbox.nextTurn
+    lane.unshift(message)
+  }
   const sends = []
   agent.inbox.remove = (msg) => {
     for (const lane of [agent.inbox.nextStep, agent.inbox.nextTurn]) {
@@ -777,6 +782,72 @@ function attachInboxSendSpy(agent) {
   return sends
 }
 
+test('#3384 Stop filters stopped relays and claims without discarding live input', async () => {
+  const { ctx, agent, rt } = makePartsHarness()
+  const step = ctx.listeners.get('agent/pre-step').find(fn => fn.name !== 'compactSkillCatalogUpdates')
+  rt.existingCoordDb = () => ({ getWork: id => ({ status: id === 'old' ? 'stopped' : 'running' }) })
+  const relay = (id, extra) => user(id, id, { kind: SOURCE_KIND, form: 'relay', exchangeId: id, role: 'request', ...extra })
+  const claim = id => relay(id, { coordWorkId: id, coordClaimToken: 'token', coordDeliveryKey: 'delivery' })
+  const messages = [relay('room', { role: 'room' }), relay('legacy'), claim('old'), claim('active'), user('mine', 'keep')]
+  agent.inbox.prepend = (target, msg) => agent.inbox.nextTurn.unshift(msg)
+  await step({ agent, messages, step: 1, signal: AbortSignal.abort({ kind: 'user' }) }, () => assert.fail())
+  assert.deepEqual(agent.inbox.nextTurn.map(m => m.id), ['active', 'mine'])
+  agent.inbox.nextTurn.length = 0
+  await step({ agent, messages, step: 1, signal: AbortSignal.abort({ kind: 'hook', reason: STEER_CUT }) }, () => assert.fail())
+  assert.deepEqual(agent.inbox.nextTurn, messages)
+})
+
+test('#3384 unowned downstream abort never writes the session inbox', async () => {
+  const { ctx, agent, rt } = makePartsHarness()
+  rt.chatOwners.clear()
+  rt.isBotSession = () => false
+  const step = ctx.listeners.get('agent/pre-step').find(fn => fn.name !== 'compactSkillCatalogUpdates')
+  const controller = new AbortController()
+  let flushed = 0
+  ctx.sessions.flush = async () => { flushed++ }
+  const sends = attachInboxSendSpy(agent)
+  await step({ agent, step: 1, messages: [user('outside', 'outside')], signal: controller.signal },
+    () => controller.abort({ kind: 'hook', reason: 'ds-bot/stopped' }))
+  assert.deepEqual(sends, [])
+  assert.deepEqual(agent.inbox.nextTurn, [])
+  assert.equal(flushed, 0)
+})
+
+test('#3384 a lone parked opening can run after a non-stop cancellation', async () => {
+  const { ctx, agent, rt } = makePartsHarness()
+  const fresh = Promise.withResolvers()
+  const creating = Promise.withResolvers()
+  rt.createSession = () => { creating.resolve(); return fresh.promise }
+  const moving = rt.recoverNewPart('b1', 's1', { manual: true, clean: true }).catch(error => error)
+  await creating.promise
+  try {
+    const step = ctx.listeners.get('agent/pre-step').find(fn => fn.name !== 'compactSkillCatalogUpdates')
+    const msg = user('only', 'keep')
+    const [job] = rt.switchJobs()
+    job.carriedIds.add(msg.id)
+    job.cancelled = true
+    job.cancelCause = { kind: 'hook', reason: STEER_CUT }
+    const result = await step({ agent, step: 1, messages: [msg] }, () => 'admitted')
+    assert.equal(result, 'admitted')
+    assert.deepEqual(agent.inbox.nextTurn, [])
+
+    const stopped = user('stopped', 'hold')
+    job.cancelCause = { kind: 'user' }
+    job.carriedIds.add(stopped.id)
+    const sends = attachInboxSendSpy(agent)
+    let saved
+    ctx.sessions.flush = async () => { saved = [...agent.inbox.nextTurn] }
+    const decision = await step({ agent, step: 1, messages: [stopped] }, () => assert.fail())
+    assert.equal(decision.kind, 'reject')
+    await setImmediate()
+    assert.deepEqual(saved, [stopped])
+    assert.deepEqual(sends, [])
+  } finally {
+    fresh.resolve('s2')
+    await moving
+  }
+})
+
 test('restoredPreStepAgents ignores non-Bot sessions and clears on next step or status transitions (#3385)', async () => {
   const steerCutEnd = { type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'hook', reason: STEER_CUT } } } }
 
@@ -789,6 +860,7 @@ test('restoredPreStepAgents ignores non-Bot sessions and clears on next step or 
     const preStep = parts.ctx.listeners.get('agent/pre-step').find(fn => fn.name !== 'compactSkillCatalogUpdates')
     const msg = user('m-classic', 'classic abort')
     await preStep({ agent: parts.agent, step: 1, messages: [msg], signal: AbortSignal.abort() }, () => assert.fail('aborted'))
+    assert.deepEqual(parts.agent.inbox.nextTurn, [])
     isBot = true
     parts.agent.inbox.nextTurn.splice(0, parts.agent.inbox.nextTurn.length, msg)
     parts.ctx.emit('agent/status', { agent: parts.agent, status: 'idle' })
