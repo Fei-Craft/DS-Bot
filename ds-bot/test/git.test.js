@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { realpath } from 'node:fs/promises'
+import { lstat, readdir, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join, relative } from 'node:path'
 import { after, test } from 'node:test'
-import { READ_ONLY_SUBCOMMANDS, gitEnv, gitRoutes, withinRoot } from '../src/host/git.js'
+import { READ_ONLY_SUBCOMMANDS, expandGitConfigPath, gitEnv, gitRoutes, withinRoot } from '../src/host/git.js'
 
 const ANN = { name: 'Ann Author', email: 'ann@example.com' }
 const BOB = { name: 'Bob Builder', email: 'bob@example.com' }
@@ -2360,4 +2360,312 @@ test('dormant Classic session resolves saved workingDirectory projection over cr
 
   const log = await call(routes, 'git-log', { sessionId: 'classic-dormant' })
   assert.equal(log.commits[0].subject, 'backend commit')
+})
+
+test('main-worktree/ and worktrees/<name>/ pseudoref symrefs into skipped subdirs are refused pre-spawn with zero git spawns', { skip: process.platform === 'win32' }, async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-wtref-')))
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }))
+
+  const outside = join(base, 'outside-secret-ref')
+  const workspace = join(base, 'ws')
+  const repo = join(workspace, 'repo')
+  const wt = join(workspace, 'wt1')
+  mkdirSync(repo, { recursive: true })
+  git(repo, 'init', '-q', '-b', 'main')
+  writeFileSync(join(repo, 'a.txt'), 'hi\n')
+  git(repo, 'add', 'a.txt')
+  commit(repo, 'init')
+  const sha = git(repo, 'rev-parse', 'HEAD').trim()
+  writeFileSync(outside, `${sha}\n`)
+  git(repo, 'worktree', 'add', '-q', '-b', 'wtb', wt)
+
+  symlinkSync(outside, join(repo, '.git', 'logs', 'escape'))
+  const spawnMarker = join(base, 'git-spawned')
+
+  await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+    const routes = gitRoutes(rtFor(workspace))
+
+    // 1. Top-level GIT_NON_REF_FILES pseudoref (`AUTO_MERGE` / `COMMIT_EDITMSG`) + `main-worktree/`.
+    writeFileSync(join(repo, '.git', 'AUTO_MERGE'), 'ref: logs/escape\n')
+    const errMain = await failure(call(routes, 'git-log', { sessionId: 's1', path: 'repo', ref: 'main-worktree/AUTO_MERGE' }))
+    assert.equal(errMain?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git must not spawn on main-worktree/AUTO_MERGE escape')
+    const errRepo = await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'repo' }))
+    assert.equal(errRepo?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git must not spawn when top-level AUTO_MERGE is an escaping symref')
+    rmSync(join(repo, '.git', 'AUTO_MERGE'))
+
+    writeFileSync(join(repo, '.git', 'COMMIT_EDITMSG'), 'ref: logs/escape\n')
+    const errCommitMsg = await failure(call(routes, 'git-log', { sessionId: 's1', path: 'repo', ref: 'main-worktree/COMMIT_EDITMSG' }))
+    assert.equal(errCommitMsg?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git must not spawn on main-worktree/COMMIT_EDITMSG escape')
+    rmSync(join(repo, '.git', 'COMMIT_EDITMSG'))
+
+    // 2. Sibling worktree pseudoref inside skipped `.git/worktrees/<wt>/` via `worktrees/<wt>/<ref>`.
+    writeFileSync(join(repo, '.git', 'worktrees', 'wt1', 'MY_PSEUDO'), 'ref: logs/escape\n')
+    const errWtRef = await failure(call(routes, 'git-log', { sessionId: 's1', path: 'repo', ref: 'worktrees/wt1/MY_PSEUDO' }))
+    assert.equal(errWtRef?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git must not spawn on worktrees/<wt>/<pseudoref> escape')
+
+    // 3. Loose ref chaining into `worktrees/<wt>/MY_PSEUDO` must also fail pre-spawn even without `ref`.
+    writeFileSync(join(repo, '.git', 'refs', 'heads', 'chain-wt'), 'ref: worktrees/wt1/MY_PSEUDO\n')
+    const errChainWt = await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'repo' }))
+    assert.equal(errChainWt?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git must not spawn on refs/heads -> worktrees/<wt>/MY_PSEUDO chain')
+    rmSync(join(repo, '.git', 'refs', 'heads', 'chain-wt'))
+    rmSync(join(repo, '.git', 'worktrees', 'wt1', 'MY_PSEUDO'))
+
+    // 4. Sibling worktree local escaping symlink under `.git/worktrees/wt1/logs/wt-escape`.
+    mkdirSync(join(repo, '.git', 'worktrees', 'wt1', 'logs'), { recursive: true })
+    symlinkSync(outside, join(repo, '.git', 'worktrees', 'wt1', 'logs', 'wt-escape'))
+    writeFileSync(join(repo, '.git', 'worktrees', 'wt1', 'LOCAL_PSEUDO'), 'ref: logs/wt-escape\n')
+    const errWtLocal = await failure(call(routes, 'git-log', { sessionId: 's1', path: 'repo', ref: 'worktrees/wt1/LOCAL_PSEUDO' }))
+    assert.equal(errWtLocal?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git must not spawn when worktrees/<wt> symref escapes via worktree logs/')
+  })
+})
+
+test('DT_UNKNOWN readdir entries fall back to lstat so store scanning never fails open', { skip: process.platform === 'win32' }, async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-dtunk-')))
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }))
+
+  const outside = join(base, 'outside-secret')
+  writeFileSync(outside, 'secret\n')
+  const workspace = join(base, 'ws')
+  const repo = join(workspace, 'repo')
+  mkdirSync(repo, { recursive: true })
+  git(repo, 'init', '-q', '-b', 'main')
+  writeFileSync(join(repo, 'a.txt'), 'hi\n')
+  git(repo, 'add', 'a.txt')
+  commit(repo, 'dt-unknown init')
+
+  // Wrap readdir so every Dirent reports DT_UNKNOWN (all type predicates return false).
+  const dtUnknownReaddir = async (dir, opts) => {
+    const raw = await readdir(dir, opts)
+    return raw.map(entry => ({
+      name: entry.name,
+      isSymbolicLink: () => false,
+      isDirectory: () => false,
+      isFile: () => false,
+      isBlockDevice: () => false,
+      isCharacterDevice: () => false,
+      isFIFO: () => false,
+      isSocket: () => false,
+    }))
+  }
+
+  // 1. Clean repository works with DT_UNKNOWN dirents.
+  const okRoutes = gitRoutes(rtFor(workspace), { readdir: dtUnknownReaddir })
+  const cleanInfo = await call(okRoutes, 'git-repo', { sessionId: 's1', path: 'repo' })
+  assert.equal(cleanInfo.root, repo)
+  assert.equal(cleanInfo.counts.commits, 1)
+
+  const spawnMarker = join(base, 'git-spawned')
+  await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+    const routes = gitRoutes(rtFor(workspace), { readdir: dtUnknownReaddir })
+
+    // 2. Top-level symlink under `.git/` hidden behind DT_UNKNOWN is still refused pre-spawn.
+    symlinkSync(outside, join(repo, '.git', 'EVIL_LINK'))
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'repo' })))?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git must not spawn on DT_UNKNOWN top-level symlink')
+    rmSync(join(repo, '.git', 'EVIL_LINK'))
+
+    // 3. Symlink inside `.git/objects/` hidden behind DT_UNKNOWN is still refused pre-spawn.
+    mkdirSync(join(repo, '.git', 'objects', 'ab'), { recursive: true })
+    symlinkSync(outside, join(repo, '.git', 'objects', 'ab', 'cd'))
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'repo' })))?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git must not spawn on DT_UNKNOWN objects/ symlink')
+    rmSync(join(repo, '.git', 'objects', 'ab', 'cd'))
+
+    // 4. Escaping symref inside `.git/refs/` hidden behind DT_UNKNOWN is still refused pre-spawn.
+    symlinkSync(outside, join(repo, '.git', 'logs', 'escape'))
+    writeFileSync(join(repo, '.git', 'refs', 'heads', 'bad-sym'), 'ref: logs/escape\n')
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'repo' })))?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git must not spawn on DT_UNKNOWN refs/ symref')
+    rmSync(join(repo, '.git', 'refs', 'heads', 'bad-sym'))
+    rmSync(join(repo, '.git', 'logs', 'escape'))
+
+    // 5. Unexpected lstat error on a DT_UNKNOWN entry fails closed as bot/refused.
+    const failingRoutes = gitRoutes(rtFor(workspace), {
+      readdir: dtUnknownReaddir,
+      lstat: async (target) => {
+        if (target.endsWith('/HEAD')) {
+          throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+        }
+        return await lstat(target)
+      },
+    })
+    assert.equal((await failure(call(failingRoutes, 'git-repo', { sessionId: 's1', path: 'repo' })))?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git must not spawn when DT_UNKNOWN lstat fails with EACCES')
+  })
+})
+
+test('bare-repository linked worktree works across git-repo, git-log, and git-commit and passes --work-tree to rev-parse', { skip: process.platform === 'win32' }, async (t) => {
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-barewt-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const seed = join(workspace, 'seed')
+  const bare = join(workspace, 'repo.git')
+  const mainWt = join(workspace, 'main')
+  mkdirSync(seed)
+  git(seed, 'init', '-q', '-b', 'main')
+  writeFileSync(join(seed, 'app.txt'), 'hello\n')
+  git(seed, 'add', 'app.txt')
+  commit(seed, 'bare worktree commit')
+  git(workspace, 'clone', '-q', '--bare', seed, bare)
+  rmSync(seed, { recursive: true, force: true })
+  git(bare, 'worktree', 'add', '-q', mainWt, 'main')
+  mkdirSync(join(mainWt, 'nested', 'dir'), { recursive: true })
+  const sha = git(mainWt, 'rev-parse', 'HEAD').trim()
+
+  const routes = gitRoutes(rtFor(workspace))
+  const repoInfo = await call(routes, 'git-repo', { sessionId: 's1', path: 'main' })
+  assert.equal(repoInfo.root, mainWt)
+  assert.equal(repoInfo.head.branch, 'main')
+  assert.equal(repoInfo.counts.commits, 1)
+
+  const subInfo = await call(routes, 'git-repo', { sessionId: 's1', path: 'main/nested/dir' })
+  assert.equal(subInfo.root, mainWt)
+
+  const logInfo = await call(routes, 'git-log', { sessionId: 's1', path: 'main' })
+  assert.equal(logInfo.commits[0].subject, 'bare worktree commit')
+
+  const commitInfo = await call(routes, 'git-commit', { sessionId: 's1', path: 'main', sha })
+  assert.equal(commitInfo.sha, sha)
+  assert.equal(commitInfo.subject, 'bare worktree commit')
+
+  // Simulate older Git (<2.48) where `rev-parse --show-toplevel` on a bare-repo linked
+  // worktree fails exit 128 unless `--work-tree=` is passed alongside `--git-dir=`.
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+  await withFakeGitInPath(t, `#!/bin/sh
+case "$*" in
+  *" rev-parse --show-toplevel"*)
+    case "$*" in
+      *"--work-tree="*) ;;
+      *)
+        echo "fatal: this operation must be run in a work tree" >&2
+        exit 128
+        ;;
+    esac
+    ;;
+esac
+exec "${realGit}" "$@"
+`, async () => {
+    const strictInfo = await call(routes, 'git-repo', { sessionId: 's1', path: 'main/nested/dir' })
+    assert.equal(strictInfo.root, mainWt)
+    assert.equal(strictInfo.head.sha, sha)
+  })
+})
+
+test('Windows expandGitConfigPath matches Git for Windows HOME precedence and fails closed on non-Windows HOME', async (t) => {
+  // 1. HOME overrides USERPROFILE and HOMEDRIVE+HOMEPATH, matching Git for Windows.
+  assert.equal(
+    expandGitConfigPath('~/proj/repo/sub.cfg', 'C:\\Work\\Profile\\proj\\repo\\.git', 'win32', {
+      USERPROFILE: 'C:\\Work\\Profile',
+      HOMEDRIVE: 'C:',
+      HOMEPATH: '\\Work\\DriveHome',
+      HOME: 'C:\\OtherHome',
+    }),
+    'C:\\OtherHome\\proj\\repo\\sub.cfg',
+  )
+  // 2. Falls back to HOMEDRIVE+HOMEPATH when HOME is unset.
+  assert.equal(
+    expandGitConfigPath('~/sub.cfg', 'C:\\Work\\repo\\.git', 'win32', {
+      HOMEDRIVE: 'D:',
+      HOMEPATH: '\\TeamHome',
+      USERPROFILE: 'C:\\Work\\Profile',
+    }),
+    'D:\\TeamHome\\sub.cfg',
+  )
+  // 3. Falls back to USERPROFILE when neither HOME nor HOMEDRIVE+HOMEPATH is set.
+  assert.equal(
+    expandGitConfigPath('~/sub.cfg', 'C:\\Work\\repo\\.git', 'win32', {
+      USERPROFILE: 'C:\\Work\\Profile',
+    }),
+    'C:\\Work\\Profile\\sub.cfg',
+  )
+  // 4. Fails closed on MSYS2 POSIX-style HOME or device namespace HOME on Windows.
+  assert.throws(
+    () => expandGitConfigPath('~/sub.cfg', 'C:\\Work\\repo\\.git', 'win32', { HOME: '/c/OtherHome' }),
+    err => err?.code === 'bot/refused',
+  )
+  assert.throws(
+    () => expandGitConfigPath('~/sub.cfg', 'C:\\Work\\repo\\.git', 'win32', { HOME: '\\\\?\\C:\\OtherHome' }),
+    err => err?.code === 'bot/refused',
+  )
+
+  // 5. End-to-end pre-fence check: ~/ include resolving under HOME outside workspace is
+  // refused pre-spawn even when USERPROFILE matches the workspace root.
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-winhome-')))
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }))
+  const repo = join(base, 'repo')
+  mkdirSync(repo)
+  git(repo, 'init', '-q', '-b', 'main')
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\tbare = false\n[include]\n\tpath = ~/proj/repo/sub.cfg\n')
+  const spawnMarker = join(base, 'git-spawned')
+  const winRoutes = gitRoutes(rtFor(base), {
+    platform: 'win32',
+    env: { USERPROFILE: 'C:\\Work\\Profile', HOME: 'C:\\OtherHome' },
+  })
+  if (process.platform !== 'win32') {
+    await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+      const err = await failure(call(winRoutes, 'git-repo', { sessionId: 's1', path: 'repo' }))
+      assert.equal(err?.code, 'bot/refused')
+      assert.equal(existsSync(spawnMarker), false, 'git must not spawn when Windows HOME ~/ include escapes root')
+    })
+  } else {
+    const err = await failure(call(winRoutes, 'git-repo', { sessionId: 's1', path: 'repo' }))
+    assert.equal(err?.code, 'bot/refused')
+  }
+})
+
+test('linked worktree pre-fence validates commonDir/config relative core.worktree against activeGitDir as well as commonDir', { skip: process.platform === 'win32' }, async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-wtcfg-')))
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }))
+
+  const workspace = join(base, 'ws')
+  const wt = join(workspace, 'wt')
+  const metaWt = join(workspace, 'meta', 'wt')
+  const common = join(workspace, 'a', 'b', 'c', 'common')
+  mkdirSync(wt, { recursive: true })
+  mkdirSync(metaWt, { recursive: true })
+  mkdirSync(join(workspace, 'a', 'b', 'c'), { recursive: true })
+
+  // Build a valid git store in `common` and link `wt` -> `meta/wt` -> `common`.
+  const seed = join(base, 'seed')
+  mkdirSync(seed)
+  git(seed, 'init', '-q', '-b', 'main')
+  writeFileSync(join(seed, 'f.txt'), 'ok\n')
+  git(seed, 'add', 'f.txt')
+  commit(seed, 'seed')
+  renameSync(join(seed, '.git'), common)
+  rmSync(seed, { recursive: true, force: true })
+
+  writeFileSync(join(metaWt, 'HEAD'), 'ref: refs/heads/main\n')
+  writeFileSync(join(metaWt, 'commondir'), '../../a/b/c/common\n')
+  writeFileSync(join(metaWt, 'gitdir'), `${join(wt, '.git')}\n`)
+  writeFileSync(join(wt, '.git'), `gitdir: ${metaWt}\n`)
+
+  // `../../..` stays inside `workspace` relative to `common` (`ws/a`), yet escapes
+  // `workspace` relative to `activeGitDir` (`meta/wt` -> `base`). Must fail pre-spawn.
+  writeFileSync(
+    join(common, 'config'),
+    '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tworktree = ../../..\n',
+  )
+
+  const spawnMarker = join(base, 'git-spawned')
+  await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+    const routes = gitRoutes(rtFor(workspace))
+    const err = await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'wt' }))
+    assert.equal(err?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git must not spawn when commonDir core.worktree escapes relative to activeGitDir')
+  })
+
+  // `../..` stays inside `workspace` relative to BOTH `meta/wt` (`ws`) and `common` (`ws/a/b`).
+  writeFileSync(
+    join(common, 'config'),
+    '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tworktree = ../..\n',
+  )
+  const ok = await call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'wt' })
+  assert.equal(ok.counts.commits, 1)
 })
