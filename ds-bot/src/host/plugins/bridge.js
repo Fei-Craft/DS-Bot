@@ -224,18 +224,25 @@ function attachNextStep(result, fallbackTarget) {
 export function installPluginManagerBridge(rt, api) {
   const { ctx } = rt
   let mutationQueue = Promise.resolve()
+  const runSerialized = (fn) => {
+    if (typeof rt.plugins?.runSerializedOp === 'function') return rt.plugins.runSerializedOp(fn)
+    if (typeof api.runSerializedOp === 'function') return api.runSerializedOp(fn)
+    return fn()
+  }
   const enqueueMutation = (signal, fn) => {
-    const run = mutationQueue.then(async () => {
+    const assertNotAborted = () => {
       if (signal?.aborted) {
         throw Object.assign(new Error('The plugin operation was cancelled, so nothing changed.'), { code: 'bot/cancelled' })
       }
-      return fn()
-    }, async () => {
-      if (signal?.aborted) {
-        throw Object.assign(new Error('The plugin operation was cancelled, so nothing changed.'), { code: 'bot/cancelled' })
-      }
-      return fn()
-    })
+    }
+    const execute = () => {
+      assertNotAborted()
+      return runSerialized(async () => {
+        assertNotAborted()
+        return await fn()
+      })
+    }
+    const run = mutationQueue.then(execute, execute)
     mutationQueue = run.then(() => {}, () => {})
     return run
   }
@@ -391,7 +398,7 @@ export function installPluginManagerBridge(rt, api) {
       if (!runtimeVersion || typeof args.enabled !== 'boolean') {
         return failResult('invalid-spec', 'target (package-name@version), runtimeVersion, and enabled (boolean) are required for set_version_exemption.')
       }
-      const targetPkg = rawTarget.replace(/^dsh:/, '')
+      const targetPkg = rawTarget.replace(/^dsh(?:-pkg)?:/, '')
       const targetBarePkg = api.packageNameForSpec?.(targetPkg) ?? targetPkg
       let targetsReservedCuaComponent = Boolean(
         api.isReservedCuaPackage?.(targetPkg)
@@ -454,23 +461,60 @@ export function installPluginManagerBridge(rt, api) {
         return failResult(entry.readOnlyReason, `Plugin entry "${rawTarget}" cannot be modified (${entry.readOnlyReason}).`)
       }
       const bundlesList = typeof pluginManager.listBundles === 'function' ? await pluginManager.listBundles() : []
-      const owningBundle = bundlesList.find(bundle =>
-        Array.isArray(bundle.rows) && bundle.rows.some(r => r.entryId === rawTarget || (entry.patchId && r.rowId === entry.patchId)),
-      )
-      const ownerPkg = owningBundle?.name ?? packageNameFromModule(entry.moduleName)
+      const entryBundleHint = (typeof entry.bundleName === 'string' && entry.bundleName.trim())
+        || (typeof entry.bundle === 'string' && entry.bundle.trim())
+        || null
+      const modulePkg = packageNameFromModule(entry.moduleName)
+      const owningBundle = (() => {
+        if (rawTarget) {
+          const exactEntry = bundlesList.find(b => Array.isArray(b?.rows) && b.rows.some(r => r?.entryId === rawTarget))
+          if (exactEntry) return exactEntry
+        }
+        if (entry.patchId) {
+          const exactPatch = bundlesList.find(b => Array.isArray(b?.rows) && b.rows.some(r => r?.rowId === entry.patchId))
+          if (exactPatch) return exactPatch
+        }
+        if (entryBundleHint) {
+          const byHint = bundlesList.find(b => b?.name === entryBundleHint)
+          if (byHint) return byHint
+        }
+        if (entry.moduleName) {
+          const byModule = bundlesList.find(b => b?.name === entry.moduleName)
+          if (byModule) return byModule
+        }
+        if (modulePkg) {
+          const byPkg = bundlesList.find(b => b?.name === modulePkg)
+          if (byPkg) return byPkg
+        }
+        if (entry.moduleName) {
+          const moduleMatches = bundlesList.filter(b => Array.isArray(b?.rows) && b.rows.some(r => r?.moduleName === entry.moduleName))
+          if (moduleMatches.length === 1) return moduleMatches[0]
+        }
+        return null
+      })()
+      const ownerPkg = owningBundle?.name ?? entryBundleHint ?? modulePkg
+      const ownerCandidates = [...new Set([
+        owningBundle?.name,
+        ownerPkg,
+        modulePkg,
+        entry.moduleName,
+      ].filter(Boolean))]
       if (
         (owningBundle && api.isReservedCuaPackage?.(owningBundle))
         || (ownerPkg && (api.isReservedCuaPackage?.(ownerPkg) || api.isReservedCuaComponentPackage?.(ownerPkg)))
       ) {
         return failResult('management-required', api.reservedCuaError || 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).')
       }
-      if ((owningBundle && api.isSystemPackage?.(owningBundle)) || (ownerPkg && api.isSystemPackage?.(ownerPkg))) {
+      if ((owningBundle && api.isSystemPackage?.(owningBundle)) || ownerCandidates.some(pkg => api.isSystemPackage?.(pkg))) {
         return failResult('management-required', `"${rawTarget}" belongs to host system bundle "${ownerPkg || owningBundle?.name}" and cannot be changed.`)
       }
-      if (!ownerPkg && args.enabled) {
+      if (args.enabled && ownerCandidates.some(pkg => api.isBlockedEnginePackage?.(pkg))) {
+        return failResult('management-required', `"${rawTarget}" belongs to blocked engine bundle "${ownerPkg || owningBundle?.name || modulePkg || entry.moduleName}" and cannot be enabled as a plugin.`)
+      }
+      if (args.enabled && !owningBundle) {
         return failResult(
           'operation-error',
-          `Could not identify the owning bundle for "${rawTarget}", so DS Bot cannot verify its security or slot status before enabling. Ask the user to manage it in Settings → Plugins.`,
+          `Could not resolve an installed owning bundle for "${rawTarget}", so DS Bot cannot verify its security or slot status before enabling. Ask the user to manage it in Settings → Plugins.`,
         )
       }
       const ownerItem = ownerPkg ? resolveDshItem(view.plugins, ownerPkg).item : null
@@ -551,7 +595,7 @@ export function installPluginManagerBridge(rt, api) {
 
     let resolved = resolveDshItem(view.plugins, rawTarget)
     if (!resolved.item && !resolved.ambiguous) {
-      const aliasTargetId = api.resolveCatalogIdForPackage?.(rawTarget.replace(/^dsh:/, ''))
+      const aliasTargetId = api.resolveCatalogIdForPackage?.(rawTarget.replace(/^dsh(?:-pkg)?:/, ''))
       if (aliasTargetId) resolved = resolveDshItem(view.plugins, aliasTargetId)
     }
     if (resolved.ambiguous) {
@@ -567,14 +611,32 @@ export function installPluginManagerBridge(rt, api) {
         ? [...new Set(args.approvedBuilds.map(entry => String(entry ?? '').trim()).filter(Boolean))]
         : []
 
+      const bareTarget = rawTarget.replace(/^dsh(?:-pkg)?:/, '')
       const installSpec = item ? (item.installSpec || item.packageName || rawTarget) : rawTarget
-      const specPkg = api.packageNameForSpec?.(installSpec)
-      if (
-        api.isReservedCuaPackage?.(rawTarget.replace(/^dsh:/, ''))
-        || api.isReservedCuaPackage?.(item?.packageName)
-        || api.isReservedCuaPackage?.(specPkg || installSpec)
-      ) {
+      const specForCandidates = item ? installSpec : bareTarget
+      const specPkg = api.packageNameForSpec?.(specForCandidates)
+      const specTargets = api.packageNamesForSpec?.(specForCandidates) ?? []
+      const candidatePkgs = [
+        bareTarget,
+        item?.packageName,
+        specPkg,
+        ...specTargets,
+      ].filter(Boolean)
+      if (candidatePkgs.some(pkg => api.isReservedCuaPackage?.(pkg)) || api.isReservedCuaPackage?.(installSpec)) {
         return failResult('management-required', api.reservedCuaError || 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).')
+      }
+      if (candidatePkgs.some(pkg => api.isSystemPackage?.(pkg))) {
+        // Report an existing app-owned bundle without opening approval or calling install.
+        if (specPkg && specTargets.every(pkg => pkg === specPkg) && api.hasOwnAppBundle?.(specPkg)) {
+          const hint = 'Manage it in Engine Settings or run "npx ds-bot doctor" to check for stale profile pins.'
+          return failResult('already-installed', api.isBundleInstalled(specPkg)
+            ? `"${specPkg}" is already installed as a host-managed bundle and cannot be reinstalled here. ${hint}`
+            : hint)
+        }
+        return failResult('management-required', `"${rawTarget}" is a host system bundle and cannot be installed as a plugin.`)
+      }
+      if (candidatePkgs.some(pkg => api.isBlockedEnginePackage?.(pkg))) {
+        return failResult('management-required', `"${rawTarget}" is a blocked engine bundle and cannot be installed as a plugin.`)
       }
       if (item && api.isBundleInstalled(item.packageName)) {
         return failResult('already-installed', alreadyInstalledMessage(item))
@@ -584,12 +646,6 @@ export function installPluginManagerBridge(rt, api) {
           const already = view.plugins.find(p => p.packageName === specPkg)
           if (already) {
             return failResult('already-installed', alreadyInstalledMessage(already))
-          }
-          if (api.isSystemPackage?.(specPkg)) {
-            return failResult(
-              'already-installed',
-              `"${specPkg}" is already installed as a host-managed bundle and cannot be reinstalled here. Manage it in Engine Settings or run "npx ds-bot doctor" to check for stale profile pins.`,
-            )
           }
         }
       }
@@ -696,7 +752,7 @@ export function installPluginManagerBridge(rt, api) {
     }
 
     if (action === 'remove_bundle') {
-      const targetPkg = rawTarget.replace(/^dsh:/, '')
+      const targetPkg = rawTarget.replace(/^dsh(?:-pkg)?:/, '')
       const targetsReservedCua = Boolean(
         api.isReservedCuaPackage?.(targetPkg)
         || (item?.packageName && api.isReservedCuaPackage?.(item.packageName)),
@@ -765,12 +821,18 @@ export function installPluginManagerBridge(rt, api) {
       if (typeof args.enabled !== 'boolean') {
         return failResult('invalid-spec', 'enabled (boolean) is required for set_bundle.')
       }
-      const targetPkg = rawTarget.replace(/^dsh:/, '')
+      const targetPkg = rawTarget.replace(/^dsh(?:-pkg)?:/, '')
       if (api.isReservedCuaPackage?.(targetPkg) || (item?.packageName && api.isReservedCuaPackage?.(item.packageName))) {
         return failResult('management-required', api.reservedCuaError || 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).')
       }
-      if (api.isSystemPackage?.(targetPkg)) {
+      if (api.isSystemPackage?.(targetPkg) || (item?.packageName && api.isSystemPackage?.(item.packageName))) {
         return failResult('management-required', `"${rawTarget}" is a host system bundle and cannot be changed.`)
+      }
+      if (
+        args.enabled
+        && (api.isBlockedEnginePackage?.(targetPkg) || (item?.packageName && api.isBlockedEnginePackage?.(item.packageName)))
+      ) {
+        return failResult('management-required', `"${rawTarget}" is a blocked engine bundle and cannot be enabled as a plugin.`)
       }
       if (!item || !item.installed) {
         return failResult('unknown-plugin', `Bundle "${rawTarget}" is not installed. Call list_bundles to see installed bundles.`)
@@ -794,7 +856,11 @@ export function installPluginManagerBridge(rt, api) {
           nextStep: `${item.packageName || item.id} is already inactive in the "${item.slot}" slot.`,
         })
       }
-      if (!item.slot && Boolean(item.active) === enabling && !api.pendingRestartFor?.(item.packageName)) {
+      if (
+        !item.slot
+        && (enabling ? Boolean(item.active) : (!item.active && !item.desired))
+        && !api.pendingRestartFor?.(item.packageName)
+      ) {
         return okResult({
           changed: false,
           application: 'applied',

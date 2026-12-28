@@ -7,7 +7,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { AcpEngine, hasExplicitExternalServer, ownToolCall } from '../src/host/local-agents/acp.js'
@@ -33,10 +33,27 @@ const user = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }
 const system = (id, text) => ({ id, role: 'system', content: [{ type: 'text', text }], source: { kind: 'system-prompt' } })
 const toolResult = (id, callId, text, isError = false) => ({ id, role: 'tool', content: [{ type: 'text', text }], toolCallId: callId, isError, source: { kind: 'tool', callId } })
 
+const trackedTempDirs = new Set()
+const rmTempDir = (dir) => {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    trackedTempDirs.delete(dir)
+  } catch {}
+}
+const mkTrackedTempDir = (prefix = 'dsb-cwd-') => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  trackedTempDirs.add(dir)
+  return dir
+}
+after(() => {
+  for (const dir of trackedTempDirs) rmTempDir(dir)
+})
+
 // An adapter wired to the fake CLIs: every engine route spawns `node fixture`.
 function makeAdapter({ records = {}, preset = 'workspace-write', review = false, acp = FIXTURES.acp, acpArgs = [], cancelAckTimeoutMs, codex = FIXTURES.codex, codexArgs = [], claude = FIXTURES.claude, claudeArgs = [], cwdFor, attachments, fs, rt, freshMemoryView, secretEnvForSession, idleCloseMs, activeToolCloseMs, toolsFor, versionForBase, switchOnResumeLost, setTimeout, clearTimeout } = {}) {
   const files = { acp, codex, claude }
   const spawned = []
+  const ownedCwds = []
   const adapter = new LocalAgentAdapter({
     rt: rt ?? { warn: () => {} },
     attachments,
@@ -61,11 +78,27 @@ function makeAdapter({ records = {}, preset = 'workspace-write', review = false,
     saveRecord: (sessionId, record) => { records[sessionId] = record },
     presetFor: typeof preset === 'function' ? preset : () => preset,
     reviewFor: () => review,
-    cwdFor: cwdFor ?? (async () => mkdtempSync(join(tmpdir(), 'dsb-cwd-'))),
-    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    cwdFor: cwdFor ?? (async () => {
+      const dir = mkTrackedTempDir('dsb-cwd-')
+      ownedCwds.push(dir)
+      return dir
+    }),
+    probeCwd: () => {
+      const dir = mkTrackedTempDir('dsb-probe-')
+      ownedCwds.push(dir)
+      return dir
+    },
     toolsFor: toolsFor ?? (() => [{ name: 'message_bot', description: 'Message another Bot', parameters: { type: 'object', properties: { bot: { type: 'string' }, text: { type: 'string' } } } }]),
     versionForBase,
   })
+  const origDispose = adapter.dispose.bind(adapter)
+  adapter.dispose = async (...args) => {
+    try {
+      return await origDispose(...args)
+    } finally {
+      for (const dir of ownedCwds.splice(0)) rmTempDir(dir)
+    }
+  }
   adapter._spawned = spawned
   return adapter
 }
@@ -157,6 +190,28 @@ async function collect(stream) {
 
 const options = (sessionId, messages, extra = {}) => ({ provider: 'local-acp-fake', model: 'default', sessionId, messages, tools: [{ name: 'message_bot' }], signal: AbortSignal.timeout(60_000), ...extra })
 
+// DSH rejects a catalog entry that carries no name, so every model this adapter lists must have
+// one. The scoped path used to expand its entries as-is, and OpenCode is the only engine that
+// goes through it (#3978).
+// DSH rejects a catalog entry that carries no name, so every model this adapter lists must have
+// one. The scoped path expanded its entries as-is, and OpenCode is the only engine that goes
+// through it (#3978).
+test('every listed model carries a name, scoped or not (#3978)', async () => {
+  const adapter = makeAdapter()
+  const named = entries => entries.every(entry => typeof entry.name === 'string' && entry.name !== '')
+  // The placeholder a scoped route starts from: the same `default` the unscoped path names.
+  const placeholder = await adapter.modelsInWorkspace('local-opencode', 'default', mkdtempSync(join(tmpdir(), 'dsb-opencode-')))
+  assert.deepEqual(placeholder, [{ id: 'default', name: 'CLI default' }])
+  // A scoped entry that arrives without a name still has to be listable.
+  const scoped = await adapter.withWorkspaceModels('local-opencode', [{ id: 'default', name: 'CLI default' }, { id: 'claude-sonnet-4' }], () => adapter.listModels('local-opencode'))
+  assert.ok(named(scoped), `scoped entries need a name: ${JSON.stringify(scoped)}`)
+  assert.equal(scoped.find(entry => entry.id === 'default').name, 'CLI default')
+  assert.equal(scoped.find(entry => entry.id === 'claude-sonnet-4').name, 'claude-sonnet-4')
+  // Unscoped: the same route outside a workspace scope keeps the placeholder it always had.
+  const plain = await adapter.listModels('local-opencode')
+  assert.ok(named(plain), `unscoped entries need a name: ${JSON.stringify(plain)}`)
+  assert.equal(plain.find(entry => entry.id === 'default').name, 'CLI default')
+})
 test('session-title and compaction stay deterministic, no CLI is started', async () => {
   const adapter = makeAdapter()
   const title = await collect(adapter.stream(options('s1', [user('m1', 'Please review the auth changes')], { purpose: 'session-title' })))
@@ -2318,9 +2373,13 @@ test('claude: another model restarts only that conversation\'s process, with its
 // so waiting for it before the first prompt would deadlock every turn.
 test('claude: a CLI that sends init only after the first prompt still starts', async (t) => {
   const engine = new ClaudeEngine('local-claude-code', { name: 'Claude Code', kind: 'claude', command: process.execPath, args: [FIXTURE('fake-claude-lazy-init.mjs')] }, { findExecutable: path => path })
-  t.after(() => engine.close())
+  const cwd = mkTrackedTempDir('dsb-cwd-')
+  t.after(async () => {
+    await engine.close()
+    rmTempDir(cwd)
+  })
   const session = await Promise.race([
-    engine.open('s-lazy', { cwd: mkdtempSync(join(tmpdir(), 'dsb-cwd-')), mode: 'acceptEdits' }),
+    engine.open('s-lazy', { cwd, mode: 'acceptEdits' }),
     new Promise((_, reject) => { setTimeout(() => reject(new Error('start() waited for system/init')), 10_000).unref() }),
   ])
   await session.prompt([{ type: 'text', text: 'hello' }])
@@ -2355,8 +2414,12 @@ test('claude: the session id from init is saved and the next host resumes it', a
 // unhandled stream error takes the whole host down instead of failing one turn.
 test('claude: a prompt written as the CLI dies becomes a typed error', async (t) => {
   const engine = new ClaudeEngine('local-claude-code', { name: 'Claude Code', kind: 'claude', command: process.execPath, args: [FIXTURE('fake-claude-dead.mjs')] }, { findExecutable: path => path })
-  t.after(() => engine.close())
-  const session = await engine.open('s-dead', { cwd: mkdtempSync(join(tmpdir(), 'dsb-cwd-')), mode: 'acceptEdits' })
+  const cwd = mkTrackedTempDir('dsb-cwd-')
+  t.after(async () => {
+    await engine.close()
+    rmTempDir(cwd)
+  })
+  const session = await engine.open('s-dead', { cwd, mode: 'acceptEdits' })
   // Larger than the pipe buffer and written while the CLI is still starting, so
   // the write is pending when the process goes away.
   await session.prompt([{ type: 'text', text: 'x'.repeat(200_000) }])
@@ -2375,7 +2438,7 @@ test('claude: a prompt written as the CLI dies becomes a typed error', async (t)
 // A resume that dies before init must not erase the id the record already has:
 // the next host would have nothing to resume and would send only the delta.
 test('claude: a failed resume keeps the saved session id', async (t) => {
-  const runs = join(mkdtempSync(join(tmpdir(), 'dsb-claude-')), 'runs')
+  const runs = join(mkTrackedTempDir('dsb-claude-'), 'runs')
   const records = {}
   const claude = FIXTURE('fake-claude-flaky.mjs')
   const host = () => {
@@ -4380,7 +4443,8 @@ test('OpenCode can list workspace models while using CLI default', async (t) => 
   const provider = 'local-opencode'
   await collect(adapter.stream(options('s1', [user('m1', 'Hello')], { provider })))
   assert.ok((await adapter.listModels(provider)).some(model => model.id === 'project/model'))
-  assert.deepEqual(await adapter.modelsInWorkspace(provider, 'default', cwd), [{ id: 'default' }])
+  // The placeholder carries a name like every other catalog entry: DSH rejects a nameless one (#3978).
+  assert.deepEqual(await adapter.modelsInWorkspace(provider, 'default', cwd), [{ id: 'default', name: 'CLI default' }])
   const listing = await adapter.modelsInWorkspace(provider, 'default', cwd, { discoverDefault: true })
   assert.ok(listing.some(model => model.id === 'project/model'), 'include models advertised by the caller\'s workspace')
   const otherListing = await adapter.modelsInWorkspace(provider, 'default', other, { discoverDefault: true })

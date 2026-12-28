@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
-import { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
 import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy'
 import { createScope } from '@deepseek-ai/dsh-scope'
@@ -13,7 +13,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import { createRuntime } from '../index.js'
-import { CodeModeExecutor } from '../src/host/code-mode.js'
+import { CodeModeRegistry } from '../src/host/code-mode.js'
 import { ScriptRunManager } from '../src/host/code-mode/manager.js'
 
 const CM_TIMING_SCALE = process.platform === 'win32' ? 15 : process.env.CI ? 8 : 4
@@ -59,19 +59,21 @@ async function setupDirectLocalCodeModeHarness(t) {
   if (!ctx.get('workspaceRegistry')) ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [] })
   if (!ctx.get('sessionController')) ctx.provide('sessionController', { resolveAgent: async () => ({ agent: undefined }) })
 
-  const session = await ctx.sessions.create(SessionId('b-full'))
+  const session = await createLiveSession(ctx, { id: SessionId('b-full') })
   ctx.permissionPresets.set(session, 'danger-full-access')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
 
-  const subMidSession = await ctx.sessions.create(SessionId('sub-mid'), {
+  const subMidSession = await createLiveSession(ctx, {
+    id: SessionId('sub-mid'),
     meta: { origin: 'subagent', parentSession: SessionId('b-full') },
   })
   ctx.permissionPresets.set(subMidSession, 'danger-full-access')
   subMidSession.append('turn/start', { turn: 1 })
   subMidSession.append('step/start', { turn: 1, step: 1 })
 
-  const subLeafSession = await ctx.sessions.create(SessionId('sub-leaf'), {
+  const subLeafSession = await createLiveSession(ctx, {
+    id: SessionId('sub-leaf'),
     meta: { origin: 'subagent', parentSession: SessionId('sub-mid') },
   })
   ctx.permissionPresets.set(subLeafSession, 'danger-full-access')
@@ -119,17 +121,20 @@ async function setupDirectLocalCodeModeHarness(t) {
 
   let agentScope
   let executor
+  let disposeRoot
   const cmFiber = ctx.plugin({
     name: 'test-cm-direct-local-r1',
     inject: ['tools', 'systemPrompt'],
     apply(child) {
       agentScope = createScope(child, agent)
       agent.ctx = agentScope.ctx
-      executor = new CodeModeExecutor(agentScope.ctx, { mode: 'code-only', dryRunPreflight: false }, {
+      executor = new CodeModeRegistry(agentScope.ctx, { mode: 'code-only', dryRunPreflight: false }, {
         logDir,
         workerPool,
         manager,
       })
+      disposeRoot = agentScope.ctx.tools.setRoot(executor)
+      executor.install()
     },
   })
   await cmFiber
@@ -142,6 +147,7 @@ async function setupDirectLocalCodeModeHarness(t) {
   t.after(async () => {
     offWait()
     executor?.dispose()
+    disposeRoot?.()
     manager.disposeAll()
     for (const dispose of disposers.reverse()) dispose()
     await agentScope?.dispose()
@@ -153,7 +159,7 @@ async function setupDirectLocalCodeModeHarness(t) {
 
   const runCode = (code, id, runner) => {
     toolRunners.set(code, runner)
-    return executor.execute({
+    return ctx.tools.execute({
       calls: [{ type: 'tool-call', id, name: 'run_code', arguments: JSON.stringify({ code }) }],
       agent,
       log: { turn: 1, step: 1 },
