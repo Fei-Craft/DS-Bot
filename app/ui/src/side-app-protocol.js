@@ -18,7 +18,7 @@ const forwarded = new Set(`
   connectorConnect connectorDisconnect connectorImport connectorImportScan connectorRequestCancel
   connectorRetry connectorSet connectorSignInCode consumeTerminalNonce copyMarkdown createRoom
   deleteAvatar deleteBot deleteCapability deleteRoom dismissToast draftInsert duplicateBot efforts
-  folderList folderMkdir folderPick folders importAvatars insertText mailAccountAdd
+  folderList folderMkdir folderPick folders importAvatars insertText inspectWorker mailAccountAdd
   mailAccountRemove mailRuleSet mailSendAnswer memoryAsk memoryForget memoryHistory memoryLayer
   memoryMove memoryPin memoryRestore memoryTidyUndo memoryView mentionWorkspaceFile newSideChat
   newTerminal noteCards noteHeldCard openBrowser openConnectors openExternalUrl openFile openFiles
@@ -27,10 +27,10 @@ const forwarded = new Set(`
   roomTodoClear roomTodoRemove runStats saveCapability scheduleCreate scheduleDelete
   scheduleEnable schedulePause scheduleRun scheduleTest schedules secretAllow secretCancel
   secretDecrypt secretDelete secretEncrypt secretRefreshExternal secretSet secretUnlock
-  secretUpdate send setBotCapability setChatBackground setChatSideAppLayout setDraft setFlags
+  secretUpdate send sendWorker setBotCapability setChatBackground setChatSideAppLayout setDraft setFlags
   setMain setPanelView setPrefs setProviderKey setRightPanelTab setSideAppMode showDetails
-  sideCall signIn stopMemberWork stopRoomWork taskCancel taskNote telemetryClientError
-  toggleApproval toggleGoal updateBot updateRoom
+  sideCall signIn stopMemberWork stopRoomWork stopWorker taskCancel taskNote telemetryClientError
+  toggleApproval toggleGoal updateBot updateRoom workerPage
 `.trim().split(/\s+/u))
 
 // What the panel asks for but this window answers itself. A capability is the window's

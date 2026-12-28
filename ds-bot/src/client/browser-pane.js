@@ -1253,12 +1253,40 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
   useLayoutEffect(() => {
     opener.current = openerBeforeOpen({ panel: root.current, active: typeof document === 'undefined' ? null : document.activeElement })
   }, [])
-  // A covering panel leaves the conversation and the column under it unreachable.
+  // A covering panel leaves the conversation, sidebar column, and floating sidebar toggle
+  // under it unreachable, and keeps late-mounted or host-replaced shell nodes inert too.
   useLayoutEffect(() => {
     if (!blocking || leaving || typeof document === 'undefined') return undefined
-    const held = [...document.querySelectorAll('.bt-leftcol, .dsb-frame[data-surface="agent"] > .dsb-side, [data-bt-center]')]
-    for (const element of held) acquireInert(element)
-    return () => { for (const element of held) releaseInert(element) }
+    const selector = '.bt-leftcol, .bt-title-toggle, .dsb-frame[data-surface="agent"] > .dsb-side, [data-bt-center]'
+    const held = new Set()
+    const syncInert = () => {
+      const current = new Set(document.querySelectorAll(selector))
+      for (const element of current) {
+        if (!held.has(element)) { acquireInert(element); held.add(element) }
+      }
+      for (const element of held) {
+        if (!current.has(element)) { releaseInert(element); held.delete(element) }
+      }
+    }
+    syncInert()
+    let observer = null
+    if (typeof MutationObserver === 'function' && document.body) {
+      observer = new MutationObserver((records) => {
+        for (const record of records) {
+          if (record.type !== 'childList') continue
+          const target = record.target
+          if (target !== document.body && target?.nodeType === 1 && target.closest?.('[data-bt-flow], [data-bt-scroll], [data-bt-composer]')) continue
+          syncInert()
+          return
+        }
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+    }
+    return () => {
+      observer?.disconnect()
+      for (const element of held) releaseInert(element)
+      held.clear()
+    }
   }, [blocking, leaving, pane.id])
   // A drawer covers the conversation without taking its room: a click anywhere else
   // puts it away, unless that click opens or works another layer.
@@ -1438,7 +1466,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
   // A drag writes the width into the panel's and the column's own inline styles each
   // frame (each restyles one element) and renders once, on release.
   const startResize = (event) => {
-    if (event.button !== 0 || leaving || covers) return
+    if (event.button !== 0 || leaving || covers || placement === 'fullscreen' || placement === 'window') return
     event.preventDefault()
     const panel = root.current
     const grip = event.currentTarget
@@ -1529,7 +1557,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     style: { '--bt-panel-w': `${panelWidth}px`, '--bt-workbench-chat': `${chatWidth}px`, '--bt-left-inset': fixedColumn === undefined ? undefined : `${fixedColumn}px` },
     onAnimationEnd: (event) => { if (event.target === event.currentTarget) setLanded(true) },
   },
-    leaving || covers || placement === 'fullscreen' ? null : h('div', {
+    leaving || covers || placement === 'fullscreen' || placement === 'window' ? null : h('div', {
       className: 'bt-panel-grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': t('Resize panel'),
       'data-edge': placement === 'workbench' ? 'right' : undefined, onPointerDown: startResize,
     }),

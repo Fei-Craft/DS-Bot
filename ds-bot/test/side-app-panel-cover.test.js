@@ -28,8 +28,11 @@ async function withPanel(t) {
   const names = ['window', 'document', 'localStorage', 'ResizeObserver', 'MutationObserver', 'requestAnimationFrame', 'cancelAnimationFrame']
   const before = Object.fromEntries(names.map(name => [name, globalThis[name]]))
   const left = { inert: false }
+  const toggle = { inert: false }
   const classic = { inert: false }
   const center = { inert: false }
+  const dynamicNodes = { left: [left], toggle: [toggle], classic: [classic], center: [center] }
+  const observers = []
   const margin = new Map()
   const written = []
   globalThis.window = {
@@ -43,9 +46,10 @@ async function withPanel(t) {
     activeElement: null,
     querySelector: () => null,
     querySelectorAll: selector => [
-      ...(selector.includes('bt-leftcol') ? [left] : []),
-      ...(selector.includes('.dsb-frame[data-surface="agent"] > .dsb-side') ? [classic] : []),
-      ...(selector.includes('[data-bt-center]') ? [center] : []),
+      ...(selector.includes('bt-leftcol') ? dynamicNodes.left : []),
+      ...(selector.includes('bt-title-toggle') ? dynamicNodes.toggle : []),
+      ...(selector.includes('.dsb-frame[data-surface="agent"] > .dsb-side') ? dynamicNodes.classic : []),
+      ...(selector.includes('[data-bt-center]') ? dynamicNodes.center : []),
     ],
     addEventListener() {}, removeEventListener() {},
     head: { appendChild() {} },
@@ -57,7 +61,12 @@ async function withPanel(t) {
   }
   globalThis.localStorage = { getItem: () => null, setItem: (key, value) => written.push([key, value]) }
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
-  globalThis.MutationObserver = class { observe() {} disconnect() {} }
+  globalThis.MutationObserver = class {
+    constructor(cb) { this.cb = cb; this.active = false }
+    observe() { this.active = true; observers.push(this) }
+    disconnect() { this.active = false }
+  }
+  const emitMutation = (records) => { for (const o of observers) if (o.active) o.cb(records) }
   globalThis.requestAnimationFrame = () => 0
   globalThis.cancelAnimationFrame = () => {}
   t.after(() => {
@@ -102,7 +111,7 @@ async function withPanel(t) {
     useBrowserHolds: sel => sel({}),
     useComputer: sel => sel({}),
   }), attachRefs)
-  return { draw, left, classic, center, margin, written, calls, closed, handed: () => handed }
+  return { draw, left, toggle, classic, center, dynamicNodes, emitMutation, margin, written, calls, closed, handed: () => handed }
 }
 
 const panelOf = tree => findAll(tree, node => node.props?.className === 'bt-panel')[0]
@@ -275,4 +284,44 @@ test('the workbench divider moves the conversation in the direction it is dragge
   move(0)
   assert.equal(chatWidth(), '640px', 'a long left drag stops at the maximum')
   end(0)
+})
+
+test('a covering panel locks the floating sidebar toggle and re-locks late-mounted or replaced shell columns', async (t) => {
+  const { draw, left, toggle, center, dynamicNodes, emitMutation } = await withPanel(t)
+  // Start with sidebar hidden (no .bt-leftcol mounted yet) and floating .bt-title-toggle present.
+  dynamicNodes.left = []
+  draw('fullscreen')
+  assert.equal(toggle.inert, true, 'floating sidebar toggle is inert behind a covering panel')
+  assert.equal(center.inert, true, 'center column is inert behind a covering panel')
+
+  // Simulate late-mounted .bt-leftcol and host-replaced [data-bt-center] while panel stays covering.
+  const lateLeft = { inert: false }
+  const nextCenter = { inert: false }
+  dynamicNodes.left = [lateLeft]
+  dynamicNodes.center = [nextCenter]
+  // Streaming chat mutations inside [data-bt-flow] are ignored, whereas body childList mutations re-sync inert.
+  emitMutation([{ type: 'childList', target: { nodeType: 1, closest: sel => (sel.includes('data-bt-flow') ? {} : null) } }])
+  assert.equal(lateLeft.inert, false, 'streaming chat flow churn does not rescan')
+  emitMutation([{ type: 'childList', target: document.body }])
+  assert.equal(lateLeft.inert, true, 'late-mounted .bt-leftcol becomes inert while covering panel stays open')
+  assert.equal(nextCenter.inert, true, 'replaced [data-bt-center] becomes inert while covering panel stays open')
+  assert.equal(center.inert, false, 'removed previous center node releases its inert lock')
+
+  // Leaving releases every held node cleanly.
+  draw('fullscreen', false, undefined, { leaving: true })
+  assert.equal(toggle.inert, false)
+  assert.equal(lateLeft.inert, false)
+  assert.equal(nextCenter.inert, false)
+  assert.equal(left.inert, false)
+})
+
+test('a panel in separate window mode omits the resize grip and never writes main-window docked width', async (t) => {
+  const { draw, written } = await withPanel(t)
+  const windowTree = draw('window', false, undefined, { room: 720 })
+  assert.equal(panelOf(windowTree).props['data-mode'], 'window')
+  assert.equal(gripOf(windowTree), undefined, 'separate window relies on OS window resize, not an inner docked grip')
+  assert.deepEqual(written, [], 'window mode never touches ds-bot:browser-width')
+
+  const sidebarTree = draw('sidebar', false, undefined, { room: 1200 })
+  assert.ok(gripOf(sidebarTree), 'docked sidebar mode keeps its resize grip')
 })

@@ -49,6 +49,7 @@ const STUBS = {
   'memory-panel.js': 'export const MemoryDialog = () => null',
   'privacy-page.js': 'export const TelemetryNotice = () => null',
   'release-notes-dialog.js': 'export const ReleaseNotesDialog = () => null',
+  'announcement-dialog.js': 'export const AnnouncementDialog = () => null',
   'opening.js': 'export const OpeningCover = () => null',
 }
 
