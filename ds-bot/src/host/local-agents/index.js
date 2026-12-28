@@ -1006,6 +1006,13 @@ export function install(rt, {
   // with the repair card, and nothing moves the Bot to another run mode by itself.
   const activeProfileRoutes = () => profileRouteId().filter(route => found.has(splitProfileRoute(route).baseRoute))
   const servedRoutes = () => [...new Set([...found.keys(), ...activeProfileRoutes(), ...customRouteId(), ...usedRefs().map(ref => splitRef(ref)?.provider).filter(isLocalAgentRoute)])]
+  const disposeRegistration = () => {
+    const handle = registration
+    registration = undefined
+    registeredRoutes = new Set()
+    if (typeof handle === 'function') return handle()
+    return handle?.dispose?.()
+  }
   function applyRoutes() {
     if (!supported()) return
     const candidates = servedRoutes()
@@ -1038,9 +1045,9 @@ export function install(rt, {
     adapter.dropWindows()
     rt.contextRuntime?.clearWindowCache?.()
   })
-  // The callback returns the disposer: running adapter.dispose() inside the
-  // setup would leave the adapter disposed from the moment it installs.
-  ctx.effect(() => async () => {
+  let disposePromise
+  const stopLocalAgents = () => {
+    if (disposePromise !== undefined) return disposePromise
     disposed = true
     offSecretsChanged?.()
     offAdopted?.()
@@ -1053,25 +1060,41 @@ export function install(rt, {
     }
     profileProbes.clear()
     quotaFailover.clearAll()
-    registration?.()
+    let registrationDisposal
+    try {
+      registrationDisposal = Promise.resolve(disposeRegistration())
+    } catch (error) {
+      registrationDisposal = Promise.reject(error)
+    }
     // The manager's verdict decides whether shutdown was clean: a login child
     // or a close-started cleanup that could not be proven finished is a
     // shutdown failure, not a detail. The other teardowns still run to
     // completion first — the failure is reported after everything settleable
     // has settled (Hiro round-3 P1).
-    const [scanResult, managerResult, quotaResult, adapterResult] = await Promise.allSettled([initialScan, manager.dispose(), quotaProbes.dispose(), adapter.dispose()])
-    for (const result of [scanResult, quotaResult, adapterResult]) {
-      if (result.status === 'rejected') rt.warn?.('ds-bot: local agents teardown failed: %s', result.reason)
-    }
-    if (managerResult.status === 'rejected') {
-      rt.warn?.('ds-bot: account manager teardown failed: %s', managerResult.reason)
-      throw managerResult.reason
-    }
-    if (managerResult.value?.settled === false) {
-      const count = managerResult.value.remaining
-      rt.warn?.('ds-bot: %d login child process(es) or cleanup(s) could not be proven finished during shutdown', count)
-      throw new Error(`ds-bot: local agents shutdown incomplete: ${count} login child process(es) or cleanup(s) unproven`)
-    }
+    disposePromise = (async () => {
+      const [scanResult, managerResult, quotaResult, adapterResult, registrationResult] = await Promise.allSettled([initialScan, manager.dispose(), quotaProbes.dispose(), adapter.dispose(), registrationDisposal])
+      for (const result of [scanResult, quotaResult, adapterResult, registrationResult]) {
+        if (result.status === 'rejected') rt.warn?.('ds-bot: local agents teardown failed: %s', result.reason)
+      }
+      if (managerResult.status === 'rejected') {
+        rt.warn?.('ds-bot: account manager teardown failed: %s', managerResult.reason)
+        throw managerResult.reason
+      }
+      if (managerResult.value?.settled === false) {
+        const count = managerResult.value.remaining
+        rt.warn?.('ds-bot: %d login child process(es) or cleanup(s) could not be proven finished during shutdown', count)
+        throw new Error(`ds-bot: local agents shutdown incomplete: ${count} login child process(es) or cleanup(s) unproven`)
+      }
+    })()
+    return disposePromise
+  }
+  const offShutdownDrain = rt.registerShutdownDrain?.(() => stopLocalAgents())
+  // The callback returns the disposer: running adapter.dispose() inside the
+  // setup would leave the adapter disposed from the moment it installs.
+  ctx.effect(() => () => {
+    const pending = stopLocalAgents()
+    pending.then(() => offShutdownDrain?.(), () => offShutdownDrain?.())
+    return pending
   }, 'ds-bot: local agents')
 
   // ---------------------------------------------------------------------------

@@ -223,16 +223,23 @@ export function createAdaptiveVad({
   let spokeAt = 0
   let quietSince = 0
   let bargeSince = 0
+  let speechAt = 0
+  let completedSpeechAt = 0
 
   const resetTurn = () => {
     spokeAt = 0
     quietSince = 0
     bargeSince = 0
+    speechAt = 0
   }
 
   return {
     noiseFloor: () => floor,
-    reset: resetTurn,
+    lastSpeechAt: () => speechAt || completedSpeechAt,
+    reset: () => {
+      resetTurn()
+      completedSpeechAt = 0
+    },
     step(level, now, { speaking = false } = {}) {
       const clamped = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0
       if (speaking) {
@@ -241,6 +248,8 @@ export function createAdaptiveVad({
           bargeSince ||= now
           if (now - bargeSince >= bargeInMs) {
             spokeAt = now
+            speechAt = now
+            completedSpeechAt = now
             quietSince = 0
             bargeSince = 0
             return 'barge-in'
@@ -262,11 +271,15 @@ export function createAdaptiveVad({
           return 'waiting'
         }
         spokeAt = now
+        speechAt = now
+        completedSpeechAt = now
         quietSince = 0
         return 'speech'
       }
 
       if (clamped >= loudThreshold) {
+        speechAt = now
+        completedSpeechAt = now
         quietSince = 0
         return 'speech'
       }
@@ -280,6 +293,7 @@ export function createAdaptiveVad({
       quietSince ||= now
       const endMs = clamped < quietThreshold ? quietMs : Math.round(quietMs * 1.4)
       if (now - quietSince >= endMs) {
+        completedSpeechAt = speechAt || spokeAt || now
         resetTurn()
         return 'done'
       }
@@ -289,17 +303,41 @@ export function createAdaptiveVad({
 }
 
 const ECHO_STRIP = /[\s\p{P}\p{S}]+/gu
+const ECHO_CJK = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/
 const normalizeEcho = text => String(text ?? '').toLowerCase().replace(ECHO_STRIP, '')
 
-// Detects when a barge-in transcript is just the Bot's own loudspeaker audio
-// leaking back into the microphone. Uses normalized substring + bigram overlap
-// on the recent spoken window; short distinct user commands ("stop", "等一下")
-// that are not in the spoken text pass straight through.
-export function isLikelyEcho(transcript, spokenWindow) {
+// Detects when a transcript is the Bot's own loudspeaker audio leaking back into
+// the microphone. During active playback (`tailOnly: false`, barge-in), uses
+// normalized substring + bigram overlap on the recent spoken window so short
+// bleed fragments are caught while distinct commands ("stop", "等一下") pass.
+// After playback has already stopped (`tailOnly: true`), only trailing acoustic
+// reverb of the end of the utterance (or a near-complete repeat) can remain, so
+// require substantive length AND tail-anchored / near-full match to avoid
+// swallowing deliberate short confirmations like "Yes" or "Restart the server".
+export function isLikelyEcho(transcript, spokenWindow, { tailOnly = false } = {}) {
   const heard = normalizeEcho(transcript)
   const spoken = normalizeEcho(spokenWindow)
   if (!heard || !spoken) return false
   if (heard.length > 60) return false
+  if (tailOnly) {
+    const hasCjk = ECHO_CJK.test(heard)
+    if (hasCjk) {
+      if (heard.length < 8) return false
+    } else {
+      const words = String(transcript ?? '').trim().split(/\s+/).filter(Boolean)
+      if (heard.length < 20 || words.length < 4) return false
+    }
+    if (spoken.endsWith(heard)) return true
+    if (heard.length < Math.ceil(spoken.length * 0.75)) return false
+    const spokenBigrams = new Set()
+    for (let i = 0; i < spoken.length - 1; i += 1) spokenBigrams.add(spoken.slice(i, i + 2))
+    let hits = 0
+    const total = heard.length - 1
+    for (let i = 0; i < total; i += 1) {
+      if (spokenBigrams.has(heard.slice(i, i + 2))) hits += 1
+    }
+    return hits / total >= 0.85
+  }
   if (heard.length >= 3 && spoken.includes(heard)) return true
   if (heard.length < 4 || spoken.length < 4) return false
   const spokenBigrams = new Set()
@@ -445,7 +483,12 @@ export async function openLiveAudioCapture({
     silentGain.connect(audio.destination)
 
     let workletMounted = false
-    const isDesktop = typeof globalThis !== 'undefined' && Boolean(globalThis.dsBotApp ?? globalThis.dshDesktop)
+    // Electron Desktop enforces `script-src 'self'` (which Chromium applies to AudioWorklet
+    // blob: modules), so skip the blob: addModule fallback inside the desktop shell.
+    const isDesktop = Boolean(
+      (typeof window !== 'undefined' && (window.dsBotApp ?? window.dshDesktop))
+      || (typeof globalThis !== 'undefined' && (globalThis.dsBotApp ?? globalThis.dshDesktop)),
+    )
     const mountWorkletNode = () => {
       const node = new AudioWorkletNode(audio, 'ds-bot-live-pcm')
       node.port.onmessage = (event) => {
