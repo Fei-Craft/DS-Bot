@@ -23,7 +23,7 @@ const { outputFiles } = await build({
 
 // Components this test opens up; the rest (menus, avatars, ChatGPT sign-in) stay leaves.
 const OPEN = new Set([
-  'ProviderPage', 'ProvidersPage', 'ProviderRow', 'AddChooser', 'ProviderEditor', 'Hero', 'Field', 'KeyField', 'SaveBar', 'Skeleton', 'Logo', 'SponsoredTag',
+  'ProviderPage', 'ProvidersPage', 'ProviderRow', 'AddRow', 'AddChooser', 'ProviderEditor', 'Hero', 'Field', 'KeyField', 'SaveBar', 'Skeleton', 'Logo', 'SponsoredTag',
   'ModelsEditor', 'AddModel', 'DragList', 'ModelForm', 'IdField', 'CapacityField', 'ReasoningEditor', 'ModelPicker', 'Switch',
   'RetryEditor', 'NumberField', 'Section',
 ])
@@ -225,12 +225,13 @@ test('the list opens each provider on its own page and offers to add one', async
     ] }),
     openSettings: (...args) => opened.push(args),
   }
-  const Section = ({ title, action, children }) => react.createElement('section', { 'data-title': title }, action, children)
+  const Section = ({ title = null, action = null, children }) => react.createElement('section', { 'data-title': title }, action, children)
   root = react.createElement(ProvidersPage, { actions, roster: teamRoster([writer({ model: 'relay/a' })]), Section })
   render()
   await settle()
   const [row, keyless] = byClass('bt-pv-row')
-  assert.match(textOf(row), /Relay.*1 models.*Key set/)
+  assert.match(textOf(row), /Relay.*1 models/)
+  assert.doesNotMatch(textOf(row), /Key set/, 'a key that is there needs no word')
   // A provider waiting for its key serves nothing yet; its state is the whole story.
   assert.doesNotMatch(textOf(keyless), /models/)
   assert.match(textOf(keyless), /Needs an API key/)

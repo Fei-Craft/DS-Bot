@@ -6,6 +6,7 @@ import { build } from 'esbuild'
 import React from 'react'
 import ReactDOM from 'react-dom'
 import { stableCacheKey } from '../src/host/cache-key.js'
+import { ACCENT_INKS } from '../src/shared/inks.js'
 import { INTENT_TEXT_MAX, acceptValue, cleanSpecs, readPlan } from '../src/shared/settings-intent.js'
 import { INTENT_SYSTEM, planSettings } from '../src/host/settings-intent.js'
 import { redactor } from '../src/host/secrets.js'
@@ -63,6 +64,82 @@ test('specs a control could not draw are left out', () => {
   ])
   assert.deepEqual([...kept.keys()], SPECS.map(spec => spec.id))
   assert.equal(kept.get('font-size').kind, 'number', 'the first of two equal ids stays')
+})
+
+test('color presets are bounded in count and length and deduplicated', () => {
+  const many = Array.from({ length: 80 }, (_, index) => `p${index}`)
+  const bounded = cleanSpecs([
+    { id: 'accent', kind: 'color', name: 'Accent', presets: ['deepseek', 'deepseek', '', 123, 'x'.repeat(65), 'charcoal'] },
+    { id: 'many', kind: 'color', name: 'Many', presets: many },
+    { id: 'oversized-only', kind: 'color', name: 'Oversized', presets: ['y'.repeat(65), ''] },
+  ])
+  assert.deepEqual(bounded.get('accent').presets, ['deepseek', 'charcoal'])
+  assert.deepEqual(bounded.get('many').presets, many.slice(0, 32))
+  assert.equal(bounded.get('oversized-only').presets, undefined)
+})
+
+test('accent preset IDs are exempt on accent while smuggled or oversized presets cannot leak saved secrets', async () => {
+  const presetRedact = redactor([
+    ...ACCENT_INKS.map((value, index) => ({ name: `INK_${index}`, value })),
+    { name: 'PASS', value: 'hunter2' },
+    { name: 'LONG_PASS', value: `${'z'.repeat(68)}hunter2` },
+  ])
+  const accentSpecs = [
+    ...SPECS.filter(spec => spec.id !== 'accent'),
+    { id: 'accent', kind: 'color', name: 'Accent', value: 'charcoal', nullable: true, presets: ACCENT_INKS },
+  ]
+  const presetModels = [{ ref: 'acme/chat', name: 'Chat' }]
+  for (const preset of ACCENT_INKS) {
+    for (const withPresets of [true, false]) {
+      const rt = host({ redactSecrets: presetRedact, answer: '{"items":[{"id":"font-size","value":16}],"note":""}' })
+      const settings = accentSpecs.map(spec => (spec.id === 'accent'
+        ? { id: 'accent', kind: 'color', name: 'Accent', value: preset, nullable: true, ...(withPresets ? { presets: ACCENT_INKS } : {}) }
+        : spec))
+      assert.deepEqual(await planSettings(rt, { text: 'make font bigger', settings, models: presetModels }), { items: [{ id: 'font-size', value: 16 }], note: '' })
+      assert.equal(rt.calls.length, 2)
+    }
+  }
+
+  for (const badSettings of [
+    accentSpecs.map(spec => (spec.id === 'accent' ? { ...spec, presets: ['deepseek', 'hunter2'] } : spec)),
+    accentSpecs.map(spec => (spec.id === 'accent' ? { ...spec, value: 'hunter2' } : spec)),
+    [...accentSpecs, { id: 'colors-bg', kind: 'color', name: 'Background', value: '#ffffff', presets: ['deepseek'] }],
+    [...accentSpecs, { id: 'colors-bg', kind: 'color', name: 'Background', value: '#ffffff', presets: ['hunter2'] }],
+    [...accentSpecs, { id: 'colors-bg', kind: 'color', name: 'Background', value: 'rose' }],
+  ]) {
+    const blocked = host({ redactSecrets: presetRedact })
+    await assert.rejects(planSettings(blocked, { text: 'make font bigger', settings: badSettings, models: presetModels }), /saved secret/)
+    assert.equal(blocked.calls.length, 0)
+  }
+
+  const structuredBlocked = host()
+  await assert.rejects(planSettings(structuredBlocked, {
+    text: 'make font bigger',
+    settings: accentSpecs.map(spec => (spec.id === 'accent' ? { ...spec, presets: [`sk-${'a1B2'.repeat(10)}`] } : spec)),
+    models: presetModels,
+  }), /contains a secret/)
+  assert.equal(structuredBlocked.calls.length, 0)
+
+  const longSecret = `${'z'.repeat(68)}hunter2`
+  const rtLong = host({ redactSecrets: presetRedact, answer: '{"items":[],"note":""}' })
+  await planSettings(rtLong, {
+    text: 'make font bigger',
+    settings: accentSpecs.map(spec => (spec.id === 'accent' ? { ...spec, value: 'deepseek', presets: [longSecret, 'deepseek'] } : spec)),
+    models: presetModels,
+  })
+  const sentLong = JSON.parse(rtLong.calls[1].messages[0].content[0].text).settings.find(spec => spec.id === 'accent')
+  assert.deepEqual(sentLong.presets, ['deepseek'])
+
+  const overflowPresets = [...Array.from({ length: 32 }, (_, index) => `p${index}`), 'hunter2']
+  const rtOverflow = host({ redactSecrets: presetRedact, answer: '{"items":[],"note":""}' })
+  await planSettings(rtOverflow, {
+    text: 'make font bigger',
+    settings: accentSpecs.map(spec => (spec.id === 'accent' ? { ...spec, value: 'deepseek', presets: overflowPresets } : spec)),
+    models: presetModels,
+  })
+  const sentOverflow = JSON.parse(rtOverflow.calls[1].messages[0].content[0].text).settings.find(spec => spec.id === 'accent')
+  assert.equal(sentOverflow.presets.length, 32)
+  assert.ok(!sentOverflow.presets.includes('hunter2'))
 })
 
 test('a plan keeps order, drops unknown ids and shows a setting whose value does not fit', () => {

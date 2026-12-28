@@ -446,7 +446,7 @@ function explicitTestFiles(repoPath) {
   ) {
     tests.push(WORKFLOW_TEST)
   }
-  if (repoPath === 'scripts/alpha-version.mjs') tests.push('test/alpha-version.test.js')
+  if (repoPath === 'scripts/alpha-version.mjs' || repoPath === '.github/alpha-train.json') tests.push('test/alpha-version.test.js')
   if (repoPath === 'scripts/check-pure-base-sync.mjs') tests.push('test/pure-base-sync.test.js')
   if (repoPath === 'scripts/check-release-milestone.mjs') tests.push('test/release-milestone.test.js')
   if (repoPath === 'scripts/scan.mjs') tests.push('test/scan-script.test.js')

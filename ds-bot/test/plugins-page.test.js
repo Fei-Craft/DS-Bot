@@ -117,7 +117,19 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
       })
     },
     pluginsInstall: body => { calls.push(['install', body]); return Promise.resolve({ view }) },
-    pluginsToggle: (id, enabled) => { calls.push(['toggle', id, enabled]); return Promise.resolve(view) },
+    pluginsToggle: (id, enabled) => {
+      calls.push(['toggle', id, enabled])
+      const target = view.plugins.find(p => p.id === id)
+      if (target?.slot === 'browser') {
+        const nextActive = enabled ? id : 'builtin:readonly'
+        return Promise.resolve({
+          ...view,
+          slots: { browser: { ...view.slots.browser, active: nextActive, desired: nextActive } },
+          plugins: view.plugins.map(p => (p.slot === 'browser' ? { ...p, active: p.id === nextActive, enabled: p.id === nextActive, desired: p.id === nextActive } : p)),
+        })
+      }
+      return Promise.resolve(view)
+    },
     pluginsBotToggle: (id, botId, enabled) => { calls.push(['bot', id, botId, enabled]); return Promise.resolve(view) },
     pluginsUpdate: id => { calls.push(['update', id]); return Promise.resolve({ view }) },
     pluginsRemove: id => { calls.push(['remove', id]); return Promise.resolve(view) },
@@ -125,6 +137,7 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
     pluginsSourceSave: body => { calls.push(['source', body]); return Promise.resolve(view) },
     pluginsSourceRemove: id => { calls.push(['source-remove', id]); return Promise.resolve(view) },
     pluginsRetry: () => { calls.push(['retry']); return Promise.resolve(view) },
+    pluginsConsent: id => { calls.push(['consent', id]); return Promise.resolve(view) },
     notice: msg => { calls.push(['notice', msg]) },
     ...extraActions,
   }
@@ -226,25 +239,24 @@ test('PluginsPage renders borderless tiles with switch knobs, switches browser s
   // Read-only Browser is an internal fallback, not a competing tile in Browser control.
   assert.equal(findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Read-only Browser')).length, 0)
 
-  // Browser Control Stage & tiles render official marks; inactive tiles start without data-active.
+  // Browser Control Stage renders the active/primary browser once without duplicating it in the grid below.
   const stage = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage')[0]
   assert.ok(stage)
   assert.equal(stage.props['data-tone'], 'off')
   assert.match(textOf(stage), /Off/)
-  const botBrowserTileBefore = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Bot Browser'))[0]
-  assert.ok(botBrowserTileBefore)
-  assert.equal(botBrowserTileBefore.props['data-active'], undefined)
+  assert.equal(findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Bot Browser')).length, 0, 'Bot Browser must not duplicate below BrowserStage')
 
   // General plugin switch renders real `.bt-switch-knob`.
   const generalSwitch = findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props['aria-label'] === 'Notes MCP')[0]
   assert.ok(generalSwitch)
   assert.ok(findAll(generalSwitch, n => n.type === 'span' && n.props?.className === 'bt-switch-knob').length === 1)
 
-  // Click "Use" on Bot Browser → stage switches to Bot Browser and plays activation sweep.
-  const useBtn = findAll(botBrowserTileBefore, n => n.type === 'button' && textOf(n) === 'Use')[0]
-  useBtn.props.onClick()
+  // Toggle BrowserStage Switch for Bot Browser → enables Bot Browser and plays activation sweep.
+  const stageSwitch = findAll(stage, n => n.type === 'button' && n.props?.role === 'switch' && n.props['aria-label'] === 'Bot Browser')[0]
+  assert.ok(stageSwitch)
+  stageSwitch.props.onClick()
   await flush()
-  assert.deepEqual(calls[0], ['slot', 'browser', 'builtin:bot-browser'])
+  assert.deepEqual(calls[0], ['toggle', 'builtin:bot-browser', true])
 
   // First draw updates props/effect (`setFresh(true)`); next draw reflects `data-fresh`.
   tree = draw()
@@ -254,9 +266,7 @@ test('PluginsPage renders borderless tiles with switch knobs, switches browser s
   assert.match(textOf(stageAfter), /In use/)
   assert.equal(stageAfter.props['data-tone'], 'ready')
   assert.equal(stageAfter.props['data-fresh'], '')
-  const botBrowserTileAfter = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Bot Browser'))[0]
-  assert.equal(botBrowserTileAfter.props['data-active'], '')
-  assert.equal(botBrowserTileAfter.props['data-fresh'], '')
+  assert.equal(findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Bot Browser')).length, 0, 'Bot Browser stays deduplicated while active in BrowserStage')
 
   // Open Notes MCP detail subview → unsafe `javascript:` homepage is NOT rendered; per-Bot switches include `.bt-switch-knob`.
   const notesBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-main' && textOf(n).includes('Notes MCP'))[0]
@@ -416,26 +426,28 @@ test('PluginsPage enforces readOnly mode, displays restart/unavailable/catalog-e
   assert.match(text, /Restart DS Bot to finish applying plugin changes/)
   assert.match(text, /team: HTTP 502/)
   assert.doesNotMatch(text, /Notes MCP/)
-  const useBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Use')[0]
-  assert.equal(useBtn.props.disabled, true)
+  const stageSwitch = findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props['aria-label'] === 'Bot Browser')[0]
+  assert.equal(stageSwitch.props.disabled, true)
+  const installBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Install')[0]
+  assert.equal(installBtn.props.disabled, true)
 })
 
 test('PluginsPage clears busyId when exec falls back to load(false) without wedging controls', async () => {
   const { draw } = mountPluginsPage({
     actions: {
-      pluginsSlotSet: () => Promise.resolve({}),
+      pluginsToggle: () => Promise.resolve({}),
     },
   })
   draw()
   await flush()
   let tree = draw()
-  const useBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Use')[0]
-  useBtn.props.onClick()
+  const stageSwitch = findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props['aria-label'] === 'Bot Browser')[0]
+  stageSwitch.props.onClick()
   await flush()
   await flush()
   tree = draw()
-  const useBtnAfter = findAll(tree, n => n.type === 'button' && textOf(n) === 'Use')[0]
-  assert.equal(useBtnAfter.props.disabled, false)
+  const stageSwitchAfter = findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props['aria-label'] === 'Bot Browser')[0]
+  assert.equal(stageSwitchAfter.props.disabled, false)
 })
 
 test('PluginsPage shows clean single Bot Browser stage with Switch when no third-party browser plugin exists, and reloads on live roster change', async () => {
@@ -833,9 +845,10 @@ test('PluginsPage labels external browser plugins as External window and shows B
   assert.ok(egoTile)
   assert.ok(findAll(egoTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'External window').length === 1)
 
-  const botBrowserTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Bot Browser'))[0]
-  assert.ok(botBrowserTile)
-  assert.equal(findAll(botBrowserTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'External window').length, 0)
+  // Bot Browser sits in BrowserStage (not duplicated as a tile) and is not labeled External window.
+  const botBrowserStage = findAll(tree, n => n.props?.className === 'bt-plg-stage')[0]
+  assert.ok(botBrowserStage)
+  assert.equal(findAll(botBrowserStage, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'External window').length, 0)
 
   // Open Ego Lite details -> Browser window: External window
   findAll(egoTile, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
@@ -843,11 +856,11 @@ test('PluginsPage labels external browser plugins as External window and shows B
   assert.match(textOf(tree), /Browser window/)
   assert.match(textOf(tree), /External window/)
 
-  // Navigate back and open Bot Browser details -> Browser window: Sidebar browser
+  // Navigate back and open Bot Browser details from BrowserStage -> Browser window: Sidebar browser
   findAll(tree, n => n.type === 'button' && (n.props?.className === 'bt-plg-back' || n.props?.['aria-label'] === 'Back'))[0].props.onClick()
   tree = draw()
-  const botBrowserMain = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-main' && textOf(n).includes('Bot Browser'))[0]
-  botBrowserMain.props.onClick()
+  const botBrowserStageMain = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-stage-main' && textOf(n).includes('Bot Browser'))[0]
+  botBrowserStageMain.props.onClick()
   tree = draw()
   assert.match(textOf(tree), /Browser window/)
   assert.match(textOf(tree), /Sidebar browser/)
@@ -867,8 +880,11 @@ test('PluginsPage labels external browser plugins as External window and shows B
   const stage = findAll(upgradedTree, n => n.props?.className === 'bt-plg-stage')[0]
   assert.match(textOf(stage), /Sidebar browser/)
   assert.doesNotMatch(textOf(stage), /External window/)
-  const upgradedTile = findAll(upgradedTree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Ego Lite Browser'))[0]
-  assert.equal(findAll(upgradedTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'External window').length, 0)
+  // Active browser is shown in BrowserStage only; Bot Browser appears below as an alternative to switch back to.
+  assert.equal(findAll(upgradedTree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Ego Lite Browser')).length, 0)
+  const fallbackBotTile = findAll(upgradedTree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Bot Browser'))[0]
+  assert.ok(fallbackBotTile, 'non-active Bot Browser appears below BrowserStage for switching back')
+  assert.equal(findAll(fallbackBotTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'External window').length, 0)
 })
 
 test('PluginsPage shares the unified engine blocklist, uses ownWindow prop, and keeps already-enabled desktop-unsupported bundles visible to disable', async () => {
@@ -1251,12 +1267,13 @@ test('PluginsPage supports search, multi-source filtering, >6 direct display wit
   assert.equal(discoverTiles.length, 26, 'clicking Show more loads remaining plugins')
 
   // 2. Double-quoted cross-shell CLI command copy works for pinned github:...&path:... specs,
-  // while unrestricted `&` or leading-flag `-` specs expose no copy button; tiles stay clean
-  // (no noisy Sidebar tags, descriptions, or author walls in the catalog grid).
+  // while unrestricted `&` or leading-flag `-` specs expose no copy button; cards show concise
+  // descriptions while keeping author metadata in Details and omitting noisy Sidebar tags.
   const threadTile = discoverTiles.find(t => textOf(t).includes('Thread Map'))
   assert.ok(threadTile)
   assert.equal(findAll(threadTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'Sidebar').length, 0)
-  assert.doesNotMatch(textOf(threadTile), /Branching timeline sidebar app|Fei-Craft/)
+  assert.match(textOf(threadTile), /Branching timeline sidebar app/)
+  assert.doesNotMatch(textOf(threadTile), /Fei-Craft/)
   const copyBtn = findAll(threadTile, n => n.type === 'button' && textOf(n).includes('Copy install command'))[0]
   assert.ok(copyBtn, '&path: pinned GitHub plugin exposes double-quoted copy install command')
   copyBtn.props.onClick()
@@ -1404,7 +1421,8 @@ test('PluginsPage splits official Recommended plugins from Community plugins and
   assert.match(recText, /Recommended/)
   assert.match(recText, /Pomodoro Sit Timer/)
   assert.match(recText, /Timezone Guard/)
-  assert.doesNotMatch(recText, /Official sidebar timer|Fei-Craft/, 'catalog tiles omit description/author text walls')
+  assert.match(recText, /Official sidebar timer/, 'catalog cards show concise plugin descriptions')
+  assert.doesNotMatch(recText, /Fei-Craft/, 'catalog cards keep author metadata in the Detail subview')
   assert.doesNotMatch(recText, /Starboard|DS Headbot|Spoofed Market Plugin/)
 
   assert.match(comText, /Community plugins/)
@@ -1584,9 +1602,12 @@ test('PluginsPage isolates unrelated banners in only/detail views and offers one
   recoverDetail.draw()
   await flush()
   let dTree = recoverDetail.draw()
-  const ghostTile = findAll(dTree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Acme Removed Browser'))[0]
-  assert.ok(ghostTile)
-  findAll(ghostTile, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
+  const ghostStage = findAll(dTree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage' && textOf(n).includes('Acme Removed Browser'))[0]
+  assert.ok(ghostStage, 'missing desired browser plugin renders in BrowserStage without duplicating as a tile')
+  assert.equal(findAll(dTree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Acme Removed Browser')).length, 0)
+  // Uninstalled desired browser plugin exposes inline Install recovery directly inside BrowserStage.
+  assert.equal(findAll(ghostStage, n => n.type === 'button' && textOf(n) === 'Install').length, 1, 'uninstalled desired browser plugin keeps inline Install action inside BrowserStage')
+  findAll(ghostStage, n => n.type === 'button' && n.props?.className === 'bt-plg-stage-main')[0].props.onClick()
   dTree = recoverDetail.draw()
   assert.ok(findAll(dTree, n => n.props?.className === 'bt-plg-subview').length === 1)
   assert.equal(findAll(dTree, n => n.props?.className === 'bt-plg-detail-err').length, 0, 'slot-err banner replaces duplicate hero error in detail view')
@@ -1595,6 +1616,73 @@ test('PluginsPage isolates unrelated banners in only/detail views and offers one
   await flush()
   dTree = recoverDetail.draw()
   assert.equal(findAll(dTree, n => n.props?.className === 'bt-plg-subview').length, 0, 'stale detail subview resets after plugin disappears')
+
+  // 4b. When the desired browser plugin displayed in BrowserStage requires re-approval,
+  // BrowserStage surfaces "Approval needed" and an inline Approve button calling pluginsConsent.
+  const consentBrowser = {
+    ...ghostPlugin,
+    installed: true,
+    consentRequired: true,
+    status: 'unavailable',
+    error: 'Plugin changed since approval.',
+  }
+  const consentView = {
+    ...brokenBrowserView,
+    slots: { browser: { ...brokenBrowserView.slots.browser, desired: consentBrowser.id, error: consentBrowser.error } },
+    plugins: [...brokenBrowserView.plugins, consentBrowser],
+  }
+  const consentPage = mountPluginsPage({ view: consentView })
+  consentPage.draw()
+  await flush()
+  const cTree = consentPage.draw()
+  const cStage = findAll(cTree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage')[0]
+  assert.ok(cStage)
+  assert.equal(cStage.props['data-tone'], 'warn')
+  assert.match(textOf(cStage), /Approval needed/)
+  const approveStageBtn = findAll(cStage, n => n.type === 'button' && textOf(n) === 'Approve')[0]
+  assert.ok(approveStageBtn, 'BrowserStage renders inline Approve button when desired browser plugin needs consent')
+  approveStageBtn.props.onClick()
+  await flush()
+  assert.deepEqual(consentPage.calls[0], ['consent', consentBrowser.id])
+
+  // 4c. Uninstalled desired MCP browser plugin delegates to PluginAction (Use) instead of Switch,
+  // and an inactive platform-unsupported desired browser plugin renders no misleading toggle switch.
+  const uninstalledMcpBrowser = {
+    id: 'mcp:custom-browser', name: 'Custom MCP Browser', description: 'Remote MCP browser',
+    category: 'browser', slot: 'browser', kind: 'mcp', installed: false, enabled: false, active: false, desired: true,
+    status: 'unavailable', error: 'MCP browser unavailable', builtin: false, supportsPerBot: false, offFor: [],
+  }
+  const mcpStagePage = mountPluginsPage({
+    view: {
+      ...brokenBrowserView,
+      slots: { browser: { ...brokenBrowserView.slots.browser, desired: uninstalledMcpBrowser.id, error: uninstalledMcpBrowser.error } },
+      plugins: [...brokenBrowserView.plugins, uninstalledMcpBrowser],
+    },
+  })
+  mcpStagePage.draw()
+  await flush()
+  const mcpTree = mcpStagePage.draw()
+  const mcpStage = findAll(mcpTree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage')[0]
+  assert.equal(findAll(mcpStage, n => n.type === 'button' && n.props?.role === 'switch').length, 0)
+  assert.equal(findAll(mcpStage, n => n.type === 'button' && textOf(n) === 'Use').length, 1)
+
+  const unsupportedBrowser = {
+    id: 'dsh:mac-only-browser', name: 'Mac Only Browser', description: 'Unsupported browser',
+    category: 'browser', slot: 'browser', kind: 'dsh', installed: true, enabled: false, active: false, desired: true,
+    status: 'error', unsupportedPlatform: true, error: 'unsupported-platform', builtin: false, supportsPerBot: false, offFor: [],
+  }
+  const unsupStagePage = mountPluginsPage({
+    view: {
+      ...brokenBrowserView,
+      slots: { browser: { ...brokenBrowserView.slots.browser, desired: unsupportedBrowser.id, error: 'unsupported-platform' } },
+      plugins: [...brokenBrowserView.plugins, unsupportedBrowser],
+    },
+  })
+  unsupStagePage.draw()
+  await flush()
+  const unsupTree = unsupStagePage.draw()
+  const unsupStage = findAll(unsupTree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage')[0]
+  assert.equal(findAll(unsupStage, n => n.type === 'button' && n.props?.role === 'switch').length, 0)
 
   // 5. On a host where Bot Browser has no usable backend (`available: false`),
   // `Use Bot Browser` recovery must not be offered so clicking it cannot clobber the user's saved slot.
