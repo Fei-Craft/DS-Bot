@@ -750,6 +750,7 @@ export async function main(argv) {
           { REPLY_KIND, SOURCE_KIND, shouldHideSilentText },
           { redactDeep, redactor },
           { stripToolCallTags },
+          { encodeDshSegment },
         ] = await Promise.all([
           import('node:fs'),
           import('../src/host/chat-export-format.js'),
@@ -759,6 +760,7 @@ export async function main(argv) {
           import('../src/host/constants.js'),
           import('../src/host/secrets-redact.js'),
           import('../src/shared/assistant-text.js'),
+          import('../src/host/backup.js'),
         ])
         const { home, dshHome } = resolveBotHome()
         const format = normalizeExportFormat(typeof flags.format === 'string' ? flags.format : 'md')
@@ -979,11 +981,20 @@ export async function main(argv) {
           return [...byStem.values()].sort()
         }
 
-        const isExactFlatSessionFile = (fname, sessionId) => SESSION_LOG_SUFFIXES.some(
-          suffix => fname === `${sessionId}${suffix}`,
+        const safeEncodeSessionSegment = (sessionId) => {
+          try {
+            return encodeDshSegment(sessionId)
+          } catch {
+            return sessionId
+          }
+        }
+        const isExactFlatSessionFile = (fname, sessionId, encodedId = sessionId) => SESSION_LOG_SUFFIXES.some(
+          suffix => fname === `${sessionId}${suffix}` || (encodedId !== sessionId && fname === `${encodedId}${suffix}`),
         )
-        const isPrefixedFlatSessionFile = (fname, sessionId) => SESSION_LOG_SUFFIXES.some(
-          suffix => fname.endsWith(`-${sessionId}${suffix}`) || fname.endsWith(`_${sessionId}${suffix}`),
+        const isPrefixedFlatSessionFile = (fname, sessionId, encodedId = sessionId) => SESSION_LOG_SUFFIXES.some(
+          suffix => fname.endsWith(`-${sessionId}${suffix}`)
+            || fname.endsWith(`_${sessionId}${suffix}`)
+            || (encodedId !== sessionId && (fname.endsWith(`-${encodedId}${suffix}`) || fname.endsWith(`_${encodedId}${suffix}`))),
         )
         const readFlatSessionHeaderId = (fullPath, fname) => {
           try {
@@ -995,15 +1006,15 @@ export async function main(argv) {
             return null
           }
         }
-        const isFlatSessionFileFor = (fname, sessionId, fullPath = null) => {
-          if (isExactFlatSessionFile(fname, sessionId)) return true
-          if (isPrefixedFlatSessionFile(fname, sessionId)) {
+        const isFlatSessionFileFor = (fname, sessionId, encodedId, fullPath = null) => {
+          if (isExactFlatSessionFile(fname, sessionId, encodedId)) return true
+          if (isPrefixedFlatSessionFile(fname, sessionId, encodedId)) {
             return fullPath !== null && readFlatSessionHeaderId(fullPath, fname) === sessionId
           }
           return false
         }
 
-        const findSessionLogSources = (rootDir, sessionId, depth = 0, out = []) => {
+        const findSessionLogSources = (rootDir, sessionId, depth = 0, out = [], encodedId = safeEncodeSessionSegment(sessionId)) => {
           if (depth > 3 || !existsSync(rootDir)) return out
           let entries
           try {
@@ -1015,12 +1026,12 @@ export async function main(argv) {
           for (const dirent of entries) {
             const full = join(rootDir, dirent.name)
             if (dirent.isDirectory()) {
-              if (dirent.name === sessionId) {
+              if (dirent.name === sessionId || dirent.name === encodedId) {
                 out.push({ kind: 'dir', dir: full })
               } else if (depth < 3) {
-                findSessionLogSources(full, sessionId, depth + 1, out)
+                findSessionLogSources(full, sessionId, depth + 1, out, encodedId)
               }
-            } else if (dirent.isFile() && isFlatSessionFileFor(dirent.name, sessionId, full)) {
+            } else if (dirent.isFile() && isFlatSessionFileFor(dirent.name, sessionId, encodedId, full)) {
               flatMatches.push(dirent.name)
             }
           }

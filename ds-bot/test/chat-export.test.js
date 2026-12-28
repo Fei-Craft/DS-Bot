@@ -486,7 +486,7 @@ test('shared pure helpers normalize group ledger rows and attachments consistent
   ])
 })
 
-test('exportConversation passes deliverables:true, resolves whole.file text with roomFileTextMask, and preserves raw ledger attachment metadata', async () => {
+test('exportConversation passes deliverables:true, resolves whole.file text without roomFileTextMask in 1:1 Bot chat, and preserves raw ledger attachment metadata', async () => {
   let receivedOpts = null
   const rt = {
     state: {
@@ -510,16 +510,17 @@ test('exportConversation passes deliverables:true, resolves whole.file text with
       }
     },
     roomFileTextMask: () => (s => s.replace('SECRET_VAL', '[secret]')),
-    fileText: async (_file, _opts, mask) => ({
-      text: mask('Full expanded text with SECRET_VAL inside'),
-    }),
+    fileText: async (_file, _opts, mask) => {
+      const raw = 'Full expanded text with SECRET_VAL inside'
+      return { text: typeof mask === 'function' ? mask(raw) : raw }
+    },
   }
 
   const res = await exportConversation(rt, { targetId: 'bot-1', kind: 'bot', format: 'json' })
   assert.deepEqual(receivedOpts, { deliverables: true })
   const payload = JSON.parse(res.bytes.toString('utf8'))
   assert.equal(payload.messages.length, 1)
-  assert.equal(payload.messages[0].text, 'Full expanded text with [secret] inside')
+  assert.equal(payload.messages[0].text, 'Full expanded text with SECRET_VAL inside')
   assert.deepEqual(payload.messages[0].attachments, [
     { kind: 'deliverable', name: 'report.pdf', path: '/tmp/report.pdf', seq: 7, index: 0 },
   ])
@@ -564,10 +565,11 @@ test('chat export resolves top-level item.file with Infinity max, passes strictH
         cursor: null,
       }
     },
-    roomFileTextMask: () => (s => s),
+    roomFileTextMask: () => (s => `[masked] ${s}`),
     fileText: async (file, max, mask) => {
-      fileTextCalls.push({ file, max })
-      return { text: mask('Complete untruncated post body'), whole: true }
+      fileTextCalls.push({ file, max, hasMask: typeof mask === 'function' })
+      const raw = 'Complete untruncated post body'
+      return { text: typeof mask === 'function' ? mask(raw) : raw, whole: true }
     },
     mobileEndpoint: async (name, body) => {
       if (name === 'room-chat') {
@@ -576,6 +578,7 @@ test('chat export resolves top-level item.file with Infinity max, passes strictH
           return {
             items: [
               { kind: 'user', id: 'inbox:g-1', requestId: 'g-1', text: 'Pending group msg', time: 1736935301000 },
+              { kind: 'post', id: 'g-post-1', botId: 'bot-1', name: 'Alpha', text: 'preview', file: { name: 'group-long.txt' }, time: 1736935302000 },
             ],
             cursor: 'g-cursor-1',
           }
@@ -595,6 +598,7 @@ test('chat export resolves top-level item.file with Infinity max, passes strictH
   const botPayload = JSON.parse(botExport.bytes.toString('utf8'))
   assert.equal(fileTextCalls.length, 1)
   assert.equal(fileTextCalls[0].max, Infinity, 'fileText must be called with Infinity to avoid 200k truncation')
+  assert.equal(fileTextCalls[0].hasMask, false, '1:1 Bot export must not pass roomFileTextMask')
   assert.equal(fileTextCalls[0].file.name, 'post-long.txt')
   assert.deepEqual(
     botPayload.messages.map(m => m.text),
@@ -604,9 +608,11 @@ test('chat export resolves top-level item.file with Infinity max, passes strictH
   const groupTranscript = await collectGroupTranscript(rt, 'room-1')
   assert.ok(roomChatCalls.length === 2)
   assert.ok(roomChatCalls.every(c => c.strictHistory === true), 'room-chat must receive strictHistory: true')
+  assert.equal(fileTextCalls.length, 2)
+  assert.equal(fileTextCalls[1].hasMask, true, 'Group export must pass roomFileTextMask')
   assert.deepEqual(
     groupTranscript.messages.map(m => m.text),
-    ['Durable group msg'],
+    ['Durable group msg', '[masked] Complete untruncated post body'],
   )
 })
 

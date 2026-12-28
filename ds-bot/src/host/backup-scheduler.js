@@ -578,14 +578,16 @@ export function createBackupScheduler({
         pruned,
       }
     }).catch((error) => {
-      consecutiveFailures += 1
-      if (normalizedTrigger === 'scheduled' && config.schedule.enabled) {
-        const retryIdx = Math.min(consecutiveFailures - 1, retryDelaysMs.length - 1)
-        const backoff = retryDelaysMs[retryIdx]
-        if (consecutiveFailures <= retryDelaysMs.length && Number.isFinite(backoff)) {
-          scheduleTimer(backoff, 'retry')
-        } else {
-          reconcileSchedule()
+      if (normalizedTrigger === 'scheduled') {
+        consecutiveFailures += 1
+        if (config.schedule.enabled) {
+          const retryIdx = Math.min(consecutiveFailures - 1, retryDelaysMs.length - 1)
+          const backoff = retryDelaysMs[retryIdx]
+          if (consecutiveFailures <= retryDelaysMs.length && Number.isFinite(backoff)) {
+            scheduleTimer(backoff, 'retry')
+          } else {
+            reconcileSchedule()
+          }
         }
       }
       throw error
@@ -926,7 +928,7 @@ export function backupRoutes(rt) {
   return {
     'backup-status': forward('backup-status', true),
     'backup-config': forward('backup-config', false),
-    'backup-test': forward('backup-test', true),
+    'backup-test': forward('backup-test', false),
     'backup-now': forward('backup-now', false),
     'backup-restore': forward('backup-restore', false),
     'chat-export': forward('chat-export', true),

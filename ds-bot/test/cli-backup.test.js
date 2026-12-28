@@ -697,5 +697,44 @@ test('ds-bot CLI export uses exact flat session suffix matching and validates se
   }
 })
 
+test('CLI export --bot resolves session directories encoded with encodeDshSegment', () => {
+  const dshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-cli-encoded-sess-'))
+  const home = join(dshRoot, 'bot')
+  const outDir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-encoded-out-'))
+  const specialSessionId = 'sess:alpha/1'
+  const encodedDirName = 'sess~003Aalpha~002F1'
+  try {
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {
+        'bot-enc': { id: 'bot-enc', name: 'EncodedBot', sessionId: specialSessionId },
+      },
+      rooms: {},
+    }))
+    const sessDir = join(dshRoot, 'sessions', '_no-cwd', encodedDirName)
+    mkdirSync(sessDir, { recursive: true })
+    writeFileSync(
+      join(sessDir, 'session.v4.jsonl'),
+      serializeSessionLogBuffer(
+        { type: 'session', version: 4, id: specialSessionId, createdAt: 1736931600000 },
+        [
+          { seq: 1, type: 'turn/start', time: 1736931600000, data: { turn: 1 } },
+          { seq: 2, type: 'user/message', time: 1736931601000, data: { source: { kind: 'user' }, content: 'Encoded session message' } },
+        ],
+        { compressed: false },
+      ),
+    )
+
+    const outPath = join(outDir, 'bot-enc.json')
+    runCli(['export', '--home', home, '--bot', 'bot-enc', '--format', 'json', '--out', outPath, '--json'])
+    const exported = JSON.parse(readFileSync(outPath, 'utf8'))
+    assert.deepEqual(exported.messages.map(m => m.text), ['Encoded session message'])
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+    rmSync(outDir, { recursive: true, force: true })
+  }
+})
+
 
 

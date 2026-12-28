@@ -17,6 +17,8 @@ import {
   restoreBackupArchive,
   checkBackupDeferral,
   formatBackupFilename,
+  mergeStates,
+  moveDirWithExdevFallback,
   sanitizeStateForBackup,
   selectPortableManifestEntries,
 } from '../src/host/backup.js'
@@ -29,6 +31,7 @@ import {
   signAwsV4Request,
 } from '../src/host/backup-targets.js'
 import {
+  backupRoutes,
   createBackupScheduler,
   nextAnchoredDelayMs,
 } from '../src/host/backup-scheduler.js'
@@ -3170,6 +3173,227 @@ test('readZipFile and readZipBuffer reject central directory entries whose varia
       () => readZipFile(zipPath),
       /truncated central directory entry/i,
     )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('assertNoPrivacyOverlaps rejects overlaps involving bot.tasks[*].workDir and task extraDirs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-privacy-tasks-'))
+  try {
+    const privateDir = join(dir, 'private-p')
+    const privateSub = join(privateDir, 'sub')
+    const privateTaskDir = join(dir, 'private-task')
+    const publicDir = join(dir, 'public-b')
+    mkdirSync(privateSub, { recursive: true })
+    mkdirSync(privateTaskDir, { recursive: true })
+    mkdirSync(publicDir, { recursive: true })
+
+    // 1. Incoming non-private Bot task.workDir overlaps local private Bot workDir.
+    const localWithPrivate = {
+      version: 1,
+      bots: {
+        'bot-p': { id: 'bot-p', name: 'PrivateP', private: true, workDir: privateDir },
+      },
+      rooms: {},
+      privateArchives: [],
+    }
+    const incomingTaskOverlap = {
+      version: 1,
+      bots: {
+        'bot-b': {
+          id: 'bot-b',
+          name: 'PublicB',
+          workDir: publicDir,
+          tasks: [{ id: 't1', workDir: privateSub }],
+        },
+      },
+      rooms: {},
+    }
+    assert.throws(
+      () => mergeStates(localWithPrivate, incomingTaskOverlap),
+      /Privacy conflict/i,
+    )
+
+    // 2. Incoming non-private Bot task.extraDirs overlaps local private Bot workDir.
+    const incomingTaskExtraOverlap = {
+      version: 1,
+      bots: {
+        'bot-b': {
+          id: 'bot-b',
+          name: 'PublicB',
+          workDir: publicDir,
+          tasks: [{ id: 't2', workDir: publicDir, extraDirs: [privateDir] }],
+        },
+      },
+      rooms: {},
+    }
+    assert.throws(
+      () => mergeStates(localWithPrivate, incomingTaskExtraOverlap),
+      /Privacy conflict/i,
+    )
+
+    // 3. Reverse: incoming private Bot workDir overlaps local non-private Bot task.workDir.
+    const localWithPublicTask = {
+      version: 1,
+      bots: {
+        'bot-b': {
+          id: 'bot-b',
+          name: 'PublicB',
+          workDir: publicDir,
+          tasks: [{ id: 't3', workDir: privateDir }],
+        },
+      },
+      rooms: {},
+    }
+    const incomingPrivate = {
+      version: 1,
+      bots: {
+        'bot-p': { id: 'bot-p', name: 'PrivateP', private: true, workDir: privateDir },
+      },
+      rooms: {},
+    }
+    assert.throws(
+      () => mergeStates(localWithPublicTask, incomingPrivate),
+      /Privacy conflict/i,
+    )
+
+    // 4. Private Bot task.workDir is itself protected against non-private Bots.
+    const localWithPrivateTask = {
+      version: 1,
+      bots: {
+        'bot-p': {
+          id: 'bot-p',
+          name: 'PrivateP',
+          private: true,
+          workDir: privateDir,
+          tasks: [{ id: 'tp1', workDir: privateTaskDir }],
+        },
+      },
+      rooms: {},
+    }
+    const incomingHitsPrivateTask = {
+      version: 1,
+      bots: {
+        'bot-b': { id: 'bot-b', name: 'PublicB', workDir: privateTaskDir },
+      },
+      rooms: {},
+    }
+    assert.throws(
+      () => mergeStates(localWithPrivateTask, incomingHitsPrivateTask),
+      /Privacy conflict/i,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('mergeStates ignores and restoreBackupArchive rejects __proto__/constructor/prototype keys', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-proto-guard-'))
+  try {
+    const local = {
+      version: 1,
+      bots: { 'bot-1': { id: 'bot-1', name: 'One' } },
+      rooms: {},
+      capabilities: { items: {} },
+      deletedBots: {},
+    }
+    const malicious = JSON.parse(JSON.stringify({
+      version: 1,
+      bots: { 'bot-2': { id: 'bot-2', name: 'Two' } },
+      rooms: {},
+      capabilities: { items: {} },
+      deletedBots: {},
+    }).replace('"bot-2"', '"__proto__":{"private":true},"constructor":{"private":true},"prototype":{"private":true},"bot-2"'))
+
+    const merged = mergeStates(local, malicious)
+    assert.equal(Object.getPrototypeOf(merged.state.bots), Object.prototype)
+    assert.equal(Object.hasOwn(merged.state.bots, '__proto__'), false)
+    assert.equal(Object.hasOwn(merged.state.bots, 'constructor'), false)
+    assert.equal(Object.hasOwn(merged.state.bots, 'prototype'), false)
+    assert.equal(Object.hasOwn(merged.state.bots, 'bot-2'), true)
+    assert.equal(({}).private, undefined)
+
+    // Full restoreBackupArchive rejects an archive containing __proto__ in state.json.
+    const manifest = { version: 1, format: 'ds-bot-backup-v1', createdAt: new Date().toISOString(), entries: [] }
+    const badZip = createZipBuffer([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest)) },
+      {
+        name: 'bot-home/state.json',
+        data: Buffer.from('{"version":1,"bots":{"__proto__":{"private":true}},"rooms":{}}'),
+      },
+    ])
+    const restoreHome = join(dir, 'home')
+    mkdirSync(restoreHome, { recursive: true })
+    await assert.rejects(
+      () => restoreBackupArchive({ archiveBuffer: badZip, home: restoreHome, mode: 'merge' }),
+      /forbidden key "__proto__"/i,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('backup-test route is marked readOnly: false and manual backup failure does not increment consecutiveFailures', async () => {
+  const routes = backupRoutes({ backupEndpoint: async () => ({ ok: true }) })
+  assert.equal(routes['backup-test'].readOnly, false)
+
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-sched-manual-fail-'))
+  try {
+    writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    const now = Date.UTC(2026, 4, 5, 10, 0, 0)
+    const scheduler = createBackupScheduler({
+      home,
+      retryDelaysMs: [5_000],
+      nowFn: () => now,
+      fetchImpl: async () => {
+        throw new Error('simulated remote failure')
+      },
+    })
+    await scheduler.saveConfig({
+      target: 'webdav',
+      webdav: { url: 'https://dav.example.com/backups/', username: 'u' },
+      schedule: { enabled: true, interval: 'daily', anchorHour: 2, anchorMinute: 0 },
+    })
+
+    // Repeated manual failures must not increment consecutiveFailures or consume scheduled retries.
+    await assert.rejects(() => scheduler.runBackup({ trigger: 'manual' }), /simulated remote failure/)
+    await assert.rejects(() => scheduler.runBackup({ trigger: 'manual' }), /simulated remote failure/)
+    assert.equal(scheduler.status().scheduler.consecutiveFailures, 0)
+
+    // Subsequent scheduled failure still gets its first retry backoff slot.
+    await assert.rejects(() => scheduler.runBackup({ trigger: 'scheduled' }), /simulated remote failure/)
+    assert.equal(scheduler.status().scheduler.consecutiveFailures, 1)
+    assert.equal(scheduler.status().scheduler.nextRunAt, now + 5_000)
+
+    scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('moveDirWithExdevFallback falls back to copy + atomic rename on EXDEV', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-exdev-test-'))
+  try {
+    const src = join(dir, 'src-sessions')
+    const dst = join(dir, 'dst-sessions')
+    mkdirSync(join(src, '_no-cwd', 's1'), { recursive: true })
+    writeFileSync(join(src, '_no-cwd', 's1', 'session.v4.jsonl'), '{"type":"session"}\n')
+
+    await moveDirWithExdevFallback(src, dst, {
+      removeSrc: true,
+      renameImpl: async () => {
+        throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' })
+      },
+    })
+
+    assert.equal(existsSync(src), false)
+    assert.equal(
+      readFileSync(join(dst, '_no-cwd', 's1', 'session.v4.jsonl'), 'utf8'),
+      '{"type":"session"}\n',
+    )
+    const leftovers = readdirSync(dir).filter(n => n.includes('.exdev-'))
+    assert.deepEqual(leftovers, [])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

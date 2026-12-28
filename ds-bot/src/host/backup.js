@@ -112,7 +112,7 @@ function parseCanonicalSessionRelPath(relPath) {
   }
 }
 
-function encodeDshSegment(raw) {
+export function encodeDshSegment(raw) {
   if (typeof raw !== 'string' || raw.length === 0) {
     throw new Error('Session ID cannot be empty')
   }
@@ -669,9 +669,34 @@ export async function createBackupArchive({
   }
 }
 
+const UNSAFE_OBJECT_KEYS = Object.freeze(new Set(['__proto__', 'constructor', 'prototype']))
+
+function isUnsafeObjectKey(key) {
+  return UNSAFE_OBJECT_KEYS.has(key)
+}
+
+function collectTaskDirs(tasks) {
+  const list = Array.isArray(tasks)
+    ? tasks
+    : (isPlainObject(tasks) ? Object.values(tasks) : [])
+  const out = []
+  for (const task of list) {
+    if (!task || typeof task !== 'object') continue
+    if (typeof task.workDir === 'string' && task.workDir.trim() !== '') {
+      out.push(task.workDir)
+    }
+    if (Array.isArray(task.extraDirs)) {
+      for (const dir of task.extraDirs) {
+        if (typeof dir === 'string' && dir.trim() !== '') out.push(dir)
+      }
+    }
+  }
+  return out
+}
+
 /**
- * Validate that no private Bot or privateArchive folder (`workDir` or `archivePath`)
- * overlaps any other Bot, room, member folder, or another private Bot/privateArchive in `state`.
+ * Validate that no private Bot or privateArchive folder (`workDir`, `archivePath`, or task dirs)
+ * overlaps any other Bot, room, member folder, task folder, or another private Bot/privateArchive in `state`.
  * Throws on privacy overlap conflict.
  */
 function assertNoPrivacyOverlaps(state) {
@@ -703,7 +728,11 @@ function assertNoPrivacyOverlaps(state) {
   }
   for (const bot of Object.values(bots)) {
     if (bot?.private === true) {
-      addProtected('bot', bot.id, bot.name, [bot.workDir, bot.archivePath])
+      addProtected('bot', bot.id, bot.name, [
+        bot.workDir,
+        bot.archivePath,
+        ...collectTaskDirs(bot.tasks),
+      ])
     }
   }
 
@@ -712,12 +741,12 @@ function assertNoPrivacyOverlaps(state) {
     if (!room) continue
     if (Array.isArray(room.members)) {
       for (const memberId of room.members) {
-        if (bots[memberId]?.private === true) {
+        if (Object.hasOwn(bots, memberId) && bots[memberId]?.private === true) {
           throw new Error(`Privacy conflict: private Bot "${bots[memberId].name || memberId}" cannot be a member of group "${room.name || room.id}"`)
         }
       }
     }
-    if (typeof room.admin === 'string' && bots[room.admin]?.private === true) {
+    if (typeof room.admin === 'string' && Object.hasOwn(bots, room.admin) && bots[room.admin]?.private === true) {
       throw new Error(`Privacy conflict: private Bot "${bots[room.admin].name || room.admin}" cannot be admin of group "${room.name || room.id}"`)
     }
   }
@@ -740,10 +769,15 @@ function assertNoPrivacyOverlaps(state) {
     }
   }
 
-  // Check every bot's workDir, archivePath & extraDirs against all other protected folders.
+  // Check every bot's workDir, archivePath, extraDirs & task dirs against all other protected folders.
   for (const bot of Object.values(bots)) {
     if (!bot) continue
-    const dirs = [bot.workDir, bot.archivePath, ...(Array.isArray(bot.extraDirs) ? bot.extraDirs : [])].filter(Boolean)
+    const dirs = [
+      bot.workDir,
+      bot.archivePath,
+      ...(Array.isArray(bot.extraDirs) ? bot.extraDirs : []),
+      ...collectTaskDirs(bot.tasks),
+    ].filter(Boolean)
     for (const dir of dirs) {
       for (const priv of protectedList) {
         if (priv.kind === 'bot' && priv.id === bot.id) continue
@@ -756,13 +790,14 @@ function assertNoPrivacyOverlaps(state) {
     }
   }
 
-  // Check every room's workDir, extraDirs, and memberDirs against all protected folders.
+  // Check every room's workDir, extraDirs, memberDirs & task dirs against all protected folders.
   for (const room of Object.values(rooms)) {
     if (!room) continue
     const roomDirs = [
       room.workDir,
       ...(Array.isArray(room.extraDirs) ? room.extraDirs : []),
       ...Object.values(room.memberDirs ?? {}).filter(Boolean),
+      ...collectTaskDirs(room.tasks),
     ].filter(Boolean)
     for (const dir of roomDirs) {
       for (const priv of protectedList) {
@@ -836,6 +871,7 @@ export function mergeStates(localState, incomingState) {
       ? base.deletedBots
       : {}
     for (const [id, entry] of Object.entries(src.deletedBots)) {
+      if (isUnsafeObjectKey(id)) continue
       if (!Object.hasOwn(base.deletedBots, id)) {
         base.deletedBots[id] = structuredClone(entry)
       }
@@ -845,6 +881,7 @@ export function mergeStates(localState, incomingState) {
   const addedBots = []
   const skippedBots = []
   for (const [id, bot] of Object.entries(src.bots ?? {})) {
+    if (isUnsafeObjectKey(id)) continue
     if (Object.hasOwn(base.bots, id)) {
       skippedBots.push(id)
     } else {
@@ -856,6 +893,7 @@ export function mergeStates(localState, incomingState) {
   const addedRooms = []
   const skippedRooms = []
   for (const [id, room] of Object.entries(src.rooms ?? {})) {
+    if (isUnsafeObjectKey(id)) continue
     if (Object.hasOwn(base.rooms, id)) {
       skippedRooms.push(id)
     } else {
@@ -882,6 +920,7 @@ export function mergeStates(localState, incomingState) {
     base.capabilities = base.capabilities && typeof base.capabilities === 'object' ? base.capabilities : { items: {} }
     base.capabilities.items = base.capabilities.items && typeof base.capabilities.items === 'object' ? base.capabilities.items : {}
     for (const [id, cap] of Object.entries(src.capabilities.items)) {
+      if (isUnsafeObjectKey(id)) continue
       if (!Object.hasOwn(base.capabilities.items, id)) {
         base.capabilities.items[id] = structuredClone(cap)
       }
@@ -1096,6 +1135,19 @@ function validateIncomingState(state) {
   for (const arrayField of ['mainBotIds', 'sections', 'privateArchives']) {
     if (state[arrayField] !== undefined && !Array.isArray(state[arrayField])) {
       throw new Error(`Invalid backup archive: bot-home/state.json "${arrayField}" must be an array`)
+    }
+  }
+  for (const [label, map] of [
+    ['bots', state.bots],
+    ['rooms', state.rooms],
+    ['capabilities.items', state.capabilities?.items],
+    ['deletedBots', state.deletedBots],
+  ]) {
+    if (!isPlainObject(map)) continue
+    for (const key of Object.keys(map)) {
+      if (isUnsafeObjectKey(key)) {
+        throw new Error(`Invalid backup archive: bot-home/state.json "${label}" contains forbidden key "${key}"`)
+      }
     }
   }
 }
@@ -1759,7 +1811,7 @@ async function restoreBackupArchiveUnlocked({
                   }
                   await rename(targetSessionsDir, backupOldSessionsDir)
                 }
-                await rename(stageSessionsDir, targetSessionsDir)
+                await moveDirWithExdevFallback(stageSessionsDir, targetSessionsDir)
               } else {
                 const adoptFullArchiveState = existingState === null
                 await commitMergedSessions(stageSessionsDir, targetSessionsDir, {
@@ -2041,7 +2093,7 @@ async function commitMergedSessions(stageSessionsDir, targetSessionsDir, {
       if (adoptFullArchiveState && existing !== undefined && existing.groupDir !== grp.name) {
         // Relocate conflicting local directory to rollbackBackupDir so no cross-group duplicate remains.
         const movedBackup = join(rollbackBackupDir, `sess-dir-${rollbackLog.length}`)
-        await rename(existing.fullPath, movedBackup)
+        await moveDirWithExdevFallback(existing.fullPath, movedBackup, { removeSrc: true })
         rollbackLog.push({ isDirMove: true, dstPath: existing.fullPath, backupCopy: movedBackup })
       }
       await mkdir(dstSessPath, { recursive: true })
@@ -2081,11 +2133,11 @@ async function copyStagedMerge(srcDir, dstDir, {
       }
       const st = await stat(srcPath)
       const tempPath = `${dstPath}.restore-${process.pid}-${Date.now()}.tmp`
-      await copyFile(srcPath, tempPath)
-      if (relPath === 'secrets.json' || fileMode !== null) {
-        await chmod(tempPath, relPath === 'secrets.json' ? 0o600 : fileMode).catch(() => {})
-      }
       try {
+        await copyFile(srcPath, tempPath)
+        if (relPath === 'secrets.json' || fileMode !== null) {
+          await chmod(tempPath, relPath === 'secrets.json' ? 0o600 : fileMode).catch(() => {})
+        }
         await replaceFile(tempPath, dstPath)
       } catch (err) {
         await rm(tempPath, { force: true }).catch(() => {})
@@ -2096,6 +2148,27 @@ async function copyStagedMerge(srcDir, dstDir, {
   }
 }
 
+export async function moveDirWithExdevFallback(srcDir, dstDir, { removeSrc = false, renameImpl = rename } = {}) {
+  try {
+    await renameImpl(srcDir, dstDir)
+    return
+  } catch (err) {
+    if (err?.code !== 'EXDEV') throw err
+  }
+  const dstParent = dirname(dstDir)
+  const crossDevTmp = join(dstParent, `.${basename(dstDir)}.exdev-${process.pid}-${Date.now()}-${randomBytes(3).toString('hex')}`)
+  try {
+    await cp(srcDir, crossDevTmp, { recursive: true, preserveTimestamps: true })
+    await rename(crossDevTmp, dstDir)
+  } catch (copyErr) {
+    await rm(crossDevTmp, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+    throw copyErr
+  }
+  if (removeSrc) {
+    await rm(srcDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+  }
+}
+
 async function rollbackMergeFiles(rollbackLog) {
   const failures = []
   for (let i = rollbackLog.length - 1; i >= 0; i -= 1) {
@@ -2103,7 +2176,7 @@ async function rollbackMergeFiles(rollbackLog) {
     try {
       if (entry.isDirMove && entry.backupCopy && existsSync(entry.backupCopy)) {
         await mkdir(dirname(entry.dstPath), { recursive: true })
-        await rename(entry.backupCopy, entry.dstPath)
+        await moveDirWithExdevFallback(entry.backupCopy, entry.dstPath, { removeSrc: true })
       } else if (entry.existed && entry.backupCopy && existsSync(entry.backupCopy)) {
         const tmp = `${entry.dstPath}.rb-${process.pid}-${Date.now()}.tmp`
         try {

@@ -44,7 +44,7 @@ function extractAnswerText(item) {
   return extractText(item)
 }
 
-async function resolveLongTextAndAttachments(rt, item, fallbackText, baseAttachments) {
+async function resolveLongTextAndAttachments(rt, item, fallbackText, baseAttachments, { applyRoomMask = false } = {}) {
   const longFile = item?.whole?.file
     ?? (item?.file && typeof item.file === 'object' ? item.file : null)
     ?? (item?.whole && typeof item.whole === 'object' && (item.whole.attachmentId || item.whole.path || item.whole.name) ? item.whole : null)
@@ -55,7 +55,10 @@ async function resolveLongTextAndAttachments(rt, item, fallbackText, baseAttachm
   let isWhole = false
   if (typeof rt?.fileText === 'function') {
     try {
-      const full = await rt.fileText(longFile, Infinity, rt.roomFileTextMask?.())
+      const mask = applyRoomMask ? rt.roomFileTextMask?.() : undefined
+      const full = mask !== undefined
+        ? await rt.fileText(longFile, Infinity, mask)
+        : await rt.fileText(longFile, Infinity)
       const fullText = typeof full === 'string' ? full : (typeof full?.text === 'string' ? full.text : '')
       if (fullText.length > 0) {
         resolvedText = fullText
@@ -183,7 +186,7 @@ async function normalizeGroupItem(rt, item, botsById) {
   if (item.kind === 'user') {
     const baseText = extractText(item)
     const baseAttachments = extractItemAttachments(item)
-    const { text, attachments } = await resolveLongTextAndAttachments(rt, item, baseText, baseAttachments)
+    const { text, attachments } = await resolveLongTextAndAttachments(rt, item, baseText, baseAttachments, { applyRoomMask: true })
     return {
       role: 'user',
       speaker: 'User',
@@ -197,7 +200,7 @@ async function normalizeGroupItem(rt, item, botsById) {
     const speaker = item.name || bot?.name || item.botId || 'Bot'
     const baseText = extractText(item)
     const baseAttachments = extractItemAttachments(item)
-    const { text, attachments } = await resolveLongTextAndAttachments(rt, item, baseText, baseAttachments)
+    const { text, attachments } = await resolveLongTextAndAttachments(rt, item, baseText, baseAttachments, { applyRoomMask: true })
     return {
       role: 'assistant',
       speaker: String(speaker),
