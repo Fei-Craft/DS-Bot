@@ -108,11 +108,19 @@ function CustomAgentRow({ agent, readOnly, onEdit, onRemove }) {
 
 // Signing out or removing asks once, and says what else it touches.
 function ConfirmDialog({ ask, close }) {
+  const acted = useRef(false)
+  // A fast second press lands before the dialog is gone.
+  const act = () => {
+    if (acted.current) return
+    acted.current = true
+    close()
+    ask.act()
+  }
   return h(Dialog, {
     variant: 'confirm', portal: true, label: ask.title, title: ask.title, onClose: close,
     footer: [
       h('button', { key: 'no', type: 'button', className: 'bt-soft bt-soft-sm', onClick: close }, t('Cancel')),
-      h('button', { key: 'yes', type: 'button', className: 'bt-soft bt-soft-sm bt-danger', 'data-confirm': '', onClick: () => { close(); ask.act() } }, ask.action),
+      h('button', { key: 'yes', type: 'button', className: 'bt-soft bt-soft-sm bt-danger', 'data-confirm': '', onClick: act }, ask.action),
     ],
   }, ask.name || ask.detail ? h('div', { className: 'bt-la-confirm' },
     ask.name ? h('strong', null, ask.name) : null,
@@ -146,6 +154,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
   const [accountsError, setAccountsError] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [signInRoute, setSignInRoute] = useState(null) // an account just added, whose sign-in opens next
+  const signInTurn = useRef(0)
   const accountsSeq = useRef(0)
   const accountsLoadRef = useRef(null)
   const loadSeq = useRef(0)
@@ -202,12 +211,21 @@ export function LocalAgentsPage({ run, readOnly = false }) {
     latestLoadPromiseRef.current = task
     return task
   }
-  useEffect(() => { void load('local-agents') }, [])
+  // The sign-in after an add waits for the account details. Anything opened meanwhile takes its place.
+  const dropSignIn = () => {
+    signInTurn.current += 1
+    setSignInRoute(null)
+  }
+  useEffect(() => {
+    void load('local-agents')
+    return () => { signInTurn.current += 1 }
+  }, [])
   // A question or form left open does not come back when the page can be edited again.
   useEffect(() => {
     if (!readOnly) return
     setAsk(null)
     setEditing(null)
+    dropSignIn()
   }, [readOnly])
 
   const groups = useMemo(() => (view && view.available !== false ? accountGroups(view, accounts) : []), [view, accounts])
@@ -273,8 +291,26 @@ export function LocalAgentsPage({ run, readOnly = false }) {
               h('span', { className: 'bt-set-hint', role: 'status' }, t('Checking local agents…')))))
   }
   if (view.available === false) return h('p', { className: 'bt-set-hint' }, t('This DSH cannot register local agent routes.'))
-  const edit = (key) => { if (!readOnly) setEditing(key) }
-  const confirm = (next) => { if (!readOnly) setAsk(next) }
+  const edit = (key) => {
+    if (readOnly) return
+    dropSignIn()
+    setEditing(key)
+  }
+  // A form that finishes saving closes itself, not another one opened since.
+  const closeForm = key => () => setEditing(now => (now === key ? null : now))
+  const confirm = (next) => {
+    if (readOnly) return
+    dropSignIn()
+    setAsk(next)
+  }
+  const addAccount = (payload) => {
+    const turn = ++signInTurn.current
+    return call('local-agent-profile-add', payload).then(added => load('local-agents').then((next) => {
+      // A list without the new account has no row to open, now or on a later refresh.
+      if (!added?.route || !next?.profiles?.some(profile => profile.route === added.route)) return
+      void accountsSettled().then(() => { if (turn === signInTurn.current) setSignInRoute(added.route) })
+    }))
+  }
   const askLogout = account => confirm({
     title: t('Sign out?'),
     name: account.title,
@@ -298,7 +334,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       return h(ProfileForm, {
         key,
         initial: profile,
-        close: () => setEditing(null),
+        close: closeForm(key),
         submit: payload => call('local-agent-profile-update', payload).then(() => reloadAfterAccountChange(account.route)),
       })
     }
@@ -320,17 +356,19 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       onRemove: () => askRemove(account),
       onLogout: () => askLogout(account),
       onChanged: () => { void reloadAfterAccountChange(account.route) },
-      onLoginOpenChange: (isOpen) => setLoginOpenRoutes((prev) => {
-        const has = prev.has(account.route)
-        if (isOpen === has) return prev
-        const next = new Set(prev)
-        if (isOpen) next.add(account.route)
-        else next.delete(account.route)
-        return next
-      }),
+      onLoginOpenChange: (isOpen) => {
+        if (isOpen) dropSignIn()
+        setLoginOpenRoutes((prev) => {
+          const has = prev.has(account.route)
+          if (isOpen === has) return prev
+          const next = new Set(prev)
+          if (isOpen) next.add(account.route)
+          else next.delete(account.route)
+          return next
+        })
+      },
     })
     const paths = uniquePaths([account.path, account.configDir])
-    if (!supportsQuota && paths.length === 0) return row
     return h(QuotaHoverRow, {
       key: account.route,
       route: account.route,
@@ -357,15 +395,12 @@ export function LocalAgentsPage({ run, readOnly = false }) {
           ? h(ProfileForm, {
             key: 'add',
             baseRoute: group.agent.route,
-            close: () => setEditing(null),
-            submit: payload => call('local-agent-profile-add', payload).then(added => load('local-agents').then((next) => {
-              // A list that failed to load has no row to open, now or on a later refresh.
-              if (next !== null && added?.route) void accountsSettled().then(() => setSignInRoute(added.route))
-            })),
+            close: closeForm(`add:${group.agent.route}`),
+            submit: addAccount,
           })
           : null)),
       view.custom.map(agent => (editing === agent.id && !readOnly
-        ? h(AgentForm, { key: agent.id, initial: agent, close: () => setEditing(null), submit: payload => call('local-agent-update', { id: agent.id, ...payload }).then(() => load('local-agents')) })
+        ? h(AgentForm, { key: agent.id, initial: agent, close: closeForm(agent.id), submit: payload => call('local-agent-update', { id: agent.id, ...payload }).then(() => load('local-agents')) })
         : h(CustomAgentRow, {
           key: agent.id,
           agent,
@@ -378,7 +413,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
           }),
         }))),
       editing === 'new' && !readOnly
-        ? h(AgentForm, { key: 'new', close: () => setEditing(null), submit: payload => call('local-agent-add', payload).then(() => load('local-agents')) })
+        ? h(AgentForm, { key: 'new', close: closeForm('new'), submit: payload => call('local-agent-add', payload).then(() => load('local-agents')) })
         : h('div', { key: 'foot', className: 'bt-set-foot' },
           h(AddRow, { label: t('Add agent'), tour: 'la-add', disabled: readOnly, onClick: () => edit('new') }),
           h('button', {
