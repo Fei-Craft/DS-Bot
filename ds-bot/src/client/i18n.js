@@ -3,7 +3,7 @@
 // Single-file consumers (such as the DSH plugin bundle) import `./locales/all.js` to
 // pre-register every pack synchronously.
 
-import { LOCALE_CATALOG, resolveLocale } from '../shared/locales.js'
+import { LOCALE_CATALOG, matchSupportedLocale, resolveLocale } from '../shared/locales.js'
 
 export const NAMESPACE = 'ds-bot'
 
@@ -301,7 +301,7 @@ export function installLocale(locale, options = {}) {
     for (const key of supplements.keys()) dropSupplement(key)
   })
 
-  const hasExplicitZhTw = (text) => Object.keys(text).some(key => key.toLowerCase().replaceAll('_', '-') === 'zh-tw')
+  const hasExplicitZhTw = (text) => Object.keys(text).some(key => matchSupportedLocale(key) === 'zh-TW')
   const origResolveText = typeof locale.resolveText === 'function' ? locale.resolveText.bind(locale) : null
   if (origResolveText) {
     locale.resolveText = (text) => {

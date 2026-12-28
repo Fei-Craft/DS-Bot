@@ -4324,6 +4324,11 @@ var init_zh = __esm({
 });
 
 // src/shared/locales/zh-tw-runtime.js
+function isAsciiAlnum(ch) {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122;
+}
 function hasPhraseAt(text, pos) {
   const limit = Math.min(RUNTIME_MAX_PHRASE_LEN, text.length - pos);
   for (let len2 = limit; len2 >= 2; len2--) {
@@ -4352,7 +4357,11 @@ function toTraditional(text) {
     }
     if (!matched) {
       const ch = text[i];
-      res += RUNTIME_CHAR_MAP.get(ch) ?? ch;
+      if (ch === "’" && i > 0 && i + 1 < text.length && isAsciiAlnum(text[i - 1]) && isAsciiAlnum(text[i + 1])) {
+        res += ch;
+      } else {
+        res += RUNTIME_CHAR_MAP.get(ch) ?? ch;
+      }
       i++;
     }
   }
@@ -29508,7 +29517,7 @@ function installLocale(locale, options = {}) {
   offs.push(() => {
     for (const key of supplements.keys()) dropSupplement(key);
   });
-  const hasExplicitZhTw = (text) => Object.keys(text).some((key) => key.toLowerCase().replaceAll("_", "-") === "zh-tw");
+  const hasExplicitZhTw = (text) => Object.keys(text).some((key) => matchSupportedLocale(key) === "zh-TW");
   const origResolveText = typeof locale.resolveText === "function" ? locale.resolveText.bind(locale) : null;
   if (origResolveText) {
     locale.resolveText = (text) => {

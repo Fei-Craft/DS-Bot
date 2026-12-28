@@ -1087,21 +1087,39 @@ test('hostText trims leading and trailing whitespace before matching HOST_ERRORS
   }
 })
 
-test('locale.resolveText skips runtime toTraditional when text already provides explicit zh-TW key regardless of case', async () => {
+test('locale.resolveText skips runtime toTraditional when text already provides explicit Traditional Chinese key and preserves English apostrophes', async () => {
+  const { toTraditional } = await import('../src/shared/locales/zh-tw.js')
+  const { convertZhToTw } = await import('../scripts/build-zh-tw.mjs')
+  // English intra-word curly apostrophes must stay intact while Chinese single quotes still convert.
+  for (const [sample, expected] of [
+    ['Bot’s settings', 'Bot’s settings'],
+    ['don’t rewrite it’s or 1990’s', 'don’t rewrite it’s or 1990’s'],
+    ['中文“双引号”与‘单引号’以及 Bot’s 设置', '中文「雙引號」與『單引號』以及 Bot’s 設定'],
+    ['‘Bot’ 的设置', '『Bot』 的設定'],
+  ]) {
+    assert.equal(toTraditional(sample), expected, `toTraditional(${sample})`)
+    assert.equal(convertZhToTw(sample), expected, `convertZhToTw(${sample})`)
+  }
+
   const locale = fakeLocale('zh-TW')
   locale.resolveText = (text) => {
     if (typeof text !== 'object' || text === null) return String(text ?? '')
-    return text['zh-TW'] ?? text['zh-tw'] ?? text['zh_TW'] ?? text.zh ?? text.en ?? ''
+    return text['zh-TW'] ?? text['zh-tw'] ?? text['zh_TW'] ?? text['zh-Hant'] ?? text['zh-HK'] ?? text['zh-MO'] ?? text.zh ?? text.en ?? ''
   }
   const off = installLocale(locale)
   try {
     await ensureLocale('zh-TW')
-    // Explicit canonical 'zh-TW' or 'zh_TW' must not be rewritten by toTraditional().
+    // Explicit Traditional Chinese keys (zh-TW/zh_TW/zh-tw/zh-Hant/zh-HK/zh-MO) must not be rewritten by toTraditional().
     assert.equal(locale.resolveText({ 'zh-TW': '原生设置文案', zh: '简体设置' }), '原生设置文案')
     assert.equal(locale.resolveText({ zh_TW: '原生设置文案', zh: '简体设置' }), '原生设置文案')
     assert.equal(locale.resolveText({ 'zh-tw': '原生设置文案', zh: '简体设置' }), '原生设置文案')
-    // Without any zh-tw key, zh fallback is converted via toTraditional().
+    assert.equal(locale.resolveText({ 'zh-Hant': '原生设置文案', zh: '简体设置' }), '原生设置文案')
+    assert.equal(locale.resolveText({ 'zh-HK': '原生设置文案', zh: '简体设置' }), '原生设置文案')
+    assert.equal(locale.resolveText({ 'zh-MO': '原生设置文案', zh: '简体设置' }), '原生设置文案')
+    // Without any Traditional Chinese key, zh fallback is converted via toTraditional().
     assert.equal(locale.resolveText({ zh: '旧设置', en: 'Old settings' }), '舊設定')
+    // English fallback with curly apostrophe is preserved verbatim.
+    assert.equal(locale.resolveText({ en: 'Bot’s settings' }), 'Bot’s settings')
   } finally {
     off()
   }

@@ -306,12 +306,12 @@ const PRE_PHRASES = [
 const PROTECTED_TERMS = ['接口']
 
 // Unambiguous Taiwan corner-bracket punctuation normalization applied after OpenCC `s2twp`
-// (runtime `toTraditional()` handles these directly in `RUNTIME_CHAR_OVERRIDES`).
+// (runtime `toTraditional()` handles these directly in `RUNTIME_CHAR_OVERRIDES`; `’` is
+// converted contextually so English intra-word apostrophes like `Bot’s` / `don’t` stay intact).
 const POST_PUNCTUATION = [
   ['“', '「'],
   ['”', '」'],
   ['‘', '『'],
-  ['’', '』'],
 ]
 
 export const DICT_OVERRIDES = {
@@ -397,6 +397,12 @@ const PRE_PHRASE_MAP = new Map(PRE_PHRASES)
 const MAX_PRE_PHRASE_LEN = PRE_PHRASES.reduce((m, [src]) => Math.max(m, src.length), 0)
 const RIGHT_YIELD_SET = new Set(RIGHT_YIELD_PHRASES)
 
+function isAsciiAlnum(ch) {
+  if (!ch) return false
+  const code = ch.charCodeAt(0)
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
 function hasPhraseAt(text, pos, phraseMap, maxLen) {
   const limit = Math.min(maxLen, text.length - pos)
   for (let len = limit; len >= 2; len--) {
@@ -425,7 +431,7 @@ function tokenizePhrases(text, phraseMap, maxLen, rightYield, onMatch, onChar) {
       }
     }
     if (!matched) {
-      onChar(text[i])
+      onChar(text[i], i)
       i++
     }
   }
@@ -470,6 +476,18 @@ export function convertZhToTw(text) {
   }
   for (const [src, dst] of POST_PUNCTUATION) {
     if (out.includes(src)) out = out.replaceAll(src, dst)
+  }
+  if (out.includes('’')) {
+    let fixed = ''
+    for (let i = 0; i < out.length; i++) {
+      const ch = out[i]
+      if (ch === '’' && !(i > 0 && i + 1 < out.length && isAsciiAlnum(out[i - 1]) && isAsciiAlnum(out[i + 1]))) {
+        fixed += '』'
+      } else {
+        fixed += ch
+      }
+    }
+    out = fixed
   }
   return out
 }
@@ -543,7 +561,13 @@ function makeRuntimeConverter(hans, hant) {
       MAX_PRE_PHRASE_LEN,
       RIGHT_YIELD_SET,
       (hit) => { res += hit },
-      (ch) => { res += charMap.get(ch) ?? ch },
+      (ch, idx) => {
+        if (ch === '’' && idx > 0 && idx + 1 < text.length && isAsciiAlnum(text[idx - 1]) && isAsciiAlnum(text[idx + 1])) {
+          res += ch
+        } else {
+          res += charMap.get(ch) ?? ch
+        }
+      },
     )
     return res
   }
@@ -565,6 +589,12 @@ export function generateZhTwRuntimeModule() {
     `const RUNTIME_HANT = ${JSON.stringify(hant)}`,
     'const RUNTIME_CHAR_MAP = new Map()',
     'for (let i = 0; i < RUNTIME_HANS.length; i++) RUNTIME_CHAR_MAP.set(RUNTIME_HANS[i], RUNTIME_HANT[i])',
+    '',
+    'function isAsciiAlnum(ch) {',
+    '  if (!ch) return false',
+    '  const code = ch.charCodeAt(0)',
+    '  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)',
+    '}',
     '',
     'function hasPhraseAt(text, pos) {',
     '  const limit = Math.min(RUNTIME_MAX_PHRASE_LEN, text.length - pos)',
@@ -595,7 +625,11 @@ export function generateZhTwRuntimeModule() {
     '    }',
     '    if (!matched) {',
     '      const ch = text[i]',
-    '      res += RUNTIME_CHAR_MAP.get(ch) ?? ch',
+    "      if (ch === '’' && i > 0 && i + 1 < text.length && isAsciiAlnum(text[i - 1]) && isAsciiAlnum(text[i + 1])) {",
+    '        res += ch',
+    '      } else {',
+    '        res += RUNTIME_CHAR_MAP.get(ch) ?? ch',
+    '      }',
     '      i++',
     '    }',
     '  }',

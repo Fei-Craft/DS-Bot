@@ -16,6 +16,7 @@ interface BgMocks {
   foregroundOnline: boolean
   foregroundLangActive: boolean
   activeLang: string
+  langLoadError: { pref: string; locale: string; message: string } | null
   prefs: Record<string, string>
   savedCursor: { boot: string; seq: number } | null
   savedCursors: { hostId: string; boot: string; seq: number }[]
@@ -39,6 +40,7 @@ const mocks: BgMocks = {
   foregroundOnline: false,
   foregroundLangActive: false,
   activeLang: 'system',
+  langLoadError: null,
   prefs: { notifyEnabled: 'on', notifyBgMode: 'periodic' },
   savedCursor: null,
   savedCursors: [],
@@ -124,6 +126,7 @@ before(async () => {
             export const ensureLang = async () => 'en'
             export const normalizeMobileLangPref = (v) => v || 'system'
             export const getLang = () => globalThis.__bgMocks.activeLang ?? 'system'
+            export const getLangLoadError = () => globalThis.__bgMocks.langLoadError ?? null
             export const resolvedLang = () => 'en'
             export const withResolvedLocale = (_locale, fn) => fn()
             export const t = (s) => s
@@ -222,6 +225,7 @@ function resetMocks() {
   mocks.foregroundOnline = false
   mocks.foregroundLangActive = false
   mocks.activeLang = 'system'
+  mocks.langLoadError = null
   mocks.selectLangImpl = undefined
   mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'periodic' }
   mocks.savedCursor = null
@@ -816,11 +820,24 @@ test('background task does not overwrite foreground language state when UI owns 
   assert.deepEqual(mocks.refreshedChannelLocales, [])
 })
 
-test('background task refreshes Android notification channels with effective fallback locale when pack load fails', async () => {
+test('background task skips Android notification channel sync when pack load fails to preserve KEY_LOCALE', async () => {
   resetMocks()
   mocks.activeLang = 'system'
   mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'off', lang: 'ja' }
-  mocks.selectLangImpl = async () => { throw new Error('chunk load failed') }
+  mocks.selectLangImpl = async () => {
+    mocks.langLoadError = { pref: 'ja', locale: 'ja', message: 'chunk load failed' }
+    throw new Error('chunk load failed')
+  }
   await bgMod.runBackgroundTask({ kind: 'sync' })
-  assert.deepEqual(mocks.refreshedChannelLocales, ['auto'])
+  assert.deepEqual(mocks.refreshedChannelLocales, [])
+
+  resetMocks()
+  mocks.activeLang = 'system'
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'off', lang: 'fr' }
+  mocks.selectLangImpl = async () => {
+    mocks.langLoadError = { pref: 'fr', locale: 'fr', message: 'offline' }
+    return true
+  }
+  await bgMod.runBackgroundTask({ kind: 'sync' })
+  assert.deepEqual(mocks.refreshedChannelLocales, [])
 })
