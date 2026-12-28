@@ -56,8 +56,13 @@ const storageMap = new Map()
 const sessionStorageMap = new Map()
 let localStorageQuotaError = false
 let sessionStorageQuotaError = false
+let localStorageGetCount = 0
+let sessionStorageGetCount = 0
 const mockStorage = {
-  getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+  getItem: (key) => {
+    localStorageGetCount += 1
+    return storageMap.has(key) ? storageMap.get(key) : null
+  },
   setItem: (key, value) => {
     if (localStorageQuotaError) throw new Error('QuotaExceededError')
     storageMap.set(key, String(value))
@@ -65,7 +70,10 @@ const mockStorage = {
   removeItem: (key) => { storageMap.delete(key) },
 }
 const mockSessionStorage = {
-  getItem: key => (sessionStorageMap.has(key) ? sessionStorageMap.get(key) : null),
+  getItem: (key) => {
+    sessionStorageGetCount += 1
+    return sessionStorageMap.has(key) ? sessionStorageMap.get(key) : null
+  },
   setItem: (key, value) => {
     if (sessionStorageQuotaError) throw new Error('QuotaExceededError')
     sessionStorageMap.set(key, String(value))
@@ -1904,6 +1912,131 @@ test('GroupFailureEvent matches PART_SWITCH_FAILED bot.blocked when member sessi
     roomSeq: 77,
   })
   assert.equal(remountedWithSeq.actionButtons(remountedWithSeq.render()).length, 0, 'remounted card with populated roomSeq must remain dismissed from storage')
+
+  // 4. Dismissing a failure that already has roomSeq persists symmetrically so a non-roomSeq re-render/remount stays dismissed.
+  const dismissWithSeq = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 6003,
+    callId: 'call-seq-sym',
+    replyIndex: 4,
+    replySessionId: 'room-1-coder',
+    roomSeq: 88,
+  })
+  dismissWithSeq.actionButtons(dismissWithSeq.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  const remountedWithoutSeq = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 6003,
+    callId: 'call-seq-sym',
+    replyIndex: 4,
+    replySessionId: 'room-1-coder',
+  })
+  assert.equal(remountedWithoutSeq.actionButtons(remountedWithoutSeq.render()).length, 0, 'dismissing a row with roomSeq must also match when re-rendered without roomSeq')
+})
+
+test('GroupFailureEvent skips storage/store subscriptions on settled rows and ignores stale async RPC callbacks after token change', async () => {
+  storageMap.clear()
+  sessionStorageMap.clear()
+  storageMap.set('ds-bot.dismissed-group-failures.v1', JSON.stringify(['room-1:coder:1:room-1-coder:RATE_LIMIT:7000::call-old#0:1']))
+
+  // 1. Settled historical row (liveFailure: false) must not read storage or subscribe to account/sign-in stores.
+  let signInEntryReads = 0
+  let signInAttemptReads = 0
+  let watchSignInCalls = 0
+  const settledSide = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 7001,
+    callId: 'call-settled',
+    replyIndex: 0,
+    roomSeq: 91,
+    liveFailure: false,
+  })
+  settledSide.actions.signInEntry = () => { signInEntryReads += 1; return null }
+  settledSide.actions.signInAttempt = () => { signInAttemptReads += 1; return null }
+  settledSide.actions.watchSignIn = () => { watchSignInCalls += 1; return () => {} }
+  const localBefore = localStorageGetCount
+  const sessionBefore = sessionStorageGetCount
+  assert.equal(settledSide.actionButtons(settledSide.render()).length, 0)
+  assert.equal(localStorageGetCount, localBefore, 'settled row must not read localStorage')
+  assert.equal(sessionStorageGetCount, sessionBefore, 'settled row must not read sessionStorage')
+  assert.equal(signInEntryReads, 0, 'settled row must not read signInEntry')
+  assert.equal(signInAttemptReads, 0, 'settled row must not read signInAttempt')
+  assert.equal(watchSignInCalls, 0, 'settled row must not subscribe to watchSignIn')
+
+  // 2. Idle live row does not read signInAttempt until joining starts.
+  let liveSignInAttemptReads = 0
+  const idleLive = groupCell({ code: 'RATE_LIMIT', status: 429, time: 7002 })
+  idleLive.actions.signInAttempt = () => { liveSignInAttemptReads += 1; return null }
+  idleLive.actions.watchSignIn = () => () => {}
+  idleLive.render()
+  assert.equal(liveSignInAttemptReads, 0, 'idle live row must not read signInAttempt before starting sign-in')
+
+  // 3. Stale async resume/startCleanPart/dismiss rejections must not overwrite a newer failure's state.
+  let rejectResumeA
+  const resumePromiseA = new Promise((_, reject) => { rejectResumeA = reject })
+  const raceSide = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 7010,
+    callId: 'call-race',
+    replyIndex: 0,
+    replySessionId: 'room-1-coder',
+  })
+  raceSide.actions.resume = () => resumePromiseA
+  raceSide.actionButtons(raceSide.render()).find(b => b.label === 'Retry').node.props.onClick()
+  assert.ok(raceSide.actionButtons(raceSide.render()).some(b => b.label === 'Retrying…'))
+
+  // Replace failure A with failure B in place before A's RPC settles.
+  raceSide.props.reply = { ...raceSide.props.reply, code: 'TIMEOUT', time: 7011 }
+  raceSide.render()
+  assert.ok(raceSide.actionButtons(raceSide.render()).some(b => b.label === 'Retry'), 'new failure B must start idle')
+  rejectResumeA(new Error('stale failure A error'))
+  await tick()
+  const treeB = raceSide.render()
+  assert.equal(walk(treeB, node => node.props?.className === 'bt-fail-error').length, 0, 'stale resume rejection from failure A must not write error onto failure B')
+
+  // Stale startCleanPart rejection must not overwrite failure C.
+  let rejectPartB
+  const partPromiseB = new Promise((_, reject) => { rejectPartB = reject })
+  const partRace = groupCell({
+    code: 'CONTEXT_WINDOW_EXCEEDED',
+    time: 7020,
+    callId: 'call-part-race',
+    replyIndex: 0,
+    replySessionId: 'room-1-coder',
+  })
+  partRace.actions.groupNewPart = () => partPromiseB
+  partRace.actionButtons(partRace.render()).find(b => b.label === 'Start a new part').node.props.onClick()
+  partRace.render()
+  partRace.props.reply = { ...partRace.props.reply, time: 7021 }
+  partRace.render()
+  rejectPartB(new Error('stale new-part error'))
+  await tick()
+  assert.equal(walk(partRace.render(), node => node.props?.className === 'bt-fail-error').length, 0, 'stale groupNewPart rejection must not write error onto newer failure')
+
+  // Stale dismiss rejection must not overwrite newer failure D.
+  let rejectDismissC
+  const dismissPromiseC = new Promise((_, reject) => { rejectDismissC = reject })
+  const dismissRace = groupCell({
+    code: 'AUTH',
+    status: 401,
+    time: 7030,
+    callId: 'call-dismiss-race',
+    replyIndex: 0,
+    replySessionId: 'room-1-coder',
+    blocked: { code: 'AUTH', status: 401, provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 7030 },
+  })
+  dismissRace.actions.dismissBlocked = () => dismissPromiseC
+  dismissRace.actionButtons(dismissRace.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  dismissRace.render()
+  dismissRace.props.reply = { ...dismissRace.props.reply, code: 'RATE_LIMIT', status: 429, time: 7031 }
+  dismissRace.render()
+  rejectDismissC(new Error('stale dismiss error'))
+  await tick()
+  assert.equal(walk(dismissRace.render(), node => node.props?.className === 'bt-fail-error').length, 0, 'stale dismissBlocked rejection must not write error onto newer failure')
 })
 
 
