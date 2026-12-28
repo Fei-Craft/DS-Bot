@@ -2587,7 +2587,9 @@ export function install(rt) {
     // already be cleared, and the closure needs the chat to finish the bubble.
     held.connId = origin.conn.id
     held.chatKey = origin.chatKey
-    try { runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk') } catch { /* isolate adapter faults */ }
+    try {
+      runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk', { sessionId, attemptId: held.attemptId })
+    } catch { /* isolate adapter faults */ }
   }
   // The feed tap exists only while a running adapter can actually stream
   // replies: feed.listening() stays false for deployments without such an IM
@@ -3377,7 +3379,9 @@ export function install(rt) {
         await runner.ready
       }
       const before = originStillValid(conn.id, chatKey, runner, senderId, binding)
-      if (before === undefined) { finishPendingTyping(pendingTyping); return }
+      // Revoked (unpaired / rebound / stale lease): drop the pending typing text
+      // rather than finishing the bubble on a chat that no longer owns it.
+      if (before === undefined) return
       const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
       const canFiles = maybeFiles && typeof runner?.handle?.sendFile === 'function'
       if (!canImages && !canFiles) {
@@ -3402,7 +3406,7 @@ export function install(rt) {
         rt.warn('ds-bot: im outbound %s %s skipped: %s', failure.kind ?? 'image', failure.path, failure.reason)
       }
       const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
-      if (liveConn === undefined) { finishPendingTyping(pendingTyping); return }
+      if (liveConn === undefined) return
       const mediaCount = prepared.images.length + prepared.files.length
       const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
       if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText, replyOfSession: sessionId })
@@ -4337,26 +4341,11 @@ export function install(rt) {
     assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
     if (!paired(conn, msg.sender.id)) {
       if (msg.chat.kind === 'group' && !msg.mentioned) return
-      // Connection-level auto-approve: the enterprise already controls who can
-      // reach the bot through the WeCom admin visibility scope, so a human
-      // pairing approval per user is redundant friction there. When enabled,
-      // the first message from an unpaired user pairs them (same ledger shape
-      // as a manual approval) and the message continues down the paired path
-      // — it is answered, not parked in the requests list. Default off: with
-      // the flag absent or false, the requested flow behaves exactly as before.
-      if (conn.autoApprovePairs === true) {
-        conn.paired = [...(conn.paired ?? []), { id: msg.sender.id, name: msg.sender.name, at: Date.now() }]
-        conn.chats ??= {}
-        conn.chats[msg.chat.key] ??= { kind: msg.chat.kind, title: msg.chat.title, at: Date.now() }
-        await rt.save()
-        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
-      } else {
-        if (!requested(conn, msg)) return
-        await rt.save()
-        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
-        await sendText(conn, msg.chat, text('requested'))
-        return
-      }
+      if (!requested(conn, msg)) return
+      await rt.save()
+      assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+      await sendText(conn, msg.chat, text('requested'))
+      return
     }
     conn.chats ??= {}
     if (msg.chat.kind === 'group' && !msg.mentioned) return
@@ -4742,14 +4731,16 @@ export function install(rt) {
       // side effect — no quote transcription, no file upload, no remembered
       // request, no turn.
       const userQueueLimit = Number(rt.config?.im?.queueLimitPerChat) > 0 ? Number(rt.config.im.queueLimitPerChat) : 0
-      if (userQueueLimit > 0 && !explicitSteer && busyOf(target)) {
+      if (userQueueLimit > 0 && !explicitSteer && busyOf(liveTarget)) {
         const handle = runners.get(conn.id)?.handle
         if (handle?.onQueueLimitReached !== undefined) {
           try { handle.onQueueLimitReached(msg.chat.key, text('queueBusy')) } catch { /* isolate adapter faults */ }
         } else {
           // Platforms without a dedicated refusal hook still owe the user the
-          // notice: the ordinary send path reaches every adapter.
-          void sendText(conn, msg.chat, text('queueBusy')).catch(() => {})
+          // notice: the ordinary send path reaches every adapter. sendText is
+          // synchronous (enqueueAfterStage returns undefined), so don't chain
+          // a promise catch on its result.
+          try { sendText(conn, msg.chat, text('queueBusy')) } catch { /* isolate refusal notice */ }
         }
         return
       }
@@ -4768,11 +4759,17 @@ export function install(rt) {
         if (handle?.onTokenBudgetExceeded !== undefined) {
           try { handle.onTokenBudgetExceeded(msg.chat.key, usedTokens, budgetPerHour, text('tokenBudget', { used: usedTokens, budget: budgetPerHour })) } catch { /* isolate adapter faults */ }
         } else {
-          void sendText(conn, msg.chat, text('tokenBudget', { used: usedTokens, budget: budgetPerHour })).catch(() => {})
+          try { sendText(conn, msg.chat, text('tokenBudget', { used: usedTokens, budget: budgetPerHour })) } catch { /* isolate refusal notice */ }
         }
         return
       }
+      // Pre-charge synchronously before any await so concurrent admissions
+      // cannot both pass the check and overshoot the budget.
       let charged = false
+      if (budgetPerHour > 0) {
+        tokenCharge(senderKeyForTurn, turnEstimate)
+        charged = true
+      }
       try {
         const content = []
         // A quoted reply goes in as the quoted message, then what the user said:
@@ -4803,6 +4800,7 @@ export function install(rt) {
           }
         }
         if (content.length === 0) {
+          if (charged) { tokenRefund(senderKeyForTurn, turnEstimate); charged = false }
           releaseInboundSeen()
           return
         }
@@ -4829,8 +4827,6 @@ export function install(rt) {
         const canSteer = explicitPromptMode === undefined && promptMode === 'steer'
           ? (sid) => canDefaultSteerFor(liveTarget.botId, sid)
           : undefined
-        tokenCharge(senderKeyForTurn, turnEstimate)
-        charged = true
         const delivered = await rt.sendUser({
           sessionId,
           content,
@@ -4927,13 +4923,15 @@ export function install(rt) {
   // Actions answered through this connection, by their platform id: telegram
   // redelivers a callback_query when the batch retries, and the second delivery
   // must resolve as a no-op instead of appending the same card answer twice.
-  const seenActionIds = new Set()
+  // Remember the acceptance boolean too, so a redelivery with action.id gets the
+  // same answer an id-less adapter would receive from processAction.
+  const seenActionIds = new Map()
   const actionInFlight = new Map()
   const MAX_SEEN_ACTION_IDS = 1000
-  const markActionSeen = (key) => {
-    seenActionIds.add(key)
+  const markActionSeen = (key, accepted) => {
+    seenActionIds.set(key, accepted)
     while (seenActionIds.size > MAX_SEEN_ACTION_IDS) {
-      seenActionIds.delete(seenActionIds.values().next().value)
+      seenActionIds.delete(seenActionIds.keys().next().value)
     }
   }
 
@@ -4942,18 +4940,20 @@ export function install(rt) {
     if (actionId === '') return processAction(conn, action, actionId, accountPin, expectedRunner)
     const accountKey = accountKeyOf(conn, accountPin)
     const actionKey = `${conn.id}:${accountKey}:${actionId}`
-    if (seenActionIds.has(actionKey)) return Promise.resolve()
+    if (seenActionIds.has(actionKey)) return Promise.resolve(seenActionIds.get(actionKey) === true)
     const inFlight = actionInFlight.get(actionKey)
     if (inFlight !== undefined) return inFlight
     const delivery = (async () => {
+      let accepted = false
       try {
-        await processAction(conn, action, actionId, accountPin, expectedRunner)
+        accepted = await processAction(conn, action, actionId, accountPin, expectedRunner)
         // Only a completed handling earns the durable dedupe mark; a failure
         // releases it so the redelivery is processed for real.
-        markActionSeen(actionKey)
+        markActionSeen(actionKey, accepted === true)
       } finally {
         if (actionInFlight.get(actionKey) === delivery) actionInFlight.delete(actionKey)
       }
+      return accepted === true
     })()
     actionInFlight.set(actionKey, delivery)
     return delivery
@@ -5843,12 +5843,6 @@ export function install(rt) {
           return target !== undefined && busyOf(target)
         },
       })
-      // Localized refusal/fallback copies render in the adapter on the active
-      // channel; the strings live in this file's text() table, so they are
-      // handed over once per connection, together with the deployment's wire
-      // diagnostics path (`im.wireLog`, absent = off). Adapters without the
-      // hook keep their built-in copy.
-      try { handle?.setCopy?.({ streamEmpty: text('streamEmpty'), queueBusy: text('queueBusy'), inputTruncated: chars => text('inputTruncated', { chars }), streamPlaceholder: text('streamPlaceholder'), emptyPickHint: text('emptyPickHint') }) } catch { /* isolate adapter faults */ }
       // A stop() or disable/swap during connect took the slot or eligibility back:
       // undo the just-started adapter instead of leaving it running unreachable.
       if (runners.get(conn.id) !== runner || runner.stopped === true || canStartConnection(conn.id) !== conn || runtimes.get(conn.id) !== envHeld || runtimes.get(conn.id)?.epoch !== envEpoch || envEpoch !== runtimeEpoch || isHeldLeaseStale(conn.id, envHeld)) {
@@ -5858,6 +5852,11 @@ export function install(rt) {
         void Promise.resolve(handle?.stop?.()).catch(() => {})
         return
       }
+      // Localized refusal/fallback copies render in the adapter on the active
+      // channel; the strings live in this file's text() table, so they are
+      // handed over once per surviving connection. Adapters without the hook
+      // keep their built-in copy.
+      try { handle?.setCopy?.({ streamEmpty: text('streamEmpty'), queueBusy: text('queueBusy'), inputTruncated: chars => text('inputTruncated', { chars }), streamPlaceholder: text('streamPlaceholder'), emptyPickHint: text('emptyPickHint') }) } catch { /* isolate adapter faults */ }
       runner.handle = handle
       syncReplyStreamTap()
       runner.resolveReady()

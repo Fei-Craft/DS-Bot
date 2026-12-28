@@ -108,6 +108,8 @@
 | [云账号登录与官方 Relay 鉴权](2026-11-30-cloud-auth.md) | 开源 Cloudflare Worker + D1 账号服务（Google / GitHub / 知乎 OAuth + Ed25519 JWT）、Relay 三态验签（自建默认关）与三端 PKCE 登录 |
 | [iOS 出包与 TestFlight](2026-11-13-ios-release.md) | Apple 账号准备、签名归档与 TestFlight 上传指引 |
 | [IM](2026-11-04-im.md) | 微信、飞书、钉钉、企业微信、QQ、Telegram、Discord、Slack 双向桥接与配对边界 |
+| [企微交互投票卡](2026-12-06-wecom-vote-cards.md) | 企业微信智能机器人 `ask_user` / 审批改用 `vote_interaction` 复选框卡、多选提交与紧凑审批摘要（英文） |
+| [企微实时流式打字](2026-12-07-wecom-live-typing.md) | 企业微信智能机器人流式 typing 气泡、事件流占位、卡片置灰与回复收口（英文） |
 | [官方远程主动公告通知](2026-12-25-remote-notices.md) | 基于公开静态 JSON 清单的三端官方公告通知（与遥测物理隔离、代理/SSRF 防护、不叠窗队列与关于页开关） |
 | [对外统一 API](2026-11-21-external-api.md) | 持锁宿主自建本机网关（默认关闭、`127.0.0.1:17830`）：独立可撤销 Bearer Token、Scope × 目标白名单与隐私隔离、统一 `Run` 状态机、`/v1/*` REST+SSE、`/mcp` Streamable HTTP、薄层 `ds-bot` CLI 与可选 OpenAI 兼容层 |
 

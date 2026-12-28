@@ -2933,3 +2933,30 @@ test('an opt-in input cap truncates long text on a code-point boundary', async (
   await until(() => plainMessages.length === 1)
   assert.equal(plainMessages[0].text, huge, 'no cap set: the text arrives whole')
 })
+
+test('an old turn closed by a new message cannot reopen a stream on the new req_id', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(s => s.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-old' }, body: { msgid: 'm-old', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'old' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStream('u1', 'old partial', 'chunk', { sessionId: 'a', attemptId: 'at-old' })
+  await until(() => fake.packets.some(p => p.body?.msgtype === 'stream' && p.body.stream?.content === 'old partial'))
+  const oldFrames = fake.packets.filter(p => p.body?.msgtype === 'stream').length
+  // A new message arrives: the turn boundary closes the old stream and rotates req_id to req-new.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-new' }, body: { msgid: 'm-new', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'new' } } })
+  await new Promise(done => setTimeout(done, 100))
+  // The old turn keeps emitting chunks with the same attempt identity.
+  handle.onReplyStream('u1', 'old partial continues', 'chunk', { sessionId: 'a', attemptId: 'at-old' })
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(fake.packets.filter(p => p.body?.msgtype === 'stream').length, oldFrames, 'the closed old turn did not open a new bubble')
+  assert.equal(fake.packets.some(p => p.body?.msgtype === 'stream' && p.headers?.req_id === 'req-new'), false, 'nothing of the old turn landed on the new req_id')
+  // The new turn's own attempt opens a stream on its own req_id.
+  handle.onReplyStream('u1', 'new answer', 'chunk', { sessionId: 'a', attemptId: 'at-new' })
+  await until(() => fake.packets.some(p => p.body?.msgtype === 'stream' && p.body.stream?.content === 'new answer'))
+  const newFrame = fake.packets.find(p => p.body?.msgtype === 'stream' && p.body.stream?.content === 'new answer')
+  assert.equal(newFrame.headers.req_id, 'req-new', 'the new turn streams on its own req_id')
+})

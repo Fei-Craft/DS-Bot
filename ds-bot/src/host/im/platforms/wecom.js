@@ -40,8 +40,6 @@ const CARD_OPTION_BYTES = 120
 // Bound the grey-out registry: entries expire after 30 minutes anyway, but a
 // burst of cards must not grow the map without limit.
 const CARD_REGISTRY_MAX = 200
-// S5 (W34): the placeholder copy for streams opened by a card submission.
-let copyStreamPlaceholder = 'Processing your selection, please wait...'
 const QUEUE_REFUSAL_COOLDOWN_MS = 30_000
 // Real-time typing: a stream frame no sooner than this many ms per chat, and
 // only after this many new characters — a trade-off between liveliness and the
@@ -50,9 +48,6 @@ const QUEUE_REFUSAL_COOLDOWN_MS = 30_000
 const STREAM_THROTTLE_MS = 2000
 const STREAM_MIN_DELTA = 30
 const STREAM_CONTENT_MAX = 20480
-// The empty-submit hint rides the event's passive channel; it is copy, not a
-// data payload, so it lives with the other wire-facing strings here.
-let copyEmptyPickHint = 'Select at least one option before submitting.'
 // Truncate to a UTF-8 byte budget without splitting a code point (UTF-8
 // encodes whole code points, so walking code points is surrogate-pair-safe).
 const byteTruncate = (text, maxBytes) => {
@@ -891,6 +886,20 @@ export default {
     // socket loss) drops the session at once and the reply falls back to the
     // ordinary chunk loop; typing never makes a reply less reliable.
     const typing = new Map()
+    // Turn identities closed by a newer inbound message: a stale turn's chunk
+    // must not reopen a stream on the new turn's passive req_id.
+    const closedTypingTurns = new Map()
+    const turnKeyOf = (turn) => {
+      if (turn === null || typeof turn !== 'object' || typeof turn.sessionId !== 'string' || turn.sessionId === '') return undefined
+      return `${turn.sessionId}\u0000${typeof turn.attemptId === 'string' ? turn.attemptId : ''}`
+    }
+    const rememberClosedTurn = (chatKey, key) => {
+      if (key === undefined) return
+      let set = closedTypingTurns.get(chatKey)
+      if (set === undefined) { set = new Set(); closedTypingTurns.set(chatKey, set) }
+      set.add(key)
+      if (set.size > 8) set.delete(set.values().next().value)
+    }
     // Chats whose typing hit the gateway's rate budget: frames stop for the
     // rest of the turn, and the next send() re-opens the window for a fresh
     // try — a rate limit must not wedge typing off forever, just quiet.
@@ -902,6 +911,11 @@ export default {
     // The copy a finish frame carries when the reply produced no text — the
     // bubble must never go blank. Localized via setCopy from the core.
     let streamEmptyCopy = 'Done.'
+    // S5 (W34): the placeholder copy for streams opened by a card submission.
+    let copyStreamPlaceholder = 'Processing your selection, please wait...'
+    // The empty-submit hint rides the event's passive channel; it is copy, not a
+    // data payload, and stays per connection like the other wire-facing strings.
+    let copyEmptyPickHint = 'Select at least one option before submitting.'
     let copyQueueBusy = 'A message is still being processed; please wait before sending another one.'
     let copyInputTruncated = chars => `\n\n(Input truncated after ${chars} characters.)`
     const finishTyping = async (chatKey, held, content) => {
@@ -952,6 +966,7 @@ export default {
     function closePrevTurnStream(chatKey) {
       const held = typing.get(chatKey)
       if (held === undefined || held.closed) return
+      if (held.turnKey !== undefined) rememberClosedTurn(chatKey, held.turnKey)
       // P-A (W43): do NOT send a tail finish here — a follow-up message
       // arriving while the bot is still generating would truncate the visible
       // answer mid-sentence (the tail is partial text). The bubble stays at
@@ -1011,22 +1026,29 @@ export default {
         try {
           const frame = { msgtype: 'stream', stream: { id: held.id, state: 'OPEN', finish: false, content: copyStreamPlaceholder } }
           if (frame.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
-          await serializePassive(reqId, () => request('aibot_respond_msg', frame, reqId))
+          await serializePassive(reqId, () => request('aibot_respond_msg', frame, reqId, { retireOnAmbiguous: true }))
         } catch {
-          stopTyping(chatKey)
+          // Only tear down this stream: a newer stream may have replaced the entry.
+          if (typing.get(chatKey) === held) stopTyping(chatKey)
         }
       })()
     }
-    const onReplyStream = (chatKey, text, phase) => {
+    const onReplyStream = (chatKey, text, phase, turn) => {
       const nextText = String(text ?? '')
+      const turnKey = turnKeyOf(turn)
       const reason = (!typingConfig.enabled ? 'disabled' : stopped || stopping.signal.aborted ? 'stopped' : typingThrottled.has(chatKey) ? 'throttled' : (typing.get(chatKey)?.reqId ?? passiveReqId(chatKey)) === undefined ? 'no-reqid' : undefined)
       if (reason) return
       let held = typing.get(chatKey)
       if (held?.closed === true) return
       if (held === undefined) {
         if (phase === 'end') return
-        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId: passiveReqId(chatKey), state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false, inFlight: false }
+        // A stream closed by a turn boundary must not be recreated by the old
+        // turn's later chunks on the new turn's req_id.
+        if (turnKey !== undefined && closedTypingTurns.get(chatKey)?.has(turnKey)) return
+        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId: passiveReqId(chatKey), state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false, inFlight: false, turnKey }
         typing.set(chatKey, held)
+      } else if (turnKey !== undefined && held.turnKey === undefined) {
+        held.turnKey = turnKey
       }
       // A new attempt after a tool call restarts the accumulator from zero:
       // reset the throttle bookkeeping with it, or the new attempt stays
@@ -1064,7 +1086,7 @@ export default {
             const content = held.text
             const body = { msgtype: 'stream', stream: { id: held.id, state: 'TYPING', finish: false, content } }
             if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
-            return request('aibot_respond_msg', body, reqId).then((result) => {
+            return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true }).then((result) => {
               sent = true
               held.lastAt = Date.now()
               // Bookkeeping reflect what actually went on the wire, not text
@@ -1381,10 +1403,12 @@ export default {
                 try {
                   const body = await buildCardFrame(chat.key, chunks[chunks.length - 1], buttons, false)
                   messageId = await sendChunk(chat.key, body, messageId)
-                } catch {
+                } catch (cardError) {
                   // Retrying only needs the card: the stream already carried
                   // the full text, so the retry must not prepend a detail copy.
+                  // Rethrow so the core retries instead of marking the card sent.
                   delivered.set(message, { chatKey: chat.key, text: fullText, count: chunks.length - 1, messageId, streamed: true })
+                  throw cardError
                 }
               }
               return { messageId }

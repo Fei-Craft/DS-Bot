@@ -25,7 +25,7 @@ import { answerSender } from '../src/host/turns.js'
 // messages, actions and statuses. `fail` makes send throw once per call queued.
 // `quote` says the platform hands back quoted replies, so the host keeps what it
 // sent; it is off by default, like most platforms.
-const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
+const fakeAdapter = ({ buttons = true, quote = false, refusalHooks = true } = {}) => {
   const sent = []
   const sends = new EventEmitter()
   const edited = []
@@ -71,18 +71,20 @@ const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
         },
         edit: async (chat, messageId, body) => { edited.push({ chat, messageId, ...body }) },
         typing: async (chat) => { typed.push(chat) },
-        onReplyStream: (chatKey, text, phase) => {
-          adapter.streams = [...(adapter.streams ?? []), { chatKey, text, phase }]
+        onReplyStream: (chatKey, text, phase, meta) => {
+          adapter.streams = [...(adapter.streams ?? []), { chatKey, text, phase, meta }]
         },
         onReplyStreamEnd: (chatKey, text) => {
           adapter.streamEnds = [...(adapter.streamEnds ?? []), { chatKey, text }]
         },
-        onQueueLimitReached: (chatKey, message) => {
-          adapter.queueRefusals = [...(adapter.queueRefusals ?? []), { chatKey, message }]
-        },
-        onTokenBudgetExceeded: (chatKey, used, budget, message) => {
-          adapter.tokenRefusals = [...(adapter.tokenRefusals ?? []), { chatKey, used, budget, message }]
-        },
+        ...(refusalHooks ? {
+          onQueueLimitReached: (chatKey, message) => {
+            adapter.queueRefusals = [...(adapter.queueRefusals ?? []), { chatKey, message }]
+          },
+          onTokenBudgetExceeded: (chatKey, used, budget, message) => {
+            adapter.tokenRefusals = [...(adapter.tokenRefusals ?? []), { chatKey, used, budget, message }]
+          },
+        } : {}),
         stop: () => { adapter.stopped = (adapter.stopped ?? 0) + 1 },
       }
     },
@@ -7412,6 +7414,7 @@ test('feed stream events reach the IM adapter through the origin lookup', async 
   await waitFor(() => (s.fake.streams ?? []).length > 0, { label: 'the adapter saw the typing frame' })
   assert.equal(s.fake.streams.at(-1).chatKey, 'dm-u1')
   assert.equal(s.fake.streams.at(-1).text, 'streamed reply')
+  assert.equal(s.fake.streams.at(-1).meta?.attemptId, 'at1', 'the adapter receives the attempt identity for turn-boundary isolation')
   // P1-1: the plain-text fast path of sendReply must carry the ownership mark
   assert.equal(s.fake.sent.find(item => item.replyOfSession !== undefined).replyOfSession, sessionId)
   // A session with no IM origin (desktop/API turn) never reaches the adapter.
@@ -7449,43 +7452,7 @@ test('turn/end does not close a stream the reply already took over', async t => 
   assert.equal((s.fake.streamEnds ?? []).length, 0, 'turn/end did not close a stream the reply already took over')
 })
 
-// ---- Connection-level autoApprovePairs (feature request #3432, layer 3) ----
-
-test('autoApprovePairs pairs an unpaired user on their first message and answers it', async t => {
-  const s = await start()
-  t.after(s.stop)
-  const conn = await add(s)
-  const one = s.rt.state.im.connections[conn.id]
-  one.autoApprovePairs = true
-  one.paired = []
-  await s.rt.save()
-  dm(s, 'uNew', 'hello there')
-  await waitFor(() => (one.paired ?? []).some(p => p.id === 'uNew') && s.prompts.length > 0, { label: 'the user was auto-paired and the turn was created' })
-  s.imTurn('a') // the auto-paired user's turn runs exactly like a manually paired one
-  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'auto-paired reply' }] } })
-  await waitFor(() => (s.fake.sent ?? []).length > 0, { label: 'the reply went out' })
-  const entry = one.paired.find(p => p.id === 'uNew')
-  assert.ok(entry, 'the user was auto-paired')
-  assert.ok(entry.at > 0, 'the paired entry carries a timestamp, same shape as a manual approval')
-  assert.equal(entry.name, 'User uNew')
-  assert.equal((one.requests ?? []).some(r => r.id === 'uNew'), false, 'no pairing request was parked')
-})
-
-test('autoApprovePairs covers an unpaired group member @-ing the bot', async t => {
-  const s = await start()
-  t.after(s.stop)
-  const conn = await add(s)
-  const one = s.rt.state.im.connections[conn.id]
-  one.autoApprovePairs = true
-  one.paired = []
-  await s.rt.save()
-  gm(s, 'uNew', '介绍一下你')
-  await waitFor(() => (one.paired ?? []).some(p => p.id === 'uNew'), { label: 'the group member was auto-paired' })
-  assert.equal(one.paired.find(p => p.id === 'uNew').id, 'uNew')
-  assert.equal((one.requests ?? []).some(r => r.id === 'uNew'), false, 'no pairing request was parked')
-})
-
-test('with autoApprovePairs off an unpaired user still goes through the requested flow', async t => {
+test('an unpaired user goes through the requested flow', async t => {
   const s = await start()
   t.after(s.stop)
   const conn = await add(s)
@@ -12733,4 +12700,68 @@ test('R35: 2-hop proactive fan-out batches stay untainted when triggerKind match
   )
   s.rt.coordDb.settleWork({ workId: wC.workId, outcome: 'done', force: true, summary: 'done', notifyParents: false })
   s.rt.coordDb.settleWork({ workId: wP.workId, outcome: 'done', force: true, summary: 'done', notifyParents: false })
+})
+
+// P1-1: id-bearing actions expose (and cache) processAction's acceptance boolean.
+test('id-bearing card actions return and cache the core acceptance boolean', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const action = { id: 'evt-1', chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0', messageId: 1 }
+  assert.equal(await s.fake.handlers.onAction(action), true, 'an accepted id-bearing action resolves true')
+  assert.equal(await s.fake.handlers.onAction(action), true, 'a replay returns the cached acceptance')
+  assert.equal(s.agents.get('a')?.followed, 1, 'the replay did not answer twice')
+  const rejected = { ...action, id: 'evt-2', chat: { key: 'dm-u2', kind: 'direct', title: 'U2' }, sender: { id: 'stranger', name: 'Stranger' } }
+  assert.equal(await s.fake.handlers.onAction(rejected), false, 'a rejected id-bearing action resolves false')
+})
+
+// P1-2: platforms without the dedicated refusal hooks use the ordinary sendText
+// path; sendText is synchronous, so the refusal must not call .catch on undefined.
+test('a non-WeCom refusal notice falls back to sendText without a TypeError', async (t) => {
+  const s = await start({ adapter: fakeAdapter({ refusalHooks: false }), config: { im: { queueLimitPerChat: 1 } } })
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'User u1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'first message')
+  s.imTurn('a')
+  await assert.doesNotReject(() => dm(s, 'u1', 'second message'))
+  await waitFor(() => s.fake.sent.some(item => String(item.text ?? '').includes('still being processed')), { label: 'the busy notice went out through sendText' })
+  assert.equal(s.prompts.length, 1, 'the refused message created no turn')
+})
+
+test('a non-WeCom token-budget notice falls back to sendText without a TypeError', async (t) => {
+  const s = await start({ adapter: fakeAdapter({ refusalHooks: false }), config: { im: { userTokenBudgetPerHour: 1000 } } })
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'User u1', at: 1 })
+  await s.rt.save()
+  await assert.doesNotReject(() => dm(s, 'u1', 'hello'))
+  await waitFor(() => s.fake.sent.some(item => String(item.text ?? '').includes('Hourly token budget')), { label: 'the budget notice went out through sendText' })
+  assert.equal(s.prompts.length, 0, 'the over-budget message created no turn')
+})
+
+// P1-3: the token budget is charged synchronously at admission, before the
+// quoted/file awaits, so two concurrent messages cannot both pass the check.
+test('concurrent admissions pre-charge the token budget before any await', async (t) => {
+  const s = await start({ config: { im: { userTokenBudgetPerHour: 6000 } } })
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'User u1', at: 1 })
+  await s.rt.save()
+  const first = dm(s, 'u1', 'first message', { quote: { ids: ['quoted-x'], text: 'q' } })
+  const second = dm(s, 'u1', 'second message', { quote: { ids: ['quoted-y'], text: 'q' } })
+  await Promise.all([first, second])
+  await s.flush()
+  assert.equal(s.prompts.length, 1, 'only one concurrent message fits the budget')
+  assert.equal(s.fake.tokenRefusals.length, 1, 'the second concurrent message is refused')
 })
