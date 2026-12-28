@@ -14,6 +14,8 @@ import {
   rosterView,
   virtualizeRoster,
   RemoteIdentityError,
+  tokenDigest,
+  tokenMatches,
 } from '../src/host/remote-bridge.js'
 
 // Mirrors store.js: bots carry no `main` flag — main-bot membership lives in
@@ -392,7 +394,7 @@ test('follow same-revision conflict marks the team stale and blocks resolve/unch
   // Same live epoch but different content (or no ordering info) is a conflict.
   assert.throws(
     () => identity.follow('38', { revision: 7, liveRevision: 100, fingerprint: 'fp-x', bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }),
-    isCode('BAD_ROSTER'),
+    isCode('STALE', /forget\("38"\).*re-discover/),
   )
   assert.throws(() => identity.resolveBot('38', 'dev'), isCode('STALE', /forget\("38"\)/))
   assert.throws(() => identity.resolveRoom('38', 'r1'), isCode('STALE'))
@@ -412,7 +414,7 @@ test('follow same-revision conflict marks the team stale and blocks resolve/unch
   // higher persisted revision recovers it.
   const legacy = createTeamIdentity()
   legacy.follow('38', { revision: 8, fingerprint: 'a', bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [] })
-  assert.throws(() => legacy.follow('38', { revision: 8, fingerprint: 'b', bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }), isCode('BAD_ROSTER'))
+  assert.throws(() => legacy.follow('38', { revision: 8, fingerprint: 'b', bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }), isCode('STALE', /forget\("38"\).*re-discover/))
   assert.throws(() => legacy.resolveBot('38', 'dev'), isCode('STALE'))
   legacy.follow('38', { revision: 9, fingerprint: 'c', bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] })
   assert.equal(legacy.resolveBot('38', 'dev').sessionId, 'p2')
@@ -587,7 +589,20 @@ test('malformed Authorization schemes also count toward the failure limit (400, 
   assert.equal((await call({ headers: AUTH_HEADERS })).status, 200)
 })
 
-test('Bearer comparison hashes fixed-width digests and rejects different-length wrong tokens', async () => {
+test('Bearer comparison hashes fixed-width SHA-256 digests before the constant-time compare', async () => {
+  // Direct guard on the comparison primitive: every length hashes to a 32-byte digest,
+  // so timingSafeEqual never sees the raw token length, and only an exact match passes.
+  for (const value of ['', 'x', 'bridge-secret', 'x'.repeat(200)]) {
+    const digest = tokenDigest(value)
+    assert.ok(Buffer.isBuffer(digest))
+    assert.equal(digest.length, 32, `digest width for ${value.length} chars`)
+  }
+  assert.equal(tokenMatches('bridge-secret', 'bridge-secret'), true)
+  assert.equal(tokenMatches('bridge-secret', 'bridge-secre'), false)
+  assert.equal(tokenMatches('x', 'x'.repeat(200)), false)
+  assert.equal(tokenMatches('', ''), false)
+  assert.equal(tokenMatches('a', ''), false)
+
   const { rt } = fakeRt(SAMPLE_STATE())
   const call = makeCaller(rt)
   for (const wrong of ['x', 'bridge-secre', 'x'.repeat(200)]) {
@@ -595,6 +610,18 @@ test('Bearer comparison hashes fixed-width digests and rejects different-length 
     assert.equal(res.status, 401, wrong)
   }
   assert.equal((await call({ headers: AUTH_HEADERS })).status, 200)
+})
+
+test('the handler authenticates through the injected token comparator', async () => {
+  const { rt } = fakeRt(SAMPLE_STATE())
+  const calls = []
+  const call = makeCaller(rt, {
+    compareTokens: (presented, expected) => { calls.push([presented, expected]); return presented === expected },
+  })
+  assert.equal((await call({ headers: AUTH_HEADERS })).status, 200)
+  assert.deepEqual(calls, [['bridge-secret', 'bridge-secret']])
+  assert.equal((await call({ headers: { authorization: 'Bearer wrong' } })).status, 401)
+  assert.deepEqual(calls.at(-1), ['wrong', 'bridge-secret'])
 })
 
 test('malformed request URLs answer 400, including URL-parse failures and backslash-smuggled hosts', async () => {

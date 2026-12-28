@@ -508,7 +508,9 @@ export function createTeamIdentity() {
           // Equal live epoch with different content, or no ordering info at all: a
           // conflict. Mark for resync so resolve* cannot keep returning the old part.
           markStale(team, `same-revision snapshot conflict at revision ${roster.revision}`)
-          throw new RemoteIdentityError('BAD_ROSTER', `roster revision ${roster.revision} conflicts with the followed snapshot; re-follow a newer snapshot or call forget(${JSON.stringify(serverId)}) then re-discover`)
+          // A content conflict is an ordering/resync condition, same as a rewind:
+          // report STALE so callers handle both with one recovery path.
+          throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
         }
         // roster.revision > team.revision: a newer persisted snapshot — accept (and clear
         // any stale marker from a previous conflict/rewind).
@@ -575,13 +577,14 @@ function writeJson(res, status, body, extraHeaders = {}) {
 // Constant-time comparison over fixed-width SHA-256 digests: hashing both sides first
 // hides the raw token length from the comparison (no length side channel), then
 // timingSafeEqual compares equal-length 32-byte buffers. Presented must be non-empty.
-function tokenMatches(presented, expected) {
+export function tokenDigest(value) {
+  return createHash('sha256').update(Buffer.from(String(value ?? ''), 'utf8')).digest()
+}
+export function tokenMatches(presented, expected) {
   const presentedBytes = Buffer.from(String(presented ?? ''), 'utf8')
   const expectedBytes = Buffer.from(String(expected ?? ''), 'utf8')
   if (presentedBytes.length === 0 || expectedBytes.length === 0) return false
-  const a = createHash('sha256').update(presentedBytes).digest()
-  const b = createHash('sha256').update(expectedBytes).digest()
-  return timingSafeEqual(a, b)
+  return timingSafeEqual(tokenDigest(presented), tokenDigest(expected))
 }
 
 const loopbackHostHeader = (host) => typeof host === 'string' && isLoopbackHost(host)
@@ -598,6 +601,7 @@ function isLoopbackPeer(address) {
 
 export function createBridgeHandler(rt, options = {}) {
   const clock = typeof options.now === 'function' ? options.now : Date.now
+  const compareTokens = typeof options.compareTokens === 'function' ? options.compareTokens : tokenMatches
   // Per-source-address sliding-window failure tracker (mirrors api/auth.js
   // AUTH_WINDOW_MS/AUTH_FAILURE_LIMIT). Kept per handler (the handler is mounted once).
   const authAttempts = new Map()
@@ -677,7 +681,7 @@ export function createBridgeHandler(rt, options = {}) {
       return { status: 400, body: { error: 'bad-authorization', message: 'Use `Authorization: Bearer <token>`.' } }
     }
     const presented = authorization.replace(/^Bearer\s+/i, '').trim()
-    if (presented === '' || !tokenMatches(presented, token)) {
+    if (presented === '' || !compareTokens(presented, token)) {
       recordAuthFailure(remoteAddress, now)
       return { status: 401, body: { error: 'unauthorized', message: 'Missing or wrong Bearer token.' } }
     }
