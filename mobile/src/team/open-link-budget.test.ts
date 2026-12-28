@@ -17,6 +17,9 @@ class SilentRelay {
   readyState = 0
   readonly sent: string[] = []
   readonly url: string
+  // A real relay socket holds a native network handle while it is open. The mock needs the
+  // same event-loop reference because RelayTransport deliberately unrefs its watchdog timers.
+  private readonly keepAlive = setInterval(() => {}, 60_000)
   private readonly answers: (frame: { type: string }, relay: SilentRelay) => void
 
   constructor(url: string, answers: (frame: { type: string }, relay: SilentRelay) => void = () => {}) {
@@ -39,6 +42,7 @@ class SilentRelay {
   }
 
   close(): void {
+    clearInterval(this.keepAlive)
     if (this.readyState === 3) return
     this.readyState = 3
     this.onclose?.()
@@ -83,6 +87,7 @@ before(async () => {
 })
 
 after(() => {
+  for (const relay of relays) relay.close()
   hooks?.deregister()
   globalThis.WebSocket = realWebSocket
   relays.length = 0

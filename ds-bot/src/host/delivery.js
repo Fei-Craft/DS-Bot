@@ -446,6 +446,9 @@ export function install(rt) {
     askWork,
     taskId,
     imOrigin,
+    via,
+    trust,
+    schedule = false,
     failureRequestId,
     coordWorkId,
     coordThroughSeq,
@@ -534,6 +537,9 @@ export function install(rt) {
       ...(askWork ? { askWork } : {}),
       ...(taskId ? { taskId } : {}),
       ...(imOrigin ? { imOrigin } : {}),
+      ...(via !== undefined ? { via } : {}),
+      ...(trust ? { trust } : {}),
+      ...(schedule === true ? { schedule: true } : {}),
       ...(fromId ? { senderSessionId: fromId } : {}),
       ...(fromPart ? { senderPart: fromPart } : {}),
       ...(replyTo ? { replyTo } : {}),
@@ -821,7 +827,7 @@ export function install(rt) {
             timings.injectMs = elapsedSince(injectStartedAt)
 
             if (enqueued && typeof ctx.sessions?.flush === 'function') {
-              await boundedDispatchStage(
+              const flushed = await boundedDispatchStage(
                 () => ctx.sessions.flush(agent.session),
                 'session flush',
                 targetSessionId,
@@ -867,6 +873,12 @@ export function install(rt) {
                   },
                 },
               )
+              if (flushed === false) {
+                throw Object.assign(
+                  new Error(`Session flush for ${targetSessionId} returned false`),
+                  { code: 'session/flush-failed', delivered: true, sessionId: targetSessionId },
+                )
+              }
             } else {
               timings.flushMs = 0
             }
