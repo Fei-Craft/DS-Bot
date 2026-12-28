@@ -462,6 +462,8 @@ export function install(rt) {
     byUser,
     onFlushSettled,
   }) {
+    const transition = rt.workModeTransition?.(toId)
+    if (transition) await transition
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })

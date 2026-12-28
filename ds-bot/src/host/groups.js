@@ -58,7 +58,7 @@ import {
 import { createRoomReports } from './room-reports.js'
 import { isScheduleChangeNotice } from './schedules.js'
 import { redactDeep } from './secrets.js'
-import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf } from './services.js'
+import { ensureSessionInboxFlushed, hasSessionEventsReader, markSessionInboxDirty, readSessionEventsPage, serviceOf } from './services.js'
 import { escapeRegExp, excerpt, headOf, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { foregroundAddress, roomMemberAddress } from './threads.js'
 import { GROUP_REF, output } from './tools.js'
@@ -765,7 +765,7 @@ export function install(rt) {
     const pages = []
     let beforeSeq
     for (;;) {
-      const page = await ctx.sessionController.page({
+      const page = await readSessionEventsPage(ctx.sessionController, {
         address: { kind: 'session', sessionId },
         ...(throughSeq === undefined ? {} : { throughSeq }),
         ...(beforeSeq === undefined ? {} : { beforeSeq }),
@@ -795,7 +795,7 @@ export function install(rt) {
       }
       if (oldestSeq !== undefined && oldestSeq <= since + 1) return
       if (oldestSeq === undefined && room.seq <= since) return
-      if (typeof ctx.sessionController?.page !== 'function') return
+      if (!hasSessionEventsReader(ctx.sessionController)) return
       const partIds = [...(room.parts ?? []).map(segment => segment.sessionId), rt.sessionOfRoom(room)].filter(Boolean)
       const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
       const botNameOf = botId => rt.botOf(botId)?.name
@@ -4897,6 +4897,31 @@ export function install(rt) {
       return isRoomIdentityCancelled(resolvedId, identity)
     },
     logRoom: (room, line) => say(room, line),
+    async postWorkerReceipt(room, bot, runId, text) {
+      const book = bookOf(room.id)
+      const cached = rt.ledger.records(book).find(line => line.workerRun === runId)
+      const record = cached ?? appendLine(room, {
+        who: bot.name, botId: bot.id, workerRun: runId, route: roomVisible(),
+        text: rt.redactGroupVault?.(rt.sessionOfRoom(room), text, { storage: true }) ?? text,
+      })
+      // A cached row can still owe an fsync. Confirm its exact write before
+      // drawing, or acknowledging the outbox, even on a delivery retry.
+      const writing = lineWrites.get(lineWriteKey(room, record.seq))
+      if (cached && !writing && !rt.ledger.isPersisted(book, cached)) {
+        // Reusing the exact object makes ledger.append repay its pending
+        // file/directory sync without appending another line.
+        rt.ledger.append(book, cached)
+      }
+      await (writing ?? rt.ledger.written(book))
+      if (!rt.ledger.isPersisted(book, record)) throw new Error('Worker receipt is not durable')
+      if (rt.roomOf(room.id) !== room || !room.members.includes(bot.id)) return
+      ensureRoomLog(room)
+      const inLog = room.log.some(line => line.workerRun === runId || line.seq === record.seq)
+      const evicted = room.log.length >= ROOM_LOG_MAX && room.log[0].seq > record.seq
+      if (!inLog && !evicted) drawLine(room, record)
+      // Recovered and evicted rows still have an independent IM destination.
+      return `**${record.who}**: ${record.text}`
+    },
     roomsMatchingVault: mask => Object.values(rt.state.rooms).filter(room => {
       // The matches may occur only past the preview, in immutable attachment bytes.
       const matches = line => lineOverflow(line) !== undefined || maskRoomLine(line, value => redactDeep(value, mask)) !== line
@@ -5061,6 +5086,8 @@ export function install(rt) {
   const creatingGroupSessions = new Map()
 
   async function groupSessionFor(room, member) {
+    const transition = rt.workModeTransition?.(member.id)
+    if (transition) await transition
     const isGone = () => disposed
       || rt.roomOf(room.id) !== room
       || rt.deletingRooms?.has(room.id)
@@ -12936,6 +12963,7 @@ export function install(rt) {
         ? isRoomLedgerSeqCancelPersisted(room, entry.seq)
         : isRoomIdentityCancelPersisted(room, { inboxId: entry.inboxId, rpcId: entry.rpcId })
     )
+    const workerStop = attempt(() => rt.stopRoomWorkers?.(room.id))
     const settleCancelWrites = async (entries) => {
       if (entries.length === 0) return []
       const settled = await Promise.allSettled(entries.map(entry => entry.write))
@@ -13150,7 +13178,7 @@ export function install(rt) {
     const memberResults = await Promise.allSettled(
       entryMemberTargets.map(({ botId, scope }) => stopMemberWork(room.id, botId, { wake: false, scope })),
     )
-    let stopped = false
+    let stopped = (await workerStop) === true
     const failedMemberIds = new Set()
     for (let i = 0; i < memberResults.length; i += 1) {
       const result = memberResults[i]

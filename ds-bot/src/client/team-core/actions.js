@@ -9,7 +9,7 @@ import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
 import { DELIVERY_PHASE, deliveryPhaseOf } from '../rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../send-request.js'
-import { FILE_TABS_MAX, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps.js'
+import { FILE_TABS_MAX, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps-core.js'
 import { dropSession } from '../side-file-registry.js'
 import { countCards, createSource, heldCardKey } from '../sources.js'
 import { currentPart } from '../text.js'
@@ -381,6 +381,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     deleteAvatar: id => call('avatar-delete', { id }),
     createRoom: (members, options = {}) => after(call('create-room', { members, ...options })),
     updateBot: (id, patch) => after(call('update-bot', { id, ...patch })),
+    sendWorker: (botId, workerId, message, revision, roomId) => after(call('worker-send', { botId, workerId, roomId, message, revision, requestId: newSendRequestId() })),
+    stopWorker: (botId, workerId, revision, roomId) => after(call('worker-stop', { botId, workerId, revision, roomId })),
+    inspectWorker: (botId, workerId, roomId) => call('worker-inspect', { botId, workerId, roomId }),
+    workerPage: (botId, roomId, before) => call('worker-page', { botId, roomId, before }),
     // Give up one wait the Bot has on a hand-off that will not come back.
     abandonWork: id => after(call('abandon-work', { id })),
     resumeWork: id => after(call('resume-work', { id })),
@@ -537,7 +541,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     computerHandback: botId => after(call('computer-handback', { botId })),
     computerAllowForeground: botId => call('computer-allow-foreground', { botId }),
     computerAppAnswer: (id, answer) => after(call('computer-app-answer', { id, answer })),
-    computerHoldAnswer: (botId, { callId, outcome } = {}) => after(call('computer-hold-answer', { botId, ...(callId !== undefined ? { callId } : {}), outcome })),
+    computerHoldAnswer: (botId, { callId, holdId, outcome } = {}) => after(call('computer-hold-answer', { botId, ...(callId !== undefined ? { callId } : {}), ...(holdId !== undefined ? { holdId } : {}), outcome })),
     computerShot: attachmentId => call('computer-shot', { attachmentId }),
     computerTargetIcon: (kind, target) => call('computer-target-icon', { kind, target }),
     computerUserActive: idleSeconds => call('computer-user-active', { idleSeconds }),
@@ -1261,7 +1265,7 @@ export function createBrowserController({
         await bridge.views.hold(botId, true)
         return result
       } : undefined,
-      // `answer` is a handoff card's { callId, outcome }; the panel's Give back sends none.
+      // `answer` is a handoff card's { callId, holdId, outcome }; the panel's Give back sends none.
       browserGiveBack: bridge.views ? async (botId, answer = {}) => {
         const result = await call('browser-give-back', { botId, ...answer })
         await bridge.views.hold(botId, false)

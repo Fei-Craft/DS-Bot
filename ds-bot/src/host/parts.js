@@ -49,7 +49,7 @@ import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, linesFor, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { isRelayToolCall } from './room-message.js'
-import { onAgentRequestFailure, serviceOf } from './services.js'
+import { onAgentRequestFailure, readSessionEventsPage, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { isRefusedViewResult, savedView } from '../shared/view-in-place.js'
@@ -1063,6 +1063,23 @@ export function install(rt) {
         return original.summarize.call(this, input, agent, signal)
       }
     }
+    // DSH 0.4.0's BasicCompactionEngine appends up to 32k tokens of `<recent-messages>`
+    // after `</compacted-summary>` whenever `options.quoteTokens > 0`. Bot checkpoints
+    // already embed DS Bot's own recent exchanges & tool activity (idle compaction) or
+    // preserve a real verbatim tail past `range.end` (in-turn compaction), so suppress
+    // the duplicate DSH quote for Bot sessions while leaving Classic sessions untouched.
+    if (typeof engine.compactRange === 'function') {
+      original.compactRange = engine.compactRange
+      engine.compactRange = function compactRangeForBots(start, end, target, options, signal) {
+        if (isBotTarget(target)) {
+          const merged = options !== null && typeof options === 'object'
+            ? { ...options, quoteTokens: 0 }
+            : { quoteTokens: 0 }
+          return original.compactRange.call(this, start, end, target, merged, signal)
+        }
+        return original.compactRange.call(this, start, end, target, options, signal)
+      }
+    }
     adoptedEngines.add(engine)
   }
   // Cards that were closed, or already waited, before their time was saved get it from the log
@@ -1070,8 +1087,15 @@ export function install(rt) {
   const timedSessions = new Set()
   async function timeCards(sessionId) {
     if (timedSessions.has(sessionId) || rt.readOnly?.() !== undefined) return
-    const waiting = () => [['ask_user', rt.own(state.questions, sessionId)], ['show_view', rt.own(state.views, sessionId)]]
-      .filter(([, card]) => typeof card?.callId === 'string' && card.callTime === undefined && (card.callSessionId ?? sessionId) === sessionId)
+    // Forms are kept after their answer too, and stay at their call then.
+    const forms = (tool, byBot) => Object.values(byBot ?? {}).flat().filter(form => form.sessionId === sessionId).map(form => [tool, form])
+    const waiting = () => [
+      ['ask_user', rt.own(state.questions, sessionId)],
+      ['show_view', rt.own(state.views, sessionId)],
+      ...forms('request_secret', state.secretRequests),
+      ...forms('request_connector', state.connectorRequests),
+      ...forms('mail_send', state.mailRequests),
+    ].filter(([, card]) => typeof card?.callId === 'string' && card.callTime === undefined && (card.callSessionId ?? sessionId) === sessionId)
     const untimed = untimedCards(rt.own(state.closedCardSeqs, sessionId))
     if (untimed.length === 0 && waiting().length === 0) return
     const found = await rt.observeSession?.(sessionId, ({ events }) => {
@@ -2253,7 +2277,7 @@ export function install(rt) {
     return {
       summary: [{ type: 'text', text: redact(text) }],
       rawOutput: rt.redactGroupVault?.(agent.id, written?.rawOutput) ?? written?.rawOutput ?? [{ type: 'text', text: NO_SUMMARY }],
-      llmStreamCall: written !== undefined,
+      ...(written !== undefined ? { llmStreamCall: true } : {}),
       provider: written?.provider ?? route.provider,
       model: written?.model ?? route.model,
       ...(maxTokens !== undefined ? { maxTokens } : {}),
@@ -3044,7 +3068,45 @@ export function install(rt) {
         }
       } else {
         const idleSignal = AbortSignal.any([idleAbort.signal, AbortSignal.timeout(NOTE_TIMEOUT_MS)])
-        result = await engine.compactNow(agent, idleSignal)
+        // DSH 0.4.0's BasicCompactionEngine.compactNow() hardcodes retainTokens=0, compacting
+        // even the latest Bot reply off the live surface. When a substantive prefix exists
+        // before the final reply, compact that prefix inside agent.runMaintenance so the
+        // latest reply stays verbatim on surface (preserving DS Bot's checkpoint tail semantics).
+        const idleRange = typeof engine.compactRange === 'function' && typeof agent.runMaintenance === 'function'
+          ? selectRetainedRange(agent.session, measureOf(agent.session), 1)
+          : null
+        if (idleRange !== null) {
+          try {
+            result = await agent.runMaintenance(async (agentSignal) => {
+              const opSignal = AbortSignal.any([agentSignal, idleSignal])
+              opSignal.throwIfAborted()
+              compactingRanges.set(sessionId, idleRange)
+              try {
+                const budgets = typeof engine.routedBudgets === 'function' ? engine.routedBudgets(agent.session) : {}
+                return await engine.compactRange(idleRange.start, idleRange.end, agent, {
+                  owner: null,
+                  stability: 'selected-span',
+                  ...budgets,
+                  quoteTokens: 0,
+                  flush: async () => {
+                    await ctx.get?.('sessions')?.flush?.(agent.session)
+                  },
+                }, opSignal)
+              } finally {
+                compactingRanges.delete(sessionId)
+              }
+            })
+          } catch (idleErr) {
+            if (idleAbort?.signal.aborted || idleErr?.code === 'busy' || idleErr?.code === 'cancelled'
+              || idleErr?.name === 'AbortError'
+              || /already has active work/i.test(String(idleErr?.message ?? ''))) {
+              return undefined
+            }
+            throw idleErr
+          }
+        } else {
+          result = await engine.compactNow(agent, idleSignal)
+        }
       }
       if (result === null) return false
     } catch (error) {
@@ -3710,11 +3772,14 @@ export function install(rt) {
     for (const message of [...messages].reverse()) {
       const key = transferKeyOf(message)
       const exchangeId = message.source?.exchangeId
-      const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+      const pending = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
       if (pending.some(queued => (key !== undefined && transferKeyOf(queued) === key)
         || (message.source?.transferId === undefined && queued.source?.transferId === undefined
           && exchangeId !== undefined && queued.source?.exchangeId === exchangeId))) continue
-      agent.inbox.prepend(inboxTargetOf(message), message)
+      const target = inboxTargetOf(message)
+      if (typeof agent.inbox?.prepend === 'function') agent.inbox.prepend(target, message)
+      else if (typeof agent.inbox?.splice === 'function') agent.inbox.splice(target, 0, 0, [message])
+      else if (typeof agent.send === 'function') agent.send(message, target, false)
     }
   }
 
@@ -6739,6 +6804,8 @@ export function install(rt) {
   // place or moving on to a fresh part), and the backend's own pre-step listener sees
   // the wrapper.
   ctx.on('agent/pre-step', async (payload, next) => {
+    // A Worker owns a separate model and folder. It cannot rotate the Bot's DM.
+    if (rt.workerOwners?.has(payload.agent?.id)) return next()
     await rt.load()
     const { agent } = payload
     // A raw user-authored prompt must never be consumed by a background task: the
@@ -7682,7 +7749,9 @@ export function install(rt) {
         if (!isAgentIdle(agent) || (agent.inbox?.nextTurn?.length ?? 0) > 0) return
         const condensed = await condense(agent, lines, { inTurn: false, outcome })
         if (condensed === undefined) return
-        if (condensed !== false) {
+        const remaining = tokensOf(agent.session)
+        const madeRoom = remaining !== undefined && remaining < tokens && remaining < lines.hard
+        if (condensed !== false || (!outcome.overflow && madeRoom && !activeWorkSignals(agent).hasLiveActivity)) {
           roomRetry.delete(agent.id)
           autoSwitchChains.delete(agent.id)
           return
@@ -7824,12 +7893,28 @@ export function install(rt) {
   // Session's activity (plain archive) or stops it (stopActivity) inside the archive,
   // so an unarchive started here queues behind that archive and undoes it. The team's
   // own archives drop the Session from its owner first.
-  const keepCurrent = ({ sessionId }) => {
-    if (readOnly() || !(rt.isBotSession(sessionId) || rt.roomOwners.has(sessionId))) return
-    void ctx.workspaceRegistry.unarchiveSession(sessionId)
-      .catch(error => rt.warn('ds-bot: current Session %s is archived in DSH and could not be taken out: %s', sessionId, error))
+  // DSH 0.4.0 changed `workspace/session-stop` from `{ sessionId }` to `{ sessionIds }`
+  // and also dispatches it before permanent `deleteSession()` (without archiving).
+  // Only unarchive Sessions that are actually archived (or being archived via activity).
+  const isArchivedInRegistry = (id) => {
+    const archived = ctx.workspaceRegistry?.archivedSessionIds
+    if (typeof archived?.has === 'function') return archived.has(id)
+    if (Array.isArray(archived)) return archived.includes(id)
+    return false
   }
-  ctx.on('workspace/session-stop', keepCurrent)
+  const keepCurrent = (request = {}, { requireArchived = false } = {}) => {
+    if (readOnly()) return
+    const ids = Array.isArray(request?.sessionIds)
+      ? request.sessionIds
+      : (typeof request?.sessionId === 'string' && request.sessionId !== '' ? [request.sessionId] : [])
+    for (const sessionId of ids) {
+      if (!(rt.isBotSession(sessionId) || rt.roomOwners.has(sessionId))) continue
+      if (requireArchived && !isArchivedInRegistry(sessionId)) continue
+      void ctx.workspaceRegistry.unarchiveSession(sessionId)
+        .catch(error => rt.warn('ds-bot: current Session %s is archived in DSH and could not be taken out: %s', sessionId, error))
+    }
+  }
+  ctx.on('workspace/session-stop', request => keepCurrent(request, { requireArchived: true }))
   ctx.on('workspace/session-activity', (request, next) => {
     if (rt.isCheckingIdleActivity?.(request?.sessionId) !== true) keepCurrent(request)
     return next()
@@ -8366,7 +8451,7 @@ export function install(rt) {
 
   async function turnBefore(sessionId, beforeSeq, signal) {
     while (Number.isInteger(beforeSeq)) {
-      const page = await ctx.sessionController.page({
+      const page = await readSessionEventsPage(ctx.sessionController, {
         address: { kind: 'session', sessionId },
         beforeSeq,
         maxMessages: EARLIER_PAGE,
@@ -8397,7 +8482,7 @@ export function install(rt) {
     if (boundThroughSeq !== undefined && boundThroughSeq < 0) {
       return { items: [], cursor: index > 0 ? { part: index - 1 } : null }
     }
-    const page = await ctx.sessionController.page({
+    const page = await readSessionEventsPage(ctx.sessionController, {
       address: { kind: 'session', sessionId: part.sessionId },
       ...(throughSeq !== undefined ? { throughSeq } : {}),
       ...(Number.isInteger(cursor?.beforeSeq) ? { beforeSeq: cursor.beforeSeq } : {}),
@@ -9441,7 +9526,7 @@ export function install(rt) {
         hasMoreRemaining = false
         latestTurn = await projectionLatestTurn(sessionId)
         for (let pages = 0; pages < 10; pages += 1) {
-          const page = await ctx.sessionController.page({
+          const page = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId },
             ...(beforeSeq !== undefined ? { beforeSeq } : {}),
             maxMessages: EARLIER_PAGE,
@@ -10150,6 +10235,41 @@ export function install(rt) {
         keepLocalAgentBinding: !PERMANENT_RETIRE_REASONS.has(reason),
       })))
 
+  // Resolve every target before switching any of them. Re-check the whole set
+  // synchronously after the last cold activation, not just the last session.
+  rt.switchWorkModeParts = async bot => {
+    const targets = [rt.chatOf(bot.id), ...rt.groupSessionsOf(bot.id)]
+    const checkWorkers = () => {
+      if (rt.existingCoordDb?.()?.workers?.hasPending(bot.id)) throw new Error('Finish or stop active Workers before changing work mode')
+    }
+    checkWorkers()
+    const agents = await Promise.all(targets.map(id => rt.resolveAgent(id)))
+    if (readOnly() || rt.botOf(bot.id) !== bot) throw new Error('Bot changed during work mode switch')
+    checkWorkers()
+    const current = new Set([rt.chatOf(bot.id), ...rt.groupSessionsOf(bot.id)])
+    if (current.size !== targets.length || targets.some(id => !current.has(id))) {
+      throw new Error('Conversations changed during work mode switch')
+    }
+    for (const [index, agent] of agents.entries()) {
+      const id = targets[index]
+      const place = placeOf(id)
+      const signals = activeWorkSignals(agent)
+      if (agent.id !== id || place?.botId !== bot.id || threadTargetOf(id, place) !== id || switches.has(id) || !isAgentIdle(agent)
+        || signals.hasLiveActivity || agent.inbox?.nextStep?.length || agent.inbox?.nextTurn?.length
+        || (place.roomId && rt.isRoomMemberActive?.(place.roomId, bot.id))) {
+        throw new Error('Wait for the current turn to finish before starting a new part')
+      }
+      if (signals.hasDelegatedWorkWait) {
+        throw new Error('Wait for the delegated work to finish before starting a new part')
+      }
+    }
+    // Enter every startSwitch before yielding. Re-resolving agents between
+    // checks would let a new turn start in one part while another is moving.
+    const moves = await Promise.allSettled(agents.map(agent => switchNewPart(bot, agent, { manual: true, clean: true })))
+    const failed = moves.find(move => move.status === 'rejected')
+    if (failed) throw failed.reason
+  }
+
   async function recoverNewPart(botId, sessionId, { manual = false, clean = false } = {}) {
     await rt.load()
     if (readOnly()) throw new Error('DS Bot is read-only in this window')
@@ -10167,6 +10287,13 @@ export function install(rt) {
       : undefined
     const blockedRoomSeq = blockedRoomCursor?.watermark ?? initialRoom?.seq
     const agent = await rt.resolveAgent(targetId)
+    if (!isCurrent()) throw new Error('Unknown conversation part')
+    return switchNewPart(bot, agent, { manual, clean, blockedRoomSeq, blockedRoomCursor, targetId })
+  }
+
+  async function switchNewPart(bot, agent, { manual, clean, blockedRoomSeq, blockedRoomCursor, targetId = agent.id }) {
+    const place = placeOf(targetId)
+    const isCurrent = () => place?.botId === bot.id && threadTargetOf(targetId, place) === targetId
     if (!isAgentIdle(agent)) throw new Error('Wait for the current turn to finish before starting a new part')
     const end = lastTurnEnd(agent)
     const reason = end?.data?.reason
