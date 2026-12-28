@@ -387,6 +387,7 @@ export function install(rt) {
   const isOwnedSession = sessionId => isOwnedClassic(sessionId)
     || rt.selfOf?.(sessionId) !== undefined
     || rt.chatOwners?.has?.(sessionId) === true
+    || rt.roomOwners?.has?.(sessionId) === true
     || rt.roomOf?.(sessionId) !== undefined
     || rt.botOf?.(sessionId) !== undefined
 
@@ -708,17 +709,26 @@ export function install(rt) {
     return list
   }
 
+  const roomIdOf = id => rt.roomOwners?.get?.(id) ?? rt.pastOwners?.get?.(id)?.roomId ?? rt.roomOf?.(id)?.id
+
+  const isRoomCancelledRow = (roomId, row) => {
+    if (roomId === undefined || !row || typeof row !== 'object') return false
+    const inboxId = typeof row.id === 'string' && row.id !== '' ? row.id : undefined
+    const rpcId = typeof row.source?.rpcId === 'string' && row.source.rpcId.trim() !== '' ? row.source.rpcId.trim() : undefined
+    return rt.isRoomIdentityCancelled?.(roomId, { inboxId, rpcId }) === true
+  }
+
   const filterRoomCancelledRows = (id, rows) => {
     if (!Array.isArray(rows) || rows.length === 0) return rows
-    const roomId = rt.roomOwners?.get?.(id) ?? rt.pastOwners?.get?.(id)?.roomId ?? rt.roomOf?.(id)?.id
+    const roomId = roomIdOf(id)
     if (roomId === undefined) return rows
     const out = []
     const seenRpcIds = new Set()
     for (const row of rows) {
       if (!row || typeof row !== 'object') continue
-      const inboxId = typeof row.id === 'string' && row.id !== '' ? row.id : undefined
+      if (!OWN_QUEUE_KINDS.has(row.source?.kind)) continue
+      if (isRoomCancelledRow(roomId, row)) continue
       const rpcId = typeof row.source?.rpcId === 'string' && row.source.rpcId.trim() !== '' ? row.source.rpcId.trim() : undefined
-      if (rt.isRoomIdentityCancelled?.(roomId, { inboxId, rpcId }) === true) continue
       if (rpcId !== undefined) {
         if (seenRpcIds.has(rpcId)) continue
         seenRpcIds.add(rpcId)
@@ -1313,7 +1323,7 @@ export function install(rt) {
         }
       }
       const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
-      const userRows = serializeQueueRows(liveAgent?.inbox?.nextTurn).filter(row => row.source?.kind === 'user')
+      const userRows = serializeQueueRows(filterRoomCancelledRows(sessionId, liveAgent?.inbox?.nextTurn)).filter(row => row.source?.kind === 'user')
       const wanted = ids ? userRows.filter(row => ids.includes(row.id)) : userRows
       let steered = 0
       for (const row of wanted) {
@@ -1356,7 +1366,9 @@ export function install(rt) {
       if (lookup.state === 'unreadable') {
         throw windowError(lookup.error ?? new Error('Could not read the queued message list'))
       }
-      if (lookup.state !== 'found' || !OWN_QUEUE_KINDS.has(lookup.row?.source?.kind)) {
+      if (lookup.state !== 'found'
+        || !OWN_QUEUE_KINDS.has(lookup.row?.source?.kind)
+        || isRoomCancelledRow(roomIdOf(sessionId), lookup.row)) {
         notify()
         return null
       }

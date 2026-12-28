@@ -1706,6 +1706,7 @@ test('sessionQueuesView filters cancelled room inbox rows and dedupes by rpcId',
     session: { id: 'r1' },
     inbox: {
       nextTurn: [
+        { id: 'rq-bot-same-rpc', content: [{ type: 'text', text: 'bot relay' }], source: { kind: 'bot', rpcId: 'rpc-k' } },
         { id: 'rq-cancelled', content: [{ type: 'text', text: 'cancelled' }], source: { kind: 'user', rpcId: 'rpc-c' } },
         { id: 'rq-keep-1', content: [{ type: 'text', text: 'keep' }], source: { kind: 'user', rpcId: 'rpc-k' } },
         { id: 'rq-keep-dup', content: [{ type: 'text', text: 'keep dup' }], source: { kind: 'user', rpcId: 'rpc-k' } },
@@ -1717,8 +1718,51 @@ test('sessionQueuesView filters cancelled room inbox rows and dedupes by rpcId',
   h.rt.roomOf = id => (id === 'r1' ? h.rt.state.rooms.r1 : undefined)
   h.rt.isRoomIdentityCancelled = (roomId, { inboxId, rpcId }) => roomId === 'r1' && (inboxId === 'rq-cancelled' || rpcId === 'rpc-c')
 
+  // Non-OWN_QUEUE_KINDS (`kind: 'bot'`) rows sharing rpcId must not shadow the user row.
   const queues = h.rt.sessionQueuesView()
   assert.deepEqual((queues.r1 ?? []).map(row => row.id), ['rq-keep-1'])
+
+  // Racing edit/remove/steer against a cancelled room inbox row must be rejected with queue-item-not-found.
+  const beforeCalls = h.updateQueueCalls.length
+  for (const action of [{ kind: 'remove' }, { kind: 'edit', text: 'edited' }, { kind: 'steer' }]) {
+    const res = await h.call('bot-queue-update', {
+      sessionId: 'r1',
+      itemId: 'rq-cancelled',
+      action,
+    })
+    assert.equal(res.body.ok, true)
+    assert.deepEqual(res.body.value, { accepted: false, code: 'session/queue-item-not-found' })
+  }
+  assert.equal(h.updateQueueCalls.length, beforeCalls, 'cancelled room inbox rows must not reach controller.updateQueue')
+})
+
+test('rolled group chat session (room.sessionId !== room.id) is owned in sessionQueuesView and bot-queue-update', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  h.liveAgents.set('r1-p2', {
+    id: 'r1-p2',
+    session: { id: 'r1-p2' },
+    inbox: {
+      nextTurn: [
+        { id: 'rq-p2', content: [{ type: 'text', text: 'rolled room queued' }], source: { kind: 'user', rpcId: 'rpc-p2' } },
+      ],
+    },
+  })
+  h.rt.state.rooms.r1 = { id: 'r1', name: 'Room', sessionId: 'r1-p2', members: ['m1'], sessions: { m1: 'r1-m1' } }
+  h.rt.roomOwners.set('r1-p2', 'r1')
+  // rt.roomOf only resolves by room.id ('r1'), not the rolled part session id ('r1-p2').
+  h.rt.roomOf = id => (id === 'r1' ? h.rt.state.rooms.r1 : undefined)
+
+  const queues = h.rt.sessionQueuesView()
+  assert.deepEqual((queues['r1-p2'] ?? []).map(row => row.id), ['rq-p2'])
+
+  const editRes = await h.call('bot-queue-update', {
+    sessionId: 'r1-p2',
+    itemId: 'rq-p2',
+    action: { kind: 'edit', text: 'updated rolled room queued' },
+  })
+  assert.equal(editRes.body.ok, true)
+  assert.equal(editRes.body.value.accepted, true)
 })
 
 test('bot-queue-update channel route restricts remote calls to single-item actions on active foreground chats', async (t) => {

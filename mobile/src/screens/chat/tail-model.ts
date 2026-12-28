@@ -46,6 +46,7 @@ export interface TailInput {
   jumpRows?: { rowKey: string; label: string; viewId: string; sessionId: string }[]
   btw?: TailBtwCard[]
   queued?: QueuedMessage[]
+  queueSessionId?: string
   sessionId: string
 }
 
@@ -100,7 +101,8 @@ export function buildTailCards(input: TailInput): TailCardSpec[] {
     cards.push({ kind: 'btw', id: `btw:${card.id}`, focusKey: `btw:${card.id}`, card, sessionId: input.sessionId })
   }
   if ((input.queued?.length ?? 0) > 0) {
-    cards.push({ kind: 'queued', id: `queued:${input.sessionId}`, focusKey: 'queued', queue: input.queued! })
+    const queueScope = input.queueSessionId !== undefined && input.queueSessionId !== '' ? input.queueSessionId : input.sessionId
+    cards.push({ kind: 'queued', id: `queued:${queueScope}`, focusKey: 'queued', queue: input.queued! })
   }
   const seen = new Set<string>()
   return cards.filter(card => {

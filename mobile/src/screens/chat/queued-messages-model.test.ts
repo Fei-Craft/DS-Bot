@@ -11,12 +11,14 @@ import {
   isQueueListVisible,
   isQueueSessionRunning,
   isSilentQueueError,
+  markObservedQueuedOutbox,
   mergeWithdrawnDraft,
   queueAttachments,
   queueRowText,
   reconcileQueuedOutbox,
   resolveQueueErrorMessage,
   resolveQueueSessionId,
+  retireDroppedQueuedOutbox,
 } from './queued-messages-model.ts'
 
 test('filterUserQueueRows keeps only OWN_QUEUE_KINDS and excludes internal bot relay rows', () => {
@@ -228,4 +230,33 @@ test('isQueueSessionRunning checks team.work.turns for the exact queueSessionId 
   assert.equal(isQueueSessionRunning('room-r1', turns), false)
   assert.equal(isQueueSessionRunning(undefined, turns), false)
   assert.equal(isQueueSessionRunning('agent-s1', undefined), false)
+})
+
+test('markObservedQueuedOutbox and retireDroppedQueuedOutbox retire cross-device deletions when idle while preserving active-turn steers', () => {
+  const pending: Outgoing[] = [
+    { item: { kind: 'user', text: 'queued-1', local: 'sending', localId: 'req-1' }, attachments: [], sessionId: 's1' },
+    { item: { kind: 'user', text: 'unobserved', local: 'sending', localId: 'req-2' }, attachments: [], sessionId: 's1' },
+  ]
+  const queueRows: QueuedMessage[] = [
+    { id: 'q1', content: [{ type: 'text', text: 'queued-1' }], source: { kind: 'user', rpcId: 'req-1' } },
+  ]
+
+  // Observing req-1 in sessionQueues marks observedInQueue: true without touching unobserved req-2.
+  const marked = markObservedQueuedOutbox(pending, queueRows)
+  assert.equal(marked[0]?.observedInQueue, true)
+  assert.equal(marked[1]?.observedInQueue, undefined)
+  // Idempotent when already marked.
+  assert.equal(markObservedQueuedOutbox(marked, queueRows), marked)
+
+  // While the session has an active turn (activeTurn = true), dropping req-1 from sessionQueues
+  // (e.g. steered into next-step) does NOT retire it so the local bubble stays visible until commit.
+  assert.equal(retireDroppedQueuedOutbox(marked, [], true), marked)
+
+  // While req-1 is still in sessionQueues, idle does NOT retire it.
+  assert.equal(retireDroppedQueuedOutbox(marked, queueRows, false), marked)
+
+  // Once idle (activeTurn = false) and req-1 is no longer in sessionQueues (e.g. deleted from desktop),
+  // req-1 is retired cleanly while never-observed req-2 remains in the outbox.
+  const retired = retireDroppedQueuedOutbox(marked, [], false)
+  assert.deepEqual(retired.map(o => o.item.localId), ['req-2'])
 })

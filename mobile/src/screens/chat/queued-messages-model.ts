@@ -192,3 +192,52 @@ export function reconcileQueuedOutbox(pending: Outgoing[], queueRows: readonly Q
   const filtered = pending.filter(entry => entry.item.localId === undefined || !queuedRpcIds.has(entry.item.localId))
   return filtered.length === pending.length ? pending : filtered
 }
+
+/**
+ * Marks outbox entries whose `localId` has been observed in `sessionQueues` so
+ * cross-device deletion or cancellation can later retire them cleanly.
+ */
+export function markObservedQueuedOutbox(pending: Outgoing[], queueRows: readonly QueuedMessage[]): Outgoing[] {
+  if (pending.length === 0 || queueRows.length === 0) return pending
+  const queuedRpcIds = new Set<string>()
+  for (const row of queueRows) {
+    const rpcId = row.source?.rpcId
+    if (typeof rpcId === 'string' && rpcId !== '') queuedRpcIds.add(rpcId)
+  }
+  if (queuedRpcIds.size === 0) return pending
+  let changed = false
+  const next = pending.map(entry => {
+    if (entry.observedInQueue === true || entry.item.localId === undefined || !queuedRpcIds.has(entry.item.localId)) {
+      return entry
+    }
+    changed = true
+    return { ...entry, observedInQueue: true }
+  })
+  return changed ? next : pending
+}
+
+/**
+ * Retires outbox entries that were previously observed in `sessionQueues` and
+ * have since disappeared from `sessionQueues` while the session is idle
+ * (`activeTurn === false`), preventing ghost local bubbles on cross-device
+ * deletion or cancellation while preserving steered `next-step` bubbles during
+ * an active turn.
+ */
+export function retireDroppedQueuedOutbox(
+  pending: Outgoing[],
+  queueRows: readonly QueuedMessage[],
+  activeTurn: boolean,
+): Outgoing[] {
+  if (activeTurn || pending.length === 0) return pending
+  const queuedRpcIds = new Set<string>()
+  for (const row of queueRows) {
+    const rpcId = row.source?.rpcId
+    if (typeof rpcId === 'string' && rpcId !== '') queuedRpcIds.add(rpcId)
+  }
+  const filtered = pending.filter(entry => (
+    entry.observedInQueue !== true
+    || entry.item.localId === undefined
+    || queuedRpcIds.has(entry.item.localId)
+  ))
+  return filtered.length === pending.length ? pending : filtered
+}

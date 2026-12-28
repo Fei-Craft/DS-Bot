@@ -37,7 +37,7 @@ import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
 import { draftTextOf, keepDraftText } from './chat/draft-text.ts'
 import type { QueueUpdateAction, QueueUpdateOutcome } from './chat/queued-messages.tsx'
-import { dedupeClaimedQueueRows, filterUserQueueRows, isQueueSessionRunning, mergeWithdrawnDraft, reconcileQueuedOutbox, resolveQueueSessionId } from './chat/queued-messages-model.ts'
+import { dedupeClaimedQueueRows, filterUserQueueRows, isQueueSessionRunning, markObservedQueuedOutbox, mergeWithdrawnDraft, reconcileQueuedOutbox, resolveQueueSessionId, retireDroppedQueuedOutbox } from './chat/queued-messages-model.ts'
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
@@ -869,17 +869,18 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       itemId,
       action,
     }) as QueueUpdateOutcome | undefined
-    if (result?.accepted !== false && typeof targetRpcId === 'string' && targetRpcId !== '') {
-      if (action.kind === 'remove') {
+    if (typeof targetRpcId === 'string' && targetRpcId !== '') {
+      if (action.kind === 'remove' && (result?.accepted !== false || result?.code === 'session/queue-item-not-found')) {
         // Retire the local outbox entry when the user deletes or withdraws the queued row
-        // so it does not resurface as a ghost local bubble after leaving `sessionQueues`.
+        // (including racing deletes that return `session/queue-item-not-found`) so it does
+        // not resurface as a ghost local bubble after leaving `sessionQueues`.
         setOutbox(chatKey, list => {
           const next = list.filter(entry => entry.item.localId !== targetRpcId)
           if (next.length === list.length) return list
           cleanupSettled(list, next)
           return next
         })
-      } else if (action.kind === 'edit') {
+      } else if (action.kind === 'edit' && result?.accepted !== false) {
         setOutbox(chatKey, list => {
           let changed = false
           const next = list.map(entry => {
@@ -913,11 +914,16 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
 
   // Render a new echo in the same frame that removes its local bubble.
   // Keep outbox entries persisted until the transcript confirms `user/message`
-  // so steering a queued row into `next-step` never makes it vanish before commit.
+  // so steering a queued row into `next-step` never makes it vanish before commit,
+  // while retiring entries that were observed in `sessionQueues` and then dropped
+  // while idle (e.g. deleted from another device).
   const visiblePending = useMemo(() => {
-    if (pending.length === 0 || page === null) return pending
-    return reconcileOutbox(pending, page.items, pageWindow(kind, page))
-  }, [pending, page, kind])
+    if (pending.length === 0) return pending
+    const afterEcho = page === null ? pending : reconcileOutbox(pending, page.items, pageWindow(kind, page))
+    const marked = markObservedQueuedOutbox(afterEcho, rawQueueRows)
+    if (page === null || team?.sessionQueues === undefined) return marked
+    return retireDroppedQueuedOutbox(marked, rawQueueRows, queueRunning || running)
+  }, [pending, page, kind, rawQueueRows, team?.sessionQueues, queueRunning, running])
   useEffect(() => {
     if (visiblePending !== pending) {
       setOutbox(chatKey, list => {
@@ -1029,8 +1035,9 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     })),
     btw,
     queued: queueRows,
+    ...(queueSessionId !== undefined ? { queueSessionId } : {}),
     sessionId,
-  }), [botBlocked, bot, providerName, chatFailure, failureProviderName, computerAsks, computerHold, learning, approvals, questions, secrets, connectorRequests, mailRequests, browserHold, tailViews, jumpEntries, btw, queueRows, sessionId])
+  }), [botBlocked, bot, providerName, chatFailure, failureProviderName, computerAsks, computerHold, learning, approvals, questions, secrets, connectorRequests, mailRequests, browserHold, tailViews, jumpEntries, btw, queueRows, queueSessionId, sessionId])
 
   // FlatList data: index 0 is the screen bottom. The tail rows lead reversed, then
   // the streaming seam, then the newest-first messages — the visual seam between the

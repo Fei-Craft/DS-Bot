@@ -191,5 +191,20 @@ test('queued messages render as the bottom-most tail card directly above the com
   })
   assert.equal(otherCards[0]?.id, 'queued:s2')
   assert.notEqual(cards[1]?.id, otherCards[0]?.id)
+
+  // During a /new-part transition, queueSessionId ('s2') already points at the new part
+  // while sessionId ('s1') lags behind until the page refreshes; the card key stays stable.
+  const preRefreshCards = buildTailCards({
+    sessionId: 's1',
+    queueSessionId: 's2',
+    queued: [{ id: 'q2', content: [{ type: 'text', text: 'new part queued' }], source: { kind: 'user' } }],
+  })
+  const postRefreshCards = buildTailCards({
+    sessionId: 's2',
+    queueSessionId: 's2',
+    queued: [{ id: 'q2', content: [{ type: 'text', text: 'new part queued' }], source: { kind: 'user' } }],
+  })
+  assert.equal(preRefreshCards[0]?.id, 'queued:s2')
+  assert.equal(postRefreshCards[0]?.id, 'queued:s2')
 })
 
