@@ -10,6 +10,7 @@ import { validateViewAnswer } from '../deep-view/core.js'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
 import { splitRef } from './text.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE, SEND_CONFIRM_CLAIM_WAIT_MS, SEND_CONFIRM_REMOTE_WAIT_MS, SEND_CONFIRM_WAIT_MS, safeSendConfirmErrorCode } from './constants.js'
+import { isAccent } from '../shared/inks.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 import { SESSION_OBSERVATION_ABORT_MESSAGE, errorCode, isSessionObservationAbort } from './errors.js'
@@ -20,6 +21,7 @@ import { diagnosticsRoutes } from './diagnostics.js'
 import { phoneRoutes } from './phone.js'
 import { providerRoutes } from './providers.js'
 import { telemetryRoutes } from './telemetry.js'
+import { announcementRoutes } from './announcements.js'
 import { mcpCallsRoutes } from './mcp-calls.js'
 import { isHiddenPeerTurnFor } from './steer.js'
 import { sideAppRoutes } from './side-app.js'
@@ -35,7 +37,11 @@ import { normalizeWorkerConfig } from './worker-routing.js'
 import { resolvedViewsRoutes } from './resolved-views.js'
 import { LIVE_DOMAINS, REMOTE_EXCLUDED_LIVE_DOMAINS, install as installLiveVersions } from './live-versions.js'
 import { initiativeRoutes } from './initiative.js'
-import { liveVoiceRoutes } from './live-realtime.js'
+import {
+  createLivePcmWorkletRoute,
+  createLiveRealtimeWsRelay,
+  liveVoiceRoutes,
+} from './live-realtime.js'
 import { chatgptRoutes, modelRoutes, prefsRoutes, stateRoutes } from './channel-routes/core.js'
 import { historyRoutes, sessionReadRoutes, usageRoutes } from './channel-routes/history.js'
 import { appearanceRoutes, avatarRoutes, botRoutes, workRoutes } from './channel-routes/bots.js'
@@ -668,7 +674,7 @@ export function install(rt) {
     // The computer-use switch, the provider it mounts, and each Bot's level and app grants.
     computer: rt.computerView?.() ?? { enabled: false },
   })
-  // Per-domain live state caching: each of the 30 live domains tracks an integer
+  // Per-domain live state caching: each live domain tracks an integer
   // version counter prefixed by `liveRun`. Subviews rebuild lazily only when their
   // cached version lags behind the current version, eliminating full rebuilds and
   // `JSON.stringify` hashing on unchanged `state` polls.
@@ -888,6 +894,7 @@ export function install(rt) {
     botTails: () => buildBotTails(),
     telemetryPrompt: () => rt.telemetry?.shouldPromptNotice?.() === true,
     releaseNotes: () => rt.releaseNotesView?.() ?? null,
+    announcements: () => rt.announcements?.view?.() ?? null,
     sideAppOpens: () => rt.sideAppOpensView?.() ?? {},
     corruptSessions: () => rt.corruptSessionsView?.() ?? {},
     resolvedViewsRev: () => rt.resolvedViewsRevView?.() ?? {},
@@ -1014,6 +1021,7 @@ export function install(rt) {
   }
   registerChannelRoutes('diagnostics', diagnosticsRoutes(rt))
   registerChannelRoutes('telemetry', telemetryRoutes(rt))
+  registerChannelRoutes('announcements', announcementRoutes(rt))
   registerChannelRoutes('worker-sessions', {
     'worker-page': {
       readOnly: true,
@@ -1075,7 +1083,9 @@ export function install(rt) {
   registerChannelRoutes('backup', backupRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
   const liveVoiceLifetime = new AbortController()
-  registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal }))
+  const liveVoiceRelay = createLiveRealtimeWsRelay(rt, { signal: liveVoiceLifetime.signal })
+  liveVoiceRelay.register()
+  registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal, relay: liveVoiceRelay }))
   registerChannelRoutes('state', stateRoutes(rt, channelCtx))
   registerChannelRoutes('models', modelRoutes(rt, channelCtx))
   registerChannelRoutes('prefs', prefsRoutes(rt, channelCtx))
@@ -1194,8 +1204,8 @@ export function install(rt) {
     }
     if (body.accent !== undefined) {
       if (body.accent === null || body.accent === '') delete state.prefs.accent
-      else if (/^#[0-9a-f]{6}$/i.test(body.accent)) state.prefs.accent = body.accent
-      else throw invalid('Accent must be a #rrggbb color')
+      else if (isAccent(body.accent)) state.prefs.accent = body.accent
+      else throw invalid('Accent must be a preset name or a #rrggbb color')
     }
     if (body.motion !== undefined) {
       if (body.motion === null || body.motion === 'normal') delete state.prefs.motion
@@ -2973,6 +2983,7 @@ export function install(rt) {
         fetch: rt.workspaceMediaRequest,
       })
       : null
+    const stopWorkletRoute = ctx.connection.fetch.register(createLivePcmWorkletRoute())
     const stopRoute = ctx.connection.fetch.register({
       path: ROUTE,
       methods: ['POST'],
@@ -3002,6 +3013,7 @@ export function install(rt) {
       staged.clear()
       stagedFiles.clear()
       stopRoute?.()
+      stopWorkletRoute?.()
       stopMediaRoute?.()
       stopUploadRoute?.()
       return rt.terminalDispose?.()
@@ -3016,6 +3028,7 @@ export function install(rt) {
     return () => {
       disposed = true
       liveVoiceLifetime.abort()
+      liveVoiceRelay.dispose()
       for (const finish of Array.from(activeHandoffWaiters)) finish()
       stagedUploads.disposeSync()
       staged.clear()

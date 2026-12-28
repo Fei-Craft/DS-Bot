@@ -21,11 +21,11 @@ import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js
 import {
   AboutPage, ApiPage, AppearancePage, BackupPage, BotModelsPage, BotSettingsForm, BrowserPage, CapabilitiesPage, CloudAccountPage, ComputerPage, ConnectorsPage,
   CreateBot, DeepSeekServicesPage, FeedbackPage, GroupSettingsForm, ImPage, KeptPrivateSection, LocalAgentsPage, NewGroupForm, PhonePage, PluginsPage,
-  PrivacyPage, ProviderPage, ProvidersPage, SchedulesPage, SecretsPage, ShortcutsPage, UsagePage,
+  PrivacyPage, ProviderPage, ProvidersPage, SchedulesPage, SecretsPage, ShortcutsPage, UsagePage, VoiceSettingsPage,
 } from './settings-pages.js'
 
 // Every page with a place of its own, beside the engine's sections (`dsh`).
-const PAGES = new Set(['overview', 'account', 'general', 'shortcuts', 'appearance', 'models', 'local-agents', 'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors', 'plugins', 'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities', 'secrets', 'usage', 'backup', 'about', 'privacy', 'feedback'])
+const PAGES = new Set(['overview', 'account', 'general', 'voice', 'shortcuts', 'appearance', 'models', 'local-agents', 'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors', 'plugins', 'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities', 'secrets', 'usage', 'backup', 'about', 'privacy', 'feedback'])
 // A domain's name opens its first page. `guide` was the landing page before Overview.
 const ALIASES = { team: 'bots', extensions: 'plugins', connect: 'im', tools: 'computer', guide: 'overview' }
 // DSH sections DS Bot's own pages already hold.
@@ -46,6 +46,7 @@ export function settingsPageAvailable({ actions, dsh }) {
   const ownWindow = dsh?.ownWindow ?? (dsh === undefined)
   return key => (key !== 'models' || actions.providers !== undefined)
     && (key !== 'deepseek-services' || actions.deepseekServices !== undefined)
+    && (key !== 'voice' || actions.voiceStatus !== undefined)
     && (key !== 'account' || hasSection(dsh, 'account') || typeof actions.cloudAuthStatus === 'function')
     && (key !== 'web-search' || hasSection(dsh, 'web-search'))
     && (key !== 'shortcuts' || ownWindow)
@@ -96,10 +97,9 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(openAdvanced))
   useEffect(() => { if (openAdvanced) setAdvancedOpen(true) }, [openAdvanced])
-  const advancedSummary = [t('Memory'), t('Background work')].join(' · ')
   return [
     // In Agent mode, keep the way back to Bot mode visible at the top.
-    inAgentMode ? h(SetSection, { key: 'mode', title: t('Mode'), settingId: 'surface-mode' },
+    inAgentMode ? h(SetSection, { key: 'mode', settingId: 'surface-mode' },
       h(SetRow, { label: t('Bot mode') }, h('button', { type: 'button', className: 'bt-send bt-soft-sm', onClick: () => actions.setSurface('bot') }, t('Switch')))) : null,
     h(SetSection, { key: 'new-bots', title: t('New Bots') },
       h(SetRow, { label: t('Default model'), className: 'bt-set-model', tour: 'default-model', settingId: 'default-model' },
@@ -119,7 +119,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         prefs.defaultBotPreset ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotPreset: null })) }, t('Reset')) : null),
       ...newBotDsh.map(id => dshItem(dsh, id))),
     h(WorkerRoutingSection, { key: 'worker-routing', roster, actions, run, readOnly }),
-    h(SetSection, { key: 'basics', title: t('Basics') },
+    h(SetSection, { key: 'basics' },
       basicDsh.includes('language') ? dshItem(dsh, 'language') : null,
       h(SetRow, { label: t('Enter sends message'), settingId: 'enter-send' },
         h(Switch, { label: t('Enter sends message'), on: prefs.enterToSend !== false, disabled: readOnly, onChange: enterToSend => run(actions.setPrefs({ enterToSend })) })),
@@ -135,7 +135,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         : dshItem(dsh, 'composer-enter'),
       h(SetRow, { label: t('Always open full settings'), settingId: 'settings-expanded' },
         h(Switch, { label: t('Always open full settings'), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: settingsExpanded => run(actions.setPrefs({ settingsExpanded })) }))),
-    h(SetSection, { key: 'approvals', title: t('Approvals') },
+    h(SetSection, { key: 'approvals' },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model', settingId: 'approval-model' },
         h(ModelMenu, {
           bot: { id: 'approval-model', name: t('Approval model'), model: prefs.approvalModel || prefs.defaultBotModel || roster.defaultModel },
@@ -145,7 +145,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         prefs.approvalModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ approvalModel: null })) }, t('Follow team default')) : null)),
     h(LocationsSection, { key: 'places', actions, run, readOnly }),
     h(NetworkSection, { key: `network:${deviceSaves}` }),
-    actions.setSurface && !inAgentMode ? h(SetSection, { key: 'classic-mode', title: t('Mode'), settingId: 'surface-mode' },
+    actions.setSurface && !inAgentMode ? h(SetSection, { key: 'classic-mode', settingId: 'surface-mode' },
       h(SetRow, { label: t('Classic Agent mode') },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.setSurface('agent') }, t('Switch')))) : null,
     h(SetSection, { key: 'more', className: 'bt-dsh-items' },
@@ -157,8 +157,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         onClick: () => setAdvancedOpen(open => !open),
       },
       h('span', { className: 'bt-set-copy' },
-        h('span', { className: 'bt-set-collapse-title' }, t('Advanced')),
-        !advancedOpen ? h('span', { className: 'bt-set-hint' }, advancedSummary) : null),
+        h('span', { className: 'bt-set-collapse-title' }, t('Advanced'))),
       h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': advancedOpen || undefined }, h(ChevronDownIcon))),
       h(Collapse, { open: advancedOpen }, advancedOpen ? [
         h(SetRow, { key: 'recall', label: t('Bring up related memory'), settingId: 'memory-recall' },
@@ -226,7 +225,7 @@ function LocationsSection({ actions, run, readOnly = false }) {
       setMoving(false)
     }))
   }
-  return h(SetSection, { title: t('Locations'), className: 'bt-set-places', tour: 'locations', settingId: 'locations' },
+  return h(SetSection, { className: 'bt-set-places', tour: 'locations', settingId: 'locations' },
     h(SetRow, { label: t('Team workspace'), settingId: 'team-workspace' },
       team === null ? null : h(FolderMenu, { value: team, team: true, actions, run, onPick: pickTeam, disabled: moving || readOnly })),
     data === null ? null : h(SetRow, { label: t('Data location'), hint: data.path, settingId: 'data-location' },
@@ -413,7 +412,7 @@ function BotsPage({ roster, actions, run }) {
   const newBotBtn = h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-bot', disabled: readOnly, onClick: () => actions.openSettings('bots', 'new') }, h(PlusIcon), t('New Bot'))
   return [
     h(MainBotsSection, { key: 'main', roster, actions, run }),
-    h(SetSection, { key: 'bots', title: t('All Bots · {count}', { count: roster.bots.length }), action: newBotBtn, tour: 'bot-list' },
+    h(SetSection, { key: 'bots', action: newBotBtn, tour: 'bot-list' },
       roster.bots.map(bot => h('button', { key: bot.id, type: 'button', className: 'bt-set-row', onClick: () => actions.openSettings('bots', bot.id) },
         h('span', { className: 'bt-set-bot' },
           h(BotAvatar, { bot, size: 28, badge: false, live: false }),
@@ -437,9 +436,7 @@ function GroupsPage({ roster, actions, run }) {
   return [
     creating ? h(NewGroupForm, { key: 'create', roster, actions, run, onCancel: () => setCreating(false), onCreated: room => actions.openSettings('groups', room.id) }) : null,
     h(SetSection, { key: 'groups', title: t('Group chats · {count}', { count: roster.rooms.length }), action: newGroupBtn, tour: 'group-list' },
-      roster.rooms.length === 0
-        ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No group chats yet.')))
-        : roster.rooms.map((room) => {
+      roster.rooms.map((room) => {
             const admin = roster.byId[room.admin]
             return h('button', { key: room.id, type: 'button', className: 'bt-set-row', onClick: () => actions.openSettings('groups', room.id) },
               h('span', { className: 'bt-set-bot' },
@@ -528,6 +525,7 @@ export function settingsPage(page, id, env) {
       hasSection(dsh, 'account') ? h('div', { key: 'engine', className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', { close, openModels: () => actions.openSettings('models') }, { only: 'account' })) : null,
     ]
     case 'general': return h(GeneralPage, { roster, actions, run, dsh, openAdvanced: env.openAdvanced, deviceSaves })
+    case 'voice': return h(VoiceSettingsPage, { key: roster.modelsKey ?? '', roster, actions, run, ...parts, Segmented, SelectMenu, readOnly })
     case 'shortcuts': return h(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? 'bot', ...parts, resetFilterToken: env.resetShortcuts })
     case 'appearance': return h(AppearancePage, { roster, actions, run, ...parts, Choice, Switch, ownWindow: dsh?.ownWindow ?? (dsh === undefined), dshRows: lookRows(dsh), openMoreColors: env.openMoreColors })
     case 'models': return h(ProvidersPage, { actions, roster, Section: SetSection })
@@ -564,7 +562,7 @@ export function settingsPage(page, id, env) {
     case 'backup': return h(BackupPage, { roster, actions, run, ...parts, readOnly })
     case 'privacy': return h(PrivacyPage, { key: deviceSaves, actions, run, ...parts, readOnly })
     case 'feedback': return h(FeedbackPage, { actions, run, ...parts })
-    case 'about': return h(AboutPage, { useUpdate, actions, run, ...parts, Switch, onStartTour: env.startTour, inlineFeedback: false })
+    case 'about': return h(AboutPage, { useUpdate, roster, actions, run, ...parts, Switch, onStartTour: env.startTour, inlineFeedback: Boolean(env.inlineFeedback) })
     default: return null
   }
 }

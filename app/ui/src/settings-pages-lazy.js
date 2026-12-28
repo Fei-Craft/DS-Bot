@@ -214,6 +214,12 @@ export const UsagePage = lazyPage(
   'UsagePage',
   { chunkPattern: /\/usage-page(?:-[^/?#]+)?\.js(?:$|[?#])/i, styles: [['usage', 'USAGE_CSS']] },
 )
+// VoiceSettingsPage renders its own inline <style data-ds-bot="voice-settings">.
+export const VoiceSettingsPage = lazyPage(
+  () => import('../../../ds-bot/src/client/voice-settings.js'),
+  'VoiceSettingsPage',
+  { chunkPattern: /\/voice-settings(?:-[^/?#]+)?\.js(?:$|[?#])/i },
+)
 
 const PRIMARY_PAGES = [
   OverviewPage, CloudAccountPage, AppearancePage, ProvidersPage, ProviderPage,
@@ -221,7 +227,7 @@ const PRIMARY_PAGES = [
   BotSettingsForm, GroupSettingsForm, NewGroupForm, CreateBot, KeptPrivateSection,
 ]
 const SECONDARY_PAGES = [
-  SchedulesPage, PluginsPage, ConnectorsPage, ImPage, PhonePage, ApiPage,
+  VoiceSettingsPage, SchedulesPage, PluginsPage, ConnectorsPage, ImPage, PhonePage, ApiPage,
   ComputerPage, BrowserPage, CapabilitiesPage, SecretsPage, UsagePage,
   AboutPage, PrivacyPage, FeedbackPage,
 ]
