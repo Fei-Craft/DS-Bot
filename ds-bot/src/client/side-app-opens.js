@@ -4,7 +4,7 @@
 // a conversation the window is not showing is left alone: it stays a card in that chat.
 import { useEffect, useRef, useState } from 'react'
 import { call } from './api.js'
-import { parseDescriptor } from './side-apps.js'
+import { parseDescriptor } from './side-apps-core.js'
 import { mainViewSessionOf } from './text.js'
 
 // The opens worth claiming now: the window is in front, and each belongs to the
