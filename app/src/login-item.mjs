@@ -451,8 +451,9 @@ export function createLoginItemManager({
 
     if (platform === 'linux') {
       const entry = readLinuxDesktopEntryState(linuxAutostartFile({ env, homeDir }), currentExecPath)
-      // Respect explicit external disable markers unconditionally.
-      if (entry.status === 'disabled') {
+      // Respect explicit external disable markers unconditionally, and never overwrite
+      // an unreadable pre-existing desktop entry (even across executable path changes).
+      if (entry.status === 'disabled' || entry.status === 'unreadable') {
         writeLoginItemPrefs(prefsPath, false)
         return { enabled: false, supported: true, reason: null }
       }
@@ -463,7 +464,7 @@ export function createLoginItemManager({
         return { enabled: false, supported: true, reason: null }
       }
       // When the executable path has not changed, align with Windows/macOS: treat
-      // unreadable or externally altered entries as disabled instead of overwriting them.
+      // externally altered entries as disabled instead of overwriting them.
       if (hasRecordedPath && !pathChanged && entry.status !== 'enabled-current') {
         writeLoginItemPrefs(prefsPath, false)
         return { enabled: false, supported: true, reason: null }

@@ -1010,3 +1010,40 @@ test('Linux rollback does not overwrite or unlink an unreadable pre-existing .de
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('Linux reconcile() does not overwrite an unreadable pre-existing .desktop file after an executable path change', () => {
+  if (process.platform === 'win32') return
+  const dir = makeTempDir()
+  const xdgHome = join(dir, 'xdg-unreadable-reconcile')
+  const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+  try {
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    const customContent = '[Desktop Entry]\nName=Custom\nExec=/opt/custom\n'
+    writeFileSync(desktopPath, customContent)
+    chmodSync(desktopPath, 0o000)
+
+    // Skip assertion if running with root privileges that bypass chmod 000.
+    let unreadable = false
+    try { readFileSync(desktopPath, 'utf8') } catch { unreadable = true }
+    if (!unreadable) return
+
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    writeLoginItemPrefs(prefsFile, true, '/opt/dsbot-v1.AppImage')
+
+    const upgraded = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: '/tmp/.mount_v2/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome, APPIMAGE: '/opt/dsbot-v2.AppImage' },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(upgraded.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+    chmodSync(desktopPath, 0o644)
+    assert.equal(readFileSync(desktopPath, 'utf8'), customContent, 'unreadable .desktop file must not be overwritten on path change')
+  } finally {
+    try { chmodSync(desktopPath, 0o644) } catch { /* ignore */ }
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
