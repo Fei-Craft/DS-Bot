@@ -350,7 +350,7 @@ export async function openLink(
   try {
     return await connectWith(false)
   } catch (failure) {
-    if (signal?.aborted) throw failure
+    if (signal?.aborted) throwIfAborted()
     if (isAccountAuthError(failure)) {
       invalidateRelayAuthInfo(computer.server)
     }

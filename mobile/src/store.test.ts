@@ -209,27 +209,29 @@ test('addComputer, setActiveComputer, loadComputer, and removeComputer manage th
 test('readPrefs, peekPrefs, writePrefs, and onPrefsChange cache, persist, and notify subscribers', async () => {
   const harness = getHarness()
   harness.data.set('dsbot.prefs', JSON.stringify({ theme: 'dark', lang: 'en' }))
+  // Load a fresh module instance so module-level prefsCache starts unpopulated regardless of test order.
+  const freshStore = await import(new URL('./store.ts?prefs-isolation', import.meta.url).href) as typeof import('./store.ts')
 
-  assert.equal(store.peekPrefs(), null)
-  const initial = await store.readPrefs()
+  assert.equal(freshStore.peekPrefs(), null)
+  const initial = await freshStore.readPrefs()
   assert.deepEqual(initial, { theme: 'dark', lang: 'en' })
-  assert.deepEqual(store.peekPrefs(), { theme: 'dark', lang: 'en' })
+  assert.deepEqual(freshStore.peekPrefs(), { theme: 'dark', lang: 'en' })
 
   // Second read hits the in-memory cache without another SecureStore read.
   const readsBefore = harness.calls.filter(call => call.op === 'get' && call.key === 'dsbot.prefs').length
-  assert.deepEqual(await store.readPrefs(), { theme: 'dark', lang: 'en' })
+  assert.deepEqual(await freshStore.readPrefs(), { theme: 'dark', lang: 'en' })
   assert.equal(harness.calls.filter(call => call.op === 'get' && call.key === 'dsbot.prefs').length, readsBefore)
 
   let notifications = 0
-  const unsub = store.onPrefsChange(() => { notifications += 1 })
+  const unsub = freshStore.onPrefsChange(() => { notifications += 1 })
 
-  await store.writePrefs({ lang: 'zh', autoUpdate: 'off' })
+  await freshStore.writePrefs({ lang: 'zh', autoUpdate: 'off' })
   assert.equal(notifications, 1)
-  assert.deepEqual(store.peekPrefs(), { theme: 'dark', lang: 'zh', autoUpdate: 'off' })
+  assert.deepEqual(freshStore.peekPrefs(), { theme: 'dark', lang: 'zh', autoUpdate: 'off' })
   assert.deepEqual(JSON.parse(harness.data.get('dsbot.prefs') ?? '{}'), { theme: 'dark', lang: 'zh', autoUpdate: 'off' })
 
   unsub()
-  await store.writePrefs({ theme: 'light' })
+  await freshStore.writePrefs({ theme: 'light' })
   assert.equal(notifications, 1)
-  assert.deepEqual(store.peekPrefs(), { theme: 'light', lang: 'zh', autoUpdate: 'off' })
+  assert.deepEqual(freshStore.peekPrefs(), { theme: 'light', lang: 'zh', autoUpdate: 'off' })
 })

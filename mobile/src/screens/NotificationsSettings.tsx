@@ -130,8 +130,8 @@ export function NotificationsSettings({ navigation }: any) {
       { isAndroid, isIos, androidSdk, granted, iosPerm, computerName: computer?.name },
       {
         requestAndroidPostNotifications: () => PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS),
-        grantedResult: PermissionsAndroid.RESULTS.GRANTED,
-        neverAskAgainResult: PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN,
+        grantedResult: PermissionsAndroid.RESULTS?.GRANTED ?? 'granted',
+        neverAskAgainResult: PermissionsAndroid.RESULTS?.NEVER_ASK_AGAIN ?? 'never_ask_again',
         setGranted,
         applyBackgroundDeliveryPrefs,
         refreshStatus,

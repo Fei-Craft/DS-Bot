@@ -332,6 +332,7 @@ test('openLink aborts cleanly before connecting, during auth resolution, and dur
   })
   await assert.rejects(
     connection.openLink(computer, identity, undefined, { signal: duringConnect.signal }),
+    { code: 'LINK_ABORTED' },
   )
   assert.equal(duringConnect.signal.aborted, true)
   assert.equal(sockets.length, 1)
