@@ -53,20 +53,19 @@ async function loadClientModules() {
 const client = await loadClientModules()
 
 const renderedSwatchesHtml = renderToStaticMarkup(
-  React.createElement(client.AccentSwatches, { value: null, onChange: () => {} }),
+  React.createElement(client.AccentSwatches, { value: null, fallback: '#4d6bfe', pick: () => {} }),
 )
 const renderedSwitchHtml = renderToStaticMarkup(
-  React.createElement(client.Switch, { checked: true, onChange: () => {}, label: 'Toggle' }),
+  React.createElement(client.Switch, { on: true, onChange: () => {}, label: 'Toggle' }),
 )
 const renderedSearchHtml = renderToStaticMarkup(
   React.createElement(client.SearchInput, { value: 'hello', onChange: () => {}, placeholder: 'Search' }),
 )
 const renderedIslandPagerHtml = renderToStaticMarkup(
   React.createElement(client.IslandPager, {
+    count: 5,
     index: 0,
-    total: 5,
-    onPrev: () => {},
-    onNext: () => {},
+    onStep: () => {},
     onSelect: () => {},
   }),
 )
@@ -262,9 +261,17 @@ test('ds-bot compact UI hit targets reach 28x28px without neighbor overlap, clip
       // Custom swatch input covers 28x28 centered on #sw-custom (::after intentionally disabled).
       check28('sw-custom', { expectId: 'sw-custom-input', checkPseudo: false })
 
-      // DynamicIsland aria-hidden pagination dots must remain compact (5 dots <= 60px wide).
-      const dotsR = document.getElementById('island-dots').getBoundingClientRect()
-      if (dotsR.width > 60) failures.push(`#island-dots too wide: ${dotsR.width.toFixed(1)}px (expected <= 60px)`)
+      // DynamicIsland aria-hidden pagination dots must render all 5 dots and remain compact (<= 60px wide).
+      const dotsEl = document.getElementById('island-dots')
+      const dotCount = dotsEl ? dotsEl.querySelectorAll('.bt-island-page-dot').length : 0
+      if (dotCount !== 5) failures.push(`#island-dots rendered ${dotCount} dots (expected 5)`)
+      const dotsR = dotsEl ? dotsEl.getBoundingClientRect() : { width: 0 }
+      if (!(dotsR.width > 0) || dotsR.width > 60) {
+        failures.push(`#island-dots width=${dotsR.width.toFixed(1)}px (expected > 0 and <= 60px)`)
+      }
+      if (swBtn && swBtn.getAttribute('aria-checked') !== 'true') {
+        failures.push(`#switch-btn aria-checked=${swBtn.getAttribute('aria-checked')} (expected true)`)
+      }
 
       // Sidebar 200px menu color dots must not overflow horizontally, even with a 17px classic vertical scrollbar.
       for (const menuId of ['sec-menu', 'sec-menu-scroll']) {

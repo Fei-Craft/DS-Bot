@@ -146,6 +146,7 @@ test('Full client CSS cascade does not override centralized :where(...) hit-targ
   ]
   const clientFiles = listJsFiles(join(PLUGIN, 'src', 'client'))
   const conflicts = []
+  const posDeclRe = /([^{};\n]+)\{([^{}]*position\s*:\s*(?:static|absolute|fixed|sticky)\b[^{}]*)\}/g
   for (const file of clientFiles) {
     const src = readFileSync(file, 'utf8')
     const rel = file.slice(PLUGIN.length + 1)
@@ -158,10 +159,21 @@ test('Full client CSS cascade does not override centralized :where(...) hit-targ
         const isCanonical = rel === join('src', 'client', 'styles.js') && snippet.includes('var(--bt-hit-min,28px)')
         if (!isCanonical) conflicts.push(`${rel}: competing ::after rule: ${snippet}`)
       }
-      // Guard against resetting position to static on a centralized hit-target class.
-      const staticRe = new RegExp(`\\.${cls}(?![a-z0-9_-])[^{};]*\\{[^}]*position\\s*:\\s*static\\b`, 'g')
-      for (const m of src.matchAll(staticRe)) {
-        conflicts.push(`${rel}: position:static override: ${m[0]}`)
+    }
+    // Guard against overriding position:relative (static/absolute/fixed/sticky) on a centralized hit-target class itself
+    // (excluding pseudo-elements such as ::after/::before and descendant/sibling combinators).
+    for (const m of src.matchAll(posDeclRe)) {
+      const sel = m[1].trim()
+      if (/::[a-z-]+$/i.test(sel)) continue
+      const parts = sel.replace(/:(?:where|is)\(/g, '').replace(/\)/g, '').split(',')
+      for (const cls of centralizedClasses) {
+        const targetsSelf = parts.some((part) => {
+          const idx = part.lastIndexOf(`.${cls}`)
+          if (idx === -1) return false
+          const tail = part.slice(idx + cls.length + 1)
+          return !/^[a-z0-9_-]/.test(tail) && !/::|[\s>+~]/.test(tail)
+        })
+        if (targetsSelf) conflicts.push(`${rel}: non-relative position override: ${sel}{${m[2].trim()}}`)
       }
     }
   }
