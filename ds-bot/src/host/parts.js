@@ -20,6 +20,7 @@ import { lstat, mkdir, open, readdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { replaceFile, replaceFileSync } from './files.js'
+import { createTrackedMap } from './live-versions.js'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
@@ -51,7 +52,7 @@ import { isRelayToolCall } from './room-message.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
-import { isViewRefusal, savedView } from '../shared/view-in-place.js'
+import { isRefusedViewResult, savedView } from '../shared/view-in-place.js'
 import { closedCardKeys, closedOutcome, untimedCards } from '../shared/closed-cards.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
@@ -467,14 +468,17 @@ export function resolveHeldBackStartupDelayMs(raw) {
   return RESUME_DELAY_MS
 }
 
-// Whether the result that follows a show_view call in the log is a refusal.
+// Whether the result that follows a show_view call in the log is a refusal or error.
 function isRefusedView(events, index) {
   const { callId } = events[index].data
   for (const event of events.slice(index + 1)) {
     if (event.type === 'tool/call' && event.data?.callId === callId) return false
     if (event.type !== 'tool/result') continue
     const message = event.data?.message
-    if ((message?.source?.callId ?? message?.toolCallId ?? event.data?.callId) === callId) return isViewRefusal(textOf(message?.content))
+    if ((message?.source?.callId ?? message?.toolCallId ?? event.data?.callId) === callId) {
+      const failed = message?.isError === true || message?.ok === false || event.data?.isError === true || (event.data?.error !== undefined && event.data?.error !== null)
+      return isRefusedViewResult(textOf(message?.content), failed)
+    }
   }
   return false
 }
@@ -1066,8 +1070,15 @@ export function install(rt) {
   const timedSessions = new Set()
   async function timeCards(sessionId) {
     if (timedSessions.has(sessionId) || rt.readOnly?.() !== undefined) return
-    const waiting = () => [['ask_user', rt.own(state.questions, sessionId)], ['show_view', rt.own(state.views, sessionId)]]
-      .filter(([, card]) => typeof card?.callId === 'string' && card.callTime === undefined && (card.callSessionId ?? sessionId) === sessionId)
+    // Forms are kept after their answer too, and stay at their call then.
+    const forms = (tool, byBot) => Object.values(byBot ?? {}).flat().filter(form => form.sessionId === sessionId).map(form => [tool, form])
+    const waiting = () => [
+      ['ask_user', rt.own(state.questions, sessionId)],
+      ['show_view', rt.own(state.views, sessionId)],
+      ...forms('request_secret', state.secretRequests),
+      ...forms('request_connector', state.connectorRequests),
+      ...forms('mail_send', state.mailRequests),
+    ].filter(([, card]) => typeof card?.callId === 'string' && card.callTime === undefined && (card.callSessionId ?? sessionId) === sessionId)
     const untimed = untimedCards(rt.own(state.closedCardSeqs, sessionId))
     if (untimed.length === 0 && waiting().length === 0) return
     const found = await rt.observeSession?.(sessionId, ({ events }) => {
@@ -3285,7 +3296,7 @@ export function install(rt) {
   }
 
   /** @type {Map<string, {botId:string, roomId?:string, carry:any[], info?:any, joined?:any[], resume:boolean, overflow:boolean, cutoff?:boolean, failed?:string, bare?:boolean, folder?:boolean, engine?:boolean, hard:boolean, started?:boolean, moved?:boolean, noteFailed?:boolean}>} */
-  const switches = new Map()
+  const switches = createTrackedMap(() => rt.bumpLive?.('work', 'activity'))
   // Parts whose move to their working folder failed, and the time before which it is
   // not tried again.
   const folderRetry = new Map()
@@ -5403,7 +5414,7 @@ export function install(rt) {
     autoSwitchChains.delete(id)
   }
 
-  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
+  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, blockedRoomCursor: recoveryRoomCursor, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || readOnly()) return false
     if (!manualClean && !allowStalled && isStalledSwitchingEntry(agent.id)) return false
@@ -5418,12 +5429,26 @@ export function install(rt) {
     }
     const resumeOrigin = resume || place.botId === undefined ? rt.holdImOrigin?.(agent.id) : undefined
     let blockedRoomSeq
+    let blockedRoomCursor
     if (contentBlocked && place.roomId !== undefined) {
-      blockedRoomSeq = Number.isSafeInteger(recoveryRoomSeq) ? recoveryRoomSeq : rt.roomOf(place.roomId)?.seq
+      const targetRoom = rt.roomOf(place.roomId)
+      if (targetRoom !== undefined) rt.ensureRoomLog?.(targetRoom)
+      if (recoveryRoomCursor !== undefined) {
+        blockedRoomCursor = recoveryRoomCursor
+        blockedRoomSeq = Number.isSafeInteger(recoveryRoomCursor.watermark) ? recoveryRoomCursor.watermark : targetRoom?.seq
+      } else if (Number.isSafeInteger(recoveryRoomSeq)) {
+        blockedRoomSeq = recoveryRoomSeq
+        blockedRoomCursor = targetRoom !== undefined
+          ? (rt.roomCursorSnapshot?.(targetRoom, recoveryRoomSeq) ?? { watermark: Math.min(targetRoom.seq ?? recoveryRoomSeq, recoveryRoomSeq), gaps: [] })
+          : undefined
+      } else if (targetRoom !== undefined) {
+        blockedRoomCursor = rt.roomCursorSnapshot?.(targetRoom) ?? (Number.isSafeInteger(targetRoom.seq) ? { watermark: targetRoom.seq, gaps: [] } : undefined)
+        blockedRoomSeq = blockedRoomCursor?.watermark ?? targetRoom.seq
+      }
     }
     // Whose turn goes on in the new part: the Bot's own (initiative.js), or one the user wrote in.
     const whose = !resume ? undefined : rt.userSaidIn?.(agent.id) === true ? { byUser: true } : rt.givenBy?.(agent.id)
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, whose, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, whose, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, blockedRoomCursor, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -5912,6 +5937,58 @@ export function install(rt) {
     }
   }
 
+  const applyRoomCursorAnchor = (room, botId, cursor, { cleanFloor = false } = {}) => {
+    if (typeof rt.advanceRoomCursor === 'function') {
+      rt.advanceRoomCursor(room, botId, cursor, { cleanFloor })
+      return
+    }
+    const anchorSeq = Number.isSafeInteger(cursor?.watermark) ? cursor.watermark : 0
+    room.seen ??= {}
+    const liveSeen = Number.isInteger(room.seen[botId]) ? room.seen[botId] : 0
+    room.seen[botId] = Math.max(liveSeen, anchorSeq)
+    if (cleanFloor) {
+      room.cleanFloor ??= {}
+      const liveFloor = Number.isInteger(room.cleanFloor[botId]) ? room.cleanFloor[botId] : 0
+      room.cleanFloor[botId] = Math.max(liveFloor, anchorSeq)
+    }
+  }
+  const snapshotRoomCursorState = (room, botId) => {
+    const captureMapEntry = (mapKey, { array = false } = {}) => {
+      const hadObj = Object.hasOwn(room, mapKey)
+      const prevObj = room[mapKey]
+      const hadKey = prevObj != null && Object.hasOwn(prevObj, botId)
+      const prevVal = prevObj?.[botId]
+      const prevCopy = array && Array.isArray(prevVal) ? [...prevVal] : undefined
+      return () => {
+        if (!hadObj) {
+          delete room[mapKey]
+          return
+        }
+        room[mapKey] = prevObj
+        if (prevObj != null) {
+          if (hadKey) {
+            prevObj[botId] = prevVal
+            if (prevCopy !== undefined && Array.isArray(prevVal)) {
+              prevVal.length = 0
+              prevVal.push(...prevCopy)
+            }
+          } else {
+            delete prevObj[botId]
+          }
+        }
+      }
+    }
+    const restores = [
+      captureMapEntry('seen'),
+      captureMapEntry('seenGaps', { array: true }),
+      captureMapEntry('cleanFloor'),
+      captureMapEntry('cleanFloorGaps', { array: true }),
+    ]
+    return () => {
+      for (const restore of restores) restore()
+    }
+  }
+
   async function moveOn(agent, job, signal) {
     job.started = true
     const bot = job.botId === undefined ? undefined : rt.botOf(job.botId)
@@ -6124,11 +6201,18 @@ export function install(rt) {
     }
     // Reconcile the group ledger before freezing the clean-part cursor so cold starts
     // where disk ledger lines lead `room.seq` never leak pre-reset messages into the new part.
-    if (job.manualClean === true && room !== undefined) rt.ensureRoomLog?.(room)
-    // Freeze the group cursor anchor once before stage/commit so both phases write the exact
-    // same `room.seen[bot.id]` and `room.cleanFloor[bot.id]` even if a line were appended concurrently.
-    const manualCleanAnchorSeq = job.manualClean === true && room !== undefined && Number.isSafeInteger(room.seq)
-      ? room.seq
+    if ((job.manualClean === true || job.contentBlocked === true) && room !== undefined) rt.ensureRoomLog?.(room)
+    // Freeze the group cursor snapshot once before stage/commit so both phases write the exact
+    // same `room.seen[bot.id]` / `room.cleanFloor[bot.id]` (plus any deferred unread gaps) even
+    // if a line or deferred backfill lands concurrently.
+    const cleanAnchorCursor = (job.contentBlocked === true || job.manualClean === true)
+      && room !== undefined
+      && Number.isSafeInteger(room.seq)
+      ? (job.contentBlocked === true && job.blockedRoomCursor !== undefined
+          ? job.blockedRoomCursor
+          : job.contentBlocked === true && Number.isSafeInteger(job.blockedRoomSeq)
+            ? (rt.roomCursorSnapshot?.(room, job.blockedRoomSeq) ?? { watermark: Math.min(room.seq, job.blockedRoomSeq), gaps: [] })
+            : (rt.roomCursorSnapshot?.(room) ?? { watermark: room.seq, gaps: [] }))
       : undefined
     const publishMove = () => {
       if (bot === undefined) {
@@ -6138,20 +6222,11 @@ export function install(rt) {
         room.segments ??= {}
         ;(room.segments[bot.id] ??= []).push(segment)
         room.sessions[bot.id] = freshId
-        if ((job.contentBlocked === true || job.manualClean === true) && Number.isSafeInteger(room.seq)) {
+        if (cleanAnchorCursor !== undefined) {
           // Anchor the member's read cursor so a clean part (after a content block or
-          // manual /new-part) does not immediately re-ingest earlier group lines.
-          const anchorSeq = job.contentBlocked === true && Number.isSafeInteger(job.blockedRoomSeq)
-            ? Math.min(room.seq, job.blockedRoomSeq)
-            : job.manualClean === true && Number.isSafeInteger(manualCleanAnchorSeq)
-              ? manualCleanAnchorSeq
-              : room.seq
-          room.seen ??= {}
-          room.seen[bot.id] = Math.max(room.seen[bot.id] ?? 0, anchorSeq)
-          if (job.manualClean === true) {
-            room.cleanFloor ??= {}
-            room.cleanFloor[bot.id] = Math.max(room.cleanFloor[bot.id] ?? 0, anchorSeq)
-          }
+          // manual /new-part) does not immediately re-ingest earlier group lines, while
+          // keeping any deferred pending seqs below the watermark as unread gaps.
+          applyRoomCursorAnchor(room, bot.id, cleanAnchorCursor, { cleanFloor: job.manualClean === true })
         }
         if (bot.blocked?.roomId === room.id && bot.blocked.sessionId === agent.id) {
           if (bot.blocked.code === PART_SWITCH_FAILED_CODE
@@ -6214,9 +6289,13 @@ export function install(rt) {
         if (job.contentBlocked === true || job.manualClean === true) {
           snap(room.seen, bot.id)
           snap(room, 'seen')
+          snap(room.seenGaps, bot.id, { array: true })
+          snap(room, 'seenGaps')
           if (job.manualClean === true) {
             snap(room.cleanFloor, bot.id)
             snap(room, 'cleanFloor')
+            snap(room.cleanFloorGaps, bot.id, { array: true })
+            snap(room, 'cleanFloorGaps')
           }
         }
         if (bot.blocked?.roomId === room.id && bot.blocked.sessionId === agent.id) snap(bot, 'blocked')
@@ -6667,6 +6746,8 @@ export function install(rt) {
   // place or moving on to a fresh part), and the backend's own pre-step listener sees
   // the wrapper.
   ctx.on('agent/pre-step', async (payload, next) => {
+    // A Worker owns a separate model and folder. It cannot rotate the Bot's DM.
+    if (rt.workerOwners?.has(payload.agent?.id)) return next()
     await rt.load()
     const { agent } = payload
     // A raw user-authored prompt must never be consumed by a background task: the
@@ -8030,8 +8111,8 @@ export function install(rt) {
             if (!isWaiting && closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
             continue
           }
-          const refused = args?.base_revision !== undefined && isRefusedView(events, eventIndex)
-          const savedResolved = callId === null ? undefined : savedView(rt.own(state.resolvedViews, partId), {
+          const refused = isRefusedView(events, eventIndex)
+          const savedResolved = callId === null ? undefined : savedView(typeof rt.resolvedViewsOf === 'function' ? rt.resolvedViewsOf(partId) : rt.own(state.resolvedViews, partId), {
             turn: event.data?.turn ?? turn, step: event.data?.step, callTime: event.time, viewId: args?.view_id, baseRevision: args?.base_revision, callId,
             refused,
           })
@@ -8339,6 +8420,9 @@ export function install(rt) {
       : rawEvents.filter(event => !Number.isInteger(event?.seq) || event.seq >= minSeq)
     const hitFloor = minSeq !== undefined && (rawEvents.length === 0 || (Number.isInteger(rawEvents[0]?.seq) && rawEvents[0].seq <= minSeq))
     const seedTurn = agent === undefined ? await turnBefore(part.sessionId, events[0]?.seq, signal) : undefined
+    if (events.some(event => event?.type === 'tool/call' && event?.data?.name === 'show_view')) {
+      await rt.loadResolvedViews?.(part.sessionId)
+    }
     const items = displayItems(part.sessionId, events, agent?.session, seedTurn, options)
     if (options.taskView === true) {
       for (const item of items) {
@@ -9138,6 +9222,7 @@ export function install(rt) {
     const existing = tails.get(freshId)
     const merged = mergeTail(existing, carried)
     tails.set(freshId, merged)
+    rt.bumpLive?.('botTails')
     clearPendingVerify(freshId)
     fillingTails.delete(freshId)
     staleLiveOverlays.delete(freshId)
@@ -9375,6 +9460,9 @@ export function install(rt) {
             latestTurn = maxTurn(latestTurn, positiveTurn(event?.data?.turn))
           }
           if (latest === undefined || lastBotAt === undefined) {
+            if (events.some(event => event?.type === 'tool/call' && event?.data?.name === 'show_view')) {
+              await rt.loadResolvedViews?.(sessionId)
+            }
             // A cold page can start inside a hidden exchange. Use its turn before showing its text.
             const seedTurn = page.hasMore && events[0]?.type !== 'turn/start' && (state.exchangeTurns[sessionId]?.length ?? 0) > 0
               ? await turnBefore(sessionId, events[0]?.seq, signal)
@@ -9511,7 +9599,7 @@ export function install(rt) {
           })
         }
       }
-      if (merged.lastAt > 0 || merged.preview !== '' || merged.latestTurn !== undefined) rt.notifyLive?.()
+      if (merged.lastAt > 0 || merged.preview !== '' || merged.latestTurn !== undefined) rt.notifyLive?.('botTails')
     } catch {
       if (fillingTails.get(sessionId) !== runToken) return
       pendingTailTurns.delete(sessionId)
@@ -9615,6 +9703,7 @@ export function install(rt) {
         }
         changed = true
       }
+      if (changed) rt.bumpLive?.('botTails')
       // If the turn delivered files without a visible text reply (e.g. files-only `[PASS]`),
       // live per-event displayItems cannot pair the delivery with the stripped reply; flush
       // and reconcile from the session page on `turn/end` instead of pinning the old preview.
@@ -10070,6 +10159,41 @@ export function install(rt) {
         keepLocalAgentBinding: !PERMANENT_RETIRE_REASONS.has(reason),
       })))
 
+  // Resolve every target before switching any of them. Re-check the whole set
+  // synchronously after the last cold activation, not just the last session.
+  rt.switchWorkModeParts = async bot => {
+    const targets = [rt.chatOf(bot.id), ...rt.groupSessionsOf(bot.id)]
+    const checkWorkers = () => {
+      if (rt.existingCoordDb?.()?.workers?.hasPending(bot.id)) throw new Error('Finish or stop active Workers before changing work mode')
+    }
+    checkWorkers()
+    const agents = await Promise.all(targets.map(id => rt.resolveAgent(id)))
+    if (readOnly() || rt.botOf(bot.id) !== bot) throw new Error('Bot changed during work mode switch')
+    checkWorkers()
+    const current = new Set([rt.chatOf(bot.id), ...rt.groupSessionsOf(bot.id)])
+    if (current.size !== targets.length || targets.some(id => !current.has(id))) {
+      throw new Error('Conversations changed during work mode switch')
+    }
+    for (const [index, agent] of agents.entries()) {
+      const id = targets[index]
+      const place = placeOf(id)
+      const signals = activeWorkSignals(agent)
+      if (agent.id !== id || place?.botId !== bot.id || threadTargetOf(id, place) !== id || switches.has(id) || !isAgentIdle(agent)
+        || signals.hasLiveActivity || agent.inbox?.nextStep?.length || agent.inbox?.nextTurn?.length
+        || (place.roomId && rt.isRoomMemberActive?.(place.roomId, bot.id))) {
+        throw new Error('Wait for the current turn to finish before starting a new part')
+      }
+      if (signals.hasDelegatedWorkWait) {
+        throw new Error('Wait for the delegated work to finish before starting a new part')
+      }
+    }
+    // Enter every startSwitch before yielding. Re-resolving agents between
+    // checks would let a new turn start in one part while another is moving.
+    const moves = await Promise.allSettled(agents.map(agent => switchNewPart(bot, agent, { manual: true, clean: true })))
+    const failed = moves.find(move => move.status === 'rejected')
+    if (failed) throw failed.reason
+  }
+
   async function recoverNewPart(botId, sessionId, { manual = false, clean = false } = {}) {
     await rt.load()
     if (readOnly()) throw new Error('DS Bot is read-only in this window')
@@ -10080,8 +10204,20 @@ export function install(rt) {
     const isCurrent = () => place?.botId === bot.id && threadTargetOf(targetId, place) === targetId
     if (!isCurrent()) throw new Error('Unknown conversation part')
     if (switches.has(targetId)) throw new Error('This conversation is already moving to a new part')
-    const blockedRoomSeq = place.roomId !== undefined ? rt.roomOf(place.roomId)?.seq : undefined
+    const initialRoom = place.roomId !== undefined ? rt.roomOf(place.roomId) : undefined
+    if (initialRoom !== undefined) rt.ensureRoomLog?.(initialRoom)
+    const blockedRoomCursor = initialRoom !== undefined && Number.isSafeInteger(initialRoom.seq)
+      ? (rt.roomCursorSnapshot?.(initialRoom) ?? { watermark: initialRoom.seq, gaps: [] })
+      : undefined
+    const blockedRoomSeq = blockedRoomCursor?.watermark ?? initialRoom?.seq
     const agent = await rt.resolveAgent(targetId)
+    if (!isCurrent()) throw new Error('Unknown conversation part')
+    return switchNewPart(bot, agent, { manual, clean, blockedRoomSeq, blockedRoomCursor, targetId })
+  }
+
+  async function switchNewPart(bot, agent, { manual, clean, blockedRoomSeq, blockedRoomCursor, targetId = agent.id }) {
+    const place = placeOf(targetId)
+    const isCurrent = () => place?.botId === bot.id && threadTargetOf(targetId, place) === targetId
     if (!isAgentIdle(agent)) throw new Error('Wait for the current turn to finish before starting a new part')
     const end = lastTurnEnd(agent)
     const reason = end?.data?.reason
@@ -10142,7 +10278,7 @@ export function install(rt) {
     const moved = manualClean
       ? await startSwitch(agent, { hard: true, idle: true, manualClean: true, allowStalled: true, bare: true, resume: false })
       : contentBlocked
-        ? await startSwitch(agent, { hard: true, idle: true, contentBlocked: true, blockedRoomSeq, allowStalled: true, bare: true, resume: false })
+        ? await startSwitch(agent, { hard: true, idle: true, contentBlocked: true, blockedRoomSeq, blockedRoomCursor, allowStalled: true, bare: true, resume: false })
         : await startSwitch(agent, { hard: true, idle: true, overflow, contentBlocked, toolHistoryRepair: toolHistoryBroken, allowStalled: true, bare: !toolHistoryBroken, resume: false })
     if (moved !== true) throw new Error('Could not start a new part right now')
     if (bot.failures?.[targetId] !== undefined) {
@@ -10414,51 +10550,34 @@ export function install(rt) {
         }
         if (targetSid === undefined) {
           rt.ensureRoomLog?.(room)
-          const roomSeq = Number.isSafeInteger(room.seq) ? room.seq : 0
+          const rawSeq = Number.isSafeInteger(room.seq) ? room.seq : 0
+          const cursor = rt.roomCursorSnapshot?.(room) ?? { watermark: rawSeq, gaps: [] }
+          const anchorSeq = Number.isSafeInteger(cursor.watermark) ? cursor.watermark : 0
           const hadSeen = room.seen != null && Object.hasOwn(room.seen, botId) && Number.isInteger(room.seen[botId])
           const hadFloor = room.cleanFloor != null && Object.hasOwn(room.cleanFloor, botId) && Number.isInteger(room.cleanFloor[botId])
           const currentAnchor = Math.max(hadSeen ? room.seen[botId] : -1, hadFloor ? room.cleanFloor[botId] : -1)
-          const needsAdvance = roomSeq > 0 && currentAnchor < roomSeq
-          if (needsAdvance || !hadSeen || !hadFloor) {
-            const anchorSeq = roomSeq
+          const cursorGapSet = new Set(Array.isArray(cursor.gaps) ? cursor.gaps : [])
+          const hasVisibleGapToClear = (gaps) => Array.isArray(gaps) && gaps.some(seq => (
+            Number.isInteger(seq)
+            && seq <= anchorSeq
+            && !cursorGapSet.has(seq)
+            && Array.isArray(room.log)
+            && room.log.some(line => line.seq === seq)
+          ))
+          const hasStaleGapToPrune = (gaps) => Array.isArray(gaps) && gaps.some(seq => (
+            Number.isInteger(seq) && seq <= anchorSeq && !cursorGapSet.has(seq)
+          ))
+          const clearsVisibleUnread = hasVisibleGapToClear(room.seenGaps?.[botId])
+            || hasVisibleGapToClear(room.cleanFloorGaps?.[botId])
+          const prunesStaleGap = hasStaleGapToPrune(room.seenGaps?.[botId])
+            || hasStaleGapToPrune(room.cleanFloorGaps?.[botId])
+          const needsAdvance = (anchorSeq > 0 && currentAnchor < anchorSeq) || clearsVisibleUnread
+          const needsFloorCatchup = (hadSeen && room.seen[botId] < anchorSeq) || (hadFloor && room.cleanFloor[botId] < anchorSeq)
+          if (needsAdvance || !hadSeen || !hadFloor || needsFloorCatchup || prunesStaleGap) {
             const outcome = await persistGroupNewPartMutation({
               isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== undefined || rt.isRoomMemberActive?.(room.id, botId) === true,
-              snapshot: () => {
-                const hadSeenObj = Object.hasOwn(room, 'seen')
-                const prevSeenObj = room.seen
-                const hadBotSeen = prevSeenObj != null && Object.hasOwn(prevSeenObj, botId)
-                const prevBotSeen = prevSeenObj?.[botId]
-                const hadFloorObj = Object.hasOwn(room, 'cleanFloor')
-                const prevFloorObj = room.cleanFloor
-                const hadBotFloor = prevFloorObj != null && Object.hasOwn(prevFloorObj, botId)
-                const prevBotFloor = prevFloorObj?.[botId]
-                return () => {
-                  if (!hadSeenObj) delete room.seen
-                  else {
-                    room.seen = prevSeenObj
-                    if (prevSeenObj != null) {
-                      if (hadBotSeen) prevSeenObj[botId] = prevBotSeen
-                      else delete prevSeenObj[botId]
-                    }
-                  }
-                  if (!hadFloorObj) delete room.cleanFloor
-                  else {
-                    room.cleanFloor = prevFloorObj
-                    if (prevFloorObj != null) {
-                      if (hadBotFloor) prevFloorObj[botId] = prevBotFloor
-                      else delete prevFloorObj[botId]
-                    }
-                  }
-                }
-              },
-              apply: () => {
-                room.seen ??= {}
-                const liveSeen = Number.isInteger(room.seen[botId]) ? room.seen[botId] : 0
-                room.seen[botId] = Math.max(liveSeen, anchorSeq)
-                room.cleanFloor ??= {}
-                const liveFloor = Number.isInteger(room.cleanFloor[botId]) ? room.cleanFloor[botId] : 0
-                room.cleanFloor[botId] = Math.max(liveFloor, anchorSeq)
-              },
+              snapshot: () => snapshotRoomCursorState(room, botId),
+              apply: () => applyRoomCursorAnchor(room, botId, cursor, { cleanFloor: true }),
             })
             if (!outcome.committed) {
               if (!memberGone(botId) && (rt.isRoomMemberActive?.(room.id, botId) === true || room.sessions?.[botId] !== undefined)) {
@@ -10498,7 +10617,8 @@ export function install(rt) {
             continue
           }
           rt.ensureRoomLog?.(room)
-          const anchorSeq = Number.isSafeInteger(room.seq) ? room.seq : 0
+          const rawSeq = Number.isSafeInteger(room.seq) ? room.seq : 0
+          const cursor = rt.roomCursorSnapshot?.(room) ?? { watermark: rawSeq, gaps: [] }
           const retiredSegment = {
             sessionId: targetSid,
             endedAt: Date.now(),
@@ -10517,14 +10637,7 @@ export function install(rt) {
               const hadBotSegments = prevSegmentsObj != null && Object.hasOwn(prevSegmentsObj, botId)
               const prevBotSegments = prevSegmentsObj?.[botId]
               const prevBotSegmentsCopy = Array.isArray(prevBotSegments) ? [...prevBotSegments] : undefined
-              const hadSeenObj = Object.hasOwn(room, 'seen')
-              const prevSeenObj = room.seen
-              const hadBotSeen = prevSeenObj != null && Object.hasOwn(prevSeenObj, botId)
-              const prevBotSeen = prevSeenObj?.[botId]
-              const hadFloorObj = Object.hasOwn(room, 'cleanFloor')
-              const prevFloorObj = room.cleanFloor
-              const hadBotFloor = prevFloorObj != null && Object.hasOwn(prevFloorObj, botId)
-              const prevBotFloor = prevFloorObj?.[botId]
+              const restoreCursor = snapshotRoomCursorState(room, botId)
               const hadFailuresObj = Object.hasOwn(bot, 'failures')
               const prevFailuresObj = bot.failures
               const hadSidFailure = prevFailuresObj != null && Object.hasOwn(prevFailuresObj, targetSid)
@@ -10555,22 +10668,7 @@ export function install(rt) {
                     } else delete prevSegmentsObj[botId]
                   }
                 }
-                if (!hadSeenObj) delete room.seen
-                else {
-                  room.seen = prevSeenObj
-                  if (prevSeenObj != null) {
-                    if (hadBotSeen) prevSeenObj[botId] = prevBotSeen
-                    else delete prevSeenObj[botId]
-                  }
-                }
-                if (!hadFloorObj) delete room.cleanFloor
-                else {
-                  room.cleanFloor = prevFloorObj
-                  if (prevFloorObj != null) {
-                    if (hadBotFloor) prevFloorObj[botId] = prevBotFloor
-                    else delete prevFloorObj[botId]
-                  }
-                }
+                restoreCursor()
                 if (!hadFailuresObj) delete bot.failures
                 else {
                   bot.failures = prevFailuresObj
@@ -10592,12 +10690,7 @@ export function install(rt) {
               const list = (room.segments[botId] ??= [])
               if (!list.some(item => item?.sessionId === targetSid)) list.push(retiredSegment)
               if (room.sessions) delete room.sessions[botId]
-              room.seen ??= {}
-              const liveSeen = Number.isInteger(room.seen[botId]) ? room.seen[botId] : 0
-              room.seen[botId] = Math.max(liveSeen, anchorSeq)
-              room.cleanFloor ??= {}
-              const liveFloor = Number.isInteger(room.cleanFloor[botId]) ? room.cleanFloor[botId] : 0
-              room.cleanFloor[botId] = Math.max(liveFloor, anchorSeq)
+              applyRoomCursorAnchor(room, botId, cursor, { cleanFloor: true })
               if (bot.failures?.[targetSid] !== undefined) {
                 delete bot.failures[targetSid]
                 if (Object.keys(bot.failures).length === 0) delete bot.failures
@@ -10708,7 +10801,7 @@ export function install(rt) {
     }
 
     if (switched.length > 0) {
-      rt.notifyLive?.()
+      rt.notifyLive?.('work', 'activity', 'botTails')
       rt.reconcileScheduler?.({ reason: 'group_new_part' })
     }
     return { roomId: room.id, explicit, switched, alreadyClean, skipped }

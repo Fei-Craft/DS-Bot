@@ -728,15 +728,18 @@ test('usage-summary passes bounded 30-day sinceMs and ownerKey and matches unfil
   // Seed usage via recordUsage + direct sqlite ledger entries spanning 24h, 7d, 30d, and >30d across two bots.
   await origUsageView({ timeZone: 'UTC' })
   const db = new DatabaseSync(join(rt.home, 'usage.sqlite'))
-  t.after(() => db.close())
-  const put = db.prepare('INSERT INTO calls (key, session, time, provider, model, kind, live, input, cache_read, cache_write, output, calls) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)')
-  const writerSession = rt.chatOf(writer.id)
-  const chiefSession = rt.chatOf(chief)
-  put.run('k1', writerSession, now - 45 * 86_400_000, 'deepseek', 'v4', 'chat', 9000, 0, 0, 900, 5)
-  put.run('k2', writerSession, now - 20 * 86_400_000, 'deepseek', 'v4', 'chat', 500, 40, 10, 50, 2)
-  put.run('k3', writerSession, now - 3 * 86_400_000, 'deepseek', 'v4-flash', 'chat', 200, 30, 5, 20, 1)
-  put.run('k4', writerSession, now - 2 * 3_600_000, 'deepseek', 'v4', 'chat', 100, 10, 0, 15, 1)
-  put.run('k5', chiefSession, now - 3_600_000, 'deepseek', 'v4', 'chat', 777, 0, 0, 77, 1)
+  try {
+    const put = db.prepare('INSERT INTO calls (key, session, time, provider, model, kind, live, input, cache_read, cache_write, output, calls) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)')
+    const writerSession = rt.chatOf(writer.id)
+    const chiefSession = rt.chatOf(chief)
+    put.run('k1', writerSession, now - 45 * 86_400_000, 'deepseek', 'v4', 'chat', 9000, 0, 0, 900, 5)
+    put.run('k2', writerSession, now - 20 * 86_400_000, 'deepseek', 'v4', 'chat', 500, 40, 10, 50, 2)
+    put.run('k3', writerSession, now - 3 * 86_400_000, 'deepseek', 'v4-flash', 'chat', 200, 30, 5, 20, 1)
+    put.run('k4', writerSession, now - 2 * 3_600_000, 'deepseek', 'v4', 'chat', 100, 10, 0, 15, 1)
+    put.run('k5', chiefSession, now - 3_600_000, 'deepseek', 'v4', 'chat', 777, 0, 0, 77, 1)
+  } finally {
+    db.close()
+  }
 
   const summary = (await call('usage-summary', { botId: writer.id, timeZone: 'America/New_York' })).value
   assert.equal(seen.length, 1)
