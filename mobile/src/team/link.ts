@@ -36,6 +36,8 @@ const POLL_MS = 15_000
 const RETRY_MS = 2_000
 export const AUTH_RETRY_MS = 30_000
 export const RATE_LIMIT_RETRY_MS = 15_000
+export const RATE_LIMIT_MAX_RETRY_MS = 60_000
+export const RATE_LIMIT_JITTER = 0.2
 // Grace window before closing the foreground socket when backgrounded in non-keepalive mode,
 // long enough to survive photo/file pickers and quick app switches (e.g. replying to a message
 // or copying a code) while still releasing the relay session when left idle in background.
@@ -162,9 +164,20 @@ export function isCapacityError(error: unknown): boolean {
   return isRelayCapacityError(error)
 }
 
-export function reconnectDelayMs(hadLink: boolean, failStreak: number, authError = false, capacityError = false): number {
+export function reconnectDelayMs(
+  hadLink: boolean,
+  failStreak: number,
+  authError = false,
+  capacityError = false,
+  random: () => number = Math.random,
+): number {
   if (authError) return AUTH_RETRY_MS
-  if (capacityError) return RATE_LIMIT_RETRY_MS
+  if (capacityError) {
+    const streak = Math.max(0, Math.floor(failStreak))
+    const base = Math.min(RATE_LIMIT_MAX_RETRY_MS, RATE_LIMIT_RETRY_MS * (2 ** Math.min(streak, 4)))
+    const factor = 1 + (random() * 2 - 1) * RATE_LIMIT_JITTER
+    return Math.round(base * factor)
+  }
   return hadLink && failStreak === 0 ? 0 : RETRY_MS
 }
 
@@ -182,6 +195,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const hooksRef = useRef(hooks)
   hooksRef.current = hooks
   const lastPropComputerRef = useRef(computer)
+  const lastEffectPropComputerRef = useRef(computer)
   const [currentComputer, setCurrentComputer] = useState(computer)
   const computerRef = useRef(computer)
   // Sync from prop only when the caller passes a new SavedComputer reference (host switch,
@@ -208,9 +222,15 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const activeChannelRef = useRef<ChannelEndpointDescriptor | null>(null)
   const cooldownsRef = useRef<Map<string, number>>(new Map())
   const reconnectRef = useRef<() => void>(() => {})
-  const channelsMutatedRef = useRef<(updatedComputer?: SavedComputer, options?: { reconnect?: boolean }) => void>(() => {})
+  const channelsMutatedRef = useRef<(updatedComputer?: SavedComputer, options?: { reconnect?: boolean; abortStaleDial?: boolean }) => void>(() => {})
   // The newest revision the phone has taken. It only goes up for one computer.
   const revision = useRef<number>(-1)
+  // Revision last advanced directly by a phone-originated write RPC response; lets the
+  // trailing `revision` feed echo of that same save skip a redundant full-state rebuild.
+  const localAppliedRevision = useRef<number>(-1)
+  // Highest revision already observed via the live `revision` feed on this connection,
+  // so an RPC reply arriving after its own feed event never arms `localAppliedRevision`.
+  const lastFeedRevision = useRef<number>(-1)
   // Set when the phone may show a guess the computer never took (a refused write, or
   // a write still on the wire when the link dropped): every read asks for the whole
   // state until a full answer to a read sent after that point lands. Each such point
@@ -244,6 +264,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     activeChannelRef.current = null
     cooldownsRef.current.clear()
     revision.current = -1
+    localAppliedRevision.current = -1
+    lastFeedRevision.current = -1
     forceFull.current = false
     forceFullGen.current += 1
     hostBoot.current = undefined
@@ -324,6 +346,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       forceFullGen.current += 1
       baselineGen.current = forceFullGen.current
     }
+    if (next.revision > revision.current) {
+      localAppliedRevision.current = -1
+    }
     revision.current = next.revision
     if (freshFull) forceFull.current = false
     if (typeof next.liveKey === 'string') liveKey.current = next.liveKey
@@ -347,6 +372,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   // The computer may now serve a lower revision than the phone took: void every answer
   // to an older read and let the whole state take the phone back down.
   const rebuild = () => {
+    localAppliedRevision.current = -1
+    lastFeedRevision.current = -1
     requireFull()
     baselineGen.current = forceFullGen.current
   }
@@ -403,7 +430,16 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         writes.current = writes.current.filter(entry => entry !== write)
         if (clientRef.current === client) {
           if (answer.state !== undefined) {
-            if (!apply(answer.state, asked) && isOptimistic) {
+            const prevRevision = revision.current
+            if (apply(answer.state, asked)) {
+              if (
+                typeof answer.state.revision === 'number'
+                && answer.state.revision > prevRevision
+                && answer.state.revision > lastFeedRevision.current
+              ) {
+                localAppliedRevision.current = answer.state.revision
+              }
+            } else if (isOptimistic) {
               requireFull()
               pollRef.current()
             }
@@ -417,7 +453,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         return answer.value
       } catch (writeFailure) {
         const code = (writeFailure as { code?: unknown } | null)?.code
-        if (code === 'bot/read-only' || code === 'READ_ONLY') {
+        if (clientRef.current === client && (code === 'bot/read-only' || code === 'READ_ONLY')) {
           // Record read-only BEFORE releasing the queue in `finally` so queued writes
           // immediately abort without hitting the wire, and void older in-flight replies
           // so a stale reply cannot clear read-only before a fresh full state arrives.
@@ -476,6 +512,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   useEffect(() => {
     let stopped = false
     let configBlocked = false
+    let pairingRejected = false
     let connecting = false
     let upgradingCutover = false
     let connectAttempt = 0
@@ -485,6 +522,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     let leftForeground = false
     let hadLink = false
     let failStreak = 0
+    let capacityStreak = 0
+    let linkedAt = 0
     // Set for the dial after the app comes back to the foreground; cleared once used.
     let useResumeProfile = false
     let bgDisconnectPending = false
@@ -494,6 +533,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     let timer: ReturnType<typeof setTimeout> | undefined
     let bgTimer: ReturnType<typeof setTimeout> | undefined
     revision.current = -1
+    localAppliedRevision.current = -1
+    lastFeedRevision.current = -1
     forceFull.current = false
     forceFullGen.current += 1
     hostBoot.current = undefined
@@ -538,8 +579,18 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       }
     }
     const scheduleReconnect = (authFailed = false, capacityFailed = false) => {
-      const delay = reconnectDelayMs(hadLink, failStreak, authFailed, capacityFailed)
-      failStreak += 1
+      if (capacityFailed && linkedAt > 0 && Date.now() - linkedAt >= RATE_LIMIT_MAX_RETRY_MS) {
+        capacityStreak = 0
+      }
+      const streak = capacityFailed ? capacityStreak : failStreak
+      const delay = reconnectDelayMs(hadLink, streak, authFailed, capacityFailed)
+      if (capacityFailed) {
+        capacityStreak += 1
+      } else {
+        capacityStreak = 0
+        failStreak += 1
+      }
+      linkedAt = 0
       later(() => void connect(), delay)
     }
     const disconnectForBackground = () => {
@@ -726,8 +777,21 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           }
           // The same computer went back to a lower revision (a save it refused) or adopted
           // a disk snapshot at the same/lower revision without a restart. Normal saves
-          // strictly advance `revision`, so `<=` never triggers extra full reads on them.
-          if (event === 'revision' && typeof data?.revision === 'number' && data.revision <= revision.current) rebuild()
+          // strictly advance `revision`; a trailing echo of this phone's own write RPC
+          // response is consumed once without triggering a redundant full-state rebuild.
+          if (event === 'revision' && typeof data?.revision === 'number') {
+            if (data.revision > lastFeedRevision.current) lastFeedRevision.current = data.revision
+            if (data.revision < revision.current) {
+              rebuild()
+            } else if (data.revision === revision.current) {
+              if (localAppliedRevision.current === data.revision) {
+                localAppliedRevision.current = -1
+                for (const handler of feedHandlers.current) handler(event, data)
+                return
+              }
+              rebuild()
+            }
+          }
           if (event === 'revision' || event === 'live') void poll()
           if (event === 'link-channels') applyHostChannelSync(data)
           for (const handler of feedHandlers.current) handler(event, data)
@@ -745,6 +809,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           const reasonCapacity = isCapacityError(reason)
           const reasonRejected = rejected(reason)
           const reasonTerminal = isTerminalDialError(reason)
+          const reasonConfigBlocked = nonRetryableConfigError(reason)
           activeClient = undefined
           activeChannelRef.current = null
           setActiveChannel(null)
@@ -752,25 +817,34 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           setOnline(false)
           setLinked(false)
           setSupportsBinary(false)
-          if (reasonAuth || reasonCapacity || reasonRejected || reasonTerminal) {
+          if (reasonRejected) {
+            setError(errorText(reason))
+            setAuthError(null)
+            pairingRejected = true
+            pendingReconnect = false
+            reconnectAfterConnect = false
+            clearTimeout(timer)
+            setTeam(null)
+            hooksRef.current?.onDisconnected?.()
+            return
+          }
+          if (reasonTerminal || reasonConfigBlocked) {
+            setError(errorText(reason))
+            setAuthError(null)
+            configBlocked = true
+            pendingReconnect = false
+            reconnectAfterConnect = false
+            clearTimeout(timer)
+            hooksRef.current?.onDisconnected?.()
+            return
+          }
+          if (reasonAuth || reasonCapacity) {
             setError(errorText(reason))
             const code = (reason as { code?: unknown } | undefined)?.code
             if (reasonAuth && typeof code === 'string') setAuthError(code)
           }
           hooksRef.current?.onDisconnected?.()
           clearTimeout(timer)
-          if (reasonRejected) {
-            pendingReconnect = false
-            reconnectAfterConnect = false
-            setTeam(null)
-            return
-          }
-          if (reasonTerminal) {
-            configBlocked = true
-            pendingReconnect = false
-            reconnectAfterConnect = false
-            return
-          }
           if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
             scheduleReconnect(reasonAuth, reasonCapacity)
           }
@@ -816,6 +890,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
         hadLink = true
         failStreak = 0
+        linkedAt = Date.now()
         activeBoot = helloResult.boot
         // The computer restarted or adopted an older team file on disk while the link
         // was down: it may now serve a lower revision than the phone took before. Void
@@ -952,12 +1027,12 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           setSupportsBinary(false)
           hooksRef.current?.onDisconnected?.()
         }
-        const intentionalBgClose = bgDisconnected && closedAlready && !rejected(failure)
         const failureCode = (failure as { code?: unknown })?.code
         const handledByOnClose = closedAlready && failureCode === 'TRANSPORT_CLOSED'
         const effectiveFailure = handledByOnClose && client?.closeReason !== undefined
           ? client.closeReason
           : failure
+        const intentionalBgClose = bgDisconnected && closedAlready && !rejected(effectiveFailure)
         const authFailed = isAccountAuthError(effectiveFailure)
         const capacityFailed = isCapacityError(effectiveFailure)
         if (!intentionalBgClose && !(handledByOnClose && client?.closeReason === undefined)) {
@@ -972,8 +1047,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         if (rejected(effectiveFailure)) {
           // Terminal pairing errors are final: unpairing must stop every form of automatic
           // reconnect, including one armed while this dial was still in flight (cloud account
-          // state change) or already waiting on a timer. Otherwise the finally block below
-          // would honor `reconnectAfterConnect` and dial again at once.
+          // state change), waiting on a timer, or triggered later by network/foreground events.
+          pairingRejected = true
           pendingReconnect = false
           reconnectAfterConnect = false
           clearTimeout(timer)
@@ -994,6 +1069,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           if (reconnectAfterConnect || (dialProfile === 'resume' && !authFailed && !capacityFailed)) {
             reconnectAfterConnect = false
             failStreak = 0
+            capacityStreak = 0
+            linkedAt = 0
             // Never re-enter connect() from inside this dial: the outer finally would reset
             // `connecting` while the retry is still in flight and a second trigger could then
             // start a parallel dial, leaving one client unreachable and never closed.
@@ -1011,6 +1088,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           reconnectAfterConnect = false
           pendingReconnect = false
           failStreak = 0
+          capacityStreak = 0
+          linkedAt = 0
           clearTimeout(timer)
           const current = activeClient
           if (current !== undefined) {
@@ -1096,6 +1175,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       upgradingCutover = false
       if (wasUpgrading) setUpgrading(false)
       configBlocked = false
+      pairingRejected = false
       cooldownsRef.current.clear()
       setAuthError(null)
       setAuthFailureUrl(null)
@@ -1134,52 +1214,78 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       }
     }
     reconnectRef.current = triggerReconnect
-    channelsMutatedRef.current = (updatedComputer?: SavedComputer, options?: { reconnect?: boolean }) => {
+    channelsMutatedRef.current = (
+      updatedComputer?: SavedComputer,
+      options?: { reconnect?: boolean; abortStaleDial?: boolean },
+    ) => {
       if (stopped) return
       if (updatedComputer !== undefined && updatedComputer.hostDeviceId === computerRef.current.hostDeviceId) {
         computerRef.current = updatedComputer
         setCurrentComputer(updatedComputer)
       }
-      const wasBlocked = configBlocked
+      const wasBlocked = configBlocked || pairingRejected
       configBlocked = false
+      pairingRejected = false
       cooldownsRef.current.clear()
       upgradeCoordinator.clearCooldowns()
       if (options?.reconnect === true) {
         triggerReconnect()
         return
       }
-      if ((wasBlocked || clientRef.current === undefined) && !connecting && !upgradingCutover) {
-        failStreak = 0
-        clearTimeout(timer)
-        if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
-          void connect()
+      if (clientRef.current === undefined && !upgradingCutover) {
+        if (connecting && options?.abortStaleDial === true) {
+          triggerReconnect()
+          return
+        }
+        if (!connecting && (wasBlocked || options?.abortStaleDial === true || clientRef.current === undefined)) {
+          failStreak = 0
+          clearTimeout(timer)
+          if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+            void connect()
+          }
         }
       }
     }
     const offNetwork = onNetworkChange(snapshot => {
-      if (stopped || configBlocked) return
-      if (snapshot.online) {
-        if (clientRef.current === undefined && !connecting && !upgradingCutover && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
-          failStreak = 0
-          clearTimeout(timer)
-          void connect()
-          return
-        }
-        if (clientRef.current !== undefined) {
-          upgradeCoordinator.onNetworkChange(snapshot)
-        }
-        return
-      }
-      upgradeCoordinator.onNetworkChange(snapshot)
+      if (stopped || configBlocked || pairingRejected) return
       const active = clientRef.current
       const ch = activeChannelRef.current
       const networkBound = ch === null || (ch.scope !== 'loopback' && ch.scope !== 'local-radio')
+      if (snapshot.online) {
+        if (active === undefined) {
+          if (!connecting && !upgradingCutover && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
+            failStreak = 0
+            clearTimeout(timer)
+            void connect()
+          }
+          return
+        }
+        if (networkBound
+          && ch !== null
+          && ch.scope === 'lan'
+          && snapshot.known
+          && !snapshot.hasWifi
+          && !snapshot.hasEthernet
+          && (!snapshot.hasVpn || snapshot.hasCellular)) {
+          // LAN transport disappeared during handover (e.g. Wi-Fi -> Cellular): tear down
+          // immediately and redial from index 0 instead of stalling up to 45s on watchdog.
+          triggerReconnect()
+          return
+        }
+        // Online handover (e.g. Wi-Fi <-> Cellular on WAN/VPN): probe the active socket
+        // promptly so a half-open link is detected within 3s rather than waiting 45s,
+        // while also evaluating higher-priority upgrade candidates after stability debounce.
+        if (networkBound) active.probe(NETWORK_OFFLINE_PROBE_MS)
+        upgradeCoordinator.onNetworkChange(snapshot)
+        return
+      }
+      upgradeCoordinator.onNetworkChange(snapshot)
       if (active !== undefined && networkBound) {
         active.probe(NETWORK_OFFLINE_PROBE_MS)
       }
     })
     const offCloudAuth = hooksRef.current?.subscribeCloudAuth?.(() => {
-      if (stopped || configBlocked) return
+      if (stopped || configBlocked || pairingRejected) return
       upgradeCoordinator.cancelPending()
       const wasUpgrading = upgradingCutover
       upgradingCutover = false
@@ -1187,6 +1293,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       setAuthError(null)
       setAuthFailureUrl(null)
       failStreak = 0
+      capacityStreak = 0
+      linkedAt = 0
       clearTimeout(timer)
       if (connecting) {
         reconnectAfterConnect = true
@@ -1240,8 +1348,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         clearTimeout(bgTimer)
         bgTimer = undefined
       }
-      if (configBlocked) return
+      if (configBlocked || pairingRejected) return
       failStreak = 0
+      capacityStreak = 0
+      linkedAt = 0
       const client = clientRef.current
       if (client === undefined) {
         if (upgradingCutover && !connecting) {
@@ -1311,6 +1421,20 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     identity.accessToken,
     apply,
   ])
+
+  // When the parent passes a refreshed SavedComputer prop for the same host (e.g. re-pair
+  // or store reload fixing channels), unblock configBlocked/pairingRejected and reconnect
+  // if offline without disturbing an already-live session.
+  useEffect(() => {
+    const prev = lastEffectPropComputerRef.current
+    lastEffectPropComputerRef.current = computer
+    if (prev === computer) return
+    if (prev.hostDeviceId !== computer.hostDeviceId || prev.hostKey !== computer.hostKey) return
+    const dialConfigChanged = prev.server !== computer.server
+      || prev.channels !== computer.channels
+      || prev.localChannelOrder !== computer.localChannelOrder
+    channelsMutatedRef.current(computer, { abortStaleDial: dialConfigChanged })
+  }, [computer])
 
   const refresh = useCallback(() => pollRef.current(), [])
   const reconnectNow = useCallback(() => reconnectRef.current(), [])

@@ -1108,3 +1108,88 @@ test('keepalive opportunistically upgrades to a verified direct-host channel at 
   bgMod.stopHeadlessKeepalive()
   await runPromise
 })
+
+test('keepalive immediately fails over LAN and probes WAN on online=true Wi-Fi to Cellular handovers', async (t) => {
+  resetMocks()
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant' }
+  mocks.savedCursor = { boot: 'boot-1', seq: 1 }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+
+  let openCount = 0
+  const probes: number[] = []
+  let closeLan: (() => void) | undefined
+  mocks.openImpl = async () => {
+    openCount += 1
+    if (openCount === 1) {
+      let onCloseFn: (() => void) | undefined
+      return {
+        client: {
+          onClose(fn: () => void) { onCloseFn = fn; closeLan = fn; return () => { onCloseFn = undefined } },
+          onEvent() { return () => {} },
+          probe(ms?: number) { probes.push(ms ?? -1) },
+          async close() { onCloseFn?.() },
+        },
+        channel: {
+          id: 'direct-lan',
+          type: 'builtin:direct-lan',
+          label: 'LAN',
+          priority: 10,
+          enabled: true,
+          driver: 'ws-link',
+          scope: 'lan',
+          dial: { driver: 'ws-link', url: 'ws://192.168.1.42:8789/v1/link' },
+        },
+        attempts: [],
+        elapsedMs: 10,
+      }
+    }
+    return {
+      client: {
+        onClose() { return () => {} },
+        onEvent() { return () => {} },
+        probe(ms?: number) {
+          probes.push(ms ?? -1)
+          bgMod.stopHeadlessKeepalive()
+        },
+        async close() {},
+      },
+      channel: {
+        id: 'official-relay',
+        type: 'builtin:official-relay',
+        label: 'Relay',
+        priority: 50,
+        enabled: true,
+        driver: 'ws-link',
+        scope: 'wan',
+        dial: { driver: 'ws-link', url: 'wss://relay.example.com/v1/link' },
+      },
+      attempts: [],
+      elapsedMs: 10,
+    }
+  }
+  mocks.callBotImpl = async (_client, endpoint) => {
+    if (endpoint === 'hello') return { api: 1, boot: 'boot-1', seq: 1 }
+    if (endpoint === 'notices') return { boot: 'boot-1', seq: 1, reset: false, notices: [] }
+    return {}
+  }
+
+  const runPromise = bgMod.runBackgroundTask({ kind: 'keepalive' })
+  await flushAsync()
+  assert.equal(openCount, 1)
+  assert.ok(closeLan)
+
+  // 1. Direct Wi-Fi -> Cellular handover (online: true) while connected on LAN:
+  //    closes LAN socket and redials WAN immediately without waiting for backoff timer!
+  for (const listener of [...mocks.networkListeners]) {
+    listener({ known: true, online: true, hasWifi: false, hasEthernet: false, hasCellular: true, hasVpn: false, generation: 2 })
+  }
+  await flushAsync()
+  assert.equal(openCount, 2, 'LAN handover to Cellular must immediately redial WAN with 0 backoff')
+
+  // 2. Online handover while connected on WAN probes the active socket promptly (3_000ms).
+  for (const listener of [...mocks.networkListeners]) {
+    listener({ known: true, online: true, hasWifi: true, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 3 })
+  }
+  await runPromise
+  assert.deepEqual(probes, [3_000], 'online handover on active WAN socket must probe(3_000)')
+})

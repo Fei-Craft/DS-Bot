@@ -180,7 +180,6 @@ async function waitForResponder(
       () => finish(Object.assign(new Error('The secure handshake timed out.'), { code: 'HANDSHAKE_TIMEOUT' })),
       timeoutMs,
     )
-    ;(timer as { unref?: () => void }).unref?.()
     signal?.addEventListener('abort', onAbort, { once: true })
     const unsubscribe = inner.onHandshake((step, data) => {
       if (settled) return

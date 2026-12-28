@@ -43,7 +43,7 @@ export function browserRoutes(rt, ch) {
         // Taking over a handoff keeps its reason, note, and call, so its card stays up.
         const asked = rt.browserChannel.holdOf(botId)
         rt.browserChannel.setHold(botId, asked?.callId !== undefined
-          ? { by: 'user', reason: asked.reason, note: asked.note, callId: asked.callId, ...(typeof asked.rootCallId === 'string' && asked.rootCallId !== '' ? { rootCallId: asked.rootCallId } : {}), ...(Number.isFinite(asked.at) ? { at: asked.at } : {}), ...(asked.sessionId !== undefined ? { sessionId: asked.sessionId } : {}) }
+          ? { ...asked, by: 'user' }
           : { by: 'user', reason: 'takeover', note: 'The user is controlling this browser.' })
         return true
       },
@@ -60,6 +60,8 @@ export function browserRoutes(rt, ch) {
         const hold = rt.browserChannel.holdOf(botId)
         if (hold === null) throw ch.fail('This browser is not held', 'bot/forbidden')
         if (body.callId !== undefined && body.callId !== hold.callId) throw ch.fail('This handoff is no longer open', 'bot/stale')
+        // A later handoff can have the same call id.
+        if (body.holdId !== undefined && hold.id !== undefined && body.holdId !== hold.id) throw ch.fail('This handoff is no longer open', 'bot/stale')
         // Claim the hold before queueing so a second answer is refused.
         rt.browserChannel.setHold(botId, null)
         if (hold.callId === undefined) return true

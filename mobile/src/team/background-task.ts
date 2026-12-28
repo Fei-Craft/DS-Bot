@@ -292,6 +292,7 @@ async function handleKeepalive(): Promise<void> {
   let markCurrentClosed: (() => void) | undefined
   let upgradeCoordinator: ChannelUpgradeCoordinator | undefined
   let wakeBackoff: (() => void) | undefined
+  let immediateHandover = false
   const createKeepaliveUpgrader = () => createChannelUpgradeCoordinator({
     mode: 'keepalive',
     registry: clientChannelRegistry,
@@ -325,6 +326,25 @@ async function handleKeepalive(): Promise<void> {
         return
       }
       if (liveClient !== undefined) {
+        const networkBound = liveChannel === null || (liveChannel.scope !== 'loopback' && liveChannel.scope !== 'local-radio')
+        if (networkBound
+          && liveChannel?.scope === 'lan'
+          && snapshot.known
+          && !snapshot.hasWifi
+          && !snapshot.hasEthernet
+          && (!snapshot.hasVpn || snapshot.hasCellular)) {
+          // LAN transport disappeared on handover (e.g. Wi-Fi -> Cellular): close immediately
+          // and reset backoff so the loop fails over to WAN without waiting 45s.
+          upgradeCoordinator?.cancelPending()
+          backoffStep = 0
+          immediateHandover = true
+          void liveClient.close().catch(() => {})
+          return
+        }
+        // Online network handover (e.g. Wi-Fi <-> Cellular on WAN/VPN): probe promptly
+        // so half-open sockets detect death in 3s instead of waiting 45s for watchdog,
+        // while also evaluating higher-priority upgrade candidates after stability debounce.
+        if (networkBound) liveClient.probe?.(NETWORK_OFFLINE_PROBE_MS)
         upgradeCoordinator?.onNetworkChange(snapshot)
       }
       return
@@ -714,6 +734,12 @@ async function handleKeepalive(): Promise<void> {
       }
       await updateBackgroundStatusText(t('Reconnecting…'))
       if (signal.aborted) break
+      if (immediateHandover && !rateLimitedFailure) {
+        immediateHandover = false
+        backoffStep = 0
+        continue
+      }
+      immediateHandover = false
       const waitMs = rateLimitedFailure
         ? Math.max(BG_RATE_LIMIT_RETRY_MS, keepaliveBackoffMs(backoffStep))
         : keepaliveBackoffMs(backoffStep)

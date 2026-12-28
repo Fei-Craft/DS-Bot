@@ -86,14 +86,13 @@ async function read(key: string): Promise<unknown> {
 function projectPrimaryServer(
   channels: readonly StoredChannelEntry[],
   localChannelOrder: readonly string[] | undefined,
-  fallbackServer: string,
 ): string {
-  const orderedEnabled = resolveOrderedChannels({ server: fallbackServer, channels, localChannelOrder })
+  const orderedEnabled = resolveOrderedChannels({ channels, localChannelOrder })
   const firstEnabledWs = orderedEnabled.find(entry => isWsLinkDial(entry.dial))
   if (firstEnabledWs && isWsLinkDial(firstEnabledWs.dial)) return firstEnabledWs.dial.url
   const anyWs = channels.find(entry => isWsLinkDial(entry.dial))
   if (anyWs && isWsLinkDial(anyWs.dial)) return anyWs.dial.url
-  return fallbackServer
+  return ''
 }
 
 function hydrateChannels(computer: StoredComputer): StoredChannelEntry[] {
@@ -207,33 +206,73 @@ export async function addComputer(
     } else if (known.hostKey === offer.hostKey) {
       // Re-pairing the same host with unchanged identity key preserves local channels,
       // local ordering, and matching host-channel overrides while merging fresh host channels.
-      const merged = mergeHostChannels(
-        {
-          server: offer.server || known.server,
-          channels: known.channels,
-          localChannelOrder: known.localChannelOrder,
+      // When post-pair link-channels RPC timed out (syncedChannels === undefined) and we
+      // already hold a synced host channel list, keep those synced channels intact instead
+      // of overwriting them with temporary pair-primary/pair-alt-* IDs (still appending any
+      // brand-new offer URL not yet present so the newly paired endpoint stays dialable).
+      const hasSyncedHostChannels = syncedChannels === undefined
+        && known.channelSyncVersion !== undefined
+        && Array.isArray(known.channels)
+        && known.channels.some(entry => entry.source === 'host')
+      if (hasSyncedHostChannels) {
+        const preserved: StoredChannelEntry[] = (known.channels ?? []).map(ch => ({ ...ch }))
+        const existingIds = new Set(preserved.map(ch => ch.id))
+        const existingWsUrls = new Set(
+          preserved
+            .map(ch => (isWsLinkDial(ch.dial) ? ch.dial.url : undefined))
+            .filter((url): url is string => typeof url === 'string' && url.length > 0),
+        )
+        for (const candidate of pairingOfferToChannels(offer)) {
+          if (preserved.length >= 12) break
+          if (existingIds.has(candidate.id)) continue
+          if (isWsLinkDial(candidate.dial) && existingWsUrls.has(candidate.dial.url)) continue
+          preserved.push({ ...candidate, source: 'host' })
+          existingIds.add(candidate.id)
+          if (isWsLinkDial(candidate.dial)) existingWsUrls.add(candidate.dial.url)
+        }
+        computer = {
+          server: projectPrimaryServer(preserved, known.localChannelOrder) || offer.server,
+          hostDeviceId: offer.hostDeviceId,
+          hostKey: offer.hostKey,
+          name: offer.name,
+          ...(offer.device !== undefined ? { device: offer.device } : (known.device !== undefined ? { device: known.device } : {})),
+          channels: preserved,
+          ...(known.localChannelOrder !== undefined && known.localChannelOrder.length > 0
+            ? { localChannelOrder: [...known.localChannelOrder] }
+            : {}),
           channelSyncVersion: known.channelSyncVersion,
-        },
-        incomingHost,
-        { ...(syncVersion !== undefined ? { version: syncVersion } : {}) },
-      )
-      const liveIds = new Set(merged.channels.map(ch => ch.id))
-      const preservedLastGood = known.lastGoodChannel !== undefined && liveIds.has(known.lastGoodChannel.id)
-        ? known.lastGoodChannel
-        : undefined
-      computer = {
-        server: merged.server || offer.server,
-        hostDeviceId: offer.hostDeviceId,
-        hostKey: offer.hostKey,
-        name: offer.name,
-        ...(offer.device !== undefined ? { device: offer.device } : (known.device !== undefined ? { device: known.device } : {})),
-        channels: merged.channels,
-        ...(merged.localChannelOrder !== undefined && merged.localChannelOrder.length > 0
-          ? { localChannelOrder: merged.localChannelOrder }
-          : {}),
-        ...(merged.channelSyncVersion !== undefined ? { channelSyncVersion: merged.channelSyncVersion } : {}),
-        ...(preservedLastGood !== undefined ? { lastGoodChannel: preservedLastGood } : {}),
-        addedAt: known.addedAt,
+          ...(known.lastGoodChannel !== undefined ? { lastGoodChannel: known.lastGoodChannel } : {}),
+          addedAt: known.addedAt,
+        }
+      } else {
+        const merged = mergeHostChannels(
+          {
+            server: offer.server || known.server,
+            channels: known.channels,
+            localChannelOrder: known.localChannelOrder,
+            channelSyncVersion: known.channelSyncVersion,
+          },
+          incomingHost,
+          { ...(syncVersion !== undefined ? { version: syncVersion } : {}) },
+        )
+        const liveIds = new Set(merged.channels.map(ch => ch.id))
+        const preservedLastGood = known.lastGoodChannel !== undefined && liveIds.has(known.lastGoodChannel.id)
+          ? known.lastGoodChannel
+          : undefined
+        computer = {
+          server: merged.server || offer.server,
+          hostDeviceId: offer.hostDeviceId,
+          hostKey: offer.hostKey,
+          name: offer.name,
+          ...(offer.device !== undefined ? { device: offer.device } : (known.device !== undefined ? { device: known.device } : {})),
+          channels: merged.channels,
+          ...(merged.localChannelOrder !== undefined && merged.localChannelOrder.length > 0
+            ? { localChannelOrder: merged.localChannelOrder }
+            : {}),
+          ...(merged.channelSyncVersion !== undefined ? { channelSyncVersion: merged.channelSyncVersion } : {}),
+          ...(preservedLastGood !== undefined ? { lastGoodChannel: preservedLastGood } : {}),
+          addedAt: known.addedAt,
+        }
       }
     } else {
       // Host identity key rotated (e.g. reinstall): preserve user-defined local channels
@@ -372,7 +411,7 @@ export async function setLocalChannelOrder(
     const next: StoredComputer = {
       ...current,
       channels,
-      server: projectPrimaryServer(channels, nextOrder, current.server),
+      server: projectPrimaryServer(channels, nextOrder),
     }
     if (nextOrder !== undefined) next.localChannelOrder = nextOrder
     else delete next.localChannelOrder
@@ -393,7 +432,7 @@ export async function setChannelLocalEnabled(
     return {
       ...current,
       channels: nextChannels,
-      server: projectPrimaryServer(nextChannels, current.localChannelOrder, current.server),
+      server: projectPrimaryServer(nextChannels, current.localChannelOrder),
     }
   })
 }
@@ -427,7 +466,7 @@ export async function upsertLocalChannel(
     return {
       ...current,
       channels: nextChannels,
-      server: projectPrimaryServer(nextChannels, current.localChannelOrder, current.server),
+      server: projectPrimaryServer(nextChannels, current.localChannelOrder),
     }
   })
 }
@@ -445,7 +484,7 @@ export async function removeLocalChannel(
     const next: StoredComputer = {
       ...current,
       channels: nextChannels,
-      server: projectPrimaryServer(nextChannels, nextOrder, current.server),
+      server: projectPrimaryServer(nextChannels, nextOrder),
     }
     if (nextOrder !== undefined && nextOrder.length > 0) next.localChannelOrder = nextOrder
     else delete next.localChannelOrder
