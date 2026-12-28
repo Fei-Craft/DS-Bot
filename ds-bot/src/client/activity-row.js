@@ -567,7 +567,8 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
     const before = shift.current
     shift.current = null
     const scroller = document.querySelector('[data-bt-scroll]')
-    if (before === null || !scroller || reducedMotion()) return
+    // The app eases every change at the tail itself.
+    if (before === null || !scroller || scroller.dataset?.tailEase !== undefined || reducedMotion()) return
     const delta = before - scroller.scrollTop
     if (delta > 0) scroller.querySelector('[data-bt-flow]')?.animate([{ transform: `translateY(${-delta}px)` }, { transform: 'none' }], { duration: 140, easing: 'cubic-bezier(.23,1,.32,1)' })
   }, [phase])
