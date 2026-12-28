@@ -212,6 +212,7 @@ test('searchHits finds real granular settings across pages in both Chinese and E
     ['恢复默认外观', 'restore-appearance', 'appearance', 'restore-appearance'],
     ['语言', 'language', 'general', 'language'],
     ['审批模型', 'approval-model', 'general', 'approval-model'],
+    ['Worker 路由配置', 'worker-routing', 'general', 'worker-routing'],
     ['总工作区', 'team-workspace', 'general', 'team-workspace'],
     ['数据位置', 'data-location', 'general', 'data-location'],
     ['群记忆上限', 'memory-limit-group', 'general', 'memory-limit-group'],
@@ -305,6 +306,7 @@ test('every settingId declared in SEARCH_ENTRIES has a matching anchor in client
   const sourceFiles = [
     'ds-bot/src/client/settings.js',
     'ds-bot/src/client/settings-part.js',
+    'ds-bot/src/client/worker-settings.js',
     'ds-bot/src/client/appearance-page.js',
     'ds-bot/src/client/shortcuts-page.js',
     'ds-bot/src/client/services-settings.js',

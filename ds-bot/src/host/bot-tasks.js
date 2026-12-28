@@ -799,8 +799,10 @@ export function install(rt) {
             for (const msg of inserted) {
               if (matches(msg)) {
                 everInserted = true
-                claimedInTurn = false
-                turnError = undefined
+                // DSH 0.3+/0.4 returns an unopened claim to the inbox before turn/end.
+                // That re-insertion belongs to the still-open failed turn, so keep
+                // its claim attribution until turn/end reports the turn error.
+                if (!claimedInTurn) turnError = undefined
               }
               if (msg?.source?.kind === 'user') {
                 dropFrom(recoverableAborted, msg?.id)
@@ -1062,7 +1064,14 @@ export function install(rt) {
       const check = () => {
         if (holds()) return finish(true)
         if (hostStopped()) return finish(false)
-        if (inFlight()) sawInFlight = true
+        if (inFlight()) {
+          sawInFlight = true
+          return
+        }
+        // DSH 0.3+/0.4 returns a failed pre-step claim and its cleanup removes it
+        // before/after turn/end; once an observed in-flight prompt is gone
+        // without a user/message, it can never land on this flush wait.
+        if (sawInFlight) finish(false)
       }
       try {
         offs.push(ctx.on('session/event', (evSession, ev) => {
@@ -1998,7 +2007,7 @@ export function install(rt) {
     rt.forgetSessionTurn?.(id)
     rt.forgetSessionModel?.(id)
     rt.releaseSession?.(id, { reason: 'task-pruned' })
-    return rt.deleteSegmentNotes?.([id])
+    return Promise.all([rt.deleteSegmentNotes?.([id]), rt.deleteResolvedViews?.([id])]).then(() => {})
   }
   const sessionBusy = (id) => {
     const agent = ctx.get?.('agents')?.get?.(id)

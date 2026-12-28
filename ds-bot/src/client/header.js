@@ -7,7 +7,7 @@ import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { ActivityIndicator } from './activity-row.js'
-import { clockLabel, EarlierParts, newDividerIn, openingTurn, unseenSince } from './cells.js'
+import { clockLabel, EarlierParts, newDividerIn, openingTurn, subscribeNewDividers, unseenSince } from './cells.js'
 import { syncHostAncestors } from './chat-room.js'
 import { GoalIsland, goalView } from './goal.js'
 import { LearningIslandPod, usePendingLearning } from './learning-card.js'
@@ -17,6 +17,7 @@ import { LiveVoicePod } from './voice.js'
 import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
+import { WorkerIslandPod } from './worker-island.js'
 import { viewBottom } from './motion.js'
 import { t } from './i18n.js'
 
@@ -112,14 +113,132 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
     let frame = 0
     let scheduled = false
     let active = true
+    let watchedScope = null
+    let watchedFlow = null
+    let watchedMode = ''
+    const ATTR_FILTER = ['data-bt-center', 'data-bt-flow', 'data-bt-scroll', 'data-bt-column']
+    const STRUCTURE_SELECTOR = '[data-bt-flow],[data-bt-scroll],[data-bt-column]'
+    const isRelevantNode = (node, checkEarlier) => {
+      if (!node || node.nodeType !== 1) return false
+      if (node === host || host.contains(node)) return false
+      if (checkEarlier && (node.classList?.contains('bt-earlier') || (node.firstElementChild !== null && node.querySelector?.('.bt-earlier') !== null))) return true
+      if (node.hasAttribute?.('data-bt-flow') || node.hasAttribute?.('data-bt-scroll') || node.hasAttribute?.('data-bt-column')) return true
+      return node.firstElementChild !== null && node.querySelector?.(STRUCTURE_SELECTOR) !== null
+    }
     const scopeOf = () => {
       if (headRef) {
         const head = headRef.current
         if (!head?.isConnected) return null
-        syncHostAncestors(head)
-        return head.closest?.('[data-bt-center]') ?? null
+        let scope = head.closest?.('[data-bt-center]') ?? null
+        if (!scope) {
+          syncHostAncestors(head)
+          scope = head.closest?.('[data-bt-center]') ?? null
+        }
+        return scope
       }
       return document.querySelector('[data-bt-center]') ?? null
+    }
+    const root = document.body ?? document.documentElement
+    const schedule = () => {
+      if (scheduled) return
+      scheduled = true
+      const id = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(sync) : setTimeout(sync, 0)
+      if (scheduled) frame = id
+    }
+    const observer = typeof MutationObserver === 'function' && root
+      ? new MutationObserver((records) => {
+        if (records.every(record => host.contains(record.target))) return
+        const head = headRef?.current ?? null
+        if (watchedMode === 'scope' && watchedScope?.isConnected) {
+          let relevant = false
+          for (const record of records) {
+            if (record.type === 'attributes') {
+              relevant = true
+              break
+            }
+            const target = record.target
+            if (watchedFlow?.isConnected && target !== watchedFlow && watchedFlow.contains(target)) {
+              for (const n of record.addedNodes) {
+                if (isRelevantNode(n, true)) { relevant = true; break }
+              }
+              if (!relevant) {
+                for (const n of record.removedNodes) {
+                  if (isRelevantNode(n, true)) { relevant = true; break }
+                }
+              }
+              if (relevant) break
+              continue
+            }
+            if (watchedFlow && target === watchedFlow) {
+              for (const n of record.addedNodes) {
+                if (isRelevantNode(n, true)) { relevant = true; break }
+              }
+              if (!relevant) {
+                for (const n of record.removedNodes) {
+                  if (isRelevantNode(n, true)) { relevant = true; break }
+                }
+              }
+              if (relevant) break
+              continue
+            }
+            // Outside `[data-bt-flow]` inside `scope`: ignore composer-internal churn.
+            const el = target?.nodeType === 1 ? target : target?.parentElement
+            if (el?.closest?.('[data-bt-composer]')) continue
+            relevant = true
+            break
+          }
+          if (!relevant) return
+        } else if (watchedMode === 'ancestors') {
+          let relevant = false
+          for (const record of records) {
+            if (record.type === 'attributes') { relevant = true; break }
+            if (head && [...record.removedNodes].some(n => n === head || n.contains?.(head))) {
+              relevant = true
+              break
+            }
+          }
+          if (!relevant) return
+        } else {
+          const scope = host.isConnected ? scopeOf() : null
+          if (scope && scope.contains(host)) {
+            const touchesScope = records.some(record => (
+              record.target === scope
+              || scope.contains(record.target)
+              || Boolean(record.target?.contains?.(scope))
+            ))
+            if (!touchesScope) return
+          }
+        }
+        schedule()
+      })
+      : null
+    const rebindObserver = (scope, flow) => {
+      if (!observer) return
+      observer.disconnect()
+      watchedScope = scope
+      watchedFlow = flow
+      const head = headRef?.current ?? null
+      if (scope?.isConnected) {
+        watchedMode = 'scope'
+        observer.observe(scope, { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER })
+        // Shallow childList watches along ancestors detect `scope` or ancestor replacement/removal
+        // without subscribing to `document.body` subtree churn.
+        for (let cur = scope.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+          observer.observe(cur, { childList: true })
+          if (cur === root) break
+        }
+        return
+      }
+      if (head?.isConnected) {
+        watchedMode = 'ancestors'
+        for (let cur = head.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+          observer.observe(cur, { childList: true, attributes: true, attributeFilter: ATTR_FILTER })
+          if (cur === root) break
+        }
+        return
+      }
+      watchedMode = 'root'
+      observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER })
     }
     const sync = () => {
       scheduled = false
@@ -131,39 +250,19 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
         if (host.isConnected) host.remove()
         setPortal(null)
         report(false)
+        rebindObserver(scope, scope?.querySelector?.('[data-bt-flow]') ?? null)
         return
       }
       const { parent, before } = target
       if (before !== host && (host.parentElement !== parent || host.nextSibling !== before)) {
         parent.insertBefore(host, before)
       }
+      const flow = scope.querySelector('[data-bt-flow]') ?? null
       const scroller = scope.querySelector('[data-bt-scroll]') ?? parent
+      rebindObserver(scope, flow)
       setPortal(prev => (prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller }))
       report(true)
     }
-    const schedule = () => {
-      if (scheduled) return
-      scheduled = true
-      const id = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(sync) : setTimeout(sync, 0)
-      if (scheduled) frame = id
-    }
-    const root = document.body ?? document.documentElement
-    const observer = typeof MutationObserver === 'function' && root
-      ? new MutationObserver((records) => {
-        if (records.every(record => host.contains(record.target))) return
-        const scope = host.isConnected ? scopeOf() : null
-        if (scope && scope.contains(host)) {
-          const touchesScope = records.some(record => (
-            record.target === scope
-            || scope.contains(record.target)
-            || Boolean(record.target?.contains?.(scope))
-          ))
-          if (!touchesScope) return
-        }
-        schedule()
-      })
-      : null
-    observer?.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-center', 'data-bt-flow', 'data-bt-scroll', 'data-bt-column'] })
     sync()
     return () => {
       active = false
@@ -197,7 +296,7 @@ function followsCleanPart(owner, parts, sessionId) {
   return index > 0 && owner.cleanParts.includes(parts[index - 1])
 }
 
-export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false }) {
+export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, CleanHistory }) {
   const roster = useRoster(value => value)
   const selectedView = useStore?.(state => state.view)
   const away = useConversationViews?.(views => views.some(view => view.id === selectedView && view.id !== 'chat')) === true
@@ -211,7 +310,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const visit = useUi(state => state.visits?.[sessionId])
   const bot = resolveRosterBot(roster, sessionId) ?? undefined
   const room = roster.roomsById[sessionId]
-  const cleanHistory = inlineCleanHistory && !away && typeof actions.earlier === 'function'
+  // Desktop renders its own earlier parts. Only the plugin injects the DOM portal.
+  const cleanHistory = Boolean(CleanHistory) && !away && typeof actions.earlier === 'function'
     && (followsCleanPart(bot, bot?.parts, sessionId) || followsCleanPart(room, room?.ownParts, sessionId))
   const [cleanHistoryMounted, setCleanHistoryMounted] = useState(false)
   useEffect(() => {
@@ -478,7 +578,13 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const computerOpen = activeExtraPod === 'computer' && showComputer
   const liveVoiceOpen = activeExtraPod === 'live-voice' && showLiveVoice
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
+  const workerOpen = activeExtraPod === 'workers'
+  const workerOwner = room ?? bot
   const extraPods = [
+    !away && workerOwner?.workers?.length && (room || bot.sessionId === sessionId) ? {
+      id: 'workers', open: workerOpen,
+      node: h(WorkerIslandPod, { bot: workerOwner, roster, actions, open: workerOpen, onToggle: () => toggleExtraPod('workers') }),
+    } : null,
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
     showLiveVoice ? {
       id: 'live-voice',
@@ -550,7 +656,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       count: memberWorkItems,
     } : null,
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen
+  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen || workerOpen
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.
@@ -584,7 +690,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const headRef = useRef(null)
   return h('div', { ref: headRef, className: 'bt-head' },
     showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
-    cleanHistory ? h(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
+    cleanHistory ? h(CleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
     room !== undefined && !away
       ? h('button', {
@@ -622,6 +728,12 @@ export function useTranscriptView(headRef) {
   useEffect(() => {
     let frame = 0
     let watched = null
+    let watchedHead = null
+    let watchedHasTailAttr = false
+    let layoutDirty = true
+    let cachedBox = null
+    let cachedHeaderBottom = 0
+    let cachedComposerInset = 0
     const unpinned = pinWatch()
     const inComposer = (record) => {
       const target = record.target
@@ -629,60 +741,104 @@ export function useTranscriptView(headRef) {
       return typeof el?.closest === 'function' && el.closest('[data-bt-composer]') !== null
     }
     const observer = new MutationObserver((records) => {
-      if (records.length > 0 && records.every(inComposer)) return
+      let relevant = false
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          if (record.attributeName === 'style') layoutDirty = true
+          relevant = true
+          continue
+        }
+        if (!inComposer(record)) relevant = true
+      }
+      if (!relevant) return
       schedule()
     })
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => schedule()) : null
+    const bindScrollerObserver = (scroller) => {
+      observer.disconnect()
+      watchedHasTailAttr = Boolean(scroller?.hasAttribute?.('data-bt-following-tail'))
+      if (!scroller) return
+      // Both desktop `Chat` and DSH plugin mode (`adapter-dsh.js`) publish
+      // `data-bt-following-tail`, and DSH writes `--dsh-composer-height` to
+      // `scroller.style`. Avoid `childList + subtree` unless a host omits the flag.
+      if (watchedHasTailAttr) {
+        observer.observe(scroller, { attributes: true, attributeFilter: ['data-bt-following-tail', 'style'] })
+      } else {
+        observer.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-following-tail', 'style'] })
+      }
+    }
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+      layoutDirty = true
+      schedule()
+    }) : null
     const measure = () => {
       frame = 0
       const scroller = watched?.isConnected ? watched : document.querySelector('[data-bt-scroll]')
+      const headNode = headRef?.current?.isConnected ? headRef.current : null
       if (scroller !== watched) {
-        observer.disconnect()
-        ro?.disconnect()
         watched = scroller
+        watchedHead = headNode
+        ro?.disconnect()
         if (scroller) {
-          observer.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-following-tail'] })
+          bindScrollerObserver(scroller)
           ro?.observe(scroller)
+          if (headNode) ro?.observe(headNode)
+        } else {
+          observer.disconnect()
+        }
+        layoutDirty = true
+      } else if (scroller) {
+        const hasTailAttr = Boolean(scroller.hasAttribute?.('data-bt-following-tail'))
+        if (hasTailAttr !== watchedHasTailAttr) bindScrollerObserver(scroller)
+        if (headNode !== watchedHead) {
+          if (watchedHead) ro?.unobserve?.(watchedHead)
+          watchedHead = headNode
+          if (headNode) ro?.observe(headNode)
+          layoutDirty = true
         }
       }
       if (!scroller) { setView(null); return }
-      const box = scroller.getBoundingClientRect()
-      const headNode = headRef?.current?.isConnected ? headRef.current : null
-      const headerBottom = headNode?.getBoundingClientRect?.().bottom ?? box.top + 50
+      if (layoutDirty || !cachedBox) {
+        layoutDirty = false
+        cachedBox = scroller.getBoundingClientRect()
+        cachedHeaderBottom = headNode?.getBoundingClientRect?.().bottom ?? cachedBox.top + 50
+        cachedComposerInset = parseFloat(getComputedStyle(scroller).getPropertyValue('--bt-composer-inset')) || 0
+      }
       const sep = newDividerIn(scroller)
       let divider = null
       if (sep) {
         const at = sep.getBoundingClientRect()
-        divider = at.bottom <= headerBottom ? 'above' : at.top >= box.bottom ? 'below' : 'in-view'
+        divider = at.bottom <= cachedHeaderBottom ? 'above' : at.top >= cachedBox.bottom ? 'below' : 'in-view'
       }
-      const composerInset = parseFloat(getComputedStyle(scroller).getPropertyValue('--bt-composer-inset')) || 0
       const next = {
         unpinned: unpinned(scroller),
         divider,
-        center: Math.round(box.left + box.width / 2),
-        top: Math.round(headerBottom + 8),
-        bottom: Math.round(viewBottom() - box.bottom + composerInset + 8),
+        center: Math.round(cachedBox.left + cachedBox.width / 2),
+        top: Math.round(cachedHeaderBottom + 8),
+        bottom: Math.round(viewBottom() - cachedBox.bottom + cachedComposerInset + 8),
       }
       setView(prev => (prev && Object.keys(next).every(key => prev[key] === next[key]) ? prev : next))
     }
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure) }
+    const scheduleLayout = () => { layoutDirty = true; schedule() }
     const onScroll = (event) => {
       if (watched?.isConnected && event.target !== watched) return
       schedule()
     }
+    const unsubscribeDividers = subscribeNewDividers(schedule)
     document.addEventListener('scroll', onScroll, true)
-    window.addEventListener('resize', schedule)
-    window.visualViewport?.addEventListener('resize', schedule)
-    window.visualViewport?.addEventListener('scroll', schedule)
-    schedule()
+    window.addEventListener('resize', scheduleLayout)
+    window.visualViewport?.addEventListener('resize', scheduleLayout)
+    window.visualViewport?.addEventListener('scroll', scheduleLayout)
+    scheduleLayout()
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()
       ro?.disconnect()
+      unsubscribeDividers()
       document.removeEventListener('scroll', onScroll, true)
-      window.removeEventListener('resize', schedule)
-      window.visualViewport?.removeEventListener('resize', schedule)
-      window.visualViewport?.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', scheduleLayout)
+      window.visualViewport?.removeEventListener('resize', scheduleLayout)
+      window.visualViewport?.removeEventListener('scroll', scheduleLayout)
     }
   }, [])
   return view
