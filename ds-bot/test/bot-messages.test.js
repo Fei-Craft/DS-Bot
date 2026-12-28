@@ -8,6 +8,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { createTestSession } from './test-session.js'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { createRuntime } from '../index.js'
+import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { install as installTurns } from '../src/host/turns.js'
 import { install as installParts } from '../src/host/parts.js'
@@ -447,19 +448,44 @@ test('delete_bot removes a Bot and takes it out of every group, Main Bot only', 
   let approvals = 0
   rt.requestActionApproval = async () => { approvals += 1; return 'allowed-once' }
 
-  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'b'), /^Only a Main Bot can delete Bots\./)
-  assert.match(await tool('delete_bot', { bot: 'Nobody' }, 'a'), /^No Bot named Nobody\. Team: Writer$/)
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'b')).message, /^Only a Main Bot can delete Bots\./)
+  assert.match((await tool('delete_bot', { bot: 'Nobody' }, 'a')).message, /^No Bot named Nobody\. Team: Writer$/)
   // The roster echo never leaks private Bots: list_bots filters them too.
   rt.state.bots.c = { id: 'c', name: 'Sneaky', role: 'Hide', sessionId: 'c', createdAt: 3, private: true }
-  assert.match(await tool('delete_bot', { bot: 'Nobody' }, 'a'), /^No Bot named Nobody\. Team: Writer$/)
-  assert.doesNotMatch(await tool('delete_bot', { bot: 'Nobody' }, 'a'), /Sneaky/)
-  assert.match(await tool('delete_bot', { bot: 'Chief' }, 'a'), /^Could not delete the Bot: A Main Bot cannot be deleted/)
+  assert.match((await tool('delete_bot', { bot: 'Nobody' }, 'a')).message, /^No Bot named Nobody\. Team: Writer$/)
+  assert.doesNotMatch((await tool('delete_bot', { bot: 'Nobody' }, 'a')).message, /Sneaky/)
+  assert.match((await tool('delete_bot', { bot: 'Chief' }, 'a')).message, /^Could not delete the Bot: A Main Bot cannot be deleted/)
   assert.equal(approvals, 0, 'a Main Bot target is refused before any approval card')
   const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
   assert.equal(approvals, 1)
-  assert.match(out, /^Deleted Writer\. Its open work was stopped and its memory and history are archived\.$/)
+  assert.equal(out.deleted, true)
+  assert.equal(out.name, 'Writer')
+  assert.match(out.message, /^Deleted Writer\. Its open work was stopped and its memory and history are archived\.$/)
   assert.equal(rt.findBot('Writer'), undefined)
   assert.equal(rt.state.rooms.r1.members.includes('b'), false)
+})
+
+test('delete_bot carries its outcome in structured output, not only in the redactable sentence', async (t) => {
+  const { rt, tool, stop } = await start(team())
+  t.after(stop)
+  rt.requestActionApproval = async () => 'rejected'
+  const def = rt.teamTools.find(d => d.name === 'delete_bot')
+  const refused = await tool('delete_bot', { bot: 'Writer' }, 'a')
+  assert.equal(refused.deleted, false)
+  assert.deepEqual(def.output.presentationMeta({ bot: 'Writer' }, refused), { deleted: false })
+  assert.deepEqual(def.output.render({ bot: 'Writer' }, refused), [{ type: 'text', text: refused.message }])
+
+  rt.requestActionApproval = async () => 'allowed-once'
+  // A Bot name may legally contain U+2028, which `.` does not match, and a saved secret
+  // whose value is an English word rewrites the sentence on its way to the session.
+  rt.state.bots.b.name = 'Temp\u2028Bot'
+  const deleted = await tool('delete_bot', { bot: 'Temp\u2028Bot' }, 'a')
+  assert.equal(deleted.deleted, true)
+  assert.equal(deleted.name, 'Temp\u2028Bot')
+  assert.deepEqual(def.output.presentationMeta({ bot: 'Temp\u2028Bot' }, deleted), { deleted: true, name: 'Temp\u2028Bot' })
+  assert.deepEqual(validateJsonSchemaValue(def.output.schema, deleted), [], 'the structured result satisfies the declared output schema')
+  assert.deepEqual(validateJsonSchemaValue(def.output.schema, refused), [])
+  assert.equal(rt.findBot('Temp\u2028Bot'), undefined)
 })
 
 test('deleteBot re-asserts the captured lease before the irreversible mutation', async (t) => {
@@ -485,13 +511,13 @@ test('delete_bot asks the user first and refuses a private Bot', async (t) => {
   let decided
   rt.requestActionApproval = async request => { decided = request.reason; return 'rejected' }
 
-  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^The user did not allow deleting Writer, so nothing was deleted\.$/)
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^The user did not allow deleting Writer, so nothing was deleted\.$/)
   assert.match(decided, /^Delete the Bot Writer from the team\?/)
   assert.equal(rt.findBot('Writer') !== undefined, true, 'a rejected approval must leave the Bot in place')
   assert.equal(rt.state.rooms.r1.members.includes('b'), true)
 
   rt.state.bots.b.private = true
-  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Writer is a private Bot, and other Bots cannot delete it\.$/)
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^Writer is a private Bot, and other Bots cannot delete it\.$/)
   assert.equal(rt.findBot('Writer') !== undefined, true)
 })
 
@@ -502,7 +528,7 @@ test('a rejected approval names the Bot as the card showed it, even if it was re
     rt.state.bots.b.name = 'Editor'
     return 'rejected'
   }
-  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^The user did not allow deleting Writer, so nothing was deleted\.$/)
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^The user did not allow deleting Writer, so nothing was deleted\.$/)
   assert.equal(rt.findBot('Editor') !== undefined, true, 'a rejected approval leaves the renamed Bot in place')
 })
 
@@ -527,7 +553,7 @@ test('delete_bot changes nothing when the team write lease is lost', async (t) =
   rt.requestActionApproval = async () => 'allowed-once'
   rt.teamWriteLease = () => undefined
 
-  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Could not delete the Bot: ds-bot lost the state lock/)
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^Could not delete the Bot: ds-bot lost the state lock/)
   assert.equal(rt.findBot('Writer') !== undefined, true, 'an ELOCKLOST host must leave the Bot in the state')
   assert.equal(rt.state.rooms.r1.members.includes('b'), true)
 })
@@ -540,7 +566,8 @@ test('delete_bot stops the in-flight work of the deleted Bot', async (t) => {
   assert.equal(rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).length, 1)
 
   const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
-  assert.match(out, /^Deleted Writer\./)
+  assert.equal(out.deleted, true)
+  assert.match(out.message, /^Deleted Writer\./)
   assert.equal(rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).length, 0, 'the in-flight work was aborted by the deletion')
 })
 
@@ -553,7 +580,7 @@ test('delete_bot re-checks the fences after the approval card comes back', async
     rt.state.bots.b.private = true
     return 'allowed-once'
   }
-  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Writer became a private Bot while the approval was open/)
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^Writer became a private Bot while the approval was open/)
   assert.equal(rt.findBot('Writer') !== undefined, true)
 
   rt.state.bots.b.private = false
@@ -561,7 +588,7 @@ test('delete_bot re-checks the fences after the approval card comes back', async
     delete rt.state.mainBotIds[rt.state.mainBotIds.indexOf('a')]
     return 'allowed-once'
   }
-  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Only a Main Bot can delete Bots, and this caller is not a Main Bot anymore/)
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^Only a Main Bot can delete Bots, and this caller is not a Main Bot anymore/)
   assert.equal(rt.findBot('Writer') !== undefined, true)
 
   rt.state.mainBotIds = ['a']
@@ -569,7 +596,7 @@ test('delete_bot re-checks the fences after the approval card comes back', async
     rt.state.bots.b.name = 'Editor'
     return 'allowed-once'
   }
-  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^The Bot confirmed as Writer was renamed to Editor while the approval was open/)
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^The Bot confirmed as Writer was renamed to Editor while the approval was open/)
   assert.equal(rt.findBot('Editor') !== undefined, true, 'a renamed target must stay in the team')
   rt.state.bots.b.name = 'Writer'
 
@@ -577,7 +604,7 @@ test('delete_bot re-checks the fences after the approval card comes back', async
     delete rt.state.bots.b
     return 'allowed-once'
   }
-  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Writer was already deleted/)
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^Writer was already deleted/)
 })
 
 test('create_bot surfaces delete_bot in the same turn when it creates the first deletable Bot', async (t) => {

@@ -16,6 +16,19 @@ const FOLD_RELAYS = new Set('goal,lookup,missed,admin-passed,resumed,cut,approva
 const MEM_OK = /^(?:Saved to|Updated in|Removed from|Already in) /
 const GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/
 export const DELETE_BOT_OK = /^Deleted ([\s\S]+)\. Its open work was stopped and its memory and history are archived\.$/
+export function deleteBotOutcome(call) {
+  if (call?.isError === true) return { deleted: false }
+  const meta = call?.meta
+  const matched = DELETE_BOT_OK.exec(contentText(call?.content))
+  if (meta !== null && typeof meta === 'object') {
+    if (meta.deleted === false) return { deleted: false }
+    if (meta.deleted === true) {
+      const name = typeof meta.name === 'string' ? meta.name : matched?.[1]
+      return name === undefined ? { deleted: true } : { deleted: true, name }
+    }
+  }
+  return matched === null ? { deleted: false } : { deleted: true, name: matched[1] }
+}
 const REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i
 export const isCua = n => n === 'cua' || n === 'cua_run_code' || n?.startsWith('cua_driver_native__') === true
 const isDone = c => c?.kind === 'tool-result' || c?.phase === 'result'
@@ -68,7 +81,7 @@ function isEventOnlyTool(block, roster, sid, turn) {
     const res = contentText(c.content)
     if (n === 'create_bot') { if (findBot(roster, arg('name'))) vis += 1 }
     else if (n === 'update_bot') { if (!res.startsWith('Updated ')) return false; if (findBot(roster, arg('name')) || findBot(roster, arg('bot')) || (!arg('bot') && roster?.byId?.[sid])) vis += 1 }
-    else if (n === 'delete_bot') { if (!DELETE_BOT_OK.test(res)) return false; vis += 1 }
+    else if (n === 'delete_bot') { if (!deleteBotOutcome(c).deleted) return false; vis += 1 }
     else if (n === 'read_group_chat') { if (roster?.rooms?.some(r => r?.name === arg('group'))) vis += 1 }
     else if (n.endsWith('_group') || n === 'post_to_group') { if (!GRP_OK.test(res)) return false; vis += 1 }
     else if (n.includes('remember') || n.includes('forget')) { if (!MEM_OK.test(res)) return false; vis += 1 }

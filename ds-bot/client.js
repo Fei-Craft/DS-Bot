@@ -30997,6 +30997,19 @@ var init_text = __esm({
 });
 
 // src/client/transcript-compaction.js
+function deleteBotOutcome(call2) {
+  if (call2?.isError === true) return { deleted: false };
+  const meta = call2?.meta;
+  const matched = DELETE_BOT_OK.exec(contentText(call2?.content));
+  if (meta !== null && typeof meta === "object") {
+    if (meta.deleted === false) return { deleted: false };
+    if (meta.deleted === true) {
+      const name = typeof meta.name === "string" ? meta.name : matched?.[1];
+      return name === void 0 ? { deleted: true } : { deleted: true, name };
+    }
+  }
+  return matched === null ? { deleted: false } : { deleted: true, name: matched[1] };
+}
 function walkCalls(root) {
   if (!root || typeof root !== "object") return [];
   const out = [];
@@ -31030,7 +31043,7 @@ function isEventOnlyTool(block, roster, sid, turn) {
       if (!res.startsWith("Updated ")) return false;
       if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || !arg("bot") && roster?.byId?.[sid]) vis += 1;
     } else if (n === "delete_bot") {
-      if (!DELETE_BOT_OK.test(res)) return false;
+      if (!deleteBotOutcome(c).deleted) return false;
       vis += 1;
     } else if (n === "read_group_chat") {
       if (roster?.rooms?.some((r) => r?.name === arg("group"))) vis += 1;
@@ -87118,11 +87131,12 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
           }
           case "delete_bot": {
             homogeneous = false;
-            const deletedName = (res.match(DELETE_BOT_OK) ?? [])[1];
-            if (deletedName === void 0) {
+            const outcome = deleteBotOutcome(call2);
+            if (!outcome.deleted) {
               preview = t("Couldn't delete the Bot");
               break;
             }
+            const deletedName = outcome.name ?? arg("bot") ?? t("a Bot");
             addBot({ name: deletedName, color: "gray" });
             preview = joinLabel(t("Deleted"), deletedName);
             break;
@@ -90828,10 +90842,9 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
     }
     case "delete_bot": {
       if (!done) return (0, import_react76.createElement)(CellEmpty);
-      const result = contentText(call2.content);
-      const deletedName = call2.isError ? void 0 : (result.match(DELETE_BOT_OK) ?? [])[1];
-      if (deletedName === void 0) return (0, import_react76.createElement)("div", { className: "bt-event" }, t("Couldn't delete the Bot"));
-      return (0, import_react76.createElement)(EventLine, { prefix: t("Deleted"), bots: [{ name: deletedName, color: "gray" }], whole: true });
+      const outcome = deleteBotOutcome(call2);
+      if (!outcome.deleted) return (0, import_react76.createElement)("div", { className: "bt-event" }, t("Couldn't delete the Bot"));
+      return (0, import_react76.createElement)(EventLine, { prefix: t("Deleted"), bots: [{ name: outcome.name ?? arg("bot") ?? "…", color: "gray" }], whole: true });
     }
     case "update_bot": {
       if (!done) return (0, import_react76.createElement)(CellEmpty);

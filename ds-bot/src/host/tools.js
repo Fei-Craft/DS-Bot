@@ -48,6 +48,21 @@ import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.j
 import { mergeCapabilityLibrary } from './catalog-skills.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
+const deleteBotOutput = {
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      deleted: { type: 'boolean', required: true },
+      name: { type: 'string' },
+      message: { type: 'string', required: true },
+    },
+  },
+  render: (_args, value) => [{ type: 'text', text: value.message }],
+  presentationMeta: (_args, value) => (value.deleted === true
+    ? { deleted: true, ...(typeof value.name === 'string' ? { name: value.name } : {}) }
+    : { deleted: false }),
+}
 export const GROUP_REF = { type: 'string', required: true, description: 'Exact group chat name from list_bots' }
 
 function clonePlainJson(value, seen = new WeakSet()) {
@@ -1747,23 +1762,24 @@ export function install(rt) {
     parameters: {
       bot: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
     },
-    output,
+    output: deleteBotOutput,
     async execute(args, exec) {
+      const fail = message => ({ deleted: false, message })
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
-      if (!rt.isMain(self)) return 'Only a Main Bot can delete Bots. Ask the Main Bot instead.'
+      if (!rt.isMain(self)) return fail('Only a Main Bot can delete Bots. Ask the Main Bot instead.')
       const target = rt.findBot(args.bot)
       // The roster echo must not leak private Bots: list_bots filters them, so the
       // correction suggests only names the caller could have meant.
       if (target === undefined) {
         const visible = Object.values(state.bots).filter(bot => bot.private !== true && !rt.isMain(bot.id)).map(bot => bot.name)
-        return `No Bot named ${args.bot}.${visible.length > 0 ? ` Team: ${visible.join(', ')}` : ''}`
+        return fail(`No Bot named ${args.bot}.${visible.length > 0 ? ` Team: ${visible.join(', ')}` : ''}`)
       }
-      if (target.private === true) return `${target.name} is a private Bot, and other Bots cannot delete it.`
+      if (target.private === true) return fail(`${target.name} is a private Bot, and other Bots cannot delete it.`)
       // Same pre-card refusal as the private check: a Main Bot target (the caller's own
       // name included) can never be deleted, so asking the user to confirm it first would
       // only end in a refusal after they allowed it.
-      if (rt.isMain(target.id)) return 'Could not delete the Bot: A Main Bot cannot be deleted; remove its Main Bot role first.'
+      if (rt.isMain(target.id)) return fail('Could not delete the Bot: A Main Bot cannot be deleted; remove its Main Bot role first.')
       // botOf/findBot hand out the live state entry, so a rename during the approval
       // would mutate target too: keep the confirmed name as a primitive to compare against.
       const confirmedName = target.name
@@ -1774,7 +1790,7 @@ export function install(rt) {
           rt.assertTeamWriteLease(rt.teamWriteLease(), 'delete_bot')
         }
       } catch (error) {
-        return `Could not delete the Bot: ${error.message}`
+        return fail(`Could not delete the Bot: ${error.message}`)
       }
       // Deleting is irreversible, so the user confirms on a host-level approval card before
       // the Bot's turns are killed and its profile leaves the team.
@@ -1794,29 +1810,29 @@ export function install(rt) {
           ...(exec.signal ? { signal: exec.signal } : {}),
         }, { kind: 'team', bot: target.name, arguments: exec.arguments })
       } catch {
-        return 'The approval service was unavailable, so nothing was deleted.'
+        return fail('The approval service was unavailable, so nothing was deleted.')
       }
       if (outcome !== 'allowed-once') return outcome === 'rejected'
-        ? `The user did not allow deleting ${confirmedName}, so nothing was deleted.`
-        : `The deletion approval was not answered, so nothing was deleted.`
+        ? fail(`The user did not allow deleting ${confirmedName}, so nothing was deleted.`)
+        : fail(`The deletion approval was not answered, so nothing was deleted.`)
       try {
         // The approval card can hang for a long time: re-check the fences before deleting,
         // because the caller may have lost its Main role, the target may have been deleted or
         // turned private in the GUI, or the host may have gone read-only or lost the state
         // lock while the card was open.
         await rt.load()
-        if (!rt.isMain(rt.selfOf(exec.agent?.id))) return 'Only a Main Bot can delete Bots, and this caller is not a Main Bot anymore, so nothing was deleted.'
+        if (!rt.isMain(rt.selfOf(exec.agent?.id))) return fail('Only a Main Bot can delete Bots, and this caller is not a Main Bot anymore, so nothing was deleted.')
         const live = rt.botOf(target.id)
-        if (live === undefined) return `${confirmedName} was already deleted, so there was nothing left to do.`
-        if (live.name !== confirmedName) return `The Bot confirmed as ${confirmedName} was renamed to ${live.name} while the approval was open, so nothing was deleted. Ask to delete it again if it is still the right Bot.`
-        if (live.private === true) return `${confirmedName} became a private Bot while the approval was open, and other Bots cannot delete it.`
+        if (live === undefined) return fail(`${confirmedName} was already deleted, so there was nothing left to do.`)
+        if (live.name !== confirmedName) return fail(`The Bot confirmed as ${confirmedName} was renamed to ${live.name} while the approval was open, so nothing was deleted. Ask to delete it again if it is still the right Bot.`)
+        if (live.private === true) return fail(`${confirmedName} became a private Bot while the approval was open, and other Bots cannot delete it.`)
         if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
           rt.assertTeamWriteLease(rt.teamWriteLease(), 'delete_bot')
         }
         await rt.deleteBot(live.id)
-        return `Deleted ${live.name}. Its open work was stopped and its memory and history are archived.`
+        return { deleted: true, name: live.name, message: `Deleted ${live.name}. Its open work was stopped and its memory and history are archived.` }
       } catch (error) {
-        return `Could not delete the Bot: ${error.message}`
+        return fail(`Could not delete the Bot: ${error.message}`)
       }
     },
   }))

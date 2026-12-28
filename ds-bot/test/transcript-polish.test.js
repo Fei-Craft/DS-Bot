@@ -10,7 +10,7 @@ const { outputFiles } = await build({
     contents: [
       "import './src/client/locales/all.js'",
       "export { EventGroup, compactChatRows, compactGroupReplies, compactSessionRows, readComposerInset, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
-      "export { EVENT_TOOLS, visibleTurnTailSet } from './src/client/transcript-compaction.js'",
+      "export { EVENT_TOOLS, visibleTurnTailSet, deleteBotOutcome } from './src/client/transcript-compaction.js'",
       "export { clearFailedAnswer, failedAnswers, recordFailedAnswer } from './src/client/learning-state.js'",
       "export { probeLearning } from './src/client/request-registry.js'",
       "export { ChangesCard, CHANGES_CSS } from './src/client/changes-card.js'",
@@ -853,7 +853,7 @@ test('unified disclosure polish: eager Collapse CSS, Escape collapse on EventGro
   assert.equal(clockTitle(earlier, messageClock(earlier, now), now), undefined, 'earlier day stamp already shows full date and omits duplicate native tooltip')
 })
 
-test('delete_bot folds only on the exact success sentence and previews the outcome', () => {
+test('delete_bot legacy events without meta fold only on the exact success sentence and preview the outcome', () => {
   const refusedBlock = {
     kind: 'tool-result',
     callId: 'd1',
@@ -913,4 +913,66 @@ test('delete_bot folds only on the exact success sentence and previews the outco
   const group = okRows.find(row => row.kind === 'event-group')
   assert.notEqual(group, undefined, 'successful deletes still fold as quiet events')
   assert.equal(group.items.length, 2)
+})
+
+test('delete_bot trusts the structured outcome over the model-facing sentence', () => {
+  const { deleteBotOutcome } = mod.exports
+  assert.equal(typeof deleteBotOutcome, 'function')
+
+  // A Bot name may carry a line separator: the strict sentence stops matching, the meta still says deleted.
+  const separator = {
+    kind: 'tool-result',
+    callId: 'm1',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Temp\u2028Bot' }),
+    content: [{ type: 'text', text: 'Deleted Temp\u2028Bot. Its open work was stopped and its memory and history are archived.' }],
+    meta: { deleted: true, name: 'Temp\u2028Bot' },
+  }
+  assert.deepEqual({ ...deleteBotOutcome(separator) }, { deleted: true, name: 'Temp\u2028Bot' })
+  const sepSummary = summarizeEventGroup([{ kind: 'tool', key: 'm:1', block: separator }], { roster, sessionId: 'self' })
+  assert.equal(sepSummary.preview, 'Deleted Temp\u2028Bot')
+  assert.deepEqual([...sepSummary.bots].map(bot => bot.name), ['Temp\u2028Bot'])
+
+  // A saved secret whose value sits inside the fixed suffix rewrites the sentence before it is
+  // shown to the model; the meta is untouched, and the old exact-sentence path would fail.
+  const redacted = {
+    kind: 'tool-result',
+    callId: 'm2',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Writer' }),
+    content: [{ type: 'text', text: 'Deleted Writer. Its open [secret:WORK_PIN] was stopped and its memory and history are archived.' }],
+    meta: { deleted: true, name: 'Writer' },
+  }
+  assert.deepEqual({ ...deleteBotOutcome(redacted) }, { deleted: true, name: 'Writer' })
+  const redactedSummary = summarizeEventGroup([{ kind: 'tool', key: 'm:2', block: redacted }], { roster, sessionId: 'self' })
+  assert.equal(redactedSummary.preview, 'Deleted Writer')
+
+  // A structured failure is a failure even if an event carries a sentence that looks successful.
+  const failed = {
+    kind: 'tool-result',
+    callId: 'm3',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Writer' }),
+    content: [{ type: 'text', text: 'Deleted Writer. Its open work was stopped and its memory and history are archived.' }],
+    meta: { deleted: false },
+  }
+  assert.deepEqual({ ...deleteBotOutcome(failed) }, { deleted: false })
+  assert.equal(summarizeEventGroup([{ kind: 'tool', key: 'm:3', block: failed }], { roster, sessionId: 'self' }).preview, "Couldn't delete the Bot")
+
+  // Events from before meta existed keep the exact-sentence fallback.
+  const legacy = { ...separator, content: [{ type: 'text', text: 'Deleted Coder. Its open work was stopped and its memory and history are archived.' }] }
+  delete legacy.meta
+  assert.deepEqual({ ...deleteBotOutcome(legacy) }, { deleted: true, name: 'Coder' })
+  const legacyFailed = { ...legacy, content: [{ type: 'text', text: 'Deleted memory and history are archived became a private Bot while the approval was open, and other Bots cannot delete it.' }] }
+  assert.deepEqual({ ...deleteBotOutcome(legacyFailed) }, { deleted: false })
+
+  // Folding follows the same outcome.
+  const metaOnlyRows = compactSessionRows(
+    [
+      { kind: 'tool', key: 'm:4', time: 1000, block: { ...redacted, callId: 'm4' } },
+      { kind: 'tool', key: 'm:5', time: 1010, block: { ...redacted, callId: 'm5' } },
+    ],
+    { roster, sessionId: 'self' },
+  )
+  assert.notEqual(metaOnlyRows.find(row => row.kind === 'event-group'), undefined, 'meta-only successes still fold')
 })
