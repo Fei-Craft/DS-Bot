@@ -422,14 +422,34 @@ export function HandoffBody({ handoff, botId, onView, call, p, readOnly = false 
   p: Palette
   readOnly?: boolean
 }) {
+  const handoffKey = `${botId}:${handoff.callId}`
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<{ key: string; message: string } | null>(null)
   const busyRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const disabled = busy || readOnly
+  const visibleError = error !== null && error.key === handoffKey ? error.message : null
   const answer = (outcome: string) => {
     if (busyRef.current || readOnly) return
+    const actionKey = handoffKey
     busyRef.current = true
     setBusy(true)
-    void call('browser-give-back', { botId, outcome, callId: handoff.callId }).catch(() => {}).finally(() => { busyRef.current = false; setBusy(false) })
+    setError(null)
+    void call('browser-give-back', { botId, outcome, callId: handoff.callId })
+      .catch((failure: unknown) => {
+        if (!mountedRef.current) return
+        const err = failure as { code?: string; message?: string }
+        if (err?.code === 'unlock/canceled') return
+        setError({ key: actionKey, message: err?.message ? err.message : String(failure) })
+      })
+      .finally(() => {
+        busyRef.current = false
+        if (mountedRef.current) setBusy(false)
+      })
   }
   return (
     <View>
@@ -439,6 +459,7 @@ export function HandoffBody({ handoff, botId, onView, call, p, readOnly = false 
         <DeepViewButton label={t('Skip')} variant="secondary" disabled={disabled} onPress={() => answer('skip')} p={p} />
         <DeepViewButton label={t('Done')} variant="primary" disabled={disabled} onPress={() => answer('done')} p={p} />
       </View>
+      {visibleError !== null ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{visibleError}</Text> : null}
     </View>
   )
 }

@@ -11,6 +11,7 @@ const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8'
 let hooks: ReturnType<typeof registerHooks> | undefined
 let QuestionBodyFn: any
 let ApprovalBodyFn: any
+let HandoffBodyFn: any
 let PendingTailCardFn: any
 let NeedsYouFn: any
 
@@ -271,6 +272,7 @@ before(async () => {
   const pendingMod = await import('./pending-cards.tsx')
   QuestionBodyFn = pendingMod.QuestionBody
   ApprovalBodyFn = pendingMod.ApprovalBody
+  HandoffBodyFn = pendingMod.HandoffBody
   PendingTailCardFn = pendingMod.PendingTailCard
   const needsYouMod = await import('../NeedsYou.tsx')
   NeedsYouFn = needsYouMod.NeedsYou
@@ -1331,4 +1333,66 @@ test('NeedsYou hides Dismiss and Dismiss all on web when canCallEndpoint("dismis
   } finally {
     screen.unmount()
   }
+})
+
+test('HandoffBody surfaces non-canceled browser-give-back errors, ignores unlock/canceled, scopes by callId, and guards unmount', async () => {
+  // 1. Non-canceled error surfaces inline with accessibilityRole="alert", and clears on a new callId.
+  let nextErr: Error | null = Object.assign(new Error('This window is read-only.'), { code: 'bot/read-only' })
+  const handoffProps: any = {
+    handoff: { callId: 'c1', reason: 'Login required' },
+    botId: 'b1',
+    call: async () => {
+      if (nextErr) throw nextErr
+      return true
+    },
+    p: palette,
+  }
+  const mounted = mountFunctionNode({ type: HandoffBodyFn, props: handoffProps })
+  try {
+    const doneBtn = findNodes(mounted.render(), n => n.type === 'DeepViewButton' && n.props?.label === 'Done')[0]
+    doneBtn.props.onPress()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const alert = findNodes(mounted.render(), n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]
+    assert.equal(alert?.props?.children, 'This window is read-only.')
+
+    // Newer handoff callId hides the stale error from c1.
+    handoffProps.handoff = { callId: 'c2', reason: 'Confirm' }
+    assert.equal(findNodes(mounted.render(), n => n.type === 'Text' && n.props?.accessibilityRole === 'alert').length, 0)
+
+    // 2. unlock/canceled does not render an alert.
+    nextErr = Object.assign(new Error('Unlock canceled'), { code: 'unlock/canceled' })
+    const skipBtn = findNodes(mounted.render(), n => n.type === 'DeepViewButton' && n.props?.label === 'Skip')[0]
+    skipBtn.props.onPress()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(findNodes(mounted.render(), n => n.type === 'Text' && n.props?.accessibilityRole === 'alert').length, 0)
+  } finally {
+    mounted.unmount()
+  }
+
+  // 3. Unmounting mid-request skips setError and setBusy(false) via mountedRef.
+  let rejectInFlight!: (err: Error) => void
+  const inflight = mountFunctionNode({
+    type: HandoffBodyFn,
+    props: {
+      handoff: { callId: 'c3', reason: 'Sign in' },
+      botId: 'b1',
+      call: () => new Promise((_, reject) => { rejectInFlight = reject }),
+      p: palette,
+    },
+  })
+  const firstTree = inflight.render()
+  const doneInFlight = findNodes(firstTree, n => n.type === 'DeepViewButton' && n.props?.label === 'Done')[0]
+  doneInFlight.props.onPress()
+  const busyTree = inflight.render()
+  const doneBusy = findNodes(busyTree, n => n.type === 'DeepViewButton' && n.props?.label === 'Done')[0]
+  assert.equal(doneBusy.props.disabled, true, 'Done is disabled while browser-give-back is in flight')
+
+  inflight.unmount()
+  rejectInFlight(new Error('Host offline'))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  // Because mountedRef prevented setError and setBusy(false), busy remains true and no alert was stored.
+  const afterTree = inflight.render()
+  assert.equal(findNodes(afterTree, n => n.type === 'Text' && n.props?.accessibilityRole === 'alert').length, 0)
+  const doneAfter = findNodes(afterTree, n => n.type === 'DeepViewButton' && n.props?.label === 'Done')[0]
+  assert.equal(doneAfter.props.disabled, true, 'setBusy(false) was skipped after unmount')
 })
