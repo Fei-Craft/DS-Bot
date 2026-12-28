@@ -905,3 +905,43 @@ test('providerBaseline leaves optional enum without default unselected while def
     secretProviders: { defvault: { mode: 'auto', tier: 'cloud', extra: '' } },
   })
 })
+
+test('SecretCard replace request prefills non-1Password plugin providerId and submits expectedKind replace', async () => {
+  const { SecretCard, render, findAll, buttonWithText } = await loadSecretCard()
+  const calls = {}
+  const actions = {
+    holdCard: () => () => {},
+    secretSet: body => { calls.set = body; return Promise.resolve({ ok: true }) },
+    secretAllow: () => Promise.resolve({ ok: true }),
+    secretCancel: () => Promise.resolve({ ok: true }),
+  }
+  const fakevault = provider('fakevault', { label: 'FakeVault', referencePrefix: 'fv://', referenceHint: 'fv://item/field' })
+  const roster = {
+    bots: [{ id: 'm1', name: 'Chief', avatar: {} }],
+    byId: { m1: { id: 'm1', name: 'Chief', avatar: {} } },
+    secrets: [{ name: 'API_KEY', kind: 'external', providerId: 'fakevault', reference: 'fv://old/token', scope: 'all', createdAt: 1, updatedAt: 1 }],
+    prefs: {},
+    secretStore: { mode: 'plaintext', locked: false, providers: [builtinProvider, fakevault] },
+  }
+  const props = {
+    sessionId: 'm1',
+    bot: roster.byId.m1,
+    request: { id: 'req-replace', name: 'API_KEY', kind: 'replace', delivery: 'vault', status: 'pending', purpose: 'Rotate key' },
+    roster,
+    actions,
+  }
+  let tree = render(SecretCard, props)
+  const refInput = findAll(tree, n => n.props?.['aria-label'] === 'FakeVault reference')[0]
+  assert.ok(refInput, 'replace card must initialize source to the saved plugin provider, not onepassword')
+  assert.equal(refInput.props.value, 'fv://old/token')
+  refInput.props.onChange({ target: { value: 'fv://new/token' } })
+  tree = render(SecretCard, props)
+  buttonWithText(tree, 'Update').props.onClick()
+  await tick()
+  assert.deepEqual(plain(calls.set), {
+    requestId: 'req-replace',
+    reference: 'fv://new/token',
+    providerId: 'fakevault',
+    expectedKind: 'replace',
+  })
+})

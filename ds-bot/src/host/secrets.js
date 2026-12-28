@@ -2085,6 +2085,7 @@ export function install(rt) {
     const kind = driver.kind
     bumpSessionEpoch(kind)
     invalidateExternal(kind)
+    rt.bumpLive?.('secretStore')
     rt.secretsChanged?.()
     let disposed = false
     return () => {
@@ -2095,6 +2096,7 @@ export function install(rt) {
       bumpSessionEpoch(kind)
       disposeProviderDriver(driver)
       invalidateExternal(kind)
+      rt.bumpLive?.('secretStore')
       rt.secretsChanged?.()
     }
   }

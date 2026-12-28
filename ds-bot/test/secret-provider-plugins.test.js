@@ -7,7 +7,7 @@ import { createRuntime, defineBotPlugin, defineSecretProvider } from '../index.j
 import { createDefaultProviderRegistry, createProviderRegistry } from '../src/host/secret-providers/registry.js'
 import { createSecretResolver, secretResolutionKey } from '../src/host/secret-providers/resolver.js'
 import { SECRET_PROVIDER_DRIVER_TIMEOUT_MS } from '../src/host/secret-providers/driver-timeout.js'
-import { isTrustedSecretProviderWindow } from '../src/host/secret-provider-routes.js'
+import { isTrustedSecretProviderWindow, secretProviderRoutes } from '../src/host/secret-provider-routes.js'
 import { isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -921,7 +921,9 @@ test('secret-set binds a reference to the provider the user picked, not to the f
   assert.match(JSON.stringify(wrong.error), /beta-item\/field/, 'the hint must come from the provider the user picked')
 })
 
-test('a hanging driver cannot pin its waiters: the host timeout and invalidate both settle them', async () => {
+test('a hanging driver cannot pin its waiters: the host timeout and invalidate both settle them', async (t) => {
+  const keepAlive = setTimeout(() => {}, 5000)
+  t.after(() => clearTimeout(keepAlive))
   let reads = 0
   const driver = {
     kind: 'hang',
@@ -1296,6 +1298,8 @@ test('a slow lock finishing after a newer unlock converges fail-closed instead o
 })
 
 test('withDriverTimeout aborts the driver AbortSignal immediately on timeout for readBatch, status, unlock and lock', async (t) => {
+  const keepAlive = setTimeout(() => {}, 5000)
+  t.after(() => clearTimeout(keepAlive))
   let readSignal
   let readAbortEvents = 0
   let statusSignal
@@ -1650,7 +1654,7 @@ test('isTrustedSecretProviderWindow requires loopback socket peer, never Host or
     { remoteAddress: '::1', httpOrigin: 'https://[::1]:3096' },
     { remoteAddress: '::ffff:127.0.0.1' },
     { remoteAddress: '::FFFF:127.0.0.1', httpOrigin: 'http://127.0.0.1:3096' },
-    { remoteAddress: '127.0.0.1', httpOrigin: 'null' },
+    { remoteAddress: '127.0.0.1', httpOrigin: '' },
   ]) {
     assert.equal(isTrustedSecretProviderWindow(allowed), true, `expected allow for ${JSON.stringify(allowed)}`)
   }
@@ -1674,6 +1678,11 @@ test('isTrustedSecretProviderWindow requires loopback socket peer, never Host or
     { remoteAddress: '::2' },
     { remoteAddress: '[127.0.0.1]' },
     { remoteAddress: '127.0.0.1', forwarded: true },
+    { remoteAddress: '127.0.0.1', httpOrigin: 'null' },
+    { remoteAddress: '127.0.0.1', httpOrigin: 'file://' },
+    { remoteAddress: '127.0.0.1', httpOrigin: 'chrome-extension://abcdef' },
+    { remoteAddress: '127.0.0.1', httpOrigin: 'http://localhost:3096/path' },
+    { remoteAddress: '127.0.0.1', httpOrigin: 'http://localhost:0' },
     { remoteAddress: '127.0.0.1', httpOrigin: 'https://evil.example' },
     { remoteAddress: '127.0.0.1', httpOrigin: 'http://[::2]:3096' },
     { remoteAddress: '127.0.0.1', httpOrigin: 'http://user:pass@localhost' },
@@ -2231,4 +2240,199 @@ test('rotating or deleting a live transient external secret keeps its plaintext 
     true,
     `expected deleted transient plaintext in groupTombstones, got ${JSON.stringify(tombstones)}`,
   )
+})
+
+test('registerProvider and its disposer bump the secretStore live domain for incremental state polls', async (t) => {
+  const { rt, call } = makeRuntime(t)
+  const initial = await call('state', { liveVersions: {} })
+  assert.equal(initial.ok, true, JSON.stringify(initial.error))
+  const initialKinds = initial.value.secretStore.providers.map(p => p.kind)
+  assert.equal(initialKinds.includes('dynvault'), false)
+  let clientVersions = { ...initial.value.liveVersions }
+
+  // Register a dynamic provider without writing state.json; incremental state poll must see secretStore delta.
+  const { driver } = makeDriver('dynvault', { label: 'DynVault' })
+  const dispose = rt.secrets.registerProvider(driver)
+  t.after(dispose)
+
+  const afterRegister = await call('state', {
+    since: initial.value.revision,
+    liveVersions: clientVersions,
+  })
+  assert.equal(afterRegister.ok, true, JSON.stringify(afterRegister.error))
+  assert.equal(afterRegister.value.unchanged, true)
+  assert.equal(afterRegister.value.liveDelta, true)
+  assert.ok(afterRegister.value.secretStore, 'dynamic registerProvider must emit secretStore delta without state.json write')
+  assert.equal(
+    afterRegister.value.secretStore.providers.some(p => p.kind === 'dynvault'),
+    true,
+    'registered provider must appear in incremental secretStore delta',
+  )
+  clientVersions = { ...clientVersions, ...afterRegister.value.liveVersions }
+
+  // Dispose the provider without writing state.json; next incremental poll must remove it.
+  dispose()
+  const afterDispose = await call('state', {
+    since: initial.value.revision,
+    liveVersions: clientVersions,
+  })
+  assert.equal(afterDispose.ok, true, JSON.stringify(afterDispose.error))
+  assert.equal(afterDispose.value.unchanged, true)
+  assert.equal(afterDispose.value.liveDelta, true)
+  assert.ok(afterDispose.value.secretStore, 'disposing a provider must emit secretStore delta without state.json write')
+  assert.equal(
+    afterDispose.value.secretStore.providers.some(p => p.kind === 'dynvault'),
+    false,
+    'disposed provider must disappear from incremental secretStore delta',
+  )
+})
+
+test('secret-provider-status/unlock/lock await rt.load() before reading saved provider config on cold requests', async (t) => {
+  for (const [endpoint, payload] of [
+    ['secret-provider-status', { providerId: 'coldvault' }],
+    ['secret-provider-unlock', { providerId: 'coldvault', secret: 'good-secret' }],
+    ['secret-provider-lock', { providerId: 'coldvault' }],
+  ]) {
+    const { rt, call } = makeRuntime(t, {
+      state: {
+        ...makeTeam(),
+        prefs: { secretProviders: { coldvault: { endpoint: 'https://saved.vault.example', mode: 'local' } } },
+      },
+    })
+    const seenConfigs = []
+    const driver = defineSecretProvider({
+      kind: 'coldvault',
+      label: 'ColdVault',
+      referencePrefix: 'cv://',
+      configFields: [
+        { key: 'endpoint', label: 'Endpoint', type: 'https-url' },
+        { key: 'mode', label: 'Mode', type: 'enum', options: ['auto', 'local'], default: 'auto' },
+      ],
+      isReference: value => typeof value === 'string' && value.startsWith('cv://'),
+      readBatch: async () => new Map(),
+      status: async (config) => { seenConfigs.push(config); return { state: 'locked', canUnlock: true } },
+      unlock: async (config) => { seenConfigs.push(config); return { state: 'unlocked', canUnlock: false } },
+      lock: async (config) => { seenConfigs.push(config); return { state: 'locked', canUnlock: true } },
+      clearSession: () => {},
+    })
+    t.after(rt.secrets.registerProvider(driver))
+
+    // Hold rt.load() open to simulate a cold request arriving before startup load finishes.
+    const origLoad = rt.load
+    const gate = Promise.withResolvers()
+    let loadCalls = 0
+    rt.load = async (...args) => {
+      loadCalls += 1
+      await gate.promise
+      return await origLoad(...args)
+    }
+
+    const req = call(endpoint, payload)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.ok(loadCalls >= 1, `${endpoint} must invoke rt.load()`)
+    assert.equal(seenConfigs.length, 0, `${endpoint} must wait for rt.load() before calling driver`)
+
+    gate.resolve()
+    const res = await req
+    assert.equal(res.ok, true, `${endpoint} failed: ${JSON.stringify(res.error)}`)
+    assert.equal(seenConfigs[0]?.endpoint, 'https://saved.vault.example', `${endpoint} must see saved provider config`)
+  }
+
+  // Also test secretProviderRoutes handlers directly so removing `await rt.load?.()` from any route fails.
+  const order = []
+  const routes = secretProviderRoutes({
+    load: async () => { order.push('load') },
+    secrets: {
+      secretProviderStatus: async () => { order.push('status'); return { state: 'ready' } },
+      secretProviderUnlock: async () => { order.push('unlock'); return { state: 'unlocked' } },
+      secretProviderLock: async () => { order.push('lock'); return { state: 'locked' } },
+    },
+  })
+  await routes['secret-provider-status'].handler({ body: {}, remote: false, meta: undefined })
+  await routes['secret-provider-unlock'].handler({ body: {}, remote: false, meta: undefined })
+  await routes['secret-provider-lock'].handler({ body: {}, remote: false, meta: undefined })
+  assert.deepEqual(order, ['load', 'status', 'load', 'unlock', 'load', 'lock'])
+})
+
+test('defineSecretProvider rejects configField defaults that violate enum, https-url, or null-byte constraints', () => {
+  const base = { kind: 'defcheck', isReference: () => false, readBatch: async () => new Map() }
+  assert.throws(() => defineSecretProvider({
+    ...base,
+    configFields: [{ key: 'mode', label: 'Mode', type: 'enum', options: ['auto', 'local'], default: 'invalid' }],
+  }), TypeError)
+  assert.throws(() => defineSecretProvider({
+    ...base,
+    configFields: [{ key: 'endpoint', label: 'Endpoint', type: 'https-url', default: 'http://insecure.example' }],
+  }), TypeError)
+  assert.throws(() => defineSecretProvider({
+    ...base,
+    configFields: [{ key: 'endpoint', label: 'Endpoint', type: 'https-url', default: 'https://user:pass@vault.example' }],
+  }), TypeError)
+  assert.throws(() => defineSecretProvider({
+    ...base,
+    configFields: [{ key: 'note', label: 'Note', type: 'text', default: 'bad\0value' }],
+  }), TypeError)
+  assert.throws(() => defineSecretProvider({
+    ...base,
+    configFields: [{ key: 'note', label: 'Note', type: 'text', default: '   ' }],
+  }), TypeError)
+
+  const ok = defineSecretProvider({
+    ...base,
+    configFields: [
+      { key: 'mode', label: 'Mode', type: 'enum', options: ['auto', 'local'], default: 'local' },
+      { key: 'endpoint', label: 'Endpoint', type: 'https-url', default: 'https://vault.example' },
+      { key: 'note', label: 'Note', type: 'text', default: '' },
+    ],
+  })
+  assert.equal(ok.kind, 'defcheck')
+})
+
+test('SecretResolver invalidate preserves groupLocks serialization before launching a fresh batch', async () => {
+  const events = []
+  let callIndex = 0
+  const gates = []
+  const resolver = createSecretResolver({
+    registry: createProviderRegistry([{
+      kind: 'ser',
+      label: 'Ser',
+      isReference: ref => ref.startsWith('ser://'),
+      validateConfig: () => ({}),
+      readBatch: (_cfg, refs, signal) => {
+        const id = ++callIndex
+        const gate = Promise.withResolvers()
+        gates.push(gate)
+        events.push(`start:${id}`)
+        signal.addEventListener('abort', () => { events.push(`abort:${id}`) }, { once: true })
+        return gate.promise
+      },
+    }]),
+  })
+  const itemA = { providerId: 'ser', config: {}, reference: 'ser://vault/a' }
+  const itemB = { providerId: 'ser', config: {}, reference: 'ser://vault/b' }
+
+  const p1 = resolver.resolve([itemA]).then(res => { events.push('settled:1'); return res })
+  // Queue a second batch on the same (providerId, configKey) behind Batch 1.
+  const p2 = resolver.resolve([itemB]).then(res => { events.push('settled:2'); return res })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(events, ['start:1'])
+
+  // Invalidate while Batch 1 is in flight and Batch 2 is queued, then immediately launch Batch 3.
+  resolver.invalidate('ser')
+  const p3 = resolver.resolve([itemA])
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(callIndex, 2, 'queued Batch 2 must abort before starting readBatch; fresh Batch 3 becomes call #2')
+  assert.ok(events.indexOf('abort:1') !== -1 && events.indexOf('abort:1') < events.indexOf('start:2'),
+    `Batch 1 must abort before Batch 3 starts: ${JSON.stringify(events)}`)
+  assert.ok(events.indexOf('settled:1') < events.indexOf('start:2'),
+    `Batch 1 waiter must settle before Batch 3 starts: ${JSON.stringify(events)}`)
+  assert.ok(events.indexOf('settled:2') < events.indexOf('start:2'),
+    `queued Batch 2 must drain through groupLocks before Batch 3 starts: ${JSON.stringify(events)}`)
+
+  gates[1].resolve(new Map([[itemA.reference, 'fresh-serialized-val']]))
+  const [r1, r2, r3] = await Promise.all([p1, p2, p3])
+  assert.equal(r1.get(itemA.reference).ok, false)
+  assert.equal(r2.get(itemB.reference).ok, false)
+  assert.equal(r3.get(itemA.reference).value, 'fresh-serialized-val')
 })

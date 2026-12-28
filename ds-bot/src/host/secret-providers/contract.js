@@ -95,6 +95,20 @@ function normalizeConfigField(field, index) {
   } else if (field.options !== undefined) {
     fail(`Secret provider configFields[${index}].options is only valid for enum fields.`)
   }
+  if (out.default !== undefined) {
+    if (out.default.includes('\0')) {
+      fail(`Secret provider configFields[${index}].default cannot contain null bytes.`)
+    }
+    if (out.default !== '') {
+      let validated
+      try {
+        validated = validateSecretProviderConfig('provider', [{ ...out, required: true }], { [out.key]: out.default })
+      } catch (error) {
+        fail(`Secret provider configFields[${index}].default is invalid: ${error.message}`)
+      }
+      out.default = validated[out.key]
+    }
+  }
   return out
 }
 

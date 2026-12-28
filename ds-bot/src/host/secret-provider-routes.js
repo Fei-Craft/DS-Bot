@@ -26,17 +26,25 @@ function isLoopbackAddress(raw) {
   return false
 }
 
+// Absent or empty Origin is a non-browser / same-origin client and passes. Any
+// present Origin must be a canonical loopback http(s) origin; opaque 'null'
+// (e.g. sandboxed iframes), non-web schemes, userinfo, paths, or port 0 fail closed.
 function isForeignWebOrigin(raw) {
-  if (typeof raw !== 'string' || raw === '' || raw === 'null') return false
+  if (raw === undefined || raw === null) return false
+  if (typeof raw !== 'string') return true
+  const trimmed = raw.trim()
+  if (trimmed === '') return false
+  let url
   try {
-    const url = new URL(raw)
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
-    if (url.username !== '' || url.password !== '') return true
-    const host = url.hostname.toLowerCase()
-    return host !== 'localhost' && !isLoopbackAddress(host)
+    url = new URL(trimmed)
   } catch {
     return true
   }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return true
+  if (trimmed !== url.origin) return true
+  if (url.port !== '' && Number(url.port) === 0) return true
+  const host = url.hostname.toLowerCase()
+  return host !== 'localhost' && !isLoopbackAddress(host)
 }
 
 // DSH's shared API bridge only passes the Fetch Request to route handlers and
@@ -86,6 +94,7 @@ export function secretProviderRoutes(rt) {
       readOnly: true,
       handler: async ({ body, signal, remote, meta }) => {
         assertWindow(remote, meta)
+        await rt.load?.()
         return rt.secrets.secretProviderStatus(body, { signal, trusted: true })
       },
     },
@@ -93,6 +102,7 @@ export function secretProviderRoutes(rt) {
       readOnly: true,
       handler: async ({ body, signal, remote, meta }) => {
         assertWindow(remote, meta)
+        await rt.load?.()
         return rt.secrets.secretProviderUnlock(body, { signal, trusted: true })
       },
     },
@@ -100,6 +110,7 @@ export function secretProviderRoutes(rt) {
       readOnly: true,
       handler: async ({ body, signal, remote, meta }) => {
         assertWindow(remote, meta)
+        await rt.load?.()
         return rt.secrets.secretProviderLock(body, { signal, trusted: true })
       },
     },

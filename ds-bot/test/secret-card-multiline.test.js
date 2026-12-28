@@ -406,7 +406,7 @@ test('SecretCard kind: replace defaults to 1Password reference prefill for exter
   assert.equal(submitBtn.props.disabled, false)
   submitBtn.props.onClick()
   await tick()
-  assert.deepEqual(plain(saved), [{ requestId: 'req-op-rot', reference: 'op://Prod/API/v2', expectedKind: 'replace' }])
+  assert.deepEqual(plain(saved), [{ requestId: 'req-op-rot', reference: 'op://Prod/API/v2', providerId: 'onepassword', expectedKind: 'replace' }])
 })
 
 test('DeepViewFields column rows do not collapse multiline secret field height via flex-basis:0', () => {

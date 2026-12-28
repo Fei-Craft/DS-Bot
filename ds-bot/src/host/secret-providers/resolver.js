@@ -109,7 +109,9 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
       cache.clear()
       abortBatches([...inflight.values()])
       inflight.clear()
-      groupLocks.clear()
+      // Never clear `groupLocks` directly: `abortBatches` triggers `withDriverTimeout`
+      // abort settlement immediately so each queued `settled.finally` releases its lock
+      // in order without letting a fresh batch overlap an aborting one.
       keyGenerations.clear()
       return
     }
@@ -126,9 +128,6 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
       }
     }
     abortBatches(invalidated)
-    for (const key of groupLocks.keys()) {
-      if (key.startsWith(prefix)) groupLocks.delete(key)
-    }
     for (const key of keyGenerations.keys()) {
       if (key.startsWith(prefix)) keyGenerations.delete(key)
     }
