@@ -31764,9 +31764,10 @@ var init_motion_springs = __esm({
     SPRINGS = {
       shape: { stiffness: 400, damping: 31.2 },
       tap: { stiffness: 900, damping: 48 },
-      list: { stiffness: 484, damping: 35.2 },
+      // Critically damped (ω=26, ζ=1): rows that change places never bob past their new one.
+      list: { stiffness: 676, damping: 52 },
       stretch: { stiffness: 320, damping: 20 },
-      pop: { stiffness: 500, damping: 22 },
+      pop: { stiffness: 500, damping: 31.3 },
       // A thumb's two edges: the front runs the fast spring (ω=28), the back the slower
       // one (ω=17), so the thumb stretches into the move and settles behind it.
       lead: { stiffness: 784, damping: 48.2 },
@@ -31782,20 +31783,48 @@ var init_motion_springs = __esm({
 });
 
 // src/client/springs.js
-function springEasing(stiffness, damping) {
+function springEasing(stiffness, damping, velocity = 0) {
   const w0 = Math.sqrt(stiffness);
   const zeta = damping / (2 * w0);
   const at3 = (t2) => {
-    if (zeta >= 1) return 1 - (1 + w0 * t2) * Math.exp(-w0 * t2);
+    if (zeta >= 1) return 1 - (1 + (w0 - velocity) * t2) * Math.exp(-w0 * t2);
     const wd = w0 * Math.sqrt(1 - zeta * zeta);
-    return 1 - Math.exp(-zeta * w0 * t2) * (Math.cos(wd * t2) + zeta * w0 / wd * Math.sin(wd * t2));
+    return 1 - Math.exp(-zeta * w0 * t2) * (Math.cos(wd * t2) + (zeta * w0 - velocity) / wd * Math.sin(wd * t2));
   };
-  let end = 0.05;
-  while (end < 2 && Math.abs(1 - at3(end)) > 1e-3) end += 0.01;
-  const points = Array.from({ length: 25 }, (_, index) => (index === 24 ? 1 : at3(end * index / 24)).toFixed(4));
+  let steps = 200;
+  while (steps > 5 && Math.abs(1 - at3((steps - 1) / 100)) <= 1e-3) steps -= 1;
+  const end = steps / 100;
+  const points = Array.from({ length: 33 }, (_, index) => (index === 32 ? 1 : at3(end * index / 32)).toFixed(4));
   const duration = Math.round(end * 1e3);
   const progress = (ms) => ms >= duration ? 1 : ms <= 0 ? 0 : at3(ms / 1e3);
-  return { duration, easing: `linear(${points.join(",")})`, stiffness, damping, progress };
+  const speed = (ms) => ms >= duration || ms < 0 ? 0 : ms < 1 ? velocity : (at3((ms + 1) / 1e3) - at3((ms - 1) / 1e3)) * 500;
+  return { duration, easing: `linear(${points.join(",")})`, stiffness, damping, progress, speed };
+}
+function launch(node, frames, options) {
+  const animation = node.animate(frames, options);
+  const now3 = globalThis.document?.timeline?.currentTime;
+  if (animation && typeof now3 === "number") animation.startTime = now3;
+  return animation;
+}
+function stopGlide(node, track = "y") {
+  const last = flights.get(node)?.get(track);
+  const state = last?.animation?.playState;
+  if (!state || state === "finished" || state === "idle") return { offset: 0, velocity: 0 };
+  const ms = Number(last.animation.currentTime) || 0;
+  last.animation.cancel();
+  flights.get(node).delete(track);
+  return { offset: last.from * (1 - last.curve.progress(ms)), velocity: -last.from * last.curve.speed(ms) };
+}
+function glideHome(node, offset, curve, frame3, { velocity = 0, track = "y", id } = {}) {
+  let tracks = flights.get(node);
+  if (!tracks) flights.set(node, tracks = /* @__PURE__ */ new Map());
+  const rest = stopGlide(node, track);
+  const from = offset + rest.offset;
+  const v = velocity + rest.velocity;
+  const run2 = springFrom(curve, -from, v);
+  const animation = launch(node, [frame3(from), frame3(0)], { duration: run2.duration, easing: run2.easing, ...id ? { id } : {} });
+  tracks.set(track, { animation, from, curve: run2 });
+  return animation;
 }
 function liveSprings(apply2) {
   const values = /* @__PURE__ */ new Map();
@@ -31852,6 +31881,22 @@ function liveSprings(apply2) {
         current2[key] = x;
       }
     },
+    // Moves a value away from its rest at 0 and lets it spring back, keeping its speed.
+    shift(key, by, { stiffness: k, damping: c }) {
+      const value = values.get(key) ?? { x: 0, v: 0 };
+      values.set(key, Object.assign(value, { x: value.x + by, to: 0, k, c }));
+      if (typeof requestAnimationFrame !== "function") Object.assign(value, { x: 0, v: 0 });
+      current2[key] = value.x;
+      if (typeof requestAnimationFrame !== "function") {
+        apply2(current2, false);
+        return;
+      }
+      if (!frame3) {
+        fresh = true;
+        last = performance.now();
+        frame3 = requestAnimationFrame(step);
+      }
+    },
     set(targets, curves, jump) {
       const immediate = jump || typeof requestAnimationFrame !== "function";
       for (const [key, to] of Object.entries(targets)) {
@@ -31881,10 +31926,12 @@ function liveSprings(apply2) {
     stop: cancel
   };
 }
-var SPRING_SHAPE, SPRING_TAP, SPRING_LIST, SPRING_STRETCH, SPRING_POP, SPRING_LEAD, SPRING_TRAIL, SPRING_GLIDE, SPRING_SLIDE, QUICK_EDGES, spring;
+var springFrom, flights, SPRING_SHAPE, SPRING_TAP, SPRING_LIST, SPRING_STRETCH, SPRING_POP, SPRING_LEAD, SPRING_TRAIL, SPRING_GLIDE, SPRING_SLIDE, QUICK_EDGES, spring;
 var init_springs = __esm({
   "src/client/springs.js"() {
     init_motion_springs();
+    springFrom = (curve, distance2, velocity) => Math.abs(distance2) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance2);
+    flights = /* @__PURE__ */ new WeakMap();
     SPRING_SHAPE = springEasing(SPRINGS.shape.stiffness, SPRINGS.shape.damping);
     SPRING_TAP = springEasing(SPRINGS.tap.stiffness, SPRINGS.tap.damping);
     SPRING_LIST = springEasing(SPRINGS.list.stiffness, SPRINGS.list.damping);
@@ -32164,7 +32211,7 @@ function useFlip(list, key, selector, id = (node) => node.dataset.flip) {
         const noBlur = reducedEffects();
         node.animate([noBlur ? { opacity: 0 } : { opacity: 0, filter: "blur(4px)" }, noBlur ? { opacity: 1 } : { opacity: 1, filter: "blur(0)" }], { duration: 180, easing: "ease-out" });
       } else if (Math.abs(before - top) > 0.5) {
-        node.animate([{ transform: `translateY(${before - top}px)` }, { transform: "none" }], { duration: SPRING_LIST.duration, easing: SPRING_LIST.easing });
+        glideHome(node, before - top, SPRING_LIST, (y) => ({ transform: `translateY(${y}px)` }));
       }
     }
     tops.current = next;
@@ -32306,6 +32353,10 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
     const savedTop = scroller ? running.length > 0 ? scroller.scrollTop ?? 0 : scrollTrackers.get(scroller)?.top ?? null : null;
     const fromH = running.length ? node.offsetHeight : state.height;
     const fromW = running.length ? node.offsetWidth : state.width;
+    const flight = running.includes(state.flight?.animation) ? state.flight : null;
+    const flown = Number(flight?.animation.currentTime) || 0;
+    const speedH = flight ? flight.dh * flight.curveH.speed(flown) : 0;
+    const speedW = flight ? flight.dw * flight.curveW.speed(flown) : 0;
     for (const animation2 of running) animation2.cancel();
     delete node.dataset.morph;
     if (morphWidth) node.style?.removeProperty?.("--bt-morph-w");
@@ -32332,7 +32383,21 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
       delete node.dataset.morph;
       if (morphWidth) node.style?.removeProperty?.("--bt-morph-w");
     };
-    const animation = node.animate([start, end], { duration: curve.duration, easing: curve.easing, id: "bt-morph" });
+    const travelH = dh ? toH - fromH : 0;
+    const travelW = dw ? toW - fromW : 0;
+    const curveH = springFrom(curve, travelH, speedH);
+    const curveW = springFrom(curve, travelW, speedW);
+    const redirected = curveH !== curve || curveW !== curve;
+    const duration = Math.max(dh ? curveH.duration : 0, dw ? curveW.duration : 0);
+    const frames = redirected ? Array.from({ length: 33 }, (_, index) => {
+      const ms = duration * index / 32;
+      return {
+        ...dh ? { height: `${Math.max(0, fromH + travelH * curveH.progress(ms))}px` } : {},
+        ...dw ? { width: `${Math.max(0, fromW + travelW * curveW.progress(ms))}px` } : {}
+      };
+    }) : [start, end];
+    const animation = launch(node, frames, { duration, easing: redirected ? "linear" : curve.easing, id: "bt-morph" });
+    state.flight = { animation, dh: travelH, dw: travelW, curveH, curveW };
     if (dh && toH < fromH && savedTop !== null) restoreClampedScrollTop(scroller, savedTop, shrunkMax);
     animation.onfinish = clearMorph;
     animation.oncancel = () => {
@@ -32453,7 +32518,7 @@ function stepMenuFocus(menu, event, trigger, rows2 = MENU_ITEMS) {
   items[next]?.focus();
   return true;
 }
-var import_react5, noHover, viewBottom, VERTICAL_SCROLL_OVERFLOW, scrollTrackers, MENU_ITEMS;
+var import_react5, noHover, viewBottom, VERTICAL_SCROLL_OVERFLOW, scrollTrackers, scrollTopBefore, MENU_ITEMS;
 var init_motion = __esm({
   "src/client/motion.js"() {
     import_react5 = require("react");
@@ -32465,6 +32530,7 @@ var init_motion = __esm({
     viewBottom = () => window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : window.innerHeight;
     VERTICAL_SCROLL_OVERFLOW = /* @__PURE__ */ new Set(["auto", "scroll", "overlay"]);
     scrollTrackers = /* @__PURE__ */ new WeakMap();
+    scrollTopBefore = (scroller) => scrollTrackers.get(scroller)?.top ?? scroller.scrollTop ?? 0;
     MENU_ITEMS = 'button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)';
   }
 });
@@ -33162,10 +33228,12 @@ body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,t
 .bt-dialog-log .bt-q-inline{margin:8px 0 4px}
 .bt-q-hold{width:100%;display:flex}
 /* A pending card the settled reply already claimed hides in the same frame so the fold-in never shows two copies. */
-.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed]{display:none}
+.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed],.bt-q-inline:has(>[data-bt-empty]:only-child){display:none}
 .bt-q-hold>.bt-q{margin:0;max-width:min(550px,86%)}
 .bt-q-hold>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
 .bt-q-settled{animation:none}
+.bt-q-inline:has(>.bt-q-ghost){position:relative}
+.bt-q-inline>.bt-q.bt-q-ghost{position:absolute;margin:0;max-width:none;overflow:hidden;background:none;box-shadow:none;animation:none;pointer-events:none}
 .bt-q-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
 .bt-q-head-row{display:flex;align-items:center;gap:4px;min-width:0}
 .bt-q-head-row>.bt-q-head{flex:1 1 auto}
@@ -35135,7 +35203,7 @@ button.bt-q-opt:hover::before,button.bt-q-opt:hover+.bt-q-opt::before,.bt-q-opt[
 button.bt-q-opt:hover:not(:disabled){background:var(--bt-hover)}
 button.bt-q-opt:active:not(:disabled){background:var(--bt-active)}
 button.bt-q-opt:disabled{cursor:default}
-button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
+button.bt-q-opt:disabled:not([aria-busy]){opacity:.5;transition:opacity .15s ease .3s}
 .bt-q-opt:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-q-opt[aria-pressed=true]{background:var(--bt-active)}
 .bt-q :is(button.bt-q-opt:hover,.bt-q-opt[aria-pressed=true]) .bt-key{background:var(--bt-card);color:var(--bt-ink)}
@@ -35287,7 +35355,7 @@ function useIslandExit(open, panel) {
       const timer3 = setTimeout(() => {
         setExiting(false);
         lastPanelRef.current = null;
-      }, ISLAND_EXIT_MS);
+      }, SPRING_SLIDE.duration);
       return () => clearTimeout(timer3);
     }
     lastPanelRef.current = null;
@@ -35502,7 +35570,7 @@ function DynamicIsland({
     )
   );
 }
-var import_react14, ISLAND_EXIT_MS, canAnimateExit, ISLAND_CSS;
+var import_react14, canAnimateExit, ISLAND_CSS;
 var init_island = __esm({
   "src/client/ui/island.js"() {
     import_react14 = require("react");
@@ -35510,7 +35578,6 @@ var init_island = __esm({
     init_motion();
     init_overlay_hooks();
     init_i18n();
-    ISLAND_EXIT_MS = 230;
     canAnimateExit = () => typeof Element !== "undefined" && typeof Element.prototype?.animate === "function" && !reducedEffects() && !reducedMotion();
     ISLAND_CSS = `
 :where(.bt-island-pod-bar){position:relative;z-index:1;display:flex;align-items:center;gap:8px;width:100%;min-width:0;min-height:36px;padding:6px 12px 6px 14px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;box-sizing:border-box;cursor:pointer;transition:background-color .12s ease}
@@ -50905,7 +50972,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-pill:active{transform:scale(.965)}
 .bt-pill-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .bt-pill-mem{flex:none;display:inline-flex;width:0;margin-left:-8px;overflow:hidden;transition:${spring(SPRING_SHAPE, "width", "margin-left")}}
-.bt-pill[data-memory=updated] .bt-pill-mem{width:var(--bt-mem-w);margin-left:0;transition:${spring(SPRING_STRETCH, "width", "margin-left")}}
+.bt-pill[data-memory=updated] .bt-pill-mem{width:var(--bt-mem-w);margin-left:0;transition:${spring(SPRING_SHAPE, "width", "margin-left")}}
 .bt-pill-mem-in{flex:none;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:var(--bt-ink-2);font-size:13px;font-weight:500;opacity:0;filter:blur(6px);transform:translateX(-8px);transition:opacity .14s ease,filter .18s ease,${spring(SPRING_SHAPE, "transform")}}
 .bt-pill-mem-in::before{content:"";flex:none;width:1px;height:14px;margin-right:4px;background:var(--bt-line-2)}
 .bt-pill[data-memory=updated] .bt-pill-mem-in{opacity:1;filter:none;transform:none;transition-delay:70ms}
@@ -51351,15 +51418,16 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-main-pill:active:not(:disabled){transform:scale(.96)}
 .bt-main-pill[aria-pressed=true]{border-color:color-mix(in srgb,var(--bt-accent) 65%,var(--bt-line-2));background:color-mix(in srgb,var(--bt-accent) 12%,var(--bt-card));box-shadow:0 1px 2px color-mix(in srgb,var(--bt-accent) 14%,transparent);color:var(--bt-ink);font-weight:600}
 body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(in srgb,var(--bt-accent) 20%,var(--bt-card));border-color:color-mix(in srgb,var(--bt-accent) 55%,var(--bt-line-2))}
-.bt-main-pill[data-confirm]{animation:bt-main-confirm .34s cubic-bezier(.22,1,.36,1)}
-@keyframes bt-main-confirm{0%{transform:scale(.95);box-shadow:0 0 0 0 color-mix(in srgb,var(--bt-accent) 42%,transparent)}50%{transform:scale(1.025);box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 18%,transparent)}100%{transform:scale(1);box-shadow:0 1px 2px color-mix(in srgb,var(--bt-accent) 14%,transparent)}}
+.bt-main-pill[data-confirm]{animation:bt-main-confirm ${SPRING_POP.duration}ms ${SPRING_POP.easing},bt-main-confirm-ring .34s ease-out}
+@keyframes bt-main-confirm{from{transform:scale(.95)}}
+@keyframes bt-main-confirm-ring{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--bt-accent) 42%,transparent)}50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 18%,transparent)}}
 .bt-main-pill:disabled{cursor:default}
 .bt-main-pill:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-main-pill-name{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-main-pill-mark{flex:none;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3)}
 .bt-main-pill-mark svg{width:13px;height:13px}
 .bt-main-pill[aria-pressed=true] .bt-main-pill-mark{color:var(--bt-accent);animation:bt-main-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
-@keyframes bt-main-check-pop{0%{opacity:0;transform:scale(.45) rotate(-18deg)}60%{opacity:1;transform:scale(1.18) rotate(3deg)}100%{transform:scale(1) rotate(0)}}
+@keyframes bt-main-check-pop{from{opacity:0;transform:scale(.45) rotate(-18deg)}}
 /* Overview. */
 .bt-settings-page[data-page=overview]{gap:28px;padding-top:12px}
 .bt-ov-list{display:none}
@@ -51606,23 +51674,25 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-banner[data-tone=error]{border-color:color-mix(in srgb,var(--bt-danger) 30%,transparent);background:color-mix(in srgb,var(--bt-danger) 7%,var(--bt-card));color:var(--bt-danger)}
 .bt-plg-banner[data-tone=warn]{border-color:color-mix(in srgb,var(--bt-warn) 34%,transparent);background:color-mix(in srgb,var(--bt-warn) 8%,var(--bt-card));color:var(--bt-warn)}
 .bt-plg-banner-actions{flex:none;display:inline-flex;align-items:center;gap:6px}
-.bt-plg-section{display:flex;flex-direction:column;gap:8px;margin-top:2px}
-.bt-plg-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px;padding:0 2px}
-.bt-plg-sec-head h3{margin:0;font-size:13px;line-height:18px;font-weight:600;color:var(--bt-ink-2)}
+.bt-plg-section{display:flex;flex-direction:column;gap:10px;margin-top:0}
+.bt-plg-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:22px;padding:0}
+.bt-plg-sec-head h3{margin:0;font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink-2)}
 .bt-plg-sec-meta{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
 .bt-plg-all{display:inline-flex;align-items:center;min-height:28px;border:0;border-radius:6px;background:none;padding:0 6px;color:var(--bt-ink-3);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-plg-all:hover{color:var(--bt-ink);background:var(--bt-hover)}
-.bt-plg-stage{position:relative;overflow:hidden;border-radius:12px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
-.bt-plg-stage-body{display:flex;align-items:center;gap:12px;padding:10px 12px}
+.bt-plg-stage{position:relative;overflow:hidden;border-radius:12px;border:1px solid var(--bt-line);background:var(--bt-card);box-shadow:var(--bt-card-shadow);transition:border-color .14s ease,background-color .14s ease,box-shadow .14s ease}
+.bt-plg-stage:hover{border-color:var(--bt-line-2)}
+.bt-plg-stage-body{display:flex;align-items:center;gap:14px;padding:14px 16px}
 .bt-plg-stage-end{flex:none;display:inline-flex;align-items:center;gap:10px}
-.bt-plg-stage-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.bt-plg-stage-main{flex:1;min-width:0;display:flex;align-items:center;gap:14px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .bt-plg-stage-main:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:10px}
 .bt-plg-stage .bt-plg-icon{border-radius:10px}
 .bt-plg-stage .bt-plg-icon svg{width:22px;height:22px}
+.bt-plg-stage[data-tone=ready] .bt-plg-icon{background:color-mix(in srgb,var(--bt-accent) 7%,var(--bt-card));box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 20%,var(--bt-line))}
 .bt-plg-stage[data-tone=off] .bt-plg-icon :is(svg,.bt-plg-mono),.bt-plg-stage[data-tone=error] .bt-plg-icon :is(svg,.bt-plg-mono){filter:grayscale(1);opacity:.55}
-.bt-plg-stage-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.bt-plg-stage-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .bt-plg-stage-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-width:0}
-.bt-plg-stage-name{font-size:14px;line-height:20px;font-weight:400;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-stage-name{font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-plg-stage-status{flex:none;display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;background:var(--bt-hover);font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-2);white-space:nowrap}
 .bt-plg-stage[data-tone=ready] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-green) 12%,transparent);color:var(--bt-ink-2)}
 .bt-plg-stage[data-tone=warn] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
@@ -51631,45 +51701,55 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-stage[data-tone=warn] .bt-plg-stage-dot{background:var(--bt-warn)}
 .bt-plg-stage[data-tone=error] .bt-plg-stage-dot{background:var(--bt-danger)}
 .bt-plg-stage[data-tone=off] .bt-plg-stage-dot{background:var(--bt-ink-3)}
-.bt-plg-stage-traits{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-plg-stage-alert{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:12px;margin-top:4px;border:.5px solid color-mix(in srgb,var(--bt-danger) 24%,transparent);background:color-mix(in srgb,var(--bt-danger) 6%,var(--bt-card))}
+.bt-plg-stage-traits{font-size:12px;line-height:18px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-stage-alert{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top:.5px solid color-mix(in srgb,var(--bt-danger) 20%,transparent);background:color-mix(in srgb,var(--bt-danger) 6%,var(--bt-card))}
 .bt-plg-stage-alert-text{flex:1;min-width:0;font-size:12px;line-height:18px;color:var(--bt-danger);text-wrap:pretty;overflow-wrap:anywhere}
-.bt-plg-stage[data-fresh] .bt-plg-icon{animation:bt-plg-pop .5s cubic-bezier(.3,1.5,.5,1)}
+.bt-plg-stage[data-fresh] .bt-plg-icon{animation:bt-plg-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-plg-stage[data-fresh]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 44%,color-mix(in srgb,var(--bt-ink) 2%,transparent) 50%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 56%,transparent 72%);background-size:300% 100%;border-radius:inherit;animation:bt-plg-shine .9s cubic-bezier(.25,.8,.3,1) both}
-.bt-plg-list{display:flex;flex-direction:column;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);overflow:clip}
+.bt-plg-list{display:flex;flex-direction:column;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);overflow:clip}
 .bt-plg-list>.bt-plg-tile{margin:0;min-height:60px;padding:12px 16px;border-radius:0}
 .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:.5px solid var(--bt-line)}
-.bt-plg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start}
-.bt-plg-grid>.bt-plg-tile{margin:0;padding:10px 12px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
-.bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 40%,var(--bt-card))}
-@container (max-width:520px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
-.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
-.bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
-.bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.bt-plg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch}
+.bt-plg-grid>.bt-plg-tile{margin:0;flex-direction:column;align-items:stretch;gap:8px;min-height:0;padding:14px 16px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
+.bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 24%,var(--bt-card))}
+.bt-plg-grid>.bt-plg-tile[data-active]{border-color:color-mix(in srgb,var(--bt-accent) 26%,var(--bt-line))}
+.bt-plg-grid>.bt-plg-tile .bt-plg-main::after{content:"";position:absolute;inset:0;border-radius:inherit}
+.bt-plg-grid>.bt-plg-tile .bt-plg-btn,.bt-plg-grid>.bt-plg-tile [role=switch]{position:relative;z-index:1}
+.bt-plg-only .bt-plg-grid>.bt-plg-tile{flex-direction:row;align-items:center;gap:10px;min-height:60px;padding:10px 12px;box-shadow:none}
+.bt-plg-only .bt-plg-grid>.bt-plg-tile .bt-plg-main::after{content:none}
+.bt-plg-only .bt-plg-btn{min-width:72px;padding:0 14px;font-size:13px;font-weight:400;box-shadow:none}
+@container (max-width:560px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
+.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .14s ease,border-color .14s ease}
+.bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 45%,transparent)}
+.bt-plg-tile-head{display:flex;align-items:center;gap:10px;width:100%;min-width:0}
+.bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 :is(.bt-plg-main,.bt-plg-back,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-plg-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
-.bt-plg-icon svg{width:22px;height:22px;transition:filter .6s ease,opacity .6s ease}
-.bt-plg-mono{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:12px;font-weight:600;line-height:1;filter:hue-rotate(calc(var(--bt-hue,0)*1deg));transition:filter .6s ease,opacity .6s ease}
-.bt-plg-tile:not([data-active]) .bt-plg-icon :is(svg,.bt-plg-mono),.bt-plg-detail-top:not([data-active]) .bt-plg-icon :is(svg,.bt-plg-mono){filter:grayscale(1);opacity:.5}
-.bt-plg-tile[data-fresh] .bt-plg-icon{animation:bt-plg-pop .5s cubic-bezier(.3,1.5,.5,1)}
+.bt-plg-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:color-mix(in srgb,var(--bt-hover) 55%,var(--bt-card));box-shadow:inset 0 0 0 .5px var(--bt-line)}
+.bt-plg-tile[data-active] .bt-plg-icon{background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-plg-icon svg{width:20px;height:20px;transition:filter .4s ease,opacity .4s ease}
+.bt-plg-mono{width:20px;height:20px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:12px;font-weight:600;line-height:1;filter:hue-rotate(calc(var(--bt-hue,0)*1deg));transition:filter .4s ease,opacity .4s ease}
+.bt-plg-tile[data-error] .bt-plg-icon :is(svg,.bt-plg-mono){filter:grayscale(1);opacity:.55}
+.bt-plg-tile[data-fresh] .bt-plg-icon{animation:bt-plg-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-plg-tile[data-fresh]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 44%,color-mix(in srgb,var(--bt-ink) 2%,transparent) 50%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 56%,transparent 72%);background-size:300% 100%;border-radius:inherit;animation:bt-plg-shine .9s cubic-bezier(.25,.8,.3,1) both}
 .bt-plg-tile[data-fresh] .bt-plg-btn-done{animation:bt-plg-done .4s ease-out}
-@keyframes bt-plg-pop{0%{transform:scale(.86)}55%{transform:scale(1.07)}100%{transform:scale(1)}}
+@keyframes bt-plg-pop{from{transform:scale(.86)}}
 @keyframes bt-plg-shine{0%{background-position:100% 0}100%{background-position:0 0}}
 @keyframes bt-plg-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
-.bt-plg-text{min-width:0;display:flex;flex-direction:column;gap:1px}
-.bt-plg-name{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px;min-width:0;font-size:14px;line-height:20px;font-weight:400;color:var(--bt-ink)}
+.bt-plg-text{min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-plg-name{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px;min-width:0;font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink)}
+.bt-plg-only .bt-plg-name{font-weight:400}
 .bt-plg-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-plg-name .bt-tag{flex:none}
 .bt-plg-sub{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-desc{margin:0;font-size:12px;line-height:18px;color:var(--bt-ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-wrap:pretty}
 .bt-plg-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:4px;padding-top:4px}
 .bt-plg-tile[data-error] .bt-plg-sub{color:var(--bt-danger)}
 .bt-plg-tile[data-warn] .bt-plg-sub{color:var(--bt-warn)}
-.bt-plg-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:72px;height:28px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.bt-plg-btn:hover:not(:disabled){background:var(--bt-active)}
+.bt-plg-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:64px;height:28px;padding:0 12px;border:0;border-radius:999px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease,box-shadow .12s ease}
+.bt-plg-btn:hover:not(:disabled):not(.bt-plg-btn-approve):not(.bt-plg-btn-done){background:var(--bt-ink);color:var(--bt-main);box-shadow:none}
 .bt-plg-btn:disabled{opacity:.5;cursor:default}
 .bt-plg-btn svg{width:13px;height:13px}
-.bt-plg-btn-done{background:none;color:var(--bt-ink-2);box-shadow:inset 0 0 0 1px var(--bt-line);cursor:default}
+.bt-plg-btn-done{background:color-mix(in srgb,var(--bt-green) 10%,transparent);color:var(--bt-ink-2);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-green) 24%,transparent);cursor:default}
 .bt-plg-btn-approve{background:var(--bt-accent-soft);color:var(--bt-accent)}
 .bt-plg-btn-approve:hover:not(:disabled){background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-tag[data-tone=error]{background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
@@ -53274,6 +53354,46 @@ function useRestingValue(value, onCommit, delay) {
   };
   return [shown, pick2];
 }
+function useKnobGlide(track, ratio, dragging, inset) {
+  const own = (0, import_react19.useRef)(null);
+  if (own.current === null) {
+    const state = { ratio, dragging, left: 0, span: 1, paint: null, springs: null };
+    state.paint = () => track.current?.style?.setProperty?.("--bt-effort-p", clamp3(state.ratio + state.left / state.span, 0, 1));
+    state.springs = liveSprings(({ x }) => {
+      state.left = x;
+      state.paint();
+    });
+    own.current = state;
+  }
+  (0, import_react19.useLayoutEffect)(() => {
+    const state = own.current;
+    const follows = dragging && state.dragging;
+    const jump = state.ratio - ratio;
+    state.ratio = ratio;
+    state.dragging = dragging;
+    if (jump === 0) return;
+    const span = (track.current?.offsetWidth ?? 0) - inset * 2;
+    if (span <= 0 || reducedMotion()) {
+      state.left = 0;
+      state.springs.seed({ x: 0 });
+    } else {
+      const by = (follows ? 0 : jump * span) + state.left * (span / state.span - 1);
+      state.span = span;
+      if (by !== 0) {
+        state.left += by;
+        state.springs.shift("x", by, SPRING_TAP);
+      }
+    }
+    state.paint();
+  }, [ratio, dragging]);
+  (0, import_react19.useEffect)(() => () => own.current.springs.stop(), []);
+  return () => {
+    const { left, springs } = own.current;
+    if (left === 0) return;
+    springs.seed({ x: left });
+    springs.shift("x", 0, SPRING_TAP);
+  };
+}
 function Slider({
   label,
   value,
@@ -53321,10 +53441,11 @@ function Slider({
   const activeStop = isStepped ? stops[safeIndex] : null;
   const restRatio = isStepped ? count <= 1 ? 1 : safeIndex / (count - 1) : max > min ? clamp3((shownContinuous - min) / (max - min), 0, 1) : 0;
   const ratio = dragRatio ?? restRatio;
+  const inset = isStepped ? 11 : 8;
+  const arrest = useKnobGlide(track, ratio, dragRatio !== null, inset);
   const ratioAt = (clientX) => {
     const rect = track.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0) return restRatio;
-    const inset = isStepped ? 11 : 8;
     const span = Math.max(1, rect.width - inset * 2);
     return clamp3((clientX - rect.left - inset) / span, 0, 1);
   };
@@ -53350,15 +53471,20 @@ function Slider({
     } catch {
     }
     onDragChange?.(true);
-    const r = ratioAt(event.clientX);
-    const val = updateFromRatio(r, false);
-    drag.current = { id: event.pointerId, startX: event.clientX, moved: false, value: val };
+    const rect = track.current?.getBoundingClientRect();
+    const shown = Number.parseFloat(track.current?.style?.getPropertyValue?.("--bt-effort-p"));
+    const off = rect ? rect.left + inset + (Number.isFinite(shown) ? shown : restRatio) * (rect.width - inset * 2) - event.clientX : 0;
+    const held = rect && Math.hypot(off, rect.top + rect.height / 2 - event.clientY) <= 9;
+    const grab = held ? off : 0;
+    if (held) arrest();
+    const val = updateFromRatio(ratioAt(event.clientX + grab), false);
+    drag.current = { id: event.pointerId, startX: event.clientX, grab, moved: false, value: val };
   };
   const onPointerMove = (event) => {
     const state = drag.current;
     if (!state || state.id !== event.pointerId) return;
     if (!state.moved && Math.abs(event.clientX - state.startX) > 2) state.moved = true;
-    const r = ratioAt(event.clientX);
+    const r = ratioAt(event.clientX + state.grab);
     state.value = updateFromRatio(r, state.moved);
   };
   const finishDrag = (event) => {
@@ -53472,11 +53598,10 @@ var SLIDER_CSS = `
 :where(.bt-slider-track-slim)::before{content:"";position:absolute;left:0;right:0;top:50%;height:4px;transform:translateY(-50%);border-radius:999px;background:var(--bt-active)}
 :where(.bt-slider-track-slim:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
 :where(.bt-slider-track-slim[aria-disabled=true]){opacity:.45;cursor:default}
-:where(.bt-slider-fill-slim){position:absolute;left:0;top:50%;height:4px;transform:translateY(-50%);width:calc(8px + (100% - 16px) * var(--bt-effort-p,0));border-radius:999px;background:var(--bt-accent);pointer-events:none;transition:${spring(SPRING_SHAPE, "width")}}
-:where(.bt-slider-knob-slim){position:absolute;top:50%;left:calc(8px + (100% - 16px) * var(--bt-effort-p,0));width:16px;height:16px;transform:translate(-50%,-50%);border-radius:50%;corner-shape:round;background:var(--bt-knob);box-shadow:0 1px 4px rgba(0,0,0,.24),0 0 0 .5px var(--bt-line-2);pointer-events:none;transition:${spring(SPRING_SHAPE, "left")},${spring(SPRING_TAP, "scale")}}
-:where(.bt-slider-track-slim[data-dragging] .bt-slider-fill-slim,.bt-slider-track-slim[data-dragging] .bt-slider-knob-slim){transition:none}
+:where(.bt-slider-fill-slim){position:absolute;left:0;top:50%;height:4px;transform:translateY(-50%);width:calc(8px + (100% - 16px) * var(--bt-effort-p,0));border-radius:999px;background:var(--bt-accent);pointer-events:none}
+:where(.bt-slider-knob-slim){position:absolute;top:50%;left:calc(8px + (100% - 16px) * var(--bt-effort-p,0));width:16px;height:16px;transform:translate(-50%,-50%);border-radius:50%;corner-shape:round;background:var(--bt-knob);box-shadow:0 1px 4px rgba(0,0,0,.24),0 0 0 .5px var(--bt-line-2);pointer-events:none;transition:${spring(SPRING_TAP, "scale")}}
 :where(.bt-slider-track-slim:hover .bt-slider-knob-slim,.bt-slider-track-slim[data-dragging] .bt-slider-knob-slim){scale:1.12}
-@media (prefers-reduced-motion:reduce){:where(.bt-slider-fill-slim,.bt-slider-knob-slim){transition:none}}
+@media (prefers-reduced-motion:reduce){:where(.bt-slider-knob-slim){transition:none}}
 `;
 
 // src/client/ui/liquid.js
@@ -57049,14 +57174,69 @@ function pruneJustAnswered(now3) {
     }
   }
 }
-function noteJustAnswered(kind, id, height, onClaimed = null) {
+var LABELS = ".bt-q-label, .dv-q-label";
+var placeOf = (label, box) => {
+  const rect = label.getBoundingClientRect();
+  return { x: rect.left - box.left, y: rect.top - box.top };
+};
+function cardScene(card) {
+  if (typeof card?.cloneNode !== "function" || typeof card.querySelectorAll !== "function") return null;
+  const box = card.getBoundingClientRect();
+  const labels3 = [...card.querySelectorAll(LABELS)].map((label) => ({ text: label.textContent, ...placeOf(label, box) }));
+  const title = card.querySelector(".bt-q-title");
+  const look = title ? getComputedStyle(title) : null;
+  return { copy: card.cloneNode(true), labels: labels3, title: title ? { ...placeOf(title, box), size: parseFloat(look.fontSize), color: look.color } : null };
+}
+function playScene(node, height, { copy: copy2, labels: labels3, title }) {
+  if (!node.parentElement?.matches(".bt-q-inline")) return;
+  const box = node.getBoundingClientRect();
+  const frame3 = node.parentElement.getBoundingClientRect();
+  const rows2 = [...node.querySelectorAll(".bt-q-summary .bt-q-label")].map((label) => ({ label, row: label.closest(".bt-q-opt"), to: placeOf(label, box) })).filter((item) => item.row);
+  const glide2 = { duration: SPRING_SLIDE.duration, easing: SPRING_SLIDE.easing };
+  const heading = node.querySelector(".bt-q-title");
+  if (title && heading) {
+    const to = placeOf(heading, box);
+    const look = getComputedStyle(heading);
+    heading.animate([
+      { transformOrigin: "0 0", transform: `translate(${title.x - to.x}px, ${title.y - to.y}px) scale(${title.size / parseFloat(look.fontSize)})`, color: title.color },
+      { transformOrigin: "0 0", transform: "none", color: look.color }
+    ], glide2);
+    copy2.querySelector(".bt-q-title").style.visibility = "hidden";
+  }
+  const picked = /* @__PURE__ */ new Set();
+  for (const { label, row, to } of rows2) {
+    const from = labels3.find((item) => item.text === label.textContent && !picked.has(item));
+    if (!from) {
+      row.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: "ease-out" });
+      continue;
+    }
+    picked.add(from);
+    row.animate([{ transform: `translate(${from.x - to.x}px, ${from.y - to.y}px)` }, { transform: "none" }], glide2);
+  }
+  ;
+  [...copy2.querySelectorAll(LABELS)].forEach((label, index) => {
+    if (picked.has(labels3[index])) label.closest(".bt-q-opt, .dv-q-opt")?.style.setProperty("visibility", "hidden");
+  });
+  for (const item of [copy2, ...copy2.querySelectorAll("[id]")]) item.removeAttribute("id");
+  copy2.setAttribute("aria-hidden", "true");
+  copy2.inert = true;
+  copy2.classList.add("bt-q-ghost");
+  Object.assign(copy2.style, { left: `${box.left - frame3.left}px`, top: `${box.top - frame3.top}px`, width: `${box.width}px`, height: `${box.height}px` });
+  node.after(copy2);
+  copy2.animate([{ height: `${height}px` }, { height: `${box.height}px` }], glide2);
+  const fade = copy2.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 90, easing: "ease-out", fill: "forwards" });
+  const drop = () => copy2.remove();
+  fade.onfinish = drop;
+  fade.oncancel = drop;
+}
+function noteJustAnswered(kind, id, height, onClaimed = null, scene = null) {
   if (!id || typeof height !== "number" || height <= 0) return;
   const now3 = Date.now();
   pruneJustAnswered(now3);
   const key = answerKey(kind, id);
   const existing = justAnswered.get(key);
   if (existing?.timer && typeof clearTimeout === "function") clearTimeout(existing.timer);
-  const entry = { height, at: now3, onClaimed: typeof onClaimed === "function" ? onClaimed : null, timer: null };
+  const entry = { height, at: now3, onClaimed: typeof onClaimed === "function" ? onClaimed : null, scene, timer: null };
   if (typeof setTimeout === "function") {
     entry.timer = setTimeout(() => {
       if (justAnswered.get(key) === entry && Date.now() - entry.at >= JUST_ANSWERED_TTL) {
@@ -57100,11 +57280,13 @@ function useAnswerMorph(cardRef, kind, id) {
     if (!id || !justAnswered.has(answerKey(kind, id))) return void 0;
     const node = cardRef.current;
     const scroller = node ? findScrollParent(node) : null;
-    const savedTop = scroller ? scroller.scrollTop ?? 0 : null;
+    const savedTop = scroller ? scrollTopBefore(scroller) : null;
+    const { scene } = justAnswered.get(answerKey(kind, id));
     const from = takeJustAnswered(kind, id, node);
     if (from === void 0 || !node || reducedEffects() || typeof node.animate !== "function") return void 0;
     const to = node.offsetHeight;
     const shrunkMax = to < from && scroller ? Math.max(0, (scroller.scrollHeight ?? 0) - (scroller.clientHeight ?? 0)) : null;
+    if (scene) playScene(node, from, scene);
     if (Math.abs(from - to) < 1) return void 0;
     node.dataset.morph = "";
     const animation = node.animate([{ height: `${from}px` }, { height: `${to}px` }], {
@@ -57135,7 +57317,7 @@ function useFoldCard(cardRef, bodyRef, hasDetail) {
       setLeaving(false);
       return void 0;
     }
-    const timer3 = setTimeout(() => setLeaving(false), 220);
+    const timer3 = setTimeout(() => setLeaving(false), SPRING_SLIDE.duration);
     return () => clearTimeout(timer3);
   }, [open, leaving]);
   const toggle = () => {
@@ -57333,7 +57515,7 @@ function PendingQuestion({ sessionId, question, actions, inline, enterToSend = t
         if (current2.dataset) current2.dataset.claimed = "";
         setAnswered(question.id);
         return true;
-      });
+      }, reducedEffects() ? null : cardScene(boxRef.current?.firstElementChild));
     }
     void runAction({
       make: () => actions.answerQuestion(sessionId, question.id, { selected: answer.selected ?? [], custom: answer.custom ?? "" }),
@@ -59193,6 +59375,8 @@ var viewStyles = `
 .dvui-root .dvui-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
 .dvui-root .dvui-submit,.dvui-root .dvui-button { flex: none; }
 .dvui-root button:disabled { opacity: .45; cursor: default; }
+/* An answer that lands at once does not dim the options first. */
+.dvui-root button.dvui-option:disabled { transition: opacity .15s ease .3s; }
 .dvui-root .dvui-badge { display: inline-flex; align-items: center; min-height: 20px; padding: 1px 8px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
 .dvui-root .dvui-badge[data-tone=good] { background: var(--dvui-good-bg); color: var(--dvui-good-ink); }
 .dvui-root .dvui-badge[data-tone=warn] { background: var(--dvui-warn-bg); color: var(--dvui-warn-ink); }
@@ -60211,18 +60395,18 @@ var DEEP_VIEW_CSS2 = [
 var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
 var isPlacedKey = (key) => key.startsWith("@");
 var savedCallKey = ({ turn, step, callId }) => Number.isInteger(turn) && Number.isInteger(step) ? `${callId}@${turn}.${step}` : callId;
-var placeOf = (value) => Number.isInteger(value) ? value : 0;
+var placeOf2 = (value) => Number.isInteger(value) ? value : 0;
 var ownOf = (saved, key) => saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
 var KNOWN_BY = ["step", "callTime", "revision"];
 var markOf = (call2) => ({
   callId: call2.callId,
-  base: placeOf(call2.baseRevision),
+  base: placeOf2(call2.baseRevision),
   ...Object.fromEntries(KNOWN_BY.filter((key) => Number.isFinite(call2[key])).map((key) => [key, call2[key]]))
 });
 var isCall = (mark2, call2) => {
   if (mark2.callId !== call2.callId) return false;
   const known = KNOWN_BY.find((key) => Number.isFinite(mark2[key]) && Number.isFinite(call2[key]));
-  return known === void 0 ? mark2.base === placeOf(call2.baseRevision) : mark2[known] === call2[known];
+  return known === void 0 ? mark2.base === placeOf2(call2.baseRevision) : mark2[known] === call2[known];
 };
 var drewIt = (mark2, call2) => isCall(mark2, call2) && (KNOWN_BY.some((key) => Number.isFinite(call2[key])) || !Number.isInteger(mark2.revision));
 var viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`;
@@ -60252,7 +60436,7 @@ var savedCallView = (call2, content) => ({ ...content, viewId: call2.viewId, ...
 function savedCall(saved, call2, viewId) {
   const { turn, step, callId } = call2;
   if (call2.baseRevision === void 0) return void 0;
-  const isOwn = (entry) => entry.viewId === viewId && entry.base === placeOf(call2.baseRevision) && isCall(entry, call2);
+  const isOwn = (entry) => entry.viewId === viewId && entry.base === placeOf2(call2.baseRevision) && isCall(entry, call2);
   const keys = Number.isInteger(turn) && !Number.isInteger(step) ? Object.keys(saved).filter((item) => item.startsWith(`${callId}@${turn}.`)).reverse() : [savedCallKey(call2)];
   const own = [...keys, callId].map((key) => ownOf(saved, key)).find((entry) => entry?.viewId !== void 0 && isOwn(entry));
   if (own !== void 0) return own;
@@ -71351,7 +71535,9 @@ function OptionsInput({ node, ctx, t: t2 }) {
   };
   const globalKeys = ctx.keys === true;
   const globalHints = useOptionKeys2(globalKeys && ctx.editable ? options.length : 0, (index) => choose(options[index].label), ownRef);
-  const showHints = globalKeys ? globalHints : true;
+  const lastHints = (0, import_react43.useRef)(false);
+  if (ctx.editable) lastHints.current = globalHints;
+  const showHints = globalKeys ? lastHints.current : true;
   const customTrimmed = customText.trim();
   const chooseCustom = () => {
     if (!ctx.editable || customTrimmed === "") return;
@@ -71383,7 +71569,7 @@ function OptionsInput({ node, ctx, t: t2 }) {
         className: "dvui-option dv-q-opt",
         disabled: !ctx.editable,
         "aria-pressed": staged ? selected : void 0,
-        "aria-keyshortcuts": showHints ? keyLetter2(index).toLowerCase() : void 0,
+        "aria-keyshortcuts": showHints && ctx.editable ? keyLetter2(index).toLowerCase() : void 0,
         onClick: () => choose(option.label)
       },
       showHints ? /* @__PURE__ */ import_react43.default.createElement("span", { className: "dvui-key dv-key", "aria-hidden": "true" }, keyLetter2(index)) : null,
@@ -74449,7 +74635,7 @@ function PendingView({ sessionId, view, actions, inline, bare: bare3 = false }) 
         if (current2.dataset) current2.dataset.claimed = "";
         setAnswered(view.id);
         return true;
-      });
+      }, reducedEffects() ? null : cardScene(boxRef.current?.firstElementChild));
     }
     void runAction({
       make: () => actions.answerView(sessionId, view.id, action, values),
@@ -76909,11 +77095,10 @@ var MODEL_CSS = `
 .bt-effort-track{position:relative;height:28px;margin:-3px 0;border-radius:999px;cursor:pointer;user-select:none;touch-action:none}
 .bt-effort-track::before{content:"";position:absolute;left:0;right:0;top:3px;bottom:3px;border-radius:999px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line)}
 .bt-effort-track:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-effort-fill{position:absolute;left:0;top:3px;bottom:3px;width:calc(22px + (100% - 22px) * var(--bt-effort-p,0));border-radius:999px;background:linear-gradient(90deg,color-mix(in srgb,var(--bt-accent) 76%,var(--bt-main)),var(--bt-accent));transition:${spring(SPRING_TAP, "width")}}
+.bt-effort-fill{position:absolute;left:0;top:3px;bottom:3px;width:calc(22px + (100% - 22px) * var(--bt-effort-p,0));border-radius:999px;background:linear-gradient(90deg,color-mix(in srgb,var(--bt-accent) 76%,var(--bt-main)),var(--bt-accent))}
 .bt-effort-dot{position:absolute;top:50%;left:calc(11px + (100% - 22px) * var(--bt-dot-p,0));width:4px;height:4px;margin:-2px 0 0 -2px;border-radius:50%;background:color-mix(in srgb,var(--bt-ink-3) 45%,transparent);pointer-events:none;transition:background-color .12s ease}
 .bt-effort-dot[data-filled]{background:color-mix(in srgb,var(--bt-accent-ink) 65%,transparent)}
-.bt-effort-knob{position:absolute;top:5px;left:calc(11px + (100% - 22px) * var(--bt-effort-p,0) - 9px);width:18px;height:18px;border-radius:50%;background:var(--bt-accent-ink);box-shadow:0 1px 3px rgba(0,0,0,.2),0 0 0 .5px rgba(0,0,0,.06);pointer-events:none;transition:${spring(SPRING_TAP, "left")},${spring(SPRING_TAP, "scale")}}
-.bt-effort-track[data-dragging] .bt-effort-fill,.bt-effort-track[data-dragging] .bt-effort-knob{transition:none}
+.bt-effort-knob{position:absolute;top:5px;left:calc(11px + (100% - 22px) * var(--bt-effort-p,0) - 9px);width:18px;height:18px;border-radius:50%;background:var(--bt-accent-ink);box-shadow:0 1px 3px rgba(0,0,0,.2),0 0 0 .5px rgba(0,0,0,.06);pointer-events:none;transition:${spring(SPRING_TAP, "scale")}}
 .bt-effort-track:hover .bt-effort-knob,.bt-effort-track[data-dragging] .bt-effort-knob{scale:1.08}
 .bt-model-group{flex:none;padding:8px 8px 2px;font-size:11px;line-height:14px;font-weight:500;color:var(--bt-ink-3);text-transform:none}
 .bt-model-group:first-child{padding-top:2px}
@@ -80468,8 +80653,8 @@ button.bt-look-theme:active,.bt-look-theme-pick:active{transform:scale(.98)}
 .bt-swatch{transition:transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},box-shadow .18s ease,border-color .18s ease}
 .bt-swatch:hover{transform:scale(1.12)}
 .bt-swatch:active{transform:scale(.92)}
-@keyframes bt-swatch-pop{0%{transform:scale(.84)}60%{transform:scale(1.14)}100%{transform:scale(1)}}
-.bt-swatch[aria-pressed=true],.bt-swatch[data-on=true]{animation:bt-swatch-pop .24s ease-out}
+@keyframes bt-swatch-pop{from{transform:scale(.84)}}
+.bt-swatch[aria-pressed=true],.bt-swatch[data-on=true]{animation:bt-swatch-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-look-well{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:8px;background:none;cursor:pointer}
 .bt-look-well::-webkit-color-swatch-wrapper{padding:0}
 .bt-look-well::-webkit-color-swatch{border:0;border-radius:8px}
@@ -81430,7 +81615,7 @@ function WorkMode({ mode, model, actions, roster, disabled, change, portalRef, e
 // src/client/approval-settings.js
 var import_react64 = require("react");
 init_i18n();
-var LABELS = { allow: "Approved once", reject: "Rejected", manual: "Manual review", cancelled: "Cancelled" };
+var LABELS2 = { allow: "Approved once", reject: "Rejected", manual: "Manual review", cancelled: "Cancelled" };
 var reviewsFor = (entries3, id, group) => (entries3 ?? []).filter((entry) => group ? entry.roomId === id : entry.botId === id && !entry.roomId).slice(-20).reverse();
 function ApprovalSettings({ target, group = false, roster, Card }) {
   const entries3 = reviewsFor(roster.approvalReviews, target.id, group);
@@ -81445,7 +81630,7 @@ function ApprovalSettings({ target, group = false, roster, Card }) {
       entries3.map((entry) => (0, import_react64.createElement)(
         "div",
         { key: entry.id, className: "bt-set-row bt-bs-stack" },
-        (0, import_react64.createElement)("span", { className: "bt-bs-label" }, entry.tool, " · ", t(LABELS[entry.outcome] ?? "Manual review")),
+        (0, import_react64.createElement)("span", { className: "bt-bs-label" }, entry.tool, " · ", t(LABELS2[entry.outcome] ?? "Manual review")),
         (0, import_react64.createElement)("span", { className: "bt-set-hint" }, entry.reason),
         (0, import_react64.createElement)("span", { className: "bt-set-hint" }, new Date(entry.at).toLocaleString(), entry.model ? " · " + entry.model : "")
       ))
@@ -90617,7 +90802,7 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     const before = shift.current;
     shift.current = null;
     const scroller = document.querySelector("[data-bt-scroll]");
-    if (before === null || !scroller || reducedMotion()) return;
+    if (before === null || !scroller || scroller.dataset?.tailEase !== void 0 || reducedMotion()) return;
     const delta = before - scroller.scrollTop;
     if (delta > 0) scroller.querySelector("[data-bt-flow]")?.animate([{ transform: `translateY(${-delta}px)` }, { transform: "none" }], { duration: 140, easing: "cubic-bezier(.23,1,.32,1)" });
   }, [phase]);
@@ -91504,13 +91689,7 @@ function useListGlide(listRef, layout, key) {
             const localDelta = delta - parentDelta;
             if (isSec && Math.abs(delta) > 0.5) secDeltas.set(row, delta);
             if (Math.abs(localDelta) > 0.5) {
-              for (const running of row.getAnimations?.() ?? []) {
-                if (running.id === "bt-list-glide") running.cancel();
-              }
-              row.animate?.(
-                [{ transform: `translateY(${localDelta}px)` }, { transform: "none" }],
-                { duration: SPRING_GLIDE.duration, easing: SPRING_GLIDE.easing, id: "bt-list-glide" }
-              );
+              if (row.animate) glideHome(row, localDelta, SPRING_GLIDE, (y) => ({ transform: `translateY(${y}px)` }), { id: "bt-list-glide" });
             }
           }
         }
@@ -98491,10 +98670,10 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app-btn-done{background:none;color:var(--bt-ink-2);box-shadow:inset 0 0 0 1px var(--bt-line)}
 .bt-app-icon svg{transition:filter .6s ease,opacity .6s ease}
 .bt-app:not([data-state=ready]) .bt-app-icon svg{filter:grayscale(1);opacity:.5}
-.bt-app[data-fresh] .bt-app-icon{animation:bt-app-pop .5s cubic-bezier(.3,1.5,.5,1)}
+.bt-app[data-fresh] .bt-app-icon{animation:bt-app-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-app[data-fresh]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 44%,color-mix(in srgb,var(--bt-ink) 2%,transparent) 50%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 56%,transparent 72%);background-size:300% 100%;border-radius:inherit;animation:bt-app-shine .9s cubic-bezier(.25,.8,.3,1) both}
 .bt-app[data-fresh] .bt-app-btn-done{animation:bt-app-done .4s ease-out}
-@keyframes bt-app-pop{0%{transform:scale(.86)}55%{transform:scale(1.07)}100%{transform:scale(1)}}
+@keyframes bt-app-pop{from{transform:scale(.86)}}
 @keyframes bt-app-shine{0%{background-position:100% 0}100%{background-position:0 0}}
 @keyframes bt-app-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
 .bt-app[data-signing]{flex-wrap:wrap;padding-bottom:12px}
@@ -98819,7 +98998,7 @@ var import_react94 = require("react");
 var import_react_dom17 = require("react-dom");
 init_icons();
 init_i18n();
-var LABELS2 = {
+var LABELS3 = {
   "read-only": "Read only",
   "workspace-write": "Workspace",
   "danger-full-access": "Full access",
@@ -98833,7 +99012,7 @@ var DESCRIPTIONS = {
 };
 var DANGER = /* @__PURE__ */ new Set(["danger-full-access"]);
 var presetDanger = (value) => DANGER.has(value);
-var presetName = (value, catalog) => LABELS2[value] ? t(LABELS2[value]) : catalog?.options?.find((option) => option.value === value)?.name ?? value;
+var presetName = (value, catalog) => LABELS3[value] ? t(LABELS3[value]) : catalog?.options?.find((option) => option.value === value)?.name ?? value;
 var presetDescription = (option) => DESCRIPTIONS[option.value] ? t(DESCRIPTIONS[option.value]) : option.description;
 function PresetIcon({ value }) {
   const props = { width: 15, height: 15, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true };
@@ -103544,6 +103723,23 @@ var DeckMark = () => svg2(
 var DivinationMark = () => svg2(
   (0, import_react101.createElement)("path", { d: "M5.5 7h13M5.5 12h4.8M13.7 12h4.8M5.5 17h13", stroke: "#D97706", strokeWidth: 2, strokeLinecap: "round" })
 );
+var MnemonMark = () => svg2(
+  (0, import_react101.createElement)("path", { d: "M12 3.8 18.8 7.7v8.6L12 20.2l-6.8-3.9V7.7L12 3.8Z", stroke: "#7C3AED", strokeWidth: 1.55, strokeLinejoin: "round" }),
+  (0, import_react101.createElement)("path", { d: "M12 8.2v3.8l3.2 1.9M12 12l-3.2 1.9", stroke: "#0EA5E9", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round" }),
+  (0, import_react101.createElement)("circle", { cx: 12, cy: 12, r: 2, fill: "#10B981" })
+);
+var EverOsMark = () => svg2(
+  (0, import_react101.createElement)("circle", { cx: 9.2, cy: 12, r: 5.2, stroke: "#0D9488", strokeWidth: 1.65 }),
+  (0, import_react101.createElement)("circle", { cx: 14.8, cy: 12, r: 5.2, stroke: "#2563EB", strokeWidth: 1.65 }),
+  (0, import_react101.createElement)("circle", { cx: 12, cy: 12, r: 1.6, fill: "#10B981" })
+);
+var NowledgeMemMark = () => svg2(
+  (0, import_react101.createElement)("path", { d: "M6.8 15.8 11.4 7.6l5.8 4.4-4.2 5.4-6.2-1.6Z", stroke: "#4F46E5", strokeWidth: 1.5, strokeLinejoin: "round" }),
+  (0, import_react101.createElement)("circle", { cx: 11.4, cy: 7.4, r: 2.1, fill: "#F59E0B" }),
+  (0, import_react101.createElement)("circle", { cx: 6.8, cy: 15.8, r: 2, fill: "#0EA5E9" }),
+  (0, import_react101.createElement)("circle", { cx: 17.2, cy: 12, r: 2, fill: "#6366F1" }),
+  (0, import_react101.createElement)("circle", { cx: 13, cy: 17.4, r: 1.7, fill: "#10B981" })
+);
 var PLUGIN_MARKS = {
   "builtin:bot-browser": BotBrowserMark,
   "builtin:readonly": ReadonlyBrowserMark,
@@ -103553,6 +103749,9 @@ var PLUGIN_MARKS = {
   "dsh:dsh-enhance": EnhanceMark,
   "dsh:dsh-reflex": ReflexMark,
   "dsh:dsbot-channel": ChannelMark,
+  "dsh:dsh-mnemon": MnemonMark,
+  "dsh:everos-dsh-plugin": EverOsMark,
+  "dsh:nowledge-mem-deepseek-harness": NowledgeMemMark,
   "dsh:ds-bot-plugin-model-panel": ModelPanelMark,
   "dsh:ds-bot-plugin-rhp-charts": ChartsMark,
   "dsh:ds-bot-plugin-pomodoro-timer": PomodoroMark,
@@ -103567,6 +103766,7 @@ var PLUGIN_MARKS = {
   "mcp:grok-bot-bridge": ProtocolMark
 };
 var DOMAIN_HINT_RULES = [
+  [/(?:^|[-_:/\s])(memory|mnemon|everos|nowledge|nmem|knowledge)(?:$|[-_:/\s])/i, MnemonMark],
   [/(?:^|[-_:/\s])(git|commit|branch|diff)(?:$|[-_:/\s])/i, GitTreeMark],
   [/(?:^|[-_:/\s])(chart|charts|graph|plot|metrics|usage)(?:$|[-_:/\s])/i, ChartsMark],
   [/(?:^|[-_:/\s])(timer|pomodoro|focus|clock)(?:$|[-_:/\s])/i, PomodoroMark],
@@ -103872,15 +104072,35 @@ function PluginIcon({ plugin, size = 36 }) {
     "aria-hidden": true
   }, (0, import_react103.createElement)(PluginMark, { plugin }));
 }
-function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
+function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, managerAvailable = false, busyId = null, readOnly = false, onActivateSlot = null, onInstall = null, onCopy = null, onConsent = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
   const fresh = useJustSwitched(isOff ? "off" : plugin?.id ?? "");
   if (!plugin) return null;
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const meta = browserMetaFor(plugin);
   const modeTrait = meta.traits[0] ? t(meta.traits[0]) : "";
-  const statusTone = slotStatus === "error" || slotStatus === "unavailable" || plugin.error ? "error" : slotStatus === "restart-required" || plugin.status === "restart-required" ? "warn" : isOff ? "off" : "ready";
-  const statusLabel = statusTone === "error" ? t("Unavailable") : statusTone === "warn" ? t("Restart required") : statusTone === "off" ? t("Off") : t("In use");
+  const unsupportedBlocked = isUnsupportedPlatform(plugin) && !plugin.enabled && !plugin.active;
+  const showConsent = Boolean(plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" && !unsupportedBlocked && !isReservedCuaPlugin(plugin));
+  const needsInstall = Boolean(!plugin.installed && (plugin.kind === "dsh" || plugin.kind === "mcp") && !plugin.killed && plugin.status !== "unverifiable" && !unsupportedBlocked && !isReservedCuaPlugin(plugin));
+  const statusTone = showConsent ? "warn" : slotStatus === "error" || slotStatus === "unavailable" || plugin.error ? "error" : slotStatus === "restart-required" || plugin.status === "restart-required" ? "warn" : isOff ? "off" : "ready";
+  const statusLabel = showConsent ? t("Approval needed") : statusTone === "error" ? t("Unavailable") : statusTone === "warn" ? t("Restart required") : statusTone === "off" ? t("Off") : t("In use");
+  const stageEnd = showConsent || needsInstall ? (0, import_react103.createElement)(PluginAction, {
+    plugin,
+    singleBrowser: false,
+    managerAvailable,
+    busyId,
+    readOnly,
+    onActivateSlot,
+    onInstall,
+    onToggle,
+    onCopy,
+    onConsent
+  }) : onToggle ? (0, import_react103.createElement)(Switch, {
+    on: Boolean(plugin.desired ?? !isOff),
+    label: name,
+    disabled: toggleDisabled,
+    onChange: (next) => onToggle(plugin.id, next)
+  }) : null;
   return (0, import_react103.createElement)(
     "div",
     {
@@ -103899,7 +104119,7 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
           title: desc || void 0,
           onClick: () => onOpen(plugin.id)
         },
-        (0, import_react103.createElement)(PluginIcon, { plugin, size: 36 }),
+        (0, import_react103.createElement)(PluginIcon, { plugin, size: 40 }),
         (0, import_react103.createElement)(
           "div",
           { className: "bt-plg-stage-copy" },
@@ -103914,19 +104134,14 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
               statusLabel
             )
           ),
-          modeTrait ? (0, import_react103.createElement)("span", { className: "bt-plg-stage-traits" }, modeTrait) : null
+          modeTrait || desc ? (0, import_react103.createElement)(
+            "span",
+            { className: "bt-plg-stage-traits" },
+            [modeTrait, desc].filter(Boolean).join(" · ")
+          ) : null
         )
       ),
-      onToggle ? (0, import_react103.createElement)(
-        "div",
-        { className: "bt-plg-stage-end" },
-        (0, import_react103.createElement)(Switch, {
-          on: Boolean(plugin.desired ?? !isOff),
-          label: name,
-          disabled: toggleDisabled,
-          onChange: (next) => onToggle(plugin.id, next)
-        })
-      ) : null
+      stageEnd ? (0, import_react103.createElement)("div", { className: "bt-plg-stage-end" }, stageEnd) : null
     ),
     slotError ? (0, import_react103.createElement)(
       "div",
@@ -104058,7 +104273,7 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
     onChange: (next) => onToggle(plugin.id, next)
   });
 }
-function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, compact: compact2 = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
@@ -104071,9 +104286,47 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hin
   const unsupportedSuppressesConsentError = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable";
   const tileSourceKey = sourceKeyOf(plugin);
   const sourceBadge = showSourceMeta && !plugin.installed && !plugin.slot && tileSourceKey && tileSourceKey !== "official" && tileSourceKey !== "bundled-community" ? plugin.sourceName || plugin.sourceId : "";
-  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge || hint || "";
+  const alertSubtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : "";
+  const subtitle = alertSubtitle || sourceBadge || (compact2 ? hint || desc : "");
+  const cardDesc = !compact2 && desc ? desc : "";
   const tone = plugin.status === "error" || plugin.status === "unavailable" && (plugin.installed || plugin.desired || plugin.error) || plugin.killed || plugin.status === "unverifiable" || unsupportedPlatform || plugin.error && !showConsentNeeded ? "error" : plugin.status === "restart-required" || showConsentNeeded ? "warn" : void 0;
   const blockedTag = plugin.killed || showConsentNeeded || plugin.status === "unverifiable" || unsupportedPlatform;
+  const mainButton = (0, import_react103.createElement)(
+    "button",
+    {
+      type: "button",
+      className: "bt-plg-main",
+      title: desc || void 0,
+      onClick: () => onOpen(plugin.id)
+    },
+    (0, import_react103.createElement)(PluginIcon, { plugin, size: 36 }),
+    (0, import_react103.createElement)(
+      "span",
+      { className: "bt-plg-text" },
+      (0, import_react103.createElement)(
+        "span",
+        { className: "bt-plg-name" },
+        (0, import_react103.createElement)("span", { className: "bt-plg-label" }, name),
+        externalBrowser && !blockedTag ? (0, import_react103.createElement)("span", { className: "bt-tag" }, t("External window")) : null,
+        plugin.custom && !blockedTag ? (0, import_react103.createElement)("span", { className: "bt-tag" }, t("Added")) : null,
+        plugin.killed ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Stopped")) : null,
+        showConsentNeeded ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "warn" }, t("Approval needed")) : null,
+        plugin.status === "unverifiable" ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Unverifiable")) : null,
+        !plugin.killed && !showConsentNeeded && plugin.status !== "unverifiable" && unsupportedPlatform ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Not supported")) : null
+      ),
+      subtitle ? (0, import_react103.createElement)("span", { className: "bt-plg-sub" }, subtitle) : null
+    )
+  );
+  const action = (0, import_react103.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent });
+  if (compact2) {
+    return (0, import_react103.createElement)("div", {
+      className: "bt-plg-tile",
+      "data-active": isActive ? "" : void 0,
+      "data-fresh": fresh ? "" : void 0,
+      "data-error": tone === "error" ? "" : void 0,
+      "data-warn": tone === "warn" ? "" : void 0
+    }, mainButton, action);
+  }
   return (0, import_react103.createElement)(
     "div",
     {
@@ -104083,33 +104336,8 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hin
       "data-error": tone === "error" ? "" : void 0,
       "data-warn": tone === "warn" ? "" : void 0
     },
-    (0, import_react103.createElement)(
-      "button",
-      {
-        type: "button",
-        className: "bt-plg-main",
-        title: desc || void 0,
-        onClick: () => onOpen(plugin.id)
-      },
-      (0, import_react103.createElement)(PluginIcon, { plugin }),
-      (0, import_react103.createElement)(
-        "span",
-        { className: "bt-plg-text" },
-        (0, import_react103.createElement)(
-          "span",
-          { className: "bt-plg-name" },
-          (0, import_react103.createElement)("span", { className: "bt-plg-label" }, name),
-          externalBrowser && !blockedTag ? (0, import_react103.createElement)("span", { className: "bt-tag" }, t("External window")) : null,
-          plugin.custom && !blockedTag ? (0, import_react103.createElement)("span", { className: "bt-tag" }, t("Added")) : null,
-          plugin.killed ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Stopped")) : null,
-          showConsentNeeded ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "warn" }, t("Approval needed")) : null,
-          plugin.status === "unverifiable" ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Unverifiable")) : null,
-          !plugin.killed && !showConsentNeeded && plugin.status !== "unverifiable" && unsupportedPlatform ? (0, import_react103.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Not supported")) : null
-        ),
-        subtitle ? (0, import_react103.createElement)("span", { className: "bt-plg-sub" }, subtitle) : null
-      )
-    ),
-    (0, import_react103.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
+    (0, import_react103.createElement)("div", { className: "bt-plg-tile-head" }, mainButton, action),
+    cardDesc ? (0, import_react103.createElement)("p", { className: "bt-plg-desc" }, cardDesc) : null
   );
 }
 function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
@@ -104968,6 +105196,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             installedBrowser.map((plugin) => (0, import_react103.createElement)(PluginTile, {
               key: plugin.id,
               plugin,
+              compact: true,
               singleBrowser: singleBrowserMode,
               managerAvailable: view?.managerAvailable === true,
               busyId,
@@ -104991,6 +105220,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             installedOther.map((plugin) => (0, import_react103.createElement)(PluginTile, {
               key: plugin.id,
               plugin,
+              compact: true,
               managerAvailable: view?.managerAvailable === true,
               busyId,
               readOnly,
@@ -105010,10 +105240,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     const plugin = plugins.find((entry) => entry.id === only);
     return (0, import_react103.createElement)(
       "div",
-      { className: "bt-plugins-page" },
+      { className: "bt-plugins-page bt-plg-only" },
       banners,
       plugin ? (0, import_react103.createElement)("div", { className: "bt-plg-grid" }, (0, import_react103.createElement)(PluginTile, {
         plugin,
+        compact: true,
         singleBrowser: singleBrowserMode,
         hint: plugin.slot === "browser" ? t("Browser plugin") : t("Plugin"),
         managerAvailable: view?.managerAvailable === true,
@@ -105131,31 +105362,43 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           slotStatus: stageSlotStatus,
           slotError: browserSlotError,
           isOff: stageIsOff,
-          onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
+          onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && !(isUnsupportedPlatform(stagePlugin) && !stagePlugin.enabled && !stagePlugin.active) && !isReservedCuaPlugin(stagePlugin) && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
+          managerAvailable: view?.managerAvailable === true,
+          busyId,
+          readOnly,
+          onActivateSlot: handleActivateSlot,
+          onInstall: handleInstall,
+          onCopy: handleCopy,
+          onConsent: handleConsent,
           toggleDisabled: readOnly || busyId !== null,
           onRetry: handleRetry,
           onUseBotBrowser: handleUseBotBrowser,
           retryDisabled: readOnly || busyId !== null,
           onOpen: (id) => setSubview({ plugin: id })
         }) : null,
-        browserList.length > 1 || normalizedQuery || sourceFilter !== "all" ? (0, import_react103.createElement)(
-          "div",
-          { className: "bt-plg-grid" },
-          browserList.map((plugin) => (0, import_react103.createElement)(PluginTile, {
-            key: plugin.id,
-            plugin,
-            singleBrowser: singleBrowserMode,
-            managerAvailable: view?.managerAvailable === true,
-            busyId,
-            readOnly,
-            onOpen: (id) => setSubview({ plugin: id }),
-            onActivateSlot: handleActivateSlot,
-            onInstall: handleInstall,
-            onToggle: handleToggle,
-            onCopy: handleCopy,
-            onConsent: handleConsent
-          }))
-        ) : null
+        (() => {
+          const stageDisplayed = Boolean(stagePlugin && !normalizedQuery && sourceFilter === "all");
+          const browserCards = stageDisplayed ? browserList.filter((p) => p.id !== stagePlugin.id) : browserList;
+          if (browserCards.length === 0) return null;
+          return (0, import_react103.createElement)(
+            "div",
+            { className: "bt-plg-grid" },
+            browserCards.map((plugin) => (0, import_react103.createElement)(PluginTile, {
+              key: plugin.id,
+              plugin,
+              singleBrowser: singleBrowserMode,
+              managerAvailable: view?.managerAvailable === true,
+              busyId,
+              readOnly,
+              onOpen: (id) => setSubview({ plugin: id }),
+              onActivateSlot: handleActivateSlot,
+              onInstall: handleInstall,
+              onToggle: handleToggle,
+              onCopy: handleCopy,
+              onConsent: handleConsent
+            }))
+          );
+        })()
       ) : null,
       generalInstalled.length > 0 ? (0, import_react103.createElement)(
         "section",
@@ -105171,6 +105414,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           generalInstalled.map((plugin) => (0, import_react103.createElement)(PluginTile, {
             key: plugin.id,
             plugin,
+            compact: true,
             managerAvailable: view?.managerAvailable === true,
             busyId,
             readOnly,
@@ -108472,13 +108716,22 @@ function DragList({
     if (!node) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    drag.current = { id: row.id, node, startY: event.clientY, startTop: node.offsetTop, dy: 0 };
+    const caught = stopGlide(node, "drag").offset + stopGlide(node).offset;
+    drag.current = { id: row.id, node, startY: event.clientY, startTop: node.offsetTop + caught, dy: 0, at: event.timeStamp, from: 0, v: 0 };
     setDragging(row.id);
   };
   const move = (event) => {
     const state = drag.current;
     if (!state) return;
-    state.dy = event.clientY - state.startY;
+    const dy = event.clientY - state.startY;
+    const up = dy < state.dy;
+    const down = dy > state.dy;
+    state.dy = dy;
+    const elapsed = event.timeStamp - state.at;
+    if (elapsed >= 8) {
+      state.v = state.v * 0.4 + (state.dy - state.from) / elapsed * 600;
+      Object.assign(state, { at: event.timeStamp, from: state.dy });
+    }
     const container = listRef.current;
     const nodes = container ? [...container.querySelectorAll("[data-row]")] : [];
     const from = nodes.indexOf(state.node);
@@ -108487,13 +108740,13 @@ function DragList({
     nodes.forEach((node, index) => {
       if (node === state.node) return;
       const middle = node.offsetTop + node.offsetHeight / 2;
-      if (index < from && center < middle) to = Math.min(to, index);
-      if (index > from && center > middle) to = Math.max(to, index);
+      if (up && index < from && center < middle) to = Math.min(to, index);
+      if (down && index > from && center > middle) to = Math.max(to, index);
     });
     if (to !== from && from >= 0) onMove(rows2[from].index, rows2[to].index);
     else positionDragged();
   };
-  const end = () => {
+  const end = (event) => {
     const state = drag.current;
     if (!state) return;
     drag.current = null;
@@ -108501,7 +108754,8 @@ function DragList({
     const offset = state.startTop + state.dy - node.offsetTop;
     node.style.translate = "";
     if (Math.abs(offset) > 0.5 && !reducedMotion()) {
-      node.animate([{ translate: `0 ${offset}px` }, { translate: "0 0" }], { duration: SPRING_SHAPE.duration, easing: SPRING_SHAPE.easing });
+      const velocity = event.type === "pointerup" && event.timeStamp - state.at < 60 ? state.v : 0;
+      glideHome(node, offset, SPRING_SHAPE, (y) => ({ translate: `0 ${y}px` }), { velocity, track: "drag" });
     }
     setDragging(null);
   };
@@ -117017,20 +117271,14 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
-/* Apps and plugins: a list in two columns, each a name and what can be done with it. */
-.bt-intent :is(.bt-app,.bt-plg-tile){border:0;background:none;box-shadow:none}
-.bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
-.bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
-.bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
-.bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
-.bt-intent .bt-plg-stage-alert{margin-inline:12px}
+/* Apps in two columns; Plugins keep surfaced catalog cards in full view, and stay borderless single rows in Settings Intent (only). */
+.bt-intent .bt-plugins-page:not(.bt-plg-only) .bt-plg-section{gap:8px}
+.bt-intent .bt-app,.bt-intent .bt-plg-only .bt-plg-tile{border:0;background:none;box-shadow:none}
+.bt-intent .bt-app:hover,.bt-intent .bt-plg-only .bt-plg-tile:hover{background:var(--bt-hover)}
+.bt-intent .bt-app-grid,.bt-intent .bt-plg-only .bt-plg-grid{gap:2px 20px;margin-inline:-12px}
 .bt-intent .bt-plg-detail-hero{margin-inline:0;padding:2px 0}
 .bt-intent .bt-plg-detail-hero>*+*{border-top:0}
 .bt-intent .bt-app-only .bt-connector-actions>.bt-soft-sm{min-width:72px;height:28px;padding:0 14px;font-size:13px}
-.bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
-.bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
 `;
 
 // src/client/settings-palette.js
@@ -135165,6 +135413,26 @@ var measureTabSpot = (box, node, isStickyBot) => {
   const left = isStickyBot ? 0 : node.offsetLeft;
   return { left, right: box.offsetWidth - left - node.offsetWidth, boxWidth: box.offsetWidth };
 };
+var EDGES3 = ["left", "right"];
+function moveCapsule(capsule3, from, to, glide2) {
+  capsule3.style.left = `${to.left}px`;
+  capsule3.style.right = `${to.right}px`;
+  const rests = EDGES3.map((edge) => stopGlide(capsule3, edge));
+  if (from === null || reducedMotion()) return;
+  const by = [from.left - to.left, from.right + (to.boxWidth - from.boxWidth) - to.right];
+  const moving = rests.some((rest) => rest.offset !== 0);
+  if (!moving && (!glide2 || by.every((px) => px === 0))) return;
+  const ahead = by[0] + rests[0].offset < 0 ? "right" : "left";
+  EDGES3.forEach((edge, index) => {
+    glideHome(
+      capsule3,
+      by[index] + rests[index].offset,
+      edge === ahead ? SPRING_LEAD : SPRING_TRAIL,
+      (x) => ({ [edge]: `${to[edge] + x}px` }),
+      { velocity: rests[index].velocity, track: edge }
+    );
+  });
+}
 function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active: active2, sides, side: side2, workspace, files = [], fileKey = null, customApp = void 0, pinnedApps = [], onCloseSideApp = null, hasSubjectDetails = true, canBrowse, reading, onView, actions, useBrowserPages }) {
   const browserId = browserOwner ?? bot?.id ?? subject;
   (0, import_react156.useSyncExternalStore)(subscribeSideApps, sideAppsVersion, sideAppsVersion);
@@ -135234,6 +135502,10 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
     isStickyBot.current = sticky;
     syncObserved();
     if (!node) {
+      for (const edge of EDGES3) {
+        const { offset } = stopGlide(capsule3, edge);
+        if (offset !== 0 && spot.current !== null) capsule3.style[edge] = `${spot.current[edge] + offset}px`;
+      }
       capsule3.style.opacity = "0";
       spot.current = null;
       syncStripOverflow(box);
@@ -135243,21 +135515,10 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
     else node.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     syncStripOverflow(box);
     const to = measureTabSpot(box, node, sticky);
-    const rawFrom = spot.current;
-    const from = rawFrom === null ? null : { left: rawFrom.left, right: rawFrom.right + (to.boxWidth - rawFrom.boxWidth) };
-    spot.current = to;
     capsule3.style.opacity = sticky && (box.scrollLeft ?? 0) > 0 ? "0" : "1";
-    capsule3.style.left = `${to.left}px`;
-    capsule3.style.right = `${to.right}px`;
-    if (from === null || from.left === to.left && from.right === to.right || reducedMotion()) return void 0;
-    const ahead = to.left > from.left ? "right" : "left";
-    const behind = ahead === "right" ? "left" : "right";
-    const lead = capsule3.animate([{ [ahead]: `${from[ahead]}px` }, { [ahead]: `${to[ahead]}px` }], { duration: SPRING_LEAD.duration, easing: SPRING_LEAD.easing });
-    const trail = capsule3.animate([{ [behind]: `${from[behind]}px` }, { [behind]: `${to[behind]}px` }], { duration: SPRING_TRAIL.duration, easing: SPRING_TRAIL.easing });
-    return () => {
-      lead.cancel();
-      trail.cancel();
-    };
+    moveCapsule(capsule3, spot.current, to, true);
+    spot.current = to;
+    return void 0;
   }, [view, active2, side2, wsActive, fileKey, stripKey]);
   (0, import_react156.useEffect)(() => {
     const box = wrap3.current;
@@ -135267,9 +135528,9 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
       const node = under.current;
       const capsule3 = ind.current;
       if (!node?.isConnected || !capsule3 || spot.current === null) return;
-      spot.current = measureTabSpot(box, node, isStickyBot.current);
-      capsule3.style.left = `${spot.current.left}px`;
-      capsule3.style.right = `${spot.current.right}px`;
+      const to = measureTabSpot(box, node, isStickyBot.current);
+      moveCapsule(capsule3, spot.current, to, false);
+      spot.current = to;
       if (isStickyBot.current) capsule3.style.opacity = (box.scrollLeft ?? 0) > 0 ? "0" : "1";
     });
     const onScroll = () => {
