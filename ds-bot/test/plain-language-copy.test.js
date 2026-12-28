@@ -275,9 +275,17 @@ test('tool-labels maps built-in tools, namespaced MCP tools, and unknown snake_c
   assert.equal(formatToolApprovalTitle('browser_click', 'Chief'), 'Allow Chief to use the browser?')
   assert.equal(formatToolApprovalTitle('computer_use', 'Chief'), 'Allow Chief to control the computer?')
   assert.equal(formatToolApprovalTitle('send_email', 'Chief'), 'Allow Chief to send an email?')
+  assert.equal(formatToolApprovalTitle('draft_email', 'Chief'), 'Allow Chief to draft an email?')
+  assert.equal(formatToolApprovalTitle('draft_email', ''), 'Allow drafting an email?')
+  assert.equal(formatToolApprovalTitle('read_memory', 'Chief'), 'Allow Chief to read memory?')
+  assert.equal(formatToolApprovalTitle('search_memory', ''), 'Allow reading memory?')
+  assert.equal(formatToolApprovalTitle('save_memory', 'Chief'), 'Allow Chief to update memory?')
 
   // Namespaced MCP tools and unknown snake_case/camelCase IDs
   assert.equal(humanizeToolId('mcp__github__create_issue'), 'GitHub: create issue')
+  assert.equal(humanizeToolId('mcp:bash'), 'MCP: bash')
+  assert.equal(formatToolApprovalTitle('mcp:bash', 'Chief'), 'Allow Chief to use MCP: bash?')
+  assert.equal(humanizeToolId('mcp/read_file'), 'MCP: read file')
   assert.equal(humanizeToolId('slack:postMessage'), 'Slack: post message')
   assert.equal(humanizeToolId('filesystem/read_file'), 'Filesystem: read file')
   assert.equal(humanizeToolId('fetch_invoice_pdf'), 'fetch invoice PDF')

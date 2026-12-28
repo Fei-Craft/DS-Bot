@@ -14,8 +14,10 @@ const BROWSER_TOOLS = new Set(['browser', 'open_url', 'navigate', 'browser_navig
 const COMPUTER_TOOLS = new Set(['computer', 'computer_use', 'screenshot', 'mouse_click', 'keyboard_type'])
 const CODE_RUN_TOOLS = new Set(['code_mode', 'run_code', 'eval_js', 'execute_code', 'python'])
 const MAIL_READ_TOOLS = new Set(['read_email', 'list_emails', 'search_emails', 'get_email', 'mail_read', 'mail_search', 'mail_list'])
-const MAIL_SEND_TOOLS = new Set(['send_email', 'reply_email', 'draft_email', 'mail_send'])
-const MEMORY_TOOLS = new Set(['memory', 'save_memory', 'read_memory', 'search_memory', 'update_memory'])
+const MAIL_DRAFT_TOOLS = new Set(['draft_email', 'mail_draft'])
+const MAIL_SEND_TOOLS = new Set(['send_email', 'reply_email', 'mail_send'])
+const MEMORY_READ_TOOLS = new Set(['read_memory', 'search_memory'])
+const MEMORY_WRITE_TOOLS = new Set(['memory', 'save_memory', 'update_memory'])
 const SCHEDULE_TOOLS = new Set(['schedule', 'schedule_task', 'create_schedule', 'delete_schedule'])
 
 const ACRONYMS = new Map([
@@ -120,7 +122,7 @@ export function humanizeToolId(toolId) {
   const localWords = splitWords(local)
   const localText = localWords.map(w => formatWord(w, false)).join(' ')
   const nsLower = namespace.toLowerCase()
-  if (!namespace || (!isMcp && (nsLower === 'mcp' || nsLower === 'builtin' || nsLower === 'default'))) {
+  if (!namespace || (!isMcp && (nsLower === 'builtin' || nsLower === 'default'))) {
     return localText || raw
   }
   const nsWords = splitWords(namespace)
@@ -150,8 +152,10 @@ function classifyTool(toolId) {
   if (COMPUTER_TOOLS.has(key) || key.startsWith('computer_')) return 'computer'
   if (CODE_RUN_TOOLS.has(key)) return 'code-run'
   if (MAIL_SEND_TOOLS.has(key)) return 'mail-send'
+  if (MAIL_DRAFT_TOOLS.has(key)) return 'mail-draft'
   if (MAIL_READ_TOOLS.has(key)) return 'mail-read'
-  if (MEMORY_TOOLS.has(key)) return 'memory'
+  if (MEMORY_READ_TOOLS.has(key)) return 'memory-read'
+  if (MEMORY_WRITE_TOOLS.has(key)) return 'memory-write'
   if (SCHEDULE_TOOLS.has(key)) return 'schedule'
   return null
 }
@@ -185,9 +189,13 @@ export function formatToolApprovalTitle(toolId, botName = '') {
       return name ? t('Allow {name} to run code?', { name }) : t('Allow running code?')
     case 'mail-send':
       return name ? t('Allow {name} to send an email?', { name }) : t('Allow sending an email?')
+    case 'mail-draft':
+      return name ? t('Allow {name} to draft an email?', { name }) : t('Allow drafting an email?')
     case 'mail-read':
       return name ? t('Allow {name} to read emails?', { name }) : t('Allow reading emails?')
-    case 'memory':
+    case 'memory-read':
+      return name ? t('Allow {name} to read memory?', { name }) : t('Allow reading memory?')
+    case 'memory-write':
       return name ? t('Allow {name} to update memory?', { name }) : t('Allow updating memory?')
     case 'schedule':
       return name ? t('Allow {name} to manage scheduled tasks?', { name }) : t('Allow managing scheduled tasks?')

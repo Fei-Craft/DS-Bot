@@ -4373,8 +4373,12 @@ var init_zh = __esm({
       "Allow running code?": "允许运行代码吗？",
       "Allow {name} to send an email?": "允许 {name} 发送邮件吗？",
       "Allow sending an email?": "允许发送邮件吗？",
+      "Allow {name} to draft an email?": "允许 {name} 起草邮件吗？",
+      "Allow drafting an email?": "允许起草邮件吗？",
       "Allow {name} to read emails?": "允许 {name} 读取邮件吗？",
       "Allow reading emails?": "允许读取邮件吗？",
+      "Allow {name} to read memory?": "允许 {name} 读取记忆吗？",
+      "Allow reading memory?": "允许读取记忆吗？",
       "Allow {name} to update memory?": "允许 {name} 更新记忆吗？",
       "Allow updating memory?": "允许更新记忆吗？",
       "Allow {name} to manage scheduled tasks?": "允许 {name} 管理定时任务吗？",
@@ -8417,8 +8421,12 @@ var init_ja = __esm({
       "Allow running code?": "コードの実行を許可しますか？",
       "Allow {name} to send an email?": "{name} にメールの送信を許可しますか？",
       "Allow sending an email?": "メールの送信を許可しますか？",
+      "Allow {name} to draft an email?": "{name} にメールの下書き作成を許可しますか？",
+      "Allow drafting an email?": "メールの下書き作成を許可しますか？",
       "Allow {name} to read emails?": "{name} にメールの読み取りを許可しますか？",
       "Allow reading emails?": "メールの読み取りを許可しますか？",
+      "Allow {name} to read memory?": "{name} にメモリの読み取りを許可しますか？",
+      "Allow reading memory?": "メモリの読み取りを許可しますか？",
       "Allow {name} to update memory?": "{name} にメモリの更新を許可しますか？",
       "Allow updating memory?": "メモリの更新を許可しますか？",
       "Allow {name} to manage scheduled tasks?": "{name} にスケジュール済みタスクの管理を許可しますか？",
@@ -13352,8 +13360,12 @@ var init_ko = __esm({
       "Allow running code?": "코드 실행을 허용할까요?",
       "Allow {name} to send an email?": "{name}이(가) 이메일을 보내도록 허용할까요?",
       "Allow sending an email?": "이메일 전송을 허용할까요?",
+      "Allow {name} to draft an email?": "{name}이(가) 이메일 초안을 작성하도록 허용할까요?",
+      "Allow drafting an email?": "이메일 초안 작성을 허용할까요?",
       "Allow {name} to read emails?": "{name}이(가) 이메일을 읽도록 허용할까요?",
       "Allow reading emails?": "이메일 읽기를 허용할까요?",
+      "Allow {name} to read memory?": "{name}이(가) 메모리를 읽도록 허용할까요?",
+      "Allow reading memory?": "메모리 읽기를 허용할까요?",
       "Allow {name} to update memory?": "{name}이(가) 메모리를 업데이트하도록 허용할까요?",
       "Allow updating memory?": "메모리 업데이트를 허용할까요?",
       "Allow {name} to manage scheduled tasks?": "{name}이(가) 예약된 작업을 관리하도록 허용할까요?",
@@ -18288,8 +18300,12 @@ var init_es = __esm({
       "Allow running code?": "¿Permitir ejecutar código?",
       "Allow {name} to send an email?": "¿Permitir que {name} envíe un correo?",
       "Allow sending an email?": "¿Permitir enviar un correo?",
+      "Allow {name} to draft an email?": "¿Permitir que {name} redacte un borrador de correo?",
+      "Allow drafting an email?": "¿Permitir redactar un borrador de correo?",
       "Allow {name} to read emails?": "¿Permitir que {name} lea correos?",
       "Allow reading emails?": "¿Permitir leer correos?",
+      "Allow {name} to read memory?": "¿Permitir que {name} lea la memoria?",
+      "Allow reading memory?": "¿Permitir leer la memoria?",
       "Allow {name} to update memory?": "¿Permitir que {name} actualice la memoria?",
       "Allow updating memory?": "¿Permitir actualizar la memoria?",
       "Allow {name} to manage scheduled tasks?": "¿Permitir que {name} gestione tareas programadas?",
@@ -23180,8 +23196,12 @@ var init_fr = __esm({
       "Allow running code?": "Autoriser l’exécution de code ?",
       "Allow {name} to send an email?": "Autoriser {name} à envoyer un e-mail ?",
       "Allow sending an email?": "Autoriser l’envoi d’e-mails ?",
+      "Allow {name} to draft an email?": "Autoriser {name} à rédiger un brouillon d’e-mail ?",
+      "Allow drafting an email?": "Autoriser la rédaction d’un brouillon d’e-mail ?",
       "Allow {name} to read emails?": "Autoriser {name} à lire des e-mails ?",
       "Allow reading emails?": "Autoriser la lecture d’e-mails ?",
+      "Allow {name} to read memory?": "Autoriser {name} à lire la mémoire ?",
+      "Allow reading memory?": "Autoriser la lecture de la mémoire ?",
       "Allow {name} to update memory?": "Autoriser {name} à mettre à jour la mémoire ?",
       "Allow updating memory?": "Autoriser la mise à jour de la mémoire ?",
       "Allow {name} to manage scheduled tasks?": "Autoriser {name} à gérer les tâches planifiées ?",
@@ -28115,8 +28135,12 @@ var init_de = __esm({
       "Allow running code?": "Ausführen von Code erlauben?",
       "Allow {name} to send an email?": "Darf {name} eine E-Mail senden?",
       "Allow sending an email?": "Senden von E-Mails erlauben?",
+      "Allow {name} to draft an email?": "Darf {name} einen E-Mail-Entwurf erstellen?",
+      "Allow drafting an email?": "Erstellen von E-Mail-Entwürfen erlauben?",
       "Allow {name} to read emails?": "Darf {name} E-Mails lesen?",
       "Allow reading emails?": "Lesen von E-Mails erlauben?",
+      "Allow {name} to read memory?": "Darf {name} das Gedächtnis lesen?",
+      "Allow reading memory?": "Lesen des Gedächtnisses erlauben?",
       "Allow {name} to update memory?": "Darf {name} das Gedächtnis aktualisieren?",
       "Allow updating memory?": "Aktualisieren des Gedächtnisses erlauben?",
       "Allow {name} to manage scheduled tasks?": "Darf {name} geplante Aufgaben verwalten?",
@@ -56682,8 +56706,10 @@ var BROWSER_TOOLS = /* @__PURE__ */ new Set(["browser", "open_url", "navigate", 
 var COMPUTER_TOOLS = /* @__PURE__ */ new Set(["computer", "computer_use", "screenshot", "mouse_click", "keyboard_type"]);
 var CODE_RUN_TOOLS = /* @__PURE__ */ new Set(["code_mode", "run_code", "eval_js", "execute_code", "python"]);
 var MAIL_READ_TOOLS = /* @__PURE__ */ new Set(["read_email", "list_emails", "search_emails", "get_email", "mail_read", "mail_search", "mail_list"]);
-var MAIL_SEND_TOOLS = /* @__PURE__ */ new Set(["send_email", "reply_email", "draft_email", "mail_send"]);
-var MEMORY_TOOLS = /* @__PURE__ */ new Set(["memory", "save_memory", "read_memory", "search_memory", "update_memory"]);
+var MAIL_DRAFT_TOOLS = /* @__PURE__ */ new Set(["draft_email", "mail_draft"]);
+var MAIL_SEND_TOOLS = /* @__PURE__ */ new Set(["send_email", "reply_email", "mail_send"]);
+var MEMORY_READ_TOOLS = /* @__PURE__ */ new Set(["read_memory", "search_memory"]);
+var MEMORY_WRITE_TOOLS = /* @__PURE__ */ new Set(["memory", "save_memory", "update_memory"]);
 var SCHEDULE_TOOLS = /* @__PURE__ */ new Set(["schedule", "schedule_task", "create_schedule", "delete_schedule"]);
 var ACRONYMS = /* @__PURE__ */ new Map([
   ["api", "API"],
@@ -56758,7 +56784,7 @@ function humanizeToolId(toolId) {
   const localWords = splitWords(local);
   const localText = localWords.map((w) => formatWord(w, false)).join(" ");
   const nsLower = namespace.toLowerCase();
-  if (!namespace || !isMcp && (nsLower === "mcp" || nsLower === "builtin" || nsLower === "default")) {
+  if (!namespace || !isMcp && (nsLower === "builtin" || nsLower === "default")) {
     return localText || raw;
   }
   const nsWords = splitWords(namespace);
@@ -56785,8 +56811,10 @@ function classifyTool(toolId) {
   if (COMPUTER_TOOLS.has(key) || key.startsWith("computer_")) return "computer";
   if (CODE_RUN_TOOLS.has(key)) return "code-run";
   if (MAIL_SEND_TOOLS.has(key)) return "mail-send";
+  if (MAIL_DRAFT_TOOLS.has(key)) return "mail-draft";
   if (MAIL_READ_TOOLS.has(key)) return "mail-read";
-  if (MEMORY_TOOLS.has(key)) return "memory";
+  if (MEMORY_READ_TOOLS.has(key)) return "memory-read";
+  if (MEMORY_WRITE_TOOLS.has(key)) return "memory-write";
   if (SCHEDULE_TOOLS.has(key)) return "schedule";
   return null;
 }
@@ -56815,9 +56843,13 @@ function formatToolApprovalTitle(toolId, botName = "") {
       return name ? t("Allow {name} to run code?", { name }) : t("Allow running code?");
     case "mail-send":
       return name ? t("Allow {name} to send an email?", { name }) : t("Allow sending an email?");
+    case "mail-draft":
+      return name ? t("Allow {name} to draft an email?", { name }) : t("Allow drafting an email?");
     case "mail-read":
       return name ? t("Allow {name} to read emails?", { name }) : t("Allow reading emails?");
-    case "memory":
+    case "memory-read":
+      return name ? t("Allow {name} to read memory?", { name }) : t("Allow reading memory?");
+    case "memory-write":
       return name ? t("Allow {name} to update memory?", { name }) : t("Allow updating memory?");
     case "schedule":
       return name ? t("Allow {name} to manage scheduled tasks?", { name }) : t("Allow managing scheduled tasks?");

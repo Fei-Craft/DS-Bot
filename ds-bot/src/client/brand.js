@@ -20,6 +20,11 @@ export function isStandaloneDesktop(scope) {
   return Boolean(win?.dsBotApp ?? globalThis.dsBotApp)
 }
 
+/**
+ * Returns the localized display name for the Classic/DSH Agent.
+ * Explicit `scope` overrides apply only when `__DS_BOT_STANDALONE__` is unset/false;
+ * standalone Vite builds short-circuit on `STANDALONE_BUILD` for dead-code elimination.
+ */
 export function agentDisplayName(scope) {
   return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t('Classic Agent') : 'DSH Agent'
 }

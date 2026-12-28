@@ -1,6 +1,8 @@
 // Brand-adapted copy for lazy setup, menu, palette, model, preset, and About surfaces.
 // Kept separate from `brand.js` so eager desktop startup chunks do not hoist
 // lazy strings into `index.js`.
+// Note: explicit `scope` overrides apply only when `__DS_BOT_STANDALONE__` is unset/false;
+// standalone Vite builds short-circuit on `STANDALONE_BUILD` so plugin-only copy is tree-shaken.
 import { isStandaloneDesktop } from './brand.js'
 import { t } from './i18n.js'
 

@@ -1185,13 +1185,17 @@ test('LazyTextSelectionOverlay allows Ctrl+A keyboard selection (Control release
       multiView.unmount()
     }
 
-    // 5. Unmounting while preload() is in flight and later rejects must NOT call reset() on shared LazyOverlay.
+    // 5. Unmounting while a preload fails still resets the failed attempt so the next mount
+    //    immediately uses ?retry=1 instead of wasting an extra failed attempt on attempt=0,
+    //    while a stale failure after attempt already advanced does not double-reset.
     let rejectPendingPreload = null
+    let pendingAttempt = 0
     let unmountResetCalls = 0
     function PendingOverlay() { return null }
     PendingOverlay.isLoaded = () => false
+    PendingOverlay.attempt = () => pendingAttempt
     PendingOverlay.preload = () => new Promise((_, reject) => { rejectPendingPreload = reject })
-    PendingOverlay.reset = () => { unmountResetCalls += 1 }
+    PendingOverlay.reset = () => { unmountResetCalls += 1; pendingAttempt += 1 }
     const UnmountWrapper = createLazyTextSelectionOverlay(PendingOverlay)
     const unmountView = mountDom(React.createElement(UnmountWrapper, {
       sessionId: 's-unmount-reject',
@@ -1206,7 +1210,98 @@ test('LazyTextSelectionOverlay allows Ctrl+A keyboard selection (Control release
       rejectPendingPreload(new Error('network abort after unmount'))
       await new Promise(resolve => setImmediate(resolve))
     })
-    assert.equal(unmountResetCalls, 0, 'rejected preload after unmount must not reset shared LazyOverlay state')
+    assert.equal(unmountResetCalls, 1, 'failed preload after unmount must reset failed attempt so next mount retries with ?retry=1')
+    assert.equal(pendingAttempt, 1)
+
+    // 6. Selecting text outside containerRef.current must NOT arm or preload LazyTextSelectionOverlay.
+    const outsideNode = document.createElement('div')
+    const outsideText = document.createTextNode('Sidebar text outside transcript')
+    outsideNode.appendChild(outsideText)
+    document.body.appendChild(outsideNode)
+    let outsidePreloadCalls = 0
+    function OutsideStubOverlay() { return React.createElement('div', { className: 'outside-stub' }) }
+    OutsideStubOverlay.isLoaded = () => false
+    OutsideStubOverlay.preload = async () => { outsidePreloadCalls += 1; return OutsideStubOverlay }
+    OutsideStubOverlay.reset = () => {}
+    const OutsideWrapper = createLazyTextSelectionOverlay(OutsideStubOverlay)
+    const origOutsideSandboxRIC = sandbox.requestIdleCallback
+    const origOutsideSandboxCIC = sandbox.cancelIdleCallback
+    sandbox.requestIdleCallback = () => 101
+    sandbox.cancelIdleCallback = () => {}
+    window.requestIdleCallback = sandbox.requestIdleCallback
+    window.cancelIdleCallback = sandbox.cancelIdleCallback
+    const outsideView = mountDom(React.createElement(OutsideWrapper, {
+      sessionId: 's-outside',
+      containerRef: { current: container },
+    }))
+    const origGetSel = window.getSelection
+    try {
+      window.getSelection = () => ({
+        isCollapsed: false,
+        rangeCount: 1,
+        anchorNode: outsideText,
+        focusNode: outsideText,
+        toString: () => 'Sidebar text outside transcript',
+      })
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(outsidePreloadCalls, 0, 'selection outside containerRef must not trigger lazy preload/arm')
+    } finally {
+      window.getSelection = origGetSel
+      outsideView.unmount()
+      sandbox.requestIdleCallback = origOutsideSandboxRIC
+      sandbox.cancelIdleCallback = origOutsideSandboxCIC
+      outsideNode.remove()
+    }
+
+    // 7. After OverlayErrorBoundary catches a post-mount render throw and disarms the wrapper,
+    //    contextmenu/mousedown listeners are re-attached so Mac Ctrl+click (releasing Control
+    //    before mouseup) does NOT re-arm the overlay over the native context menu.
+    const origPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+    let shouldThrowRender = true
+    let postErrorRenders = 0
+    function FlakyOverlay() {
+      postErrorRenders += 1
+      if (shouldThrowRender) throw new Error('post-mount render crash')
+      return React.createElement('div', { className: 'flaky-recovered' })
+    }
+    FlakyOverlay.isLoaded = () => true
+    FlakyOverlay.preload = async () => FlakyOverlay
+    FlakyOverlay.reset = () => {}
+    const FlakyWrapper = createLazyTextSelectionOverlay(FlakyOverlay)
+    const origErr = console.error
+    console.error = () => {}
+    const flakyView = mountDom(React.createElement(FlakyWrapper, {
+      sessionId: 's-flaky-reattach',
+      containerRef: { current: container },
+    }))
+    try {
+      // Trigger initial arm -> render throw -> OverlayErrorBoundary disarms wrapper.
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.ok(postErrorRenders >= 1)
+      const rendersAfterCrash = postErrorRenders
+      shouldThrowRender = false
+      // Now while disarmed again, Mac Ctrl+click with Control released before mouseup must NOT re-arm.
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mousedown', { button: 0, ctrlKey: true }))
+        document.dispatchEvent(makeEvent('contextmenu', { button: 0, ctrlKey: true }))
+        document.dispatchEvent(makeEvent('keyup', { key: 'Control' }))
+        document.dispatchEvent(makeEvent('mouseup', { button: 0, ctrlKey: false }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(postErrorRenders, rendersAfterCrash, 'contextmenu/mousedown guards must be re-attached after error-boundary disarm')
+    } finally {
+      console.error = origErr
+      flakyView.unmount()
+      if (origPlatform) Object.defineProperty(navigator, 'platform', origPlatform)
+      else delete navigator.platform
+    }
   } finally {
     globalThis.IS_REACT_ACT_ENVIRONMENT = prevAct
     window.requestIdleCallback = origRIC
