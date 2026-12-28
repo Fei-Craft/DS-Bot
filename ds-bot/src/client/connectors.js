@@ -16,7 +16,7 @@ import { useEscape } from './overlay-hooks.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewActions, DeepViewFields, MaskedInput, useCardAction } from './ui/deep-view-blocks.js'
 import { autoCopyCode, codeCopies, copyCode, watchCopies, writeClipboardText } from './clipboard.js'
-import { clientFacts } from './diagnostics.js'
+import { clientFacts } from './diagnostics-report.js'
 
 export { codeCopies, writeClipboardText }
 
