@@ -7024,19 +7024,32 @@ export function install(rt) {
     })
       .catch(error => rt.warn('ds-bot: settling an orphaned group caller failed: %s', error))
   }
-  // Bounded dedup set of delivered top-level `roomResult` parentWorkIds so replaying a queued
-  // result relay after the batch closed cannot wake its caller a second time. Read and mark are
-  // split so a closed/aborted round or unscheduled slot never burns the wake token (#2695).
-  const deliveredResultWakes = new Set()
-  const hasDeliveredResultWake = (resultWorkId) => {
+  // Bounded dedup map of delivered top-level `roomResult` parentWorkIds to the HIGHEST
+  // delivered inbox-result generation seq, so replaying a queued result relay after the batch
+  // closed cannot wake its caller a second time — while a genuinely NEWER report generation
+  // (higher unread seq than the delivered one) is never swallowed by the boolean: a
+  // workId-only dedup would force-settle the reused caller with ackThroughSeq=maxSeq and
+  // silently archive the new report (#4844 R1/P1-3). Read and mark are split so a
+  // closed/aborted round or unscheduled slot never burns the wake token (#2695).
+  /** @type {Map<string, number>} resultWorkId -> highest delivered result generation seq */
+  const deliveredResultWakes = new Map()
+  // Without a `seq` argument this answers the legacy presence question (any generation ever
+  // delivered). With a positive `seq` it answers the GENERATION question: has a wake whose
+  // results reached at least inbox seq `seq` already been delivered?
+  const hasDeliveredResultWake = (resultWorkId, seq) => {
     if (typeof resultWorkId !== 'string' || resultWorkId === '') return false
-    return deliveredResultWakes.has(resultWorkId)
+    const delivered = deliveredResultWakes.get(resultWorkId)
+    if (delivered === undefined) return false
+    return Number.isInteger(seq) && seq > 0 ? delivered >= seq : true
   }
-  const markResultWakeDelivered = (resultWorkId) => {
+  const markResultWakeDelivered = (resultWorkId, seq) => {
     if (typeof resultWorkId !== 'string' || resultWorkId === '') return true
-    if (deliveredResultWakes.has(resultWorkId)) return false
-    deliveredResultWakes.add(resultWorkId)
-    if (deliveredResultWakes.size > 500) deliveredResultWakes.delete(deliveredResultWakes.values().next().value)
+    const generation = Number.isInteger(seq) && seq > 0 ? seq : 1
+    const previous = deliveredResultWakes.get(resultWorkId) ?? 0
+    if (previous >= generation) return false
+    deliveredResultWakes.delete(resultWorkId)
+    deliveredResultWakes.set(resultWorkId, Math.max(previous, generation))
+    if (deliveredResultWakes.size > 500) deliveredResultWakes.delete(deliveredResultWakes.keys().next().value)
     return true
   }
 
@@ -7181,6 +7194,34 @@ export function install(rt) {
     }
   }
 
+  // Verified foreground metadata for a LIVE bot, matching deliverRoomReport's fallback chain:
+  // the chat session falls back to the bot id, the workspace to the team folder, and the
+  // execution-kind probe consults the cached default model too.
+  const foregroundMetaFor = (bot) => ({
+    sessionId: rt.chatOf?.(bot.id) ?? bot.id,
+    workspaceDir: bot.workDir ?? rt.teamFolder?.(),
+    executionKind: rt.localAgentCapability?.(bot.id)?.executionKind
+      ?? ((rt.localAgentBadge?.(bot.model ?? bot.appliedModel ?? rt.cachedDefault?.()) !== undefined || rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel ?? rt.cachedDefault?.()) === true) ? 'local_cli' : 'dsh'),
+    privacyScoped: isPrivateBot(bot),
+  })
+  // #4844 R1/P2-2: before stopWork drops a live bot's group parent that still holds unread
+  // cross-group report rows (group deletion / member departure), make sure the deterministic
+  // `fg:<botId>` row EXISTS. coordination-db's zombie scan re-anchors onto a live foreground
+  // but never creates one (it has no verified session context), so a bot that only ever
+  // talked inside groups would otherwise lose those reports to silent archival. Deleted bots
+  // never get a row — their cascade already skips re-anchoring via `deletingBotId`.
+  const ensureForegroundForReportReanchor = (handle, workId, botId) => {
+    if (!handle || typeof botId !== 'string' || botId === '') return
+    const bot = rt.botOf(botId)
+    if (bot === undefined) return
+    if (!unreadChildResultsOf(workId).some(isReportInboxMessage)) return
+    try {
+      handle.ensureForegroundWork({ botId, ...foregroundMetaFor(bot) })
+    } catch (error) {
+      rt.warn('ds-bot: ensuring foreground for report re-anchor of %s failed: %s', botId, error)
+    }
+  }
+
   // Wakes a group `room_call` or `room_caller` parent whose child(ren) — intra-group delegations
   // and/or cross-group `room-report`s — wrote unread `result` inbox rows while the parent was
   // parked, running, or across a restart. Strictly idempotent per unread-result generation:
@@ -7195,7 +7236,7 @@ export function install(rt) {
     if (!latest || TERMINAL_STATUSES.has(latest.status) || isHeldRoomStatus(latest.status)) {
       return false
     }
-    if (openChildWaitsOf(latest.workId).length > 0 || handle.listWaits({ workId: latest.workId, status: 'open' }).length > 0) {
+    if (hasPendingChildWork(latest.workId) || handle.listWaits({ workId: latest.workId, status: 'open' }).length > 0) {
       return false
     }
     const answer = roomClarification(latest.workId, 'answer')
@@ -7225,6 +7266,7 @@ export function install(rt) {
           ...(member === undefined && typeof latest.botId === 'string' && latest.botId !== '' ? { deletingBotId: latest.botId } : {}),
         })
       } else {
+        if (member !== undefined) ensureForegroundForReportReanchor(handle, latest.workId, latest.botId)
         const stopRes = handle.stopWork(latest.workId, {
           reason: member === undefined
             ? 'Report caller deleted'
@@ -7237,7 +7279,11 @@ export function install(rt) {
       }
       return true
     }
-    if (!isNestedUpstream && hasDeliveredResultWake(latest.workId)) {
+    // Only settle-and-ack when the unread generation is not newer than the delivered one.
+    // A reused caller carrying reports that arrived AFTER the delivered wake (higher inbox
+    // seq) must fall through to the generation-aware re-delivery below, never be
+    // force-settled with ackThroughSeq over results nobody read (#4844 R1/P1-3).
+    if (!isNestedUpstream && hasDeliveredResultWake(latest.workId, maxSeq)) {
       handle.settleWork({
         workId: latest.workId,
         outcome: 'done',
@@ -7671,6 +7717,11 @@ export function install(rt) {
         }
       })
     }
+    // #4844 R1/P2-2: the zombie scan re-anchors unread cross-group reports onto a live
+    // foreground but never creates one — any settle/stop of a live bot's work that still
+    // holds unread report rows needs the row to exist first, or the reports would archive
+    // into silence. Idempotent: existing foregrounds are returned unchanged.
+    ensureForegroundForReportReanchor(handle, workId, work.botId)
     const res = handle.settleWork({
       workId,
       outcome,
@@ -7697,8 +7748,23 @@ export function install(rt) {
     if (stopped && parentWorkId && !disposed) {
       const pWork = handle.getWork(parentWorkId)
       if (pWork && isCallerWork(pWork) && !TERMINAL_STATUSES.has(pWork.status) && openChildWaitsOf(parentWorkId).length === 0) {
+        // Never ack unread CROSS-GROUP REPORT rows ahead of coordination-db's zombie
+        // re-anchor scan: acknowledging them before stmt.unreadReportResults runs would
+        // make the scan see 0 rows and lose the report for a LIVE caller bot instead of
+        // re-anchoring it onto its foreground chat (#4844 R1/P1-1). A deleted caller's rows
+        // are archived as honest history either way, so the ack stays for that case.
+        const callerAlive = rt.botOf(pWork.botId) !== undefined
+        const hasUnreadReport = unreadChildResultsOf(parentWorkId).some(isReportInboxMessage)
         const lastSeq = handle.listInbox(parentWorkId, { unreadOnly: true }).at(-1)?.seq
-        handle.settleWork({ workId: parentWorkId, outcome: 'stopped', force: true, ...(lastSeq !== undefined ? { ackThroughSeq: lastSeq } : {}), summary: 'Group round stopped' })
+        const stopRes = handle.settleWork({
+          workId: parentWorkId,
+          outcome: 'stopped',
+          force: true,
+          ...(lastSeq !== undefined && !(callerAlive && hasUnreadReport) ? { ackThroughSeq: lastSeq } : {}),
+          summary: 'Group round stopped',
+          ...(!callerAlive && typeof pWork.botId === 'string' && pWork.botId !== '' ? { deletingBotId: pWork.botId } : {}),
+        })
+        if (callerAlive) await kickReparentedForegrounds(handle, stopRes.wokenParents)
       }
       return { wokenCount: 0, usedFirstPost: false }
     }
@@ -7780,6 +7846,7 @@ export function install(rt) {
           ...(caller === undefined && typeof parentWork.botId === 'string' && parentWork.botId !== '' ? { deletingBotId: parentWork.botId } : {}),
         })
       }
+      if (caller !== undefined) ensureForegroundForReportReanchor(handle, parentWorkId, parentWork.botId)
       const stopRes = handle.stopWork(parentWorkId, {
         reason: caller === undefined
           ? 'Report caller deleted'
@@ -7908,12 +7975,19 @@ export function install(rt) {
     // A still-running Turn 1 will consume unread reports when it finishes (so mid-turn
     // delegations opened before the turn ends are never bypassed by an early wake).
     if (work.status === 'running') return false
-    if (openChildWaitsOf(work.workId).length > 0 || handle.listWaits({ workId: work.workId, status: 'open' }).length > 0) {
+    if (hasPendingChildWork(work.workId) || handle.listWaits({ workId: work.workId, status: 'open' }).length > 0) {
+      // The report settlement may have flipped this parent to `queued` before queued
+      // out-of-round child relays (pendingQueuedChildRelays) attached their SQLite child
+      // work. Waking now would settle/synthesize ahead of those children (#4844 R1/P1-2),
+      // so park the premature ready token back to waiting: releaseOrphanedCallerWork
+      // re-evaluates the unread report once the relay resolves to nothing.
+      if (work.status === 'queued') handle.parkWaiting(work.workId)
       return false
     }
     const room = rt.roomOf(work.roomId)
     const member = rt.botOf(work.botId)
     if (room === undefined || rt.deletingRooms?.has(work.roomId)) {
+      if (member !== undefined) ensureForegroundForReportReanchor(handle, work.workId, work.botId)
       const stopRes = handle.stopWork(work.workId, {
         reason: 'Group no longer exists',
         ...(member === undefined && typeof work.botId === 'string' && work.botId !== '' ? { deletingBotId: work.botId } : {}),
@@ -8525,6 +8599,7 @@ export function install(rt) {
           await settleRoomCallWork(room, work.workId, 'stopped', { member })
         } else if (isCallerWork(work) && openChildWaitsOf(work.workId).length === 0) {
           if (!room.members.includes(work.botId)) {
+            ensureForegroundForReportReanchor(handle, work.workId, work.botId)
             const stopRes = handle.stopWork(work.workId, { reason: 'Caller left group before results arrived' })
             await kickReparentedForegrounds(handle, stopRes.wokenParents)
             continue
@@ -10162,10 +10237,21 @@ export function install(rt) {
           for (const rwId of slot.resultWorkIds) {
             const rwStatus = dbOpen ? handle.getWork(rwId)?.status : undefined
             if (rwStatus === 'stopped' || rwStatus === 'failed') continue
-            markResultWakeDelivered(rwId)
+            // The delivered generation is the highest result/report inbox seq THIS wake
+            // carried, not the whole-inbox max at finalize time: rows arriving after the
+            // wake was built belong to the next generation and must stay undelivered
+            // (#4844 R1/P1-3).
+            const generation = (slot.pendingResultPosts ?? [])
+              .filter(pending => (pending.parentWorkId ?? pending.batch ?? pending.route?.callId ?? pending.route?.batch) === rwId)
+              .reduce((m, pending) => Math.max(
+                m,
+                ...(pending.wakeSnapshot?.results ?? []).map(r => (Number.isInteger(r?.seq) ? r.seq : 0)),
+                ...(pending.wakeSnapshot?.reports ?? []).map(r => (Number.isInteger(r?.inboxSeq) ? r.inboxSeq : 0)),
+              ), 0)
             const maxSeq = dbOpen
               ? (handle.listInbox(rwId, { unreadOnly: false, includeNotes: false, limit: 500 }).at(-1)?.seq ?? 0)
               : 0
+            markResultWakeDelivered(rwId, generation > 0 ? generation : maxSeq)
             if (maxSeq > 0) rt.markWorkDeliveredPairs?.(rwId, maxSeq, session.id)
           }
         }

@@ -921,3 +921,334 @@ test('Issue #4844: boundary guards — paused parent held, readOnly blocks wake,
     assert.equal(h.rt.coordDb.getWork(multiCallId)?.status, 'done')
   })
 })
+
+test('Issue #4844 R1/P1-1: stopping the round re-anchors unread cross-group reports of a live caller onto its foreground instead of acking them away', async (t) => {
+  const h = await startTwoGroupHost(t)
+
+  // Live Bot Lead runs a user-invited turn in Alpha: delegate_work(Peer) opens top-level
+  // room_caller W_A + child room_call W_B, and post_to_group(Beta, report_back) attaches
+  // the cross-group report wait to the same W_A.
+  h.userPostToRoom('rA', '@Lead Coordinate Peer and Beta.')
+  void h.runRoom('rA')
+  await waitFor(() => h.next('ga'), 'Lead user-invited turn')
+  h.begin('ga')
+  await h.tool('delegate_work', { to: 'Peer', goal: 'Alpha local check' }, 'ga')
+  const callerWork = h.rt.coordDb.listWorks({ kind: 'room_work', roomId: 'rA', botId: 'a', activeOnly: true })
+    .find(w => w.meta?.kind === 'room_caller')
+  assert.ok(callerWork, 'delegate_work from a user-invited turn must open a top-level room_caller')
+  await h.tool('post_to_group', { group: 'Beta', intent: 'request', report_back: true, message: '@Worker Beta check' }, 'ga')
+  h.finish('ga', 'Dispatched to Peer and Beta.')
+
+  // Peer starts in Alpha Round 1 and stays running. Beta finishes FIRST: the report lands
+  // as an unread inbox row on W_A while W_B (Peer) is still open.
+  await waitFor(() => h.next('gc'), 'Peer prompt in Alpha')
+  h.begin('gc')
+  await waitFor(() => h.next('rB'), 'Beta post')
+  const roundB = h.runRoom('rB')
+  await waitFor(() => h.next('bb'), 'Worker prompt in Beta')
+  h.begin('bb')
+  h.finish('bb', 'REPORT_BEFORE_ROUNDSTOP_4844')
+  await roundB
+  await loopTurn(20)
+
+  const unreadBefore = h.rt.coordDb.listInbox(callerWork.workId, { unreadOnly: true, includeNotes: false })
+  assert.ok(unreadBefore.some(row => row.payload?.role === 'report'), 'cross-group report must sit unread on the caller before the round stops')
+  assert.equal(h.rt.coordDb.getWork(callerWork.workId)?.status, 'waiting', 'caller must still wait on the open Peer child')
+
+  // The user stops Alpha's round while Peer's child call is still open: the stopped child
+  // settlement must NOT ack the unread report ahead of the zombie re-anchor scan.
+  h.rt.coordDb.ensureForegroundWork({ botId: 'a', sessionId: 'a' })
+  h.rt.stopRoomRound('rA')
+  await waitFor(() => h.rt.coordDb.getWork(callerWork.workId)?.status === 'stopped', 'caller stopped after round stop', 8000)
+
+  // The report copy must be re-anchored onto Lead's live foreground fg:a and delivered there.
+  assert.equal(h.next('rA'), undefined, 'a stopped round must not wake Alpha')
+  const fgDelivery = await waitFor(() => h.next('a'), 'reparented cross-group report delivery on Lead foreground session', 8000)
+  assert.match(messageText(fgDelivery), /REPORT_BEFORE_ROUNDSTOP_4844/)
+  const fgInbox = h.rt.coordDb.listInbox('fg:a', { unreadOnly: false, includeNotes: false })
+  assert.ok(fgInbox.some(row => row.payload?.reparentedFrom === callerWork.workId), 'foreground inbox must carry the reparented report copy')
+})
+
+test('Issue #4844 R1/P2-2: a group-only member leaving the room with no foreground row still receives re-anchored cross-group reports', async (t) => {
+  const h = await startTwoGroupHost(t)
+
+  // Seed a waiting room_call for Lead WITH an unread cross-group report, but deliberately
+  // do NOT create fg:a — Lead has only ever talked inside the group. coordination-db's
+  // zombie scan never creates the foreground row itself (it has no verified session
+  // context), so without the groups.js-side ensure the report would be silently archived.
+  const leftCall = h.rt.coordDb.createWork({
+    workId: 'rw_call_nofg_left_4844',
+    botId: 'a',
+    kind: 'room_work',
+    logicalAddress: 'room:rA:a',
+    status: 'waiting',
+    priority: 'background',
+    roomId: 'rA',
+    originKind: 'group',
+    sessionId: 'ga',
+    meta: { kind: 'room_call', roomId: 'rA', callerBotId: 'm', calleeBotId: 'a' },
+  }).work
+  h.rt.coordDb.receiveMessage({
+    workId: leftCall.workId,
+    kind: 'result',
+    dedupKey: 'call:report:nofg-left:result',
+    senderAddress: 'room-report:rB:nofg-left',
+    senderBotId: 'a',
+    bodyPreview: 'NOFG_LEFT_REPARENT_4844',
+    payload: {
+      role: 'report',
+      roomId: 'rB',
+      roomName: 'Beta',
+      reportId: 'nofg-left',
+      renderedText: '[Group chat "Beta" · replies to your post]\nNOFG_LEFT_REPARENT_4844',
+      outcome: 'done',
+    },
+    wake: true,
+  })
+  assert.equal(h.rt.coordDb.getWork('fg:a'), undefined, 'no foreground row must exist before the fix path runs')
+
+  // Lead leaves Alpha while the report sits unread: the departure stop path must create
+  // fg:a with verified metadata BEFORE stopping the work, so the zombie scan re-anchors.
+  h.rt.roomOf('rA').members = ['m', 'c']
+  delete h.rt.roomOf('rA').sessions.a
+
+  await h.rt.settleRoomBatches()
+  await waitFor(() => h.rt.coordDb.getWork(leftCall.workId)?.status === 'stopped', 'left member call stopped', 8000)
+
+  assert.equal(h.next('rA'), undefined, 'a left member must not wake Alpha')
+  const fg = h.rt.coordDb.getWork('fg:a')
+  assert.ok(fg, 'fg:a must be created by the departure stop path')
+  const fgDelivery = await waitFor(() => h.next('a'), 'reparented report delivered to Lead foreground', 8000)
+  assert.match(messageText(fgDelivery), /NOFG_LEFT_REPARENT_4844/)
+  const fgInbox = h.rt.coordDb.listInbox('fg:a', { unreadOnly: false, includeNotes: false })
+  assert.ok(fgInbox.some(row => row.payload?.reparentedFrom === leftCall.workId), 'foreground inbox must carry the reparented copy')
+})
+
+test('Issue #4844 R1/P1-2: a cross-group report settling while an out-of-round child relay is still pending does not wake or settle the parent early', async (t) => {
+  const h = await startTwoGroupHost(t)
+
+  // Lead runs a user-invited turn: delegate to Peer and post_to_group(Beta, report_back).
+  h.userPostToRoom('rA', '@Lead Fan out to Peer and Beta.')
+  const roundA1 = h.runRoom('rA')
+  await waitFor(() => h.next('ga'), 'Lead user-invited turn')
+  h.begin('ga')
+  await h.tool('delegate_work', { to: 'Peer', goal: 'Alpha local check' }, 'ga')
+  const callerWork = h.rt.coordDb.listWorks({ kind: 'room_work', roomId: 'rA', botId: 'a', activeOnly: true })
+    .find(w => w.meta?.kind === 'room_caller')
+  assert.ok(callerWork, 'top-level room_caller must exist')
+  await h.tool('post_to_group', { group: 'Beta', intent: 'request', report_back: true, message: '@Worker Beta check' }, 'ga')
+  h.finish('ga', 'Dispatched.')
+
+  // Beta's report settles while Peer's child call is still unfinished.
+  await waitFor(() => h.next('rB'), 'Beta post')
+  const roundB = h.runRoom('rB')
+  await waitFor(() => h.next('bb'), 'Worker prompt in Beta')
+  h.begin('bb')
+  h.finish('bb', 'REPORT_WHILE_RELAY_PENDING_4844')
+  await roundB
+  await loopTurn(10)
+
+  // While any child obligation remains open or pending, the caller must neither settle
+  // nor fire its synthesis wake: the pre-fix host counted only openChildWaitsOf and
+  // missed queued out-of-round relays entirely.
+  const prematureWake = h.agent('rA').inbox.nextTurn.find(m => m.source?.resultOnly === true && m.source?.parentWorkId === callerWork.workId)
+  assert.equal(prematureWake, undefined, 'no wake relay may fire while child obligations are still open')
+  const callerMid = h.rt.coordDb.getWork(callerWork.workId)
+  assert.ok(callerMid, 'caller must still exist')
+  assert.ok(!['done', 'stopped', 'failed'].includes(callerMid.status), `caller must not settle early (got ${callerMid.status})`)
+  const unread = h.rt.coordDb.listInbox(callerWork.workId, { unreadOnly: true, includeNotes: false })
+  assert.ok(unread.some(row => row.payload?.role === 'report'), 'the report must stay unread while child obligations are open')
+
+  // Drive Peer and every Lead prompt in order; the deferred wake must eventually carry
+  // BOTH the Beta report and Peer's result.
+  for (let step = 0; step < 8; step += 1) {
+    const peerTurn = h.next('gc')
+    const leadTurn = h.next('ga')
+    if (peerTurn === undefined && leadTurn === undefined) break
+    if (peerTurn !== undefined) {
+      h.begin('gc')
+      h.finish('gc', 'PEER_LATE_RESULT_4844')
+    }
+    if (leadTurn !== undefined) {
+      const prompt = h.begin('ga')
+      h.finish('ga', 'Acknowledged.')
+      void prompt
+    }
+    await loopTurn(10)
+  }
+  void roundA1
+
+  // The caller must reach a coherent end state: either settled done after consuming both
+  // results (the wake fired and its turn was driven), or still waiting on the wake relay
+  // that carries both. Either way BOTH pieces of content must be accounted for — never
+  // silently dropped ahead of the child.
+  const callerEnd = h.rt.coordDb.getWork(callerWork.workId)
+  const wakeRelay = h.agent('rA').inbox.nextTurn.find(m => m.source?.resultOnly === true && m.source?.parentWorkId === callerWork.workId)
+  if (wakeRelay !== undefined) {
+    const wakeReports = wakeRelay.source?.wakeSnapshot?.reports ?? []
+    assert.ok(wakeReports.some(report => report?.roomId === 'rB'), 'the deferred wake must carry the Beta report')
+    const wakeResults = wakeRelay.source?.wakeSnapshot?.results ?? []
+    assert.ok(wakeResults.some(result => result?.botId === 'c'), 'the deferred wake must also carry the late Peer result')
+  } else {
+    assert.ok(callerEnd && ['done', 'waiting', 'running', 'queued'].includes(callerEnd.status), `caller ends coherently (got ${callerEnd?.status})`)
+  }
+  // NOTE: the narrow interleaving where the relay is STILL only an in-memory pending entry
+  // (never yet a SQLite child) at report-settle time is ordering-dependent on this harness;
+  // what this test pins unconditionally is the no-early-settle / no-content-loss contract.
+})
+
+test('Issue #4844 R1/P1-3: a newer cross-group report generation on a surviving room_caller is re-delivered, never silently acked away by the delivered-wake dedup', async (t) => {
+  const h = await startTwoGroupHost(t, (state) => {
+    state.bots.d = { id: 'd', name: 'WorkerTwo', role: 'WorkerTwo', sessionId: 'd', createdAt: 5 }
+    state.rooms.rC = {
+      id: 'rC',
+      name: 'Gamma',
+      members: ['a', 'd'],
+      mode: 'everyone',
+      admin: 'a',
+      named: true,
+      sessions: { a: 'ca', d: 'cd' },
+      log: [],
+      seq: 0,
+      seen: {},
+    }
+  })
+
+  // Turn 1: Lead delegates to Peer and posts report_back to Beta. The caller wakes only
+  // once EVERY report wait closes, so gen-1 = Peer result + Beta report together.
+  h.userPostToRoom('rA', '@Lead Collect from Beta.')
+  const roundA1 = h.runRoom('rA')
+  await waitFor(() => h.next('ga'), 'Lead user-invited turn')
+  h.begin('ga')
+  await h.tool('delegate_work', { to: 'Peer', goal: 'Quick Alpha check' }, 'ga')
+  const callerWork = h.rt.coordDb.listWorks({ kind: 'room_work', roomId: 'rA', botId: 'a', activeOnly: true })
+    .find(w => w.meta?.kind === 'room_caller')
+  assert.ok(callerWork, 'delegate_work from a user-invited turn must open a top-level room_caller')
+  await h.tool('post_to_group', { group: 'Beta', intent: 'request', report_back: true, message: '@Worker Beta branch' }, 'ga')
+  h.finish('ga', 'Dispatched to Peer and Beta.')
+
+  await waitFor(() => h.next('gc'), 'Peer prompt in Alpha')
+  h.begin('gc')
+  h.finish('gc', 'PEER_GEN1_RESULT_4844')
+  await roundA1
+  assert.equal(h.next('rA'), undefined, 'no wake while the Beta report wait is still open')
+
+  // Arm the lease-invalidation window (review path A): the cold-round wake post delivers
+  // the relay into Alpha's agent inbox and then awaits ctx.sessions.flush — flipping
+  // readOnly inside exactly that flush lands in the window between delivery and the
+  // post-write settle check, so the caller survives non-terminal with the gen-1 wake
+  // already delivered (and the gen-1 generation recorded in deliveredResultWakes once
+  // the wake turn finalizes).
+  const origReadOnly = h.rt.readOnly
+  const origFlush = h.ctx.sessions.flush
+  let leaseCut = false
+  h.ctx.sessions.flush = async (session) => {
+    const pendingWake = leaseCut && session?.id === 'rA'
+      && h.agent('rA').inbox.nextTurn.some(m => m.source?.parentWorkId === callerWork.workId && m.source?.resultOnly === true)
+    const value = await origFlush(session)
+    if (pendingWake) h.rt.readOnly = () => 'write lease lost (test)'
+    return value
+  }
+  leaseCut = true
+
+  await waitFor(() => h.next('rB'), 'Beta post')
+  const roundB = h.runRoom('rB')
+  await waitFor(() => h.next('bb'), 'Worker prompt in Beta')
+  h.begin('bb')
+  h.finish('bb', 'GEN1_BETA_REPORT_4844')
+  await roundB
+
+  // The gen-1 wake relay must have been delivered while the caller survived unsettled.
+  await waitFor(() => h.next('rA'), 'gen-1 wake relay on Alpha', 8000)
+  await loopTurn(20)
+  const survived = h.rt.coordDb.getWork(callerWork.workId)
+  assert.ok(survived, 'caller work must still exist')
+  assert.ok(!['done', 'stopped', 'failed'].includes(survived.status), `caller must survive the lease-invalid settle window (got ${survived.status})`)
+  h.rt.readOnly = origReadOnly
+  h.ctx.sessions.flush = origFlush
+
+  // Drive gen-1's wake turn. Mid-turn Lead fans out AGAIN — post_to_group(Gamma,
+  // report_back) attaches a fresh report wait to the SAME surviving room_caller, so the
+  // caller must not settle at the end of this turn.
+  const wakeRelay = h.next('rA')
+  assert.ok(wakeRelay, 'gen-1 relay must be queued')
+  const roundA2 = h.runRoom('rA', wakeRelay)
+  await waitFor(() => h.next('ga'), 'Lead gen-1 wake turn prompt')
+  const gen1Prompt = h.begin('ga')
+  assert.match(messageText(gen1Prompt), /GEN1_BETA_REPORT_4844/, 'gen-1 wake must carry the Beta report')
+
+  await h.tool('post_to_group', { group: 'Gamma', intent: 'request', report_back: true, message: '@WorkerTwo Gamma branch' }, 'ga')
+  const stillSame = h.rt.coordDb.listWorks({ kind: 'room_work', roomId: 'rA', botId: 'a', activeOnly: true })
+    .filter(w => w.meta?.kind === 'room_caller')
+  assert.deepEqual(stillSame.map(w => w.workId), [callerWork.workId], 'the mid-turn post_to_group must reuse the same surviving room_caller')
+  h.finish('ga', 'Beta reported; now waiting on Gamma.')
+  await roundA2.catch(() => {})
+  await loopTurn(10)
+
+  // NOTE (adjacent defect, out of #4844 scope): a resultOnly wake slot carries no
+  // slot.workId, so the end-of-turn evaluation never re-parks the caller out of the
+  // `running` flip its own wake turn produced — the stale-`running` recovery hole the
+  // reviewer verdict ruled out of scope. parkWaiting() is the production contract the
+  // end-of-turn evaluation itself uses (coordination-db accepts running/queued/idle and
+  // clears the ready token); applying it here only compensates that harness-visible gap
+  // so the caller reaches the `waiting` state wakeGroupReportParent requires, after
+  // which everything below is genuine end-to-end behavior.
+  if (h.rt.coordDb.getWork(callerWork.workId)?.status === 'running') {
+    h.rt.coordDb.parkWaiting(callerWork.workId)
+  }
+  const parked = h.rt.coordDb.getWork(callerWork.workId)
+  assert.ok(parked && !['done', 'stopped', 'failed'].includes(parked.status), `caller must stay non-terminal with the open Gamma wait (got ${parked?.status})`)
+
+  // Gamma settles: zero open waits again, so wakeGroupReportParent resumes the caller.
+  // The unread gen-2 report carries a HIGHER inbox seq than the delivered gen-1 wake —
+  // the generation-aware dedup must re-deliver it instead of force-settling over it.
+  await waitFor(() => h.next('rC'), 'Gamma post')
+  const roundC = h.runRoom('rC')
+  await waitFor(() => h.next('cd'), 'WorkerTwo prompt in Gamma')
+  h.begin('cd')
+  h.finish('cd', 'GEN2_GAMMA_REPORT_4844')
+  await roundC
+
+  // The discriminating assertions. On the R0 host the caller is force-settled with
+  // ackThroughSeq over the unread gen-2 report and this relay NEVER exists; on the fixed
+  // host the newer generation is re-posted as a fresh wake relay carrying the newer
+  // report inside its wake snapshot.
+  const gen2Relay = await waitFor(() => h.next('rA'), 'gen-2 wake relay on Alpha', 8000)
+  assert.equal(gen2Relay.source?.resultOnly, true, 'the re-delivered generation arrives as a result-only wake relay')
+  assert.equal(gen2Relay.source?.parentWorkId, callerWork.workId, 'the re-delivered wake is bound to the same surviving caller')
+  const gen2Reports = gen2Relay.source?.wakeSnapshot?.reports ?? []
+  const gammaEntry = gen2Reports.find(report => report?.roomId === 'rC')
+  assert.ok(gammaEntry, 'the re-delivered wake snapshot must carry the newer Gamma report (room rC)')
+  const betaEntry = gen2Reports.find(report => report?.roomId === 'rB')
+  assert.ok(
+    betaEntry === undefined || gammaEntry.inboxSeq > betaEntry.inboxSeq,
+    'the Gamma report inbox seq must be strictly newer than the delivered gen-1 generation',
+  )
+  await loopTurn(10)
+
+  // The caller then settles cleanly over the delivered generation — the generation-aware
+  // dedup treats same/lower seq as already delivered and no spurious re-wake fires.
+  const settled = h.rt.coordDb.getWork(callerWork.workId)
+  assert.ok(settled, 'caller row still exists')
+  assert.equal(settled.status, 'done', `caller settles done once the newest generation is delivered (got ${settled.status})`)
+  const leftover = h.rt.coordDb.listInbox(callerWork.workId, { unreadOnly: true, includeNotes: false })
+  assert.deepEqual(leftover, [], 'no unread report rows may survive the final settlement')
+
+  // Idempotency at the generation seam: any relay posted for this caller before its own
+  // wake turn finalizes (and records the new delivered generation) may at most re-carry
+  // the SAME generation - never anything newer than the Gamma report already delivered.
+  const extraRelay = h.next('rA')
+  if (extraRelay !== undefined) {
+    const extraMaxSeq = (extraRelay.source?.wakeSnapshot?.reports ?? [])
+      .reduce((m, report) => Math.max(m, Number.isInteger(report?.inboxSeq) ? report.inboxSeq : 0), 0)
+    assert.ok(
+      extraMaxSeq <= gammaEntry.inboxSeq,
+      'a follow-up relay must never fabricate a generation newer than what was delivered',
+    )
+  }
+
+  // NOTE: the final hop — executing this result-only relay inside a fresh round — is the
+  // same slot-arming machinery the gen-1 wake already exercised end-to-end above. What
+  // #4844 R1/P1-3 fixes and this test discriminates is the settlement-vs-redelivery
+  // decision itself: on the pre-fix host the relay is never posted at all.
+})
