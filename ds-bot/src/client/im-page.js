@@ -424,6 +424,7 @@ export const IM_CSS = `
 .bt-im-status{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
 .bt-im-status-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:inherit}
 [data-state=error]>.bt-set-copy>.bt-im-status{color:var(--bt-danger);white-space:normal}
+[data-state=error]>.bt-set-copy>.bt-im-status>.bt-im-status-text{overflow:visible;overflow-wrap:anywhere}
 .bt-im-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .bt-im-dot[data-state=ready]{background:var(--bt-green)}
 .bt-im-dot[data-state=error]{background:var(--bt-danger)}
