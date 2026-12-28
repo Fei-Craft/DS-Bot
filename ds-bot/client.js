@@ -76880,7 +76880,7 @@ var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen,
         "aria-label": accessibleName,
         title: shown ? sub2 ? `${shown.name} · ${sub2}` : shown.name : emptyLabel,
         "data-missing": shown !== void 0 && !shown.served && models2.length > 0 ? "" : void 0,
-        "data-empty": !shown || void 0,
+        "data-empty": !shown && unsetLabel === void 0 || void 0,
         onClick
       },
       (0, import_react53.createElement)("span", { className: "bt-model-name" }, shown?.name ?? emptyLabel),
@@ -76902,7 +76902,7 @@ var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen,
       "aria-label": accessibleName,
       "data-missing": shown !== void 0 && !shown.served && hasCatalog ? "" : void 0,
       onClick,
-      "data-empty": !shown || void 0
+      "data-empty": !shown && unsetLabel === void 0 || void 0
     },
     local ? (0, import_react53.createElement)(AgentLogo, { route: routeOf(current2), name: shown?.provider ?? "", size: 16, className: "bt-model-cli-logo" }) : null,
     (0, import_react53.createElement)(
@@ -76954,12 +76954,20 @@ var modelSearch = ({ models: models2, query, setQuery, allowEngineSwitch, tab, l
     })
   ) : null;
 };
+var unsetRow = (unsetLabel, current2, pick2) => unsetLabel !== void 0 ? (0, import_react53.createElement)(
+  "button",
+  { type: "button", role: "menuitemradio", "aria-checked": current2 === void 0, onClick: () => pick2(null) },
+  (0, import_react53.createElement)("span", { className: "bt-menu-label" }, unsetLabel),
+  (0, import_react53.createElement)("span", { className: "bt-model-tick", "aria-hidden": true }, current2 === void 0 ? (0, import_react53.createElement)(CheckIcon) : null)
+) : null;
 var modelScroll = (picker, pick2, unsetLabel, close) => {
   const { roster, models: models2, current: current2, currentEngine, local, reading, readingRoute, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker;
   if (allowEngineSwitch && tab === "local") {
     return (0, import_react53.createElement)(
       "div",
       { className: "bt-model-scroll" },
+      unsetRow(unsetLabel, current2, pick2),
+      unsetLabel !== void 0 ? (0, import_react53.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
       (0, import_react53.createElement)(LocalAgentMenuList, {
         ...localAgents,
         rosterModels: roster.models,
@@ -76978,12 +76986,7 @@ var modelScroll = (picker, pick2, unsetLabel, close) => {
   return (0, import_react53.createElement)(
     "div",
     { className: "bt-model-scroll" },
-    unsetLabel !== void 0 ? (0, import_react53.createElement)(
-      "button",
-      { type: "button", role: "menuitemradio", "aria-checked": current2 === void 0, onClick: () => pick2(null) },
-      (0, import_react53.createElement)("span", { className: "bt-menu-label" }, unsetLabel),
-      (0, import_react53.createElement)("span", { className: "bt-model-tick", "aria-hidden": true }, current2 === void 0 ? (0, import_react53.createElement)(CheckIcon) : null)
-    ) : null,
+    unsetRow(unsetLabel, current2, pick2),
     models2.length > 0 ? (0, import_react53.createElement)(ModelRows, { roster: { ...roster, models: models2 }, current: current2, onPick: pick2, query, opening }) : local && !allowEngineSwitch ? null : (0, import_react53.createElement)("div", { className: "bt-model-none" }, t("No models are set up in DeepSeek Harness yet.")),
     reading && !allowEngineSwitch ? (0, import_react53.createElement)("div", { className: "bt-model-none" }, t("Reading models…")) : null
   );
@@ -81882,12 +81885,70 @@ button[data-armed]{color:var(--bt-warn)}
 var import_react63 = require("react");
 init_i18n();
 init_controls();
-function WorkMode({ mode, model, actions, roster, disabled, change, portalRef, existing = false }) {
+var MODE_OPTIONS = [["direct", "Work directly"], ["router", "Router"]];
+function workerDefaultLabel(roster) {
+  const teamDefault = roster?.prefs?.workerConfig?.defaultModel;
+  if (typeof teamDefault === "string" && teamDefault !== "") {
+    const shown = modelOf({ model: teamDefault }, roster);
+    const provider = shown?.served ? shown.provider : (roster?.models ?? []).find((m) => m?.provider === shown?.provider && m.providerName)?.providerName ?? shown?.provider;
+    const label = shown ? isLocalRoute(teamDefault) && provider ? teamDefault.endsWith("/default") || shown.name === provider ? provider : `${provider} · ${shown.name}` : shown.name : teamDefault;
+    return `${label} · ${t("Default")}`;
+  }
+  return t("Same model as Bot");
+}
+function WorkMode({ mode, model, actions, roster, disabled, change, portalRef, existing = false, drawer = false }) {
   const [pending, setPending] = (0, import_react63.useState)();
   const [saving, setSaving] = (0, import_react63.useState)(false);
-  const router = mode === "router";
+  const current2 = mode ?? "direct";
+  const router = current2 === "router";
   const pick2 = (workerModel) => change({ workerModel });
+  const unsetLabel = workerDefaultLabel(roster);
+  const workerPicker = (wide) => (0, import_react63.createElement)(ModelMenu, {
+    bot: { id: "worker-model", name: t("Worker model"), model },
+    roster,
+    actions,
+    disabled: disabled || saving,
+    allowEngineSwitch: true,
+    withEfforts: false,
+    portalRef,
+    wide,
+    unsetLabel,
+    onPick: pick2,
+    onStageEngineSwitch: (staged) => {
+      if (staged) pick2(staged.target);
+    }
+  });
+  if (!existing) {
+    return (0, import_react63.createElement)(
+      "div",
+      { className: "bt-wm-create", "data-work-mode": current2 },
+      (0, import_react63.createElement)(
+        "div",
+        { className: "bt-field" },
+        (0, import_react63.createElement)("span", { className: "bt-field-label" }, t("Work mode")),
+        (0, import_react63.createElement)(Choice, {
+          label: t("Work mode"),
+          value: current2,
+          disabled: disabled || saving,
+          className: "bt-wm-seg bt-wm-seg-full",
+          options: MODE_OPTIONS,
+          pick: (workMode) => change({ workMode })
+        })
+      ),
+      (0, import_react63.createElement)(
+        Collapse,
+        { open: router },
+        router ? (0, import_react63.createElement)(
+          "div",
+          { className: "bt-field bt-wm-create-model" },
+          (0, import_react63.createElement)("span", { className: "bt-field-label" }, t("Worker model")),
+          workerPicker(true)
+        ) : null
+      )
+    );
+  }
   const confirm = async () => {
+    if (!pending || saving || disabled) return;
     setSaving(true);
     try {
       await change({ workMode: pending, changeWorkMode: true });
@@ -81898,39 +81959,60 @@ function WorkMode({ mode, model, actions, roster, disabled, change, portalRef, e
   };
   return (0, import_react63.createElement)(
     "div",
-    { className: "bt-field", "data-work-mode": mode ?? "direct" },
-    (0, import_react63.createElement)(Choice, {
-      label: t("Work mode"),
-      value: pending ?? mode ?? "direct",
-      disabled: disabled || saving,
-      options: [["direct", "Work directly"], ["router", "Router"]],
-      pick: (workMode) => existing ? setPending(workMode === (mode ?? "direct") ? void 0 : workMode) : change({ workMode })
-    }),
-    pending ? (0, import_react63.createElement)(
+    { className: "bt-wm", "data-work-mode": current2 },
+    (0, import_react63.createElement)(
       "div",
-      { className: "bt-set-row bt-bs-row", "data-work-mode-confirm": pending },
-      (0, import_react63.createElement)("span", { className: "bt-set-copy" }, (0, import_react63.createElement)("span", { className: "bt-set-hint" }, pending === "router" ? t("Starts a fresh part. Primary thread routes tasks to isolated Worker Sessions using team Worker routing.") : t("Starts a fresh part. Primary thread executes tools directly again."))),
-      (0, import_react63.createElement)(
+      { className: drawer ? "bt-set-row bt-bs-row bt-bs-stack bt-wm-row" : "bt-set-row bt-bs-row bt-wm-row" },
+      drawer ? null : (0, import_react63.createElement)(
+        "span",
+        { className: "bt-set-copy" },
+        (0, import_react63.createElement)("span", { className: "bt-bs-label" }, t("Mode"))
+      ),
+      (0, import_react63.createElement)(Choice, {
+        label: t("Work mode"),
+        value: pending ?? current2,
+        disabled: disabled || saving,
+        className: drawer ? "bt-wm-seg bt-wm-seg-full" : "bt-wm-seg",
+        options: MODE_OPTIONS,
+        pick: (workMode) => setPending(workMode === current2 ? void 0 : workMode)
+      })
+    ),
+    (0, import_react63.createElement)(
+      Collapse,
+      { open: Boolean(pending) },
+      pending ? (0, import_react63.createElement)(
         "div",
-        { className: "bt-actions" },
-        (0, import_react63.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: () => setPending(void 0) }, t("Cancel")),
-        (0, import_react63.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: disabled || saving, onClick: confirm }, t("Confirm"))
-      )
-    ) : router ? (0, import_react63.createElement)(ModelMenu, {
-      bot: { id: "worker-model", name: t("Worker model"), model },
-      roster,
-      actions,
-      disabled,
-      allowEngineSwitch: true,
-      withEfforts: false,
-      portalRef,
-      wide: true,
-      unsetLabel: roster.prefs?.workerConfig?.defaultModel ?? t("Same model as Bot"),
-      onPick: pick2,
-      onStageEngineSwitch: (staged) => {
-        if (staged) pick2(staged.target);
-      }
-    }) : null
+        {
+          className: drawer ? "bt-runmode bt-runmode-drawer bt-wm-sub" : "bt-runmode bt-wm-confirm-wrap",
+          "data-work-mode-confirm": pending
+        },
+        (0, import_react63.createElement)(
+          "div",
+          { className: "bt-runmode-confirm" },
+          (0, import_react63.createElement)("div", { className: "bt-set-hint bt-wm-confirm-note" }, pending === "router" ? t("Starts a fresh part. Primary thread routes tasks to isolated Worker Sessions using team Worker routing.") : t("Starts a fresh part. Primary thread executes tools directly again.")),
+          (0, import_react63.createElement)(
+            "div",
+            { className: "bt-runmode-actions" },
+            (0, import_react63.createElement)("button", { type: "button", className: "bt-send bt-runmode-go", disabled: disabled || saving, onClick: confirm }, t("Confirm")),
+            (0, import_react63.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: () => setPending(void 0) }, t("Cancel"))
+          )
+        )
+      ) : null
+    ),
+    (0, import_react63.createElement)(
+      Collapse,
+      { open: router && !pending },
+      router && !pending ? (0, import_react63.createElement)(
+        "div",
+        { className: "bt-set-row bt-bs-row bt-wm-sub" },
+        (0, import_react63.createElement)(
+          "span",
+          { className: "bt-set-copy" },
+          (0, import_react63.createElement)("span", { className: "bt-bs-label" }, t("Worker model"))
+        ),
+        workerPicker(false)
+      ) : null
+    )
   );
 }
 
@@ -82324,7 +82406,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
     !botEngineOf(bot) ? (0, import_react66.createElement)(
       SettingCard,
       { title: t("Work mode") },
-      (0, import_react66.createElement)(WorkMode, { key: `${bot.id}:${bot.workMode}`, existing: true, mode: bot.workMode, model: bot.workerModel, actions, roster, disabled: readOnly, change: save })
+      (0, import_react66.createElement)(WorkMode, { key: `${bot.id}:${bot.workMode}`, existing: true, drawer, mode: bot.workMode, model: bot.workerModel, actions, roster, disabled: readOnly, change: save })
     ) : null,
     !botEngineOf(bot) ? (0, import_react66.createElement)(
       SettingCard,
@@ -82499,6 +82581,15 @@ label.bt-bs-row{cursor:text}
 .bt-bs-row.bt-runmode-drawer-row{gap:6px}
 .bt-bs-row.bt-runmode-drawer-row>.bt-model-trigger{flex:none;width:100%;min-width:0;max-width:100%;box-sizing:border-box;justify-content:space-between;padding:6px 10px 6px 12px}
 .bt-runmode-drawer-hint{padding:0 2px}
+.bt-wm{display:flex;flex-direction:column;min-width:0}
+.bt-wm-sub{border-top:.5px solid var(--bt-line)}
+.bt-wm-confirm-wrap{padding:0 16px 12px}
+.bt-wm-confirm-note{color:var(--bt-ink-2)}
+.bt-wm-seg{flex:0 0 auto;width:auto;min-width:216px;max-width:100%}
+.bt-wm-seg button{flex:1 1 0;min-width:0}
+.bt-wm-seg-full{width:100%;min-width:0}
+.bt-wm-create{display:flex;flex-direction:column;min-width:0}
+.bt-wm-create-model{padding-top:14px}
 .bt-bs-area{flex:none;width:100%;min-width:0;max-width:100%;min-height:112px;height:auto;margin:0;padding:8px 11px;border:.5px solid var(--bt-line-2);background:var(--bt-card);line-height:19px;text-align:left;resize:vertical}
 .bt-bs-area:hover:not(:focus){background:var(--bt-card);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
 .bt-bs-danger .bt-bs-label{color:var(--bt-danger)}
@@ -82516,16 +82607,18 @@ label.bt-bs-row{cursor:text}
 /* Narrow cards (320px right details panel and phones): stack field rows so inputs and
    pickers never squeeze labels or hints into single-character vertical columns. */
 @container (max-width:440px){
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select){flex-direction:column;align-items:stretch;gap:8px}
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select)>.bt-set-copy{width:100%;flex:none}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select),.bt-bs-row.bt-wm-row{flex-direction:column;align-items:stretch;gap:8px}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select)>.bt-set-copy,.bt-bs-row.bt-wm-row>.bt-set-copy{width:100%;flex:none}
+  .bt-bs-row.bt-wm-row>.bt-wm-seg{width:100%;min-width:0}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area){flex:none;width:100%;min-width:0;max-width:100%;height:34px;margin:0;padding:0 10px;text-align:left}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):not(:focus){border:.5px solid var(--bt-line-2);background:var(--bt-card)}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):hover:not(:focus){background:var(--bt-card);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
   .bt-bs-row>:is(.bt-model-trigger,.bt-sel,.bt-select){flex:none;width:100%;min-width:0;max-width:100%;box-sizing:border-box;justify-content:space-between}
 }
 @media (max-width:768px){
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select){flex-direction:column;align-items:stretch;gap:8px}
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select)>.bt-set-copy{width:100%;flex:none}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select),.bt-bs-row.bt-wm-row{flex-direction:column;align-items:stretch;gap:8px}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select)>.bt-set-copy,.bt-bs-row.bt-wm-row>.bt-set-copy{width:100%;flex:none}
+  .bt-bs-row.bt-wm-row>.bt-wm-seg{width:100%;min-width:0}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area){flex:none;width:100%;min-width:0;max-width:100%;height:34px;margin:0;padding:0 10px;text-align:left}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):not(:focus){border:.5px solid var(--bt-line-2);background:var(--bt-card)}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):hover:not(:focus){background:var(--bt-card);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
@@ -99612,20 +99705,15 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         }, onPickEffort: (picked) => local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null) }),
         !chosen ? (0, import_react94.createElement)("span", { className: "bt-note" }, modelsFor(roster.models).length > 0 ? t("Pick a model here, or the Bot asks for one in its chat.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.")) : null
       ) : null,
-      !local ? (0, import_react94.createElement)(
-        "div",
-        { className: "bt-field" },
-        (0, import_react94.createElement)("span", { className: "bt-field-label" }, t("Work mode")),
-        (0, import_react94.createElement)(WorkMode, {
-          mode: routing.workMode,
-          model: routing.workerModel,
-          actions,
-          roster,
-          portalRef,
-          disabled: busy,
-          change: (patch) => setRouting((prev) => ({ ...prev, ...patch }))
-        })
-      ) : null,
+      !local ? (0, import_react94.createElement)(WorkMode, {
+        mode: routing.workMode,
+        model: routing.workerModel,
+        actions,
+        roster,
+        portalRef,
+        disabled: busy,
+        change: (patch) => setRouting((prev) => ({ ...prev, ...patch }))
+      }) : null,
       !local ? (0, import_react94.createElement)(
         "div",
         { className: "bt-field" },
@@ -119400,7 +119488,7 @@ var FILLS = ":is([data-page]:not(:has(.dsb-engine-page)))";
 var SETTINGS_LOOK_CSS = `
 /* Text lines up with the page's title; the line under the pointer reaches past it. */
 .bt-intent ${CARD}{margin-inline:-16px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent ${CARD}>*+*,.bt-intent .bt-dsh-item>.bt-set-row+*,.bt-intent-item+.bt-intent-item{border-image:${LINE}}
+.bt-intent ${CARD}>*+*,.bt-intent .bt-dsh-item>.bt-set-row+*,.bt-intent .bt-wm-sub,.bt-intent-item+.bt-intent-item{border-image:${LINE}}
 .bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
 /* Three sizes of heading and no more: the page, a part of it, a group of rows. */
 .bt-intent ${GROUP}{margin:0;padding:0;font-size:13px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}

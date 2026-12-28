@@ -268,7 +268,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
       h(Row, { label: t('Label') }, h(InlineText, { label: t('Label'), value: bot.role, placeholder: t('Research, admin…'), maxLength: 24, disabled: readOnly, onSave: role => save({ role }) }))),
     h(RunModeCard, { bot, roster, actions, run, Card, disabled: readOnly, hint: modelNote, drawer }),
     !botEngineOf(bot) ? h(Card, { title: t('Work mode') },
-      h(WorkMode, { key: `${bot.id}:${bot.workMode}`, existing: true, mode: bot.workMode, model: bot.workerModel, actions, roster, disabled: readOnly, change: save })) : null,
+      h(WorkMode, { key: `${bot.id}:${bot.workMode}`, existing: true, drawer, mode: bot.workMode, model: bot.workerModel, actions, roster, disabled: readOnly, change: save })) : null,
     !botEngineOf(bot) ? h(Card, { title: t('Agent preset') },
       h('div', { className: 'bt-set-row bt-bs-row' },
         h('span', { className: 'bt-set-copy' },
@@ -379,6 +379,15 @@ label.bt-bs-row{cursor:text}
 .bt-bs-row.bt-runmode-drawer-row{gap:6px}
 .bt-bs-row.bt-runmode-drawer-row>.bt-model-trigger{flex:none;width:100%;min-width:0;max-width:100%;box-sizing:border-box;justify-content:space-between;padding:6px 10px 6px 12px}
 .bt-runmode-drawer-hint{padding:0 2px}
+.bt-wm{display:flex;flex-direction:column;min-width:0}
+.bt-wm-sub{border-top:.5px solid var(--bt-line)}
+.bt-wm-confirm-wrap{padding:0 16px 12px}
+.bt-wm-confirm-note{color:var(--bt-ink-2)}
+.bt-wm-seg{flex:0 0 auto;width:auto;min-width:216px;max-width:100%}
+.bt-wm-seg button{flex:1 1 0;min-width:0}
+.bt-wm-seg-full{width:100%;min-width:0}
+.bt-wm-create{display:flex;flex-direction:column;min-width:0}
+.bt-wm-create-model{padding-top:14px}
 .bt-bs-area{flex:none;width:100%;min-width:0;max-width:100%;min-height:112px;height:auto;margin:0;padding:8px 11px;border:.5px solid var(--bt-line-2);background:var(--bt-card);line-height:19px;text-align:left;resize:vertical}
 .bt-bs-area:hover:not(:focus){background:var(--bt-card);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
 .bt-bs-danger .bt-bs-label{color:var(--bt-danger)}
@@ -396,16 +405,18 @@ label.bt-bs-row{cursor:text}
 /* Narrow cards (320px right details panel and phones): stack field rows so inputs and
    pickers never squeeze labels or hints into single-character vertical columns. */
 @container (max-width:440px){
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select){flex-direction:column;align-items:stretch;gap:8px}
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select)>.bt-set-copy{width:100%;flex:none}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select),.bt-bs-row.bt-wm-row{flex-direction:column;align-items:stretch;gap:8px}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select)>.bt-set-copy,.bt-bs-row.bt-wm-row>.bt-set-copy{width:100%;flex:none}
+  .bt-bs-row.bt-wm-row>.bt-wm-seg{width:100%;min-width:0}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area){flex:none;width:100%;min-width:0;max-width:100%;height:34px;margin:0;padding:0 10px;text-align:left}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):not(:focus){border:.5px solid var(--bt-line-2);background:var(--bt-card)}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):hover:not(:focus){background:var(--bt-card);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
   .bt-bs-row>:is(.bt-model-trigger,.bt-sel,.bt-select){flex:none;width:100%;min-width:0;max-width:100%;box-sizing:border-box;justify-content:space-between}
 }
 @media (max-width:768px){
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select){flex-direction:column;align-items:stretch;gap:8px}
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select)>.bt-set-copy{width:100%;flex:none}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select),.bt-bs-row.bt-wm-row{flex-direction:column;align-items:stretch;gap:8px}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select)>.bt-set-copy,.bt-bs-row.bt-wm-row>.bt-set-copy{width:100%;flex:none}
+  .bt-bs-row.bt-wm-row>.bt-wm-seg{width:100%;min-width:0}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area){flex:none;width:100%;min-width:0;max-width:100%;height:34px;margin:0;padding:0 10px;text-align:left}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):not(:focus){border:.5px solid var(--bt-line-2);background:var(--bt-card)}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):hover:not(:focus){background:var(--bt-card);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}

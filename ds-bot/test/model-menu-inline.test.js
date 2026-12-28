@@ -572,3 +572,46 @@ test('reopening the model picker clears stale effortCache entries (empty and non
   assert.equal(nodes(popup.tree, node => node.type === EffortBar).length, 0)
   popup.unmount()
 })
+
+test('unsetLabel renders as an active value (not empty placeholder) and stays selectable on the Local agents tab', () => {
+  const api = { ref: 'ds/flash', provider: 'ds', providerName: 'DS', name: 'Flash' }
+  const local = { ref: 'local-codex-cli/default', provider: 'local-codex-cli', providerName: 'Codex CLI', name: 'CLI default' }
+  const picks = []
+
+  // Without unsetLabel, an empty picker sets data-empty (placeholder muted ink).
+  const emptyView = mount(ModelMenu({
+    bot: { id: 'b1', name: 'B1', model: undefined },
+    roster: { models: [api] }, actions: {}, wide: true, withEfforts: false, onPick: () => {},
+  }).type, {
+    bot: { id: 'b1', name: 'B1', model: undefined },
+    roster: { models: [api] }, actions: {}, wide: true, withEfforts: false, onPick: () => {},
+  })
+  assert.equal(nodes(emptyView.tree, n => n.props.className === 'bt-model-trigger')[0].props['data-empty'], true)
+  emptyView.unmount()
+
+  // With unsetLabel, the default value is intentional (no data-empty), and stays reachable on the Local agents tab.
+  const workerProps = {
+    bot: { id: 'worker-model', name: 'Worker model', model: undefined },
+    roster: { models: [api, local] },
+    actions: {},
+    wide: true,
+    allowEngineSwitch: true,
+    withEfforts: false,
+    unsetLabel: 'Same model as Bot',
+    onPick: ref => picks.push(ref),
+  }
+  const view = mount(ModelMenu(workerProps).type, workerProps)
+  const trigger = nodes(view.tree, n => n.props.className === 'bt-model-trigger')[0]
+  assert.equal(trigger.props['data-empty'], undefined)
+
+  // Switch to a local agent model: reopening lands on the Local agents tab and still exposes unsetLabel to clear it.
+  view.rerender({ ...workerProps, bot: { ...workerProps.bot, model: local.ref } })
+  const localTrigger = nodes(view.tree, n => n.props.className === 'bt-model-trigger')[0]
+  localTrigger.props.ref.current = { getBoundingClientRect: () => ({ left: 280, right: 420, width: 140, top: 300, bottom: 332 }) }
+  localTrigger.props.onClick()
+  const resetItem = nodes(view.tree, n => n.props.role === 'menuitemradio' && n.children?.[0]?.children?.[0] === 'Same model as Bot')[0]
+  assert.ok(resetItem, 'Local agents tab must expose unsetLabel so a local worker model can be reset in one click')
+  resetItem.props.onClick()
+  assert.deepEqual(picks, [null])
+  view.unmount()
+})

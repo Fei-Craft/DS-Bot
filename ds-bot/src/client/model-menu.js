@@ -380,7 +380,7 @@ const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick
       'aria-label': accessibleName,
       title: shown ? (sub ? `${shown.name} · ${sub}` : shown.name) : emptyLabel,
       'data-missing': shown !== undefined && !shown.served && models.length > 0 ? '' : undefined,
-      'data-empty': !shown || undefined,
+      'data-empty': (!shown && unsetLabel === undefined) || undefined,
       onClick,
     },
     h('span', { className: 'bt-model-name' }, shown?.name ?? emptyLabel),
@@ -393,7 +393,7 @@ const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick
     disabled,
     'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-label': accessibleName,
     'data-missing': shown !== undefined && !shown.served && hasCatalog ? '' : undefined, onClick,
-    'data-empty': !shown || undefined,
+    'data-empty': (!shown && unsetLabel === undefined) || undefined,
   },
   local ? h(AgentLogo, { route: routeOf(current), name: shown?.provider ?? '', size: 16, className: 'bt-model-cli-logo' }) : null,
   h('span', { className: 'bt-model-copy' },
@@ -437,10 +437,18 @@ const modelSearch = ({ models, query, setQuery, allowEngineSwitch, tab, localAge
     })) : null
 }
 
+const unsetRow = (unsetLabel, current, pick) => (unsetLabel !== undefined
+  ? h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': current === undefined, onClick: () => pick(null) },
+      h('span', { className: 'bt-menu-label' }, unsetLabel),
+      h('span', { className: 'bt-model-tick', 'aria-hidden': true }, current === undefined ? h(CheckIcon) : null))
+  : null)
+
 const modelScroll = (picker, pick, unsetLabel, close) => {
   const { roster, models, current, currentEngine, local, reading, readingRoute, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker
   if (allowEngineSwitch && tab === 'local') {
     return h('div', { className: 'bt-model-scroll' },
+      unsetRow(unsetLabel, current, pick),
+      unsetLabel !== undefined ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
       h(LocalAgentMenuList, {
         ...localAgents,
         rosterModels: roster.models,
@@ -456,9 +464,7 @@ const modelScroll = (picker, pick, unsetLabel, close) => {
       }))
   }
   return h('div', { className: 'bt-model-scroll' },
-    unsetLabel !== undefined ? h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': current === undefined, onClick: () => pick(null) },
-      h('span', { className: 'bt-menu-label' }, unsetLabel),
-      h('span', { className: 'bt-model-tick', 'aria-hidden': true }, current === undefined ? h(CheckIcon) : null)) : null,
+    unsetRow(unsetLabel, current, pick),
     models.length > 0 ? h(ModelRows, { roster: { ...roster, models }, current, onPick: pick, query, opening })
       : local && !allowEngineSwitch ? null : h('div', { className: 'bt-model-none' }, t('No models are set up in DeepSeek Harness yet.')),
     reading && !allowEngineSwitch ? h('div', { className: 'bt-model-none' }, t('Reading models…')) : null)
