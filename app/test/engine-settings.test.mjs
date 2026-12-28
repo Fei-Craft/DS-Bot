@@ -3220,3 +3220,69 @@ test('applyEngineSettingsPlugin returns a disposer that clears registeredEngineL
   await mod.preloadEngineSettingsChunk()
   assert.equal(preloadCalls, 0, 'disposed lazy wrappers are cleared and not invoked on subsequent preload')
 })
+
+test('PluginsSettingsPage clears bundleDetail on removeBundle so reinstalling does not jump into detail view', async () => {
+  let installed = true
+  const bundleRow = () => ({
+    name: '@third/demo-bundle',
+    version: '1.0.0',
+    installed,
+    enabled: installed,
+    removable: true,
+    official: false,
+    rows: [],
+  })
+  const { mod } = loadMod(async (endpoint) => {
+    if (endpoint === 'engine-plugins-list') return { available: true, bundles: installed ? [bundleRow()] : [], plugins: [] }
+    if (endpoint === 'engine-settings-list') return { available: true, namespaces: [] }
+    if (endpoint === 'engine-plugins-remove') { installed = false; return { ok: true } }
+    if (endpoint === 'engine-plugins-install') { installed = true; return { ok: true } }
+    return {}
+  })
+  mod.engineCaches.plugins = null
+  mod.engineCaches.settings = null
+  const harness = createHarness(mod.PluginsSettingsPage)
+  const props = {
+    runtime: mod.createPluginRuntime({ slots: mod.createSlotRegistry() }),
+    readOnly: false,
+    detailComponents: {
+      ExtensionDetail: mod.ExtensionDetail,
+      ExtensionSettings: mod.ExtensionSettings,
+    },
+  }
+
+  harness.render(props)
+  await new Promise(resolve => setTimeout(resolve, 25))
+  let tree = harness.render(props)
+  const openDetailBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-plug-name-button')[0]
+  assert.ok(openDetailBtn, 'installed bundle button must be listed')
+  openDetailBtn.props.onClick()
+  tree = harness.render(props)
+  assert.ok(findAll(tree, n => n.type === 'button' && textOf(n) === 'Remove').length > 0, 'detail view must show Remove button')
+
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Remove')[0].props.onClick()
+  tree = harness.render(props)
+  const confirmBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Confirm remove')[0]
+  assert.ok(confirmBtn, 'Remove must arm Confirm remove')
+  confirmBtn.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  tree = harness.render(props)
+  assert.equal(installed, false)
+  assert.equal(findAll(tree, n => n.type === 'button' && textOf(n) === 'Remove').length, 0, 'returned to list view after removal')
+
+  // Re-install the same bundle in the same PluginsSettingsPage mount: must stay on list view, not snap back into detail.
+  const addBtn = findAll(tree, n => n.type === 'button' && textOf(n).includes('Add plugin'))[0]
+  assert.ok(addBtn, 'Add plugin button must be available')
+  addBtn.props.onClick()
+  tree = harness.render(props)
+  const specInput = findAll(tree, n => n.type === 'input')[0]
+  specInput.props.onChange({ target: { value: '@third/demo-bundle' } })
+  tree = harness.render(props)
+  const installForm = findAll(tree, n => n.type === 'form' && typeof n.props?.onSubmit === 'function')[0]
+  assert.ok(installForm, 'Install form must be available')
+  installForm.props.onSubmit({ preventDefault() {} })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  tree = harness.render(props)
+  assert.equal(installed, true)
+  assert.equal(findAll(tree, n => n.type === 'button' && textOf(n) === 'AI Review').length, 0, 're-installing removed bundle must not snap into ExtensionDetail')
+})

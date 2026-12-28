@@ -202,6 +202,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
       const res = await call('engine-plugins-remove', { name: bundle.name })
       if (mounted.current) {
         setArmedRemove('')
+        setBundleDetail(cur => (cur === bundle.name ? '' : cur))
         noteOutcome(res)
       }
       await load()

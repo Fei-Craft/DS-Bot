@@ -452,3 +452,20 @@ test('the live desktop channel saves and deletes a report durably and paired dev
   assert.deepEqual(deleted.value, { deleted: true })
   assert.deepEqual(JSON.parse(readFileSync(stateFile, 'utf8')).extensionReviews, [])
 })
+
+test('parseReport rejects duplicate JSON keys including Unicode-escaped aliases', async () => {
+  const f = fixture()
+  const { fingerprint } = await f.call('preview', bundle)
+  const findingsJson = JSON.stringify(verdict.findings)
+  for (const raw of [
+    `{"verdict":"review-before-use","verdict":"limited-observations","findings":${findingsJson}}`,
+    `{"verdict":"review-before-use","v\\u0065rdict":"limited-observations","findings":${findingsJson}}`,
+    `{"verdict":"review-before-use","findings":[{"dimension":"safety","dimension":"safety","level":"observed","evidence":["kind"],"advice":"verify-publisher"},${JSON.stringify(verdict.findings[1])},${JSON.stringify(verdict.findings[2])},${JSON.stringify(verdict.findings[3])}]}`,
+  ]) {
+    f.respond(async function* () {
+      yield { type: 'text-delta', index: 0, text: raw }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })
+    await assert.rejects(f.call('run', { ...bundle, fingerprint }), { code: 'bot/invalid-response' })
+  }
+})

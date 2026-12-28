@@ -3,6 +3,7 @@ import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { entryOf } from './connectors/catalog.js'
 import { analyzePackageSpecPin } from './plugins/catalog.js'
 import { REVIEW_TIMEOUT_MS, stripStandaloneFence } from './approval-review.js'
+import { validateStrictJsonObject } from './auto-review-json.js'
 import { splitRef } from './text.js'
 
 const HISTORY_PER_ITEM = 5
@@ -176,8 +177,7 @@ function mcpFacts(rt, id) {
 }
 
 function parseReport(output, facts) {
-  let value
-  try { value = JSON.parse(stripStandaloneFence(output)) } catch { throw invalidResponse() }
+  const value = validateStrictJsonObject(stripStandaloneFence(output))
   if (!record(value) || Object.keys(value).length !== 2 || !VERDICTS.has(value.verdict)
       || !Array.isArray(value.findings) || value.findings.length !== DIMENSIONS.length) throw invalidResponse()
   const refs = new Set(facts.map(({ id }) => id))

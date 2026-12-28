@@ -59,6 +59,21 @@ function tileStatus(app) {
   return app.about ? t(app.about) : null
 }
 
+function detailStatus(app) {
+  if (app.state === 'ready') return t('Connected')
+  if (app.state === 'connecting') return tileStatus(app) ?? t('Connecting…')
+  if (app.state === 'needs-sign-in') {
+    return app.auth?.allowlist && !app.auth.client?.id ? t('Remote MCP unavailable') : t('Sign in again')
+  }
+  if (app.state === 'needs-client') return t('This service needs an app client ID')
+  if (app.state === 'error') return hostText(app.error || 'Could not connect')
+  if (app.state === 'off') {
+    if (app.auth?.allowlist && !app.auth.client?.id) return t('Remote MCP unavailable')
+    return app.error ? hostText(app.error) : t('Not connected')
+  }
+  return t('Unavailable')
+}
+
 function AppTile({ app, connect, busy = false, onOpen, readOnly = false }) {
   const fresh = useJustConnected(app.state)
   const ready = app.state === 'ready'
@@ -309,7 +324,7 @@ export function ConnectorsPage({ roster, actions, start, route = null, routeStat
         initialTab: shown.state === 'ready' ? 'overview' : 'settings',
         overview: h('div', { className: 'bt-plg-detail-overview' },
           description,
-          h('span', { className: 'bt-plg-note' }, t(shown.state === 'ready' ? 'Connected' : shown.state === 'off' ? 'Not connected' : shown.state === 'connecting' ? 'Connecting…' : 'Unavailable'))),
+          h('span', { className: 'bt-plg-note' }, detailStatus(shown))),
         settings,
         review: shown.custom || shown.state !== 'off' ? { kind: 'mcp', id: shown.id } : null,
         readOnly,

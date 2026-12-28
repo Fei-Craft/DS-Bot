@@ -2676,3 +2676,35 @@ test('ExtensionReview shows stale-preview notice and collapses outdated payload 
   assert.equal(runAfter.props.disabled, true)
   harness.unmount()
 })
+
+test('ExtensionReview hides preview action in paired remote browsers', async () => {
+  const code = await loadBundle("export { ExtensionReview } from './src/client/extension-detail.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { ExtensionReview } = mod.exports
+
+  // Remote client (explicit remote=true or non-loopback window.location) must not render an active preview trigger.
+  const remoteTree = harness.render(harness.React.createElement(ExtensionReview, {
+    target: { kind: 'mcp', id: 'notion' }, readOnly: false, remote: true, request: async () => { throw new Error('must not run') },
+  }))
+  assert.match(textOf(remoteTree), /AI review is available only for installed extensions on this computer\./)
+  assert.equal(findAll(remoteTree, n => n.type === 'button' && textOf(n).includes('Preview data and history')).length, 0)
+  harness.unmount()
+
+  const prevWindow = globalThis.window
+  globalThis.window = { location: { protocol: 'https:', hostname: 'remote-host.example.com' } }
+  try {
+    const h2 = makeStatefulReact()
+    const inferredRemote = h2.render(h2.React.createElement(ExtensionReview, {
+      target: { kind: 'mcp', id: 'notion' }, readOnly: false, request: async () => { throw new Error('must not run') },
+    }))
+    assert.equal(findAll(inferredRemote, n => n.type === 'button' && textOf(n).includes('Preview data and history')).length, 0)
+    h2.unmount()
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+  }
+})

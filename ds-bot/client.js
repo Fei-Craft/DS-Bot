@@ -50899,6 +50899,67 @@ function installLastStyles(tag) {
   lastSheet = style;
   return style;
 }
+
+// src/client/managed-style.js
+var PLUGIN_ID2 = "ds-bot";
+var managedDocs = /* @__PURE__ */ new WeakMap();
+function ensureManagedStyle(text, tag, { afterLazy = false } = {}) {
+  if (typeof document === "undefined" || !document.head) return null;
+  let map = managedDocs.get(document);
+  if (!map) {
+    map = /* @__PURE__ */ new Map();
+    managedDocs.set(document, map);
+  }
+  let entry = map.get(tag);
+  if (entry && entry.raw === text && entry.afterLazy === afterLazy && entry.style.isConnected) {
+    return entry.style;
+  }
+  const scaled = entry && entry.raw === text ? entry.scaled : scaleCss(text);
+  const isNew = !entry;
+  const wasAfterLazy = Boolean(entry?.afterLazy);
+  if (!entry) {
+    let style = null;
+    for (const node of document.head.querySelectorAll(`style[data-plugin="${PLUGIN_ID2}"]`)) {
+      if (node.dataset?.dshBot === tag) {
+        style = node;
+        break;
+      }
+    }
+    if (!style) {
+      style = document.createElement("style");
+      style.dataset.dshBot = tag;
+      style.dataset.plugin = PLUGIN_ID2;
+    }
+    entry = { style, raw: text, scaled, afterLazy };
+    map.set(tag, entry);
+  } else {
+    entry.raw = text;
+    entry.scaled = scaled;
+    entry.afterLazy = afterLazy;
+  }
+  if (afterLazy) tailSheets.add(entry.style);
+  else tailSheets.delete(entry.style);
+  if (entry.style.textContent !== scaled) entry.style.textContent = scaled;
+  if (!entry.style.isConnected) {
+    document.head.appendChild(entry.style);
+    syncTailOrder();
+  } else if (afterLazy && (isNew || !wasAfterLazy)) {
+    syncTailOrder();
+  }
+  return entry.style;
+}
+function disposeManagedStyles(doc = typeof document !== "undefined" ? document : void 0) {
+  if (!doc) return;
+  const map = managedDocs.get(doc);
+  if (!map) return;
+  for (const entry of map.values()) {
+    tailSheets.delete(entry.style);
+    entry.style.remove();
+  }
+  map.clear();
+}
+
+// src/client/style-install-compiled.js
 var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
 var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
 function sheetClassNames(sheet) {
@@ -51023,65 +51084,6 @@ function installCompiledStyles(source, tag) {
     syncHeadWatchers();
     style.remove();
   };
-}
-
-// src/client/managed-style.js
-var PLUGIN_ID2 = "ds-bot";
-var managedDocs = /* @__PURE__ */ new WeakMap();
-function ensureManagedStyle(text, tag, { afterLazy = false } = {}) {
-  if (typeof document === "undefined" || !document.head) return null;
-  let map = managedDocs.get(document);
-  if (!map) {
-    map = /* @__PURE__ */ new Map();
-    managedDocs.set(document, map);
-  }
-  let entry = map.get(tag);
-  if (entry && entry.raw === text && entry.afterLazy === afterLazy && entry.style.isConnected) {
-    return entry.style;
-  }
-  const scaled = entry && entry.raw === text ? entry.scaled : scaleCss(text);
-  const isNew = !entry;
-  const wasAfterLazy = Boolean(entry?.afterLazy);
-  if (!entry) {
-    let style = null;
-    for (const node of document.head.querySelectorAll(`style[data-plugin="${PLUGIN_ID2}"]`)) {
-      if (node.dataset?.dshBot === tag) {
-        style = node;
-        break;
-      }
-    }
-    if (!style) {
-      style = document.createElement("style");
-      style.dataset.dshBot = tag;
-      style.dataset.plugin = PLUGIN_ID2;
-    }
-    entry = { style, raw: text, scaled, afterLazy };
-    map.set(tag, entry);
-  } else {
-    entry.raw = text;
-    entry.scaled = scaled;
-    entry.afterLazy = afterLazy;
-  }
-  if (afterLazy) tailSheets.add(entry.style);
-  else tailSheets.delete(entry.style);
-  if (entry.style.textContent !== scaled) entry.style.textContent = scaled;
-  if (!entry.style.isConnected) {
-    document.head.appendChild(entry.style);
-    syncTailOrder();
-  } else if (afterLazy && (isNew || !wasAfterLazy)) {
-    syncTailOrder();
-  }
-  return entry.style;
-}
-function disposeManagedStyles(doc = typeof document !== "undefined" ? document : void 0) {
-  if (!doc) return;
-  const map = managedDocs.get(doc);
-  if (!map) return;
-  for (const entry of map.values()) {
-    tailSheets.delete(entry.style);
-    entry.style.remove();
-  }
-  map.clear();
 }
 
 // src/client/styles.js
@@ -94641,13 +94643,20 @@ var import_react84 = require("react");
 init_i18n();
 init_controls();
 var TABS = [["overview", "Overview"], ["settings", "Settings"], ["review", "AI Review"]];
-function ExtensionDetail({ overview, settings, review, readOnly = false, initialTab = "overview" }) {
+function isRemoteBrowser() {
+  if (typeof window === "undefined" || !window.location) return false;
+  const { protocol, hostname } = window.location;
+  if (protocol !== "http:" && protocol !== "https:" || !hostname) return false;
+  const lower = hostname.toLowerCase();
+  return lower !== "127.0.0.1" && lower !== "localhost" && lower !== "[::1]" && lower !== "::1";
+}
+function ExtensionDetail({ overview, settings, review, readOnly = false, remote, initialTab = "overview" }) {
   const [tab, setTab] = (0, import_react84.useState)(initialTab);
   return (0, import_react84.createElement)(
     "div",
     { className: "bt-plg-detail-tabs" },
     (0, import_react84.createElement)(Choice, { label: t("Extension details"), value: tab, options: TABS, pick: setTab }),
-    tab === "overview" ? overview : tab === "settings" ? settings : (0, import_react84.createElement)(ExtensionReview, { target: review, readOnly })
+    tab === "overview" ? overview : tab === "settings" ? settings : (0, import_react84.createElement)(ExtensionReview, { target: review, readOnly, remote })
   );
 }
 function ExtensionSettings({ entries: entries3 = [], render, open, fallback = null }) {
@@ -94691,8 +94700,8 @@ function ReviewReport({ report, pending, onDelete }) {
     (0, import_react84.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: pending, onClick: () => onDelete(report.id) }, t("Delete report"))
   );
 }
-function ExtensionReview({ target, readOnly, request: request2 = call }) {
-  if (!target || readOnly) return (0, import_react84.createElement)("p", { className: "bt-plg-note" }, t("AI review is available only for installed extensions on this computer."));
+function ExtensionReview({ target, readOnly, request: request2 = call, remote = isRemoteBrowser() }) {
+  if (!target || readOnly || remote) return (0, import_react84.createElement)("p", { className: "bt-plg-note" }, t("AI review is available only for installed extensions on this computer."));
   return (0, import_react84.createElement)(ActiveExtensionReview, { key: JSON.stringify([target.kind, target.id]), target, request: request2 });
 }
 function ActiveExtensionReview({ target, request: request2 }) {
@@ -99123,7 +99132,7 @@ var FALLBACK_PROVIDERS = [
   { id: "github", label: "GitHub" },
   { id: "zhihu", label: "Zhihu" }
 ];
-function isRemoteBrowser() {
+function isRemoteBrowser2() {
   if (typeof window === "undefined" || !window.location) return false;
   const { protocol, hostname } = window.location;
   if (protocol !== "http:" && protocol !== "https:" || !hostname) return false;
@@ -99233,7 +99242,7 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
     setBusy(true);
     setError("");
     try {
-      const remote = isRemoteBrowser();
+      const remote = isRemoteBrowser2();
       const next = remote ? await actions.cloudAuthStart(providerId, { remote: true }) : await actions.cloudAuthStart(providerId);
       if (live2.current && next) setStatus(next);
       if (typeof next?.authorizeUrl === "string" && next.authorizeUrl !== "") {
@@ -99502,6 +99511,20 @@ function tileStatus(app) {
   if (app.state === "error" || app.state === "off" && app.error) return hostText(app.error || "Could not connect");
   if (app.state === "ready" && app.account) return app.account;
   return app.about ? t(app.about) : null;
+}
+function detailStatus(app) {
+  if (app.state === "ready") return t("Connected");
+  if (app.state === "connecting") return tileStatus(app) ?? t("Connecting…");
+  if (app.state === "needs-sign-in") {
+    return app.auth?.allowlist && !app.auth.client?.id ? t("Remote MCP unavailable") : t("Sign in again");
+  }
+  if (app.state === "needs-client") return t("This service needs an app client ID");
+  if (app.state === "error") return hostText(app.error || "Could not connect");
+  if (app.state === "off") {
+    if (app.auth?.allowlist && !app.auth.client?.id) return t("Remote MCP unavailable");
+    return app.error ? hostText(app.error) : t("Not connected");
+  }
+  return t("Unavailable");
 }
 function AppTile({ app, connect, busy = false, onOpen, readOnly = false }) {
   const fresh = useJustConnected(app.state);
@@ -99802,7 +99825,7 @@ function ConnectorsPage({ roster, actions, start, route = null, routeStateRef = 
           "div",
           { className: "bt-plg-detail-overview" },
           description,
-          (0, import_react94.createElement)("span", { className: "bt-plg-note" }, t(shown.state === "ready" ? "Connected" : shown.state === "off" ? "Not connected" : shown.state === "connecting" ? "Connecting…" : "Unavailable"))
+          (0, import_react94.createElement)("span", { className: "bt-plg-note" }, detailStatus(shown))
         ),
         settings,
         review: shown.custom || shown.state !== "off" ? { kind: "mcp", id: shown.id } : null,

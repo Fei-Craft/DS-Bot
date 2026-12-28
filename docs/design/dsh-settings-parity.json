@@ -272,20 +272,6 @@
       "status": "excluded",
       "reason": "DSH Web model-onboarding notice banner; replaced by DS Bot's Settings Overview checklist and interactive walkthrough tour."
     },
-    "settings.plugins.tab::all::dsh-client-ui-settings-plugin-inventory": {
-      "status": "implemented",
-      "location": "Settings -> Extensions -> Plugins -> Advanced -> Engine diagnostics",
-      "anchors": [
-        {
-          "file": "app/ui/src/engine-settings/inventory.js",
-          "pattern": "function PluginInventorySection"
-        },
-        {
-          "file": "app/ui/src/engine-settings/diagnostics.js",
-          "pattern": "export function EngineDiagnosticsSection"
-        }
-      ]
-    },
     "settings.remoteConnection.content::(no-id)::dsh-client-remote-connection": {
       "status": "excluded",
       "reason": "Desktop uses its Phone page and pairing flow instead of the DSH remote connection panel."
