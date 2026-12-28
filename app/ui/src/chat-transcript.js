@@ -645,8 +645,9 @@ function reduceLatestRoomView(current, { pageSessionId, pagePartSessionId, pageI
     return { ...current, partSessionId: pagePartSessionId, items: merged.items, pendingInbox: nextPendingInbox, cursor: mergedCursor, emptyTailKey: nextEmptyTailKey, windowEpoch: nextEpoch, loading: false, failed: false, refreshFailed: false }
   }
   const baseEpoch = current.sessionId === pageSessionId ? curEpoch : 0
+  const baseEarlierEpoch = current.sessionId === pageSessionId ? (current.earlierEpoch ?? 0) : 0
   const resetOnEmptyRefresh = refresh && current.sessionId === pageSessionId && nextEmptyTailKey !== null && nextEmptyTailKey !== prevEmptyTailKey
-  return { sessionId: pageSessionId, partSessionId: pagePartSessionId, items: pageItems, pendingInbox: nextPendingInbox, cursor: nextCursor, emptyTailKey: nextEmptyTailKey, windowEpoch: resetOnEmptyRefresh ? baseEpoch + 1 : baseEpoch, loading: false, failed: false, refreshFailed: false }
+  return { sessionId: pageSessionId, partSessionId: pagePartSessionId, items: pageItems, pendingInbox: nextPendingInbox, cursor: nextCursor, emptyTailKey: nextEmptyTailKey, windowEpoch: resetOnEmptyRefresh ? baseEpoch + 1 : baseEpoch, earlierEpoch: baseEarlierEpoch, loading: false, failed: false, refreshFailed: false }
 }
 
 function reduceEarlierRoomView(current, { pageSessionId, requestKey, pageItems, pageCursor }) {
@@ -658,6 +659,7 @@ function reduceEarlierRoomView(current, { pageSessionId, requestKey, pageItems, 
     ...current,
     items: prependRoomItems(current.items, pageItems),
     cursor: pageCursor ?? null,
+    earlierEpoch: (current.earlierEpoch ?? 0) + 1,
     loading: false,
     failed: false,
     refreshFailed: false,
@@ -2005,8 +2007,8 @@ export const Transcript = memo(function Transcript({
         const matchesPendingStep = (ev) => {
           if (ev?.type !== 'assistant/message') return false
           if (pending.turn !== null && pending.step !== null) {
-            return ev.data?.turn === pending.turn
-              && (typeof ev.data?.step !== 'number' || ev.data.step >= pending.step)
+            if (ev.data?.turn !== pending.turn) return false
+            if (typeof ev.data?.step === 'number') return ev.data.step >= pending.step
           }
           if (typeof pending.startedAfterSeq === 'number' && typeof ev.seq === 'number') {
             return ev.seq > pending.startedAfterSeq
@@ -2054,17 +2056,17 @@ export const Transcript = memo(function Transcript({
     }
   }, [isRoom, viewedSessionId, dmMatches, dmDisplaySessionId, dmWriting, dmWritingTurn, dmWritingStep, dmWritingStartedAfterSeq, dmAssistantMeta, dmChat.loading, dmChat.paging, dmChat.terminalError, dmChat.log?.events, dmRosterScope, isClassic, bot?.name, name])
 
-  const roomReplyRef = useRef({ roomId: null, seeded: false, seen: new Set(), maxTime: -Infinity, maxSeqBySession: new Map() })
+  const roomReplyRef = useRef({ roomId: null, seeded: false, seen: new Set(), maxTime: -Infinity, maxSeqBySession: new Map(), earlierEpoch: 0 })
   useEffect(() => {
-    if (!isRoom) { roomReplyRef.current = { roomId: null, seeded: false, seen: new Set(), maxTime: -Infinity, maxSeqBySession: new Map() }; return }
+    if (!isRoom) { roomReplyRef.current = { roomId: null, seeded: false, seen: new Set(), maxTime: -Infinity, maxSeqBySession: new Map(), earlierEpoch: 0 }; return }
     const roomKey = room?.id ?? sessionId ?? null
     if (roomReplyRef.current.roomId !== roomKey) {
-      roomReplyRef.current = { roomId: roomKey, seeded: false, seen: new Set(), maxTime: -Infinity, maxSeqBySession: new Map() }
+      roomReplyRef.current = { roomId: roomKey, seeded: false, seen: new Set(), maxTime: -Infinity, maxSeqBySession: new Map(), earlierEpoch: 0 }
       setReplyAnnouncement('')
     }
     if (!roomMatches || roomChat.view.loading) return
-    const posts = Array.isArray(roomChat.view.items) ? roomChat.view.items.filter(item => item?.kind === 'post') : []
-    const keyOf = item => `${item.sessionId ?? ''}:${item.id ?? item.seq ?? ''}:${item.time ?? ''}`
+    const items = Array.isArray(roomChat.view.items) ? roomChat.view.items : []
+    const keyOf = item => `${item.kind ?? ''}:${item.sessionId ?? ''}:${item.id ?? item.seq ?? ''}:${item.time ?? ''}`
     const timeOf = (item) => {
       if (typeof item?.time === 'number' && Number.isFinite(item.time)) return item.time
       if (typeof item?.time === 'string' && item.time) {
@@ -2081,41 +2083,47 @@ export const Transcript = memo(function Transcript({
       }
       return null
     }
-    const recordSeen = (state, post) => {
-      state.seen.add(keyOf(post))
-      const ts = timeOf(post)
+    const recordSeen = (state, item) => {
+      if (!item) return
+      state.seen.add(keyOf(item))
+      const ts = timeOf(item)
       if (ts !== null && ts > state.maxTime) state.maxTime = ts
-      const seq = seqOf(post)
+      const seq = seqOf(item)
       if (seq !== null) {
-        const sid = post.sessionId ?? ''
+        const sid = item.sessionId ?? ''
         const prevSeq = state.maxSeqBySession.get(sid) ?? -Infinity
         if (seq > prevSeq) state.maxSeqBySession.set(sid, seq)
       }
     }
-    const isStrictlyNewer = (state, post) => {
-      const sid = post.sessionId ?? ''
-      const seq = seqOf(post)
+    const isStrictlyNewer = (state, item) => {
+      const sid = item.sessionId ?? ''
+      const seq = seqOf(item)
       const prevSeq = state.maxSeqBySession.get(sid)
       if (seq !== null && prevSeq !== undefined) return seq > prevSeq
-      const ts = timeOf(post)
+      const ts = timeOf(item)
       if (ts !== null && state.maxTime > -Infinity) return ts > state.maxTime
       return false
     }
     const state = roomReplyRef.current
+    const currentEarlierEpoch = roomChat.view.earlierEpoch ?? 0
     if (!state.seeded) {
-      for (const post of posts) recordSeen(state, post)
+      for (const item of items) recordSeen(state, item)
+      state.earlierEpoch = currentEarlierEpoch
       state.seeded = true
       return
     }
+    const hadEarlierLoad = currentEarlierEpoch > state.earlierEpoch
+    state.earlierEpoch = currentEarlierEpoch
     let lastSeenIdx = -1
-    for (let i = posts.length - 1; i >= 0; i -= 1) {
-      if (state.seen.has(keyOf(posts[i]))) { lastSeenIdx = i; break }
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (items[i] && state.seen.has(keyOf(items[i]))) { lastSeenIdx = i; break }
     }
-    const appended = lastSeenIdx >= 0
-      ? posts.slice(lastSeenIdx + 1)
+    const candidateItems = lastSeenIdx >= 0
+      ? items.slice(lastSeenIdx + 1)
       : state.seen.size === 0
-        ? posts
-        : posts.filter(post => isStrictlyNewer(state, post))
+        ? (hadEarlierLoad ? [] : items)
+        : items.filter(item => item && isStrictlyNewer(state, item))
+    const appended = candidateItems.filter(item => item?.kind === 'post')
     if (appended.length > 0) {
       const senders = []
       const seenSenders = new Set()
@@ -2128,8 +2136,8 @@ export const Transcript = memo(function Transcript({
       }
       announceReply(senders.join(', '))
     }
-    for (const post of posts) recordSeen(state, post)
-  }, [isRoom, room?.id, sessionId, roomMatches, roomChat.view.loading, roomChat.view.items, roster, name])
+    for (const item of items) recordSeen(state, item)
+  }, [isRoom, room?.id, sessionId, roomMatches, roomChat.view.loading, roomChat.view.items, roomChat.view.earlierEpoch, roster, name])
   const busy = isRoom ? roomChat.view.loading : (dmChat.loading || dmChat.paging)
   const canAutoLoadEarlier = isRoom
     ? Boolean(roomMatches && roomChat.view.cursor && !roomChat.view.loading && !roomChat.refreshing && !roomChat.view.failed)

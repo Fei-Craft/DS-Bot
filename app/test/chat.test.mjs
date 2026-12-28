@@ -3240,3 +3240,96 @@ test('ChatTranscript does not carry stale dmWriting across viewedSessionId switc
     inst.unmount()
   }
 })
+
+test('ChatTranscript does not announce historical room posts loaded earlier when initial page has no bot posts', async () => {
+  let pageItems = [
+    { id: '10', sessionId: 'r1', kind: 'user', text: 'Only user message on first page', time: 2000 },
+    { id: '11', sessionId: 'r1', kind: 'event', event: 'notice', botId: 'b1', name: 'Alpha', text: 'System notice', time: 2010 },
+  ]
+  const olderItems = [
+    { id: '5', sessionId: 'r1', kind: 'bot', botId: 'b1', name: 'Alpha', text: 'Older bot history', time: 1000 },
+  ]
+  const room = mountRoom(async (endpoint, body) => {
+    if (endpoint === 'room-chat') {
+      if (body?.cursor) return { roomId: 'r1', items: olderItems, cursor: null }
+      return { roomId: 'r1', items: pageItems, cursor: { part: 0, beforeSeq: 10 } }
+    }
+    return {}
+  })
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), '', 'initial page without bot posts must not announce')
+
+    const loadEarlierBtn = all(room.rowsOf().tree, n => n.type === 'button' && n.props?.children?.[0] === 'Load earlier')[0]
+    assert.ok(loadEarlierBtn, 'Load earlier button renders')
+    loadEarlierBtn.props.onClick()
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), '', 'loading earlier bot posts when initial page had no posts must not announce')
+
+    // Subsequent new bot reply at the tail still announces normally.
+    pageItems = [
+      ...pageItems,
+      { id: '12', sessionId: 'r1', kind: 'bot', botId: 'b2', name: 'Beta', text: 'Fresh reply', time: 3000 },
+    ]
+    room.emit('room', { roomId: 'r1' })
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), 'New reply from Beta', 'new tail reply still announces after earlier load')
+  } finally {
+    room.unmount()
+  }
+})
+
+test('ChatTranscript matchesPendingStep falls back to seq when earlier same-turn assistant/message lacks numeric step', async () => {
+  const { pushFrame, tree, unmount } = view({})
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    pushFrame({ type: 'snapshot', header: { id: 'b1', cwd: '/tmp' }, cursor: 0, records: [], hasMore: false })
+    await tick()
+    tree()
+
+    // Turn 1, step 1: tool-call assistant/message without numeric ev.data.step.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 's1', revision: 1, turn: 1, step: 1, startedAfterSeq: 1 } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 2, time: 110, data: { turn: 1, message: { content: [{ type: 'tool-call', id: 'tc1', name: 'bash', args: {} }] } } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 's1', revision: 2, index: 0 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'tool-call step 1 without numeric step must not announce')
+
+    // Turn 1, step 2: writing=false arrives before step 2 assistant/message commits.
+    // Historical step 1 (seq 2, missing data.step) must NOT prematurely settle pending step 2.
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 's2', revision: 3, turn: 1, step: 2, startedAfterSeq: 2 } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 's2', revision: 4, index: 0 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'step 2 pending must wait for step 2 commit rather than matching step 1')
+
+    // Step 2 assistant/message finally commits -> must announce once (not missed!).
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 3, time: 130, data: { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'Final answer' }] } } } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), 'New reply from Bot', 'step 2 announces once when its assistant/message commits')
+  } finally {
+    unmount()
+  }
+})
+
