@@ -176,6 +176,26 @@ const DivinationMark = () => svg(
   h('path', { d: 'M5.5 7h13M5.5 12h4.8M13.7 12h4.8M5.5 17h13', stroke: '#D97706', strokeWidth: 2, strokeLinecap: 'round' }),
 )
 
+const MnemonMark = () => svg(
+  h('path', { d: 'M12 3.8 18.8 7.7v8.6L12 20.2l-6.8-3.9V7.7L12 3.8Z', stroke: '#7C3AED', strokeWidth: 1.55, strokeLinejoin: 'round' }),
+  h('path', { d: 'M12 8.2v3.8l3.2 1.9M12 12l-3.2 1.9', stroke: '#0EA5E9', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+  h('circle', { cx: 12, cy: 12, r: 2, fill: '#10B981' }),
+)
+
+const EverOsMark = () => svg(
+  h('circle', { cx: 9.2, cy: 12, r: 5.2, stroke: '#0D9488', strokeWidth: 1.65 }),
+  h('circle', { cx: 14.8, cy: 12, r: 5.2, stroke: '#2563EB', strokeWidth: 1.65 }),
+  h('circle', { cx: 12, cy: 12, r: 1.6, fill: '#10B981' }),
+)
+
+const NowledgeMemMark = () => svg(
+  h('path', { d: 'M6.8 15.8 11.4 7.6l5.8 4.4-4.2 5.4-6.2-1.6Z', stroke: '#4F46E5', strokeWidth: 1.5, strokeLinejoin: 'round' }),
+  h('circle', { cx: 11.4, cy: 7.4, r: 2.1, fill: '#F59E0B' }),
+  h('circle', { cx: 6.8, cy: 15.8, r: 2, fill: '#0EA5E9' }),
+  h('circle', { cx: 17.2, cy: 12, r: 2, fill: '#6366F1' }),
+  h('circle', { cx: 13, cy: 17.4, r: 1.7, fill: '#10B981' }),
+)
+
 const PLUGIN_MARKS = {
   'builtin:bot-browser': BotBrowserMark,
   'builtin:readonly': ReadonlyBrowserMark,
@@ -185,6 +205,9 @@ const PLUGIN_MARKS = {
   'dsh:dsh-enhance': EnhanceMark,
   'dsh:dsh-reflex': ReflexMark,
   'dsh:dsbot-channel': ChannelMark,
+  'dsh:dsh-mnemon': MnemonMark,
+  'dsh:everos-dsh-plugin': EverOsMark,
+  'dsh:nowledge-mem-deepseek-harness': NowledgeMemMark,
   'dsh:ds-bot-plugin-model-panel': ModelPanelMark,
   'dsh:ds-bot-plugin-rhp-charts': ChartsMark,
   'dsh:ds-bot-plugin-pomodoro-timer': PomodoroMark,
@@ -200,6 +223,7 @@ const PLUGIN_MARKS = {
 }
 
 const DOMAIN_HINT_RULES = [
+  [/(?:^|[-_:/\s])(memory|mnemon|everos|nowledge|nmem|knowledge)(?:$|[-_:/\s])/i, MnemonMark],
   [/(?:^|[-_:/\s])(git|commit|branch|diff)(?:$|[-_:/\s])/i, GitTreeMark],
   [/(?:^|[-_:/\s])(chart|charts|graph|plot|metrics|usage)(?:$|[-_:/\s])/i, ChartsMark],
   [/(?:^|[-_:/\s])(timer|pomodoro|focus|clock)(?:$|[-_:/\s])/i, PomodoroMark],
