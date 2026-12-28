@@ -4601,96 +4601,196 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     parts.push(cur.trim())
     return parts.length >= 2 ? parts : null
   }
-  const isWrappedPsParens = (s) => {
-    if (s.length < 2 || s[0] !== '(' || s[s.length - 1] !== ')') return false
-    let depth = 0
+  // Known environment variables come ONLY from the modeled lookupShellVar path map (never from
+  // localVars, which stores both `$env:X` assignments and plain `$X` under the same stripped key).
+  // Unset / unmodeled `$env:NAME` is therefore never mistaken for a known string value.
+  const lookupPsEnvStrings = (envName) => {
+    const out = []
+    for (const b of bases) {
+      const v = lookupShellVar(envName, vars, b)
+      if (typeof v === 'string' && v.length > 0) out.push(v)
+    }
+    return [...new Set(out)]
+  }
+  const lookupPsScalarStrings = (name) => {
+    const lower = name.toLowerCase()
+    if (PS_NON_SCALAR_AUTOMATIC_VARS.has(lower)) return []
+    const vals = getLocalVarEntryCI(localVars, lower) ?? getLocalVarEntry(localVars, name)
+    if (vals !== undefined) {
+      if (!Array.isArray(vals) || vals.length === 0 || vals.some(v => typeof v !== 'string')) return []
+      return [...new Set(vals)]
+    }
+    const out = []
+    for (const b of bases) {
+      const v = lookupShellVar(name, vars, b)
+      if (typeof v === 'string') out.push(v)
+    }
+    return [...new Set(out)]
+  }
+  // True when expression text has an assignment `=` outside quotes at top paren depth (e.g. `$b=1`).
+  const hasTopLevelPsAssign = (s) => {
     let quote = null
+    let parenDepth = 0
     for (let i = 0; i < s.length; i += 1) {
       const ch = s[i]
       if (quote === "'") {
         if (ch === "'") {
-          if (s[i + 1] === "'") i += 1
-          else quote = null
+          if (s[i + 1] === "'") { i += 1; continue }
+          quote = null
         }
         continue
       }
       if (quote === '"') {
-        if (ch === '`') i += 1
-        else if (ch === '"') quote = null
+        if (ch === '`') { i += 1; continue }
+        if (ch === '"') quote = null
         continue
       }
       if (ch === '`') { i += 1; continue }
       if (ch === "'" || ch === '"') { quote = ch; continue }
-      if (ch === '(') depth += 1
-      else if (ch === ')') {
-        depth -= 1
-        if (depth === 0) return i === s.length - 1
-      }
+      if (ch === '(') { parenDepth += 1; continue }
+      if (ch === ')') { parenDepth = Math.max(0, parenDepth - 1); continue }
+      if (ch === '=' && parenDepth === 0) return true
     }
     return false
   }
-  // True when raw contains a PowerShell variable reference whose value/type is NOT fully modeled
-  // as scalar strings: automatic/non-scalar vars ($args, $input, $_, $Matches, $null, ...), or
-  // variables neither bound in localVars (to string values without INDET) nor bound scalar builtins.
-  // Never let expandRhs's literal text fallback turn `$args` into a fake exact string '$args'.
-  const hasUnmodeledPsVar = (raw) => {
-    const scan = String(raw ?? '').replace(/`[\s\S]/g, '')
-    const varRe = /\$\{?(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}?/gi
-    for (const m of scan.matchAll(varRe)) {
-      if (/^\$(?:\{)?env:/i.test(m[0])) continue
-      const name = m[1]
-      const lower = name.toLowerCase()
-      if (PS_NON_SCALAR_AUTOMATIC_VARS.has(lower)) return true
-      const vals = getLocalVarEntryCI(localVars, lower) ?? getLocalVarEntry(localVars, name)
-      if (vals !== undefined) {
-        if (vals.length === 0 || vals.some(v => typeof v !== 'string')) return true
+  // Strict accept-list PowerShell operand evaluator (R7): ONLY (a) complete single-quoted strings,
+  // (b) complete double-quoted strings with simple scalar var interpolation (no `$()` subexpressions),
+  // (c) complete wrapping `( ... )` concat expressions without assignment, (d) full-match simple
+  // scalar `$name`/`${name}` or modeled `$env:NAME` references, and (e) integer literals are `ok:true`.
+  // Everything else (member access `.ToString()`, `::` static calls, `[...]` indexing, commas/arrays,
+  // unmodeled env vars, unclosed/trailed quotes, bare text with `/` `\` `.` etc.) is `ok:false`.
+  const evalPsDoubleQuoted = (inner, depth) => {
+    let combos = ['']
+    const appendVals = (vals) => {
+      const next = []
+      for (const left of combos) {
+        for (const right of vals) {
+          const joined = left + right
+          if (joined.length > 4096) return false
+          next.push(joined)
+          if (next.length > 32) return false
+        }
+      }
+      combos = [...new Set(next)]
+      return true
+    }
+    let i = 0
+    while (i < inner.length) {
+      const ch = inner[i]
+      if (ch === '`') {
+        if (i + 1 >= inner.length) return { values: [], ok: false }
+        if (!appendVals([inner[i + 1]])) return { values: [], ok: false }
+        i += 2
         continue
       }
-      const hasBuiltinScalar = bases.some(b => typeof lookupShellVar(name, vars, b) === 'string')
-      if (!hasBuiltinScalar) return true
+      if (ch === '$') {
+        if (inner[i + 1] === '(') return { values: [], ok: false }
+        if (inner[i + 1] === '{') {
+          const close = inner.indexOf('}', i + 2)
+          if (close === -1) return { values: [], ok: false }
+          const ref = inner.slice(i, close + 1)
+          const mEnv = /^\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/i.exec(ref)
+          const mVar = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(ref)
+          if (!mEnv && !mVar) return { values: [], ok: false }
+          const vals = mEnv ? lookupPsEnvStrings(mEnv[1]) : lookupPsScalarStrings(mVar[1])
+          if (vals.length === 0 || !appendVals(vals)) return { values: [], ok: false }
+          i = close + 1
+          continue
+        }
+        const rest = inner.slice(i)
+        const mEnv = /^\$env:([A-Za-z_][A-Za-z0-9_]*)/i.exec(rest)
+        const mVar = /^\$([A-Za-z_][A-Za-z0-9_]*)/.exec(rest)
+        if (mEnv) {
+          const vals = lookupPsEnvStrings(mEnv[1])
+          if (vals.length === 0 || !appendVals(vals)) return { values: [], ok: false }
+          i += mEnv[0].length
+          continue
+        }
+        if (mVar) {
+          const vals = lookupPsScalarStrings(mVar[1])
+          if (vals.length === 0 || !appendVals(vals)) return { values: [], ok: false }
+          i += mVar[0].length
+          continue
+        }
+        if (!appendVals(['$'])) return { values: [], ok: false }
+        i += 1
+        continue
+      }
+      let end = i + 1
+      while (end < inner.length && inner[end] !== '$' && inner[end] !== '`') end += 1
+      if (!appendVals([inner.slice(i, end)])) return { values: [], ok: false }
+      i = end
     }
-    return false
+    return { values: combos, ok: true }
   }
-  const evalPsOperand = (rawOp) => {
-    const op = rawOp.trim()
+  const evalPsOperand = (rawOp, depth = 0) => {
+    if (depth > 32) return { values: [], ok: false }
+    const op = String(rawOp ?? '').trim()
     if (!op) return { values: [], ok: false }
-    if (op.length >= 2 && op.startsWith("'") && op.endsWith("'")) {
+    if (op[0] === "'") {
+      let close = -1
+      for (let i = 1; i < op.length; i += 1) {
+        if (op[i] === "'") {
+          if (op[i + 1] === "'") { i += 1; continue }
+          close = i
+          break
+        }
+      }
+      if (close !== op.length - 1) return { values: [], ok: false }
       return { values: [op.slice(1, -1).replace(/''/g, "'")], ok: true }
     }
-    if (op.length >= 2 && op.startsWith('"') && op.endsWith('"')) {
-      if (hasUnmodeledPsVar(op.slice(1, -1))) return { values: [], ok: false }
-      const inner = op.slice(1, -1).replace(/`(.)/gs, '$1')
-      const vals = expandRhs(inner)
-      const strs = vals.filter(v => v !== SHELL_VAR_INDETERMINATE && v !== SHELL_VAR_UNSET && typeof v === 'string')
-      return { values: strs, ok: strs.length === vals.length && strs.length > 0 }
+    if (op[0] === '"') {
+      let close = -1
+      for (let i = 1; i < op.length; i += 1) {
+        if (op[i] === '`') { i += 1; continue }
+        if (op[i] === '"') { close = i; break }
+      }
+      if (close !== op.length - 1) return { values: [], ok: false }
+      return evalPsDoubleQuoted(op.slice(1, -1), depth + 1)
     }
-    if (isWrappedPsParens(op)) return evalPsConcatExpr(op.slice(1, -1))
-    if (/\s/.test(op) || op.includes("'") || op.includes('"')) return { values: [], ok: false }
-    if (hasUnmodeledPsVar(op)) return { values: [], ok: false }
-    const vals = expandRhs(op)
-    const strs = vals.filter(v => v !== SHELL_VAR_INDETERMINATE && v !== SHELL_VAR_UNSET && typeof v === 'string')
-    return { values: strs, ok: strs.length === vals.length && strs.length > 0 }
+    if (op[0] === '(') {
+      const close = scanPsParenClose(op, 0)
+      if (close !== op.length - 1) return { values: [], ok: false }
+      const inner = op.slice(1, -1)
+      if (hasTopLevelPsAssign(inner)) return { values: [], ok: false }
+      return evalPsConcatExpr(inner, depth + 1)
+    }
+    const mEnv = /^\$env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(op) || /^\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/i.exec(op)
+    if (mEnv !== null) {
+      const vals = lookupPsEnvStrings(mEnv[1])
+      return vals.length > 0 ? { values: vals, ok: true } : { values: [], ok: false }
+    }
+    const mVar = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(op) || /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(op)
+    if (mVar !== null) {
+      const vals = lookupPsScalarStrings(mVar[1])
+      return vals.length > 0 ? { values: vals, ok: true } : { values: [], ok: false }
+    }
+    if (/^-?\d+$/.test(op)) return { values: [op], ok: true }
+    return { values: [], ok: false }
   }
-  const evalPsConcatExpr = (raw) => {
-    const parts = splitPsConcatOperands(raw)
-    const operands = parts === null ? [raw.trim()] : parts
+  const evalPsConcatExpr = (raw, depth = 0) => {
+    if (depth > 32) return { values: [], ok: false }
+    const parts = splitPsConcatOperands(String(raw ?? ''))
+    const operands = parts === null ? [String(raw ?? '').trim()] : parts
     if (operands.length > 16 || operands.some(op => op === '')) return { values: [], ok: false }
     let combos = ['']
-    let allOk = true
     for (const operand of operands) {
-      const r = evalPsOperand(operand)
-      if (!r.ok || r.values.length === 0) allOk = false
+      const r = evalPsOperand(operand, depth + 1)
+      if (!r.ok || r.values.length === 0) return { values: [], ok: false }
       const next = []
       for (const left of combos) {
         for (const right of r.values) {
+          if (typeof right !== 'string') return { values: [], ok: false }
           const joined = left + right
-          if (joined.length <= 4096 && next.length < 32) next.push(joined)
+          if (joined.length > 4096) return { values: [], ok: false }
+          next.push(joined)
+          if (next.length > 32) return { values: [], ok: false }
         }
       }
-      if (next.length === 0) { allOk = false; break }
-      combos = next
+      combos = [...new Set(next)]
+      if (combos.length === 0) return { values: [], ok: false }
     }
-    return { values: combos, ok: allOk && combos.length > 0 }
+    return { values: combos, ok: true }
   }
   if (psEvalOut !== null) {
     psEvalOut.evalPsOperand = evalPsOperand
@@ -4701,21 +4801,15 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
   // gathered across grouping/subexpression boundaries so `$a + ($b)` and `($a)+$b` stay whole).
   if (psRawName !== undefined) {
     const res = evalPsConcatExpr(String(psRawRhs ?? ''))
-    if (res.values.length > 0) {
-      const vals = packShellVarValues(res.values, !res.ok)
-      recordLocalVar(localVars, psRawName, vals, {
-        append: psRawAppend,
-        conditional: conditional || !res.ok,
-        defaultValues: (conditional || psRawAppend || !res.ok) ? defaultsFor(psRawName) : undefined,
-      })
-    } else if (!String(psRawRhs ?? '').includes('+')) {
-      recordLocalVar(localVars, psRawName, expandRhs(String(psRawRhs ?? '')), {
+    if (res.ok && res.values.length > 0) {
+      recordLocalVar(localVars, psRawName, packShellVarValues(res.values, false), {
         append: psRawAppend,
         conditional,
         defaultValues: (conditional || psRawAppend) ? defaultsFor(psRawName) : undefined,
       })
     } else {
-      // Never fall back to treating broken `+` expressions as literal paths.
+      // Unmodeled / partially supported RHS: outer LHS is indeterminate, never a fake literal string
+      // (inner cmd events still run in the main loop and persist their real scalar bindings).
       recordLocalVar(localVars, psRawName, [SHELL_VAR_INDETERMINATE], {
         conditional: true,
         defaultValues: defaultsFor(psRawName),

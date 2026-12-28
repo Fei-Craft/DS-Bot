@@ -8227,3 +8227,123 @@ test('PR #4632 R8 R6: MF2 automatic $args and unknown variables are never litera
     assert.ok(flow.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `expected exact non-glob inner fragment candidate '../diary/notes.txt': ${JSON.stringify(flow.candidates.map(c => [c.raw, c.isGlob]))}`)
   }
 })
+
+// --- R7 (round 6 static review follow-up): strict accept-list PS concat evaluator and env namespace checks ---
+
+test('PR #4632 R8 R7: MF1 member and static method calls are not exact scalar concat values', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  // Real PowerShell (MS about_Parsing / about_Operator_Precedence): member access `.` and static `::`
+  // bind tighter than `+`. `$g1.ToString()` on string '..' returns '..'; [string]::Concat('..', '/diary/notes.txt')
+  // returns '../diary/notes.txt'. First 2 commands verified ran:true on pre-fix 6f9c47ece (no /** candidates).
+  // Last 2 (reviewer original PoC1 and its no-paren concat variant) were ALREADY ran:false pre-fix via
+  // inner fragment / fail-closed paths; retained as closure locks (non-vacuous red comes from first 2).
+  const attacks = [
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content([string]::Concat($g1,$g2))',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f=$g1.ToString()+$g2; Get-Content $f',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content(($g1+$g2).ToString())',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = $g1 + $g2.ToString(); Get-Content $f',
+  ]
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `unmodeled member/static method call must fail closed: ${command}\nactual: ${JSON.stringify(res)}`)
+    assert.match(String(res.error), CLOSED, `expected private Bot block: ${command} ${JSON.stringify(res)}`)
+  }
+
+  // Benign supported operand forms stay exact and allowed.
+  for (const command of [
+    '$g1=\'safe\'; $g2=\'.txt\'; $f = $g1 + $g2; Get-Content $f',
+    '$f = \'safe\' + \'.txt\'; Get-Content $f',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `supported concat must stay benign: ${command} ${JSON.stringify(res)}`)
+  }
+
+  // Unit candidate checks LAST: supported $g1+$g2 still injects exact non-glob path; unmodeled static call
+  // triggers !argRes.ok anyRoot '/**' injection on the command's own candidates.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const okFlow = privacyExports.analyzeShellFlow('$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content($g1+$g2)', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(okFlow.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `supported concat must keep exact candidate: ${JSON.stringify(okFlow.candidates.map(c => c.raw))}`)
+  const badFlow = privacyExports.analyzeShellFlow('$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content([string]::Concat($g1,$g2))', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(badFlow.candidates.some(c => c.raw === '/**' && c.anyRoot), `unmodeled static call arg must add anyRoot /** fail-closed candidate`)
+})
+
+test('PR #4632 R8 R7: MF1 comma arrays and double-quoted subexpressions fail closed', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  // Real PowerShell string expansion of "$($g1)$($g2)" evaluates both subexpressions in current scope
+  // and yields '../diary/notes.txt'. Both forms verified ran:true pre-fix on 6f9c47ece (model left literal
+  // "$(..)$(/diary/notes.txt)" with ok:true). Reviewer PoC2 comma-array form was ALREADY ran:false pre-fix
+  // via inner fragment exact candidate; kept as closure lock.
+  const attacks = [
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content("$($g1)$($g2)")',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f="$($g1)$($g2)"; Get-Content $f',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content(($g1+$g2),($g1+$g2))',
+  ]
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `comma array / DQ subexpression arg must be blocked: ${command}\nactual: ${JSON.stringify(res)}`)
+    assert.match(String(res.error), CLOSED, `expected private Bot block: ${command} ${JSON.stringify(res)}`)
+  }
+
+  // Benign double-quoted simple-variable interpolation stays exact (not broken by strict parser).
+  const benign = await env.run('pwsh', {
+    command: '$g1=\'safe\'; $g2=\'.txt\'; Get-Content("$g1$g2")',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benign, { ran: true }, `simple var DQ interpolation on benign path must stay allowed: ${JSON.stringify(benign)}`)
+
+  // Unit checks LAST: DQ subexpression arg falls back to anyRoot '/**'; simple "$g1$g2" still exact.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const badFlow = privacyExports.analyzeShellFlow('$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content("$($g1)$($g2)")', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(badFlow.candidates.some(c => c.raw === '/**' && c.anyRoot), `DQ subexpression arg must emit anyRoot /** on ok:false`)
+  const okFlow = privacyExports.analyzeShellFlow('$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content("$g1$g2")', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(okFlow.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `simple DQ var concat must keep exact '../diary/notes.txt' candidate`)
+})
+
+test('PR #4632 R8 R7: MF2 unset env variables are never literal strings in concat', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  const envName = 'DSBOT_UNSET_R7_6F9C47EC'
+  const prevEnv = process.env[envName]
+  delete process.env[envName]
+  t.after(() => { if (prevEnv === undefined) delete process.env[envName]; else process.env[envName] = prevEnv })
+  assert.equal(process.env[envName], undefined)
+
+  // End-to-end guard closure locks: pre-fix on 6f9c47ece these are ALREADY ran:false because the flat
+  // expandedShellTexts channel deletes unset $env:VAR (empty string) and resolves '../diary/notes.txt'
+  // via ownerOfPath. Kept green post-fix so a flat/flow change cannot reopen them.
+  const locks = [
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content($g1+$env:DSBOT_UNSET_R7_6F9C47EC+$g2)',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = "$g1$env:DSBOT_UNSET_R7_6F9C47EC$g2"; Get-Content $f',
+  ]
+  for (const command of locks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `unset env concat must not read private diary: ${command} ${JSON.stringify(res)}`)
+  }
+
+  // Non-file command with unset env stays allowed (fail-closed /** is not injected for non-file commands).
+  const benignNonFile = await env.run('pwsh', {
+    command: 'Write-Output($g1+$env:DSBOT_UNSET_R7_6F9C47EC)',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benignNonFile, { ran: true }, `non-file command with unknown env must not be wildcard-blocked: ${JSON.stringify(benignNonFile)}`)
+
+  // Non-vacuous flow-channel unit proof LAST (verified RED pre-fix on 6f9c47ece, not relying on flat channel):
+  // pre-fix evalPsConcatExpr returned ok:true with literal '..' + '$env:...' + '/diary/notes.txt' so psParenArg
+  // injected NO anyRoot '/**'; after strict env whitelist ok:false it MUST add anyRoot:true '/**'.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const envFlow = privacyExports.analyzeShellFlow('$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content($g1+$env:DSBOT_UNSET_R7_6F9C47EC+$g2)', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(envFlow.candidates.some(c => c.raw === '/**' && c.anyRoot), `unset env paren arg must fail closed to anyRoot /** instead of literal env text`)
+})
