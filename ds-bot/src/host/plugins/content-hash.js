@@ -19,8 +19,8 @@
 // version pin and the package's own files are what executes first, and the kill
 // list covers supply-chain incidents by id, range, or hash.
 import { createHash } from 'node:crypto'
-import { lstat, readdir, readFile, readlink, realpath } from 'node:fs/promises'
-import { createReadStream } from 'node:fs'
+import { lstat, open, readdir, readFile, readlink, realpath } from 'node:fs/promises'
+import { constants, createReadStream } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export const CONTENT_HASH_LIMITS = Object.freeze({
@@ -107,11 +107,11 @@ function updateField(hash, value) {
   hash.update(buf)
 }
 
-async function hashFileDigestStream(filePath, remaining, createReadStreamOf = createReadStream) {
+async function hashFileDigestStream(filePath, remaining, createReadStreamOf, handle) {
   const fileHash = createHash('sha256')
   let bytes = 0
   await new Promise((resolvePromise, reject) => {
-    const stream = createReadStreamOf(filePath)
+    const stream = createReadStreamOf(filePath, handle ? { fd: handle } : undefined)
     stream.on('error', reject)
     stream.on('data', (chunk) => {
       remaining.bytes -= chunk.byteLength
@@ -257,7 +257,7 @@ async function collectTreeMeta(rootReal, { maxFiles = CONTENT_HASH_LIMITS.maxFil
         updateField(metaHash, 'file')
         updateField(metaHash, rel)
         updateStatMeta(metaHash, stat)
-        entries.push({ kind: 'file', rel, full, size: stat.size })
+        entries.push({ kind: 'file', rel, full, size: stat.size, dev: stat.dev, ino: stat.ino })
       } else {
         // Sockets, fifos and device nodes have no portable content; record kind + path only.
         updateField(metaHash, 'other')
@@ -274,6 +274,40 @@ async function collectTreeMeta(rootReal, { maxFiles = CONTENT_HASH_LIMITS.maxFil
 
   await walk(rootReal)
   return { metaSig: metaHash.digest('hex'), newestTs, files, entries }
+}
+
+// A later entry can change while earlier files are being hashed. Never read a
+// different inode, and avoid waiting for a writer if a file became a FIFO.
+const noFollow = process.platform === 'win32' ? 0 : (constants.O_NOFOLLOW ?? 0)
+const readFlags = process.platform === 'win32' ? constants.O_RDONLY
+  : constants.O_RDONLY | noFollow | (constants.O_NONBLOCK ?? 0)
+
+async function hashCollectedFile(item, remaining, packedAsar, readFileOf, createReadStreamOf) {
+  const changed = () => new ContentHashError('symlink-escape', `Plugin file "${item.rel}" changed during hashing.`)
+  // Electron provides virtual archive entries, not disk inodes. Keep direct
+  // archive reads to avoid extracting the entry to a temporary file (#4064).
+  const virtual = packedAsar && process.versions.electron && !process.noAsar && isPackedAsarPath(item.full)
+  if (virtual || !noFollow) {
+    const current = await lstat(item.full)
+    if (!current.isFile()) throw changed()
+  }
+  let handle
+  try {
+    if (!virtual) {
+      handle = await open(item.full, readFlags)
+      const current = await handle.stat()
+      if (!current.isFile() || current.dev !== item.dev || current.ino !== item.ino) throw changed()
+    }
+    if (packedAsar && (!Number.isFinite(item.size) || item.size <= ASAR_DIRECT_READ_MAX_BYTES)) {
+      return await hashFileDigestDirect(handle ?? item.full, item.size, remaining, readFileOf)
+    }
+    return await hashFileDigestStream(item.full, remaining, createReadStreamOf, handle)
+  } catch (err) {
+    if (err.code === 'ELOOP' || err.code === 'EISDIR') throw changed()
+    throw err
+  } finally {
+    await handle?.close()
+  }
 }
 
 async function hashCollectedEntries(entries, maxBytes, {
@@ -295,10 +329,7 @@ async function hashCollectedEntries(entries, maxBytes, {
       updateField(hash, 'dir')
       updateField(hash, item.rel)
     } else if (item.kind === 'file') {
-      const useDirectRead = packedAsar && (!Number.isFinite(item.size) || item.size <= ASAR_DIRECT_READ_MAX_BYTES)
-      const { digest, bytes } = useDirectRead
-        ? await hashFileDigestDirect(item.full, item.size, remaining, readFileOf)
-        : await hashFileDigestStream(item.full, remaining, createReadStreamOf)
+      const { digest, bytes } = await hashCollectedFile(item, remaining, packedAsar, readFileOf, createReadStreamOf)
       totalBytes += bytes
       updateField(hash, 'file')
       updateField(hash, item.rel)
@@ -345,6 +376,8 @@ export async function hashPluginTree(dir, {
   return { hash, files: meta.files, bytes }
 }
 
+// This assumes a local filesystem with POSIX change times. A platform check
+// cannot establish those semantics on exFAT, network or shared mounts.
 const RELIABLE_CTIME_PLATFORMS = new Set(['darwin', 'linux', 'freebsd', 'openbsd', 'netbsd', 'sunos', 'aix'])
 
 /**
@@ -397,16 +430,19 @@ export function createContentHashCache({
       const meta = await collectTreeMeta(rootReal, { maxFiles })
       const key = `${rootReal}\0${maxFiles}:${maxBytes}`
       if (reliableCtime && !bypassCache) {
-        const cached = entries.get(key)
+        // An approval scans without caps. Reuse it only if it fits this request.
+        const candidate = entries.has(key) ? key : `${rootReal}\0Infinity:Infinity`
+        const cached = entries.get(candidate)
         if (
           cached
+          && cached.files <= maxFiles && cached.bytes <= maxBytes
           && cached.metaSig === meta.metaSig
           && Number.isFinite(meta.newestTs)
           && Number.isFinite(cached.newestTs)
           && meta.newestTs < cached.cachedAt - racyWindowMs
         ) {
-          entries.delete(key)
-          entries.set(key, cached)
+          entries.delete(candidate)
+          entries.set(candidate, cached)
           return { hash: cached.hash, files: cached.files, bytes: cached.bytes }
         }
       }

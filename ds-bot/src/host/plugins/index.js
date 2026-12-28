@@ -1243,6 +1243,8 @@ export function install(rt) {
     return changed
   }
 
+  const hasBundleSnapshot = () => bundlesListedOk || typeof pluginManager()?.listBundles !== 'function'
+
   async function refreshBundles() {
     const pm = pluginManager()
     if (!pm || typeof pm.listBundles !== 'function') {
@@ -5792,7 +5794,7 @@ function oversizedConsentMessage(hashError) {
         await applyCatalogKillLists(snapshot)
         if (await abortPassIfReadOnly()) return
         // A failed listing leaves the old map in place. Retry pending revocations on the next view.
-        const listed = bundlesListedOk || typeof pluginManager()?.listBundles !== 'function'
+        const listed = hasBundleSnapshot()
         const reconciledKillGen = killListGeneration
         const liveCatalogEntries = peekCatalog().entries
         const catalogInputsSig = installedCatalogInputsSignature(liveCatalogEntries)
@@ -5824,8 +5826,10 @@ function oversizedConsentMessage(hashError) {
           verifiedCleanBundlesInLastPass = verifiedClean
           enforcementPassGeneration += 1
         }
-        lastReconciledCatalogInputsSig = catalogInputsSig
-        if (listed) lastReconciledKillGen = Math.max(lastReconciledKillGen, reconciledKillGen)
+        if (listed) {
+          lastReconciledCatalogInputsSig = catalogInputsSig
+          lastReconciledKillGen = Math.max(lastReconciledKillGen, reconciledKillGen)
+        }
         lastSyncSignature = activeReconcileAllSig
         completed = true
       } finally {
@@ -6369,7 +6373,7 @@ function oversizedConsentMessage(hashError) {
     if (!stopped && !isReadOnly()) {
       if (killChanged || killListGeneration > lastReconciledKillGen || catalogInputsChanged || needsInitialConsentCheck || activeMountBundleDrifted()) {
         await reconcileAll()
-      } else if (lastReconciledCatalogInputsSig === null) {
+      } else if (lastReconciledCatalogInputsSig === null && hasBundleSnapshot()) {
         lastReconciledCatalogInputsSig = nextCatalogInputsSig
       }
     }

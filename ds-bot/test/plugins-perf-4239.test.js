@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -25,12 +26,18 @@ function createBundleDir(baseDir, pkgName, content = `export default '${pkgName}
 
 function trackFileReads(t) {
   const reads = []
-  const orig = fs.ReadStream.prototype._construct
-  fs.ReadStream.prototype._construct = function (cb) {
-    reads.push(String(this.path))
-    return orig.call(this, cb)
+  // Streams backed by an open descriptor have no .path property.
+  const orig = fs.createReadStream
+  fs.createReadStream = (path, options) => {
+    const stream = orig(path, options)
+    reads.push(String(path))
+    return stream
   }
-  t.after(() => { fs.ReadStream.prototype._construct = orig })
+  syncBuiltinESMExports()
+  t.after(() => {
+    fs.createReadStream = orig
+    syncBuiltinESMExports()
+  })
   return {
     reads,
     clear: () => { reads.length = 0 },
@@ -38,7 +45,7 @@ function trackFileReads(t) {
   }
 }
 
-function setupBundlesEnv(t, { pkgNames, foreignNames = [], plugins = {}, initialKillEntries = () => [] } = {}) {
+function setupBundlesEnv(t, { pkgNames, foreignNames = [], plugins = {}, catalog = [], initialKillEntries = () => [] } = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-plugins-4239-')))
   const home = join(root, 'home')
   const profileDir = join(root, 'profile')
@@ -141,7 +148,7 @@ function setupBundlesEnv(t, { pkgNames, foreignNames = [], plugins = {}, initial
         return new Response(JSON.stringify({
           schemaVersion: 1,
           killList: { schemaVersion: 1, issuedAt: new Date(killIssuedAt).toISOString(), entries },
-          plugins: [],
+          plugins: catalog,
         }), { status: 200 })
       },
     })
@@ -231,6 +238,13 @@ test('repeated reconciles on aged unchanged bundles hit stat-verified content-ha
   reader.clear()
   await env.rt.reconcilePlugins()
   assert.equal(reader.reads.length, 0, `unchanged aged bundles should hit stat-verified hash cache, got reads: ${reader.reads.join(', ')}`)
+
+  const approved = await env.rt.pluginEndpoint('consent', { id: 'dsh:pkg-target' })
+  assert.equal(approved.granted, true)
+  const target = env.dirs.get('pkg-target')
+  for (const file of ['index.js', 'package.json']) {
+    assert.equal(reader.reads.filter(p => p === join(target, file)).length, 1, 'read each approved file once')
+  }
 })
 
 test('grantPluginConsent always bypasses hash cache even on same-length, same-mtime rewrites (#4239)', async (t) => {
@@ -386,6 +400,72 @@ test('cold-start direct plugins-consent (without prior plugins-list) runs full r
   const warm = await restarted.call('plugins-consent', { id: 'dsh:pkg-target' })
   assert.equal(warm.ok, true)
   assert.equal(reader.countFor(otherDir), 0, 'after full reconcile baseline exists, warm approval must stay scoped')
+})
+
+test('listing recovery still checks a managed package without prior consent (#4239)', async t => {
+  const env = setupBundlesEnv(t, {
+    pkgNames: ['pkg-other'],
+    plugins: { enabled: { 'dsh:pkg-other': true } },
+  })
+  const list = env.fakePm.listBundles
+  env.fakePm.listBundles = async () => { throw new Error('temporary listing failure') }
+  // No store sync or incoming kill list should trigger a separate full pass.
+  env.rt.onPluginsStoreSync = undefined
+  env.goOffline()
+  await env.rt.load()
+  await env.rt.plugins.buildPluginsView()
+  const reader = trackFileReads(t)
+  env.fakePm.listBundles = list
+  await env.rt.plugins.buildPluginsView()
+  assert.ok(reader.countFor(env.dirs.get('pkg-other')) > 0, 'recovery must run the initial check')
+})
+
+test('listing recovery checks changed bytes after a cold restart (#4239)', async t => {
+  const env = setupBundlesEnv(t, {
+    pkgNames: ['pkg-other'],
+    // Keep the installed id in the signature even while the bundle map is empty.
+    plugins: { enabled: { 'dsh:pkg-other': true } },
+  })
+  await env.rt.load()
+  const approval = await env.rt.pluginEndpoint('consent', { id: 'dsh:pkg-other' })
+  assert.equal(approval.granted, true)
+  writeFileSync(join(env.dirs.get('pkg-other'), 'index.js'), 'export default "changed"\n')
+  const list = env.fakePm.listBundles
+  env.fakePm.listBundles = async () => { throw new Error('temporary listing failure') }
+  const { rt } = await env.restartRuntime()
+  await rt.load()
+  await rt.plugins.buildPluginsView()
+  assert.equal(env.bundles.get('pkg-other').enabled, true)
+  env.fakePm.listBundles = list
+  await rt.plugins.buildPluginsView()
+  assert.equal(env.bundles.get('pkg-other').enabled, false, 'recovery must recheck the stored consent')
+})
+
+test('listing recovery enforces catalog capability changes missed by a stale disabled snapshot (#4239)', async t => {
+  const entry = {
+    id: 'tools:standalone', name: 'Standalone Tool', kind: 'dsh', execution: 'trusted-worker',
+    capabilities: ['entry', 'process', 'worker'],
+    install: { packageName: 'pkg-cat', spec: 'pkg-cat@1.0.0' },
+  }
+  const env = setupBundlesEnv(t, { pkgNames: ['pkg-cat'], catalog: [entry] })
+  const bundle = env.bundles.get('pkg-cat')
+  // Only the catalog entry is approved. Do not seed separate bare-package consent at load.
+  bundle.enabled = false
+  await env.rt.load()
+  await env.rt.pluginEndpoint('list')
+  const approval = await env.rt.pluginEndpoint('consent', { id: entry.id })
+  assert.equal(approval.granted, true)
+  bundle.enabled = false
+  await env.rt.pluginEndpoint('list')
+  const list = env.fakePm.listBundles
+  env.fakePm.listBundles = async () => { throw new Error('temporary listing failure') }
+  bundle.enabled = true
+  entry.capabilities.push('gpu')
+  await env.rt.pluginEndpoint('catalog-refresh')
+  assert.equal(bundle.enabled, true)
+  env.fakePm.listBundles = list
+  await env.rt.pluginEndpoint('list')
+  assert.equal(bundle.enabled, false, 'recovery must enforce the new capabilities')
 })
 
 test('a read-only list cannot consume the initial consent check on a writable restart (#4239)', async t => {

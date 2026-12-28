@@ -56,19 +56,33 @@ test('createContentHashCache enforces exact Git racy-clean boundary on both mtim
   const forced = await cache.getOrHash(pkg.dir, undefined, { bypassCache: true })
   assert.equal(reader.reads.length, 1, 'bypassCache must always read bytes live')
   assert.equal(forced.hash, first.hash)
+})
 
-  // Backdated mtime with same byte length still advances ctimeMs -> must miss and return new hash.
-  // Only assert kernel-advanced ctimeMs on real POSIX hosts (Win32 ctime semantics differ).
-  if (isReliableCtimePlatform()) {
-    const oldSec = Math.floor((pkg.newestTs - 60_000) / 1000)
-    writeFileSync(pkg.file, 'export default 2\n')
-    utimesSync(pkg.file, oldSec, oldSec)
-    utimesSync(pkg.dir, oldSec, oldSec)
-    reader.clear()
-    const tampered = await cache.getOrHash(pkg.dir)
-    assert.equal(reader.reads.length, 1, 'ctimeMs change from backdated same-length rewrite must invalidate cache')
-    assert.notEqual(tampered.hash, first.hash)
-  }
+test('only ctime changes after restoring the exact mtime of a same-size rewrite (#4239)', async t => {
+  if (!isReliableCtimePlatform()) return t.skip('requires reliable ctime')
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-hash-ctime-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const pkg = makePkg(root, 'pkg-a')
+  // Whole seconds round-trip through utimes even on nanosecond filesystems.
+  const oldSec = Math.floor(pkg.newestTs / 1000) - 60
+  utimesSync(pkg.file, oldSec, oldSec)
+  const before = statSync(pkg.file)
+  const cache = createContentHashCache({ now: () => pkg.newestTs + 60_000 })
+  const reader = trackReads(t)
+  const first = await cache.getOrHash(pkg.dir)
+  reader.clear()
+  await cache.getOrHash(pkg.dir)
+  assert.equal(reader.reads.length, 0)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  writeFileSync(pkg.file, 'export default 2\n')
+  utimesSync(pkg.file, before.atimeMs / 1000, before.mtimeMs / 1000)
+  const after = statSync(pkg.file)
+  assert.equal(after.mtimeMs, before.mtimeMs)
+  assert.equal(after.size, before.size)
+  assert.ok(after.ctimeMs > before.ctimeMs)
+  const tampered = await cache.getOrHash(pkg.dir)
+  assert.equal(reader.reads.length, 1, 'ctimeMs alone must invalidate the cached digest')
+  assert.notEqual(tampered.hash, first.hash)
 })
 
 test('createContentHashCache bounds LRU size, honors invalidate/clear, and rejects escaping symlinks (#4239)', async (t) => {
@@ -174,3 +188,51 @@ test('non-reliable ctime platforms (win32 / unknown) never hit metadata-only cac
     assert.equal(cache.size(), 1)
   }
 })
+
+test('approval digest reuse respects both requested limits (#4239)', async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-hash-limits-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const pkg = makePkg(root, 'pkg-a')
+  const cache = createContentHashCache({ platform: 'linux', now: () => pkg.newestTs + 10_000 })
+  const reader = trackReads(t)
+  const result = await cache.getOrHash(pkg.dir, { maxFiles: Infinity, maxBytes: Infinity }, { bypassCache: true })
+  const limits = { maxFiles: result.files, maxBytes: result.bytes }
+  assert.deepEqual(await cache.getOrHash(pkg.dir, limits), result)
+  assert.equal(reader.reads.length, 1)
+  await assert.rejects(cache.getOrHash(pkg.dir, { maxFiles: 0 }), { code: 'too-many-files' })
+  await assert.rejects(cache.getOrHash(pkg.dir, { maxBytes: result.bytes - 1 }), { code: 'too-large' })
+})
+
+for (const replacement of ['symlink', 'directory']) {
+  test(`reject a file changed to a ${replacement} after metadata collection (#4239)`, async t => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-hash-type-')))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const pkg = makePkg(root, 'pkg-a')
+    const first = join(pkg.dir, 'a.js')
+    writeFileSync(first, 'first')
+    const staged = join(root, 'replacement')
+    if (replacement === 'symlink') {
+      try {
+        symlinkSync(first, staged, 'file')
+      } catch (err) {
+        if (err.code === 'EPERM' || err.code === 'EACCES') return t.skip('symlinks unavailable')
+        throw err
+      }
+    } else mkdirSync(staged)
+    const cache = createContentHashCache()
+    let swapped = false
+    const createReadStream = (path, options) => {
+      if (path === first) {
+        fs.renameSync(pkg.file, join(root, 'original'))
+        fs.renameSync(staged, pkg.file)
+        swapped = true
+      }
+      return fs.createReadStream(path, options)
+    }
+    await assert.rejects(cache.getOrHash(pkg.dir, { createReadStream }, {
+      bypassCache: replacement === 'symlink',
+    }), { code: 'symlink-escape' })
+    assert.equal(swapped, true)
+    assert.equal(cache.size(), 0)
+  })
+}
