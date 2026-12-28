@@ -40,6 +40,9 @@ export function collectFocusableControls(roots, doc) {
   return controls
 }
 
+// Modal layers for inert isolation / Tab trapping. All true modal alertdialogs
+// (Dialog confirm/modal, reload-recovery, preload showCard) set aria-modal="true",
+// while inline confirmations (Dialog variant="inline") intentionally omit it.
 function activeModalsIn(doc) {
   if (!doc || typeof doc.querySelectorAll !== 'function') return []
   return [...doc.querySelectorAll('[aria-modal="true"]')]
@@ -65,7 +68,7 @@ function nodeTouchesModal(node) {
 // Skip high-frequency chat transcript / composer childList mutations unless an added or
 // removed element carries a modal or dialog (`[aria-modal]`, `[role="alertdialog"]`,
 // `[role="dialog"]`), preventing full-document
-// querySelectorAll('[aria-modal="true"], [role="alertdialog"]') scans on every streamed token.
+// querySelectorAll('[aria-modal="true"]') scans on every streamed token.
 export function hasRelevantModalMutation(records, doc) {
   if (!Array.isArray(records) || records.length === 0) return true
   for (const record of records) {

@@ -203,6 +203,18 @@ export function SettingCard({ title = null, children }) {
 
 const NATIVE_LABELED_CONTROLS = new Set(['input', 'textarea', 'select', 'button'])
 const BUTTON_INPUT_TYPES = new Set(['button', 'submit', 'reset'])
+const LEAF_LABELED_ROLES = new Set([
+  'button',
+  'link',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'tab',
+  'option',
+  'switch',
+  'checkbox',
+  'radio',
+])
 
 const isReactElement = node => (typeof isValidElement === 'function'
   ? isValidElement(node)
@@ -265,8 +277,10 @@ function wireSettingControl(children, labelId) {
     const isButtonInput = child.type === 'input'
       && BUTTON_INPUT_TYPES.has(String(props.type ?? '').toLowerCase())
       && typeof props.value === 'string' && props.value.trim().length > 0
+    const role = typeof props.role === 'string' ? props.role.trim().toLowerCase() : ''
+    const isLeafRoleControl = child.type === 'button' || LEAF_LABELED_ROLES.has(role)
     const hasOwnLabelText = isButtonInput
-      || ((child.type === 'button' || Boolean(props.role)) && hasVisibleText(props.children ?? child.children))
+      || (isLeafRoleControl && hasVisibleText(props.children ?? child.children))
     let extra
     if (hasOwnLabelText) {
       const ctrlId = props.id ?? `${labelId}-ctrl`

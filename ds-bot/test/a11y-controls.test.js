@@ -174,6 +174,23 @@ test('SettingRow auto-wires label IDs via useId without overwriting explicit ari
   assert.equal(textInputEl.props['aria-labelledby'], textInputLabel.props.id)
   assert.equal(textInputEl.props.id, undefined)
 
+  // 8d. Container and live-region roles (group, radiogroup, status) get only labelId, never self-referencing descendant text.
+  tree = harness.render(h(SettingRow, { label: 'Mode' },
+    h('div', { role: 'group' },
+      h('button', { type: 'button' }, 'Reset'),
+      h('button', { type: 'button' }, 'Export'))))
+  const groupRoleLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const groupRoleEl = findAll(tree, n => n.type === 'div' && n.props?.role === 'group')[0]
+  assert.equal(groupRoleEl.props['aria-labelledby'], groupRoleLabel.props.id)
+  assert.equal(groupRoleEl.props.id, undefined)
+
+  tree = harness.render(h(SettingRow, { label: 'Connection' },
+    h('span', { role: 'status' }, 'Connected')))
+  const statusRoleLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const statusRoleEl = findAll(tree, n => n.type === 'span' && n.props?.role === 'status')[0]
+  assert.equal(statusRoleEl.props['aria-labelledby'], statusRoleLabel.props.id)
+  assert.equal(statusRoleEl.props.id, undefined)
+
   // 9. Native button whose only text is inside aria-hidden does not get compound aria-labelledby.
   tree = harness.render(h(SettingRow, { label: 'Dismiss' },
     h('button', { type: 'button' }, h('span', { 'aria-hidden': 'true' }, '×'))))

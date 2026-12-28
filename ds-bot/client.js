@@ -34487,7 +34487,9 @@ function wireSettingControl(children, labelId) {
       return { content: children, groupProps: { role: "group", "aria-labelledby": labelId } };
     }
     const isButtonInput = child.type === "input" && BUTTON_INPUT_TYPES.has(String(props.type ?? "").toLowerCase()) && typeof props.value === "string" && props.value.trim().length > 0;
-    const hasOwnLabelText = isButtonInput || (child.type === "button" || Boolean(props.role)) && hasVisibleText(props.children ?? child.children);
+    const role = typeof props.role === "string" ? props.role.trim().toLowerCase() : "";
+    const isLeafRoleControl = child.type === "button" || LEAF_LABELED_ROLES.has(role);
+    const hasOwnLabelText = isButtonInput || isLeafRoleControl && hasVisibleText(props.children ?? child.children);
     let extra;
     if (hasOwnLabelText) {
       const ctrlId = props.id ?? `${labelId}-ctrl`;
@@ -34590,7 +34592,7 @@ function SearchInput({ value, onChange, placeholder = "", label = "", className 
     }, (0, import_react13.createElement)(CloseIcon)) : null
   );
 }
-var import_react13, NATIVE_LABELED_CONTROLS, BUTTON_INPUT_TYPES, isReactElement, cloneWithProps, isDirectControl, isSimpleBadge, acceptsAriaLabelledby, CONTROLS_CSS;
+var import_react13, NATIVE_LABELED_CONTROLS, BUTTON_INPUT_TYPES, LEAF_LABELED_ROLES, isReactElement, cloneWithProps, isDirectControl, isSimpleBadge, acceptsAriaLabelledby, CONTROLS_CSS;
 var init_controls = __esm({
   "src/client/ui/controls.js"() {
     import_react13 = require("react");
@@ -34600,6 +34602,18 @@ var init_controls = __esm({
     init_select_menu();
     NATIVE_LABELED_CONTROLS = /* @__PURE__ */ new Set(["input", "textarea", "select", "button"]);
     BUTTON_INPUT_TYPES = /* @__PURE__ */ new Set(["button", "submit", "reset"]);
+    LEAF_LABELED_ROLES = /* @__PURE__ */ new Set([
+      "button",
+      "link",
+      "menuitem",
+      "menuitemcheckbox",
+      "menuitemradio",
+      "tab",
+      "option",
+      "switch",
+      "checkbox",
+      "radio"
+    ]);
     isReactElement = (node) => typeof import_react13.isValidElement === "function" ? (0, import_react13.isValidElement)(node) : Boolean(node && typeof node === "object" && "type" in node && "props" in node);
     cloneWithProps = (el, extra) => typeof import_react13.cloneElement === "function" ? (0, import_react13.cloneElement)(el, extra) : { ...el, props: { ...el.props, ...extra } };
     isDirectControl = (el) => typeof el.type === "string" ? NATIVE_LABELED_CONTROLS.has(el.type) || Boolean(el.props?.role) : acceptsAriaLabelledby(el.type);

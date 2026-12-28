@@ -6163,6 +6163,12 @@ test('SpreadsheetPreview exposes grid roles, roving tabIndex, Enter/Space select
   assert.deepEqual(move(2, 0, 'End'), { r: 2, c: 2 })
   assert.deepEqual(move(2, 2, 'Home', { ctrlKey: true }), { r: 0, c: 0 })
   assert.deepEqual(move(0, 0, 'End', { ctrlKey: true }), { r: 2, c: 2 })
+  assert.equal(move(0, 0, 'ArrowRight', { altKey: true }), null)
+  assert.equal(move(0, 0, 'ArrowRight', { shiftKey: true }), null)
+  assert.equal(move(0, 0, 'ArrowRight', { ctrlKey: true }), null)
+  assert.equal(move(0, 0, 'ArrowDown', { metaKey: true }), null)
+  assert.equal(move(2, 2, 'Home', { altKey: true }), null)
+  assert.equal(move(2, 2, 'Home', { shiftKey: true }), null)
   assert.equal(move(0, 0, 'ArrowUp'), null)
   assert.equal(move(0, 0, 'ArrowLeft'), null)
 
@@ -6250,7 +6256,27 @@ test('SpreadsheetPreview exposes grid roles, roving tabIndex, Enter/Space select
     assert.equal(afterRight[0].props.tabIndex, -1)
     assert.equal(afterRight[1].props.tabIndex, 0)
 
-    afterRight[1].props.onKeyDown({ key: 'Enter', preventDefault: () => {} })
+    // Modified arrow/Enter/Space shortcuts pass through without preventDefault or focus/selection change.
+    for (const modEvent of [
+      { key: 'ArrowLeft', altKey: true },
+      { key: 'ArrowLeft', ctrlKey: true },
+      { key: 'ArrowDown', metaKey: true },
+      { key: 'ArrowDown', shiftKey: true },
+      { key: 'Enter', shiftKey: true },
+      { key: 'Enter', metaKey: true },
+      { key: ' ', ctrlKey: true },
+      { key: 'Home', altKey: true },
+    ]) {
+      let modPrevented = false
+      afterRight[1].props.onKeyDown({ ...modEvent, preventDefault: () => { modPrevented = true } })
+      assert.equal(modPrevented, false, `modified ${modEvent.key} must not call preventDefault`)
+    }
+    tree = probe.render({ file })
+    const afterMods = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
+    assert.equal(afterMods[1].props.tabIndex, 0)
+    assert.equal(afterMods[1].props['aria-selected'], false)
+
+    afterMods[1].props.onKeyDown({ key: 'Enter', preventDefault: () => {} })
     tree = probe.render({ file })
     const afterEnter = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
     assert.equal(afterEnter[1].props['aria-selected'], true)

@@ -1047,8 +1047,10 @@ export function buildMergeLayout(merges) {
   return { spans, covered, originOf }
 }
 
-export function nextGridCell(rIdx, cIdx, key, { rowCount, colCount, spans, originOf, covered, ctrlKey = false, metaKey = false }) {
+export function nextGridCell(rIdx, cIdx, key, { rowCount, colCount, spans, originOf, covered, ctrlKey = false, metaKey = false, altKey = false, shiftKey = false }) {
   if (rowCount <= 0 || colCount <= 0) return null
+  if (altKey || shiftKey) return null
+  if ((ctrlKey || metaKey) && key !== 'Home' && key !== 'End') return null
   const clamp = (r, c) => ({
     r: Math.max(0, Math.min(rowCount - 1, r)),
     c: Math.max(0, Math.min(colCount - 1, c)),
@@ -1219,12 +1221,16 @@ function SpreadsheetPreview({ file }) {
     : { r: 0, c: 0 }
 
   const onCellKeyDown = (event, rIdx, cIdx) => {
+    if (event.altKey || event.shiftKey) return
+    const hasAccel = Boolean(event.ctrlKey || event.metaKey)
     if (event.key === 'Enter' || event.key === ' ') {
+      if (hasAccel) return
       event.preventDefault()
       setFocused({ r: rIdx, c: cIdx })
       setSelected({ r: rIdx, c: cIdx })
       return
     }
+    if (hasAccel && event.key !== 'Home' && event.key !== 'End') return
     const target = nextGridCell(rIdx, cIdx, event.key, {
       rowCount: rows.length,
       colCount,
@@ -1233,6 +1239,8 @@ function SpreadsheetPreview({ file }) {
       covered: mergeLayout.covered,
       ctrlKey: event.ctrlKey,
       metaKey: event.metaKey,
+      altKey: event.altKey,
+      shiftKey: event.shiftKey,
     })
     if (!target || mergeLayout.covered.has(`${target.r}:${target.c}`)) return
     const targetEl = cellRefs.current.get(`${target.r}:${target.c}`)
