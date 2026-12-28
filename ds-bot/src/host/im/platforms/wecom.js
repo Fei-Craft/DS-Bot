@@ -38,8 +38,9 @@ const CARD_DETAIL_LINE_CHARS = 24
 // Wire fields are byte-limited by the gateway (option text/id <= 128 UTF-8
 // bytes); keep a margin under the cap.
 const CARD_OPTION_BYTES = 120
-// Bound the grey-out registry: entries expire after 30 minutes anyway, but a
-// burst of cards must not grow the map without limit.
+// Bound the grey-out registry: entries live for the card's lifecycle (no time
+// expiry; removed when greyed or evicted), and a burst of cards must not grow
+// the map without limit.
 const CARD_REGISTRY_MAX = 200
 // Card chrome defaults (English); the core passes localized strings through
 // handlers.strings so the same card follows the active IM language.

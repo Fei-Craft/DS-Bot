@@ -41,7 +41,12 @@ export const approvalDetailPath = (entry) => {
     // With no source-field tag, shell expansions/braces/quotes show this is not a
     // pure path: keep the command whole instead of cutting off its verb.
     if (!knownPath && PURE_PATH_UNSAFE.test(value)) return value
-    if (/[\\/]/.test(value)) return shortenPath(value)
+    if (/[\\/]/.test(value)) {
+      const shortened = shortenPath(value)
+      // '/' , '//' or '\' have no segments to keep: falling through with ''
+      // would drop the primary argument from the card.
+      return shortened === '' ? value : shortened
+    }
     return value
   } catch { return '' }
 }

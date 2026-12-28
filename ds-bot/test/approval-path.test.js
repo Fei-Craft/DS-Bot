@@ -10,6 +10,15 @@ test('a pure path shortens to its last two segments', () => {
   assert.equal(approvalDetailPath({ detail: { code: 'C:\\data\\prod\\config.yaml' } }), 'prod/config.yaml')
 })
 
+// Separator-only values are not a path whose head can be dropped: shortening
+// them would produce '' and hide the primary argument from the card.
+test('a separator-only path falls back to the original value', () => {
+  assert.equal(approvalDetailPath({ detail: { code: '/' } }), '/')
+  assert.equal(approvalDetailPath({ detail: { code: '//' } }), '//')
+  assert.equal(approvalDetailPath({ detail: { code: '\\' } }), '\\')
+  assert.equal(approvalDetailPath({ detail: { code: '///', codeField: 'file_path' } }), '///')
+})
+
 // A value with whitespace is a command line, not a path: the tail carries the
 // meaning (and possibly the dangerous verb), so it is kept whole — the card
 // shortens it for display, and the plain-message detail stays complete.
