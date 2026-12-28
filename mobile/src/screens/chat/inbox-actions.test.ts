@@ -1185,6 +1185,42 @@ test('PendingTailCard forwards readOnly to all mutating card bodies and Approval
     tail.unmount()
   }
 
+  // ViewCard receives readOnly=true in PendingTailCard.
+  const viewTail = mountFunctionNode({
+    type: PendingTailCardFn,
+    props: { spec: { kind: 'view', sessionId: 's1', view: { id: 'v1', title: 'Form', view: { type: 'stack', children: [] } } }, p: palette, readOnly: true, call },
+  })
+  const viewCardEl = viewTail.render()
+  assert.equal(viewCardEl.type, 'ViewCard')
+  assert.equal(viewCardEl.props.readOnly, true, 'PendingTailCard forwards readOnly=true to ViewCard')
+  viewTail.unmount()
+
+  // NeedsYou forwards readOnly=true to ViewBlueprintBody.
+  const viewInbox = mountNeedsYou({
+    team: {
+      readOnly: 'Opened in another window',
+      bots: [{ id: 'b1', name: 'Alpha', sessionId: 's1' }],
+      rooms: [],
+      views: { s1: { id: 'v1', title: 'Form', view: { type: 'stack', children: [] } } },
+      inbox: {
+        items: [{ id: 'view:s1', kind: 'view', group: 'decide', botId: 'b1', sessionId: 's1', at: 100, summary: 'Form' }],
+      },
+    },
+    call,
+  })
+  try {
+    const list = findNodes(viewInbox.render(), n => n.type === 'SectionList')[0]
+    const row = list.props.sections[0].data[0]
+    const itemBodyEl = findNodes(list.props.renderItem({ item: row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const itemBody = mountFunctionNode(itemBodyEl)
+    const bpEl = findNodes(itemBody.render(), n => n.type === 'ViewBlueprintBody')[0]
+    assert.ok(bpEl, 'NeedsYou renders ViewBlueprintBody for view row')
+    assert.equal(bpEl.props.readOnly, true, 'NeedsYou forwards readOnly=true to ViewBlueprintBody')
+    itemBody.unmount()
+  } finally {
+    viewInbox.unmount()
+  }
+
   // BtwTailCard disables dismiss and blocks btw-delete in readOnly mode.
   const btwTail = mountFunctionNode({
     type: PendingTailCardFn,

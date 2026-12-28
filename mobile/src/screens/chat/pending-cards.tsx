@@ -732,7 +732,7 @@ export function PendingTailCard({ spec, p, indent = false, readOnly = false, onO
       )
     case 'view':
       return (
-        <ViewCard sessionId={spec.sessionId} id={spec.view.id} title={spec.view.title} root={spec.view.view} p={p} indent={indent} onSettled={onViewSettled} />
+        <ViewCard sessionId={spec.sessionId} id={spec.view.id} title={spec.view.title} root={spec.view.view} p={p} indent={indent} readOnly={readOnly} onSettled={onViewSettled} />
       )
     case 'view-jump':
       return (

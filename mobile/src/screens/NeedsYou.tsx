@@ -315,7 +315,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
       return (
         <View style={styles.bodyStack}>
           {view.title ? <Text style={[styles.cardTitle, { color: p.ink }]}>{view.title}</Text> : null}
-          <ViewBlueprintBody sessionId={row.sessionId} id={view.id} root={view.view} p={p} onSettled={() => onSettled()} />
+          <ViewBlueprintBody sessionId={row.sessionId} id={view.id} root={view.view} p={p} readOnly={readOnly} onSettled={() => onSettled()} />
         </View>
       )
     }
