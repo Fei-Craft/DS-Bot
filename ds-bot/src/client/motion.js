@@ -1,6 +1,6 @@
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { effectsTier, PAGE_LOADING, reducedEffects, reducedMotion } from './effects.js'
-import { SPRING_SHAPE, SPRING_SLIDE } from './springs.js'
+import { SPRING_SHAPE, SPRING_SLIDE, launch, springFrom } from './springs.js'
 
 export { effectsTier, PAGE_LOADING, reducedEffects, reducedMotion }
 export * from './springs.js'
@@ -87,6 +87,10 @@ export function noteScrollTop(node) {
   if (entry) entry.top = scroller.scrollTop ?? 0
 }
 
+// Where a tracked scroller stood before this commit changed the page. Reading it now would
+// lay the page out first, and a card that has already gone would have pulled it down.
+export const scrollTopBefore = scroller => scrollTrackers.get(scroller)?.top ?? scroller.scrollTop ?? 0
+
 // Restores scrollTop after `node.animate` puts a shrinking card back at `fromH` so a
 // temporary clamp during synchronous `offsetHeight` measurement never causes a frame-1 jump.
 // When `shrunkMax` is provided, only restores if `scrollTop` actually hit that shrunk ceiling
@@ -112,7 +116,7 @@ export function restoreClampedScrollTop(scroller, savedTop, shrunkMax = null) {
 // reshapes around what it holds instead of jumping. Vertical in-flow morphs default to the
 // critically damped SPRING_SLIDE (zero overshoot, so bottom-anchored scrollers never bounce);
 // 2D capsule morphs (`width: true`) keep SPRING_SHAPE. A change that comes mid-morph starts
-// from the height on screen. The box clips its content meanwhile. The resting height comes
+// from the size and the speed on screen. The box clips its content meanwhile. The resting height comes
 // from a ResizeObserver: reading it on every render would lay out the page once per render.
 export function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SPRING_SHAPE : SPRING_SLIDE, preserveScroll = !morphWidth } = {}) {
   const last = useRef({ key, height: null, width: null, node: null, observer: null, scroller: null, scrollerChecked: false, releaseScroll: null })
@@ -161,6 +165,10 @@ export function useMorph(box, key, { width: morphWidth = false, curve = morphWid
       : null
     const fromH = running.length ? node.offsetHeight : state.height
     const fromW = running.length ? node.offsetWidth : state.width
+    const flight = running.includes(state.flight?.animation) ? state.flight : null
+    const flown = Number(flight?.animation.currentTime) || 0
+    const speedH = flight ? flight.dh * flight.curveH.speed(flown) : 0
+    const speedW = flight ? flight.dw * flight.curveW.speed(flown) : 0
     for (const animation of running) animation.cancel()
     delete node.dataset.morph
     if (morphWidth) node.style?.removeProperty?.('--bt-morph-w')
@@ -186,7 +194,22 @@ export function useMorph(box, key, { width: morphWidth = false, curve = morphWid
       delete node.dataset.morph
       if (morphWidth) node.style?.removeProperty?.('--bt-morph-w')
     }
-    const animation = node.animate([start, end], { duration: curve.duration, easing: curve.easing, id: 'bt-morph' })
+    const travelH = dh ? toH - fromH : 0
+    const travelW = dw ? toW - fromW : 0
+    const curveH = springFrom(curve, travelH, speedH)
+    const curveW = springFrom(curve, travelW, speedW)
+    // Each side keeps its own speed, so a redirected morph samples both into one animation.
+    const redirected = curveH !== curve || curveW !== curve
+    const duration = Math.max(dh ? curveH.duration : 0, dw ? curveW.duration : 0)
+    const frames = redirected ? Array.from({ length: 33 }, (_, index) => {
+      const ms = duration * index / 32
+      return {
+        ...(dh ? { height: `${Math.max(0, fromH + travelH * curveH.progress(ms))}px` } : {}),
+        ...(dw ? { width: `${Math.max(0, fromW + travelW * curveW.progress(ms))}px` } : {}),
+      }
+    }) : [start, end]
+    const animation = launch(node, frames, { duration, easing: redirected ? 'linear' : curve.easing, id: 'bt-morph' })
+    state.flight = { animation, dh: travelH, dw: travelW, curveH, curveW }
     if (dh && toH < fromH && savedTop !== null) restoreClampedScrollTop(scroller, savedTop, shrunkMax)
     animation.onfinish = clearMorph
     animation.oncancel = () => { if (!node.getAnimations().some(other => other.id === 'bt-morph' && other !== animation)) clearMorph() }
