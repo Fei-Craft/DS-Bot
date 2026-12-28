@@ -421,7 +421,7 @@ test('overlayHtml renders approved overlay chrome, dark theme tokens, 28px handl
   assert.match(html, /class="selection-frame"/)
   assert.match(html, /class="dimension-badge"/)
   assert.match(html, /class="action-bar"/)
-  assert.match(html, /completedMode === 'create'[\s\S]*confirmCapture\(\)/)
+  assert.match(html, /window\.addEventListener\('blur', finishDrag\)/)
   assert.match(html, /Drag &lt;script&gt;alert\(1\)&lt;\/script&gt;/)
   assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/)
   assert.deepEqual(sanitizeCaptureLabels({}), {
@@ -642,7 +642,7 @@ test('macOS fullscreen exit timeout or setFullScreen error aborts without hiding
   assert.deepEqual(timeoutRes, { ok: false, error: 'fullscreen-exit-failed' })
   assert.equal(timeoutEnv.mainWin.hides, 0, 'must not hide when fullscreen exit times out')
   assert.equal(timeoutEnv.getSourceOptionsHistory().length, 0, 'must not capture when fullscreen exit times out')
-  assert.deepEqual(timeoutEnv.mainWin.fullScreenCalls, [false, true])
+  assert.deepEqual(timeoutEnv.mainWin.fullScreenCalls, [false], 'must not immediately re-enter fullscreen on timeout while exit animation may still be running')
 
   // 2. setFullScreen(false) throws
   const throwEnv = makeFakeEnv({
@@ -743,7 +743,8 @@ test('overlay reload re-delivers init payload and blocks reload shortcuts', asyn
   assert.equal(win.sent.length, 3, 'main-frame did-start-navigation must allow re-init')
   assert.deepEqual(win.sent[2][1], initialPayload)
 
-  // Reload shortcuts (Cmd+R, Ctrl+R, F5) are prevented on overlay webContents, while Escape is allowed
+  // Reload shortcuts (Cmd+R, Ctrl+R, F5) are prevented on overlay webContents,
+  // and Escape cancels the active session from the main process as a fallback.
   const dispatchInput = (input) => {
     let prevented = false
     for (const fn of win.wcListeners.get('before-input-event') ?? []) {
@@ -754,13 +755,12 @@ test('overlay reload re-delivers init payload and blocks reload shortcuts', asyn
   assert.equal(dispatchInput({ type: 'keyDown', key: 'r', meta: true }), true, 'Cmd+R must be prevented')
   assert.equal(dispatchInput({ type: 'keyDown', key: 'R', control: true }), true, 'Ctrl+R must be prevented')
   assert.equal(dispatchInput({ type: 'keyDown', key: 'F5' }), true, 'F5 must be prevented')
-  assert.equal(dispatchInput({ type: 'keyDown', key: 'Escape' }), false, 'Escape must not be prevented')
+  assert.equal(dispatchInput({ type: 'keyDown', key: 'Enter' }), false, 'Enter must not be prevented')
+  assert.equal(dispatchInput({ type: 'keyDown', key: 'Escape' }), true, 'Escape must be handled in main process')
 
-  env.ipcListeners.get('ds-bot:screen-capture:cancel')({
-    sender: win.webContents,
-    senderFrame: win.webContents.mainFrame,
-  })
-  await promise
+  const result = await promise
+  assert.deepEqual(result, { ok: false, canceled: true })
+  assert.equal(env.controller.isActive(), false)
 })
 
 function runOverlayScriptHarness({
@@ -917,12 +917,12 @@ function runOverlayScriptHarness({
   }
 }
 
-test('overlay drag-selection preserves dragMode across <2px intermediate mousemove frames and confirms on mouseup', () => {
+test('overlay drag-selection preserves dragMode across <2px intermediate mousemove frames and enables adjust/confirm/blur', () => {
   const h = runOverlayScriptHarness({ width: 1280, height: 800, scaleFactor: 2 })
   assert.equal(h.getReadyCalls(), 1)
   h.triggerInit({ dataUrl: 'data:image/jpeg;base64,abc', scaleFactor: 2 })
 
-  // 1. Create drag starting horizontally (height = 0 on first mousemove), then diagonally
+  // 1. Create drag starting horizontally (height = 0 on first mousemove), then diagonally -> shows action bar on mouseup
   h.dispatchStage('mousedown', { button: 0, clientX: 200, clientY: 150, target: h.elements.get('stage') })
   h.dispatchWindow('mousemove', { clientX: 260, clientY: 150 }) // height === 0 (< 2px)
   assert.equal(h.elements.get('frame').style.display, 'none', 'sub-2px frame hides selection visuals while dragging')
@@ -932,7 +932,10 @@ test('overlay drag-selection preserves dragMode across <2px intermediate mousemo
   assert.equal(h.elements.get('badge').textContent, '400 \u00d7 320')
 
   h.dispatchWindow('mouseup')
-  assert.equal(h.confirmed.length, 1, 'mouseup must still confirm after an intermediate 0-height mousemove')
+  assert.equal(h.confirmed.length, 0, 'initial drag release must show action bar for adjustment instead of auto-confirming')
+  assert.equal(h.elements.get('actionBar').classList.contains('visible'), true, 'action bar must appear on create mouseup')
+  h.elements.get('btnConfirm').dispatch('click')
+  assert.equal(h.confirmed.length, 1, 'clicking Confirm must confirm selection after intermediate 0-height mousemove')
   assert.deepEqual(h.confirmed[0], {
     x: 200,
     y: 150,
@@ -942,13 +945,15 @@ test('overlay drag-selection preserves dragMode across <2px intermediate mousemo
     viewportHeight: 800,
   })
 
-  // 2. Create drag starting vertically (width = 0 on first mousemove), then diagonally
+  // 2. Create drag starting vertically (width = 0 on first mousemove), then diagonally -> confirm via Enter
   h.triggerClear()
   h.dispatchStage('mousedown', { button: 0, clientX: 100, clientY: 100, target: h.elements.get('stage') })
   h.dispatchWindow('mousemove', { clientX: 100, clientY: 180 }) // width === 0 (< 2px)
   h.dispatchWindow('mousemove', { clientX: 220, clientY: 200 })
   h.dispatchWindow('mouseup')
-  assert.equal(h.confirmed.length, 2, 'mouseup must confirm after an intermediate 0-width mousemove')
+  assert.equal(h.elements.get('actionBar').classList.contains('visible'), true)
+  h.dispatchWindow('keydown', { key: 'Enter' })
+  assert.equal(h.confirmed.length, 2, 'Enter must confirm selection after an intermediate 0-width mousemove')
   assert.deepEqual(h.confirmed[1], {
     x: 100,
     y: 100,
@@ -978,7 +983,16 @@ test('overlay drag-selection preserves dragMode across <2px intermediate mousemo
     viewportHeight: 800,
   })
 
-  // 4. Tiny < 4x4 click-release clears selection without confirming
+  // 4. Window blur during drag finalizes drag cleanly without latching dragMode
+  h.triggerClear()
+  h.dispatchStage('mousedown', { button: 0, clientX: 80, clientY: 80, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 180, clientY: 180 })
+  h.dispatchWindow('blur')
+  assert.equal(h.elements.get('actionBar').classList.contains('visible'), true, 'blur must finalize >=4x4 drag and show action bar')
+  h.dispatchWindow('mousemove', { clientX: 500, clientY: 500 })
+  assert.equal(h.elements.get('frame').style.width, '100px', 'further mousemove after blur must not mutate selection')
+
+  // 5. Tiny < 4x4 click-release clears selection without confirming
   h.triggerClear()
   h.dispatchStage('mousedown', { button: 0, clientX: 50, clientY: 50, target: h.elements.get('stage') })
   h.dispatchWindow('mousemove', { clientX: 51, clientY: 51 })
@@ -1179,6 +1193,8 @@ test('overlay gates drag-selection and confirm until preview image decodes, whil
   h.dispatchStage('mousedown', { button: 0, clientX: 100, clientY: 100, target: h.elements.get('stage') })
   h.dispatchWindow('mousemove', { clientX: 300, clientY: 250 })
   h.dispatchWindow('mouseup')
+  assert.equal(h.elements.get('actionBar').classList.contains('visible'), true)
+  h.elements.get('btnConfirm').dispatch('click')
   assert.equal(h.confirmed.length, 1)
 
   // Decode / image error reports failure via bridge and blocks further selection
@@ -1190,4 +1206,151 @@ test('overlay gates drag-selection and confirm until preview image decodes, whil
   errHarness.dispatchWindow('mousemove', { clientX: 300, clientY: 250 })
   errHarness.dispatchWindow('mouseup')
   assert.equal(errHarness.confirmed.length, 0)
+})
+
+test('macOS not-determined permission denial handles empty thumbnails and restores main window before opening System Settings', async () => {
+  const events = []
+  let statusCalls = 0
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    displays: [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 }],
+    sources: [{ id: 'screen:1:0', display_id: '1', thumbnail: { isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }) } }],
+  })
+  // Override with custom controller to observe exact ordering between mainWin.show and openExternal
+  const controller = createScreenCapture({
+    BrowserWindow: class {},
+    desktopCapturer: {
+      getSources: async () => [{ id: 'screen:1:0', display_id: '1', thumbnail: { isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }) } }],
+    },
+    screen: {
+      getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 }],
+      getCursorScreenPoint: () => ({ x: 100, y: 100 }),
+      getDisplayNearestPoint: () => ({ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 }),
+    },
+    systemPreferences: {
+      getMediaAccessStatus: () => (++statusCalls === 1 ? 'not-determined' : 'denied'),
+    },
+    ipcMain: { on() {} },
+    openExternal: async (url) => { events.push(`openExternal:${url}`) },
+    getMainWindow: () => ({
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      isFullScreen: () => false,
+      hide: () => { events.push('hide') },
+      show: () => { events.push('show') },
+      focus: () => { events.push('focus') },
+    }),
+    platform: 'darwin',
+    hideDelayMs: 0,
+    log: { warn() {} },
+  })
+  const result = await controller.capture()
+  assert.deepEqual(result, { ok: false, error: 'permission-denied', status: 'denied', platform: 'darwin' })
+  assert.deepEqual(events, ['hide', 'show', 'focus', `openExternal:${MACOS_SCREEN_RECORDING_URL}`], 'mainWin must restore before openExternal so System Settings stays in front')
+  assert.equal(env.controller.isActive(), false)
+})
+
+test('non-Wayland multi-display skips unmatched display when display_id is missing and sources are incomplete, and falls back focusDisplayId', async () => {
+  const displays = [
+    { id: 10, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 },
+    { id: 20, bounds: { x: 1440, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+  ]
+  const img2 = makeFakeImage(1920, 1080)
+  const windows = []
+  const ipcListeners = new Map()
+  const controller = createScreenCapture({
+    BrowserWindow: class {
+      constructor(opts) {
+        this.opts = opts
+        this.shown = false
+        this.focused = false
+        this.shownInactive = false
+        this.destroyed = false
+        this.listeners = new Map()
+        this.webContents = {
+          mainFrame: { id: 1 },
+          on() {},
+          setWindowOpenHandler() {},
+          send() {},
+        }
+        windows.push(this)
+      }
+      isDestroyed() { return this.destroyed }
+      destroy() { this.destroyed = true }
+      show() { this.shown = true }
+      focus() { this.focused = true }
+      showInactive() { this.shownInactive = true }
+      setBounds() {}
+      setAlwaysOnTop() {}
+      setVisibleOnAllWorkspaces() {}
+      on(ev, fn) { this.listeners.set(ev, fn) }
+      once(ev, fn) { this.listeners.set(ev, fn) }
+      loadURL() { this.listeners.get('ready-to-show')?.(); return Promise.resolve() }
+    },
+    desktopCapturer: {
+      // Only return 1 source matching display 20 (active display 10 has no source; missing display_id on 2880x1800 call)
+      getSources: async ({ thumbnailSize }) => {
+        if (thumbnailSize.width === 2880) return [{ id: 'screen:x', display_id: '', thumbnail: img2 }]
+        return [{ id: 'screen:20', display_id: '20', thumbnail: img2 }]
+      },
+    },
+    screen: {
+      getAllDisplays: () => displays,
+      getCursorScreenPoint: () => ({ x: 100, y: 100 }),
+      getDisplayNearestPoint: () => displays[0], // cursor is on display 10, which has no matched source
+    },
+    ipcMain: { on: (ch, fn) => ipcListeners.set(ch, fn) },
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'x11' },
+    hideDelayMs: 0,
+    log: { warn() {} },
+  })
+
+  const capturePromise = controller.capture()
+  await new Promise(r => setImmediate(r))
+
+  // Display 10 had only 1 source (< 2 displays) with empty display_id, so it must be skipped instead of mismatched
+  assert.equal(windows.length, 1, 'unmatched display with incomplete sources and empty display_id must be skipped')
+  assert.equal(windows[0].opts.x, 1440, 'only display 20 overlay should open')
+  assert.equal(windows[0].shown, true, 'focusDisplayId must fall back to overlayTargets[0] when activeDisplayInfo is absent')
+  assert.equal(windows[0].focused, true)
+  assert.equal(windows[0].shownInactive, false)
+
+  ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: windows[0].webContents,
+    senderFrame: windows[0].webContents.mainFrame,
+  })
+  assert.deepEqual(await capturePromise, { ok: false, canceled: true })
+})
+
+test('Wayland multi-display with empty display_id infers target display from thumbnail physical dimensions', async () => {
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+    { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, scaleFactor: 2 },
+  ]
+  const img4k = makeFakeImage(3840, 2160)
+  const env = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'wayland' },
+    displays,
+    sources: [{ id: 'screen:portal', display_id: '', thumbnail: img4k }],
+  })
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(env.windows.length, 1)
+  env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: env.windows[0].webContents,
+    senderFrame: env.windows[0].webContents.mainFrame,
+  })
+  assert.equal(env.windows[0].sent[0][1].displayId, '2', 'must infer 4K display 2 from 3840x2160 thumbnail')
+  assert.equal(env.windows[0].sent[0][1].scaleFactor, 2)
+  assert.equal(env.windows[0].sent[0][1].imageWidth, 3840)
+  assert.equal(env.windows[0].sent[0][1].imageHeight, 2160)
+
+  env.ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: env.windows[0].webContents,
+    senderFrame: env.windows[0].webContents.mainFrame,
+  })
+  assert.deepEqual(await capturePromise, { ok: false, canceled: true })
 })

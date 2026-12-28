@@ -697,6 +697,8 @@ export const Composer = memo(function Composer({
   chatKeyRef.current = chatKey
   const sessionIdRef = useRef(sessionId)
   sessionIdRef.current = sessionId
+  const disabledRef = useRef(disabled)
+  disabledRef.current = disabled
   const rosterRef = useRef(roster)
   rosterRef.current = roster
   const attachmentsRef = useRef(undefined)
@@ -1340,14 +1342,27 @@ export const Composer = memo(function Composer({
     if (event.target) event.target.value = ''
   }
 
+  const addFilesLatestRef = useRef(addFiles)
+  addFilesLatestRef.current = addFiles
+
   const captureScreenshot = useCallback(() => {
-    if (disabled) return
+    if (disabledRef.current) return
+    const originChatKey = chatKeyRef.current
+    const originSessionId = sessionIdRef.current
+    const originView = draftViewRef.current
+    const isSameOrigin = () => (
+      mountedRef.current
+      && !disabledRef.current
+      && chatKeyRef.current === originChatKey
+      && sessionIdRef.current === originSessionId
+      && draftViewRef.current === originView
+    )
     return runScreenCapture({
-      onFile: file => addFiles([file]),
-      onError: setError,
-      onFinally: () => field.current?.focus?.({ preventScroll: true }),
+      onFile: (file) => { if (isSameOrigin()) addFilesLatestRef.current?.([file]) },
+      onError: (msg) => { if (isSameOrigin()) setError(msg) },
+      onFinally: () => { if (isSameOrigin()) field.current?.focus?.({ preventScroll: true }) },
     })
-  }, [disabled, addFiles])
+  }, [])
 
   const onPaste = (event) => {
     if (disabled) return
@@ -1368,8 +1383,6 @@ export const Composer = memo(function Composer({
   }
 
   // Document-level clipboard paste: allow Cmd/Ctrl+V for screenshots/files even when focus is on the transcript.
-  const addFilesLatestRef = useRef(addFiles)
-  addFilesLatestRef.current = addFiles
   useEffect(() => {
     if (disabled || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
     const onDocPaste = (event) => {

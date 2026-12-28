@@ -126652,6 +126652,17 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
   const [shown, leaving] = useLinger(open, 120);
   const button = (0, import_react135.useRef)(null);
   const menu = (0, import_react135.useRef)(null);
+  const mountedRef = (0, import_react135.useRef)(true);
+  const sessionIdRef = (0, import_react135.useRef)(sessionId);
+  sessionIdRef.current = sessionId;
+  const disabledRef = (0, import_react135.useRef)(disabled);
+  disabledRef.current = disabled;
+  (0, import_react135.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const tick2 = useViewport(Boolean(shown));
   const inputNow = (0, import_react135.useRef)(void 0);
   const ready = useInput?.((state) => {
@@ -126742,11 +126753,19 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
   };
   const screenshot = () => {
     setOpen(null);
+    if (disabledRef.current) return;
     if (typeof onCaptureScreen === "function") {
       onCaptureScreen();
       return;
     }
-    void runScreenCapture2({ fileInput, onError: (m) => actions.notice?.(m, { tone: "warn" }) });
+    const originSessionId = sessionIdRef.current;
+    const isSameOrigin = () => mountedRef.current && !disabledRef.current && sessionIdRef.current === originSessionId;
+    void runScreenCapture2({
+      fileInput: () => isSameOrigin() ? fileInput() : null,
+      onError: (m) => {
+        if (isSameOrigin()) actions.notice?.(m, { tone: "warn" });
+      }
+    });
   };
   const schedule = () => {
     setOpen(null);

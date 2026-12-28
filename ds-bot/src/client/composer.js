@@ -495,6 +495,15 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useSession, us
   const [shown, leaving] = useLinger(open, 120)
   const button = useRef(null)
   const menu = useRef(null)
+  const mountedRef = useRef(true)
+  const sessionIdRef = useRef(sessionId)
+  sessionIdRef.current = sessionId
+  const disabledRef = useRef(disabled)
+  disabledRef.current = disabled
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const tick = useViewport(Boolean(shown))
   // The selector runs on every input change, so inputNow stays live for the key
   // handler while `ready` re-renders only when steerability flips.
@@ -576,11 +585,17 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useSession, us
   }
   const screenshot = () => {
     setOpen(null)
+    if (disabledRef.current) return
     if (typeof onCaptureScreen === 'function') {
       onCaptureScreen()
       return
     }
-    void runScreenCapture({ fileInput, onError: m => actions.notice?.(m, { tone: 'warn' }) })
+    const originSessionId = sessionIdRef.current
+    const isSameOrigin = () => mountedRef.current && !disabledRef.current && sessionIdRef.current === originSessionId
+    void runScreenCapture({
+      fileInput: () => (isSameOrigin() ? fileInput() : null),
+      onError: (m) => { if (isSameOrigin()) actions.notice?.(m, { tone: 'warn' }) },
+    })
   }
   const schedule = () => {
     setOpen(null)

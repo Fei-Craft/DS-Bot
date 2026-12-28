@@ -7,7 +7,7 @@
 export const MACOS_SCREEN_RECORDING_URL = 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
 
 const DEFAULT_HIDE_DELAY_MS = 120
-const DEFAULT_FULLSCREEN_EXIT_TIMEOUT_MS = 1000
+const DEFAULT_FULLSCREEN_EXIT_TIMEOUT_MS = 2500
 const DEFAULT_INIT_TIMEOUT_MS = 5000
 const DEFAULT_PREVIEW_JPEG_QUALITY = 90
 const WAYLAND_CANCEL_RE = /cancel|dismiss|abort|denied|not\s*allowed|user/i
@@ -351,7 +351,6 @@ export function createScreenCapture({
               }
               try {
                 mainWin.setFullScreen?.(false)
-                didExitFullScreen = true
               } catch {
                 complete(false)
               }
@@ -359,7 +358,6 @@ export function createScreenCapture({
               let threw = false
               try {
                 mainWin.setFullScreen?.(false)
-                didExitFullScreen = true
               } catch {
                 threw = true
               }
@@ -371,6 +369,7 @@ export function createScreenCapture({
             session.finish({ ok: false, error: 'fullscreen-exit-failed' })
             return await sessionPromise
           }
+          didExitFullScreen = true
         }
         if (!mainWin.isDestroyed?.()) {
           try {
@@ -436,7 +435,21 @@ export function createScreenCapture({
           const matchedById = source.display_id !== undefined && String(source.display_id) !== ''
             ? displayInfos.find(d => d.displayId === String(source.display_id))
             : null
-          const matchedInfo = matchedById ?? activeDisplayInfo
+          let inferredInfo = matchedById
+          if (!inferredInfo && typeof source.thumbnail?.getSize === 'function') {
+            const imgSize = source.thumbnail.getSize()
+            if (imgSize?.width > 0 && imgSize?.height > 0) {
+              const exactMatches = displayInfos.filter(d => d.physicalSize.width === imgSize.width && d.physicalSize.height === imgSize.height)
+              if (exactMatches.length === 1) {
+                inferredInfo = exactMatches[0]
+              } else if (exactMatches.length === 0) {
+                const imgAspect = imgSize.width / imgSize.height
+                const aspectMatches = displayInfos.filter(d => Math.abs((d.physicalSize.width / d.physicalSize.height) - imgAspect) < 0.02)
+                if (aspectMatches.length === 1) inferredInfo = aspectMatches[0]
+              }
+            }
+          }
+          const matchedInfo = inferredInfo ?? activeDisplayInfo
           let image = source.thumbnail
           if (matchedById && typeof image.getSize === 'function' && typeof image.resize === 'function') {
             const imgSize = image.getSize()
@@ -484,24 +497,15 @@ export function createScreenCapture({
           if (settled) return await sessionPromise
 
           if (!Array.isArray(sources) || sources.length === 0) {
-            if (platform === 'darwin' && typeof systemPreferences?.getMediaAccessStatus === 'function') {
-              const afterStatus = systemPreferences.getMediaAccessStatus('screen')
-              if (afterStatus !== 'granted') {
-                try { await openExternal(MACOS_SCREEN_RECORDING_URL) } catch {}
-                session.finish({ ok: false, error: 'permission-denied', status: afterStatus, platform: 'darwin' })
-                return await sessionPromise
-              }
-            }
             continue
           }
 
           const usedSources = new Set()
           for (const info of group.items) {
             let source = sources.find(s => !usedSources.has(s) && s?.display_id !== undefined && String(s.display_id) !== '' && String(s.display_id) === info.displayId)
-            if (!source) {
-              source = sources[info.index] && !usedSources.has(sources[info.index])
-                ? sources[info.index]
-                : sources.find(s => !usedSources.has(s))
+            if (!source && sources.length === displayInfos.length) {
+              const positional = sources[info.index]
+              if (positional && !usedSources.has(positional)) source = positional
             }
             if (!source?.thumbnail || source.thumbnail.isEmpty?.()) continue
             usedSources.add(source)
@@ -522,6 +526,14 @@ export function createScreenCapture({
       }
 
       if (matched.length === 0) {
+        if (!wayland && platform === 'darwin' && typeof systemPreferences?.getMediaAccessStatus === 'function') {
+          const afterStatus = systemPreferences.getMediaAccessStatus('screen')
+          if (afterStatus !== 'granted') {
+            session.finish({ ok: false, error: 'permission-denied', status: afterStatus, platform: 'darwin' })
+            try { await openExternal(MACOS_SCREEN_RECORDING_URL) } catch {}
+            return await sessionPromise
+          }
+        }
         session.finish(wayland ? { ok: false, canceled: true } : { ok: false, error: 'no-sources' })
         return await sessionPromise
       }
@@ -531,7 +543,9 @@ export function createScreenCapture({
       // overlay for the captured screen.
       const overlayTargets = wayland ? matched.slice(0, 1) : matched
 
-      const focusDisplayId = wayland ? overlayTargets[0].displayId : activeDisplayInfo.displayId
+      const focusDisplayId = !wayland && overlayTargets.some(t => t.displayId === activeDisplayInfo.displayId)
+        ? activeDisplayInfo.displayId
+        : overlayTargets[0].displayId
 
       const pageUrl = `data:text/html;charset=utf-8,${encodeURIComponent(overlayHtml(labels, { theme }))}`
 
@@ -583,6 +597,11 @@ export function createScreenCapture({
           win.webContents?.on?.('before-input-event', (event, input) => {
             if (input?.type !== 'keyDown') return
             const key = typeof input.key === 'string' ? input.key.toLowerCase() : ''
+            if (key === 'escape') {
+              event?.preventDefault?.()
+              if (!settled && active === session) session.finish({ ok: false, canceled: true })
+              return
+            }
             if (key === 'f5' || (key === 'r' && (input.meta || input.control))) {
               event?.preventDefault?.()
             }
@@ -1111,22 +1130,19 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
         }
       });
 
-      window.addEventListener('mouseup', () => {
+      function finishDrag() {
         if (!dragMode) return;
-        const completedMode = dragMode;
         dragMode = null;
         originRect = null;
         if (selection && selection.width >= 4 && selection.height >= 4) {
-          if (completedMode === 'create') {
-            renderSelection(false);
-            confirmCapture();
-          } else {
-            renderSelection(true);
-          }
+          renderSelection(true);
         } else {
           clearSelection();
         }
-      });
+      }
+
+      window.addEventListener('mouseup', finishDrag);
+      window.addEventListener('blur', finishDrag);
 
       frame.addEventListener('dblclick', (event) => {
         event.preventDefault();

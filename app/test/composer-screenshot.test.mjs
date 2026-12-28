@@ -577,3 +577,139 @@ test('runScreenCapture forwards chunk load failure to onError and onFinally with
   assert.equal(finallyCalled, 1)
 })
 
+test('ComposerPlus inline fallback ignores capture results/errors after session switch, disabled, or unmount', async () => {
+  const roster = {
+    prefs: {},
+    byId: { 'bot-1': { id: 'bot-1' }, 'bot-2': { id: 'bot-2' } },
+    roomsById: {},
+  }
+  const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+  let pendingResolve = null
+  const notices = []
+  let dispatchedChanges = 0
+
+  // Custom harness that tracks DataTransfer, fileInput dispatchEvent, and effect cleanups
+  let fiber = { index: 0, slots: [] }
+  const cleanups = []
+  const fakeInput = {
+    files: null,
+    click() {},
+    dispatchEvent(ev) { if (ev?.type === 'change') dispatchedChanges += 1 },
+  }
+  const fakeButton = {
+    getBoundingClientRect: () => ({ left: 10, top: 400, width: 32, height: 32 }),
+    closest: () => ({
+      getBoundingClientRect: () => ({ top: 380 }),
+      querySelector: () => fakeInput,
+    }),
+    contains: () => false,
+  }
+  const react = {
+    Component: class { constructor(props) { this.props = props; this.state = {} } },
+    Fragment: 'fragment',
+    memo: fn => fn,
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
+    useState: (initial) => {
+      const idx = fiber.index++
+      if (!(idx in fiber.slots)) fiber.slots[idx] = { value: typeof initial === 'function' ? initial() : initial }
+      const cell = fiber.slots[idx]
+      return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
+    },
+    useRef: (initial) => {
+      const idx = fiber.index++
+      if (!(idx in fiber.slots)) fiber.slots[idx] = { current: initial === null ? fakeButton : initial }
+      return fiber.slots[idx]
+    },
+    useEffect: (fn, deps) => {
+      if (Array.isArray(deps) && deps.length === 0 && cleanups.length === 0) {
+        const cleanup = fn()
+        if (typeof cleanup === 'function') cleanups.push(cleanup)
+      }
+    },
+    useLayoutEffect: () => {},
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useId: () => 'id-guard',
+    useSyncExternalStore: (_sub, snap) => snap(),
+    createContext: value => ({ _default: value, Provider: ({ children }) => children }),
+    useContext: ctx => ctx?._default,
+  }
+  class FakeFile {
+    constructor(parts, name, opts = {}) { this.parts = parts; this.name = name; this.type = opts.type ?? '' }
+  }
+  class FakeDataTransfer {
+    constructor() { this._files = []; this.items = { add: f => this._files.push(f) } }
+    get files() { return this._files }
+  }
+  class FakeEvent {
+    constructor(type, opts) { this.type = type; this.bubbles = Boolean(opts?.bubbles) }
+  }
+  const mod = { exports: {} }
+  runInNewContext(outputFiles[0].text, {
+    module: mod,
+    exports: mod.exports,
+    require: id => (id === 'react' ? react : id === 'react-dom' ? { createPortal: c => ({ type: 'portal', props: { children: c } }) } : {}),
+    window: {
+      innerHeight: 800,
+      visualViewport: null,
+      addEventListener() {},
+      removeEventListener() {},
+      dsBotApp: { captureScreen: () => new Promise((resolve) => { pendingResolve = resolve }) },
+    },
+    document: { body: {}, documentElement: {} },
+    File: FakeFile,
+    DataTransfer: FakeDataTransfer,
+    Event: FakeEvent,
+    Uint8Array,
+    ArrayBuffer,
+    console,
+    setTimeout,
+    clearTimeout,
+  })
+  const render = (props) => { fiber.index = 0; return mod.exports.ComposerPlus(props) }
+  const baseProps = {
+    sessionId: 'bot-1',
+    disabled: false,
+    inputActions: {},
+    useRoster: sel => sel(roster),
+    actions: { canReferenceChat: () => false, openSettings: () => {}, notice: (m, o) => notices.push([m, o]) },
+  }
+
+  // 1. Switch sessionId while capture is pending -> file must NOT be dispatched
+  let tree = render(baseProps)
+  findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plus')[0].props.onClick()
+  tree = render(baseProps)
+  findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitem').find(n => textOf(n) === 'Screenshot').props.onClick()
+  await new Promise(r => setImmediate(r))
+  assert.equal(typeof pendingResolve, 'function')
+  render({ ...baseProps, sessionId: 'bot-2' })
+  pendingResolve({ ok: true, bytes: pngBytes, mime: 'image/png', name: 'chat-a.png' })
+  await new Promise(r => setImmediate(r))
+  assert.equal(dispatchedChanges, 0, 'screenshot from bot-1 must not land in bot-2 after session switch')
+
+  // 2. Disable composer while capture is pending -> error notice must NOT fire
+  pendingResolve = null
+  tree = render(baseProps)
+  findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plus')[0].props.onClick()
+  tree = render(baseProps)
+  findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitem').find(n => textOf(n) === 'Screenshot').props.onClick()
+  await new Promise(r => setImmediate(r))
+  render({ ...baseProps, disabled: true })
+  pendingResolve({ ok: false, error: 'capture-failed' })
+  await new Promise(r => setImmediate(r))
+  assert.equal(notices.length, 0, 'capture error must not surface after composer becomes disabled')
+
+  // 3. Unmount while capture is pending -> file must NOT be dispatched
+  pendingResolve = null
+  tree = render(baseProps)
+  findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plus')[0].props.onClick()
+  tree = render(baseProps)
+  findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitem').find(n => textOf(n) === 'Screenshot').props.onClick()
+  await new Promise(r => setImmediate(r))
+  for (const cleanup of cleanups) cleanup()
+  pendingResolve({ ok: true, bytes: pngBytes, mime: 'image/png', name: 'unmounted.png' })
+  await new Promise(r => setImmediate(r))
+  assert.equal(dispatchedChanges, 0, 'screenshot must not dispatch after ComposerPlus unmounts')
+})
+
+
