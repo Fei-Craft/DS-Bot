@@ -261,8 +261,10 @@ export function Field({ label, value, placeholder, multiline, disabled, required
       },
       draftSnapshot: () => latest.current.draft ?? '',
       hasFailed: () => {
-        const { draft: typed, disabled: off } = latest.current
-        return off !== true && typed !== null && refused.current !== null && typed.trim() === refused.current
+        const { draft: typed, value: saved, disabled: off } = latest.current
+        if (off === true || typed === null || refused.current === null) return false
+        if (sending.current === null && typed.trim() === (saved ?? '')) return false
+        return typed.trim() === refused.current
       },
       flush: () => commit(false),
       discard: () => {

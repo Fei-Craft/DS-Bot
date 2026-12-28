@@ -62,7 +62,7 @@ function isBackAction(action: unknown): boolean {
 // if a write fails (allowing a second back action for the same failed draft to leave).
 function useFieldFlush(navigation: any): {
   registry: FieldRegistry
-  leave: (action: () => void) => void
+  leave: (action: () => void, discard?: boolean) => void
   hasFailedFields: () => boolean
 } {
   const registryRef = useRef<FieldRegistry | null>(null)
@@ -76,9 +76,11 @@ function useFieldFlush(navigation: any): {
   const bypassRef = useRef(false)
   const failedRef = useRef<Map<FieldEntry, string> | null>(null)
 
-  const leave = (action: () => void) => {
+  const leave = (action: () => void, discard = true) => {
     bypassRef.current = true
-    for (const entry of registryRef.current ?? []) entry.discard()
+    if (discard) {
+      for (const entry of registryRef.current ?? []) entry.discard()
+    }
     try { action() }
     finally { bypassRef.current = false }
   }
@@ -127,7 +129,7 @@ function useFieldFlush(navigation: any): {
         }
         return
       }
-      if (matchesSnapshot(failedRef.current, dirty)) {
+      if (matchesSnapshot(failedRef.current, dirty) && dirty.every(entry => entry.hasFailed())) {
         failedRef.current = null
         return
       }
@@ -446,7 +448,7 @@ export function BotEdit({ route, navigation }: any) {
   const { registry: fields, leave, hasFailedFields } = useFieldFlush(navigation)
   const { run, once, error, busy, fail } = useWrite(navigation, hasFailedFields)
   const [photoError, setPhotoError] = useState('')
-  const [open, opening] = useOpenWhenListed(navigation, leave)
+  const [open, opening] = useOpenWhenListed(navigation, openChatNow => leave(openChatNow, false))
   // What is still being typed goes with the Bot, not after it.
   const deleting = useRef(false)
   // A text sent alone switches the duty on; one still being typed when it is switched off must not.

@@ -607,7 +607,7 @@ test('Delete Bot, Duplicate Bot, and Delete group bypass dirty-field flush on pr
     harness.unmount()
   }
 
-  // 2. Duplicate Bot with a dirty draft leaves via useOpenWhenListed without flushing update-bot.
+  // 2a. Duplicate Bot with a previously refused draft leaves via useOpenWhenListed without retrying update-bot on unmount.
   {
     const writes: unknown[] = []
     const nav = createNavigation()
@@ -615,12 +615,16 @@ test('Delete Bot, Duplicate Bot, and Delete group bypass dirty-field flush on pr
     const harness = createHarness(initial, async (name, body) => {
       writes.push([name, body])
       if (name === 'duplicate-bot') return { id: 'b2', name: 'Chief 2' }
+      if (name === 'update-bot' && body.name === 'TakenName') throw new Error('Name TakenName is not available')
       throw new Error('Unexpected write')
     })
     const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
     const tree = harness.render('BotEdit', props)
 
     findInputByPlaceholder(tree, 'Bob').props.onChangeText('TakenName')
+    findInputByPlaceholder(tree, 'Bob').props.onBlur()
+    await flushMicrotasks()
+
     const dupBtn = collectNodes(tree).find(n => n.type === 'Pressable' && textContents(n).includes('Duplicate'))
     assert.ok(dupBtn)
     dupBtn.props.onPress()
@@ -632,8 +636,45 @@ test('Delete Bot, Duplicate Bot, and Delete group bypass dirty-field flush on pr
     await flushMicrotasks()
 
     assert.equal(nav.isRemoved(), true, 'Duplicate Bot leaves via useOpenWhenListed without interception')
-    assert.deepEqual(JSON.parse(JSON.stringify(writes)), [['duplicate-bot', { id: 'b1' }]])
     harness.unmount()
+    await flushMicrotasks()
+    assert.deepEqual(JSON.parse(JSON.stringify(writes)), [
+      ['update-bot', { id: 'b1', name: 'TakenName' }],
+      ['duplicate-bot', { id: 'b1' }],
+    ])
+  }
+
+  // 2b. Duplicate Bot with an unblurred unsaved edit leaves via useOpenWhenListed and persists the edit on unmount.
+  {
+    const writes: unknown[] = []
+    const nav = createNavigation()
+    const initial = botTeam()
+    const harness = createHarness(initial, async (name, body) => {
+      writes.push([name, body])
+      if (name === 'duplicate-bot') return { id: 'b2', name: 'Chief 2' }
+      if (name === 'update-bot') return {}
+      throw new Error('Unexpected write')
+    })
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    const tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Updated role')
+    const dupBtn = collectNodes(tree).find(n => n.type === 'Pressable' && textContents(n).includes('Duplicate'))
+    assert.ok(dupBtn)
+    dupBtn.props.onPress()
+    await flushMicrotasks()
+
+    harness.setTeam({ ...initial, bots: [...(initial.bots as any[]), { id: 'b2', name: 'Chief 2' }] })
+    harness.render('BotEdit', props)
+    await flushMicrotasks()
+
+    assert.equal(nav.isRemoved(), true, 'Duplicate Bot leaves via useOpenWhenListed without interception')
+    harness.unmount()
+    await flushMicrotasks()
+    assert.deepEqual(JSON.parse(JSON.stringify(writes)), [
+      ['duplicate-bot', { id: 'b1' }],
+      ['update-bot', { id: 'b1', role: 'Updated role' }],
+    ], 'unblurred edit on original Bot is persisted on unmount instead of discarded')
   }
 
   // 3. Delete group with a dirty draft leaves immediately without flushing update-room.
@@ -1043,5 +1084,72 @@ test('new edit in another field during a failed beforeRemove flush is still flus
   const thirdBack = nav.navigation.goBack()
   assert.equal(thirdBack.prevented, false)
   assert.equal(nav.isRemoved(), true)
+  harness.unmount()
+})
+
+test('Field.hasFailed() clears when remote saved value converges to refused draft', async () => {
+  const nav = createNavigation()
+  const initial = botTeam()
+  const harness = createHarness(initial, async (_name, body) => {
+    if (body.name === 'Bob') throw new Error('Transient error')
+    return {}
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // Edit Name to 'Bob' and blur -> fails, error shown, refused.current = 'Bob'.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Bob')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.ok(textContents(tree).includes('Transient error'))
+
+  // Remote team state refreshes and converges to name: 'Bob'.
+  harness.setTeam(botTeam({ name: 'Bob' }))
+  tree = harness.render('BotEdit', props)
+
+  // Editing another field and saving cleanly must clear the stale ErrorNote banner.
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
+  findInputByPlaceholder(tree, 'Research, admin…').props.onBlur()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.equal(textContents(tree).includes('Transient error'), false, 'error banner clears once remote value matches refused draft')
+  harness.unmount()
+})
+
+test('stale failedRef from earlier back flush does not skip flush after a subsequent blur save', async () => {
+  const writes: Record<string, unknown>[] = []
+  let failTaken = true
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async (_name, body) => {
+    writes.push(body)
+    if (body.name === 'Taken' && failTaken) throw new Error('Name Taken is not available')
+    return {}
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // 1. Type 'Taken' and press back -> flush fails, failedRef records Name -> 'Taken'.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Taken')
+  const firstBack = nav.navigation.goBack()
+  assert.equal(firstBack.prevented, true)
+  await flushMicrotasks()
+  assert.equal(nav.isRemoved(), false)
+
+  // 2. Fix Name to 'Bob' and blur -> saves cleanly (clears refused.current and draft, does not touch failedRef).
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Bob')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+  await flushMicrotasks()
+  harness.setTeam(botTeam({ name: 'Bob' }))
+  tree = harness.render('BotEdit', props)
+
+  // 3. Re-enter 'Taken' without blurring (now available) and press back -> must flush, not escape via stale failedRef.
+  failTaken = false
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Taken')
+  const secondBack = nav.navigation.goBack()
+  assert.equal(secondBack.prevented, true, 'intercepts back to flush re-entered draft instead of hitting stale failedRef')
+  await flushMicrotasks()
+  assert.equal(nav.isRemoved(), true, 'leaves after re-entered draft saves cleanly')
+  assert.equal(writes.filter(w => w.name === 'Taken').length, 2, 're-entered draft was flushed on second back')
   harness.unmount()
 })
