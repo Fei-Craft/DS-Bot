@@ -107,14 +107,29 @@ async function createChatGPTStack(t, { catalogModels, onResponsesRequest, initia
   })
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${upstream.address().port}`
+  // The relay can finish before the learned effort reaches disk. Store writes are
+  // serialized, from mkdir through unlink of the temporary file in finally.
+  let pendingWrite
+  const storeFs = {
+    ...fs,
+    mkdir(...args) {
+      pendingWrite = Promise.withResolvers()
+      return fs.mkdir(...args)
+    },
+    async unlink(...args) {
+      try { return await fs.unlink(...args) } finally { pendingWrite?.resolve() }
+    },
+  }
   t.after(async () => {
     upstream.closeAllConnections()
     await new Promise(resolve => upstream.close(resolve))
+    await pendingWrite?.promise
     if (ownUserData) await fs.rm(userData, { recursive: true, force: true })
   })
 
   const ipc = new EventEmitter()
   const signIn = await createChatGPTSignIn({
+    fs: storeFs,
     userData,
     safeStorage,
     platform: 'darwin',
