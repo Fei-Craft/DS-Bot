@@ -966,4 +966,62 @@ describe('Quick Assistant renderer real contracts', () => {
 
     app.unmount()
   })
+
+  test('applies Fei theme SERIF_REPLIES font stack to .bt-qa-prose when no custom uiFont is set', async () => {
+    const { mod, mount, headChildren } = createHarness()
+    let feedHandler = null
+    let activeTheme = 'fei'
+    const bridge = {
+      quickAssistant: {
+        isQuickAssistant: true,
+        hide: () => {},
+        setPinned: async p => ({ pinned: p }),
+        setContentProtection: () => {},
+        setTheme: () => {},
+        getState: async () => ({ pinned: false }),
+        openInMain: () => {},
+        onShown: () => () => {},
+        onState: () => () => {},
+      },
+      globalShortcuts: {
+        getState: async () => ({ wayland: false, items: {} }),
+        onChange: () => () => {},
+      },
+    }
+
+    const app = mount(mod.QuickAssistantApp, {
+      bridge,
+      rpc: async (method) => {
+        if (method === 'state') {
+          return {
+            mainBotId: 'bot-main',
+            prefs: { theme: activeTheme, appearance: {} },
+            bots: [{ id: 'bot-main', name: 'Main Bot', sessionId: 'sess-main' }],
+          }
+        }
+        return true
+      },
+      followFeed: (cb) => { feedHandler = cb; return () => {} },
+      followSession: () => ({ reopen() {}, close() {} }),
+      applyMode: () => {},
+      feedDebounceMs: 0,
+    })
+
+    app.render()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    app.render()
+
+    const styleEl = headChildren.find(el => el.dataset && 'btQaTheme' in el.dataset)
+    assert.ok(styleEl)
+    assert.match(styleEl.textContent, /\.bt-qa-prose,\.bt-qa-prose \.bt-md,\.bt-qa-prose \.bt-md :is\(h1,h2,h3,h4,h5,h6,th,td\)\{font-family:var\(--bt-reply-font,"DS Bot Serif"/)
+
+    // Switching to a non-serif theme removes the .bt-qa-prose serif rule.
+    activeTheme = 'deepseek'
+    feedHandler?.('hello', { resumed: false })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    app.render()
+    assert.doesNotMatch(styleEl.textContent, /\.bt-qa-prose,\.bt-qa-prose \.bt-md/)
+
+    app.unmount()
+  })
 })

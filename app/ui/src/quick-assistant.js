@@ -26,7 +26,7 @@ import {
 } from '../../../ds-bot/src/client/shortcuts-model.js'
 import { currentPart, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
 import { readSavedPrefs } from '../../../ds-bot/src/client/team-core/store.js'
-import { allThemes, themeCss, themesOf } from '../../../ds-bot/src/client/themes.js'
+import { allThemes, SERIF_REPLIES, themeCss, themesOf } from '../../../ds-bot/src/client/themes.js'
 import { PopoverMenu, useAnchoredMenu, useScrollFade } from '../../../ds-bot/src/client/ui/popover.js'
 import { contentParts } from '../../../ds-bot/src/client/user-message.js'
 import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
@@ -34,6 +34,7 @@ import { openFeed, openSessionFollow } from './api.js'
 import { paintMode } from './mode.js'
 import './quick-assistant.css'
 
+const SERIF_REPLIES_RULE = SERIF_REPLIES.slice(SERIF_REPLIES.lastIndexOf('{'))
 const LAST_BOT_KEY = 'ds-bot:quick-assistant-bot'
 const MAX_VISIBLE_TURNS = 12
 const DEFAULT_QUICK_ASSISTANT_BINDING = Object.freeze({
@@ -276,7 +277,10 @@ export function QuickAssistantApp({
     const style = themeStyleRef.current
     if (!style) return
     const theme = themesOf(effectivePrefs)[effectivePrefs?.theme] ?? allThemes().deepseek
-    style.textContent = `${themeCss(theme, effectivePrefs?.accent)}\n${appearanceCss({
+    const serifQaCss = theme?.css?.includes(SERIF_REPLIES)
+      ? `\n.bt-qa-prose,.bt-qa-prose .bt-md,.bt-qa-prose .bt-md :is(h1,h2,h3,h4,h5,h6,th,td)${SERIF_REPLIES_RULE}`
+      : ''
+    style.textContent = `${themeCss(theme, effectivePrefs?.accent)}${serifQaCss}\n${appearanceCss({
       appearance: effectivePrefs?.appearance,
       theme,
       fonts: true,
