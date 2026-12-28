@@ -88,7 +88,7 @@ export interface TeamLinkHooks {
   onBeforeClose?: (
     hostDeviceId: string,
     rawCall: ((endpoint: string, payload?: unknown) => Promise<unknown>) | undefined,
-    reason: 'host-switch' | 'unmount' | 'cloud-auth',
+    reason: 'host-switch' | 'unmount' | 'cloud-auth' | 'reconnect',
   ) => Promise<void> | void
   loadCursor?: () => Promise<{ boot: string; seq: number } | null>
   onCursor?: (boot: string, seq: number) => void
@@ -154,7 +154,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const closeClientGracefully = useCallback((
     client: RpcClient,
     hostDeviceId: string,
-    reason: 'host-switch' | 'unmount' | 'cloud-auth',
+    reason: 'host-switch' | 'unmount' | 'cloud-auth' | 'reconnect',
   ): Promise<void> => {
     const existing = closingClientsRef.current.get(client)
     if (existing !== undefined) return existing
@@ -194,7 +194,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   }, [])
   const runBeforeCloseOffline = useCallback((
     hostDeviceId: string,
-    reason: 'host-switch' | 'unmount' | 'cloud-auth',
+    reason: 'host-switch' | 'unmount' | 'cloud-auth' | 'reconnect',
   ): Promise<void> => {
     const beforeClose = hooksRef.current?.onBeforeClose
     if (beforeClose === undefined) return Promise.resolve()
@@ -509,6 +509,15 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       releaseTransfer?.()
     }
   }, [computer.hostDeviceId])
+
+  // Track component mount lifetime before the connection effect so its cleanup
+  // runs first on unmount, distinguishing a true unmount from a same-host
+  // parameter update (e.g. server, hostKey, identity, or apply change).
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   useEffect(() => {
     let stopped = false
@@ -939,24 +948,27 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           // reconnect, including one armed while this dial was still in flight (cloud account
           // state change) or already waiting on a timer. Otherwise the finally block below
           // would honor `reconnectAfterConnect` and dial again at once.
+          const hadCloudAuth = reconnectAfterConnect
           pendingReconnect = false
           reconnectAfterConnect = false
           clearTimeout(timer)
           setTeam(null)
+          if (hadCloudAuth) void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth')
         } else if (nonRetryableConfigError(effectiveFailure)) {
           // Deterministic config errors (e.g. nonlocal ws:// on Android) cannot succeed until
           // the user re-pairs; stop retrying without wiping saved team state.
+          const hadCloudAuth = reconnectAfterConnect
           configBlocked = true
           pendingReconnect = false
           reconnectAfterConnect = false
           clearTimeout(timer)
-        } else if (!closedAlready && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
+          if (hadCloudAuth) void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth')
+        } else if (!closedAlready && !reconnectAfterConnect && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
           connecting = false
           pendingReconnect = false
           // A bounded attempt that gave up early is retried at once, now with the full budget,
           // so a dial that stalled on waking costs the wait of the bound and not of the whole timeout.
-          if (reconnectAfterConnect || (budget !== undefined && !authFailed && !capacityFailed)) {
-            reconnectAfterConnect = false
+          if (budget !== undefined && !authFailed && !capacityFailed) {
             failStreak = 0
             capacityStreak = 0
             linkedAt = 0
@@ -1084,6 +1096,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         if (connecting && resumedFromBg) {
           // Abort and supersede any pre-background dial so it cannot finish later
           // and evict the new foreground socket with CONNECTION_REPLACED.
+          const hadCloudAuth = reconnectAfterConnect
           connectAttempt += 1
           dialAbort?.abort()
           dialAbort = undefined
@@ -1091,6 +1104,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           hooksRef.current?.onDialState?.(false)
           pendingReconnect = false
           reconnectAfterConnect = false
+          if (hadCloudAuth) void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth')
         }
         // The app is awake again: bound this fresh dial, as waking is when a dial stalls. A dial
         // still in flight keeps the budget it started with, so only the replacement armed above
@@ -1122,7 +1136,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         activeClient = undefined
         detach(current)
         hooksRef.current?.onDisconnected?.()
-        const reason = hostRef.current !== computer.hostDeviceId ? 'host-switch' : 'unmount'
+        const reason = hostRef.current !== computer.hostDeviceId
+          ? 'host-switch'
+          : !mountedRef.current
+            ? 'unmount'
+            : 'reconnect'
         closeClientGracefully(current, computer.hostDeviceId, reason)
       }
     }

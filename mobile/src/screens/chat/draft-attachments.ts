@@ -101,6 +101,7 @@ interface InflightHostAbort {
   uploadId?: string
   id?: string
   quota: PendingAbortQuota
+  activeCount: number
 }
 
 interface QueuedUpload {
@@ -284,6 +285,51 @@ function enqueuePendingAbort(
   pendingHostAborts.set(hostId, list)
 }
 
+function reserveInflightAbort(
+  hostId: string,
+  target: { uploadId?: string; id?: string },
+  quota: PendingAbortQuota,
+): InflightHostAbort {
+  const existing = [...inflightHostAborts].find(entry => (
+    entry.hostId === hostId && abortTargetsMatch(entry, target)
+  ))
+  if (existing !== undefined) {
+    if (existing.uploadId === undefined && target.uploadId !== undefined) existing.uploadId = target.uploadId
+    if (existing.id === undefined && target.id !== undefined) existing.id = target.id
+    if (quota.expiresAt !== undefined) {
+      existing.quota.expiresAt = existing.quota.expiresAt !== undefined
+        ? Math.min(existing.quota.expiresAt, quota.expiresAt)
+        : quota.expiresAt
+    }
+    existing.activeCount += 1
+    return existing
+  }
+  const reservation: InflightHostAbort = {
+    hostId,
+    uploadId: target.uploadId,
+    id: target.id,
+    quota: { ...quota },
+    activeCount: 1,
+  }
+  inflightHostAborts.add(reservation)
+  return reservation
+}
+
+function releaseInflightAbort(reservation: InflightHostAbort | undefined): void {
+  if (reservation === undefined) return
+  reservation.activeCount -= 1
+  if (reservation.activeCount <= 0) inflightHostAborts.delete(reservation)
+}
+
+function removeMatchingPendingAborts(hostId: string | undefined, target: { uploadId?: string; id?: string }): void {
+  if (!hostId) return
+  const list = pendingHostAborts.get(hostId)
+  if (list === undefined) return
+  const remaining = list.filter(entry => !abortTargetsMatch(entry, target))
+  if (remaining.length === 0) pendingHostAborts.delete(hostId)
+  else if (remaining.length !== list.length) pendingHostAborts.set(hostId, remaining)
+}
+
 function sendAbortWithRetry(
   hostId: string | undefined,
   target: { uploadId?: string; id?: string },
@@ -304,21 +350,16 @@ function sendAbortWithRetry(
     && hostId
     && (options.quota.expiresAt === undefined || options.quota.expiresAt > now)
   ) {
-    const alreadyReserved = [...inflightHostAborts].some(entry => (
-      entry.hostId === hostId && abortTargetsMatch(entry, target)
-    ))
-    if (!alreadyReserved) {
-      reservation = { hostId, uploadId: target.uploadId, id: target.id, quota: options.quota }
-      inflightHostAborts.add(reservation)
-    }
+    reservation = reserveInflightAbort(hostId, target, options.quota)
   }
   const request = abortFn !== undefined
     ? Promise.resolve(abortFn(call, target))
     : Promise.resolve(call('stage-upload-abort', target)).then(() => {})
   return request.then(() => {
-    if (reservation !== undefined) inflightHostAborts.delete(reservation)
+    releaseInflightAbort(reservation)
+    removeMatchingPendingAborts(hostId, target)
   }, () => {
-    if (reservation !== undefined) inflightHostAborts.delete(reservation)
+    releaseInflightAbort(reservation)
     enqueuePendingAbort(hostId, target, abortFn, undefined, options?.quota)
   })
 }
@@ -475,16 +516,16 @@ export function flushPendingHostAborts(hostId: string, call: AttachmentCall): Pr
     const target = { uploadId: entry.uploadId, id: entry.id }
     let reservation: InflightHostAbort | undefined
     if (entry.quota !== undefined && (entry.quota.expiresAt ?? entry.expiresAt) > now) {
-      reservation = { hostId, uploadId: entry.uploadId, id: entry.id, quota: entry.quota }
-      inflightHostAborts.add(reservation)
+      reservation = reserveInflightAbort(hostId, target, entry.quota)
     }
     const request = entry.abortFn !== undefined
       ? Promise.resolve(entry.abortFn(call, target))
       : Promise.resolve(call('stage-upload-abort', target)).then(() => {})
     attempts.push(request.then(() => {
-      if (reservation !== undefined) inflightHostAborts.delete(reservation)
+      releaseInflightAbort(reservation)
+      removeMatchingPendingAborts(hostId, target)
     }, () => {
-      if (reservation !== undefined) inflightHostAborts.delete(reservation)
+      releaseInflightAbort(reservation)
       enqueuePendingAbort(hostId, target, entry.abortFn, entry.expiresAt, entry.quota)
     }))
   }
@@ -653,17 +694,24 @@ function evictChatPool(chatKey: string, pool: AttachmentQuotaPool, overrideCall?
 function totalHostPendingAbortsByKind(hostId: string, kind: AttachmentKind): number {
   const now = Date.now()
   let total = 0
+  let countedPending: PendingHostAbort[] = []
   const list = pendingHostAborts.get(hostId)
   if (list !== undefined) {
     const active = list.filter(entry => entry.expiresAt > now)
     if (active.length === 0) pendingHostAborts.delete(hostId)
     else if (active.length !== list.length) pendingHostAborts.set(hostId, active)
-    for (const entry of active) {
-      if (entry.quota?.kind === kind && (entry.quota.expiresAt ?? entry.expiresAt) > now) total += 1
-    }
+    countedPending = active.filter(entry => entry.quota?.kind === kind && (entry.quota.expiresAt ?? entry.expiresAt) > now)
+    total += countedPending.length
   }
   for (const entry of inflightHostAborts) {
-    if (entry.hostId === hostId && entry.quota.kind === kind && (entry.quota.expiresAt ?? Infinity) > now) total += 1
+    if (
+      entry.hostId === hostId
+      && entry.quota.kind === kind
+      && (entry.quota.expiresAt ?? Infinity) > now
+      && !countedPending.some(pending => abortTargetsMatch(pending, entry))
+    ) {
+      total += 1
+    }
   }
   return total
 }
@@ -671,17 +719,24 @@ function totalHostPendingAbortsByKind(hostId: string, kind: AttachmentKind): num
 function totalHostPendingAbortBytesByPool(hostId: string, pool: AttachmentQuotaPool): number {
   const now = Date.now()
   let total = 0
+  let countedPending: PendingHostAbort[] = []
   const list = pendingHostAborts.get(hostId)
   if (list !== undefined) {
     const active = list.filter(entry => entry.expiresAt > now)
     if (active.length === 0) pendingHostAborts.delete(hostId)
     else if (active.length !== list.length) pendingHostAborts.set(hostId, active)
-    for (const entry of active) {
-      if (entry.quota?.pool === pool && (entry.quota.expiresAt ?? entry.expiresAt) > now) total += entry.quota.stagedBytes
-    }
+    countedPending = active.filter(entry => entry.quota?.pool === pool && (entry.quota.expiresAt ?? entry.expiresAt) > now)
+    for (const entry of countedPending) total += entry.quota!.stagedBytes
   }
   for (const entry of inflightHostAborts) {
-    if (entry.hostId === hostId && entry.quota.pool === pool && (entry.quota.expiresAt ?? Infinity) > now) total += entry.quota.stagedBytes
+    if (
+      entry.hostId === hostId
+      && entry.quota.pool === pool
+      && (entry.quota.expiresAt ?? Infinity) > now
+      && !countedPending.some(pending => abortTargetsMatch(pending, entry))
+    ) {
+      total += entry.quota.stagedBytes
+    }
   }
   return total
 }
@@ -881,6 +936,7 @@ function pumpUploads(): void {
     const handle = entry.handle
     handle.abort = abort
     handle.uploadId = undefined
+    let uploadIdForAbort: string | undefined
     const promise = uploadFn(entry.item, {
       call: transport.call,
       callBinary: transport.callBinary,
@@ -902,6 +958,7 @@ function pumpUploads(): void {
         },
       ),
       onUploadId: (uploadId) => {
+        uploadIdForAbort = uploadId
         handle.uploadId = uploadId
         patchAttachment(job.chatKey, job.id, { uploadId })
       },
@@ -927,7 +984,7 @@ function pumpUploads(): void {
         if (staged.id) {
           void sendAbortWithRetry(
             chatEntry.hostId,
-            { id: staged.id },
+            { uploadId: uploadIdForAbort, id: staged.id },
             transport.call,
             abortFn,
             {

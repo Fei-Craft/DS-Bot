@@ -170,7 +170,7 @@ test('uploadAttachment re-checks signal.aborted after raceAbort/onProgress and a
     }),
     /aborted/i,
   )
-  assert.deepEqual(chunkAborts, [{ id: 'staged-chunk-race' }])
+  assert.deepEqual(chunkAborts, [{ uploadId: 'up-race', id: 'staged-chunk-race' }])
 
   // Legacy path: abort fires synchronously inside final onProgress after stage-file settles.
   const legacyController = new AbortController()

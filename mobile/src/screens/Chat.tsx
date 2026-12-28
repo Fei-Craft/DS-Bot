@@ -1118,10 +1118,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const questionsSig = questions.map(q => `${q.sessionId}:${q.question.id}`).join()
   const viewsSig = waitingViewKeys.join()
   useEffect(() => {
-    if (team === null) return
+    if (team === null || archived) return
     keepDrafts(drafts, 'question:', questions.map(q => `question:${q.sessionId}:${q.question.id}`))
     keepDrafts(drafts, 'view:', waitingViewKeys)
-  }, [team, drafts, questionsSig, viewsSig])
+  }, [team, archived, drafts, questionsSig, viewsSig])
 
   const rowsRef = useRef(rows)
   rowsRef.current = rows

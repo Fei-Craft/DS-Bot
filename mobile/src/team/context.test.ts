@@ -642,3 +642,69 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
   clearAllChatDrafts()
   clearAllDraftText()
 })
+
+test('TeamProvider onBeforeClose skips clearing drafts and staged attachments on same-host reconnect', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+
+  const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
+  const hostA = { server: 's', hostDeviceId: 'host-a', hostKey: 'k-a', name: 'Mac A' }
+  const chatA = 'host-a:bot:b1'
+  let latestHooks: TeamLinkHooks | undefined
+  const abortCalls: unknown[] = []
+
+  const runtime = createRuntime((_computer, _identity, hooks) => {
+    latestHooks = hooks
+    return {
+      team: null,
+      online: true,
+      linked: true,
+      error: null,
+      authError: null,
+      call: async () => ({}),
+      callBinary: undefined,
+      supportsBinary: false,
+      refresh: () => {},
+      hello: null,
+      onFeed: () => () => {},
+    }
+  })
+  ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
+  runtime.index = 0
+  TeamProviderFn({ computer: hostA, identity, children: null })
+  commitEffects(runtime)
+  const drafts = draftsForChat(chatA)
+  drafts.set('question:s1:q1/custom', 'keep me across reconnect')
+  keepDraftText(chatA, 'draft text')
+  const file = makeItem('a-reconnect')
+  enqueueDraftAttachments(chatA, [file], {
+    call: async () => ({}),
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-reconnect', kind: 'file', size: 512 }),
+  })
+  await new Promise<void>(resolve => setTimeout(resolve, 10))
+
+  await latestHooks?.onBeforeClose?.('host-a', async (endpoint, payload) => {
+    if (endpoint === 'stage-upload-abort') abortCalls.push(payload)
+    return {}
+  }, 'reconnect')
+
+  assert.equal(abortCalls.length, 0, 'same-host reconnect must not abort staged attachments')
+  assert.equal(draftAttachmentsOf(chatA).length, 1, 'same-host reconnect must keep draft attachments')
+  assert.equal(file.cleaned, false, 'same-host reconnect must not delete local cached file')
+  assert.equal(hasChatDrafts(chatA), true, 'same-host reconnect must keep card drafts')
+  assert.equal(drafts.get('question:s1:q1/custom'), 'keep me across reconnect')
+  assert.equal(draftTextOf(chatA), 'draft text', 'same-host reconnect must keep text drafts')
+
+  unmountRuntime(runtime)
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+})

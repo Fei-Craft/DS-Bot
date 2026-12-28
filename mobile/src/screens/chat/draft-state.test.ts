@@ -15,6 +15,7 @@ import {
   keepHostDrafts,
   retainChatDrafts,
   subscribeChatDrafts,
+  subscribeDraftEntry,
   viewDraftIdentity,
   viewDraftKey,
 } from './draft-state.ts'
@@ -303,5 +304,36 @@ test('retainChatDrafts re-attaches a Map evicted between render and effect commi
   }
 
   clearAllChatDrafts()
+})
+
+test('subscribeDraftEntry notifies listeners when clearDrafts or keepDrafts removes keys and usePersistentState wires shared Map sync', () => {
+  const drafts = new Map<string, unknown>([
+    ['question:s1:q1/custom', 'initial'],
+    ['view:s1:v1/form', { step: 1 }],
+  ])
+  let qNotifies = 0
+  let vNotifies = 0
+  const unsubQ = subscribeDraftEntry(drafts, 'question:s1:q1/custom', () => { qNotifies += 1 })
+  const unsubV = subscribeDraftEntry(drafts, 'view:s1:v1/form', () => { vNotifies += 1 })
+  try {
+    clearDrafts(drafts, 'question:s1:q1')
+    assert.equal(qNotifies, 1, 'clearDrafts must notify listeners for deleted keys')
+    assert.equal(vNotifies, 0, 'clearDrafts must not notify untouched keys')
+
+    keepDrafts(drafts, 'view:', [])
+    assert.equal(vNotifies, 1, 'keepDrafts must notify listeners for pruned keys')
+  } finally {
+    unsubQ()
+    unsubV()
+  }
+
+  // After unsubscribing, further deletes must not fire stale listeners.
+  drafts.set('question:s1:q1/custom', 'again')
+  clearDrafts(drafts, 'question:s1:q1')
+  assert.equal(qNotifies, 1)
+
+  const src = readFileSync(new URL('./draft-state.ts', import.meta.url), 'utf8')
+  assert.match(src, /return subscribeDraftEntry\(drafts, key, \(\) => \{/)
+  assert.match(src, /drafts\.set\(key, resolved\)[\s\S]*?notifyDraftEntry\(drafts, key\)/)
 })
 

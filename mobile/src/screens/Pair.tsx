@@ -22,12 +22,11 @@ import {
 import { openLink } from '../connection.ts'
 import { addComputer, type PhoneIdentity, type SavedComputer } from '../store.ts'
 import { errorText } from '../team/link.ts'
-import { useTeam } from '../team/context.tsx'
 import { t } from '../ui/i18n.ts'
 import { CloudProviderIcon } from '../ui/icons.tsx'
 import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { CloudSignInPending } from './CloudSignInPending.tsx'
-import { clearAllDraftAttachments, clearHostDraftAttachments } from './chat/draft-attachments.ts'
+import { clearAllDraftAttachments } from './chat/draft-attachments.ts'
 import { clearAllChatDrafts } from './chat/draft-state.ts'
 import { clearAllDraftText } from './chat/draft-text.ts'
 
@@ -38,7 +37,6 @@ const PROVIDER_LABELS: Record<CloudAuthProviderId, string> = {
 }
 
 export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneIdentity; offer?: string | null; onPaired: (computer: SavedComputer) => void; onCancel?: () => void }) {
-  const { call, computer } = useTeam()
   const { p } = useTheme()
   const insets = useSafeAreaInsets()
   const [link, setLink] = useState('')
@@ -177,6 +175,24 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
     }
   }, [pair])
 
+  const handleSignOut = useCallback(async () => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      await signOutCloudAuth()
+      await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
+      clearAllChatDrafts()
+      clearAllDraftText()
+    } catch (failure) {
+      setError(errorText(failure))
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [])
+
   useEffect(() => {
     if (offer === null || offer === undefined) return
     needsSignInRef.current = false
@@ -214,19 +230,9 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
                 </Text>
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => {
-                    const clearCurrent = computer !== null
-                      ? clearHostDraftAttachments(computer.hostDeviceId, call)
-                      : Promise.resolve()
-                    void clearCurrent
-                      .then(() => clearAllDraftAttachments(undefined, undefined, { clearOutbox: true }))
-                      .then(() => {
-                        clearAllChatDrafts()
-                        clearAllDraftText()
-                        return signOutCloudAuth()
-                      })
-                  }}
-                  style={[styles.cloudBtn, { backgroundColor: p.main }]}
+                  disabled={busy}
+                  onPress={() => void handleSignOut()}
+                  style={[styles.cloudBtn, { backgroundColor: p.main, opacity: busy ? 0.5 : 1 }]}
                 >
                   <Text style={[typeScale.small, { color: p.ink }]}>{t('Sign out')}</Text>
                 </Pressable>

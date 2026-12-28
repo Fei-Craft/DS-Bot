@@ -2604,3 +2604,83 @@ test('stale client bot/read-only write rejection after host switch does not pois
   await h.render(hostB).call('bot-update', { id: 'b1', name: 'Beta2' })
   assert.equal(hostBWriteCalls, 1, 'writable Host B must not be poisoned by stale Host A read-only rejection')
 })
+
+test('useTeamLink fires onBeforeClose(cloud-auth) when cloud auth changes during a failing foreground dial', async (t) => {
+  const hostA = { server: 's-a', hostDeviceId: 'host-cloud-fail', hostKey: 'ka', name: 'Mac A' }
+  let cloudAuthListener: (() => void) | undefined
+  let rejectDial: ((err: Error) => void) | undefined
+  const beforeCloseCalls: Array<{ hostId: string; hasRawCall: boolean; reason: string }> = []
+  let openCount = 0
+
+  const h = mountUseTeamLink({
+    onOpen() {
+      openCount += 1
+      if (openCount === 1) {
+        return new Promise<void>((_resolve, reject) => { rejectDial = reject })
+      }
+      return Promise.reject(Object.assign(new Error('auth required'), { code: 'ACCOUNT_AUTH_REQUIRED' }))
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] } as TeamState
+    },
+    linkHooks: {
+      subscribeCloudAuth(listener: () => void) {
+        cloudAuthListener = listener
+        return () => { cloudAuthListener = undefined }
+      },
+      onBeforeClose(hostId: string, rawCall: unknown, reason: string) {
+        beforeCloseCalls.push({ hostId, hasRawCall: rawCall !== undefined, reason })
+      },
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render(hostA)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(rejectDial, 'initial dial should be in flight')
+  assert.ok(cloudAuthListener, 'cloud auth listener should be registered')
+
+  // Cloud token refresh fails and fires onCloudAuthChange while openLink() is still in flight.
+  cloudAuthListener()
+  // openLink() then rejects with ACCOUNT_AUTH_EXPIRED.
+  rejectDial(Object.assign(new Error('expired'), { code: 'ACCOUNT_AUTH_EXPIRED' }))
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  assert.deepEqual(
+    beforeCloseCalls,
+    [{ hostId: 'host-cloud-fail', hasRawCall: false, reason: 'cloud-auth' }],
+    'foreground dial failure with pending reconnectAfterConnect must still run onBeforeClose(cloud-auth)',
+  )
+})
+
+test('useTeamLink passes reason=reconnect on same-host parameter updates and reason=unmount on true unmount', async (t) => {
+  const hostA1 = { server: 's-a-1', hostDeviceId: 'host-param', hostKey: 'ka', name: 'Mac A' }
+  const hostA2 = { server: 's-a-2', hostDeviceId: 'host-param', hostKey: 'ka', name: 'Mac A' }
+  const beforeCloseReasons: string[] = []
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return { revision: 1, bots: [] } as TeamState
+    },
+    linkHooks: {
+      onBeforeClose(_hostId: string, _rawCall: unknown, reason: string) {
+        beforeCloseReasons.push(reason)
+      },
+    },
+  })
+  t.after(h.cleanup)
+
+  // 1. Mount on hostA1 and establish live client.
+  h.render(hostA1)
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  // 2. Update server URL while keeping the same hostDeviceId -> reason must be 'reconnect', not 'unmount'.
+  h.render(hostA2)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.deepEqual(beforeCloseReasons, ['reconnect'])
+
+  // 3. True unmount -> reason must be 'unmount'.
+  h.cleanup()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(beforeCloseReasons, ['reconnect', 'unmount'])
+})

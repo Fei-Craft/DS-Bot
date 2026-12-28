@@ -214,9 +214,10 @@ export async function uploadAttachment(
         const chunkRpc = useBinary
           ? callBinary<{ id?: string; offset: number; done: boolean; size?: number }>('stage-upload-chunk', chunkPayload, slice).then(r => r.value)
           : (call('stage-upload-chunk', chunkPayload) as Promise<{ id?: string; offset: number; done: boolean; size?: number }>)
+        const chunkUploadId = activeUploadId
         if (isFinal) {
           void chunkRpc.then(
-            (late) => { if (signal?.aborted && typeof late?.id === 'string') abortTarget({ id: late.id }) },
+            (late) => { if (signal?.aborted && typeof late?.id === 'string') abortTarget({ uploadId: chunkUploadId, id: late.id }) },
             () => {},
           )
         }
@@ -224,7 +225,7 @@ export async function uploadAttachment(
         if (signal?.aborted) {
           if (ack.done && typeof ack.id === 'string') {
             activeUploadId = undefined
-            abortTarget({ id: ack.id })
+            abortTarget({ uploadId: chunkUploadId, id: ack.id })
           }
           throw abortError()
         }
@@ -234,7 +235,7 @@ export async function uploadAttachment(
         if (ack.done && typeof ack.id === 'string') {
           activeUploadId = undefined
           if (signal?.aborted) {
-            abortTarget({ id: ack.id })
+            abortTarget({ uploadId: chunkUploadId, id: ack.id })
             throw abortError()
           }
           return { id: ack.id, kind: item.kind, size: ack.size ?? total }
@@ -252,20 +253,21 @@ export async function uploadAttachment(
     }
 
     if (signal?.aborted) throw abortError()
-    const finishRpc = call('stage-upload-finish', { uploadId: activeUploadId }) as Promise<{ id: string; size?: number }>
+    const finishUploadId = activeUploadId
+    const finishRpc = call('stage-upload-finish', { uploadId: finishUploadId }) as Promise<{ id: string; size?: number }>
     void finishRpc.then(
-      (late) => { if (signal?.aborted && typeof late?.id === 'string') abortTarget({ id: late.id }) },
+      (late) => { if (signal?.aborted && typeof late?.id === 'string') abortTarget({ uploadId: finishUploadId, id: late.id }) },
       () => {},
     )
     const finished = await raceAbort(finishRpc, signal)
     activeUploadId = undefined
     if (signal?.aborted) {
-      if (typeof finished?.id === 'string') abortTarget({ id: finished.id })
+      if (typeof finished?.id === 'string') abortTarget({ uploadId: finishUploadId, id: finished.id })
       throw abortError()
     }
     onProgress?.(total, total)
     if (signal?.aborted) {
-      if (typeof finished?.id === 'string') abortTarget({ id: finished.id })
+      if (typeof finished?.id === 'string') abortTarget({ uploadId: finishUploadId, id: finished.id })
       throw abortError()
     }
     return { id: finished.id, kind: item.kind, size: finished.size ?? total }

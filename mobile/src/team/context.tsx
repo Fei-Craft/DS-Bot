@@ -70,6 +70,7 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       void syncBackgroundConnectionSubtitle(false, computer.name)
     },
     onBeforeClose: (hostId, rawCall, reason) => {
+      if (reason === 'reconnect') return
       if (reason === 'cloud-auth') {
         return loadCloudSession().then(session => {
           if (session !== null) return

@@ -1168,16 +1168,18 @@ test('Chat.tsx deliver guards teardown generation, outbox quota rejection, failu
   assert.match(src, /await readChat\(call, kind, id\)[\s\S]*?if \(!outboxOf\(key\)\.some\(o => o\.item\.localId === localId\)\)/)
   assert.match(src, /void abortHostStagedAttachment\(hostId, \{ id: stagedId \}, call\)/)
   assert.match(src, /if \(entry\.item\.local === 'sending'\) return/)
-  assert.match(src, /useEffect\(\(\) => \{\s*if \(team === null\) return\s*keepDrafts\(drafts, 'question:'/)
+  assert.match(src, /useEffect\(\(\) => \{\s*if \(team === null \|\| archived\) return\s*keepDrafts\(drafts, 'question:'/)
   assert.match(src, /code === 'bot\/stale'/)
   assert.match(src, /void abortOutboxAttachments\(hostId, entry\.attachments, call, false\)/)
 
   const pairSrc = readFileSync(new URL('../Pair.tsx', import.meta.url), 'utf8')
-  assert.match(pairSrc, /clearHostDraftAttachments\(computer\.hostDeviceId, call\)/)
-  assert.match(pairSrc, /clearAllDraftAttachments\(undefined, undefined, \{ clearOutbox: true \}\)/)
+  assert.match(pairSrc, /await signOutCloudAuth\(\)[\s\S]*?await clearAllDraftAttachments\(undefined, undefined, \{ clearOutbox: true \}\)/)
   assert.match(pairSrc, /clearAllDraftText\(\)/)
+  assert.match(pairSrc, /if \(busyRef\.current\) return[\s\S]*?await signOutCloudAuth\(\)[\s\S]*?catch \(failure\)/)
+  assert.match(pairSrc, /disabled=\{busy\}\s*onPress=\{\(\) => void handleSignOut\(\)\}/)
 
   const accountSrc = readFileSync(new URL('../Account.tsx', import.meta.url), 'utf8')
+  assert.match(accountSrc, /await signOutCloudAuth\(\)[\s\S]*?await clearAllDraftAttachments\(undefined, undefined, \{ clearOutbox: true \}\)/)
   assert.match(accountSrc, /clearAllDraftText\(\)/)
 })
 
@@ -1613,6 +1615,84 @@ test('evictChatKind and evictChatPool reserve quota until abort confirms without
   assert.equal(hostAttachmentCount(hostA, 'file'), 18)
 
   await clearAllDraftAttachments(async () => ({}))
+  clearPendingHostAborts()
+})
+
+test('in-flight chunked upload abort merges uploadId and late stagedId without double-counting quota', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const hostA = 'host-merge-abort'
+  const chatA = `${hostA}:bot:a`
+  const fileBytes = 40 * 1024 * 1024
+
+  const abortResolvers: Array<{ target: { uploadId?: string; id?: string }; resolve: () => void; reject: (err: Error) => void }> = []
+  let resolveUpload!: (staged: UploadedStage) => void
+  let capturedAbortStaged: ((target: { uploadId?: string; id?: string }) => Promise<void> | void) | undefined
+
+  const call: AttachmentCall = async (endpoint, payload) => {
+    if (endpoint === 'stage-upload-abort') {
+      return await new Promise<unknown>((resolve, reject) => {
+        abortResolvers.push({
+          target: payload as { uploadId?: string; id?: string },
+          resolve: () => resolve({}),
+          reject,
+        })
+      })
+    }
+    return {}
+  }
+
+  const item = makeItem('big-chunked', { kind: 'file', size: fileBytes })
+  enqueueDraftAttachments(chatA, [item], {
+    call,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: (_picked, options) => {
+      capturedAbortStaged = options.abortStaged
+      options.onUploadId?.('u-merge-1')
+      return new Promise<UploadedStage>((resolve) => { resolveUpload = resolve })
+    },
+  })
+  await flush()
+
+  // 1. Remove while upload is in flight: fires abort #1 with { uploadId: 'u-merge-1' } and reserves 1 slot + 40 MiB.
+  removeDraftAttachment(chatA, item.id, call)
+  assert.equal(abortResolvers.length, 1)
+  assert.deepEqual(abortResolvers[0].target, { uploadId: 'u-merge-1', id: undefined })
+  assert.equal(hostAttachmentCount(hostA, 'file'), 1)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), fileBytes)
+
+  // 2. Late chunked commit arrives while abort #1 is still in flight: fires abort #2 with { uploadId: 'u-merge-1', id: 's-merge-1' }.
+  void capturedAbortStaged?.({ uploadId: 'u-merge-1', id: 's-merge-1' })
+  assert.equal(abortResolvers.length, 2)
+  assert.deepEqual(abortResolvers[1].target, { uploadId: 'u-merge-1', id: 's-merge-1' })
+  assert.equal(hostAttachmentCount(hostA, 'file'), 1, 'inflight abort reservations with matching uploadId must merge')
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), fileBytes, 'inflight abort byte quota must not double-count')
+
+  // 3. Even if upload promise also resolves late while aborted, passing { uploadId, id } still stays at 1.
+  resolveUpload({ id: 's-merge-1', kind: 'file', size: fileBytes })
+  await flush()
+  assert.equal(hostAttachmentCount(hostA, 'file'), 1)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), fileBytes)
+
+  // 4. First abort fails offline -> moves to pendingHostAborts; quota must STILL stay at 1 (deduped across pending + inflight).
+  abortResolvers[0].reject(new Error('offline'))
+  await flush()
+  assert.equal(pendingHostAbortCount(hostA), 1)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 1, 'pending + inflight for same uploadId must not double-count')
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), fileBytes)
+
+  // 5. Remaining aborts also fail offline -> merge into the single pendingHostAborts entry with both uploadId and id.
+  for (let i = 1; i < abortResolvers.length; i += 1) abortResolvers[i].reject(new Error('offline'))
+  await flush()
+  assert.equal(pendingHostAbortCount(hostA), 1)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 1)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), fileBytes)
+
+  await clearAllDraftAttachments()
   clearPendingHostAborts()
 })
 

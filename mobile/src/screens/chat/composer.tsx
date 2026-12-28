@@ -396,10 +396,22 @@ export function Composer({
       // The draft stays until the host accepts the command, and only if it was not edited meanwhile.
       setMenuOpen(false)
       const typed = textRef.current
+      const submittedVersion = draftVersionRef.current
       void command.then(done => {
         if (!done) return
-        if (mountedRef.current) { if (textRef.current === typed) changeText('', 0) }
-        else if (draftTextOf(chatKey) === typed) keepDraftText(chatKey, '')
+        reconcileSubmittedSlashDraft({
+          mounted: mountedRef.current,
+          submitted: typed,
+          submittedVersion,
+          currentText: textRef.current,
+          currentVersion: draftVersionRef.current,
+          storedDraft: draftTextOf(chatKey),
+          storedVersion: draftVersionOf(chatKey),
+          clearMounted: () => changeText('', 0),
+          clearStored: () => {
+            clearDraftTextIfUnchanged(chatKey, typed, submittedVersion)
+          },
+        })
       })
       return
     }

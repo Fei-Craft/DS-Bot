@@ -22,7 +22,7 @@ import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { Page, PageScroll, Row, Section } from '../ui/form.tsx'
 import { TopBar } from '../ui/top-bar.tsx'
 import { CloudSignInPending } from './CloudSignInPending.tsx'
-import { clearAllDraftAttachments, clearHostDraftAttachments } from './chat/draft-attachments.ts'
+import { clearAllDraftAttachments } from './chat/draft-attachments.ts'
 import { clearAllChatDrafts } from './chat/draft-state.ts'
 import { clearAllDraftText } from './chat/draft-text.ts'
 
@@ -34,7 +34,7 @@ const PROVIDER_LABELS: Record<CloudAuthProviderId, string> = {
 
 export function Account({ navigation }: { navigation?: any }) {
   const { p } = useTheme()
-  const { computer, call, authError, error: linkError } = useTeam()
+  const { computer, authError, error: linkError } = useTeam()
   const [session, setSession] = useState<StoredCloudSession | null>(null)
   const [pending, setPending] = useState<PendingCloudSignIn | null>(null)
   const [issuer, setIssuer] = useState<string>(DEFAULT_CLOUD_AUTH_ISSUER)
@@ -118,17 +118,16 @@ export function Account({ navigation }: { navigation?: any }) {
     setBusy(true)
     setError(null)
     try {
-      if (computer?.hostDeviceId) await clearHostDraftAttachments(computer.hostDeviceId, call)
+      await signOutCloudAuth()
       await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
       clearAllChatDrafts()
       clearAllDraftText()
-      await signOutCloudAuth()
     } catch (failure) {
       setError(errorText(failure))
     } finally {
       setBusy(false)
     }
-  }, [busy, call, computer?.hostDeviceId])
+  }, [busy])
 
   const providerSummary = Array.isArray(session?.user?.providers) && session.user.providers.length > 0
     ? session.user.providers

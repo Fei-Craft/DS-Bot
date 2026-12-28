@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 // Interactive cards live in virtualized chat rows, and ChatView remounts on every
 // chat switch. Non-sensitive card drafts live in an external bounded LRU store keyed
@@ -184,19 +184,73 @@ const DraftContext = createContext<Drafts | null>(null)
 export const DraftProvider = DraftContext.Provider
 export const useDrafts = (): Drafts | null => useContext(DraftContext)
 
+const draftEntryListeners = new WeakMap<Drafts, Map<string, Set<() => void>>>()
+
+export function subscribeDraftEntry(drafts: Drafts, key: string, listener: () => void): () => void {
+  let byKey = draftEntryListeners.get(drafts)
+  if (byKey === undefined) {
+    byKey = new Map()
+    draftEntryListeners.set(drafts, byKey)
+  }
+  let set = byKey.get(key)
+  if (set === undefined) {
+    set = new Set()
+    byKey.set(key, set)
+  }
+  set.add(listener)
+  return () => {
+    const currentByKey = draftEntryListeners.get(drafts)
+    const currentSet = currentByKey?.get(key)
+    if (currentSet === undefined) return
+    currentSet.delete(listener)
+    if (currentSet.size === 0) currentByKey!.delete(key)
+    if (currentByKey!.size === 0) draftEntryListeners.delete(drafts)
+  }
+}
+
+function notifyDraftEntry(drafts: Drafts, key: string): void {
+  const set = draftEntryListeners.get(drafts)?.get(key)
+  if (set === undefined) return
+  for (const listener of [...set]) listener()
+}
+
 type Initial<T> = T | (() => T)
 const initialOf = <T>(initial: Initial<T>): T => typeof initial === 'function' ? (initial as () => T)() : initial
 
 // A card without an identity has no key: it keeps plain state and never shares a draft.
 export function usePersistentState<T>(key: string | undefined, initial: Initial<T>): [T, (next: T | ((prev: T) => T)) => void] {
   const drafts = useDrafts()
-  const read = () => key !== undefined && drafts?.has(key) ? drafts.get(key) as T : initialOf(initial)
+  const initialRef = useRef(initial)
+  initialRef.current = initial
+  const read = () => key !== undefined && drafts?.has(key) ? drafts.get(key) as T : initialOf(initialRef.current)
   const [value, setValue] = useState<T>(read)
-  useEffect(() => { setValue(read()) }, [drafts, key])
+  const valueRef = useRef(value)
+  valueRef.current = value
+  useEffect(() => {
+    const next = read()
+    valueRef.current = next
+    setValue(next)
+    if (drafts === null || key === undefined) return
+    return subscribeDraftEntry(drafts, key, () => {
+      const latest = read()
+      if (Object.is(valueRef.current, latest)) return
+      valueRef.current = latest
+      setValue(latest)
+    })
+  }, [drafts, key])
   const set = useCallback((next: T | ((prev: T) => T)) => {
+    if (drafts !== null && key !== undefined) {
+      const base = drafts.has(key) ? drafts.get(key) as T : valueRef.current
+      const resolved = typeof next === 'function' ? (next as (prev: T) => T)(base) : next
+      drafts.set(key, resolved)
+      valueRef.current = resolved
+      setValue(resolved)
+      notifyDraftEntry(drafts, key)
+      return
+    }
     setValue(prev => {
       const resolved = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
-      if (key !== undefined) drafts?.set(key, resolved)
+      valueRef.current = resolved
       return resolved
     })
   }, [drafts, key])
@@ -207,13 +261,21 @@ const under = (key: string, prefix: string): boolean => key === prefix || key.st
 
 export function clearDrafts(drafts: Drafts | null, prefix: string | undefined): void {
   if (drafts === null || prefix === undefined) return
-  for (const key of [...drafts.keys()]) if (under(key, prefix)) drafts.delete(key)
+  for (const key of [...drafts.keys()]) {
+    if (under(key, prefix)) {
+      drafts.delete(key)
+      notifyDraftEntry(drafts, key)
+    }
+  }
 }
 
 // Drops the drafts of one kind whose request is no longer waiting.
 export function keepDrafts(drafts: Drafts, kind: string, waiting: string[]): void {
   for (const key of [...drafts.keys()]) {
-    if (key.startsWith(kind) && !waiting.some(prefix => under(key, prefix))) drafts.delete(key)
+    if (key.startsWith(kind) && !waiting.some(prefix => under(key, prefix))) {
+      drafts.delete(key)
+      notifyDraftEntry(drafts, key)
+    }
   }
 }
 
