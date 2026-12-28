@@ -99,7 +99,7 @@ async function bundle(native) {
         builder.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({
           path: native ? 'native' : 'projected', namespace: 'fixture',
         }))
-        builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$|^clsx$/ }, ({ path }) => ({
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives(?:\/client)?$|^clsx$/ }, ({ path }) => ({
           path: path === 'clsx' ? 'clsx' : 'native-content', namespace: 'fixture',
         }))
         builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({
@@ -107,10 +107,10 @@ async function bundle(native) {
             native: "export * from './ui/src/primitives.js'; export const projectUserText = undefined",
             projected: "export * from './ui/src/primitives.js'; export const projectUserText = text => text",
             'native-content': `
-              export { UserMessageBubble } from '@deepseek-ai/dsh-client-ui-primitives/src/UserMessageBubble.tsx'
-              export { FileTypeIcon, fileExtension } from '@deepseek-ai/dsh-client-ui-primitives/src/FileTypeIcon.tsx'
-              export { fileSizeText } from '@deepseek-ai/dsh-client-ui-primitives/src/file-size.ts'
-              export { JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives/src/markdown/JsonBlock.tsx'
+              export { UserMessageBubble } from '@deepseek-ai/dsh-client-ui-primitives/src/client/UserMessageBubble.tsx'
+              export { FileTypeIcon, fileExtension } from '@deepseek-ai/dsh-client-ui-primitives/src/client/FileTypeIcon.tsx'
+              export { fileSizeText } from '@deepseek-ai/dsh-client-ui-primitives/src/client/file-size.ts'
+              export { JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives/src/client/markdown/JsonBlock.tsx'
             `,
             clsx: "export default (...classes) => classes.filter(Boolean).join(' ')",
           }[path],
