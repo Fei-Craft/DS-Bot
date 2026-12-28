@@ -8,65 +8,11 @@ export function defaultRegistryUrl(env = process.env) {
   return override || DEFAULT_PLUGIN_REGISTRY_URL
 }
 
-// Offline snapshot of curated non-browser Bot plugins from Fei-Craft/ds-bot-plugins
+// Offline snapshot of curated DS Bot ecosystem plugins from Fei-Craft/ds-bot-plugins
 // used when offline or before the official registry has been fetched. Built-in Bot
 // Browser ships out of the box, so no external Playwright/CDP MCP browser presets
 // are bundled by default.
 export const BUNDLED_PLUGIN_CATALOG = Object.freeze([
-  Object.freeze({
-    id: 'dsh:ds-bot-plugin-pomodoro-timer',
-    name: 'Pomodoro Sit Timer',
-    description: 'Sidebar app that times one work segment at a time and chimes when it ends, with completed-segment and focus-time stats and a 1-180 minute length.',
-    author: '1602WinXP (original); DS Bot sidebar adaptation',
-    version: '0.1.0',
-    category: 'productivity',
-    slot: null,
-    kind: 'dsh',
-    execution: 'trusted-worker',
-    capabilities: ['entry', 'process', 'worker'],
-    featured: true,
-    verified: false,
-    tags: ['pomodoro', 'timer', 'focus', 'sidebar'],
-    toolPrefixes: [],
-    install: {
-      packageName: 'ds-bot-plugin-pomodoro-timer',
-      spec: 'github:Fei-Craft/ds-bot-plugins#24c91c20ab7c5b2f0c35987f6d6a9011ca73ac0e&path:plugins/pomodoro-timer',
-    },
-    repository: 'https://github.com/Fei-Craft/ds-bot-plugins',
-    locales: {
-      zh: {
-        name: '番茄钟 · 久坐提醒',
-        description: '侧边栏应用：一次只计一个工作段，走完响铃提醒，并统计完成段数与累计专注时长，段长 1–180 分钟。',
-      },
-    },
-  }),
-  Object.freeze({
-    id: 'dsh:ds-bot-plugin-timezone-guard',
-    name: 'Timezone Guard',
-    description: 'Sidebar app that answers whether now is a reasonable time to message someone in another city: one verdict from their local time, both clocks, a 24-hour day strip and a searchable city picker.',
-    author: 'FineCat (original); DS Bot sidebar adaptation',
-    version: '0.1.0',
-    category: 'productivity',
-    slot: null,
-    kind: 'dsh',
-    execution: 'trusted-worker',
-    capabilities: ['entry', 'process', 'worker'],
-    featured: true,
-    verified: false,
-    tags: ['timezone', 'clock', 'sidebar', 'productivity'],
-    toolPrefixes: [],
-    install: {
-      packageName: 'ds-bot-plugin-timezone-guard',
-      spec: 'github:Fei-Craft/ds-bot-plugins#5af1d93f75baa0f6c5850d2fcce00c7731a5994f&path:plugins/timezone-guard',
-    },
-    repository: 'https://github.com/Fei-Craft/ds-bot-plugins',
-    locales: {
-      zh: {
-        name: '时差保安',
-        description: '侧边栏应用：按对方城市的当地时间给出「现在该不该开口」的结论，配双时钟、24 格昼夜条和可搜索的城市选择。',
-      },
-    },
-  }),
   Object.freeze({
     id: 'dsh:dsbot-starboard',
     name: 'Starboard',
@@ -204,6 +150,90 @@ export const BUNDLED_PLUGIN_CATALOG = Object.freeze([
       zh: {
         name: 'DSBot Channel',
         description: 'DS Bot 消息网关插件：将多外部平台消息事件接入 Bot，并将回复精准路由回原会话。',
+      },
+    },
+  }),
+  Object.freeze({
+    id: 'dsh:dsh-mnemon',
+    name: 'DSH Mnemon',
+    description: 'Composable, view-based memory system for DeepSeek Harness and DS Bot with local runtime memory, project documents, pluggable memory spaces, and self-evolving skills.',
+    author: 'omdsh-dev',
+    version: '0.5.72',
+    category: 'data',
+    slot: null,
+    kind: 'dsh',
+    execution: 'trusted-worker',
+    capabilities: ['entry', 'process', 'worker'],
+    featured: false,
+    verified: false,
+    tags: ['memory', 'dsh-plugin', 'mnemon', 'context', 'knowledge', 'skills'],
+    toolPrefixes: [],
+    install: {
+      packageName: 'dsh-mnemon',
+      spec: 'dsh-mnemon@0.5.72',
+    },
+    homepage: 'https://github.com/omdsh-dev/dsh-mnemon',
+    repository: 'https://github.com/omdsh-dev/dsh-mnemon',
+    locales: {
+      zh: {
+        name: 'DSH Mnemon',
+        description: '面向 DeepSeek Harness 与 DS Bot 的可组合分层记忆系统，开箱提供本地运行时记忆、项目档案、可插拔记忆空间与自进化技能。',
+      },
+    },
+  }),
+  Object.freeze({
+    id: 'dsh:everos-dsh-plugin',
+    name: 'EverOS Memory',
+    description: 'Automatic cross-session Markdown-native memory for DeepSeek Harness with pre-step recall and turn capture. Requires a local EverOS service (uv tool install everos && everos init).',
+    author: 'EverMind-AI',
+    version: '0.2.0',
+    category: 'data',
+    slot: null,
+    kind: 'dsh',
+    execution: 'trusted-worker',
+    capabilities: ['entry', 'process', 'worker'],
+    featured: false,
+    verified: false,
+    tags: ['memory', 'dsh-plugin', 'everos', 'context', 'markdown'],
+    toolPrefixes: [],
+    install: {
+      packageName: '@everos-ai/dsh-plugin',
+      spec: '@everos-ai/dsh-plugin@0.2.0',
+    },
+    homepage: 'https://github.com/EverMind-AI/plugins/tree/main/dsh',
+    repository: 'https://github.com/EverMind-AI/plugins',
+    locales: {
+      zh: {
+        name: 'EverOS 记忆',
+        description: '面向 DeepSeek Harness 的跨会话 Markdown 原生自动记忆插件，支持每轮前自动召回与回合捕获。需先在本地安装并初始化 EverOS 服务（uv tool install everos && everos init）。',
+      },
+    },
+  }),
+  Object.freeze({
+    id: 'dsh:nowledge-mem-deepseek-harness',
+    name: 'Nowledge Mem (nmem)',
+    description: 'Cross-tool graph-augmented memory layer for DeepSeek Harness with startup context, prompt-time recall, MCP memory tools, and turn-end thread capture. Requires local nmem CLI and Nowledge Mem service (or remote NMEM_MCP_URL).',
+    author: 'Nowledge Labs',
+    version: '0.2.6',
+    category: 'data',
+    slot: null,
+    kind: 'dsh',
+    execution: 'trusted-worker',
+    capabilities: ['entry', 'process', 'worker'],
+    featured: false,
+    verified: false,
+    tags: ['memory', 'dsh-plugin', 'nmem', 'nowledge-mem', 'knowledge-graph', 'mcp'],
+    toolPrefixes: [],
+    install: {
+      packageName: 'nowledge-mem-deepseek-harness',
+      spec: 'github:nowledge-co/nowledge-mem-deepseek-harness#38e82312c02b9e7a84f90ec558621a0a0f814c6c',
+    },
+    homepage: 'https://mem.nowledge.co/docs/integrations/deepseek-harness',
+    repository: 'https://github.com/nowledge-co/nowledge-mem-deepseek-harness',
+    locales: {
+      zh: {
+        name: 'Nowledge Mem (nmem)',
+        description: '跨工具知识图谱记忆层插件，提供会话启动上下文注入、提问时记忆召回、MCP 记忆工具与回合结束线程捕获。需先安装本地 nmem CLI 与 Nowledge Mem 服务（或配置远程 NMEM_MCP_URL）。',
       },
     },
   }),

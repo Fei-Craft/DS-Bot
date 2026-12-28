@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { chromium } from 'playwright-core'
 import { build } from 'vite'
 import config from '../vite.config.js'
+import { launchTestBrowser, NO_TEST_BROWSER } from './helpers/test-browser.mjs'
 
 // Use the desktop renderer, including its CSS, virtual window, session log and scroll cache.
 // Only the host is simulated. Hold the next snapshot to distinguish a cached mount from
@@ -191,24 +191,10 @@ const entry = `
 
 // Serve Vite's in-memory output via Playwright, without a dev server or app/dist.
 let browser
-let browserSkipReason = null
 const files = new Map()
 before(async () => {
-  const executablePath = process.env.BROWSER_EXECUTABLE_PATH
-  try {
-    try {
-      browser = await chromium.launch({ executablePath })
-    } catch (error) {
-      if (executablePath || !/not found|doesn't exist|not installed/i.test(error.message)) throw error
-      browser = await chromium.launch({ channel: 'chrome' })
-    }
-  } catch (error) {
-    if (!process.env.CI && !executablePath && /not found|doesn't exist|not installed/i.test(error.message)) {
-      browserSkipReason = 'Chromium or Chrome is required for session scroll restore browser tests'
-      return
-    }
-    throw error
-  }
+  browser = await launchTestBrowser()
+  if (!browser) return
   const input = join(config.root, 'src', 'scroll-fixture.js').replaceAll('\\', '/')
   const bundle = await build({
     ...config,
@@ -230,8 +216,8 @@ before(async () => {
 after(() => browser?.close())
 
 async function fixture(t) {
-  if (browserSkipReason) {
-    t.skip(browserSkipReason)
+  if (!browser) {
+    t.skip(NO_TEST_BROWSER)
     return null
   }
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
@@ -1008,17 +994,27 @@ test('PR #3859 R5: returning to recent tail of evicted >250-event DM matches vro
   assert.ok(full.length > 250)
   const lastUser = [...full].reverse().find(r => r.event?.type === 'user/message')
   const lastMsgId = `event:${lastUser.event.seq}`
-  const saved = await leaveChat(page, full, end => Math.max(0, end - 300), lastMsgId, 'A')
-  const savedAnchor = await page.evaluate(() => window.cached('A')?.anchor)
-  assert.ok(savedAnchor && savedAnchor.kind === 'vrow' && savedAnchor.msgKey, JSON.stringify({ saved, savedAnchor }))
+  // Steps shorter than a row, over more than a turn: the anchor is your message on some and
+  // the Bot's reply on others, whatever the fonts and paddings make of their heights.
+  const kinds = new Set()
+  for (const up of [300, 325, 350, 375, 400, 425]) {
+    const saved = await leaveChat(page, full, end => Math.max(0, end - up), lastMsgId, 'A')
+    const savedAnchor = await page.evaluate(() => window.cached('A')?.anchor)
+    assert.ok(savedAnchor && savedAnchor.kind === 'vrow' && savedAnchor.msgKey, JSON.stringify({ saved, savedAnchor }))
+    kinds.add(savedAnchor.key.split(':')[0])
 
-  await openChat(page, 'A')
-  await deliverPaged(page, full, { tail: 40, pageSize: 40, extra: { hasMore: false } })
-  await page.waitForTimeout(300)
-  assert.equal(await page.evaluate(() => window.pageCalls.length), 0, 'recent tail anchor must match via msgKey with 0 paging RPCs')
-  const restored = await position(page, savedAnchor.msgKey)
-  assert.ok(!restored.following && restored.top < restored.end - 100 && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
-    `expected msgKey fallback restore y=${saved.y} (unclamped), got ${JSON.stringify(restored)}`)
+    await page.evaluate(() => { window.pageCalls.length = 0 })
+    await openChat(page, 'A')
+    await deliverPaged(page, full, { tail: 40, pageSize: 40, extra: { hasMore: false } })
+    await page.waitForTimeout(300)
+    assert.equal(await page.evaluate(() => window.pageCalls.length), 0, 'recent tail anchor must match via msgKey with 0 paging RPCs')
+    // The message the reader saw is back where it was, measured on the page itself.
+    const restored = await position(page, saved.messageId)
+    assert.ok(!restored.following && restored.top < restored.end - 100 && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
+      `expected msgKey fallback restore y=${saved.y} (unclamped), got ${JSON.stringify({ up, savedAnchor, restored })}`)
+    await openChat(page, 'B')
+  }
+  assert.ok(kinds.has('user') && kinds.has('assistant'), `both kinds of anchor row are covered: ${[...kinds]}`)
 })
 
 test('PR #3859 R6: deep negative anchor.offset on an unmeasured tall row clamps seekOffset so the row mounts and restores', async t => {
@@ -1596,9 +1592,14 @@ test('PR #3859 R11b: a synchronous programmatic scroll event does not cancel the
   }
   await page.locator('.dsb-scroll').evaluate(node => { node.scrollTop = Math.round(node.scrollHeight * 0.5) })
   await position(page)
+  // A far jump saves its anchor before the rows there mount. This test is about restoring, so end
+  // with the small scroll a reader makes and start from an anchor that is on screen.
+  await page.locator('.dsb-scroll').evaluate(node => { node.scrollTop += 1 })
+  await position(page)
   const cachedBefore = await page.evaluate(() => window.cached('A'))
   assert.ok(cachedBefore?.anchor, `expected a saved anchor: ${JSON.stringify(cachedBefore)}`)
   const anchor = cachedBefore.anchor
+  assert.ok(Math.abs(anchor.offset) < 600, `the saved anchor must be on screen: ${JSON.stringify(anchor)}`)
   await openChat(page, 'B')
   await deliver(page, historyOf(4))
   await page.setViewportSize({ width: 520, height: 600 })

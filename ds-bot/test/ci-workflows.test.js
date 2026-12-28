@@ -1,21 +1,42 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { extractImportSpecifiers } from '../scripts/test-changed.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = join(__dirname, '..')
 const REPO_ROOT = join(PLUGIN_ROOT, '..')
 const WORKFLOWS_DIR = join(REPO_ROOT, '.github', 'workflows')
-const harnessBase = process.env.DSH_HARNESS
-  ? join(process.env.DSH_HARNESS, 'package.json')
-  : join(PLUGIN_ROOT, 'dev', 'harness', 'package.json')
-const harnessRequire = createRequire(harnessBase)
-const { parse: parseYaml } = harnessRequire('yaml')
+function loadYaml() {
+  const harnessDir = process.env.DSH_HARNESS || join(PLUGIN_ROOT, 'dev', 'harness')
+  const anchors = [...new Set([
+    join(harnessDir, 'package.json'),
+    join(harnessDir, 'packages', 'bundle', 'base', 'package.json'),
+    join(PLUGIN_ROOT, 'dev', 'harness', 'package.json'),
+  ])]
+  for (const anchor of anchors) {
+    if (!existsSync(anchor)) continue
+    try {
+      return createRequire(anchor)('yaml')
+    } catch {
+      // pnpm DSH_HARNESS checkouts keep yaml scoped to direct consumers rather than hoisting it at the root.
+      for (const pkg of ['@deepseek-ai/dsh-settings/package.json', '@deepseek-ai/dsh-config-editor/package.json']) {
+        try {
+          const pkgPath = createRequire(anchor).resolve(pkg)
+          return createRequire(pkgPath)('yaml')
+        } catch {}
+      }
+    }
+  }
+  throw new Error(`Could not resolve 'yaml' from DSH_HARNESS (${harnessDir}) or dev/harness`)
+}
+
+const { parse: parseYaml } = loadYaml()
 
 function resolveBashExecutable() {
   if (process.platform !== 'win32') return 'bash'
@@ -406,6 +427,13 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(testWf.jobs['app-package-linux'], undefined)
     assert.equal(testWf.jobs['mobile-ios'], undefined)
     assert.equal(testWf.jobs['mobile-android'], undefined)
+    const androidNativeJob = testWf.jobs['mobile-android-native']
+    assert.ok(androidNativeJob, 'test.yml must define mobile-android-native job')
+    assert.equal(androidNativeJob['runs-on'], 'ubuntu-latest')
+    assert.equal(androidNativeJob.if, "needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.mobile_android_native == 'true'")
+    const androidNativeRun = (androidNativeJob.steps || []).map((s) => s.run || '').join('\n')
+    assert.match(androidNativeRun, /npx expo prebuild --platform android --no-install/u)
+    assert.match(androidNativeRun, /\.\/gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon --build-cache --console=plain/u)
 
     // package.yml dynamically gates macos-26-intel behind app_package_macos_x64.
     const macMatrixInclude = String(pkgWf.jobs['app-package-macos'].strategy.matrix.include || '')
@@ -1123,9 +1151,10 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(fast.ds_bot, 'true')
     assert.equal(fast.ds_bot_browser, 'false')
     assert.equal(fast.ds_bot_win, 'false')
-    assert.equal(fast.node22, 'false')
+    assert.equal(fast.node26, 'false')
     assert.equal(fast.app_unit, 'true')
     assert.equal(fast.app_unit_win, 'false')
+    assert.equal(fast.mobile_android_native, 'false')
     assert.equal(fast.docker, 'false')
     assert.equal(heavy.app_package_full, 'false')
     assert.equal(heavy.app_package_macos_x64, 'false')
@@ -1219,8 +1248,21 @@ describe('CI workflow separation and path classification', () => {
     }
   })
 
-  it('runs workflow contract tests in test.yml when workflows or milestone script change', () => {
-    for (const file of [
+  it('runs workflow contract tests in test.yml when workflows or tested root scripts change', () => {
+    const testDir = join(PLUGIN_ROOT, 'test')
+    const testedRootScripts = new Set()
+    for (const entry of readdirSync(testDir)) {
+      if (!entry.endsWith('.test.js') || entry === 'ci-workflows.test.js') continue
+      const src = readFileSync(join(testDir, entry), 'utf8')
+      for (const match of src.matchAll(/\.\.\/\.\.\/scripts\/([a-z0-9-]+)\.mjs|join\([^)]*?(?:REPO_ROOT|REPO|repoRoot|ROOT)[^)]*?,\s*['"]scripts['"]\s*,\s*['"]([a-z0-9-]+)\.mjs['"]|join\([^)]*?(?:REPO_ROOT|REPO|repoRoot|ROOT)[^)]*?,\s*['"]scripts\/([a-z0-9-]+)\.mjs['"]/gu)) {
+        const scriptName = match[1] || match[2] || match[3]
+        const scriptRel = `scripts/${scriptName}.mjs`
+        if (existsSync(join(REPO_ROOT, scriptRel))) testedRootScripts.add(scriptRel)
+      }
+    }
+    assert.ok(testedRootScripts.has('scripts/scan.mjs'), 'expected ds-bot/test to cover scripts/scan.mjs')
+
+    for (const file of new Set([
       '.github/workflows/package.yml',
       '.github/workflows/full-package.yml',
       '.github/workflows/pr-triage-labels.yml',
@@ -1233,14 +1275,11 @@ describe('CI workflow separation and path classification', () => {
       '.github/workflows/release-auto-fixes.yml',
       '.github/workflows/issue-housekeeping.yml',
       '.agents/skills/issue-triage/scripts/snapshot.mjs',
-      'scripts/alpha-version.mjs',
-      'scripts/check-docs.mjs',
-      'scripts/check-pr-hygiene.mjs',
-      'scripts/check-release-milestone.mjs',
-      'scripts/release-auto-fixes.mjs',
-      'scripts/issue-housekeeping.mjs',
+      'app/package.json',
+      'scripts/scan.mjs',
       'scripts/run-node-tests.mjs',
-    ]) {
+      ...[...testedRootScripts].sort(),
+    ])) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot, 'true', `${file} must run ds_bot tests in test.yml`)
     }
@@ -1248,6 +1287,146 @@ describe('CI workflow separation and path classification', () => {
     const runnerOnly = runClassifier('test.yml', ['scripts/run-node-tests.mjs'])
     assert.equal(runnerOnly.ds_bot, 'true', 'scripts/run-node-tests.mjs must trigger ds_bot in test.yml')
     assert.equal(runnerOnly.app_unit, 'true', 'scripts/run-node-tests.mjs must trigger app_unit in test.yml')
+  })
+
+  it('runs style-debt and all app-reading ds-bot tests in the app job cross-package guard step', () => {
+    const workflow = loadWorkflow('test.yml')
+    const guardStep = workflow.jobs.app.steps.find(
+      (step) => step.name === 'Run desktop hook lint and cross-package guards',
+    )
+    assert.ok(guardStep?.run, 'test.yml app job must define the cross-package guard step')
+    assert.ok(
+      guardStep.run.includes('--test-timeout=120000'),
+      'app cross-package guard step should align --test-timeout=120000 with the main ds-bot test job',
+    )
+
+    const listedTests = new Set([...guardStep.run.matchAll(/\b(test\/[a-z0-9-]+\.test\.js)\b/gu)].map((m) => m[1]))
+    assert.ok(listedTests.has('test/style-debt.test.js'), 'app cross-package guard must run test/style-debt.test.js')
+    for (const rel of listedTests) {
+      assert.ok(existsSync(join(PLUGIN_ROOT, rel)), `listed app cross-package guard test does not exist: ${rel}`)
+    }
+
+    // Both ui-architecture-guard.test.js and composer-slot-guard.test.js run directly in the
+    // app cross-package guard step so lowered-debt drift (`more < 0`) and composer-slot rules
+    // cannot be bypassed on app/-only PRs even if app/test/composer-slot-guard.test.mjs changes.
+    assert.ok(
+      listedTests.has('test/ui-architecture-guard.test.js'),
+      'app cross-package guard must run test/ui-architecture-guard.test.js for lowered-debt drift parity',
+    )
+    assert.ok(
+      listedTests.has('test/composer-slot-guard.test.js'),
+      'app cross-package guard must run test/composer-slot-guard.test.js directly',
+    )
+    // ci-workflows.test.js reads app/package.json, so app/package.json edits must trigger ds_bot=true.
+    assert.equal(
+      runClassifier('test.yml', ['app/package.json']).ds_bot,
+      'true',
+      'app/package.json must trigger ds_bot=true so ci-workflows.test.js runs pre-merge',
+    )
+
+    const coveredElsewhere = new Set([
+      'ci-workflows.test.js',
+    ])
+    // Tests (or their imported scripts) that only pass app/ path strings as synthetic fixtures or use
+    // app/package.json solely as a fallback createRequire anchor (into-transcript.test.js, host-cycles.mjs).
+    const fixtureOnlyAppMentions = new Set([
+      'host-cycles.test.js',
+      'into-transcript.test.js',
+      'release-milestone.test.js',
+      'start-script.test.js',
+      'test-changed.test.js',
+    ])
+    const resolveLocalModule = (fromFile, spec) => {
+      if (!spec.startsWith('.')) return null
+      const base = resolve(dirname(fromFile), spec)
+      for (const candidate of [
+        base,
+        `${base}.js`,
+        `${base}.mjs`,
+        `${base}.cjs`,
+        join(base, 'index.js'),
+        join(base, 'index.mjs'),
+      ]) {
+        try {
+          if (statSync(candidate).isFile()) return candidate
+        } catch {}
+      }
+      return null
+    }
+    const inspectionCache = new Map()
+    const inspectModuleForAppReads = (filePath) => {
+      const cached = inspectionCache.get(filePath)
+      if (cached) return cached
+      const src = readFileSync(filePath, 'utf8')
+      const hasExistingAppLiteral = [
+        ...src.matchAll(/['"]((?:\.\.\/)*app\/(?:(?:src|ui|engine|test|scripts)\/[^'"\s$]+|package\.json|electron-builder\.yml))['"]/gu),
+      ].some((match) => existsSync(join(REPO_ROOT, match[1].replace(/^(?:\.\.\/)+/u, ''))))
+      let readsApp =
+        hasExistingAppLiteral ||
+        /['"]\.\.\/(?:\.\.\/)?app\/(?!node_modules\/)/u.test(src) ||
+        /join\([^)]*?,\s*['"]app['"]\s*,\s*['"](?:src|ui|engine|test|scripts)['"]/u.test(src) ||
+        /join\([^)]*?(?:REPO_ROOT|REPO|repoRoot|ROOT)[^)]*?,\s*['"]app['"]\s*,\s*['"](?:package\.json|electron-builder\.yml)['"]/u.test(src) ||
+        /join\([^)]*?,\s*['"]app\/(?:(?:src|ui|engine|test|scripts)\/|package\.json|electron-builder\.yml)/u.test(src)
+      const localHelperDeps = []
+      for (const spec of extractImportSpecifiers(src)) {
+        const resolved = resolveLocalModule(filePath, spec)
+        if (!resolved) continue
+        const rel = relative(REPO_ROOT, resolved).split('\\').join('/')
+        if (rel.startsWith('app/') && !rel.startsWith('app/node_modules/')) {
+          readsApp = true
+        } else if (rel.startsWith('ds-bot/test/') || rel.startsWith('ds-bot/scripts/')) {
+          localHelperDeps.push(resolved)
+        }
+      }
+      const info = { readsApp, localHelperDeps }
+      inspectionCache.set(filePath, info)
+      return info
+    }
+    const testReadsAppSource = (startFile) => {
+      const visited = new Set()
+      const queue = [startFile]
+      while (queue.length > 0) {
+        const current = queue.shift()
+        if (visited.has(current)) continue
+        visited.add(current)
+        const info = inspectModuleForAppReads(current)
+        if (info.readsApp) return true
+        for (const dep of info.localHelperDeps) {
+          if (!visited.has(dep)) queue.push(dep)
+        }
+      }
+      return false
+    }
+
+    const testDir = join(PLUGIN_ROOT, 'test')
+    const expectedAppTests = new Set()
+    for (const entry of readdirSync(testDir).sort()) {
+      if (!entry.endsWith('.test.js') || coveredElsewhere.has(entry) || fixtureOnlyAppMentions.has(entry)) continue
+      if (testReadsAppSource(join(testDir, entry))) expectedAppTests.add(`test/${entry}`)
+    }
+    assert.ok(
+      expectedAppTests.has('test/style-debt.test.js'),
+      'contract detector must discover indirect app/ reads via ds-bot/scripts/style-debt.mjs',
+    )
+    assert.ok(
+      expectedAppTests.has('test/composer-slot-guard.test.js'),
+      'contract detector must discover indirect app/ reads via ds-bot/scripts/composer-slot-guard.mjs',
+    )
+    assert.ok(
+      expectedAppTests.has('test/overlay-attachment-overflow.test.js'),
+      'contract detector must recognize join(ROOT, \'app/...\') references',
+    )
+    assert.ok(
+      expectedAppTests.has('test/settings-search.test.js'),
+      'contract detector must recognize split join(REPO_ROOT, rel) app/ literals',
+    )
+
+    const missing = [...expectedAppTests].filter((rel) => !listedTests.has(rel)).sort()
+    assert.deepEqual(
+      missing,
+      [],
+      `app job cross-package guard in .github/workflows/test.yml is missing app-reading ds-bot tests: ${missing.join(', ')}`,
+    )
   })
 
   it('runs full matrix and pins checkout_ref on release PRs to main (without macos-26-intel), workflow edits, ci/full-package label, and daily dev Nightly', () => {
@@ -1264,10 +1443,11 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.ds_bot, 'true')
       assert.equal(fast.ds_bot_browser, 'true')
       assert.equal(fast.ds_bot_win, 'true')
-      assert.equal(fast.node22, 'true')
+      assert.equal(fast.node26, 'true')
       assert.equal(fast.app_unit, 'true')
       assert.equal(fast.app_unit_win, 'true')
       assert.equal(fast.mobile, 'true')
+      assert.equal(fast.mobile_android_native, 'true')
       assert.equal(fast.link, 'true')
       assert.equal(fast.cloud_auth, 'true')
       assert.equal(fast.telemetry, 'true')
@@ -1432,7 +1612,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(devTestPush.ds_bot_win, 'false')
     assert.equal(devTestPush.win_harness_warm, 'false')
     assert.equal(devTestPush.app_unit_win, 'false')
-    assert.equal(devTestPush.node22, 'false')
+    assert.equal(devTestPush.node26, 'false')
     assert.equal(devTestPush.docker, 'false')
 
     for (const ref of ['refs/heads/dev', 'refs/heads/main']) {
@@ -1477,6 +1657,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainTestPush.win_harness_warm, 'false')
     assert.equal(mainTestPush.app_unit_win, 'false')
     assert.equal(mainTestPush.telemetry, 'true')
+    assert.equal(mainTestPush.mobile_android_native, 'true')
     assert.equal(mainTestPush.docker, 'true')
 
     const mainPkgPush = runClassifier('package.yml', ['ds-bot/index.js'], {
@@ -1489,6 +1670,38 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainPkgPush.app_package_linux, 'true')
     assert.equal(mainPkgPush.mobile_ios, 'false')
     assert.equal(mainPkgPush.mobile_android, 'false')
+  })
+
+  it('runs mobile-android-native on Android native PRs and skips it on pure JS mobile or non-Android PRs', () => {
+    for (const file of [
+      'mobile/plugins/android-native/DsBotRelaySockets.kt',
+      'mobile/plugins/android-native-test/DsBotRelaySocketsTest.kt',
+      'mobile/plugins/android-native.js',
+      'mobile/plugins/android-release-signing.js',
+      'mobile/assets/icon.png',
+      'mobile/app.json',
+      'mobile/app.config.js',
+      'mobile/package.json',
+      'mobile/package-lock.json',
+      'link/package-lock.json',
+      'ds-bot/package.json',
+    ]) {
+      const fast = runClassifier('test.yml', [file])
+      assert.equal(fast.mobile_android_native, 'true', `${file} must trigger mobile_android_native`)
+    }
+
+    for (const file of [
+      'mobile/src/components/LiveMark.tsx',
+      'mobile/plugins/ios-live-activity.js',
+      'mobile/plugins/ios-native/DsBotLiveActivityModule.swift',
+      'link/relay.js',
+      'ds-bot/src/host/turns.js',
+      'app/ui/src/App.jsx',
+      'README.md',
+    ]) {
+      const fast = runClassifier('test.yml', [file])
+      assert.equal(fast.mobile_android_native, 'false', `${file} must not trigger mobile_android_native`)
+    }
   })
 
   it('enforces release-auto-fixes.yml and issue-housekeeping.yml security and wiring contracts', () => {
@@ -1984,7 +2197,7 @@ describe('CI workflow separation and path classification', () => {
 })
 
 describe('draft pull request light mode and manual draft full runs', () => {
-  it('exposes the force_full workflow_call input, gates all 12 heavy jobs on draft_light, and keeps the required Test result contract', () => {
+  it('exposes the force_full workflow_call input, gates all 13 heavy jobs on draft_light, and keeps the required Test result contract', () => {
     const wf = loadWorkflow('test.yml')
 
     assert.deepEqual(wf.on.pull_request.types, ['opened', 'synchronize', 'reopened', 'ready_for_review', 'converted_to_draft'])
@@ -2004,7 +2217,7 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const heavyJobs = Object.keys(wf.jobs)
       .filter((jobId) => !['changes', 'scan', 'result', 'publish-docker', 'warm-windows-harness'].includes(jobId))
       .sort()
-    assert.equal(heavyJobs.length, 12)
+    assert.equal(heavyJobs.length, 13)
     for (const jobId of heavyJobs) {
       assert.match(
         String(wf.jobs[jobId].if || ''),
@@ -2040,6 +2253,23 @@ describe('draft pull request light mode and manual draft full runs', () => {
     assert.match(String(steps.find((s) => s.name === 'Save Playwright Chromium').if), /playwright-cache\.outputs\.cache-hit != 'true'/)
   })
 
+  it('installs Chromium before every desktop unit test run, so its browser tests cannot be skipped', () => {
+    const runs = []
+    for (const file of readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/u.test(f))) {
+      for (const [jobId, job] of Object.entries(loadWorkflow(file).jobs)) {
+        const jobDir = job.defaults?.run?.['working-directory']
+        const steps = (job.steps ?? []).filter((s) => (s['working-directory'] ?? jobDir) === 'app')
+        const testAt = steps.findIndex((s) => /^npm (?:run )?test\b/mu.test(String(s.run)))
+        if (testAt < 0) continue
+        runs.push(`${file}:${jobId}`)
+        const install = steps.slice(0, testAt).find((s) => /npx playwright-core install --only-shell chromium/u.test(String(s.run)))
+        assert.ok(install, `${file} job ${jobId} must install Chromium before npm test`)
+        assert.equal(install.if, steps[testAt].if, `${file} job ${jobId} must install Chromium whenever it runs npm test`)
+      }
+    }
+    assert.deepEqual(runs.sort(), ['package.yml:app-package', 'package.yml:app-package-macos', 'test.yml:app', 'test.yml:app-windows'])
+  })
+
   it('classifies draft, ready, workflow-change, and forced-full pull request events', () => {
     const draft = runClassifier('test.yml', ['ds-bot/src/host/turns.js'], { PR_DRAFT: 'true' })
     assert.equal(draft.draft_light, 'true')
@@ -2062,7 +2292,7 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const forced = runClassifier('test.yml', ['README.md'], { PR_DRAFT: 'true', FORCE_FULL: 'true' })
     assert.equal(forced.draft_light, 'false', 'force_full must override the draft light mode')
     assert.equal(forced.full, 'true')
-    for (const key of ['ds_bot', 'ds_bot_browser', 'ds_bot_win', 'node22', 'app_unit', 'app_unit_win', 'mobile', 'link', 'cloud_auth', 'telemetry', 'docker']) {
+    for (const key of ['ds_bot', 'ds_bot_browser', 'ds_bot_win', 'node26', 'app_unit', 'app_unit_win', 'mobile', 'mobile_android_native', 'link', 'cloud_auth', 'telemetry', 'docker']) {
       assert.equal(forced[key], 'true', `force_full must run the full matrix: ${key}`)
     }
 

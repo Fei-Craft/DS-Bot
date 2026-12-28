@@ -16,7 +16,8 @@ import { lruGet, lruSet } from './memo.js'
 import { noHover } from './motion.js'
 import { Dialog } from './ui/dialog.js'
 import { messagePopupRoot } from './popup-ownership.js'
-import { clockLabel, stripLiveVoiceHeader } from './text.js'
+import { LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader } from '../shared/live-voice-header.js'
+import { clockLabel } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { useFold } from './fold.js'
 import { HoverTip } from './ui/hover.js'
@@ -126,15 +127,17 @@ export function hostContent(content, { referenceLabels, skillNames, time, mentio
     else if (block?.type === 'file' && block.attachment !== undefined) attachments.push({ type: 'file', file: block.attachment })
     else extraBlocks.push(block)
   }
+  const raw = texts.join('')
+  const text = stripLiveVoiceHeader(raw)
   return {
-    text: stripLiveVoiceHeader(texts.join('')),
+    text,
     attachments,
     extraBlocks,
     facts: {
       ...(referenceLabels === undefined ? {} : { sessionLabels: referenceLabels }),
       ...(skillNames === undefined ? {} : { skillNames }),
       ...(Number.isFinite(time) ? { botMentionTime: time } : {}),
-      ...(mentionRefs === undefined ? {} : { botMentionRefs: mentionRefs }),
+      ...(mentionRefs === undefined || text !== raw ? {} : { botMentionRefs: mentionRefs }),
     },
   }
 }
@@ -527,7 +530,10 @@ export function UserMessageCell({ node, sessionId, useRoster, actions, renderMes
   const apiName = projects ? roster.apiVia?.[sessionId]?.[data.seq] : undefined
   const prepared = projects ? undefined : hostContent(data.content, data)
   const text = prepared?.text ?? contentParts(data.content).text
-  const mentionRefs = useSessionMentions(sessionId, text.includes('@') ? data.seq : undefined)
+  const hasLiveHeader = Array.isArray(data.content) && LIVE_VOICE_HEADER_RE.test(
+    data.content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join(projects ? '\n' : ''),
+  )
+  const mentionRefs = useSessionMentions(sessionId, !hasLiveHeader && text.includes('@') ? data.seq : undefined)
   const steering = node.kind === 'steering'
   const timeTitle = Number.isFinite(data.time) ? clockLabel(data.time) : undefined
   const via = projects
@@ -585,7 +591,7 @@ export const USER_MESSAGE_CSS = `
 @media (hover:none){.bt-umsg:has(.bt-utools){--bt-user-tool-space:48px}}
 .bt-ustack{min-width:0;max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - var(--bt-user-tool-space,0px)));display:flex;flex-direction:column;align-items:flex-end;gap:8px}
 .bt-ubody-line{position:relative;min-width:0;max-width:100%}
-.bt-ubody{max-width:100%;box-sizing:border-box;background:var(--bt-user);color:var(--bt-user-ink);border-radius:12px;padding:7px 12px;font-size:var(--bt-content-fs,14px);line-height:calc(var(--bt-content-fs,14px) + 10px);white-space:pre-wrap;word-break:break-word;text-wrap:pretty;text-autospace:normal}
+.bt-ubody{max-width:100%;box-sizing:border-box;background:var(--bt-user);color:var(--bt-user-ink);border-radius:16px;padding:8px 14px;font-size:var(--bt-content-fs,14px);line-height:calc(var(--bt-content-fs,14px) + 10px);white-space:pre-wrap;word-break:break-word;text-wrap:pretty;text-autospace:normal}
 .bt-ubody a{color:inherit}
 /* The host's content stack sits in DS Bot's: the width follows --bt-msg-w (the user's
    message width) through .bt-ustack, not the host's own cap. The fold control goes

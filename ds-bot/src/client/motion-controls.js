@@ -2,7 +2,7 @@
 // so keeping them out of motion.js keeps them out of its first load. Import them from motion.js.
 import { createElement as h, useEffect, useLayoutEffect, useRef } from 'react'
 import { reducedEffects, reducedMotion } from './effects.js'
-import { SPRING_LEAD, SPRING_LIST, SPRING_TRAIL, liveSprings } from './springs.js'
+import { SPRING_LEAD, SPRING_LIST, SPRING_TRAIL, glideHome, liveSprings } from './springs.js'
 
 const CHOSEN = '[aria-pressed="true"],[aria-selected="true"],[aria-current="page"]'
 
@@ -243,8 +243,8 @@ export function Segmented({ label, value, className, children }) {
 
 // Children of `list` matching `selector` slide from where they were to where a change of
 // `key` put them, on SPRING_LIST, and children that were not there before clear from a
-// blur; `id` names a child across renders. offsetTop ignores transforms, so a slide in
-// flight does not skew the next one.
+// blur; `id` names a child across renders. offsetTop ignores transforms, so glideHome adds
+// what is left of a slide in flight.
 export function useFlip(list, key, selector, id = node => node.dataset.flip) {
   const tops = useRef(null)
   useLayoutEffect(() => {
@@ -262,7 +262,7 @@ export function useFlip(list, key, selector, id = node => node.dataset.flip) {
         const noBlur = reducedEffects()
         node.animate([noBlur ? { opacity: 0 } : { opacity: 0, filter: 'blur(4px)' }, noBlur ? { opacity: 1 } : { opacity: 1, filter: 'blur(0)' }], { duration: 180, easing: 'ease-out' })
       } else if (Math.abs(before - top) > 0.5) {
-        node.animate([{ transform: `translateY(${before - top}px)` }, { transform: 'none' }], { duration: SPRING_LIST.duration, easing: SPRING_LIST.easing })
+        glideHome(node, before - top, SPRING_LIST, y => ({ transform: `translateY(${y}px)` }))
       }
     }
     tops.current = next

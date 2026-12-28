@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useId, useRef, useState } from 'react'
 import { BotAvatar } from './mark.js'
-import { useDockHold } from './card-hold.js'
+import { useDockHold, useShownCards } from './card-hold.js'
+import { holdIdOf, isRequestOf } from '../shared/closed-cards.js'
 import { heldCardKey } from './sources.js'
 import { CellEmpty } from './cell-empty.js'
 import { DeepView } from './ui/deep-view.js'
@@ -95,7 +96,7 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
           ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) void run(actions.computerProviderRetry()) } }, t('Retry')) : null),
       provider.state === 'missing' && provider.install?.command ? h(InstallRow, { install: provider.install, Row }) : null,
       computer.macos === true && provider.state === 'ready' ? [permRow('accessibility', 'Accessibility'), permRow('screenRecording', 'Screen Recording')] : null) : null,
-    h(Section, { key: 'bots', title: t('Bots'), tour: 'comp-bots' },
+    h(Section, { key: 'bots', tour: 'comp-bots' },
       computer.enabled && !providerWorks(provider) ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Bots get no computer tools until the provider is ready.'))) : null,
       roster.bots.map(bot => h(Row, {
         key: bot.id,
@@ -678,10 +679,12 @@ export function ComputerCallRow({ sessionId, call, calls, roster, actions, hooks
 }
 
 // The call the ask waits on: drawn at it in the chat, like the handoff card.
-export function AppAccessCall({ sessionId, callId, roster, actions, heldCards, hooks }) {
+export function AppAccessCall({ sessionId, callId, modelCallId, callSeq, callTime, roster, actions, heldCards, hooks }) {
   const bot = roster.byId[sessionId]
-  const ask = hooks.useComputer?.(map => Object.values(map.asks ?? {}).find(item => item.callId === callId))
-  if (!bot || ask === undefined || !actions.computerAppAnswer) return h(CellEmpty)
+  const ask = hooks.useComputer?.(map => Object.values(map.asks ?? {}).find(item => isRequestOf(item, sessionId, { callId, modelCallId, callSeq, callTime })))
+  const isHere = Boolean(bot) && ask !== undefined && Boolean(actions.computerAppAnswer)
+  useShownCards(actions, sessionId, isHere ? [ask.id] : [])
+  if (!isHere) return h(CellEmpty)
   if (heldCards?.[heldCardKey('computer-app', ask.id)] > 0) return h(CellEmpty)
   return h('div', { className: 'bt-q-inline' }, h(PendingAppAccess, { key: ask.id, ask: { ...ask, botName: bot.name }, actions, inline: true, readOnly: Boolean(roster?.readOnly) }))
 }
@@ -694,7 +697,7 @@ export function AppAccessTail({ ctx }) {
   const bot = use.roster(value => value.byId?.[sessionId])
   const readOnly = use.roster(value => Boolean(value?.readOnly))
   const ask = use.computer(map => (bot ? Object.values(map.asks ?? {}).find(item => item.botId === bot.id && item.roomId === undefined) : undefined))
-  const drawn = ctx.useDrawn(ask?.callId)
+  const drawn = ctx.useDrawn(ask?.id)
   const held = ctx.useHeld('computer-app', ask?.id)
   if (!bot || ask === undefined || !actions.computerAppAnswer || (drawn && !held)) return null
   return h('div', { className: 'bt-q-inline' }, h(PendingAppAccess, { key: ask.id, ask: { ...ask, botName: bot.name }, actions, inline: false, readOnly }))
@@ -713,7 +716,7 @@ const handoffTitle = hold => t(HANDOFF_TITLES[hold.reason] ?? HANDOFF_TITLES.oth
 export function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }) {
   const [closed, setClosed] = useState(false)
   const titleId = useId()
-  const keep = useDockHold(sessionId, 'handoff', hold.callId ?? hold.id, actions, inline)
+  const keep = useDockHold(sessionId, 'handoff', holdIdOf(hold), actions, inline)
   const taken = hold.by === 'user'
   const { busy, run } = useCardAction(
     (make, close) => {
@@ -728,7 +731,7 @@ export function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }
       },
     },
   )
-  const answer = outcome => { void run(() => actions.computerHoldAnswer(bot.id, { callId: hold.callId ?? hold.id, outcome }), true) }
+  const answer = outcome => { void run(() => actions.computerHoldAnswer(bot.id, { callId: hold.callId ?? hold.id, holdId: hold.id, outcome }), true) }
   const takeOver = () => {
     void run(async () => {
       await actions.computerTakeover(bot.id)
@@ -755,19 +758,22 @@ export function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }
   })
 }
 
-export function ComputerHandoffCall({ sessionId, callId, roster, actions, heldCards, hooks }) {
+export function ComputerHandoffCall({ sessionId, callId, modelCallId, callSeq, callTime, roster, actions, heldCards, hooks }) {
   const bot = roster.byId[sessionId]
   const hold = hooks.useComputer?.(map => (bot ? map.holds?.[bot.id] : undefined))
-  if (!bot || hold?.callId !== callId || !actions.computerHoldAnswer) return h(CellEmpty, { className: 'bt-q-gone' })
-  if (heldCards?.[heldCardKey('handoff', callId)] > 0) return h(CellEmpty)
-  return h('div', { className: 'bt-q-inline' }, h(PendingComputerHandoff, { key: callId, sessionId, bot, hold, actions, inline: true }))
+  const isHere = Boolean(bot) && isRequestOf(hold, sessionId, { callId, modelCallId, callSeq, callTime }) && Boolean(actions.computerHoldAnswer)
+  const holdId = holdIdOf(hold)
+  useShownCards(actions, sessionId, isHere ? [holdId] : [])
+  if (!isHere) return h(CellEmpty, { className: 'bt-q-gone' })
+  if (heldCards?.[heldCardKey('handoff', holdId)] > 0) return h(CellEmpty)
+  return h('div', { className: 'bt-q-inline' }, h(PendingComputerHandoff, { key: holdId, sessionId, bot, hold, actions, inline: true }))
 }
 
 export function ComputerHandoffTail({ ctx }) {
   const { sessionId, actions, use } = ctx
   const bot = use.roster(value => value.byId?.[sessionId])
   const hold = use.computer(map => (bot ? map.holds?.[bot.id] : undefined))
-  const holdKey = hold?.callId ?? hold?.id
+  const holdKey = holdIdOf(hold)
   const drawn = ctx.useDrawn(holdKey)
   const held = ctx.useHeld('handoff', holdKey)
   if (!bot || holdKey === undefined || !actions.computerHoldAnswer || (drawn && !held)) return null

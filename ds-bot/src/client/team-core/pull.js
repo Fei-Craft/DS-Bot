@@ -31,7 +31,7 @@ export const LIVE_ROSTER_FIELDS = [
   ['phone', null], ['cloudAuth', null], ['api', null], 'learning', 'learningSettled',
   'btwCards', 'sideChats', 'sideAppOpens', 'imStatus', 'imVia',
   'apiVia', 'memoryReviews', ['plugins', null], ['inbox', null], 'botTails',
-  ['speech', false, 'boolean'], ['telemetryPrompt', false, 'boolean'], ['releaseNotes', null], 'corruptSessions',
+  ['speech', false, 'boolean'], ['telemetryPrompt', false, 'boolean'], ['releaseNotes', null], ['announcements', null], 'corruptSessions', 'resolvedViewsRev',
 ].map(entry => (typeof entry === 'string'
   ? { key: entry, mode: 'json', fallback: {} }
   : { key: entry[0], mode: entry[2] ?? 'json', fallback: entry[1] }))

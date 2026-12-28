@@ -72,6 +72,12 @@ if (startPage !== undefined) {
     updates: updatesBridge(),
     // The app's own network proxy setting (system / custom / direct), applied live.
     proxy: proxyBridge(),
+    // Native OS microphone permission status, request prompt, and privacy settings link.
+    microphone: {
+      status: () => ipcRenderer.invoke('ds-bot:microphone-status'),
+      request: () => ipcRenderer.invoke('ds-bot:microphone-request'),
+      openSettings: () => ipcRenderer.invoke('ds-bot:microphone-open-settings'),
+    },
     // Computer use: the OS idle time behind the foreground gate, and the floating
     // indicator's entries; the window answers its buttons.
     idleSeconds: () => ipcRenderer.invoke('ds-bot:idle-seconds'),
@@ -883,6 +889,9 @@ function updatesBridge() {
     download: () => ipcRenderer.invoke('ds-bot:app-update-download'),
     setAutoUpdate: enabled => ipcRenderer.invoke('ds-bot:app-update-auto', enabled === true),
     setChannel: channel => ipcRenderer.invoke('ds-bot:app-update-channel', channel),
+    listVersions: options => ipcRenderer.invoke('ds-bot:app-update-versions', options?.fresh === true ? { fresh: true } : undefined),
+    rollback: version => ipcRenderer.invoke('ds-bot:app-update-rollback', typeof version === 'string' ? version : ''),
+    cancelRollback: () => ipcRenderer.invoke('ds-bot:app-update-cancel-rollback'),
     subscribe(listener) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
