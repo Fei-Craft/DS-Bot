@@ -728,13 +728,17 @@ test('History, MemoryDialog, and UsagePage render RecoverableError with working 
   // Trigger a background automatic retry via visibilitychange while the error card is mounted.
   dispatchDocumentEvent('visibilitychange')
   assert.equal(usageCalls, 2)
-  // Clicking the stale Retry handler before re-render attaches to the in-flight promise without duplicating the request.
-  usageRetryBefore.props.onClick()
-  assert.equal(usageCalls, 2)
   tree = rt.render(elUsage())
   const usageBusyBtn = findButtons(tree, 'Retrying…')[0]
   assert.ok(usageBusyBtn, 'UsagePage should show Retrying… while automatic retry is in flight')
   assert.equal(usageBusyBtn.props.disabled, true)
+  // Clicking the stale Retry handler while automatic retry is in flight attaches to the in-flight promise without duplicating the request.
+  usageRetryBefore.props.onClick()
+  assert.equal(usageCalls, 2)
+  tree = rt.render(elUsage())
+  const usageStillBusyBtn = findButtons(tree, 'Retrying…')[0]
+  assert.ok(usageStillBusyBtn)
+  assert.equal(usageStillBusyBtn.props.disabled, true)
 
   // When the automatic retry fails, the button returns to enabled Retry.
   void resolveAutoRetry
