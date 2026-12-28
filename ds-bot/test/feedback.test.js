@@ -184,7 +184,7 @@ function mountFeedbackPage({ diagnostics, diagnosticsLog = async () => '', initi
   const run = promise => Promise.resolve(promise)
     .then(() => { outerError = ''; return true })
     .catch((failure) => { outerError = failure?.message ?? String(failure); runErrors.push(failure); return false })
-  const Section = ({ title, children }) => react.createElement('section', null, react.createElement('h3', null, title), ...(children ?? []))
+  const Section = ({ title, action, children }) => react.createElement('section', null, react.createElement('h3', null, title), action ?? null, ...(children ?? []))
   const Row = ({ label, hint, children }) => react.createElement('div', { className: 'bt-set-row' }, react.createElement('span', null, label), hint ? react.createElement('span', null, hint) : null, ...(children ?? []))
   const draw = () => {
     seenStateSlots = new Set()
@@ -244,7 +244,8 @@ test('FeedbackPage hides "No errors recorded." while diagnostics load and render
     resolveDiagnostics({ markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 })
     await new Promise(r => setTimeout(r, 0))
     const loaded = mounted.draw()
-    assert.match(nodeText(loaded), /No errors recorded\./, 'empty state shows once report resolves with zero errors')
+    assert.match(nodeText(loaded), /Recent errors · 0/, 'loaded zero-error state shows count in header once report resolves')
+    assert.equal(findNodes(loaded, n => n.props?.className?.includes('bt-fb-skel-row')).length, 0, 'skeleton clears once report resolves')
   } finally {
     mounted.unmount()
   }
@@ -275,7 +276,8 @@ test('FeedbackPage renders a retryable error row when initial diagnostics fetch 
     await new Promise(r => setTimeout(r, 0))
     const recovered = mounted.draw()
     assert.equal(calls, 2)
-    assert.match(nodeText(recovered), /No errors recorded\./)
+    assert.match(nodeText(recovered), /Recent errors · 0/)
+    assert.doesNotMatch(nodeText(recovered), /Diagnostics endpoint unavailable/)
   } finally {
     mounted.unmount()
   }
@@ -323,7 +325,7 @@ test('FeedbackPage ignores stale diagnostics responses and errors from supersede
     deferred[1].resolve({ markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 })
     await new Promise(r => setTimeout(r, 0))
     const afterNewer = mounted.draw()
-    assert.match(nodeText(afterNewer), /No errors recorded\./)
+    assert.match(nodeText(afterNewer), /Recent errors · 0/)
 
     // Reject the older superseded initial request; it must not overwrite the loaded state or show an error.
     deferred[0].reject(new Error('Stale initial timeout'))
@@ -331,7 +333,7 @@ test('FeedbackPage ignores stale diagnostics responses and errors from supersede
     const afterStale = mounted.draw()
     const afterStaleText = nodeText(afterStale)
     assert.doesNotMatch(afterStaleText, /Stale initial timeout/)
-    assert.match(afterStaleText, /No errors recorded\./)
+    assert.match(afterStaleText, /Recent errors · 0/)
   } finally {
     mounted.unmount()
   }
@@ -388,7 +390,7 @@ test('FeedbackPage surfaces loadError and Retry when Copy fails while initial di
     deferred[2].resolve({ markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 })
     await new Promise(r => setTimeout(r, 0))
     const recovered = mounted.draw()
-    assert.match(nodeText(recovered), /No errors recorded\./)
+    assert.match(nodeText(recovered), /Recent errors · 0/)
     assert.equal(mounted.getOuterError(), '', 'successful Retry must clear stale outer run error banner')
 
     // Once report is loaded, a subsequent Copy failure reports via outer run (single exit) while keeping loaded report visible,
