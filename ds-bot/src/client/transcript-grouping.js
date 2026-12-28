@@ -203,9 +203,8 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
               preview = t("Couldn't delete the Bot")
               break
             }
-            const target = findRosterBot(roster, deletedName)
-            if (target) addBot(target)
-            preview = joinLabel(t('Deleted'), target?.name ?? deletedName)
+            addBot({ name: deletedName, color: 'gray' })
+            preview = joinLabel(t('Deleted'), deletedName)
             break
           }
           case 'create_group':

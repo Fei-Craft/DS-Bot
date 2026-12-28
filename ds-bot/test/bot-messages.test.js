@@ -491,6 +491,17 @@ test('delete_bot asks the user first and refuses a private Bot', async (t) => {
   assert.equal(rt.findBot('Writer') !== undefined, true)
 })
 
+test('a rejected approval names the Bot as the card showed it, even if it was renamed meanwhile', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  rt.requestActionApproval = async () => {
+    rt.state.bots.b.name = 'Editor'
+    return 'rejected'
+  }
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^The user did not allow deleting Writer, so nothing was deleted\.$/)
+  assert.equal(rt.findBot('Editor') !== undefined, true, 'a rejected approval leaves the renamed Bot in place')
+})
+
 test('the privacy guard refuses a private Bot target with the deletion copy before the tool runs', async (t) => {
   const { ctx, rt, stop } = await start(team())
   t.after(stop)

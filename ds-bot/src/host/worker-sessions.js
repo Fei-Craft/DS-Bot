@@ -15,7 +15,7 @@ const routerTools = new Set([
   ...commands, 'ask_user', 'show_view', 'request_secret', 'list_secrets', 'request_connector',
   'read_own_chat', 'read_group_chat', 'bot_recall', 'bot_remember', 'bot_forget',
   'list_bots', 'delegate_work', 'cancel_work', 'ask_back', 'answer_work', 'note_bot', 'stop_bot',
-  'create_bot', 'update_bot', 'list_bot_models', 'create_group', 'update_group', 'delete_group',
+  'create_bot', 'update_bot', 'delete_bot', 'list_bot_models', 'create_group', 'update_group', 'delete_group',
   'delete_section', 'group_goal', 'group_todo', 'post_to_group', 'list_capabilities', 'list_connectors',
   'watch', 'unwatch', 'list_watches', 'read_event', 'come_back',
 ])

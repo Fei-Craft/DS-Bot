@@ -696,6 +696,16 @@ test('delete_bot folds only on the exact success sentence and previews the outco
   }
   assert.equal(summarizeEventGroup([{ kind: 'tool', key: 'd:5', block: ghostBlock }], { roster, sessionId: 'self' }).preview, 'Deleted Ghost')
 
+  // A new Bot later created with the deleted name must not lend its identity to the old record.
+  const namesakeRoster = {
+    ...roster,
+    byId: { ...roster.byId, b9: { id: 'b9', name: 'Coder', color: 'orange', sessionId: 'b9' } },
+    bots: [...roster.bots.filter(bot => bot.id !== 'b2'), { id: 'b9', name: 'Coder', color: 'orange', sessionId: 'b9' }],
+  }
+  const namesakeSummary = summarizeEventGroup([{ kind: 'tool', key: 'd:2', block: okBlock }], { roster: namesakeRoster, sessionId: 'self' })
+  assert.equal(namesakeSummary.preview, 'Deleted Coder')
+  assert.deepEqual([...namesakeSummary.bots].map(bot => ({ ...bot })), [{ name: 'Coder', color: 'gray' }])
+
   const refusedRows = compactSessionRows(
     [
       { kind: 'tool', key: 'd:1', time: 1000, block: refusedBlock },

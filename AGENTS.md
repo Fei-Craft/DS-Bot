@@ -6,7 +6,7 @@ Instructions for AI coding agents. Policy & setup: [CONTRIBUTING.md](CONTRIBUTIN
 
 - **One continuous chat per Bot:** Each Bot has its own saved profile (separate from DSH's profile) and runs in DSH Sessions (one continuous private chat, one per group, separate background tasks; condenses in place or rolls to a fresh part).
 - **Distinct request paths:** Model Bots use DSH's agent loop; local-agent Bots delegate tools/models/context to their CLI; auxiliary calls bypass the agent loop; DeepSeek OCR/TTS/ASR and web search/fetch call services directly.
-- **Role & privacy boundaries:** Only Main Bots manage other Bots; only the user deletes Bots, changes Main Bot status, or toggles privacy. Private Bots stay isolated from other Bots (never copied or exposed across Bots).
+- **Role & privacy boundaries:** Only Main Bots manage other Bots; a Main Bot may delete another non-Main, non-private Bot through `delete_bot` only after the user confirms on the approval card. Only the user deletes Bots in the GUI, deletes or changes a private Bot, changes Main Bot status, or toggles privacy. Private Bots stay isolated from other Bots (never copied or exposed across Bots).
 
 ## Non-negotiable rules
 

@@ -614,6 +614,23 @@ test('Main Router guidance matches scoped management tools without Direct execut
   }
 })
 
+test('a Router-mode Main Bot can see and call delete_bot while Workers stay denied', async t => {
+  const team = structuredClone(TEAM)
+  team.bots.a.workMode = 'router'
+  const host = start(team)
+  t.after(host.stop)
+  await host.call('state', {})
+  await host.agentCreated('a')
+  assert.ok(scopedNames(host, 'a').includes('delete_bot'), 'Router-mode Main Bot sees delete_bot')
+  assert.equal(rt.workerToolAllowed('a', 'delete_bot'), true, 'Router-mode Main Bot may call delete_bot')
+  rt.workerOwners.set('research', { id: 'w', sessionId: 'research', botId: 'a', status: 'running', model: 'test/model' })
+  await host.agentCreated('research')
+  assert.equal(rt.workerToolAllowed('research', 'delete_bot'), false, 'a Worker session never gets delete_bot')
+  const exec = { agent: host.agentOf('research'), name: 'delete_bot', arguments: { bot: 'Writer' } }
+  const workerGuard = host.ctx.listeners.get('tools/execute').find(fn => fn.name === 'guardWorkerTools')
+  await assert.rejects(workerGuard(exec, assert.fail), /not available in this session/)
+})
+
 test('a warm Router executes a peer request and restores dispatch on the same Agent', async t => {
   const team = structuredClone(TEAM)
   team.bots.b.workMode = 'router'

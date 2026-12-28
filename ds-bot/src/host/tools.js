@@ -1737,7 +1737,7 @@ export function install(rt) {
         return 'The approval service was unavailable, so nothing was deleted.'
       }
       if (outcome !== 'allowed-once') return outcome === 'rejected'
-        ? `The user did not allow deleting ${target.name}, so nothing was deleted.`
+        ? `The user did not allow deleting ${confirmedName}, so nothing was deleted.`
         : `The deletion approval was not answered, so nothing was deleted.`
       try {
         // The approval card can hang for a long time: re-check the fences before deleting,
