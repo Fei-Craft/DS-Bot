@@ -6,6 +6,7 @@ import {
   canWithdrawRow,
   dedupeClaimedQueueRows,
   editableQueueText,
+  filterQueuedPendingInboxItems,
   filterUserQueueRows,
   formatQueuePreview,
   isQueueListVisible,
@@ -197,12 +198,35 @@ test('dedupeClaimedQueueRows hides queued rows already echoed in the transcript 
     { id: 'q1', content: [{ type: 'text', text: 'already claimed' }], source: { kind: 'user', rpcId: 'req-1' } },
     { id: 'q2', content: [{ type: 'text', text: 'still waiting' }], source: { kind: 'user', rpcId: 'req-2' } },
     { id: 'q3', content: [{ type: 'text', text: 'scheduled' }], source: { kind: 'schedule' } },
+    { id: 'q4', content: [{ type: 'text', text: 'room live pending' }], source: { kind: 'user', rpcId: 'req-4' } },
+    { id: 'q5', content: [{ type: 'text', text: 'room inbox id pending' }], source: { kind: 'user', rpcId: 'req-5' } },
   ]
   const items = [
-    { kind: 'user', requestId: 'req-1' },
-    { kind: 'bot', requestId: 'req-2' },
+    { id: 'u1', kind: 'user', requestId: 'req-1' },
+    { id: 'b1', kind: 'bot', requestId: 'req-2' },
+    { id: 'inbox:q4', kind: 'user', requestId: 'req-4', live: true },
+    { id: 'inbox:q5', kind: 'user', requestId: 'req-5' },
   ]
-  assert.deepEqual(dedupeClaimedQueueRows(queue, items).map(row => row.id), ['q2', 'q3'])
+  assert.deepEqual(dedupeClaimedQueueRows(queue, items).map(row => row.id), ['q2', 'q3', 'q4', 'q5'])
+})
+
+test('filterQueuedPendingInboxItems removes live room inbox rows represented in queueRows without hiding committed or nextStep rows', () => {
+  const queue: QueuedMessage[] = [
+    { id: 'q-with-rpc', content: [{ type: 'text', text: 'with rpc' }], source: { kind: 'user', rpcId: 'rpc-1' } },
+    { id: 'q-no-rpc', content: [{ type: 'text', text: 'no rpc' }], source: { kind: 'user' } },
+  ]
+  const items = [
+    { id: '1', kind: 'user', requestId: 'rpc-1' },
+    { id: 'inbox:q-with-rpc', kind: 'user', requestId: 'rpc-1', live: true },
+    { id: 'inbox:other-id', kind: 'user', requestId: 'rpc-1', live: true },
+    { id: 'inbox:q-no-rpc', kind: 'user', live: true },
+    { id: 'inbox:next-step-1', kind: 'user', requestId: 'rpc-steered', live: true },
+    { id: 'call-1:0', kind: 'bot', live: true },
+  ]
+  const filtered = filterQueuedPendingInboxItems(items, queue)
+  assert.deepEqual(filtered.map(item => item.id), ['1', 'inbox:next-step-1', 'call-1:0'])
+  // No-op returns the same array reference.
+  assert.equal(filterQueuedPendingInboxItems(filtered, queue), filtered)
 })
 
 test('resolveQueueErrorMessage preserves real host/transport errors and falls back on steer-unavailable or missing message', () => {
@@ -259,4 +283,36 @@ test('markObservedQueuedOutbox and retireDroppedQueuedOutbox retire cross-device
   // req-1 is retired cleanly while never-observed req-2 remains in the outbox.
   const retired = retireDroppedQueuedOutbox(marked, [], false)
   assert.deepEqual(retired.map(o => o.item.localId), ['req-2'])
+
+  // Part rollover guard: when pageAligned is false, never stamp or retire even when idle and queue is empty.
+  assert.equal(
+    retireDroppedQueuedOutbox(marked, [], false, { pageRead: 4, currentRead: 4, pageAligned: false }),
+    marked,
+  )
+
+  // Post-drop readChat guard: first idle miss stamps droppedFromQueueAtRead = max(pageRead, currentRead)
+  // without retiring, so a claimed message whose live update arrived before page echo is not hidden.
+  const stamped = retireDroppedQueuedOutbox(marked, [], false, { pageRead: 4, currentRead: 5, pageAligned: true })
+  assert.deepEqual(stamped.map(o => o.item.localId), ['req-1', 'req-2'])
+  assert.equal(stamped[0]?.droppedFromQueueAtRead, 5)
+  assert.equal(stamped[1]?.droppedFromQueueAtRead, undefined)
+
+  // An in-flight readChat that started before the drop (pageRead === 5 <= 5) still does NOT retire it.
+  assert.equal(
+    retireDroppedQueuedOutbox(stamped, [], false, { pageRead: 5, currentRead: 5, pageAligned: true }),
+    stamped,
+  )
+
+  // If a turn becomes active again, droppedFromQueueAtRead is cleared so a fresh read after that turn is required.
+  const clearedByTurn = retireDroppedQueuedOutbox(stamped, [], true, { pageRead: 5, currentRead: 5, pageAligned: true })
+  assert.equal(clearedByTurn[0]?.droppedFromQueueAtRead, undefined)
+
+  // If the item reappears in sessionQueues, markObservedQueuedOutbox clears droppedFromQueueAtRead.
+  const reobserved = markObservedQueuedOutbox(stamped, queueRows)
+  assert.equal(reobserved[0]?.droppedFromQueueAtRead, undefined)
+
+  // Once a fresh readChat started after the drop completes (pageRead === 6 > 5) without echoing req-1,
+  // req-1 is retired cleanly while never-observed req-2 remains in the outbox.
+  const retiredAfterRead = retireDroppedQueuedOutbox(stamped, [], false, { pageRead: 6, currentRead: 6, pageAligned: true })
+  assert.deepEqual(retiredAfterRead.map(o => o.item.localId), ['req-2'])
 })

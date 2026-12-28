@@ -130,19 +130,30 @@ export function isQueueSessionRunning(
   return queueSessionId !== undefined && typeof turns?.[queueSessionId] === 'number'
 }
 
+function isPendingInboxItem(item: { id?: string; live?: boolean }): boolean {
+  return item.live === true || (typeof item.id === 'string' && item.id.startsWith('inbox:'))
+}
+
 /**
- * Excludes queued rows whose `source.rpcId` has already appeared in the chat
- * transcript (`item.requestId`), preventing brief double rendering while the
+ * Excludes queued rows whose `source.rpcId` has already appeared in the committed
+ * chat transcript (`item.requestId`), preventing brief double rendering while the
  * host's debounced `live` snapshot catches up with an immediate `message` event.
+ * Pending room inbox items (`live: true` / `id: 'inbox:*'`) are ignored so they
+ * never hide queued messages from `QueuedMessagesBody`.
  */
 export function dedupeClaimedQueueRows(
   queueRows: readonly QueuedMessage[],
-  items: readonly { kind?: string; requestId?: string }[],
+  items: readonly { id?: string; kind?: string; requestId?: string; live?: boolean }[],
 ): QueuedMessage[] {
   if (queueRows.length === 0 || items.length === 0) return queueRows.slice()
   const claimedIds = new Set<string>()
   for (const item of items) {
-    if (item.kind === 'user' && typeof item.requestId === 'string' && item.requestId !== '') {
+    if (
+      item.kind === 'user'
+      && !isPendingInboxItem(item)
+      && typeof item.requestId === 'string'
+      && item.requestId !== ''
+    ) {
       claimedIds.add(item.requestId)
     }
   }
@@ -151,6 +162,36 @@ export function dedupeClaimedQueueRows(
     const rpcId = row.source?.rpcId
     return typeof rpcId !== 'string' || rpcId === '' || !claimedIds.has(rpcId)
   })
+}
+
+/**
+ * Filters pending room inbox rows (`kind: 'user'`, `live: true`, `id: 'inbox:*'`)
+ * out of transcript items when the same queued message is already represented in
+ * `queueRows` (matched by `inbox:${row.id}` or `source.rpcId`), preventing
+ * double-rendering (including for queued room rows without `rpcId`) while
+ * preserving non-queued live items such as steered `nextStep` rows.
+ */
+export function filterQueuedPendingInboxItems<T extends { id?: string; kind?: string; requestId?: string; live?: boolean }>(
+  items: readonly T[],
+  queueRows: readonly QueuedMessage[],
+): T[] {
+  if (items.length === 0 || queueRows.length === 0) return items as T[]
+  const queuedIds = new Set<string>()
+  const queuedRpcIds = new Set<string>()
+  for (const row of queueRows) {
+    if (typeof row.id === 'string' && row.id !== '') queuedIds.add(`inbox:${row.id}`)
+    const rpcId = row.source?.rpcId
+    if (typeof rpcId === 'string' && rpcId !== '') queuedRpcIds.add(rpcId)
+  }
+  if (queuedIds.size === 0 && queuedRpcIds.size === 0) return items as T[]
+  const filtered = items.filter(item => {
+    if (item.kind !== 'user' || item.live !== true) return true
+    if (typeof item.id !== 'string' || !item.id.startsWith('inbox:')) return true
+    if (queuedIds.has(item.id)) return false
+    if (typeof item.requestId === 'string' && item.requestId !== '' && queuedRpcIds.has(item.requestId)) return false
+    return true
+  })
+  return filtered.length === items.length ? (items as T[]) : filtered
 }
 
 /**
@@ -207,11 +248,15 @@ export function markObservedQueuedOutbox(pending: Outgoing[], queueRows: readonl
   if (queuedRpcIds.size === 0) return pending
   let changed = false
   const next = pending.map(entry => {
-    if (entry.observedInQueue === true || entry.item.localId === undefined || !queuedRpcIds.has(entry.item.localId)) {
+    if (entry.item.localId === undefined || !queuedRpcIds.has(entry.item.localId)) {
+      return entry
+    }
+    if (entry.observedInQueue === true && entry.droppedFromQueueAtRead === undefined) {
       return entry
     }
     changed = true
-    return { ...entry, observedInQueue: true }
+    const { droppedFromQueueAtRead: _cleared, ...rest } = entry
+    return { ...rest, observedInQueue: true }
   })
   return changed ? next : pending
 }
@@ -220,24 +265,69 @@ export function markObservedQueuedOutbox(pending: Outgoing[], queueRows: readonl
  * Retires outbox entries that were previously observed in `sessionQueues` and
  * have since disappeared from `sessionQueues` while the session is idle
  * (`activeTurn === false`), preventing ghost local bubbles on cross-device
- * deletion or cancellation while preserving steered `next-step` bubbles during
- * an active turn.
+ * deletion or cancellation while avoiding premature drops on:
+ * - active turns / steered `next-step` items (`activeTurn === true`),
+ * - part rollovers where `page` still points to the previous session (`pageAligned === false`),
+ * - claimed/sent items whose `live` queue removal arrived before a subsequent `readChat`
+ *   could echo the committed `user/message` (`pageRead <= droppedFromQueueAtRead`).
  */
 export function retireDroppedQueuedOutbox(
   pending: Outgoing[],
   queueRows: readonly QueuedMessage[],
   activeTurn: boolean,
+  options?: {
+    pageRead?: number
+    currentRead?: number
+    pageAligned?: boolean
+  },
 ): Outgoing[] {
-  if (activeTurn || pending.length === 0) return pending
+  if (pending.length === 0) return pending
+  if (activeTurn) {
+    let changed = false
+    const cleared = pending.map(entry => {
+      if (entry.droppedFromQueueAtRead === undefined) return entry
+      changed = true
+      const { droppedFromQueueAtRead: _dropped, ...rest } = entry
+      return rest
+    })
+    return changed ? cleared : pending
+  }
+  if (options?.pageAligned === false) return pending
   const queuedRpcIds = new Set<string>()
   for (const row of queueRows) {
     const rpcId = row.source?.rpcId
     if (typeof rpcId === 'string' && rpcId !== '') queuedRpcIds.add(rpcId)
   }
-  const filtered = pending.filter(entry => (
-    entry.observedInQueue !== true
-    || entry.item.localId === undefined
-    || queuedRpcIds.has(entry.item.localId)
-  ))
-  return filtered.length === pending.length ? pending : filtered
+  const pageRead = options?.pageRead
+  const stampRead = options?.currentRead ?? pageRead
+  let changed = false
+  const next: Outgoing[] = []
+  for (const entry of pending) {
+    const stillQueued = entry.item.localId !== undefined && queuedRpcIds.has(entry.item.localId)
+    if (entry.observedInQueue !== true || entry.item.localId === undefined || stillQueued) {
+      if (entry.droppedFromQueueAtRead !== undefined) {
+        changed = true
+        const { droppedFromQueueAtRead: _dropped, ...rest } = entry
+        next.push(rest)
+      } else {
+        next.push(entry)
+      }
+      continue
+    }
+    if (pageRead === undefined || stampRead === undefined) {
+      changed = true
+      continue
+    }
+    if (entry.droppedFromQueueAtRead === undefined) {
+      changed = true
+      next.push({ ...entry, droppedFromQueueAtRead: Math.max(pageRead, stampRead) })
+      continue
+    }
+    if (pageRead > entry.droppedFromQueueAtRead) {
+      changed = true
+      continue
+    }
+    next.push(entry)
+  }
+  return changed ? next : pending
 }

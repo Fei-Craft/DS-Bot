@@ -37,7 +37,7 @@ import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
 import { draftTextOf, keepDraftText } from './chat/draft-text.ts'
 import type { QueueUpdateAction, QueueUpdateOutcome } from './chat/queued-messages.tsx'
-import { dedupeClaimedQueueRows, filterUserQueueRows, isQueueSessionRunning, markObservedQueuedOutbox, mergeWithdrawnDraft, reconcileQueuedOutbox, resolveQueueSessionId, retireDroppedQueuedOutbox } from './chat/queued-messages-model.ts'
+import { dedupeClaimedQueueRows, filterQueuedPendingInboxItems, filterUserQueueRows, isQueueSessionRunning, markObservedQueuedOutbox, mergeWithdrawnDraft, reconcileQueuedOutbox, resolveQueueSessionId, retireDroppedQueuedOutbox } from './chat/queued-messages-model.ts'
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
@@ -720,7 +720,13 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       || pageArchived(startedPart.current.sessionId, bot?.sessionId, bot?.parts)
     )
   ) startedPart.current = null
-  const sendSessionId = () => sendPart({ started: startedPart.current?.sessionId, shown: page?.sessionId, current: bot?.sessionId, parts: bot?.parts, fallback: sessionId })
+  const sendSessionId = () => sendPart({
+    started: startedPart.current?.key === chatKey ? startedPart.current.sessionId : undefined,
+    shown: page?.sessionId,
+    current: bot?.sessionId,
+    parts: bot?.parts,
+    fallback: sessionId,
+  })
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -842,7 +848,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     kind,
     sessionId,
     pageSessionId: page?.sessionId,
-    startedPartSessionId: startedPart.current?.sessionId,
+    startedPartSessionId: startedPart.current?.key === chatKey ? startedPart.current.sessionId : undefined,
     botSessionId: bot?.sessionId,
     botParts: bot?.parts,
     roomId: room?.id,
@@ -917,13 +923,19 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   // so steering a queued row into `next-step` never makes it vanish before commit,
   // while retiring entries that were observed in `sessionQueues` and then dropped
   // while idle (e.g. deleted from another device).
+  const pageQueueSessionId = kind === 'room' ? (page?.tip?.sessionId ?? room?.id) : page?.sessionId
+  const queuePageAligned = queueSessionId !== undefined && pageQueueSessionId === queueSessionId
   const visiblePending = useMemo(() => {
     if (pending.length === 0) return pending
     const afterEcho = page === null ? pending : reconcileOutbox(pending, page.items, pageWindow(kind, page))
     const marked = markObservedQueuedOutbox(afterEcho, rawQueueRows)
     if (page === null || team?.sessionQueues === undefined) return marked
-    return retireDroppedQueuedOutbox(marked, rawQueueRows, queueRunning || running)
-  }, [pending, page, kind, rawQueueRows, team?.sessionQueues, queueRunning, running])
+    return retireDroppedQueuedOutbox(marked, rawQueueRows, queueRunning || running, {
+      pageRead: page.read,
+      currentRead: lastRead,
+      pageAligned: queuePageAligned,
+    })
+  }, [pending, page, kind, rawQueueRows, team?.sessionQueues, queueRunning, running, queuePageAligned])
   useEffect(() => {
     if (visiblePending !== pending) {
       setOutbox(chatKey, list => {
@@ -933,11 +945,27 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       })
     }
   }, [chatKey, pending, visiblePending])
+  const droppedQueueProbeRef = useRef<number | null>(null)
+  useEffect(() => { droppedQueueProbeRef.current = null }, [chatKey])
+  useEffect(() => {
+    const maxDroppedAt = visiblePending.reduce(
+      (max, entry) => (entry.droppedFromQueueAtRead !== undefined ? Math.max(max, entry.droppedFromQueueAtRead) : max),
+      -1,
+    )
+    if (maxDroppedAt < 0) {
+      droppedQueueProbeRef.current = null
+      return
+    }
+    if (droppedQueueProbeRef.current === maxDroppedAt) return
+    droppedQueueProbeRef.current = maxDroppedAt
+    void latest.current(generation.current)
+  }, [visiblePending])
   const messageRows = useMemo<Row[]>(() => {
     // Hide local bubbles at render time while the same `rpcId` is shown in `queueRows`;
     // if steered out of `next-turn` into `next-step`, the local bubble reappears until committed.
+    const renderItems = filterQueuedPendingInboxItems(items, queueRows)
     const renderPending = reconcileQueuedOutbox(visiblePending, queueRows)
-    const base = [...items, ...renderPending.map(o => o.item)]
+    const base = [...renderItems, ...renderPending.map(o => o.item)]
     const baseKeys = keysOf(base)
     const baseRows = base.map((item, index) => ({ item, key: baseKeys[index] }))
     const inlineByKey = splitChatViews(baseRows, shownViews).inlineByKey
