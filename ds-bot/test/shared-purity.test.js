@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { parseModule, unwrapExpr, walkAst } from '../scripts/lib/acorn.mjs'
+import { parseModule, unwrapExpr } from '../scripts/lib/acorn.mjs'
 import { accentInk, accentIn, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, DARK_INK, resolveInkColor, resolveThemes, rgba } from '../src/shared/theme-palette.js'
 import { SPRINGS, springOf } from '../src/shared/motion-springs.js'
 import { BROWSER_ALLOWED, canCallEndpoint } from '../src/shared/browser-endpoints.js'
@@ -9,6 +9,7 @@ import { contrast } from '../src/shared/appearance.js'
 import { themesOf, themeVars } from '../src/client/themes.js'
 
 const DOM_GLOBALS = new Set(['window', 'document', 'CSS'])
+const GLOBAL_RECEIVERS = new Set(['globalThis', 'self', 'global'])
 
 function staticSpecifier(node) {
   if (!node) return null
@@ -32,9 +33,135 @@ function calleeName(callee) {
   return null
 }
 
+function isGlobalReceiver(node) {
+  const target = unwrapExpr(node)
+  return Boolean(target && target.type === 'Identifier' && GLOBAL_RECEIVERS.has(target.name))
+}
+
+function isNonReferenceIdentifier(parent, parentKey) {
+  if (!parent) return false
+  if (parent.type === 'Property' && parentKey === 'key' && !parent.computed) return true
+  if ((parent.type === 'MethodDefinition' || parent.type === 'PropertyDefinition') && parentKey === 'key' && !parent.computed) return true
+  if (parent.type === 'MemberExpression' && parentKey === 'property' && !parent.computed) return true
+  if (parent.type === 'MetaProperty') return true
+  if (parent.type === 'ImportSpecifier' && parentKey === 'imported') return true
+  if ((parent.type === 'ExportSpecifier' || parent.type === 'ExportAllDeclaration') && parentKey === 'exported') return true
+  if ((parent.type === 'LabeledStatement' || parent.type === 'BreakStatement' || parent.type === 'ContinueStatement') && parentKey === 'label') return true
+  return false
+}
+
+function collectPatternBindings(pattern, out) {
+  if (!pattern) return
+  switch (pattern.type) {
+    case 'Identifier':
+      out.add(pattern.name)
+      break
+    case 'RestElement':
+      collectPatternBindings(pattern.argument, out)
+      break
+    case 'AssignmentPattern':
+      collectPatternBindings(pattern.left, out)
+      break
+    case 'ArrayPattern':
+      for (const el of pattern.elements) collectPatternBindings(el, out)
+      break
+    case 'ObjectPattern':
+      for (const prop of pattern.properties) {
+        if (prop.type === 'RestElement') collectPatternBindings(prop.argument, out)
+        else if (prop.type === 'Property') collectPatternBindings(prop.value, out)
+      }
+      break
+    default:
+      break
+  }
+}
+
+function collectBlockBindings(stmts, out) {
+  if (!Array.isArray(stmts)) return
+  for (const stmt of stmts) {
+    if (!stmt) continue
+    if (stmt.type === 'VariableDeclaration') {
+      for (const decl of stmt.declarations) collectPatternBindings(decl.id, out)
+    } else if ((stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') && stmt.id) {
+      out.add(stmt.id.name)
+    } else if (stmt.type === 'ImportDeclaration') {
+      for (const spec of stmt.specifiers) {
+        if (spec.local) out.add(spec.local.name)
+      }
+    } else if (stmt.type === 'ExportNamedDeclaration' && stmt.declaration) {
+      collectBlockBindings([stmt.declaration], out)
+    }
+  }
+}
+
+function collectVarBindings(node, out) {
+  if (!node || typeof node !== 'object') return
+  if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+    for (const decl of node.declarations) collectPatternBindings(decl.id, out)
+    return
+  }
+  if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
+    return
+  }
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item && typeof item === 'object' && typeof item.type === 'string') collectVarBindings(item, out)
+      }
+    } else if (value && typeof value === 'object' && typeof value.type === 'string') {
+      collectVarBindings(value, out)
+    }
+  }
+}
+
+function isBound(name, scopes) {
+  for (let i = scopes.length - 1; i >= 0; i--) {
+    if (scopes[i].has(name)) return true
+  }
+  return false
+}
+
 function assertPlatformPure(source, file) {
   const ast = parseModule(source, file)
-  walkAst(ast, (node) => {
+  function visit(node, parent, parentKey, scopes) {
+    if (!node || typeof node !== 'object') return
+
+    let nextScopes = scopes
+    if (node.type === 'Program') {
+      const scope = new Set()
+      collectBlockBindings(node.body, scope)
+      collectVarBindings(node, scope)
+      nextScopes = [...scopes, scope]
+    } else if (node.type === 'BlockStatement') {
+      const scope = new Set()
+      collectBlockBindings(node.body, scope)
+      nextScopes = [...scopes, scope]
+    } else if (node.type === 'SwitchStatement') {
+      const scope = new Set()
+      for (const item of node.cases) collectBlockBindings(item.consequent, scope)
+      nextScopes = [...scopes, scope]
+    } else if (node.type === 'ForStatement' || node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
+      const decl = node.type === 'ForStatement' ? node.init : node.left
+      if (decl?.type === 'VariableDeclaration') {
+        const scope = new Set()
+        collectBlockBindings([decl], scope)
+        nextScopes = [...scopes, scope]
+      }
+    } else if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
+      const scope = new Set()
+      if (node.type === 'FunctionExpression' && node.id) scope.add(node.id.name)
+      for (const param of node.params) collectPatternBindings(param, scope)
+      if (node.body) collectVarBindings(node.body, scope)
+      nextScopes = [...scopes, scope]
+    } else if (node.type === 'ClassExpression' && node.id) {
+      nextScopes = [...scopes, new Set([node.id.name])]
+    } else if (node.type === 'CatchClause' && node.param) {
+      const scope = new Set()
+      collectPatternBindings(node.param, scope)
+      nextScopes = [...scopes, scope]
+    }
+
     if (
       node.type === 'ImportDeclaration'
       || node.type === 'ExportNamedDeclaration'
@@ -46,20 +173,54 @@ function assertPlatformPure(source, file) {
         assert.ok(!spec.startsWith('node:'), `${file}: no node builtins (${spec})`)
         assert.ok(spec !== 'react' && !spec.startsWith('react/'), `${file}: no react (${spec})`)
       }
+      if (node.type === 'ExportNamedDeclaration' && node.source !== null) return
     }
     if (node.type === 'CallExpression' && calleeName(node.callee) === 'require') {
       assert.fail(`${file}: pure ESM (found require())`)
     }
-    if (node.type === 'Identifier' && DOM_GLOBALS.has(node.name)) {
+    if (
+      (node.type === 'VariableDeclarator' && isGlobalReceiver(node.init) && node.id?.type === 'ObjectPattern')
+      || (node.type === 'AssignmentExpression' && isGlobalReceiver(node.right) && node.left?.type === 'ObjectPattern')
+    ) {
+      const pattern = node.type === 'VariableDeclarator' ? node.id : node.left
+      for (const prop of pattern.properties) {
+        if (prop.type === 'Property') {
+          const key = !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : staticSpecifier(prop.key)
+          if (key !== null && DOM_GLOBALS.has(key)) {
+            assert.fail(`${file}: no DOM globals (found ${key})`)
+          }
+        }
+      }
+    }
+    if (
+      node.type === 'Identifier'
+      && DOM_GLOBALS.has(node.name)
+      && !isNonReferenceIdentifier(parent, parentKey)
+      && !isBound(node.name, nextScopes)
+    ) {
       assert.fail(`${file}: no DOM globals (found ${node.name})`)
     }
-    if (node.type === 'MemberExpression' && node.computed) {
-      const prop = staticSpecifier(node.property)
-      if (prop !== null && DOM_GLOBALS.has(prop)) {
+    if (node.type === 'MemberExpression') {
+      const prop = staticPropertyName(node)
+      if (prop !== null && DOM_GLOBALS.has(prop) && (node.computed || isGlobalReceiver(node.object))) {
         assert.fail(`${file}: no DOM globals (found ${prop})`)
       }
     }
-  })
+
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item && typeof item === 'object' && typeof item.type === 'string') {
+            visit(item, node, key, nextScopes)
+          }
+        }
+      } else if (value && typeof value === 'object' && typeof value.type === 'string') {
+        visit(value, node, key, nextScopes)
+      }
+    }
+  }
+  visit(ast, null, null, [])
 }
 
 // The shared/ modules the phone imports must stay platform-pure: Metro and React
@@ -73,7 +234,7 @@ for (const name of SHARED) {
   })
 }
 
-test('assertPlatformPure ignores strings, comments and regex literals while catching code leaks', () => {
+test('assertPlatformPure ignores strings, comments, non-global keys and local bindings while catching code leaks', () => {
   assertPlatformPure(`
     // window, document, CSS, require('fs'), from 'node:fs', from 'react'
     /* window.location */
@@ -81,6 +242,17 @@ test('assertPlatformPure ignores strings, comments and regex literals while catc
     export const url = 'https://example.com/window/document/CSS'
     export const tpl = \`open in the computer window (CSS)\`
     export const re = /'window'|document|CSS/g
+    export const meta = { window: 60, document: 'readme', CSS: true }
+    export function readMeta(opts) { return opts.window + opts.document + opts.CSS }
+    export function withLocal(window, document) {
+      const CSS = 1
+      return window + document + CSS
+    }
+    export class Box {
+      window = 1
+      document() { return this.window }
+    }
+    export { meta as window }
   `, 'safe.js')
 
   assert.throws(
@@ -101,6 +273,26 @@ test('assertPlatformPure ignores strings, comments and regex literals while catc
   )
   assert.throws(
     () => assertPlatformPure(`export const url = 'https://example.com/' + document.title`, 'string-slashes.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const w = { window }`, 'shorthand-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const f = (window) => window; export const leak = window.innerWidth`, 'out-of-scope-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const w = globalThis.window`, 'global-dot-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const d = self?.document`, 'self-optional-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`const { window } = globalThis; export { window }`, 'destructure-global-window.js'),
     /no DOM globals/,
   )
   assert.throws(
