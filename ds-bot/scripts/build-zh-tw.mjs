@@ -397,10 +397,19 @@ const PRE_PHRASE_MAP = new Map(PRE_PHRASES)
 const MAX_PRE_PHRASE_LEN = PRE_PHRASES.reduce((m, [src]) => Math.max(m, src.length), 0)
 const RIGHT_YIELD_SET = new Set(RIGHT_YIELD_PHRASES)
 
+const HAN_CHAR_RE = /[\u4e00-\u9fff]/
+
 function isAsciiAlnum(ch) {
   if (!ch) return false
   const code = ch.charCodeAt(0)
   return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+function isEnglishApostrophe(text, i, singleQuoteDepth) {
+  if (i <= 0 || !isAsciiAlnum(text[i - 1])) return false
+  const next = i + 1 < text.length ? text[i + 1] : ''
+  if (isAsciiAlnum(next)) return true
+  return singleQuoteDepth === 0 && (!next || /[\s.,!?;:)\]}]/.test(next))
 }
 
 function hasPhraseAt(text, pos, phraseMap, maxLen) {
@@ -442,7 +451,7 @@ function tokenizePhrases(text, phraseMap, maxLen, rightYield, onMatch, onChar) {
  * plus curated DS Bot phrase and punctuation rules.
  */
 export function convertZhToTw(text) {
-  if (typeof text !== 'string' || !text) return text
+  if (typeof text !== 'string' || !text || !HAN_CHAR_RE.test(text)) return text
   const placeholders = []
   let out = ''
   const emitProtected = (value) => {
@@ -479,10 +488,22 @@ export function convertZhToTw(text) {
   }
   if (out.includes('’')) {
     let fixed = ''
+    let singleQuoteDepth = 0
     for (let i = 0; i < out.length; i++) {
       const ch = out[i]
-      if (ch === '’' && !(i > 0 && i + 1 < out.length && isAsciiAlnum(out[i - 1]) && isAsciiAlnum(out[i + 1]))) {
-        fixed += '』'
+      if (ch === '『') {
+        singleQuoteDepth += 1
+        fixed += ch
+      } else if (ch === '』') {
+        if (singleQuoteDepth > 0) singleQuoteDepth -= 1
+        fixed += ch
+      } else if (ch === '’') {
+        if (isEnglishApostrophe(out, i, singleQuoteDepth)) {
+          fixed += ch
+        } else {
+          if (singleQuoteDepth > 0) singleQuoteDepth -= 1
+          fixed += '』'
+        }
       } else {
         fixed += ch
       }
@@ -553,8 +574,9 @@ function makeRuntimeConverter(hans, hant) {
   const charMap = new Map()
   for (let i = 0; i < hans.length; i++) charMap.set(hans[i], hant[i])
   return (text) => {
-    if (typeof text !== 'string' || !text) return text
+    if (typeof text !== 'string' || !text || !HAN_CHAR_RE.test(text)) return text
     let res = ''
+    let singleQuoteDepth = 0
     tokenizePhrases(
       text,
       PRE_PHRASE_MAP,
@@ -562,8 +584,19 @@ function makeRuntimeConverter(hans, hant) {
       RIGHT_YIELD_SET,
       (hit) => { res += hit },
       (ch, idx) => {
-        if (ch === '’' && idx > 0 && idx + 1 < text.length && isAsciiAlnum(text[idx - 1]) && isAsciiAlnum(text[idx + 1])) {
+        if (ch === '‘' || ch === '『') {
+          singleQuoteDepth += 1
+          res += charMap.get(ch) ?? ch
+        } else if (ch === '』') {
+          if (singleQuoteDepth > 0) singleQuoteDepth -= 1
           res += ch
+        } else if (ch === '’') {
+          if (isEnglishApostrophe(text, idx, singleQuoteDepth)) {
+            res += ch
+          } else {
+            if (singleQuoteDepth > 0) singleQuoteDepth -= 1
+            res += charMap.get(ch) ?? ch
+          }
         } else {
           res += charMap.get(ch) ?? ch
         }
@@ -590,10 +623,19 @@ export function generateZhTwRuntimeModule() {
     'const RUNTIME_CHAR_MAP = new Map()',
     'for (let i = 0; i < RUNTIME_HANS.length; i++) RUNTIME_CHAR_MAP.set(RUNTIME_HANS[i], RUNTIME_HANT[i])',
     '',
+    'const HAN_CHAR_RE = /[\\u4e00-\\u9fff]/',
+    '',
     'function isAsciiAlnum(ch) {',
     '  if (!ch) return false',
     '  const code = ch.charCodeAt(0)',
     '  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)',
+    '}',
+    '',
+    'function isEnglishApostrophe(text, i, singleQuoteDepth) {',
+    '  if (i <= 0 || !isAsciiAlnum(text[i - 1])) return false',
+    "  const next = i + 1 < text.length ? text[i + 1] : ''",
+    '  if (isAsciiAlnum(next)) return true',
+    '  return singleQuoteDepth === 0 && (!next || /[\\s.,!?;:)\\]}]/.test(next))',
     '}',
     '',
     'function hasPhraseAt(text, pos) {',
@@ -605,9 +647,10 @@ export function generateZhTwRuntimeModule() {
     '}',
     '',
     'export function toTraditional(text) {',
-    "  if (typeof text !== 'string' || !text) return text",
+    "  if (typeof text !== 'string' || !text || !HAN_CHAR_RE.test(text)) return text",
     "  let res = ''",
     '  let i = 0',
+    '  let singleQuoteDepth = 0',
     '  while (i < text.length) {',
     '    let matched = false',
     '    const limit = Math.min(RUNTIME_MAX_PHRASE_LEN, text.length - i)',
@@ -625,8 +668,19 @@ export function generateZhTwRuntimeModule() {
     '    }',
     '    if (!matched) {',
     '      const ch = text[i]',
-    "      if (ch === '’' && i > 0 && i + 1 < text.length && isAsciiAlnum(text[i - 1]) && isAsciiAlnum(text[i + 1])) {",
+    "      if (ch === '‘' || ch === '『') {",
+    '        singleQuoteDepth += 1',
+    '        res += RUNTIME_CHAR_MAP.get(ch) ?? ch',
+    "      } else if (ch === '』') {",
+    '        if (singleQuoteDepth > 0) singleQuoteDepth -= 1',
     '        res += ch',
+    "      } else if (ch === '’') {",
+    '        if (isEnglishApostrophe(text, i, singleQuoteDepth)) {',
+    '          res += ch',
+    '        } else {',
+    '          if (singleQuoteDepth > 0) singleQuoteDepth -= 1',
+    '          res += RUNTIME_CHAR_MAP.get(ch) ?? ch',
+    '        }',
     '      } else {',
     '        res += RUNTIME_CHAR_MAP.get(ch) ?? ch',
     '      }',
@@ -767,11 +821,12 @@ export function generateMobileZhTwModule(sourcePath = MOBILE_ZH_SOURCE) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const nextRuntime = generateZhTwRuntimeModule()
   const next = generateZhTwModule()
-  if (!existsSync(MOBILE_ZH_SOURCE)) {
+  const hasMobileSource = existsSync(MOBILE_ZH_SOURCE)
+  if (!hasMobileSource && process.argv.includes('--require-mobile')) {
     console.error(`Missing mobile i18n source: ${MOBILE_ZH_SOURCE}`)
     process.exit(1)
   }
-  const nextMobile = generateMobileZhTwModule()
+  const nextMobile = hasMobileSource ? generateMobileZhTwModule() : null
   if (process.argv.includes('--check')) {
     let currentRuntime = null
     try { currentRuntime = readFileSync(ZH_TW_RUNTIME_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
@@ -785,11 +840,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.error('src/shared/locales/zh-tw.js is stale: run `npm run build` in ds-bot and commit the result')
       process.exit(1)
     }
-    let currentMobile = null
-    try { currentMobile = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
-    if (currentMobile !== nextMobile) {
-      console.error('mobile/src/ui/locales/zh-tw.ts is stale: run `npm run build` in ds-bot and commit the result')
-      process.exit(1)
+    if (nextMobile !== null) {
+      let currentMobile = null
+      try { currentMobile = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
+      if (currentMobile !== nextMobile) {
+        console.error('mobile/src/ui/locales/zh-tw.ts is stale: run `npm run build` in ds-bot and commit the result')
+        process.exit(1)
+      }
     }
   } else {
     let currentRuntime = null
@@ -798,8 +855,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     let current = null
     try { current = readFileSync(ZH_TW_OUTPUT, 'utf8') } catch { /* missing file will be created */ }
     if (current !== next) writeFileSync(ZH_TW_OUTPUT, next)
-    let currentMobile = null
-    try { currentMobile = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8') } catch { /* missing file will be created */ }
-    if (currentMobile !== nextMobile) writeFileSync(MOBILE_ZH_TW_OUTPUT, nextMobile)
+    if (nextMobile !== null) {
+      let currentMobile = null
+      try { currentMobile = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8') } catch { /* missing file will be created */ }
+      if (currentMobile !== nextMobile) writeFileSync(MOBILE_ZH_TW_OUTPUT, nextMobile)
+    }
   }
 }

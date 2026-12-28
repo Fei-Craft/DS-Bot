@@ -61,10 +61,13 @@ export function createLocale(tag, options = {}) {
   const dicts = new Map()
   const listeners = new Set()
 
+  let requiresDsBotDict = false
   const hasDictionaryFor = (lang) => {
     const lower = String(lang ?? '').toLowerCase()
     const dsBotDicts = dicts.get('ds-bot')
-    if (dsBotDicts && dsBotDicts.size > 0) return dsBotDicts.has(lower)
+    if (requiresDsBotDict || (dsBotDicts && dsBotDicts.size > 0)) {
+      return Boolean(dsBotDicts?.has(lower))
+    }
     for (const nsMap of dicts.values()) {
       if (nsMap.has(lower)) return true
     }
@@ -168,6 +171,7 @@ export function createLocale(tag, options = {}) {
       const entries = typeof languageOrBundle === 'object' && languageOrBundle !== null && dictionary === undefined
         ? Object.entries(languageOrBundle).filter(([, dict]) => dict && typeof dict === 'object')
         : [[languageOrBundle, dictionary]]
+      if (namespace === 'ds-bot') requiresDsBotDict = true
       const added = []
       let changed = false
       for (const [lang, dict] of entries) {
@@ -205,7 +209,10 @@ export function createLocale(tag, options = {}) {
         }
       }
     },
-    bind: namespace => (key, params) => lookup(namespace, key, params),
+    bind: (namespace) => {
+      if (namespace === 'ds-bot') requiresDsBotDict = true
+      return (key, params) => lookup(namespace, key, params)
+    },
     t(namespace, key, params) {
       return lookup(namespace, key, params)
     },

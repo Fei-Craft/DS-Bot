@@ -306,7 +306,15 @@ export function installLocale(locale, options = {}) {
   if (origResolveText) {
     locale.resolveText = (text) => {
       const resolved = origResolveText(text)
-      if (resolveLangKey(language()) === 'zh-TW' && typeof text === 'object' && text !== null && !hasExplicitZhTw(text) && zhTwTools?.toTraditional) {
+      if (
+        resolveLangKey(language()) === 'zh-TW'
+        && typeof text === 'object'
+        && text !== null
+        && !hasExplicitZhTw(text)
+        && typeof resolved === 'string'
+        && /[\u4e00-\u9fff]/.test(resolved)
+        && zhTwTools?.toTraditional
+      ) {
         return zhTwTools.toTraditional(resolved)
       }
       return resolved

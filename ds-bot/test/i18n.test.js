@@ -1090,12 +1090,17 @@ test('hostText trims leading and trailing whitespace before matching HOST_ERRORS
 test('locale.resolveText skips runtime toTraditional when text already provides explicit Traditional Chinese key and preserves English apostrophes', async () => {
   const { toTraditional } = await import('../src/shared/locales/zh-tw.js')
   const { convertZhToTw } = await import('../scripts/build-zh-tw.mjs')
-  // English intra-word curly apostrophes must stay intact while Chinese single quotes still convert.
+  // English intra-word and plural possessive curly apostrophes and pure-English smart quotes
+  // must stay intact while Chinese single/double quotes still convert.
   for (const [sample, expected] of [
     ['Bot’s settings', 'Bot’s settings'],
+    ['Bots’ folders and “quotes”', 'Bots’ folders and “quotes”'],
     ['don’t rewrite it’s or 1990’s', 'don’t rewrite it’s or 1990’s'],
+    ['查看 Bots’ 文件夹', '檢視 Bots’ 資料夾'],
+    ['查看 Bots’.', '檢視 Bots’.'],
     ['中文“双引号”与‘单引号’以及 Bot’s 设置', '中文「雙引號」與『單引號』以及 Bot’s 設定'],
     ['‘Bot’ 的设置', '『Bot』 的設定'],
+    ['‘Bot’s’ 的设置', '『Bot’s』 的設定'],
   ]) {
     assert.equal(toTraditional(sample), expected, `toTraditional(${sample})`)
     assert.equal(convertZhToTw(sample), expected, `convertZhToTw(${sample})`)
@@ -1118,8 +1123,9 @@ test('locale.resolveText skips runtime toTraditional when text already provides 
     assert.equal(locale.resolveText({ 'zh-MO': '原生设置文案', zh: '简体设置' }), '原生设置文案')
     // Without any Traditional Chinese key, zh fallback is converted via toTraditional().
     assert.equal(locale.resolveText({ zh: '旧设置', en: 'Old settings' }), '舊設定')
-    // English fallback with curly apostrophe is preserved verbatim.
+    // English fallback with curly apostrophes or smart quotes is preserved verbatim.
     assert.equal(locale.resolveText({ en: 'Bot’s settings' }), 'Bot’s settings')
+    assert.equal(locale.resolveText({ en: 'Bots’ folders and “quotes”' }), 'Bots’ folders and “quotes”')
   } finally {
     off()
   }

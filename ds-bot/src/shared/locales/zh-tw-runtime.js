@@ -12,10 +12,19 @@ const RUNTIME_HANT = "『』「」簽帳鐘萬與醜專業叢東絲丟兩嚴喪�
 const RUNTIME_CHAR_MAP = new Map()
 for (let i = 0; i < RUNTIME_HANS.length; i++) RUNTIME_CHAR_MAP.set(RUNTIME_HANS[i], RUNTIME_HANT[i])
 
+const HAN_CHAR_RE = /[\u4e00-\u9fff]/
+
 function isAsciiAlnum(ch) {
   if (!ch) return false
   const code = ch.charCodeAt(0)
   return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+function isEnglishApostrophe(text, i, singleQuoteDepth) {
+  if (i <= 0 || !isAsciiAlnum(text[i - 1])) return false
+  const next = i + 1 < text.length ? text[i + 1] : ''
+  if (isAsciiAlnum(next)) return true
+  return singleQuoteDepth === 0 && (!next || /[\s.,!?;:)\]}]/.test(next))
 }
 
 function hasPhraseAt(text, pos) {
@@ -27,9 +36,10 @@ function hasPhraseAt(text, pos) {
 }
 
 export function toTraditional(text) {
-  if (typeof text !== 'string' || !text) return text
+  if (typeof text !== 'string' || !text || !HAN_CHAR_RE.test(text)) return text
   let res = ''
   let i = 0
+  let singleQuoteDepth = 0
   while (i < text.length) {
     let matched = false
     const limit = Math.min(RUNTIME_MAX_PHRASE_LEN, text.length - i)
@@ -47,8 +57,19 @@ export function toTraditional(text) {
     }
     if (!matched) {
       const ch = text[i]
-      if (ch === '’' && i > 0 && i + 1 < text.length && isAsciiAlnum(text[i - 1]) && isAsciiAlnum(text[i + 1])) {
+      if (ch === '‘' || ch === '『') {
+        singleQuoteDepth += 1
+        res += RUNTIME_CHAR_MAP.get(ch) ?? ch
+      } else if (ch === '』') {
+        if (singleQuoteDepth > 0) singleQuoteDepth -= 1
         res += ch
+      } else if (ch === '’') {
+        if (isEnglishApostrophe(text, i, singleQuoteDepth)) {
+          res += ch
+        } else {
+          if (singleQuoteDepth > 0) singleQuoteDepth -= 1
+          res += RUNTIME_CHAR_MAP.get(ch) ?? ch
+        }
       } else {
         res += RUNTIME_CHAR_MAP.get(ch) ?? ch
       }

@@ -144,17 +144,20 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const releaseNotes = bundleReleaseNotes()
   const zhTwRuntime = generateZhTwRuntimeModule()
   const zhTw = generateZhTwModule()
-  if (!existsSync(MOBILE_ZH_SOURCE)) {
+  const hasMobileSource = existsSync(MOBILE_ZH_SOURCE)
+  if (!hasMobileSource && process.argv.includes('--require-mobile')) {
     console.error(`Missing mobile i18n source: ${MOBILE_ZH_SOURCE}`)
     process.exit(1)
   }
-  const mobileZhTw = generateMobileZhTwModule()
+  const mobileZhTw = hasMobileSource ? generateMobileZhTwModule() : null
   if (process.argv.includes('--check')) {
     let currentNotes = null, currentZhTwRuntime = null, currentZhTw = null, currentMobileZhTw = null, current = null, currentRich = null, currentOffice = null
     try { currentNotes = readFileSync(RELEASE_NOTES_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
     try { currentZhTwRuntime = readFileSync(ZH_TW_RUNTIME_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
     try { currentZhTw = readFileSync(ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
-    try { currentMobileZhTw = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
+    if (mobileZhTw !== null) {
+      try { currentMobileZhTw = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
+    }
     const next = await bundleClient()
     const rich = await bundleDeepViewRich()
     const office = await bundleOffice()
@@ -165,7 +168,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       currentNotes !== releaseNotes
       || currentZhTwRuntime !== zhTwRuntime
       || currentZhTw !== zhTw
-      || currentMobileZhTw !== mobileZhTw
+      || (mobileZhTw !== null && currentMobileZhTw !== mobileZhTw)
       || current !== next
       || currentRich !== rich
       || currentOffice !== office
@@ -177,7 +180,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     writeIfChanged(RELEASE_NOTES_OUTPUT, releaseNotes)
     writeIfChanged(ZH_TW_RUNTIME_OUTPUT, zhTwRuntime)
     writeIfChanged(ZH_TW_OUTPUT, zhTw)
-    writeIfChanged(MOBILE_ZH_TW_OUTPUT, mobileZhTw)
+    if (mobileZhTw !== null) writeIfChanged(MOBILE_ZH_TW_OUTPUT, mobileZhTw)
     const next = await bundleClient()
     const rich = await bundleDeepViewRich()
     const office = await bundleOffice()

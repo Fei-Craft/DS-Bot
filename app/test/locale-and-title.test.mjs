@@ -156,6 +156,32 @@ test('createLocale tracks revision across system changes and lazy register, refr
     globalThis.document = prevDoc
   }
 
+  // Registering an auxiliary namespace (e.g. settings.agentPreset) before ds-bot finishes
+  // loading must not prematurely flip displayActive or document.documentElement.lang.
+  globalThis.document = { documentElement: { lang: 'en' } }
+  try {
+    const locale = createLocale('en-US', { storage: makeStorage(), target: null })
+    const tDsBot = locale.bind('ds-bot')
+    const tPreset = locale.bind('settings.agentPreset')
+    locale.syncSystemTag('zh-CN')
+    assert.equal(locale.getLocale().active, 'zh')
+    assert.equal(globalThis.document.documentElement.lang, 'en')
+
+    locale.register('settings.agentPreset', 'en', { presetStandardName: 'Standard mode' })
+    locale.register('settings.agentPreset', 'zh', { presetStandardName: '标准模式' })
+    assert.equal(globalThis.document.documentElement.lang, 'en', 'document.lang stays en until ds-bot zh dict loads')
+    assert.equal(tDsBot('Settings'), 'Settings')
+    assert.equal(tPreset('presetStandardName'), 'Standard mode')
+
+    locale.register('ds-bot', 'zh', { Settings: '设置' })
+    assert.equal(globalThis.document.documentElement.lang, 'zh', 'document.lang advances once ds-bot zh dict loads')
+    assert.equal(tDsBot('Settings'), '设置')
+    assert.equal(tPreset('presetStandardName'), '标准模式')
+    locale.dispose()
+  } finally {
+    globalThis.document = prevDoc
+  }
+
   // Preferred system language matching picks the first supported entry rather than only index 0.
   assert.equal(pickPreferredLanguageTag(['pt-BR', 'zh-Hans-CN', 'en-US'], 'en-US'), 'zh-Hans-CN')
   assert.equal(pickPreferredLanguageTag(['pt-BR', 'zh-TW-u-ca-roc', 'en-US'], 'en-US'), 'zh-TW-u-ca-roc')

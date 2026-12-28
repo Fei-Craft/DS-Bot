@@ -4375,6 +4375,12 @@ function isAsciiAlnum(ch) {
   const code = ch.charCodeAt(0);
   return code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122;
 }
+function isEnglishApostrophe(text, i, singleQuoteDepth) {
+  if (i <= 0 || !isAsciiAlnum(text[i - 1])) return false;
+  const next = i + 1 < text.length ? text[i + 1] : "";
+  if (isAsciiAlnum(next)) return true;
+  return singleQuoteDepth === 0 && (!next || /[\s.,!?;:)\]}]/.test(next));
+}
 function hasPhraseAt(text, pos) {
   const limit = Math.min(RUNTIME_MAX_PHRASE_LEN, text.length - pos);
   for (let len2 = limit; len2 >= 2; len2--) {
@@ -4383,9 +4389,10 @@ function hasPhraseAt(text, pos) {
   return false;
 }
 function toTraditional(text) {
-  if (typeof text !== "string" || !text) return text;
+  if (typeof text !== "string" || !text || !HAN_CHAR_RE.test(text)) return text;
   let res = "";
   let i = 0;
+  let singleQuoteDepth = 0;
   while (i < text.length) {
     let matched = false;
     const limit = Math.min(RUNTIME_MAX_PHRASE_LEN, text.length - i);
@@ -4403,8 +4410,19 @@ function toTraditional(text) {
     }
     if (!matched) {
       const ch = text[i];
-      if (ch === "’" && i > 0 && i + 1 < text.length && isAsciiAlnum(text[i - 1]) && isAsciiAlnum(text[i + 1])) {
+      if (ch === "‘" || ch === "『") {
+        singleQuoteDepth += 1;
+        res += RUNTIME_CHAR_MAP.get(ch) ?? ch;
+      } else if (ch === "』") {
+        if (singleQuoteDepth > 0) singleQuoteDepth -= 1;
         res += ch;
+      } else if (ch === "’") {
+        if (isEnglishApostrophe(text, i, singleQuoteDepth)) {
+          res += ch;
+        } else {
+          if (singleQuoteDepth > 0) singleQuoteDepth -= 1;
+          res += RUNTIME_CHAR_MAP.get(ch) ?? ch;
+        }
       } else {
         res += RUNTIME_CHAR_MAP.get(ch) ?? ch;
       }
@@ -4421,7 +4439,7 @@ function convertDict(dict) {
 function convertHostErrors(pairs) {
   return pairs.map(([re2, replacement]) => [re2, toTraditional(replacement)]);
 }
-var RUNTIME_OVERRIDES, RUNTIME_PHRASES, RUNTIME_RIGHT_YIELD, RUNTIME_PHRASE_MAP, RUNTIME_MAX_PHRASE_LEN, RUNTIME_HANS, RUNTIME_HANT, RUNTIME_CHAR_MAP;
+var RUNTIME_OVERRIDES, RUNTIME_PHRASES, RUNTIME_RIGHT_YIELD, RUNTIME_PHRASE_MAP, RUNTIME_MAX_PHRASE_LEN, RUNTIME_HANS, RUNTIME_HANT, RUNTIME_CHAR_MAP, HAN_CHAR_RE;
 var init_zh_tw_runtime = __esm({
   "src/shared/locales/zh-tw-runtime.js"() {
     RUNTIME_OVERRIDES = { "Revoke": "撤銷", "Undo": "復原", "Undone": "已復原", "Undo this change": "復原這條更改", "Click again to undo": "再點一次復原", "Extensions": "擴充功能", "Items": "項目", "No items": "沒有項目", "In catalog: the Bot loads this only when it needs it.": "清單：Bot 僅在需要時載入此項目。", "Allow it in Shared capabilities.": "請在共享能力中允許此項目。", "One-time reference: not saved to Settings → Secrets, deleted on first use, and expires in 24 hours.": "一次性參考：不會存進「設定 → 金鑰」，首次使用即刪除，24 小時後失效。", "Choose the agent’s tools and how it works. Use Standard mode for everyday tasks, or Creator mode to add capabilities to DSH.": "選擇 Agent 的工具和工作方式。日常任務用「標準模式」，擴充 DSH 的能力用「創造模式」。", "Preview after": "預覽門檻", "View quota": "查看額度", "Hide quota": "收合額度", "Checking quota…": "正在查詢額度…", "Quotas": "額度", "5h": "5 小時", "Weekly": "每週", "Monthly": "每月", "Monthly spend": "月度消費", "Now": "現在", "{m}m": "{m}分", "{h}h": "{h}小時", "{h}h {m}m": "{h}小時 {m}分", "{d}d": "{d}天", "{d}d {h}h": "{d}天 {h}小時", "Cached": "快取", "Refresh failed — showing cached data": "重新整理失敗，目前顯示上次快取資料", "Update CLI to view quota": "升級 CLI 後可查看額度", "Quota rate limited — try again later.": "額度查詢受限，請稍後再試。", "Quota is unavailable.": "額度暫時無法使用。", "Quota is not supported.": "不支援查詢額度。", "Last checked: {time}": "上次查詢：{time}", "Refresh quota": "重新整理額度", "Could not check quota.": "無法查詢額度。", "No quota data reported.": "未回傳額度資料。", "Unnamed model": "未命名模型", "Weekly quota": "每週額度", "5-hour quota": "5 小時額度", "Quota disabled": "額度已停用", "Remaining quota unknown": "剩餘額度未知", "Quota exhausted": "額度已用盡", "{percent} remaining": "剩餘 {percent}", "Resets: {time}": "重設時間：{time}" };
@@ -4433,6 +4451,7 @@ var init_zh_tw_runtime = __esm({
     RUNTIME_HANT = "『』「」簽帳鐘萬與醜專業叢東絲丟兩嚴喪個豐臨為麗舉麼義烏樂喬習鄉書買亂爭於虧雲亙亞產畝親褻嚲億僅僕從侖倉儀們價眾優夥會傴傘偉傳俥俔傷倀倫傖偽佇體餘傭僉俠侶僥偵側僑儈儕儂儘俁儔儼倆儷倈儉債傾傯僂僨償儎儻儐儲儺偽兒兌兗黨蘭關興茲養獸囅內岡冊寫軍農馮衝決況凍淨悽涼減湊凜幾鳳鳧憑凱兇擊鑿芻劃劉則剛創刪別剗剄剎劊㓨劌剴劑剮劍剝劇勸辦務勱動勵勁勞勢勳勩勻匭匱區醫華協單賣盧滷臥衛卻巹廠廳歷厲壓厭厙龎廁釐廂厴廈廚廄廝縣叄參靉靆雙發變敘疊葉號嘆嘰籲後嚇呂嗎噸聽啟吳吶嘸囈嘔嚦唄員咼嗆嗚詠嚨嚀噝吒諮鹹響啞噠嘵嗶噦譁噲嚌噥喲嘜嗊嘮啢嗩喚啟嘖嗇囀齧嘓囉嘽嘯吃噴嘍嚳囁噯噓嚶囑嚕囂團園囪圍圇國圖圓聖壙場壞塊堅壇壢壩塢墳墜壟壠壚壘墾堊墊埡墶壋塏堖塒壎堝塹墮壪牆壯聲殼壺壼處備復夠頭誇夾奪奩奐奮獎奧妝婦媽嫵嫗媯姍奼婁婭嬈嬌孌娛媧嫻嫿嬰嬋嬸媼嬃嬡嬪嬙嫻媯嬤孫學孿寧寶實寵審憲宮寬賓寢對尋導壽將爾塵嘗堯尷屍盡層屓屜屆屬屢屨嶼歲豈嶇崗峴嵐島巖嶺嶽崬巋嶨嶧峽嶢嶠崢巒峰嶗崍嶮嶄嶸嶔嶁巔鞏巰幣帥師幃帳簾幟帶幀幫幬幘幗冪幹並么廣莊慶廬廡庫應廟龐廢廎廩開異棄弒張彌弳彎彈強歸當錄彠彥彲徹徵徑徠憶懺憂愾懷態慫憮慪悵愴憐總懟懌戀恆懇惡慟懨愷惻惱惲悅愨懸慳悞憫驚懼慘懲憊愜慚憚慣慍憤憒願懾憖懣懶懍戇戔戲戧戰戩戱戶撲執擴捫掃揚擾撫拋摶摳掄搶護報擔擬攏揀擁攔擰撥擇掛摯攣掗撾撻挾撓擋撟掙擠揮撏挩撈損撿換搗據擄摑擲撣摻摜攬搵撳攙擱摟揯攪攜攝攄擺搖擯攤攖撐攆擷擼攛㩵擻攢敵敓斂斆數齋斕鬥斬斷無舊時曠暘曇暱晝曨顯晉曬曉曄暈暉暫曖術樸機殺雜權槓條來楊榪傑極構樅樞棗櫪梘棖槍楓梟櫃檸檉梔柵標棧櫛櫳棟櫨櫟欄樹棲樣欒椏橈楨檔榿橋樺檜槳樁樳夢檮棶槤檢梲欞稜槨槼櫝槧槶欏樿橢槮樓欖榲櫬櫚櫸樧檟檻檳櫧梁橫檣櫻櫫櫥櫓櫞簷檁歡歟歐殲歿殤殘殞殮殫殯毆毀轂畢斃氈毿氌氣氫氬氳匯漢汙湯洶澐溝沒灃漚瀝淪滄渢溈滬洩濘淚澩瀧瀘濼瀉潑澤涇潔灑窪浹淺漿澆湞溮濁測澮濟瀏滻渾滸濃潯濜塗湧涗濤澇淶漣潿渦溳渙滌潤澗漲澀澱淵淥漬瀆漸澠漁瀋滲溫灣溼濚潰濺漵漊潷滾滯灩灄滿瀅濾濫灤濱灘澦瀠瀟瀲濰溈潛潀瀦瀂瀾瀨瀕灝滅燈靈災燦煬爐燉煒熗點煉熾爍爛烴燭煙煩燒燁燴燙燼熱煥燜燾熅燻愛為爺床牘犛牽犧犢狀獷獁猶狽獮獰獨狹獅獪猙獄猻獫獵獼玀豬貓蝟獻獺璣璵瑒瑪瑋環現瑲璽琺瓏璫琿璡璉瑣瓊瑤璦璸瓔瓚甕甌電畫暢疇癤療瘧癘瘍癧瘲瘡瘋皰痾癰痙癢瘂癆瘓癇痺癉瘮瘞瘻癟癱癮癭癩痴癬癲皂皚皺皸盞鹽監蓋盜盤瞘眥矓著睜睞瞼睪瞶瞞矚矯磯礬礦碭碼磚硨硯碸砈礪礱礫礎硜矽碩硤磽磑礄確磠礙磧磣鹼禮禡禕秘禰禎禱禍稟祿禪離禿稈種積稱穢穠穭稅穌穩穡穭窮竊竅窵窯竄窩窺竇窶灶豎競篤筍筆筧箋籠籩築篳篩簹箏籌篔篠簡籙簀篋籜籮簞簫簣簍籃籛籬籪籟糴類秈糶糲粵糞糧糝餱粽餈緊縶縕緪韁才糹糾紆紅紂纖紇約級紈纊紀紉緯紜紘純紕紗綱納紝縱綸紛紙紋紡紵紖紐紓線紺紲紱練組紳細織終縐絆紼絀紹繹經紿綁絨結絝繞絰絎繪給絢絳絡絕絞統綆綃絹繡綌綏絛繼綈績緒綾緓續綺緋綽鞝緄繩維綿綬繃綢綯綹綣綜綻綰綠綴緇緙緗緘緬纜緹緲緝縕繢緦綞緞緶線緱縋緩締縷編緡緣縉縛縟縝縫縗縞纏縭縊縑繽縹縵縲纓縮繆繅纈繚繕繒韁繾繰繯繳纘罌網羅罰罷羆羈羥羨群翹翽翬耮耬聳恥聶聾職聹聯聵聰肅腸膚骯餚腎腫脹脅膽勝朧腖臚脛膠脈膾髒臍腦膿臠腳唇脫腡臉臘醃膕顎膩靦膃騰臏羶臢輿艤艦艙艫艱豔藝節羋薌蕪蘆蓯葦藶莧萇蒼苧蘇薴蘋範莖蘢蔦塋煢繭荊薦薘莢蕘蓽萴蕎薈薺蕩榮葷滎犖熒蕁藎蓀蔭蕒葒葤藥蒞萊蓮蒔萵薟獲蕕瑩鶯蓴蘀蘿螢營縈蕭薩蔥蒕蕆蕢蔣蔞醟藍薊蘺蕷鎣驀虆參薔蘞藺藹蒍薀蘄蘊藪蘚蘊櫱虜慮虛蟲虯蟣蝨雖蝦蠆蝕蟻螞蠁蠶蠔蜆蠱蠣蟶蠻蟄蛺蟯螄蠐蛻蝸蠟蠅蟈蟬蠍螻蠑螿蟎蠨釁眾銜補襯袞襖嫋褘襪襲襏裝襠褌裡褳襝褲襉褸襤襴核見觀覎規覓視覘覽覺覬覡覿覥覦覯覲覷觴觸觶誾讋譽謄訁計訂訃認譏訐訌討讓訕訖託訓議訊記訒講諱謳詎訝訥許訛論訩訟諷設訪訣證詁訶評詛識詗詐訴診詆謅詞詘詔詖譯詒誆誄試詿詩詰詼誠誅詵話誕詬詮詭詢詣諍該詳詫諢詡譸誡誣語誚誤誥誘誨誑說誦誒請諸諏諾讀諑誹課諉諛誰諗調諂諒諄誶談讅誼謀諶諜謊諫諧謔謁謂諤諭諼讒諮諳諺諦謎諞諝謨讜謖謝謠謗諡謙謐謹謾謫譾謬譚譖譙讕譜譎讞譴譫讖豶貝貞負貟貢財責賢敗貨質販貪貧貶購貯貫貳賤賁貰貼貴貺貸貿費賀貽賊贄賈賄貲賃賂贓資賅贐賕賑賚賒賦賭齎贖賞賜贔賙賡賠賧賴賵贅賻賺賽賾贗贊贇贈贍贏贛赬趙趕趨趲躉躍蹌蹠躒踐躂蹺蹕躚躋踴躊蹤躓躑躡蹣躕躥躪躦軀轀車軋軌軒軑軔轉軛輪軟轟軲軻轤軸軹軼軤軫轢軺輕軾載輊轎輈輇輅較輒輔輛輦輩輝輥輞輬輟輜輳輻輯轀輸轡轅轄輾轆轍轔辭闢辯辮邊遼達遷過邁運還這進遠違連遲邇逕跡適選遜遞邐邏遺遙鄧鄺鄔郵鄒鄴鄰鬱郟鄶鄭鄆酈鄖鄲酇醞醱醯醬釅釃釀醞採釋裡鍅鈽缽鑑鑾鉳鏨鎝針鑀鋂錼鉲鎦釒釓釔針釘釗釙釕釷釺釧釤鈒釩釣鍆釹鍚釵鈃鈣鈽鈦鉅鈍鈔鈉鋇鋼鈑鈐鑰欽鈞鎢鉤鈧鍅鈥鈄鈕鈀鈺錢鉦鉗鈷缽鈳鉕鈽鈸鉞鑽鉬鉭鉀鈿鈾鐵鉑鈴鑠鉛鉚鉋鈰鉉鉈鉍鈮鈹鐸鉶銬銠鉺鋩錏銪鋮鋏鋣鐃銍鐺銅鋁銱銦鎧鍘銖銑鋌銩銛鏵銓鎩鉿銚鉻銘錚銫鉸銥鏟銃鐋銨銀銣鑄鐒鋪鋙錸鋱鏈鏗銷鎖鋰鋥鋤鍋鋯鋨鏽銼鋝鋒鋅鋶鉲鐧銳銻鋃鋟鋦錒錆鍺鍩錯錨錛錡鎝錁錕錩錫錮鑼錘錐錦鑕鍁錈鍃鉳錟錠鍵鋸錳錙鍥鍈鍇鏘鍶鍔鍤鍬鍾鍛鎪鍠鍰鑀鍍鎂鏤鎡鐨鋂鏌鎮鎛鎘鑷钂鐫鎳錼鎦鎬鎊鎰鎵鑌鎔鏢鏜鏝鏍鏰鏞鏡鏑鏃鏇鏐鐔钁鐐鏷鎦鐓鑭鐠鑹鏹鐙鑊鐳鐶鐲鐮鐿鑔鑣鑞鑱鑲長門閂閃閆閈閉問闖閏闈閒閎間閔閌悶閘鬧閨聞闥閩閭闓閥閣閡閫鬮閱閬闍閾閹閶鬩閿閽閻閼闡闌闃闠闊闋闔闐闒闕闞闤隊陽陰陣階際陸隴陳陘陝隯隉隕險隨隱隸雋難僱雛讎靂霧霽黴霢靄靚靝靜靨韃鞽韉韝韋韌韍韓韙韞韜韻頁頂頃頇項順須頊頑顧頓頎頒頌頏預顱領頗頸頡頰頲頜潁熲頦頤頻頮頹頷頴穎顆題顒顎顓顏額顳顢顛顙顥纇顫顬顰顴風颺颭颮颯颶颸颼颻飀飄飆飈飛饗饜飠飣飢飥餳飩餼飪飫飭飯飲餞飾飽飼飿飴餌饒餉餄餎餃餏餅餑餖餓餘餒餕餜餛餡館餷饋餶餿饞饁饃餺餾饈饉饅饊饌饢馬馭馱馴馳驅馹駁驢駔駛駟駙駒騶駐駝駑駕驛駘驍罵駰驕驊駱駭駢驫驪騁驗騂駸駿騏騎騍騅騌驌驂騙騭騤騷騖驁騮騫騸驃騾驄驏驟驥驦驤髏髖髕鬢鬹魘魎鯰魚魛魢魷魨魯魴䰾魺鮁鮃鯰鱸鮋鮓鮒鮊鮑鱟鮍鮐鮭鮚鮳鮪鮞鮦鰂鮜鱠鱭鮫鮮鮺鯗鱘鯁鱺鰱鰹鯉鰣鰷鯀鯊鯇鮶鯽鯒鯖鯪鯕鯫鯡鯤鯧鯝鯢鯰鯛鯨鰺鯴鯔鱝鰈鰏鱨鯷鰮鰃鰓鱷鰍鰒鰉鰁鱂鯿鰠鰲鰭鰨鰥鰩鰟鰜鰳鰾鱈鱉鰻鰵鱅䲁鰼鱖鱔鱗鱒鱯鱤鱧鱣䲘鳥鳩雞鳶鳴鳲鷗鴉鶬鴇鴆鴣鶇鸕鴨鴞鴦鴒鴟鴝鴛鷽鴕鷥鷙鴯鴰鵂鴴鵃鴿鸞鴻鵐鵓鸝鵑鵠鵝鵒鷳鵜鵡鵲鶓鵪鵾鵯鵬鵮鶉鶊鵷鷫鶘鶡鶚鶻鶖鷀鶥鶩鷊鷂鶲鶹鶺鷁鶼鶴鷖鸚鷓鷚鷯鷦鷲鷸鷺䴉鸇鷹鸌鸏鸛鸘鹺麥麵麩麴麵麼黃黌黶黷黲黽黿鼂鼉鼴齊齏顎齒齔齕齗齟齡齙齠齜齦齬齪齲齷龍龔龕龜䃮䥑鿓鎶";
     RUNTIME_CHAR_MAP = /* @__PURE__ */ new Map();
     for (let i = 0; i < RUNTIME_HANS.length; i++) RUNTIME_CHAR_MAP.set(RUNTIME_HANS[i], RUNTIME_HANT[i]);
+    HAN_CHAR_RE = /[\u4e00-\u9fff]/;
   }
 });
 
@@ -29802,7 +29821,7 @@ function installLocale(locale, options = {}) {
   if (origResolveText) {
     locale.resolveText = (text) => {
       const resolved = origResolveText(text);
-      if (resolveLangKey(language()) === "zh-TW" && typeof text === "object" && text !== null && !hasExplicitZhTw(text) && zhTwTools?.toTraditional) {
+      if (resolveLangKey(language()) === "zh-TW" && typeof text === "object" && text !== null && !hasExplicitZhTw(text) && typeof resolved === "string" && /[\u4e00-\u9fff]/.test(resolved) && zhTwTools?.toTraditional) {
         return zhTwTools.toTraditional(resolved);
       }
       return resolved;
