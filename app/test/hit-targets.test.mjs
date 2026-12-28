@@ -78,6 +78,7 @@ test('Desktop app CSS preserves attachment thumbnail clipping, whole-tile retry,
   assert.match(appCss, /\.dsb-attach-thumb \.dsb-attach-retry\{position:absolute;inset:0;/)
   assert.match(appCss, /\.dsb-attach-thumb \.dsb-attach-x\{[^}]*z-index:1\b/)
   assert.match(appCss, /\.dsb-attach-thumb \.dsb-attach-x::after\{content:"";position:absolute;inset:-2px -2px -4px -4px\}/)
+  assert.match(appCss, /\.dsb-attach-thumb \.dsb-attach-x:focus-visible\{outline-offset:-2px\}/)
   assert.match(appCss, /\.dsb-attach-retry-btn\{[^}]*min-height:28px\b/)
   assert.match(appCss, /\.dsb-term-tab\{[^}]*gap:4px\b/)
   assert.match(appCss, /\.dsb-term-tab-x::after\{[^}]*var\(--bt-hit-min,28px\)/)
@@ -305,6 +306,26 @@ test('Desktop shell and start wizard hit targets reach 28x28px without overlap, 
       return failures
     })
     assert.deepEqual(desktopFailures, [], `Desktop hit-target failures:\n${desktopFailures.join('\n')}`)
+
+    // Keyboard focus on thumbnail close button uses inset outline-offset (-2px) so overflow:hidden never clips it.
+    await page.locator('#thumb-ready-btn').focus()
+    await page.keyboard.press('Tab')
+    const thumbXFocus = await page.evaluate(() => {
+      const el = document.activeElement
+      const cs = el ? getComputedStyle(el) : null
+      return {
+        id: el?.id ?? '',
+        matchesFocusVisible: Boolean(el?.matches(':focus-visible')),
+        outlineStyle: cs?.outlineStyle ?? '',
+        outlineWidth: cs?.outlineWidth ?? '',
+        outlineOffset: cs?.outlineOffset ?? '',
+      }
+    })
+    assert.equal(thumbXFocus.id, 'thumb-ready-x', 'Tab from #thumb-ready-btn should focus #thumb-ready-x')
+    assert.equal(thumbXFocus.matchesFocusVisible, true, '#thumb-ready-x should match :focus-visible on keyboard Tab')
+    assert.equal(thumbXFocus.outlineStyle, 'solid', '#thumb-ready-x should render a solid focus ring')
+    assert.equal(thumbXFocus.outlineWidth, '2px', '#thumb-ready-x focus ring width should be 2px')
+    assert.equal(thumbXFocus.outlineOffset, '-2px', '#thumb-ready-x focus ring should be inset (-2px) inside overflow:hidden thumbnail')
 
     // Real start.html at the real 720x540 start window viewport.
     await page.setViewportSize({ width: 720, height: 540 })

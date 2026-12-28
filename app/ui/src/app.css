@@ -208,6 +208,7 @@ body[data-ds-dark-theme] .dsb-quote-row[data-editing],body[data-ds-dark-theme] .
 .dsb-attach-x{position:relative;flex:none;width:28px;height:28px;padding:0;border:0;border-radius:50%;display:inline-grid;place-items:center;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .dsb-attach-x:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .dsb-attach-x:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.dsb-attach-thumb .dsb-attach-x:focus-visible{outline-offset:-2px}
 .dsb-attach-x svg{width:12px;height:12px}
 .dsb-composer-tools{order:1;display:flex;flex:none;align-self:flex-end}
 .dsb-composer-input{order:2;display:flex;flex:1 1 0;min-width:0;padding:0 8px;box-sizing:border-box}
