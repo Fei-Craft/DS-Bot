@@ -131,9 +131,12 @@ export class RemoteIdentityError extends Error {
 // Roster: the read-only mirror. Allowlist fields only.
 // ---------------------------------------------------------------------------
 
+const botIsPrivate = (rt, bot) => bot?.private === true || bot?.privacy === true
+  || (typeof bot?.id === 'string' && rt.isPrivate?.(bot.id) === true)
+
 function botEntry(rt, bot, activityView, mainBotIds) {
   const partId = rt.chatOf(bot.id)
-  const activity = activityView?.[bot.id]
+  const activity = activityView && Object.hasOwn(activityView, bot.id) ? activityView[bot.id] : undefined
   const shape = cleanOrDrop(bot.avatar?.shape)
   // Clean first, then include a key only when it still has a value: an empty/whitespace
   // model falls back to appliedModel (and vice versa), and blank role/activity never
@@ -227,9 +230,12 @@ export function rosterView(rt) {
   const state = rt.state ?? {}
   const activityView = typeof rt.activityView === 'function' ? rt.activityView() : {}
   const mainBotIds = (Array.isArray(state.mainBotIds) ? state.mainBotIds : []).filter(id => validId(id))
-  const bots = Object.values(state.bots ?? {})
-    .filter(bot => bot && typeof bot === 'object' && validId(bot.id))
-    .filter(bot => bot.private !== true) // private bots are not discoverable cross-machine
+  const allBots = Object.values(state.bots ?? {}).filter(bot => bot && typeof bot === 'object')
+  // Match every host privacy marker: legacy private, privacy flag and rt.isPrivate.
+  const privateIds = new Set(allBots.filter(bot => botIsPrivate(rt, bot)).map(bot => bot.id))
+  const bots = allBots
+    .filter(bot => validId(bot.id))
+    .filter(bot => !botIsPrivate(rt, bot)) // private bots are not discoverable cross-machine
     .map(bot => botEntry(rt, bot, activityView, mainBotIds))
     // Producer/consumer consistency: entries whose sessionId the identity map would reject
     // are never emitted (they would make the whole snapshot fail BAD_ROSTER).
@@ -239,6 +245,14 @@ export function rosterView(rt) {
   const visibleIds = new Set(bots.map(bot => bot.id))
   const rooms = Object.values(state.rooms ?? {})
     .filter(room => room && typeof room === 'object' && validId(room.id))
+    // A room that involves a private Bot (or is itself privacy-scoped) is hidden
+    // whole — keeping the room with members stripped still leaked its name and
+    // live sessionId across the bridge.
+    .filter(room => {
+      if (rt.isPrivate?.(room.id) === true) return false
+      if (!Array.isArray(room.members)) return true
+      return !room.members.some(id => privateIds.has(id) || (typeof id === 'string' && rt.isPrivate?.(id) === true))
+    })
     .map(room => roomEntry(rt, room))
     .filter(room => isValidSessionId(room.sessionId))
     .map(room => ({ ...room, members: room.members.filter(id => visibleIds.has(id)) }))
@@ -344,13 +358,16 @@ function virtualSessionId(serverId, sessionId, virtualize) {
 // ---------------------------------------------------------------------------
 
 export function createTeamIdentity() {
-  /** serverId → { revision, liveRevision, fingerprint, bots: Map, rooms: Map, stale, staleReason } */
+  /** serverId → { revision, liveRevision, fingerprint, bots: Map, rooms: Map, stale, staleReason, staleKind, staleFloorLiveRevision } */
   const teams = new Map()
 
   const snapshotOf = serverId => {
     let team = teams.get(serverId)
     if (team === undefined) {
-      team = { revision: -1, liveRevision: undefined, fingerprint: undefined, bots: new Map(), rooms: new Map(), stale: false, staleReason: undefined }
+      team = {
+        revision: -1, liveRevision: undefined, fingerprint: undefined, bots: new Map(), rooms: new Map(),
+        stale: false, staleReason: undefined, staleKind: undefined, staleFloorLiveRevision: undefined,
+      }
       teams.set(serverId, team)
     }
     return team
@@ -397,9 +414,16 @@ export function createTeamIdentity() {
     return true
   }
 
-  const markStale = (team, reason) => {
+  const markStale = (team, reason, { kind = 'conflict', floorLiveRevision } = {}) => {
     team.stale = true
     team.staleReason = reason
+    team.staleKind = kind
+    const floor = Math.max(
+      Number.isInteger(team.staleFloorLiveRevision) ? team.staleFloorLiveRevision : -1,
+      Number.isInteger(team.liveRevision) ? team.liveRevision : -1,
+      Number.isInteger(floorLiveRevision) ? floorLiveRevision : -1,
+    )
+    team.staleFloorLiveRevision = floor >= 0 ? floor : undefined
   }
 
   const resyncMessage = (serverId, team) => `team "${serverId}" is awaiting resynchronization (${team.staleReason ?? 'snapshot conflict'}); re-follow a newer full snapshot or call forget(${JSON.stringify(serverId)}) then re-discover`
@@ -420,6 +444,8 @@ export function createTeamIdentity() {
     team.fingerprint = typeof roster.fingerprint === 'string' && roster.fingerprint !== '' ? roster.fingerprint : undefined
     team.stale = false
     team.staleReason = undefined
+    team.staleKind = undefined
+    team.staleFloorLiveRevision = undefined
     return { changed, revision: roster.revision }
   }
 
@@ -466,22 +492,33 @@ export function createTeamIdentity() {
         // resolveBot/resolveRoom stop handing out archived part ids, and name the
         // recovery path explicitly.
         if (roster.revision < team.revision) {
-          if (!allowRewind) {
-            markStale(team, `roster revision rewound from ${team.revision} to ${roster.revision}`)
-            throw new RemoteIdentityError('STALE', `roster revision ${roster.revision} is older than the followed ${team.revision}; the remote team was reset or restored from an older backup — call forget(${JSON.stringify(serverId)}) then re-discover, or pass { allowRewind: true } to accept the reset snapshot`)
+          if (allowRewind) return accept(team, roster, next)
+          if (team.stale) throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+          // A strictly older live epoch alongside a lower revision is a delayed
+          // in-flight poll from before the last normal save, not a remote reset:
+          // ignore it instead of poisoning a healthy cache. A reset after restart
+          // carries a newer live epoch (or none) and still trips the barrier.
+          if (rosterLive !== undefined && Number.isInteger(team.liveRevision) && rosterLive < team.liveRevision) {
+            return { changed: [], revision: team.revision }
           }
-          return accept(team, roster, next)
+          markStale(team, `roster revision rewound from ${team.revision} to ${roster.revision}`, { kind: 'rewind', floorLiveRevision: rosterLive })
+          throw new RemoteIdentityError('STALE', `roster revision ${roster.revision} is older than the followed ${team.revision}; the remote team was reset or restored from an older backup — call forget(${JSON.stringify(serverId)}) then re-discover, or pass { allowRewind: true } to accept the reset snapshot`)
         }
         if (roster.revision === team.revision) {
           const identical = sameMembers(team.bots, next.bots) && sameMembers(team.rooms, next.rooms)
           const advancesLive = rosterLive !== undefined && team.liveRevision !== undefined && rosterLive > team.liveRevision
+          const staleFloor = Number.isInteger(team.staleFloorLiveRevision) ? team.staleFloorLiveRevision : undefined
+          const beyondStaleFloor = rosterLive !== undefined && (staleFloor === undefined || rosterLive > staleFloor)
+          if (team.stale) {
+            if (allowRewind) return accept(team, roster, next)
+            // A rewind barrier must never be cleared by a delayed pre-reset
+            // snapshot at the same persisted revision, even when its live epoch
+            // is higher than the followed one. Only forget/allowRewind recovers it.
+            if (team.staleKind === 'rewind') throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+            if (!beyondStaleFloor || !advancesLive) throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+            return accept(team, roster, next)
+          }
           if (identical) {
-            if (team.stale) {
-              // Still awaiting resync: an identical replay is not an update unless the
-              // host confirms it at a strictly newer live epoch.
-              if (!advancesLive) throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
-              return accept(team, roster, next)
-            }
             if (rosterLive !== undefined && team.liveRevision !== undefined && rosterLive < team.liveRevision) {
               // Out-of-order replay of an older snapshot with identical content: keep the
               // followed live epoch/fingerprint, never move them backwards.
@@ -495,10 +532,6 @@ export function createTeamIdentity() {
           }
           // Same persisted revision, different content. The host can change live fields
           // before its async save bumps state.revision; liveRevision orders those.
-          if (team.stale) {
-            if (advancesLive) return accept(team, roster, next)
-            throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
-          }
           if (rosterLive !== undefined && team.liveRevision !== undefined) {
             if (rosterLive > team.liveRevision) return accept(team, roster, next)
             if (rosterLive < team.liveRevision) {
@@ -507,13 +540,18 @@ export function createTeamIdentity() {
           }
           // Equal live epoch with different content, or no ordering info at all: a
           // conflict. Mark for resync so resolve* cannot keep returning the old part.
-          markStale(team, `same-revision snapshot conflict at revision ${roster.revision}`)
+          markStale(team, `same-revision snapshot conflict at revision ${roster.revision}`, { kind: 'conflict', floorLiveRevision: rosterLive })
           // A content conflict is an ordering/resync condition, same as a rewind:
           // report STALE so callers handle both with one recovery path.
           throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
         }
         // roster.revision > team.revision: a newer persisted snapshot — accept (and clear
-        // any stale marker from a previous conflict/rewind).
+        // any stale marker from a previous conflict/rewind), unless it still sits at or
+        // below the stale barrier's live floor.
+        if (team.stale && !allowRewind && rosterLive !== undefined
+          && Number.isInteger(team.staleFloorLiveRevision) && rosterLive <= team.staleFloorLiveRevision) {
+          throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+        }
       }
       return accept(team, roster, next)
     },
@@ -592,11 +630,44 @@ const loopbackHostHeader = (host) => typeof host === 'string' && isLoopbackHost(
 // Peer-address loopback test, aligned with the Host check: strip the IPv4-mapped IPv6
 // prefix / brackets, then treat 127.0.0.0/8 (not just .1) and ::1 as loopback. The same
 // isLoopbackHost helper powers both decisions.
+// Minimum bridge token length: short secrets make the per-address rate limit the
+// only barrier, so an enabled bridge refuses to mount/answer with a weak token.
+export const MIN_BRIDGE_TOKEN_CHARS = 12
+export function validBridgeToken(value) {
+  if (typeof value !== 'string') return null
+  const token = value.trim()
+  return token.length >= MIN_BRIDGE_TOKEN_CHARS ? token : null
+}
+
 function isLoopbackPeer(address) {
   let value = String(address ?? '').trim().toLowerCase()
-  if (value.startsWith('::ffff:')) value = value.slice('::ffff:'.length)
   if (value.startsWith('[') && value.endsWith(']')) value = value.slice(1, -1)
-  return isLoopbackHost(value)
+  // Dotted IPv4-mapped IPv6: ::ffff:127.x.x.x
+  if (value.startsWith('::ffff:')) {
+    const mapped = value.slice('::ffff:'.length)
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(mapped)) return isLoopbackHost(mapped)
+  }
+  if (isLoopbackHost(value)) return true
+  if (!value.includes(':')) return false
+  // Expand an IPv6 address (including ::1, 0:0:0:0:0:0:0:1 and hex-mapped
+  // ::ffff:7f00:1) into its eight 16-bit groups and recognize the loopback and
+  // IPv4-mapped 127.0.0.0/8 ranges.
+  const halves = value.split('::')
+  if (halves.length > 2) return false
+  const head = halves[0] === '' ? [] : halves[0].split(':')
+  const tail = halves.length === 2 && halves[1] !== '' ? halves[1].split(':') : []
+  const missing = 8 - head.length - tail.length
+  if (halves.length === 1 ? head.length !== 8 : missing < 0) return false
+  const groups = []
+  for (const part of [...head, ...Array(halves.length === 2 ? missing : 0).fill('0'), ...tail]) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return false
+    groups.push(Number.parseInt(part, 16))
+  }
+  if (groups.length !== 8) return false
+  const zeroPrefix = groups.slice(0, 5).every(group => group === 0)
+  if (zeroPrefix && groups[5] === 0 && groups[6] === 0 && groups[7] === 1) return true
+  if (zeroPrefix && groups[5] === 0xffff) return (groups[6] >> 8) === 127
+  return false
 }
 
 export function createBridgeHandler(rt, options = {}) {
@@ -636,7 +707,7 @@ export function createBridgeHandler(rt, options = {}) {
     if (cfg.remoteBridge !== true) {
       return { status: 403, body: { error: 'disabled', message: 'The remote bridge is closed by default; set remoteBridge: true and remoteBridgeToken to enable it.' } }
     }
-    const token = typeof cfg.remoteBridgeToken === 'string' && cfg.remoteBridgeToken.trim() !== '' ? cfg.remoteBridgeToken.trim() : null
+    const token = validBridgeToken(cfg.remoteBridgeToken)
     if (token === null) {
       return { status: 403, body: { error: 'misconfigured', message: 'remoteBridge is enabled but remoteBridgeToken is missing or invalid; the bridge fails closed.' } }
     }
@@ -823,8 +894,8 @@ export function install(rt) {
   // zen-remote bridge. Enabling it requires a valid token; a missing/blank/non-string
   // token fails closed (nothing is registered) instead of exposing a token-free route.
   if (cfg.remoteBridge !== true) return
-  const token = typeof cfg.remoteBridgeToken === 'string' ? cfg.remoteBridgeToken.trim() : ''
-  if (token === '') {
+  const token = validBridgeToken(cfg.remoteBridgeToken)
+  if (token === null) {
     rt.warn?.('ds-bot: remote bridge is enabled but remoteBridgeToken is missing or invalid; the bridge stays unmounted')
     return
   }

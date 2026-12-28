@@ -16,6 +16,7 @@ import {
   RemoteIdentityError,
   tokenDigest,
   tokenMatches,
+  validBridgeToken,
 } from '../src/host/remote-bridge.js'
 
 // Mirrors store.js: bots carry no `main` flag — main-bot membership lives in
@@ -98,11 +99,43 @@ test('roster view is an allowlist mirror driven by mainBotIds (bug④)', () => {
 test('roster visibility: private bots and stale ids leak neither bots nor mainBotIds/members', () => {
   const state = SAMPLE_STATE()
   state.mainBotIds = ['chief', 'hidden', 'ghost', '   '] // stale/private/invalid ids must not surface
-  state.rooms.warroom.members = ['chief', 'dev', 'hidden', 'ghost', '   ', 'bad\u0007id']
+  state.rooms.warroom.members = ['chief', 'dev', 'ghost', '   ', 'bad\u0007id']
+  state.rooms.privateMember = { id: 'privateMember', name: 'Private member room', members: ['chief', 'hidden'] }
+  state.rooms.hiddenOnly = { id: 'hiddenOnly', name: 'Hidden only room', members: ['hidden'] }
   const { rt } = fakeRt(state)
   const roster = rosterView(rt)
   assert.deepEqual(roster.mainBotIds, ['chief'])
+  assert.deepEqual(roster.rooms.map(room => room.id), ['warroom'], 'rooms involving a private Bot are hidden whole')
   assert.deepEqual(roster.rooms[0].members, ['chief', 'dev'])
+})
+
+test('roster hides privacy-flag/rt.isPrivate bots and privacy-scoped rooms without leaking them', () => {
+  const state = SAMPLE_STATE()
+  state.bots.flag = { id: 'flag', name: 'FlagPrivate', privacy: true }
+  state.bots.scoped = { id: 'scoped', name: 'ScopedPrivate' }
+  state.rooms.secretRoom = { id: 'secretRoom', name: 'Secret room', members: ['chief'] }
+  state.rooms.withFlag = { id: 'withFlag', name: 'With flag', members: ['chief', 'flag'] }
+  state.rooms.withScoped = { id: 'withScoped', name: 'With scoped', members: ['dev', 'scoped'] }
+  const { rt } = fakeRt(state)
+  rt.isPrivate = id => id === 'scoped' || id === 'secretRoom'
+  const roster = rosterView(rt)
+  assert.deepEqual(roster.bots.map(bot => bot.id).sort(), ['chief', 'dev'])
+  assert.deepEqual(roster.rooms.map(room => room.id), ['warroom'])
+  for (const hidden of ['FlagPrivate', 'ScopedPrivate', 'Secret room', 'With flag', 'With scoped', 'secretRoom']) {
+    assert.equal(JSON.stringify(roster).includes(hidden), false, `roster must not leak ${hidden}`)
+  }
+})
+
+test('activityView prototype-named bot ids do not leak inherited function text as activity', () => {
+  const state = SAMPLE_STATE()
+  state.bots.constructor = { id: 'constructor', name: 'Proto' }
+  state.chatOf = { ...(state.chatOf ?? {}), constructor: 'part-constructor' }
+  const { rt } = fakeRt(state)
+  const roster = rosterView(rt)
+  const bot = roster.bots.find(entry => entry.id === 'constructor')
+  assert.ok(bot, 'the bot id is still mirrored')
+  assert.equal(Object.hasOwn(bot, 'activity'), false)
+  assert.equal(JSON.stringify(roster).includes('function'), false)
 })
 
 test('roster strings are sanitized (control chars stripped, length capped) — S-07', () => {
@@ -273,12 +306,48 @@ test('follow() rejects non-array snapshots and handles revision rewinds by block
 test('follow() supports an explicit { allowRewind: true } reset baseline', () => {
   const identity = createTeamIdentity()
   identity.follow('38', { revision: 9, liveRevision: 500, bots: [{ id: 'dev', sessionId: 'p9', name: 'x' }], rooms: [{ id: 'r1', sessionId: 'rp9', name: 'R' }] })
-  assert.throws(() => identity.follow('38', { revision: 2, liveRevision: 50, bots: [{ id: 'dev', sessionId: 'p2', name: 'x' }], rooms: [] }), isCode('STALE'))
+  assert.throws(() => identity.follow('38', { revision: 2, liveRevision: 5001, bots: [{ id: 'dev', sessionId: 'p2', name: 'x' }], rooms: [] }), isCode('STALE'))
   assert.throws(() => identity.resolveRoom('38', 'r1'), isCode('STALE'))
-  const reset = identity.follow('38', { revision: 2, liveRevision: 50, bots: [{ id: 'dev', sessionId: 'p2', name: 'x' }], rooms: [] }, { allowRewind: true })
+  const reset = identity.follow('38', { revision: 2, liveRevision: 5001, bots: [{ id: 'dev', sessionId: 'p2', name: 'x' }], rooms: [] }, { allowRewind: true })
   assert.deepEqual(reset, { changed: ['dev'], revision: 2 })
   assert.deepEqual(identity.resolveBot('38', 'dev'), { sessionId: 'p2', revision: 2, name: 'x' })
   assert.throws(() => identity.resolveRoom('38', 'r1'), isCode('UNKNOWN_ROOM'))
+})
+
+test('a rewind STALE barrier is not cleared by a delayed pre-reset same-revision snapshot', () => {
+  const identity = createTeamIdentity()
+  identity.follow('38', { revision: 9, liveRevision: 1000, bots: [{ id: 'dev', sessionId: 'part-old-9', name: 'Dev' }], rooms: [] })
+  assert.throws(
+    () => identity.follow('38', { revision: 2, liveRevision: 5000, bots: [{ id: 'dev', sessionId: 'part-new-2', name: 'Dev' }], rooms: [] }),
+    isCode('STALE', /forget\("38"\)/),
+  )
+  // Delayed pre-reset snapshots at the old revision with a higher live epoch must not clear it.
+  for (const liveRevision of [1001, 1002]) {
+    assert.throws(
+      () => identity.follow('38', { revision: 9, liveRevision, bots: [{ id: 'dev', sessionId: 'part-old-9', name: 'Dev' }], rooms: [] }),
+      isCode('STALE'),
+    )
+  }
+  assert.throws(() => identity.follow('38', { revision: 9, liveRevision: 1003, bots: [{ id: 'dev', sessionId: 'part-old-9', name: 'Dev' }], rooms: [{ id: 'r1', sessionId: 'rp-old', name: 'R' }] }), isCode('STALE'))
+  assert.throws(() => identity.follow('38', { revision: 10, liveRevision: 5000, bots: [{ id: 'dev', sessionId: 'part-old-10', name: 'Dev' }], rooms: [] }), isCode('STALE'), 'a snapshot at/below the stale live floor cannot clear the barrier')
+  assert.throws(() => identity.resolveBot('38', 'dev'), isCode('STALE'))
+  identity.follow('38', { revision: 10, liveRevision: 5001, bots: [{ id: 'dev', sessionId: 'part-new-10', name: 'Dev' }], rooms: [] })
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'part-new-10')
+})
+
+test('a delayed older poll from before a normal save is ignored instead of poisoning the cache', () => {
+  const identity = createTeamIdentity()
+  identity.follow('38', { revision: 7, liveRevision: 1000, bots: [{ id: 'dev', sessionId: 'p7', name: 'Dev' }], rooms: [] })
+  identity.follow('38', { revision: 8, liveRevision: 1001, bots: [{ id: 'dev', sessionId: 'p8', name: 'Dev' }], rooms: [] })
+  // Poll A (from before the save) arrives late: ignored, the healthy cache survives.
+  assert.deepEqual(
+    identity.follow('38', { revision: 7, liveRevision: 1000, bots: [{ id: 'dev', sessionId: 'p7', name: 'Dev' }], rooms: [] }),
+    { changed: [], revision: 8 },
+  )
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p8')
+  assert.equal(identity.revision('38'), 8)
+  // A real reset (newer live epoch) still marks stale.
+  assert.throws(() => identity.follow('38', { revision: 2, liveRevision: 5000, bots: [{ id: 'dev', sessionId: 'p2', name: 'Dev' }], rooms: [] }), isCode('STALE'))
 })
 
 test('follow() validates input before touching teams and rejects bad revisions (review round 2)', () => {
@@ -449,7 +518,7 @@ function makeCaller(rt, options) {
 }
 
 test('bridge is closed by default; enabling it requires remoteBridge: true plus a valid remoteBridgeToken', async () => {
-  for (const config of [{}, { remoteBridge: false, remoteBridgeToken: 'bridge-secret' }, { remoteBridge: true }, { remoteBridge: true, remoteBridgeToken: '' }, { remoteBridge: true, remoteBridgeToken: '   ' }, { remoteBridge: true, remoteBridgeToken: 42 }, { remoteBridge: 'yes', remoteBridgeToken: 'bridge-secret' }]) {
+  for (const config of [{}, { remoteBridge: false, remoteBridgeToken: 'bridge-secret' }, { remoteBridge: true }, { remoteBridge: true, remoteBridgeToken: '' }, { remoteBridge: true, remoteBridgeToken: '   ' }, { remoteBridge: true, remoteBridgeToken: 42 }, { remoteBridge: 'yes', remoteBridgeToken: 'bridge-secret' }, { remoteBridge: true, remoteBridgeToken: 'a' }, { remoteBridge: true, remoteBridgeToken: 'x'.repeat(11) }]) {
     const { rt } = fakeRt(SAMPLE_STATE(), { config })
     const res = await makeCaller(rt)({ headers: AUTH_HEADERS })
     assert.equal(res.status, 403, `${JSON.stringify(config)} must fail closed`)
@@ -540,7 +609,7 @@ test('loopback relays, proxy headers and cross-origin are refused even with a va
   assert.equal((await call({ remoteAddress: '192.168.1.5', headers: { ...AUTH_HEADERS, host: 'dsbot.lan:1933', 'x-forwarded-for': '192.168.1.9' } })).status, 200)
   // Loopback peers cover the whole 127.0.0.0/8 range (and IPv4-mapped IPv6 / ::1), so
   // 127.0.0.2 with a forwarding header or foreign Host is refused just like 127.0.0.1.
-  for (const remoteAddress of ['127.0.0.2', '127.4.5.6', '::ffff:127.0.0.2', '::1']) {
+  for (const remoteAddress of ['127.0.0.2', '127.4.5.6', '::ffff:127.0.0.2', '::1', '::ffff:7f00:1', '0:0:0:0:0:0:0:1']) {
     assert.equal((await call({ remoteAddress, headers: { ...AUTH_HEADERS, 'x-forwarded-for': '1.2.3.4' } })).status, 403, `${remoteAddress} forwarded`)
     assert.equal((await call({ remoteAddress, headers: { ...AUTH_HEADERS, host: 'evil.test' } })).status, 403, `${remoteAddress} foreign host`)
     assert.equal((await call({ remoteAddress, headers: AUTH_HEADERS })).status, 200, `${remoteAddress} clean`)
@@ -610,6 +679,14 @@ test('Bearer comparison hashes fixed-width SHA-256 digests before the constant-t
     assert.equal(res.status, 401, wrong)
   }
   assert.equal((await call({ headers: AUTH_HEADERS })).status, 200)
+})
+
+test('bridge tokens must be at least 12 trimmed characters', () => {
+  assert.equal(validBridgeToken('a'), null)
+  assert.equal(validBridgeToken('x'.repeat(11)), null)
+  assert.equal(validBridgeToken(42), null)
+  assert.equal(validBridgeToken('123456789012'), '123456789012')
+  assert.equal(validBridgeToken('  bridge-secret  '), 'bridge-secret')
 })
 
 test('the handler authenticates through the injected token comparator', async () => {
@@ -809,7 +886,7 @@ test('install registers route + declaration only when explicitly enabled with a 
   assert.deepEqual(disposals, ['bridge'])
 
   // Default-off and fail-closed configs register neither a route nor a declaration.
-  for (const config of [{}, { remoteBridge: false }, { remoteBridge: true }, { remoteBridge: true, remoteBridgeToken: '' }, { remoteBridge: true, remoteBridgeToken: '   ' }, { remoteBridge: true, remoteBridgeToken: 42 }]) {
+  for (const config of [{}, { remoteBridge: false }, { remoteBridge: true }, { remoteBridge: true, remoteBridgeToken: '' }, { remoteBridge: true, remoteBridgeToken: '   ' }, { remoteBridge: true, remoteBridgeToken: 42 }, { remoteBridge: true, remoteBridgeToken: 'short' }, { remoteBridge: true, remoteBridgeToken: 'x'.repeat(11) }]) {
     const off = fakeRt(SAMPLE_STATE(), { config })
     installRemoteBridge(off.rt)
     assert.equal(off.registered.webServer.length, 0, JSON.stringify(config))
