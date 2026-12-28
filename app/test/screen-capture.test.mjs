@@ -27,11 +27,15 @@ function makeFakeImage(width, height, pngBytes = Buffer.from([137, 80, 78, 71, 1
     },
     crop(rect) {
       crops.push(rect)
-      return {
-        isEmpty: () => rect.width <= 0 || rect.height <= 0,
-        getSize: () => ({ width: rect.width, height: rect.height }),
-        toPNG: () => Buffer.concat([pngBytes, Buffer.from(`:${rect.x},${rect.y},${rect.width}x${rect.height}`)]),
+      const croppedBytes = Buffer.concat([pngBytes, Buffer.from(`:${rect.x},${rect.y},${rect.width}x${rect.height}`)])
+      if (rect.width <= 0 || rect.height <= 0) {
+        return {
+          isEmpty: () => true,
+          getSize: () => ({ width: 0, height: 0 }),
+          toPNG: () => Buffer.alloc(0),
+        }
       }
+      return makeFakeImage(rect.width, rect.height, croppedBytes, { jpegBytes })
     },
   }
   return img
@@ -300,6 +304,7 @@ test('multi-display HiDPI capture with negative coordinates crops accurately and
   assert.equal(winPrimary.options.transparent, true)
   assert.equal(winPrimary.options.alwaysOnTop, true)
   assert.equal(winPrimary.options.type, 'panel')
+  assert.equal(winPrimary.options.resizable, false)
   assert.equal(winPrimary.options.webPreferences.sandbox, true)
   assert.equal(winPrimary.options.webPreferences.preload, '/app/src/screen-capture-preload.cjs')
   assert.deepEqual(winPrimary.workspacesArgs, [true, { visibleOnFullScreen: true, skipTransformProcessType: true }])
@@ -381,7 +386,7 @@ test('concurrent capture calls return busy immediately while a session is active
   assert.equal(env.mainWin.focuses, 1)
 })
 
-test('macOS Screen Recording permission denied returns structured error and opens System Settings', async () => {
+test('macOS Screen Recording permission denied probes TCC, returns structured error, and opens System Settings', async () => {
   const env = makeFakeEnv({ platform: 'darwin', mediaAccessStatus: 'denied' })
   const result = await env.controller.capture()
   assert.deepEqual(result, {
@@ -390,9 +395,14 @@ test('macOS Screen Recording permission denied returns structured error and open
     status: 'denied',
     platform: 'darwin',
   })
+  assert.deepEqual(env.getSourceOptionsHistory(), [{
+    types: ['screen'],
+    thumbnailSize: { width: 1, height: 1 },
+    fetchWindowIcons: false,
+  }], 'macOS denied status must issue a 1x1 getSources probe first to register DS Bot in TCC')
   assert.deepEqual(env.openedUrls, [MACOS_SCREEN_RECORDING_URL])
   assert.equal(env.windows.length, 0)
-  assert.equal(env.mainWin.hides, 0, 'main window must not be hidden when permission is already denied')
+  assert.equal(env.mainWin.hides, 0, 'main window must not be hidden when permission is denied')
 })
 
 test('closing an overlay window externally cancels cleanly and restores main window', async () => {
@@ -543,6 +553,9 @@ test('Linux Wayland detection and portal cancel/fullscreen lifecycle', async () 
   const win = okEnv.windows[0]
   assert.equal(win.options.fullscreen, true)
   assert.equal(win.options.fullscreenable, true)
+  assert.equal(win.options.resizable, true, 'Wayland fullscreen overlay must be resizable so compositors do not constrain xdg_toplevel to 800x600')
+  assert.equal(win.options.width, 1920, 'Wayland overlay must pass target display width')
+  assert.equal(win.options.height, 1080, 'Wayland overlay must pass target display height')
   assert.equal(win.options.x, undefined)
   assert.equal(win.setBoundsCalls.length, 0, 'Wayland must not call setBounds across monitors')
   assert.equal(okEnv.mainWin.hides, 1)
@@ -863,6 +876,7 @@ function runOverlayScriptHarness({
   const reportedErrors = []
   let canceled = 0
   let readyCalls = 0
+  let previewReadyCalls = 0
   let focusCalls = 0
   let onInitCb = null
   let onClearCb = null
@@ -880,6 +894,7 @@ function runOverlayScriptHarness({
       onInit: (cb) => { onInitCb = cb },
       onClear: (cb) => { onClearCb = cb },
       ready: () => { readyCalls += 1 },
+      previewReady: () => { previewReadyCalls += 1 },
       focusDisplay: () => { focusCalls += 1 },
       confirm: (payload) => { confirmed.push({ ...payload }) },
       cancel: () => { canceled += 1 },
@@ -913,6 +928,7 @@ function runOverlayScriptHarness({
     reportedErrors,
     getCanceled: () => canceled,
     getReadyCalls: () => readyCalls,
+    getPreviewReadyCalls: () => previewReadyCalls,
     getFocusCalls: () => focusCalls,
     triggerInit: (payload) => onInitCb?.(payload),
     triggerClear: () => onClearCb?.(),
@@ -1186,14 +1202,16 @@ test('overlay gates drag-selection and confirm until preview image decodes, whil
 
   // Fire onload, still waiting on decode()
   backdrop.onload()
+  assert.equal(h.getPreviewReadyCalls(), 0, 'previewReady must not fire before backdrop.decode() resolves')
   h.dispatchStage('mousedown', { button: 0, clientX: 100, clientY: 100, target: h.elements.get('stage') })
   h.dispatchWindow('mousemove', { clientX: 300, clientY: 250 })
   h.dispatchWindow('mouseup')
   assert.equal(h.confirmed.length, 0)
 
-  // Resolve decode(): now selection and confirm succeed
+  // Resolve decode(): now previewReady fires and selection + confirm succeed
   resolveDecode()
   await new Promise(r => setImmediate(r))
+  assert.equal(h.getPreviewReadyCalls(), 1, 'previewReady must fire once backdrop.decode() resolves')
   h.dispatchStage('mousedown', { button: 0, clientX: 100, clientY: 100, target: h.elements.get('stage') })
   h.dispatchWindow('mousemove', { clientX: 300, clientY: 250 })
   h.dispatchWindow('mouseup')
@@ -1212,15 +1230,9 @@ test('overlay gates drag-selection and confirm until preview image decodes, whil
   assert.equal(errHarness.confirmed.length, 0)
 })
 
-test('macOS not-determined permission denial handles empty thumbnails and restores main window before opening System Settings', async () => {
+test('macOS mid-capture permission revocation handles empty thumbnails and restores main window before opening System Settings', async () => {
   const events = []
   let statusCalls = 0
-  const env = makeFakeEnv({
-    platform: 'darwin',
-    displays: [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 }],
-    sources: [{ id: 'screen:1:0', display_id: '1', thumbnail: { isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }) } }],
-  })
-  // Override with custom controller to observe exact ordering between mainWin.show and openExternal
   const controller = createScreenCapture({
     BrowserWindow: class {},
     desktopCapturer: {
@@ -1232,7 +1244,7 @@ test('macOS not-determined permission denial handles empty thumbnails and restor
       getDisplayNearestPoint: () => ({ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 }),
     },
     systemPreferences: {
-      getMediaAccessStatus: () => (++statusCalls === 1 ? 'not-determined' : 'denied'),
+      getMediaAccessStatus: () => (++statusCalls === 1 ? 'granted' : 'denied'),
     },
     ipcMain: { on() {} },
     openExternal: async (url) => { events.push(`openExternal:${url}`) },
@@ -1252,7 +1264,7 @@ test('macOS not-determined permission denial handles empty thumbnails and restor
   const result = await controller.capture()
   assert.deepEqual(result, { ok: false, error: 'permission-denied', status: 'denied', platform: 'darwin' })
   assert.deepEqual(events, ['hide', 'show', 'focus', `openExternal:${MACOS_SCREEN_RECORDING_URL}`], 'mainWin must restore before openExternal so System Settings stays in front')
-  assert.equal(env.controller.isActive(), false)
+  assert.equal(controller.isActive(), false)
 })
 
 test('non-Wayland multi-display skips unmatched display when display_id is missing and sources are incomplete, and falls back focusDisplayId', async () => {
@@ -1317,6 +1329,16 @@ test('non-Wayland multi-display skips unmatched display when display_id is missi
   // Display 10 had only 1 source (< 2 displays) with empty display_id, so it must be skipped instead of mismatched
   assert.equal(windows.length, 1, 'unmatched display with incomplete sources and empty display_id must be skipped')
   assert.equal(windows[0].opts.x, 1440, 'only display 20 overlay should open')
+  assert.equal(windows[0].shown, false, 'overlay must stay hidden until preview-ready arrives after backdrop decode')
+
+  ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: windows[0].webContents,
+    senderFrame: windows[0].webContents.mainFrame,
+  })
+  ipcListeners.get('ds-bot:screen-capture:preview-ready')({
+    sender: windows[0].webContents,
+    senderFrame: windows[0].webContents.mainFrame,
+  })
   assert.equal(windows[0].shown, true, 'focusDisplayId must fall back to overlayTargets[0] when activeDisplayInfo is absent')
   assert.equal(windows[0].focused, true)
   assert.equal(windows[0].shownInactive, false)
@@ -1462,4 +1484,264 @@ test('overlayHtml reports overlay-preview-timeout if backdrop decode hangs', asy
   harness.dispatchWindow('mousemove', { clientX: 200, clientY: 200 })
   harness.dispatchWindow('mouseup')
   assert.equal(harness.confirmed.length, 0)
+  assert.equal(harness.getPreviewReadyCalls(), 0)
+})
+
+test('macOS fresh install TCC probe grants capture when user approves consent during 1x1 getSources probe', async () => {
+  let status = 'denied'
+  const probeCalls = []
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    displays: [{ id: 1, bounds: { x: 0, y: 0, width: 1280, height: 800 }, scaleFactor: 2 }],
+    getSources: async (opts) => {
+      probeCalls.push(opts.thumbnailSize)
+      if (opts.thumbnailSize.width === 1 && opts.thumbnailSize.height === 1) {
+        // User grants Screen Recording in macOS TCC prompt
+        status = 'granted'
+        return []
+      }
+      return [{ id: 'screen:1:0', display_id: '1', thumbnail: makeFakeImage(2560, 1600) }]
+    },
+  })
+  // Use a controller whose systemPreferences reads the dynamic `status`
+  const windows = []
+  const ipcListeners = new Map()
+  const openedUrls = []
+  const controller = createScreenCapture({
+    BrowserWindow: class {
+      constructor(opts) {
+        this.opts = opts
+        this.destroyed = false
+        this.webContents = { mainFrame: { id: 1 }, on() {}, setWindowOpenHandler() {}, send() {} }
+        windows.push(this)
+      }
+      isDestroyed() { return this.destroyed }
+      destroy() { this.destroyed = true }
+      setBounds() {}
+      setAlwaysOnTop() {}
+      setVisibleOnAllWorkspaces() {}
+      on() {}
+      once() {}
+      loadURL() { return Promise.resolve() }
+    },
+    desktopCapturer: {
+      getSources: async (opts) => {
+        probeCalls.push(opts.thumbnailSize)
+        if (opts.thumbnailSize.width === 1 && opts.thumbnailSize.height === 1) {
+          status = 'granted'
+          return []
+        }
+        return [{ id: 'screen:1:0', display_id: '1', thumbnail: makeFakeImage(2560, 1600) }]
+      },
+    },
+    screen: {
+      getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1280, height: 800 }, scaleFactor: 2 }],
+      getCursorScreenPoint: () => ({ x: 10, y: 10 }),
+      getDisplayNearestPoint: () => ({ id: 1, bounds: { x: 0, y: 0, width: 1280, height: 800 }, scaleFactor: 2 }),
+    },
+    systemPreferences: { getMediaAccessStatus: () => status },
+    ipcMain: { on: (ch, fn) => ipcListeners.set(ch, fn) },
+    openExternal: async (url) => { openedUrls.push(url) },
+    platform: 'darwin',
+    hideDelayMs: 0,
+    log: { warn() {} },
+  })
+  const promise = controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.deepEqual(probeCalls, [{ width: 1, height: 1 }, { width: 2560, height: 1600 }])
+  assert.deepEqual(openedUrls, [])
+  assert.equal(windows.length, 1, 'overlay must open after user approves macOS TCC prompt')
+  controller.cancelActive()
+  assert.deepEqual(await promise, { ok: false, canceled: true })
+  assert.equal(env.controller.isActive(), false)
+})
+
+test('Linux X11 multi-monitor combined single screen source crops each display from virtual desktop union', async () => {
+  const displays = [
+    { id: 10, bounds: { x: -1920, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+    { id: 20, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+  ]
+  const combinedImages = []
+  const env = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'x11' },
+    displays,
+    getSources: async (opts) => {
+      const img = makeFakeImage(opts.thumbnailSize.width, opts.thumbnailSize.height)
+      combinedImages.push(img)
+      // Simulate ScreenCapturerX11 returning a single combined virtual-desktop source with empty display_id
+      return [{ id: 'screen:0:0', display_id: '', thumbnail: img }]
+    },
+  })
+
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+
+  assert.deepEqual(env.getSourceOptionsHistory().map(o => o.thumbnailSize), [
+    { width: 1920, height: 1080 },
+    { width: 3840, height: 1080 },
+  ], 'X11 combined desktop fallback must re-fetch at union virtual desktop physical size')
+  assert.equal(env.windows.length, 2, 'must open an overlay for each display sliced from the combined X11 source')
+  assert.deepEqual(env.windows[0].bounds, { x: -1920, y: 0, width: 1920, height: 1080 })
+  assert.deepEqual(env.windows[1].bounds, { x: 0, y: 0, width: 1920, height: 1080 })
+  assert.deepEqual(combinedImages.at(-1).crops, [
+    { x: 0, y: 0, width: 1920, height: 1080 },
+    { x: 1920, y: 0, width: 1920, height: 1080 },
+  ])
+
+  // Confirm region on the right-hand monitor (display 20)
+  const rightWin = env.windows[1]
+  env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: rightWin.webContents,
+    senderFrame: rightWin.webContents.mainFrame,
+  })
+  env.ipcListeners.get('ds-bot:screen-capture:confirm')(
+    { sender: rightWin.webContents, senderFrame: rightWin.webContents.mainFrame },
+    { x: 100, y: 50, width: 300, height: 200, viewportWidth: 1920, viewportHeight: 1080 },
+  )
+  const res = await capturePromise
+  assert.equal(res.ok, true)
+  assert.equal(res.width, 300)
+  assert.equal(res.height, 200)
+})
+
+test('macOS fullscreen exit timeout and cancelActive restore fullscreen when delayed leave-full-screen arrives', async () => {
+  // 1. Timeout: no immediate re-entry, but delayed leave-full-screen restores fullscreen
+  const timeoutEnv = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    fullScreenExitTimeoutMs: 15,
+  })
+  const timeoutRes = await timeoutEnv.controller.capture()
+  assert.deepEqual(timeoutRes, { ok: false, error: 'fullscreen-exit-failed' })
+  assert.deepEqual(timeoutEnv.mainWin.fullScreenCalls, [false])
+  timeoutEnv.mainWin.emit('leave-full-screen')
+  assert.deepEqual(timeoutEnv.mainWin.fullScreenCalls, [false, true], 'delayed leave-full-screen after timeout must restore fullscreen')
+
+  // 2. cancelActive() mid-fullscreen-exit (e.g. suspend/lock-screen): delayed leave-full-screen restores fullscreen
+  const cancelEnv = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    fullScreenExitTimeoutMs: 5000,
+  })
+  const cancelPromise = cancelEnv.controller.capture()
+  await new Promise(r => setImmediate(r))
+  cancelEnv.controller.cancelActive()
+  assert.deepEqual(await cancelPromise, { ok: false, canceled: true })
+  assert.deepEqual(cancelEnv.mainWin.fullScreenCalls, [false])
+  cancelEnv.mainWin.emit('leave-full-screen')
+  assert.deepEqual(cancelEnv.mainWin.fullScreenCalls, [false, true], 'delayed leave-full-screen after cancelActive must restore fullscreen')
+})
+
+test('non-Wayland heterogeneous displays refuse mismatched positional display_id and warn when falling back without display_id', async () => {
+  const warnings = []
+  const displays = [
+    { id: 10, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 },
+    { id: 20, bounds: { x: 1440, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+  ]
+  const windows = []
+  const controller = createScreenCapture({
+    BrowserWindow: class {
+      constructor(opts) {
+        this.opts = opts
+        this.destroyed = false
+        this.webContents = { mainFrame: { id: 1 }, on() {}, setWindowOpenHandler() {}, send() {} }
+        windows.push(this)
+      }
+      isDestroyed() { return this.destroyed }
+      destroy() { this.destroyed = true }
+      setBounds() {}
+      setAlwaysOnTop() {}
+      setVisibleOnAllWorkspaces() {}
+      on() {}
+      once() {}
+      loadURL() { return Promise.resolve() }
+    },
+    desktopCapturer: {
+      getSources: async ({ thumbnailSize }) => {
+        if (thumbnailSize.width === 2880) {
+          // Positional source[0] has conflicting display_id '99' -> must NOT be assigned to display 10
+          return [
+            { id: 'screen:99:0', display_id: '99', thumbnail: makeFakeImage(2880, 1800) },
+            { id: 'screen:20:0', display_id: '20', thumbnail: makeFakeImage(2880, 1800) },
+          ]
+        }
+        // Display 20 (index 1) has empty display_id -> positional fallback allowed with warning
+        return [
+          { id: 'screen:99:0', display_id: '99', thumbnail: makeFakeImage(1920, 1080) },
+          { id: 'screen:anon:1', display_id: '', thumbnail: makeFakeImage(1920, 1080) },
+        ]
+      },
+    },
+    screen: {
+      getAllDisplays: () => displays,
+      getCursorScreenPoint: () => ({ x: 1500, y: 100 }),
+      getDisplayNearestPoint: () => displays[1],
+    },
+    ipcMain: { on() {} },
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'x11' },
+    hideDelayMs: 0,
+    log: { warn: (msg) => warnings.push(msg) },
+  })
+
+  const capturePromise = controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(windows.length, 1, 'display 10 must not steal positional source with conflicting display_id 99')
+  assert.equal(windows[0].opts.x, 1440)
+  assert.ok(warnings.some(w => w.includes('positional source[1]')), 'heterogeneous positional fallback without display_id must log a warning')
+  controller.cancelActive()
+  assert.deepEqual(await capturePromise, { ok: false, canceled: true })
+})
+
+test('overlay stays hidden on ready-to-show until preview-ready arrives after backdrop decode', async () => {
+  const displays = [
+    { id: 10, bounds: { x: 0, y: 0, width: 1280, height: 800 }, scaleFactor: 2 },
+    { id: 20, bounds: { x: 1280, y: 0, width: 1280, height: 800 }, scaleFactor: 2 },
+  ]
+  const env = makeFakeEnv({ displays, platform: 'darwin' })
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+
+  const [winPrimary, winSecondary] = env.windows
+  // ready-to-show already fired from FakeOverlayWindow.loadURL, but overlays remain hidden until preview-ready
+  assert.equal(winPrimary.shown, false)
+  assert.equal(winPrimary.focused, false)
+  assert.equal(winSecondary.shownInactive, false)
+
+  // preview-ready before ready (uninitialized) is ignored
+  env.ipcListeners.get('ds-bot:screen-capture:preview-ready')({
+    sender: winPrimary.webContents,
+    senderFrame: winPrimary.webContents.mainFrame,
+  })
+  assert.equal(winPrimary.shown, false)
+
+  // ready + preview-ready on primary shows & focuses primary; secondary stays hidden until its preview-ready
+  env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: winPrimary.webContents,
+    senderFrame: winPrimary.webContents.mainFrame,
+  })
+  env.ipcListeners.get('ds-bot:screen-capture:preview-ready')({
+    sender: winPrimary.webContents,
+    senderFrame: winPrimary.webContents.mainFrame,
+  })
+  assert.equal(winPrimary.shown, true)
+  assert.equal(winPrimary.focused, true)
+  assert.equal(winSecondary.shownInactive, false)
+
+  // ready + preview-ready on secondary calls showInactive()
+  env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: winSecondary.webContents,
+    senderFrame: winSecondary.webContents.mainFrame,
+  })
+  env.ipcListeners.get('ds-bot:screen-capture:preview-ready')({
+    sender: winSecondary.webContents,
+    senderFrame: winSecondary.webContents.mainFrame,
+  })
+  assert.equal(winSecondary.shownInactive, true)
+
+  env.controller.cancelActive()
+  assert.deepEqual(await capturePromise, { ok: false, canceled: true })
 })

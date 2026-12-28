@@ -129,6 +129,12 @@ export function createScreenCapture({
   log = console,
 }) {
   let active = null
+  let cancelDeferredFullScreenRestore = null
+  const clearDeferredFullScreenRestore = () => {
+    const fn = cancelDeferredFullScreenRestore
+    cancelDeferredFullScreenRestore = null
+    try { fn?.() } catch {}
+  }
 
   const senderEntryOf = (event) => {
     if (!active || !event?.sender) return null
@@ -166,6 +172,13 @@ export function createScreenCapture({
       log.warn?.(`DS Bot: screen capture overlay init failed: ${error instanceof Error ? error.message : String(error)}`)
       active?.finish({ ok: false, error: 'overlay-init-failed' })
     }
+  })
+
+  ipcMain?.on?.('ds-bot:screen-capture:preview-ready', (event) => {
+    const entry = senderEntryOf(event)
+    if (!entry || !active || !entry.initialized || entry.previewReady) return
+    entry.previewReady = true
+    active.showEntry?.(entry)
   })
 
   ipcMain?.on?.('ds-bot:screen-capture:error', (event, reason) => {
@@ -254,14 +267,7 @@ export function createScreenCapture({
 
   async function capture(options = {}) {
     if (active !== null) return { ok: false, busy: true }
-
-    if (platform === 'darwin' && typeof systemPreferences?.getMediaAccessStatus === 'function') {
-      const status = systemPreferences.getMediaAccessStatus('screen')
-      if (status === 'denied' || status === 'restricted') {
-        try { await openExternal(MACOS_SCREEN_RECORDING_URL) } catch {}
-        return { ok: false, error: 'permission-denied', status, platform: 'darwin' }
-      }
-    }
+    clearDeferredFullScreenRestore()
 
     const labels = sanitizeCaptureLabels(options?.labels)
     const theme = typeof nativeTheme?.shouldUseDarkColors === 'boolean'
@@ -277,6 +283,7 @@ export function createScreenCapture({
     )
     const wasFullScreen = Boolean(platform === 'darwin' && wasVisible && mainWin.isFullScreen?.())
     let didHideMain = false
+    let requestedFullScreenExit = false
     let didExitFullScreen = false
     let cancelPendingHide = null
     let initTimer = null
@@ -296,7 +303,19 @@ export function createScreenCapture({
       labels,
       theme,
       overlays: [],
+      focusDisplayId: null,
       clearInitTimer,
+      showEntry(entry) {
+        if (settled || !entry || entry.shown || !entry.readyToShow || !entry.previewReady) return
+        if (entry.win.isDestroyed?.()) return
+        entry.shown = true
+        if (entry.displayId === session.focusDisplayId) {
+          try { entry.win.show?.() } catch {}
+          try { entry.win.focus?.() } catch {}
+        } else {
+          try { entry.win.showInactive ? entry.win.showInactive() : entry.win.show?.() } catch {}
+        }
+      },
       finish(result, { restore = true } = {}) {
         if (settled) return
         settled = true
@@ -308,7 +327,27 @@ export function createScreenCapture({
         session.overlays = []
         if (active === session) active = null
         closeOverlays(closing)
-        if (restore) restoreMainWindow(mainWin, didHideMain, didExitFullScreen)
+        if (restore) {
+          restoreMainWindow(mainWin, didHideMain, didExitFullScreen)
+          if (requestedFullScreenExit && !didExitFullScreen && !isQuitting?.() && mainWin && !mainWin.isDestroyed?.()) {
+            if (typeof mainWin.once === 'function') {
+              clearDeferredFullScreenRestore()
+              const onLateLeave = () => {
+                clearDeferredFullScreenRestore()
+                if (isQuitting?.() || active !== null || mainWin.isDestroyed?.()) return
+                try { mainWin.setFullScreen?.(true) } catch {}
+              }
+              cancelDeferredFullScreenRestore = () => {
+                try { mainWin.removeListener?.('leave-full-screen', onLateLeave) } catch {}
+              }
+              try {
+                mainWin.once('leave-full-screen', onLateLeave)
+              } catch {
+                clearDeferredFullScreenRestore()
+              }
+            }
+          }
+        }
         resolveSession(result)
       },
     }
@@ -326,6 +365,30 @@ export function createScreenCapture({
     active = session
 
     try {
+      if (platform === 'darwin' && typeof systemPreferences?.getMediaAccessStatus === 'function') {
+        const initialStatus = systemPreferences.getMediaAccessStatus('screen')
+        if (initialStatus !== 'granted') {
+          // On macOS, getMediaAccessStatus('screen') wraps CGPreflightScreenCaptureAccess()
+          // and returns only 'granted' or 'denied' (never 'not-determined'). Issue a 1x1
+          // desktopCapturer.getSources() probe first so macOS registers DS Bot in TCC and
+          // presents the native Screen Recording consent prompt on fresh installs.
+          try {
+            await desktopCapturer.getSources({
+              types: ['screen'],
+              thumbnailSize: { width: 1, height: 1 },
+              fetchWindowIcons: false,
+            })
+          } catch {}
+          if (settled) return await sessionPromise
+          const afterProbeStatus = systemPreferences.getMediaAccessStatus('screen')
+          if (afterProbeStatus !== 'granted') {
+            session.finish({ ok: false, error: 'permission-denied', status: afterProbeStatus, platform: 'darwin' })
+            try { await openExternal(MACOS_SCREEN_RECORDING_URL) } catch {}
+            return await sessionPromise
+          }
+        }
+      }
+
       if (wasVisible) {
         if (wasFullScreen) {
           // A macOS native fullscreen window leaves an empty black space when hidden
@@ -354,6 +417,7 @@ export function createScreenCapture({
               }
               try {
                 mainWin.setFullScreen?.(false)
+                requestedFullScreenExit = true
               } catch {
                 complete(false)
               }
@@ -361,6 +425,7 @@ export function createScreenCapture({
               let threw = false
               try {
                 mainWin.setFullScreen?.(false)
+                requestedFullScreenExit = true
               } catch {
                 threw = true
               }
@@ -492,6 +557,7 @@ export function createScreenCapture({
         const matchedByIndex = new Map()
         const usedSourceIds = new Set()
         const sourceKeyOf = (s) => (s?.id !== undefined && String(s.id) !== '' ? String(s.id) : null)
+        let sawSingleEmptyIdSource = false
         for (const group of resolutionGroups.values()) {
           const sources = await desktopCapturer.getSources({
             types: ['screen'],
@@ -505,6 +571,16 @@ export function createScreenCapture({
             continue
           }
 
+          if (
+            displayInfos.length > 1
+            && sources.length === 1
+            && (sources[0]?.display_id === undefined || String(sources[0].display_id) === '')
+            && sources[0]?.thumbnail
+            && !sources[0].thumbnail.isEmpty?.()
+          ) {
+            sawSingleEmptyIdSource = true
+          }
+
           const usedSources = new Set()
           const isSourceUsed = (s) => {
             if (usedSources.has(s)) return true
@@ -515,7 +591,13 @@ export function createScreenCapture({
             let source = sources.find(s => !isSourceUsed(s) && s?.display_id !== undefined && String(s.display_id) !== '' && String(s.display_id) === info.displayId)
             if (!source && sources.length === displayInfos.length) {
               const positional = sources[info.index]
-              if (positional && !isSourceUsed(positional)) source = positional
+              const positionalHasDisplayId = positional?.display_id !== undefined && String(positional.display_id) !== ''
+              if (positional && !positionalHasDisplayId && !isSourceUsed(positional)) {
+                if (resolutionGroups.size > 1) {
+                  log.warn?.(`DS Bot: screen capture falling back to positional source[${info.index}] without display_id across heterogeneous displays`)
+                }
+                source = positional
+              }
             }
             if (!source?.thumbnail || source.thumbnail.isEmpty?.()) continue
             usedSources.add(source)
@@ -528,6 +610,75 @@ export function createScreenCapture({
               image: source.thumbnail,
               dataUrl: previewDataUrlOf(source.thumbnail),
             })
+          }
+        }
+
+        // On Linux X11 (ScreenCapturerX11), desktopCapturer.getSources() returns a single
+        // combined virtual-desktop source with empty display_id across all monitors.
+        // Re-fetch at the union physical bounding size and crop each display's sub-rectangle.
+        if (matchedByIndex.size === 0 && displayInfos.length > 1 && sawSingleEmptyIdSource) {
+          let minX = Infinity
+          let minY = Infinity
+          let maxX = -Infinity
+          let maxY = -Infinity
+          let maxScale = 1
+          for (const info of displayInfos) {
+            minX = Math.min(minX, info.bounds.x)
+            minY = Math.min(minY, info.bounds.y)
+            maxX = Math.max(maxX, info.bounds.x + info.bounds.width)
+            maxY = Math.max(maxY, info.bounds.y + info.bounds.height)
+            maxScale = Math.max(maxScale, info.scaleFactor)
+          }
+          const virtualWidth = Math.max(1, maxX - minX)
+          const virtualHeight = Math.max(1, maxY - minY)
+          const combinedSources = await desktopCapturer.getSources({
+            types: ['screen'],
+            thumbnailSize: {
+              width: Math.max(1, Math.round(virtualWidth * maxScale)),
+              height: Math.max(1, Math.round(virtualHeight * maxScale)),
+            },
+            fetchWindowIcons: false,
+          })
+
+          if (settled) return await sessionPromise
+
+          const combinedSource = Array.isArray(combinedSources)
+            && combinedSources.length === 1
+            && (combinedSources[0]?.display_id === undefined || String(combinedSources[0].display_id) === '')
+            && combinedSources[0]?.thumbnail
+            && !combinedSources[0].thumbnail.isEmpty?.()
+            ? combinedSources[0]
+            : null
+
+          if (
+            combinedSource
+            && typeof combinedSource.thumbnail.crop === 'function'
+            && typeof combinedSource.thumbnail.getSize === 'function'
+          ) {
+            const combinedImg = combinedSource.thumbnail
+            const combinedSize = combinedImg.getSize()
+            for (const info of displayInfos) {
+              const subRect = computeCropRect(
+                {
+                  x: info.bounds.x - minX,
+                  y: info.bounds.y - minY,
+                  width: info.bounds.width,
+                  height: info.bounds.height,
+                },
+                { width: virtualWidth, height: virtualHeight },
+                combinedSize,
+              )
+              if (!subRect) continue
+              const displayImage = combinedImg.crop(subRect)
+              if (!displayImage || displayImage.isEmpty?.()) continue
+              matchedByIndex.set(info.index, {
+                displayId: info.displayId,
+                bounds: info.bounds,
+                scaleFactor: info.scaleFactor,
+                image: displayImage,
+                dataUrl: previewDataUrlOf(displayImage),
+              })
+            }
           }
         }
 
@@ -558,13 +709,19 @@ export function createScreenCapture({
       const focusDisplayId = !wayland && overlayTargets.some(t => t.displayId === activeDisplayInfo.displayId)
         ? activeDisplayInfo.displayId
         : overlayTargets[0].displayId
+      session.focusDisplayId = focusDisplayId
 
       const pageUrl = `data:text/html;charset=utf-8,${encodeURIComponent(overlayHtml(labels, { theme }))}`
 
       for (const item of overlayTargets) {
         const win = new BrowserWindow({
           ...(wayland
-            ? { fullscreen: true, fullscreenable: true }
+            ? {
+                width: item.bounds.width,
+                height: item.bounds.height,
+                fullscreen: true,
+                fullscreenable: true,
+              }
             : {
                 x: item.bounds.x,
                 y: item.bounds.y,
@@ -577,7 +734,7 @@ export function createScreenCapture({
           transparent: true,
           alwaysOnTop: true,
           focusable: true,
-          resizable: false,
+          resizable: wayland,
           movable: false,
           minimizable: false,
           maximizable: false,
@@ -620,7 +777,14 @@ export function createScreenCapture({
           })
         } catch {}
 
-        const entry = { ...item, win, initialized: false }
+        const entry = {
+          ...item,
+          win,
+          initialized: false,
+          readyToShow: false,
+          previewReady: false,
+          shown: false,
+        }
         session.overlays.push(entry)
 
         // If the overlay is reloaded (e.g. via macOS app menu Reload / Cmd+R),
@@ -628,6 +792,7 @@ export function createScreenCapture({
         try {
           win.webContents?.on?.('did-start-loading', () => {
             entry.initialized = false
+            entry.previewReady = false
             armInitTimer()
           })
         } catch {}
@@ -635,6 +800,7 @@ export function createScreenCapture({
           win.webContents?.on?.('did-start-navigation', (event, _url, _isInPlace, isMainFrame) => {
             if (event?.isMainFrame === false || isMainFrame === false) return
             entry.initialized = false
+            entry.previewReady = false
             armInitTimer()
           })
         } catch {}
@@ -658,13 +824,8 @@ export function createScreenCapture({
         })
 
         win.once?.('ready-to-show', () => {
-          if (settled || win.isDestroyed?.()) return
-          if (entry.displayId === focusDisplayId) {
-            try { win.show?.() } catch {}
-            try { win.focus?.() } catch {}
-          } else {
-            try { win.showInactive ? win.showInactive() : win.show?.() } catch {}
-          }
+          entry.readyToShow = true
+          session.showEntry(entry)
         })
 
         Promise.resolve(win.loadURL(pageUrl)).catch((error) => {
@@ -690,6 +851,7 @@ export function createScreenCapture({
       active?.finish({ ok: false, canceled: true })
     },
     dispose() {
+      clearDeferredFullScreenRestore()
       active?.finish({ ok: false, canceled: true }, { restore: false })
     },
   }
@@ -1226,6 +1388,7 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
             settledLoad = true;
             clearPreviewTimer();
             previewReady = true;
+            api.previewReady?.();
           };
           const markFailed = (reason) => {
             if (settledLoad || backdrop.src !== expectedSrc) return;

@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('screenCaptureOverlay', {
     return () => { ipcRenderer.removeListener('ds-bot:screen-capture:clear', handler) }
   },
   ready: () => { ipcRenderer.send('ds-bot:screen-capture:ready') },
+  previewReady: () => { ipcRenderer.send('ds-bot:screen-capture:preview-ready') },
   focusDisplay: () => { ipcRenderer.send('ds-bot:screen-capture:active-display') },
   confirm: (rect) => { ipcRenderer.send('ds-bot:screen-capture:confirm', rect) },
   cancel: () => { ipcRenderer.send('ds-bot:screen-capture:cancel') },
