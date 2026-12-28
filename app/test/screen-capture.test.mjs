@@ -1745,3 +1745,159 @@ test('overlay stays hidden on ready-to-show until preview-ready arrives after ba
   env.controller.cancelActive()
   assert.deepEqual(await capturePromise, { ok: false, canceled: true })
 })
+
+test('computeCropRect and overlay dimension badge use edge-based rounding under fractional scale factors', () => {
+  // 1.5x scale (viewport 1000x800, image 1500x1200):
+  // x=1 -> 1.5 (round=2), right=2 -> 3.0 (round=3) => width=1 (independent rounding gave Math.round(1.5)=2)
+  const rect15 = computeCropRect(
+    { x: 1, y: 1, width: 1, height: 1 },
+    { width: 1000, height: 800 },
+    { width: 1500, height: 1200 },
+  )
+  assert.deepEqual(rect15, { x: 2, y: 2, width: 1, height: 1 })
+
+  // 1.25x scale (viewport 1600x900, image 2000x1125):
+  // x=1 -> 1.25 (round=1), right=1+5=6 -> 7.5 (round=8) => width=7 (independent rounding gave Math.round(6.25)=6)
+  // y=1 -> 1.25 (round=1), bottom=1+5=6 -> 7.5 (round=8) => height=7 (independent rounding gave Math.round(6.25)=6)
+  const rect125 = computeCropRect(
+    { x: 1, y: 1, width: 5, height: 5 },
+    { width: 1600, height: 900 },
+    { width: 2000, height: 1125 },
+  )
+  assert.deepEqual(rect125, { x: 1, y: 1, width: 7, height: 7 })
+
+  const h = runOverlayScriptHarness({ width: 1600, height: 900, scaleFactor: 1.25 })
+  h.triggerInit({
+    dataUrl: 'data:image/jpeg;base64,abc',
+    scaleFactor: 1.25,
+    imageWidth: 2000,
+    imageHeight: 1125,
+  })
+  h.dispatchStage('mousedown', { button: 0, clientX: 1, clientY: 1, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 6, clientY: 6 })
+  assert.equal(h.elements.get('badge').textContent, `${rect125.width} \u00d7 ${rect125.height}`)
+})
+
+test('dispose() sets disposed flag and rejects late capture() calls during shutdown', async () => {
+  let getSourcesCalls = 0
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    getSources: async () => {
+      getSourcesCalls++
+      return []
+    },
+  })
+  env.controller.dispose()
+
+  const lateResult = await env.controller.capture()
+  assert.deepEqual(lateResult, { ok: false, canceled: true })
+  assert.equal(env.mainWin.hides, 0, 'late capture after dispose must not hide main window')
+  assert.equal(getSourcesCalls, 0, 'late capture after dispose must not call getSources')
+  assert.equal(env.controller.isActive(), false)
+})
+
+test('cancelActive() and dispose() immediately abort pending hideDelay sleep and hanging getSources()', async () => {
+  // 1. Abort during default hideDelayMs timer (without custom sleep)
+  let getSourcesCalls = 0
+  const mainWin1 = {
+    isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    isFullScreen: () => false,
+    hides: 0,
+    shows: 0,
+    focuses: 0,
+    hide() { this.hides++ },
+    show() { this.shows++ },
+    focus() { this.focuses++ },
+  }
+  const ctrl1 = createScreenCapture({
+    BrowserWindow: class {},
+    desktopCapturer: { getSources: async () => { getSourcesCalls++; return [] } },
+    screen: { getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 }] },
+    ipcMain: { on() {} },
+    getMainWindow: () => mainWin1,
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'x11' },
+    hideDelayMs: 60_000,
+    log: { warn() {} },
+  })
+  const p1 = ctrl1.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(mainWin1.hides, 1)
+  ctrl1.cancelActive()
+  assert.deepEqual(await p1, { ok: false, canceled: true })
+  assert.equal(getSourcesCalls, 0, 'canceled during hideDelayMs must not proceed to getSources')
+  assert.equal(mainWin1.shows, 1, 'cancelActive must restore hidden main window')
+
+  // 2. Abort during hanging desktopCapturer.getSources() (non-Wayland) and tolerate late rejection
+  let rejectHangingSources
+  const env2 = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'x11' },
+    getSources: () => new Promise((_resolve, reject) => { rejectHangingSources = reject }),
+  })
+  const p2 = env2.controller.capture()
+  await new Promise(r => setImmediate(r))
+  env2.controller.dispose()
+  assert.deepEqual(await p2, { ok: false, canceled: true })
+  assert.equal(env2.mainWin.shows, 0, 'dispose must not restore main window')
+  rejectHangingSources(new Error('late portal failure'))
+  await new Promise(r => setImmediate(r))
+
+  // 3. Abort during hanging Wayland desktopCapturer.getSources()
+  let resolveWaylandSources
+  const env3 = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'wayland' },
+    getSources: () => new Promise((resolve) => { resolveWaylandSources = resolve }),
+  })
+  const p3 = env3.controller.capture()
+  await new Promise(r => setImmediate(r))
+  env3.controller.cancelActive()
+  assert.deepEqual(await p3, { ok: false, canceled: true })
+  assert.equal(env3.mainWin.shows, 1, 'cancelActive on Wayland must restore main window')
+  resolveWaylandSources([])
+  await new Promise(r => setImmediate(r))
+})
+
+test('Wayland empty display_id resizes stretched thumbnail when target display is inferred by aspect ratio', async () => {
+  // Display 1: 16:9 3840x2160; Display 2: 16:10 2560x1600.
+  // Portal returns empty display_id with a stretched 16:10 thumbnail (3840x2400) ->
+  // inferredInfo matches Display 2 by unique aspect ratio (1.6) and must resize to 2560x1600.
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 2 },
+    { id: 2, bounds: { x: 1920, y: 0, width: 1280, height: 800 }, scaleFactor: 2 },
+  ]
+  const stretchedThumb = makeFakeImage(3840, 2400)
+  const resizeCalls = []
+  const origResize = stretchedThumb.resize.bind(stretchedThumb)
+  stretchedThumb.resize = (opts) => {
+    resizeCalls.push(opts)
+    return origResize(opts)
+  }
+  const env = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'wayland' },
+    displays,
+    sources: [{ id: 'screen:portal:0', display_id: '', thumbnail: stretchedThumb }],
+  })
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+
+  assert.equal(resizeCalls.length, 1, 'inferred Wayland display with mismatched thumbnail size must be resized')
+  assert.deepEqual(resizeCalls[0], { width: 2560, height: 1600, quality: 'best' })
+
+  const win = env.windows[0]
+  env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  const initPayload = win.sent[0][1]
+  assert.equal(initPayload.displayId, '2')
+  assert.equal(initPayload.imageWidth, 2560)
+  assert.equal(initPayload.imageHeight, 1600)
+
+  env.controller.cancelActive()
+  assert.deepEqual(await capturePromise, { ok: false, canceled: true })
+})

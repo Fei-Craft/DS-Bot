@@ -61,11 +61,11 @@ export function computeCropRect(selection, viewport, imageSize) {
   const scaleX = imgW / vpW
   const scaleY = imgH / vpH
 
-  const x = Math.max(0, Math.min(imgW - 1, Math.round(rawX * scaleX)))
-  const y = Math.max(0, Math.min(imgH - 1, Math.round(rawY * scaleY)))
-  const width = Math.max(1, Math.min(imgW - x, Math.round(rawW * scaleX)))
-  const height = Math.max(1, Math.min(imgH - y, Math.round(rawH * scaleY)))
-  return { x, y, width, height }
+  const left = Math.max(0, Math.min(imgW - 1, Math.round(rawX * scaleX)))
+  const top = Math.max(0, Math.min(imgH - 1, Math.round(rawY * scaleY)))
+  const right = Math.max(left + 1, Math.min(imgW, Math.round((rawX + rawW) * scaleX)))
+  const bottom = Math.max(top + 1, Math.min(imgH, Math.round((rawY + rawH) * scaleY)))
+  return { x: left, y: top, width: right - left, height: bottom - top }
 }
 
 /**
@@ -124,11 +124,12 @@ export function createScreenCapture({
   hideDelayMs = DEFAULT_HIDE_DELAY_MS,
   fullScreenExitTimeoutMs = DEFAULT_FULLSCREEN_EXIT_TIMEOUT_MS,
   initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS,
-  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  sleep = null,
   now = () => Date.now(),
   log = console,
 }) {
   let active = null
+  let disposed = false
   let cancelDeferredFullScreenRestore = null
   const clearDeferredFullScreenRestore = () => {
     const fn = cancelDeferredFullScreenRestore
@@ -266,6 +267,7 @@ export function createScreenCapture({
   }
 
   async function capture(options = {}) {
+    if (disposed || isQuitting?.()) return { ok: false, canceled: true }
     if (active !== null) return { ok: false, busy: true }
     clearDeferredFullScreenRestore()
 
@@ -291,6 +293,56 @@ export function createScreenCapture({
     let resolveSession
     const sessionPromise = new Promise((resolve) => { resolveSession = resolve })
     let settled = false
+
+    const raceWithSession = (promise) => new Promise((resolve, reject) => {
+      if (settled) {
+        resolve(undefined)
+        return
+      }
+      let done = false
+      const onSettle = () => {
+        if (done) return
+        done = true
+        resolve(undefined)
+      }
+      sessionPromise.then(onSettle, onSettle)
+      Promise.resolve(promise).then(
+        (value) => {
+          if (done) return
+          done = true
+          resolve(value)
+        },
+        (error) => {
+          if (done) return
+          done = true
+          reject(error)
+        },
+      )
+    })
+
+    const waitHideDelay = (ms) => {
+      if (typeof sleep === 'function') return raceWithSession(sleep(ms))
+      return new Promise((resolve) => {
+        if (settled) {
+          resolve()
+          return
+        }
+        let done = false
+        let timer = null
+        const complete = () => {
+          if (done) return
+          done = true
+          if (timer !== null) {
+            clearTimeout(timer)
+            timer = null
+          }
+          if (cancelPendingHide === complete) cancelPendingHide = null
+          resolve()
+        }
+        cancelPendingHide = complete
+        timer = setTimeout(complete, ms)
+      })
+    }
 
     const clearInitTimer = () => {
       if (initTimer !== null) {
@@ -373,11 +425,11 @@ export function createScreenCapture({
           // desktopCapturer.getSources() probe first so macOS registers DS Bot in TCC and
           // presents the native Screen Recording consent prompt on fresh installs.
           try {
-            await desktopCapturer.getSources({
+            await raceWithSession(desktopCapturer.getSources({
               types: ['screen'],
               thumbnailSize: { width: 1, height: 1 },
               fetchWindowIcons: false,
-            })
+            }))
           } catch {}
           if (settled) return await sessionPromise
           const afterProbeStatus = systemPreferences.getMediaAccessStatus('screen')
@@ -445,7 +497,7 @@ export function createScreenCapture({
             didHideMain = true
           } catch {}
         }
-        if (hideDelayMs > 0) await sleep(hideDelayMs)
+        if (hideDelayMs > 0) await waitHideDelay(hideDelayMs)
       }
 
       if (settled) return await sessionPromise
@@ -477,11 +529,11 @@ export function createScreenCapture({
         }
         let sources
         try {
-          sources = await desktopCapturer.getSources({
+          sources = await raceWithSession(desktopCapturer.getSources({
             types: ['screen'],
             thumbnailSize: { width: maxPhysW, height: maxPhysH },
             fetchWindowIcons: false,
-          })
+          }))
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           if (WAYLAND_CANCEL_RE.test(message)) {
@@ -519,7 +571,7 @@ export function createScreenCapture({
           }
           const matchedInfo = inferredInfo ?? activeDisplayInfo
           let image = source.thumbnail
-          if (matchedById && typeof image.getSize === 'function' && typeof image.resize === 'function') {
+          if (inferredInfo && typeof image.getSize === 'function' && typeof image.resize === 'function') {
             const imgSize = image.getSize()
             if (imgSize.width !== matchedInfo.physicalSize.width || imgSize.height !== matchedInfo.physicalSize.height) {
               try {
@@ -559,11 +611,11 @@ export function createScreenCapture({
         const sourceKeyOf = (s) => (s?.id !== undefined && String(s.id) !== '' ? String(s.id) : null)
         let sawSingleEmptyIdSource = false
         for (const group of resolutionGroups.values()) {
-          const sources = await desktopCapturer.getSources({
+          const sources = await raceWithSession(desktopCapturer.getSources({
             types: ['screen'],
             thumbnailSize: group.physicalSize,
             fetchWindowIcons: false,
-          })
+          }))
 
           if (settled) return await sessionPromise
 
@@ -631,14 +683,14 @@ export function createScreenCapture({
           }
           const virtualWidth = Math.max(1, maxX - minX)
           const virtualHeight = Math.max(1, maxY - minY)
-          const combinedSources = await desktopCapturer.getSources({
+          const combinedSources = await raceWithSession(desktopCapturer.getSources({
             types: ['screen'],
             thumbnailSize: {
               width: Math.max(1, Math.round(virtualWidth * maxScale)),
               height: Math.max(1, Math.round(virtualHeight * maxScale)),
             },
             fetchWindowIcons: false,
-          })
+          }))
 
           if (settled) return await sessionPromise
 
@@ -851,6 +903,7 @@ export function createScreenCapture({
       active?.finish({ ok: false, canceled: true })
     },
     dispose() {
+      disposed = true
       clearDeferredFullScreenRestore()
       active?.finish({ ok: false, canceled: true }, { restore: false })
     },
@@ -1191,13 +1244,19 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
         let pxW;
         let pxH;
         if (imgW > 0 && imgH > 0) {
-          const cropX = Math.max(0, Math.min(imgW - 1, Math.round(x * scaleX)));
-          const cropY = Math.max(0, Math.min(imgH - 1, Math.round(y * scaleY)));
-          pxW = Math.max(1, Math.min(imgW - cropX, Math.round(width * scaleX)));
-          pxH = Math.max(1, Math.min(imgH - cropY, Math.round(height * scaleY)));
+          const left = Math.max(0, Math.min(imgW - 1, Math.round(x * scaleX)));
+          const top = Math.max(0, Math.min(imgH - 1, Math.round(y * scaleY)));
+          const right = Math.max(left + 1, Math.min(imgW, Math.round((x + width) * scaleX)));
+          const bottom = Math.max(top + 1, Math.min(imgH, Math.round((y + height) * scaleY)));
+          pxW = right - left;
+          pxH = bottom - top;
         } else {
-          pxW = Math.max(1, Math.round(width * scaleX));
-          pxH = Math.max(1, Math.round(height * scaleY));
+          const left = Math.round(x * scaleX);
+          const top = Math.round(y * scaleY);
+          const right = Math.round((x + width) * scaleX);
+          const bottom = Math.round((y + height) * scaleY);
+          pxW = Math.max(1, right - left);
+          pxH = Math.max(1, bottom - top);
         }
         badge.textContent = pxW + ' \\u00d7 ' + pxH;
         badge.style.display = 'block';
