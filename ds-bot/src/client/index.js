@@ -207,12 +207,14 @@ export function apply(ctx) {
   const refreshed = new Set()
   const foldWrites = sectionFoldWrites()
   const sessionQueues = createSource(undefined)
+  const userQuestions = createSource([])
   const { pull, reset: resetPull } = createTeamPull({
     call,
     store,
     foldWrites,
     onLiveValue: (value) => {
       if (value.sessionQueues !== undefined) sessionQueues.set(value.sessionQueues)
+      if (value.userQuestions !== undefined) userQuestions.set(value.userQuestions)
     },
     onChatsRemoved: (gone) => { pruneRemovedChatDrafts(gone, questionDrafts) },
     onHydrated: (indexed) => {
@@ -1097,7 +1099,7 @@ export function apply(ctx) {
     onStop: (botId, all) => actions.computerStop(botId, all),
     onAllowForeground: botId => actions.computerAllowForeground(botId),
   }), 'ds-bot: computer bridge')
-  const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry, turnClock, live, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, sessionStatus: sessionStatus.source, mergedSessionStatus: sessionStatus.source } })
+  const face = () => ({ actions, hooks: { roster, ui, activity, work, userQuestions, memoryNews, registry, turnClock, live, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, sessionStatus: sessionStatus.source, mergedSessionStatus: sessionStatus.source } })
   // Since DSH 0.2.1-alpha.3 user text is drawn by rules and a content factory, not the
   // primitives' text projection; the user's bubble draws with either (user-message.js).
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === 'function'

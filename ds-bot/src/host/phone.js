@@ -267,6 +267,7 @@ const REMOTE_LOCAL_FIELDS = [
   'api',
   'telemetryPrompt',
   'releaseNotes',
+  'announcements',
   'userQuestions',
   'sessionQueues',
   'sideAppOpens',
@@ -641,6 +642,142 @@ function remoteFolders(value) {
   const copy = { ...value }
   delete copy.data
   return copy
+}
+
+export function sanitizeUsageForBrowser(view, { forceRecomputeMeta = false, agentsExcluded = false } = {}) {
+  if (!isPlainObject(view) || !Array.isArray(view.owners) || !Array.isArray(view.rows)) return view
+  const ownerMap = new Map()
+  const owners = []
+  const keptOwnerKeys = new Set()
+  for (let i = 0; i < view.owners.length; i += 1) {
+    const entry = view.owners[i]
+    if (entry?.kind === 'agent' || (typeof entry?.key === 'string' && entry.key.startsWith('agent:'))) continue
+    ownerMap.set(i, owners.length)
+    owners.push(entry)
+    if (typeof entry?.key === 'string' && entry.key !== '') keptOwnerKeys.add(entry.key)
+  }
+  const strippedAgents = owners.length !== view.owners.length
+  const initialModelKeys = new Set(
+    Array.isArray(view.models)
+      ? view.models.map(entry => entry?.key).filter(key => typeof key === 'string' && key !== '')
+      : [],
+  )
+  const focusInvalid = typeof view.metaFocus === 'string' && (
+    view.metaFocus.startsWith('owner:agent:')
+    || (!agentsExcluded && (
+      (view.metaFocus.startsWith('owner:') && !keptOwnerKeys.has(view.metaFocus.slice('owner:'.length)))
+      || (view.metaFocus.startsWith('model:')
+        && Array.isArray(view.models)
+        && !initialModelKeys.has(view.metaFocus.slice('model:'.length))
+        && !(isPlainObject(view.modelTotals) && Object.hasOwn(view.modelTotals, view.metaFocus.slice('model:'.length))))
+    ))
+  )
+  if (!strippedAgents && !focusInvalid && !forceRecomputeMeta) return view
+  const rows = []
+  const usedModels = new Set()
+  const usedKinds = new Set()
+  for (const row of view.rows) {
+    if (!Array.isArray(row)) continue
+    const nextOwner = ownerMap.get(row[1])
+    if (nextOwner === undefined) continue
+    const nextRow = row.slice()
+    nextRow[1] = nextOwner
+    rows.push(nextRow)
+    if (Number.isInteger(nextRow[2])) usedModels.add(nextRow[2])
+    if (Number.isInteger(nextRow[3])) usedKinds.add(nextRow[3])
+  }
+  let models = view.models
+  if (Array.isArray(view.models)) {
+    const modelMap = new Map()
+    const nextModels = []
+    for (let i = 0; i < view.models.length; i += 1) {
+      if (!usedModels.has(i)) continue
+      modelMap.set(i, nextModels.length)
+      nextModels.push(view.models[i])
+    }
+    models = nextModels
+    for (const row of rows) {
+      if (modelMap.has(row[2])) row[2] = modelMap.get(row[2])
+    }
+  }
+  let kinds = view.kinds
+  if (Array.isArray(view.kinds)) {
+    const kindMap = new Map()
+    const nextKinds = []
+    for (let i = 0; i < view.kinds.length; i += 1) {
+      if (!usedKinds.has(i)) continue
+      kindMap.set(i, nextKinds.length)
+      nextKinds.push(view.kinds[i])
+    }
+    kinds = nextKinds
+    for (const row of rows) {
+      if (kindMap.has(row[3])) row[3] = kindMap.get(row[3])
+    }
+  }
+  const keptModelKeys = new Set(
+    Array.isArray(models)
+      ? models.map(entry => entry?.key).filter(key => typeof key === 'string' && key !== '')
+      : [],
+  )
+  const sanitized = {
+    ...view,
+    owners,
+    models,
+    kinds,
+    rows,
+  }
+  // Defense-in-depth when sanitizing an unfiltered view that still included agent rows or
+  // an agent/stripped focus: recomputation here is intentionally fail-closed and scoped to
+  // the queried `rows` window (clearing metaFocus whenever it points at a stripped owner
+  // or model). Normal browser callers pass `excludeAgents: true` into `usageView` whenever
+  // `!allowBrowserAgents()` so full 52-week non-agent metadata is filtered at the source.
+  const recomputeMeta = strippedAgents || focusInvalid || forceRecomputeMeta
+  if (recomputeMeta && ('dailyTotals' in view || 'activeDays' in view || 'modelTotals' in view || 'firstHour' in view || 'metaFocus' in view)) {
+    let nextMetaFocus = view.metaFocus ?? null
+    if (typeof nextMetaFocus === 'string') {
+      if (nextMetaFocus.startsWith('owner:')) {
+        const key = nextMetaFocus.slice('owner:'.length)
+        if (key.startsWith('agent:') || !keptOwnerKeys.has(key)) nextMetaFocus = null
+      } else if (nextMetaFocus.startsWith('model:')) {
+        const key = nextMetaFocus.slice('model:'.length)
+        if (!keptModelKeys.has(key)) nextMetaFocus = null
+      }
+    }
+    const focusOwnerIdx = typeof nextMetaFocus === 'string' && nextMetaFocus.startsWith('owner:')
+      ? owners.findIndex(entry => entry?.key === nextMetaFocus.slice('owner:'.length))
+      : -1
+    const focusModelIdx = typeof nextMetaFocus === 'string' && nextMetaFocus.startsWith('model:') && Array.isArray(models)
+      ? models.findIndex(entry => entry?.key === nextMetaFocus.slice('model:'.length))
+      : -1
+    const dailyTotals = Object.create(null)
+    const activeDays = new Set()
+    const modelTotals = Object.create(null)
+    let firstHour = null
+    for (const row of rows) {
+      const hour = typeof row[0] === 'string' ? row[0] : ''
+      const total = (Number(row[4]) || 0) + (Number(row[5]) || 0) + (Number(row[6]) || 0) + (Number(row[7]) || 0)
+      if (hour !== '' && (firstHour === null || hour < firstHour)) firstHour = hour
+      if (Array.isArray(models) && Number.isInteger(row[2])) {
+        const modelKey = models[row[2]]?.key
+        if (typeof modelKey === 'string' && modelKey !== '') {
+          modelTotals[modelKey] = (modelTotals[modelKey] ?? 0) + total
+        }
+      }
+      if (focusOwnerIdx >= 0 && row[1] !== focusOwnerIdx) continue
+      if (focusModelIdx >= 0 && row[2] !== focusModelIdx) continue
+      if (total > 0 && hour.length >= 10) {
+        const day = hour.slice(0, 10)
+        activeDays.add(day)
+        dailyTotals[day] = (dailyTotals[day] ?? 0) + total
+      }
+    }
+    if ('dailyTotals' in view) sanitized.dailyTotals = dailyTotals
+    if ('activeDays' in view) sanitized.activeDays = [...activeDays].sort()
+    if ('modelTotals' in view) sanitized.modelTotals = modelTotals
+    if ('firstHour' in view) sanitized.firstHour = firstHour
+    if ('metaFocus' in view) sanitized.metaFocus = nextMetaFocus
+  }
+  return sanitized
 }
 
 export function phoneRoutes(rt) {
@@ -1514,27 +1651,51 @@ export function install(rt, {
     }
     const wanted = params?.state !== null && typeof params?.state === 'object' && !Array.isArray(params.state) ? params.state : undefined
     const before = rt.state.revision
-    const answer = await serve(endpoint, params?.payload ?? null, signal, {
+    const browserAgentsAllowed = allowBrowserAgents()
+    let answer = await serve(endpoint, params?.payload ?? null, signal, {
       deviceId: device.deviceId,
       ...(binary !== undefined ? { binary } : {}),
       supportsBinary,
-      ...(browser ? { browser: true, allowBrowserAgents: allowBrowserAgents() } : {}),
+      ...(browser ? { browser: true, allowBrowserAgents: browserAgentsAllowed } : {}),
     })
+    // Re-evaluate browser agent access AFTER awaiting `serve(...)`: if access was revoked
+    // mid-flight during a `usage` RPC, re-query with `allowBrowserAgents: false` so `usageView`
+    // filters out agent sessions at the source (including 52-week `includeMeta` summaries even
+    // when the queried rows window has zero agent rows); if re-query fails, force fail-closed
+    // metadata recomputation in `sanitizeUsageForBrowser`.
+    const browserAgentsStillAllowed = browser ? allowBrowserAgents() : false
+    let forceUsageMetaRecompute = false
+    if (browser && browserAgentsAllowed && !browserAgentsStillAllowed && endpoint === 'usage' && answer?.ok === true && isPlainObject(answer.value)) {
+      const requery = await serve(endpoint, params?.payload ?? null, signal, {
+        deviceId: device.deviceId,
+        ...(binary !== undefined ? { binary } : {}),
+        supportsBinary,
+        browser: true,
+        allowBrowserAgents: false,
+      })
+      if (requery?.ok === true && isPlainObject(requery.value)) {
+        answer = requery
+      } else {
+        forceUsageMetaRecompute = true
+      }
+    }
     const result = STATE_VIEW_ENDPOINTS.has(endpoint) && answer?.ok === true && isPlainObject(answer.value)
       ? { ...answer, value: remoteState(answer.value, remoteStateOpts(browser)) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }
         : browser && endpoint === 'hello' && answer?.ok === true && isPlainObject(answer.value)
           ? { ...answer, value: sanitizeHelloForBrowser(answer.value) }
-          : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
-            ? {
-                ...answer,
-                value: {
-                  ...answer.value,
-                  notices: answer.value.notices.filter(entry => browserFeedPayload('notice', entry) !== undefined),
-                },
-              }
-            : answer
+          : browser && !browserAgentsStillAllowed && endpoint === 'usage' && answer?.ok === true && isPlainObject(answer.value)
+            ? { ...answer, value: sanitizeUsageForBrowser(answer.value, { forceRecomputeMeta: forceUsageMetaRecompute, agentsExcluded: !forceUsageMetaRecompute }) }
+            : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
+              ? {
+                  ...answer,
+                  value: {
+                    ...answer.value,
+                    notices: answer.value.notices.filter(entry => browserFeedPayload('notice', entry) !== undefined),
+                  },
+                }
+              : answer
     const rawBytes = supportsBinary && result?.ok === true && result.value?.[RAW_BYTES] instanceof Uint8Array
       ? result.value[RAW_BYTES]
       : undefined

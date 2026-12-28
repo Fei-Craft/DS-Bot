@@ -70,6 +70,8 @@ export interface HostRuntime {
   agentPresetRows: any
   /** @owner src/host/turns.js */
   agentWorkView: any
+  /** @owner src/host/announcements.js */
+  announcements: any
   /** @owner src/host/approvals.js */
   answerApproval: any
   /** @owner src/host/handoffs.js */
@@ -1606,6 +1608,8 @@ export interface HostRuntime {
   registerPartRetirementHook: any
   /** @owner src/host/dsh-adapter.js */
   registerPromptGate: any
+  /** @owner src/host/store.js */
+  registerShutdownDrain: any
   /** @owner src/host/store.js */
   registerStorageMigration: any
   /** @owner src/host/dsh-adapter.js */
