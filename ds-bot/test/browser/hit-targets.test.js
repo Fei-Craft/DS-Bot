@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -7,18 +8,22 @@ import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 
 const PLUGIN = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+const pluginRequire = createRequire(import.meta.url)
+const React = pluginRequire('react')
+const { renderToStaticMarkup } = pluginRequire('react-dom/server')
 
-async function loadClientCss() {
+async function loadClientModules() {
   const { outputFiles } = await build({
     stdin: {
       contents: [
         "export { SHELL_CSS } from './src/client/styles.js'",
-        "export { CONTROLS_CSS } from './src/client/ui/controls.js'",
-        "export { ISLAND_CSS } from './src/client/ui/island.js'",
+        "export { UI_CSS, Switch, SearchInput, IslandPager } from './src/client/ui/index.js'",
         "export { BOT_SETTINGS_CSS } from './src/client/bot-settings.js'",
         "export { FOLDER_CSS } from './src/client/folder-menu.js'",
         "export { SIDEBAR_CSS } from './src/client/sidebar.js'",
-        "export { THEME_CARD_CSS } from './src/client/theme-card.js'",
+        "export { APPEARANCE_PAGE_CSS } from './src/client/appearance-page.js'",
+        "export { AccentSwatches } from './src/client/theme-card.js'",
+        "export { SETTINGS_INTENT_CSS } from './src/client/settings-intent.js'",
         "export { USAGE_CSS } from './src/client/usage-page.js'",
         "export { SPRING_TAP } from './src/client/springs.js'",
       ].join('\n'),
@@ -31,26 +36,10 @@ async function loadClientCss() {
     logLevel: 'silent',
     external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
   })
-  const react = {
-    createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ children }) => children; return ctx },
-    useContext: ctx => ctx.value,
-    useCallback: fn => fn,
-    useSyncExternalStore: (_sub, get) => get(),
-    createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
-    Fragment: Symbol('Fragment'),
-    memo: c => c,
-    forwardRef: c => c,
-    useEffect() {},
-    useLayoutEffect() {},
-    useState: initial => [initial, () => {}],
-    useMemo: make => make(),
-    useRef: current => ({ current }),
-    useId: () => 'id',
-  }
   const primitives = new Proxy({}, { get: () => () => null })
   const mod = { exports: {} }
   const req = (id) => {
-    if (id === 'react') return react
+    if (id === 'react') return React
     if (id === 'react-dom') return { createPortal: x => x }
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
     throw new Error(`unexpected require: ${id}`)
@@ -61,7 +50,26 @@ async function loadClientCss() {
   return mod.exports
 }
 
-const css = await loadClientCss()
+const client = await loadClientModules()
+
+const renderedSwatchesHtml = renderToStaticMarkup(
+  React.createElement(client.AccentSwatches, { value: null, onChange: () => {} }),
+)
+const renderedSwitchHtml = renderToStaticMarkup(
+  React.createElement(client.Switch, { checked: true, onChange: () => {}, label: 'Toggle' }),
+)
+const renderedSearchHtml = renderToStaticMarkup(
+  React.createElement(client.SearchInput, { value: 'hello', onChange: () => {}, placeholder: 'Search' }),
+)
+const renderedIslandPagerHtml = renderToStaticMarkup(
+  React.createElement(client.IslandPager, {
+    index: 0,
+    total: 5,
+    onPrev: () => {},
+    onNext: () => {},
+    onSelect: () => {},
+  }),
+)
 
 async function launchBrowser() {
   const options = {
@@ -81,14 +89,14 @@ const mainHtml = `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
-<style>${css.SHELL_CSS}</style>
-<style>${css.CONTROLS_CSS}</style>
-<style>${css.ISLAND_CSS}</style>
-<style>${css.BOT_SETTINGS_CSS}</style>
-<style>${css.FOLDER_CSS}</style>
-<style>${css.SIDEBAR_CSS}</style>
-<style>${css.THEME_CARD_CSS}</style>
-<style>${css.USAGE_CSS}</style>
+<style>${client.SHELL_CSS}</style>
+<style>${client.UI_CSS}</style>
+<style>${client.BOT_SETTINGS_CSS}</style>
+<style>${client.FOLDER_CSS}</style>
+<style>${client.SIDEBAR_CSS}</style>
+<style>${client.APPEARANCE_PAGE_CSS}</style>
+<style>${client.SETTINGS_INTENT_CSS}</style>
+<style>${client.USAGE_CSS}</style>
 <style>
   body { margin: 0; padding: 24px; background: var(--bt-main); color: var(--bt-ink); font-family: var(--bt-font); }
   .grid { display: grid; grid-template-columns: repeat(2, minmax(300px, 1fr)); gap: 20px; max-width: 960px; }
@@ -104,12 +112,8 @@ const mainHtml = `<!doctype html>
 <body>
 <div class="grid">
   <section class="card">
-    <h3>Swatches &amp; Custom Swatch</h3>
-    <div class="bt-swatches" id="swatches">
-      <button type="button" class="bt-swatch" id="sw1" style="background:#4d6bfe" aria-pressed="true"></button>
-      <button type="button" class="bt-swatch" id="sw2" style="background:#00c972"></button>
-      <label class="bt-swatch bt-swatch-custom" id="sw-custom"><input type="color" id="sw-custom-input" value="#ff5eb1"></label>
-    </div>
+    <h3>Swatches &amp; Custom Swatch (real AccentSwatches)</h3>
+    <div id="swatches-host">${renderedSwatchesHtml}</div>
     <div class="bt-us-swatches" id="us-swatches">
       <button type="button" class="bt-swatch bt-us-swatch" id="us1" style="background:#4d6bfe"></button>
       <button type="button" class="bt-swatch bt-us-swatch" id="us2" style="background:#ff9800"></button>
@@ -118,19 +122,16 @@ const mainHtml = `<!doctype html>
   </section>
 
   <section class="card">
-    <h3>Avatar Tabs, Mini Button, Switch &amp; Search Clear</h3>
+    <h3>Avatar Tabs, Mini Button, Switch &amp; Search Clear (real Switch &amp; SearchInput)</h3>
     <div class="bt-avedit-tabs" id="avedit-tabs" style="align-self:flex-start">
       <button type="button" class="bt-avedit-tab" id="avtab1" aria-selected="true">Shape</button>
       <button type="button" class="bt-avedit-tab" id="avtab2">Color</button>
     </div>
     <div style="display:flex;align-items:center;gap:16px">
       <button type="button" class="bt-mini" id="mini-btn">Reset</button>
-      <button type="button" class="bt-switch" id="switch-btn" role="switch" aria-checked="true"><span class="bt-switch-knob"></span></button>
+      <div id="switch-host">${renderedSwitchHtml}</div>
     </div>
-    <div class="bt-ui-search" style="width:220px">
-      <input class="bt-ui-search-input" value="hello">
-      <button type="button" class="bt-ui-search-clear" id="search-clear" aria-label="Clear">&times;</button>
-    </div>
+    <div id="search-host" style="width:220px">${renderedSearchHtml}</div>
   </section>
 
   <section class="card">
@@ -156,7 +157,7 @@ const mainHtml = `<!doctype html>
   </section>
 
   <section class="card">
-    <h3>200px Menu with Classic 17px Vertical Scrollbar &amp; DynamicIsland Dots</h3>
+    <h3>200px Menu with Classic 17px Vertical Scrollbar &amp; DynamicIsland Dots (real IslandPager)</h3>
     <div class="bt-menu" id="sec-menu-scroll" role="menu">
       <div class="bt-menu-sub-head">Section color</div>
       <div class="bt-menu-colors" id="menu-colors-scroll">
@@ -169,18 +170,7 @@ const mainHtml = `<!doctype html>
       </div>
       <div style="height:120px"></div>
     </div>
-    <div class="bt-island-pager" id="island-pager">
-      <button type="button" class="bt-island-page-btn" id="island-prev" aria-label="Previous">&lsaquo;</button>
-      <span class="bt-island-page-dots" id="island-dots" aria-hidden="true">
-        <button type="button" tabindex="-1" class="bt-island-page-dot" data-active="true"></button>
-        <button type="button" tabindex="-1" class="bt-island-page-dot"></button>
-        <button type="button" tabindex="-1" class="bt-island-page-dot"></button>
-        <button type="button" tabindex="-1" class="bt-island-page-dot"></button>
-        <button type="button" tabindex="-1" class="bt-island-page-dot"></button>
-      </span>
-      <span class="bt-island-page-num">1/5</span>
-      <button type="button" class="bt-island-page-btn" id="island-next" aria-label="Next">&rsaquo;</button>
-    </div>
+    <div id="island-host">${renderedIslandPagerHtml}</div>
   </section>
 </div>
 </body>
@@ -206,10 +196,38 @@ test('ds-bot compact UI hit targets reach 28x28px without neighbor overlap, clip
       const failures = []
       const hitAt = (x, y) => document.elementFromPoint(x, y)
 
-      // Check 28x28 hit area around center of each control (13.4px from center inside 28px box).
-      const check28 = (id, { expectId = id, skipSides = [] } = {}) => {
+      // Assign stable IDs to real rendered component nodes for probing.
+      const swatchBtns = [...document.querySelectorAll('#swatches-host button.bt-swatch')]
+      swatchBtns.forEach((btn, i) => { btn.id = `sw${i + 1}` })
+      const swCustom = document.querySelector('#swatches-host .bt-swatch-custom')
+      if (swCustom) {
+        swCustom.id = 'sw-custom'
+        const inp = swCustom.querySelector('input[type="color"]')
+        if (inp) inp.id = 'sw-custom-input'
+      }
+      const swBtn = document.querySelector('#switch-host .bt-switch')
+      if (swBtn) swBtn.id = 'switch-btn'
+      const searchClear = document.querySelector('#search-host .bt-ui-search-clear')
+      if (searchClear) searchClear.id = 'search-clear'
+      const islandDots = document.querySelector('#island-host .bt-island-page-dots')
+      if (islandDots) islandDots.id = 'island-dots'
+
+      // Verify full CSS cascade did not override centralized :where(...) position:relative or ::after 28x28 size.
+      const check28 = (id, { expectId = id, checkPseudo = true, skipSides = [] } = {}) => {
         const el = document.getElementById(id)
         if (!el) { failures.push(`missing #${id}`); return }
+        if (checkPseudo) {
+          const cs = getComputedStyle(el)
+          if (cs.position !== 'relative') {
+            failures.push(`#${id} position=${cs.position}, expected relative under full cascade`)
+          }
+          const after = getComputedStyle(el, '::after')
+          const aw = parseFloat(after.width)
+          const ah = parseFloat(after.height)
+          if (after.content !== '""' || !(aw >= 27.9) || !(ah >= 27.9)) {
+            failures.push(`#${id} ::after content=${after.content} size=${after.width}x${after.height} (< 28x28)`)
+          }
+        }
         const r = el.getBoundingClientRect()
         const cx = r.left + r.width / 2
         const cy = r.top + r.height / 2
@@ -231,7 +249,7 @@ test('ds-bot compact UI hit targets reach 28x28px without neighbor overlap, clip
       }
 
       for (const id of [
-        'sw1', 'sw2',
+        ...swatchBtns.map(b => b.id),
         'us1', 'us2', 'us3',
         'avtab1', 'avtab2',
         'mini-btn', 'switch-btn', 'search-clear',
@@ -241,8 +259,8 @@ test('ds-bot compact UI hit targets reach 28x28px without neighbor overlap, clip
       ]) {
         check28(id)
       }
-      // Custom swatch input covers 28x28 centered on #sw-custom.
-      check28('sw-custom', { expectId: 'sw-custom-input' })
+      // Custom swatch input covers 28x28 centered on #sw-custom (::after intentionally disabled).
+      check28('sw-custom', { expectId: 'sw-custom-input', checkPseudo: false })
 
       // DynamicIsland aria-hidden pagination dots must remain compact (5 dots <= 60px wide).
       const dotsR = document.getElementById('island-dots').getBoundingClientRect()
@@ -260,7 +278,7 @@ test('ds-bot compact UI hit targets reach 28x28px without neighbor overlap, clip
     })
 
     // Verify outer-edge pointer press (mousedown + mouseup) delivers click without :active shrinking the 28px box.
-    const settleMs = Math.ceil(css.SPRING_TAP.duration) + 30
+    const settleMs = Math.ceil(client.SPRING_TAP.duration) + 30
     const edgeClickFailures = []
     for (const id of ['sw2', 'mini-btn', 'avtab2']) {
       const point = await page.evaluate((elId) => {

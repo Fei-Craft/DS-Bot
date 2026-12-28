@@ -1,11 +1,21 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { dirname } from 'node:path'
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+
+function listJsFiles(dir, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) listJsFiles(full, out)
+    else if (entry.name.endsWith('.js')) out.push(full)
+  }
+  return out
+}
 
 async function loadClientCss() {
   const { outputFiles } = await build({
@@ -119,4 +129,48 @@ test('Sidebar color dots fit 200px menu with classic vertical scrollbar and supp
 
 test('Usage swatches use >= 12px gap so 18px swatches have 2px clearance at 28px hit size', () => {
   assert.match(css.USAGE_CSS, /\.bt-us-swatches\{[^}]*gap:12px\b/)
+})
+
+test('Full client CSS cascade does not override centralized :where(...) hit-target ::after or position:relative', () => {
+  const centralizedClasses = [
+    'bt-hit-target',
+    'bt-swatch',
+    'bt-us-swatch',
+    'bt-avedit-tab',
+    'bt-mini',
+    'bt-switch',
+    'bt-ui-search-clear',
+    'bt-folder-mode-switch',
+    'bt-folder-mode-done',
+    'bt-menu-color-dot',
+  ]
+  const clientFiles = listJsFiles(join(PLUGIN, 'src', 'client'))
+  const conflicts = []
+  for (const file of clientFiles) {
+    const src = readFileSync(file, 'utf8')
+    const rel = file.slice(PLUGIN.length + 1)
+    for (const cls of centralizedClasses) {
+      // Any ::after rule targeting a centralized class must only be the canonical :where(...) rule in styles.js
+      // or the intentional .bt-swatch-custom::after{content:none} override.
+      const afterRe = new RegExp(`\\.${cls}(?![a-z0-9_-])[^{};]*::after\\s*\\{[^}]*\\}`, 'g')
+      for (const m of src.matchAll(afterRe)) {
+        const snippet = m[0]
+        const isCanonical = rel === join('src', 'client', 'styles.js') && snippet.includes('var(--bt-hit-min,28px)')
+        if (!isCanonical) conflicts.push(`${rel}: competing ::after rule: ${snippet}`)
+      }
+      // Guard against resetting position to static on a centralized hit-target class.
+      const staticRe = new RegExp(`\\.${cls}(?![a-z0-9_-])[^{};]*\\{[^}]*position\\s*:\\s*static\\b`, 'g')
+      for (const m of src.matchAll(staticRe)) {
+        conflicts.push(`${rel}: position:static override: ${m[0]}`)
+      }
+    }
+  }
+  assert.deepEqual(conflicts, [], `Found CSS cascade conflicts with centralized :where(...) hit targets:\n${conflicts.join('\n')}`)
+
+  // Verify SectionMenu renders at most 6 color dots (None + <= 5 SECTION_COLORS) so 200px menus never overflow.
+  const ctxMenuSrc = readFileSync(join(PLUGIN, 'src', 'client', 'context-menu.js'), 'utf8')
+  const colorMatch = ctxMenuSrc.match(/const SECTION_COLORS\s*=\s*\[([^\]]+)\]/)
+  assert.ok(colorMatch, 'context-menu.js should define SECTION_COLORS')
+  const colorCount = colorMatch[1].split(',').map(s => s.trim()).filter(Boolean).length
+  assert.ok(colorCount <= 5, `SECTION_COLORS has ${colorCount} entries; <= 5 is required to fit 200px .bt-menu with 17px classic scrollbar`)
 })

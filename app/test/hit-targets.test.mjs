@@ -10,6 +10,7 @@ import { launchTestBrowser } from './helpers/test-browser.mjs'
 const APP_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const appCss = readFileSync(join(APP_ROOT, 'ui', 'src', 'app.css'), 'utf8')
 const startCss = readFileSync(join(APP_ROOT, 'src', 'start', 'start.css'), 'utf8')
+const realStartHtml = readFileSync(join(APP_ROOT, 'src', 'start', 'start.html'), 'utf8')
 
 async function loadComposerAttachments() {
   const { outputFiles } = await build({
@@ -112,6 +113,66 @@ test('Start wizard CSS groups 28px hit targets, keeps vertical clearance in .car
   assert.match(startCss, /:is\(\.opts label,\.btn\[data-look=link\]\)::after\{content:"";position:absolute;top:50%;left:50%;width:max\(100%,28px\);height:max\(100%,28px\);transform:translate\(-50%,-50%\)\}/)
 })
 
+const VOID_TAGS = new Set(['img', 'input', 'br', 'hr', 'meta', 'link'])
+function escAttr(val) {
+  return String(val).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+function renderTreeToHtml(node) {
+  if (node == null || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') {
+    return String(node).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  }
+  if (Array.isArray(node)) return node.map(renderTreeToHtml).join('')
+  if (typeof node.type === 'function') return renderTreeToHtml(node.type(node.props ?? {}))
+  if (typeof node.type === 'symbol') return renderTreeToHtml(node.props?.children)
+  const tag = node.type
+  const props = node.props ?? {}
+  let attrs = ''
+  for (const [key, val] of Object.entries(props)) {
+    if (key === 'children' || key === 'key' || key === 'ref' || val == null || val === false || typeof val === 'function') continue
+    if (key === 'style' && typeof val === 'object') {
+      const cssText = Object.entries(val).map(([k, v]) => `${k.replace(/[A-Z]/g, m => `-${m.toLowerCase()}`)}:${v}`).join(';')
+      attrs += ` style="${escAttr(cssText)}"`
+      continue
+    }
+    const name = key === 'className' ? 'class' : key === 'tabIndex' ? 'tabindex' : key
+    attrs += val === true ? ` ${name}` : ` ${name}="${escAttr(val)}"`
+  }
+  if (VOID_TAGS.has(tag)) return `<${tag}${attrs}>`
+  return `<${tag}${attrs}>${renderTreeToHtml(props.children)}</${tag}>`
+}
+
+const renderedAttachRailHtml = renderTreeToHtml(ComposerAttachments({
+  items: [
+    {
+      id: 'a-ready',
+      name: 'photo.png',
+      isImage: true,
+      previewUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56'%3E%3Crect width='56' height='56' fill='%234d6bfe'/%3E%3C/svg%3E",
+      status: 'ready',
+    },
+    {
+      id: 'a-err',
+      name: 'broken.png',
+      isImage: true,
+      previewUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56'%3E%3Crect width='56' height='56' fill='%23999'/%3E%3C/svg%3E",
+      status: 'error',
+      uploadError: 'Network error',
+    },
+    {
+      id: 'a-chip',
+      name: 'report.pdf',
+      isImage: false,
+      size: 2048,
+      status: 'error',
+      uploadError: 'Upload failed',
+    },
+  ],
+  onRemove: () => {},
+  onRetry: () => {},
+  onZoom: () => {},
+}))
+
 const desktopHtml = `<!doctype html>
 <html>
 <head>
@@ -143,72 +204,15 @@ const desktopHtml = `<!doctype html>
       <button type="button" class="dsb-term-tab-x" id="term-x" aria-label="Close">&times;</button>
     </div>
   </div>
-  <div class="dsb-attach-rail">
-    <div class="dsb-attach-thumb" id="thumb-ready" data-status="ready">
-      <button type="button" class="dsb-attach-thumb-btn" id="thumb-ready-btn" aria-label="photo.png">
-        <img alt="photo.png" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56'%3E%3Crect width='56' height='56' fill='%234d6bfe'/%3E%3C/svg%3E">
-      </button>
-      <button type="button" class="dsb-attach-x" id="thumb-ready-x" aria-label="Remove">&times;</button>
-    </div>
-    <div class="dsb-attach-thumb" id="thumb-err" data-status="error">
-      <img alt="broken.png" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56'%3E%3Crect width='56' height='56' fill='%23999'/%3E%3C/svg%3E">
-      <button type="button" class="dsb-attach-retry" id="thumb-err-retry" aria-label="Retry upload">Retry</button>
-      <button type="button" class="dsb-attach-x" id="thumb-err-x" aria-label="Remove">&times;</button>
-    </div>
-    <div class="dsb-attach-chip" data-status="error">
-      <span class="dsb-attach-text"><span class="dsb-attach-name">report.pdf</span><span class="dsb-attach-meta">Upload failed</span></span>
-      <button type="button" class="dsb-attach-retry-btn" id="chip-retry">Retry</button>
-      <button type="button" class="dsb-attach-x" id="chip-x" aria-label="Remove">&times;</button>
-    </div>
-  </div>
+  ${renderedAttachRailHtml}
 </body>
 </html>`
 
-const startHtml = `<!doctype html>
-<html data-start="">
-<head>
-<meta charset="utf-8">
-<style>${startCss}</style>
-<style>
-  body { margin: 0; padding: 24px; display: flex; flex-direction: column; gap: 24px; }
-  .card { position: relative; max-width: 480px; border: 1px solid var(--bt-line); border-radius: 12px; }
-</style>
-</head>
-<body>
-  <section class="card" data-kind="import" id="import-card">
-    <div class="card-scroll">
-      <h2 class="card-title">Import existing setup</h2>
-      <div class="more">
-        <p class="small ink model-row">
-          <span>Model:</span>
-          <button type="button" class="btn" data-look="link" id="start-link">Change model</button>
-        </p>
-        <ul class="models" id="start-models">
-          <li><button type="button" class="btn" id="model-btn-0">deepseek-chat</button></li>
-          <li><button type="button" class="btn" id="model-btn-1">deepseek-reasoner</button></li>
-        </ul>
-        <div class="opts">
-          <label id="start-opt1"><input type="checkbox" id="start-cb1"> Auto-start</label>
-          <label id="start-opt2"><input type="checkbox" id="start-cb2"> Keep tray icon</label>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="card" data-kind="newerUpdating" id="newer-card">
-    <div class="card-scroll" id="newer-scroll">
-      <h2 class="card-title">Updating</h2>
-      <p class="lead">A newer version is downloading.</p>
-      <p class="small"><span>Taking too long?</span> <button type="button" class="btn" data-look="link" id="manual-link">Download manually</button></p>
-    </div>
-  </section>
-
-  <div class="place" id="start-place">
-    <span class="place-text">~/.ds-bot</span>
-    <button type="button" class="btn" data-look="small" id="start-small">Change location…</button>
-  </div>
-</body>
-</html>`
+// Inline start.css into the real start.html and strip CSP/start.js so page.setContent() applies the real stylesheet at 720x540.
+const startHtml = realStartHtml
+  .replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, '')
+  .replace('<link rel="stylesheet" href="start.css">', `<style>${startCss}</style>`)
+  .replace('<script type="module" src="start.js"></script>', '')
 
 test('Desktop shell and start wizard hit targets reach 28x28px without overlap, clipping, or active-press shrink', async (t) => {
   const browser = await launchTestBrowser()
@@ -223,6 +227,21 @@ test('Desktop shell and start wizard hit targets reach 28x28px without overlap, 
     const desktopFailures = await page.evaluate(() => {
       const failures = []
       const hitAt = (x, y) => document.elementFromPoint(x, y)
+
+      // Assign stable IDs onto the real ComposerAttachments DOM nodes.
+      const thumbReady = document.querySelector('.dsb-attach-thumb[data-status="ready"]')
+      const thumbErr = document.querySelector('.dsb-attach-thumb[data-status="error"]')
+      const chipErr = document.querySelector('.dsb-attach-chip[data-status="error"]')
+      if (!thumbReady || !thumbErr || !chipErr) {
+        return ['missing rendered ComposerAttachments elements']
+      }
+      thumbReady.id = 'thumb-ready'
+      thumbReady.querySelector('.dsb-attach-thumb-btn').id = 'thumb-ready-btn'
+      thumbReady.querySelector('.dsb-attach-x').id = 'thumb-ready-x'
+      thumbErr.id = 'thumb-err'
+      thumbErr.querySelector('.dsb-attach-retry').id = 'thumb-err-retry'
+      thumbErr.querySelector('.dsb-attach-x').id = 'thumb-err-x'
+      chipErr.querySelector('.dsb-attach-retry-btn').id = 'chip-retry'
 
       // Terminal tab close button 28x28 + seam with tab button.
       const termX = document.getElementById('term-x')
@@ -244,8 +263,7 @@ test('Desktop shell and start wizard hit targets reach 28x28px without overlap, 
         failures.push(`#term-btn right edge stolen by ${termBtnEdge?.id || termBtnEdge?.className}`)
       }
 
-      // Ready thumbnail: overflow:hidden, unclipped 28x28 remove, bottom-left zooms.
-      const thumbReady = document.getElementById('thumb-ready')
+      // Ready thumbnail: overflow:hidden, 28x28 top-right remove quadrant (outer 10px corner follows tile border-radius), bottom-left zooms.
       if (getComputedStyle(thumbReady).overflow !== 'hidden') {
         failures.push(`#thumb-ready overflow=${getComputedStyle(thumbReady).overflow}, expected hidden`)
       }
@@ -253,6 +271,7 @@ test('Desktop shell and start wizard hit targets reach 28x28px without overlap, 
       for (const [x, y] of [
         [tr.right - 14, tr.top + 2],
         [tr.right - 2, tr.top + 14],
+        [tr.right - 4, tr.top + 4],
         [tr.right - 27, tr.top + 2],
         [tr.right - 2, tr.top + 27],
         [tr.right - 27, tr.top + 27],
@@ -287,13 +306,13 @@ test('Desktop shell and start wizard hit targets reach 28x28px without overlap, 
     })
     assert.deepEqual(desktopFailures, [], `Desktop hit-target failures:\n${desktopFailures.join('\n')}`)
 
-    // Start wizard: expanded .models under Change model link + bottom link inside .card-scroll.
+    // Real start.html at the real 720x540 start window viewport.
+    await page.setViewportSize({ width: 720, height: 540 })
     await page.setContent(startHtml, { waitUntil: 'load' })
     const startFailures = await page.evaluate(() => {
       const failures = []
       const hitAt = (x, y) => document.elementFromPoint(x, y)
-      for (const id of ['start-link', 'start-opt1', 'start-opt2', 'manual-link']) {
-        const el = document.getElementById(id)
+      const check28 = (el, label) => {
         const r = el.getBoundingClientRect()
         const cx = r.left + r.width / 2
         const cy = r.top + r.height / 2
@@ -306,27 +325,85 @@ test('Desktop shell and start wizard hit targets reach 28x28px without overlap, 
           ['bottom', cx, cy + halfH],
         ]) {
           const hit = hitAt(x, y)
-          if (!hit || !hit.closest(`#${id}`)) {
-            failures.push(`#${id} ${side} (${x.toFixed(1)},${y.toFixed(1)}) hit ${hit ? `${hit.tagName}#${hit.id}` : 'null'}`)
+          if (!hit || !el.contains(hit)) {
+            failures.push(`${label} ${side} (${x.toFixed(1)},${y.toFixed(1)}) hit ${hit ? `${hit.tagName}#${hit.id}.${hit.className}` : 'null'}`)
           }
         }
       }
-      // First model button's top 1px aligned with #start-link must hit #model-btn-0, not #start-link.
-      const linkR = document.getElementById('start-link').getBoundingClientRect()
+
+      document.documentElement.dataset.start = ''
+      document.documentElement.dataset.up = ''
+      document.documentElement.dataset.sheet = 'open'
+
+      // 1) Import card with .more open at 720x540: body fits the sheet without scroll overflow.
+      const importCard = document.querySelector('section.card[data-kind="import"]')
+      importCard.hidden = false
+      importCard.querySelector('.card-title').textContent = 'Import existing setup'
+      const more = importCard.querySelector('.more')
+      more.hidden = false
+      more.querySelector('[data-t^="card.import.extra"]').textContent = 'Copy your previous bots and settings.'
+      more.querySelector('[data-t="card.import.model"]').textContent = 'Model: deepseek-chat'
+      const changeModelBtn = more.querySelector('[data-act="toggleModels"]')
+      changeModelBtn.id = 'start-link'
+      changeModelBtn.textContent = 'Change model'
+      const [opt1, opt2] = more.querySelectorAll('.opts label')
+      opt1.id = 'start-opt1'
+      opt1.querySelector('span').textContent = 'Regenerate'
+      opt2.id = 'start-opt2'
+      opt2.querySelector('span').textContent = 'Skip workspace'
+      more.querySelector('[data-t="note.copyLater"]').textContent = 'You can also import later in Settings.'
+      importCard.querySelector('[data-detail="copy"]').textContent = 'Copy'
+      importCard.querySelector('[data-detail="skip"]').textContent = 'Skip'
+      importCard.querySelector('[data-act="toggleMore"] span').textContent = 'Less'
+
+      const importScroll = importCard.querySelector('.card-scroll')
+      if (importScroll.scrollHeight > importScroll.clientHeight) {
+        failures.push(`import card .card-scroll overflowed at 720x540 with .more open: ${importScroll.scrollHeight} > ${importScroll.clientHeight}`)
+      }
+      check28(changeModelBtn, '#start-link')
+      check28(opt1, '#start-opt1')
+      check28(opt2, '#start-opt2')
+
+      // Expand .models and verify first model button's top edge is not stolen by Change model's 28px ::after.
+      const modelsUl = more.querySelector('.models')
+      modelsUl.hidden = false
+      modelsUl.innerHTML = '<li><button type="button" class="btn" id="model-btn-0">deepseek-chat</button></li><li><button type="button" class="btn" id="model-btn-1">deepseek-reasoner</button></li>'
+      const linkR = changeModelBtn.getBoundingClientRect()
       const model0R = document.getElementById('model-btn-0').getBoundingClientRect()
       const modelTopHit = hitAt(linkR.left + linkR.width / 2, model0R.top + 0.5)
       if (!modelTopHit || !modelTopHit.closest('#model-btn-0')) {
         failures.push(`#model-btn-0 top edge stolen by ${modelTopHit?.id || modelTopHit?.className}`)
       }
-      // .card-scroll must not clip or create 1px vertical scroll overflow from #manual-link's 28px ::after.
-      const scrollEl = document.getElementById('newer-scroll')
-      if (scrollEl.scrollHeight > scrollEl.clientHeight) {
-        failures.push(`#newer-scroll vertical overflow: scrollHeight=${scrollEl.scrollHeight} > clientHeight=${scrollEl.clientHeight}`)
+
+      // 2) newerUpdating card: bottom link's 28px ::after must not clip or cause vertical scroll overflow in .card-scroll.
+      importCard.hidden = true
+      const newerCard = document.querySelector('section.card[data-kind="newerUpdating"]')
+      newerCard.hidden = false
+      newerCard.querySelector('.card-title').textContent = 'Updating'
+      newerCard.querySelector('.lead').textContent = 'A newer version is downloading.'
+      newerCard.querySelector('[data-t="card.update.slow"]').textContent = 'Taking too long?'
+      const manualLink = newerCard.querySelector('[data-act="manualDownload"]')
+      manualLink.id = 'manual-link'
+      manualLink.textContent = 'Download manually'
+      newerCard.querySelector('[data-detail="skip"]').textContent = 'Skip'
+      check28(manualLink, '#manual-link')
+      const newerScroll = newerCard.querySelector('.card-scroll')
+      if (newerScroll.scrollHeight > newerScroll.clientHeight) {
+        failures.push(`newerUpdating .card-scroll vertical overflow: scrollHeight=${newerScroll.scrollHeight} > clientHeight=${newerScroll.clientHeight}`)
       }
+
+      // 3) Unhide .footrow .place for the real data-look="small" button active-scale test.
+      const place = document.querySelector('footer.footrow .place')
+      place.hidden = false
+      place.querySelector('.place-text').textContent = '~/.ds-bot'
+      const startSmall = place.querySelector('button[data-look="small"]')
+      startSmall.id = 'start-small'
+      startSmall.textContent = 'Change location…'
+
       return failures
     })
 
-    // Verify outer-edge press on #start-link and #start-small delivers click without :active shrink.
+    // Verify outer-edge press on #manual-link and #start-small delivers click without :active shrink.
     const springTapMs = await page.evaluate(() => {
       const raw = getComputedStyle(document.documentElement).getPropertyValue('--spring-tap-ms').trim()
       const val = parseFloat(raw)
@@ -335,7 +412,7 @@ test('Desktop shell and start wizard hit targets reach 28x28px without overlap, 
     })
     const settleMs = Math.ceil(springTapMs) + 30
     for (const [id, pointFor] of [
-      ['start-link', r => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 - 13.2 })],
+      ['manual-link', r => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 - 13.2 })],
       ['start-small', r => ({ x: r.left + 1, y: r.top + r.height / 2 })],
     ]) {
       const pt = await page.evaluate((targetId) => {

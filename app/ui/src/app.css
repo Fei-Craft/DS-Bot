@@ -191,6 +191,7 @@ body[data-ds-dark-theme] .dsb-quote-row[data-editing],body[data-ds-dark-theme] .
 .dsb-attach-prog-bar{display:block;height:100%;background:var(--bt-accent);transition:width .16s ease}
 .dsb-attach-thumb .dsb-attach-retry{position:absolute;inset:0;display:flex;align-items:flex-end;justify-content:center;padding:0 4px 5px;border:0;border-radius:inherit;background:linear-gradient(180deg,transparent 24%,color-mix(in srgb,var(--bt-danger) 88%,transparent) 100%);color:var(--bt-knob,var(--bt-main));font:inherit;font-size:11px;line-height:16px;font-weight:600;cursor:pointer}
 .dsb-attach-thumb .dsb-attach-x{position:absolute;top:2px;right:2px;z-index:1;width:22px;height:22px;border-radius:50%;background:color-mix(in srgb,var(--bt-main) 86%,transparent);color:var(--bt-ink);box-shadow:0 1px 4px rgba(0,0,0,.22)}
+/* 28x28 top-right quadrant hit box; the outer 10px tile corner follows .dsb-attach-thumb border-radius:10px / overflow:hidden. */
 .dsb-attach-thumb .dsb-attach-x::after{content:"";position:absolute;inset:-2px -2px -4px -4px}
 .dsb-attach-chip{position:relative;overflow:hidden;display:inline-flex;align-items:center;gap:8px;max-width:260px;min-height:36px;padding:4px 4px 4px 8px;border-radius:10px;border:1px solid var(--bt-line);background:var(--bt-card);box-sizing:border-box}
 .dsb-attach-retry-btn{flex:none;min-height:28px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-danger-soft);color:var(--bt-danger);font:inherit;font-size:11px;font-weight:500;cursor:pointer}
