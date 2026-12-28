@@ -201,6 +201,10 @@ export function FolderMenu({
 
   const commitStaged = () => {
     if (!activeRef.current) return false
+    if (disabled) {
+      cancelStaged()
+      return false
+    }
     closeSession()
     if (!allowMultiple) return false
     const finalSel = multiRef.current
@@ -229,6 +233,12 @@ export function FolderMenu({
   }
 
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, align, handleDismiss)
+  useEffect(() => {
+    if (disabled && isOpen) {
+      cancelStaged()
+      close()
+    }
+  }, [disabled, isOpen])
 
   const menuSel = activeRef.current || leaving ? draftSel : committedSel
   const multi = allowMultiple && multiMode
@@ -314,6 +324,7 @@ export function FolderMenu({
   }
 
   const commitSingle = (path) => {
+    if (disabled) return
     closeSession()
     const next = applyFolderOp(initialRef.current, { type: 'pickSingle', path, teamPath })
     draftRef.current = next
@@ -331,7 +342,7 @@ export function FolderMenu({
   }
 
   const toggleMode = () => {
-    if (!allowMultiple) return
+    if (disabled || !allowMultiple) return
     setProblem('')
     const nextMulti = !multiRef.current
     multiRef.current = nextMulti
@@ -339,6 +350,7 @@ export function FolderMenu({
   }
 
   const toggleDefault = () => {
+    if (disabled) return
     setProblem('')
     if (!multi) {
       commitSingle('')
@@ -355,7 +367,7 @@ export function FolderMenu({
   }
 
   const toggleMulti = (path) => {
-    if (!path) return
+    if (disabled || !path) return
     const already = isPathChecked(path)
     if (!already && atLimit) {
       setProblem(t('Up to {count} extra folders.', { count: maxExtra }))
@@ -370,6 +382,7 @@ export function FolderMenu({
   }
 
   const finishDone = () => {
+    if (disabled) return
     commitStaged()
     close()
     onAfterPick?.()
@@ -398,6 +411,7 @@ export function FolderMenu({
   }
 
   const createFolder = () => {
+    if (disabled) return
     const name = newFolderName.trim()
     if (!name || !listing?.path || creatingBusy || typeof actions?.folderMkdir !== 'function') return
     const openEpoch = openEpochRef.current
@@ -422,6 +436,7 @@ export function FolderMenu({
   }
 
   const pickNative = () => {
+    if (disabled) return
     if (!isLocalElectron && typeof actions?.folderList === 'function') {
       browse(menuSel.workDir || (teamPath || undefined))
       return
@@ -458,6 +473,7 @@ export function FolderMenu({
   }
 
   const typed = () => {
+    if (disabled) return
     if (multi) {
       const paths = parsePathLines(typedDraft)
       if (paths.length === 0) return

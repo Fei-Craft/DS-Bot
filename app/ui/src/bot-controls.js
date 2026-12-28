@@ -89,6 +89,7 @@ export function BotControls({
 
   return h('div', { className: 'dsb-bot-controls', 'data-bot-controls': '' },
     h(ModelMenu, {
+      key: `model:${bot.id}`,
       bot,
       roster,
       actions,
@@ -102,6 +103,7 @@ export function BotControls({
       onAfterPick: handleAfterPick,
     }),
     hasPermissions ? h(PermissionPicker, {
+      key: `perm:${bot.id}`,
       catalog: permissions,
       saved: bot.permission ?? permissions.defaultPreset,
       repick: bot.permission === undefined,
@@ -113,6 +115,7 @@ export function BotControls({
       onPick: permission => run(actions.updateBot(bot.id, { permission })),
     }) : null,
     h(WorkingFolders, {
+      key: `folder:${bot.id}`,
       workDir: bot.workDir,
       extraDirs: bot.extraDirs ?? [],
       multiple: bot.private !== true,

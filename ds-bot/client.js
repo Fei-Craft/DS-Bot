@@ -77036,6 +77036,12 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
     if (changed && reason !== "escape") onAfterPick?.(reason);
   };
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align, handleDismiss);
+  (0, import_react54.useEffect)(() => {
+    if (disabled && isOpen) {
+      effortChangedRef.current = false;
+      close();
+    }
+  }, [disabled, isOpen]);
   const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen });
   const { manage, hasEfforts } = picker;
   const hasModels = picker.models.length > 0;
@@ -77090,6 +77096,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
     onAfterPick?.();
   };
   const pickEffort = (effort) => {
+    if (disabled) return;
     effortChangedRef.current = true;
     return picker.chooseEffort(effort);
   };
@@ -78092,6 +78099,10 @@ function FolderMenu({
   }, [actions]);
   const commitStaged = () => {
     if (!activeRef.current) return false;
+    if (disabled) {
+      cancelStaged();
+      return false;
+    }
     closeSession();
     if (!allowMultiple) return false;
     const finalSel = multiRef.current ? draftRef.current : { workDir: draftRef.current.workDir, extraDirs: [] };
@@ -78115,6 +78126,12 @@ function FolderMenu({
     else if (commitStaged()) onAfterPick?.(reason);
   };
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, align, handleDismiss);
+  (0, import_react57.useEffect)(() => {
+    if (disabled && isOpen) {
+      cancelStaged();
+      close();
+    }
+  }, [disabled, isOpen]);
   const menuSel = activeRef.current || leaving ? draftSel : committedSel;
   const multi = allowMultiple && multiMode;
   const fallback = group ? t("Each Bot's own folder") : t("Team workspace");
@@ -78192,6 +78209,7 @@ function FolderMenu({
     openMenu();
   };
   const commitSingle = (path2) => {
+    if (disabled) return;
     closeSession();
     const next = applyFolderOp(initialRef.current, { type: "pickSingle", path: path2, teamPath });
     draftRef.current = next;
@@ -78208,13 +78226,14 @@ function FolderMenu({
     if (path2 !== (value ?? "")) void onPick?.(path2);
   };
   const toggleMode = () => {
-    if (!allowMultiple) return;
+    if (disabled || !allowMultiple) return;
     setProblem("");
     const nextMulti = !multiRef.current;
     multiRef.current = nextMulti;
     setMultiMode(nextMulti);
   };
   const toggleDefault = () => {
+    if (disabled) return;
     setProblem("");
     if (!multi) {
       commitSingle("");
@@ -78230,7 +78249,7 @@ function FolderMenu({
     setDraftSel(next);
   };
   const toggleMulti = (path2) => {
-    if (!path2) return;
+    if (disabled || !path2) return;
     const already = isPathChecked(path2);
     if (!already && atLimit) {
       setProblem(t("Up to {count} extra folders.", { count: maxExtra }));
@@ -78244,6 +78263,7 @@ function FolderMenu({
     setSessionFolders((prev) => mergeFolderEntries(prev, [path2], teamPath));
   };
   const finishDone = () => {
+    if (disabled) return;
     commitStaged();
     close();
     onAfterPick?.();
@@ -78267,6 +78287,7 @@ function FolderMenu({
     });
   };
   const createFolder = () => {
+    if (disabled) return;
     const name = newFolderName.trim();
     if (!name || !listing?.path || creatingBusy || typeof actions?.folderMkdir !== "function") return;
     const openEpoch = openEpochRef.current;
@@ -78290,6 +78311,7 @@ function FolderMenu({
     );
   };
   const pickNative = () => {
+    if (disabled) return;
     if (!isLocalElectron && typeof actions?.folderList === "function") {
       browse(menuSel.workDir || (teamPath || void 0));
       return;
@@ -78326,6 +78348,7 @@ function FolderMenu({
     }));
   };
   const typed = () => {
+    if (disabled) return;
     if (multi) {
       const paths = parsePathLines(typedDraft);
       if (paths.length === 0) return;

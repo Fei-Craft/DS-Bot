@@ -1798,3 +1798,222 @@ test('Classic /permission async ensureClassicCommands does not clear Bot DM draf
   )
 })
 
+test('BotControls resets PermissionPicker, WorkingFolders, and ModelMenu state on bot.id switch and closes open FolderMenu/ModelMenu when disabled', async () => {
+  const { outputFiles: realFiles } = await build({
+    stdin: {
+      contents: `export { BotControls } from './ui/src/bot-controls.js'`,
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'real-popover-bot-switch-stub',
+      setup(bundler) {
+        bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'primitives.js', namespace: 'bs-stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'bs-stub' }, () => ({ contents: stubs['primitives.js'], loader: 'js' }))
+      },
+    }],
+  })
+
+  const { window: win, document: doc } = installMiniDom()
+  win.innerWidth = 1280
+  win.innerHeight = 800
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const realMod = { exports: {} }
+  const realSandbox = {
+    module: realMod,
+    exports: realMod.exports,
+    window: win,
+    document: doc,
+    Element: doc.body.constructor.__proto__,
+    navigator: globalThis.navigator,
+    localStorage: globalThis.localStorage,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    requestAnimationFrame: cb => { cb(); return 1 },
+    cancelAnimationFrame: () => {},
+    require: name => (name === 'react' ? React : name === 'react-dom' ? ReactDOM : {}),
+  }
+  realSandbox.globalThis = realSandbox
+  runInNewContext(realFiles[0].text, realSandbox)
+  const { BotControls: RealBotControls } = realMod.exports
+
+  const makeDomEvent = (type, extra = {}) => ({
+    type,
+    bubbles: true,
+    cancelable: true,
+    defaultPrevented: false,
+    cancelBubble: false,
+    preventDefault() { this.defaultPrevented = true },
+    stopPropagation() { this.cancelBubble = true },
+    ...extra,
+  })
+
+  const botA = {
+    id: 'bot-a',
+    name: 'Bot A',
+    model: 'anthropic/claude-opus-4-6',
+    effort: 'low',
+    permission: 'read-only',
+    workDir: '/repo/bot-a',
+    extraDirs: [],
+    private: false,
+  }
+  const botB = {
+    id: 'bot-b',
+    name: 'Bot B',
+    model: 'openai/gpt-5.4',
+    effort: 'high',
+    permission: 'read-only',
+    workDir: '/repo/bot-b',
+    extraDirs: [],
+    private: false,
+  }
+  const roster = makeRoster()
+  roster.byId = { 'bot-a': botA, 'bot-b': botB }
+
+  const updates = []
+  let resolveBotAPerm = null
+  const actions = {
+    ...makeActions(updates),
+    updateBot: async (id, patch) => {
+      updates.push({ id, patch })
+      if (id === 'bot-a' && patch.permission === 'danger-full-access') {
+        await new Promise((resolve) => { resolveBotAPerm = resolve })
+      }
+      return { ok: true }
+    },
+  }
+
+  const host = doc.createElement('div')
+  doc.body.appendChild(host)
+  const root = createRoot(host)
+
+  // 1. PermissionPicker: start slow danger-full-access RPC on Bot A, switch to Bot B before it resolves
+  await React.act(async () => {
+    root.render(React.createElement(RealBotControls, { bot: botA, roster, actions }))
+  })
+  const permTriggerA = host.querySelector('.bt-perm-trigger')
+  await React.act(async () => { permTriggerA.dispatchEvent(makeDomEvent('click')) })
+  const dangerOpt = Array.from(doc.body.querySelectorAll('.bt-perm-item'))
+    .find(el => el.getAttribute('data-value') === 'danger-full-access')
+  assert.ok(dangerOpt, 'renders Full access option for Bot A')
+  await React.act(async () => { dangerOpt.dispatchEvent(makeDomEvent('click')) })
+  assert.ok(typeof resolveBotAPerm === 'function', 'Bot A permission RPC is in flight')
+  assert.equal(host.querySelector('.bt-perm-trigger').getAttribute('data-danger'), 'true', 'Bot A optimistically shows danger')
+
+  // Switch to Bot B while Bot A RPC is still pending
+  await React.act(async () => {
+    root.render(React.createElement(RealBotControls, { bot: botB, roster, actions }))
+  })
+  const permTriggerB = host.querySelector('.bt-perm-trigger')
+  assert.equal(permTriggerB.getAttribute('data-danger'), null, 'Bot B must NOT inherit Bot A pending danger state')
+  assert.ok(permTriggerB.textContent.includes('Read only'), 'Bot B displays its own saved Read only permission')
+
+  // Pick workspace-write on Bot B while Bot A RPC is still pending
+  await React.act(async () => { permTriggerB.dispatchEvent(makeDomEvent('click')) })
+  const wsOptB = Array.from(doc.body.querySelectorAll('.bt-perm-item'))
+    .find(el => el.getAttribute('data-value') === 'workspace-write')
+  assert.ok(wsOptB, 'renders Workspace option for Bot B')
+  await React.act(async () => { wsOptB.dispatchEvent(makeDomEvent('click')) })
+  await React.act(async () => { await Promise.resolve() })
+  assert.deepEqual(
+    updates.filter(u => u.id === 'bot-b' && u.patch.permission).map(u => ({ id: u.id, permission: u.patch.permission })),
+    [{ id: 'bot-b', permission: 'workspace-write' }],
+    'Bot B permission pick writes immediately to Bot B',
+  )
+
+  // Now resolve Bot A's slow RPC -> must NOT replay Bot B's workspace-write onto Bot A
+  await React.act(async () => {
+    resolveBotAPerm()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  assert.deepEqual(
+    updates.filter(u => u.id === 'bot-a' && u.patch.permission).map(u => ({ id: u.id, permission: u.patch.permission })),
+    [{ id: 'bot-a', permission: 'danger-full-access' }],
+    'Bot A must NOT receive stale cross-Bot permission replay',
+  )
+
+  // 2. WorkingFolders / FolderMenu: open menu & stage extraDir on Bot A, programmatically switch to Bot B
+  const updatesBeforeFolder = updates.length
+  await React.act(async () => {
+    root.render(React.createElement(RealBotControls, { bot: botA, roster, actions }))
+  })
+  await React.act(async () => { await Promise.resolve() })
+  const folderTriggerA = host.querySelector('.bt-folder-trigger')
+  await React.act(async () => { folderTriggerA.dispatchEvent(makeDomEvent('click')) })
+  await React.act(async () => { await Promise.resolve() })
+  const multiSwitchA = doc.body.querySelector('.bt-folder-mode-switch')
+  assert.ok(multiSwitchA, 'renders Multiple switch for Bot A')
+  await React.act(async () => { multiSwitchA.dispatchEvent(makeDomEvent('click')) })
+  const otherFolderBtn = Array.from(doc.body.querySelector('.bt-folder-menu').querySelectorAll('button'))
+    .find(b => b.getAttribute('title') === '/repo/other-app')
+  assert.ok(otherFolderBtn, 'renders /repo/other-app option')
+  await React.act(async () => { otherFolderBtn.dispatchEvent(makeDomEvent('click')) })
+
+  // Switch to Bot B without clicking outside
+  await React.act(async () => {
+    root.render(React.createElement(RealBotControls, { bot: botB, roster, actions }))
+  })
+  await React.act(async () => { await Promise.resolve() })
+  assert.equal(host.querySelector('.bt-folder-trigger').getAttribute('aria-expanded'), 'false', 'FolderMenu resets closed on Bot switch')
+  assert.equal(updates.length, updatesBeforeFolder, 'staged Bot A folder draft must NOT commit to Bot B on switch')
+
+  // Open FolderMenu on Bot B, stage a change, then flip disabled=true -> auto-closes without committing
+  const folderTriggerB = host.querySelector('.bt-folder-trigger')
+  await React.act(async () => { folderTriggerB.dispatchEvent(makeDomEvent('click')) })
+  await React.act(async () => { await Promise.resolve() })
+  assert.equal(folderTriggerB.getAttribute('aria-expanded'), 'true', 'FolderMenu opens on Bot B')
+  const multiSwitchB = doc.body.querySelector('.bt-folder-mode-switch')
+  await React.act(async () => { multiSwitchB.dispatchEvent(makeDomEvent('click')) })
+  const otherFolderBtnB = Array.from(doc.body.querySelector('.bt-folder-menu').querySelectorAll('button'))
+    .find(b => b.getAttribute('title') === '/repo/other-app')
+  await React.act(async () => { otherFolderBtnB.dispatchEvent(makeDomEvent('click')) })
+  await React.act(async () => {
+    root.render(React.createElement(RealBotControls, { bot: botB, roster, actions, disabled: true }))
+  })
+  await React.act(async () => { await Promise.resolve() })
+  assert.equal(host.querySelector('.bt-folder-trigger').getAttribute('aria-expanded'), 'false', 'FolderMenu auto-closes when disabled becomes true')
+  assert.equal(updates.length, updatesBeforeFolder, 'disabling open FolderMenu discards staged changes without committing')
+
+  // 3. ModelMenu: open on Bot A, switch to Bot B -> closes; open on Bot B, flip modelDisabled=true -> auto-closes
+  await React.act(async () => {
+    root.render(React.createElement(RealBotControls, { bot: botA, roster, actions }))
+  })
+  await React.act(async () => { await Promise.resolve() })
+  const modelTriggerA = host.querySelector('.bt-model-trigger')
+  await React.act(async () => { modelTriggerA.dispatchEvent(makeDomEvent('click')) })
+  await React.act(async () => { await Promise.resolve() })
+  assert.equal(modelTriggerA.getAttribute('aria-expanded'), 'true', 'ModelMenu opens on Bot A')
+
+  await React.act(async () => {
+    root.render(React.createElement(RealBotControls, { bot: botB, roster, actions }))
+  })
+  await React.act(async () => { await Promise.resolve() })
+  const modelTriggerB = host.querySelector('.bt-model-trigger')
+  assert.equal(modelTriggerB.getAttribute('aria-expanded'), 'false', 'ModelMenu resets closed on Bot switch')
+
+  await React.act(async () => { modelTriggerB.dispatchEvent(makeDomEvent('click')) })
+  await React.act(async () => { await Promise.resolve() })
+  assert.equal(modelTriggerB.getAttribute('aria-expanded'), 'true', 'ModelMenu opens on Bot B')
+  await React.act(async () => {
+    root.render(React.createElement(RealBotControls, { bot: botB, roster, actions, modelDisabled: true }))
+  })
+  await React.act(async () => { await Promise.resolve() })
+  assert.equal(host.querySelector('.bt-model-trigger').getAttribute('aria-expanded'), 'false', 'ModelMenu auto-closes when disabled becomes true')
+
+  await React.act(async () => { root.unmount() })
+})
+
+
