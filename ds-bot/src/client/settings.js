@@ -1,5 +1,5 @@
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ApiIcon, BlocksIcon, ChatsIcon, ChevronLeftIcon, ClockIcon, CompassIcon, ConnectorIcon, GaugeIcon, GearIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PeopleIcon, PersonIcon, PhoneIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon } from './icons.js'
+import { ApiIcon, BlocksIcon, ChatsIcon, ChevronLeftIcon, ClockIcon, CompassIcon, ConnectorIcon, GaugeIcon, GearIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MicIcon, MonitorIcon, OverviewIcon, PaletteIcon, PeopleIcon, PersonIcon, PhoneIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon } from './icons.js'
 import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
 export { settingsOwnsKeyboard } from './overlay-hooks.js'
 import { useScrollFade } from './ui/scroll-fade.js'
@@ -22,7 +22,7 @@ export { dshPages, GeneralPage, settingsPageAvailable } from './settings-part.js
 const NAV_GROUPS = [
   { id: 'overview', label: 'Overview', icon: 'overview', pages: [['overview', 'Overview']], section: 'top' },
   { id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'app' },
-  { id: 'general', label: 'General', icon: 'general', pages: [['general', 'General'], ['shortcuts', 'Shortcuts']], tabbed: true, section: 'app' },
+  { id: 'general', label: 'General', icon: 'general', pages: [['general', 'General'], ['voice', 'Voice'], ['shortcuts', 'Shortcuts']], tabbed: true, section: 'app' },
   { id: 'appearance', label: 'Appearance', icon: 'appearance', pages: [['appearance', 'Appearance']], section: 'app' },
   {
     id: 'models',
@@ -58,7 +58,7 @@ const NAV_GROUPS = [
 ]
 
 const DSH_ICONS = { account: IconUserOutlineMedium, 'agent-presets': IconAgentPresetOutlineMedium, plugins: PuzzleIcon, 'archived-sessions': IconArchiveOutlineMedium }
-const PAGE_ICONS = { guide: CompassIcon, general: GearIcon, bots: PeopleIcon, groups: ChatsIcon, usage: GaugeIcon, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
+const PAGE_ICONS = { guide: CompassIcon, general: GearIcon, voice: MicIcon, bots: PeopleIcon, groups: ChatsIcon, usage: GaugeIcon, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
 
 // Where a part of a scrolling page sits, for the anchor row: the last part whose top
 // has passed the top of the box, or the last one once the box is scrolled to its end.
@@ -215,6 +215,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
 
   const hasProviders = actions.providers !== undefined
   const hasServices = actions.deepseekServices !== undefined
+  const hasVoice = actions.voiceStatus !== undefined
   const hasAnyAccount = hasSection(dsh, 'account') || typeof actions.cloudAuthStatus === 'function'
   const hasWebSearch = hasSection(dsh, 'web-search')
   const ownWindow = dsh?.ownWindow ?? (dsh === undefined)
@@ -222,7 +223,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const groups = useMemo(() => NAV_GROUPS.map(group => ({
     ...group,
     pages: group.pages.filter(([key]) => pageAvailable(key)),
-  })).filter(group => group.pages.length > 0), [hasProviders, hasServices, hasAnyAccount, hasWebSearch, ownWindow])
+  })).filter(group => group.pages.length > 0), [hasProviders, hasServices, hasVoice, hasAnyAccount, hasWebSearch, ownWindow])
 
   const extra = dshPages(dsh)
   const opened = settingsRoute({ page, id, roster, actions, dsh })
@@ -772,7 +773,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     diagnostics: diagSubTarget, diagnosticsToken: diagOpenToken,
   }
   // Beside its siblings a part keeps what it was asked for; the plugin filter goes with the route.
-  const partPage = key => settingsPage(key, request(key)?.id ?? (key === 'plugins' && shown === key ? id : null), { ...env, requestKey: request(key)?.key })
+  const partPage = key => settingsPage(key, request(key)?.id ?? (key === 'plugins' && shown === key ? id : null), { ...env, inlineFeedback: true, requestKey: request(key)?.key })
   const beta = key => (key === 'phone' ? h('span', { className: 'bt-tag bt-tab-tag' }, t('Beta')) : null)
 
   const body = () => {
