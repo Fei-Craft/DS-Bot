@@ -3713,9 +3713,9 @@ export function install(rt) {
     const childMessage = typeof childEntry === 'string' ? childEntry : (childEntry?.message ?? '')
     const childTool = typeof childEntry === 'string' ? '' : (childEntry?.tool ?? '')
     const raw = rawContentText(content).trim().replace(/^error:\s*/i, '')
-    // Support both legacy `@deepseek-ai/dsh-tool-executor-ptc`:
+    // Support both `@deepseek-ai/dsh-tool-registry-ptc` (and legacy `dsh-tool-executor-ptc`):
     //   `code run failed (<kind>): <failureText>[\nCaptured output:...][\nFile sandbox:...]`
-    // and v0.5.0 `CodeModeExecutor`:
+    // and `CodeModeRegistry`:
     //   `[<printed blocks>\n\n][Script failed · ...]\n\nError: <failureText>`
     let failure
     let isCodeModeV3 = false
@@ -4392,7 +4392,7 @@ export function install(rt) {
       // User-driven refusals, aborts and the host's own recovery envelopes are
       // neutral for the error streak: they neither count as failures nor reset it.
       const nonRunaway = isError && isNonRunawayToolError(event.data?.error)
-      // The real dsh-tool-executor-ptc rethrows a child's refusal into the script,
+      // The real dsh-tool-registry-ptc rethrows a child's refusal into the script,
       // so the parent `run_code` then fails with a generic CODE_RUN_FAILED. Track
       // per-parent child outcomes so the outer result can tell a failure the user
       // caused from one the program caused (#3003).
@@ -6231,7 +6231,7 @@ export function install(rt) {
         rawResultValue: result?.value,
         content: result?.content,
         isError: result?.isError === true,
-        parentCallId: exec?.parent,
+        parentCallId: typeof exec?.parent === 'string' ? exec.parent : undefined,
         rootCallId: exec?.rootCallId,
       })
       return
