@@ -6,7 +6,7 @@ import { t } from './i18n.js'
 import { ArrowUpRightIcon, ChevronLeftIcon, ChevronRightIcon, SlidersIcon, CheckIcon } from './icons.js'
 import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, reducedEffects, spring } from './motion.js'
 import { ReleaseFoil } from './release-foil.js'
-import { installCompiledStyles } from './style-install.js'
+import { installCompiledStyles } from './style-compile.js'
 import { Segmented, Switch } from './ui/controls.js'
 
 // Allowlisted preference actions that declarative release-notes.json cards may bind to.
