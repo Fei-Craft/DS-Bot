@@ -7,6 +7,7 @@ import {
   HOST_STAGED_DISK_QUOTA_BYTES,
   HOST_STAGED_MEMORY_QUOTA_BYTES,
   HOST_STAGED_TTL_MS,
+  PENDING_ABORT_RETRY_BASE_MS,
   abortHostStagedAttachment,
   abortOutboxAttachments,
   abortOutboxStagedTarget,
@@ -15,7 +16,9 @@ import {
   clearPendingHostAborts,
   draftAttachmentsOf,
   enqueueDraftAttachments,
+  flushAndAwaitHostAborts,
   flushPendingHostAborts,
+  hasPendingOrInflightHostAborts,
   hostAttachmentBytes,
   hostAttachmentCount,
   hostOutboxAttachmentCount,
@@ -28,6 +31,7 @@ import {
   releaseOutboxAttachments,
   removeDraftAttachment,
   retryDraftAttachment,
+  setHostAbortCall,
   subscribeDraftAttachments,
   takeDraftAttachments,
   trackOutboxAttachments,
@@ -1160,7 +1164,7 @@ test('Chat.tsx deliver guards teardown generation, outbox quota rejection, failu
   const src = readFileSync(new URL('../Chat.tsx', import.meta.url), 'utf8')
   assert.match(src, /const startGen = hostTeardownGeneration\(hostId\)/)
   assert.match(src, /if \(inflightAbort\?\.signal\.aborted \|\| tornDown\(\) \|\| !isOutboxAttachmentTracked\(att\)\)/)
-  assert.match(src, /const tracked = trackOutboxAttachments\([\s\S]*?if \(!tracked\.ok\)/)
+  assert.match(src, /let tracked = trackOutboxAttachments\([\s\S]*?if \(!tracked\.ok && hasPendingOrInflightHostAborts\(hostId\)\)[\s\S]*?await flushAndAwaitHostAborts\(hostId, call\)[\s\S]*?if \(!tracked\.ok\)/)
   assert.match(src, /abortStaged: \(target\) => abortOutboxStagedTarget\(hostId, att, target, call, canChunkUpload\)/)
   assert.match(src, /if \(tornDown\(\) \|\| !isOutboxAttachmentTracked\(att\)\) \{\s*if \(stagedId\) void abortOutboxStagedTarget\(hostId, att, \{ id: stagedId \}, call, canChunkUpload\)/)
   assert.match(src, /if \(abort\.signal\.aborted \|\| tornDown\(\) \|\| !isOutboxAttachmentTracked\(att\)\) \{\s*if \(stagedId\) void abortOutboxStagedTarget\(hostId, att, \{ id: stagedId \}, call, canChunkUpload\)/)
@@ -1980,6 +1984,213 @@ test('clearAllDraftAttachments offline fallback synchronously queues pending abo
   rejectOfflineOutbox(new Error('offline'))
   await clearPromise
   assert.equal(pendingHostAbortCount(hostA), 0, 'late offline rejections must not re-enqueue confirmed aborts')
+
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
+test('live-link pendingHostAborts retries with bounded exponential backoff and frees host quota', async (t) => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const hostA = 'host-live-backoff'
+  const chatA = `${hostA}:bot:a`
+
+  let phase: 'fail-initial' | 'fail-first-retry' | 'succeed' = 'fail-initial'
+  let abortCalls = 0
+  const liveCall: AttachmentCall = async (endpoint) => {
+    if (endpoint === 'stage-upload-abort') {
+      abortCalls += 1
+      if (phase !== 'succeed') throw new Error('transient rpc timeout')
+    }
+    return {}
+  }
+
+  const items = Array.from({ length: 11 }, (_, i) => makeItem(`img-${i}`, { kind: 'image', size: 1024 }))
+  enqueueDraftAttachments(chatA, items, {
+    call: liveCall,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 25 * 1024 * 1024,
+    maxFileBytes: 50 * 1024 * 1024,
+    uploadFn: async (item) => ({ id: `staged-${item.id}`, kind: 'image', size: item.size }),
+  })
+  await flush()
+  const taken = takeDraftAttachments(chatA)
+  assert.equal(taken.length, 11)
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  setHostAbortCall(hostA, liveCall)
+
+  // Initial abort fails transiently while link stays connected -> 11 pending aborts reserve quota.
+  await abortOutboxAttachments(hostA, taken, liveCall, false)
+  assert.equal(pendingHostAbortCount(hostA), 11)
+  assert.equal(hostAttachmentCount(hostA, 'image'), 11)
+  const initialCalls = abortCalls
+
+  // First retry fires at PENDING_ABORT_RETRY_BASE_MS (1s) and still fails.
+  phase = 'fail-first-retry'
+  t.mock.timers.tick(PENDING_ABORT_RETRY_BASE_MS)
+  await Promise.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(abortCalls, initialCalls + 11, 'first retry should fire after base backoff')
+  assert.equal(pendingHostAbortCount(hostA), 11)
+
+  // Second retry uses doubled backoff (2s): ticking 1s must not fire yet.
+  phase = 'succeed'
+  const afterFirstRetry = abortCalls
+  t.mock.timers.tick(PENDING_ABORT_RETRY_BASE_MS)
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(abortCalls, afterFirstRetry, 'second retry must respect doubled backoff')
+
+  // Ticking the remaining 1s fires the second retry, clearing all 11 pending aborts and freeing quota.
+  t.mock.timers.tick(PENDING_ABORT_RETRY_BASE_MS)
+  await Promise.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(abortCalls, afterFirstRetry + 11)
+  assert.equal(pendingHostAbortCount(hostA), 0)
+  assert.equal(hostAttachmentCount(hostA, 'image'), 0)
+
+  // Retrying the 11-photo outbox entry now succeeds cleanly.
+  const tracked = trackOutboxAttachments(chatA, taken, { call: liveCall, canChunkUpload: true })
+  assert.equal(tracked.ok, true)
+
+  setHostAbortCall(hostA, undefined)
+  t.mock.timers.reset()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
+test('quota rejection in enqueueDraftAttachments, retryDraftAttachment, and trackOutboxAttachments triggers immediate pending abort flush', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const hostA = 'host-quota-flush'
+  const chatA = `${hostA}:bot:a`
+
+  let shouldFailAbort = true
+  let flushedCount = 0
+  const call: AttachmentCall = async (endpoint) => {
+    if (endpoint === 'stage-upload-abort') {
+      if (shouldFailAbort) throw new Error('transient failure')
+      flushedCount += 1
+    }
+    return {}
+  }
+
+  // Queue 11 pending image aborts via failed abortOutboxAttachments.
+  const firstBatch = Array.from({ length: 11 }, (_, i) => makeItem(`p-${i}`, { kind: 'image', size: 1024 }))
+  enqueueDraftAttachments(chatA, firstBatch, {
+    call,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 25 * 1024 * 1024,
+    maxFileBytes: 50 * 1024 * 1024,
+    uploadFn: async (item) => ({ id: `s-${item.id}`, kind: 'image', size: item.size }),
+  })
+  await flush()
+  const taken = takeDraftAttachments(chatA)
+  await abortOutboxAttachments(hostA, taken, call, false)
+  assert.equal(pendingHostAbortCount(hostA), 11)
+
+  // Link is healthy again; rejecting enqueueDraftAttachments on quota must immediately flush pendingHostAborts.
+  shouldFailAbort = false
+  const secondBatch = Array.from({ length: 10 }, (_, i) => makeItem(`p2-${i}`, { kind: 'image', size: 1024 }))
+  const res = enqueueDraftAttachments(chatA, secondBatch, {
+    call,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 25 * 1024 * 1024,
+    maxFileBytes: 50 * 1024 * 1024,
+  })
+  assert.equal(res.accepted.length, 0)
+  assert.match(res.error ?? '', /Too many photos/)
+  await flush()
+  assert.equal(flushedCount, 11, 'quota rejection must immediately flush pendingHostAborts')
+  assert.equal(pendingHostAbortCount(hostA), 0)
+
+  // Now enqueuing 10 photos succeeds.
+  const thirdBatch = Array.from({ length: 10 }, (_, i) => makeItem(`p3-${i}`, { kind: 'image', size: 1024 }))
+  const res2 = enqueueDraftAttachments(chatA, thirdBatch, {
+    call,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 25 * 1024 * 1024,
+    maxFileBytes: 50 * 1024 * 1024,
+    uploadFn: async (item) => ({ id: `s-${item.id}`, kind: 'image', size: item.size }),
+  })
+  assert.equal(res2.accepted.length, 10)
+  assert.equal(res2.error, null)
+
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
+test('flushAndAwaitHostAborts waits for slow unawaited abortOutboxAttachments and retries a transient failure before manual Retry re-checks quota', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const hostA = 'host-slow-retry'
+  const chatA = `${hostA}:bot:a`
+
+  const resolvers: Array<() => void> = []
+  let failedOnce = false
+  const slowCall: AttachmentCall = (endpoint, payload) => {
+    if (endpoint === 'stage-upload-abort') {
+      const id = (payload as { id?: string }).id
+      if (id === 's-slow-0' && !failedOnce) {
+        failedOnce = true
+        return Promise.reject(new Error('transient abort error'))
+      }
+      return new Promise(resolve => {
+        resolvers.push(() => resolve({}))
+      })
+    }
+    return Promise.resolve({})
+  }
+
+  const items = Array.from({ length: 11 }, (_, i) => makeItem(`slow-${i}`, { kind: 'image', size: 1024 }))
+  enqueueDraftAttachments(chatA, items, {
+    call: slowCall,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 25 * 1024 * 1024,
+    maxFileBytes: 50 * 1024 * 1024,
+    uploadFn: async (item) => ({ id: `s-${item.id}`, kind: 'image', size: item.size }),
+  })
+  await flush()
+  const taken = takeDraftAttachments(chatA)
+
+  // Simulate Chat.tsx catch block: fire unawaited abortOutboxAttachments over a slow relay.
+  void abortOutboxAttachments(hostA, taken, slowCall, false)
+
+  // Immediate manual Retry hits inflightHostAborts / pendingHostAborts on the first check.
+  const firstCheck = trackOutboxAttachments(chatA, taken, { call: slowCall, canChunkUpload: true })
+  assert.equal(firstCheck.ok, false)
+  assert.equal(hasPendingOrInflightHostAborts(hostA), true)
+
+  // Chat.tsx calls flushAndAwaitHostAborts(hostA, slowCall); resolve slow RPCs while it awaits.
+  const waitPromise = flushAndAwaitHostAborts(hostA, slowCall)
+  await flush()
+  while (resolvers.length > 0) {
+    const next = resolvers.shift()!
+    next()
+    await flush()
+  }
+  await waitPromise
+
+  assert.equal(pendingHostAbortCount(hostA), 0)
+  assert.equal(hasPendingOrInflightHostAborts(hostA), false)
+
+  // Re-checking quota after flushAndAwaitHostAborts succeeds cleanly.
+  const retryCheck = trackOutboxAttachments(chatA, taken, { call: slowCall, canChunkUpload: true })
+  assert.equal(retryCheck.ok, true)
+  assert.equal(retryCheck.error, null)
 
   await clearAllDraftAttachments()
   clearPendingHostAborts()

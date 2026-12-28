@@ -5,6 +5,7 @@ import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import {
+  PENDING_ABORT_RETRY_BASE_MS,
   abortHostStagedAttachment,
   clearAllDraftAttachments,
   clearPendingHostAborts,
@@ -708,3 +709,81 @@ test('TeamProvider onBeforeClose skips clearing drafts and staged attachments on
   clearAllChatDrafts()
   clearAllDraftText()
 })
+
+test('TeamProvider onConnected retries failed stage-upload-abort with backoff and onDisconnected cancels retry timer', async (t) => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+
+  const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
+  const hostA = { server: 's', hostDeviceId: 'host-a', hostKey: 'k-a', name: 'Mac A' }
+  let latestHooks: TeamLinkHooks | undefined
+
+  const runtime = createRuntime((_computer, _identity, hooks) => {
+    latestHooks = hooks
+    return {
+      team: null,
+      online: true,
+      linked: true,
+      error: null,
+      authError: null,
+      call: async () => ({}),
+      callBinary: undefined,
+      supportsBinary: false,
+      refresh: () => {},
+      hello: null,
+      onFeed: () => () => {},
+    }
+  })
+  ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
+  runtime.index = 0
+  TeamProviderFn({ computer: hostA, identity, children: null })
+  commitEffects(runtime)
+
+  let failAbort = true
+  let abortAttempts = 0
+  const rawCall = async (endpoint: string) => {
+    if (endpoint === 'stage-upload-abort') {
+      abortAttempts += 1
+      if (failAbort) throw new Error('transient error')
+    }
+    return {}
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  latestHooks?.onConnected?.({ api: 1, capabilities: [], boot: 'b1', seq: 1 }, rawCall)
+
+  // A transient abort failure on the live connection queues into pendingHostAborts.
+  await abortHostStagedAttachment('host-a', { id: 'staged-live-1' }, rawCall)
+  assert.equal(pendingHostAbortCount('host-a'), 1)
+  assert.equal(abortAttempts, 1)
+
+  // After base backoff, the live-link retry flushes it automatically.
+  failAbort = false
+  t.mock.timers.tick(PENDING_ABORT_RETRY_BASE_MS)
+  await Promise.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(abortAttempts, 2)
+  assert.equal(pendingHostAbortCount('host-a'), 0)
+
+  // A subsequent transient failure whose link then disconnects must NOT retry while offline.
+  failAbort = true
+  await abortHostStagedAttachment('host-a', { id: 'staged-live-2' }, rawCall)
+  assert.equal(pendingHostAbortCount('host-a'), 1)
+  const attemptsBeforeDisconnect = abortAttempts
+  latestHooks?.onDisconnected?.()
+  t.mock.timers.tick(PENDING_ABORT_RETRY_BASE_MS * 4)
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(abortAttempts, attemptsBeforeDisconnect, 'disconnected link must not run background abort retries')
+
+  t.mock.timers.reset()
+  unmountRuntime(runtime)
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+})
+

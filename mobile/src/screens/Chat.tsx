@@ -39,6 +39,8 @@ import {
   abortHostStagedAttachment,
   abortOutboxAttachments,
   abortOutboxStagedTarget,
+  flushAndAwaitHostAborts,
+  hasPendingOrInflightHostAborts,
   hostTeardownGeneration,
   isOutboxAttachmentTracked,
   markOutboxAttachmentStaged,
@@ -644,6 +646,19 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     const startGen = hostTeardownGeneration(hostId)
     const tornDown = () => hostTeardownGeneration(hostId) !== startGen
     const mark = (local: ChatItem['local']) => setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, item: { ...o.item, local } } : o))
+    const trackWithAbortFlush = async (attachments: DraftAttachment[]) => {
+      let tracked = trackOutboxAttachments(key, attachments, { call, canChunkUpload, translate: t })
+      if (!tracked.ok && hasPendingOrInflightHostAborts(hostId)) {
+        await flushAndAwaitHostAborts(hostId, call)
+        if (tornDown() || !outboxOf(key).some(o => o.item.localId === localId)) {
+          throw new Error('Cancelled')
+        }
+        tracked = trackOutboxAttachments(key, attachments, { call, canChunkUpload, translate: t })
+      }
+      if (!tracked.ok) {
+        throw new Error(tracked.error ?? t('Too much attachment data is currently sending. Try again in a moment.'))
+      }
+    }
     mark('sending')
     const sendMessage = async () => {
       const images: string[] = []
@@ -691,10 +706,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         }
         if (tornDown() || !isOutboxAttachmentTracked(att)) throw new Error('Cancelled')
         if (stagedId === undefined) {
-          const tracked = trackOutboxAttachments(key, [att], { call, canChunkUpload, translate: t })
-          if (!tracked.ok) {
-            throw new Error(tracked.error ?? t('Too much attachment data is currently sending. Try again in a moment.'))
-          }
+          await trackWithAbortFlush([att])
           const abort = new AbortController()
           handle.abort = abort
           handle.uploadId = undefined
@@ -796,19 +808,13 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         // another client; abort any remaining staged IDs, keep local files, and re-upload once.
         await abortOutboxAttachments(hostId, entry.attachments, call, false)
         if (tornDown() || !outboxOf(key).some(o => o.item.localId === localId)) throw firstFailure
-        const retracked = trackOutboxAttachments(key, entry.attachments, { call, canChunkUpload, translate: t })
-        if (!retracked.ok) {
-          throw new Error(retracked.error ?? t('Too much attachment data is currently sending. Try again in a moment.'))
-        }
+        await trackWithAbortFlush(entry.attachments)
         await sendMessage()
       }
     }
     try {
       if (entry.attachments.length > 0) {
-        const tracked = trackOutboxAttachments(key, entry.attachments, { call, canChunkUpload, translate: t })
-        if (!tracked.ok) {
-          throw new Error(tracked.error ?? t('Too much attachment data is currently sending. Try again in a moment.'))
-        }
+        await trackWithAbortFlush(entry.attachments)
         await queueStagedSend(hostId, async () => {
           if (!outboxOf(key).some(o => o.item.localId === localId)) return
           if (tornDown()) throw new Error('Cancelled')

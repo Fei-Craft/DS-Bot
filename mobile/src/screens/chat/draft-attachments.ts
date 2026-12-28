@@ -15,6 +15,8 @@ export const HOST_STAGED_MEMORY_QUOTA_BYTES = 64 * 1024 * 1024
 export const HOST_STAGED_DISK_QUOTA_BYTES = 128 * 1024 * 1024
 export const HOST_STAGED_TTL_MS = 30 * 60 * 1000
 export const ABORT_FLUSH_TIMEOUT_MS = 1_500
+export const PENDING_ABORT_RETRY_BASE_MS = 1_000
+export const PENDING_ABORT_RETRY_MAX_MS = 30_000
 const MAX_PENDING_HOST_ABORTS = 64
 const MAX_CONFIRMED_HOST_ABORTS = 128
 
@@ -111,6 +113,11 @@ interface ConfirmedHostAbort {
   expiresAt: number
 }
 
+interface HostAbortRetryState {
+  timer?: ReturnType<typeof setTimeout>
+  attempts: number
+}
+
 interface QueuedUpload {
   chatKey: string
   id: string
@@ -147,6 +154,9 @@ const entries = new Map<string, AttachmentChatEntry>()
 const inflightOutbox = new Map<DraftAttachment, InflightOutboxEntry>()
 const pendingHostAborts = new Map<string, PendingHostAbort[]>()
 const inflightHostAborts = new Set<InflightHostAbort>()
+const inflightAbortPromises = new Map<string, Set<Promise<void>>>()
+const liveHostCalls = new Map<string, AttachmentCall>()
+const hostAbortRetries = new Map<string, HostAbortRetryState>()
 const confirmedHostAborts = new Map<string, ConfirmedHostAbort[]>()
 const hostTeardownGenerations = new Map<string, number>()
 let globalTeardownGeneration = 0
@@ -340,6 +350,93 @@ function enqueuePendingAbort(
     }
   }
   pendingHostAborts.set(hostId, list)
+  schedulePendingAbortRetry(hostId)
+}
+
+function cancelPendingAbortRetry(hostId: string, resetAttempts = true): void {
+  const state = hostAbortRetries.get(hostId)
+  if (state === undefined) return
+  if (state.timer !== undefined) {
+    clearTimeout(state.timer)
+    state.timer = undefined
+  }
+  if (resetAttempts) hostAbortRetries.delete(hostId)
+}
+
+function schedulePendingAbortRetry(hostId: string): void {
+  if (!liveHostCalls.has(hostId)) return
+  if (pendingHostAbortCount(hostId) === 0) {
+    cancelPendingAbortRetry(hostId, true)
+    return
+  }
+  let state = hostAbortRetries.get(hostId)
+  if (state === undefined) {
+    state = { attempts: 0 }
+    hostAbortRetries.set(hostId, state)
+  }
+  if (state.timer !== undefined) return
+  const delay = Math.min(
+    PENDING_ABORT_RETRY_MAX_MS,
+    PENDING_ABORT_RETRY_BASE_MS * (2 ** state.attempts),
+  )
+  const timer = setTimeout(() => {
+    const current = hostAbortRetries.get(hostId)
+    if (current !== undefined) current.timer = undefined
+    const liveCall = liveHostCalls.get(hostId)
+    if (liveCall === undefined || pendingHostAbortCount(hostId) === 0) {
+      cancelPendingAbortRetry(hostId, true)
+      return
+    }
+    if (current !== undefined) current.attempts = Math.min(current.attempts + 1, 10)
+    void flushPendingHostAborts(hostId, liveCall).finally(() => {
+      if (pendingHostAbortCount(hostId) === 0) {
+        cancelPendingAbortRetry(hostId, true)
+      } else {
+        schedulePendingAbortRetry(hostId)
+      }
+    })
+  }, delay)
+  if (typeof (timer as { unref?: () => void }).unref === 'function') {
+    ;(timer as { unref: () => void }).unref()
+  }
+  state.timer = timer
+}
+
+function trackInflightAbortPromise(hostId: string | undefined, promise: Promise<void>): void {
+  if (!hostId) return
+  let set = inflightAbortPromises.get(hostId)
+  if (set === undefined) {
+    set = new Set()
+    inflightAbortPromises.set(hostId, set)
+  }
+  set.add(promise)
+  void promise.finally(() => {
+    const current = inflightAbortPromises.get(hostId)
+    if (current === undefined) return
+    current.delete(promise)
+    if (current.size === 0) inflightAbortPromises.delete(hostId)
+  })
+}
+
+function triggerPendingAbortFlush(hostId: string, fallbackCall?: AttachmentCall): void {
+  if (pendingHostAbortCount(hostId) === 0) return
+  const flushCall = liveHostCalls.get(hostId) ?? fallbackCall
+  if (flushCall !== undefined) {
+    void flushPendingHostAborts(hostId, flushCall)
+  }
+}
+
+export function setHostAbortCall(hostId: string, call?: AttachmentCall): void {
+  if (call === undefined) {
+    liveHostCalls.delete(hostId)
+    cancelPendingAbortRetry(hostId, true)
+    return
+  }
+  liveHostCalls.set(hostId, call)
+  cancelPendingAbortRetry(hostId, true)
+  if (pendingHostAbortCount(hostId) > 0) {
+    schedulePendingAbortRetry(hostId)
+  }
 }
 
 function reserveInflightAbort(
@@ -429,7 +526,7 @@ function sendAbortWithRetry(
   const request = abortFn !== undefined
     ? Promise.resolve(abortFn(call, target))
     : Promise.resolve(call('stage-upload-abort', target)).then(() => {})
-  return request.then(() => {
+  const settled = request.then(() => {
     releaseInflightAbort(reservation)
     recordConfirmedAbort(hostId, target)
     removeMatchingPendingAborts(hostId, target)
@@ -439,6 +536,8 @@ function sendAbortWithRetry(
       enqueuePendingAbort(hostId, target, abortFn, undefined, options?.quota)
     }
   })
+  trackInflightAbortPromise(hostId, settled)
+  return settled
 }
 
 export function abortHostStagedAttachment(
@@ -574,19 +673,67 @@ export function clearPendingHostAborts(hostId?: string): void {
   if (hostId === undefined) {
     pendingHostAborts.clear()
     inflightHostAborts.clear()
+    inflightAbortPromises.clear()
     confirmedHostAborts.clear()
+    liveHostCalls.clear()
+    for (const id of [...hostAbortRetries.keys()]) {
+      cancelPendingAbortRetry(id, true)
+    }
   } else {
     pendingHostAborts.delete(hostId)
+    inflightAbortPromises.delete(hostId)
     confirmedHostAborts.delete(hostId)
+    liveHostCalls.delete(hostId)
+    cancelPendingAbortRetry(hostId, true)
     for (const entry of [...inflightHostAborts]) {
       if (entry.hostId === hostId) inflightHostAborts.delete(entry)
     }
   }
 }
 
+export function hasPendingOrInflightHostAborts(hostId: string): boolean {
+  if (pendingHostAbortCount(hostId) > 0) return true
+  const inflight = inflightAbortPromises.get(hostId)
+  return inflight !== undefined && inflight.size > 0
+}
+
+export async function flushAndAwaitHostAborts(
+  hostId: string,
+  call?: AttachmentCall,
+  timeoutMs = ABORT_FLUSH_TIMEOUT_MS,
+): Promise<void> {
+  const flushCall = call ?? liveHostCalls.get(hostId)
+  const deadline = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Date.now() + timeoutMs : Infinity
+  const remainingMs = () => (Number.isFinite(deadline) ? Math.max(0, deadline - Date.now()) : timeoutMs)
+
+  const active: Promise<void>[] = []
+  if (flushCall !== undefined && pendingHostAbortCount(hostId) > 0) {
+    active.push(flushPendingHostAborts(hostId, flushCall))
+  }
+  const inflight = inflightAbortPromises.get(hostId)
+  if (inflight !== undefined) {
+    for (const p of inflight) active.push(p)
+  }
+  if (active.length > 0) {
+    await awaitBounded(active, remainingMs())
+  }
+
+  // If a pre-existing in-flight abort just failed and moved into pendingHostAborts,
+  // give it one immediate retry before the caller re-checks host quota.
+  if (flushCall !== undefined && pendingHostAbortCount(hostId) > 0) {
+    const left = remainingMs()
+    if (!Number.isFinite(deadline) || left > 0) {
+      await awaitBounded([flushPendingHostAborts(hostId, flushCall)], left)
+    }
+  }
+}
+
 export function flushPendingHostAborts(hostId: string, call: AttachmentCall): Promise<void> {
   const queued = pendingHostAborts.get(hostId)
-  if (queued === undefined || queued.length === 0) return Promise.resolve()
+  if (queued === undefined || queued.length === 0) {
+    cancelPendingAbortRetry(hostId, true)
+    return Promise.resolve()
+  }
   pendingHostAborts.delete(hostId)
   const now = Date.now()
   const attempts: Promise<void>[] = []
@@ -601,7 +748,7 @@ export function flushPendingHostAborts(hostId: string, call: AttachmentCall): Pr
     const request = entry.abortFn !== undefined
       ? Promise.resolve(entry.abortFn(call, target))
       : Promise.resolve(call('stage-upload-abort', target)).then(() => {})
-    attempts.push(request.then(() => {
+    const settled = request.then(() => {
       releaseInflightAbort(reservation)
       recordConfirmedAbort(hostId, target)
       removeMatchingPendingAborts(hostId, target)
@@ -610,9 +757,15 @@ export function flushPendingHostAborts(hostId: string, call: AttachmentCall): Pr
       if (!isAbortConfirmed(hostId, target)) {
         enqueuePendingAbort(hostId, target, entry.abortFn, entry.expiresAt, entry.quota)
       }
-    }))
+    })
+    trackInflightAbortPromise(hostId, settled)
+    attempts.push(settled)
   }
-  return Promise.allSettled(attempts).then(() => {})
+  return Promise.allSettled(attempts).then(() => {
+    if (pendingHostAbortCount(hostId) === 0) {
+      cancelPendingAbortRetry(hostId, true)
+    }
+  })
 }
 
 function abortAndCleanup(
@@ -1008,6 +1161,7 @@ function pumpUploads(): void {
           canChunkUpload = nextCanChunk
         } else if (!nextCanChunk) {
           // Host downgraded to legacy and memory pool cannot fit this attachment.
+          triggerPendingAbortFlush(chatEntry.hostId, transport.call)
           const msg = activeBytes + nextStagedBytes > quota
             ? 'Attachments exceed the host staging limit. Remove some and try again.'
             : 'Too much attachment data is currently sending. Try again in a moment.'
@@ -1219,6 +1373,7 @@ export function trackOutboxAttachments(
     const activeCount = activeList.filter(entry => entry.item.kind === kind && occupiesHostQuota(entry)).length
     const outboxCount = totalHostOutboxByKind(hostId, kind) + totalHostPendingAbortsByKind(hostId, kind)
     if (activeCount + outboxCount + delta > MAX_DOCUMENTS) {
+      triggerPendingAbortFlush(hostId, transport?.call)
       const message = kind === 'image'
         ? 'Too many photos are currently sending. Try again in a moment.'
         : 'Too many files are currently sending. Try again in a moment.'
@@ -1236,6 +1391,7 @@ export function trackOutboxAttachments(
     ), 0)
     const outboxBytes = totalHostOutboxBytesByPool(hostId, pool) + totalHostPendingAbortBytesByPool(hostId, pool)
     if (activeBytes + outboxBytes + deltaBytes > quotaForPool(pool)) {
+      triggerPendingAbortFlush(hostId, transport?.call)
       return {
         ok: false,
         error: translate('Too much attachment data is currently sending. Try again in a moment.'),
@@ -1365,6 +1521,7 @@ export function enqueueDraftAttachments(
     const outboxCount = totalHostOutboxByKind(hostId, kind) + totalHostPendingAbortsByKind(hostId, kind)
 
     if (messageCount + incoming.length > MAX_DOCUMENTS || activeHostCount + outboxCount + incoming.length > MAX_DOCUMENTS) {
+      triggerPendingAbortFlush(hostId, options.call)
       for (const item of incoming) item.cleanup?.()
       candidatesByKind[kind] = []
       let message: string
@@ -1409,6 +1566,7 @@ export function enqueueDraftAttachments(
     const quota = quotaForPool(pool)
 
     if (activeBytes + outboxBytes + incomingBytes > quota) {
+      triggerPendingAbortFlush(hostId, options.call)
       const rejected = new Set(poolCandidates)
       for (const item of poolCandidates) item.cleanup?.()
       candidatesByKind.file = candidatesByKind.file.filter(item => !rejected.has(item))
@@ -1531,6 +1689,7 @@ export function retryDraftAttachment(
   )).length
   const outboxKindCount = totalHostOutboxByKind(hostId, kind) + totalHostPendingAbortsByKind(hostId, kind)
   if (activeKindCount + outboxKindCount + 1 > MAX_DOCUMENTS) {
+    triggerPendingAbortFlush(hostId, chatEntry.transport.call)
     const message = activeKindCount + 1 > MAX_DOCUMENTS
       ? (kind === 'image' ? 'You can send up to 20 photos per message' : 'You can send up to 20 files per message')
       : (kind === 'image'
@@ -1549,6 +1708,7 @@ export function retryDraftAttachment(
   const outboxBytes = totalHostOutboxBytesByPool(hostId, nextPool) + totalHostPendingAbortBytesByPool(hostId, nextPool)
   const quota = quotaForPool(nextPool)
   if (activeBytes + outboxBytes + nextStagedBytes > quota) {
+    triggerPendingAbortFlush(hostId, chatEntry.transport.call)
     const message = activeBytes + nextStagedBytes > quota
       ? 'Attachments exceed the host staging limit. Remove some and try again.'
       : 'Too much attachment data is currently sending. Try again in a moment.'
