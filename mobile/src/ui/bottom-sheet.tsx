@@ -142,9 +142,9 @@ export function BottomSheet({ visible, onClose, onWindow, title, locked = false,
       <GestureHandlerRootView style={{ flex: 1 }} pointerEvents={visible ? 'auto' : 'none'}>
         <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? 'rgba(0,0,0,0.56)' : 'rgba(0,0,0,0.36)' }, scrim]} />
         <KeyboardAvoidingView behavior="padding" style={[styles.kav, { paddingTop: top + 8 }]} pointerEvents="box-none">
-          <View style={styles.fill} pointerEvents="box-none">
+          <View accessibilityViewIsModal style={styles.fill} pointerEvents="box-none">
             <Pressable style={StyleSheet.absoluteFill} disabled={locked} onPress={onClose} accessibilityRole="button" accessibilityLabel={t('Close')} />
-            <Animated.View accessibilityViewIsModal onLayout={event => onLayout(event.nativeEvent.layout.height)} style={[styles.hold, { maxHeight: screen * 0.86 }, panel]}>
+            <Animated.View onLayout={event => onLayout(event.nativeEvent.layout.height)} style={[styles.hold, { maxHeight: screen * 0.86 }, panel]}>
               {/* Runs on behind the keyboard, whose glass and round corners show what is under them. */}
               <View pointerEvents="none" style={[styles.under, { height: screen, backgroundColor: p.card }]} />
               <View style={[styles.panel, { backgroundColor: p.card, borderColor: p.line, paddingBottom: Math.max(typing ? 0 : floorOf(insets.bottom), 12) + 4 }]}>

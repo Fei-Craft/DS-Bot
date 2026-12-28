@@ -7,6 +7,8 @@
 // HTML, Hex+ASCII binary inspector, and live reload / auto-refresh controls.
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { reportDesktopActionError } from '../../../ds-bot/src/client/action-feedback.js'
+import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { fileSizeText, MarkdownText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { CheckIcon, CopyIcon, DotsIcon, DownloadIcon, FileIcon, FolderIcon } from '../../../ds-bot/src/client/icons.js'
@@ -1596,7 +1598,7 @@ export function HtmlPreviewFrame({ html, title, interactive = false }) {
     }))
 }
 
-async function downloadPreviewFile(file) {
+export async function downloadPreviewFile(file) {
   if (!file) return
   const triggerAnchor = (href, filename, revoke = false) => {
     if (typeof document === 'undefined' || !href) return
@@ -1613,9 +1615,18 @@ async function downloadPreviewFile(file) {
     const bridge = typeof window !== 'undefined' ? window.dsBotApp : null
     if (typeof bridge?.saveImage === 'function') {
       try {
-        await bridge.saveImage(file.base64, filename)
+        const res = await bridge.saveImage(file.base64, filename)
+        if (res?.canceled === true) return
+        if (res && res.ok === false) {
+          if (res.error) noteClientError('image-save', res.error)
+          reportDesktopActionError(null, { where: 'image-save', fallback: t('Could not save this file') })
+        }
         return
-      } catch { /* fall through to browser download */ }
+      } catch (err) {
+        noteClientError('image-save', err)
+        reportDesktopActionError(null, { where: 'image-save', fallback: t('Could not save this file') })
+        return
+      }
     }
     const blobUrl = base64ToBlobUrl(file.base64, file.mime)
     if (blobUrl) {

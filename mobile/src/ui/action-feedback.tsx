@@ -6,6 +6,7 @@ import { t } from './i18n.ts'
 import { radius, shadow, type as typeScale, useTheme } from './tokens.ts'
 
 const NOTICE_AUTO_DISMISS_MS = 4000
+let nextModalHostId = 1
 
 interface FeedbackContextValue {
   store: FeedbackStore
@@ -13,17 +14,17 @@ interface FeedbackContextValue {
   showNotice: (message: string, options?: { tone?: Exclude<FeedbackTone, 'error'>; ownerId?: string }) => number
   dismiss: (id?: number) => void
   dismissByOwner: (ownerId: string) => void
-  registerModalHost: () => () => void
+  registerModalHost: (hostId: number) => () => void
 }
 
 const FeedbackContext = createContext<FeedbackContextValue | null>(null)
-const ModalHostCountContext = createContext<number>(0)
+const ActiveModalHostContext = createContext<number | null>(null)
 
 export function ActionFeedbackProvider({ children }: { children: ReactNode }) {
   const storeRef = useRef<FeedbackStore | null>(null)
   if (storeRef.current === null) storeRef.current = createFeedbackStore()
   const store = storeRef.current
-  const [modalHostCount, setModalHostCount] = useState(0)
+  const [modalHostStack, setModalHostStack] = useState<number[]>([])
   const notice = useActiveNotice(store)
 
   useEffect(() => {
@@ -40,17 +41,19 @@ export function ActionFeedbackProvider({ children }: { children: ReactNode }) {
     showNotice: (message, options) => store.show({ tone: options?.tone ?? 'info', message, ownerId: options?.ownerId }),
     dismiss: (id) => store.dismiss(id),
     dismissByOwner: (ownerId) => store.dismissByOwner(ownerId),
-    registerModalHost: () => {
-      setModalHostCount(count => count + 1)
-      return () => setModalHostCount(count => Math.max(0, count - 1))
+    registerModalHost: (hostId: number) => {
+      setModalHostStack(stack => [...stack.filter(id => id !== hostId), hostId])
+      return () => setModalHostStack(stack => stack.filter(id => id !== hostId))
     },
   }), [store])
 
+  const activeModalHostId = modalHostStack.length > 0 ? modalHostStack[modalHostStack.length - 1] : null
+
   return (
     <FeedbackContext.Provider value={value}>
-      <ModalHostCountContext.Provider value={modalHostCount}>
+      <ActiveModalHostContext.Provider value={activeModalHostId}>
         {children}
-      </ModalHostCountContext.Provider>
+      </ActiveModalHostContext.Provider>
     </FeedbackContext.Provider>
   )
 }
@@ -75,19 +78,24 @@ function useActiveNotice(store: FeedbackStore | null): FeedbackNotice | null {
 // Non-blocking notices auto-dismiss; errors stay visible until dismissed or retried.
 export function ActionFeedbackToast({ inModal = false, active: hostActive = true, bottomOffset }: { inModal?: boolean; active?: boolean; bottomOffset?: number }) {
   const ctx = useActionFeedback()
-  const modalHostCount = useContext(ModalHostCountContext)
+  const activeModalHostId = useContext(ActiveModalHostContext)
+  const hostIdRef = useRef<number | null>(null)
+  if (hostIdRef.current === null) hostIdRef.current = nextModalHostId++
+  const hostId = hostIdRef.current
   const { p } = useTheme()
   const insets = useSafeAreaInsets()
   const notice = useActiveNotice(ctx?.store ?? null)
 
   useEffect(() => {
     if (!inModal || !hostActive || ctx === null) return undefined
-    return ctx.registerModalHost()
-  }, [inModal, hostActive, ctx])
+    return ctx.registerModalHost(hostId)
+  }, [inModal, hostActive, ctx, hostId])
 
-  // Yield root toast to an active modal-hosted toast so native Modal windows show
-  // the error above the modal scrim without rendering a duplicate on web.
-  const suppressed = (!inModal && modalHostCount > 0) || (inModal && !hostActive)
+  // Yield root toast to active modal-hosted toasts, and when multiple modals are
+  // active simultaneously only render inside the topmost modal host.
+  const suppressed = !inModal
+    ? activeModalHostId !== null
+    : !hostActive || activeModalHostId !== hostId
   const active = suppressed ? null : notice
 
   if (active === null || ctx === null) return null

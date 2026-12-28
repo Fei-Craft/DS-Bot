@@ -6,6 +6,7 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { createPortal } from 'react-dom'
 import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { reportDesktopActionError, runDesktopAction } from '../../../ds-bot/src/client/action-feedback.js'
 import { ESCAPE_PRIORITY, useCloseLayer, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { decodeBase64ToBytes, fileSizeText, imageSizeCache, isInlineImageUrl, previewImageCache, reservedImageStyle, revokeBlobUrl } from './image-cache.js'
@@ -199,9 +200,13 @@ export async function saveImageSource(src, filename) {
     try {
       const res = await bridge.saveImage(resolved.base64, name)
       if (res?.canceled === true) return true
-      if (res && res.ok === false) return false
+      if (res && res.ok === false) {
+        if (res.error) noteClientError('image-save', res.error)
+        return false
+      }
       return true
-    } catch {
+    } catch (err) {
+      noteClientError('image-save', err)
       return false
     }
   }

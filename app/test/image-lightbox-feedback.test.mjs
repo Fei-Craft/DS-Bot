@@ -12,7 +12,9 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "export { ImageLightbox, ImageContextMenu } from './app/ui/src/image-lightbox.js'",
+      "export { downloadPreviewFile } from './app/ui/src/file-preview.js'",
       "export { ErrorToast } from './ds-bot/src/client/error-toast.js'",
+      "export { clientErrors, clearClientErrors } from './ds-bot/src/client/diagnostics.js'",
     ].join('\n'),
     resolveDir: repoDir,
     loader: 'js',
@@ -22,7 +24,7 @@ const { outputFiles } = await build({
   platform: 'browser',
   write: false,
   logLevel: 'silent',
-  external: ['react', 'react-dom'],
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
 
 const ReactDOM = await import('react-dom')
@@ -31,10 +33,11 @@ const fn = new Function('require', 'module', 'exports', outputFiles[0].text)
 fn((id) => {
   if (id === 'react') return React
   if (id === 'react-dom') return ReactDOM
+  if (id === '@deepseek-ai/dsh-client-ui-primitives') return { fileSizeText: () => '', MarkdownText: () => null, writeClipboard: async () => true }
   throw new Error(`unexpected require: ${id}`)
 }, mod, mod.exports)
 
-const { ImageLightbox, ImageContextMenu, ErrorToast } = mod.exports
+const { ImageLightbox, ImageContextMenu, downloadPreviewFile, ErrorToast, clientErrors, clearClientErrors } = mod.exports
 
 const clickEl = (el) => {
   el.dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }))
@@ -323,5 +326,123 @@ test('ImageLightbox handleSave reports error alert without <a download> fallback
     document.createElement = prevCreateElement
     window.dsBotApp = prevBridge
     globalThis.fetch = prevFetch
+  }
+})
+
+test('ImageLightbox handleSave preserves bridge.saveImage res.error in diagnostics while showing localized fallback toast', async () => {
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  clearClientErrors()
+
+  const prevBridge = window.dsBotApp
+  window.dsBotApp = {
+    saveImage: async () => ({ ok: false, error: 'EACCES: permission denied' }),
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ToastHarness, null,
+        React.createElement(ImageLightbox, {
+          open: true,
+          src: 'data:image/png;base64,iVBORw0KGgo=',
+          alt: 'readonly.png',
+          onClose: () => {},
+        }),
+      ))
+    })
+
+    const saveLink = document.body.querySelector('.dsb-lightbox-save')
+    await React.act(async () => {
+      clickEl(saveLink)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    const alert = container.querySelector('[role="alert"]')
+    assert.ok(alert, 'ErrorToast should render role="alert"')
+    assert.match(alert.textContent, /Could not save this file/)
+    const errors = clientErrors()
+    assert.ok(
+      errors.some(entry => entry.text.includes('image-save: EACCES: permission denied')),
+      `expected diagnostics to preserve raw bridge.saveImage error, got: ${JSON.stringify(errors)}`,
+    )
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+    window.dsBotApp = prevBridge
+    clearClientErrors()
+  }
+})
+
+test('file-preview downloadPreviewFile handles Electron saveImage { ok: false }, canceled, and rejections without <a download> fallback', async () => {
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  clearClientErrors()
+
+  const prevBridge = window.dsBotApp
+  const prevCreateElement = document.createElement.bind(document)
+  let anchorClicks = 0
+  document.createElement = (tag, ...rest) => {
+    const el = prevCreateElement(tag, ...rest)
+    if (String(tag).toLowerCase() === 'a') {
+      const origClick = typeof el.click === 'function' ? el.click.bind(el) : null
+      el.click = (...args) => {
+        anchorClicks += 1
+        return origClick?.(...args)
+      }
+    }
+    return el
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ToastHarness, null))
+    })
+
+    // 1. User cancels Save dialog -> silent no-op, no toast, no <a download>.
+    window.dsBotApp = { saveImage: async () => ({ ok: false, canceled: true }) }
+    await React.act(async () => {
+      await downloadPreviewFile({ kind: 'image', name: 'preview.png', base64: 'iVBORw0KGgo=' })
+    })
+    assert.equal(container.querySelector('[role="alert"]'), null, 'canceled save must not show error toast')
+    assert.equal(anchorClicks, 0, 'canceled save must not fall through to <a download>')
+
+    // 2. Main process returns { ok: false, error } -> surfaces ErrorToast, preserves diagnostics, no <a download>.
+    window.dsBotApp = { saveImage: async () => ({ ok: false, error: 'ENOSPC: no space left on device' }) }
+    await React.act(async () => {
+      await downloadPreviewFile({ kind: 'image', name: 'preview.png', base64: 'iVBORw0KGgo=' })
+    })
+    const alert = container.querySelector('[role="alert"]')
+    assert.ok(alert, 'file-preview saveImage { ok: false } must surface ErrorToast')
+    assert.match(alert.textContent, /Could not save this file/)
+    assert.equal(anchorClicks, 0, 'file-preview must not fall through to <a download> on { ok: false }')
+    assert.ok(
+      clientErrors().some(entry => entry.text.includes('image-save: ENOSPC: no space left on device')),
+      'file-preview must preserve bridge.saveImage res.error in diagnostics',
+    )
+
+    // 3. Bridge rejects -> surfaces ErrorToast, preserves diagnostics, no <a download>.
+    clearClientErrors()
+    window.dsBotApp = { saveImage: async () => { throw new Error('EROFS: read-only file system') } }
+    await React.act(async () => {
+      await downloadPreviewFile({ kind: 'image', name: 'preview.png', base64: 'iVBORw0KGgo=' })
+    })
+    assert.ok(container.querySelector('[role="alert"]'), 'file-preview saveImage rejection must surface ErrorToast')
+    assert.equal(anchorClicks, 0, 'file-preview must not fall through to <a download> on rejection')
+    assert.ok(
+      clientErrors().some(entry => entry.text.includes('image-save: EROFS: read-only file system')),
+      'file-preview must preserve bridge.saveImage rejection error in diagnostics',
+    )
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+    document.createElement = prevCreateElement
+    window.dsBotApp = prevBridge
+    clearClientErrors()
   }
 })

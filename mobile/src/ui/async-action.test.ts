@@ -2185,3 +2185,83 @@ test('createAsyncActionController does not catch synchronous onSuccess errors as
   assert.deepEqual(await controller.retry(), { ok: false, skipped: true })
   assert.equal(taskCalls, 1)
 })
+
+test('ActionFeedbackToast renders only in the topmost active modal host when multiple modal sheets are open', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  const { ActionFeedbackProvider, ActionFeedbackToast, useAsyncAction } = loadMobileUiHarness(
+    async () => { throw new Error('Stacked modal failure') },
+  )
+
+  let latestAction: any = null
+  function Trigger() {
+    latestAction = useAsyncAction()
+    return null
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const renderModals = ({ modalA, modalB }: { modalA: boolean; modalB: boolean }) => root.render(
+    React.createElement(ActionFeedbackProvider, null,
+      React.createElement(Trigger),
+      React.createElement('div', { id: 'root-host' },
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ),
+      React.createElement('div', { id: 'modal-a' },
+        React.createElement(ActionFeedbackToast, { inModal: true, active: modalA }),
+      ),
+      React.createElement('div', { id: 'modal-b' },
+        React.createElement(ActionFeedbackToast, { inModal: true, active: modalB }),
+      ),
+    ),
+  )
+
+  try {
+    await React.act(async () => { renderModals({ modalA: true, modalB: false }) })
+    await React.act(async () => { await latestAction.once('memory-add') })
+
+    const rootHost = () => container.querySelector('#root-host')
+    const modalAHost = () => container.querySelector('#modal-a')
+    const modalBHost = () => container.querySelector('#modal-b')
+
+    assert.equal(container.querySelectorAll('[role="alert"]').length, 1, 'only modal A should render toast')
+    assert.ok(modalAHost()?.querySelector('[role="alert"]'))
+    assert.equal(rootHost()?.querySelector('[role="alert"]'), null)
+
+    // Open modal B on top of modal A -> only topmost modal B renders toast.
+    await React.act(async () => { renderModals({ modalA: true, modalB: true }) })
+    assert.equal(container.querySelectorAll('[role="alert"]').length, 1, 'stacked active modals must not render duplicate toasts')
+    assert.ok(modalBHost()?.querySelector('[role="alert"]'), 'topmost modal B should host the toast')
+    assert.equal(modalAHost()?.querySelector('[role="alert"]'), null, 'lower modal A must yield to topmost modal B')
+
+    // Close modal B -> modal A resumes hosting the toast.
+    await React.act(async () => { renderModals({ modalA: true, modalB: false }) })
+    assert.equal(container.querySelectorAll('[role="alert"]').length, 1)
+    assert.ok(modalAHost()?.querySelector('[role="alert"]'), 'modal A should resume when modal B closes')
+
+    // Close modal A -> root host resumes.
+    await React.act(async () => { renderModals({ modalA: false, modalB: false }) })
+    assert.equal(container.querySelectorAll('[role="alert"]').length, 1)
+    assert.ok(rootHost()?.querySelector('[role="alert"]'), 'root host should resume when all modals close')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('BottomSheet wraps both sheet panel and modal ActionFeedbackToast inside accessibilityViewIsModal', () => {
+  const sheetSrc = readFileSync(new URL('./bottom-sheet.tsx', import.meta.url), 'utf8')
+  const modalContainerIdx = sheetSrc.indexOf('<View accessibilityViewIsModal style={styles.fill}')
+  const animatedPanelIdx = sheetSrc.indexOf('<Animated.View onLayout=')
+  const toastIdx = sheetSrc.indexOf('<ActionFeedbackToast inModal')
+  assert.ok(modalContainerIdx > 0, 'BottomSheet fill container should carry accessibilityViewIsModal')
+  assert.ok(animatedPanelIdx > modalContainerIdx, 'sheet panel should be inside accessibilityViewIsModal container')
+  assert.ok(toastIdx > animatedPanelIdx, 'modal ActionFeedbackToast should be inside the same accessibilityViewIsModal container')
+  assert.equal(
+    sheetSrc.includes('<Animated.View accessibilityViewIsModal'),
+    false,
+    'Animated.View sheet sibling must not set accessibilityViewIsModal and hide sibling ActionFeedbackToast from VoiceOver',
+  )
+})
