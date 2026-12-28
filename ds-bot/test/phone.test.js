@@ -248,7 +248,10 @@ test('the host enforces a default-deny browser allowlist across every channel ro
   TEAM_ENDPOINTS.add('computer-not-an-endpoint')
   assert.equal(isComputerOnlyEndpoint('computer-not-an-endpoint'), true, 'computer-* prefix wins over the team set outside named exceptions')
   TEAM_ENDPOINTS.delete('computer-not-an-endpoint')
-  for (const endpoint of BROWSER_ALLOWED) assert.equal(isTeamEndpoint(endpoint), true, `browser endpoint ${endpoint} is not a team endpoint`)
+  for (const endpoint of BROWSER_ALLOWED) {
+    assert.equal(isTeamEndpoint(endpoint), true, `browser endpoint ${endpoint} is not a team endpoint`)
+    assert.equal(isComputerOnlyEndpoint(endpoint), false, `browser endpoint ${endpoint} must not be computer-only`)
+  }
   for (const endpoint of TEAM_ENDPOINTS) assert.equal(allHostRoutes.has(endpoint) || endpoint === 'push-register' || endpoint === 'push-unregister', true, `team endpoint ${endpoint} is not a real host route`)
 
   // Every allowlisted endpoint must be a real host route (registered or inline) and strictly disjoint from GATED.

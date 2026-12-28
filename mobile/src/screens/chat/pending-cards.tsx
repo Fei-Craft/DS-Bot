@@ -297,32 +297,12 @@ export function ComputerAskBody({ ask, call, p }: { ask: { id: string; botId: st
   )
 }
 
-export function ComputerHoldBody({ botId, hold, call, p }: { botId: string; hold: { reason?: string; note?: string }; call: Call; p: Palette }) {
-  const [busy, setBusy] = useState(false)
-  const busyRef = useRef(false)
-  const [error, setError] = useState('')
-  const canAnswer = canCallEndpoint('computer-hold-answer', Platform.OS)
-  const answer = (outcome: 'skip' | 'done') => {
-    if (busyRef.current || !canAnswer) return
-    busyRef.current = true
-    setBusy(true)
-    setError('')
-    call('computer-hold-answer', { botId, outcome })
-      .catch((failure: Error) => setError(failure?.message ?? String(failure)))
-      .finally(() => { busyRef.current = false; setBusy(false) })
-  }
+export function ComputerHoldBody({ hold, p }: { hold: { reason?: string; note?: string }; p: Palette }) {
+  const detail = hold.note || hold.reason
   return (
     <View>
-      {hold.note || hold.reason ? <Text style={[type.small, { color: p.ink2 }]}>{hold.note || hold.reason}</Text> : null}
-      {!canAnswer ? (
-        <Text style={[type.small, { color: p.ink2, marginTop: 8 }]}>{t('Answer on the computer.')}</Text>
-      ) : (
-        <View style={styles.answerRow}>
-          <DeepViewButton label={t('Skip')} variant="secondary" disabled={busy} onPress={() => answer('skip')} p={p} />
-          <DeepViewButton label={t("I'm done")} variant="primary" disabled={busy} onPress={() => answer('done')} p={p} />
-        </View>
-      )}
-      {error !== '' ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{error}</Text> : null}
+      {detail ? <Text style={[type.small, { color: p.ink2 }]}>{detail}</Text> : null}
+      <Text style={[type.small, { color: p.ink2, marginTop: detail ? 8 : 0 }]}>{t('Answer on the computer.')}</Text>
     </View>
   )
 }
@@ -585,7 +565,7 @@ export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onVi
     case 'computer-hold':
       return (
         <DeepViewCard variant="active" indent={indent} p={p} title={t('Computer handoff')}>
-          <ComputerHoldBody botId={spec.botId} hold={spec.hold} call={call} p={p} />
+          <ComputerHoldBody hold={spec.hold} p={p} />
         </DeepViewCard>
       )
     case 'learning':

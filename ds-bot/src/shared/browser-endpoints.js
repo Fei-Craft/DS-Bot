@@ -48,15 +48,15 @@ export const BROWSER_ALLOWED = new Set([
 ])
 
 /**
- * Whether a device on this platform may call the endpoint. On the web only the
- * browser-allowlisted endpoints pass; on native platforms only team endpoints
- * that are not computer-only pass — everything else is refused fail-closed by
- * the client gate and the host alike.
+ * Whether a device on this platform may call the endpoint. Both native and web
+ * clients require a team endpoint that is not computer-only, and on the web the
+ * endpoint must also be in `BROWSER_ALLOWED` — everything else is refused
+ * fail-closed by the client gate and the host alike.
  * @param {string} endpoint
  * @param {string | undefined} platformOs - the platform's `Platform.OS`
  */
 export const canCallEndpoint = (endpoint, platformOs) => (
-  platformOs === 'web'
-    ? BROWSER_ALLOWED.has(endpoint)
-    : isTeamEndpoint(endpoint) && !isComputerOnlyEndpoint(endpoint)
+  isTeamEndpoint(endpoint)
+  && !isComputerOnlyEndpoint(endpoint)
+  && (platformOs !== 'web' || BROWSER_ALLOWED.has(endpoint))
 )

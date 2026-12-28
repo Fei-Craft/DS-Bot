@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { parseModule, unwrapExpr, walkAst } from '../scripts/lib/acorn.mjs'
 import { accentInk, accentIn, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, DARK_INK, resolveInkColor, resolveThemes, rgba } from '../src/shared/theme-palette.js'
 import { SPRINGS, springOf } from '../src/shared/motion-springs.js'
-import { canCallEndpoint } from '../src/shared/browser-endpoints.js'
+import { BROWSER_ALLOWED, canCallEndpoint } from '../src/shared/browser-endpoints.js'
 import { contrast } from '../src/shared/appearance.js'
 import { themesOf, themeVars } from '../src/client/themes.js'
 
@@ -296,4 +296,13 @@ test('canCallEndpoint enforces team endpoints natively and allowlisted endpoints
   assert.equal(canCallEndpoint('answer-question', undefined), true)
   assert.equal(canCallEndpoint('anything', undefined), false)
   assert.equal(canCallEndpoint('anything', 'ios'), false)
+  BROWSER_ALLOWED.add('computer-hold-answer')
+  BROWSER_ALLOWED.add('anything')
+  try {
+    assert.equal(canCallEndpoint('computer-hold-answer', 'web'), false)
+    assert.equal(canCallEndpoint('anything', 'web'), false)
+  } finally {
+    BROWSER_ALLOWED.delete('computer-hold-answer')
+    BROWSER_ALLOWED.delete('anything')
+  }
 })
