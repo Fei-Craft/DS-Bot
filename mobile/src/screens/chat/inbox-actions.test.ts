@@ -755,7 +755,11 @@ test('NeedsYou forwards onViewBrowser to HandoffBody and keeps goal/model rows o
     const handoffRendered = mountFunctionNode(handoffItemBody).render()
     const handoffBodyNode = findNodes(handoffRendered, n => typeof n.type === 'function' && n.type.name === 'HandoffBody')[0]
     assert.ok(handoffBodyNode?.props?.onView, 'HandoffBody receives onView callback from NeedsYou')
-    handoffBodyNode.props.onView()
+    const handoffBodyTree = mountFunctionNode(handoffBodyNode).render()
+    const viewBtn = findNodes(handoffBodyTree, n => n.type === 'DeepViewButton' && n.props?.label === 'View')[0]
+    assert.ok(viewBtn, 'HandoffBody renders View button label (not Card)')
+    assert.equal(findNodes(handoffBodyTree, n => n.type === 'DeepViewButton' && n.props?.label === 'Card').length, 0)
+    viewBtn.props.onPress()
     assert.deepEqual(viewedBots, [bot])
 
     // 2. Goal and model rows render CompactAction with Open in chat fallback and invoke onOpen.
@@ -946,16 +950,68 @@ test('NeedsYou enforces mutual exclusion between Dismiss all and single-card act
   }
 })
 
-test('ShellB NeedsSheet wires onViewBrowser and ApprovalBody keeps Reject / Allow once only', () => {
+test('NeedsYou dismissAllBlocked omits non-finite item.at while preserving finite timestamps', async () => {
+  const calls: { endpoint: string; payload: unknown }[] = []
+  const team = {
+    bots: [
+      { id: 'b1', name: 'Bot1', blocked: { code: 'e', at: 100 } },
+      { id: 'b2', name: 'Bot2', blocked: { code: 'e', at: 200 } },
+    ],
+    rooms: [],
+    inbox: {
+      items: [
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', botId: 'b1', at: 100, summary: 'Err 1' },
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', botId: 'b2', at: 200, summary: 'Err 2' },
+      ],
+    },
+  }
+  const screen = mountNeedsYou({
+    team,
+    call: async (endpoint, payload) => {
+      calls.push({ endpoint, payload })
+      return { dismissed: ['b1', 'b2'] }
+    },
+  })
+  try {
+    const tree = screen.render()
+    const list = findNodes(tree, n => n.type === 'SectionList')[0]
+    const fixSection = list.props.sections.find((s: any) => s.group === 'fix')
+    const sectionWithNonFinite = {
+      ...fixSection,
+      data: [
+        { ...fixSection.data[0], at: Number.NaN },
+        { ...fixSection.data[1], at: 200 },
+      ],
+    }
+    const headerTree = list.props.renderSectionHeader({ section: sectionWithNonFinite })
+    const dismissAllBtn = findNodes(headerTree, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
+    assert.ok(dismissAllBtn, 'Dismiss all button renders')
+    dismissAllBtn.props.onPress()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0], {
+      endpoint: 'dismiss-blocked',
+      payload: { items: [{ botId: 'b1' }, { botId: 'b2', at: 200 }] },
+    })
+  } finally {
+    screen.unmount()
+  }
+})
+
+test('ShellB NeedsSheet nests NeedsStack for BotBrowser and ApprovalBody keeps Reject / Allow once only', () => {
   const shellB = read('../../nav/ShellB.tsx')
-  const needsSheetSlice = shellB.slice(
-    shellB.indexOf('function NeedsSheet'),
-    shellB.indexOf('function NeedsSheet') + 1200,
+  const needsSlice = shellB.slice(
+    shellB.indexOf('const NeedsStack = createNativeStackNavigator()'),
+    shellB.indexOf('const SettingsStack = createNativeStackNavigator()'),
   )
-  assert.match(needsSheetSlice, /pushingBrowserRef/)
-  assert.match(needsSheetSlice, /topRoute\?\.name === 'BotBrowser'/)
-  assert.match(needsSheetSlice, /navigation\.push\('BotBrowser', \{ bot \}\)/)
-  assert.match(needsSheetSlice, /onViewBrowser=\{onViewBrowser\}/)
+  assert.match(needsSlice, /NeedsStack\.Navigator/)
+  assert.match(needsSlice, /NeedsStack\.Screen name="NeedsHome"/)
+  assert.match(needsSlice, /NeedsStack\.Screen name="BotBrowser"/)
+  assert.match(needsSlice, /navigation\.getParent\(\)\?\.goBack\(\)/)
+  assert.match(needsSlice, /pushingBrowserRef/)
+  assert.match(needsSlice, /topRoute\?\.name === 'BotBrowser'/)
+  assert.match(needsSlice, /navigation\.push\('BotBrowser', \{ bot \}\)/)
+  assert.match(needsSlice, /onViewBrowser=\{onViewBrowser\}/)
 
   const pendingCards = read('./pending-cards.tsx')
   const approvalBody = pendingCards.slice(

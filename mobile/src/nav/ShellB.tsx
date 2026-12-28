@@ -323,7 +323,10 @@ function ChatScreenB({ route, navigation }: any) {
   return <ChatView key={`${computer?.hostDeviceId ?? ''}:${kind}:${id}`} bot={bot} room={room} agent={agent} focus={target?.focus} focusToken={params} header={header} onMissing={onMissing} />
 }
 
-function NeedsSheet({ navigation }: any) {
+// Needs is a sheet with its own nested stack so BotBrowser slides inside the
+// modal sheet instead of pushing a card route above a modal in the outer stack.
+const NeedsStack = createNativeStackNavigator()
+function NeedsHome({ navigation }: any) {
   const pushingBrowserRef = useRef(false)
   useEffect(() => {
     const reset = () => { pushingBrowserRef.current = false }
@@ -337,18 +340,30 @@ function NeedsSheet({ navigation }: any) {
     pushingBrowserRef.current = true
     navigation.push('BotBrowser', { bot })
   }
+  const parentNav = navigation.getParent() ?? navigation
   return (
-    <Sheet>
-      <SheetHeader title={t('Inbox')} onClose={() => navigation.goBack()} />
+    <View style={{ flex: 1 }}>
+      <SheetHeader title={t('Inbox')} onClose={() => navigation.getParent()?.goBack()} />
       <NeedsYou
-        onOpen={target => openChat(navigation, target)}
+        onOpen={target => openChat(parentNav, target)}
         onOpenConnector={connectorId => {
           if (connectorCanConnectOnMobile(connectorId)) {
-            navigation.navigate('Settings', { screen: 'Connectors', params: { focusId: connectorId }, initial: false })
+            parentNav.navigate('Settings', { screen: 'Connectors', params: { focusId: connectorId }, initial: false })
           }
         }}
         onViewBrowser={onViewBrowser}
       />
+    </View>
+  )
+}
+function NeedsSheet() {
+  const { p, dark } = useTheme()
+  return (
+    <Sheet>
+      <NeedsStack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: dark ? p.main : p.sidebar }, animation: Platform.OS === 'android' ? 'slide_from_right' : 'default' }}>
+        <NeedsStack.Screen name="NeedsHome" component={NeedsHome} />
+        <NeedsStack.Screen name="BotBrowser">{({ route, navigation }: any) => <BotBrowser bot={route.params.bot} navigation={navigation} />}</NeedsStack.Screen>
+      </NeedsStack.Navigator>
     </Sheet>
   )
 }

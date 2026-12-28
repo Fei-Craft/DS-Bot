@@ -600,7 +600,10 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
     if (validTargets.length === 0) return
     const targetKeys = validTargets.map(item => item.key)
     if (!beginRows(targetKeys)) return
-    const payloadItems = validTargets.map(item => ({ botId: item.botId, at: item.at }))
+    const payloadItems = validTargets.map(item => ({
+      botId: item.botId,
+      ...(Number.isFinite(item.at) ? { at: item.at } : {}),
+    }))
     const targetTokens = validTargets.map(item => `${item.key}:${item.at}`)
     const actionScope = `${tab}:${activeWho}`
     dismissingAllRef.current = true

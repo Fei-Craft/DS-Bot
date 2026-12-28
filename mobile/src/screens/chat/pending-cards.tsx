@@ -408,7 +408,7 @@ export function HandoffBody({ handoff, botId, onView, call, p }: {
     <View>
       {handoff.note || handoff.reason ? <Text style={[type.small, { color: p.ink2 }]}>{handoff.note ?? handoff.reason}</Text> : null}
       <View style={styles.answerRow}>
-        {onView !== undefined ? <DeepViewButton label={t('Card')} variant="secondary" onPress={onView} p={p} /> : null}
+        {onView !== undefined ? <DeepViewButton label={t('View')} variant="secondary" onPress={onView} p={p} /> : null}
         <DeepViewButton label={t('Skip')} variant="secondary" disabled={busy} onPress={() => answer('skip')} p={p} />
         <DeepViewButton label={t('Done')} variant="primary" disabled={busy} onPress={() => answer('done')} p={p} />
       </View>
