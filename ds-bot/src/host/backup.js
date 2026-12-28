@@ -1818,6 +1818,7 @@ async function restoreBackupArchiveUnlocked({
                   adoptFullArchiveState,
                   rollbackLog,
                   rollbackBackupDir,
+                  warnings: report.warnings,
                 })
               }
             }
@@ -2061,6 +2062,7 @@ async function commitMergedSessions(stageSessionsDir, targetSessionsDir, {
   adoptFullArchiveState = false,
   rollbackLog = [],
   rollbackBackupDir = '',
+  warnings = [],
 } = {}) {
   await mkdir(targetSessionsDir, { recursive: true })
   // Index existing local session directories by sessionDirName -> { groupDir, fullPath }.
@@ -2093,7 +2095,14 @@ async function commitMergedSessions(stageSessionsDir, targetSessionsDir, {
       if (adoptFullArchiveState && existing !== undefined && existing.groupDir !== grp.name) {
         // Relocate conflicting local directory to rollbackBackupDir so no cross-group duplicate remains.
         const movedBackup = join(rollbackBackupDir, `sess-dir-${rollbackLog.length}`)
-        await moveDirWithExdevFallback(existing.fullPath, movedBackup, { removeSrc: true })
+        await moveDirWithExdevFallback(existing.fullPath, movedBackup, {
+          removeSrc: true,
+          onSrcRemoveError: (rmErr) => {
+            const detail = `Failed to remove relocated cross-group session directory "${existing.fullPath}" after cross-device move: ${rmErr?.message ?? rmErr}`
+            warnings.push(detail)
+            console.warn(`[backup] ${detail}`)
+          },
+        })
         rollbackLog.push({ isDirMove: true, dstPath: existing.fullPath, backupCopy: movedBackup })
       }
       await mkdir(dstSessPath, { recursive: true })
@@ -2148,10 +2157,15 @@ async function copyStagedMerge(srcDir, dstDir, {
   }
 }
 
-export async function moveDirWithExdevFallback(srcDir, dstDir, { removeSrc = false, renameImpl = rename } = {}) {
+export async function moveDirWithExdevFallback(srcDir, dstDir, {
+  removeSrc = false,
+  renameImpl = rename,
+  rmImpl = rm,
+  onSrcRemoveError = null,
+} = {}) {
   try {
     await renameImpl(srcDir, dstDir)
-    return
+    return { fallbackUsed: false, srcRemoved: true }
   } catch (err) {
     if (err?.code !== 'EXDEV') throw err
   }
@@ -2164,8 +2178,19 @@ export async function moveDirWithExdevFallback(srcDir, dstDir, { removeSrc = fal
     await rm(crossDevTmp, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
     throw copyErr
   }
-  if (removeSrc) {
-    await rm(srcDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+  if (!removeSrc) {
+    return { fallbackUsed: true, srcRemoved: false }
+  }
+  try {
+    await rmImpl(srcDir, { recursive: true, force: true, maxRetries: 5 })
+    return { fallbackUsed: true, srcRemoved: true }
+  } catch (rmErr) {
+    if (typeof onSrcRemoveError === 'function') {
+      onSrcRemoveError(rmErr, srcDir)
+    } else {
+      console.warn(`[backup] Failed to remove source directory "${srcDir}" after EXDEV fallback copy to "${dstDir}": ${rmErr?.message ?? rmErr}`)
+    }
+    return { fallbackUsed: true, srcRemoved: false, srcRemoveError: rmErr }
   }
 }
 

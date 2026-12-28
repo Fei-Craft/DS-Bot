@@ -3380,13 +3380,14 @@ test('moveDirWithExdevFallback falls back to copy + atomic rename on EXDEV', asy
     mkdirSync(join(src, '_no-cwd', 's1'), { recursive: true })
     writeFileSync(join(src, '_no-cwd', 's1', 'session.v4.jsonl'), '{"type":"session"}\n')
 
-    await moveDirWithExdevFallback(src, dst, {
+    const result = await moveDirWithExdevFallback(src, dst, {
       removeSrc: true,
       renameImpl: async () => {
         throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' })
       },
     })
 
+    assert.deepEqual(result, { fallbackUsed: true, srcRemoved: true })
     assert.equal(existsSync(src), false)
     assert.equal(
       readFileSync(join(dst, '_no-cwd', 's1', 'session.v4.jsonl'), 'utf8'),
@@ -3394,6 +3395,70 @@ test('moveDirWithExdevFallback falls back to copy + atomic rename on EXDEV', asy
     )
     const leftovers = readdirSync(dir).filter(n => n.includes('.exdev-'))
     assert.deepEqual(leftovers, [])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('moveDirWithExdevFallback surfaces source removal failure via callback and console.warn', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-exdev-rm-fail-'))
+  try {
+    const src1 = join(dir, 'src-1')
+    const dst1 = join(dir, 'dst-1')
+    mkdirSync(src1, { recursive: true })
+    writeFileSync(join(src1, 'session.v4.jsonl'), '{"type":"session"}\n')
+
+    const reported = []
+    const res1 = await moveDirWithExdevFallback(src1, dst1, {
+      removeSrc: true,
+      renameImpl: async () => {
+        throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' })
+      },
+      rmImpl: async () => {
+        throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+      },
+      onSrcRemoveError: (err, leftoverPath) => {
+        reported.push({ code: err.code, leftoverPath })
+      },
+    })
+
+    assert.equal(res1.fallbackUsed, true)
+    assert.equal(res1.srcRemoved, false)
+    assert.equal(res1.srcRemoveError?.code, 'EBUSY')
+    assert.deepEqual(reported, [{ code: 'EBUSY', leftoverPath: src1 }])
+    assert.equal(existsSync(src1), true)
+    assert.equal(readFileSync(join(dst1, 'session.v4.jsonl'), 'utf8'), '{"type":"session"}\n')
+
+    // Without onSrcRemoveError callback, logs a console.warn with the leftover path.
+    const src2 = join(dir, 'src-2')
+    const dst2 = join(dir, 'dst-2')
+    mkdirSync(src2, { recursive: true })
+    writeFileSync(join(src2, 'session.v4.jsonl'), '{"type":"session"}\n')
+
+    const warnings = []
+    const origWarn = console.warn
+    console.warn = (...args) => warnings.push(args.join(' '))
+    try {
+      const res2 = await moveDirWithExdevFallback(src2, dst2, {
+        removeSrc: true,
+        renameImpl: async () => {
+          throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' })
+        },
+        rmImpl: async () => {
+          throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+        },
+      })
+      assert.equal(res2.fallbackUsed, true)
+      assert.equal(res2.srcRemoved, false)
+      assert.equal(res2.srcRemoveError?.code, 'EACCES')
+    } finally {
+      console.warn = origWarn
+    }
+
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0], /Failed to remove source directory/)
+    assert.ok(warnings[0].includes(src2))
+    assert.match(warnings[0], /EACCES/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
