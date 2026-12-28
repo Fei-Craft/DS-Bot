@@ -13,8 +13,7 @@ const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { StatusIndicator, CONTROLS_CSS } from './src/client/ui/controls.js'",
-      "export { STATUS_INDICATOR_CSS } from './src/client/ui/status-indicator.js'",
+      "export { StatusIndicator, CONTROLS_CSS, STATUS_INDICATOR_CSS } from './src/client/ui/controls.js'",
       "export { StatusIndicator as IndexedStatusIndicator, UI_CSS } from './src/client/ui/index.js'",
       "export { DeepViewRow } from './src/client/ui/deep-view-row.js'",
       "export { TeamSidebar } from './src/client/sidebar.js'",
@@ -418,6 +417,7 @@ test('status-indicator.js evaluates without calling React.createElement at modul
     require: () => ({}),
   })
   assert.equal(typeof leafMod.exports.StatusIndicator, 'function')
-  assert.equal(typeof leafMod.exports.STATUS_INDICATOR_CSS, 'string')
+  assert.equal(leafMod.exports.STATUS_INDICATOR_CSS, undefined)
+  assert.equal(typeof STATUS_INDICATOR_CSS, 'string')
 })
 

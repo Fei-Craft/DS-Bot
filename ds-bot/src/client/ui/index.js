@@ -69,10 +69,11 @@ export {
   Switch,
   SwitchRow,
   CONTROLS_CSS,
+  STATUS_INDICATOR_CSS,
   splitMiddleEllipsis,
   useStableBusyWidth,
 } from './controls.js'
-export { StatusIndicator, STATUS_INDICATOR_CSS } from './status-indicator.js'
+export { StatusIndicator } from './status-indicator.js'
 export {
   QUICK_EDGES,
   SPRING_GLIDE,
