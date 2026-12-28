@@ -1753,6 +1753,11 @@ function UpdateButton({ useUpdate, actions }) {
   }, [actions])
   const retryLoad = useCallback(() => {
     dismissLoadErrorToast()
+    if (loadedUpdateButton) {
+      setLoadFailed(false)
+      setComp(() => loadedUpdateButton)
+      return
+    }
     setLoadFailed(false)
     setLoadAttempt(n => n + 1)
   }, [dismissLoadErrorToast])
@@ -1761,8 +1766,8 @@ function UpdateButton({ useUpdate, actions }) {
     let live = true
     void loadUpdateButtonChunk(loadAttempt).then(({ UpdateButton: Loaded }) => {
       loadedUpdateButton = Loaded
-      dismissLoadErrorToast()
       if (live) {
+        dismissLoadErrorToast()
         setLoadFailed(false)
         setComp(() => Loaded)
       }

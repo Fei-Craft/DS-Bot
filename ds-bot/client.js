@@ -91396,6 +91396,11 @@ function UpdateButton2({ useUpdate, actions }) {
   }, [actions]);
   const retryLoad = (0, import_react82.useCallback)(() => {
     dismissLoadErrorToast();
+    if (loadedUpdateButton) {
+      setLoadFailed(false);
+      setComp(() => loadedUpdateButton);
+      return;
+    }
     setLoadFailed(false);
     setLoadAttempt((n) => n + 1);
   }, [dismissLoadErrorToast]);
@@ -91404,8 +91409,8 @@ function UpdateButton2({ useUpdate, actions }) {
     let live2 = true;
     void loadUpdateButtonChunk(loadAttempt).then(({ UpdateButton: Loaded }) => {
       loadedUpdateButton = Loaded;
-      dismissLoadErrorToast();
       if (live2) {
+        dismissLoadErrorToast();
         setLoadFailed(false);
         setComp(() => Loaded);
       }

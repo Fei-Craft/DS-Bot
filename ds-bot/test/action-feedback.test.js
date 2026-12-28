@@ -514,3 +514,126 @@ test('teamActions.reportError and notice return monotonic tokens and token-scope
   assert.equal(ui.getSnapshot().toast, null)
 })
 
+test('UpdateButton unmounted instance late chunk resolution does not dismiss a remounted instance error toast', async () => {
+  const fs = await import('node:fs')
+  const path = await import('node:path')
+  const sidebarPath = fileURLToPath(new URL('../src/client/sidebar.js', import.meta.url))
+
+  const { outputFiles: sidebarOut } = await build({
+    stdin: {
+      contents: "export { __TestUpdateButton } from './src/client/sidebar.js'",
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+    plugins: [{
+      name: 'intercept-update-button-chunk',
+      setup(b) {
+        b.onLoad({ filter: /sidebar\.js$/ }, (args) => {
+          if (path.resolve(args.path) !== path.resolve(sidebarPath)) return null
+          let src = fs.readFileSync(args.path, 'utf8')
+          src = src
+            .replace("return import('./update-button.js')", "return globalThis.__loadUpdateChunk('./update-button.js')")
+            .replace(
+              'return import(/* @vite-ignore */ `${url}${sep}retry=${attempt}`)',
+              'return globalThis.__loadUpdateChunk(`${url}${sep}retry=${attempt}`)',
+            )
+          src += '\nexport { UpdateButton as __TestUpdateButton }\n'
+          return { contents: src, loader: 'js', resolveDir: path.dirname(args.path) }
+        })
+      },
+    }],
+  })
+
+  const loadCalls = []
+  let nextLoadBehavior = null
+  const sidebarReact = {
+    ...react,
+    createContext: (v) => ({ Provider: ({ children }) => children, _v: v }),
+    useContext: (c) => c?._v,
+    forwardRef: fn => fn,
+    memo: fn => fn,
+  }
+  const sidebarMod = { exports: {} }
+  runInNewContext(sidebarOut[0].text, {
+    module: sidebarMod,
+    exports: sidebarMod.exports,
+    require(name) {
+      if (name === 'react') return sidebarReact
+      if (name === 'react-dom') return { createPortal: node => node }
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') {
+        return { FishLogo: 'fish', MarkdownText: () => null, writeClipboard: () => {} }
+      }
+      throw new Error(`unexpected require: ${name}`)
+    },
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: { querySelector: () => null, documentElement: { addEventListener() {}, removeEventListener() {} } },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    setTimeout,
+    clearTimeout,
+    console,
+    __loadUpdateChunk(specifier) {
+      loadCalls.push(specifier)
+      return nextLoadBehavior(specifier)
+    },
+  })
+
+  const { __TestUpdateButton: TestUpdateButton } = sidebarMod.exports
+  const { ui, actions } = makeTeamToastHarness()
+  const useUpdate = (sel) => sel({ available: true, phase: 'idle', latest: '0.5.0', current: '0.4.0' })
+  const LoadedButton = () => react.createElement('button', { type: 'button', className: 'bt-loaded-update' }, 'Loaded')
+
+  // 1. Mount Instance A (wide sidebar) -> initial chunk load fails -> emits toast T1
+  resetRender()
+  const chunkErr = new Error('Failed to fetch dynamically imported module: https://app.local/assets/update-button-abc.js')
+  nextLoadBehavior = () => Promise.reject(chunkErr)
+  expand(react.createElement(TestUpdateButton, { key: 'wide', useUpdate, actions }))
+  flushEffects()
+  await tick()
+
+  const t1 = ui.getSnapshot().toast
+  assert.ok(t1, 'Instance A failure must emit toast T1')
+  assert.equal(t1.action?.label, 'Try again')
+
+  // 2. Click Try again on Instance A -> T1 dismissed, starts ?retry=1 (kept pending)
+  let resolveRetry
+  nextLoadBehavior = () => new Promise((resolve) => { resolveRetry = resolve })
+  t1.action.run()
+  assert.equal(ui.getSnapshot().toast, null, 'retrying must dismiss T1')
+  expand(react.createElement(TestUpdateButton, { key: 'wide', useUpdate, actions }))
+  flushEffects()
+  await tick()
+  assert.ok(loadCalls.some(spec => spec.includes('retry=1')), 'retry must use cache-busting query param')
+
+  // 3. Collapse sidebar while ?retry=1 is in flight: unmount Instance A, mount Instance B (rail)
+  unmountRender()
+  nextLoadBehavior = () => Promise.reject(chunkErr)
+  let railTree = expand(react.createElement(TestUpdateButton, { key: 'rail', useUpdate, actions }))
+  flushEffects()
+  await tick()
+
+  const t2 = ui.getSnapshot().toast
+  assert.ok(t2, 'Instance B failure must emit toast T2')
+  assert.ok(t2.token > t1.token, 'T2 must have a newer token than T1')
+
+  // 4. Instance A's ?retry=1 resolves after unmount -> must NOT dismiss Instance B's T2
+  resolveRetry({ UpdateButton: LoadedButton })
+  await tick()
+  assert.equal(ui.getSnapshot().toast?.token, t2.token, 'unmounted Instance A resolution must not dismiss Instance B toast T2')
+
+  // 5. Clicking Try again on Instance B (or T2) dismisses T2 and immediately mounts the already-loaded component
+  const callsBeforeClick = loadCalls.length
+  t2.action.run()
+  assert.equal(ui.getSnapshot().toast, null, 'Instance B Try again must dismiss T2')
+  railTree = expand(react.createElement(TestUpdateButton, { key: 'rail', useUpdate, actions }))
+  flushEffects()
+  await tick()
+  assert.equal(loadCalls.length, callsBeforeClick, 'Try again should reuse already-loaded chunk without extra fetch')
+  assert.ok(walk(railTree, n => n.props?.className === 'bt-loaded-update').length === 1, 'Instance B should render LoadedButton')
+  unmountRender()
+})
+
