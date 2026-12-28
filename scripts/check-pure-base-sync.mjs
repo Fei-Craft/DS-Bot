@@ -18,6 +18,8 @@ const UNSAFE_REF_RE = /[\s\x00-\x1f\x7f~^:?*[\\]|\.\./
 // while `/dev/null` is accepted portably by POSIX Git and Git for Windows alike.
 const GIT_NULL_CONFIG = '/dev/null'
 
+const LOCALE_CHUNK_KEYS = ['zh', 'zh-tw', 'ja', 'ko', 'es', 'fr', 'de']
+
 const DEFAULT_GENERATED_SPECS = {
   'ds-bot/client.js': [
     /^ds-bot\/client\.js$/,
@@ -30,6 +32,19 @@ const DEFAULT_GENERATED_SPECS = {
     /^link\//,
     /^CHANGELOG\.md$/,
   ],
+  ...Object.fromEntries(
+    LOCALE_CHUNK_KEYS.map((key) => [
+      `ds-bot/assets/locales/${key}.js`,
+      [
+        new RegExp(`^ds-bot/assets/locales/${key}\\.js$`),
+        /^ds-bot\/src\/client\/locales\//,
+        /^ds-bot\/src\/shared\/locale-assets\.js$/,
+        /^ds-bot\/package\.json$/,
+        /^ds-bot\/package-lock\.json$/,
+        /^ds-bot\/scripts\/build-client\.mjs$/,
+      ],
+    ]),
+  ),
   'ds-bot/src/shared/release-notes-generated.js': [
     /^ds-bot\/src\/shared\/release-notes-generated\.js$/,
     /^ds-bot\/src\/shared\/release-notes\.json$/,

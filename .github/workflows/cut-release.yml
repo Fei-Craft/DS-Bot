@@ -369,6 +369,13 @@ jobs:
             README.zh.md
             CHANGELOG.md
             ds-bot/client.js
+            ds-bot/assets/locales/zh.js
+            ds-bot/assets/locales/zh-tw.js
+            ds-bot/assets/locales/ja.js
+            ds-bot/assets/locales/ko.js
+            ds-bot/assets/locales/es.js
+            ds-bot/assets/locales/fr.js
+            ds-bot/assets/locales/de.js
             ds-bot/src/shared/release-notes-generated.js
           retention-days: 1
           if-no-files-found: error
@@ -477,6 +484,13 @@ jobs:
             README.zh.md
             CHANGELOG.md
             ds-bot/client.js
+            ds-bot/assets/locales/zh.js
+            ds-bot/assets/locales/zh-tw.js
+            ds-bot/assets/locales/ja.js
+            ds-bot/assets/locales/ko.js
+            ds-bot/assets/locales/es.js
+            ds-bot/assets/locales/fr.js
+            ds-bot/assets/locales/de.js
             ds-bot/src/shared/release-notes-generated.js
           )
           for rel in "${allowlisted_files[@]}"; do
@@ -485,6 +499,7 @@ jobs:
               echo "::error::Missing or invalid allowlisted release artifact file: $rel"
               exit 1
             fi
+            mkdir -p "$(dirname "$rel")"
             cp "$src" "$rel"
           done
 

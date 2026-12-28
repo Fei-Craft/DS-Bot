@@ -2085,10 +2085,17 @@ describe('CI workflow separation and path classification', () => {
       'README.zh.md',
       'CHANGELOG.md',
       'ds-bot/client.js',
+      'ds-bot/assets/locales/zh.js',
+      'ds-bot/assets/locales/zh-tw.js',
+      'ds-bot/assets/locales/ja.js',
+      'ds-bot/assets/locales/ko.js',
+      'ds-bot/assets/locales/es.js',
+      'ds-bot/assets/locales/fr.js',
+      'ds-bot/assets/locales/de.js',
       'ds-bot/src/shared/release-notes-generated.js',
     ]
     const uploadedPaths = String(prepareUpload?.with?.path || '').trim().split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)
-    assert.deepEqual(uploadedPaths, expectedAllowlist, 'prepare-release must upload only the nine allowlisted release files')
+    assert.deepEqual(uploadedPaths, expectedAllowlist, 'prepare-release must upload only the allowlisted release files')
 
     assert.equal(publishReleaseJob.needs, 'prepare-release')
     assert.deepEqual(publishReleaseJob.permissions, {
