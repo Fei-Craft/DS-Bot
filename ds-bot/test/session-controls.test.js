@@ -1642,31 +1642,116 @@ test('session-queue-update send and send-all wake idle sessions, preserve FIFO/u
   botAgent.send = origSend
 })
 
-test('session-queue-update fails closed on remove and edit when inbox projection snapshot throws', async (t) => {
-  const h = makeHarness()
+test('session-queue-update throws non-silent error when inbox projection snapshot throws and fails closed on unretained/bot rows', async (t) => {
+  const h = makeHarness({
+    inboxBySession: {
+      'classic-1': [
+        { id: 'c-bot', content: [{ type: 'text', text: 'internal relay' }], source: { kind: 'bot' } },
+      ],
+    },
+  })
   t.after(h.stop)
-  // Remove live agent while keeping the retained session so lookup falls back to sessionProjections.snapshot.
+
+  // 1. steerOne fallback must never steer internal peer-Bot relay items (`kind: 'bot'`).
+  const beforeBotSteer = h.updateQueueCalls.length
+  const steerBotRow = await h.call('session-queue-update', {
+    sessionId: 'classic-1',
+    itemId: 'c-bot',
+    action: { kind: 'steer' },
+  })
+  assert.equal(steerBotRow.body.ok, true)
+  assert.deepEqual(steerBotRow.body.value, { accepted: false, code: 'session/queue-item-not-found' })
+  assert.equal(h.updateQueueCalls.length, beforeBotSteer, 'steerOne fallback must not call controller.updateQueue for kind: bot rows')
+
+  // 2. Unretained cold session (neither live in agents nor in sessions.list()) fails closed without calling controller.updateQueue.
   h.liveAgents.delete('m1')
-  h.ctx.get('sessions').list = () => [{ id: 'm1' }]
+  h.liveAgents.delete('classic-1')
+  h.ctx.get('sessions').list = () => []
+  const beforeCold = h.updateQueueCalls.length
+  for (const action of [{ kind: 'remove' }, { kind: 'edit', text: 'edited' }, { kind: 'steer' }]) {
+    const res = await h.call('session-queue-update', {
+      sessionId: 'classic-1',
+      itemId: 'q-cold-missing',
+      action,
+    })
+    assert.equal(res.body.ok, true)
+    assert.deepEqual(res.body.value, { accepted: false, code: 'session/queue-item-not-found' })
+  }
+  assert.equal(h.updateQueueCalls.length, beforeCold, 'unretained cold sessions must fail closed without calling controller.updateQueue')
+
+  // 3. When sessionProjections.snapshot throws, remove/edit/steer fail with a non-silent error instead of queue-item-not-found.
+  h.ctx.get('sessions').list = () => [{ id: 'classic-1' }]
   h.ctx.get('sessionProjections').snapshot = () => {
     throw new Error('corrupt projection snapshot')
   }
   const beforeCalls = h.updateQueueCalls.length
 
-  const removed = await h.call('session-queue-update', {
-    sessionId: 'm1',
-    itemId: 'q-any',
-    action: { kind: 'remove' },
-  })
-  assert.equal(removed.body.ok, true)
-  assert.deepEqual(removed.body.value, { accepted: false, code: 'session/queue-item-not-found' })
-
-  const edited = await h.call('session-queue-update', {
-    sessionId: 'm1',
-    itemId: 'q-any',
-    action: { kind: 'edit', text: 'new text' },
-  })
-  assert.equal(edited.body.ok, true)
-  assert.deepEqual(edited.body.value, { accepted: false, code: 'session/queue-item-not-found' })
+  for (const action of [{ kind: 'remove' }, { kind: 'edit', text: 'new text' }, { kind: 'steer' }]) {
+    const res = await h.call('session-queue-update', {
+      sessionId: 'classic-1',
+      itemId: 'q-any',
+      action,
+    })
+    assert.equal(res.body.ok, false)
+    assert.notEqual(res.body.error.code, 'session/queue-item-not-found')
+  }
   assert.equal(h.updateQueueCalls.length, beforeCalls, 'controller.updateQueue must not be called when projection snapshot fails')
+})
+
+test('sessionQueuesView filters cancelled room inbox rows and dedupes by rpcId', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  h.liveAgents.set('r1', {
+    id: 'r1',
+    session: { id: 'r1' },
+    inbox: {
+      nextTurn: [
+        { id: 'rq-cancelled', content: [{ type: 'text', text: 'cancelled' }], source: { kind: 'user', rpcId: 'rpc-c' } },
+        { id: 'rq-keep-1', content: [{ type: 'text', text: 'keep' }], source: { kind: 'user', rpcId: 'rpc-k' } },
+        { id: 'rq-keep-dup', content: [{ type: 'text', text: 'keep dup' }], source: { kind: 'user', rpcId: 'rpc-k' } },
+      ],
+    },
+  })
+  h.rt.state.rooms.r1 = { id: 'r1', name: 'Room', sessionId: 'r1', members: ['m1'], sessions: { m1: 'r1-m1' } }
+  h.rt.roomOwners.set('r1', 'r1')
+  h.rt.roomOf = id => (id === 'r1' ? h.rt.state.rooms.r1 : undefined)
+  h.rt.isRoomIdentityCancelled = (roomId, { inboxId, rpcId }) => roomId === 'r1' && (inboxId === 'rq-cancelled' || rpcId === 'rpc-c')
+
+  const queues = h.rt.sessionQueuesView()
+  assert.deepEqual((queues.r1 ?? []).map(row => row.id), ['rq-keep-1'])
+})
+
+test('bot-queue-update channel route restricts remote calls to single-item actions on active foreground chats', async (t) => {
+  const h = makeHarness({
+    inboxBySession: {
+      m1: [{ id: 'q1', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }],
+      'r1-m1': [{ id: 'gm1', content: [{ type: 'text', text: 'member' }], source: { kind: 'user' } }],
+      'task-1': [{ id: 't1', content: [{ type: 'text', text: 'task' }], source: { kind: 'user' } }],
+      'm1-old': [{ id: 'p1', content: [{ type: 'text', text: 'past' }], source: { kind: 'user' } }],
+    },
+  })
+  t.after(h.stop)
+  h.rt.groupOwners.set('r1-m1', { roomId: 'r1', botId: 'm1' })
+  h.rt.taskOwners.set('task-1', { botId: 'm1', taskId: 't1' })
+  h.rt.pastOwners.set('m1-old', { botId: 'm1' })
+  h.rt.chatOwners.set('task-1', 'm1')
+
+  // Batch actions (`steer-all`, `send-all`) are refused on `bot-queue-update`.
+  for (const kind of ['steer-all', 'send-all']) {
+    const batch = await h.call('bot-queue-update', { sessionId: 'm1', action: { kind } })
+    assert.equal(batch.body.ok, false)
+    assert.equal(batch.body.error.code, 'bot/refused')
+  }
+
+  // Hidden group member, background task, and retired past part sessions are refused.
+  for (const sid of ['r1-m1', 'task-1', 'm1-old']) {
+    const hidden = await h.call('bot-queue-update', { sessionId: sid, itemId: 'x', action: { kind: 'remove' } })
+    assert.equal(hidden.body.ok, false)
+    assert.equal(hidden.body.error.code, 'bot/refused')
+  }
+
+  // Active foreground Bot DM single-item action succeeds.
+  const okRes = await h.call('bot-queue-update', { sessionId: 'm1', itemId: 'q1', action: { kind: 'remove' } })
+  assert.equal(okRes.body.ok, true)
+  assert.equal(okRes.body.value.accepted, true)
 })

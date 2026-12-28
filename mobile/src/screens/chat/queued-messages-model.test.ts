@@ -9,6 +9,7 @@ import {
   filterUserQueueRows,
   formatQueuePreview,
   isQueueListVisible,
+  isQueueSessionRunning,
   isSilentQueueError,
   mergeWithdrawnDraft,
   queueAttachments,
@@ -167,4 +168,14 @@ test('resolveQueueErrorMessage preserves real host/transport errors and falls ba
     fallback,
   )
   assert.equal(resolveQueueErrorMessage({ code: 'bot/refused' }, fallback), fallback)
+})
+
+test('isQueueSessionRunning checks team.work.turns for the exact queueSessionId only', () => {
+  const turns = { 'agent-s1': 1700000000000, 'bot-m1': 1700000001000 }
+  assert.equal(isQueueSessionRunning('agent-s1', turns), true)
+  assert.equal(isQueueSessionRunning('agent-s2', turns), false)
+  assert.equal(isQueueSessionRunning('bot-m1', turns), true)
+  assert.equal(isQueueSessionRunning('room-r1', turns), false)
+  assert.equal(isQueueSessionRunning(undefined, turns), false)
+  assert.equal(isQueueSessionRunning('agent-s1', undefined), false)
 })

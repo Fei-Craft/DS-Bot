@@ -26,7 +26,7 @@ export type TailCardSpec =
   | { kind: 'view'; id: string; focusKey: string; sessionId: string; view: ShownView }
   | { kind: 'view-jump'; id: string; focusKey: string; rowKey: string; label: string }
   | { kind: 'btw'; id: string; focusKey: string; card: TailBtwCard; sessionId: string }
-  | { kind: 'queued'; id: 'queued'; focusKey: 'queued'; queue: QueuedMessage[] }
+  | { kind: 'queued'; id: string; focusKey: 'queued'; queue: QueuedMessage[] }
 
 export interface TailInput {
   blocked?: { bot: Bot; providerName?: string }
@@ -100,7 +100,7 @@ export function buildTailCards(input: TailInput): TailCardSpec[] {
     cards.push({ kind: 'btw', id: `btw:${card.id}`, focusKey: `btw:${card.id}`, card, sessionId: input.sessionId })
   }
   if ((input.queued?.length ?? 0) > 0) {
-    cards.push({ kind: 'queued', id: 'queued', focusKey: 'queued', queue: input.queued! })
+    cards.push({ kind: 'queued', id: `queued:${input.sessionId}`, focusKey: 'queued', queue: input.queued! })
   }
   const seen = new Set<string>()
   return cards.filter(card => {

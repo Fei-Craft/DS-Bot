@@ -31,7 +31,7 @@ export const BROWSER_ALLOWED = new Set([
   'approval-answer', 'btw-delete', 'secret-cancel', 'connector-request-cancel',
   'resume-work', 'cancel-work', 'resume-room-pause', 'come-back-cancel',
   // Bot background tasks and queue controls
-  'bot-queue-update', 'bot-steer-queue', 'bot-stop-task',
+  'bot-queue-update', 'bot-stop-task',
   // Side questions
   'side-new', 'side-ask', 'side-cancel', 'side-close',
   // Bot and group management

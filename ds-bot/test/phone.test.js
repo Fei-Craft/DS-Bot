@@ -1272,7 +1272,7 @@ test('remoteState exposes sanitized sessionQueues (OWN_QUEUE_KINDS only) and str
 test('paired phone and browser enforce bot-queue-update remote boundary and Classic Agent browser guard', async (t) => {
   assert.equal(TEAM_ENDPOINTS.has('bot-queue-update'), true)
   assert.equal(BROWSER_ALLOWED.has('bot-queue-update'), true)
-  assert.equal(BROWSER_ALLOWED.has('bot-steer-queue'), true)
+  assert.equal(BROWSER_ALLOWED.has('bot-steer-queue'), false)
   assert.equal(isComputerOnlyEndpoint('session-queue-update'), true)
   assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'session-queue-update')?.code, 'bot/refused')
   assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'bot-queue-update'), undefined)

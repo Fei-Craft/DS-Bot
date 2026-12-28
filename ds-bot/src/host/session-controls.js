@@ -708,7 +708,30 @@ export function install(rt) {
     return list
   }
 
-  const queueView = (id, nextTurn) => serializeQueueRows(nextTurn, message => rt.projectPendingMessage(id, message))
+  const filterRoomCancelledRows = (id, rows) => {
+    if (!Array.isArray(rows) || rows.length === 0) return rows
+    const roomId = rt.roomOwners?.get?.(id) ?? rt.pastOwners?.get?.(id)?.roomId ?? rt.roomOf?.(id)?.id
+    if (roomId === undefined) return rows
+    const out = []
+    const seenRpcIds = new Set()
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue
+      const inboxId = typeof row.id === 'string' && row.id !== '' ? row.id : undefined
+      const rpcId = typeof row.source?.rpcId === 'string' && row.source.rpcId.trim() !== '' ? row.source.rpcId.trim() : undefined
+      if (rt.isRoomIdentityCancelled?.(roomId, { inboxId, rpcId }) === true) continue
+      if (rpcId !== undefined) {
+        if (seenRpcIds.has(rpcId)) continue
+        seenRpcIds.add(rpcId)
+      }
+      out.push(row)
+    }
+    return out
+  }
+
+  const queueView = (id, nextTurn) => serializeQueueRows(
+    filterRoomCancelledRows(id, nextTurn),
+    message => rt.projectPendingMessage(id, message),
+  )
 
   function sessionQueuesView() {
     const queues = {}
@@ -1306,6 +1329,40 @@ export function install(rt) {
       return { accepted: steered > 0, steered }
     }
 
+    const findExistingRow = (targetItemId) => {
+      const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+      if (liveAgent !== undefined) {
+        const liveRow = liveAgent.inbox?.nextTurn?.find?.(row => row?.id === targetItemId)
+        return { row: liveRow, state: liveRow !== undefined ? 'found' : 'missing' }
+      }
+      const retained = serviceOf(ctx, 'sessions')?.list?.()?.find?.(item => item?.id === sessionId)
+      const projections = serviceOf(ctx, 'sessionProjections')
+      if (typeof projections?.snapshot !== 'function') {
+        return { row: undefined, state: 'unreadable' }
+      }
+      if (!retained) {
+        return { row: undefined, state: 'missing' }
+      }
+      try {
+        const row = projections.snapshot(retained, ['inbox']).values?.inbox?.['next-turn']?.find?.(item => item?.id === targetItemId)
+        return { row, state: row !== undefined ? 'found' : 'missing' }
+      } catch (error) {
+        return { row: undefined, state: 'unreadable', error }
+      }
+    }
+
+    const requireOwnedQueueRow = (targetItemId) => {
+      const lookup = findExistingRow(targetItemId)
+      if (lookup.state === 'unreadable') {
+        throw windowError(lookup.error ?? new Error('Could not read the queued message list'))
+      }
+      if (lookup.state !== 'found' || !OWN_QUEUE_KINDS.has(lookup.row?.source?.kind)) {
+        notify()
+        return null
+      }
+      return lookup.row
+    }
+
     const steerOne = async (itemId) => {
       if (isForegroundBotSession(sessionId) && typeof rt.steerQueued === 'function') {
         const outcome = rt.steerQueued(sessionId, [itemId], { kinds: OWN_QUEUE_KINDS })
@@ -1313,13 +1370,20 @@ export function install(rt) {
           notify()
           const steered = outcome?.steered ?? 0
           if (steered > 0) return { accepted: true, steered }
-          const stillQueued = (serviceOf(ctx, 'agents')?.get?.(sessionId)?.inbox?.nextTurn ?? []).some(row => row?.id === itemId)
+          const stillQueued = (serviceOf(ctx, 'agents')?.get?.(sessionId)?.inbox?.nextTurn ?? []).some(
+            row => row?.id === itemId && OWN_QUEUE_KINDS.has(row?.source?.kind),
+          )
           return {
             accepted: false,
             steered: 0,
             code: stillQueued ? 'session/steer-unavailable' : 'session/queue-item-not-found',
           }
         }
+      }
+      // Never allow queue controls to steer internal peer-Bot relay items (`kind: 'bot'`)
+      // or unverified cold-session rows via the raw controller fallback.
+      if (requireOwnedQueueRow(itemId) === null) {
+        return { accepted: false, code: 'session/queue-item-not-found' }
       }
       try {
         await controller.updateQueue({ sessionId, itemId, action: { kind: 'steer' } })
@@ -1473,26 +1537,10 @@ export function install(rt) {
       return await steerOne(itemId)
     }
 
-    const findExistingRow = () => {
-      const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
-      const liveRow = liveAgent?.inbox?.nextTurn?.find?.(row => row?.id === itemId)
-      if (liveRow !== undefined) return { row: liveRow, failed: false }
-      const retained = serviceOf(ctx, 'sessions')?.list?.()?.find?.(item => item?.id === sessionId)
-      const projections = serviceOf(ctx, 'sessionProjections')
-      if (!retained || typeof projections?.snapshot !== 'function') return { row: undefined, failed: false }
-      try {
-        const row = projections.snapshot(retained, ['inbox']).values?.inbox?.['next-turn']?.find?.(item => item?.id === itemId)
-        return { row, failed: false }
-      } catch {
-        return { row: undefined, failed: true }
-      }
-    }
-
     if (action.kind === 'remove') {
-      const { row: existingRow, failed } = findExistingRow()
-      // Never allow queue controls to drop internal peer-Bot relay items (`kind: 'bot'`),
-      // and fail closed if the inbox projection snapshot could not be read.
-      if (failed || (existingRow !== undefined && !OWN_QUEUE_KINDS.has(existingRow.source?.kind))) {
+      // Never allow queue controls to drop internal peer-Bot relay items (`kind: 'bot'`)
+      // or unverified cold-session rows; throw when the inbox projection is unreadable.
+      if (requireOwnedQueueRow(itemId) === null) {
         return { accepted: false, code: 'session/queue-item-not-found' }
       }
       try {
@@ -1511,13 +1559,13 @@ export function install(rt) {
     if (action.kind === 'edit') {
       const text = typeof action.text === 'string' ? action.text : ''
       if (text.trim() === '') throw invalid('Message text is required')
-      // Defense in depth: reject editing internal relay items or queued rows with non-text blocks,
-      // and fail closed if the inbox projection snapshot could not be read.
-      const { row: existingRow, failed } = findExistingRow()
-      if (failed || (existingRow !== undefined && !OWN_QUEUE_KINDS.has(existingRow.source?.kind))) {
+      // Defense in depth: reject editing internal relay items, unverified cold-session rows,
+      // or queued rows with non-text blocks; throw when the inbox projection is unreadable.
+      const existingRow = requireOwnedQueueRow(itemId)
+      if (existingRow === null) {
         return { accepted: false, code: 'session/queue-item-not-found' }
       }
-      if (Array.isArray(existingRow?.content) && existingRow.content.some(block => block?.type !== 'text')) {
+      if (Array.isArray(existingRow.content) && existingRow.content.some(block => block?.type !== 'text')) {
         throw invalid('Queued messages with non-text content cannot be edited')
       }
       try {

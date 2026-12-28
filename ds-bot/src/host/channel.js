@@ -1076,13 +1076,38 @@ export function install(rt) {
   registerChannelRoutes('initiative', initiativeRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
+  const REMOTE_QUEUE_ACTIONS = new Set(['remove', 'edit', 'steer', 'send'])
+  const isRemoteQueueSession = (sid) => {
+    if (sid === '') return false
+    if (rt.groupOwners?.has?.(sid) || rt.taskOwners?.has?.(sid) || rt.pastOwners?.has?.(sid)) return false
+    if (rt.agentOf?.(sid) !== undefined) return true
+    const botId = rt.chatOwners?.get?.(sid)
+    if (botId !== undefined && (typeof rt.chatOf !== 'function' || rt.chatOf(botId) === sid)) return true
+    const roomId = rt.roomOwners?.get?.(sid)
+    if (roomId !== undefined) {
+      const room = rt.roomOf?.(roomId)
+      if (room !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(room) === sid)) return true
+    }
+    const directRoom = rt.roomOf?.(sid)
+    if (directRoom !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(directRoom) === sid)) return true
+    return false
+  }
   registerChannelRoutes('bot-queue', {
     'bot-queue-update': {
       handler: async ({ body, signal }) => {
         if (typeof rt.sessionControlsEndpoint !== 'function') {
           throw Object.assign(new Error('Queue actions are unavailable on this host'), { code: 'bot/refused' })
         }
-        return await rt.sessionControlsEndpoint('queue-update', body, signal)
+        await rt.load()
+        const sid = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
+        const kind = typeof body?.action?.kind === 'string' ? body.action.kind : ''
+        if (!REMOTE_QUEUE_ACTIONS.has(kind)) {
+          throw Object.assign(new Error('That queue action is only available on the computer'), { code: 'bot/refused' })
+        }
+        if (!isRemoteQueueSession(sid)) {
+          throw Object.assign(new Error('Queue actions are only available for active foreground chats'), { code: 'bot/refused' })
+        }
+        return await rt.sessionControlsEndpoint('queue-update', { ...body, sessionId: sid }, signal)
       },
     },
   })

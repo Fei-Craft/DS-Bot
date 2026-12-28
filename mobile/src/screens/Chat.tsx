@@ -34,7 +34,7 @@ import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
 import { draftTextOf, keepDraftText } from './chat/draft-text.ts'
 import type { QueueUpdateAction, QueueUpdateOutcome } from './chat/queued-messages.tsx'
-import { dedupeClaimedQueueRows, filterUserQueueRows, mergeWithdrawnDraft, reconcileQueuedOutbox, resolveQueueSessionId } from './chat/queued-messages-model.ts'
+import { dedupeClaimedQueueRows, filterUserQueueRows, isQueueSessionRunning, mergeWithdrawnDraft, reconcileQueuedOutbox, resolveQueueSessionId } from './chat/queued-messages-model.ts'
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
@@ -852,20 +852,45 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     () => dedupeClaimedQueueRows(rawQueueRows, items),
     [rawQueueRows, items],
   )
-  const canQueueUpdate = queueSessionId !== undefined && canCallEndpoint('bot-queue-update', Platform.OS)
+  const canQueueUpdate = queueSessionId !== undefined && !team?.readOnly && canCallEndpoint('bot-queue-update', Platform.OS)
   const canSendIdleQueue = kind === 'agent' || (kind === 'bot' && bot !== undefined && (bot.sessionId ?? bot.id) === queueSessionId)
+  const queueRunning = isQueueSessionRunning(queueSessionId, team?.work?.turns)
   const handleQueueUpdate = useCallback(async (itemId: string, action: QueueUpdateAction): Promise<QueueUpdateOutcome> => {
     if (queueSessionId === undefined) return { accepted: false, code: 'session/queue-item-not-found' }
+    const gen = generation.current
+    const targetRpcId = rawQueueRows.find(row => row.id === itemId)?.source?.rpcId
     const result = await call('bot-queue-update', {
       sessionId: queueSessionId,
       itemId,
       action,
     }) as QueueUpdateOutcome | undefined
+    if (result?.accepted !== false && typeof targetRpcId === 'string' && targetRpcId !== '') {
+      if (action.kind === 'remove') {
+        // Retire the local outbox entry when the user deletes or withdraws the queued row
+        // so it does not resurface as a ghost local bubble after leaving `sessionQueues`.
+        setOutbox(chatKey, list => {
+          const next = list.filter(entry => entry.item.localId !== targetRpcId)
+          if (next.length === list.length) return list
+          cleanupSettled(list, next)
+          return next
+        })
+      } else if (action.kind === 'edit') {
+        setOutbox(chatKey, list => {
+          let changed = false
+          const next = list.map(entry => {
+            if (entry.item.localId !== targetRpcId) return entry
+            changed = true
+            return { ...entry, item: { ...entry.item, text: action.text } }
+          })
+          return changed ? next : list
+        })
+      }
+    }
     if ((action.kind === 'steer' || action.kind === 'send') && result?.accepted !== false) {
       // Refresh the chat transcript before team state so a steered/sent message
       // appears in the transcript before its row disappears from the queued card.
       try {
-        await latest.current(generation.current)
+        await latest.current(gen)
       } finally {
         refreshTeam?.()
       }
@@ -873,7 +898,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       refreshTeam?.()
     }
     return result ?? { accepted: true }
-  }, [call, queueSessionId, refreshTeam])
+  }, [call, chatKey, queueSessionId, rawQueueRows, refreshTeam])
   const handleQueueWithdraw = useCallback((text: string) => {
     keepDraftText(chatKey, mergeWithdrawnDraft(draftTextOf(chatKey), text))
   }, [chatKey])
@@ -881,13 +906,13 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     setCommandError({ key: chatKey, text: message })
   }, [chatKey])
 
-  // Render a new echo in the same frame that removes its local bubble, and retire
-  // local bubbles once the host admits them into `sessionQueues` (shown in QueueDock).
+  // Render a new echo in the same frame that removes its local bubble.
+  // Keep outbox entries persisted until the transcript confirms `user/message`
+  // so steering a queued row into `next-step` never makes it vanish before commit.
   const visiblePending = useMemo(() => {
-    if (pending.length === 0) return pending
-    const afterEcho = page === null ? pending : reconcileOutbox(pending, page.items, pageWindow(kind, page))
-    return reconcileQueuedOutbox(afterEcho, rawQueueRows)
-  }, [pending, page, kind, rawQueueRows])
+    if (pending.length === 0 || page === null) return pending
+    return reconcileOutbox(pending, page.items, pageWindow(kind, page))
+  }, [pending, page, kind])
   useEffect(() => {
     if (visiblePending !== pending) {
       setOutbox(chatKey, list => {
@@ -898,7 +923,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     }
   }, [chatKey, pending, visiblePending])
   const messageRows = useMemo<Row[]>(() => {
-    const base = [...items, ...visiblePending.map(o => o.item)]
+    // Hide local bubbles at render time while the same `rpcId` is shown in `queueRows`;
+    // if steered out of `next-turn` into `next-step`, the local bubble reappears until committed.
+    const renderPending = reconcileQueuedOutbox(visiblePending, queueRows)
+    const base = [...items, ...renderPending.map(o => o.item)]
     const baseKeys = keysOf(base)
     const baseRows = base.map((item, index) => ({ item, key: baseKeys[index] }))
     const inlineByKey = splitChatViews(baseRows, shownViews).inlineByKey
@@ -914,7 +942,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     const keys = keysOf(all)
     // Inverted list: index 0 sits at the bottom, so the newest row comes first.
     return all.map((item, index) => ({ item, key: keys[index] })).reverse()
-  }, [items, visiblePending, shownViews])
+  }, [items, visiblePending, queueRows, shownViews])
 
   const { inline: inlineViews, tail: tailViews, inlineByKey } = useMemo(
     () => splitChatViews(messageRows, shownViews),
@@ -1099,8 +1127,8 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   }, [chatKey, focus, focusToken, inlineViewEntries, tailFocusRows, jumpToRowKey])
   const inlineViewSig = inlineViews.map(entry => `${entry.rowKey}:${entry.view.id ?? ''}`).join('|')
   const listExtraData = useMemo(
-    () => ({ openSteps, inlineViewSig, running, canSendIdleQueue, canQueueUpdate }),
-    [openSteps, inlineViewSig, running, canSendIdleQueue, canQueueUpdate],
+    () => ({ openSteps, inlineViewSig, queueRunning, canSendIdleQueue, canQueueUpdate }),
+    [openSteps, inlineViewSig, queueRunning, canSendIdleQueue, canQueueUpdate],
   )
   // Group rows show each member's name, color and mark; a team refresh that changes
   // none of these keeps the same map, so the rows are not drawn again.
@@ -1121,7 +1149,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             onOpenProviders={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })}
             onOpenBotDetails={() => { if (bot !== undefined) setModelPickerOpen(true) }}
             onTopUp={() => void Linking.openURL('https://platform.deepseek.com/top_up')}
-            queueRunning={running}
+            queueRunning={queueRunning}
             canSendIdleQueue={canSendIdleQueue}
             canQueueUpdate={canQueueUpdate}
             onQueueUpdate={handleQueueUpdate}
@@ -1143,7 +1171,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           onLongPress={setMenuText} onOpenFile={openFile} onReadLongMessage={readLongMessage} onSaveFile={saveFile} onRetry={retry} open={openSteps[skey]} onToggle={toggleOf(skey)} />
       </ErrorBoundary>
     )
-  }, [inRoom, flat, p, call, handleViewSettled, jumpToRowKey, navigation, bot, running, canSendIdleQueue, canQueueUpdate, handleQueueUpdate, handleQueueWithdraw, handleQueueError, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
+  }, [inRoom, flat, p, call, handleViewSettled, jumpToRowKey, navigation, bot, queueRunning, canSendIdleQueue, canQueueUpdate, handleQueueUpdate, handleQueueWithdraw, handleQueueError, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
 
   const empty = emptyOf(page !== null, messageRows.length, tailSpecs.length, streamActive)
   return (

@@ -100,6 +100,18 @@ export function resolveQueueSessionId(params: {
 }
 
 /**
+ * Returns whether the specific queued session itself has an active turn in
+ * `team.work.turns` (as opposed to activity-level Bot/room/Agent indicators
+ * that also cover background subagents, preparing, or sibling sessions).
+ */
+export function isQueueSessionRunning(
+  queueSessionId: string | undefined,
+  turns: Record<string, number> | undefined,
+): boolean {
+  return queueSessionId !== undefined && typeof turns?.[queueSessionId] === 'number'
+}
+
+/**
  * Excludes queued rows whose `source.rpcId` has already appeared in the chat
  * transcript (`item.requestId`), preventing brief double rendering while the
  * host's debounced `live` snapshot catches up with an immediate `message` event.
