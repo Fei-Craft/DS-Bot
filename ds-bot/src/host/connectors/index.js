@@ -20,7 +20,9 @@ import { matchSecretRefs } from '../secret-refs.js'
 import { DS_BOT_REPO } from '../diagnostics.js'
 import { preferredCallbackLang, sendOAuthCallbackPage } from '../oauth-callback-page.js'
 import { output } from '../tools.js'
+import { callMark } from '../call-mark.js'
 import { createMcpClientLoader } from '../mcp-client-loader.js'
+import { createTrackedMap } from '../live-versions.js'
 
 export const GITHUB_SECRET = 'GITHUB_TOKEN'
 const CHECK_TIMEOUT_MS = 15_000
@@ -55,11 +57,12 @@ export function install(rt) {
   const insecure = (url) => !/^https:\/\//i.test(String(url))
   let stopped = false
   let queue = Promise.resolve()
-  const mounts = new Map()
+  const bumpConnectors = () => rt.bumpLive?.('connectors')
+  const mounts = createTrackedMap(bumpConnectors)
   const botRetries = new Map()
   const botRetryCooldowns = new WeakMap()
-  const statuses = new Map()
-  const pendings = new Map()
+  const statuses = createTrackedMap(bumpConnectors)
+  const pendings = createTrackedMap(bumpConnectors)
   const refreshes = new Map()
   const connectionEpochs = new Map()
   const connectorMutations = new Map()
@@ -251,6 +254,7 @@ export function install(rt) {
   const gateway = async () => {
     gateways.gw ??= createGateway({
       credential: upstreamOf,
+      reportExpiredToolCall: true,
       readOnly: id => state.connectors?.[id]?.readOnly === true,
       onUnauthorized: id => refreshConnector(id),
       sessionRecovery: id => {
@@ -1522,6 +1526,7 @@ export function install(rt) {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
         ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
+        ...callMark(rt, agentId, exec.callId),
         sessionId: agentId,
         connectorId: id,
         name: entry.name,

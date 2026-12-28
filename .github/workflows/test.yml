@@ -77,10 +77,11 @@ jobs:
       ds_bot_browser: ${{ steps.filter.outputs.ds_bot_browser }}
       ds_bot_win: ${{ steps.filter.outputs.ds_bot_win }}
       win_harness_warm: ${{ steps.filter.outputs.win_harness_warm }}
-      node22: ${{ steps.filter.outputs.node22 }}
+      node26: ${{ steps.filter.outputs.node26 }}
       app_unit: ${{ steps.filter.outputs.app_unit }}
       app_unit_win: ${{ steps.filter.outputs.app_unit_win }}
       mobile: ${{ steps.filter.outputs.mobile }}
+      mobile_android_native: ${{ steps.filter.outputs.mobile_android_native }}
       link: ${{ steps.filter.outputs.link }}
       cloud_auth: ${{ steps.filter.outputs.cloud_auth }}
       telemetry: ${{ steps.filter.outputs.telemetry }}
@@ -177,10 +178,11 @@ jobs:
             ds_bot=true
             ds_bot_browser=true
             ds_bot_win=true
-            node22=true
+            node26=true
             app_unit=true
             app_unit_win=true
             mobile=true
+            mobile_android_native=true
             link=true
             cloud_auth=true
             telemetry=true
@@ -189,10 +191,11 @@ jobs:
             ds_bot=true
             ds_bot_browser=true
             ds_bot_win=false
-            node22=true
+            node26=true
             app_unit=true
             app_unit_win=false
             mobile=true
+            mobile_android_native=true
             link=true
             cloud_auth=true
             telemetry=true
@@ -201,20 +204,22 @@ jobs:
             ds_bot=false
             ds_bot_browser=false
             ds_bot_win=false
-            node22=false
+            node26=false
             app_unit=false
             app_unit_win=false
             mobile=false
+            mobile_android_native=false
             link=false
             cloud_auth=false
             telemetry=false
             docker=false
-            if has '^(ds-bot/|link/|cloud-auth/|start\.(ps1|cmd|sh|command)$|CHANGELOG\.md$|\.agents/skills/.*\.mjs$|scripts/(start|alpha-version|check-docs|check-pr-hygiene|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|run-draft|publish-docker|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
+            if has '^(ds-bot/|link/|cloud-auth/|app/package\.json$|start\.(ps1|cmd|sh|command)$|CHANGELOG\.md$|\.agents/skills/.*\.mjs$|scripts/(start|scan|alpha-version|check-docs|check-pr-hygiene|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping|run-node-tests)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|run-draft|publish-docker|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
             if has '^(ds-bot/(src/client/|src/host/browser/|src/host/fonts\.js$|src/shared/|assets/|test/(browser/|harness-resolve\.mjs$)|scripts/|dev/harness/|package\.json$|package-lock\.json$)|app/ui/src/html-preview\.js$)'; then ds_bot_browser=true; fi
-            if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/check-desktop-selectors\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
-            if has '^(mobile/|link/|cloud-auth/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js)$|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/host/(files|phone(-transports)?)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
+            if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/(check-desktop-selectors|run-node-tests)\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
+            if has '^(mobile/|link/|cloud-auth/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js|scripts/lint\.mjs|dev/harness/package(-lock)?\.json)$|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/host/(files|phone(-transports)?)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
+            if has '^(mobile/(plugins/(android-native/|android-native-test/|android-native\.js$|android-release-signing\.js$)|assets/|app\.(json|config\.js)$|package(-lock)?\.json$)|link/package-lock\.json$|ds-bot/package\.json$)'; then mobile_android_native=true; fi
             if has '^link/'; then link=true; fi
-            if has '^cloud-auth/'; then cloud_auth=true; fi
+            if has '^(cloud-auth/|ds-bot/src/shared/oauth-stage\.js$)'; then cloud_auth=true; fi
             if has '^(telemetry/|ds-bot/src/host/(telemetry|provider-presets)\.js$)'; then telemetry=true; fi
             if has '^(docker/|docker-compose.*\.yml$|\.dockerignore$)'; then docker=true; fi
             # Hotfix PRs targeting main still run the fast 6-shard Windows unit suites
@@ -225,7 +230,7 @@ jobs:
             fi
             # Push to dev stays fast and Linux-only so rapid merges warm Linux caches and catch
             # cross-PR regressions immediately without hogging Windows or Docker runners; Windows,
-            # Node 22, and Docker :dev publishing run on the daily dev Nightly.
+            # Node 26, and Docker :dev publishing run on the daily dev Nightly.
             if [ "$EVENT" = "push" ]; then
               ds_bot=true
               app_unit=true
@@ -260,10 +265,11 @@ jobs:
             echo "ds_bot_browser=$ds_bot_browser"
             echo "ds_bot_win=$ds_bot_win"
             echo "win_harness_warm=$win_harness_warm"
-            echo "node22=$node22"
+            echo "node26=$node26"
             echo "app_unit=$app_unit"
             echo "app_unit_win=$app_unit_win"
             echo "mobile=$mobile"
+            echo "mobile_android_native=$mobile_android_native"
             echo "link=$link"
             echo "cloud_auth=$cloud_auth"
             echo "telemetry=$telemetry"
@@ -464,10 +470,10 @@ jobs:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
 
-  test-node22:
-    name: ubuntu-latest · Node 22
+  test-node26:
+    name: ubuntu-latest · Node 26
     needs: changes
-    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.node22 == 'true'
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.node26 == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:
@@ -480,7 +486,7 @@ jobs:
           ref: ${{ needs.changes.outputs.checkout_ref }}
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
           cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
           cache-dependency-path: |
             ds-bot/package-lock.json
@@ -493,7 +499,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ds-bot/dev/harness/node_modules
-          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node26-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
       - name: Install DSH test harness
         if: steps.harness-cache.outputs.cache-hit != 'true'
         run: npm run harness
@@ -617,6 +623,15 @@ jobs:
         run: node ../scripts/check-desktop-selectors.mjs
       - name: Build desktop UI bundle
         run: npm run build
+      # Reuses the cache the Browser tests job saves. The install always runs: it is a no-op when
+      # that cache holds app's Playwright build, and fetches the right one if the lockfiles differ.
+      - name: Restore Playwright Chromium
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json') }}
+      - name: Install Chromium for the browser tests
+        run: npx playwright-core install --only-shell chromium
       - run: npm test
       - name: Install ds-bot deps for cross-package guards
         if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
@@ -638,10 +653,26 @@ jobs:
         working-directory: ds-bot
         run: |
           node scripts/lint.mjs --app-only
-          node --import ./test/harness-resolve.mjs --test --test-timeout=60000 --test-force-exit \
+          node --import ./test/harness-resolve.mjs --test --test-timeout=120000 --test-force-exit \
             test/i18n.test.js \
             test/ui-standard-guards.test.js \
-            test/repo-invariants.test.js
+            test/ui-architecture-guard.test.js \
+            test/composer-slot-guard.test.js \
+            test/repo-invariants.test.js \
+            test/style-debt.test.js \
+            test/appearance-page.test.js \
+            test/appearance.test.js \
+            test/chatgpt.test.js \
+            test/deep-view-map.test.js \
+            test/frontend-audit-regressions.test.js \
+            test/host-primitives.test.js \
+            test/overlay-attachment-overflow.test.js \
+            test/run-node-tests.test.js \
+            test/settings-modal-focus.test.js \
+            test/settings-redesign.test.js \
+            test/settings-search.test.js \
+            test/text-selection.test.js \
+            test/transcript-polish.test.js
 
   app-windows:
     name: Desktop app unit tests (Windows)
@@ -667,14 +698,62 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - name: Build desktop UI bundle
         run: npm run build
+      - name: Install Chromium for the browser tests
+        run: npx playwright-core install --only-shell chromium
       - run: npm test
 
   mobile:
-    name: Mobile app typecheck
+    name: Mobile app typecheck · Node ${{ matrix.node-version }}
     needs: changes
     if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.mobile == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22, 24]
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.changes.outputs.checkout_ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
+          cache-dependency-path: |
+            mobile/package-lock.json
+            link/package-lock.json
+      # The app type-checks the shared code in ../link, which has its own packages.
+      - name: Install the phone link's packages
+        run: npm ci --no-fund --no-audit --prefix ../link
+      - run: npm ci --no-fund --no-audit
+      - run: npm run typecheck
+      - name: Restore DSH test harness for mobile hook lint
+        id: harness-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ds-bot/dev/harness/node_modules
+          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+      - name: Install DSH test harness for mobile hook lint
+        if: steps.harness-cache.outputs.cache-hit != 'true'
+        working-directory: ds-bot
+        run: npm run harness
+      - name: Lint mobile React hooks
+        run: npm run lint
+      - name: Export Expo web bundle
+        run: npm run export:web
+      - run: npm test
+
+  mobile-android-native:
+    name: Mobile app Android Kotlin compile & unit tests
+    needs: changes
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.mobile_android_native == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -690,12 +769,22 @@ jobs:
           cache-dependency-path: |
             mobile/package-lock.json
             link/package-lock.json
-      # The app type-checks the shared code in ../link, which has its own packages.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
       - name: Install the phone link's packages
         run: npm ci --no-fund --no-audit --prefix ../link
       - run: npm ci --no-fund --no-audit
-      - run: npm run typecheck
-      - run: npm test
+      - run: npx expo prebuild --platform android --no-install
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '') }}
+      # Skip NDK C++ compilation and R8 release minification so everyday PRs stay fast;
+      # full release APK verification remains in package.yml.
+      - name: Compile Android Kotlin and run JVM unit tests
+        working-directory: mobile/android
+        run: ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon --build-cache --console=plain
 
   link:
     name: Phone link and Relay Server
@@ -843,7 +932,7 @@ jobs:
   # pr-merge-guard.yml via the independent "PR merge guard" commit status.
   result:
     name: ${{ inputs.force_full && 'Draft full test result' || 'Test result' }}
-    needs: [changes, test, test-browser, test-windows, warm-windows-harness, test-node22, release-milestone, scan, app, app-windows, mobile, link, cloud-auth, telemetry, docker]
+    needs: [changes, test, test-browser, test-windows, warm-windows-harness, test-node26, release-milestone, scan, app, app-windows, mobile, mobile-android-native, link, cloud-auth, telemetry, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -860,8 +949,8 @@ jobs:
           TEST_WIN_RESULT: ${{ needs.test-windows.result }}
           RUN_WIN_HARNESS_WARM: ${{ needs.changes.outputs.win_harness_warm }}
           WIN_HARNESS_WARM_RESULT: ${{ needs.warm-windows-harness.result }}
-          RUN_NODE22: ${{ needs.changes.outputs.node22 }}
-          NODE22_RESULT: ${{ needs.test-node22.result }}
+          RUN_NODE26: ${{ needs.changes.outputs.node26 }}
+          NODE26_RESULT: ${{ needs.test-node26.result }}
           RUN_RELEASE_MILESTONE: ${{ needs.changes.outputs.release_pr }}
           RELEASE_MILESTONE_RESULT: ${{ needs.release-milestone.result }}
           RUN_APP_UNIT: ${{ needs.changes.outputs.app_unit }}
@@ -870,6 +959,8 @@ jobs:
           APP_WIN_UNIT_RESULT: ${{ needs.app-windows.result }}
           RUN_MOBILE: ${{ needs.changes.outputs.mobile }}
           MOBILE_RESULT: ${{ needs.mobile.result }}
+          RUN_MOBILE_ANDROID_NATIVE: ${{ needs.changes.outputs.mobile_android_native }}
+          MOBILE_ANDROID_NATIVE_RESULT: ${{ needs.mobile-android-native.result }}
           RUN_LINK: ${{ needs.changes.outputs.link }}
           LINK_RESULT: ${{ needs.link.result }}
           RUN_CLOUD_AUTH: ${{ needs.changes.outputs.cloud_auth }}
@@ -908,11 +999,12 @@ jobs:
           check "test-browser" "$RUN_DS_BOT_BROWSER" "$TEST_BROWSER_RESULT"
           check "test-windows" "$RUN_DS_BOT_WIN" "$TEST_WIN_RESULT"
           check "warm-windows-harness" "$RUN_WIN_HARNESS_WARM" "$WIN_HARNESS_WARM_RESULT"
-          check "test-node22" "$RUN_NODE22" "$NODE22_RESULT"
+          check "test-node26" "$RUN_NODE26" "$NODE26_RESULT"
           check "release-milestone" "$RUN_RELEASE_MILESTONE" "$RELEASE_MILESTONE_RESULT"
           check "app" "$RUN_APP_UNIT" "$APP_RESULT"
           check "app-windows" "$RUN_APP_UNIT_WIN" "$APP_WIN_UNIT_RESULT"
           check "mobile" "$RUN_MOBILE" "$MOBILE_RESULT"
+          check "mobile-android-native" "$RUN_MOBILE_ANDROID_NATIVE" "$MOBILE_ANDROID_NATIVE_RESULT"
           check "link" "$RUN_LINK" "$LINK_RESULT"
           check "cloud-auth" "$RUN_CLOUD_AUTH" "$CLOUD_AUTH_RESULT"
           check "telemetry" "$RUN_TELEMETRY" "$TELEMETRY_RESULT"

@@ -20,6 +20,7 @@ import { normalizeExecutionWithImplied } from './tiers.js'
 import { validateKillListDocument } from './kill-list.js'
 
 const CATALOG_CACHE_TTL_MS = 60 * 60 * 1000
+export const CATALOG_RETRY_TTL_MS = 20 * 1000
 const FETCH_TIMEOUT_MS = 10_000
 const PROXY_LOCAL_DNS_TIMEOUT_MS = 1_000
 const PROXY_DNS_FALLBACK_CODES = new Set(['ENOTFOUND', 'EAI_NONAME', 'ENODATA', 'ETIMEDOUT', 'EAI_AGAIN', 'EAI_FAIL'])
@@ -36,6 +37,33 @@ const NPM_PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
 const EXACT_SEMVER_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/
 const GIT_SHA40_RE = /^[0-9a-f]{40}$/i
 const SUBPATH_SEG_RE = /^[A-Za-z0-9._-]+$/
+const RESERVED_HOST_TOOL_NAMES = new Set([
+  'bash',
+  'read',
+  'read_file',
+  'read_image',
+  'write',
+  'write_file',
+  'edit',
+  'edit_file',
+  'apply_patch',
+  'grep',
+  'glob',
+  'working_directory',
+  'web_search',
+  'web_fetch',
+  'skill',
+  'run_code',
+  'plugin_manager',
+  'dsh_plugins',
+  'dsh_docs',
+  'present',
+  'schedule_create',
+  'schedule_edit',
+  'schedule_delete',
+  'schedule_list',
+  'schedule_view',
+])
 const FORMAT1_EXCLUDED_PACKAGES = new Set([
   'ds-bot',
   '@deepseek-ai/ds-bot',
@@ -720,6 +748,114 @@ function format1InstallSpec(pkgName, versions) {
   return null
 }
 
+function isTrustedKillListSource(sourceId) {
+  return sourceId === 'official' || sourceId === 'bundled'
+}
+
+function isAllowedRegistryDshPackageName(name) {
+  const pkgName = String(name ?? '').trim()
+  if (!pkgName || pkgName.length > 214 || pkgName.includes('..') || !NPM_PACKAGE_NAME_RE.test(pkgName)) return false
+  const lower = pkgName.toLowerCase()
+  if (FORMAT1_EXCLUDED_PACKAGES.has(lower) || isBlockedEngineBundle(lower, { desktop: false })) return false
+  return true
+}
+
+function isValidPinnedGitRefAndPath(refAndPath) {
+  if (!refAndPath || refAndPath.includes('?') || refAndPath.includes('#')) return false
+  const pathMarker = '&path:'
+  const pathIdx = refAndPath.indexOf(pathMarker)
+  if (pathIdx === -1) {
+    return GIT_SHA40_RE.test(refAndPath)
+  }
+  const commit = refAndPath.slice(0, pathIdx)
+  if (!GIT_SHA40_RE.test(commit)) return false
+  const rawSubpath = refAndPath.slice(pathIdx + pathMarker.length)
+  if (!rawSubpath || rawSubpath.includes('&')) return false
+  return cleanSafeSubpath(rawSubpath) !== null
+}
+
+// Validate a remote DSH `install.spec` delivered by a schemaVersion: 1 registry document.
+// Blocks local paths (`file:`, `link:`, relative/absolute paths), CLI flag injection (`-...`),
+// `npm:` alias smuggling, private/non-HTTPS URLs, and unpinned git specs.
+function plainNpmSpecPackageName(rawSpec) {
+  const spec = String(rawSpec ?? '').trim()
+  if (!spec || spec.startsWith('-') || spec.startsWith('.') || spec.startsWith('/')) return ''
+  if (/^[a-z][a-z0-9+.-]*:/i.test(spec)) return ''
+  const at = spec.startsWith('@') ? spec.indexOf('@', 1) : spec.indexOf('@')
+  return (at === -1 ? spec : spec.slice(0, at)).trim()
+}
+
+function isValidRemoteDshSpec(rawSpec) {
+  const spec = String(rawSpec ?? '').trim()
+  if (!spec || spec.length > 512 || spec.startsWith('-')) return false
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x20\x7f]/.test(spec)) return false
+  if (spec.includes('..') || spec.includes('\\')) return false
+
+  if (spec.startsWith('github:')) {
+    const rest = spec.slice('github:'.length)
+    const hashIdx = rest.indexOf('#')
+    if (hashIdx <= 0) return false
+    const repoPart = rest.slice(0, hashIdx)
+    const refAndPath = rest.slice(hashIdx + 1)
+    const parts = repoPart.split('/')
+    if (
+      parts.length !== 2
+      || !GITHUB_SLUG_RE.test(parts[0]) || parts[0] === '.' || parts[0] === '..'
+      || !GITHUB_SLUG_RE.test(parts[1]) || parts[1] === '.' || parts[1] === '..'
+    ) {
+      return false
+    }
+    return isValidPinnedGitRefAndPath(refAndPath)
+  }
+
+  if (spec.startsWith('git+https://')) {
+    const rest = spec.slice('git+'.length)
+    const hashIdx = rest.indexOf('#')
+    if (hashIdx <= 0) return false
+    const urlPart = rest.slice(0, hashIdx)
+    const refAndPath = rest.slice(hashIdx + 1)
+    if (urlPart.includes('?')) return false
+    try {
+      validateRegistryUrl(urlPart)
+    } catch {
+      return false
+    }
+    return isValidPinnedGitRefAndPath(refAndPath)
+  }
+
+  // Reject any other protocol scheme (file:, link:, workspace:, portal:, npm:, http:, https:, ssh:, git:, etc.)
+  // and local/Windows path forms.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(spec) || spec.startsWith('.') || spec.startsWith('/')) {
+    return false
+  }
+
+  // Plain npm package spec: `<pkg>` or `<pkg>@<version-or-tag>`.
+  const at = spec.startsWith('@') ? spec.indexOf('@', 1) : spec.indexOf('@')
+  const pkgPart = (at === -1 ? spec : spec.slice(0, at)).trim()
+  if (!isAllowedRegistryDshPackageName(pkgPart)) return false
+  if (at === -1) return true
+  const versionPart = spec.slice(at + 1).trim()
+  if (!versionPart || versionPart.startsWith('-') || /[:\\/?#\s]/.test(versionPart)) return false
+  return true
+}
+
+function cleanRegistryToolPrefixes(value, max, { trusted = false } = {}) {
+  const cleaned = cleanStringList(value, max)
+  return cleaned.filter((prefix) => {
+    // Broad prefixes of `mcp__` (e.g. "m", "mc", "mcp", "mcp_", "mcp__") would mask every MCP server.
+    if ('mcp__'.startsWith(prefix)) return false
+    if (trusted) return true
+    // Reject overly short prefixes (< 3 chars) and prefixes matching built-in DSH host tools
+    // (e.g. "w", "web", "write", "read", "bash") from third-party/community registries.
+    if (prefix.length < 3) return false
+    for (const builtin of RESERVED_HOST_TOOL_NAMES) {
+      if (builtin.startsWith(prefix)) return false
+    }
+    return true
+  })
+}
+
 function parseDshFormat1Registry(doc, { sourceId = 'custom', sourceName = 'Community', sourceUrl = null } = {}) {
   const plugins = []
   const seen = new Set()
@@ -757,7 +893,9 @@ function parseDshFormat1Registry(doc, { sourceId = 'custom', sourceName = 'Commu
       featured: false,
       verified: false,
       tags: cleanStringList(raw.metadata?.keywords, 12),
-      toolPrefixes: cleanStringList(raw.toolPrefixes ?? raw.metadata?.toolPrefixes, 16),
+      toolPrefixes: cleanRegistryToolPrefixes(raw.toolPrefixes ?? raw.metadata?.toolPrefixes, 16, {
+        trusted: isTrustedKillListSource(sourceId),
+      }),
       install: {
         packageName: pkgName,
         spec: resolved.spec,
@@ -784,7 +922,7 @@ function parseDshFormat1Registry(doc, { sourceId = 'custom', sourceName = 'Commu
  * Parse and validate a DS Bot plugin registry document (schemaVersion: 1)
  * or a DSH standard plugin index document (format: 1).
  */
-export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = 'Official', sourceUrl = null } = {}) {
+export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = 'Official', sourceUrl = null, allowKillList = isTrustedKillListSource(sourceId) } = {}) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
     throw new Error('Registry document must be a JSON object.')
   }
@@ -816,8 +954,10 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
     const install = {}
     if (kind === 'dsh') {
       const spec = String(raw.install?.spec ?? raw.install?.packageName ?? '').trim()
-      const packageName = String(raw.install?.packageName ?? spec).trim()
+      const explicitPkg = String(raw.install?.packageName ?? '').trim()
+      const packageName = explicitPkg || plainNpmSpecPackageName(spec)
       if (!spec || !packageName) continue
+      if (!isAllowedRegistryDshPackageName(packageName) || !isValidRemoteDshSpec(spec)) continue
       install.spec = spec
       install.packageName = packageName
       if (raw.install?.registry !== undefined && String(raw.install.registry).trim() !== '') {
@@ -828,6 +968,7 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
         }
       }
       const aliases = cleanStringList(raw.install?.aliases, 10)
+      if (aliases.some(alias => !isAllowedRegistryDshPackageName(alias))) continue
       if (aliases.length > 0) install.aliases = aliases
     } else {
       let mcp
@@ -863,7 +1004,9 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
       featured: (sourceId === 'official' || sourceId === 'bundled') && raw.featured === true,
       verified: (sourceId === 'official' || sourceId === 'bundled') && raw.verified === true,
       tags: cleanStringList(raw.tags, 12),
-      toolPrefixes: cleanStringList(raw.toolPrefixes, 24),
+      toolPrefixes: cleanRegistryToolPrefixes(raw.toolPrefixes, 24, {
+        trusted: isTrustedKillListSource(sourceId),
+      }),
       install,
       replaces: cleanStringList(raw.replaces, 8),
       homepage: cleanSafeHttpUrl(raw.homepage),
@@ -874,11 +1017,10 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
       sourceUrl,
     })
   }
-  // Optional embedded kill list. It is validated structurally here and applied by the
-  // plugin runtime's kill-list store, which enforces per-source anti-rollback; an
-  // invalid kill list never invalidates the registry document it rides in.
+  // Optional embedded kill list. Only official/bundled registries may carry global
+  // kill-list revocations so third-party custom sources cannot DoS official or host plugins.
   let killList = null
-  if (doc.killList != null) {
+  if (doc.killList != null && allowKillList === true) {
     try {
       killList = validateKillListDocument(doc.killList)
     } catch { /* a malformed kill list is inert */ }
@@ -1139,7 +1281,7 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
 
 // Perform an HTTPS GET whose TCP socket connects strictly to a DNS-validated public IP
 // (eliminating the DNS rebinding TOCTOU window between validation and connection).
-function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES, tlsOptions } = {}) {
+export function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES, tlsOptions, requestImpl = httpsRequest } = {}) {
   const parsed = new URL(urlText)
   const caOption = tlsOptions?.ca !== undefined ? { ca: tlsOptions.ca } : {}
   return new Promise((resolve, reject) => {
@@ -1188,7 +1330,7 @@ function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_RE
     }
 
     const normalizedHostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/u, '')
-    const req = httpsRequest({
+    const req = requestImpl({
       protocol: parsed.protocol,
       hostname: normalizedHostname,
       port: parsed.port || undefined,
@@ -1261,12 +1403,52 @@ async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLoo
   throw new Error('Could not fetch plugin registry.')
 }
 
-export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, dnsLookup = lookup, env = process.env, allowHttp = false, now = Date.now, writable = true, bundledCatalog = BUNDLED_PLUGIN_CATALOG, tlsOptions } = {}) {
+export function createCatalogManager({
+  cachePath,
+  fetchImpl = globalThis.fetch,
+  dnsLookup = lookup,
+  env = process.env,
+  allowHttp = false,
+  now = Date.now,
+  writable = true,
+  captureWriteLease = null,
+  assertWriteLease = null,
+  bundledCatalog = BUNDLED_PLUGIN_CATALOG,
+  tlsOptions,
+} = {}) {
   const isWritable = typeof writable === 'function' ? writable : () => writable !== false
+  const hasLeaseFence = typeof captureWriteLease === 'function' && typeof assertWriteLease === 'function'
   const bundledIds = new Set(bundledCatalog.map(entry => entry.id))
   let memoryCache = null
+  let fallbackBundledSnapshot = null
+  let writeChain = Promise.resolve()
+  let loadSeq = 0
+  let latestCommittedSeq = 0
   const inFlightLoads = new Map()
   const inFlightForcedLoads = new Map()
+
+  // Attach non-enumerable lookup indexes so hot-path denial rule checks avoid
+  // linear catalog scans without polluting disk cache JSON serialization.
+  function attachSnapshotIndexes(snapshot, reuseFrom = null) {
+    if (!snapshot || typeof snapshot !== 'object') return snapshot
+    const entries = Array.isArray(snapshot.entries) ? snapshot.entries : []
+    let byId = reuseFrom?.entries === entries && reuseFrom.byId instanceof Map ? reuseFrom.byId : null
+    let dshSlotEntries = reuseFrom?.entries === entries && Array.isArray(reuseFrom.dshSlotEntries) ? reuseFrom.dshSlotEntries : null
+    if (!byId || !dshSlotEntries) {
+      byId = new Map()
+      dshSlotEntries = []
+      for (const entry of entries) {
+        if (!entry) continue
+        if (entry.id && !byId.has(entry.id)) byId.set(entry.id, entry)
+        if (entry.slot && entry.kind === 'dsh') dshSlotEntries.push(entry)
+      }
+    }
+    Object.defineProperties(snapshot, {
+      byId: { value: byId, enumerable: false, configurable: true },
+      dshSlotEntries: { value: dshSlotEntries, enumerable: false, configurable: true },
+    })
+    return snapshot
+  }
 
   // Upgrades that retire bundled presets must not resurrect them from a pre-upgrade
   // disk catalog cache (including offline restarts). User-installed plugins remain
@@ -1295,7 +1477,7 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
     try {
       const text = await readFile(cachePath, 'utf8')
       const parsed = JSON.parse(text)
-      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.entries)) return pruneRetiredBundled(parsed)
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.entries)) return attachSnapshotIndexes(pruneRetiredBundled(parsed))
     } catch { /* missing or corrupt cache falls back */ }
     return null
   }
@@ -1303,32 +1485,52 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
   // Atomic write through a unique sibling temp file: `replaceFile` moves a real
   // temp path over the destination (it takes `(temp, path)`, not `(path, content)`),
   // and the temp file is cleaned up whatever happens so a failed write never leaves debris.
-  async function writeDiskCache(payload) {
+  async function writeDiskCache(payload, expectedSeq = null) {
     if (!cachePath) return
-    const ensureWritable = () => {
-      if (!isWritable()) throw new Error('catalog cache is read-only')
-    }
-    // Read-only windows share the team's data directory: the cache belongs to the
-    // writable window, so they never write it (mirroring the kill-list store contract).
-    if (!isWritable()) return
     // An incomplete snapshot must never overwrite a good persisted remote catalog:
     // bundled-only offline entries are a strict subset of a healthy cache, and a
     // partial multi-source refresh is missing whichever source failed. The surviving
     // complete cache is what offline restarts hydrate from.
     if (payload?.offline === true || (Array.isArray(payload?.errors) && payload.errors.length > 0)) return
-    const temp = `${cachePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
-    try {
-      await mkdir(dirname(cachePath), { recursive: true })
-      await writeFile(temp, JSON.stringify(payload, null, 2), 'utf8')
-      // Writability can change while the temp file is being written (the writable
-      // window can close and hand the team to a read-only one). Re-check at the
-      // commit boundary so the read-only window never replaces the shared cache.
-      ensureWritable()
-      await replaceFile(temp, cachePath, ensureWritable)
-    } catch {
-      await unlink(temp).catch(() => {})
-      // cache write is best-effort
+    // Read-only windows share the team's data directory: the cache belongs to the
+    // continuous write-lease owner, so stale writers never replace it (mirroring kill-list).
+    let lease
+    if (hasLeaseFence) {
+      lease = captureWriteLease()
+      if (!lease) return
+    } else if (!isWritable()) {
+      return
     }
+    const ensureWritable = () => {
+      if (expectedSeq !== null && expectedSeq < latestCommittedSeq) {
+        throw new Error('catalog cache write superseded by newer load')
+      }
+      if (hasLeaseFence) {
+        assertWriteLease(lease)
+      } else if (!isWritable()) {
+        throw new Error('catalog cache is read-only')
+      }
+    }
+    const payloadText = JSON.stringify(payload, null, 2)
+    const op = writeChain.then(async () => {
+      const temp = `${cachePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+      try {
+        ensureWritable()
+        await mkdir(dirname(cachePath), { recursive: true })
+        ensureWritable()
+        await writeFile(temp, payloadText, 'utf8')
+        // Writability or lease ownership can change while the temp file is being written
+        // (including ABA lock loss + reclaim). Re-check at the commit boundary so a stale
+        // writer never replaces the shared cache.
+        ensureWritable()
+        await replaceFile(temp, cachePath, ensureWritable, { sync: hasLeaseFence })
+      } catch {
+        await unlink(temp).catch(() => {})
+        // cache write is best-effort
+      }
+    }).catch(() => {})
+    writeChain = op
+    return op
   }
 
   function bundledEntries() {
@@ -1363,11 +1565,18 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
     if (completeSnapshotFor(signature, snapshot)) completeSnapshots.set(signature, snapshot)
   }
 
+  const RESERVED_SOURCE_IDS = new Set(['official', 'bundled'])
+
   function activeSourcesFor(sources = []) {
     const officialUrl = defaultRegistryUrl(env)
     return [
       { id: 'official', name: 'DS Bot Official Registry', url: officialUrl, enabled: true, official: true },
-      ...(Array.isArray(sources) ? sources : []).filter(s => s && s.enabled !== false && typeof s.url === 'string' && s.url.trim()),
+      ...(Array.isArray(sources) ? sources : [])
+        .filter(s => s
+          && s.enabled !== false
+          && typeof s.url === 'string' && s.url.trim()
+          && !RESERVED_SOURCE_IDS.has(String(s.id ?? '').trim().toLowerCase()))
+        .map(s => ({ ...s, official: false })),
     ]
   }
 
@@ -1376,14 +1585,25 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
   }
 
   function signatureFor(sources = []) {
+    if (!Array.isArray(sources) || sources.length === 0) {
+      return `official:${defaultRegistryUrl(env)}`
+    }
     return signatureOf(activeSourcesFor(sources))
   }
+
+  const isHealthySnapshot = snapshot => Boolean(
+    snapshot
+    && snapshot.offline !== true
+    && (!Array.isArray(snapshot.errors) || snapshot.errors.length === 0),
+  )
 
   async function load({ sources = [], force = false, signal } = {}) {
     const activeSources = activeSourcesFor(sources)
     const sourceSignature = signatureOf(activeSources)
 
-    if (!force && memoryCache && memoryCache.signature === sourceSignature && now() - memoryCache.fetchedAt < CATALOG_CACHE_TTL_MS) {
+    const cacheTtl = isHealthySnapshot(memoryCache) ? CATALOG_CACHE_TTL_MS : CATALOG_RETRY_TTL_MS
+    const cachedAt = memoryCache ? (memoryCache.checkedAt ?? memoryCache.fetchedAt ?? 0) : 0
+    if (!force && memoryCache && memoryCache.signature === sourceSignature && now() - cachedAt < cacheTtl) {
       return memoryCache
     }
     const existing = force
@@ -1397,6 +1617,7 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
     }
 
     const bucket = force ? inFlightForcedLoads : inFlightLoads
+    const mySeq = ++loadSeq
     const task = (async () => {
       let diskRead = false
       let diskSnapshot = null
@@ -1409,9 +1630,12 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
       }
       if (!force && memoryCache?.signature !== sourceSignature) {
         const disk = await readDiskOnce()
-        if (disk && disk.signature === sourceSignature && now() - (disk.fetchedAt ?? 0) < CATALOG_CACHE_TTL_MS) {
+        if (disk && disk.signature === sourceSignature && isHealthySnapshot(disk) && now() - (disk.fetchedAt ?? 0) < CATALOG_CACHE_TTL_MS) {
           rememberCompleteSnapshot(sourceSignature, disk)
-          if (memoryCache?.signature !== sourceSignature) memoryCache = disk
+          if (mySeq >= latestCommittedSeq) {
+            latestCommittedSeq = mySeq
+            memoryCache = disk
+          }
           return disk
         }
       }
@@ -1430,7 +1654,12 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
       const results = await Promise.all(activeSources.map(async (src) => {
         try {
           const json = await fetchJsonWithGuard(src.url, { fetchImpl, dnsLookup, allowHttp, env, tlsOptions })
-          const parsed = parsePluginRegistry(json, { sourceId: src.id, sourceName: src.name || src.id, sourceUrl: src.url })
+          const parsed = parsePluginRegistry(json, {
+            sourceId: src.id,
+            sourceName: src.name || src.id,
+            sourceUrl: src.url,
+            allowKillList: src.official === true,
+          })
           return { src, ok: true, parsed }
         } catch (error) {
           return { src, ok: false, error }
@@ -1445,7 +1674,9 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
           } else {
             customLists.push(item.parsed.plugins)
           }
-          if (item.parsed.killList) killLists.push({ sourceId: item.src.id, killList: item.parsed.killList })
+          if (item.parsed.killList && item.src.official === true) {
+            killLists.push({ sourceId: item.src.id, killList: item.parsed.killList })
+          }
         } else {
           errors.push({ sourceId: item.src.id, url: item.src.url, message: item.error?.message ?? String(item.error) })
         }
@@ -1458,14 +1689,16 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
       const entries = officialReached
         ? mergeEntries([officialList, ...customLists])
         : mergeEntries([bundledEntries(), ...customLists])
-      let snapshot = {
-        fetchedAt: now(),
+      const checkedAt = now()
+      let snapshot = attachSnapshotIndexes({
+        fetchedAt: checkedAt,
+        checkedAt,
         signature: sourceSignature,
         entries,
         errors,
         offline: reachedSources === 0,
         killLists,
-      }
+      })
       if (snapshot.offline) {
         const diskFallback = completeSnapshotFor(sourceSignature, await readDiskOnce())
         const fallback = completeSnapshotFor(sourceSignature, memoryCache)
@@ -1473,18 +1706,22 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
           ?? diskFallback
         if (fallback) {
           rememberCompleteSnapshot(sourceSignature, fallback)
-          snapshot = {
+          snapshot = attachSnapshotIndexes({
             ...fallback,
+            checkedAt,
             errors,
             offline: true,
             killLists: fallback.killLists ?? [],
-          }
+          }, fallback)
         }
       } else {
         rememberCompleteSnapshot(sourceSignature, snapshot)
       }
-      memoryCache = snapshot
-      await writeDiskCache(snapshot)
+      if (mySeq >= latestCommittedSeq) {
+        latestCommittedSeq = mySeq
+        memoryCache = snapshot
+        await writeDiskCache(snapshot, mySeq)
+      }
       return snapshot
     })().finally(() => {
       if (bucket.get(sourceSignature) === task) bucket.delete(sourceSignature)
@@ -1506,17 +1743,24 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
     return peek({ sources })
   }
 
+  function getFallbackBundledSnapshot() {
+    if (!fallbackBundledSnapshot) {
+      fallbackBundledSnapshot = attachSnapshotIndexes({
+        fetchedAt: 0,
+        signature: '',
+        entries: bundledEntries(),
+        errors: [],
+        offline: true,
+        killLists: [],
+      })
+    }
+    return fallbackBundledSnapshot
+  }
+
   function peek({ sources = [] } = {}) {
     const sourceSignature = signatureFor(sources)
     if (memoryCache && memoryCache.signature === sourceSignature) return memoryCache
-    return {
-      fetchedAt: 0,
-      signature: '',
-      entries: bundledEntries(),
-      errors: [],
-      offline: true,
-      killLists: [],
-    }
+    return getFallbackBundledSnapshot()
   }
 
   return { load, peek, hydrate }
