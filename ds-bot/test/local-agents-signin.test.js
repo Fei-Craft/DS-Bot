@@ -136,8 +136,7 @@ test('conflicted custom agents stay manageable but are absent from CLI choices',
   active = () => expand(module.exports.LocalAgentsPage({ run: () => {}, Row }))
   rerender()
   assert.match(text(concrete), /Taken/)
-  assert.equal(collect(n => n.type === 'button' && text(n) === 'Edit').length, 3)
-  assert.equal(collect(n => n.type === 'button' && n.props['aria-label'] === 'Remove').length, 3)
+  for (const name of ['Taken', 'Ready', 'Legacy']) assert.equal(collect(n => n.type === 'button' && n.props['aria-label'] === `${name} actions`).length, 1)
   slots.length = 0
   slots.push({ detected: [], custom: [] }, false)
   idx = 0

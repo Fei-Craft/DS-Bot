@@ -625,7 +625,8 @@ var init_zh = __esm({
       "Sign-in is no longer active.": "登录已不再进行。",
       "Sign-in status is unknown.": "登录状态未知。",
       "Could not cancel sign-in. Try again.": "没能取消登录，请重试。",
-      "Finishing sign-in ends and clears the CLI sessions on this account: Bots, group chats, tasks, Classic and archived sessions.": "完成登录会中断并清除此账号下的 CLI 会话：Bot、群聊、任务、经典会话和归档会话。",
+      "Finishing sign-in ends and clears the CLI sessions on this account.": "完成登录会中断并清除此账号下的 CLI 会话。",
+      "Sign in to {name}": "登录 {name}",
       "Could not check sign-in status.": "没能检查登录状态。",
       "Could not load account details.": "没能加载账号详情。",
       "Add account": "添加账号",
@@ -641,20 +642,17 @@ var init_zh = __esm({
       "Submit code": "提交授权码",
       "The sign-in link was not recognized.": "无法识别这个登录链接。",
       "Could not start sign-in.": "没能开始登录。",
-      "Open the page and enter the code.": "打开页面并输入验证码。",
       "Open the page, sign in, then paste the code here.": "打开页面登录，然后把授权码粘贴到这里。",
       "Classic sessions": "经典会话",
       "Still used by {uses}. They will need another account.": "仍被 {uses} 使用，它们需要改用其他账号。",
       "This also signs {agent} out in your terminal.": "这也会让 {agent} 在终端里退出登录。",
-      'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': "点「刷新」扫描本机 CLI，或点「登录」通过官方页面登录。",
+      'Click the refresh icon to scan local CLIs, or "Sign in" to log in through the official page.': "点刷新图标扫描本机 CLI，或点「登录」通过官方页面登录。",
       // Add-provider form
       "Still needed: {fields}": "还差：{fields}",
       "At least one model": "至少一个模型",
       "This DSH cannot register local agent routes.": "这个 DSH 不能注册本地 Agent 路由。",
-      "Detected agents": "已检测到的 Agent",
       Refresh: "刷新",
       "No agent CLIs found": "没有找到 Agent CLI",
-      "Custom agents": "自定义 Agent",
       "ACP-compatible agents, added by command.": "按命令添加的 ACP 兼容 Agent。",
       "Add agent": "添加 Agent",
       Profiles: "账号配置",
@@ -3180,7 +3178,6 @@ var init_zh = __esm({
       "Multi-Bot team chat, scheduled tasks, and group collaboration.": "多 Bot 团队对话、定时任务与群聊协作。",
       "Color mode": "颜色模式",
       "Turn on": "开启",
-      "No custom agents yet.": "还没有自定义 Agent。",
       "Paired devices": "已配对设备",
       "Configure": "前往配置",
       "Control macOS desktop apps with Accessibility and Screen Recording permissions.": "使用辅助功能和屏幕录制权限操控 macOS 桌面应用。",
@@ -3821,7 +3818,7 @@ var init_zh = __esm({
       "Only a Main Bot can be replaced": "只能替换主 Bot",
       "A Main Bot cannot be deleted; remove its Main Bot role first": "主 Bot 不能删除，请先取消它的主 Bot 身份",
       "Unknown theme": "未知主题",
-      "Accent must be a #rrggbb color": "强调色必须是 #rrggbb 格式",
+      "Accent must be a preset name or a #rrggbb color": "强调色必须是预设名或 #rrggbb 格式",
       "Type the key first": "请先输入密钥",
       "A key cannot contain null bytes": "密钥不能包含空字符",
       "Choose every Bot or a list of Bots": "请选择所有 Bot 或指定的 Bot",
@@ -5184,7 +5181,8 @@ var init_ja = __esm({
       "Sign-in is no longer active.": "サインインはすでに終了しています。",
       "Sign-in status is unknown.": "サインインの状態が不明です。",
       "Could not cancel sign-in. Try again.": "サインインをキャンセルできませんでした。もう一度お試しください。",
-      "Finishing sign-in ends and clears the CLI sessions on this account: Bots, group chats, tasks, Classic and archived sessions.": "サインインを完了すると、このアカウントの CLI セッション（Bot、グループチャット、タスク、クラシック、アーカイブ済み）が終了し、消去されます。",
+      "Finishing sign-in ends and clears the CLI sessions on this account.": "サインインを完了すると、このアカウントの CLI セッションが終了し、消去されます。",
+      "Sign in to {name}": "{name} にサインイン",
       "Could not check sign-in status.": "サインインの状態を確認できませんでした。",
       "Could not load account details.": "アカウントの詳細を読み込めませんでした。",
       "Add account": "アカウントを追加",
@@ -5200,20 +5198,17 @@ var init_ja = __esm({
       "Submit code": "コードを送信",
       "The sign-in link was not recognized.": "サインインリンクを認識できませんでした。",
       "Could not start sign-in.": "サインインを開始できませんでした。",
-      "Open the page and enter the code.": "ページを開いてコードを入力してください。",
       "Open the page, sign in, then paste the code here.": "ページを開いてサインインし、コードをここに貼り付けてください。",
       "Classic sessions": "クラシックセッション",
       "Still used by {uses}. They will need another account.": "{uses} が使用中です。別のアカウントが必要になります。",
       "This also signs {agent} out in your terminal.": "ターミナルの {agent} もサインアウトされます。",
-      'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': "「更新」でローカル CLI をスキャンするか、「サインイン」で公式ページからサインインします。",
+      'Click the refresh icon to scan local CLIs, or "Sign in" to log in through the official page.': "更新アイコンでローカル CLI をスキャンするか、「サインイン」で公式ページからサインインします。",
       // Add-provider form
       "Still needed: {fields}": "まだ必要: {fields}",
       "At least one model": "モデルを1つ以上",
       "This DSH cannot register local agent routes.": "この DSH ではローカルエージェントのルートを登録できません。",
-      "Detected agents": "検出されたエージェント",
       "Refresh": "更新",
       "No agent CLIs found": "エージェント CLI が見つかりません",
-      "Custom agents": "カスタムエージェント",
       "ACP-compatible agents, added by command.": "コマンドで追加された ACP 互換エージェント。",
       "Add agent": "エージェントを追加",
       "Profiles": "プロファイル",
@@ -6981,7 +6976,7 @@ var init_ja = __esm({
       "Only a Main Bot can be replaced": "交代できるのはメイン Bot のみです",
       "A Main Bot cannot be deleted; remove its Main Bot role first": "メイン Bot は削除できません。先にメイン Bot の役割を解除してください",
       "Unknown theme": "不明なテーマです",
-      "Accent must be a #rrggbb color": "アクセントカラーは #rrggbb 形式で指定してください",
+      "Accent must be a preset name or a #rrggbb color": "アクセントカラーはプリセット名または #rrggbb 形式で指定してください",
       "Type the key first": "先にシークレットを入力してください",
       "A key cannot contain null bytes": "シークレットに NULL バイトを含めることはできません",
       "Choose every Bot or a list of Bots": "すべての Bot または特定の Bot を選択してください",
@@ -7829,7 +7824,6 @@ var init_ja = __esm({
       "Multi-Bot team chat, scheduled tasks, and group collaboration.": "複数 Bot のチームチャット、定期タスク、グループ連携。",
       "Color mode": "カラーモード",
       "Turn on": "オンにする",
-      "No custom agents yet.": "カスタム Agent はまだありません。",
       "Paired devices": "ペアリング済みのデバイス",
       "Configure": "設定する",
       "Control macOS desktop apps with Accessibility and Screen Recording permissions.": "アクセシビリティと画面収録の権限を使って macOS のデスクトップアプリを操作します。",
@@ -10022,7 +10016,8 @@ var init_ko = __esm({
       "Sign-in is no longer active.": "로그인이 더 이상 진행 중이 아닙니다.",
       "Sign-in status is unknown.": "로그인 상태를 알 수 없습니다.",
       "Could not cancel sign-in. Try again.": "로그인을 취소하지 못했습니다. 다시 시도하세요.",
-      "Finishing sign-in ends and clears the CLI sessions on this account: Bots, group chats, tasks, Classic and archived sessions.": "로그인을 완료하면 이 계정의 CLI 세션(Bot, 그룹 채팅, 작업, 클래식, 보관된 세션)이 종료되고 삭제됩니다.",
+      "Finishing sign-in ends and clears the CLI sessions on this account.": "로그인을 완료하면 이 계정의 CLI 세션이 종료되고 삭제됩니다.",
+      "Sign in to {name}": "{name} 로그인",
       "Could not check sign-in status.": "로그인 상태를 확인하지 못했습니다.",
       "Could not load account details.": "계정 세부 정보를 불러오지 못했습니다.",
       "Add account": "계정 추가",
@@ -10038,20 +10033,17 @@ var init_ko = __esm({
       "Submit code": "코드 제출",
       "The sign-in link was not recognized.": "로그인 링크를 인식할 수 없습니다.",
       "Could not start sign-in.": "로그인을 시작하지 못했습니다.",
-      "Open the page and enter the code.": "페이지를 열고 코드를 입력하세요.",
       "Open the page, sign in, then paste the code here.": "페이지를 열어 로그인한 뒤 코드를 여기에 붙여넣으세요.",
       "Classic sessions": "클래식 세션",
       "Still used by {uses}. They will need another account.": "{uses}에서 사용 중입니다. 다른 계정이 필요합니다.",
       "This also signs {agent} out in your terminal.": "터미널의 {agent}도 로그아웃됩니다.",
-      'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': "'새로고침'을 눌러 로컬 CLI를 검색하거나 '로그인'을 눌러 공식 페이지에서 로그인하세요.",
+      'Click the refresh icon to scan local CLIs, or "Sign in" to log in through the official page.': "새로고침 아이콘을 눌러 로컬 CLI를 검색하거나 '로그인'을 눌러 공식 페이지에서 로그인하세요.",
       // Add-provider form
       "Still needed: {fields}": "아직 필요: {fields}",
       "At least one model": "모델 하나 이상",
       "This DSH cannot register local agent routes.": "이 DSH에서는 로컬 Agent 경로를 등록할 수 없습니다.",
-      "Detected agents": "감지된 Agent",
       Refresh: "새로고침",
       "No agent CLIs found": "Agent CLI를 찾을 수 없음",
-      "Custom agents": "사용자 지정 Agent",
       "ACP-compatible agents, added by command.": "명령어로 추가한 ACP 호환 Agent입니다.",
       "Add agent": "Agent 추가",
       Profiles: "프로필",
@@ -11857,7 +11849,7 @@ var init_ko = __esm({
       "Only a Main Bot can be replaced": "메인 Bot만 교체할 수 있습니다",
       "A Main Bot cannot be deleted; remove its Main Bot role first": "메인 Bot은 삭제할 수 없습니다. 먼저 메인 Bot 역할을 해제하세요",
       "Unknown theme": "알 수 없는 테마",
-      "Accent must be a #rrggbb color": "강조 색상은 #rrggbb 형식이어야 합니다",
+      "Accent must be a preset name or a #rrggbb color": "강조 색상은 사전 설정 이름이거나 #rrggbb 형식이어야 합니다",
       "Type the key first": "먼저 시크릿을 입력하세요",
       "A key cannot contain null bytes": "시크릿에는 널 바이트를 포함할 수 없습니다",
       "Choose every Bot or a list of Bots": "모든 Bot 또는 지정된 Bot 목록을 선택하세요",
@@ -12706,7 +12698,6 @@ var init_ko = __esm({
       "Multi-Bot team chat, scheduled tasks, and group collaboration.": "멀티 Bot 팀 채팅, 예약 작업 및 그룹 협업.",
       "Color mode": "색상 모드",
       "Turn on": "켜기",
-      "No custom agents yet.": "아직 사용자 지정 Agent가 없습니다.",
       "Paired devices": "페어링된 기기",
       "Configure": "설정",
       "Control macOS desktop apps with Accessibility and Screen Recording permissions.": "손쉬운 사용 및 화면 기록 권한으로 macOS 데스크톱 앱을 제어합니다.",
@@ -14900,7 +14891,8 @@ var init_es = __esm({
       "Sign-in is no longer active.": "El inicio de sesión ya no está activo.",
       "Sign-in status is unknown.": "Se desconoce el estado del inicio de sesión.",
       "Could not cancel sign-in. Try again.": "No se pudo cancelar el inicio de sesión. Inténtalo de nuevo.",
-      "Finishing sign-in ends and clears the CLI sessions on this account: Bots, group chats, tasks, Classic and archived sessions.": "Al completar el inicio de sesión se cierran y borran las sesiones de CLI de esta cuenta: Bots, chats grupales, tareas, sesiones clásicas y archivadas.",
+      "Finishing sign-in ends and clears the CLI sessions on this account.": "Al completar el inicio de sesión se cierran y borran las sesiones de CLI de esta cuenta.",
+      "Sign in to {name}": "Iniciar sesión en {name}",
       "Could not check sign-in status.": "No se pudo comprobar el estado del inicio de sesión.",
       "Could not load account details.": "No se pudieron cargar los detalles de la cuenta.",
       "Add account": "Añadir cuenta",
@@ -14916,20 +14908,17 @@ var init_es = __esm({
       "Submit code": "Enviar código",
       "The sign-in link was not recognized.": "No se reconoció el enlace de inicio de sesión.",
       "Could not start sign-in.": "No se pudo preparar el inicio de sesión.",
-      "Open the page and enter the code.": "Abre la página e introduce el código.",
       "Open the page, sign in, then paste the code here.": "Abre la página, inicia sesión y pega aquí el código.",
       "Classic sessions": "Sesiones clásicas",
       "Still used by {uses}. They will need another account.": "Todavía lo usan {uses}. Necesitarán otra cuenta.",
       "This also signs {agent} out in your terminal.": "Esto también cierra la sesión de {agent} en tu terminal.",
-      'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': "Pulsa «Actualizar» para buscar CLI locales o «Iniciar sesión» para acceder desde la página oficial.",
+      'Click the refresh icon to scan local CLIs, or "Sign in" to log in through the official page.': "Pulsa el icono de actualizar para buscar CLI locales o «Iniciar sesión» para acceder desde la página oficial.",
       // Add-provider form
       "Still needed: {fields}": "Falta: {fields}",
       "At least one model": "Al menos un modelo",
       "This DSH cannot register local agent routes.": "Este DSH no puede registrar rutas de agentes locales.",
-      "Detected agents": "Agentes detectados",
       Refresh: "Actualizar",
       "No agent CLIs found": "No se encontraron CLIs de agentes",
-      "Custom agents": "Agentes personalizados",
       "ACP-compatible agents, added by command.": "Agentes compatibles con ACP, añadidos por comando.",
       "Add agent": "Añadir agente",
       Profiles: "Perfiles",
@@ -16735,7 +16724,7 @@ var init_es = __esm({
       "Only a Main Bot can be replaced": "Solo se puede reemplazar un Bot principal",
       "A Main Bot cannot be deleted; remove its Main Bot role first": "Un Bot principal no se puede eliminar; quítale primero el rol de Bot principal",
       "Unknown theme": "Tema desconocido",
-      "Accent must be a #rrggbb color": "El color de acento debe tener formato #rrggbb",
+      "Accent must be a preset name or a #rrggbb color": "El color de acento debe ser el nombre de un ajuste predefinido o un color #rrggbb",
       "Type the key first": "Escribe primero la clave",
       "A key cannot contain null bytes": "Una clave no puede contener bytes nulos",
       "Choose every Bot or a list of Bots": "Elige todos los Bots o una lista de Bots",
@@ -17584,7 +17573,6 @@ var init_es = __esm({
       "Multi-Bot team chat, scheduled tasks, and group collaboration.": "Chat de equipo multi-Bot, tareas programadas y colaboración en grupo.",
       "Color mode": "Modo de color",
       "Turn on": "Activar",
-      "No custom agents yet.": "Aún no hay agentes personalizados.",
       "Paired devices": "Dispositivos emparejados",
       "Configure": "Configurar",
       "Control macOS desktop apps with Accessibility and Screen Recording permissions.": "Controla aplicaciones de escritorio de macOS con permisos de Accesibilidad y Grabación de pantalla.",
@@ -19773,7 +19761,8 @@ var init_fr = __esm({
       "Sign-in is no longer active.": "La connexion n’est plus active.",
       "Sign-in status is unknown.": "L’état de la connexion est inconnu.",
       "Could not cancel sign-in. Try again.": "Impossible d’annuler la connexion. Réessayez.",
-      "Finishing sign-in ends and clears the CLI sessions on this account: Bots, group chats, tasks, Classic and archived sessions.": "Terminer la connexion met fin aux sessions CLI de ce compte et les efface : Bots, discussions de groupe, tâches, sessions classiques et archivées.",
+      "Finishing sign-in ends and clears the CLI sessions on this account.": "Terminer la connexion met fin aux sessions CLI de ce compte et les efface.",
+      "Sign in to {name}": "Se connecter à {name}",
       "Could not check sign-in status.": "Impossible de vérifier l’état de la connexion.",
       "Could not load account details.": "Impossible de charger les détails du compte.",
       "Add account": "Ajouter un compte",
@@ -19789,20 +19778,17 @@ var init_fr = __esm({
       "Submit code": "Envoyer le code",
       "The sign-in link was not recognized.": "Le lien de connexion n’a pas été reconnu.",
       "Could not start sign-in.": "Impossible de démarrer la connexion.",
-      "Open the page and enter the code.": "Ouvrez la page et saisissez le code.",
       "Open the page, sign in, then paste the code here.": "Ouvrez la page, connectez-vous, puis collez le code ici.",
       "Classic sessions": "Sessions classiques",
       "Still used by {uses}. They will need another account.": "Encore utilisé par {uses}. Ils auront besoin d’un autre compte.",
       "This also signs {agent} out in your terminal.": "Cela déconnecte aussi {agent} dans votre terminal.",
-      'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': "Cliquez sur « Actualiser » pour analyser les CLI locales, ou sur « Se connecter » pour vous connecter via la page officielle.",
+      'Click the refresh icon to scan local CLIs, or "Sign in" to log in through the official page.': "Cliquez sur l’icône d’actualisation pour analyser les CLI locales, ou sur « Se connecter » pour vous connecter via la page officielle.",
       // Add-provider form
       "Still needed: {fields}": "Encore nécessaire : {fields}",
       "At least one model": "Au moins un modèle",
       "This DSH cannot register local agent routes.": "Ce DSH ne peut pas enregistrer de routes d’agent local.",
-      "Detected agents": "Agents détectés",
       "Refresh": "Actualiser",
       "No agent CLIs found": "Aucun CLI d’agent trouvé",
-      "Custom agents": "Agents personnalisés",
       "ACP-compatible agents, added by command.": "Agents compatibles ACP, ajoutés par commande.",
       "Add agent": "Ajouter un agent",
       "Profiles": "Profils",
@@ -21570,7 +21556,7 @@ var init_fr = __esm({
       "Only a Main Bot can be replaced": "Seul un Bot principal peut être remplacé",
       "A Main Bot cannot be deleted; remove its Main Bot role first": "Un Bot principal ne peut pas être supprimé ; retirez-lui d’abord le rôle de Bot principal",
       "Unknown theme": "Thème inconnu",
-      "Accent must be a #rrggbb color": "La couleur d’accentuation doit être au format #rrggbb",
+      "Accent must be a preset name or a #rrggbb color": "La couleur d’accentuation doit être le nom d’un préréglage ou une couleur #rrggbb",
       "Type the key first": "Saisissez d’abord la clé",
       "A key cannot contain null bytes": "Une clé ne peut pas contenir d’octets nuls",
       "Choose every Bot or a list of Bots": "Choisissez tous les Bots ou une liste de Bots",
@@ -22418,7 +22404,6 @@ var init_fr = __esm({
       "Multi-Bot team chat, scheduled tasks, and group collaboration.": "Chat d’équipe multi-Bot, tâches planifiées et collaboration de groupe.",
       "Color mode": "Mode de couleur",
       "Turn on": "Activer",
-      "No custom agents yet.": "Aucun agent personnalisé pour le moment.",
       "Paired devices": "Appareils associés",
       "Configure": "Configurer",
       "Control macOS desktop apps with Accessibility and Screen Recording permissions.": "Contrôlez les applications macOS grâce aux autorisations d’accessibilité et d’enregistrement de l’écran.",
@@ -24611,7 +24596,8 @@ var init_de = __esm({
       "Sign-in is no longer active.": "Die Anmeldung ist nicht mehr aktiv.",
       "Sign-in status is unknown.": "Der Anmeldestatus ist unbekannt.",
       "Could not cancel sign-in. Try again.": "Die Anmeldung konnte nicht abgebrochen werden. Versuche es erneut.",
-      "Finishing sign-in ends and clears the CLI sessions on this account: Bots, group chats, tasks, Classic and archived sessions.": "Das Abschließen der Anmeldung beendet und löscht die CLI-Sitzungen dieses Kontos: Bots, Gruppenchats, Aufgaben, klassische und archivierte Sitzungen.",
+      "Finishing sign-in ends and clears the CLI sessions on this account.": "Das Abschließen der Anmeldung beendet und löscht die CLI-Sitzungen dieses Kontos.",
+      "Sign in to {name}": "Bei {name} anmelden",
       "Could not check sign-in status.": "Der Anmeldestatus konnte nicht geprüft werden.",
       "Could not load account details.": "Die Kontodetails konnten nicht geladen werden.",
       "Add account": "Konto hinzufügen",
@@ -24627,20 +24613,17 @@ var init_de = __esm({
       "Submit code": "Code senden",
       "The sign-in link was not recognized.": "Der Anmeldelink wurde nicht erkannt.",
       "Could not start sign-in.": "Die Anmeldung konnte nicht gestartet werden.",
-      "Open the page and enter the code.": "Öffne die Seite und gib den Code ein.",
       "Open the page, sign in, then paste the code here.": "Öffne die Seite, melde dich an und füge den Code hier ein.",
       "Classic sessions": "Klassische Sitzungen",
       "Still used by {uses}. They will need another account.": "Wird noch von {uses} verwendet. Sie brauchen ein anderes Konto.",
       "This also signs {agent} out in your terminal.": "Dadurch wird {agent} auch in deinem Terminal abgemeldet.",
-      'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': "Klicke auf „Aktualisieren“, um lokale CLIs zu suchen, oder auf „Anmelden“, um dich über die offizielle Seite anzumelden.",
+      'Click the refresh icon to scan local CLIs, or "Sign in" to log in through the official page.': "Klicke auf das Aktualisieren-Symbol, um lokale CLIs zu suchen, oder auf „Anmelden“, um dich über die offizielle Seite anzumelden.",
       // Add-provider form
       "Still needed: {fields}": "Noch nötig: {fields}",
       "At least one model": "Mindestens ein Modell",
       "This DSH cannot register local agent routes.": "Dieses DSH kann keine Routen für lokale Agenten registrieren.",
-      "Detected agents": "Erkannte Agenten",
       Refresh: "Aktualisieren",
       "No agent CLIs found": "Keine Agent-CLIs gefunden",
-      "Custom agents": "Benutzerdefinierte Agenten",
       "ACP-compatible agents, added by command.": "ACP-kompatible Agenten, per Befehl hinzugefügt.",
       "Add agent": "Agent hinzufügen",
       Profiles: "Profile",
@@ -26446,7 +26429,7 @@ var init_de = __esm({
       "Only a Main Bot can be replaced": "Nur ein Haupt-Bot kann ersetzt werden",
       "A Main Bot cannot be deleted; remove its Main Bot role first": "Ein Haupt-Bot kann nicht gelöscht werden; entferne zuerst seine Haupt-Bot-Rolle",
       "Unknown theme": "Unbekanntes Design",
-      "Accent must be a #rrggbb color": "Die Akzentfarbe muss im Format #rrggbb angegeben werden",
+      "Accent must be a preset name or a #rrggbb color": "Die Akzentfarbe muss ein Voreinstellungsname oder eine Farbe im Format #rrggbb sein",
       "Type the key first": "Gib zuerst den Schlüssel ein",
       "A key cannot contain null bytes": "Ein Schlüssel darf keine Nullbytes enthalten",
       "Choose every Bot or a list of Bots": "Wähle alle Bots oder bestimmte Bots aus",
@@ -27295,7 +27278,6 @@ var init_de = __esm({
       "Multi-Bot team chat, scheduled tasks, and group collaboration.": "Multi-Bot-Teamchat, geplante Aufgaben und Gruppenzusammenarbeit.",
       "Color mode": "Farbmodus",
       "Turn on": "Aktivieren",
-      "No custom agents yet.": "Noch keine eigenen Agents.",
       "Paired devices": "Gekoppelte Geräte",
       "Configure": "Konfigurieren",
       "Control macOS desktop apps with Accessibility and Screen Recording permissions.": "Steuert macOS-Desktop-Apps mit den Berechtigungen für Bedienungshilfen und Bildschirmaufnahme.",
@@ -34121,6 +34103,14 @@ function SettingSection({ title = null, action = null, className = "", tour = nu
     [children].flat(Infinity).some((child) => child !== null && child !== void 0 && typeof child !== "boolean" && child !== "") ? (0, import_react12.createElement)("div", { className: "bt-set-card" }, children) : null
   );
 }
+function AddRow({ label, tour = void 0, disabled = false, onClick }) {
+  return (0, import_react12.createElement)(
+    "button",
+    { type: "button", className: "bt-set-row bt-set-add", "data-tour": tour, disabled, onClick },
+    (0, import_react12.createElement)("span", { className: "bt-set-add-mark", "aria-hidden": true }, (0, import_react12.createElement)(PlusIcon)),
+    (0, import_react12.createElement)("span", { className: "bt-set-copy" }, label)
+  );
+}
 function SettingCard({ title = null, children }) {
   return (0, import_react12.createElement)(SettingSection, { title }, children);
 }
@@ -35143,25 +35133,25 @@ var init_island = __esm({
     init_i18n();
     canAnimateExit = () => typeof Element !== "undefined" && typeof Element.prototype?.animate === "function" && !reducedEffects() && !reducedMotion();
     ISLAND_CSS = `
-:where(.bt-island-pod-bar){position:relative;z-index:1;display:flex;align-items:center;gap:8px;width:100%;min-width:0;min-height:36px;padding:6px 12px 6px 14px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;box-sizing:border-box;cursor:pointer;transition:background-color .12s ease}
+:where(.bt-island-pod-bar){position:relative;z-index:1;display:flex;align-items:center;gap:12px;width:100%;min-width:0;min-height:32px;padding:4px 12px 4px 11.5px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;box-sizing:border-box;cursor:pointer;transition:background-color .12s ease}
 :where(div.bt-island-pod-bar){cursor:default}
 :where(button.bt-island-pod-bar:hover){background:color-mix(in srgb,var(--bt-ink) 5%,transparent)}
 :where(button.bt-island-pod-bar:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:12px}
-:where(.bt-island-pod-dot){flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-accent)}
+:where(.bt-island-pod-dot){flex:none;width:7px;height:7px;margin:0 4.5px;border-radius:50%;corner-shape:round;background:var(--bt-accent)}
 :where(.bt-island-pod-dot[data-tone=star]){background:var(--bt-star)}
 :where(.bt-island-pod-dot[data-tone=warn]){background:var(--bt-warn)}
 :where(.bt-island-pod-dot[data-tone=danger]){background:var(--bt-danger)}
 :where(.bt-island-pod-dot[data-tone=green]){background:var(--bt-green)}
-:where(.bt-island-pod-ico){flex:none;display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;color:var(--bt-ink-2)}
+:where(.bt-island-pod-ico){flex:none;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;color:var(--bt-ink-2)}
 :where(.bt-island-pod-ico svg){width:15px;height:15px}
 :where(.bt-island-pod-bar[aria-expanded=true] .bt-goal-chev svg,.bt-island-pod-main[aria-expanded=true] .bt-goal-chev svg){transform:rotate(180deg)}
-:where(.bt-island-pod-bar:has(>.bt-island-pod-main)){padding:2px 8px 2px 4px;gap:4px}
-:where(.bt-island-pod-main){flex:1 1 auto;min-width:0;min-height:32px;display:flex;align-items:center;gap:8px;padding:6px 8px 6px 10px;border:0;border-radius:10px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .14s ease}
+:where(.bt-island-pod-bar:has(>.bt-island-pod-main)){padding:2px 8px 2px 1.5px;gap:4px}
+:where(.bt-island-pod-main){flex:1 1 auto;min-width:0;min-height:28px;display:flex;align-items:center;gap:12px;padding:5px 8px 5px 10px;border:0;border-radius:10px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .14s ease}
 :where(.bt-island-pod-main:hover){background:color-mix(in srgb,var(--bt-ink) 5%,transparent)}
 :where(.bt-island-pod-main:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
-:where(.bt-island-pod-label){flex:1 1 auto;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:where(.bt-island-pod-label){flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.bt-island-pod-meta){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
-:where(.bt-island-pod-count){flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums}
+:where(.bt-island-pod-count){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 :where(.bt-island-panel){display:flex;flex-direction:column;border-top:.5px solid var(--bt-line);animation:bt-veil-in .22s ease-out backwards}
 :where(.bt-island-slot){--bt-slot-w:100%;display:flex;flex-direction:column;min-width:0;opacity:1;translate:none;transition:opacity .2s ease-out,translate .2s ease-out}
 :where(.bt-island-slot[data-closing]){position:relative;z-index:0;flex:none;height:0;overflow:visible;pointer-events:none;opacity:0;translate:0 -4px}
@@ -35183,16 +35173,15 @@ var init_island = __esm({
 :where(.bt-island-panel .bt-q-head){flex-wrap:wrap}
 :where(.bt-island-panel .bt-q-text){flex-basis:140px}
 :where(.bt-todo-island-bar[data-active] .bt-island-pod-ico){color:var(--bt-accent)}
-:where(.bt-todo-island-panel .bt-island-panel-body){gap:0;padding:10px 14px 12px}
+:where(.bt-todo-island-panel .bt-island-panel-body){gap:0;padding:6px 16px 12px 11.5px}
 :where(.bt-todo-island-list){list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
-:where(.bt-todo-island-item){display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:19px;color:var(--bt-ink)}
-:where(.bt-todo-island-item[data-status=in_progress] .bt-todo-island-text){font-weight:500}
-:where(.bt-todo-island-item[data-status=completed]){color:var(--bt-ink-3);text-decoration:line-through}
-:where(.bt-todo-island-mark){flex:none;width:15px;height:15px;margin-top:2px;border-radius:50%;corner-shape:round;border:1.5px solid var(--bt-line-2);display:inline-grid;place-items:center;box-sizing:border-box}
-:where(.bt-todo-island-item[data-status=in_progress] .bt-todo-island-mark){border-color:var(--bt-accent);background:color-mix(in srgb,var(--bt-accent) 16%,transparent)}
-:where(.bt-todo-island-item[data-status=in_progress] .bt-todo-island-mark)::after{content:"";width:5px;height:5px;border-radius:50%;corner-shape:round;background:var(--bt-accent)}
-:where(.bt-todo-island-item[data-status=completed] .bt-todo-island-mark){border-color:var(--bt-green);background:var(--bt-green);color:var(--bt-knob,var(--bt-main))}
-:where(.bt-todo-island-mark svg){width:10px;height:10px}
+:where(.bt-todo-island-item){display:flex;align-items:flex-start;gap:12px;font-size:13px;line-height:18px;color:var(--bt-ink-3)}
+:where(.bt-todo-island-item[data-status=in_progress]){color:var(--bt-ink);font-weight:500}
+:where(.bt-todo-island-item[data-status=completed]){color:var(--bt-ink-2)}
+:where(.bt-todo-island-mark){flex:none;display:inline-grid;place-items:center;width:16px;height:18px;color:var(--bt-ink-3)}
+:where(.bt-todo-island-item:not([data-status=completed]) .bt-todo-island-mark)::before{content:"";box-sizing:border-box;width:7px;height:7px;border-radius:50%;corner-shape:round;border:1.5px solid var(--bt-line-2)}
+:where(.bt-todo-island-item[data-status=in_progress] .bt-todo-island-mark)::before{border:0;background:var(--bt-accent)}
+:where(.bt-todo-island-mark svg){width:14px;height:14px}
 :where(.bt-todo-island-text){min-width:0;overflow-wrap:anywhere}
 :where([data-worker-row]){justify-content:space-between}
 :where([data-worker-row]+[data-worker-row]){border-top:1px solid var(--bt-line);padding-top:8px}
@@ -35201,9 +35190,8 @@ var init_island = __esm({
 :where(.bt-cgoal-island-bar .bt-island-pod-label){display:flex;align-items:center;gap:8px}
 :where(.bt-cgoal-island-bar[data-phase=active] .bt-island-pod-ico){color:var(--bt-accent)}
 :where(.bt-cgoal-island-bar[data-phase=blocked] .bt-island-pod-ico){color:var(--bt-danger)}
-:where(.bt-cgoal-island-phase){flex:none;padding:1px 7px;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 12%,transparent);color:var(--bt-accent);font-size:11px;line-height:16px;font-weight:600;white-space:nowrap}
-:where(.bt-cgoal-island-bar[data-phase=paused] .bt-cgoal-island-phase){background:var(--bt-hover);color:var(--bt-ink-2)}
-:where(.bt-cgoal-island-bar[data-phase=blocked] .bt-cgoal-island-phase){background:var(--bt-danger-soft);color:var(--bt-danger)}
+:where(.bt-cgoal-island-phase){flex:none;color:var(--bt-ink);font-weight:500;white-space:nowrap}
+:where(.bt-cgoal-island-bar[data-phase=blocked] .bt-cgoal-island-phase){color:var(--bt-danger)}
 :where(.bt-cgoal-island-obj){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.bt-cgoal-island-acts){flex:none;display:inline-flex;align-items:center;gap:2px}
 :where(.bt-cgoal-island-btn){width:26px;height:26px;padding:0;border:0;border-radius:8px;display:inline-grid;place-items:center;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease}
@@ -37055,8 +37043,20 @@ var INKS = {
 };
 var GRADIENTS = { aurora: [[0, "#A4FFB0"], [0.42, "#00F0E4"], [1, "#2E9EF7"]] };
 var ACCENT_INKS = ["deepseek", "charcoal", "graphite", "rose", "sky", "tangerine", "cobalt"];
+var ACCENTS = {
+  deepseek: INKS.deepseek,
+  charcoal: ["#202225", "#E7E8EB"],
+  graphite: ["#5B6678", "#A9B2C3"],
+  rose: ["#E11D62", "#FF7D97"],
+  sky: ["#0A7FBF", "#45C1F0"],
+  tangerine: ["#D04500", "#FF9A57"],
+  cobalt: ["#1D4ED8", "#5FA0FF"]
+};
+var accentPreset = (accent) => typeof accent !== "string" ? void 0 : ACCENT_INKS.includes(accent) ? accent : ACCENT_INKS.find((id) => INKS[id][0] === accent);
+var legacyAccent = (accent) => ACCENT_INKS.includes(accent) ? INKS[accent][0] : accent;
 var LEGACY_INKS = { kimi: "charcoal", zai: "graphite", minimax: "rose", stepfun: "sky", mimo: "tangerine", qwen: "cobalt" };
 var isHex = (color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color);
+var isAccent = (accent) => ACCENT_INKS.includes(accent) || isHex(accent);
 var luminance = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16) / 255).map((channel3) => channel3 <= 0.04045 ? channel3 / 12.92 : ((channel3 + 0.055) / 1.055) ** 2.4).reduce((sum, channel3, index) => sum + channel3 * [0.2126, 0.7152, 0.0722][index], 0);
 var inkName = (color) => INKS[color] ? color : INKS[LEGACY_INKS[color]] ? LEGACY_INKS[color] : "gray";
 var inkFill = (color) => isHex(color) ? color : `var(--bt-ink-${inkName(color)})`;
@@ -49326,8 +49326,8 @@ var REPLY_FACES = [["normal", FONT_FILES.latin], ["italic", FONT_FILES.latinItal
 var BUILT_IN_THEMES = {
   deepseek: {
     label: "DeepSeek",
-    light: { bg: "#fcfcfc", sidebar: "#f7f7f7", bubble: "#eeeeee", card: "#ffffff", text: "#141414", user: "#070707", userText: "#fcfcfc", accent: "#4d6bfe" },
-    dark: { bg: "#141414", sidebar: "#1b1b1b", bubble: "#262626", card: "#1f1f1f", text: "#f2f2f2", user: "#f2f2f2", userText: "#141414", accent: "#4d6bfe" }
+    light: { bg: "#fcfcfc", sidebar: "#f7f7f7", bubble: "#f1f1f3", card: "#ffffff", text: "#141414", user: "#ccdbff", userText: "#141414", accent: "#4d6bfe" },
+    dark: { bg: "#141414", sidebar: "#1b1b1b", bubble: "#262626", card: "#1f1f1f", text: "#f2f2f2", user: "#334272", userText: "#f2f2f2", accent: "#4d6bfe" }
   },
   mono: {
     label: "Mono",
@@ -49354,15 +49354,56 @@ var DARK_INK = "#141414";
 var DANGER_DARK = "#ff6b72";
 var accentInk = (accent) => contrast("#ffffff", accent) >= 4.2 ? "#ffffff" : (luminance(accent) + 0.05) ** 2 > 1.05 * (luminance(DARK_INK) + 0.05) ? DARK_INK : "#ffffff";
 var rgba = (hex, alpha) => `rgba(${[1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16)).join(",")},${alpha})`;
-var darkAccent = (accent) => {
-  const ink = ACCENT_INKS.find((id) => INKS[id][0] === accent);
-  return ink === void 0 ? accent : INKS[ink][1];
+var presetAccent = (accent, at3) => {
+  const preset = accentPreset(accent);
+  if (preset !== void 0) return ACCENTS[preset][at3];
+  return isHex(accent) ? accent : void 0;
 };
-var accentIn = (theme, modeName, accent) => (modeName === "dark" ? darkAccent(accent) : accent) ?? theme[modeName].accent;
+var lightAccent = (accent) => presetAccent(accent, 0);
+var darkAccent = (accent) => presetAccent(accent, 1);
+var accentIn = (theme, modeName, accent) => (modeName === "dark" ? darkAccent(accent) : lightAccent(accent)) ?? theme[modeName].accent;
 function resolveInkColor(color, dark, fallback = "gray") {
   if (color === void 0) return INKS[inkName(fallback)][dark ? 1 : 0];
   if (isHex(color)) return color;
   return INKS[inkName(color)][dark ? 1 : 0];
+}
+var linear = (value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+var gamma = (value) => value <= 31308e-7 ? value * 12.92 : 1.055 * value ** (1 / 2.4) - 0.055;
+function bubbleTint(color, onDark) {
+  const [r, g, b2] = [1, 3, 5].map((at3) => linear(parseInt(color.slice(at3, at3 + 2), 16) / 255));
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b2);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b2);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b2);
+  const from = [1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+  const chroma = Math.hypot(...from);
+  const [L, most] = onDark ? [0.39, 0.085] : [0.895, 0.062];
+  const scale = chroma < 2e-3 ? 0 : Math.min(most, chroma * 0.45) / chroma;
+  const [A2, B] = from.map((value) => value * scale);
+  const [l3, m3, s3] = [
+    (L + 0.3963377774 * A2 + 0.2158037573 * B) ** 3,
+    (L - 0.1055613458 * A2 - 0.0638541728 * B) ** 3,
+    (L - 0.0894841775 * A2 - 1.291485548 * B) ** 3
+  ];
+  return `#${[
+    4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+    -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+    -0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3
+  ].map((value) => Math.round(Math.min(1, Math.max(0, gamma(Math.max(0, value)))) * 255).toString(16).padStart(2, "0")).join("")}`;
+}
+var lightText = (mode) => luminance(mode.userText) > 0.4;
+var bubbleFollows = (mode) => mode.user.toLowerCase() === bubbleTint(mode.accent, lightText(mode));
+var tints = /* @__PURE__ */ new Map();
+function botTintStyle(color) {
+  if (!tints.has(color)) {
+    const [light, dark] = [resolveInkColor(color, false), resolveInkColor(color, true)];
+    tints.set(color, {
+      "--bt-bot-light-pale": bubbleTint(light, false),
+      "--bt-bot-light-deep": bubbleTint(light, true),
+      "--bt-bot-dark-pale": bubbleTint(dark, false),
+      "--bt-bot-dark-deep": bubbleTint(dark, true)
+    });
+  }
+  return tints.get(color);
 }
 function derivePaletteTokens(mode, dark, accent = mode.accent) {
   return {
@@ -49379,8 +49420,10 @@ function derivePaletteTokens(mode, dark, accent = mode.accent) {
     active: dark ? "rgba(160,160,160,.2)" : "rgba(119,119,119,.17)",
     accent,
     accentInk: accentInk(accent),
-    user: mode.user,
+    user: bubbleFollows(mode) ? bubbleTint(accent, lightText(mode)) : mode.user,
     userInk: mode.userText,
+    userFollows: bubbleFollows(mode),
+    userOnDark: lightText(mode),
     tagBg: rgba(mode.text, dark ? 0.09 : 0.06),
     tagInk: rgba(mode.text, 0.58),
     // Warning text and icon: readable on the card in both modes (ui-standard 2.3).
@@ -49440,6 +49483,12 @@ function followBasics(mode, change) {
     if (user !== void 0) next.user = next[user];
     if (userText !== void 0) next.userText = next[userText];
   }
+  if (bubbleFollows(mode)) {
+    const onDark = luminance(next.text) > 0.4;
+    next.user = bubbleTint(next.accent, onDark);
+    next.userText = [next.text, onDark ? "#ffffff" : "#141414"].find((color) => contrast(color, next.user) >= READABLE);
+    return next;
+  }
   const basics = [next.bg, next.text];
   const readOn = (other) => basics.reduce((best, color) => contrast(color, other) > contrast(best, other) ? color : best);
   if (user === void 0 && userText !== void 0 && contrast(next.userText, next.user) < READABLE) next.userText = readOn(next.user);
@@ -49450,6 +49499,10 @@ function moveBasics(colors, change) {
   const base = colors.base ?? Object.fromEntries(BASE_KEYS.map((key) => [key, colors[key]]));
   const moved = followBasics({ ...colors, ...base }, { bg: colors.bg, text: colors.text, ...change });
   return { ...colors, ...Object.fromEntries(BASE_KEYS.map((key) => [key, moved[key]])), base };
+}
+function moveAccent(colors, accent) {
+  const follow = (mode) => bubbleFollows({ ...mode, accent: colors.accent }) ? { ...mode, user: bubbleTint(accent, luminance(mode.userText) > 0.4) } : mode;
+  return { ...follow(colors), accent, ...colors.base ? { base: follow(colors.base) } : {} };
 }
 var hslOf = (hex) => {
   const [r, g, b2] = channels(hex).map((value) => value / 255);
@@ -49540,9 +49593,19 @@ function themeVars(mode, dark, accent = mode.accent) {
   };
 }
 var declarations = (vars) => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(";");
-var themeCss = (theme, accent) => `html body{${declarations(themeVars(theme.light, false, accent ?? theme.light.accent))}}
+var botBubbleCss = ({ light, dark }, accent) => {
+  if (!bubbleFollows(light) && !bubbleFollows(dark)) return "";
+  const rule = (mode, scope, own, pale, deep) => {
+    const { user, userOnDark, userFollows } = derivePaletteTokens(mode, scope !== "", own ?? mode.accent);
+    return `html body${scope}[data-bt-bot-tint],html body${scope} [data-bt-bot-tint]{--bt-user:${userFollows ? userOnDark ? deep : pale : user}}
+html body${scope} .bt-look{--bt-user:${user}}
+`;
+  };
+  return rule(light, "", lightAccent(accent), "var(--bt-bot-light-pale)", "var(--bt-bot-light-deep)") + rule(dark, "[data-ds-dark-theme]", darkAccent(accent), "var(--bt-bot-dark-pale)", "var(--bt-bot-dark-deep)");
+};
+var themeCss = (theme, accent) => `html body{${declarations(themeVars(theme.light, false, lightAccent(accent) ?? theme.light.accent))}}
 html body[data-ds-dark-theme]{${declarations(themeVars(theme.dark, true, darkAccent(accent) ?? theme.dark.accent))}}
-${theme.css ?? ""}`;
+${botBubbleCss(theme, accent)}${theme.css ?? ""}`;
 var shellTokens = ({ light, dark }, surfaces = { light, dark }) => ({
   "--dsw-alias-bg-base": { light: surfaces.light.bg, dark: surfaces.dark.bg },
   "--dsw-specific-sidebar-fill": { light: surfaces.light.sidebar, dark: surfaces.dark.sidebar },
@@ -50954,8 +51017,8 @@ function disposeManagedStyles(doc = typeof document !== "undefined" ? document :
 init_text();
 init_motion();
 var BOT_BASE_TOKENS = `
-body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-danger-ink:#ffffff;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#eeeeee;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-solid-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-accent-ink:#ffffff;--bt-green:#00c972;--bt-star:#ff9800;--bt-user:#070707;--bt-user-ink:#fcfcfc;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
-body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger-ink:#141414;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#f2f2f2;--bt-user-ink:#141414;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-warn:#f0b84a;--bt-danger:${DANGER_DARK}}
+body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-danger-ink:#ffffff;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#f1f1f3;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-solid-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-accent-ink:#ffffff;--bt-green:#158d57;--bt-ok:var(--bt-green);--bt-star:#f29d1f;--bt-user:#ccdbff;--bt-user-ink:#141414;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
+body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger-ink:#141414;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#334272;--bt-user-ink:#f2f2f2;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-green:#57cb8d;--bt-star:#f1b047;--bt-warn:#f0b84a;--bt-danger:${DANGER_DARK}}
 `;
 var SHELL_CSS = `${BOT_BASE_TOKENS}
 body{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-tap-scale-transition:${spring(SPRING_TAP, "scale")}}
@@ -50974,6 +51037,7 @@ body{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-
 :is(.bt-round,.bt-you,.bt-account,.bt-color,.bt-color span,.bt-swatch,.bt-icon-btn,.bt-avatar-trigger,.bt-avatar-pencil,.bt-plus,.bt-mic,.bt-voice,.bt-task-day,.bt-task-off-mark,.bt-mark-img,.bt-cluster-more,.bt-cluster-you,.bt-unread,.bt-dot,.bt-typing-dot,.bt-option-icon,.bt-nc-plus,.bt-nc-send,.bt-pile-face,.bt-dropzone img,.bt-settings-close,.bt-voice-ring,.bt-voice-btn,.bt-react-strip button,.bt-palette-cmd,.bt-palette-agent,.bt-mem-empty-mark,.bt-mem-send,.bt-mem-spin){corner-shape:round}
 ${Object.entries(INKS).map(([name, [light]]) => `body{--bt-ink-${name}:${light}}`).join("")}
 ${Object.entries(INKS).map(([name, [, dark]]) => `body[data-ds-dark-theme]{--bt-ink-${name}:${dark}}`).join("")}
+${Object.entries(ACCENTS).map(([name, [light, dark]]) => `body{--bt-preset-${name}:${light}}body[data-ds-dark-theme]{--bt-preset-${name}:${dark}}`).join("")}
 .bt-mark{display:inline-block;flex:none;position:relative;line-height:0}
 .bt-mark svg{width:100%;height:100%;overflow:visible}
 .bt-mark-img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block;box-shadow:inset 0 0 0 1px var(--bt-line)}
@@ -51033,29 +51097,30 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-side:not(.bt-rail)>.bt-list::-webkit-scrollbar-thumb{border:4px solid transparent;border-radius:6px;background:color-mix(in srgb,var(--bt-ink) calc(var(--bt-sb-alpha) * 100%),transparent) padding-box}
 .bt-side:not(.bt-rail)>.bt-list::-webkit-scrollbar-thumb:hover,.bt-side:not(.bt-rail)>.bt-list::-webkit-scrollbar-thumb:active{background:color-mix(in srgb,var(--bt-ink) 32%,transparent) padding-box}
 @media (prefers-reduced-motion:reduce){.bt-side:not(.bt-rail)>.bt-list{transition:none}}
-.bt-tile-wrap{flex:none;display:flex;justify-content:center;padding:8px 0 14px}
+.bt-tile-wrap{flex:none;display:flex;justify-content:center;padding:0 0 10px}
 .bt-tile{position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;min-width:95px;max-width:100%;box-sizing:border-box;padding:10px 10px 4px;border-radius:16px;border:0;background:transparent;color:var(--bt-ink);cursor:pointer;font-family:inherit;transition:background-color .12s ease}
 .bt-tile:hover{background:var(--bt-hover)}
 .bt-tile:active{background:var(--bt-active)}
-.bt-tile[aria-current=page]{background:var(--bt-active)}
+.bt-tile[aria-current=page]{background:color-mix(in srgb,var(--bt-ink) 7%,transparent)}
 .bt-tile-name{font-size:13px;line-height:18px;font-weight:500;max-width:100%;box-sizing:border-box;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-chip{display:inline-block;box-sizing:border-box;font-size:11px;line-height:16px;padding:1px 7px;border-radius:999px;background:var(--bt-tag-bg);border:.5px solid var(--bt-line);color:var(--bt-ink-2);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .bt-row{display:flex;align-items:center;gap:8px;min-height:54px;padding:8px;border:0;border-radius:12px;background:transparent;color:var(--bt-ink);text-align:left;cursor:pointer;width:100%;box-sizing:border-box;font-family:inherit;transition:background-color .12s ease}
 .bt-row:hover{background:var(--bt-hover)}
 .bt-row:active{background:var(--bt-active)}
-.bt-row[aria-current=page]{background:var(--bt-active)}
+.bt-row[aria-current=page]{background:color-mix(in srgb,var(--bt-ink) 7%,transparent)}
 /* Inset: the .bt-list scroll box clips anything drawn outside the row. */
 .bt-row:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-row[aria-current=page] .bt-row-name{font-weight:500}
 .bt-row-body{display:flex;flex-direction:column;min-width:0;flex:1 1 auto}
-.bt-row-name{display:flex;align-items:center;gap:6px;min-width:0;font-size:14px;line-height:20px;font-weight:400}
+.bt-row-name{display:flex;align-items:center;gap:6px;min-width:0;font-size:14px;line-height:20px;font-weight:500}
 .bt-row-title{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-tag{flex:none;max-width:96px;font-size:12px;line-height:16px;font-weight:400;padding:1px 6px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* A role is a caption beside the name, not a control. */
+:is(.bt-row .bt-tag,.bt-tile .bt-chip){padding:0;border:0;background:none;box-shadow:none;color:var(--bt-ink-2)}
 .bt-row-preview{font-size:13px;line-height:18px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-row-line{display:flex;min-width:0}
 .bt-row-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-row-time{flex:none;margin-left:4px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;font-weight:400}
-.bt-row-preview-wait{color:var(--bt-warn);font-weight:500}
+.bt-row-preview-wait{color:var(--bt-ink)}
 .bt-unread{width:8px;height:8px;border-radius:50%;background:var(--bt-accent);flex:none;margin-right:2px;animation:bt-fade .13s cubic-bezier(.22,1,.36,1)}
 .bt-unread-wait{background:var(--bt-star)}
 /* Our own left column, portalled over the shell's collapsed sidebar. It reaches
@@ -51077,7 +51142,9 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-leftcol-grip:hover,.bt-leftcol-grip:active{background:linear-gradient(to right,transparent 3px,var(--bt-line-2) 3px,var(--bt-line-2) 5px,transparent 5px)}
 .bt-leftcol[data-left=drawer]{background:var(--bt-sidebar);box-shadow:8px 0 24px rgba(0,0,0,.14)}
 .bt-leftcol>.bt-side{width:100%}
-.bt-leftcol-foot{display:flex;align-items:center;gap:9px;padding-top:8px;flex:none}
+.bt-leftcol-foot{display:flex;align-items:center;gap:2px;padding-top:8px;flex:none}
+.bt-leftcol-foot .bt-you{background:transparent;box-shadow:none}
+.bt-leftcol-foot :is(.bt-account:hover,.bt-account[aria-expanded=true]) .bt-you{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-rail{align-items:center;gap:6px;padding:0}
 .bt-rail .bt-row{justify-content:center;width:56px;height:56px;min-height:56px;padding:0;border-radius:16px;--bt-q-top:1px}
 .bt-rail-top{flex:none;display:flex;flex-direction:column;align-items:center;gap:8px;padding-bottom:8px}
@@ -51101,7 +51168,6 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 /* One quiet style for every rail button: the avatars are the rail's subject. */
 .bt-rail-top>.bt-round,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account){border:0;background:transparent;color:var(--bt-ink-2)}
 .bt-rail-top>.bt-round:hover,.bt-leftcol-foot-rail>.bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-leftcol-foot-rail .bt-you{background:transparent;box-shadow:none}
 /* A drag that crosses the rail's snap line rides the spring to its target: the
    content is pinned at the target size so only the column's edge moves. */
 .bt-leftcol[data-folding]{overflow:hidden;transition:width ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
@@ -51137,7 +51203,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 /* The width settings: the share of the column a bubble may take, and the flat text. */
 body{--bt-msg-w:.8;--bt-flat-w:1}
 .bt-astack{display:flex;flex-direction:column;align-items:flex-start;gap:4px;margin:0}
-.bt-bubble{max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - 82px));background:var(--bt-bubble);color:var(--bt-ink);border-radius:12px;padding:7px 12px;font-size:var(--bt-content-fs,14px);line-height:var(--bt-line-height,calc(var(--bt-content-fs,14px) + 10px));box-sizing:border-box;overflow-wrap:anywhere;text-wrap:pretty;text-autospace:normal}
+.bt-bubble{max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - 82px));background:var(--bt-bubble);color:var(--bt-ink);border-radius:16px;padding:8px 14px;font-size:var(--bt-content-fs,14px);line-height:var(--bt-line-height,calc(var(--bt-content-fs,14px) + 10px));box-sizing:border-box;overflow-wrap:anywhere;text-wrap:pretty;text-autospace:normal}
 .bt-msg[data-join-top]>.bt-msg-line>.bt-bubble{border-start-start-radius:4px}
 .bt-msg[data-join-bottom]>.bt-msg-line>.bt-bubble{border-end-start-radius:4px}
 .bt-bubble .bt-md>*+*{margin-top:10px}
@@ -51655,10 +51721,10 @@ body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(i
 .bt-look-row[data-on]{background:var(--bt-hover);color:var(--bt-ink);font-weight:500}
 .bt-look-name{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-look-chat{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px;padding:16px 18px 12px;box-sizing:border-box;font-size:var(--bt-content-fs,14px);line-height:var(--bt-line-height,1.57)}
-.bt-look-user{align-self:flex-end;padding:8px 14px;border-radius:12px;background:var(--bt-user);color:var(--bt-user-ink);box-sizing:border-box;transition:max-width .3s ease}
+.bt-look-user{align-self:flex-end;padding:8px 14px;border-radius:16px;background:var(--bt-user);color:var(--bt-user-ink);box-sizing:border-box;transition:max-width .3s ease}
 .bt-look-think{display:flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-look-think svg{width:13px;height:13px}
-.bt-look-bot{align-self:flex-start;padding:9px 14px;border-radius:12px;background:var(--bt-bubble);box-sizing:border-box;transition:max-width .3s ease,padding .2s ease}
+.bt-look-bot{align-self:flex-start;padding:9px 14px;border-radius:16px;background:var(--bt-bubble);box-sizing:border-box;transition:max-width .3s ease,padding .2s ease}
 .bt-look[data-flat] .bt-look-bot{padding:0;background:none}
 .bt-look-composer{flex:none;margin-top:auto;display:flex;align-items:center;gap:8px;height:38px;padding:0 5px 0 14px;border-radius:12px;background:var(--bt-card);box-shadow:0 0 0 .5px var(--bt-line-2);font-size:13px;color:var(--bt-ink-3)}
 .bt-look-placeholder{flex:1}
@@ -51955,18 +52021,38 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-collapse-chevron[data-open]{transform:rotate(180deg)}
 .bt-la-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px}
 .bt-la-sec-head>h3{margin:0}
-.bt-la-sec-actions{display:inline-flex;align-items:center;gap:6px}
-.bt-la-row{padding:12px 16px;flex-wrap:wrap;gap:8px 12px}
-.bt-la-logo{flex:none;width:32px;height:32px;border-radius:8px}
+.bt-set-foot{display:flex;align-items:center;padding-right:16px}
+.bt-set-foot>.bt-set-add{flex:1;min-width:0}
+.bt-set-add{width:100%;justify-content:flex-start;gap:12px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-set-add:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-set-add:disabled{opacity:.5;cursor:default}
+.bt-set-add:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-set-add-mark{flex:none;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center}
+.bt-set-add-mark svg{width:16px;height:16px}
+.bt-la-row{padding:12px 16px;gap:12px}
+.bt-la-row[data-nested]{padding-block:10px}
+.bt-la-row>.bt-la-logo{flex:none;width:32px;height:32px;border-radius:8px}
+.bt-la-row[data-nested]>.bt-la-logo{height:0}
+.bt-la-more{flex:none;width:28px;height:28px;margin-right:-6px}
+.bt-la-refresh{flex:none;margin-right:-6px}
+.bt-la-more:disabled{opacity:.4;cursor:default}
+.bt-la-more svg{width:18px;height:18px;stroke-width:2.2}
+.bt-la-refresh svg{width:16px;height:16px}
+.bt-la-refresh[data-spinning] svg{animation:bt-la-spin .8s linear infinite}
+.bt-la-glance.bt-la-glance{width:160px;justify-content:flex-end}
+.bt-la-glance>.bt-la-q-name{flex:0 1 auto;min-width:0;color:var(--bt-ink-3)}
+.bt-la-glance>.bt-la-q-track{flex:0 0 56px}
+.bt-la-glance>.bt-la-q-skel{width:56px;margin-right:42px}
+.bt-la-confirm{display:flex;flex-direction:column;gap:4px;padding:8px 16px 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
+.bt-la-confirm>strong{font-weight:500;color:var(--bt-ink)}
 .bt-la-copy{flex:1 1 130px;min-width:110px;gap:3px;overflow:hidden}
 .bt-la-head{display:flex;align-items:baseline;gap:8px;min-width:0;overflow:hidden}
 .bt-la-name{flex:0 0 auto;max-width:100%;font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-la-ver{flex:0 1 auto;min-width:0;max-width:112px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-la-path{font-size:12px;line-height:16px;font-family:var(--bt-mono);color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-la-note{margin-top:2px}
-.bt-la-actions{flex:0 1 auto;margin-left:auto;justify-content:flex-end;gap:8px;flex-wrap:wrap}
-.bt-la-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap}
-.bt-la-state[data-state=true] .bt-cli-dot{background:var(--bt-green)}
+.bt-la-actions{flex:none;margin-left:auto;justify-content:flex-end;gap:8px}
+.bt-la-state{font-size:12px;line-height:16px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-la-item{display:flex;flex-direction:column}
 .bt-la-item:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:10px}
 .bt-la-hover-quota>.bt-la-row,.bt-la-hover-detail>.bt-la-row{cursor:pointer;transition:background-color .12s ease}
@@ -52018,26 +52104,31 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-la-q-skel::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,var(--bt-active),transparent);transform:translateX(-100%);animation:bt-la-skel 1.2s ease-in-out infinite}
 @keyframes bt-la-spin{to{transform:rotate(360deg)}}
 @keyframes bt-la-skel{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
-[data-bt-effects=off] .bt-la-q-refresh[data-spinning] svg,[data-bt-effects=off] .bt-la-q-skel::after,[data-bt-effects=off] .bt-us-card-btn[data-spinning] svg{animation:none!important}
-@media (prefers-reduced-motion:reduce){.bt-la-q-refresh[data-spinning] svg,.bt-la-q-skel::after,.bt-us-card-btn[data-spinning] svg{animation:none}}
-@media(max-width:600px){.bt-la-quota{padding:0 16px 12px}.bt-la-q-meters{grid-template-columns:1fr}}
+[data-bt-effects=off] :is(.bt-la-q-refresh,.bt-la-refresh)[data-spinning] svg,[data-bt-effects=off] .bt-la-q-skel::after,[data-bt-effects=off] .bt-us-card-btn[data-spinning] svg{animation:none!important}
+@media (prefers-reduced-motion:reduce){:is(.bt-la-q-refresh,.bt-la-refresh)[data-spinning] svg,.bt-la-q-skel::after,.bt-us-card-btn[data-spinning] svg{animation:none}}
+@media(max-width:600px){.bt-set-card .bt-la-form{padding-left:16px}.bt-la-glance.bt-la-glance{width:auto}.bt-la-glance>.bt-la-q-name,.bt-la-glance>.bt-la-q-track,.bt-la-glance>.bt-la-q-skel{display:none}.bt-la-quota{padding:0 16px 12px}.bt-la-q-meters{grid-template-columns:1fr}}
 .bt-set-form{display:flex;flex-direction:column;gap:12px;padding:14px 16px}
 .bt-set-form-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .bt-set-field{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-set-field>.bt-input{background:var(--bt-main)}
 .bt-set-field>.bt-sel{width:100%;height:36px;background:var(--bt-main)}
 .bt-la-code-input{font-family:var(--bt-mono)}
-.bt-la-sub{font-size:12px;line-height:16px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-set-card .bt-la-login{display:flex;flex-direction:column;gap:10px;padding:12px 16px 14px;border-top:.5px solid var(--bt-line);background:var(--bt-hover)}
-.bt-la-login>.bt-error{padding:0}
-.bt-la-login:focus{outline:none}
-.bt-la-login-line{font-size:13px;line-height:18px;color:var(--bt-ink)}
-.bt-la-login-link{display:flex;align-items:center;gap:10px;min-width:0}
-.bt-la-login-link>.bt-la-path{flex:1;min-width:0}
-.bt-la-login-code{display:flex;align-items:baseline;gap:10px}
-.bt-la-usercode{font-family:var(--bt-mono);font-size:18px;line-height:24px;letter-spacing:.12em;color:var(--bt-ink);user-select:all}
-.bt-la-login-paste{display:flex;align-items:center;gap:8px}
-.bt-la-login-paste>.bt-input{flex:1;min-width:0}
+.bt-la-login-body{display:flex;flex-direction:column;gap:12px;padding:16px 16px 4px}
+.bt-la-login-body>p{margin:0}
+.bt-la-login-line{font-size:13px;line-height:20px;color:var(--bt-ink)}
+.bt-la-login-line.bt-danger{color:var(--bt-danger)}
+.bt-la-login-note{font-size:12px;line-height:18px;color:var(--bt-ink-2)}
+.bt-la-login-wait{display:flex;justify-content:space-between;gap:12px;font-size:13px;line-height:20px;color:var(--bt-ink)}
+.bt-la-login-wait>time{color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
+.bt-la-usercode{position:relative;display:flex;align-items:center;justify-content:center;width:100%;height:64px;padding:0 44px;border:0;border-radius:12px;background:var(--bt-hover);color:var(--bt-ink);cursor:pointer}
+.bt-la-usercode:hover{background:var(--bt-active)}
+.bt-la-usercode:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-la-usercode>code{font-family:var(--bt-mono);font-size:22px;line-height:28px;font-weight:500;letter-spacing:.12em;overflow-wrap:anywhere}
+.bt-la-usercode-mark{position:absolute;right:16px;display:inline-flex;color:var(--bt-ink-3)}
+.bt-la-usercode-mark[data-copied]{color:var(--bt-accent)}
+.bt-la-usercode-mark svg{width:16px;height:16px}
+.bt-set-card .bt-la-form{padding:4px 16px 16px 60px}
+.bt-set-card>.bt-la-form,.bt-la-group>.bt-la-form:first-child{padding-top:14px}
 .bt-set-form-foot{justify-content:flex-end}
 @media(max-width:600px){.bt-set-form-row{grid-template-columns:1fr}}
 
@@ -52602,6 +52693,8 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
 /* Narrow cards (the 320px details panel on desktop as well as phones) stack rows
    from their own width instead of relying on viewport media queries. */
 @container (max-width:440px){
+  .bt-la-glance.bt-la-glance{width:auto}
+  .bt-la-glance>:is(.bt-la-q-name,.bt-la-q-track,.bt-la-q-skel){display:none}
   .bt-set-row{flex-direction:column;align-items:stretch;gap:8px}
   .bt-set-row>.bt-set-copy{width:100%;flex:none}
   .bt-set-row>.bt-set-control{max-width:100%;justify-content:flex-start}
@@ -52610,8 +52703,8 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
   .bt-browser-form>.bt-set-row>.bt-set-control,.bt-plg-form>.bt-set-row>.bt-set-control{flex:1 1 auto;justify-content:flex-start}
   .bt-browser-form :is(.bt-select,.bt-sel){width:100%;min-width:0;max-width:100%}
   .bt-browser-action-list{justify-content:flex-start}
-  .bt-la-row{flex-direction:row;align-items:center;flex-wrap:wrap}
-  .bt-la-row>.bt-set-copy{width:auto;flex:1 1 160px;min-width:120px}
+  .bt-la-row{flex-direction:row;align-items:center}
+  .bt-la-row>.bt-set-copy{width:auto;flex:1 1 0;min-width:0}
   .bt-la-row>.bt-set-control{margin-left:auto;justify-content:flex-end}
   .bt-set-model .bt-set-control,.bt-set-places .bt-set-control{max-width:none}
   .bt-set-row .bt-model-trigger[data-wide]{width:100%;min-width:0;max-width:100%;flex-shrink:1}
@@ -52665,8 +52758,8 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
   .bt-browser-form>.bt-set-row>.bt-set-control,.bt-plg-form>.bt-set-row>.bt-set-control{flex:1 1 auto;justify-content:flex-start}
   .bt-browser-form :is(.bt-select,.bt-sel){width:100%;min-width:0;max-width:100%}
   .bt-browser-action-list{justify-content:flex-start}
-  .bt-la-row{flex-direction:row;align-items:center;flex-wrap:wrap}
-  .bt-la-row>.bt-set-copy{width:auto;flex:1 1 160px;min-width:120px}
+  .bt-la-row{flex-direction:row;align-items:center}
+  .bt-la-row>.bt-set-copy{width:auto;flex:1 1 0;min-width:0}
   .bt-la-row>.bt-set-control{margin-left:auto;justify-content:flex-end}
   .bt-set-model .bt-set-control{max-width:none}
   .bt-ui-dialog-mask[data-variant="console"] .bt-model-trigger[data-wide]{width:100%;min-width:0;max-width:100%;flex-shrink:1}
@@ -52927,23 +53020,24 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 @media (max-width:${DSH_NARROW - 1}px) and (pointer:coarse){
 .bt-leftcol,.bt-leftcol[data-left=rail]{padding-bottom:max(24px,env(safe-area-inset-bottom,0px))}
 }
-.bt-plus{flex:none;width:28px;height:28px;padding:0;border:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--bt-ink) 5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink-2);cursor:pointer;transition:background-color .15s ease,color .15s ease,${spring(SPRING_TAP, "scale")}}
-.bt-plus:hover,.bt-plus[aria-expanded=true]{background:color-mix(in srgb,var(--bt-ink) 10%,transparent);color:var(--bt-ink)}
+.bt-plus{flex:none;width:28px;height:28px;padding:0;border:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:transparent;color:var(--bt-ink-2);cursor:pointer;transition:background-color .15s ease,color .15s ease,${spring(SPRING_TAP, "scale")}}
+.bt-plus:hover,.bt-plus[aria-expanded=true]{background:color-mix(in srgb,var(--bt-ink) 7%,transparent);color:var(--bt-ink)}
 .bt-plus:active{scale:.9}
-.bt-plus svg{width:14px;height:14px;transition:${spring(SPRING_POP, "rotate")}}
+.bt-plus svg{width:16px;height:16px;transition:${spring(SPRING_POP, "rotate")}}
 .bt-plus[aria-expanded=true] svg{rotate:45deg}
 .bt-plus-menu{min-width:180px}
 @keyframes bt-icon-swap{from{opacity:0;transform:scale(.5) rotate(-30deg)}}
 .bt-mic,.bt-voice{position:relative;flex:none;width:28px;height:28px;border-radius:50%;border:0;padding:0;display:inline-grid;place-items:center;cursor:pointer;transition:background-color .15s ease,color .15s ease,${spring(SPRING_TAP, "scale")}}
-.bt-mic{background:color-mix(in srgb,var(--bt-ink) 5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink-2)}
-.bt-mic:hover{background:color-mix(in srgb,var(--bt-ink) 10%,transparent);color:var(--bt-ink)}
+.bt-mic{background:transparent;color:var(--bt-ink-2)}
+.bt-mic:hover{background:color-mix(in srgb,var(--bt-ink) 7%,transparent);color:var(--bt-ink)}
 .bt-mic[aria-pressed=true]{background:var(--bt-danger);color:var(--bt-danger-ink);isolation:isolate}
 .bt-mic[aria-pressed=true]::after{content:'';position:absolute;inset:0;z-index:-1;border-radius:inherit;background:inherit;pointer-events:none;animation:bt-mic-pulse 1.4s ease-in-out infinite}
 @keyframes bt-mic-pulse{0%,100%{transform:scale(1);opacity:.35}50%{transform:scale(1.36);opacity:0}}
 @media (prefers-reduced-motion:reduce){.bt-mic[aria-pressed=true]::after{animation:none;opacity:0}}
-.bt-voice{display:none;background:var(--bt-accent);color:var(--bt-accent-ink);animation:bt-icon-swap ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
+/* Quiet while there is nothing to send: the accent arrives with the send button. */
+.bt-voice{display:none;background:color-mix(in srgb,var(--bt-ink) 8%,transparent);color:var(--bt-ink);animation:bt-icon-swap ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-voice[data-live]{background:var(--bt-danger);color:var(--bt-danger-ink)}
-.bt-voice:hover{background-color:color-mix(in srgb,var(--bt-accent) 90%,transparent)}
+.bt-voice:hover{background-color:color-mix(in srgb,var(--bt-ink) 13%,transparent)}
 .bt-voice[data-live]:hover{background-color:color-mix(in srgb,var(--bt-danger) 88%,var(--bt-ink))}
 .bt-mic:active,.bt-voice:active{scale:.9}
 /* Touch devices never hover: tap-open toolbars (data-open on the message), always
@@ -53058,7 +53152,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-earlier-top:empty{display:none}
 .bt-earlier-top .bt-soft{height:28px;font-size:12px;padding:0 12px}
 .bt-urow{display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin:6px 0}
-.bt-ububble{max-width:calc(var(--bt-msg-w) * 100%);background:var(--bt-user);color:var(--bt-user-ink);border-radius:12px;padding:7px 12px;font-size:var(--bt-content-fs,14px);line-height:var(--bt-line-height,calc(var(--bt-content-fs,14px) + 10px));box-sizing:border-box;overflow-wrap:anywhere;text-wrap:pretty;text-autospace:normal}
+.bt-ububble{max-width:calc(var(--bt-msg-w) * 100%);background:var(--bt-user);color:var(--bt-user-ink);border-radius:16px;padding:8px 14px;font-size:var(--bt-content-fs,14px);line-height:var(--bt-line-height,calc(var(--bt-content-fs,14px) + 10px));box-sizing:border-box;overflow-wrap:anywhere;text-wrap:pretty;text-autospace:normal}
 .bt-ububble .bt-md,.bt-ububble a{color:inherit!important}
 .bt-ububble p{margin:0;line-height:inherit}
 .bt-uimages{display:block;font-size:12px;opacity:.7}
@@ -54219,10 +54313,9 @@ html.dsh-native-mobile-active [class*="_scroll"]:has(> [class*="_column"]),body:
   [data-chat-flow-kind=user] [class*="_actions"] button{width:44px;height:44px}
 }
 [data-composer-card]:has(button[class*="_primary"]:disabled) .bt-voice{display:inline-grid}
-body[data-bt-room] [data-composer-card]:has(button[class*="_primary"]:disabled) .bt-mic:not([aria-pressed=true]){background:var(--bt-accent);color:var(--bt-accent-ink)}
 div:has(> nav [class*="_marks"]){display:none!important}
 .bt-uhost [class*="_userStack"]{max-width:100%}
-[class*="_userRow"] [class*="_bubble"],.bt-uhost [class*="_bubble"],[data-chat-flow-kind=question-reply] [class*="_bubble"],[data-chat-flow-kind=command-input] [class*="_bubble"]{box-sizing:border-box;background:var(--bt-user)!important;background-image:linear-gradient(var(--bt-user),var(--bt-user))!important;color:var(--bt-user-ink)!important;border-radius:12px!important;padding:7px 12px!important;font-size:var(--dsh-content-font-size,14px)!important;line-height:calc(var(--dsh-content-font-size,14px) + 8px)!important}
+[class*="_userRow"] [class*="_bubble"],.bt-uhost [class*="_bubble"],[data-chat-flow-kind=question-reply] [class*="_bubble"],[data-chat-flow-kind=command-input] [class*="_bubble"]{box-sizing:border-box;background:var(--bt-user)!important;background-image:linear-gradient(var(--bt-user),var(--bt-user))!important;color:var(--bt-user-ink)!important;border-radius:16px!important;padding:8px 14px!important;font-size:var(--dsh-content-font-size,14px)!important;line-height:calc(var(--dsh-content-font-size,14px) + 8px)!important}
 /* DSH's QuotePreview uses max-width:min(80%,300px) with white-space:nowrap text. Inside a
    shrink-to-fit user bubble, a percentage inside min() is unresolved during intrinsic sizing
    (stretching the bubble wide) and then clamps standalone quotes to 80% of the bubble. Cap the
@@ -80469,9 +80562,12 @@ function ThemeCard({ id, theme, current: current2, dark, pick: pick2, disabled =
     (0, import_react63.createElement)("div", { className: "bt-look-tfoot", onClick: (event) => event.stopPropagation() }, children)
   );
 }
-function AccentSwatches({ value, fallback, disabled = false, pick: pick2, delay }) {
-  const [accent, pickAccent, dropAccent] = useResting(value ?? fallback, pick2, delay);
-  const custom = value !== null && !ACCENT_INKS.some((ink) => INKS[ink][0] === value);
+function AccentSwatches({ value: saved, fallback, disabled = false, pick: pick2, delay }) {
+  const value = isAccent(saved) ? saved : null;
+  const preset = value === null ? void 0 : accentPreset(value);
+  const shown = value === null ? fallback : preset === void 0 ? value : ACCENTS[preset][0];
+  const [accent, pickAccent, dropAccent] = useResting(shown, pick2, delay);
+  const custom = value !== null && preset === void 0;
   const choose = (next) => {
     if (disabled) return;
     dropAccent();
@@ -80488,9 +80584,9 @@ function AccentSwatches({ value, fallback, disabled = false, pick: pick2, delay 
       disabled,
       title: t(capitalize(ink)),
       "aria-label": t(capitalize(ink)),
-      "aria-pressed": value === INKS[ink][0],
-      style: { background: `var(--bt-ink-${ink})` },
-      onClick: () => choose(INKS[ink][0])
+      "aria-pressed": preset === ink,
+      style: { background: `var(--bt-preset-${ink})` },
+      onClick: () => choose(ink)
     })),
     (0, import_react63.createElement)(
       "label",
@@ -80826,7 +80922,7 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
     Section2,
     { title: theme.own ? t("Colors · {name}", { name: theme.label }) : t("Colors"), action: (0, import_react64.createElement)(Choice3, { label: t("Colors"), value: mode, options: [["light", "Light mode"], ["dark", "Dark mode"]], pick: setMode }) },
     // The accent here is the theme's; the team's accent above gives way to it.
-    field("accent", BASIC_LABELS.accent, accentIn(theme, mode, prefs.accent), (colors2, accent) => ({ ...colors2, accent }), { accent: null }),
+    field("accent", BASIC_LABELS.accent, accentIn(theme, mode, prefs.accent), moveAccent, { accent: null }),
     field("bg", BASIC_LABELS.bg, colors.bg, basic("bg")),
     field("text", BASIC_LABELS.text, colors.text, basic("text")),
     (0, import_react64.createElement)(Collapse, { open: more }, more ? Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key))) : null),
@@ -85682,7 +85778,7 @@ function goalView(goal, { roster = {}, roomWork = [] } = {}) {
   const checking = current2 !== void 0 && (current2.tasks ?? []).every((task) => REPORTED.has(task.status));
   const number = goal.status === "drafting" ? void 0 : goal.status === "stopped" ? stages.filter((stage) => stage.status === "passed").length : current2 !== void 0 ? at3 + 1 : count;
   const barLabel = goal.status === "drafting" ? t("Aligning the goal with you") : goal.status === "stopped" ? t("Stopped") : goal.status === "complete" ? t("Goal reached") : goal.status === "paused" ? current2 ? t("Paused · {title}", { title: current2.title }) : t("Paused") : goal.idle === true ? current2 ? t("Waiting for you · {title}", { title: current2.title }) : t("Waiting for you") : current2 === void 0 ? t("Final check") : checking ? t("Checking · {title}", { title: current2.title }) : current2.title;
-  const segments = stages.map((stage, i) => stage.status === "passed" ? "done" : i === at3 && goal.status === "paused" ? "paused" : i === at3 && goal.status === "active" ? checking ? "checking" : "current" : "todo");
+  const stateLabel = goal.status === "paused" ? t("Paused") : goal.status === "active" && goal.idle === true ? t("Waiting for you") : checking || current2 === void 0 ? barLabel : goal.objective || t("Stages");
   const working = new Set((roomWork ?? []).map((entry) => entry.botId));
   const seen = /* @__PURE__ */ new Set();
   const faces = (current2?.tasks ?? []).filter((task) => {
@@ -85703,12 +85799,12 @@ function goalView(goal, { roster = {}, roomWork = [] } = {}) {
   }));
   return {
     status: goal.status,
-    idle: goal.idle === true,
+    idle: goal.status === "active" && goal.idle === true,
     title: goal.title ?? "",
     number,
     count,
-    segments,
     barLabel,
+    stateLabel,
     faces,
     stages: stageViews
   };
@@ -88222,7 +88318,7 @@ var USER_MESSAGE_CSS = `
 @media (hover:none){.bt-umsg:has(.bt-utools){--bt-user-tool-space:48px}}
 .bt-ustack{min-width:0;max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - var(--bt-user-tool-space,0px)));display:flex;flex-direction:column;align-items:flex-end;gap:8px}
 .bt-ubody-line{position:relative;min-width:0;max-width:100%}
-.bt-ubody{max-width:100%;box-sizing:border-box;background:var(--bt-user);color:var(--bt-user-ink);border-radius:12px;padding:7px 12px;font-size:var(--bt-content-fs,14px);line-height:calc(var(--bt-content-fs,14px) + 10px);white-space:pre-wrap;word-break:break-word;text-wrap:pretty;text-autospace:normal}
+.bt-ubody{max-width:100%;box-sizing:border-box;background:var(--bt-user);color:var(--bt-user-ink);border-radius:16px;padding:8px 14px;font-size:var(--bt-content-fs,14px);line-height:calc(var(--bt-content-fs,14px) + 10px);white-space:pre-wrap;word-break:break-word;text-wrap:pretty;text-autospace:normal}
 .bt-ubody a{color:inherit}
 /* The host's content stack sits in DS Bot's: the width follows --bt-msg-w (the user's
    message width) through .bt-ustack, not the host's own cap. The fold control goes
@@ -93880,8 +93976,8 @@ var SECTION_TOURS = {
     { target: "bm-bar", title: "Choose a model", cue: 'Click "Select all" or pick a model here to apply it in one click.' }
   ],
   "local-agents": [
-    { target: "la-detected", title: "Detected agents", cue: 'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.' },
-    { target: "la-add", title: "Custom agents", cue: 'Click "+ Add agent" to register an ACP-compatible command.' }
+    { target: "la-detected", title: "Local agents", cue: 'Click the refresh icon to scan local CLIs, or "Sign in" to log in through the official page.' },
+    { target: "la-add", title: "Add agent", cue: 'Click "+ Add agent" to register an ACP-compatible command.' }
   ],
   "deepseek-services": [
     { target: "svc-key", title: "DeepSeek API", cue: 'Confirm the API key is ready, or click "Manage models" to set it up.' },
@@ -94597,6 +94693,34 @@ function MeterRow({ entry, now: now3, datetime, percent: percent3, reserveReset 
     countdown !== null ? (0, import_react86.createElement)("time", { className: "bt-la-q-reset", dateTime: new Date(entry.resetAt).toISOString(), title: resetTitle }, countdown) : reserveReset ? (0, import_react86.createElement)("span", { className: "bt-la-q-reset", "aria-hidden": true }) : null
   );
 }
+function QuotaGlance({ result, loading = false }) {
+  const locale = dateLocale();
+  const percent3 = (0, import_react86.useMemo)(() => new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }), [locale]);
+  let least = null;
+  for (const group2 of result?.status === "ok" ? result.groups ?? [] : []) {
+    for (const entry2 of group2.windows ?? []) {
+      if (entry2.disabled === true || !Number.isFinite(entry2.remainingFraction)) continue;
+      if (least === null || entry2.remainingFraction < least.entry.remainingFraction) least = { entry: entry2, group: group2 };
+    }
+  }
+  if (least === null) return loading ? (0, import_react86.createElement)("span", { className: "bt-la-glance bt-la-q-meter", "aria-hidden": true }, (0, import_react86.createElement)("span", { className: "bt-la-q-skel" })) : null;
+  const { entry, group } = least;
+  const label = windowLabel(entry);
+  const value = percent3.format(entry.remainingFraction);
+  const width = Math.min(100, Math.max(0, Math.round(entry.remainingFraction * 100)));
+  return (0, import_react86.createElement)(
+    "span",
+    {
+      className: "bt-la-glance bt-la-q-meter",
+      "data-tone": quotaTone(entry.remainingFraction, false),
+      role: "img",
+      "aria-label": [group.label, label, value].filter(Boolean).join(" · ")
+    },
+    (0, import_react86.createElement)("span", { className: "bt-la-q-name" }, label),
+    (0, import_react86.createElement)("span", { className: "bt-la-q-track" }, (0, import_react86.createElement)("span", { className: "bt-la-q-fill", style: { width: `${width}%` } })),
+    (0, import_react86.createElement)("span", { className: "bt-la-q-pct" }, value)
+  );
+}
 function QuotaStrip({ result, loading, onRefresh, compact: compact2 = false }) {
   const [now3, setNow] = (0, import_react86.useState)(() => Date.now());
   const hasReset = result?.status === "ok" && result.groups?.some((g) => g.windows?.some((w) => w.resetAt != null));
@@ -94932,11 +95056,13 @@ function QuotaHoverRow({
     const target = event?.target;
     if (!target || typeof target.closest !== "function") return false;
     if (popRef.current && typeof popRef.current.contains === "function" && popRef.current.contains(target)) return false;
-    return Boolean(target.closest("button, a, input, select, textarea, .bt-la-login"));
+    return Boolean(target.closest("button, a, input, select, textarea, .bt-la-login, .bt-menu"));
   };
   const scheduleOpen = (event) => {
     if (!canOpen || isRowInteractive(event)) return;
     if (pinnedRef.current || otherPinned(closeNow)) return;
+    const list = anchorRef.current?.closest?.(".bt-set-card") ?? anchorRef.current;
+    if (list?.querySelector?.("[aria-haspopup=menu][aria-expanded=true]")) return;
     hover.scheduleOpen(false);
   };
   const scheduleClose = () => {
@@ -94951,7 +95077,7 @@ function QuotaHoverRow({
   const onRowClick = (event) => {
     if (!canOpen) return;
     if (isRowInteractive(event)) {
-      if (pinnedRef.current) closeNow();
+      closeNow();
       return;
     }
     const target = event?.target;
@@ -101960,6 +102086,7 @@ function KeptPrivateSection({ roster, actions, run: run2, Section: Section2, Row
 var import_react100 = require("react");
 init_icons();
 init_i18n();
+init_dialog();
 var LOOPBACK = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
 function safeAuthUrl(value) {
   try {
@@ -102112,15 +102239,15 @@ var clock4 = (ms) => {
   const total = Math.max(0, Math.ceil(ms / 1e3));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 };
-var hintOf = (challenge) => {
-  if (challenge?.acceptsCode === true) return t("Open the page, sign in, then paste the code here.");
-  switch (norm2(challenge?.flow)) {
-    case "device":
-      return t("Open the page and enter the code.");
-    default:
-      return t("Finish signing in in your browser.");
-  }
-};
+function UserCode({ code }) {
+  const copied = (0, import_react100.useSyncExternalStore)(watchCopies, () => codeCopies.get(code) ?? 0, () => 0) > 0;
+  return (0, import_react100.createElement)(
+    "button",
+    { type: "button", className: "bt-la-usercode", "aria-label": `${t("Your code")} ${code}`, title: t("Copy"), onClick: () => void copyCode(code) },
+    (0, import_react100.createElement)("code", null, code),
+    (0, import_react100.createElement)("span", { className: "bt-la-usercode-mark", "data-copied": copied ? "" : void 0 }, (0, import_react100.createElement)(copied ? CheckIcon : CopyIcon))
+  );
+}
 function LoginPanel({ account, replacing = false, onClose, onDone }) {
   const [challenge, setChallenge] = (0, import_react100.useState)(null);
   const [error, setError] = (0, import_react100.useState)("");
@@ -102131,7 +102258,6 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
   const [now3, setNow] = (0, import_react100.useState)(() => Date.now());
   const [lost, setLost] = (0, import_react100.useState)(false);
   const live2 = (0, import_react100.useRef)({ active: false, closed: false, attempt: 0, polling: false, misses: 0, cancelling: false, stopping: void 0 });
-  const panel = (0, import_react100.useRef)(null);
   const route = account.route;
   const stage = stageOf(challenge);
   const expiresAt = expiryOf(challenge);
@@ -102144,6 +102270,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
     live2.current.active = RUNNING2.has(nextStage) || nextStage === "unknown";
     live2.current.misses = 0;
     setLost(false);
+    setNow(Date.now());
     setChallenge(next);
     if (nextStage === "done") onDone();
   };
@@ -102205,7 +102332,6 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
     });
   };
   (0, import_react100.useEffect)(() => {
-    panel.current?.focus();
     begin();
     return () => {
       live2.current.closed = true;
@@ -102254,91 +102380,86 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
     });
   };
   const url = challenge?.url === void 0 || challenge?.url === null ? null : safeAuthUrl(challenge.url);
-  const hint = hintOf(challenge);
   const ended = shown === "idle" || shown === "unknown";
   const failure = shown === "failed" || lost || ended || error !== "" && challenge === null;
   const retry = failure || shown === "expired" || shown === "cancelled";
   const detail = typeof challenge?.error === "string" ? challenge.error.slice(0, 200) : "";
+  const userCode = challenge?.userCode ? String(challenge.userCode) : "";
+  const acceptsCode = challenge?.acceptsCode === true;
   let body;
   if (retry) {
-    body = (0, import_react100.createElement)("div", { className: "bt-la-login-line", role: "alert" }, shown === "expired" ? t("Sign-in timed out") : shown === "cancelled" ? t("Sign-in was cancelled") : lost ? t("Could not check sign-in status.") : shown === "idle" ? t("Sign-in is no longer active.") : shown === "unknown" ? t("Sign-in status is unknown.") : error || detail || t("Sign-in failed"));
+    body = (0, import_react100.createElement)("p", { className: "bt-la-login-line", role: "alert" }, shown === "expired" ? t("Sign-in timed out") : shown === "cancelled" ? t("Sign-in was cancelled") : lost ? t("Could not check sign-in status.") : shown === "idle" ? t("Sign-in is no longer active.") : shown === "unknown" ? t("Sign-in status is unknown.") : error || detail || t("Sign-in failed"));
   } else if (shown === "done") {
-    body = (0, import_react100.createElement)("div", { className: "bt-la-login-line", role: "status" }, t("Signed in"));
+    body = (0, import_react100.createElement)("p", { className: "bt-la-login-line", role: "status" }, t("Signed in"));
   } else if (challenge === null) {
-    body = (0, import_react100.createElement)("div", { className: "bt-la-login-line", role: "status" }, t("Starting sign-in…"));
+    body = (0, import_react100.createElement)("p", { className: "bt-la-login-line", role: "status" }, t("Starting sign-in…"));
   } else {
     body = [
-      (0, import_react100.createElement)("div", { key: "hint", className: "bt-la-login-line" }, hint),
-      url === null ? (0, import_react100.createElement)("div", { key: "bad", className: "bt-error", role: "alert" }, t("The sign-in link was not recognized.")) : (0, import_react100.createElement)(
-        "div",
-        { key: "link", className: "bt-la-login-link" },
-        (0, import_react100.createElement)("a", { className: "bt-soft bt-soft-sm", href: url, target: "_blank", rel: "noopener noreferrer" }, t("Open sign-in page")),
-        (0, import_react100.createElement)("span", { className: "bt-la-path", title: url }, url)
-      ),
-      challenge.userCode ? (0, import_react100.createElement)(
-        "div",
-        { key: "code", className: "bt-la-login-code" },
-        (0, import_react100.createElement)("span", { className: "bt-note" }, t("Your code")),
-        (0, import_react100.createElement)("code", { className: "bt-la-usercode" }, String(challenge.userCode))
-      ) : null,
-      challenge.acceptsCode === true ? (0, import_react100.createElement)(
-        "div",
-        { key: "paste", className: "bt-la-login-paste" },
-        (0, import_react100.createElement)("input", {
-          className: "bt-input bt-la-code-input",
-          value: code,
-          disabled: submitting,
-          placeholder: t("Authorization code"),
-          "aria-label": t("Authorization code"),
-          spellCheck: false,
-          autoComplete: "off",
-          onChange: (event) => setCode(event.target.value),
-          onKeyDown: (event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              submit();
-            }
-          }
-        }),
-        (0, import_react100.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: submitting || code.trim() === "", onClick: submit }, t("Submit code"))
-      ) : null,
-      error !== "" ? (0, import_react100.createElement)("div", { key: "error", className: "bt-error", role: "alert" }, error) : null,
+      userCode !== "" ? (0, import_react100.createElement)(UserCode, { key: "code", code: userCode }) : null,
       (0, import_react100.createElement)(
         "div",
-        { key: "wait", className: "bt-note", role: "status" },
-        expiresAt === null ? t("Waiting for sign-in…") : `${t("Waiting for sign-in…")} ${t("Expires in {time}", { time: clock4(expiresAt - now3) })}`
-      )
+        { key: "wait", className: "bt-la-login-wait" },
+        (0, import_react100.createElement)("span", { role: "status" }, acceptsCode ? t("Open the page, sign in, then paste the code here.") : userCode !== "" ? t("Waiting for sign-in…") : t("Finish signing in in your browser.")),
+        expiresAt === null ? null : (0, import_react100.createElement)("time", { title: t("Expires in {time}", { time: clock4(expiresAt - now3) }) }, clock4(expiresAt - now3))
+      ),
+      acceptsCode ? (0, import_react100.createElement)("input", {
+        key: "paste",
+        className: "bt-input bt-la-code-input",
+        value: code,
+        disabled: submitting,
+        placeholder: t("Authorization code"),
+        "aria-label": t("Authorization code"),
+        spellCheck: false,
+        autoComplete: "off",
+        onChange: (event) => setCode(event.target.value),
+        onKeyDown: (event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            submit();
+          }
+        }
+      }) : null,
+      url === null ? (0, import_react100.createElement)("p", { key: "bad", className: "bt-la-login-line bt-danger", role: "alert" }, t("The sign-in link was not recognized.")) : null,
+      error !== "" ? (0, import_react100.createElement)("p", { key: "error", className: "bt-la-login-line bt-danger", role: "alert" }, error) : null
     ];
   }
-  return (0, import_react100.createElement)(
+  const primary = challenge === null || retry || shown === "done" ? null : acceptsCode && (submitting || code.trim() !== "") ? (0, import_react100.createElement)("button", { key: "submit", type: "button", className: "bt-send bt-soft-sm", disabled: submitting, onClick: submit }, t("Submit code")) : url === null ? null : (0, import_react100.createElement)("a", {
+    key: "open",
+    className: "bt-send bt-soft-sm",
+    href: url,
+    title: url,
+    target: "_blank",
+    rel: "noopener noreferrer",
+    onClick: () => {
+      if (userCode !== "") void copyCode(userCode);
+    }
+  }, t("Open sign-in page"));
+  const again = (action) => (0, import_react100.createElement)("button", { key: "again", type: "button", className: "bt-send bt-soft-sm", disabled: cancelling, onClick: action }, t("Try again"));
+  const close = shown === "done" ? onClose : cancel;
+  const title = t("Sign in to {name}", { name: account.profile !== void 0 && account.name && account.name !== account.title ? `${account.name} · ${account.title}` : account.title });
+  return (0, import_react100.createElement)(Dialog, {
+    // It stacks over Settings like a confirmation. A stray press outside must not end the sign-in.
+    variant: "confirm",
+    role: "dialog",
+    portal: true,
+    closeOnBackdrop: false,
+    className: "bt-la-login",
+    label: title,
+    title,
+    busy: cancelling,
+    onClose: close,
+    // Until the host confirms the stop, the only way out is to retry the stop.
+    footer: cancelError !== "" ? again(cancel) : [
+      (0, import_react100.createElement)("button", { key: "close", type: "button", className: "bt-soft bt-soft-sm", disabled: cancelling, onClick: close }, retry || shown === "done" ? t("Close") : t("Cancel")),
+      retry ? again(begin) : primary
+    ]
+  }, (0, import_react100.createElement)(
     "div",
-    {
-      ref: panel,
-      tabIndex: -1,
-      className: "bt-la-login",
-      role: "group",
-      "aria-label": t("Sign in"),
-      "aria-busy": cancelling,
-      onKeyDown: (event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          cancel();
-        }
-      }
-    },
-    replacing && !retry && shown !== "done" ? (0, import_react100.createElement)("div", { className: "bt-note bt-danger", role: "status" }, t("Finishing sign-in ends and clears the CLI sessions on this account: Bots, group chats, tasks, Classic and archived sessions.")) : null,
+    { className: "bt-la-login-body" },
     body,
-    cancelError !== "" ? (0, import_react100.createElement)("div", { className: "bt-error", role: "alert" }, cancelError) : null,
-    (0, import_react100.createElement)(
-      "div",
-      { className: "bt-set-actions bt-set-form-foot" },
-      // Until the host confirms the stop, the only way out is to retry the stop.
-      cancelError !== "" ? (0, import_react100.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: cancelling, onClick: cancel }, t("Try again")) : [
-        retry ? (0, import_react100.createElement)("button", { key: "again", type: "button", className: "bt-send bt-soft-sm", disabled: cancelling, onClick: begin }, t("Try again")) : null,
-        (0, import_react100.createElement)("button", { key: "close", type: "button", className: "bt-soft bt-soft-sm", disabled: cancelling, onClick: shown === "done" ? onClose : cancel }, retry || shown === "done" ? t("Close") : t("Cancel"))
-      ]
-    )
-  );
+    replacing && !retry && shown !== "done" ? (0, import_react100.createElement)("p", { className: "bt-la-login-note" }, t("Finishing sign-in ends and clears the CLI sessions on this account.")) : null,
+    cancelError !== "" ? (0, import_react100.createElement)("p", { className: "bt-la-login-line bt-danger", role: "alert" }, cancelError) : null
+  ));
 }
 var usesOf = (refs) => {
   if (refs === null || refs === void 0) return "";
@@ -102356,18 +102477,73 @@ function uniquePaths(list) {
   }
   return out;
 }
-function AccountRow({ account, readOnly = false, quotaAction = null, addAction = null, armedRemove = false, armedLogout = false, onEdit, onRemove, onLogout, onBlurRemove, onChanged, onLoginOpenChange }) {
+function RowMenu({ label, items, disabled = false }) {
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(184);
+  const plain2 = items.filter((item) => item && !item.danger);
+  const danger = items.filter((item) => item && item.danger);
+  const empty = plain2.length + danger.length === 0;
+  (0, import_react100.useEffect)(() => {
+    if (disabled || empty) close();
+  }, [disabled, empty]);
+  if (empty) return (0, import_react100.createElement)("span", { className: "bt-la-more", "aria-hidden": true });
+  const entry = (item) => (0, import_react100.createElement)("button", {
+    key: item.label,
+    type: "button",
+    role: "menuitem",
+    "data-danger": item.danger ? "" : void 0,
+    onClick: () => {
+      close();
+      button.current?.focus?.({ preventScroll: true });
+      item.onSelect();
+    }
+  }, (0, import_react100.createElement)("span", { className: "bt-menu-label" }, item.label));
+  return [
+    (0, import_react100.createElement)("button", {
+      key: "more",
+      ref: button,
+      type: "button",
+      className: "bt-icon-btn bt-la-more",
+      "aria-label": label,
+      title: label,
+      "aria-haspopup": "menu",
+      "aria-expanded": isOpen,
+      disabled,
+      onClick: () => {
+        if (isOpen) close();
+        else open();
+      }
+    }, (0, import_react100.createElement)(DotsIcon)),
+    (0, import_react100.createElement)(
+      PopoverMenu,
+      { key: "menu", menuRef: menu, place: shownPlace, leaving, label },
+      plain2.map(entry),
+      plain2.length > 0 && danger.length > 0 ? (0, import_react100.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
+      danger.map(entry)
+    )
+  ];
+}
+function AccountRow({ account, readOnly = false, nested = false, quota = null, onAdd, onEdit, onRemove, onLogout, onChanged, onLoginOpenChange, signInNow = false, onSignInNow }) {
   const [open, setOpen] = (0, import_react100.useState)(false);
-  const signButton = (0, import_react100.useRef)(null);
+  const actionsRef = (0, import_react100.useRef)(null);
   const wasOpen = (0, import_react100.useRef)(false);
+  const followFocus = (0, import_react100.useRef)(false);
   const onLoginOpenRef = (0, import_react100.useRef)(onLoginOpenChange);
   onLoginOpenRef.current = onLoginOpenChange;
   const effectiveOpen = open && !readOnly;
   (0, import_react100.useEffect)(() => {
-    if (wasOpen.current && !effectiveOpen && !readOnly) signButton.current?.focus();
+    if (readOnly && open) setOpen(false);
+  }, [readOnly, open]);
+  (0, import_react100.useEffect)(() => {
+    if (wasOpen.current && !effectiveOpen && !readOnly) (actionsRef.current?.querySelector?.("button.bt-la-more") ?? actionsRef.current?.querySelector?.("button"))?.focus();
     if (wasOpen.current !== effectiveOpen) onLoginOpenRef.current?.(effectiveOpen);
     wasOpen.current = effectiveOpen;
   }, [effectiveOpen, readOnly]);
+  (0, import_react100.useEffect)(() => {
+    if (account.signedIn !== true || !followFocus.current) return;
+    followFocus.current = false;
+    const active2 = globalThis.document?.activeElement;
+    if (active2 == null || active2 === globalThis.document.body) actionsRef.current?.querySelector?.("button.bt-la-more")?.focus();
+  }, [account.signedIn]);
   (0, import_react100.useEffect)(() => () => {
     if (wasOpen.current) onLoginOpenRef.current?.(false);
   }, []);
@@ -102375,18 +102551,23 @@ function AccountRow({ account, readOnly = false, quotaAction = null, addAction =
   const version2 = shortVersion(account.version);
   const named = account.profile !== void 0;
   const present = account.available !== false;
+  const signedIn = account.signedIn === true;
   const guided = present && account.canLogin === true;
-  const canCopy = present && !guided && Boolean(account.signIn) && account.signedIn !== true;
-  const status = !present ? t("Not installed") : account.signedIn === true ? t("Signed in") : account.signedIn === false ? t("Not signed in") : account.signedIn === "pending" ? t("Signing in…") : account.signInCheckable === false ? t("Sign-in unknown") : null;
-  const signLabel = account.signedIn === true ? t("Sign in again") : t("Sign in");
-  const uses = usesOf(account.refs);
-  const cliTag = named && account.name && account.title !== account.name ? account.name : null;
-  const person = [cliTag, account.label, account.plan].filter(Boolean).join(" · ");
+  (0, import_react100.useEffect)(() => {
+    if (!signInNow) return;
+    onSignInNow?.();
+    if (guided && !signedIn && !readOnly) setOpen(true);
+  }, [signInNow]);
+  const canCopy = present && !guided && Boolean(account.signIn) && !signedIn;
+  const status = !present ? t("Not installed") : signedIn ? t("Signed in") : account.signedIn === false ? t("Not signed in") : account.signedIn === "pending" ? t("Signing in…") : account.signInCheckable === false ? t("Sign-in unknown") : null;
+  const cliTag = named && !nested && account.name && account.title !== account.name ? account.name : null;
+  const identity = [account.label, account.plan].filter(Boolean);
+  const line = [cliTag, ...identity, present && signedIn && identity.length > 0 ? null : status].filter(Boolean).join(" · ");
   const busy = readOnly || open;
   const row = (0, import_react100.createElement)(
     "div",
-    { key: "row", className: "bt-set-row bt-la-row" },
-    (0, import_react100.createElement)(AgentLogo, { route: account.route, name: account.name, size: 32, className: "bt-cli-logo bt-la-logo" }),
+    { key: "row", className: "bt-set-row bt-la-row", "data-nested": nested ? "" : void 0 },
+    nested ? (0, import_react100.createElement)("span", { className: "bt-la-logo", "aria-hidden": true }) : (0, import_react100.createElement)(AgentLogo, { route: account.route, name: account.name, size: 32, className: "bt-cli-logo bt-la-logo" }),
     (0, import_react100.createElement)(
       "div",
       { className: "bt-set-copy bt-la-copy" },
@@ -102394,51 +102575,38 @@ function AccountRow({ account, readOnly = false, quotaAction = null, addAction =
         "span",
         { className: "bt-la-head" },
         (0, import_react100.createElement)("span", { className: "bt-la-name" }, account.title),
-        version2 ? (0, import_react100.createElement)("span", { className: "bt-la-ver", title: version2 }, version2) : null
+        version2 && !nested ? (0, import_react100.createElement)("span", { className: "bt-la-ver", title: version2 }, version2) : null
       ),
-      person !== "" ? (0, import_react100.createElement)("span", { className: "bt-la-sub" }, person) : null,
-      armedRemove && uses !== "" ? (0, import_react100.createElement)("span", { className: "bt-note bt-la-note bt-danger", role: "alert" }, t("Still used by {uses}. They will need another account.", { uses })) : null,
-      armedLogout && account.profile === void 0 ? (0, import_react100.createElement)("span", { className: "bt-note bt-la-note bt-danger", role: "alert" }, t("This also signs {agent} out in your terminal.", { agent: account.name })) : null,
+      line !== "" ? (0, import_react100.createElement)("span", { className: "bt-la-state", title: line }, line) : null,
       message
     ),
-    status !== null || guided || canCopy || named || quotaAction !== null || addAction !== null ? (0, import_react100.createElement)(
+    (0, import_react100.createElement)(
       "div",
-      { className: "bt-set-control bt-la-actions" },
-      status !== null ? (0, import_react100.createElement)(
-        "span",
-        { className: "bt-la-state", "data-state": String(present ? account.signedIn : false) },
-        (0, import_react100.createElement)("i", { className: "bt-cli-dot", "aria-hidden": true }),
-        status
-      ) : null,
-      guided ? (0, import_react100.createElement)("button", { ref: signButton, type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => {
+      { ref: actionsRef, className: "bt-set-control bt-la-actions" },
+      quota,
+      guided && !signedIn ? (0, import_react100.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => {
         if (!busy) setOpen(true);
-      } }, signLabel) : null,
+      } }, t("Sign in")) : null,
       canCopy ? (0, import_react100.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", title: t("Copies the sign-in command"), onClick: copy2 }, t("Sign in")) : null,
-      guided && account.canLogout && account.signedIn === true ? (0, import_react100.createElement)("button", {
-        type: "button",
-        className: armedLogout ? "bt-soft bt-soft-sm bt-danger bt-la-armed" : "bt-soft bt-soft-sm",
+      (0, import_react100.createElement)(RowMenu, {
+        label: t("{name} actions", { name: account.title }),
         disabled: busy,
-        onClick: onLogout,
-        onBlur: onBlurRemove
-      }, armedLogout ? t("Sign out?") : t("Sign out")) : null,
-      addAction,
-      quotaAction,
-      named ? (0, import_react100.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onEdit }, t("Edit")) : null,
-      named ? (0, import_react100.createElement)("button", {
-        type: "button",
-        disabled: busy,
-        className: armedRemove ? "bt-soft bt-soft-sm bt-danger bt-la-armed" : "bt-soft bt-soft-sm bt-danger",
-        "aria-label": armedRemove ? t("Click again to remove") : t("Remove"),
-        onClick: onRemove,
-        onBlur: onBlurRemove
-      }, armedRemove ? t("Remove?") : (0, import_react100.createElement)(TrashIcon)) : null
-    ) : null
+        items: [
+          onAdd ? { label: t("Add account"), onSelect: onAdd } : null,
+          named && onEdit ? { label: t("Edit"), onSelect: onEdit } : null,
+          guided && signedIn ? { label: t("Sign in again"), onSelect: () => setOpen(true) } : null,
+          guided && signedIn && account.canLogout && onLogout ? { label: t("Sign out"), danger: true, onSelect: onLogout } : null,
+          named && onRemove ? { label: t("Delete"), danger: true, onSelect: onRemove } : null
+        ]
+      })
+    )
   );
   if (!open || readOnly) return row;
   const close = () => setOpen(false);
   return [
     row,
-    (0, import_react100.createElement)(LoginPanel, { key: "login", account, replacing: account.signedIn === true, onClose: close, onDone: () => {
+    (0, import_react100.createElement)(LoginPanel, { key: "login", account, replacing: signedIn, onClose: close, onDone: () => {
+      followFocus.current = !signedIn;
       close();
       onChanged?.();
     } })
@@ -102450,6 +102618,7 @@ var import_react101 = require("react");
 init_icons();
 init_i18n();
 init_controls();
+init_dialog();
 function AgentForm({ initial, submit, close }) {
   const [name, setName] = (0, import_react101.useState)(initial?.name ?? "");
   const [command, setCommand] = (0, import_react101.useState)(initial?.command ?? "");
@@ -102461,7 +102630,7 @@ function AgentForm({ initial, submit, close }) {
   };
   return (0, import_react101.createElement)(
     "div",
-    { className: "bt-set-form" },
+    { className: "bt-set-form bt-la-form" },
     (0, import_react101.createElement)("label", { className: "bt-set-field" }, (0, import_react101.createElement)("span", null, t("Name")), (0, import_react101.createElement)("input", { className: "bt-input", value: name, autoFocus: true, onChange: (event) => setName(event.target.value) })),
     (0, import_react101.createElement)(
       "div",
@@ -102478,22 +102647,19 @@ function AgentForm({ initial, submit, close }) {
     )
   );
 }
-function ProfileForm({ initial, detected, submit, close }) {
-  const [baseRoute, setBaseRoute] = (0, import_react101.useState)(initial?.baseRoute ?? detected[0]?.route ?? "");
+function ProfileForm({ initial, baseRoute, submit, close }) {
   const [name, setName] = (0, import_react101.useState)(initial?.name ?? "");
   const [configDir, setConfigDir] = (0, import_react101.useState)(initial?.customConfigDir ?? "");
   const [saving, setSaving] = (0, import_react101.useState)(false);
   const [error, setError] = (0, import_react101.useState)("");
   const savingRef = (0, import_react101.useRef)(false);
-  const isEdit = Boolean(initial);
-  const selectedBaseRoute = isEdit ? initial.baseRoute : detected.some((item) => item.route === baseRoute) ? baseRoute : detected[0]?.route ?? "";
-  const canSave = !saving && (isEdit || selectedBaseRoute !== "");
   const save = () => {
-    if (savingRef.current || !canSave) return;
+    if (savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
     setError("");
-    const payload = isEdit ? { route: initial.route, name, configDir: configDir.trim() === "" ? null : configDir.trim() } : { baseRoute: selectedBaseRoute, name, ...configDir.trim() === "" ? {} : { configDir: configDir.trim() } };
+    const dir = configDir.trim();
+    const payload = initial ? { route: initial.route, name, configDir: dir === "" ? null : dir } : { baseRoute, name, ...dir === "" ? {} : { configDir: dir } };
     submit(payload).then(() => close()).catch((failure) => {
       savingRef.current = false;
       setSaving(false);
@@ -102502,46 +102668,29 @@ function ProfileForm({ initial, detected, submit, close }) {
   };
   return (0, import_react101.createElement)(
     "div",
-    { className: "bt-set-form" },
+    { className: "bt-set-form bt-la-form" },
     (0, import_react101.createElement)(
       "div",
       { className: "bt-set-form-row" },
-      isEdit ? (0, import_react101.createElement)(
-        "label",
-        { className: "bt-set-field" },
-        (0, import_react101.createElement)("span", null, t("Agent")),
-        (0, import_react101.createElement)("input", { className: "bt-input", value: detected.find((item) => item.route === initial.baseRoute)?.name ?? initial.baseRoute, disabled: true })
-      ) : (0, import_react101.createElement)(
-        "div",
-        { className: "bt-set-field" },
-        (0, import_react101.createElement)("span", null, t("Agent")),
-        (0, import_react101.createElement)(SelectMenu, {
-          "aria-label": t("Agent"),
-          value: selectedBaseRoute,
-          disabled: saving || detected.length === 0,
-          options: detected.map((agent) => ({ value: agent.route, label: agent.name })),
-          onChange: (value) => setBaseRoute(value)
-        })
-      ),
       (0, import_react101.createElement)(
         "label",
         { className: "bt-set-field" },
         (0, import_react101.createElement)("span", null, t("Account name")),
         (0, import_react101.createElement)("input", { className: "bt-input", value: name, autoFocus: true, disabled: saving, placeholder: "Work", maxLength: 32, onChange: (event) => setName(event.target.value) })
+      ),
+      (0, import_react101.createElement)(
+        "label",
+        { className: "bt-set-field" },
+        (0, import_react101.createElement)("span", null, t("Config folder")),
+        (0, import_react101.createElement)("input", { className: "bt-input bt-la-code-input", value: configDir, disabled: saving, placeholder: t("Default folder"), spellCheck: false, onChange: (event) => setConfigDir(event.target.value) })
       )
-    ),
-    (0, import_react101.createElement)(
-      "label",
-      { className: "bt-set-field" },
-      (0, import_react101.createElement)("span", null, t("Config folder")),
-      (0, import_react101.createElement)("input", { className: "bt-input bt-la-code-input", value: configDir, disabled: saving, placeholder: t("Default folder"), spellCheck: false, onChange: (event) => setConfigDir(event.target.value) })
     ),
     error ? (0, import_react101.createElement)("div", { className: "bt-error", role: "alert" }, error) : null,
     (0, import_react101.createElement)(
       "div",
       { className: "bt-set-actions bt-set-form-foot" },
       (0, import_react101.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: close }, t("Cancel")),
-      (0, import_react101.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: !canSave, onClick: save }, saving ? t("Saving…") : t("Save"))
+      (0, import_react101.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: saving, onClick: save }, saving ? t("Saving…") : t("Save"))
     )
   );
 }
@@ -102561,7 +102710,7 @@ function AgentSignInRow({ agent, account = null, ...rest }) {
   const row = (0, import_react101.createElement)(AccountRow, { ...rest, account: resolved });
   return paths.length > 0 ? (0, import_react101.createElement)(QuotaHoverRow, { supportsQuota: false, paths }, row) : row;
 }
-function CustomAgentRow({ agent, readOnly, armed, onEdit, onRemove, onBlurRemove }) {
+function CustomAgentRow({ agent, readOnly, onEdit, onRemove }) {
   const command = [agent.command, ...agent.args ?? []].join(" ").trim();
   const row = (0, import_react101.createElement)(
     "div",
@@ -102570,23 +102719,41 @@ function CustomAgentRow({ agent, readOnly, armed, onEdit, onRemove, onBlurRemove
     (0, import_react101.createElement)(
       "div",
       { className: "bt-set-copy bt-la-copy" },
-      (0, import_react101.createElement)("span", { className: "bt-la-head" }, (0, import_react101.createElement)("span", { className: "bt-la-name" }, agent.name))
+      (0, import_react101.createElement)("span", { className: "bt-la-head" }, (0, import_react101.createElement)("span", { className: "bt-la-name" }, agent.name)),
+      command !== "" ? (0, import_react101.createElement)("span", { className: "bt-la-path" }, command) : null
     ),
     (0, import_react101.createElement)(
       "div",
       { className: "bt-set-control bt-la-actions" },
-      (0, import_react101.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: onEdit }, t("Edit")),
-      (0, import_react101.createElement)("button", {
-        type: "button",
+      (0, import_react101.createElement)(RowMenu, {
+        label: t("{name} actions", { name: agent.name }),
         disabled: readOnly,
-        className: armed ? "bt-soft bt-soft-sm bt-danger bt-la-armed" : "bt-soft bt-soft-sm bt-danger",
-        "aria-label": armed ? t("Click again to remove") : t("Remove"),
-        onClick: onRemove,
-        onBlur: onBlurRemove
-      }, armed ? t("Remove?") : (0, import_react101.createElement)(TrashIcon))
+        items: [{ label: t("Edit"), onSelect: onEdit }, { label: t("Delete"), danger: true, onSelect: onRemove }]
+      })
     )
   );
-  return (0, import_react101.createElement)(QuotaHoverRow, { supportsQuota: false, paths: uniquePaths([command]) }, row);
+  return command === "" ? row : (0, import_react101.createElement)(QuotaHoverRow, { supportsQuota: false, paths: [command] }, row);
+}
+function ConfirmDialog({ ask, close }) {
+  return (0, import_react101.createElement)(Dialog, {
+    variant: "confirm",
+    portal: true,
+    label: ask.title,
+    title: ask.title,
+    onClose: close,
+    footer: [
+      (0, import_react101.createElement)("button", { key: "no", type: "button", className: "bt-soft bt-soft-sm", onClick: close }, t("Cancel")),
+      (0, import_react101.createElement)("button", { key: "yes", type: "button", className: "bt-soft bt-soft-sm bt-danger", "data-confirm": "", onClick: () => {
+        close();
+        ask.act();
+      } }, ask.action)
+    ]
+  }, ask.name || ask.detail ? (0, import_react101.createElement)(
+    "div",
+    { className: "bt-la-confirm" },
+    ask.name ? (0, import_react101.createElement)("strong", null, ask.name) : null,
+    ask.detail ? (0, import_react101.createElement)("span", null, ask.detail) : null
+  ) : null);
 }
 function quotaEligibleRoutesOf(viewData) {
   if (!viewData || viewData.available === false) return [];
@@ -102607,12 +102774,15 @@ function quotaEligibleRoutesOf(viewData) {
 function LocalAgentsPage({ run: run2, readOnly = false }) {
   const [view, setView] = (0, import_react101.useState)(null);
   const [editing, setEditing] = (0, import_react101.useState)(null);
-  const [armedRemove, setArmedRemove] = (0, import_react101.useState)(null);
+  const [ask, setAsk] = (0, import_react101.useState)(null);
   const [failed, setFailed] = (0, import_react101.useState)(false);
   const [loginOpenRoutes, setLoginOpenRoutes] = (0, import_react101.useState)(() => /* @__PURE__ */ new Set());
   const [accounts, setAccounts] = (0, import_react101.useState)(null);
   const [accountsError, setAccountsError] = (0, import_react101.useState)(false);
+  const [refreshing, setRefreshing] = (0, import_react101.useState)(false);
+  const [signInRoute, setSignInRoute] = (0, import_react101.useState)(null);
   const accountsSeq = (0, import_react101.useRef)(0);
+  const accountsLoadRef = (0, import_react101.useRef)(null);
   const loadSeq = (0, import_react101.useRef)(0);
   const latestViewRef = (0, import_react101.useRef)(null);
   const latestLoadPromiseRef = (0, import_react101.useRef)(null);
@@ -102629,6 +102799,13 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       setAccountsError(failure?.code !== "bot/not-found" && failure?.code !== "HTTP_404");
     });
   };
+  const accountsSettled = async () => {
+    let seen;
+    while (seen !== accountsLoadRef.current) {
+      seen = accountsLoadRef.current;
+      await seen;
+    }
+  };
   const load = (endpoint) => {
     const mine = ++loadSeq.current;
     setFailed(false);
@@ -102640,7 +102817,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       droppedRoutesRef.current.clear();
       setView(next);
       setFailed(false);
-      void loadAccounts();
+      accountsLoadRef.current = loadAccounts();
       return next;
     }, (err) => {
       if (mine === loadSeq.current) setFailed(true);
@@ -102658,11 +102835,16 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   (0, import_react101.useEffect)(() => {
     void load("local-agents");
   }, []);
+  (0, import_react101.useEffect)(() => {
+    if (!readOnly) return;
+    setAsk(null);
+    setEditing(null);
+  }, [readOnly]);
   const groups = (0, import_react101.useMemo)(() => view && view.available !== false ? accountGroups(view, accounts) : [], [view, accounts]);
-  const addableAgents = (0, import_react101.useMemo)(
-    () => groups.filter((group) => group.installed && group.canAdd).map((group) => group.agent),
-    [groups]
-  );
+  (0, import_react101.useEffect)(() => {
+    if (!editing?.startsWith("add:")) return;
+    if (!groups.some((group) => group.canAdd && editing === `add:${group.agent.route}`)) setEditing(null);
+  }, [editing, groups]);
   const { quotaRoutes, initialQuotas } = (0, import_react101.useMemo)(() => {
     const routes = [];
     const initial = {};
@@ -102681,6 +102863,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   const { quotas, loadingByRoute, refreshOne, refreshRoutes } = useAutoQuotas(quotaRoutes, initialQuotas);
   const refresh = () => {
     if (readOnly) return Promise.resolve(null);
+    setRefreshing(true);
     return load("local-agent-refresh").then((next) => {
       if (next === null) return null;
       const dropped = droppedRoutesRef.current;
@@ -102688,7 +102871,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       invalidateClientQuotas([.../* @__PURE__ */ new Set([...quotaRoutes, ...freshRoutes, ...dropped])]);
       refreshRoutes(freshRoutes, true);
       return next;
-    });
+    }).finally(() => setRefreshing(false));
   };
   const reloadAfterAccountChange = (route, { refetch = true } = {}) => {
     if (refetch) droppedRoutesRef.current.delete(route);
@@ -102722,57 +102905,58 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     );
   }
   if (view.available === false) return (0, import_react101.createElement)("p", { className: "bt-set-hint" }, t("This DSH cannot register local agent routes."));
-  const confirmed = (key) => {
-    if (readOnly) return false;
-    if (armedRemove !== key) {
-      setArmedRemove(key);
-      return false;
-    }
-    setArmedRemove(null);
-    return true;
+  const edit = (key) => {
+    if (!readOnly) setEditing(key);
   };
-  const disarm = (key) => {
-    if (armedRemove === key) setArmedRemove(null);
+  const confirm = (next) => {
+    if (!readOnly) setAsk(next);
   };
-  const renderAccountRow = (group, account) => {
+  const askLogout = (account) => confirm({
+    title: t("Sign out?"),
+    name: account.title,
+    detail: account.isGlobal ? t("This also signs {agent} out in your terminal.", { agent: account.name }) : null,
+    action: t("Sign out"),
+    act: () => void run2(call("local-agent-logout", { route: account.route })).then((ok) => {
+      if (ok) void reloadAfterAccountChange(account.route, { refetch: false });
+    })
+  });
+  const askRemove = (account) => {
+    const uses = usesOf(account.refs);
+    confirm({
+      title: t("Delete {name}?", { name: account.title }),
+      detail: uses === "" ? null : t("Still used by {uses}. They will need another account.", { uses }),
+      action: t("Delete"),
+      act: () => void run2(call("local-agent-profile-remove", { route: account.route })).then((ok) => {
+        if (ok) void reloadAfterAccountChange(account.route, { refetch: false });
+      })
+    });
+  };
+  const renderAccountRow = (group, account, nested) => {
     const profile = account.profile;
     const key = profile === void 0 ? null : `profile:${account.route}`;
     if (key !== null && editing === key && !readOnly) {
       return (0, import_react101.createElement)(ProfileForm, {
         key,
         initial: profile,
-        detected: [group.agent],
         close: () => setEditing(null),
         submit: (payload) => call("local-agent-profile-update", payload).then(() => reloadAfterAccountChange(account.route))
       });
     }
-    const logoutKey = `logout:${account.route}`;
+    const supportsQuota = (account.isGlobal ? group.agent.supportsQuota === true : account.available !== false && profile?.supportsQuota === true) && account.signedIn !== false;
+    const quota = supportsQuota ? quotas[account.route] ?? null : null;
+    const loading = supportsQuota && loadingByRoute[account.route] === true;
     const row = (0, import_react101.createElement)(AccountRow, {
       key: account.route,
       account,
+      nested,
       readOnly,
-      armedRemove: key !== null && armedRemove === key,
-      armedLogout: armedRemove === logoutKey,
-      onEdit: () => {
-        if (!readOnly) {
-          setArmedRemove(null);
-          setEditing(key);
-        }
-      },
-      onRemove: () => {
-        if (confirmed(key)) void run2(call("local-agent-profile-remove", { route: account.route })).then((ok) => {
-          if (ok) void reloadAfterAccountChange(account.route, { refetch: false });
-        });
-      },
-      onLogout: () => {
-        if (confirmed(logoutKey)) void run2(call("local-agent-logout", { route: account.route })).then((ok) => {
-          if (ok) void reloadAfterAccountChange(account.route, { refetch: false });
-        });
-      },
-      onBlurRemove: () => {
-        disarm(key);
-        disarm(logoutKey);
-      },
+      quota: supportsQuota && account.signedIn === true ? (0, import_react101.createElement)(QuotaGlance, { result: quota, loading }) : null,
+      signInNow: signInRoute === account.route,
+      onSignInNow: () => setSignInRoute(null),
+      onAdd: account.isGlobal && group.canAdd ? () => edit(`add:${group.agent.route}`) : void 0,
+      onEdit: () => edit(key),
+      onRemove: () => askRemove(account),
+      onLogout: () => askLogout(account),
       onChanged: () => {
         void reloadAfterAccountChange(account.route);
       },
@@ -102785,7 +102969,6 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
         return next;
       })
     });
-    const supportsQuota = (account.isGlobal ? group.agent.supportsQuota === true : account.available !== false && profile?.supportsQuota === true) && account.signedIn !== false;
     const paths = uniquePaths([account.path, account.configDir]);
     if (!supportsQuota && paths.length === 0) return row;
     return (0, import_react101.createElement)(QuotaHoverRow, {
@@ -102793,102 +102976,71 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       route: account.route,
       supportsQuota,
       initialQuota: account.isGlobal ? group.agent.quota ?? null : profile?.quota ?? null,
-      quota: supportsQuota ? quotas[account.route] ?? null : null,
-      loading: supportsQuota ? loadingByRoute[account.route] === true : false,
+      quota,
+      loading,
       onRefresh: supportsQuota ? () => refreshOne(account.route) : void 0,
       paths,
       disabled: loginOpenRoutes.has(account.route)
     }, row);
   };
-  return [
+  return (0, import_react101.createElement)(
+    "section",
+    { className: "bt-set-section", "data-tour": "la-detected" },
     (0, import_react101.createElement)(
-      "section",
-      { key: "found", className: "bt-set-section", "data-tour": "la-detected" },
-      (0, import_react101.createElement)(
+      "div",
+      { className: "bt-set-card" },
+      accountsError ? (0, import_react101.createElement)(
         "div",
-        { className: "bt-la-sec-head" },
-        (0, import_react101.createElement)(
-          "div",
-          { className: "bt-la-sec-actions" },
-          addableAgents.length > 0 && editing !== "profile:new" ? (0, import_react101.createElement)("button", {
-            type: "button",
-            className: "bt-soft bt-soft-sm bt-with-icon",
-            disabled: readOnly,
-            "aria-label": t("Add account"),
-            onClick: () => {
-              if (!readOnly) {
-                setArmedRemove(null);
-                setEditing("profile:new");
-              }
-            }
-          }, (0, import_react101.createElement)(PlusIcon), t("Add account")) : null,
-          (0, import_react101.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: refresh }, t("Refresh"))
-        )
-      ),
-      (0, import_react101.createElement)(
+        { className: "bt-set-row" },
+        (0, import_react101.createElement)("span", { className: "bt-set-hint bt-danger", role: "alert" }, t("Could not load account details.")),
+        (0, import_react101.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+          accountsLoadRef.current = loadAccounts();
+        } }, t("Try again"))
+      ) : null,
+      groups.length === 0 && view.custom.length === 0 ? (0, import_react101.createElement)("div", { className: "bt-set-row" }, (0, import_react101.createElement)("span", { className: "bt-set-hint" }, t("No agent CLIs found"))) : null,
+      groups.map((group) => (0, import_react101.createElement)(
         "div",
-        { className: "bt-set-card" },
-        accountsError ? (0, import_react101.createElement)(
-          "div",
-          { className: "bt-set-row" },
-          (0, import_react101.createElement)("span", { className: "bt-set-hint bt-danger", role: "alert" }, t("Could not load account details.")),
-          (0, import_react101.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void loadAccounts() }, t("Try again"))
-        ) : null,
-        groups.length === 0 && editing !== "profile:new" ? (0, import_react101.createElement)("div", { className: "bt-set-row" }, (0, import_react101.createElement)("span", { className: "bt-set-hint" }, t("No agent CLIs found"))) : null,
-        groups.map((group) => group.accounts.map((account) => renderAccountRow(group, account))),
-        editing === "profile:new" && !readOnly && addableAgents.length > 0 ? (0, import_react101.createElement)(ProfileForm, {
-          key: "profile:new",
-          detected: addableAgents,
+        { key: group.agent.route, className: "bt-la-group" },
+        group.accounts.map((account, index) => renderAccountRow(group, account, index > 0 && group.accounts[0].isGlobal === true)),
+        editing === `add:${group.agent.route}` && group.canAdd && !readOnly ? (0, import_react101.createElement)(ProfileForm, {
+          key: "add",
+          baseRoute: group.agent.route,
           close: () => setEditing(null),
-          submit: (payload) => call("local-agent-profile-add", payload).then(() => load("local-agents"))
+          submit: (payload) => call("local-agent-profile-add", payload).then((added) => load("local-agents").then((next) => {
+            if (next !== null && added?.route) void accountsSettled().then(() => setSignInRoute(added.route));
+          }))
         }) : null
+      )),
+      view.custom.map((agent) => editing === agent.id && !readOnly ? (0, import_react101.createElement)(AgentForm, { key: agent.id, initial: agent, close: () => setEditing(null), submit: (payload) => call("local-agent-update", { id: agent.id, ...payload }).then(() => load("local-agents")) }) : (0, import_react101.createElement)(CustomAgentRow, {
+        key: agent.id,
+        agent,
+        readOnly,
+        onEdit: () => edit(agent.id),
+        onRemove: () => confirm({
+          title: t("Delete {name}?", { name: agent.name }),
+          action: t("Delete"),
+          act: () => void run2(call("local-agent-remove", { id: agent.id })).then((ok) => {
+            if (ok) void load("local-agents");
+          })
+        })
+      })),
+      editing === "new" && !readOnly ? (0, import_react101.createElement)(AgentForm, { key: "new", close: () => setEditing(null), submit: (payload) => call("local-agent-add", payload).then(() => load("local-agents")) }) : (0, import_react101.createElement)(
+        "div",
+        { key: "foot", className: "bt-set-foot" },
+        (0, import_react101.createElement)(AddRow, { label: t("Add agent"), tour: "la-add", disabled: readOnly, onClick: () => edit("new") }),
+        (0, import_react101.createElement)("button", {
+          type: "button",
+          className: "bt-icon-btn bt-la-refresh",
+          "aria-label": t("Refresh"),
+          title: t("Refresh"),
+          disabled: readOnly || refreshing,
+          "data-spinning": refreshing ? "true" : void 0,
+          onClick: refresh
+        }, (0, import_react101.createElement)(ResetIcon))
       )
     ),
-    (0, import_react101.createElement)(
-      "section",
-      { key: "custom", className: "bt-set-section" },
-      view.custom.length === 0 && editing === "new" ? null : (0, import_react101.createElement)(
-        "div",
-        { className: "bt-la-sec-head" },
-        view.custom.length > 0 ? (0, import_react101.createElement)("h3", null, t("Custom agents")) : null,
-        editing === "new" ? null : (0, import_react101.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", disabled: readOnly, "aria-label": t("Add agent"), "data-tour": "la-add", onClick: () => {
-          if (!readOnly) {
-            setArmedRemove(null);
-            setEditing("new");
-          }
-        } }, (0, import_react101.createElement)(PlusIcon), t("Add agent"))
-      ),
-      view.custom.length === 0 && editing !== "new" ? null : (0, import_react101.createElement)(
-        "div",
-        { className: "bt-set-card" },
-        view.custom.map((agent) => editing === agent.id && !readOnly ? (0, import_react101.createElement)(AgentForm, { key: agent.id, initial: agent, close: () => setEditing(null), submit: (payload) => call("local-agent-update", { id: agent.id, ...payload }).then(() => load("local-agents")) }) : (0, import_react101.createElement)(CustomAgentRow, {
-          key: agent.id,
-          agent,
-          readOnly,
-          armed: armedRemove === agent.id,
-          onEdit: () => {
-            if (!readOnly) {
-              setArmedRemove(null);
-              setEditing(agent.id);
-            }
-          },
-          onRemove: () => {
-            if (readOnly) return;
-            if (armedRemove !== agent.id) {
-              setArmedRemove(agent.id);
-              return;
-            }
-            setArmedRemove(null);
-            void run2(call("local-agent-remove", { id: agent.id })).then(() => load("local-agents"));
-          },
-          onBlurRemove: () => {
-            if (armedRemove === agent.id) setArmedRemove(null);
-          }
-        })),
-        editing === "new" ? (0, import_react101.createElement)(AgentForm, { key: "new", close: () => setEditing(null), submit: (payload) => call("local-agent-add", payload).then(() => load("local-agents")) }) : null
-      )
-    )
-  ];
+    ask === null || readOnly ? null : (0, import_react101.createElement)(ConfirmDialog, { ask, close: () => setAsk(null) })
+  );
 }
 
 // src/client/phone-browser.js
@@ -109725,6 +109877,7 @@ init_icons();
 init_motion();
 init_effects();
 init_select_menu();
+init_controls();
 init_dialog();
 init_i18n();
 var PROTOCOL_NAMES = {
@@ -110001,11 +110154,11 @@ function ProvidersPage({ actions, roster, Section: Section2 }) {
   if (view === null) return (0, import_react112.createElement)(Skeleton2, { rows: 3 });
   if (!view.available) return (0, import_react112.createElement)("p", { className: "bt-set-hint" }, t("This DSH cannot set up model providers."));
   const open = (id) => actions.openSettings("models", `provider:${id}`);
-  const addBtn = view.addable.length > 0 || view.protocols?.length > 0 ? (0, import_react112.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "provider-add", onClick: () => actions.openSettings("models", "add") }, (0, import_react112.createElement)(PlusIcon), t("Add a provider")) : null;
   return (0, import_react112.createElement)(
     Section2,
-    { action: addBtn, tour: "provider-list", className: "bt-pv-list" },
-    view.providers.map((provider) => (0, import_react112.createElement)(ProviderRow, { key: provider.id, provider, roster, onOpen: () => open(provider.id) }))
+    { tour: "provider-list", className: "bt-pv-list" },
+    view.providers.map((provider) => (0, import_react112.createElement)(ProviderRow, { key: provider.id, provider, roster, onOpen: () => open(provider.id) })),
+    view.addable.length > 0 || view.protocols?.length > 0 ? (0, import_react112.createElement)(AddRow, { key: "add", label: t("Add a provider"), tour: "provider-add", onClick: () => actions.openSettings("models", "add") }) : null
   );
 }
 function SponsoredTag() {
@@ -110013,9 +110166,9 @@ function SponsoredTag() {
 }
 function ProviderRow({ provider, roster, onOpen }) {
   const isPlan = provider.auth === "chatgpt" || provider.auth === "xai-plan";
-  const state = isPlan ? null : keyState(provider.key);
   const count = provider.models.length;
-  const hint = provider.error ?? (count > 0 ? t("{count} models", { count }) : state?.[0] === "missing" ? "" : t("No models"));
+  const problem2 = provider.error ?? (!isPlan && keyState(provider.key)?.[0] === "missing" ? t("Needs an API key") : null);
+  const hint = problem2 ?? (count > 0 ? t("{count} models", { count }) : t("No models"));
   return (0, import_react112.createElement)(
     "button",
     { type: "button", className: "bt-set-row bt-pv-row", onClick: onOpen },
@@ -110030,13 +110183,12 @@ function ProviderRow({ provider, roster, onOpen }) {
         provider.sponsored ? (0, import_react112.createElement)(SponsoredTag) : null,
         provider.custom && !provider.preset && provider.name !== provider.id ? (0, import_react112.createElement)("code", { className: "bt-pv-row-id" }, provider.id) : null
       ),
-      hint ? (0, import_react112.createElement)("span", { className: "bt-set-hint", "data-error": provider.error ? "" : void 0 }, hint) : null
+      (0, import_react112.createElement)("span", { className: "bt-set-hint", "data-error": problem2 ? "" : void 0 }, hint)
     ),
     (0, import_react112.createElement)(
       "span",
       { className: "bt-set-control" },
       (0, import_react112.createElement)(UsedBy, { bots: usersOf(provider, roster) }),
-      state ? (0, import_react112.createElement)("span", { className: "bt-pv-state", "data-state": state[0], title: state[1] }, (0, import_react112.createElement)("span", { className: "bt-pv-state-text" }, state[1])) : null,
       (0, import_react112.createElement)("span", { className: "bt-pv-chevron", "aria-hidden": true }, (0, import_react112.createElement)(ChevronRightIcon))
     )
   );
@@ -110905,8 +111057,8 @@ var PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-logo[data-size="44"]{width:44px;height:44px;border-radius:12px;font-size:17px}
 .bt-pv-logo-plus{background:color-mix(in srgb,var(--bt-accent) 12%,transparent);color:var(--bt-accent)}
 .bt-pv-list .bt-set-card{padding:0}
+.bt-pv-list .bt-set-card>*+*,.bt-pv-skeleton-row+.bt-pv-skeleton-row{border-top:.5px solid var(--bt-line)}
 .bt-pv-row{width:100%;gap:12px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .12s ease}
-.bt-pv-row+.bt-pv-row{border-top:1px solid var(--bt-line)}
 .bt-pv-row:hover{background:var(--bt-hover)}
 .bt-pv-row:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-pv-row .bt-set-copy{min-width:0;flex:1}
@@ -110922,9 +111074,8 @@ var PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-state[data-state=set]::before{background:var(--bt-green)}
 .bt-pv-state[data-state=missing]{color:var(--bt-danger)}
 .bt-pv-state[data-state=missing]::before{background:var(--bt-danger)}
-.bt-pv-skeleton{display:flex;flex-direction:column;gap:2px;border:1px solid var(--bt-line);border-radius:12px;overflow:hidden}
-.bt-pv-skeleton-row{display:flex;align-items:center;gap:12px;height:56px;padding:0 12px}
-.bt-pv-skeleton-row+.bt-pv-skeleton-row{border-top:1px solid var(--bt-line)}
+.bt-pv-skeleton{display:flex;flex-direction:column}
+.bt-pv-skeleton-row{display:flex;align-items:center;gap:12px;height:62px}
 .bt-pv-skeleton-row span{display:block;height:10px;border-radius:4px;background:var(--bt-hover)}
 .bt-pv-skeleton-row span:first-child{width:32px;height:32px;border-radius:8px}
 .bt-pv-skeleton-row span:last-child{width:38%}
@@ -111014,7 +111165,6 @@ var PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 ${MODEL_EDITOR_CSS}
 ${RETRY_EDITOR_CSS}
 @container (max-width:520px){.bt-pv-field{grid-template-columns:minmax(0,1fr);gap:6px}.bt-pv-field-top>.bt-pv-label{padding-top:0}.bt-pv-row .bt-used-by{display:none}}
-@container (max-width:440px){.bt-pv-row .bt-pv-state-text{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}}
 @media (max-width:768px){.bt-pv-field{grid-template-columns:minmax(0,1fr);gap:6px}.bt-pv-field-top>.bt-pv-label{padding-top:0}.bt-pv-row .bt-used-by{display:none}.bt-pv-savebar{border-radius:16px}}
 @media (prefers-reduced-motion:reduce){.bt-pv-page,.bt-pv-add-page,.bt-pv-confirm{animation:none}.bt-pv-savebar,.bt-pv-savebar[data-leaving]{animation:none}.bt-pv-tile,.bt-pv-chevron{transition:none}}
 `;
@@ -117278,6 +117428,8 @@ var ID_MAX = 200;
 var NAME_MAX = 160;
 var NOTE_MAX = 240;
 var TEXT_VALUE_MAX = 200;
+var PRESETS_MAX = 32;
+var PRESET_ID_MAX = 64;
 var INTENT_KINDS = ["switch", "choice", "number", "color", "text", "model", "open"];
 var HEX6 = /^#[0-9a-f]{6}$/i;
 var clip4 = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -117297,6 +117449,10 @@ function cleanSpec(raw) {
     Object.assign(spec, { min: raw.min, max: raw.max, step: Number.isFinite(raw.step) && raw.step > 0 ? raw.step : 1 });
   }
   if (raw.nullable === true) spec.nullable = true;
+  if (raw.kind === "color" && Array.isArray(raw.presets)) {
+    const presets = [...new Set(raw.presets.slice(0, PRESETS_MAX).filter((id) => typeof id === "string" && id !== "" && id.length <= PRESET_ID_MAX))];
+    if (presets.length > 0) spec.presets = presets;
+  }
   if (isScalar3(raw.value)) spec.value = typeof raw.value === "string" ? raw.value.slice(0, TEXT_VALUE_MAX) : raw.value;
   return spec;
 }
@@ -117324,7 +117480,13 @@ function acceptValue(spec, value, models2 = []) {
       return { value: Number((steps * spec.step + spec.min).toFixed(decimals)) };
     }
     case "color":
-      return typeof value === "string" && HEX6.test(value) ? { value: value.toLowerCase() } : void 0;
+      if (typeof value !== "string") return void 0;
+      if (HEX6.test(value)) {
+        const color = value.toLowerCase();
+        const preset = accentPreset(color);
+        return { value: spec.presets?.includes(preset) ? preset : color };
+      }
+      return spec.presets?.includes(value) ? { value } : void 0;
     case "text": {
       if (typeof value !== "string" || value.length > TEXT_VALUE_MAX) return void 0;
       const text = value.trim();
@@ -117417,7 +117579,7 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent :is(.bt-create-looks,.bt-create-section){padding:0;border:0;border-radius:0;background:none}
 .bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
-.bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
+.bt-intent .bt-pv-row-name{font-size:13px;line-height:18px;font-weight:500}
 /* Apps in two columns; Plugins keep surfaced catalog cards in full view, and stay borderless single rows in Settings Intent (only). */
 .bt-intent .bt-plugins-page:not(.bt-plg-only) .bt-plg-section{gap:8px}
 .bt-intent .bt-app,.bt-intent .bt-plg-only .bt-plg-tile{border:0;background:none;box-shadow:none}
@@ -117973,7 +118135,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
     options: Object.entries(themes).map(([id, theme]) => [id, theme.own ? theme.label : t(theme.label)]),
     themes
   }, (theme) => ({ theme }));
-  pref("accent", "Accent", "Appearance", { kind: "color", value: prefs.accent ?? null, nullable: true, recolors: true, fallback: themes[prefs.theme]?.light.accent ?? themes.deepseek.light.accent, swatches: true }, (accent) => ({ accent }));
+  pref("accent", "Accent", "Appearance", { kind: "color", value: accentPreset(prefs.accent) ?? (isAccent(prefs.accent) ? prefs.accent : null), nullable: true, recolors: true, fallback: themes[prefs.theme]?.light.accent ?? themes.deepseek.light.accent, swatches: true, presets: ACCENT_INKS }, (accent) => ({ accent }));
   for (const [key, [id, label]] of Object.entries(THEME_COLORS)) {
     const value = (themes[prefs.theme] ?? themes.deepseek)[mode][key];
     if (value) add(id, label, "Theme colors", { kind: "color", value, fallback: value, recolors: true, part: (color) => ({ themeColors: { [key]: color } }), batch: prefsBatch });
@@ -118092,14 +118254,15 @@ var PLACE_NAMES = {
 };
 function intentSpecs({ controls: controls2, places }) {
   return [
-    ...[...controls2.values()].filter((control) => control.bot?.private !== true).map(({ id, kind, label, source, group, value, options, min, max, step, nullable }) => ({
+    ...[...controls2.values()].filter((control) => control.bot?.private !== true).map(({ id, kind, label, source, group, value, options, min, max, step, nullable, presets }) => ({
       id,
       kind,
       name: `${group}: ${both2(source, label)}`,
       ...typeof value === "string" && holdsSecret(value) ? {} : { value },
       ...options ? { options } : {},
       ...kind === "number" ? { min, max, step } : {},
-      ...nullable ? { nullable } : {}
+      ...nullable ? { nullable } : {},
+      ...presets ? { presets } : {}
     })),
     ...[...places].filter(([, hit]) => !hit.isShortcut && hit.bot?.private !== true).map(([id, hit]) => ({ id, kind: "open", name: PLACE_NAMES[hit.kind]?.(hit.title) ?? both2(hit.label, hit.title) }))
   ];
@@ -118209,6 +118372,10 @@ function valueText(control, value, models2 = []) {
   if (control.kind === "choice") return control.options.find(([id]) => id === value)?.[1] ?? String(value);
   if (control.kind === "number") return (control.format ?? String)(value);
   if (control.kind === "model") return models2.find((model) => model.ref === value)?.name ?? value;
+  if (control.kind === "color" && control.presets !== void 0) {
+    const preset = accentPreset(value);
+    if (preset !== void 0 && control.presets.includes(preset)) return t(`${preset[0].toUpperCase()}${preset.slice(1)}`);
+  }
   return String(value);
 }
 
@@ -122036,26 +122203,38 @@ init_motion();
 init_island();
 init_i18n();
 var FACES_MAX = 4;
+var RING2 = 2 * Math.PI * 6;
+function GoalRing({ view }) {
+  if (view.status === "complete") return (0, import_react129.createElement)("span", { className: "bt-goal-ring", "aria-hidden": true }, (0, import_react129.createElement)(CheckIcon));
+  const passed = view.stages.filter((stage) => stage.kind === "passed").length;
+  const share = view.count === 0 ? 0 : Math.min(1, (passed + (view.stages.some((stage) => stage.kind === "current") ? 0.5 : 0)) / view.count);
+  return (0, import_react129.createElement)(
+    "span",
+    { className: "bt-goal-ring", "aria-hidden": true },
+    (0, import_react129.createElement)(
+      "svg",
+      { viewBox: "0 0 16 16", fill: "none", strokeWidth: 2 },
+      (0, import_react129.createElement)("circle", { className: "bt-goal-ring-track", cx: 8, cy: 8, r: 6 }),
+      share > 0 ? (0, import_react129.createElement)("circle", { className: "bt-goal-ring-arc", cx: 8, cy: 8, r: 6, strokeLinecap: "round", strokeDasharray: `${share * RING2} ${RING2}`, transform: "rotate(-90 8 8)" }) : null
+    )
+  );
+}
 function GoalBar({ view, open, room: room2, actions }) {
+  const busy = view.faces.filter((face2) => face2.working);
   return (0, import_react129.createElement)(
     "button",
     { type: "button", className: "bt-goal-bar", "aria-expanded": open, onClick: () => actions.toggleGoal(room2.id) },
-    view.status === "complete" ? (0, import_react129.createElement)("span", { className: "bt-goal-check", "aria-hidden": true }, (0, import_react129.createElement)(CheckIcon)) : (0, import_react129.createElement)("span", { className: "bt-goal-dot", "aria-hidden": true }),
-    (0, import_react129.createElement)("span", { className: "bt-goal-label" }, view.barLabel),
-    view.segments.length > 0 ? (0, import_react129.createElement)(
-      "span",
-      { className: "bt-goal-segs", "aria-hidden": true },
-      view.segments.map((seg, i) => (0, import_react129.createElement)("i", { key: i, "data-seg": seg }))
-    ) : null,
-    view.faces.length > 0 ? (0, import_react129.createElement)(
+    (0, import_react129.createElement)(GoalRing, { view }),
+    (0, import_react129.createElement)("span", { className: "bt-goal-label" }, open ? view.stateLabel : view.barLabel),
+    busy.length > 0 ? (0, import_react129.createElement)(
       "span",
       { className: "bt-goal-faces", "aria-hidden": true },
-      view.faces.slice(0, FACES_MAX).map((face2) => (0, import_react129.createElement)(
+      busy.slice(0, FACES_MAX).map((face2) => (0, import_react129.createElement)(
         "span",
         { key: face2.bot.id, className: "bt-goal-face" },
-        (0, import_react129.createElement)(BotMark, { bot: face2.bot, size: 18, state: face2.working ? "working" : "idle" })
+        (0, import_react129.createElement)(BotMark, { bot: face2.bot, size: 18, state: "working" })
       )),
-      view.faces.length > FACES_MAX ? (0, import_react129.createElement)("span", { className: "bt-goal-more" }, `+${view.faces.length - FACES_MAX}`) : null
+      busy.length > FACES_MAX ? (0, import_react129.createElement)("span", { className: "bt-goal-more" }, `+${busy.length - FACES_MAX}`) : null
     ) : null,
     (0, import_react129.createElement)("span", { className: "bt-goal-chev", "aria-hidden": true }, (0, import_react129.createElement)(ChevronDownIcon))
   );
@@ -122075,7 +122254,7 @@ function TaskRow2({ task, working }) {
     (0, import_react129.createElement)(
       "span",
       { className: "bt-goal-ttext" },
-      (0, import_react129.createElement)("span", { className: "bt-goal-tname", style: task.bot ? { color: inkText(colorOf(task.bot)) } : void 0 }, task.bot?.name ?? t("a Bot")),
+      (0, import_react129.createElement)("span", { className: "bt-goal-tname" }, task.bot?.name ?? t("a Bot")),
       " ",
       task.task
     )
@@ -122087,32 +122266,23 @@ function GoalPanel({ goal, view, room: room2, roster, actions, working }) {
   const [selected, setSelected] = (0, import_react129.useState)(at3);
   const [checks, setChecks] = (0, import_react129.useState)(false);
   const [armed, setArmed] = (0, import_react129.useState)(false);
-  (0, import_react129.useEffect)(() => setSelected(isGoalRunning(view.status) && goal.current < view.stages.length ? goal.current : -1), [view.status, goal.current]);
+  (0, import_react129.useEffect)(() => setSelected(at3), [at3]);
   (0, import_react129.useEffect)(() => {
     if (!armed) return void 0;
     const timer3 = setTimeout(() => setArmed(false), STOP_ARM_MS);
     return () => clearTimeout(timer3);
   }, [armed]);
-  const stepper = (0, import_react129.useRef)(null);
-  (0, import_react129.useEffect)(() => {
-    const box = stepper.current;
-    if (box === null || typeof ResizeObserver !== "function") return void 0;
-    const min = view.stages.length >= 10 ? 17 : 14;
-    const measure = () => box.querySelectorAll(".bt-goal-step").forEach((node) => node.classList.toggle("bt-goal-mini", node.clientWidth < min));
-    const observer2 = new ResizeObserver(measure);
-    observer2.observe(box);
-    measure();
-    return () => observer2.disconnect();
-  }, [view.stages.length]);
   const control = (action) => void Promise.resolve(actions.goalControl(room2.id, goal.id, action)).catch((error) => actions.reportError(error, "goal"));
-  const stage = selected >= 0 ? view.stages[selected] : void 0;
   const sec = (key, label, ...body) => (0, import_react129.createElement)(
     "div",
     { key, className: "bt-goal-sec" },
     (0, import_react129.createElement)("div", { className: "bt-goal-sub" }, label),
     ...body.map((line, i) => (0, import_react129.createElement)("div", { key: i, className: "bt-goal-text" }, line))
   );
-  const hasChecks = goal.objective !== void 0 || goal.acceptance !== void 0 || goal.constraints?.length > 0;
+  const hasChecks = Boolean(goal.objective || goal.acceptance || goal.constraints?.length > 0);
+  const showStages = view.stages.length > 0 && (view.status !== "complete" || checks || !hasChecks || !(goal.summary || goal.evidence));
+  const sentBack = (stage, i) => i === at3 && stage.reworks > 0 && stage.feedback;
+  const hasDetails = (stage, i) => Boolean(stage.acceptance || stage.tasks.length > 0 || stage.evidence !== void 0 && stage.status === "passed" || sentBack(stage, i));
   const admin = roster.byId?.[room2.admin]?.name ?? t("a Bot");
   const stopWork = () => void Promise.resolve(actions.stopRoomWork(room2.id)).catch((error) => actions.reportError(error, "stop"));
   return (0, import_react129.createElement)(
@@ -122121,45 +122291,44 @@ function GoalPanel({ goal, view, room: room2, roster, actions, working }) {
     (0, import_react129.createElement)(
       "div",
       { className: "bt-goal-body" },
-      view.status === "drafting" ? null : (0, import_react129.createElement)(
+      view.status === "drafting" ? goal.brief ? (0, import_react129.createElement)("div", { className: "bt-goal-lead bt-goal-btext" }, goal.brief) : null : !isGoalRunning(view.status) && (goal.summary || goal.evidence || view.status === "stopped" && goal.reason) ? (0, import_react129.createElement)(
         "div",
-        { ref: stepper, className: "bt-goal-steps", role: "group", "aria-label": t("Stages") },
-        view.stages.map((stageView, i) => (0, import_react129.createElement)("button", {
-          key: stageView.n,
-          type: "button",
-          className: "bt-goal-step",
-          "data-step": stageView.kind === "current" && (view.status === "paused" || view.idle === true) ? "waiting" : stageView.kind,
-          "data-sel": i === selected || void 0,
-          title: t("Stage {n}: {title}", { n: stageView.n, title: stageView.title }),
-          "aria-label": t("Stage {n}: {title}", { n: stageView.n, title: stageView.title }),
-          "aria-current": i === at3 ? "step" : void 0,
-          onClick: () => setSelected(i)
-        }, (0, import_react129.createElement)("span", { className: "bt-goal-node" }, stageView.status === "passed" ? (0, import_react129.createElement)(CheckIcon) : stageView.n)))
-      ),
-      (0, import_react129.createElement)(
+        { className: "bt-goal-lead" },
+        goal.summary ? (0, import_react129.createElement)("div", { className: "bt-goal-btext" }, goal.summary) : null,
+        goal.evidence ? (0, import_react129.createElement)("div", { className: "bt-goal-line" }, goal.evidence) : null,
+        view.status === "stopped" && goal.reason ? (0, import_react129.createElement)("div", { className: "bt-goal-line" }, goal.reason) : null
+      ) : null,
+      showStages ? (0, import_react129.createElement)(
         "div",
-        { key: `s${selected}`, className: "bt-goal-bstage" },
-        view.status === "drafting" ? goal.brief ? (0, import_react129.createElement)("div", { className: "bt-goal-btext" }, goal.brief) : null : stage === void 0 ? (0, import_react129.createElement)(
-          import_react129.Fragment,
-          null,
-          goal.summary ? (0, import_react129.createElement)("div", { className: "bt-goal-btext" }, goal.summary) : null,
-          goal.evidence ? (0, import_react129.createElement)("div", { className: "bt-goal-evi" }, goal.evidence) : null,
-          view.status === "stopped" && goal.reason ? (0, import_react129.createElement)("div", { className: "bt-goal-evi" }, goal.reason) : null
-        ) : (0, import_react129.createElement)(
-          import_react129.Fragment,
-          null,
+        { className: "bt-goal-stages", role: "group", "aria-label": t("Stages") },
+        view.stages.map((stage, i) => (0, import_react129.createElement)(
+          "div",
+          {
+            key: stage.n,
+            className: "bt-goal-stage",
+            "data-step": stage.kind === "current" && (view.status === "paused" || view.idle === true) ? "waiting" : stage.kind
+          },
+          // A stage with nothing under its name is a row, not a control.
           (0, import_react129.createElement)(
-            "div",
-            { className: "bt-goal-bline" },
-            (0, import_react129.createElement)("span", { className: "bt-goal-btitle" }, stage.title),
-            selected !== at3 && at3 >= 0 ? (0, import_react129.createElement)("button", { type: "button", className: "bt-goal-back", onClick: () => setSelected(at3) }, t("Back to current stage")) : null
+            hasDetails(stage, i) ? "button" : "div",
+            {
+              className: "bt-goal-step",
+              "aria-current": i === at3 ? "step" : void 0,
+              ...hasDetails(stage, i) ? { type: "button", "aria-expanded": i === selected, onClick: () => setSelected(i === selected ? -1 : i) } : {}
+            },
+            (0, import_react129.createElement)("span", { className: "bt-goal-node", "aria-hidden": true }, stage.status === "passed" ? (0, import_react129.createElement)(CheckIcon) : null),
+            (0, import_react129.createElement)("span", { className: "bt-goal-stitle" }, stage.title)
           ),
-          stage.acceptance ? (0, import_react129.createElement)("div", { className: "bt-goal-line" }, t("Done when: {text}", { text: stage.acceptance })) : null,
-          selected === at3 && stage.reworks > 0 && stage.feedback ? (0, import_react129.createElement)("div", { className: "bt-goal-rw" }, stage.reworks > 1 ? t("Sent back {n} times by {admin}. Last time: {feedback}", { n: stage.reworks, admin, feedback: stage.feedback }) : t("Sent back by {admin}: {feedback}", { admin, feedback: stage.feedback })) : null,
-          stage.evidence !== void 0 && stage.status === "passed" ? (0, import_react129.createElement)("div", { className: "bt-goal-evi" }, t("Evidence: {text}", { text: stage.evidence })) : null,
-          stage.tasks.length > 0 ? (0, import_react129.createElement)("div", { className: "bt-goal-tasks" }, stage.tasks.map((task, i) => (0, import_react129.createElement)(TaskRow2, { key: i, task, working }))) : null
-        )
-      ),
+          i === selected && hasDetails(stage, i) ? (0, import_react129.createElement)(
+            "div",
+            { className: "bt-goal-bstage" },
+            stage.acceptance ? (0, import_react129.createElement)("div", { className: "bt-goal-line" }, t("Done when: {text}", { text: stage.acceptance })) : null,
+            sentBack(stage, i) ? (0, import_react129.createElement)("div", { className: "bt-goal-rw" }, stage.reworks > 1 ? t("Sent back {n} times by {admin}. Last time: {feedback}", { n: stage.reworks, admin, feedback: stage.feedback }) : t("Sent back by {admin}: {feedback}", { admin, feedback: stage.feedback })) : null,
+            stage.evidence !== void 0 && stage.status === "passed" ? (0, import_react129.createElement)("div", { className: "bt-goal-line" }, t("Evidence: {text}", { text: stage.evidence })) : null,
+            stage.tasks.length > 0 ? (0, import_react129.createElement)("div", { className: "bt-goal-tasks" }, stage.tasks.map((task, k) => (0, import_react129.createElement)(TaskRow2, { key: k, task, working }))) : null
+          ) : null
+        ))
+      ) : null,
       checks && hasChecks ? (0, import_react129.createElement)(
         "div",
         { className: "bt-goal-ckbody" },
@@ -122191,7 +122360,10 @@ function GoalPanel({ goal, view, room: room2, roster, actions, working }) {
           type: "button",
           className: "bt-soft bt-soft-sm bt-goal-danger",
           "data-armed": armed || void 0,
-          onClick: () => armed ? control("stop") : setArmed(true)
+          onClick: () => {
+            setArmed(!armed);
+            if (armed) control("stop");
+          }
         }, armed ? t("Stop the goal?") : t("Stop")) : null,
         view.status === "complete" || view.status === "stopped" ? (0, import_react129.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => control("clear") }, t("Clear")) : null,
         view.status === "drafting" ? (0, import_react129.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => control("clear") }, t("Cancel")) : null
@@ -122346,8 +122518,6 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-pill-swap>.bt-pill-name{opacity:0;filter:blur(4px)}
 .bt-pill:hover .bt-pill-swap>.bt-pill-goal,.bt-pill:focus-visible .bt-pill-swap>.bt-pill-goal,.bt-pill[aria-expanded=true] .bt-pill-swap>.bt-pill-goal{opacity:0;filter:blur(4px)}
 .bt-pill:hover .bt-pill-swap>.bt-pill-name,.bt-pill:focus-visible .bt-pill-swap>.bt-pill-name,.bt-pill[aria-expanded=true] .bt-pill-swap>.bt-pill-name{opacity:1;filter:none}
-.bt-pill-ico{flex:none;display:inline-flex;width:14px;height:14px;color:var(--bt-accent)}
-.bt-pill-ico svg{width:14px;height:14px}
 .bt-pill-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
 .bt-pill-count{flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 .bt-goal-pod{display:flex;flex-direction:column;min-width:0}
@@ -122355,99 +122525,92 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-island[data-no-pill] .bt-goal-pod::before{display:none}
 .bt-island[data-no-pill] .bt-goal-pod>*:first-child{border-radius:20px 20px 0 0}
 .bt-island[data-no-pill] .bt-goal-pod>*:only-child{border-radius:20px}
-.bt-goal-bar{position:relative;z-index:1;display:flex;align-items:center;gap:8px;height:30px;padding:0 14px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer;text-align:left;transition:background-color .12s ease}
-.bt-goal-bar:hover{background:var(--bt-hover)}
+/* Every row under the pill is one row: same height, same type, and a 16px lead
+   centered under the pill's avatar, so all the text starts on the title's edge.
+   Color marks a state that needs the user; the rest stays in ink. */
+.bt-goal-bar,.bt-apv-bar{position:relative;z-index:1;display:flex;align-items:center;gap:12px;height:32px;padding:0 12px 0 11.5px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;text-align:left;transition:background-color .12s ease}
+.bt-goal-bar:hover,.bt-apv-bar:hover{background:var(--bt-hover)}
 .bt-goal-bar:focus-visible,.bt-apv-bar:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-apv-bar{position:relative;z-index:1;display:flex;align-items:center;gap:8px;height:30px;padding:0 14px;border:0;background:color-mix(in srgb,var(--bt-star) 7%,transparent);color:var(--bt-warn);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;text-align:left;transition:background-color .12s ease}
-.bt-apv-bar:hover{background:color-mix(in srgb,var(--bt-star) 13%,transparent)}
-.bt-apv-dot{flex:none;width:8px;height:8px;border-radius:50%;corner-shape:round;background:var(--bt-star)}
+.bt-apv-bar,.bt-island[data-idle] .bt-goal-label{color:var(--bt-ink);font-weight:500}
+.bt-apv-dot{flex:none;width:7px;height:7px;margin:0 4.5px;border-radius:50%;corner-shape:round;background:var(--bt-star)}
 .bt-apv-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-apv-count{flex:none;min-width:16px;height:16px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--bt-star) 18%,transparent);font-size:11px;line-height:16px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
+.bt-apv-count{flex:none;font-size:12px;line-height:16px;font-weight:400;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-apv-bar[aria-expanded=true] .bt-goal-chev svg{transform:rotate(180deg)}
 .bt-apv-panel{display:flex;flex-direction:column;gap:8px;padding:8px 10px 10px;max-height:min(62vh,520px);overflow-y:auto;overflow-x:hidden;border-radius:0 0 18px 18px;animation:bt-veil-in .22s ease-out backwards}
 .bt-island-sep{flex:none;height:.5px;margin:0 12px;background:var(--bt-line)}
 .bt-island:not([data-open]):not([data-morph]) .bt-goal-pod>*:last-child{border-radius:0 0 20px 20px}
 .bt-island[data-open] .bt-goal-pod>*:last-child{border-radius:0 0 18px 18px}
-.bt-goal-dot{flex:none;width:8px;height:8px;border-radius:50%;corner-shape:round;background:var(--bt-green)}
-.bt-island[data-goal=drafting] .bt-goal-dot{background:var(--bt-accent)}
-.bt-island[data-goal=paused] .bt-goal-dot,.bt-island[data-idle] .bt-goal-dot{background:var(--bt-star)}
-.bt-island[data-goal=stopped] .bt-goal-dot{background:var(--bt-ink-3)}
-.bt-goal-check{flex:none;display:inline-flex;width:14px;height:14px;color:var(--bt-green)}
-.bt-goal-check svg{width:14px;height:14px}
+.bt-goal-ring{flex:none;display:inline-flex;width:16px;height:16px;color:var(--bt-accent)}
+.bt-goal-ring svg{width:16px;height:16px}
+.bt-goal-ring-track{stroke:var(--bt-line-2)}
+.bt-goal-ring-arc{stroke:currentColor;transition:${spring(SPRING_SHAPE, "stroke-dasharray")}}
+.bt-island:is([data-goal=paused],[data-goal=stopped]) .bt-goal-ring{color:var(--bt-ink-3)}
+.bt-island[data-idle] .bt-goal-ring{color:var(--bt-star)}
+.bt-island[data-goal=complete] .bt-goal-ring{color:var(--bt-green)}
 .bt-goal-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* The track shrinks so 20 stages still fit the bar: each segment is 14px and
-   gives up to 3px, the current one 20px. */
-.bt-goal-segs{display:inline-flex;align-items:center;gap:3px;flex:0 1 auto;min-width:0}
-.bt-goal-segs i{display:block;flex:0 1 auto;width:14px;min-width:3px;height:4px;border-radius:999px;background:var(--bt-line-2);transition:${spring(SPRING_SHAPE, "width")},background-color .12s ease}
-.bt-goal-segs i[data-seg=done]{background:var(--bt-green)}
-.bt-goal-segs i[data-seg=current]{width:20px;background:var(--bt-accent)}
-.bt-goal-segs i[data-seg=checking]{width:20px;background:color-mix(in srgb,var(--bt-accent) 60%,transparent)}
-.bt-goal-segs i[data-seg=paused]{width:20px;background:var(--bt-star)}
 .bt-goal-faces{display:inline-flex;align-items:center;flex:none;margin-left:auto}
 .bt-goal-face{display:inline-flex;flex:none;border-radius:50%;background:var(--bt-main);box-shadow:0 0 0 2px var(--bt-main)}
 .bt-goal-face+.bt-goal-face{margin-left:-6px}
 .bt-goal-more{font-size:11px;line-height:16px;color:var(--bt-ink-3);margin-left:3px}
-.bt-goal-chev{flex:none;display:inline-flex;color:var(--bt-ink-3)}
+.bt-goal-chev{flex:none;display:inline-flex;margin-left:auto;color:var(--bt-ink-3)}
+.bt-goal-faces+.bt-goal-chev{margin-left:0}
 .bt-goal-chev svg{width:14px;height:14px;transition:${spring(SPRING_SHAPE, "transform")}}
 .bt-goal-bar[aria-expanded=true] .bt-goal-chev svg{transform:rotate(180deg)}
-/* The bar's extras hand off to the open panel and give their room to the label. */
-.bt-goal-bar[aria-expanded=true] .bt-goal-segs,.bt-goal-bar[aria-expanded=true] .bt-goal-faces,.bt-apv-bar[aria-expanded=true] .bt-goal-faces{display:none}
+/* The faces hand off to the open panel. */
+.bt-goal-bar[aria-expanded=true] .bt-goal-faces,.bt-apv-bar[aria-expanded=true] .bt-goal-faces{display:none}
 .bt-goal-bar[aria-expanded=true] .bt-goal-chev,.bt-apv-bar[aria-expanded=true] .bt-goal-chev{margin-left:auto}
 .bt-goal-panel{display:flex;flex-direction:column;max-height:min(62vh,520px);overflow:hidden;border-radius:0 0 18px 18px;animation:bt-veil-in .22s ease-out backwards}
 .bt-goal-body{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden}
-/* The stepper: one shrinking node per stage on a hairline. */
-.bt-goal-steps{display:flex;align-items:center;gap:6px;padding:10px 14px 0}
-.bt-goal-step{position:relative;flex:0 1 20px;min-width:8px;height:20px;display:flex;align-items:center;justify-content:center;border:0;background:none;cursor:pointer;padding:0}
-.bt-goal-step::before{content:"";position:absolute;left:-3px;right:-3px;top:50%;height:1px;background:var(--bt-line-2)}
-.bt-goal-step:first-child::before{left:50%}
-.bt-goal-step:last-child::before{right:50%}
-.bt-goal-node{position:relative;z-index:1;box-sizing:border-box;width:min(20px,100%);aspect-ratio:1;border-radius:50%;corner-shape:round;display:flex;align-items:center;justify-content:center;overflow:hidden;background:var(--bt-main);border:1.5px solid var(--bt-line-2);color:var(--bt-ink-3);font-size:10px;line-height:1;font-variant-numeric:tabular-nums}
-.bt-goal-node>svg{flex:none;width:min(12px,70%);height:auto}
-.bt-goal-step[data-step=passed]>.bt-goal-node{background:var(--bt-green);border-color:var(--bt-green);color:var(--bt-main)}
-.bt-goal-step[data-step=current]>.bt-goal-node{border-color:var(--bt-accent);color:var(--bt-accent);font-weight:600}
-.bt-goal-step[data-step=waiting]>.bt-goal-node{border-color:var(--bt-star);color:var(--bt-star);font-weight:600}
-.bt-goal-step[data-sel]:not([aria-current])>.bt-goal-node{box-shadow:0 0 0 1.5px var(--bt-ink)}
-.bt-goal-step.bt-goal-mini .bt-goal-node{font-size:0}
-.bt-goal-step.bt-goal-mini .bt-goal-node>svg{display:none}
-/* The selected stage below the stepper. */
-.bt-goal-bstage{display:flex;flex-direction:column;padding:4px 14px 14px;font-size:13px;line-height:18px;animation:bt-veil-in .22s ease-out backwards}
-.bt-goal-bline{display:flex;align-items:baseline;gap:8px}
-.bt-goal-btitle{flex:1 1 auto;font-weight:600}
+.bt-goal-lead{display:flex;flex-direction:column;gap:2px;padding:2px 16px 8px 39.5px;font-size:13px;line-height:18px}
+/* The stages by name; the selected one unfolds under its own row. */
+.bt-goal-stages{display:flex;flex-direction:column;padding:0 6px 8px}
+.bt-goal-step{display:flex;align-items:center;gap:12px;width:100%;min-height:28px;padding:5px 10px 5px 5.5px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;box-sizing:border-box;transition:background-color .12s ease}
+button.bt-goal-step{cursor:pointer}
+button.bt-goal-step:hover{background:var(--bt-hover)}
+.bt-goal-step:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-goal-step[aria-current]{color:var(--bt-ink);font-weight:500}
+.bt-goal-stage[data-step=upcoming] .bt-goal-step{color:var(--bt-ink-3)}
+.bt-goal-stitle{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+.bt-goal-node{flex:none;display:inline-grid;place-items:center;width:16px;height:16px;color:var(--bt-ink-3)}
+.bt-goal-node svg{width:14px;height:14px}
+.bt-goal-stage:not([data-step=passed]) .bt-goal-node::before{content:"";box-sizing:border-box;width:7px;height:7px;border-radius:50%;corner-shape:round;border:1.5px solid var(--bt-line-2)}
+.bt-goal-stage[data-step=current] .bt-goal-node::before{border:0;background:var(--bt-accent)}
+.bt-goal-stage[data-step=waiting] .bt-goal-node::before{border:0;background:var(--bt-ink-3)}
+.bt-island[data-idle] .bt-goal-stage[data-step=waiting] .bt-goal-node::before{background:var(--bt-star)}
+.bt-goal-bstage{display:flex;flex-direction:column;gap:2px;padding:0 10px 8px 33.5px;font-size:13px;line-height:18px;animation:bt-veil-in .22s ease-out backwards}
 .bt-goal-back{flex:none;border:0;background:none;padding:0;font:inherit;font-size:12px;line-height:16px;color:var(--bt-accent);cursor:pointer}
 .bt-goal-btext{overflow-wrap:anywhere}
-.bt-goal-line{margin-top:2px;min-width:0;font-size:12px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-goal-line{min-width:0;font-size:12px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-goal-sec{display:flex;flex-direction:column;gap:4px;min-width:0}
 .bt-goal-sub{flex:none;font-size:12px;line-height:16px;font-weight:600;color:var(--bt-ink-2)}
-.bt-goal-rw{margin-top:8px;border-radius:8px;padding:6px 10px;background:color-mix(in srgb,var(--bt-star) 10%,transparent);font-size:12px;line-height:18px;color:var(--bt-ink);overflow-wrap:anywhere}
+.bt-goal-rw{font-size:12px;line-height:18px;color:var(--bt-ink);overflow-wrap:anywhere}
 .bt-goal-text{overflow-wrap:anywhere}
 .bt-goal-rules{margin:0;padding-left:18px}
-.bt-goal-evi{margin-top:8px;font-size:12px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-.bt-goal-tasks{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.bt-goal-tasks{display:flex;flex-direction:column;gap:5px;margin-top:5px}
 .bt-goal-task{display:flex;align-items:flex-start;gap:8px;min-width:0}
 .bt-goal-task[data-task=pending]{opacity:.55}
 .bt-goal-tav{position:relative;flex:none;display:inline-flex;margin-top:1px}
-.bt-goal-tdone{position:absolute;right:-2px;bottom:-2px;width:12px;height:12px;border-radius:50%;corner-shape:round;background:var(--bt-green);color:var(--bt-main);display:inline-flex;align-items:center;justify-content:center;box-shadow:0 0 0 1.5px var(--bt-main)}
+.bt-goal-tdone{position:absolute;right:-2px;bottom:-2px;width:12px;height:12px;border-radius:50%;corner-shape:round;background:var(--bt-main);color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;box-shadow:0 0 0 .5px var(--bt-line-2)}
 .bt-goal-tdone svg{width:9px;height:9px}
 .bt-goal-ttext{flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
 .bt-goal-tname{font-weight:500}
-.bt-goal-ckbody{display:flex;flex-direction:column;gap:10px;padding:0 14px 10px;font-size:13px;line-height:18px;text-align:left}
+.bt-goal-ckbody{display:flex;flex-direction:column;gap:10px;padding:4px 16px 12px 39.5px;font-size:13px;line-height:18px;text-align:left}
 /* The bottom row: disclosure on the left, controls on the right. */
-.bt-goal-foot{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-height:40px;flex:none;padding:6px 8px 6px 14px;box-sizing:border-box;border-top:.5px solid var(--bt-line)}
-.bt-goal-checks{display:inline-flex;align-items:center;gap:4px;border:0;background:none;padding:4px 6px;margin-left:-6px;border-radius:6px;font:inherit;font-size:12px;line-height:16px;color:var(--bt-ink-2);cursor:pointer}
+.bt-goal-foot{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-height:40px;flex:none;padding:6px 8px 6px 5.5px;box-sizing:border-box;border-top:.5px solid var(--bt-line)}
+.bt-goal-checks{display:inline-flex;align-items:center;gap:13px;border:0;background:none;padding:6px 10px 6px 7px;border-radius:8px;font:inherit;font-size:12px;line-height:16px;color:var(--bt-ink-2);cursor:pointer}
 .bt-goal-checks:hover{background:var(--bt-hover)}
 .bt-goal-mchev{display:inline-flex;width:14px;height:14px;color:var(--bt-ink-3)}
 .bt-goal-mchev svg{width:14px;height:14px;transition:${spring(SPRING_SHAPE, "transform")}}
 .bt-goal-checks[aria-expanded=true] .bt-goal-mchev svg{transform:rotate(180deg)}
 .bt-goal-facts{display:flex;align-items:center;flex-wrap:wrap;gap:6px;flex:0 1 auto;margin-left:auto}
-.bt-goal-danger{color:var(--bt-danger)}
-.bt-goal-danger[data-armed]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
+.bt-goal-danger[data-armed]{background:var(--bt-danger-soft);color:var(--bt-danger)}
 .bt-goal-compose{display:flex;flex-direction:column;gap:8px;padding:12px 14px}
 .bt-goal-clabel{font-size:12px;line-height:16px;font-weight:600;color:var(--bt-ink-2)}
 .bt-goal-input{min-height:52px;max-height:124px;resize:none;font-size:13px}
 .bt-goal-chint{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-goal-cbtns{display:flex;justify-content:flex-end;gap:6px}
 .bt-event .bt-event-ico{display:inline-flex;width:14px;height:14px;color:var(--bt-accent)}
-@media (prefers-reduced-motion:reduce){.bt-island,.bt-pill-swap>*,.bt-goal-segs i,.bt-goal-chev svg{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-island,.bt-pill-swap>*,.bt-goal-chev svg,.bt-goal-ring-arc{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
 `;
 
 // src/shared/learning-card-model.js
@@ -123072,7 +123235,7 @@ function memberWorkIslandModel({ sessionId, roster, work = NO_WORK3, computer = 
       room: room2,
       items,
       expandable: expandable2,
-      dotTone: asks.length > 0 ? "star" : "green",
+      dotTone: asks.length > 0 ? "star" : "accent",
       waiting: waiting2,
       doing: doing2,
       count: expandable2 ? items.length : null,
@@ -123094,7 +123257,7 @@ function memberWorkIslandModel({ sessionId, roster, work = NO_WORK3, computer = 
     bot,
     groups,
     expandable,
-    dotTone: "green",
+    dotTone: "accent",
     waiting: "",
     doing,
     count: expandable ? groups.length : null,
@@ -123363,7 +123526,8 @@ function ApprovalIslandPod({ approvals, open, room: room2, targetId = room2?.id,
       (0, import_react133.createElement)("span", { className: "bt-apv-dot", "aria-hidden": true }),
       (0, import_react133.createElement)("span", { className: "bt-apv-label" }, label),
       approvals.length > 1 ? (0, import_react133.createElement)("span", { className: "bt-apv-count" }, approvals.length) : null,
-      bots.length > 0 ? (0, import_react133.createElement)(
+      // One Bot is named in the label already.
+      bots.length > 1 ? (0, import_react133.createElement)(
         "span",
         { className: "bt-goal-faces", "aria-hidden": true },
         bots.slice(0, FACES_MAX2).map((bot) => (0, import_react133.createElement)(
@@ -123384,14 +123548,11 @@ function useMemberWork(room2, useWork, useComputer) {
   return { entries: room2 ? memberWork(room2, work, computer) : [] };
 }
 var MEMBER_CSS = `
-.bt-mw-island-bar{min-height:30px;padding:4px 14px;font-size:12px;line-height:16px}
-.bt-mw-island-bar .bt-island-pod-dot{width:8px;height:8px}
-.bt-mw-island-bar .bt-island-pod-label{font-weight:400;color:var(--bt-ink-2)}
 .bt-mw-island-bar .bt-goal-faces{margin-left:0}
 .bt-mw-island-bar[aria-expanded=true] .bt-goal-faces{display:none}
 .bt-mw-bar-text{display:flex;align-items:center;gap:5px;min-width:0;max-width:100%}
 .bt-mw-bar-text>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-mw-ask{color:var(--bt-warn)}
+.bt-mw-ask{color:var(--bt-ink);font-weight:500}
 .bt-mw-bar-text>.bt-mw-ask{flex:0 1 auto}
 .bt-mw-dot{flex:none;color:var(--bt-ink-3)}
 .bt-mw-doing{flex:0 1 auto}
@@ -126482,6 +126643,17 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       delete document.body.dataset.btRoom;
     };
   }, [isRoomHeader]);
+  const tintColor = bot === void 0 ? void 0 : bot.color ?? "gray";
+  (0, import_react136.useEffect)(() => {
+    if (tintColor === void 0 || typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return void 0;
+    const { dataset, style } = document.body;
+    if (!dataset || !style?.setProperty) return void 0;
+    for (const [name2, value] of Object.entries(botTintStyle(tintColor))) style.setProperty(name2, value);
+    dataset.btBotTint = "";
+    return () => {
+      delete dataset.btBotTint;
+    };
+  }, [tintColor]);
   const memoryNotice = !away && notice && changed !== null && roster.memory !== false;
   const showGoal = room2 !== void 0 && !away && (goal !== void 0 || goalCompose);
   const showApprovals = approvalTargetId !== void 0 && !away && approvals.length > 0;
@@ -126650,7 +126822,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     goalShown ? (0, import_react136.createElement)(
       "span",
       { className: "bt-pill-swap" },
-      (0, import_react136.createElement)("span", { className: "bt-pill-goal" }, (0, import_react136.createElement)("span", { className: "bt-pill-ico", "aria-hidden": true }, (0, import_react136.createElement)(GoalIcon)), (0, import_react136.createElement)("span", { className: "bt-pill-title" }, view.title)),
+      (0, import_react136.createElement)("span", { className: "bt-pill-goal" }, (0, import_react136.createElement)("span", { className: "bt-pill-title" }, view.title)),
       (0, import_react136.createElement)("span", { className: "bt-pill-name" }, name)
     ) : (0, import_react136.createElement)("span", { className: "bt-pill-name" }, away ? t("Back to chat") : bot?.name ?? room2?.name ?? (title || t("New chat")), !away && bot?.engine ? (0, import_react136.createElement)(AgentBadge, { engine: bot.engine }) : null),
     goalShown && view?.number !== void 0 ? (0, import_react136.createElement)("span", { className: "bt-pill-count" }, `${view.number}/${view.count}`) : null,
@@ -128147,9 +128319,10 @@ function SideChatView({ subject, chat, roster, actions }) {
       setFail(hostText(error?.message ?? ""));
     });
   };
+  const bot = roster?.byId?.[subject];
   return (0, import_react138.createElement)(
     "div",
-    { className: "bt-sidechat" },
+    { className: "bt-sidechat", "data-bt-bot-tint": bot ? "" : void 0, style: bot ? botTintStyle(bot.color) : void 0 },
     (0, import_react138.createElement)("p", { className: "bt-side-note" }, t("Answered from progress so far; nothing was run")),
     (0, import_react138.createElement)(
       "div",
@@ -140285,7 +140458,7 @@ ${rules.join("\n")}` : rules.join("\n");
       if (userSheet.textContent !== mine) userSheet.textContent = mine;
       const through = backgroundShown({ appearance: prefs.appearance, background: chat?.background, pictureUrl: (picture) => pictureUrl(picture, call, render), safe: safe2 });
       ownBackground = through;
-      const accent = isHex(prefs.accent) ? prefs.accent : void 0;
+      const accent = isAccent(prefs.accent) ? prefs.accent : void 0;
       const motion = prefs.motion === "quiet" || prefs.motion === "lively" ? prefs.motion : "normal";
       const layout = layoutOf(prefs);
       const effects = effectsOf(prefs);
@@ -141193,7 +141366,7 @@ ${rules.join("\n")}` : rules.join("\n");
     const offs = [
       roster.subscribe(syncEffects),
       ...SHELL_SHEETS.map(([text, tag]) => installCompiledStyles(botOwnCss(text), `settings-${tag}`)),
-      installCompiledStyles(botOwnCss(themeCss(theme, isHex(prefs.accent) ? prefs.accent : void 0)), "settings-theme")
+      installCompiledStyles(botOwnCss(themeCss(theme, isAccent(prefs.accent) ? prefs.accent : void 0)), "settings-theme")
     ];
     return () => {
       delete document.body.dataset.btEffects;
