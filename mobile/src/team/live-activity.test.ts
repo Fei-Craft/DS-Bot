@@ -1021,6 +1021,50 @@ test('leadName deduplication requires a word boundary for ASCII Bot names', () =
   assert.equal(deduped.payload.leadText, 'Al wants to deploy?')
 })
 
+test('Live Activity normalizes unloaded locales to the active loaded locale so chips and copy never mix', ctx => {
+  const prev = getLang()
+  setLang('en')
+  ctx.after(() => setLang(prev))
+
+  const runningTeam = baseTeam({
+    work: { bots: { b1: { tool: 'run_command', said: 'Running tests' } }, turns: { s1: 1_700_000_000_000 } },
+  })
+  const reducedEn = reduceLiveActivity(runningTeam, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'ja',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.equal(reducedEn.payload.locale, 'en')
+  assert.equal(reducedEn.payload.chip, 'Working')
+  assert.equal(reducedEn.payload.focusChip, 'Work')
+  assert.equal(reducedEn.payload.staleLabel, 'Paused in background')
+
+  const previewEn = buildLiveActivityPreviewPayload('ja', 1_700_000_010_000)
+  assert.equal(previewEn.locale, 'en')
+  assert.equal(previewEn.chip, 'Preview')
+  assert.equal(previewEn.focusChip, 'Demo')
+  assert.equal(previewEn.text, 'Previewing Live Activity on this device')
+
+  setLang('zh')
+  const reducedZh = reduceLiveActivity(runningTeam, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'ja',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.equal(reducedZh.payload.locale, 'zh')
+  assert.equal(reducedZh.payload.chip, '工作中')
+  assert.equal(reducedZh.payload.focusChip, '工作')
+
+  const previewZh = buildLiveActivityPreviewPayload('ja', 1_700_000_010_000)
+  assert.equal(previewZh.locale, 'zh')
+  assert.equal(previewZh.chip, '预览中')
+  assert.equal(previewZh.focusChip, '预览')
+})
+
 test('Live Activity localizes chips and staleLabel across all 8 locales without firing lang listeners', async ctx => {
   const prev = getLang()
   setLang('en')

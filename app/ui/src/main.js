@@ -42,7 +42,10 @@ globalThis.dsBotApp?.onSystemLanguage?.((tag) => {
   appLocale.syncSystemTag(tag)
 })
 setAppLocaleService(appLocale)
-void import('./preset-locales.js').then(mod => mod.registerBuiltinPresetLocales(appLocale)).catch(() => {})
+void import('./preset-locales.js').then(mod => mod.registerBuiltinPresetLocales(appLocale)).catch((err) => {
+  console.error('ds-bot: failed to load builtin preset locales', err)
+  noteClientError('preset-locales-load', err)
+})
 installLocale(appLocale, {
   onError: (_lang, err) => { noteClientError('i18n-load', err) },
 })

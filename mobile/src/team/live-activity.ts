@@ -7,7 +7,7 @@ import { GRADIENTS, INKS, inkName, isHex } from '../../../ds-bot/src/shared/inks
 import type { Bot, Room, TeamState } from '../connection.ts'
 import { pendingItemsOf, type PendingItem } from '../nav/pending.ts'
 import type { ChatTarget } from '../screens/TeamList.tsx'
-import { t, withResolvedLocale, type LocaleId } from '../ui/i18n.ts'
+import { resolvedLang, t, withResolvedLocale, type LocaleId } from '../ui/i18n.ts'
 import { roomTitle, workPhrase, workStage, type WorkDetail, type WorkStage } from '../ui/phrases.ts'
 import { buildOpenChatUrl, type NotifyPrefs } from './notifications.ts'
 
@@ -144,6 +144,10 @@ export function emptyLiveActivitySnapshot(): LiveActivitySnapshot {
 
 function withLocale<T>(locale: LocaleId, fn: () => T): T {
   return withResolvedLocale(locale, fn)
+}
+
+function effectiveLocaleFor(locale: LocaleId): LocaleId {
+  return withResolvedLocale(locale, () => resolvedLang())
 }
 
 function cleanLine(raw: string | undefined, maxLen = 120): string {
@@ -704,7 +708,7 @@ export function reduceLiveActivity(
   opts: ReduceLiveActivityOptions,
 ): ReduceLiveActivityResult {
   const nowMs = opts.nowMs ?? Date.now()
-  const locale = opts.locale
+  const locale = effectiveLocaleFor(opts.locale)
   const liveEnabled = opts.prefs.enabled && opts.prefs.liveActivity
   const hostId = (opts.hostId ?? '').trim()
   const withForce = (payload: LiveActivityPayload): LiveActivityPayload => (
@@ -969,15 +973,16 @@ export function buildLiveActivityPreviewPayload(
   locale: LocaleId,
   nowMs = Date.now(),
 ): LiveActivityPayload {
-  return withLocale(locale, () => ({
+  const effectiveLocale = effectiveLocaleFor(locale)
+  return withLocale(effectiveLocale, () => ({
     enabled: true,
     active: true,
     kind: 'running',
     title: 'DS Bot',
     text: t('Previewing Live Activity on this device'),
     publicText: t('Live Activity preview'),
-    chip: (PREVIEW_CHIPS_BY_LOCALE[locale] ?? PREVIEW_CHIPS_BY_LOCALE.en).chip,
-    focusChip: (PREVIEW_CHIPS_BY_LOCALE[locale] ?? PREVIEW_CHIPS_BY_LOCALE.en).focusChip,
+    chip: (PREVIEW_CHIPS_BY_LOCALE[effectiveLocale] ?? PREVIEW_CHIPS_BY_LOCALE.en).chip,
+    focusChip: (PREVIEW_CHIPS_BY_LOCALE[effectiveLocale] ?? PREVIEW_CHIPS_BY_LOCALE.en).focusChip,
     badgeCount: 0,
     sinceMs: nowMs,
     accentHex: LIVE_ACCENTS.running,
@@ -985,7 +990,7 @@ export function buildLiveActivityPreviewPayload(
     preview: true,
     deepLink: buildOpenChatUrl({ kind: 'needs' }),
     eventId: `preview:${nowMs}`,
-    locale,
+    locale: effectiveLocale,
     staleLabel: staleLabelFor(),
     isForeground: true,
     forceRefresh: true,
