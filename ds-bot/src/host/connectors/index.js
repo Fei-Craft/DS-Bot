@@ -273,7 +273,8 @@ export function install(rt) {
   }
 
   const gateway = async () => {
-    gateways.gw ??= createGateway({
+    if (stopped) throw new Error('Connectors are stopped')
+    const gw = gateways.gw ??= createGateway({
       credential: upstreamOf,
       reportExpiredToolCall: true,
       readOnly: id => state.connectors?.[id]?.readOnly === true,
@@ -287,8 +288,13 @@ export function install(rt) {
       },
       log: (...args) => rt.warn(...args),
     })
-    await gateways.gw.listen()
-    return gateways.gw
+    await gw.listen()
+    if (stopped || gateways.gw !== gw) {
+      if (gateways.gw === gw) gateways.gw = null
+      await gw.close().catch(() => {})
+      throw new Error('Connectors are stopped')
+    }
+    return gw
   }
 
   const loadMcpPlugin = createMcpClientLoader(ctx, { unavailableError: 'This DSH cannot load connectors' })
@@ -424,26 +430,45 @@ export function install(rt) {
   }
 
   async function mountOne(id) {
+    if (stopped) return
     if (isCatalogCapabilityCollision(id)) {
       await unmount(id, { invalidate: true })
       return
     }
-    const fp = await fingerprint(id)
-    if (mounts.get(id)?.fp === fp) return
+    let fp
+    try {
+      fp = await fingerprint(id)
+    } catch (error) {
+      if (stopped) return
+      throw error
+    }
+    if (stopped || mounts.get(id)?.fp === fp) return
     await unmount(id)
+    if (stopped) return
     // A sign-in that waits for the user keeps its own state.
     if (!pendings.has(id)) statuses.set(id, { state: 'connecting', owner: 'mount' })
     const credential = credentialKey(id)
     try {
       const plugin = await loadMcpPlugin()
-      if (stopped || isCatalogCapabilityCollision(id)) return
+      if (stopped || isCatalogCapabilityCollision(id)) {
+        if (!stopped && statuses.get(id)?.owner === 'mount') statuses.delete(id)
+        return
+      }
       const config = { ...(await configFor(id)), failOnStartupError: true }
-      if (stopped || isCatalogCapabilityCollision(id)) return
+      if (stopped || isCatalogCapabilityCollision(id)) {
+        if (!stopped && statuses.get(id)?.owner === 'mount') statuses.delete(id)
+        return
+      }
       const fiber = ctx.plugin(plugin, config)
       const mount = { fp, fiber, credential, connecting: true }
       mounts.set(id, mount)
       await fiber.await()
-      if (stopped || mounts.get(id) !== mount) return
+      if (stopped) {
+        if (mounts.get(id) === mount) mounts.delete(id)
+        await Promise.resolve().then(() => fiber.dispose()).catch(() => {})
+        return
+      }
+      if (mounts.get(id) !== mount) return
       mount.connecting = false
       if (statuses.get(id)?.owner === 'mount') statuses.delete(id)
       settleRequests(id)
@@ -655,27 +680,33 @@ export function install(rt) {
   }
 
   async function reconcile(force = false) {
+    if (stopped) return
     lastCollidingCapIds = collidingCapabilityIdsFingerprint()
     await migrateRetiredCatalog()
+    if (stopped) return
     await resolveConnectorSecrets()
+    if (stopped) return
     for (const id of mounts.keys()) {
+      if (stopped) return
       const missing = !hasCredential(id) || isCatalogCapabilityCollision(id)
       if (force || missing) await unmount(id, { invalidate: missing })
     }
     for (const entry of entries()) {
+      if (stopped) return
       if (entry.id === 'mail' || entry.id === 'x' || !hasCredential(entry.id)) continue
       await mountOne(entry.id)
     }
   }
   const enqueue = (work) => {
-    queue = queue.then(work).catch(error => rt.warn('ds-bot: connectors: %s', reason(error)))
+    queue = queue.then(work).catch(error => { if (!stopped) rt.warn('ds-bot: connectors: %s', reason(error)) })
     return queue
   }
   const sync = (force = false) => {
-    const mcp = enqueue(() => reconcile(force))
+    if (stopped) return Promise.resolve()
+    const mcp = enqueue(() => (stopped ? undefined : reconcile(force)))
     const x = Promise.resolve()
-      .then(() => xApi?.sync?.(force))
-      .catch(error => rt.warn('ds-bot: connectors (x): %s', reason(error)))
+      .then(() => (stopped ? undefined : xApi?.sync?.(force)))
+      .catch(error => { if (!stopped) rt.warn('ds-bot: connectors (x): %s', reason(error)) })
     return Promise.all([mcp, x]).then(() => {})
   }
 
@@ -2194,33 +2225,102 @@ export function install(rt) {
       lastCollidingCapIds = next
     }
     rt.reapplyToolMasks?.()
-    void sync()
+    void sync().catch((error) => {
+      if (!stopped) rt.warn?.('ds-bot: connectors sync failed: %s', reason(error))
+    })
   }
-  const offSecretsChanged = rt.onSecretsChanged?.(() => { if (!stopped) void sync() })
-  const offSaved = rt.onSaved?.(syncOnCapabilityCollisionChange)
-  const offRefresh = rt.onRefresh?.(syncOnCapabilityCollisionChange)
+  let offSecretsChanged
+  let offSaved
+  let offRefresh
+  let offShutdownDrain
 
-  ctx.effect(() => {
-    stopped = false
-    void rt.load().then(() => {
-      lastCollidingCapIds = collidingCapabilityIdsFingerprint()
-      return rt.loadSecrets()
-    }).then(() => sync())
-    return () => {
-      stopped = true
-      offSecretsChanged?.()
-      offSaved?.()
-      offRefresh?.()
+  let disposePromise
+  const stopConnectors = () => {
+    if (disposePromise !== undefined) return disposePromise
+    stopped = true
+    offSecretsChanged?.()
+    offSecretsChanged = undefined
+    offSaved?.()
+    offSaved = undefined
+    offRefresh?.()
+    offRefresh = undefined
+    const closeActiveResources = async () => {
       const released = [...pendings.values()].map(pending => {
         if (pending.timer !== undefined) clearTimeout(pending.timer)
-        return closeListener(pending.listener)
+        return Promise.resolve().then(() => closeListener(pending.listener))
       })
       pendings.clear()
-      const closing = [...mounts.values()].map(mount => Promise.resolve().then(() => mount.fiber?.dispose()).catch(() => {}))
+      const closing = [...mounts.values()].map(mount => Promise.resolve().then(() => mount.fiber?.dispose()))
       mounts.clear()
       const gw = gateways.gw
       gateways.gw = null
-      return Promise.all([...released, ...closing, gw?.close(), mailApi.dispose(), xApi.dispose()])
+      const tasks = [...released, ...closing, ...(gw?.close ? [Promise.resolve().then(() => gw.close())] : [])]
+      const settled = await Promise.allSettled(tasks)
+      for (const result of settled) {
+        if (result.status === 'rejected') {
+          rt.warn?.('ds-bot: connectors teardown failed: %s', reason(result.reason))
+        }
+      }
+    }
+    disposePromise = (async () => {
+      const settled = await Promise.allSettled([
+        closeActiveResources(),
+        Promise.resolve().then(() => mailApi.dispose()),
+        Promise.resolve().then(() => xApi.dispose()),
+      ])
+      for (const result of settled) {
+        if (result.status === 'rejected') {
+          rt.warn?.('ds-bot: connectors teardown failed: %s', reason(result.reason))
+        }
+      }
+      // Give any in-flight reconcile/mountOne task a bounded unwind window without hanging
+      // shutdown on a stuck third-party MCP `fiber.await()`, then sweep any residual
+      // gateway/mount bound during unwind (plus a post-unwind sweep if it settles later).
+      let timer
+      await Promise.race([
+        queue.catch(() => {}),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, 250)
+          timer.unref?.()
+        }),
+      ]).finally(() => clearTimeout(timer))
+      await closeActiveResources()
+      void queue.finally(() => {
+        if (stopped) void closeActiveResources()
+      }).catch(() => {})
+    })()
+    return disposePromise
+  }
+
+  ctx.effect(() => {
+    stopped = false
+    disposePromise = undefined
+    offSecretsChanged = rt.onSecretsChanged?.(() => {
+      if (!stopped) {
+        void sync().catch((error) => {
+          if (!stopped) rt.warn?.('ds-bot: connectors sync failed: %s', reason(error))
+        })
+      }
+    })
+    offSaved = rt.onSaved?.(syncOnCapabilityCollisionChange)
+    offRefresh = rt.onRefresh?.(syncOnCapabilityCollisionChange)
+    offShutdownDrain = rt.registerShutdownDrain?.(() => stopConnectors())
+    void rt.load()
+      .then(() => {
+        if (stopped) return
+        lastCollidingCapIds = collidingCapabilityIdsFingerprint()
+        return rt.loadSecrets()
+      })
+      .then(() => (stopped ? undefined : sync()))
+      .catch((error) => {
+        if (!stopped) rt.warn?.('ds-bot: connectors startup failed: %s', reason(error))
+      })
+    return () => {
+      const unregisterDrain = offShutdownDrain
+      offShutdownDrain = undefined
+      const pending = stopConnectors()
+      pending.then(() => unregisterDrain?.(), () => unregisterDrain?.())
+      return pending
     }
   }, 'ds-bot: connectors')
 
