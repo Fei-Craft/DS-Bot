@@ -837,6 +837,7 @@ function discoveryProvider(answer, api = {}) {
     fetch: (url, init) => {
       const body = JSON.parse(init.body)
       if (body.method === 'initialize' || body.method === 'notifications/initialized') return mcpAnswer(init.body)
+      if (body.method !== 'tools/call' && body.method !== 'tools/list') return json({}, 404)
       return answer(body)
     },
   }, { fallback: false, searchApis: [{
