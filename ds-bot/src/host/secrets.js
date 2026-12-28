@@ -17,8 +17,11 @@ import { createSecretRefs, hashShellValue, shellFileKey } from './secret-refs.js
 import { createDefaultProviderRegistry } from './secret-providers/registry.js'
 import { createSecretResolver } from './secret-providers/resolver.js'
 import { serviceOf } from './services.js'
+import { executionRoomId } from './threads.js'
 import { replaceFile, syncDir, syncDirRequired, writeFileFlushed } from './files.js'
+import { createTrackedMap, createTrackedObject } from './live-versions.js'
 import { output } from './tools.js'
+import { callMark } from './call-mark.js'
 
 export const GROUP_SCHEDULE_LOCKED = 'The vault is locked or unavailable. Open Settings → Secrets before scheduling a group message.'
 
@@ -385,7 +388,11 @@ export function install(rt) {
   // How the file holds the values. `plaintext` is the default and the format older
   // versions wrote; `encrypted` is the optional envelope. The passphrase lives only in
   // this process: never in state.json, a log, or the view.
-  const store = { mode: 'plaintext', locked: false, source: null, reason: null, passphrase: null }
+  const store = createTrackedObject(
+    { mode: 'plaintext', locked: false, source: null, reason: null, passphrase: null },
+    ['mode', 'locked', 'source', 'reason'],
+    () => rt.bumpLive?.('secretStore', 'secrets'),
+  )
   const secretStoreStatus = () => ({
     mode: store.mode,
     locked: store.locked === true,
@@ -395,7 +402,7 @@ export function install(rt) {
   const LOCKED = 'The secrets store is locked. Unlock it in Settings → Secrets, or start DS Bot with DS_BOT_SECRETS_PASSPHRASE_FILE set to a file that holds the passphrase.'
 
   /** @type {Map<string, {name:string, value?:string, kind?:'external', providerId?:string, reference?:string, purpose:string, scope:'all'|string[], requestedBy:string|null, groupPrivate?:boolean, approvedRequesters?:string[], createdAt:number, updatedAt:number, lastUsedAt?:number}>} */
-  const secrets = new Map()
+  const secrets = createTrackedMap(() => rt.bumpLive?.('secrets'))
   let groupTombstones = []
   const providerRegistry = createDefaultProviderRegistry({
     ...rt.config?.secretProviders,
@@ -697,6 +704,7 @@ export function install(rt) {
   }
   // The parsed body becomes the map. Only entries that name a key are kept.
   const fillSecrets = (parsed) => {
+    rt.bumpLive?.('secrets', 'secretStore')
     secrets.clear()
     groupTombstones = (Array.isArray(parsed.groupTombstones) ? parsed.groupTombstones : [])
       .filter(entry => SECRET_NAME.test(entry?.name ?? '') && typeof entry.purpose === 'string'
@@ -1008,6 +1016,7 @@ export function install(rt) {
 
   let usedTimer = null
   const noteUsed = () => {
+    rt.bumpLive?.('secrets')
     if (usedTimer !== null) return
     usedTimer = setTimeout(() => {
       usedTimer = null
@@ -1343,7 +1352,9 @@ export function install(rt) {
       'You cannot see the value. Never print, echo, or log it, and never ask the user to paste it into the chat. Carry on with what you needed it for.',
     ].join(' ')
   }
+  const routerVaultNotice = 'Group vault commands require Direct mode. Do not pass keys or vault references to Workers.'
   const groupKeyReady = (lead, { botId, roomId, name } = {}) => {
+    if (rt.botOf(botId)?.workMode === 'router') return `${lead} ${routerVaultNotice}`
     if (botId !== undefined && roomId !== undefined && name !== undefined
       && canUse(secrets.get(name), botId)
       && shellSecretEnvStatus(botId, { group: true }) === 'available') {
@@ -1632,6 +1643,7 @@ export function install(rt) {
     let failed = 0
     let changedAny = false
     let valueChanged = false
+    let viewChanged = false
     const errors = {}
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i]
@@ -1642,6 +1654,7 @@ export function install(rt) {
         if (!hadBefore[i]?.ok || hadBefore[i].value !== res.value) {
           changedAny = true
           valueChanged = true
+          viewChanged = true
         }
       } else {
         failed += 1
@@ -1649,8 +1662,12 @@ export function install(rt) {
         if (hadBefore[i]?.ok) {
           changedAny = true
           valueChanged = true
+          viewChanged = true
         } else if (hadBefore[i] === undefined) {
           changedAny = true
+          viewChanged = true
+        } else if (hadBefore[i].error?.message !== res?.error?.message) {
+          viewChanged = true
         }
       }
     }
@@ -1658,6 +1675,7 @@ export function install(rt) {
       rebuildRedactor()
       scheduleRefreshEnv()
     }
+    if (viewChanged) rt.bumpLive?.('secrets')
     if (valueChanged) rt.secretsChanged?.()
     return { resolved, failed, errors }
   }
@@ -1727,6 +1745,7 @@ export function install(rt) {
     pruneShellFiles()
     rebuildRedactor()
     scheduleRefreshEnv()
+    rt.bumpLive?.('secrets')
     if (hadCachedValues) rt.secretsChanged?.()
   }
   const onPrefsChanged = ({ shellModeChanged = false, providersChanged = false } = {}) => {
@@ -2173,9 +2192,9 @@ export function install(rt) {
     const roomId = switchingOf(id)?.roomId
     return typeof roomId === 'string' && roomId !== '' ? roomId : undefined
   }
+  const groupRoomOf = id => rt.roomOwners?.get(id) ?? executionRoomId(rt, id, { includePast: true }) ?? switchingRoomOf(id)
   const isGroupSession = id => rt.groupOwners?.has(id) === true || rt.roomOwners?.has(id) === true
-    || rt.taskOwners?.get(id)?.roomId !== undefined || rt.pastOwners?.get(id)?.roomId !== undefined
-    || switchingRoomOf(id) !== undefined
+    || groupRoomOf(id) !== undefined
   const executionIds = exec => [exec?.agent?.id, exec?.agent?.session?.header?.id, exec?.agent?.session?.id]
   const isGroupExecution = exec => executionIds(exec).some(isGroupSession)
   const MAX_PARENT_SESSION_CACHE = 512
@@ -2205,8 +2224,6 @@ export function install(rt) {
   const nativeAgentLaunches = new Set(['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'send_message'])
   const matchedGroupTombstones = (botId, roomId) => groupTombstones.filter(entry =>
     botId === undefined || entry.bots.includes(botId) || entry.rooms?.includes(roomId))
-  const groupRoomOf = id => rt.roomOwners?.get(id) ?? rt.groupOwners?.get(id)?.roomId
-    ?? rt.taskOwners?.get(id)?.roomId ?? rt.pastOwners?.get(id)?.roomId ?? switchingRoomOf(id)
   const groupBotOf = (id) => {
     const botId = rt.selfOf(id)
     if (botId !== undefined) return botId
@@ -2510,6 +2527,7 @@ export function install(rt) {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
         ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
+        ...callMark(rt, id, exec.callId),
         sessionId: id,
         ...(roomId === undefined ? {} : { roomId }),
         name,
@@ -2560,6 +2578,7 @@ export function install(rt) {
         if (!canUse(secrets.get(secret.name), self)) return 'you may not use it; ask with request_secret'
         if (envStatus !== 'available') return `you may use it, but ${shellEnvUnavailableGuidance(envStatus)}`
         if (group) {
+          if (rt.isRouterPrimarySession?.(exec.agent?.id)) return routerVaultNotice
           if (groupRoomId === undefined) return `you may use it in your own chat or a foreground group session via ${VAULT_SHELL_TOOL}`
           const refKey = issueGroupSecretRef(self, groupRoomId, secret.name)
           if (refKey === undefined) return 'you may use it in your own chat'
