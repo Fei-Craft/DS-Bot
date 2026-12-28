@@ -186,6 +186,7 @@ export function install(rt) {
         privacyApprovalRefused: 'Privacy approvals must be completed on your computer or phone.',
         localApprovalRefused: 'This approval must be completed on your computer or phone.',
         secretAsk: `${values.bot} needs the key ${values.name} — fill it on the computer or the phone app.`,
+        secretReplace: `${values.bot} asks to update the key ${values.name} — update it on the computer or the phone app.`,
         viewCard: `${values.bot} shared a card:`,
         viewShow: `${values.bot} shared a card — answer it on the computer or the phone app.`,
         answered: 'answered',
@@ -261,6 +262,7 @@ export function install(rt) {
         privacyApprovalRefused: '隐私审批必须在电脑或手机 App 上完成。',
         localApprovalRefused: '此审批必须在电脑或手机 App 上完成。',
         secretAsk: `${values.bot} 要密钥 ${values.name}，请在电脑或手机 App 上填。`,
+        secretReplace: `${values.bot} 请求更新密钥 ${values.name}，请在电脑或手机 App 上更新。`,
         viewCard: `${values.bot} 发了一个卡片：`,
         viewShow: `${values.bot} 发了一个卡片，请在电脑或手机 App 上回复。`,
         answered: '已答',
@@ -336,6 +338,7 @@ export function install(rt) {
         privacyApprovalRefused: '隱私審批必須在電腦或手機 App 上完成。',
         localApprovalRefused: '此審批必須在電腦或手機 App 上完成。',
         secretAsk: `${values.bot} 要金鑰 ${values.name}，請在電腦或手機 App 上填。`,
+        secretReplace: `${values.bot} 請求更新金鑰 ${values.name}，請在電腦或手機 App 上更新。`,
         viewCard: `${values.bot} 發了一個卡片：`,
         viewShow: `${values.bot} 發了一個卡片，請在電腦或手機 App 上回覆。`,
         answered: '已答',
@@ -411,6 +414,7 @@ export function install(rt) {
         privacyApprovalRefused: 'プライバシー承認は PC またはスマホアプリで完了してください。',
         localApprovalRefused: 'この承認は PC またはスマホアプリで完了してください。',
         secretAsk: `${values.bot} がシークレット ${values.name} を必要としています。PC またはスマホアプリで入力してください。`,
+        secretReplace: `${values.bot} がシークレット ${values.name} の更新を求めています。PC またはスマホアプリで更新してください。`,
         viewCard: `${values.bot} がカードを共有しました：`,
         viewShow: `${values.bot} がカードを共有しました。PC またはスマホアプリで回答してください。`,
         answered: '回答済み',
@@ -486,6 +490,7 @@ export function install(rt) {
         privacyApprovalRefused: '프라이버시 승인은 컴퓨터나 휴대폰 앱에서 완료해야 합니다.',
         localApprovalRefused: '이 승인은 컴퓨터나 휴대폰 앱에서 완료해야 합니다.',
         secretAsk: `${values.bot}에서 시크릿 ${values.name}이(가) 필요합니다. 컴퓨터나 휴대폰 앱에서 입력해 주세요.`,
+        secretReplace: `${values.bot}에서 시크릿 ${values.name} 업데이트를 요청했습니다. 컴퓨터나 휴대폰 앱에서 업데이트해 주세요.`,
         viewCard: `${values.bot}에서 카드를 보냈습니다:`,
         viewShow: `${values.bot}에서 카드를 보냈습니다. 컴퓨터나 휴대폰 앱에서 응답해 주세요.`,
         answered: '응답함',
@@ -561,6 +566,7 @@ export function install(rt) {
         privacyApprovalRefused: 'Las aprobaciones de privacidad deben completarse en tu ordenador o teléfono.',
         localApprovalRefused: 'Esta aprobación debe completarse en tu ordenador o teléfono.',
         secretAsk: `${values.bot} necesita la clave ${values.name} — rellénala en el ordenador o en la app móvil.`,
+        secretReplace: `${values.bot} solicita actualizar la clave ${values.name} — actualízala en el ordenador o en la app móvil.`,
         viewCard: `${values.bot} compartió una tarjeta:`,
         viewShow: `${values.bot} compartió una tarjeta — respóndela en el ordenador o en la app móvil.`,
         answered: 'respondido',
@@ -636,6 +642,7 @@ export function install(rt) {
         privacyApprovalRefused: 'Les approbations de confidentialité doivent être effectuées sur votre ordinateur ou votre téléphone.',
         localApprovalRefused: 'Cette approbation doit être effectuée sur votre ordinateur ou votre téléphone.',
         secretAsk: `${values.bot} a besoin de la clé ${values.name} — renseignez-la sur l’ordinateur ou l’application mobile.`,
+        secretReplace: `${values.bot} demande de mettre à jour la clé ${values.name} — mettez-la à jour sur l’ordinateur ou l’application mobile.`,
         viewCard: `${values.bot} a partagé une carte :`,
         viewShow: `${values.bot} a partagé une carte — répondez-y sur l’ordinateur ou l’application mobile.`,
         answered: 'répondu',
@@ -711,6 +718,7 @@ export function install(rt) {
         privacyApprovalRefused: 'Datenschutz-Freigaben müssen am Computer oder auf dem Smartphone abgeschlossen werden.',
         localApprovalRefused: 'Diese Freigabe muss am Computer oder auf dem Smartphone abgeschlossen werden.',
         secretAsk: `${values.bot} benötigt den Schlüssel ${values.name} — gib ihn am Computer oder in der Smartphone-App ein.`,
+        secretReplace: `${values.bot} bittet um Aktualisierung des Schlüssels ${values.name} — aktualisiere ihn am Computer oder in der Smartphone-App.`,
         viewCard: `${values.bot} hat eine Karte geteilt:`,
         viewShow: `${values.bot} hat eine Karte geteilt — beantworte sie am Computer oder in der Smartphone-App.`,
         answered: 'beantwortet',
@@ -1755,12 +1763,18 @@ export function install(rt) {
     }
     const alias = (kind, id) => createHmac('sha256', attributionKey).update(JSON.stringify([conn.id, kind, id])).digest('hex').slice(0, 12)
     const pairedName = conn.paired?.find(peer => peer.id === msg.sender.id)?.name
-    const senderIds = [msg.sender.id]
-    const sender = label(pairedName, senderIds) || label(msg.sender.name, senderIds) || `participant ${alias('sender', msg.sender.id)}`
-    if (msg.chat.kind !== 'group') return `Sender ${JSON.stringify(sender)} in a direct chat.`
-    const groupIds = [msg.chat.key, msg.sender.id, ...(conn.paired ?? []).map(peer => peer.id)]
-    const group = label(chat.title, groupIds) || `group ${alias('chat', msg.chat.key)}`
-    return `Sender ${JSON.stringify(sender)} in group chat ${JSON.stringify(group)}.`
+    const inGroup = msg.chat.kind === 'group'
+    const qqGroup = inGroup && conn.platform === 'qq'
+    const groupIds = inGroup ? [msg.chat.key, msg.sender.id, ...(conn.paired ?? []).map(peer => peer.id)] : []
+    const senderIds = qqGroup ? groupIds : [msg.sender.id]
+    const name = label(pairedName, senderIds) || label(msg.sender.name, senderIds)
+    const sender = name || `participant ${alias('sender', msg.sender.id)}`
+    if (!inGroup) return `Sender ${JSON.stringify(sender)} in a direct chat.`
+    // QQ nicknames can collide or change. Keep the same opaque tag even when a name is available.
+    const tag = qqGroup && name ? ` (participant ${alias('sender', msg.sender.id)})` : ''
+    // A legacy QQ chat title may still be the OpenID of a member who has since unpaired.
+    const group = label(qqGroup ? msg.chat.title : chat.title, groupIds) || `group ${alias('chat', msg.chat.key)}`
+    return `Sender ${JSON.stringify(sender)}${tag} in group chat ${JSON.stringify(group)}.`
   }
   const rememberRequestChannel = (requestId, conn, attribution) => {
     const channel = channelNameOfConnection(conn)
@@ -4395,7 +4409,7 @@ export function install(rt) {
           if (request.status !== 'pending' || request.roomId !== undefined) continue
           const origin = originOf(chatOfBot(botId))
           if (origin === undefined || origin.conn.id !== conn.id) continue
-          await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], text('secretAsk', { bot: bot.name, name: request.name }))
+          await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], text(request.kind === 'replace' ? 'secretReplace' : 'secretAsk', { bot: bot.name, name: request.name }))
         }
       }
       // Simple views use buttons or numbers; forms use an explicit delivery code.
@@ -5174,8 +5188,8 @@ export function install(rt) {
   // connection across several awaits (account swap, removal). Two overlapping
   // calls on the same connection interleave their mutation steps — one swap's
   // stop/reset/mutate sequence torn apart by the other — so they run one
-  // behind the other through this promise queue. The map never shrinks
-  // (ids are never reused), so a finished tail stays as the chain head.
+  // behind the other through this promise queue. Finished tails are pruned
+  // once no newer operation is queued behind them.
   const connectionOps = new Map()
   // The async-local operation context is what makes the per-connection mutex
   // re-entrant instead of deadlocking: updateConnection ends with a sync(),
@@ -5194,7 +5208,11 @@ export function install(rt) {
       () => connOpContext.run({ id }, op),
       () => connOpContext.run({ id }, op),
     )
-    connectionOps.set(id, run.catch(() => {}))
+    const settled = run.catch(() => {})
+    connectionOps.set(id, settled)
+    settled.finally(() => {
+      if (connectionOps.get(id) === settled) connectionOps.delete(id)
+    })
     return run
   }
 
@@ -7267,7 +7285,9 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imProactiveList, imProactiveSet, imProactiveRoutes, imDeliverProactiveNotify, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+  const imStats = () => ({ connectionOps: connectionOps.size })
+
+  Object.assign(rt, { imView, imStatusView, imStats, imViaView, questionImWithheld, imEndpoint, imProactiveList, imProactiveSet, imProactiveRoutes, imDeliverProactiveNotify, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
     flushWorkerIm,
     taskReportHasImOrigin: taskId => taskReportImOrigin(taskId)?.connId !== undefined,
   })
