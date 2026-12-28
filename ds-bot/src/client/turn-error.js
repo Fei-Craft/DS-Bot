@@ -165,6 +165,12 @@ function useAccountView(actions) {
   return useSyncExternalStore(source?.subscribe ?? NO_SUBSCRIBE, read, read)
 }
 
+function useSignInAttempt(actions) {
+  const subscribe = typeof actions?.watchSignIn === 'function' ? actions.watchSignIn : NO_SUBSCRIBE
+  const read = typeof actions?.signInAttempt === 'function' ? () => actions.signInAttempt() ?? null : NO_VIEW
+  return useSyncExternalStore(subscribe, read, read)
+}
+
 // The DeepSeek account's own top-up page.
 const topUpOf = (view) => {
   const url = view?.links?.topUpUrl
@@ -560,6 +566,8 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const [error, setError] = useState('')
   const account = useAccountView(actions)
   const signedIn = account?.status === 'credential-stored'
+  const signInAttempt = useSignInAttempt(actions)
+  const tracksSignIn = typeof actions?.watchSignIn === 'function' && typeof actions?.signInAttempt === 'function'
   const topUp = topUpOf(account)
   const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1
   const replySessionId = typeof reply.sessionId === 'string' && reply.sessionId !== '' ? reply.sessionId : undefined
@@ -641,13 +649,20 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   useEffect(() => {
     if (joining === null) return undefined
     if (!interactive || joining.token !== failureToken) { setJoining(null); return undefined }
-    if (!signedIn) return undefined
+    if (joining.attempt !== null && signInAttempt !== null && signInAttempt !== joining.attempt) {
+      setJoining(null)
+      return undefined
+    }
+    if (!signedIn) {
+      if (joining.attempt !== null && signInAttempt !== joining.attempt) setJoining(null)
+      return undefined
+    }
     if (bot === undefined || bot.model !== joining.from) { setJoining(null); return undefined }
     if (listed !== undefined) { setJoining(null); moveToAccount(); return undefined }
     void actions?.refreshModels?.()
     const timer = setTimeout(() => { setJoining(null); actions?.showDetails?.(bot.id ?? sessionId) }, ACCOUNT_MODELS_WAIT_MS)
     return () => clearTimeout(timer)
-  }, [joining, interactive, failureToken, signedIn, listed, bot?.model])
+  }, [joining, interactive, failureToken, signInAttempt, signedIn, listed, bot?.model])
   const label = t('{name} stopped: {reason}. {hint}', { name: bot.name, reason, hint })
   const settled = () => {
     const failBadges = [
@@ -681,9 +696,20 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const keyElsewhere = official && actions.openHarnessOnboarding ? () => actions.openHarnessOnboarding(OFFICIAL) : manageModels(actions)
   const viaAccount = () => {
     if (signedIn) { moveToAccount(); return }
-    setJoining({ from: bot.model, token: failureToken })
-    actions.signIn()
+    const returned = actions.signIn()
+    const attempt = typeof returned === 'number' ? returned : actions.signInAttempt?.()
+    setJoining({
+      from: bot.model,
+      token: failureToken,
+      attempt: tracksSignIn && typeof attempt === 'number' ? attempt : null,
+    })
   }
+  const cancelJoining = fn => (typeof fn === 'function'
+    ? (...args) => {
+        setJoining(null)
+        return fn(...args)
+      }
+    : undefined)
   const toggleKeying = () => {
     setJoining(null)
     setKeying(value => !value)
@@ -715,14 +741,14 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
       }, (failure) => { setSwitching('idle'); setError(hostText(failure?.message ?? String(failure))) })
   }
   const runs = {
-    key: keyHere ? toggleKeying : keyElsewhere,
-    rekey: keyHere ? toggleKeying : keyElsewhere,
+    key: keyHere ? toggleKeying : cancelJoining(keyElsewhere),
+    rekey: keyHere ? toggleKeying : cancelJoining(keyElsewhere),
     'sign-in': viaAccount,
     'use-account': viaAccount,
-    'sign-in-again': () => actions.signIn(),
+    'sign-in-again': cancelJoining(() => actions.signIn()),
     'new-part': typeof actions.groupNewPart === 'function' ? startCleanPart : undefined,
     model: typeof actions.showDetails === 'function' ? () => { setJoining(null); actions.showDetails(bot.id) } : undefined,
-    'model-settings': manageModels(actions),
+    'model-settings': cancelJoining(manageModels(actions)),
   }
   const fixes = fixesFor(reply.code, { canSignIn, official, topUp: topUp !== undefined, onAccount: provider === ACCOUNT })
     .filter(fix => fix === 'top-up' || runs[fix] !== undefined)
@@ -738,6 +764,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const retryFirst = retrying && (fixes.length === 0 || CREDENTIAL_CODES.has(reply.code))
   const resume = () => {
     if (retry !== 'idle') return
+    setJoining(null)
     setRetry('busy')
     setError('')
     void Promise.resolve(actions.resume(bot.id, { ...(memberSessionId === undefined ? {} : { sessionId: memberSessionId }), roomId: room.id }))

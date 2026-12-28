@@ -1098,6 +1098,20 @@ test('team-core assembleTeamActions rejects extra keys colliding with shared act
   const jump = { seq: 5, text: 'hello' }
   actions.openSession('bot-a', jump)
   assert.deepEqual(seenMessage, jump)
+
+  const seenAttempts = []
+  const offSignIn = actions.watchSignIn(() => seenAttempts.push(actions.signInAttempt()))
+  assert.equal(actions.signInAttempt(), null)
+  const first = actions.signIn()
+  assert.equal(first, 1)
+  assert.equal(actions.signInAttempt(), 1)
+  actions.closeSignIn()
+  assert.equal(actions.signInAttempt(), null)
+  const second = actions.signIn()
+  assert.equal(second, 2)
+  assert.equal(actions.signInAttempt(), 2)
+  offSignIn()
+  assert.deepEqual(seenAttempts, [1, null, 2])
 })
 
 test('team-core actions stageImage and stageFile forward optional AbortSignal to call', async () => {

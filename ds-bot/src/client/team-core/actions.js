@@ -39,6 +39,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
   // Cards of long pastes, numbered as they come; each waits for the shell's attachment.
   let pastes = 0
+  let signInAttempts = 0
   const pasteState = (state, sessionId, blocks) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks } })
   // An action that shows the panel lands the yield with it: when a folded
   // panel's explicit opener fires, the column gives way in the same set.
@@ -209,8 +210,15 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     openConnectors: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page: 'connectors', id: null }, menu: null, palette: null, newChat: null })) },
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings('plugins', focus),
-    signIn: () => ui.set(state => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
+    signIn: () => {
+      signInAttempts += 1
+      const attempt = signInAttempts
+      ui.set(state => ({ ...state, signIn: attempt }))
+      return attempt
+    },
     closeSignIn: () => ui.set(state => ({ ...state, signIn: null })),
+    signInAttempt: () => ui.getSnapshot().signIn ?? null,
+    watchSignIn: listener => ui.subscribe(listener),
     learningAnswer: (id, approve) => after(call('learning-answer', { id, approve })),
     beginAgentRename: sessionId => ui.set(state => ({ ...state, renameAgent: sessionId })),
     endAgentRename: () => ui.set(state => (state.renameAgent ? { ...state, renameAgent: null } : state)),

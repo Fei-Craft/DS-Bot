@@ -46032,6 +46032,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
   const memoryOf = (id) => roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id };
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id;
   let pastes = 0;
+  let signInAttempts = 0;
   const pasteState = (state, sessionId, blocks2) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks2 } });
   const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true;
   const openSideChat = (sessionId, chatId) => {
@@ -46223,8 +46224,15 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings("plugins", focus),
-    signIn: () => ui.set((state) => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
+    signIn: () => {
+      signInAttempts += 1;
+      const attempt = signInAttempts;
+      ui.set((state) => ({ ...state, signIn: attempt }));
+      return attempt;
+    },
     closeSignIn: () => ui.set((state) => ({ ...state, signIn: null })),
+    signInAttempt: () => ui.getSnapshot().signIn ?? null,
+    watchSignIn: (listener) => ui.subscribe(listener),
     learningAnswer: (id, approve) => after(call2("learning-answer", { id, approve })),
     beginAgentRename: (sessionId) => ui.set((state) => ({ ...state, renameAgent: sessionId })),
     endAgentRename: () => ui.set((state) => state.renameAgent ? { ...state, renameAgent: null } : state),
@@ -84136,6 +84144,11 @@ function useAccountView(actions) {
   const read = source ? () => source.getSnapshot()?.view ?? null : NO_VIEW;
   return (0, import_react72.useSyncExternalStore)(source?.subscribe ?? NO_SUBSCRIBE, read, read);
 }
+function useSignInAttempt(actions) {
+  const subscribe2 = typeof actions?.watchSignIn === "function" ? actions.watchSignIn : NO_SUBSCRIBE;
+  const read = typeof actions?.signInAttempt === "function" ? () => actions.signInAttempt() ?? null : NO_VIEW;
+  return (0, import_react72.useSyncExternalStore)(subscribe2, read, read);
+}
 var topUpOf = (view) => {
   const url = view?.links?.topUpUrl;
   return typeof url === "string" && url.startsWith("https://") ? url : void 0;
@@ -84527,6 +84540,8 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
   const [error, setError] = (0, import_react72.useState)("");
   const account = useAccountView(actions);
   const signedIn = account?.status === "credential-stored";
+  const signInAttempt = useSignInAttempt(actions);
+  const tracksSignIn = typeof actions?.watchSignIn === "function" && typeof actions?.signInAttempt === "function";
   const topUp = topUpOf(account);
   const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1;
   const replySessionId = typeof reply.sessionId === "string" && reply.sessionId !== "" ? reply.sessionId : void 0;
@@ -84606,7 +84621,14 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
       setJoining(null);
       return void 0;
     }
-    if (!signedIn) return void 0;
+    if (joining.attempt !== null && signInAttempt !== null && signInAttempt !== joining.attempt) {
+      setJoining(null);
+      return void 0;
+    }
+    if (!signedIn) {
+      if (joining.attempt !== null && signInAttempt !== joining.attempt) setJoining(null);
+      return void 0;
+    }
     if (bot === void 0 || bot.model !== joining.from) {
       setJoining(null);
       return void 0;
@@ -84622,7 +84644,7 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
       actions?.showDetails?.(bot.id ?? sessionId);
     }, ACCOUNT_MODELS_WAIT_MS);
     return () => clearTimeout(timer3);
-  }, [joining, interactive, failureToken, signedIn, listed, bot?.model]);
+  }, [joining, interactive, failureToken, signInAttempt, signedIn, listed, bot?.model]);
   const label = t("{name} stopped: {reason}. {hint}", { name: bot.name, reason, hint });
   const settled = () => {
     const failBadges = [
@@ -84662,9 +84684,18 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
       moveToAccount();
       return;
     }
-    setJoining({ from: bot.model, token: failureToken });
-    actions.signIn();
+    const returned = actions.signIn();
+    const attempt = typeof returned === "number" ? returned : actions.signInAttempt?.();
+    setJoining({
+      from: bot.model,
+      token: failureToken,
+      attempt: tracksSignIn && typeof attempt === "number" ? attempt : null
+    });
   };
+  const cancelJoining = (fn2) => typeof fn2 === "function" ? (...args) => {
+    setJoining(null);
+    return fn2(...args);
+  } : void 0;
   const toggleKeying = () => {
     setJoining(null);
     setKeying((value) => !value);
@@ -84694,17 +84725,17 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
     });
   };
   const runs = {
-    key: keyHere ? toggleKeying : keyElsewhere,
-    rekey: keyHere ? toggleKeying : keyElsewhere,
+    key: keyHere ? toggleKeying : cancelJoining(keyElsewhere),
+    rekey: keyHere ? toggleKeying : cancelJoining(keyElsewhere),
     "sign-in": viaAccount,
     "use-account": viaAccount,
-    "sign-in-again": () => actions.signIn(),
+    "sign-in-again": cancelJoining(() => actions.signIn()),
     "new-part": typeof actions.groupNewPart === "function" ? startCleanPart : void 0,
     model: typeof actions.showDetails === "function" ? () => {
       setJoining(null);
       actions.showDetails(bot.id);
     } : void 0,
-    "model-settings": manageModels(actions)
+    "model-settings": cancelJoining(manageModels(actions))
   };
   const fixes = fixesFor(reply.code, { canSignIn, official, topUp: topUp !== void 0, onAccount: provider === ACCOUNT }).filter((fix) => fix === "top-up" || runs[fix] !== void 0);
   const repeatedCleanPart = !fixes.includes("new-part") && repeatCount >= 2 && isConsecutiveRecoverableCode(reply.code, status) && typeof actions.groupNewPart === "function";
@@ -84713,6 +84744,7 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
   const retryFirst = retrying && (fixes.length === 0 || CREDENTIAL_CODES.has(reply.code));
   const resume = () => {
     if (retry !== "idle") return;
+    setJoining(null);
     setRetry("busy");
     setError("");
     void Promise.resolve(actions.resume(bot.id, { ...memberSessionId === void 0 ? {} : { sessionId: memberSessionId }, roomId: room2.id })).then((result) => {

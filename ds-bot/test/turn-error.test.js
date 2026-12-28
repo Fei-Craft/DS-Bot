@@ -1640,3 +1640,141 @@ test('GroupFailureEvent does not borrow newer same-room bot.blocked or dismiss i
   assert.deepEqual(isoCard.bot.blocked, isoNewerBlocked)
 })
 
+test('GroupFailureEvent binds joining to the initiated sign-in attempt and cancels on abandonment, replacement, or switching to API key', async () => {
+  storageMap.clear()
+  sessionStorageMap.clear()
+
+  const attachSignInTracker = (side) => {
+    let seq = 0
+    let active = null
+    const listeners = new Set()
+    const notify = () => { for (const fn of listeners) fn() }
+    side.actions.signIn = () => {
+      seq += 1
+      active = seq
+      side.calls.push(['signIn', active])
+      notify()
+      return active
+    }
+    side.actions.closeSignIn = () => {
+      active = null
+      notify()
+    }
+    side.actions.signInAttempt = () => active
+    side.actions.watchSignIn = (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    }
+    return {
+      openFromElsewhere: () => side.actions.signIn(),
+      closeDialog: () => side.actions.closeSignIn(),
+    }
+  }
+
+  // 1. User starts sign-in from the card, then abandons/closes the dialog without signing in.
+  //    Later signing in from another entry point must NOT mutate the Bot's model.
+  const abandonedAccount = { status: 'signed-out', links: null }
+  const abandoned = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: 4001,
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 4001 },
+    account: abandonedAccount,
+    catalog: withAccount,
+    signIn: true,
+  })
+  const abandonedTracker = attachSignInTracker(abandoned)
+  abandoned.actionButtons(abandoned.render()).find(b => b.label === 'Sign in with a DeepSeek account').node.props.onClick()
+  abandoned.render()
+  abandonedTracker.closeDialog()
+  abandoned.render()
+  abandonedTracker.openFromElsewhere()
+  abandonedAccount.status = 'credential-stored'
+  abandoned.render()
+  await tick()
+  assert.equal(abandoned.calls.some(call => call[0] === 'updateBot'), false, 'abandoned sign-in must not trigger updateBot on later sign-in')
+
+  // 2. Another sign-in attempt starts before the first finishes: completing the newer attempt must NOT mutate the Bot's model.
+  const replacedAccount = { status: 'signed-out', links: null }
+  const replaced = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: 4002,
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 4002 },
+    account: replacedAccount,
+    catalog: withAccount,
+    signIn: true,
+  })
+  const replacedTracker = attachSignInTracker(replaced)
+  replaced.actionButtons(replaced.render()).find(b => b.label === 'Sign in with a DeepSeek account').node.props.onClick()
+  replaced.render()
+  replacedTracker.openFromElsewhere()
+  replacedAccount.status = 'credential-stored'
+  replaced.render()
+  await tick()
+  assert.equal(replaced.calls.some(call => call[0] === 'updateBot'), false, 'superseded sign-in attempt must not trigger updateBot')
+
+  // 3. Completing THIS sign-in attempt (even if the dialog closes as credential-stored arrives) moves the Bot to the account model.
+  const completedAccount = { status: 'signed-out', links: null }
+  const completed = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: 4003,
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 4003 },
+    account: completedAccount,
+    catalog: withAccount,
+    signIn: true,
+  })
+  const completedTracker = attachSignInTracker(completed)
+  completed.actionButtons(completed.render()).find(b => b.label === 'Sign in with a DeepSeek account').node.props.onClick()
+  completed.render()
+  completedAccount.status = 'credential-stored'
+  completedTracker.closeDialog()
+  completed.render()
+  await tick()
+  assert.deepEqual(
+    completed.calls.filter(call => call[0] === 'updateBot'),
+    [['updateBot', 'coder', { model: 'deepseek-account/deepseek-v4-flash' }]],
+    'completing the card sign-in attempt must switch the Bot to the account model',
+  )
+
+  // 4. Switching to external API key onboarding (when inline setProviderKey is unavailable) cancels joining.
+  const apiKeyAccount = { status: 'signed-out', links: null }
+  const apiKeySide = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: 4004,
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 4004 },
+    account: apiKeyAccount,
+    catalog: withAccount,
+    signIn: true,
+  })
+  apiKeySide.actions.setProviderKey = undefined
+  apiKeySide.actionButtons(apiKeySide.render()).find(b => b.label === 'Sign in with a DeepSeek account').node.props.onClick()
+  apiKeySide.render()
+  apiKeySide.actionButtons(apiKeySide.render()).find(b => b.label === 'Enter API key').node.props.onClick()
+  apiKeySide.render()
+  apiKeyAccount.status = 'credential-stored'
+  apiKeySide.render()
+  await tick()
+  assert.equal(apiKeySide.calls.some(call => call[0] === 'onboarding'), true)
+  assert.equal(apiKeySide.calls.some(call => call[0] === 'updateBot'), false, 'switching to external API key flow must cancel joining')
+
+  // 5. Card becoming read-only cancels joining so later sign-in does not mutate the Bot's model.
+  const settledAccount = { status: 'signed-out', links: null }
+  const settledSide = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: 4005,
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 4005 },
+    account: settledAccount,
+    catalog: withAccount,
+    signIn: true,
+  })
+  settledSide.actionButtons(settledSide.render()).find(b => b.label === 'Sign in with a DeepSeek account').node.props.onClick()
+  settledSide.render()
+  settledSide.props.liveFailure = false
+  settledSide.render()
+  settledSide.props.liveFailure = true
+  settledAccount.status = 'credential-stored'
+  settledSide.render()
+  await tick()
+  assert.equal(settledSide.calls.some(call => call[0] === 'updateBot'), false, 'turning read-only must cancel joining')
+})
+
+
