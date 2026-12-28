@@ -1,33 +1,82 @@
 import { SPRINGS } from '../shared/motion-springs.js'
 
 // A damped spring (mass 1) sampled into a CSS linear() easing, for WAAPI glides
-// and CSS transitions alike.
-export function springEasing(stiffness, damping) {
+// and CSS transitions alike. `velocity` is the speed it sets off with, in travels per
+// second, for a glide that takes over from one still under way.
+export function springEasing(stiffness, damping, velocity = 0) {
   const w0 = Math.sqrt(stiffness)
   const zeta = damping / (2 * w0)
   const at = (t) => {
-    if (zeta >= 1) return 1 - (1 + w0 * t) * Math.exp(-w0 * t)
+    if (zeta >= 1) return 1 - (1 + (w0 - velocity) * t) * Math.exp(-w0 * t)
     const wd = w0 * Math.sqrt(1 - zeta * zeta)
-    return 1 - Math.exp(-zeta * w0 * t) * (Math.cos(wd * t) + (zeta * w0 / wd) * Math.sin(wd * t))
+    return 1 - Math.exp(-zeta * w0 * t) * (Math.cos(wd * t) + ((zeta * w0 - velocity) / wd) * Math.sin(wd * t))
   }
-  let end = 0.05
-  while (end < 2 && Math.abs(1 - at(end)) > 0.001) end += 0.01
-  const points = Array.from({ length: 25 }, (_, index) => (index === 24 ? 1 : at(end * index / 24)).toFixed(4))
+  // Searched from the far end: a spring that overshoots passes 1 at speed on its way, and
+  // stopping there would cut the move off instead of letting it settle.
+  let steps = 200
+  while (steps > 5 && Math.abs(1 - at((steps - 1) / 100)) <= 0.001) steps -= 1
+  const end = steps / 100
+  const points = Array.from({ length: 33 }, (_, index) => (index === 32 ? 1 : at(end * index / 32)).toFixed(4))
   // `progress(ms)` is the same curve for a glide a script drives frame by frame, one
   // that follows a target moving as it goes; it reads 1 once `duration` has passed.
   const duration = Math.round(end * 1000)
   const progress = ms => (ms >= duration ? 1 : ms <= 0 ? 0 : at(ms / 1000))
-  return { duration, easing: `linear(${points.join(',')})`, stiffness, damping, progress }
+  // Travels per second at `ms`, so the next glide can set off at the speed on screen.
+  const speed = ms => (ms >= duration || ms < 0 ? 0 : ms < 1 ? velocity : (at((ms + 1) / 1000) - at((ms - 1) / 1000)) * 500)
+  return { duration, easing: `linear(${points.join(',')})`, stiffness, damping, progress, speed }
+}
+
+// `curve` for a glide over `distance` px that sets off at `velocity` px per second.
+export const springFrom = (curve, distance, velocity) => (Math.abs(distance) < 0.5 || Math.abs(velocity) < 1
+  ? curve
+  : springEasing(curve.stiffness, curve.damping, velocity / distance))
+
+// Starts an animation on the current frame. Left to itself it waits a frame or two for the
+// compositor, which holds a redirected move still in the middle of its way.
+export function launch(node, frames, options) {
+  const animation = node.animate(frames, options)
+  const now = globalThis.document?.timeline?.currentTime
+  if (animation && typeof now === 'number') animation.startTime = now
+  return animation
+}
+
+const flights = new WeakMap()
+
+// Ends a glide of `node` still under way and says how far from its place it was and how
+// fast it went, for whatever moves the node next.
+export function stopGlide(node, track = 'y') {
+  const last = flights.get(node)?.get(track)
+  const state = last?.animation?.playState
+  if (!state || state === 'finished' || state === 'idle') return { offset: 0, velocity: 0 }
+  const ms = Number(last.animation.currentTime) || 0
+  last.animation.cancel()
+  flights.get(node).delete(track)
+  return { offset: last.from * (1 - last.curve.progress(ms)), velocity: -last.from * last.curve.speed(ms) }
+}
+
+// Glides `node` from `offset` px away back to its place. `frame(x)` is the keyframe at x px
+// away. A glide of the same `track` still under way hands over what is left of it and its
+// speed, so a new destination bends the move instead of jumping back or starting from rest.
+export function glideHome(node, offset, curve, frame, { velocity = 0, track = 'y', id } = {}) {
+  let tracks = flights.get(node)
+  if (!tracks) flights.set(node, tracks = new Map())
+  const rest = stopGlide(node, track)
+  const from = offset + rest.offset
+  const v = velocity + rest.velocity
+  const run = springFrom(curve, -from, v)
+  const animation = launch(node, [frame(from), frame(0)], { duration: run.duration, easing: run.easing, ...(id ? { id } : {}) })
+  tracks.set(track, { animation, from, curve: run })
+  return animation
 }
 
 // The spring physics themselves are shared with the phone in shared/motion-springs.js;
 // these are the same numbers sampled into CSS easings.
 export const SPRING_SHAPE = springEasing(SPRINGS.shape.stiffness, SPRINGS.shape.damping)
 export const SPRING_TAP = springEasing(SPRINGS.tap.stiffness, SPRINGS.tap.damping)
-// Rows of a list move to new places on ω=22, ζ=0.8.
+// Rows of a list move to new places on ω=26, ζ=1.
 export const SPRING_LIST = springEasing(SPRINGS.list.stiffness, SPRINGS.list.damping)
-// A looser spring (ω≈18, ζ≈0.56) that overshoots a little, for a surface that stretches
-// open, and a quicker one for a mark that pops in.
+// A looser spring (ω≈18, ζ≈0.56) for the start window's whale, and a quicker one (ζ=0.7,
+// under 5% overshoot) for a small mark that pops in.
 export const SPRING_STRETCH = springEasing(SPRINGS.stretch.stiffness, SPRINGS.stretch.damping)
 export const SPRING_POP = springEasing(SPRINGS.pop.stiffness, SPRINGS.pop.damping)
 // A thumb's two edges: the one in front runs the fast spring (ω=28), the one behind
@@ -102,6 +151,15 @@ export function liveSprings(apply) {
         else values.set(key, { x, v: 0, to: x, k: 0, c: 0 })
         current[key] = x
       }
+    },
+    // Moves a value away from its rest at 0 and lets it spring back, keeping its speed.
+    shift(key, by, { stiffness: k, damping: c }) {
+      const value = values.get(key) ?? { x: 0, v: 0 }
+      values.set(key, Object.assign(value, { x: value.x + by, to: 0, k, c }))
+      if (typeof requestAnimationFrame !== 'function') Object.assign(value, { x: 0, v: 0 })
+      current[key] = value.x
+      if (typeof requestAnimationFrame !== 'function') { apply(current, false); return }
+      if (!frame) { fresh = true; last = performance.now(); frame = requestAnimationFrame(step) }
     },
     set(targets, curves, jump) {
       const immediate = jump || typeof requestAnimationFrame !== 'function'
