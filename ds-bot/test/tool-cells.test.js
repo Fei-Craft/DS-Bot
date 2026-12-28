@@ -1870,6 +1870,8 @@ test('#4642: PresentedFiles hides reveal and open-external when file.sessionId i
     ['open', 'copy-path'],
   )
   assert.deepEqual(reveals, [], 'never calls room-scoped revealFolder when file.sessionId is absent')
+})
+
 test('TriggerCell hides internal code-mode soft reminders while keeping background script notices visible', () => {
   const renderCodeMode = (key, content, source = { kind: 'code-mode', internal: true }) => {
     const out = expand(TriggerCell({
