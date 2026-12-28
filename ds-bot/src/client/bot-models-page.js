@@ -11,13 +11,31 @@ import { t } from './i18n.js'
 // Bots together. How a Bot runs belongs to the Bot, so a Bot on a local agent is listed
 // but cannot be selected; it changes only in its own settings.
 
-export const modelLine = (bot, roster) => {
+export const modelLineParts = (bot, roster) => {
   const shown = modelOf(bot, roster)
-  if (shown === undefined) return t('No model picked yet')
+  if (shown === undefined) return undefined
   // A local-agent row already names the agent with its badge and tag, so the provider would repeat it.
   const provider = isLocalRoute(shown.ref) ? undefined : shown.provider
-  const base = provider ? `${shown.name} · ${provider}` : shown.name
-  return shown.served ? base : t('{model} (not available)', { model: base })
+  return { name: shown.name, provider, served: shown.served }
+}
+
+export const modelLine = (bot, roster) => {
+  const parts = modelLineParts(bot, roster)
+  if (parts === undefined) return t('No model picked yet')
+  const base = parts.provider ? `${parts.name} · ${parts.provider}` : parts.name
+  return parts.served ? base : t('{model} (not available)', { model: base })
+}
+
+export const modelLineNodes = (bot, roster) => {
+  const parts = modelLineParts(bot, roster)
+  if (parts === undefined) return t('No model picked yet')
+  const name = parts.served ? parts.name : t('{model} (not available)', { model: parts.name })
+  if (!parts.provider) return [h('span', { key: 'name', className: 'bt-model-name' }, name)]
+  return [
+    h('span', { key: 'name', className: 'bt-model-name' }, name),
+    ' · ',
+    h('span', { key: 'provider', className: 'bt-model-provider' }, parts.provider),
+  ]
 }
 
 // A model's name, with its provider when another usable model shares the name.

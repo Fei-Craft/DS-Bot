@@ -23,7 +23,7 @@ runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
-const { BotModelsPage, modelLine, resultLine, summaryLine } = module.exports
+const { BotModelsPage, modelLine, modelLineNodes, resultLine, summaryLine } = module.exports
 
 function walk(node, found = []) {
   if (Array.isArray(node)) { for (const child of node) walk(child, found); return found }
@@ -93,6 +93,28 @@ test('the model line names its provider so same-name models stay apart, while a 
   assert.equal(modelLine({ id: 'a', model: 'acme/sonnet' }, twins), 'Sonnet · Acme Gateway')
   assert.equal(modelLine({ id: 'b', model: 'beta/sonnet' }, twins), 'Sonnet · Beta Proxy')
   assert.equal(modelLine({ id: 'l', model: 'local-claude-code/default' }, twins), 'CLI default')
+})
+
+test('the model line renders the provider in its own span so the ellipsis cannot eat it, keeping the full line as the title', () => {
+  const twins = { models: [
+    { ref: 'acme/sonnet', provider: 'acme', providerName: 'Acme Gateway', name: 'Sonnet' },
+    { ref: 'beta/sonnet', provider: 'beta', providerName: 'Beta Proxy', name: 'Sonnet' },
+    { ref: 'local-claude-code/default', provider: 'local-claude-code', providerName: 'Claude Code', name: 'CLI default' },
+  ] }
+  const shapeOf = node => typeof node === 'string' ? node : [node.props.className, textOf(node).join('')]
+  assert.deepEqual(Array.from(modelLineNodes({ id: 'a', model: 'acme/sonnet' }, twins), shapeOf), [
+    ['bt-model-name', 'Sonnet'],
+    ' · ',
+    ['bt-model-provider', 'Acme Gateway'],
+  ])
+  assert.deepEqual(Array.from(modelLineNodes({ id: 'l', model: 'local-claude-code/default' }, twins), shapeOf), [
+    ['bt-model-name', 'CLI default'],
+  ])
+  assert.deepEqual(Array.from(modelLineNodes({ id: 'g', name: 'G', model: 'official/gone' }, roster), shapeOf), [
+    ['bt-model-name', 'gone (not available)'],
+    ' · ',
+    ['bt-model-provider', 'official'],
+  ])
 })
 
 test('each result names its outcome, and a failure keeps the reason', () => {

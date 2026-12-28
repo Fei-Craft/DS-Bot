@@ -641,7 +641,9 @@ body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(i
 .bt-ov-face{position:relative;display:inline-flex;margin-bottom:2px}
 .bt-ov-face-dot{position:absolute;right:-2px;bottom:-2px;width:10px;height:10px;border-radius:50%;background:var(--bt-warn);box-shadow:0 0 0 2px var(--bt-card)}
 .bt-ov-bot-name{max-width:100%;font-size:13px;line-height:18px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-ov-bot-model{max-width:100%;font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-bot-model{display:flex;align-items:baseline;justify-content:center;max-width:100%;font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
+.bt-ov-bot-model .bt-model-name{font:inherit;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-bot-model .bt-model-provider{font:inherit;flex:none}
 .bt-ov-new,.bt-ov-more{justify-content:center;background:none;box-shadow:none;border-style:dashed;border-color:var(--bt-line-2);color:var(--bt-ink-2)}
 .bt-ov-new svg{width:20px;height:20px}
 .bt-ov-more-count{font-size:17px;line-height:24px;font-weight:600;color:var(--bt-ink)}
@@ -799,7 +801,9 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-set-proxy-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-top:.5px solid var(--bt-line)}
 .bt-set-hint.bt-danger,.bt-set-note.bt-danger{color:var(--bt-danger)}
 .bt-set-bot{flex:1;display:flex;align-items:center;gap:10px;min-width:0}
-.bt-set-bot-model{flex:0 1 auto;min-width:0;max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-set-bot-model{display:flex;align-items:baseline;flex:0 1 auto;min-width:0;max-width:40%;white-space:nowrap}
+.bt-set-bot-model .bt-model-name{font:inherit;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bt-set-bot-model .bt-model-provider{font:inherit;color:inherit;flex:none}
 .bt-set-bot>.bt-row-title{flex:none;max-width:60%}
 .bt-set-bot .bt-tag{flex:0 1 auto;min-width:0}
 .bt-browser-note{margin:0;padding:12px 16px;color:var(--bt-ink-2);font-size:12px;line-height:18px}

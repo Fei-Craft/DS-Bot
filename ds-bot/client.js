@@ -45950,7 +45950,9 @@ body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(i
 .bt-ov-face{position:relative;display:inline-flex;margin-bottom:2px}
 .bt-ov-face-dot{position:absolute;right:-2px;bottom:-2px;width:10px;height:10px;border-radius:50%;background:var(--bt-warn);box-shadow:0 0 0 2px var(--bt-card)}
 .bt-ov-bot-name{max-width:100%;font-size:13px;line-height:18px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-ov-bot-model{max-width:100%;font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-bot-model{display:flex;align-items:baseline;justify-content:center;max-width:100%;font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
+.bt-ov-bot-model .bt-model-name{font:inherit;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-bot-model .bt-model-provider{font:inherit;flex:none}
 .bt-ov-new,.bt-ov-more{justify-content:center;background:none;box-shadow:none;border-style:dashed;border-color:var(--bt-line-2);color:var(--bt-ink-2)}
 .bt-ov-new svg{width:20px;height:20px}
 .bt-ov-more-count{font-size:17px;line-height:24px;font-weight:600;color:var(--bt-ink)}
@@ -46108,7 +46110,9 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-set-proxy-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-top:.5px solid var(--bt-line)}
 .bt-set-hint.bt-danger,.bt-set-note.bt-danger{color:var(--bt-danger)}
 .bt-set-bot{flex:1;display:flex;align-items:center;gap:10px;min-width:0}
-.bt-set-bot-model{flex:0 1 auto;min-width:0;max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-set-bot-model{display:flex;align-items:baseline;flex:0 1 auto;min-width:0;max-width:40%;white-space:nowrap}
+.bt-set-bot-model .bt-model-name{font:inherit;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bt-set-bot-model .bt-model-provider{font:inherit;color:inherit;flex:none}
 .bt-set-bot>.bt-row-title{flex:none;max-width:60%}
 .bt-set-bot .bt-tag{flex:0 1 auto;min-width:0}
 .bt-browser-note{margin:0;padding:12px 16px;color:var(--bt-ink-2);font-size:12px;line-height:18px}
@@ -91515,12 +91519,28 @@ function summarizeModelChange(results) {
 // src/client/bot-models-page.js
 var import_react82 = require("react");
 init_i18n();
-var modelLine = (bot, roster) => {
+var modelLineParts = (bot, roster) => {
   const shown = modelOf(bot, roster);
-  if (shown === void 0) return t("No model picked yet");
+  if (shown === void 0) return void 0;
   const provider = isLocalRoute(shown.ref) ? void 0 : shown.provider;
-  const base = provider ? `${shown.name} · ${provider}` : shown.name;
-  return shown.served ? base : t("{model} (not available)", { model: base });
+  return { name: shown.name, provider, served: shown.served };
+};
+var modelLine = (bot, roster) => {
+  const parts = modelLineParts(bot, roster);
+  if (parts === void 0) return t("No model picked yet");
+  const base = parts.provider ? `${parts.name} · ${parts.provider}` : parts.name;
+  return parts.served ? base : t("{model} (not available)", { model: base });
+};
+var modelLineNodes = (bot, roster) => {
+  const parts = modelLineParts(bot, roster);
+  if (parts === void 0) return t("No model picked yet");
+  const name = parts.served ? parts.name : t("{model} (not available)", { model: parts.name });
+  if (!parts.provider) return [(0, import_react82.createElement)("span", { key: "name", className: "bt-model-name" }, name)];
+  return [
+    (0, import_react82.createElement)("span", { key: "name", className: "bt-model-name" }, name),
+    " · ",
+    (0, import_react82.createElement)("span", { key: "provider", className: "bt-model-provider" }, parts.provider)
+  ];
 };
 var modelName = (entry, catalog) => {
   const name = entry.name ?? entry.ref;
@@ -106724,7 +106744,7 @@ function Team({ roster, actions, onNavigate }) {
           needsKey(bot, roster) ? (0, import_react107.createElement)("span", { className: "bt-ov-face-dot", role: "img", "aria-label": t("Needs an API key") }) : null
         ),
         (0, import_react107.createElement)("span", { className: "bt-ov-bot-name" }, bot.name),
-        (0, import_react107.createElement)("span", { className: "bt-ov-bot-model" }, modelLine(bot, roster))
+        (0, import_react107.createElement)("span", { className: "bt-ov-bot-model", title: modelLine(bot, roster) }, modelLineNodes(bot, roster))
       )),
       room2 ? (0, import_react107.createElement)(
         "button",
@@ -110249,7 +110269,7 @@ function BotsPage({ roster, actions, run: run2 }) {
           bot.private === true ? (0, import_react111.createElement)("span", { className: "bt-tag" }, t("Private")) : null,
           bot.blocked !== void 0 ? (0, import_react111.createElement)("span", { className: "bt-tag", "data-tone": "warn" }, t("Needs fix")) : null
         ),
-        (0, import_react111.createElement)("span", { className: "bt-set-hint bt-set-bot-model" }, modelLine(bot, roster)),
+        (0, import_react111.createElement)("span", { className: "bt-set-hint bt-set-bot-model", title: modelLine(bot, roster) }, modelLineNodes(bot, roster)),
         (0, import_react111.createElement)("span", { className: "bt-chevron" }, (0, import_react111.createElement)(ChevronRightIcon))
       ))
     ),

@@ -1488,6 +1488,11 @@ test('Overview lists a Bot the model stopped once, and the Bots list shows engin
     draw('overview')
     await new Promise(resolve => setTimeout(resolve, 0))
     const tree = draw('overview')
+    const overviewCards = findAll(tree, n => n.props?.className === 'bt-ov-bot-model')
+    assert.ok(overviewCards.length > 0, 'the Overview renders Bot cards with model lines')
+    for (const card of overviewCards) {
+      assert.equal(findAll(card, n => n.props?.className === 'bt-model-provider').length, 1, 'each Overview card keeps its provider in its own span')
+    }
 
     // Writer lacks a key and is blocked: the key row names it, so it gets no row of its own.
     const alerts = findAll(tree, n => n.props?.className === 'bt-ov-alert')
@@ -1534,6 +1539,9 @@ test('Overview lists a Bot the model stopped once, and the Bots list shows engin
     assert.deepEqual(tagsOf(coder), ['Private', 'Needs fix'])
     assert.equal(findAll(coder, n => n.props?.['data-tone'] === 'warn').length, 1)
     assert.equal(textOf(findAll(coder, n => n.props?.className === 'bt-set-hint bt-set-bot-model')[0]), 'DeepSeek Chat · DeepSeek')
+    const modelSpan = findAll(coder, n => n.props?.className === 'bt-set-hint bt-set-bot-model')[0]
+    assert.equal(modelSpan.props.title, 'DeepSeek Chat · DeepSeek')
+    assert.equal(findAll(modelSpan, n => n.props?.className === 'bt-model-provider').length, 1, 'the provider sits in its own span so the ellipsis cannot eat it')
     const chief = rowOf('Chief')
     assert.equal(findAll(chief, n => n.props?.className === 'bt-agent-badge').length, 0)
     assert.deepEqual(tagsOf(chief), ['Main Bot'])

@@ -6,7 +6,7 @@ import { isMainOf } from './sources.js'
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon } from './icons.js'
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
-import { modelLine } from './bot-models-page.js'
+import { modelLine, modelLineNodes } from './bot-models-page.js'
 import { Collapse } from './ui/collapse.js'
 import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
 import { FolderMenu } from './folder-menu.js'
@@ -422,7 +422,7 @@ function BotsPage({ roster, actions, run }) {
           bot.hidden && !isMainOf(roster, bot.id) ? h('span', { className: 'bt-tag' }, t('Hidden')) : null,
           bot.private === true ? h('span', { className: 'bt-tag' }, t('Private')) : null,
           bot.blocked !== undefined ? h('span', { className: 'bt-tag', 'data-tone': 'warn' }, t('Needs fix')) : null),
-        h('span', { className: 'bt-set-hint bt-set-bot-model' }, modelLine(bot, roster)),
+        h('span', { className: 'bt-set-hint bt-set-bot-model', title: modelLine(bot, roster) }, modelLineNodes(bot, roster)),
         h('span', { className: 'bt-chevron' }, h(ChevronRightIcon))))),
     h(KeptPrivateSection, { key: 'kept', roster, actions, run, Section: SetSection, Row: SetRow }),
   ]
