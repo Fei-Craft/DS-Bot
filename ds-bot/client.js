@@ -35046,7 +35046,6 @@ function useIslandLiveRegion() {
       const meta = metaRef.current;
       if (!pickLiveEntry(entriesRef.current, "polite")) {
         clearTimer();
-        meta.lastAt = 0;
         meta.displayedPoliteToken = null;
         setText("polite", "");
         return;
@@ -35071,8 +35070,6 @@ function useIslandLiveRegion() {
           if (commit("polite")) {
             meta.lastAt = Date.now();
             if (pickLiveEntry(entriesRef.current, "polite", true)) schedulePolite();
-          } else if (!pickLiveEntry(entriesRef.current, "polite")) {
-            meta.lastAt = 0;
           }
         }, POLITE_THROTTLE_MS - elapsed);
       }
@@ -35095,7 +35092,6 @@ function useIslandLiveRegion() {
         return;
       }
       if (!pickLiveEntry(entriesRef.current, "polite")) {
-        meta.lastAt = 0;
         meta.displayedPoliteToken = null;
         setText("polite", "");
         return;
@@ -35394,6 +35390,8 @@ function DynamicIsland({
   const blurTimer = (0, import_react15.useRef)(null);
   const suppressFocusReveal = (0, import_react15.useRef)(false);
   const pendingFocusRescue = (0, import_react15.useRef)(null);
+  const lastTabBackward = (0, import_react15.useRef)(false);
+  const skipCompactFocusRestore = (0, import_react15.useRef)(false);
   const [hovered, setHovered] = (0, import_react15.useState)(false);
   const [focused, setFocused] = (0, import_react15.useState)(false);
   const focusedRef = (0, import_react15.useRef)(false);
@@ -35409,12 +35407,21 @@ function DynamicIsland({
   const compact2 = hoverReveal && hasPods && !anyOpen && !revealed;
   const compactRef = (0, import_react15.useRef)(false);
   compactRef.current = compact2;
+  const prevCompactRef = (0, import_react15.useRef)(compact2);
   const resolvedMorphKey = compact2 ? `compact:${morphKey}` : morphKey;
   useMorph(island, resolvedMorphKey, { width: true, curve: anyOpen ? SPRING_SHAPE : SPRING_SLIDE });
   (0, import_react15.useEffect)(() => () => {
     if (leaveTimer.current) clearTimeout(leaveTimer.current);
     if (blurTimer.current) clearTimeout(blurTimer.current);
   }, []);
+  (0, import_react15.useEffect)(() => {
+    if (!hoverReveal || typeof document === "undefined") return void 0;
+    const onKeyDown = (event) => {
+      if (event?.key === "Tab") lastTabBackward.current = Boolean(event.shiftKey);
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [hoverReveal]);
   (0, import_react15.useEffect)(() => {
     if (!hoverReveal || !hasPods) {
       if (leaveTimer.current) {
@@ -35430,24 +35437,6 @@ function DynamicIsland({
       setFocused(false);
     }
   }, [hoverReveal, hasPods]);
-  (0, import_react15.useLayoutEffect)(() => {
-    const prevTarget = pendingFocusRescue.current;
-    pendingFocusRescue.current = null;
-    if (!hoverReveal || !focused || compact2 || !prevTarget || typeof document === "undefined") return;
-    const root = island.current;
-    if (!root) return;
-    const active2 = document.activeElement;
-    if (active2 && root.contains?.(active2)) return;
-    if (root.contains?.(prevTarget)) return;
-    const podsNode = podsRef.current ?? root.querySelector?.(".bt-goal-pod");
-    const podFocusables = podsNode?.querySelectorAll?.(FOCUSABLE_SEL);
-    const target = (podFocusables && podFocusables.length > 0 ? podFocusables[podFocusables.length - 1] : null) ?? root.querySelector?.('.bt-island-top button:not([disabled]), .bt-island-top [tabindex]:not([tabindex="-1"])');
-    if (typeof target?.focus === "function") {
-      target.focus();
-    } else {
-      setFocused(false);
-    }
-  }, [hoverReveal, focused, compact2]);
   const restoreFocusFromPods = () => {
     if (typeof document === "undefined") return;
     const active2 = document.activeElement;
@@ -35464,6 +35453,33 @@ function DynamicIsland({
       }
     }
   };
+  (0, import_react15.useLayoutEffect)(() => {
+    const wasCompact = prevCompactRef.current;
+    prevCompactRef.current = compact2;
+    const skipRestore = skipCompactFocusRestore.current;
+    skipCompactFocusRestore.current = false;
+    if (hoverReveal && !wasCompact && compact2 && !skipRestore) {
+      restoreFocusFromPods();
+    }
+  }, [hoverReveal, compact2]);
+  (0, import_react15.useLayoutEffect)(() => {
+    const rescue = pendingFocusRescue.current;
+    pendingFocusRescue.current = null;
+    if (!hoverReveal || !focused || compact2 || !rescue || typeof document === "undefined") return;
+    const root = island.current;
+    if (!root) return;
+    const active2 = document.activeElement;
+    if (active2 && root.contains?.(active2)) return;
+    if (root.contains?.(rescue.target)) return;
+    const podsNode = podsRef.current ?? root.querySelector?.(".bt-goal-pod");
+    const podFocusables = podsNode?.querySelectorAll?.(FOCUSABLE_SEL);
+    const target = (podFocusables && podFocusables.length > 0 ? podFocusables[rescue.backward ? podFocusables.length - 1 : 0] : null) ?? root.querySelector?.('.bt-island-top button:not([disabled]), .bt-island-top [tabindex]:not([tabindex="-1"])');
+    if (typeof target?.focus === "function") {
+      target.focus();
+    } else {
+      setFocused(false);
+    }
+  }, [hoverReveal, focused, compact2]);
   const onEnter = hoverReveal ? () => {
     if (leaveTimer.current) {
       clearTimeout(leaveTimer.current);
@@ -35491,7 +35507,7 @@ function DynamicIsland({
       leaveTimer.current = null;
     }
     if (compactRef.current && compactBadge && event?.target && island.current?.contains?.(event.target)) {
-      pendingFocusRescue.current = event.target;
+      pendingFocusRescue.current = { target: event.target, backward: lastTabBackward.current };
     }
     setFocused(true);
   } : void 0;
@@ -35522,6 +35538,7 @@ function DynamicIsland({
       blurTimer.current = null;
     }
     if (reason === "escape") restoreFocusFromPods();
+    else if (reason === "pointer") skipCompactFocusRestore.current = true;
     setHovered(false);
     setFocused(false);
   };
@@ -91981,7 +91998,7 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
         { className: "bt-typing-mark", "aria-hidden": true },
         bot ? (0, import_react79.createElement)(BotMark, { bot, size: 28, state: markState.current, live: true, pokeable: true }) : (0, import_react79.createElement)(RoomAvatar, { room: room2, roster, size: 28 })
       ),
-      (0, import_react79.createElement)("span", { className: "bt-typing-text" }, ...textContent)
+      (0, import_react79.createElement)("span", { className: "bt-typing-text", "aria-hidden": true }, ...textContent)
     ), host)
   );
 }

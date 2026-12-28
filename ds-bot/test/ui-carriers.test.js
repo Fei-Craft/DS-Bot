@@ -1123,3 +1123,216 @@ test('DynamicIsland hoverReveal Escape priority yields to open Dialog/Drawer and
   tree = render(Harness, {})
   assert.equal(tree.props['data-compact'], true, 'subsequent Escape collapses hover-revealed island once no Dialog is open')
 })
+
+test('DynamicIsland hoverReveal rescues focus when a mouse-opened pod closes without Escape and respects Tab vs Shift+Tab on compactBadge', () => {
+  const docListeners = new Map()
+  const fakeDoc = {
+    activeElement: null,
+    body: { id: 'body' },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set())
+      docListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn) },
+  }
+  const prevSetTimeout = globalThis.setTimeout
+  const prevClearTimeout = globalThis.clearTimeout
+  const timers = new Map()
+  let nextTimerId = 1
+  const { ui, h, render } = loadUi({ document: fakeDoc })
+
+  const compactBadgeBtn = { id: 'compact-badge', matches: sel => sel === ':focus-visible' }
+  const firstPodBtn = {
+    id: 'pod-btn-1',
+    focusCalls: 0,
+    focus() { this.focusCalls += 1; fakeDoc.activeElement = this },
+  }
+  const lastPodBtn = {
+    id: 'pod-btn-2',
+    focusCalls: 0,
+    focus() { this.focusCalls += 1; fakeDoc.activeElement = this },
+  }
+  let currentTree = null
+  const topBtn = {
+    id: 'top-btn',
+    focusCalls: 0,
+    focus() {
+      this.focusCalls += 1
+      fakeDoc.activeElement = this
+      currentTree?.props?.onFocus?.({ target: topBtn })
+    },
+    matches: sel => sel === ':focus-visible',
+  }
+  let compactBadgeMounted = true
+  const fakePodsEl = {
+    inert: false,
+    querySelectorAll: () => [firstPodBtn, lastPodBtn],
+    contains: node => node === firstPodBtn || node === lastPodBtn,
+  }
+  const fakeIslandEl = {
+    contains: node => node === topBtn || node === firstPodBtn || node === lastPodBtn || (compactBadgeMounted && node === compactBadgeBtn),
+    querySelector: sel => (sel.includes('.bt-goal-pod') ? fakePodsEl : sel.includes('.bt-island-top') ? topBtn : null),
+    getAnimations: () => [],
+    getBoundingClientRect: () => ({ width: 200, height: 40 }),
+    style: {},
+    dataset: {},
+  }
+  const makeProps = (open = false) => ({
+    hoverReveal: true,
+    pill: h('button', { type: 'button', className: 'bt-pill' }, 'Bot'),
+    compactBadge: h('button', { type: 'button', className: 'bt-island-chip' }, '2'),
+    pods: [
+      { id: 'p1', open, node: h(ui.IslandPod, { label: 'Pod 1', onClick: () => {} }) },
+      { id: 'p2', node: h(ui.IslandPod, { label: 'Pod 2', onClick: () => {} }) },
+    ],
+  })
+  const dispatchTab = (shiftKey) => {
+    for (const fn of Array.from(docListeners.get('keydown') ?? [])) fn({ key: 'Tab', shiftKey })
+  }
+
+  try {
+    globalThis.setTimeout = (cb) => { const id = nextTimerId++; timers.set(id, cb); return id }
+    globalThis.clearTimeout = (id) => { timers.delete(id) }
+
+    // 1. Mount compact and wire refs.
+    let tree = render(ui.DynamicIsland, makeProps(false))
+    currentTree = tree
+    tree.props.ref.current = fakeIslandEl
+    findAll(tree, n => n.props?.className === 'bt-goal-pod')[0].props.ref(fakePodsEl)
+    assert.equal(tree.props['data-compact'], true)
+
+    // 2. Forward Tab onto compactBadge rescues focus to the FIRST pod control (not last).
+    dispatchTab(false)
+    fakeDoc.activeElement = compactBadgeBtn
+    tree.props.onFocus({ target: compactBadgeBtn })
+    compactBadgeMounted = false
+    fakeDoc.activeElement = fakeDoc.body
+    tree = render(ui.DynamicIsland, makeProps(false))
+    currentTree = tree
+    assert.equal(tree.props['data-compact'], undefined)
+    assert.equal(firstPodBtn.focusCalls, 1, 'forward Tab onto compactBadge focuses first pod control')
+    assert.equal(lastPodBtn.focusCalls, 0, 'forward Tab must not jump to last pod control')
+    assert.equal(fakeDoc.activeElement, firstPodBtn)
+
+    // Collapse back to compact via blur outside.
+    fakeDoc.activeElement = fakeDoc.body
+    tree.props.onBlur({ relatedTarget: fakeDoc.body })
+    for (const cb of Array.from(timers.values())) cb()
+    timers.clear()
+    compactBadgeMounted = true
+    tree = render(ui.DynamicIsland, makeProps(false))
+    currentTree = tree
+    assert.equal(tree.props['data-compact'], true)
+
+    // 3. Backward Shift+Tab onto compactBadge rescues focus to the LAST pod control.
+    dispatchTab(true)
+    fakeDoc.activeElement = compactBadgeBtn
+    tree.props.onFocus({ target: compactBadgeBtn })
+    compactBadgeMounted = false
+    fakeDoc.activeElement = fakeDoc.body
+    tree = render(ui.DynamicIsland, makeProps(false))
+    currentTree = tree
+    assert.equal(tree.props['data-compact'], undefined)
+    assert.equal(lastPodBtn.focusCalls, 1, 'Shift+Tab onto compactBadge focuses last pod control')
+    assert.equal(fakeDoc.activeElement, lastPodBtn)
+
+    // Collapse back to compact via blur outside.
+    fakeDoc.activeElement = fakeDoc.body
+    tree.props.onBlur({ relatedTarget: fakeDoc.body })
+    for (const cb of Array.from(timers.values())) cb()
+    timers.clear()
+    compactBadgeMounted = true
+    tree = render(ui.DynamicIsland, makeProps(false))
+    currentTree = tree
+    assert.equal(tree.props['data-compact'], true)
+
+    // 4. Hover -> mouse-click pod to open (anyOpen=true, focused=false) -> pointer leaves
+    //    (hovered=false while anyOpen=true) -> pod closes via Enter/Space (anyOpen flips false)
+    //    -> compact transitions false -> true and rescues focus to top pill trigger.
+    tree.props.onMouseEnter()
+    tree = render(ui.DynamicIsland, makeProps(true))
+    currentTree = tree
+    tree.props.onFocus({ target: { matches: () => false } })
+    fakeDoc.activeElement = firstPodBtn
+    tree.props.onMouseLeave()
+    for (const cb of Array.from(timers.values())) cb()
+    timers.clear()
+    tree = render(ui.DynamicIsland, makeProps(true))
+    currentTree = tree
+    assert.equal(tree.props['data-compact'], undefined, 'island stays open while pod panel is open')
+    assert.equal(topBtn.focusCalls, 0, 'pointer leave skips focus restore while pod is open')
+
+    // Now pod closes via keyboard Enter/Space (not Escape).
+    tree = render(ui.DynamicIsland, makeProps(false))
+    currentTree = tree
+    assert.equal(tree.props['data-compact'], true, 'closing pod collapses hoverReveal back to compact')
+    assert.equal(topBtn.focusCalls, 1, 'compact transition rescues focus from collapsing pod to top pill trigger')
+    assert.equal(fakeDoc.activeElement, topBtn)
+  } finally {
+    globalThis.setTimeout = prevSetTimeout
+    globalThis.clearTimeout = prevClearTimeout
+  }
+})
+
+test('useIslandLiveRegion preserves throttle window when the last polite entry clears and another reports quickly', () => {
+  const prevNow = Date.now
+  const prevSetTimeout = globalThis.setTimeout
+  const prevClearTimeout = globalThis.clearTimeout
+  let now = 30_000
+  const timers = new Map()
+  let nextTimerId = 1
+  const { ui, h, render } = loadUi()
+  const pill = h('button', { type: 'button', className: 'bt-pill' }, 'Bot')
+
+  try {
+    Date.now = () => now
+    globalThis.setTimeout = (cb, ms) => {
+      const id = nextTimerId++
+      timers.set(id, { cb, ms })
+      return id
+    }
+    globalThis.clearTimeout = (id) => { timers.delete(id) }
+
+    // 1. Pod A reports at t=0 -> announces immediately.
+    const propsA = {
+      pill,
+      pods: [{ id: 'a', node: h(ui.IslandPod, { label: 'Status A', live: 'polite', livePriority: 1 }) }],
+    }
+    render(ui.DynamicIsland, propsA)
+    let tree = render(ui.DynamicIsland, propsA)
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Status A')
+
+    // 2. Pod A unmounts at t=100ms -> live text clears, but lastAt is preserved.
+    now += 100
+    const propsEmpty = { pill, pods: [] }
+    render(ui.DynamicIsland, propsEmpty)
+    tree = render(ui.DynamicIsland, propsEmpty)
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), '')
+
+    // 3. Pod B reports at t=150ms -> must respect remaining 850ms throttle window instead of firing immediately.
+    now += 50
+    const propsB = {
+      pill,
+      pods: [{ id: 'b', node: h(ui.IslandPod, { label: 'Status B', live: 'polite', livePriority: 1 }) }],
+    }
+    render(ui.DynamicIsland, propsB)
+    tree = render(ui.DynamicIsland, propsB)
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), '',
+      'rapid re-report after clearing last polite entry must not bypass POLITE_THROTTLE_MS')
+    assert.equal(timers.size, 1, 'remaining throttle timer armed')
+    const [entry] = [...timers.values()]
+    assert.equal(entry.ms, 850, 'timer waits for remaining 850ms of the 1000ms throttle window')
+
+    // 4. Once throttle window elapses, Pod B announces.
+    now += entry.ms
+    timers.clear()
+    entry.cb()
+    tree = render(ui.DynamicIsland, propsB)
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Status B')
+  } finally {
+    Date.now = prevNow
+    globalThis.setTimeout = prevSetTimeout
+    globalThis.clearTimeout = prevClearTimeout
+  }
+})
+

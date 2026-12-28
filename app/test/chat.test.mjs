@@ -3405,3 +3405,58 @@ test('ChatTranscript matchesPendingStep does not settle prematurely on earlier h
   }
 })
 
+test('ChatTranscript clears pending DM reply latch when a streaming turn ends/errors without assistant/message so subsequent non-streaming replies announce', async () => {
+  const { pushFrame, tree, unmount } = view({})
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    pushFrame({ type: 'snapshot', header: { id: 'b1', cwd: '/tmp' }, cursor: 0, records: [], hasMore: false })
+    await tick()
+    tree()
+
+    // Turn 1 starts streaming, then stops/aborts via turn/end without committing an assistant/message.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', revision: 1, turn: 1, step: 1, startedAfterSeq: 1 } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a1', revision: 2, index: 0 } })
+    pushFrame({ type: 'event', event: { type: 'turn/end', seq: 2, time: 110, data: { turn: 1 } } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'aborted turn without assistant/message must not announce')
+
+    // Turn 2 delivers a non-streaming visible assistant/message -> must announce instead of being silenced by wedged pending.
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 3, time: 200, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'Non-streaming reply after abort' }] } } } })
+    await tick()
+    await tick()
+    tree()
+    const rawAfterTurn2 = String(liveNode(tree())?.props?.children?.[0] ?? '')
+    assert.equal(liveText(tree()), 'New reply from Bot', 'subsequent non-streaming reply announces after aborted streaming turn')
+
+    // Turn 3 starts streaming, ends stream, then turn/error and Turn 4 non-streaming reply arrive in the same batch.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 4, time: 300, data: { turn: 3 } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a3', revision: 3, turn: 3, step: 1, startedAfterSeq: 4 } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a3', revision: 4, index: 0 } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'event', event: { type: 'turn/error', seq: 5, time: 310, data: { turn: 3, error: 'transient' } } })
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 6, time: 320, data: { turn: 4, step: 1, message: { content: [{ type: 'text', text: 'Batched reply after turn error' }] } } } })
+    await tick()
+    await tick()
+    tree()
+    const rawAfterTurn4 = String(liveNode(tree())?.props?.children?.[0] ?? '')
+    assert.equal(liveText(tree()), 'New reply from Bot', 'non-streaming reply arriving alongside turn/error still announces')
+    assert.notEqual(rawAfterTurn4, rawAfterTurn2, 'fresh live announcement emitted after turn/error recovery')
+  } finally {
+    unmount()
+  }
+})
+
+

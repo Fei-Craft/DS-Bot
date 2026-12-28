@@ -265,6 +265,8 @@ export function DynamicIsland({
   const blurTimer = useRef(null)
   const suppressFocusReveal = useRef(false)
   const pendingFocusRescue = useRef(null)
+  const lastTabBackward = useRef(false)
+  const skipCompactFocusRestore = useRef(false)
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const focusedRef = useRef(false)
@@ -280,6 +282,7 @@ export function DynamicIsland({
   const compact = hoverReveal && hasPods && !anyOpen && !revealed
   const compactRef = useRef(false)
   compactRef.current = compact
+  const prevCompactRef = useRef(compact)
   const resolvedMorphKey = compact ? `compact:${morphKey}` : morphKey
   useMorph(island, resolvedMorphKey, { width: true, curve: anyOpen ? SPRING_SHAPE : SPRING_SLIDE })
 
@@ -287,6 +290,14 @@ export function DynamicIsland({
     if (leaveTimer.current) clearTimeout(leaveTimer.current)
     if (blurTimer.current) clearTimeout(blurTimer.current)
   }, [])
+  useEffect(() => {
+    if (!hoverReveal || typeof document === 'undefined') return undefined
+    const onKeyDown = (event) => {
+      if (event?.key === 'Tab') lastTabBackward.current = Boolean(event.shiftKey)
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => document.removeEventListener('keydown', onKeyDown, true)
+  }, [hoverReveal])
   useEffect(() => {
     if (!hoverReveal || !hasPods) {
       if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
@@ -296,29 +307,6 @@ export function DynamicIsland({
       setFocused(false)
     }
   }, [hoverReveal, hasPods])
-
-  // When keyboard focus (e.g. Shift+Tab) lands on compactBadge and expands the island,
-  // compactBadge unmounts; synchronously transfer focus into the revealed pods (or top
-  // pill trigger) so focus never drops to document.body and wedges focused=true.
-  useLayoutEffect(() => {
-    const prevTarget = pendingFocusRescue.current
-    pendingFocusRescue.current = null
-    if (!hoverReveal || !focused || compact || !prevTarget || typeof document === 'undefined') return
-    const root = island.current
-    if (!root) return
-    const active = document.activeElement
-    if (active && root.contains?.(active)) return
-    if (root.contains?.(prevTarget)) return
-    const podsNode = podsRef.current ?? root.querySelector?.('.bt-goal-pod')
-    const podFocusables = podsNode?.querySelectorAll?.(FOCUSABLE_SEL)
-    const target = (podFocusables && podFocusables.length > 0 ? podFocusables[podFocusables.length - 1] : null)
-      ?? root.querySelector?.('.bt-island-top button:not([disabled]), .bt-island-top [tabindex]:not([tabindex="-1"])')
-    if (typeof target?.focus === 'function') {
-      target.focus()
-    } else {
-      setFocused(false)
-    }
-  }, [hoverReveal, focused, compact])
 
   const restoreFocusFromPods = () => {
     if (typeof document === 'undefined') return
@@ -336,6 +324,44 @@ export function DynamicIsland({
       }
     }
   }
+
+  // Rescue focus when hoverReveal transitions compact false -> true (e.g. a mouse-opened
+  // pod closes via Enter/Space after pointer leave) while activeElement is still inside pods.
+  useLayoutEffect(() => {
+    const wasCompact = prevCompactRef.current
+    prevCompactRef.current = compact
+    const skipRestore = skipCompactFocusRestore.current
+    skipCompactFocusRestore.current = false
+    if (hoverReveal && !wasCompact && compact && !skipRestore) {
+      restoreFocusFromPods()
+    }
+  }, [hoverReveal, compact])
+
+  // When keyboard focus (Tab / Shift+Tab) lands on compactBadge and expands the island,
+  // compactBadge unmounts; synchronously transfer focus into the revealed pods (first
+  // control on forward Tab, last control on Shift+Tab, or top pill trigger fallback) so
+  // focus never drops to document.body and wedges focused=true.
+  useLayoutEffect(() => {
+    const rescue = pendingFocusRescue.current
+    pendingFocusRescue.current = null
+    if (!hoverReveal || !focused || compact || !rescue || typeof document === 'undefined') return
+    const root = island.current
+    if (!root) return
+    const active = document.activeElement
+    if (active && root.contains?.(active)) return
+    if (root.contains?.(rescue.target)) return
+    const podsNode = podsRef.current ?? root.querySelector?.('.bt-goal-pod')
+    const podFocusables = podsNode?.querySelectorAll?.(FOCUSABLE_SEL)
+    const target = (podFocusables && podFocusables.length > 0
+      ? podFocusables[rescue.backward ? podFocusables.length - 1 : 0]
+      : null)
+      ?? root.querySelector?.('.bt-island-top button:not([disabled]), .bt-island-top [tabindex]:not([tabindex="-1"])')
+    if (typeof target?.focus === 'function') {
+      target.focus()
+    } else {
+      setFocused(false)
+    }
+  }, [hoverReveal, focused, compact])
 
   const onEnter = hoverReveal ? () => {
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
@@ -355,7 +381,7 @@ export function DynamicIsland({
     if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
     if (compactRef.current && compactBadge && event?.target && island.current?.contains?.(event.target)) {
-      pendingFocusRescue.current = event.target
+      pendingFocusRescue.current = { target: event.target, backward: lastTabBackward.current }
     }
     setFocused(true)
   } : undefined
@@ -380,6 +406,7 @@ export function DynamicIsland({
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
     if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
     if (reason === 'escape') restoreFocusFromPods()
+    else if (reason === 'pointer') skipCompactFocusRestore.current = true
     setHovered(false)
     setFocused(false)
   }

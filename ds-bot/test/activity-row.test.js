@@ -841,7 +841,7 @@ test('ActivityIndicator renders localized DM Preparing tools before running beco
     assert.ok(rowLive, 'ActivityIndicator stays visible when transitioning from prepare to live turn')
     const typingText = findNode(rowLive, n => n.props?.className === 'bt-typing-text')
     assert.ok(typingText, '.bt-typing-text renders inside .bt-typing')
-    assert.equal(typingText.props['aria-hidden'], undefined, '.bt-typing-text must not hide status text with aria-hidden')
+    assert.equal(typingText.props['aria-hidden'], true, '.bt-typing-text stays aria-hidden so browse mode does not duplicate [data-bt-typing-live]')
     const statusRegion = findNode(typingText, n => n.props?.className === 'bt-typing-status')
     assert.ok(statusRegion, 'visual activity label container renders inside .bt-typing-text')
     assert.equal(statusRegion.props.role, undefined, 'conditionally portaled row must not duplicate role="status"')

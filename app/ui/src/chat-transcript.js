@@ -2018,6 +2018,7 @@ export const Transcript = memo(function Transcript({
       if (prev.writing && !dmChat.terminalError) {
         pending = { turn: prev.turn, step: prev.step, startedAfterSeq: prev.startedAfterSeq, count: prev.count, maxSeq: prev.maxSeq, allMaxSeq: prev.allMaxSeq }
       }
+      let announced = false
       if (pending && !dmChat.loading && !dmChat.terminalError) {
         const matchesPendingStep = (ev) => {
           if (ev?.type !== 'assistant/message') return false
@@ -2050,16 +2051,26 @@ export const Transcript = memo(function Transcript({
         if (hasReply) {
           announceReply(bot?.name)
           pending = null
+          announced = true
         } else if (matchedCount > 0) {
           // Settle pending once this step's assistant/message has landed even when hidden
           // (tool-call, [PASS], or Bot-triggered silent filler), so later same-turn context
           // changes (such as a human interjection clearing botTurns) cannot retroactively
           // announce the already-settled silent step.
           pending = null
+        } else if (pending.turn !== null && events.some(ev =>
+          ((ev?.type === 'turn/end' || ev?.type === 'turn/error') && ev.data?.turn === pending.turn)
+          || (typeof ev?.data?.turn === 'number' && ev.data.turn > pending.turn)
+        )) {
+          // Settle pending when the streaming turn ends/errors without committing an
+          // assistant/message or a newer turn has already arrived, so subsequent
+          // non-streaming replies are not permanently silenced.
+          pending = null
         }
-      } else if (
-        !pending
-        && !prev.writing
+      }
+      if (
+        !announced
+        && !pending
         && !dmChat.loading
         && !dmChat.paging
         && !dmChat.terminalError
