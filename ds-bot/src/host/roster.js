@@ -2423,6 +2423,7 @@ export function install(rt) {
         sessionId: current,
         sessionIds: [...new Set([
           ...parts,
+          ...knownWorkerParts,
           ...groupSessions,
           ...retiredTaskSessionIds(bot),
         ].filter(sessionId => typeof sessionId === 'string' && sessionId !== ''))],
@@ -2550,6 +2551,7 @@ export function install(rt) {
         }
         const cleanupWarnings = []
         if (isSameLease(deleteLease)) {
+          let postCommitStateChanged = false
           sentKickoffs.delete(id)
           clearPresetWarnings(id)
           // Atomically stop all coordination works/calls/waits for this Bot and notify upstream
@@ -2565,7 +2567,42 @@ export function install(rt) {
               rt.warn('ds-bot: retiring workers for deleted Bot %s failed: %s', bot.name, error)
               return []
             }) ?? []
-          for (const part of workerParts) parts.add(part)
+          const extraWorkerParts = workerParts.filter(part => typeof part === 'string' && part !== '')
+          for (const part of extraWorkerParts) parts.add(part)
+          if (extraWorkerParts.length > 0 && isSameLease(deleteLease)) {
+            const liveDeleted = (state.deletedBots ?? []).find(entry => entry === deletedRecord)
+            if (liveDeleted !== undefined) {
+              const existing = new Set(liveDeleted.sessionIds ?? [])
+              let added = false
+              for (const part of extraWorkerParts) {
+                if (!existing.has(part)) {
+                  existing.add(part)
+                  added = true
+                }
+              }
+              if (added) {
+                liveDeleted.sessionIds = [...existing]
+                postCommitStateChanged = true
+              }
+            }
+            if (closedArchive !== undefined) {
+              const liveArchive = (state.privateArchives ?? []).find(entry => entry === closedArchive)
+              if (liveArchive !== undefined) {
+                const existing = new Set(liveArchive.sessionIds ?? [])
+                let added = false
+                for (const part of extraWorkerParts) {
+                  if (!existing.has(part)) {
+                    existing.add(part)
+                    added = true
+                  }
+                }
+                if (added) {
+                  liveArchive.sessionIds = [...existing]
+                  postCommitStateChanged = true
+                }
+              }
+            }
+          }
           rt.forgetBotTasks?.(bot)
           rt.forgetBotPermissions?.(id)
           await rt.releaseBot(id, [...parts, ...groupSessions], bot)
@@ -2590,9 +2627,9 @@ export function install(rt) {
               rememberDeleteRoomSessions(room.id, snap.droppedSids)
             }
             if (snap.wasMember) {
-              if (snap.wasAdmin) rt.goalAdminCleared?.(room, 'the admin was deleted')
-              rt.goalMemberRemoved?.(room, id)
-              rt.cancelMemberTasks?.(room, id, 'Bot was deleted')
+              if (snap.wasAdmin && rt.goalAdminCleared?.(room, 'the admin was deleted')) postCommitStateChanged = true
+              if (rt.goalMemberRemoved?.(room, id)) postCommitStateChanged = true
+              if ((rt.cancelMemberTasks?.(room, id, 'Bot was deleted') ?? 0) > 0) postCommitStateChanged = true
               rt.forgetSessionChanges?.(snap.session)
               for (const segment of snap.segments ?? []) rt.forgetSessionChanges?.(segment.sessionId)
             }
@@ -2603,6 +2640,7 @@ export function install(rt) {
             if (snap.hadMemberDir && room.memberDirs !== undefined) room.memberDirs[id] = snap.memberDir
             if (snap.hadCleanFloor && room.cleanFloor !== undefined) room.cleanFloor[id] = snap.cleanFloor
             noteCleanups.push(rt.dropGroupSession(room, id))
+            postCommitStateChanged = true
           }
           await Promise.allSettled(noteCleanups)
           await rt.forgetBotRoomReports?.(id, touched)
@@ -2612,6 +2650,10 @@ export function install(rt) {
           } catch (error) {
             rt.warn('ds-bot: updating group names after deleting %s failed: %s', bot.name, error)
             cleanupWarnings.push(error?.message ?? String(error))
+          }
+          if (postCommitStateChanged && isSameLease(deleteLease)) {
+            await rt.save(deleteLease === undefined ? undefined : { lease: deleteLease })
+              .catch(error => rt.warn('ds-bot: saving post-delete cleanup for %s failed: %s', bot.name, error))
           }
           try {
             await rt.forgetBotSecrets(id)

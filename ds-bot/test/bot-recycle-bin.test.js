@@ -4071,6 +4071,145 @@ test('deleteBot isolates post-commit hook failures (including watches.json write
   assert.notEqual(watchAfter.pauseReason, 'bot_deleted', 'watch.pauseReason must not be mutated when watches.json write fails')
 })
 
+test('deleteBot persists post-commit goal pause, goal task reassignment note, and cancelled room tasks to state.json', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+      lead: { id: 'lead', name: 'Lead', role: '', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+    rooms: {
+      room1: {
+        id: 'room1',
+        name: 'Team Room',
+        members: ['chief', 'lead', 'helper'],
+        admin: 'lead',
+        sessions: { lead: 'room1-lead-1' },
+        goal: {
+          id: 'goal-1',
+          title: 'Ship release',
+          outcome: 'Release shipped',
+          check: 'All checks green',
+          status: 'active',
+          current: 0,
+          revision: 1,
+          updatedAt: 1000,
+          stages: [
+            {
+              title: 'Stage 1',
+              check: 'Tests pass',
+              tasks: [
+                { botId: 'lead', summary: 'Run final check', status: 'working' },
+                { botId: 'helper', summary: 'Draft notes', status: 'pending' },
+              ],
+            },
+          ],
+        },
+        tasks: {
+          'task-1': {
+            id: 'task-1',
+            botId: 'lead',
+            title: 'Audit release branch',
+            status: 'active',
+            startedAt: 1000,
+            updatedAt: 1000,
+          },
+          'task-2': {
+            id: 'task-2',
+            botId: 'helper',
+            title: 'Write changelog',
+            status: 'active',
+            startedAt: 1001,
+            updatedAt: 1001,
+          },
+        },
+      },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  await host.rt.deleteBot('lead')
+
+  // Read state.json directly without any subsequent unrelated rt.save().
+  const disk = JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+  const diskRoom = disk.rooms.room1
+  assert.ok(diskRoom, 'room1 must exist on disk')
+  assert.equal(diskRoom.members.includes('lead'), false, 'deleted Bot must be removed from room.members on disk')
+  assert.equal(diskRoom.admin, null, 'deleted admin must be cleared on disk')
+  assert.equal(diskRoom.goal.status, 'paused', 'active goal must be persisted as paused when admin is deleted')
+  assert.ok(diskRoom.goal.revision > 1, 'goal.revision increment must be persisted on disk')
+  const leadGoalTask = diskRoom.goal.stages[0].tasks.find(task => task.botId === 'lead')
+  assert.equal(leadGoalTask.status, 'pending', 'deleted member working goal task must be persisted as pending')
+  assert.match(leadGoalTask.note, /reassign/i, 'reassignment note must be persisted on disk')
+  assert.equal(diskRoom.tasks['task-1'].status, 'cancelled', 'deleted member open room task must be persisted as cancelled')
+  assert.equal(diskRoom.tasks['task-1'].reason, 'Bot was deleted', 'cancelled task reason must be persisted on disk')
+  assert.equal(diskRoom.tasks['task-2'].status, 'active', 'other member open room task must remain active')
+})
+
+test('deleteBot records knownWorkerParts and late retireWorkers sessionIds on deletedRecord and closedArchive and purges them', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-recycle-worker-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+      vault: { id: 'vault', name: 'Vault', role: '', instructions: '', private: true, workDir, capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  // Simulate both a pre-existing worker session (known before saveForDelete) and a
+  // concurrently bound worker session returned only by retireWorkers post-commit.
+  host.rt.existingCoordDb = () => ({
+    workers: {
+      list: botId => (botId === 'vault'
+        ? [{ id: 'w-1', sessionId: 'worker-known-1', previousSessions: ['worker-prev-0'] }]
+        : []),
+    },
+  })
+  host.rt.retireWorkers = async (botId) => (botId === 'vault'
+    ? ['worker-known-1', 'worker-prev-0', 'worker-late-2']
+    : [])
+
+  await host.rt.deleteBot('vault')
+
+  const disk = JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+  const deleted = (disk.deletedBots ?? []).find(entry => entry.id === 'vault')
+  const archive = (disk.privateArchives ?? []).find(entry => entry.id === 'vault')
+  assert.ok(deleted, 'vault must be in disk.deletedBots')
+  assert.ok(archive, 'vault must be in disk.privateArchives')
+  for (const sid of ['worker-known-1', 'worker-prev-0', 'worker-late-2']) {
+    assert.ok(deleted.sessionIds.includes(sid), `deletedRecord.sessionIds must include ${sid} on disk`)
+    assert.ok(archive.sessionIds.includes(sid), `closedArchive.sessionIds must include ${sid} on disk`)
+  }
+
+  // Verify permanent purge passes all worker sessionIds to segment-note and resolved-view cleanup.
+  const purgedNotes = []
+  const purgedViews = []
+  const origDeleteNotes = host.rt.deleteSegmentNotes
+  const origDeleteViews = host.rt.deleteResolvedViews
+  host.rt.deleteSegmentNotes = async (ids) => {
+    purgedNotes.push(...ids)
+    return origDeleteNotes?.(ids)
+  }
+  host.rt.deleteResolvedViews = async (ids) => {
+    purgedViews.push(...ids)
+    return origDeleteViews?.(ids)
+  }
+
+  await host.rt.purgeDeletedBot('vault')
+  for (const sid of ['worker-known-1', 'worker-prev-0', 'worker-late-2']) {
+    assert.ok(purgedNotes.includes(sid), `finishPurgeCleanup must clean segment notes for ${sid}`)
+    assert.ok(purgedViews.includes(sid), `finishPurgeCleanup must clean resolved views for ${sid}`)
+  }
+})
+
+
 
 
 
