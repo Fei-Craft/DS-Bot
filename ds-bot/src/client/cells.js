@@ -29,6 +29,7 @@ import { call } from './api.js'
 import { turnReasoning, turnActivity, thinkingStep, opensReply, stepLiveActivity } from './turn-reasoning.js'
 import { presentedFiles } from '../shared/presented-files.js'
 import { metaToolTextName } from '../shared/meta-tools.js'
+import { isWorkerResultSource } from '../shared/worker-source.js'
 import { callOf, sameIdKey } from './repeated-calls.js'
 import { FOLD_AT, FOLD_HUGE, stripLongNote, useFold } from './fold.js'
 import { useSessionMentions } from './session-mentions.js'
@@ -1757,7 +1758,7 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       if (source.role === 'secret' || deferred) return null
       // A non-waking profile notice still appears as a chat event.
       if (source.role === 'update') return h(ProfileUpdateCell, { node })
-      if (source.role === 'note' || source.role === 'cancelled' || source.silent === true) return null
+      if (source.role === 'note' || source.role === 'cancelled' || source.silent === true || isWorkerResultSource(source)) return null
       if (source.role === 'post') {
         // A post logged into a running round already shows there, not again as a trigger.
         if (source.logged !== undefined) return null
