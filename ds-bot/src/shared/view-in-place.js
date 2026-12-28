@@ -38,16 +38,36 @@ const drewIt = (mark, call) => isCall(mark, call)
 
 // What a call tells the Bot about the view it drew, and the revision read back from it.
 export const viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`
-export function viewRevisionOf(text) {
-  const found = /, revision: (\d+)\)\s*$/.exec(typeof text === 'string' ? text : '')
-  return found === null ? undefined : Number(found[1])
-}
+export { isRefusedViewResult, isViewShownResult, viewRevisionOf } from './view-result.js'
 
 // An update that names a revision the view is not at is refused, with one of these.
 export const staleViewNote = (viewId, revision, baseRevision) => `View "${viewId}" is at revision ${revision}, not ${baseRevision}.`
 export const unknownViewNote = (viewId, baseRevision) => `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`
 export const isViewRefusal = text => typeof text === 'string'
   && (/^View "[^]*" is at revision \d+, not \S+\.$/.test(text) || /^Unknown view_id "[^]*" for base_revision \S+\.$/.test(text))
+
+// Which keys/prefixes in resolvedViews a show_view call may depend on, for on-demand loading.
+export function savedViewQuery(call) {
+  if (call === null || call === undefined || call.refused) return null
+  const id = typeof call.viewId === 'string' ? call.viewId.trim() : ''
+  const hasPlaced = id !== '' && Number.isInteger(call.turn)
+  const hasBase = call.baseRevision !== undefined
+  if (!hasPlaced && !hasBase) return null
+  const keys = []
+  const prefixes = []
+  if (hasPlaced) keys.push(placedViewKey(call.turn, id))
+  // Single-call snapshots are only persisted after a call completes, so an in-flight
+  // call only needs the placed key to know whether an earlier card already owns this view_id.
+  if (hasBase && call.done !== false && typeof call.callId === 'string' && call.callId !== '') {
+    if (Number.isInteger(call.turn) && !Number.isInteger(call.step)) {
+      prefixes.push(`${call.callId}@${call.turn}.`)
+    } else {
+      keys.push(savedCallKey(call))
+    }
+    if (!keys.includes(call.callId)) keys.push(call.callId)
+  }
+  return keys.length > 0 || prefixes.length > 0 ? { keys, prefixes } : null
+}
 
 // The content saved for one call, with the call and the view it belongs to.
 export const savedCallView = (call, content) => ({ ...content, viewId: call.viewId, ...markOf(call) })

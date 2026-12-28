@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createTestSession } from './test-session.js'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { createRuntime } from '../index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
@@ -448,6 +448,15 @@ test('cross-session completion on a custom API backend, failover route, or unver
   emit('pb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   assert.equal(rt.botOf('b').blocked, undefined)
 
+  // 3b. A custom-API workspace fault in DM (`local-custom:...`) faults DM only while official-subscription Ops stays open.
+  assert.equal(rt.blockBot('b', undefined, { code: 'LOCAL_AGENT_QUOTA' }), true)
+  assert.match(rt.statusOf('b'), /^faulted in its own chat/)
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'DM custom backend faulted' }, 'a'), /Writer is faulted/)
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer official Ops stays open', intent: 'request', report_back: false }, 'a'), /^Posted in "Ops"/)
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+
   // 4. When scope cannot be verified (e.g. unverified ACP/missing scope), cross-session never clears; same-session does.
   const origScope = rt.localAgentFaultScope
   rt.localAgentFaultScope = () => null
@@ -558,14 +567,109 @@ test('LOCAL_AGENT_MISSING requires fresh CLI launch evidence across sessions so 
   assert.equal(rt.botOf('b').blocked, undefined)
   assert.match(await tool('note_bot', { to: 'Writer', note: 'recovered after fresh launch' }, 'a'), /^Left a silent note/)
 
-  // 6. By contrast, a workspace-scoped ACP fault (LOCAL_AGENT_QUOTA) in Ops does NOT clear from a turn in teamDir.
+  // 5b. A nested ACP recovery worker under a pre-fault warm outer worker DOES provide
+  //     fresh launch evidence even while `engineSession._worker` still points to the warm parent.
+  const liveB = adapter.live.get('b')
+  const outerWorker = liveB.engine.workerOf(liveB.engineSession, 'b')
+  assert.ok(outerWorker !== undefined, 'private chat must have a pre-fault outer ACP worker')
+  exePresent = false
+  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_MISSING' }), true)
+  exePresent = true
+  // Warm outer worker alone still fails recovery.
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_MISSING')
+  // Opening a recovery worker inside `outerWorker` records a post-fault launchSeq on the leaf worker.
+  const recoveredSession = await outerWorker.openInRecoveryWorker('b', { cwd: teamDir, resumeId: undefined })
+  recoveredSession._worker = outerWorker
+  liveB.engineSession = recoveredSession
+  assert.equal(
+    rt.localAgentFaultScope('b', 'local-antigravity', { code: 'LOCAL_AGENT_MISSING', forRecovery: true }),
+    'local-executable:local-antigravity',
+    'nested leaf recovery worker launchSeq must satisfy fresh-launch check',
+  )
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined, 'completion on nested recovery worker must clear LOCAL_AGENT_MISSING')
+
+  // 6. By contrast, a workspace-scoped ACP fault (LOCAL_AGENT_QUOTA) in Ops does NOT clear from a turn in teamDir,
+  //    AND only conversations in Ops's workspace folder are faulted (healthy DM & Planning in teamDir stay open).
   assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_QUOTA' }), true)
+  assert.match(rt.statusOf('b'), /^faulted in group "Ops"/)
+  assert.equal(rt.statusOf('b', { viewerBotId: 'outsider' }), 'idle', 'non-members must not see faulted unjoined group name')
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer handle Ops', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'healthy DM folder stays open' }, 'a'), /^Left a silent note/)
+  assert.match(await tool('post_to_group', { group: 'Planning', message: '@Writer plan in healthy folder', intent: 'request', report_back: false }, 'a'), /^Posted in "Planning"/)
   emit('pb', 'turn/start', { turn: 2 })
   emit('pb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_QUOTA')
   emit('gb', 'turn/start', { turn: 2 })
   emit('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   assert.equal(rt.botOf('b').blocked, undefined)
+})
+
+test('scoped PART_SWITCH_FAILED, group pauses, and workspace faults do not overwrite an active global fault, and retired blocks drop order metadata', async (t) => {
+  const seed = teamWithTwoGroups()
+  seed.bots.b.appliedModel = 'deepseek/deepseek-chat'
+  const { rt, emit, tool, stop } = await start(seed)
+  t.after(stop)
+
+  assert.equal(rt.blockBot('b', undefined, { code: 'AUTH' }), true)
+  assert.equal(rt.botOf('b').blocked?.code, 'AUTH')
+  // Neither PART_SWITCH_FAILED nor a group pause may overwrite an active global AUTH fault.
+  assert.equal(rt.blockBot('gb', undefined, { code: 'PART_SWITCH_FAILED' }), false)
+  assert.equal(rt.blockBot('gb', undefined, { code: 'TURN_PAUSED_LOOP' }), false)
+  assert.equal(rt.botOf('b').blocked?.code, 'AUTH')
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'still globally faulted' }, 'a'), /Writer is faulted/)
+  assert.match(await tool('post_to_group', { group: 'Planning', message: '@Writer plan', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+
+  // WeakMap lifecycle: deleting bot.blocked directly and installing a new block with the
+  // exact same `at` timestamp must not inherit the retired block's causal order.
+  const firstAt = rt.botOf('b').blocked.at
+  emit('pb', 'turn/start', { turn: 1 })
+  delete rt.botOf('b').blocked
+  rt.botOf('b').blocked = { code: 'QUOTA', provider: 'deepseek', sessionId: 'gb', roomId: 'r1', at: firstAt }
+  // Turn 1 started AFTER firstAt (since >= firstAt), so a newly injected block with no
+  // WeakMap entry uses timestamp comparison rather than the retired entry's higher order.
+  emit('pb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+})
+
+test('admitUserDelegation rejects a revisable foreground duplicate when the callee is faulted', async (t) => {
+  const seed = team()
+  seed.bots.b.appliedModel = 'deepseek/deepseek-chat'
+  const { rt, stop } = await start(seed)
+  t.after(stop)
+
+  const fg = rt.ensureForegroundWorkForBot('b')
+  rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'request',
+    dedupKey: 'seed-user-goal',
+    senderAddress: 'bot:a:fg',
+    senderBotId: 'a',
+    bodyPreview: 'Ship the release notes',
+    payload: { goalKey: 'ship the release notes' },
+    priority: 'foreground',
+    wake: false,
+  })
+  assert.equal(rt.blockBot('b', undefined, { code: 'AUTH' }), true)
+  assert.throws(
+    () => rt.admitUserDelegation({
+      callerBotId: 'a',
+      calleeBotId: 'b',
+      title: 'Ship the release notes',
+      dedupKey: 'dup-user-goal',
+      senderAddress: 'bot:a:fg',
+      senderBotId: 'a',
+      senderName: 'Chief',
+      text: 'Ship the release notes',
+      bodyPreview: 'Ship the release notes',
+      payload: {},
+      fgWorkId: fg.workId,
+    }),
+    err => /Writer is faulted/.test(err.message) && err.requestOutcome === 'unsent',
+  )
 })
 
 test('list_bots hides group fault names from non-Main callers outside that group', async (t) => {
@@ -2131,7 +2235,7 @@ for (const id of ['b', 'gb']) {
     let made = 0
     ctx.sessionController.create = async () => ({ sessionId: `s${++made}` })
     const agent = agentOf(id)
-    const session = Session.create(id)
+    const session = await createTestSession(t, id)
     agent.session = session
     const events = []
     const record = (type, data, surface) => {
@@ -2169,7 +2273,7 @@ for (const id of ['b', 'gb']) {
     const handoff = agentOf('s1').calls.find(([, message]) => message.source?.handoff)?.[1]
     assert.ok(handoff, 'the shorter part can replace the model-priced images')
     assert.equal(made, 1)
-    const replacement = Session.create('replacement')
+    const replacement = await createTestSession(t, 'replacement')
     replacement.append('request/header', { header })
     replacement.append('system/message', { turn: 1, step: 1, message: system }, { surfaceOp: 'append' })
     replacement.append('user/message', handoff, { surfaceOp: 'append' })

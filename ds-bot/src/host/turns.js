@@ -9,8 +9,9 @@ import { cleanText } from './diagnostics.js'
 import { absoluteLinks } from './links.js'
 import { splitRef, stripReasoning, textOf } from './text.js'
 import { threadCurrentOfPart } from './threads.js'
-import { BLOCKING_CODES, HOST_BLOCKING_CODES, PAUSED_CODES } from './turn-failure-codes.js'
+import { BLOCKING_CODES, HOST_BLOCKING_CODES, PAUSED_CODES, isWorkspaceFaultScope } from './turn-failure-codes.js'
 import { viaOf } from '../shared/im-platforms.js'
+import { isWorkerResultSource } from '../shared/worker-source.js'
 import { presentedFiles } from '../shared/group-replies.js'
 import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
@@ -97,7 +98,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
   const workBeforeClose = typeof source.exchangeId === 'string' && Object.hasOwn(rt.state?.works ?? {}, source.exchangeId) ? rt.state.works[source.exchangeId] : undefined
   const workRef = source.workRef ?? workBeforeClose?.ref ?? rt.workRefOf?.(source.exchangeId)
   const workWorked = workBeforeClose?.worked === true || options.worked === true
-  const replyImOrigin = rt.workImOrigin?.(source.exchangeId)
+  const replyImOrigin = rt.imReplyOrigin?.(source.exchangeId) ?? rt.workImOrigin?.(source.exchangeId)
   if (replyImOrigin !== undefined) rt.rememberImReplyOrigin?.(source.exchangeId, replyImOrigin)
   const work = rt.closeWork?.(source.exchangeId, name, text, {
     ...(workWorked ? { worked: true } : {}),
@@ -472,7 +473,7 @@ export function install(rt) {
       ...(keeps && info.roomId ? { roomId: info.roomId } : {}),
       ...((keeps || selfStarted) && info.exchangeId ? { exchangeId: info.exchangeId } : {}),
       ...(nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' || selfStarted ? { idempotencyKey: randomUUID() } : {})),
-      ...((alone || given?.duty) && info?.imOrigin ? { imOrigin: info.imOrigin } : {}),
+      ...((alone || given?.duty || isWorkerResultSource(info)) && info?.imOrigin ? { imOrigin: info.imOrigin } : {}),
       ...given,
       ...(byUser ? { byUser: true } : {}),
       ...(info?.work ? { work: info.work } : {}),
@@ -3550,7 +3551,10 @@ export function install(rt) {
   }
 
   let faultOrder = 0
-  const blockedOrder = new Map()
+  // Keyed by the `bot.blocked` object itself so any `delete bot.blocked` or
+  // replacement across host modules automatically retires stale metadata and
+  // cannot collide on same-millisecond `at` timestamps.
+  const blockedOrder = new WeakMap()
   const faultScopeOf = (bot, sessionId, session, roomId, provider, code, options = {}) => {
     const resolvedProvider = provider ?? session?.requestHeader?.()?.config?.provider ?? splitRef(bot?.appliedModel ?? bot?.model)?.provider
     const isLocal = (resolvedProvider !== undefined && rt.isLocalAgentRoute?.(resolvedProvider) === true)
@@ -3567,6 +3571,17 @@ export function install(rt) {
     }
     return null
   }
+  const blockedFaultScope = (bot) => {
+    const blocked = bot?.blocked
+    if (blocked == null) return null
+    const localBlock = blockedOrder.get(blocked)
+    if (localBlock !== undefined) return localBlock.scope
+    return faultScopeOf(bot, blocked.sessionId, undefined, blocked.roomId, blocked.provider, blocked.code)
+  }
+  const conversationFaultScope = (bot, sessionId, roomId, code, fallbackProvider) => {
+    const provider = splitRef(bot?.appliedModel ?? bot?.model)?.provider ?? fallbackProvider
+    return faultScopeOf(bot, sessionId, undefined, roomId, provider, code)
+  }
   const blockBot = (id, session, failure) => {
     const bot = rt.botOf(rt.selfOf(id))
     if (bot === undefined || failure?.code === undefined) return false
@@ -3582,9 +3597,17 @@ export function install(rt) {
       const room = rt.roomOf(roomId)
       if (room?.sessions?.[bot.id] !== id || !room.members.includes(bot.id) || rt.deletingRooms?.has(roomId)) return false
     }
+    // Never let a conversation-scoped rollover repair (`PART_SWITCH_FAILED`, which is
+    // already tracked per-scope in `state.switching`) or a group pause (`PAUSED_CODES`)
+    // mask an active model/local-agent fault in the single `bot.blocked` slot.
+    const existing = bot.blocked
+    const existingBlocking = existing != null && BLOCKING_CODES.has(existing.code)
+    const incomingBlocking = BLOCKING_CODES.has(failure.code)
+    if (!incomingBlocking && existingBlocking) return false
     const provider = session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel ?? bot.model)?.provider
     const scope = faultScopeOf(bot, id, session, roomId, provider, failure.code, { recordFault: true })
-    bot.blocked = {
+    if (existingBlocking && !isWorkspaceFaultScope(blockedFaultScope(bot)) && isWorkspaceFaultScope(scope)) return false
+    const blocked = {
       code: failure.code,
       ...(failure.status === undefined ? {} : { status: failure.status }),
       ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
@@ -3593,7 +3616,8 @@ export function install(rt) {
       ...(roomId === undefined ? {} : { roomId }),
       at: Date.now(),
     }
-    blockedOrder.set(bot.id, { at: bot.blocked.at, order: ++faultOrder, scope })
+    bot.blocked = blocked
+    blockedOrder.set(blocked, { order: ++faultOrder, scope })
     void rt.save().catch(() => {})
     void rt.eventsOnSessionSignal?.({
       type: 'blocked',
@@ -3615,12 +3639,11 @@ export function install(rt) {
     // verified matching effective backend/quota scope so a turn on another provider,
     // failover route, or workspace-configured custom API backend never clears an
     // unrelated chat's fault. Unverified scopes stay blocked for same-session recovery.
-    const localBlock = blockedOrder.get(bot.id)
-    const sameBlock = localBlock !== undefined && localBlock.at === blocked.at
-    const causallyAfter = sameBlock
+    const localBlock = blockedOrder.get(blocked)
+    const causallyAfter = localBlock !== undefined
       ? (typeof turnStartedOrder === 'number' && turnStartedOrder > localBlock.order)
       : (typeof blocked.at !== 'number' || (typeof turnStartedAt === 'number' && turnStartedAt >= blocked.at))
-    const faultScope = sameBlock
+    const faultScope = localBlock !== undefined
       ? localBlock.scope
       : faultScopeOf(bot, blocked.sessionId, undefined, blocked.roomId, blocked.provider, blocked.code)
     const recoverScope = sameTarget
@@ -3630,7 +3653,7 @@ export function install(rt) {
     if (!sameTarget && !(recovered && BLOCKING_CODES.has(blocked.code) && causallyAfter && sameScope)) return
     if (blocked.code === 'PART_SWITCH_FAILED' && rt.hasPendingPartSwitch?.(bot.id, blocked.roomId, { repairOnly: true }) === true) return
     delete bot.blocked
-    blockedOrder.delete(bot.id)
+    blockedOrder.delete(blocked)
     void rt.save().catch(() => {})
   }
 
@@ -3744,9 +3767,9 @@ export function install(rt) {
     const childMessage = typeof childEntry === 'string' ? childEntry : (childEntry?.message ?? '')
     const childTool = typeof childEntry === 'string' ? '' : (childEntry?.tool ?? '')
     const raw = rawContentText(content).trim().replace(/^error:\s*/i, '')
-    // Support both legacy `@deepseek-ai/dsh-tool-executor-ptc`:
+    // Support both `@deepseek-ai/dsh-tool-registry-ptc` (and legacy `dsh-tool-executor-ptc`):
     //   `code run failed (<kind>): <failureText>[\nCaptured output:...][\nFile sandbox:...]`
-    // and v0.5.0 `CodeModeExecutor`:
+    // and `CodeModeRegistry`:
     //   `[<printed blocks>\n\n][Script failed · ...]\n\nError: <failureText>`
     let failure
     let isCodeModeV3 = false
@@ -4423,7 +4446,7 @@ export function install(rt) {
       // User-driven refusals, aborts and the host's own recovery envelopes are
       // neutral for the error streak: they neither count as failures nor reset it.
       const nonRunaway = isError && isNonRunawayToolError(event.data?.error)
-      // The real dsh-tool-executor-ptc rethrows a child's refusal into the script,
+      // The real dsh-tool-registry-ptc rethrows a child's refusal into the script,
       // so the parent `run_code` then fails with a generic CODE_RUN_FAILED. Track
       // per-parent child outcomes so the outer result can tell a failure the user
       // caused from one the program caused (#3003).
@@ -4837,6 +4860,8 @@ export function install(rt) {
       ...(source.wakeSnapshot !== undefined ? { wakeSnapshot: source.wakeSnapshot } : {}),
       ...(Number.isInteger(source.throughSeq) ? { throughSeq: source.throughSeq } : {}),
       ...(source.via !== undefined ? { via: source.via } : {}),
+      ...(source.trust ? { trust: source.trust } : {}),
+      ...(source.trustResolved === true ? { trustResolved: true } : {}),
       ...(source.resultOnly ? { resultOnly: true } : {}),
       ...(source.again ? { again: true } : {}),
       ...(source.stopped ? { stopped: true } : {}),
@@ -4877,6 +4902,8 @@ export function install(rt) {
         ...(source.goal !== undefined ? { goal: source.goal } : {}),
         ...(source.goalId !== undefined ? { goalId: source.goalId } : {}),
         ...(source.via !== undefined ? { via: source.via } : {}),
+        ...(source.trust ? { trust: source.trust } : {}),
+        ...(source.trustResolved === true ? { trustResolved: true } : {}),
       })
       rt.roomRelayTaken?.(roomId, source.exchangeId)
       return
@@ -4890,6 +4917,7 @@ export function install(rt) {
         ...(source.exchangeId ? { exchangeId: source.exchangeId } : {}),
         ...(source.eventId ? { eventId: source.eventId } : {}),
         ...(source.watchId ? { watchId: source.watchId } : {}),
+        ...(Number.isInteger(event.seq) ? { eventSeq: event.seq, eventSession: id } : {}),
         ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
         ...(source.sourceName ? { sourceName: source.sourceName } : {}),
         ...(source.trust ? { trust: source.trust } : {}),
@@ -5182,7 +5210,11 @@ export function install(rt) {
     if (source?.kind === SOURCE_KIND) {
       routeSourceKindUserMessage(id, entry, event, source, opened)
     } else if (source?.kind === 'schedule' && rt.roomOf(id)) {
-      queueRoomMessage(rt.roomOf(id).id, { text: reminderText(textOf(event.data.content)) })
+      queueRoomMessage(rt.roomOf(id).id, {
+        text: reminderText(textOf(event.data.content)),
+        schedule: true,
+        ...(Number.isInteger(event.seq) ? { eventSeq: event.seq, eventSession: id } : {}),
+      })
     } else if (source?.kind === REFERENCE_KIND && rt.roomOf(id)) {
       attachReference(roomInbox.get(rt.roomOf(id).id), source, textOf(event.data.content))
     } else if (source?.kind === 'subagent-settled') {
@@ -6193,6 +6225,8 @@ export function install(rt) {
     if (dispatchedSessionParent.has(id)) {
       handleDispatchedChildEvent(id, event)
     }
+    // A worker's errors, replies and cancellation belong to its own execution.
+    if (rt.workerOwners?.has(id)) return
     const ownerComposer = event.type === 'user/message' && rt.takeOwnerComposerPrompt?.(id, event.data?.source?.rpcId) === true
     const switchedEnd = event.type === 'turn/end' && live.get(id)?.switched === true && rt.pastOwners?.has(id)
     // A DSH Agent's plain Session is only watched for its running turn, for the phone's Stop.
@@ -6268,7 +6302,7 @@ export function install(rt) {
         rawResultValue: result?.value,
         content: result?.content,
         isError: result?.isError === true,
-        parentCallId: exec?.parent,
+        parentCallId: typeof exec?.parent === 'string' ? exec.parent : undefined,
         rootCallId: exec?.rootCallId,
       })
       return
@@ -6375,5 +6409,5 @@ export function install(rt) {
   const callStep = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.step
   const callTime = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.since
 
-  Object.assign(rt, { live, liveOf, userInTurn, userSaidIn, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, callTurn, callStep, callTime, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, hasDispatchedSessions, dispatchedSessionsForWork, stopDispatchedSessions, moveDispatchedSessions, hydrateDispatchedSessions, configureDispatchedSessions, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, userInTurn, userSaidIn, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, callTurn, callStep, callTime, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, blockedFaultScope, conversationFaultScope, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, hasDispatchedSessions, dispatchedSessionsForWork, stopDispatchedSessions, moveDispatchedSessions, hydrateDispatchedSessions, configureDispatchedSessions, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }
