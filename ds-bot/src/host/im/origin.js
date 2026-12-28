@@ -11,8 +11,9 @@ const sameSenderAndBinding = (a, b) => a.senderId === b.senderId && a.binding ==
 
 export const sameImOrigin = (a, b) => sameImChat(a, b) && sameSenderAndBinding(a, b)
 
+// In ordinary groups a missing thread ID identifies the main chat.
 export const isOtherImTopic = (a, b) => sameChatAccount(a, b) && sameSenderAndBinding(a, b)
-  && a.topic?.threadId != null && b.topic?.threadId != null && a.topic.threadId !== b.topic.threadId
+  && a.topic?.threadId !== b.topic?.threadId
 
 export const normalizeImOrigin = (entry) => (entry?.connId === undefined || entry?.chatKey === undefined
   ? undefined

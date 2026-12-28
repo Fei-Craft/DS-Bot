@@ -2539,7 +2539,8 @@ export function install(rt) {
         let attempted = false
         workerSends.set(runId, 'queued')
         enqueueAfterStage(conn, saved.chatKey, {
-          chat: { ...conn.chats[saved.chatKey], key: saved.chatKey },
+          // The shared group record has no topic, even when retrying a saved receipt.
+          chat: outboundChat(saved.chatKey, { ...conn.chats[saved.chatKey], topic: saved.topic }),
           text: w.imText, deliveryKey: runId,
           beforeSend: () => {
             if (!current() || workerSends.get(runId) !== 'queued') return false

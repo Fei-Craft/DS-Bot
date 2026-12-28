@@ -1770,7 +1770,7 @@ const feishuGroup = async (t, adapter) => {
   one.chats.g1 = { kind: 'group', title: 'Ops', target: { botId: 'a' }, at: 1 }
   await s.rt.save()
   const ask = (threadId, messageId, senderId = 'u1') => gm(s, senderId, 'ping', {
-    messageId, chat: { key: 'g1', kind: 'group', title: 'Ops', topic: { threadId, messageId } },
+    messageId, chat: { key: 'g1', kind: 'group', title: 'Ops', ...(threadId ? { topic: { threadId, messageId } } : {}) },
   })
   return { s, one, ask }
 }
@@ -1799,6 +1799,48 @@ test('Feishu topic replies follow each request through a shared group queue (#47
     ['reply 3', 'g1', undefined],
   ])
   assert.equal(one.chats.g1.topic, undefined)
+})
+
+test('Feishu Worker replies use the saved topic even after another mention in the group (#4781)', async t => {
+  const { s, one, ask } = await feishuGroup(t)
+  await ask('omt_a', 'om_1')
+  s.imTurn()
+  const saved = s.rt.captureImOrigin('a')
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await ask('omt_b', 'om_2')
+  s.imTurn()
+  const worker = await finishDmWorker(s.rt, saved, 'Done')
+  assert.deepEqual(s.fake.sent.map(m => [m.deliveryKey, m.chat.key, m.chat.topic]), [
+    [worker.runId, 'g1', { threadId: 'omt_a', messageId: 'om_1' }],
+  ])
+  assert.equal(s.rt.captureImOrigin('a').topic.messageId, 'om_2')
+  assert.equal(one.chats.g1.topic, undefined)
+})
+
+test('Feishu room Worker retries keep the original topic across restart (#4781)', async t => {
+  let s = await start({ platform: 'feishu' })
+  t.after(() => s.stop())
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Ops', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+  const topic = { threadId: 'omt_a', messageId: 'om_1' }
+  await gm(s, 'u1', 'ping', { messageId: 'om_1', chat: { key: 'g1', kind: 'group', topic } })
+  s.imTurn('r1')
+  s.fake.fails.push(Object.assign(new Error('no acknowledgement'), { unknown: true }))
+  const worker = queueGroupReceipt(s.rt, s.rt.captureImOrigin('r1'), 'topic')
+  await s.rt.recoverWorkers()
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.rt.coordDb.workers.pendingRoomIm()[0].imOrigin.topic, topic)
+  await s.close()
+  s = await start({ home: s.home, platform: 'feishu' })
+  await s.rt.load()
+  await s.rt.recoverWorkers()
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent, [])
+  await s.rt.imEndpoint('im-retry', { id: one.id })
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(m => [m.deliveryKey, m.chat.key, m.chat.topic]), [[worker.runId, 'g1', topic]])
+  assert.deepEqual(s.rt.coordDb.workers.pendingRoomIm(), [])
 })
 
 const feishuQuestion = async (t, adapter) => {
@@ -1835,24 +1877,27 @@ for (const [launch, source, text] of [
   [['job/registered', { jobId: 'job-1', owner: 'a' }], { kind: 'tool-jobs' }, 'background job job-1 finished'],
   [['subagent/catalog', { version: 3, childId: 'sub-1', mode: 'one-shot' }], { kind: 'subagent-settled', senderSessionId: 'sub-1' }, 'Review finished'],
 ]) {
-  test(`Feishu: late ${source.kind} from topic A leaves topic B's reply and card alone (#4781)`, async t => {
-    const { s, ask } = await feishuGroup(t)
-    await ask('omt_a', 'om_1')
-    s.imTurn()
-    s.emitEvent('a', ...launch)
-    s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  for (const [from, to] of [['omt_a', 'omt_b'], [undefined, 'omt_b'], ['omt_a', undefined]]) {
+    test(`Feishu: late ${source.kind} from ${from ?? 'main chat'} keeps the reply and card in ${to ?? 'main chat'} (#4781)`, async t => {
+      const { s, ask } = await feishuGroup(t)
+      await ask(from, 'om_1')
+      s.imTurn()
+      s.emitEvent('a', ...launch)
+      s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
 
-    await ask('omt_b', 'om_2')
-    s.imTurn()
-    s.emitEvent('a', 'user/message', { source: { ...source, form: 'notice' }, content: [{ type: 'text', text }] })
-    s.emitEvent('a', 'assistant/message', { turn: 2, message: { content: [{ type: 'text', text: 'reply B' }] } })
-    s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }] }
-    await s.rt.save()
-    await s.rt.imWhenIdle()
-    assert.deepEqual(s.fake.sent.map(job => [job.buttons ? 'card' : job.text, job.chat.topic?.messageId]), [
-      ['reply B', 'om_2'], ['card', 'om_2'],
-    ])
-  })
+      await ask(to, 'om_2')
+      s.imTurn()
+      s.emitEvent('a', 'user/message', { source: { ...source, form: 'notice' }, content: [{ type: 'text', text }] })
+      s.emitEvent('a', 'assistant/message', { turn: 2, message: { content: [{ type: 'text', text: 'reply B' }] } })
+      s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }] }
+      await s.rt.save()
+      await s.rt.imWhenIdle()
+      const target = to ? { threadId: to, messageId: 'om_2' } : undefined
+      assert.deepEqual(s.fake.sent.map(job => [job.buttons ? 'card' : job.text, job.chat.topic]), [
+        ['reply B', target], ['card', target],
+      ])
+    })
+  }
 }
 
 test('Feishu: a late notice from another sender still blocks delivery across topics (#4781)', async t => {
