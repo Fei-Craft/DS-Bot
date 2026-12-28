@@ -30,11 +30,11 @@ asarUnpack:
   - node_modules/quickjs-emscripten-core/**
   - node_modules/@jitl/quickjs-ng-wasmfile-release-sync/**
   - node_modules/@jitl/quickjs-ffi-types/**
-  # The signed "DSH Computer Use" helper and the Cua Driver binaries are programs;
+  # The signed "DSH Computer Use" macOS helper and Windows native CUA helper are programs;
   # inside the asar they would not run, and an ad-hoc re-sign would lose DeepSeek's
   # Developer ID signature (mac.signIgnore below keeps it).
-  - node_modules/@deepseek-ai/dsh-experimental-cua-macos/**
-  - node_modules/@trycua/cua-driver*/**
+  - node_modules/@deepseek-ai/dsh-cua-macos/**
+  - node_modules/@deepseek-ai/dsh-cua-windows/**
 # The Office payload that scripts/prepare-runtime.mjs writes in beforePack (see package.json's
 # `runtime` script). build/ is not in `files`, so nothing of it lands inside the asar.
 extraResources:
@@ -58,18 +58,6 @@ beforePack: ./scripts/before-pack.mjs
 # Network rules never collide with other apps built on the same Electron version (#2485).
 afterPack: ./scripts/after-pack.mjs
 win:
-  # The Cua Driver SDK finds its DLL from where its own module lies and hands that path to
-  # Windows' loader, which cannot open a file inside the asar, unpacked or not (#1025). Out here
-  # the SDK and the @ubjs runtime it imports are plain files, and the computer-use provider's
-  # import goes up from app.asar/node_modules to resources/node_modules and finds them.
-  files:
-    - '!node_modules/@trycua{,/**/*}'
-    - '!node_modules/@ubjs{,/**/*}'
-  extraResources:
-    - from: node_modules/@trycua
-      to: node_modules/@trycua
-    - from: node_modules/@ubjs
-      to: node_modules/@ubjs
   target:
     - target: nsis
       arch: [x64]
