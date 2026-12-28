@@ -1,9 +1,9 @@
 // Canonical form & settings controls (`Switch`, `SwitchRow`, `InlineText`,
-// `SettingSection`, `SettingCard`, `SettingRow`, `Choice`, `StatusAlert`, `StatusIndicator`,
+// `SettingSection`, `SettingCard`, `SettingRow`, `AddRow`, `Choice`, `StatusAlert`, `StatusIndicator`,
 // `EmptyState`, `SearchInput`, `MiddleEllipsis`, `useStableBusyWidth`). Re-exports `SelectMenu` and
 // `Segmented` so business pages import all standard controls from one place.
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { CloseIcon, SearchIcon } from '../icons.js'
+import { CloseIcon, PlusIcon, SearchIcon } from '../icons.js'
 import { t } from '../i18n.js'
 import { SPRING_SLIDE, Segmented, spring } from '../motion.js'
 import { SelectMenu } from '../select-menu.js'
@@ -187,6 +187,13 @@ export function SettingSection({ title = null, action = null, className = '', to
   [children].flat(Infinity).some(child => child !== null && child !== undefined && typeof child !== 'boolean' && child !== '')
     ? h('div', { className: 'bt-set-card' }, children)
     : null)
+}
+
+/** The last line of a list of settings: adds one more. */
+export function AddRow({ label, tour = undefined, disabled = false, onClick }) {
+  return h('button', { type: 'button', className: 'bt-set-row bt-set-add', 'data-tour': tour, disabled, onClick },
+    h('span', { className: 'bt-set-add-mark', 'aria-hidden': true }, h(PlusIcon)),
+    h('span', { className: 'bt-set-copy' }, label))
 }
 
 export function SettingCard({ title = null, children }) {
