@@ -359,11 +359,37 @@ export function install(rt) {
   // Monotonic per-name generation counter and serialization chain so a losing async discard
   // can never unlink a file republished or committed by a concurrent winner for the same name,
   // and a yielded async stage can never overwrite or poison a newer synchronous `keepResult`.
+  // Each tracking map is LRU-bounded for inactive files while pinning currently staged or
+  // in-flight filenames until their operations settle.
+  const RESULT_FILE_TRACKING_MAX = 1024
+  let resultFileGenSeq = 0
+  let syncResultFileGenSeq = 0
+  let publishedFileGenSeq = 0
   const resultFileGen = new Map()
   const syncResultFileGen = new Map()
   const publishedFileGen = new Map()
   const publishedFileDigest = new Map()
   const resultFileOps = new Map()
+  const isResultFileActive = name => (stagedResultFiles.get(name) ?? 0) > 0 || resultFileOps.has(name)
+  const pruneBoundedResultMap = (map, keep) => {
+    if (map.size <= RESULT_FILE_TRACKING_MAX) return
+    for (const key of map.keys()) {
+      if (map.size <= RESULT_FILE_TRACKING_MAX) break
+      if (key === keep || isResultFileActive(key)) continue
+      map.delete(key)
+    }
+  }
+  const setBoundedResultMeta = (map, name, value) => {
+    map.delete(name)
+    map.set(name, value)
+    pruneBoundedResultMap(map, name)
+  }
+  const pruneAllResultMeta = () => {
+    pruneBoundedResultMap(resultFileGen)
+    pruneBoundedResultMap(syncResultFileGen)
+    pruneBoundedResultMap(publishedFileGen)
+    pruneBoundedResultMap(publishedFileDigest)
+  }
   const digestText = text => createHash('sha256').update(text).digest('hex')
   const isWorkAlreadyCommitted = (id, name) => {
     if (id === undefined || !hasCoordDb()) return false
@@ -380,38 +406,42 @@ export function install(rt) {
   const retainStagedResult = (name) => {
     stagedResultFiles.set(name, (stagedResultFiles.get(name) ?? 0) + 1)
   }
-  const releaseStagedResult = (name) => {
+  const releaseStagedResult = (name, { prune = true } = {}) => {
     const next = (stagedResultFiles.get(name) ?? 0) - 1
     if (next <= 0) {
       stagedResultFiles.delete(name)
+      if (prune) pruneAllResultMeta()
       return true
     }
     stagedResultFiles.set(name, next)
     return false
   }
   const bumpResultFileGen = (name) => {
-    const next = (resultFileGen.get(name) ?? 0) + 1
-    resultFileGen.set(name, next)
+    const next = ++resultFileGenSeq
+    setBoundedResultMeta(resultFileGen, name, next)
     return next
   }
   const bumpSyncResultFileGen = (name) => {
-    const next = (syncResultFileGen.get(name) ?? 0) + 1
-    syncResultFileGen.set(name, next)
+    const next = ++syncResultFileGenSeq
+    setBoundedResultMeta(syncResultFileGen, name, next)
     return next
   }
   const bumpPublishedFileGen = (name) => {
-    const next = (publishedFileGen.get(name) ?? 0) + 1
-    publishedFileGen.set(name, next)
+    const next = ++publishedFileGenSeq
+    setBoundedResultMeta(publishedFileGen, name, next)
     return next
   }
   const enqueueResultFileOp = (name, fn) => {
     const prev = resultFileOps.get(name)
     const run = (prev ? prev.then(fn, fn) : Promise.resolve().then(fn))
     resultFileOps.set(name, run)
-    run.then(
-      () => { if (resultFileOps.get(name) === run) resultFileOps.delete(name) },
-      () => { if (resultFileOps.get(name) === run) resultFileOps.delete(name) },
-    )
+    const clearOp = () => {
+      if (resultFileOps.get(name) === run) {
+        resultFileOps.delete(name)
+        pruneAllResultMeta()
+      }
+    }
+    run.then(clearOp, clearOp)
     activeResultWrites.add(run)
     run.then(
       () => activeResultWrites.delete(run),
@@ -429,12 +459,16 @@ export function install(rt) {
   function commitStagedResultFile(id, refOrName, text, { expectedGen } = {}) {
     const name = keptName(refOrName)
     if (name !== undefined) {
-      releaseStagedResult(name)
+      releaseStagedResult(name, { prune: false })
       uncommittedStartupResults.delete(name)
-      if (expectedGen !== undefined && (publishedFileGen.get(name) ?? 0) !== expectedGen) return
-      bumpResultFileGen(name)
-      bumpSyncResultFileGen(name)
-      if (!disposed && id !== undefined && text !== undefined) setWhole(id, String(text))
+      try {
+        if (expectedGen !== undefined && (publishedFileGen.get(name) ?? 0) !== expectedGen) return
+        bumpResultFileGen(name)
+        bumpSyncResultFileGen(name)
+        if (!disposed && id !== undefined && text !== undefined) setWhole(id, String(text))
+      } finally {
+        pruneAllResultMeta()
+      }
     } else if (!disposed && id !== undefined && text !== undefined) {
       setUnbackedWhole(id, String(text))
     }
@@ -469,10 +503,13 @@ export function install(rt) {
     const name = keptName(refOrName)
     if (name === undefined) return Promise.resolve(false)
     const gen = resultFileGen.get(name) ?? 0
-    const unreferenced = releaseStagedResult(name)
+    const unreferenced = releaseStagedResult(name, { prune: false })
     uncommittedStartupResults.delete(name)
-    if (!unreferenced || disposed || !writes()) return Promise.resolve(false)
-    return enqueueResultFileOp(name, async () => {
+    if (!unreferenced || disposed || !writes()) {
+      pruneAllResultMeta()
+      return Promise.resolve(false)
+    }
+    const run = enqueueResultFileOp(name, async () => {
       // Re-check lifecycle/write-lease, refcount, generation, and committed SQLite state
       // right before unlink. Fail closed if coordDb is closed or throws: real crash orphans
       // are safely cleaned on next startup by pruneOrphanResultFiles while holding the lock.
@@ -490,6 +527,8 @@ export function install(rt) {
       }
       return unlink(resultPath(name)).then(() => true, () => false)
     })
+    pruneAllResultMeta()
+    return run
   }
 
   function keepResultAsyncInternal(id, text, { stage = false } = {}) {
@@ -589,7 +628,7 @@ export function install(rt) {
           sync: true,
           onReplaced: () => {
             publishedGen = bumpPublishedFileGen(name)
-            publishedFileDigest.set(name, digestText(body))
+            setBoundedResultMeta(publishedFileDigest, name, digestText(body))
           },
         })
       } catch (error) {
@@ -729,7 +768,7 @@ export function install(rt) {
       bumpSyncResultFileGen(name)
       bumpPublishedFileGen(name)
       replaceFileSync(temp, path)
-      publishedFileDigest.set(name, digestText(body))
+      setBoundedResultMeta(publishedFileDigest, name, digestText(body))
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
       try { rmSync(temp, { force: true }) } catch {}

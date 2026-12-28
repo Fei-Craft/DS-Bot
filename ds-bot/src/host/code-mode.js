@@ -894,7 +894,11 @@ export class CodeModeExecutor {
         const sessionStore = self.#storeFor(sessionId)
         const storeKeysMeta = sessionStore ? sessionStore.keys() : []
 
-        if (self.config.dryRunPreflight && typeof self.workerPool.runDryRun === 'function') {
+        if (
+          self.config.dryRunPreflight &&
+          check.mayInvokeTools !== false &&
+          typeof self.workerPool.runDryRun === 'function'
+        ) {
           const oracle = await dryRunScript({
             workerPool: self.workerPool,
             code: execCode,
@@ -1217,11 +1221,15 @@ export class CodeModeExecutor {
                     throw new Error('Script output exceeded aggregate item or byte limit')
                   }
                 },
-                onImage: (imageBlock) => {
+                onImage: (imageBlock, meta) => {
                   const admitted = ledger.admitImage(imageBlock)
                   if (!admitted.delivered && admitted.reason === 'output-cap') {
-                    throw new Error('Script image output exceeded aggregate limit')
+                    if (meta?.autoReturn) return admitted
+                    const err = new Error('Script image output exceeded aggregate limit')
+                    err.code = 'OUTPUT_CAP'
+                    throw err
                   }
+                  return admitted
                 },
                 onNotify: (message) => {
                   const admitted = notify(message)
