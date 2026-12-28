@@ -517,13 +517,13 @@ export function BotEdit({ route, navigation }: any) {
   // The switch shows its new state at once (optimistic.ts), so this follows it with no wait for the computer.
   dutyOn.current = bot.duty?.on === true
   const save = async (patch: Record<string, unknown>) => {
-    if (readOnlyNow.current) { fail(t('Opened in another window')); return false }
     if (deleting.current || gone.current) return false
+    if (readOnlyNow.current) { fail(t('Opened in another window')); return false }
     return await run('update-bot', { id: bot.id, ...patch })
   }
   const saveField = async (patch: Record<string, unknown>) => {
-    if (readOnlyNow.current) { fail(t('Opened in another window'), true); return false }
     if (deleting.current || gone.current) return 'skipped' as const
+    if (readOnlyNow.current) { fail(t('Opened in another window'), true); return false }
     return await submit('update-bot', { id: bot.id, ...patch }, undefined, true)
   }
   const remove = () => {
@@ -750,13 +750,13 @@ export function GroupSettings({ route, navigation }: any) {
   const defaultPreset = permissionOptions?.some(option => option.value === permissions?.defaultPreset) ? permissions?.defaultPreset : undefined
   // A read-only host keeps every edit off, as the desktop group settings do.
   const update = async (patch: Record<string, unknown>) => {
-    if (readOnlyNow.current) { fail(t('Opened in another window')); return false }
     if (deleting.current || gone.current) return false
+    if (readOnlyNow.current) { fail(t('Opened in another window')); return false }
     return await run('update-room', { id: room.id, ...patch })
   }
   const updateField = async (patch: Record<string, unknown>) => {
-    if (readOnlyNow.current) { fail(t('Opened in another window'), true); return false }
     if (deleting.current || gone.current) return 'skipped' as const
+    if (readOnlyNow.current) { fail(t('Opened in another window'), true); return false }
     return await submit('update-room', { id: room.id, ...patch }, undefined, true)
   }
   const remove = () => {

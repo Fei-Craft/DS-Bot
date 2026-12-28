@@ -252,6 +252,7 @@ export function Field({ label, value, placeholder, multiline, disabled, required
         if (latest.current.draft !== null && latest.current.draft.trim() === '') {
           if (ok) clearDraft()
           else {
+            // Keep ErrorNote visible (skip onRevert) so the user sees why the in-flight save failed and stayed on screen.
             refused.current = null
             canceledOnFlush.current = null
             updateDraft(null)

@@ -1693,3 +1693,54 @@ test('clearing a required Field while an earlier save is in flight waits for the
     harness.unmount()
   }
 })
+
+test('unfocused BotEdit and GroupSettings do not raise read-only alert when entity disappears on unmount', async () => {
+  // 1. BotEdit: unfocused with dirty draft -> team switches to readOnly computer without bot b1 -> Field unmounts without alerting.
+  {
+    const writes: Record<string, unknown>[] = []
+    const nav = createNavigation()
+    const harness = createHarness(botTeam(), async (_name, body) => {
+      writes.push(body)
+      return {}
+    })
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    let tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('UnsavedRole')
+    nav.setFocused(false)
+
+    // Switch to another computer where readOnly=true and bot b1 does not exist.
+    harness.setTeam({ ...botTeam(), readOnly: 'Opened in another window', bots: [] })
+    tree = harness.render('BotEdit', props)
+    await flushMicrotasks()
+
+    assert.equal(writes.length, 0, 'no update-bot sent for gone bot')
+    assert.deepEqual(harness.alerts, [], 'no spurious read-only alert when bot is already gone')
+    harness.unmount()
+  }
+
+  // 2. GroupSettings: unfocused with dirty draft -> team switches to readOnly computer without room r1 -> Field unmounts without alerting.
+  {
+    const writes: Record<string, unknown>[] = []
+    const nav = createNavigation()
+    const harness = createHarness(groupTeam(), async (_name, body) => {
+      writes.push(body)
+      return {}
+    })
+    const props = { route: { params: { roomId: 'r1' } }, navigation: nav.navigation }
+    let tree = harness.render('GroupSettings', props)
+
+    findInputByPlaceholder(tree, 'Name after members').props.onChangeText('UnsavedGroup')
+    nav.setFocused(false)
+
+    // Switch to another computer where readOnly=true and room r1 does not exist.
+    harness.setTeam({ ...groupTeam(), readOnly: 'Opened in another window', rooms: [] })
+    tree = harness.render('GroupSettings', props)
+    await flushMicrotasks()
+
+    assert.equal(writes.length, 0, 'no update-room sent for gone group')
+    assert.deepEqual(harness.alerts, [], 'no spurious read-only alert when group is already gone')
+    harness.unmount()
+  }
+})
+
