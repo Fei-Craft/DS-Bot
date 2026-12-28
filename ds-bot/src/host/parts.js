@@ -11519,6 +11519,7 @@ export function install(rt) {
       try { await rt.deleteSegmentNotes?.(oldSids) } catch (error) { cleanupFailed('segment notes', error) }
       try { await rt.clearBotChatCards?.(bot.id) } catch (error) { cleanupFailed('aside cards', error) }
       try { await rt.clearBotSideChats?.(bot.id) } catch (error) { cleanupFailed('side chats', error) }
+      try { rt.forgetBotReview?.(oldSids) } catch (error) { cleanupFailed('memory review', error) }
       let changed = false
       for (const oldSid of oldSids) {
         try { await rt.moveSilentNotes?.(oldSid, freshId) } catch (error) { rt.warn('ds-bot: silent notes of cleared part %s not moved: %s', oldSid, error) }
