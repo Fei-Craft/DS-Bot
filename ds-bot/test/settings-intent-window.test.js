@@ -1577,6 +1577,57 @@ test('SettingsIntent exact-name Enter on Launch at login awaits loginItem.get() 
   }
 })
 
+test('SettingsIntent surfaces macOS requires-approval guidance instead of reporting 1 setting changed', async () => {
+  const prevApp = globalThis.dsBotApp
+  let current = { enabled: false, supported: true, reason: null }
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ ...current }),
+      set: async (next) => {
+        current = next
+          ? { enabled: false, supported: true, reason: 'requires-approval' }
+          : { enabled: false, supported: true, reason: null }
+        return { ...current }
+      },
+    },
+  }
+  try {
+    const ui = await open({
+      plan: async () => ({ items: [{ id: 'launch-at-login', value: true }] }),
+    })
+    await ui.wait(10)
+    await ui.type('turn on launch at login')
+    await ui.enter()
+    await ui.wait(10)
+
+    assert.equal(ui.$('.bt-intent').dataset.phase, 'plan')
+    await ui.click('.bt-intent-apply')
+    await ui.wait(10)
+
+    // Must not falsely transition to phase="done" ("1 setting changed") while OS approval is pending.
+    assert.equal(ui.$('.bt-intent').dataset.phase, 'plan')
+    const alert = ui.$('[data-setting="intent:launch-at-login"] [role="alert"]')
+    assert.ok(alert, 'renders inline approval-pending alert on launch-at-login row')
+    assert.match(alert.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+    await ui.close()
+
+    // Re-opening and searching Launch at login while reason is already requires-approval shows the hint immediately.
+    const ui2 = await open()
+    await ui2.wait(10)
+    await ui2.type('Launch at login')
+    await ui2.enter()
+    await ui2.wait(10)
+    const row = ui2.$('[data-setting="intent:launch-at-login"]')
+    assert.ok(row)
+    assert.match(row.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+    await ui2.close()
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+})
+
 test('searching "fei" in Settings intent matches Theme, DS Headbot, and Feishu without leaking an unrelated browser slot error', async () => {
   const brokenPluginsView = {
     managerAvailable: true,

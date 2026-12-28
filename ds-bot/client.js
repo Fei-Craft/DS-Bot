@@ -1180,6 +1180,7 @@ var init_zh = __esm({
       "Launch at login": "开机自启动",
       "Available in the installed desktop app.": "仅在已安装的桌面应用中可用。",
       "Launch at login is not supported on this platform.": "当前系统不支持开机自启动。",
+      "Approve DS Bot in System Settings → Login Items to finish enabling.": "请在系统设置 → 登录项中批准 DS Bot 以完成启用。",
       "Could not update launch at login. Try again.": "无法更新开机自启动设置，请重试。",
       "Enter sends message": "回车发送消息",
       "Background work": "后台工作",
@@ -5746,6 +5747,7 @@ var init_ja = __esm({
       "Launch at login": "ログイン時に起動",
       "Available in the installed desktop app.": "インストール済みのデスクトップアプリで利用できます。",
       "Launch at login is not supported on this platform.": "このプラットフォームではログイン時の自動起動はサポートされていません。",
+      "Approve DS Bot in System Settings → Login Items to finish enabling.": "有効化を完了するには、システム設定 → ログイン項目で DS Bot を許可してください。",
       "Could not update launch at login. Try again.": "ログイン時の起動設定を更新できませんでした。もう一度お試しください。",
       "Enter sends message": "Enter キーでメッセージを送信",
       "Bring up related memory": "関連するメモリを自動的に参照",
@@ -10645,6 +10647,7 @@ var init_ko = __esm({
       "Launch at login": "로그인 시 자동 실행",
       "Available in the installed desktop app.": "설치된 데스크톱 앱에서 사용할 수 있습니다.",
       "Launch at login is not supported on this platform.": "이 플랫폼에서는 로그인 시 자동 실행을 지원하지 않습니다.",
+      "Approve DS Bot in System Settings → Login Items to finish enabling.": "활성화를 완료하려면 시스템 설정 → 로그인 항목에서 DS Bot을 허용해 주세요.",
       "Could not update launch at login. Try again.": "로그인 시 자동 실행 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
       "Enter sends message": "Enter 키로 메시지 전송",
       "Bring up related memory": "관련 메모리 자동으로 불러오기",
@@ -15570,6 +15573,7 @@ var init_es = __esm({
       "Launch at login": "Iniciar al iniciar sesión",
       "Available in the installed desktop app.": "Disponible en la aplicación de escritorio instalada.",
       "Launch at login is not supported on this platform.": "El inicio al iniciar sesión no es compatible con esta plataforma.",
+      "Approve DS Bot in System Settings → Login Items to finish enabling.": "Aprueba DS Bot en Ajustes del Sistema → Ítems de inicio de sesión para completar la activación.",
       "Could not update launch at login. Try again.": "No se pudo actualizar el inicio automático. Inténtalo de nuevo.",
       "Enter sends message": "Enter envía el mensaje",
       "Bring up related memory": "Traer memoria relacionada",
@@ -20476,6 +20480,7 @@ var init_fr = __esm({
       "Launch at login": "Lancer à la connexion",
       "Available in the installed desktop app.": "Disponible dans l’application de bureau installée.",
       "Launch at login is not supported on this platform.": "Le lancement à la connexion n’est pas pris en charge sur cette plateforme.",
+      "Approve DS Bot in System Settings → Login Items to finish enabling.": "Autorisez DS Bot dans Réglages Système → Ouverture pour terminer l’activation.",
       "Could not update launch at login. Try again.": "Impossible de mettre à jour le lancement à la connexion. Veuillez réessayer.",
       "Enter sends message": "Entrée envoie le message",
       "Bring up related memory": "Rappeler automatiquement les souvenirs liés",
@@ -25375,6 +25380,7 @@ var init_de = __esm({
       "Launch at login": "Bei Anmeldung starten",
       "Available in the installed desktop app.": "In der installierten Desktop-App verfügbar.",
       "Launch at login is not supported on this platform.": "Der Start bei der Anmeldung wird auf dieser Plattform nicht unterstützt.",
+      "Approve DS Bot in System Settings → Login Items to finish enabling.": "Genehmige DS Bot in den Systemeinstellungen → Anmeldeobjekte, um die Aktivierung abzuschließen.",
       "Could not update launch at login. Try again.": "Die Autostart-Einstellung konnte nicht aktualisiert werden. Bitte erneut versuchen.",
       "Enter sends message": "Enter sendet Nachricht",
       "Bring up related memory": "Verwandte Erinnerungen automatisch einbeziehen",
@@ -117203,7 +117209,7 @@ function readLoginItemState() {
 function refreshLoginItem() {
   const api = globalThis.dsBotApp?.loginItem ?? null;
   syncLoginItemApi(api);
-  if (!api || typeof api.get !== "function") return Promise.resolve(loginItemState);
+  if (!api || typeof api.get !== "function" || loginItemState.busy) return Promise.resolve(loginItemState);
   const startSeq = loginItemState.seq;
   if (loginItemRefresh && loginItemRefresh.api === api && loginItemRefresh.seq === startSeq) {
     return loginItemRefresh.promise;
@@ -117241,13 +117247,14 @@ function setLoginItemEnabled(next) {
   return Promise.resolve(api.set(next)).then((result) => {
     if (loginItemState.api !== api || loginItemState.seq !== seq) return result;
     applyLoginItemInfo(result);
-    loginItemState = { ...loginItemState, busy: false, error: "" };
+    loginItemState = { ...loginItemState, seq: seq + 1, busy: false, error: "" };
     notifyLoginItem();
     return result;
   }, (error) => {
     if (loginItemState.api === api && loginItemState.seq === seq) {
       loginItemState = {
         ...loginItemState,
+        seq: seq + 1,
         enabled: prev,
         busy: false,
         error: t("Could not update launch at login. Try again.")
@@ -117284,8 +117291,8 @@ function LaunchAtLoginRow({ readOnly = false }) {
     void setLoginItemEnabled(next).catch(() => {
     });
   };
-  const unsupportedHint = !supported ? reason === "unpackaged" ? t("Available in the installed desktop app.") : t("Launch at login is not supported on this platform.") : void 0;
-  const hint = error ? (0, import_react119.createElement)("span", { className: "bt-set-hint bt-danger", role: "alert" }, error) : unsupportedHint;
+  const statusHint2 = !supported ? reason === "unpackaged" ? t("Available in the installed desktop app.") : t("Launch at login is not supported on this platform.") : reason === "requires-approval" ? t("Approve DS Bot in System Settings → Login Items to finish enabling.") : void 0;
+  const hint = error ? (0, import_react119.createElement)("span", { className: "bt-set-hint bt-danger", role: "alert" }, error) : statusHint2;
   return (0, import_react119.createElement)(
     SettingRow,
     {
@@ -120146,7 +120153,14 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
     add("language", "Language", "General", { kind: "choice", value: dsh.language.value, options: dsh.language.options, part: (value) => value, batch: { key: "language", save: ([value]) => dsh.language.save(value) } });
   }
   if (loginItem) {
-    add("launch-at-login", "Launch at login", "General", { kind: "switch", value: loginItem.value, busy: loginItem.busy === true, part: (value) => value, batch: { key: "login-item", save: async ([on2]) => loginItem.save(on2) } });
+    add("launch-at-login", "Launch at login", "General", {
+      kind: "switch",
+      value: loginItem.value,
+      busy: loginItem.busy === true,
+      hint: loginItem.reason === "requires-approval" ? t("Approve DS Bot in System Settings → Login Items to finish enabling.") : null,
+      part: (value) => value,
+      batch: { key: "login-item", save: async ([on2]) => loginItem.save(on2) }
+    });
   }
   pref("enter-send", "Enter sends message", "General", { kind: "switch", value: prefs.enterToSend !== false }, (enterToSend) => ({ enterToSend }));
   if (!(dsh?.items ?? []).some((item) => item.id === "composer-enter")) {
@@ -120744,8 +120758,12 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
     loginItem: bridge3?.loginItem && li?.loaded && li.supported !== false ? {
       value: li.enabled === true,
       busy: li.busy === true,
+      reason: li.reason ?? null,
       save: async (enabled) => {
-        await setLoginItemEnabled(enabled);
+        const result = await setLoginItemEnabled(enabled);
+        if (enabled && result?.reason === "requires-approval") {
+          throw new Error(t("Approve DS Bot in System Settings → Login Items to finish enabling."));
+        }
       }
     } : null,
     telemetry: tel && typeof actions.telemetryUpdate === "function" ? { value: tel, save: async (patch) => {
@@ -120848,7 +120866,7 @@ function ControlRow({ row, control, catalog, roster, actions, set, failure, disa
   ) : control.label;
   const line = (0, import_react123.createElement)(SettingRow, {
     label,
-    hint: failure ? (0, import_react123.createElement)("span", { className: "bt-danger", role: "alert" }, failure) : now3,
+    hint: failure ? (0, import_react123.createElement)("span", { className: "bt-danger", role: "alert" }, failure) : now3 ?? control.hint ?? null,
     className: `bt-intent-row${control.kind === "model" ? " bt-set-model" : ""}${now3 ? " bt-intent-new" : ""}`,
     settingId: `intent:${order2}`
   }, control.themes ? null : (0, import_react123.createElement)(ControlField, { control, value, models: catalog.models, roster, actions, set, disabled, planned: proposed }));

@@ -679,3 +679,98 @@ test('setLoginItemEnabled() synchronously guards against overlapping calls witho
     else globalThis.dsBotApp = prevApp
   }
 }))
+
+test('Launch at login renders macOS requires-approval hint when supported and pending OS approval', () => withDomGlobals(async () => {
+  const prevApp = globalThis.dsBotApp
+  let current = { enabled: false, supported: true, reason: null }
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ ...current }),
+      set: async (next) => {
+        current = next
+          ? { enabled: false, supported: true, reason: 'requires-approval' }
+          : { enabled: false, supported: true, reason: null }
+        return { ...current }
+      },
+    },
+  }
+  try {
+    const { React, expand, flushEffects } = makeStatefulReact()
+    const { GeneralPage, settingControls } = runInSandbox(bundleCode, React)
+
+    const render = () => {
+      const tree = expand(React.createElement(GeneralPage, { roster: baseRoster, actions: baseActions, run: p => p, dsh: null }))
+      flushEffects()
+      return tree
+    }
+
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    let tree = render()
+    const toggleSwitch = collectNodes(
+      collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0],
+      n => n.props?.role === 'switch',
+    )[0]
+
+    // Toggling ON on macOS when SMAppService returns requires-approval displays guidance instead of silently snapping back.
+    toggleSwitch.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = render()
+    const row = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    const sw = collectNodes(row, n => n.props?.role === 'switch')[0]
+    assert.equal(sw.props['aria-checked'], false)
+    assert.equal(sw.props.disabled, false)
+    assert.match(textOf(row), /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+
+    const control = settingControls({
+      roster: baseRoster,
+      actions: baseActions,
+      device: { loginItem: { value: false, busy: false, reason: 'requires-approval', save: async () => {} } },
+    }).get('launch-at-login')
+    assert.match(control.hint, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))
+
+test('refreshLoginItem() called while setLoginItemEnabled() is in flight does not overwrite committed state with stale get()', () => withDomGlobals(async () => {
+  const prevApp = globalThis.dsBotApp
+  let getCalls = 0
+  let resolveSet
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => {
+        getCalls++
+        return { enabled: false, supported: true, reason: null }
+      },
+      set: (next) => new Promise((resolve) => {
+        resolveSet = () => resolve({ enabled: next, supported: true, reason: null })
+      }),
+    },
+  }
+  try {
+    const { React } = makeStatefulReact()
+    const { readLoginItemState, refreshLoginItem, setLoginItemEnabled } = runInSandbox(bundleCode, React)
+    await refreshLoginItem()
+    assert.equal(getCalls, 1)
+    assert.equal(readLoginItemState().enabled, false)
+
+    // Start set(true); while in flight, refreshLoginItem() must skip issuing a stale get().
+    const pendingSet = setLoginItemEnabled(true)
+    const refreshDuringSet = refreshLoginItem()
+    assert.equal(getCalls, 1, 'refreshLoginItem() skips api.get() while setLoginItemEnabled() is busy')
+    await refreshDuringSet
+
+    resolveSet()
+    await pendingSet
+    assert.equal(readLoginItemState().busy, false)
+    assert.equal(readLoginItemState().enabled, true)
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))
+

@@ -1226,6 +1226,7 @@ export const FR = {
   "Launch at login": "Lancer à la connexion",
   "Available in the installed desktop app.": "Disponible dans l’application de bureau installée.",
   "Launch at login is not supported on this platform.": "Le lancement à la connexion n’est pas pris en charge sur cette plateforme.",
+  "Approve DS Bot in System Settings → Login Items to finish enabling.": "Autorisez DS Bot dans Réglages Système → Ouverture pour terminer l’activation.",
   "Could not update launch at login. Try again.": "Impossible de mettre à jour le lancement à la connexion. Veuillez réessayer.",
   "Enter sends message": "Entrée envoie le message",
   "Bring up related memory": "Rappeler automatiquement les souvenirs liés",

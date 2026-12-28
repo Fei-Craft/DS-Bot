@@ -417,8 +417,12 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
     loginItem: bridge?.loginItem && li?.loaded && li.supported !== false ? {
       value: li.enabled === true,
       busy: li.busy === true,
+      reason: li.reason ?? null,
       save: async (enabled) => {
-        await setLoginItemEnabled(enabled)
+        const result = await setLoginItemEnabled(enabled)
+        if (enabled && result?.reason === 'requires-approval') {
+          throw new Error(t('Approve DS Bot in System Settings → Login Items to finish enabling.'))
+        }
       },
     } : null,
     telemetry: tel && typeof actions.telemetryUpdate === 'function' ? { value: tel, save: async (patch) => { setTelemetry(await actions.telemetryUpdate(patch)); onSaved() } } : null,
@@ -509,7 +513,7 @@ function ControlRow({ row, control, catalog, roster, actions, set, failure, disa
     : control.label
   const line = h(SettingRow, {
     label,
-    hint: failure ? h('span', { className: 'bt-danger', role: 'alert' }, failure) : now,
+    hint: failure ? h('span', { className: 'bt-danger', role: 'alert' }, failure) : (now ?? control.hint ?? null),
     className: `bt-intent-row${control.kind === 'model' ? ' bt-set-model' : ''}${now ? ' bt-intent-new' : ''}`,
     settingId: `intent:${order}`,
   }, control.themes ? null : h(ControlField, { control, value, models: catalog.models, roster, actions, set, disabled, planned: proposed }))

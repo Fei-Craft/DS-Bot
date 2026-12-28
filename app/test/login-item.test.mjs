@@ -1047,3 +1047,40 @@ test('Linux reconcile() does not overwrite an unreadable pre-existing .desktop f
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('interrupted Linux set(true) over a pre-existing Hidden=true .desktop file restores it during WAL recovery', () => {
+  const dir = makeTempDir()
+  try {
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const xdgHome = join(dir, 'xdg-wal-hidden')
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    const hiddenContent = '[Desktop Entry]\nType=Application\nName=DS Bot\nExec=/opt/dsbot\nHidden=true\nX-Custom-Marker=keep\n'
+    writeFileSync(desktopPath, hiddenContent)
+    writeLoginItemPrefs(prefsFile, false)
+
+    // Simulate a crash right after applyOs(true) overwrote dsbot.desktop and before final prefs commit:
+    // WAL pre-write persists pendingTarget: false and pendingDesktopContent: hiddenContent.
+    writeLoginItemPrefs(prefsFile, false, null, {
+      pendingTarget: false,
+      pendingDesktopContent: hiddenContent,
+    })
+    writeFileSync(desktopPath, buildLinuxDesktopEntry('/opt/dsbot'))
+
+    const recovered = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: '/opt/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(recovered.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(existsSync(desktopPath), true, 'pre-existing Hidden=true .desktop file must be preserved after WAL recovery')
+    assert.equal(readFileSync(desktopPath, 'utf8'), hiddenContent, 'WAL recovery restores exact pre-existing .desktop contents')
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+

@@ -117,7 +117,14 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
     add('language', 'Language', 'General', { kind: 'choice', value: dsh.language.value, options: dsh.language.options, part: value => value, batch: { key: 'language', save: ([value]) => dsh.language.save(value) } })
   }
   if (loginItem) {
-    add('launch-at-login', 'Launch at login', 'General', { kind: 'switch', value: loginItem.value, busy: loginItem.busy === true, part: value => value, batch: { key: 'login-item', save: async ([on]) => loginItem.save(on) } })
+    add('launch-at-login', 'Launch at login', 'General', {
+      kind: 'switch',
+      value: loginItem.value,
+      busy: loginItem.busy === true,
+      hint: loginItem.reason === 'requires-approval' ? t('Approve DS Bot in System Settings → Login Items to finish enabling.') : null,
+      part: value => value,
+      batch: { key: 'login-item', save: async ([on]) => loginItem.save(on) },
+    })
   }
   pref('enter-send', 'Enter sends message', 'General', { kind: 'switch', value: prefs.enterToSend !== false }, enterToSend => ({ enterToSend }))
   if (!(dsh?.items ?? []).some(item => item.id === 'composer-enter')) {

@@ -247,7 +247,7 @@ export function readLoginItemState() {
 export function refreshLoginItem() {
   const api = globalThis.dsBotApp?.loginItem ?? null
   syncLoginItemApi(api)
-  if (!api || typeof api.get !== 'function') return Promise.resolve(loginItemState)
+  if (!api || typeof api.get !== 'function' || loginItemState.busy) return Promise.resolve(loginItemState)
   const startSeq = loginItemState.seq
   if (loginItemRefresh && loginItemRefresh.api === api && loginItemRefresh.seq === startSeq) {
     return loginItemRefresh.promise
@@ -286,13 +286,14 @@ export function setLoginItemEnabled(next) {
   return Promise.resolve(api.set(next)).then((result) => {
     if (loginItemState.api !== api || loginItemState.seq !== seq) return result
     applyLoginItemInfo(result)
-    loginItemState = { ...loginItemState, busy: false, error: '' }
+    loginItemState = { ...loginItemState, seq: seq + 1, busy: false, error: '' }
     notifyLoginItem()
     return result
   }, (error) => {
     if (loginItemState.api === api && loginItemState.seq === seq) {
       loginItemState = {
         ...loginItemState,
+        seq: seq + 1,
         enabled: prev,
         busy: false,
         error: t('Could not update launch at login. Try again.'),
@@ -332,15 +333,17 @@ function LaunchAtLoginRow({ readOnly = false }) {
     void setLoginItemEnabled(next).catch(() => {})
   }
 
-  const unsupportedHint = !supported
+  const statusHint = !supported
     ? (reason === 'unpackaged'
       ? t('Available in the installed desktop app.')
       : t('Launch at login is not supported on this platform.'))
-    : undefined
+    : (reason === 'requires-approval'
+      ? t('Approve DS Bot in System Settings → Login Items to finish enabling.')
+      : undefined)
 
   const hint = error
     ? h('span', { className: 'bt-set-hint bt-danger', role: 'alert' }, error)
-    : unsupportedHint
+    : statusHint
 
   return h(SetRow, {
     label: t('Launch at login'),

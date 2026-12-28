@@ -36,6 +36,9 @@ export function readLoginItemPrefs(file) {
       }
       if (typeof parsed.pendingTarget === 'boolean') {
         result.pendingTarget = parsed.pendingTarget
+        if (typeof parsed.pendingDesktopContent === 'string') {
+          result.pendingDesktopContent = parsed.pendingDesktopContent
+        }
       }
       return result
     }
@@ -43,14 +46,22 @@ export function readLoginItemPrefs(file) {
   return { openAtLogin: false }
 }
 
-/** Atomically persist `{ openAtLogin, lastExecPath?, pendingTarget? }` under userData. */
-export function writeLoginItemPrefs(file, openAtLogin, lastExecPath = null, { pendingTarget = null } = {}) {
+/** Atomically persist `{ openAtLogin, lastExecPath?, pendingTarget?, pendingDesktopContent? }` under userData. */
+export function writeLoginItemPrefs(
+  file,
+  openAtLogin,
+  lastExecPath = null,
+  { pendingTarget = null, pendingDesktopContent = null } = {},
+) {
   const payload = { openAtLogin: openAtLogin === true }
   if (typeof lastExecPath === 'string' && lastExecPath.trim() !== '') {
     payload.lastExecPath = lastExecPath
   }
   if (typeof pendingTarget === 'boolean') {
     payload.pendingTarget = pendingTarget
+    if (typeof pendingDesktopContent === 'string') {
+      payload.pendingDesktopContent = pendingDesktopContent
+    }
   }
   writeFileAtomic(file, `${JSON.stringify(payload, null, 2)}\n`)
   return payload
@@ -350,8 +361,15 @@ export function createLoginItemManager({
 
     // Pre-write pendingTarget (WAL) before mutating OS state so an unwritable prefs disk
     // fails before touching the OS, and an interruption between applyOs() and the final
-    // prefs commit still lets the next reconcile() restore the previous target.
-    writeLoginItemPrefs(prefsPath, rollbackTarget, rollbackLastExecPath, { pendingTarget: rollbackTarget })
+    // prefs commit still lets the next reconcile() restore the previous target (and on
+    // Linux, any pre-existing .desktop file contents such as Hidden=true).
+    const pendingDesktopContent = platform === 'linux' && previousLinuxSnapshot?.exists === true
+      ? previousLinuxSnapshot.content
+      : null
+    writeLoginItemPrefs(prefsPath, rollbackTarget, rollbackLastExecPath, {
+      pendingTarget: rollbackTarget,
+      pendingDesktopContent,
+    })
 
     let verified = { enabled, supported: true, reason: null }
     try {
@@ -413,7 +431,11 @@ export function createLoginItemManager({
     // Finish any interrupted rollback recorded by a failed set() before normal reconciliation.
     if (typeof saved.pendingTarget === 'boolean') {
       const target = saved.pendingTarget
-      applyOs(target)
+      if (platform === 'linux' && typeof saved.pendingDesktopContent === 'string') {
+        writeFileAtomic(linuxAutostartFile({ env, homeDir }), saved.pendingDesktopContent)
+      } else {
+        applyOs(target)
+      }
       writeLoginItemPrefs(prefsPath, target, target ? currentExecPath : null)
       return { enabled: target, supported: true, reason: null }
     }
