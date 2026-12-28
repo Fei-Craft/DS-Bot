@@ -594,6 +594,7 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
     ))
   }, [activeBlockedTokens])
   const canDismissBlocked = canCallEndpoint('dismiss-blocked', Platform.OS)
+  const DISMISS_BLOCKED_BATCH_LIMIT = 200
   const dismissAllBlocked = (targets: PendingItem[]) => {
     if (!canDismissBlocked || readOnly || dismissingAllRef.current || targets.length === 0) return
     const validTargets = targets.filter((item): item is PendingItem & { botId: string } => typeof item.botId === 'string' && item.botId !== '')
@@ -609,8 +610,15 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
     dismissingAllRef.current = true
     setDismissingAll(true)
     setDismissAllError(null)
+    let completedCount = 0
     void Promise.resolve()
-      .then(() => call('dismiss-blocked', { items: payloadItems }))
+      .then(async () => {
+        for (let i = 0; i < payloadItems.length; i += DISMISS_BLOCKED_BATCH_LIMIT) {
+          const chunk = payloadItems.slice(i, i + DISMISS_BLOCKED_BATCH_LIMIT)
+          await call('dismiss-blocked', { items: chunk })
+          completedCount += chunk.length
+        }
+      })
       .then(() => {
         if (mountedRef.current) {
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
@@ -619,10 +627,11 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
         refresh?.()
       })
       .catch((failure: unknown) => {
+        if (completedCount > 0) refresh?.()
         if (!mountedRef.current || scopeRef.current !== actionScope) return
         setDismissAllError({
           message: failure instanceof Error ? failure.message : String(failure),
-          targets: targetTokens,
+          targets: targetTokens.slice(completedCount),
           scope: actionScope,
         })
       })

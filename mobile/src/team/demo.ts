@@ -112,7 +112,7 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       }
       case 'dismiss-blocked': {
         const rawItems = Array.isArray(body.items)
-          ? body.items as { botId?: unknown; at?: unknown }[]
+          ? (body.items as { botId?: unknown; at?: unknown }[]).slice(0, 200)
           : [{ botId: body.botId, at: body.at }]
         const dismissed: string[] = []
         const seen = new Set<string>()

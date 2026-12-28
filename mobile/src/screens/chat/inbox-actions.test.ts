@@ -998,6 +998,94 @@ test('NeedsYou dismissAllBlocked omits non-finite item.at while preserving finit
   }
 })
 
+test('NeedsYou dismissAllBlocked chunks >200 blocked items into 200-item batches and handles partial failure', async () => {
+  const batches: { botId: string; at?: number }[][] = []
+  let failSecondBatch = false
+  let refreshes = 0
+  const count = 205
+  const bots = Array.from({ length: count }, (_, i) => ({
+    id: `b${i}`,
+    name: `Bot${i}`,
+    blocked: { code: 'e', at: 1000 + i },
+  }))
+  const inboxItems = bots.map(b => ({
+    id: `blocked:${b.id}`,
+    kind: 'blocked',
+    group: 'fix',
+    botId: b.id,
+    at: b.blocked.at,
+    summary: `Err ${b.id}`,
+  }))
+  const team = { bots, rooms: [], inbox: { items: inboxItems } }
+  const screen = mountNeedsYou({
+    team,
+    refresh: () => { refreshes += 1 },
+    call: async (endpoint, payload) => {
+      assert.equal(endpoint, 'dismiss-blocked')
+      const items = (payload as { items: { botId: string; at?: number }[] }).items
+      batches.push(items)
+      if (failSecondBatch && batches.length === 2) {
+        throw new Error('Batch 2 failed')
+      }
+      return { dismissed: items.map(item => item.botId) }
+    },
+  })
+  try {
+    const pressDismissAll = () => {
+      const tree = screen.render()
+      const list = findNodes(tree, n => n.type === 'SectionList')[0]
+      const fixSection = list.props.sections.find((s: any) => s.group === 'fix')
+      const headerTree = list.props.renderSectionHeader({ section: fixSection })
+      const dismissAllBtn = findNodes(headerTree, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
+      assert.ok(dismissAllBtn, 'Dismiss all button renders')
+      dismissAllBtn.props.onPress()
+    }
+
+    // 1. All chunks succeed: 205 items -> 200 + 5.
+    screen.render()
+    refreshes = 0
+    pressDismissAll()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(batches.length, 2)
+    assert.equal(batches[0].length, 200)
+    assert.equal(batches[1].length, 5)
+    assert.equal(batches[0][0].botId, 'b0')
+    assert.equal(batches[1][0].botId, 'b200')
+    assert.equal(refreshes, 1)
+
+    // 2. Partial failure: chunk 1 succeeds, chunk 2 throws -> refresh() still runs for chunk 1 and error shows.
+    batches.length = 0
+    refreshes = 0
+    failSecondBatch = true
+    pressDismissAll()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(batches.length, 2)
+    assert.equal(refreshes, 1, 'refresh runs when earlier chunk succeeded before later chunk failed')
+    const treeAfterFail = screen.render()
+    const listAfterFail = findNodes(treeAfterFail, n => n.type === 'SectionList')[0]
+    const fixAfterFail = listAfterFail.props.sections.find((s: any) => s.group === 'fix')
+    const alertNode = findNodes(listAfterFail.props.renderSectionHeader({ section: fixAfterFail }), n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]
+    assert.equal(alertNode?.props?.children, 'Batch 2 failed')
+
+    // When the remaining 5 items (b200..b204) are gone from the inbox, dismissAllError clears even if b0..b199 still exist.
+    const teamOnlyFirstChunk = {
+      bots: bots.slice(0, 200),
+      rooms: [],
+      inbox: { items: inboxItems.slice(0, 200) },
+    }
+    const treeOnlyFirst = screen.render(teamOnlyFirstChunk)
+    const listOnlyFirst = findNodes(treeOnlyFirst, n => n.type === 'SectionList')[0]
+    const fixOnlyFirst = listOnlyFirst.props.sections.find((s: any) => s.group === 'fix')
+    assert.equal(
+      findNodes(listOnlyFirst.props.renderSectionHeader({ section: fixOnlyFirst }), n => n.type === 'Text' && n.props?.accessibilityRole === 'alert').length,
+      0,
+      'dismissAllError targets only the failed second chunk and clears once those items leave the inbox',
+    )
+  } finally {
+    screen.unmount()
+  }
+})
+
 test('ShellB NeedsSheet nests NeedsStack for BotBrowser and ApprovalBody keeps Reject / Allow once only', () => {
   const shellB = read('../../nav/ShellB.tsx')
   const needsSlice = shellB.slice(
