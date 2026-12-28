@@ -357,7 +357,11 @@ test('#3871 R3: a failed reply to the user still waits when a member also worked
 test('#3871 R3: the saved snapshot at relay dispatch cannot wake a second host', async t => {
   const clock = withManualTimers(t, 910_000_000)
   let saved
-  const host = makeHarness({ saveImpl: async () => { saved = structuredClone(host.room.goal) } })
+  const host = makeHarness({ saveImpl: async ({ stage } = {}) => {
+    // Like the store, apply staged values only while taking the write snapshot.
+    const revert = stage?.()
+    try { saved = structuredClone(host.room.goal) } finally { revert?.() }
+  } })
   t.after(host.cleanup)
   let atDispatch
   host.rt.ctx.sessions.flush = async () => { atDispatch = saved }

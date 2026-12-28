@@ -5348,6 +5348,7 @@ export function install(rt) {
       watched: entry.turn !== undefined,
       turn: Number.isInteger(event.data?.turn) ? event.data.turn : entry.turn,
       since: entry.since,
+      began: info?.retried === true ? entry.began ?? entry.since : entry.since,
     }
     entry.turn = undefined
     entry.info = undefined
@@ -5493,8 +5494,8 @@ export function install(rt) {
       snap.workToolCount > 0
       || snap.uiToolCount > 0
       || snap.shown === true
-      || state.questions?.[id] !== undefined
-      || state.views?.[id] !== undefined
+      || state.questions?.[id]?.askedAt >= snap.began
+      || state.views?.[id]?.askedAt >= snap.began
       || (rawReply !== '' && !PASS_REPLY.test(rawReply))
     )
     if (!suppressed && failure !== undefined) {
@@ -5716,7 +5717,7 @@ export function install(rt) {
     const selfStarted = info?.kind === SOURCE_KIND && (info.role === 'own-time' || info.role === 'come-back')
     // A card from an earlier turn stays open until the user answers. It is nothing new from
     // a turn of the Bot's own.
-    const began = info?.retried === true ? entry.began ?? since : since
+    const began = snap.began
     entry.began = retry ? began : undefined
     const asks = [state.questions?.[id], state.views?.[id]]
       .some(card => card !== undefined && !((selfStarted || byItself) && card.askedAt < began))
@@ -5823,19 +5824,20 @@ export function install(rt) {
     } else if (!retry && !suppressed && speaksInGroup(id, info)) {
       if (failure !== undefined) {
         const owner = rt.groupOwners.get(id)
+        const matchesWaiter = waiter => waiter !== undefined && (
+          waiter.sessionId === id
+          || (owner !== undefined && waiter.botId === owner.botId && waiter.roomId === owner.roomId)
+        )
         const waiterExchanges = new Set(
           claimedRoomSources
             .map(source => source.exchangeId)
-            .filter((exchangeId) => {
-              if (exchangeId === undefined) return false
-              const waiter = roomWaiters.get(exchangeId)
-              return waiter !== undefined && (
-                waiter.sessionId === id
-                || (owner !== undefined && waiter.botId === owner.botId && waiter.roomId === owner.roomId)
-              )
-            }),
+            .filter(exchangeId => exchangeId !== undefined && matchesWaiter(roomWaiters.get(exchangeId))),
         )
+        // failRoomTurn consumes the waiter. Keep its exchange so turn/end and
+        // the failed slot report the same incident even when no source arrived.
+        const waiting = info === undefined && [...roomWaiters.values()].find(matchesWaiter)
         const inRound = info === undefined && rt.failRoomTurn?.(id, failure) === true
+        if (inRound) snap.failedExchangeId = waiting?.slot?.exchangeId
         if (!inRound) {
           const claimedRoom = info === undefined ? claimedRoomSources.at(-1) : undefined
           settleUncommittedClaimedRooms(
@@ -5846,6 +5848,7 @@ export function install(rt) {
           )
           const stopped = claimedRoom?.exchangeId !== undefined && stoppedRoomTurns.delete(claimedRoom.exchangeId)
           if (stopped) {
+            snap.roomTurnStopped = true
             rt.finishLateRoomExchange?.(claimedRoom.exchangeId)
             rt.clearGroupPresented?.(id)
             rt.settleUnadmittedRoomCall?.(id, claimedRoom)
@@ -6128,7 +6131,7 @@ export function install(rt) {
       // Record the admin's outcome before settlement can wake the same failed turn.
       if (goalRoom !== undefined && goalOwner.botId === goalRoom.admin
         && !retry && !suppressed && !snap.roomTurnStopped && reason?.kind !== 'aborted') {
-        if (failure !== undefined) rt.noteGoalTurnFailure?.(goalRoom.id, { by: goalOwner.botId, sessionId: id, failureId: info?.exchangeId ?? (turn === undefined ? undefined : `turn:${id}:${turn}`) })
+        if (failure !== undefined) rt.noteGoalTurnFailure?.(goalRoom.id, { by: goalOwner.botId, sessionId: id, failureId: info?.exchangeId ?? snap.failedExchangeId ?? (turn === undefined ? undefined : `turn:${id}:${turn}`) })
         else if (goalTurnRealOutput) rt.clearGoalTurnFailures?.(goalRoom.id, { by: goalOwner.botId, sessionId: id })
       }
       void rt.goalSettled?.(goalRoom).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))

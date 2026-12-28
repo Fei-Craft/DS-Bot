@@ -1938,7 +1938,7 @@ test('a local agent route stays readable in main.log while a custom provider sta
   const lines = []
   const rt = host(home, {
     ctx: { logger: { warn: (...args) => lines.push(args[0] === '%s' ? args[1] : args.join(' ')) }, effect: () => {} },
-    isLocalAgentAvailable: route => route === 'local-acp-fake',
+    isLocalAgentAvailable: route => route === 'local-acp-fake' || route === 'local-antigravity@agy2',
     state: {
       bots: {
         a: { id: 'a', name: 'Chief', model: 'local-antigravity@agy2/default' },
@@ -1981,4 +1981,20 @@ test('#3871 R3: malformed profiles and unregistered ACP lookalikes stay private'
     assert.doesNotMatch(entry.text, /alice|corp\.internal|local-acp-private|constructor|private-model/)
     assert.match(entry.text, /custom\/\[hidden\]/)
   }
+})
+
+test('#3871 R4: an unregistered built-in profile must not expose its suffix or model', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-profile-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  const model = 'local-claude-code@acme-internal/private-model'
+  const rt = host(home, {
+    state: { bots: { a: { id: 'a', model } }, rooms: {}, mainBotIds: [] },
+    isLocalAgentAvailable: () => false,
+  })
+  rt.warn('model failure on %s', model)
+  const [entry] = await rt.diagnostics.entries()
+  await rt.stop()
+  assert.doesNotMatch(entry.text, /acme-internal|private-model/)
+  assert.match(entry.text, /custom\/\[hidden\]/)
 })

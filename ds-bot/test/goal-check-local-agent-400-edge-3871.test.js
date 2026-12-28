@@ -22,7 +22,7 @@ import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
-import { loopTurn } from './relay-rows.js'
+import { afterRound, loopTurn } from './relay-rows.js'
 
 const services = {}
 
@@ -39,7 +39,7 @@ const flush = async (rounds = 12) => {
 // Goal side: the real goals module on a small room.
 // ---------------------------------------------------------------------------
 
-function goalRoom({ effect } = {}) {
+function goalRoom({ effect, onRefresh } = {}) {
   const checks = []
   const bots = new Map([
     ['chief', { id: 'chief', name: 'Chief' }],
@@ -60,7 +60,8 @@ function goalRoom({ effect } = {}) {
   const rt = {
     ctx: { sessions: { flush: async () => {} }, ...(effect === undefined ? {} : { effect }) },
     teamTools: [],
-    state: { mainBotIds: ['main'], works: {}, exchanges: {} },
+    state: { mainBotIds: ['main'], works: {}, exchanges: {}, rooms: { r1: room } },
+    onRefresh,
     roomProgress: new Map(),
     roomInbox: new Map(),
     warn: () => {},
@@ -685,7 +686,7 @@ test('#3871 two distinct failed turns still back off to 120s', async t => {
   assert.equal(checksOnly(host.checks).length, 1)
 })
 
-test('#3871 member progress beside an admin failure clears the pause and resets the idle budget', async t => {
+test('#3871 member progress without a new admin failure clears the previous pause and resets the idle budget', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 140_000_000 })
   const host = goalRoom()
   await host.rt.goalDrive(host.room, host.failedRound())
@@ -693,23 +694,22 @@ test('#3871 member progress beside an admin failure clears the pause and resets 
   assert.deepEqual(checksOnly(host.checks), [])
   host.room.goal.nudges = 3
 
-  // The admin's slot failed, but Writer did real work in the same round.
+  // Writer made progress in a later round. The earlier failure in the report
+  // list is not another failed admin slot in this round.
   await host.rt.goalDrive(host.room, {
     stoppedOnly: false,
     userMessage: false,
     goalNudge: false,
     failed: ['Chief'],
-    slots: [
-      { id: 'chief', name: 'Chief', status: 'failed', worked: false },
-      { id: 'writer', name: 'Writer', status: 'posted', worked: true },
-    ],
+    slots: [{ id: 'writer', name: 'Writer', status: 'posted', worked: true }],
   })
+  assert.equal(host.room.goal.failureHold, undefined)
   // The progress resets the budget and this round still gets its check: clearing the
   // pause must not leave the active goal with no timer and no check to wake it.
   assert.equal(host.room.goal.nudges, 1, 'the round progress resets the budget and queues one check')
   assert.equal(checksOnly(host.checks).length, 1, 'the progress ends the pause and the check is queued now')
 
-  // The failure did not count: the next failed round starts at a fresh 60s pause.
+  // The next failed round starts at a fresh 60s pause.
   await host.rt.goalDrive(host.room, host.failedRound())
   t.mock.timers.tick(59_000)
   await flush()
@@ -1070,4 +1070,197 @@ test('#3871 corrupt, stale, read-only, and disposed hydration paths stay safe', 
   await loadPending
   await flush(20)
   assert.deepEqual(dispCalls.filter(m => m.source?.role === 'goal'), [], 'disposed host cancels pending expired wake')
+})
+
+for (const loss of ['lease', 'refresh']) {
+  test(`#3871 R4: a rejected wake after ${loss} loss cannot consume the saved retry`, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 150_000_000 })
+    let refresh
+    const { rt, room, checks } = goalRoom({ onRefresh: fn => { refresh = fn } })
+    const gate = Promise.withResolvers()
+    const home = mkdtempSync(join(tmpdir(), 'ds-bot-3871-reservation-'))
+    t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+    const path = join(home, 'goal.json')
+    const persisted = () => JSON.parse(readFileSync(path, 'utf8'))
+    let pending
+    let readOnly
+    rt.readOnly = () => readOnly
+    rt.save = async ({ required, stage } = {}) => {
+      const revert = stage?.()
+      const snapshot = structuredClone(room.goal)
+      revert?.()
+      if (required && !pending) {
+        pending = snapshot
+        await gate.promise
+      }
+      writeFileSync(path, JSON.stringify(snapshot))
+    }
+    rt.noteGoalTurnFailure(room.id, { by: 'chief', failureId: 'failed' })
+    t.mock.timers.tick(60_000)
+    await flush()
+    assert.equal(pending.failureHold.woke, true)
+    assert.notEqual(room.goal.failureHold.woke, true)
+    if (loss === 'lease') readOnly = 'writer changed'
+    else room.goal = persisted()
+    refresh()
+    gate.reject(new Error('write superseded'))
+    await flush()
+    assert.equal(checksOnly(checks).length, 0)
+    assert.notEqual(room.goal.failureHold.woke, true)
+    assert.notEqual(persisted().failureHold.woke, true)
+    if (loss === 'lease') {
+      readOnly = undefined
+      room.goal = persisted()
+      refresh()
+    } else {
+      // The replacement was already adopted before the rejection. No further refresh.
+      t.mock.timers.tick(0)
+    }
+    await flush()
+    assert.equal(checksOnly(checks).length, 1)
+    assert.equal(persisted().nudges, 1)
+    assert.equal(persisted().failureHold.woke, true)
+    refresh()
+    await flush()
+    assert.equal(checksOnly(checks).length, 1)
+  })
+}
+
+test('#3871 R4: member work resets nudges but cannot clear the failed admin in the same report round', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 160_000_000 })
+  const { rt, room, checks, failedRound } = goalRoom()
+  room.goal.nudges = 2
+  rt.noteGoalTurnFailure(room.id, { by: 'chief', failureId: 'previous' })
+  rt.noteGoalTurnFailure(room.id, { by: 'chief', failureId: 'current' })
+  const round = failedRound()
+  round.slots[0].exchangeId = 'current'
+  round.slots.push({ id: 'writer', worked: true, status: 'posted' })
+  await rt.goalDrive(room, round)
+  assert.equal(checksOnly(checks).length, 0)
+  assert.equal(room.goal.nudges, 0)
+  assert.equal(room.goal.failureHold.count, 2)
+  t.mock.timers.tick(119_999)
+  await flush()
+  assert.equal(checksOnly(checks).length, 0)
+  t.mock.timers.tick(1)
+  await flush()
+  assert.equal(checksOnly(checks).length, 1)
+})
+
+test('#3871 R4: member progress also waits for a failed admin slot without an exchange id', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 140_000_000 })
+  const { rt, room, checks, failedRound } = goalRoom()
+  await rt.goalDrive(room, failedRound())
+  room.goal.nudges = 3
+  const round = failedRound()
+  round.slots.push({ id: 'writer', name: 'Writer', status: 'posted', worked: true })
+  await rt.goalDrive(room, round)
+  assert.equal(room.goal.nudges, 0)
+  assert.equal(room.goal.failureHold.count, 1)
+  t.mock.timers.tick(59_999)
+  await flush()
+  assert.equal(checksOnly(checks).length, 0)
+  t.mock.timers.tick(1)
+  await flush()
+  assert.equal(checksOnly(checks).length, 1)
+})
+
+test('#3871 R4: a room waiter and its source-less turn failure count once', async t => {
+  const host = await startHost(t)
+  await startRuntimeGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  const slot = { id: 'a', exchangeId: 'admin-round', status: 'speaking' }
+  const round = { roomId: room.id, slots: [slot] }
+  rt.roomProgress.set('round', round)
+  host.emit('ga', 'turn/start', { turn: 1 })
+  assert.equal(rt.liveOf('ga').info, undefined)
+  rt.roomWaiters.set(slot.exchangeId, {
+    sessionId: 'ga', botId: 'a', roomId: room.id, slot,
+    fail() { slot.status = 'failed'; rt.roomWaiters.delete(slot.exchangeId) },
+  })
+  host.emit('ga', 'turn/end', { turn: 1, reason: { kind: 'error', error: new Error(TRANSPORT_400) } })
+  assert.equal(slot.status, 'failed')
+  assert.equal(room.goal.failureHold.count, 1)
+  rt.roomProgress.delete('round')
+  await rt.goalDrive(room, round)
+  assert.equal(room.goal.failureHold.count, 1)
+  assert.equal(room.goal.failureHold.dueAt - room.goal.failureHold.at, 60_000)
+  assert.equal(room.goal.failureHold.failureId, slot.exchangeId)
+})
+
+test('#3871 R4: a stopped claimed room exchange ending in error does not record a failure', async t => {
+  const host = await startHost(t)
+  await startRuntimeGoal(host)
+  const { rt } = host
+  host.emit('ga', 'turn/start', { turn: 1 })
+  const source = { kind: 'bot', role: 'room', exchangeId: 'stopped-claim', roomId: 'r1' }
+  for (const listener of host.ctx.listeners.get('agent/inbox/claimed') ?? []) {
+    listener({ agent: { id: 'ga' }, message: { source }, turn: 1 })
+  }
+  assert.equal(rt.liveOf('ga').info, undefined)
+  assert.equal(rt.liveOf('ga').claimed.at(-1).exchangeId, source.exchangeId)
+  await rt.stopRoomTurn('ga', source.exchangeId)
+  const finished = t.mock.method(rt, 'finishLateRoomExchange')
+  host.emit('ga', 'turn/end', { turn: 1, reason: { kind: 'error', error: new Error(TRANSPORT_400) } })
+  assert.equal(finished.mock.calls[0].arguments[0], source.exchangeId)
+  assert.equal(rt.roomOf('r1').goal.failureHold, undefined)
+  await drainTurns()
+})
+
+for (const key of ['questions', 'views']) {
+  test(`#3871 R4: only current ${key} clear a failure pause on PASS`, async t => {
+    const host = await startHost(t)
+    await startRuntimeGoal(host)
+    const { rt } = host
+    const room = rt.roomOf('r1')
+    for (const failureId of ['one', 'two']) rt.noteGoalTurnFailure(room.id, { by: 'a', failureId })
+    for (const turn of [1, 2]) {
+      host.emit('ga', 'turn/start', { turn })
+      const cards = rt.state[key] ??= {}
+      cards.ga = { askedAt: rt.liveOf('ga').since - (turn === 1 ? 1 : 0) }
+      host.emit('ga', 'assistant/message', { message: { content: [{ type: 'text', text: '[PASS]' }] } })
+      host.emit('ga', 'turn/end', { turn, reason: { kind: 'completed' } })
+      delete cards.ga
+      if (turn === 1) assert.equal(room.goal.failureHold?.count, 2)
+      else assert.equal(room.goal.failureHold, undefined)
+    }
+    await drainTurns()
+  })
+}
+
+test('#3871 R4: a stop-only notice releases an expired wake only for an active goal', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 170_000_000 })
+  const { rt, room, checks } = goalRoom()
+  const round = { roomId: room.id, stoppedOnly: true, slots: [] }
+  rt.noteGoalTurnFailure(room.id, { by: 'chief', failureId: 'before-stop' })
+  rt.roomProgress.set('busy', round)
+  t.mock.timers.tick(60_000)
+  await flush()
+  assert.equal(checksOnly(checks).length, 0)
+  rt.roomProgress.clear()
+  await rt.goalDrive(room, round)
+  await flush()
+  assert.equal(checksOnly(checks).length, 1)
+  await rt.goalDrive(room, round)
+  await flush()
+  assert.equal(checksOnly(checks).length, 1)
+})
+
+test('#3871 R4: replaying a stopped post without askedBy can close an active goal round', async t => {
+  const host = await startHost(t)
+  await startRuntimeGoal(host)
+  const { rt } = host
+  const drive = t.mock.method(rt, 'goalDrive')
+  host.emit('r1', 'user/message', {
+    content: [{ type: 'text', text: '' }],
+    source: { kind: 'bot', form: 'relay', role: 'post', roomId: 'r1', senderSessionId: 'b', stopped: true, late: true, exchangeId: 'replayed-stop' },
+  })
+  await afterRound(rt, 'r1', await host.tool('group_relay', {}, 'r1'), 3000)
+  assert.equal(drive.mock.calls.length, 1)
+  const [room, round] = drive.mock.calls[0].arguments
+  assert.equal(round.stoppedOnly, true)
+  assert.equal(room.goal.status, 'active')
+  assert.notEqual(room.goal.idle, true)
+  assert.equal(host.goalChecks().length, 0)
 })

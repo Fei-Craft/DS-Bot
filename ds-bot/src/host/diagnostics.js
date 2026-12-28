@@ -1565,11 +1565,13 @@ const KNOWN_MODEL_PROVIDERS = new Set([
 ])
 export function install(rt) {
   // A custom HTTP provider may share the ACP prefix. Expose only registered
-  // ACP routes, built-ins and profiles with a valid suffix on a built-in.
+  // ACP routes, built-ins and registered profiles on built-ins.
   const localAgentProvider = (provider) => {
     const key = String(provider ?? '').trim().toLowerCase()
     if (key.startsWith(CUSTOM_PREFIX)) return rt.isLocalAgentAvailable?.(key) === true
-    return Object.hasOwn(ENGINES, splitProfileRoute(key)?.baseRoute ?? key)
+    const profile = splitProfileRoute(key)
+    if (profile) return Object.hasOwn(ENGINES, profile.baseRoute) && rt.isLocalAgentAvailable?.(key) === true
+    return Object.hasOwn(ENGINES, key)
   }
   const diagnosticModel = (ref) => {
     const provider = String(ref ?? '').split('/')[0].trim().toLowerCase()

@@ -1053,19 +1053,18 @@ export function install(rt) {
     const goal = room.goal
     const admin = room.admin === undefined || room.admin === null ? undefined : rt.botOf(room.admin)
     if (goal === undefined || goal.status !== 'active' || goal.idle === true || admin === undefined || !room.members.includes(admin.id)) return
-    // An empty round cannot earn a check, but it may have blocked the expiry timer.
-    if (round.stoppedOnly === true) return
-    if (round.slots.length === 0) {
+    // Empty and stop-only rounds cannot earn a check, but can block an expiry.
+    if (round.stoppedOnly === true || round.slots.length === 0) {
       const entry = goalFailures.get(room.id)
       if (entry !== undefined && Date.now() >= entry.dueAt) scheduleExpiredWake(room, entry)
       return
     }
-    // The initiating message cleared the previous pause on arrival. It cannot
-    // also clear a failure that happened in response to that same message.
+    // Progress resets the idle budget, but cannot clear a failure the admin
+    // just earned while responding to the user or reviewing a member's work.
     const failedSlot = adminFailedSlot(admin, round)
     const memberWorked = round.slots.some(slot => slot.worked === true && slot.id !== admin.id)
     if (round.userMessage === true || memberWorked) goal.nudges = 0
-    if (failedSlot !== undefined && (round.userMessage === true || !memberWorked)) {
+    if (failedSlot !== undefined) {
       noteGoalTurnFailure(room.id, { by: admin.id, failureId: failedSlot.exchangeId })
       return
     }
@@ -1117,12 +1116,21 @@ export function install(rt) {
     let saved = false
     try {
       if (activeEntry !== undefined) {
-        // Commit the reservation with its nudge before dispatch. A restart
-        // after dispatch must not see an unclaimed expiry.
-        activeEntry.woke = true
-        goal.failureHold = serializeFailureHold(activeEntry)
-        await rt.save({ required: true })
+        // Only the write snapshot may claim this wake before the save succeeds.
+        // Refresh must never copy an uncommitted reservation into adopted state.
+        const reserved = serializeFailureHold({ ...activeEntry, woke: true })
+        await rt.save({
+          required: true,
+          stage: () => {
+            if (goalFailures.get(room.id) !== activeEntry) return
+            const previous = goal.failureHold
+            goal.failureHold = reserved
+            return () => { goal.failureHold = previous }
+          },
+        })
         if (goalFailures.get(room.id) !== activeEntry) return
+        activeEntry.woke = true
+        goal.failureHold = reserved
       } else {
         await rt.save()
       }
@@ -1131,9 +1139,18 @@ export function install(rt) {
     } catch (error) {
       if (!saved && activeEntry === undefined) throw error
       rt.warn('ds-bot: goal check in %s failed: %s', room.name, error)
-      if (rt.roomOf(room.id)?.goal !== goal || goalsDisposed || rt.readOnly?.() !== undefined) return
       if (activeEntry !== undefined && goalFailures.get(room.id) !== activeEntry) return
-      if (!saved) goal.nudges = Math.max(0, goal.nudges - 1)
+      const current = rt.roomOf(room.id)
+      if (!saved) {
+        goal.nudges = Math.max(0, goal.nudges - 1)
+        // Adoption may already have tried to wake the same hold while the
+        // failed save owned wakePending. Re-arm it on the replacement room.
+        if (current?.goal !== goal && isCurrentFailureHold(current, current?.goal, activeEntry)) {
+          activeEntry.wakePending = false
+          armGoalFailureTimer(current, activeEntry)
+        }
+      }
+      if (current?.goal !== goal || goalsDisposed || rt.readOnly?.() !== undefined) return
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()
