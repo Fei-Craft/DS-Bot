@@ -93262,7 +93262,7 @@ var loadUpdatePopover = () => {
   }
   return updatePopoverPromise;
 };
-function UpdateButton({ useUpdate, actions }) {
+function UpdateButton({ useUpdate, actions, loadPopover = loadUpdatePopover }) {
   const update = useUpdate((value) => value);
   const [open, setOpen] = (0, import_react82.useState)(false);
   const [PopoverView, setPopoverView] = (0, import_react82.useState)(null);
@@ -93272,14 +93272,19 @@ function UpdateButton({ useUpdate, actions }) {
   (0, import_react82.useEffect)(() => {
     if (!open || PopoverView) return void 0;
     let alive = true;
-    void loadUpdatePopover().then((View) => {
-      if (alive && View) setPopoverView(() => View);
-    }, () => {
+    void loadPopover().then((View) => {
+      if (!alive) return;
+      if (View) setPopoverView(() => View);
+      else setOpen(false);
+    }, (loadError) => {
+      if (!alive) return;
+      setOpen(false);
+      actions?.reportError?.(loadError, "update");
     });
     return () => {
       alive = false;
     };
-  }, [open, PopoverView]);
+  }, [open, PopoverView, actions, loadPopover]);
   const phase = update?.phase ?? "idle";
   const dsh = update?.dsh;
   const dshPhase = dsh?.phase ?? "idle";

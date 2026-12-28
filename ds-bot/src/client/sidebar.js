@@ -1724,7 +1724,7 @@ const loadUpdatePopover = () => {
 // or a newer verified DSH — is available, then the install's progress and
 // result. Its card has one row each for the bot and DSH, with their versions,
 // the release notes link, and each row's own button.
-export function UpdateButton({ useUpdate, actions }) {
+export function UpdateButton({ useUpdate, actions, loadPopover = loadUpdatePopover }) {
   const update = useUpdate(value => value)
   const [open, setOpen] = useState(false)
   const [PopoverView, setPopoverView] = useState(null)
@@ -1736,11 +1736,17 @@ export function UpdateButton({ useUpdate, actions }) {
   useEffect(() => {
     if (!open || PopoverView) return undefined
     let alive = true
-    void loadUpdatePopover().then((View) => {
-      if (alive && View) setPopoverView(() => View)
-    }, () => {})
+    void loadPopover().then((View) => {
+      if (!alive) return
+      if (View) setPopoverView(() => View)
+      else setOpen(false)
+    }, (loadError) => {
+      if (!alive) return
+      setOpen(false)
+      actions?.reportError?.(loadError, 'update')
+    })
     return () => { alive = false }
-  }, [open, PopoverView])
+  }, [open, PopoverView, actions, loadPopover])
   const phase = update?.phase ?? 'idle'
   const dsh = update?.dsh
   const dshPhase = dsh?.phase ?? 'idle'

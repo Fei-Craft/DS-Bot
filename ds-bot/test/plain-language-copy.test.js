@@ -677,3 +677,119 @@ test('UpdateButton renders brand-adapted update and rollback labels synchronousl
   assert.equal(rollbackFailed?.props['aria-label'], 'Could not roll back to 0.4.6.')
 })
 
+test('UpdateButton auto-closes and reports error when popover loading fails, then retries on next click', async () => {
+  const { outputFiles: sidebarBundle } = await build({
+    stdin: {
+      contents: `export { UpdateButton } from './sidebar.js'`,
+      resolveDir: fileURLToPath(new URL('../src/client', import.meta.url)),
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+
+  const states = []
+  let hookIdx = 0
+  const effects = []
+  let prevCleanups = []
+  const reactObj = {
+    Fragment: Symbol.for('react.fragment'),
+    createContext: (initial) => {
+      const ctx = { value: initial }
+      ctx.Provider = ({ value, children }) => { ctx.value = value; return children }
+      return ctx
+    },
+    useContext: ctx => ctx.value,
+    useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
+    createElement(type, props, ...children) {
+      return {
+        type,
+        props: {
+          ...props,
+          children: children.length === 0 ? undefined : children.length === 1 ? children[0] : children,
+        },
+      }
+    },
+    forwardRef: fn => fn,
+    memo: fn => fn,
+    useId: () => ':u:',
+    useState(init) {
+      const idx = hookIdx++
+      if (!(idx in states)) states[idx] = typeof init === 'function' ? init() : init
+      const setState = (next) => {
+        states[idx] = typeof next === 'function' ? next(states[idx]) : next
+      }
+      return [states[idx], setState]
+    },
+    useEffect(fn) { effects.push(fn) },
+    useLayoutEffect() {},
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useRef: val => ({ current: val }),
+  }
+  const m = { exports: {} }
+  runInNewContext(sidebarBundle[0].text, {
+    module: m,
+    exports: m.exports,
+    require: name => (name === 'react' ? reactObj : name === 'react-dom' ? { createPortal: tree => tree } : {}),
+    window: { innerWidth: 1280, addEventListener() {}, removeEventListener() {} },
+    document: { addEventListener() {}, removeEventListener() {} },
+    setTimeout,
+    clearTimeout,
+    console,
+  })
+  const { UpdateButton } = m.exports
+
+  const reported = []
+  const StubPopover = props => ({ type: 'div', props: { className: 'stub-update-popover', open: props.open } })
+  let attempts = 0
+  const loadPopover = () => {
+    attempts += 1
+    if (attempts === 1) return Promise.reject(new Error('chunk load failed'))
+    return Promise.resolve(StubPopover)
+  }
+  const update = { available: true, latest: '2.0.0', current: '1.0.0', phase: 'idle' }
+  const actions = { reportError: (err, where) => reported.push([err.message, where]) }
+
+  const render = () => {
+    for (const cleanup of prevCleanups) cleanup?.()
+    prevCleanups = []
+    hookIdx = 0
+    effects.length = 0
+    const tree = UpdateButton({ useUpdate: pick => pick(update), actions, loadPopover })
+    for (const fn of effects) prevCleanups.push(fn())
+    return tree
+  }
+
+  // Initial render: closed
+  let tree = render()
+  let btn = allNodes(tree, n => n.type === 'button' && n.props.className?.includes('bt-update'))[0]
+  assert.equal(btn.props['aria-expanded'], false)
+
+  // First click opens and triggers loadPopover (which rejects)
+  btn.props.onClick()
+  tree = render()
+  btn = allNodes(tree, n => n.type === 'button' && n.props.className?.includes('bt-update'))[0]
+  assert.equal(btn.props['aria-expanded'], true)
+  await new Promise(resolve => setImmediate(resolve))
+
+  // Rejection auto-closes aria-expanded and reports error via actions.reportError
+  tree = render()
+  btn = allNodes(tree, n => n.type === 'button' && n.props.className?.includes('bt-update'))[0]
+  assert.equal(btn.props['aria-expanded'], false)
+  assert.deepEqual(reported, [['chunk load failed', 'update']])
+
+  // Single next click retries immediately and renders the loaded popover
+  btn.props.onClick()
+  tree = render()
+  await new Promise(resolve => setImmediate(resolve))
+  tree = render()
+  btn = allNodes(tree, n => n.type === 'button' && n.props.className?.includes('bt-update'))[0]
+  assert.equal(btn.props['aria-expanded'], true)
+  assert.equal(attempts, 2)
+  assert.equal(allNodes(tree, n => n.type === StubPopover).length, 1)
+})
+
