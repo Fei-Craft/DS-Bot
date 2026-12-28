@@ -76,7 +76,11 @@ function goalRoom({ effect, onRefresh } = {}) {
       followup: message => { checks.push(message.content?.[0]?.text ?? '') },
     }),
     logRoom: () => {},
-    save: async () => {},
+    save: async ({ stage, commit } = {}) => {
+      const revert = stage?.()
+      revert?.()
+      commit?.()
+    },
     roomStopGenOf: () => 0,
     noteRoomRelayQueued: () => {},
     roomRelayTaken: () => {},
@@ -1072,6 +1076,62 @@ test('#3871 corrupt, stale, read-only, and disposed hydration paths stay safe', 
   assert.deepEqual(dispCalls.filter(m => m.source?.role === 'goal'), [], 'disposed host cancels pending expired wake')
 })
 
+test('#3871 R4: an ordinary save queued behind the wake preserves its claim on disk', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 140_000_000 })
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-3871-queued-save-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed()))
+  const host = await openPersistedHost(t, home)
+  await startRuntimeGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  rt.noteGoalTurnFailure(room.id, { by: 'a', sessionId: 'ga', failureId: 'failed' })
+  await rt.save()
+  assert.equal(readSavedRoom(home).goal.failureHold.woke, undefined)
+
+  // Reach expiry without firing its timer. Queue both writes in the same turn
+  // so the ordinary save takes its snapshot before the wake caller resumes.
+  t.mock.timers.setTime(room.goal.failureHold.dueAt)
+  const claims = []
+  const off = rt.onSaved(() => claims.push(readSavedRoom(home).goal.failureHold.woke))
+  const wake = rt.goalSettled(room)
+  const ordinary = rt.save()
+  await Promise.all([wake, ordinary])
+  off()
+  assert.deepEqual(claims, [true, true])
+  assert.equal(readSavedRoom(home).goal.failureHold.woke, true)
+  assert.equal(room.goal.failureHold.woke, true)
+  assert.equal(host.goalChecks().length, 1)
+  await host.dispose()
+  const restarted = await openPersistedHost(t, home)
+  await restarted.rt.save()
+  assert.equal(restarted.goalChecks().length, 0)
+})
+
+test('#3871 R4: a wake published for a replaced goal cannot claim its successor', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 145_000_000 })
+  let refresh
+  const { rt, room, checks } = goalRoom({ onRefresh: fn => { refresh = fn } })
+  rt.noteGoalTurnFailure(room.id, { by: 'chief', failureId: 'original' })
+  const save = rt.save
+  rt.save = async ({ stage, commit }) => {
+    const revert = stage()
+    revert()
+    room.goal = structuredClone(room.goal)
+    refresh()
+    commit?.()
+  }
+  t.mock.timers.setTime(room.goal.failureHold.dueAt)
+  await rt.goalSettled(room)
+  assert.equal(checksOnly(checks).length, 0)
+  assert.equal(room.goal.failureHold.woke, undefined)
+  rt.save = save
+  refresh()
+  await flush()
+  assert.equal(checksOnly(checks).length, 1)
+  assert.equal(room.goal.failureHold.woke, true)
+})
+
 for (const loss of ['lease', 'refresh']) {
   test(`#3871 R4: a rejected wake after ${loss} loss cannot consume the saved retry`, async t => {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 150_000_000 })
@@ -1085,15 +1145,16 @@ for (const loss of ['lease', 'refresh']) {
     let pending
     let readOnly
     rt.readOnly = () => readOnly
-    rt.save = async ({ required, stage } = {}) => {
+    rt.save = async ({ required, stage, commit } = {}) => {
       const revert = stage?.()
-      const snapshot = structuredClone(room.goal)
-      revert?.()
+      let snapshot
+      try { snapshot = structuredClone(room.goal) } finally { revert?.() }
       if (required && !pending) {
         pending = snapshot
         await gate.promise
       }
       writeFileSync(path, JSON.stringify(snapshot))
+      commit?.()
     }
     rt.noteGoalTurnFailure(room.id, { by: 'chief', failureId: 'failed' })
     t.mock.timers.tick(60_000)

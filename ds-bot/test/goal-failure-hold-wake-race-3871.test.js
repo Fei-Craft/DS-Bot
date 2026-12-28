@@ -105,7 +105,13 @@ function makeHarness({ failureHold, saveImpl } = {}) {
       followup: message => { followups.push(message) },
     }),
     logRoom: () => {},
-    save: (...args) => (saveImpl ? saveImpl(...args) : Promise.resolve()),
+    save: async ({ stage, commit } = {}) => {
+      const revert = stage?.()
+      let snapshot
+      try { snapshot = structuredClone(room.goal) } finally { revert?.() }
+      await saveImpl?.(snapshot)
+      commit?.()
+    },
     onLoad: fn => { hooks.load.push(fn); return () => {} },
     onAdopted: fn => { hooks.adopted.push(fn); return () => {} },
     onRefresh: fn => { hooks.refresh.push(fn); return () => {} },
@@ -299,17 +305,20 @@ test('#3871 R2: an interim working round preserves backoff until the slow admin 
 test('#3871 R2: an ordinary expiry drive excludes refresh and concurrent settlement during save', async t => {
   const clock = withManualTimers(t, 800_000_000)
   const gate = deferred()
-  const host = makeHarness()
+  let pendingWrite
+  const host = makeHarness({ saveImpl: () => pendingWrite })
   t.after(host.cleanup)
   const { rt, room } = host
   rt.noteGoalTurnFailure(room.id, { by: 'chief', sessionId: 'gc', failureId: 'ex-c' })
   clock.advance(60_000)
-  rt.save = () => gate.promise
+  pendingWrite = gate.promise
   const drive = rt.goalDrive(room, { slots: [{ id: 'writer', status: 'passed' }] })
   assert.equal(room.goal.nudges, 1)
   host.trigger('refresh')
   await flush()
   const concurrent = rt.goalSettled(room)
+  assert.equal(host.goalChecks().length, 0)
+  assert.equal(room.goal.failureHold.woke, undefined)
   gate.resolve()
   await Promise.all([drive, concurrent])
   await flush()
@@ -357,11 +366,7 @@ test('#3871 R3: a failed reply to the user still waits when a member also worked
 test('#3871 R3: the saved snapshot at relay dispatch cannot wake a second host', async t => {
   const clock = withManualTimers(t, 910_000_000)
   let saved
-  const host = makeHarness({ saveImpl: async ({ stage } = {}) => {
-    // Like the store, apply staged values only while taking the write snapshot.
-    const revert = stage?.()
-    try { saved = structuredClone(host.room.goal) } finally { revert?.() }
-  } })
+  const host = makeHarness({ saveImpl: snapshot => { saved = snapshot } })
   t.after(host.cleanup)
   let atDispatch
   host.rt.ctx.sessions.flush = async () => { atDispatch = saved }

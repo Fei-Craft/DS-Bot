@@ -1116,21 +1116,27 @@ export function install(rt) {
     let saved = false
     try {
       if (activeEntry !== undefined) {
-        // Only the write snapshot may claim this wake before the save succeeds.
-        // Refresh must never copy an uncommitted reservation into adopted state.
-        const reserved = serializeFailureHold({ ...activeEntry, woke: true })
+        const ownsWake = () => goalFailures.get(room.id) === activeEntry
+          && rt.roomOf(room.id)?.goal === goal && isCurrentFailureHold(room, goal, activeEntry)
+        let reserved
         await rt.save({
           required: true,
           stage: () => {
-            if (goalFailures.get(room.id) !== activeEntry) return
+            if (!ownsWake()) return
             const previous = goal.failureHold
+            reserved = serializeFailureHold({ ...activeEntry, woke: true })
             goal.failureHold = reserved
             return () => { goal.failureHold = previous }
           },
+          // A queued save can snapshot memory before this await resumes.
+          // Publish the claim with the write, never during the preceding I/O.
+          commit: () => {
+            if (!reserved || !ownsWake()) return
+            activeEntry.woke = true
+            goal.failureHold = reserved
+          },
         })
-        if (goalFailures.get(room.id) !== activeEntry) return
-        activeEntry.woke = true
-        goal.failureHold = reserved
+        if (!ownsWake() || !activeEntry.woke) return
       } else {
         await rt.save()
       }
