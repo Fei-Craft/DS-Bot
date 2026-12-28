@@ -33148,13 +33148,17 @@ function inlineConfirmOwnsKeyboard(bar, doc = typeof document === "undefined" ? 
   const active2 = doc.activeElement ?? null;
   if (isEditableTarget(active2)) return false;
   if (bar && typeof bar.contains === "function") {
-    if (!active2 || !bar.contains(active2)) return false;
+    const inBar = Boolean(active2 && bar.contains(active2));
+    const card = typeof bar.closest === "function" ? bar.closest(".bt-ib-row") ?? bar.closest(".bt-q") : null;
+    const inCard = Boolean(active2 && card && typeof card.contains === "function" && card.contains(active2));
+    if (!inBar && !inCard && !isDocumentFocusRoot(active2, doc)) return false;
   }
   if (typeof doc.querySelectorAll !== "function") return true;
-  for (const overlay of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"], [role="dialog"], [role="menu"], [role="listbox"]')) {
+  for (const overlay of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
     if (overlay === bar) continue;
     if (bar && typeof bar.contains === "function" && bar.contains(overlay)) continue;
     if (bar && typeof overlay.contains === "function" && overlay.contains(bar)) continue;
+    if (typeof overlay.closest === "function" && overlay.closest("[data-leaving]")) continue;
     return false;
   }
   return true;
@@ -33258,7 +33262,7 @@ function DeepViewActions({ actions: items = [], start = null, hidden = false, cl
     ];
     return (0, import_react9.createElement)(
       "div",
-      { ref: confirmBarRef, className: ["bt-q-confirm", className].filter(Boolean).join(" "), "data-inline-confirm": "" },
+      { ref: confirmBarRef, tabIndex: -1, className: ["bt-q-confirm", className].filter(Boolean).join(" "), "data-inline-confirm": "" },
       confirm.prompt ? (0, import_react9.createElement)(
         "div",
         { className: "bt-q-confirm-bar", role: "alert", "data-tone": confirm.variant === "danger" ? "danger" : void 0 },
@@ -33274,6 +33278,7 @@ function DeepViewActions({ actions: items = [], start = null, hidden = false, cl
     const prevRef = item.ref;
     return {
       ...item,
+      type: "button",
       ref: (node) => {
         assignRef(prevRef, node);
         if (node) triggerRefs.current.set(key, node);
@@ -33294,7 +33299,7 @@ function DeepViewActions({ actions: items = [], start = null, hidden = false, cl
     start ? (0, import_react9.createElement)("div", { className: "bt-q-foot-end" }, guarded.map(renderActionButton)) : guarded.map(renderActionButton)
   );
 }
-var import_react9, inlineConfirmStore, ACTION_CLASS, blueprintRenderer, blueprintListeners, defaultCopyText, isEditableTarget, DEEP_VIEW_CSS;
+var import_react9, inlineConfirmStore, ACTION_CLASS, blueprintRenderer, blueprintListeners, defaultCopyText, isEditableTarget, isDocumentFocusRoot, DEEP_VIEW_CSS;
 var init_deep_view = __esm({
   "src/client/ui/deep-view.js"() {
     import_react9 = require("react");
@@ -33335,6 +33340,12 @@ var init_deep_view = __esm({
       if (node.isContentEditable === true) return true;
       const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
       return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    };
+    isDocumentFocusRoot = (node, doc) => {
+      if (!node) return true;
+      if (doc && (node === doc.body || node === doc.documentElement)) return true;
+      const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
+      return tag === "BODY" || tag === "HTML";
     };
     DEEP_VIEW_CSS = `
 .bt-q{--bt-q-py:14px;--bt-q-px:16px;margin:0;width:100%;max-width:var(--bt-chat-w,748px);display:flex;flex-direction:column;gap:12px;--bt-q-edge:color-mix(in srgb,var(--bt-ink) 10%,transparent);--bt-q-rule:color-mix(in srgb,var(--bt-ink) 8%,transparent);--bt-q-rule-2:color-mix(in srgb,var(--bt-ink) 5%,transparent);background:var(--bt-card);box-shadow:0 1px 3px rgba(0,0,0,.04),inset 0 0 0 1px var(--bt-q-edge);border-radius:16px;padding:var(--bt-q-py) var(--bt-q-px);box-sizing:border-box;color:var(--bt-ink);font-family:var(--bt-font);animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out backwards}
@@ -33383,6 +33394,7 @@ body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,t
 .bt-q-btn.bt-card-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
 .bt-q-submit.bt-card-btn-danger-solid{background:var(--bt-danger);color:var(--bt-danger-ink)}
 .bt-q-confirm{display:flex;flex-direction:column;gap:10px;min-width:0}
+.bt-q-confirm:focus{outline:none}
 .bt-q-confirm-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--bt-accent) 10%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-accent) 28%,transparent);color:var(--bt-ink);font-size:13px;line-height:18px;font-weight:500}
 .bt-q-confirm-bar[data-tone=danger]{background:var(--bt-danger-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 28%,transparent);color:var(--bt-danger)}
 .bt-q-confirm-ico{flex:none;display:inline-flex;align-items:center;justify-content:center}
@@ -34530,8 +34542,9 @@ function useStepDrafts(steps, {
     onResetRef.current?.(restored.extra ?? restored);
   }, [resetKey]);
   (0, import_react13.useEffect)(() => {
+    if (stateKey !== resetKey) return;
     setVisited((prev) => prev.includes(index) ? prev : [...prev, index]);
-  }, [index]);
+  }, [index, stateKey, resetKey]);
   const safeIndex = Math.max(0, Math.min(index, Math.max(0, total - 1)));
   const setIndex = (0, import_react13.useCallback)((next) => {
     const resolved = typeof next === "function" ? next(indexRef.current) : next;

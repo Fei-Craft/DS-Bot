@@ -206,8 +206,9 @@ export function useStepDrafts(steps, {
   }, [resetKey])
 
   useEffect(() => {
+    if (stateKey !== resetKey) return
     setVisited(prev => (prev.includes(index) ? prev : [...prev, index]))
-  }, [index])
+  }, [index, stateKey, resetKey])
 
   const safeIndex = Math.max(0, Math.min(index, Math.max(0, total - 1)))
 

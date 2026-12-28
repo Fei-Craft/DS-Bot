@@ -438,19 +438,30 @@ const isEditableTarget = (node) => {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
 }
 
+const isDocumentFocusRoot = (node, doc) => {
+  if (!node) return true
+  if (doc && (node === doc.body || node === doc.documentElement)) return true
+  const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : ''
+  return tag === 'BODY' || tag === 'HTML'
+}
+
 function inlineConfirmOwnsKeyboard(bar, doc = typeof document === 'undefined' ? null : document) {
   if (bar && bar.isConnected === false) return false
   if (!doc) return true
   const active = doc.activeElement ?? null
   if (isEditableTarget(active)) return false
   if (bar && typeof bar.contains === 'function') {
-    if (!active || !bar.contains(active)) return false
+    const inBar = Boolean(active && bar.contains(active))
+    const card = typeof bar.closest === 'function' ? (bar.closest('.bt-ib-row') ?? bar.closest('.bt-q')) : null
+    const inCard = Boolean(active && card && typeof card.contains === 'function' && card.contains(active))
+    if (!inBar && !inCard && !isDocumentFocusRoot(active, doc)) return false
   }
   if (typeof doc.querySelectorAll !== 'function') return true
-  for (const overlay of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"], [role="dialog"], [role="menu"], [role="listbox"]')) {
+  for (const overlay of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
     if (overlay === bar) continue
     if (bar && typeof bar.contains === 'function' && bar.contains(overlay)) continue
     if (bar && typeof overlay.contains === 'function' && overlay.contains(bar)) continue
+    if (typeof overlay.closest === 'function' && overlay.closest('[data-leaving]')) continue
     return false
   }
   return true
@@ -461,6 +472,11 @@ function assignRef(ref, node) {
   else if (ref && typeof ref === 'object') ref.current = node
 }
 
+// Actions with `confirm` intercept button clicks to show an inline confirmation
+// bar before invoking `item.onClick`. Native Enter submission on a `<form>`
+// dispatches `submit` directly without firing a button's `onClick`, so callers
+// guarding destructive form actions should use `type: 'button'` and submit
+// explicitly inside `onClick` (or guard the form's `onSubmit`).
 export function DeepViewActions({ actions: items = [], start = null, hidden = false, className = '' }) {
   const list = useMemo(() => (Array.isArray(items) ? items.filter(Boolean) : []), [items])
   const [confirmingKey, setConfirmingKey] = useState(null)
@@ -560,7 +576,7 @@ export function DeepViewActions({ actions: items = [], start = null, hidden = fa
         },
       },
     ]
-    return h('div', { ref: confirmBarRef, className: ['bt-q-confirm', className].filter(Boolean).join(' '), 'data-inline-confirm': '' },
+    return h('div', { ref: confirmBarRef, tabIndex: -1, className: ['bt-q-confirm', className].filter(Boolean).join(' '), 'data-inline-confirm': '' },
       confirm.prompt
         ? h('div', { className: 'bt-q-confirm-bar', role: 'alert', 'data-tone': confirm.variant === 'danger' ? 'danger' : undefined },
             h('span', { className: 'bt-q-confirm-ico', 'aria-hidden': true }, h(WarnIcon)),
@@ -575,6 +591,7 @@ export function DeepViewActions({ actions: items = [], start = null, hidden = fa
     const prevRef = item.ref
     return {
       ...item,
+      type: 'button',
       ref: (node) => {
         assignRef(prevRef, node)
         if (node) triggerRefs.current.set(key, node)
@@ -643,6 +660,7 @@ body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,t
 .bt-q-btn.bt-card-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
 .bt-q-submit.bt-card-btn-danger-solid{background:var(--bt-danger);color:var(--bt-danger-ink)}
 .bt-q-confirm{display:flex;flex-direction:column;gap:10px;min-width:0}
+.bt-q-confirm:focus{outline:none}
 .bt-q-confirm-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--bt-accent) 10%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-accent) 28%,transparent);color:var(--bt-ink);font-size:13px;line-height:18px;font-weight:500}
 .bt-q-confirm-bar[data-tone=danger]{background:var(--bt-danger-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 28%,transparent);color:var(--bt-danger)}
 .bt-q-confirm-ico{flex:none;display:inline-flex;align-items:center;justify-content:center}

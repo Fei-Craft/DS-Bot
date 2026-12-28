@@ -655,10 +655,17 @@ test('background DeepViewActions inline confirm yields Escape to foreground pale
   inst.unmount()
 })
 
-test('background DeepViewActions inline confirm yields Escape to foreground role="dialog" without aria-modal', () => {
+test('inline confirm cancels on Escape over non-modal role="dialog" when focused, and yields when focus moves into the dialog', () => {
   const h = loadHarness()
   let sheetClosed = 0
-  const fakeSheetDialog = { contains: () => false, closest: () => null }
+  const sheetBtn = { tagName: 'BUTTON' }
+  const fakeSheetDialog = { contains: node => node === sheetBtn, closest: () => null }
+  const cancelBtn = { tagName: 'BUTTON' }
+  const confirmBarEl = {
+    isConnected: true,
+    contains: node => node === cancelBtn,
+    closest: () => null,
+  }
 
   function Host({ sheetOpen }) {
     h.useEscape(() => { sheetClosed += 1 }, sheetOpen, { priority: h.ESCAPE_PRIORITY.DIALOG })
@@ -673,28 +680,34 @@ test('background DeepViewActions inline confirm yields Escape to foreground role
     })
   }
 
-  const inst = h.mount(Host, { sheetOpen: false })
-  const tree1 = inst.render({ sheetOpen: false })
+  const inst = h.mount(Host, { sheetOpen: true })
+  const tree1 = inst.render({ sheetOpen: true })
   all(tree1, n => n.type === 'button' && textOf(n) === 'Full access')[0].props.onClick()
-  inst.render({ sheetOpen: false })
+  const tree2 = inst.render({ sheetOpen: true })
   assert.equal(h.hasActiveInlineConfirm(), true)
+  const barNode = all(tree2, n => n.props && 'data-inline-confirm' in n.props)[0]
+  assert.equal(barNode.props.tabIndex, -1)
+  barNode.props.ref.current = confirmBarEl
 
-  // Open a foreground role="dialog" (no aria-modal="true", e.g. ExchangeDialog sheet / VoiceMode stage).
+  // Non-modal role="dialog" (e.g. ExchangeDialog sheet) is mounted.
   h.activeDialogs.push(fakeSheetDialog)
-  inst.render({ sheetOpen: true })
 
+  // When focus is inside the non-modal dialog, Escape closes the dialog instead of the confirm bar.
+  h.document.activeElement = sheetBtn
   const esc1 = h.dispatchKey('Escape')
   assert.equal(esc1.defaultPrevented, true)
   assert.equal(sheetClosed, 1)
   assert.equal(h.hasActiveInlineConfirm(), true)
 
-  // Once the dialog closes, Escape cancels the inline confirm bar.
-  h.activeDialogs.length = 0
-  inst.render({ sheetOpen: false })
+  // When focus is on the inline confirm bar's Cancel button while a non-modal dialog is open,
+  // Escape cancels the inline confirm bar instead of closing the background non-modal dialog.
+  h.document.activeElement = cancelBtn
   const esc2 = h.dispatchKey('Escape')
   assert.equal(esc2.defaultPrevented, true)
-  inst.render({ sheetOpen: false })
+  inst.render({ sheetOpen: true })
   assert.equal(h.hasActiveInlineConfirm(), false)
+  assert.equal(sheetClosed, 1)
+  h.activeDialogs.length = 0
   inst.unmount()
 })
 
@@ -791,9 +804,9 @@ test('blueprint option-keys ignores letter shortcuts while [data-inline-confirm]
   inst.unmount()
 })
 
-test('background inline confirm yields Escape while a foreground role="dialog" is still leaving', () => {
+test('inline confirm ignores [data-leaving] modals on Escape so exiting animations do not block cancellation', () => {
   const h = loadHarness()
-  const leavingSheet = {
+  const leavingModal = {
     contains: () => false,
     closest: selector => (selector === '[data-leaving]' ? {} : null),
   }
@@ -816,18 +829,13 @@ test('background inline confirm yields Escape while a foreground role="dialog" i
   inst.render()
   assert.equal(h.hasActiveInlineConfirm(), true)
 
-  // Foreground ExchangeDialog is in its 220ms exit animation (data-leaving still in DOM).
-  h.activeDialogs.push(leavingSheet)
+  // A modal already in its exit animation ([data-leaving]) must not block Escape cancellation.
+  h.activeModals.push(leavingModal)
   const esc = h.dispatchKey('Escape')
-  assert.equal(esc.defaultPrevented, false)
-  assert.equal(h.hasActiveInlineConfirm(), true)
-
-  // Once the leaving dialog finishes unmounting, Escape cancels the inline confirm bar.
-  h.activeDialogs.length = 0
-  const escAfter = h.dispatchKey('Escape')
-  assert.equal(escAfter.defaultPrevented, true)
+  assert.equal(esc.defaultPrevented, true)
   inst.render()
   assert.equal(h.hasActiveInlineConfirm(), false)
+  h.activeModals.length = 0
   inst.unmount()
 })
 
@@ -901,8 +909,10 @@ test('DeepViewActions preserves type="submit" and triggers form.requestSubmit on
 
   const inst = h.mount(Host, {})
   const tree1 = inst.render()
+  const triggerBtn = all(tree1, n => n.type === 'button' && textOf(n) === 'Delete & Save')[0]
+  assert.equal(triggerBtn.props.type, 'button')
   let triggerPrevented = false
-  all(tree1, n => n.type === 'button' && textOf(n) === 'Delete & Save')[0].props.onClick({
+  triggerBtn.props.onClick({
     preventDefault() { triggerPrevented = true },
   })
   assert.equal(triggerPrevented, true)
@@ -1014,6 +1024,94 @@ test('focused inline confirm bar wins Escape over later-registered INLINE_ACTION
   inst.render()
   assert.equal(h.hasActiveInlineConfirm(), false)
   assert.equal(browserClosed, 1)
+  inst.unmount()
+})
+
+test('clicking card whitespace or enclosing Inbox row keeps Escape cancelling inline confirm without closing parent surface', () => {
+  const h = loadHarness()
+  let parentClosed = 0
+  const inboxRow = { tagName: 'ARTICLE', contains: node => node === inboxRow || node === cardWhitespace }
+  const cardWhitespace = { tagName: 'DIV' }
+  const otherCardBtn = { tagName: 'BUTTON' }
+  const confirmBarEl = {
+    isConnected: true,
+    contains: () => false,
+    closest: selector => (selector === '.bt-ib-row' ? inboxRow : null),
+  }
+
+  function Host() {
+    h.useEscape(() => { parentClosed += 1 }, true, { priority: h.ESCAPE_PRIORITY.ISLAND })
+    return h.react.createElement(h.DeepViewActions, {
+      actions: [{
+        key: 'full',
+        label: 'Full access',
+        variant: 'danger',
+        confirm: { prompt: 'Grant full access?', confirmLabel: 'Confirm full access' },
+        onClick: () => {},
+      }],
+    })
+  }
+
+  const inst = h.mount(Host, {})
+  const openConfirm = () => {
+    const t1 = inst.render()
+    all(t1, n => n.type === 'button' && textOf(n) === 'Full access')[0].props.onClick()
+    const t2 = inst.render()
+    const barNode = all(t2, n => n.props && 'data-inline-confirm' in n.props)[0]
+    barNode.props.ref.current = confirmBarEl
+  }
+
+  // Case 1: focus moves to enclosing Inbox article.bt-ib-row -> Escape cancels inline confirm, NOT parent Island/Inbox.
+  openConfirm()
+  h.document.activeElement = inboxRow
+  assert.equal(h.dispatchKey('Escape').defaultPrevented, true)
+  inst.render()
+  assert.equal(h.hasActiveInlineConfirm(), false)
+  assert.equal(parentClosed, 0)
+
+  // Case 2: focus moves to document.body (e.g. clicking whitespace in chat/Island) -> Escape cancels inline confirm.
+  openConfirm()
+  h.document.activeElement = { tagName: 'BODY' }
+  assert.equal(h.dispatchKey('Escape').defaultPrevented, true)
+  inst.render()
+  assert.equal(h.hasActiveInlineConfirm(), false)
+  assert.equal(parentClosed, 0)
+
+  // Case 3: focus moves to another interactive button outside the card -> Escape yields to parent layer.
+  openConfirm()
+  h.document.activeElement = otherCardBtn
+  assert.equal(h.dispatchKey('Escape').defaultPrevented, true)
+  inst.render()
+  assert.equal(h.hasActiveInlineConfirm(), true)
+  assert.equal(parentClosed, 1)
+  inst.unmount()
+})
+
+test('useStepDrafts does not leak previous index into new visited when resetKey and index change in the same render', () => {
+  const h = loadHarness()
+  const stepsA = [{ id: 'a1' }, { id: 'a2' }]
+  const stepsB = [{ id: 'b1' }, { id: 'b2' }]
+  let latest = null
+
+  function Host({ resetKey, steps }) {
+    latest = h.useStepDrafts(steps, { resetKey })
+    return null
+  }
+
+  const inst = h.mount(Host, { resetKey: 'keyA', steps: stepsA })
+  inst.render({ resetKey: 'keyA', steps: stepsA })
+  assert.equal(latest.index, 0)
+  assert.equal(latest.allVisited, false)
+
+  // Change index to 1 and resetKey to keyB before committing the next render (same-render transition).
+  latest.setIndex(1)
+  inst.render({ resetKey: 'keyB', steps: stepsB })
+  inst.render({ resetKey: 'keyB', steps: stepsB })
+
+  assert.equal(latest.stateKey, 'keyB')
+  assert.equal(latest.index, 0)
+  assert.deepEqual([...latest.visited], [0])
+  assert.equal(latest.allVisited, false)
   inst.unmount()
 })
 
