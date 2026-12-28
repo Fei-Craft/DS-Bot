@@ -1608,7 +1608,7 @@ export function install(rt, host) {
   }
   const googleOutcome = state => [...googleResult.values()].some(result => result.state === state)
   const forgetGoogleFailure = () => {
-    for (const [key, result] of [...googleResult]) if (result.state === 'failed') googleResult.delete(key)
+    for (const [key, result] of Array.from(googleResult)) if (result.state === 'failed') googleResult.delete(key)
   }
   const activeGoogleListeners = new Set()
   const closeGoogleListener = (listener, { immediate = false, response } = {}) => {

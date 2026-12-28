@@ -440,8 +440,8 @@ test('SecretBody and ComputerAskBody guard against same-frame double-taps with s
 
   // Both entry points key SecretBody by id + kind so React remounts on kind transitions.
   const needsYouSrc = readFileSync(new URL('../NeedsYou.tsx', import.meta.url), 'utf8')
-  assert.match(src, /<SecretBody\s+key=\{\`\$\{spec\.secret\.id\}:\$\{spec\.secret\.kind \?\? ''\}\`\}/)
-  assert.match(needsYouSrc, /<SecretBody\s+key=\{\`\$\{request\.id\}:\$\{request\.kind \?\? ''\}\`\}/)
+  assert.match(src, /<SecretBody\s+key=\{`\$\{spec\.secret\.id\}:\$\{spec\.secret\.kind \?\? ''\}`\}/)
+  assert.match(needsYouSrc, /<SecretBody\s+key=\{`\$\{request\.id\}:\$\{request\.kind \?\? ''\}`\}/)
 })
 
 function mountStableActivityHarness() {
