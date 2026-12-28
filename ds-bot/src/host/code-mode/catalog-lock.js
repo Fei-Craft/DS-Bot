@@ -66,7 +66,6 @@ export const HOT_DATA_PLANE_TOOLS = new Set([
   'str_replace_editor',
   'glob',
   'grep',
-  'working_directory',
   'bash',
   'pwsh',
   'vault_shell',
