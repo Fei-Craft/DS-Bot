@@ -1,5 +1,6 @@
 import { failureReasonText, t } from '../../ui/i18n.ts'
 import { viewAnswerText } from '../../../../ds-bot/src/deep-view/core-lite.js'
+import { stripLiveVoiceHeader } from '../../../../ds-bot/src/shared/live-voice-header.js'
 import type { ChatItem } from './items.tsx'
 
 export interface SettledQuestionData {
@@ -25,11 +26,18 @@ export interface RelayReplyData {
 
 export const stripLongNote = (text: string) => text.replace(/^\[A long message: \d+ characters\.[^\]\n]*\]\r?\n/, '')
 
+export function cleanItemText(kind: ChatItem['kind'], raw: string | undefined, hasWholeFile: boolean): string {
+  const base = raw ?? ''
+  if (kind !== 'user') return hasWholeFile ? stripLongNote(base) : base
+  const afterLive = stripLiveVoiceHeader(hasWholeFile ? stripLongNote(base) : base)
+  return hasWholeFile ? stripLongNote(afterLive) : afterLive
+}
+
 // Host previews come from historyEntry/replyText, which frame card replies as
 // "[Browser handoff] …" or "[Answer to question card] …" for compaction context.
 export function cleanPreview(raw?: string): string | undefined {
   if (raw === undefined || raw.trim() === '') return undefined
-  const text = stripLongNote(raw).trim()
+  const text = stripLongNote(stripLiveVoiceHeader(stripLongNote(raw))).trim()
   const handoff = /^\[Browser handoff\]\s*([^\s—]+)(?:\s*—\s*(.+?))?\s+Answer:\s*\S+$/s.exec(text)
   if (handoff !== null) {
     const title = handoffTitleOf(handoff[1])
