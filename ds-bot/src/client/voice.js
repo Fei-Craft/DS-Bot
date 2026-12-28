@@ -145,6 +145,7 @@ export function LiveVoicePod({
   const [inputMode, setInputMode] = useState(() => voicePrefs.liveInputMode)
   const [pttActive, setPttActive] = useState(false)
   const [phase, setPhase] = useState('connecting')
+  const phaseRef = useRef('connecting')
   const [captions, setCaptions] = useState([])
   const [note, setNote] = useState('')
   const [micBlocked, setMicBlocked] = useState(false)
@@ -154,6 +155,15 @@ export function LiveVoicePod({
   const [realtimeProviders, setRealtimeProviders] = useState({ openai: false, gemini: false, wsRelay: false })
   const waveRef = useRef(null)
   const sessionRef = useRef(null)
+  const mountedRef = useRef(true)
+  const setupSeqRef = useRef(0)
+  const setLivePhase = (next) => {
+    if (phaseRef.current === 'preparing' && next !== 'preparing') {
+      setupSeqRef.current += 1
+    }
+    phaseRef.current = next
+    setPhase(next)
+  }
   const attachRef = useRef(attachWorkspace)
   attachRef.current = attachWorkspace
   const inputModeRef = useRef(inputMode)
@@ -165,6 +175,14 @@ export function LiveVoicePod({
   // Persist explicit user mute across engine switches and automatic session restarts.
   const userMutedRef = useRef(false)
   const pttActiveRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      setupSeqRef.current += 1
+    }
+  }, [])
 
   useEffect(() => {
     setInputMode(voicePrefs.liveInputMode)
@@ -433,7 +451,7 @@ export function LiveVoicePod({
   const liveTransportKey = engine !== 'cascade' ? (voicePrefs.liveTransport ?? 'auto') : ''
   useEffect(() => {
     if (!engineResolved) {
-      setPhase('connecting')
+      setLivePhase('connecting')
       return undefined
     }
     setSetupCatalog(null)
@@ -487,7 +505,7 @@ export function LiveVoicePod({
           pttActiveRef.current = false
           setPttActive(false)
         }
-        setPhase(next)
+        setLivePhase(next)
       },
       onCaption: (next) => { if (live) appendCaption(next) },
       onLevel: (val) => { if (live) writeLevel(val) },
@@ -505,6 +523,7 @@ export function LiveVoicePod({
     void session.start()
     return () => {
       live = false
+      setupSeqRef.current += 1
       pttActiveRef.current = false
       session.stop()
       if (sessionRef.current === session) sessionRef.current = null
@@ -584,12 +603,12 @@ export function LiveVoicePod({
         setSetupCatalog(next)
         const step = preparationStep(next, { allowDeepseekAsr, preferredEngine: preferredAsrEngine })
         if (step.state === 'usable') {
-          setPhase('connecting')
+          setLivePhase('connecting')
           void sessionRef.current?.start()
           return
         }
         if (step.state === 'done') {
-          setPhase('setup')
+          setLivePhase('setup')
           if (step.failed) setNote(t("Couldn't prepare voice input"))
           else if (step.reason === 'sign-in-required') setNote(t('Sign in to DeepSeek to use cloud speech recognition'))
           else if (typeof step.reason === 'string' && step.reason !== '') setNote(hostText(step.reason))
@@ -597,7 +616,7 @@ export function LiveVoicePod({
         }
         setNote(step.pct === undefined ? '' : t('Downloading the speech model… {pct}%', { pct: step.pct }))
       } catch {
-        if (!stopped) { setPhase('setup'); return }
+        if (!stopped) { setLivePhase('setup'); return }
       }
       timer = setTimeout(tick, 1500)
     }
@@ -607,6 +626,7 @@ export function LiveVoicePod({
 
   const close = (event) => {
     event?.stopPropagation?.()
+    setupSeqRef.current += 1
     pttActiveRef.current = false
     sessionRef.current?.stop()
     actions?.closeVoice?.()
@@ -665,10 +685,22 @@ export function LiveVoicePod({
   const startSetup = () => {
     if (!openSetup) return
     if (openSetup.navigate) { close(); openSetup.navigate(); return }
-    setPhase('preparing')
-    void Promise.resolve(openSetup.prepare()).then((started) => {
-      if (started === false) { setPhase('setup'); setNote(t("Couldn't prepare voice input")) }
-    })
+    const seq = ++setupSeqRef.current
+    setLivePhase('preparing')
+    void Promise.resolve()
+      .then(() => openSetup.prepare())
+      .then((started) => {
+        if (!mountedRef.current || setupSeqRef.current !== seq || phaseRef.current !== 'preparing') return
+        if (started === false) { setLivePhase('setup'); setNote(t("Couldn't prepare voice input")) }
+      })
+      .catch((error) => {
+        if (!mountedRef.current || setupSeqRef.current !== seq || phaseRef.current !== 'preparing') return
+        setLivePhase('setup')
+        const message = typeof error?.message === 'string' && error.message.trim() !== ''
+          ? hostText(error.message)
+          : t("Couldn't prepare voice input")
+        setNote(message)
+      })
   }
 
   const speaking = phase === 'speaking'
