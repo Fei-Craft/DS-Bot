@@ -1,5 +1,6 @@
 import { createElement as h, useState } from 'react'
 import { t } from './i18n.js'
+import { isVisibleWorkerReceipt } from './transcript-compaction.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewActions, DeepViewFields, useCardAction } from './ui/deep-view-blocks.js'
 import { WorkerHistory, reportDetails, waiting, workerLabel } from './worker-island.js'
@@ -26,8 +27,7 @@ function WorkerReply({ botId, worker, actions, readOnly }) {
     })))
 }
 
-const visibleReceipt = w => w.report && !waiting(w)
-  && (!w.delivery || w.delivery === 'direct' || ['failed', 'needs_verification', 'partial', 'stopped'].includes(w.status))
+const visibleReceipt = isVisibleWorkerReceipt
 
 export function WorkerQuestionTail({ ctx }) {
   const owner = ctx.use.roster(r => r?.byId?.[ctx.sessionId] ?? r?.roomsById?.[ctx.sessionId])
@@ -41,10 +41,14 @@ export function WorkerQuestionTail({ ctx }) {
   })
 }
 
-function WorkerResult({ botId, worker, actions }) {
+function WorkerResult({ botId, worker, actions, rowKey, rowSession }) {
   const [open, setOpen] = useState(worker.resultTurn !== undefined)
   const { summary, gap } = worker.report
-  return h('div', { className: 'bt-q-inline' },
+  return h('div', {
+    className: 'bt-q-inline',
+    ...(rowKey ? { 'data-bt-row-key': rowKey } : {}),
+    ...(rowKey && rowSession ? { 'data-bt-row-session': rowSession } : {}),
+  },
     h(DeepView, {
       settled: true, wide: true, title: worker.title,
       detail: open ? worker.model : [summary, gap].filter(Boolean).join(' '),
@@ -56,10 +60,18 @@ function WorkerResult({ botId, worker, actions }) {
       h(WorkerHistory, { botId, workerId: worker.id, actions }))))
 }
 
-export function WorkerTurnTail({ sessionId, turn, useRoster, actions }) {
+export function WorkerTurnTail({ sessionId, turn, useRoster, actions, rowKey }) {
   const bot = useRoster(r => r?.byId?.[sessionId]?.workers ? r.byId[sessionId] : null)
   if (!bot) return null
-  return bot.workers.filter(w => (w.resultSessionId ?? w.parentSessionId) === sessionId
+  const matched = bot.workers.filter(w => (w.resultSessionId ?? w.parentSessionId) === sessionId
     && w.resultTurn !== null && (w.resultTurn ?? w.parentTurn) === turn?.turn && visibleReceipt(w))
-    .map(worker => h(WorkerResult, { key: worker.id, botId: bot.id, worker, actions }))
+  if (matched.length === 0) return null
+  return matched.map((worker, index) => h(WorkerResult, {
+    key: worker.id,
+    botId: bot.id,
+    worker,
+    actions,
+    rowKey: index === 0 ? rowKey : undefined,
+    rowSession: index === 0 ? sessionId : undefined,
+  }))
 }
