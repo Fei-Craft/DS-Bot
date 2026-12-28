@@ -54031,7 +54031,7 @@ function HoverTip({
     return x >= Math.min(p.left, t2.left) && x <= Math.max(p.right, t2.right) && y >= a.bottom && y <= b2.top;
   };
   useEscape(() => closeNow("escape"), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 });
-  (0, import_react22.useEffect)(() => {
+  (0, import_react22.useLayoutEffect)(() => {
     if (place === null || typeof window === "undefined") return void 0;
     const hide = () => closeNow("dismiss");
     const onMove = (e) => {

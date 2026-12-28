@@ -275,7 +275,7 @@ export function HoverTip({
 
   useEscape(() => closeNow('escape'), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 })
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (place === null || typeof window === 'undefined') return undefined
     const hide = () => closeNow('dismiss')
     const onMove = (e) => {
