@@ -757,7 +757,7 @@ test('a parallel part cannot write or clear the viewed part stream', async () =>
   }
 })
 
-function mountRoom(callImpl, ui = {}, uiActions = {}) {
+function mountRoom(callImpl, ui = {}, uiActions = {}, roomOverrides = {}) {
   sandbox.__testCall = callImpl
   const listeners = new Set()
   const sent = []
@@ -768,7 +768,7 @@ function mountRoom(callImpl, ui = {}, uiActions = {}) {
       b1: { id: 'b1', name: 'Alpha', color: 'blue' },
       b2: { id: 'b2', name: 'Beta', color: 'green' },
     },
-    roomsById: { r1: { id: 'r1', name: 'Design', members: ['b1', 'b2'], admin: 'b1' } },
+    roomsById: { r1: { id: 'r1', name: 'Design', members: ['b1', 'b2'], admin: 'b1', ...roomOverrides } },
     questions: {},
   }
   const team = {
@@ -800,6 +800,7 @@ function mountRoom(callImpl, ui = {}, uiActions = {}) {
   }
   return {
     sent,
+    roster,
     instance,
     rowsOf,
     emit: (event, data) => { for (const listener of listeners) listener(event, data) },
@@ -3566,6 +3567,137 @@ test('ChatTranscript preserves non-streaming DM replies arriving during paging u
   } finally {
     sandbox.__testCall = prevTestCall
     unmount()
+  }
+})
+
+test('ChatTranscript does not swallow a non-streaming DM reply during paging when a new streaming turn starts before paging settles', async () => {
+  const prevTestCall = sandbox.__testCall
+  let resolvePage = null
+  sandbox.__testCall = (endpoint) => {
+    if (endpoint === 'session-page') {
+      return new Promise((resolve) => { resolvePage = resolve })
+    }
+    return prevTestCall ? prevTestCall(endpoint) : Promise.resolve({})
+  }
+  const { pushFrame, tree, unmount } = view({})
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    pushFrame({
+      type: 'snapshot',
+      header: { id: 'b1', cwd: '/tmp' },
+      cursor: 10,
+      records: [
+        { event: { type: 'turn/start', seq: 9, time: 100, data: { turn: 2 } } },
+        { event: { type: 'assistant/message', seq: 10, time: 110, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'Existing reply' }] } } } },
+      ],
+      hasMore: true,
+    })
+    await tick()
+    await tick()
+    const initialTree = tree()
+    assert.equal(liveText(initialTree), '', 'initial history must not announce')
+
+    // Start paging earlier messages (dmChat.paging becomes true).
+    const [loadEarlier] = all(initialTree, node => node.type === 'button' && node.props.children.includes('Load earlier'))
+    assert.ok(loadEarlier, 'Load earlier button renders when hasMore is true')
+    void loadEarlier.props.onClick()
+    await tick()
+    tree()
+    assert.ok(resolvePage, 'session-page request is in flight')
+
+    // A non-streaming visible assistant/message (seq 11) lands while paging is active.
+    pushFrame({
+      type: 'event',
+      event: { type: 'assistant/message', seq: 11, time: 200, data: { turn: 3, step: 1, message: { content: [{ type: 'text', text: 'Non-streaming reply during paging' }] } } },
+    })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'must wait until paging settles before announcing')
+
+    // Before paging completes, a new streaming turn starts and ends without a visible reply (aborted).
+    // Starting dmWriting during paging must NOT advance the baseline past seq 11.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 12, time: 210, data: { turn: 4 } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 's4', revision: 1, turn: 4, step: 1, startedAfterSeq: 12 } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 's4', revision: 2, index: 0 } })
+    pushFrame({ type: 'event', event: { type: 'turn/end', seq: 13, time: 220, data: { turn: 4 } } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'still paging after aborted streaming turn')
+
+    // Now paging finishes -> the deferred non-streaming reply (seq 11) must be announced.
+    resolvePage({
+      records: [
+        { event: { type: 'turn/start', seq: 1, time: 10, data: { turn: 1 } } },
+        { event: { type: 'assistant/message', seq: 2, time: 20, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Older paged history' }] } } } },
+      ],
+      hasMore: false,
+    })
+    resolvePage = null
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), 'New reply from Bot', 'deferred non-streaming reply announces once paging settles even after an interleaved streaming turn')
+  } finally {
+    sandbox.__testCall = prevTestCall
+    unmount()
+  }
+})
+
+test('ChatTranscript orders same-ms room cross-part refreshes by ownParts/sessionId rather than member-shifted room.parts', async () => {
+  let pageItems = [
+    { id: '1', sessionId: 'r1-p2', kind: 'bot', botId: 'b1', name: 'Alpha', text: 'Part 2 message', time: 5000 },
+  ]
+  const room = mountRoom(
+    async (endpoint) => (endpoint === 'room-chat' ? { roomId: 'r1', items: pageItems, cursor: null } : {}),
+    {},
+    {},
+    {
+      sessionId: 'r1-p3',
+      ownParts: ['r1-p1', 'r1-p2'],
+      parts: ['m1-s1', 'm2-s1', 'r1-p1', 'r1-p2'],
+    },
+  )
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), '', 'initial seed must not announce')
+
+    // Member hidden sessions archive, shifting indices in room.parts while ownParts stays unchanged.
+    room.roster.roomsById.r1 = {
+      ...room.roster.roomsById.r1,
+      parts: ['m1-s1', 'm2-s1', 'm1-arch-1', 'm2-arch-1', 'r1-p1', 'r1-p2'],
+    }
+    // Disjoint reconnect returns an unseen older part (r1-p1) at the exact same timestamp as maxTime.
+    pageItems = [
+      { id: '9', sessionId: 'r1-p1', kind: 'bot', botId: 'b1', name: 'Alpha', text: 'Older part 1 archive', time: 5000 },
+    ]
+    room.emit('hello', {})
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), '', 'older ownPart r1-p1 at same ms must not announce even after room.parts index shift')
+
+    // Disjoint reconnect returning the newer current part (r1-p3 === room.sessionId) at the same ms MUST announce.
+    pageItems = [
+      { id: '1', sessionId: 'r1-p3', kind: 'bot', botId: 'b2', name: 'Beta', text: 'Current part 3 reply', time: 5000 },
+    ]
+    room.emit('hello', {})
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), 'New reply from Beta', 'current room.sessionId part r1-p3 at same ms announces as newer')
+  } finally {
+    room.unmount()
   }
 })
 

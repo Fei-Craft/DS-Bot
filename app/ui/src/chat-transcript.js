@@ -2013,7 +2013,16 @@ export const Transcript = memo(function Transcript({
     let baseAllSeq = prev.allMaxSeq
     let baseEventSeq = prev.maxEventSeq
     if (dmWriting) {
-      if (!prev.writing) { setReplyAnnouncement(''); baseCount = count; baseSeq = maxSeq; baseAllSeq = allMaxSeq; baseEventSeq = maxEventSeq; pending = null }
+      if (!prev.writing) {
+        setReplyAnnouncement('')
+        if (!dmChat.loading && !dmChat.paging) {
+          baseCount = count
+          baseSeq = maxSeq
+          baseAllSeq = allMaxSeq
+          baseEventSeq = maxEventSeq
+        }
+        pending = null
+      }
     } else {
       if (prev.writing && !dmChat.terminalError) {
         pending = { turn: prev.turn, step: prev.step, startedAfterSeq: prev.startedAfterSeq, count: prev.count, maxSeq: prev.maxSeq, allMaxSeq: prev.allMaxSeq }
@@ -2139,9 +2148,14 @@ export const Transcript = memo(function Transcript({
       }
       return null
     }
+    const ownParts = Array.isArray(room?.ownParts) ? room.ownParts : []
+    const currentRoomSessionId = room?.sessionId ?? null
     const partIndexOf = (sid) => {
-      if (!sid || !Array.isArray(room?.parts)) return -1
-      return room.parts.indexOf(sid)
+      if (!sid) return -1
+      const idx = ownParts.indexOf(sid)
+      if (idx >= 0) return idx
+      if (currentRoomSessionId && sid === currentRoomSessionId) return ownParts.length
+      return -1
     }
     const recordSeen = (state, item) => {
       if (!item) return
@@ -2222,7 +2236,7 @@ export const Transcript = memo(function Transcript({
     }
     for (const item of items) recordSeen(state, item)
     pruneSeen(state, items.length)
-  }, [isRoom, room?.id, room?.parts, sessionId, roomMatches, roomChat.view.loading, roomChat.view.items, roomChat.view.earlierEpoch, roster, name])
+  }, [isRoom, room?.id, room?.ownParts, room?.sessionId, sessionId, roomMatches, roomChat.view.loading, roomChat.view.items, roomChat.view.earlierEpoch, roster, name])
   const busy = isRoom ? roomChat.view.loading : (dmChat.loading || dmChat.paging)
   const canAutoLoadEarlier = isRoom
     ? Boolean(roomMatches && roomChat.view.cursor && !roomChat.view.loading && !roomChat.refreshing && !roomChat.view.failed)
