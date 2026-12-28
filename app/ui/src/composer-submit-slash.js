@@ -6,21 +6,18 @@ import { parseNewPartLine } from '../../../ds-bot/src/shared/new-part-syntax.js'
 import { loadComposerMenus, resolveClassicCommand } from './composer-menus.js'
 import { draftRevision, writeDraft } from './composer-draft-store.js'
 
-function clearPlainTextDraft(dr, originChatId, originSessionId) {
-  dr[2].current = ''
-  dr[1]('')
-  dr[3](0)
-  if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
+function isUntouchedLive(ctx, originChatKey, submitEditSeq) {
+  const rt = ctx[0]
+  const dr = ctx[10]
+  return rt.mounted
+    && rt.chatKey === originChatKey
+    && dr[12]?.current === submitEditSeq
 }
 
 function clearUntouchedCommandDraft(ctx, originChatId, originChatKey, originSessionId, submitEditSeq, startDraftRev, revokeUrl, items = []) {
-  const rt = ctx[0]
   const dr = ctx[10]
   const att = ctx[11]
-  const untouchedLive = rt.mounted
-    && rt.chatKey === originChatKey
-    && dr[12].current === submitEditSeq
-  if (untouchedLive) {
+  if (isUntouchedLive(ctx, originChatKey, submitEditSeq)) {
     const ownedUrlsRef = att[11]
     for (const item of items) {
       if (!item.previewUrl) continue
@@ -44,7 +41,7 @@ function clearUntouchedCommandDraft(ctx, originChatId, originChatKey, originSess
 
 // Unified `/new-part` execution shared by both `/` menu selection and `submit()` so menu picks
 // preserve trailing `@Bot` args, refuse attachments/quotes, and keep the draft when Bots are busy.
-export async function executeNewPartStage(ctx, effectiveLine, revokeUrl) {
+export async function executeNewPartStage(ctx, effectiveLine, revokeUrl, submitEditSeqArg, startDraftRevArg) {
   const [rt, originSessionId, originChatId, , originChatKey, disabled, isAgentChat, actions, , setError, dr, att] = ctx
   const rawLine = String(effectiveLine ?? '').trim()
   if (isAgentChat || parseNewPartLine(rawLine) === null) return false
@@ -54,8 +51,8 @@ export async function executeNewPartStage(ctx, effectiveLine, revokeUrl) {
 
   rt.submittingNewPart = true
   setError(null)
-  const submitEditSeq = dr[12].current
-  const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
+  const submitEditSeq = submitEditSeqArg !== undefined ? submitEditSeqArg : dr[12]?.current
+  const startDraftRev = startDraftRevArg !== undefined ? startDraftRevArg : (originChatId ? (draftRevision(originChatId) ?? 0) : null)
   try {
     const { matchNewPartEnter, submitNewPart } = await import('../../../ds-bot/src/client/new-part-model.js')
     const claim = await matchNewPartEnter(rt.roster, originSessionId, rawLine, {
@@ -63,6 +60,7 @@ export async function executeNewPartStage(ctx, effectiveLine, revokeUrl) {
       quotes: stagedQuotes.length,
     })
     if (claim === undefined) return false
+    if (!isUntouchedLive(ctx, originChatKey, submitEditSeq)) return true
     await submitNewPart({
       roster: rt.roster,
       sessionId: originSessionId,
@@ -71,7 +69,7 @@ export async function executeNewPartStage(ctx, effectiveLine, revokeUrl) {
       quotes: stagedQuotes.length,
       actions,
     })
-    clearUntouchedCommandDraft(ctx, originChatId, originChatKey, originSessionId, submitEditSeq, startDraftRev, revokeUrl)
+    clearUntouchedCommandDraft(ctx, originChatId, originChatKey, originSessionId, submitEditSeq, startDraftRev, revokeUrl, items)
     return true
   } catch (failure) {
     if (rt.mounted && rt.chatKey === originChatKey) {
@@ -83,7 +81,7 @@ export async function executeNewPartStage(ctx, effectiveLine, revokeUrl) {
   }
 }
 
-async function trySideCommandStage(ctx, snap, revokeUrl) {
+async function trySideCommandStage(ctx, snap, revokeUrl, submitEditSeqArg, startDraftRevArg) {
   const rt = ctx[0]
   const actions = ctx[7]
   const setError = ctx[9]
@@ -91,8 +89,8 @@ async function trySideCommandStage(ctx, snap, revokeUrl) {
   const [, rawValue, , , items, originChatId, , originChatKey, originSessionId] = snap
   if (rt.submittingSide) return true
   rt.submittingSide = true
-  const submitEditSeq = dr[12].current
-  const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
+  const submitEditSeq = submitEditSeqArg !== undefined ? submitEditSeqArg : dr[12]?.current
+  const startDraftRev = startDraftRevArg !== undefined ? startDraftRevArg : (originChatId ? (draftRevision(originChatId) ?? 0) : null)
   try {
     const { matchSideEnter, parseSideLine, submitSide } = await import('../../../ds-bot/src/client/side-model.js')
     const parsedSide = parseSideLine(rawValue)
@@ -100,6 +98,7 @@ async function trySideCommandStage(ctx, snap, revokeUrl) {
       ? await matchSideEnter(rt.roster, originSessionId, rawValue, { attachments: items.length })
       : undefined
     if (claim === undefined) return false
+    if (!isUntouchedLive(ctx, originChatKey, submitEditSeq)) return true
     await submitSide({
       call: actions?.sideCall ?? call,
       roster: rt.roster,
@@ -108,7 +107,7 @@ async function trySideCommandStage(ctx, snap, revokeUrl) {
       attachments: items,
       open: sideChatId => actions?.openSideChat?.(originSessionId, sideChatId),
     })
-    clearUntouchedCommandDraft(ctx, originChatId, originChatKey, originSessionId, submitEditSeq, startDraftRev, revokeUrl)
+    clearUntouchedCommandDraft(ctx, originChatId, originChatKey, originSessionId, submitEditSeq, startDraftRev, revokeUrl, items)
     return true
   } catch (failure) {
     if (rt.mounted && rt.chatKey === originChatKey) {
@@ -120,7 +119,7 @@ async function trySideCommandStage(ctx, snap, revokeUrl) {
   }
 }
 
-async function tryBotBareSlashStage(ctx, snap) {
+async function tryBotBareSlashStage(ctx, snap, submitEditSeq, startDraftRev) {
   const rt = ctx[0]
   const actions = ctx[7]
   const setError = ctx[9]
@@ -128,13 +127,14 @@ async function tryBotBareSlashStage(ctx, snap) {
   const bare = rawValue.toLowerCase()
   const menusMod = await loadComposerMenus().catch(() => null)
   if (!menusMod) return false
+  if (!isUntouchedLive(ctx, originChatKey, submitEditSeq)) return true
   const commands = menusMod.buildSlashCommands({ roster: rt.roster, sessionId: originSessionId, actions })
   const matched = commands.find(cmd => cmd.kind !== 'insert'
     && typeof cmd.run === 'function'
     && (cmd.name.toLowerCase() === bare
       || (Array.isArray(cmd.aliases) && cmd.aliases.some(alias => `/${alias}`.toLowerCase() === bare))))
   if (!matched) return false
-  clearPlainTextDraft(ctx[10], originChatId, originSessionId)
+  clearUntouchedCommandDraft(ctx, originChatId, originChatKey, originSessionId, submitEditSeq, startDraftRev)
   try {
     await matched.run()
   } catch (failure) {
@@ -145,31 +145,37 @@ async function tryBotBareSlashStage(ctx, snap) {
   return true
 }
 
-function tryClassicLocalCommand(ctx, snap, rawToken, lowerToken) {
+function tryClassicLocalCommand(ctx, snap, rawToken, lowerToken, submitEditSeq, startDraftRev) {
   const actions = ctx[7]
   const cl = ctx[13]
-  const clear = () => clearPlainTextDraft(ctx[10], snap[5], snap[8])
+  const [, , , , , originChatId, , originChatKey, originSessionId] = snap
+  const clear = () => clearUntouchedCommandDraft(ctx, originChatId, originChatKey, originSessionId, submitEditSeq, startDraftRev)
   if (lowerToken === 'model' || rawToken === '模型') {
+    if (!isUntouchedLive(ctx, originChatKey, submitEditSeq)) return true
     clear()
     cl[26]()
     return true
   }
   if (lowerToken === 'file' || rawToken === '文件') {
+    if (!isUntouchedLive(ctx, originChatKey, submitEditSeq)) return true
     clear()
     cl[28]()
     return true
   }
   if (lowerToken === 'files' && typeof actions?.openFiles === 'function') {
+    if (!isUntouchedLive(ctx, originChatKey, submitEditSeq)) return true
     clear()
     actions.openFiles()
     return true
   }
   if (lowerToken === 'terminal' && actions?.canOpenTerminal?.() === true && typeof actions?.newTerminal === 'function') {
+    if (!isUntouchedLive(ctx, originChatKey, submitEditSeq)) return true
     clear()
     actions.newTerminal()
     return true
   }
   if (lowerToken === 'shortcuts' && typeof actions?.openShortcuts === 'function') {
+    if (!isUntouchedLive(ctx, originChatKey, submitEditSeq)) return true
     clear()
     actions.openShortcuts()
     return true
@@ -181,12 +187,14 @@ async function runResolvedClassicCommand(ctx, snap, resolved, hasArgs, rest, sub
   const cl = ctx[13]
   const [, , , , items, originChatId, , originChatKey, originSessionId] = snap
   if (!hasArgs && items.length === 0 && resolved.name === 'permission') {
-    clearPlainTextDraft(ctx[10], originChatId, originSessionId)
+    if (!isUntouchedLive(ctx, originChatKey, submitEditSeq)) return
+    clearUntouchedCommandDraft(ctx, originChatId, originChatKey, originSessionId, submitEditSeq, startDraftRev)
     cl[27]()
     return
   }
   if (!hasArgs && items.length === 0 && resolved.name === 'feedback') {
-    clearPlainTextDraft(ctx[10], originChatId, originSessionId)
+    if (!isUntouchedLive(ctx, originChatKey, submitEditSeq)) return
+    clearUntouchedCommandDraft(ctx, originChatId, originChatKey, originSessionId, submitEditSeq, startDraftRev)
     cl[29]()
     return
   }
@@ -195,19 +203,21 @@ async function runResolvedClassicCommand(ctx, snap, resolved, hasArgs, rest, sub
   clearUntouchedCommandDraft(ctx, originChatId, originChatKey, originSessionId, submitEditSeq, startDraftRev, revokeUrl, items)
 }
 
-async function tryClassicSlashStage(ctx, snap, revokeUrl) {
-  const rt = ctx[0]
+async function tryClassicSlashStage(ctx, snap, revokeUrl, submitEditSeqArg, startDraftRevArg) {
   const actions = ctx[7]
   const dr = ctx[10]
   const cl = ctx[13]
   const [, rawValue, , , items, originChatId, , originChatKey, originSessionId] = snap
+  const submitEditSeq = submitEditSeqArg !== undefined ? submitEditSeqArg : dr[12]?.current
+  const startDraftRev = startDraftRevArg !== undefined ? startDraftRevArg : (originChatId ? (draftRevision(originChatId) ?? 0) : null)
+  if (!isUntouchedLive(ctx, originChatKey, submitEditSeq)) return true
   const match = /^\/([^\s]+)/u.exec(rawValue)
   const rawToken = match?.[1] ?? ''
   if (rawToken === '') return false
   const rest = match ? rawValue.slice(match[0].length) : ''
   const hasArgs = rest.trim() !== ''
   const lowerToken = rawToken.toLowerCase()
-  if (!hasArgs && items.length === 0 && tryClassicLocalCommand(ctx, snap, rawToken, lowerToken)) {
+  if (!hasArgs && items.length === 0 && tryClassicLocalCommand(ctx, snap, rawToken, lowerToken, submitEditSeq, startDraftRev)) {
     return true
   }
   if (typeof actions?.runSessionCommand !== 'function') return false
@@ -215,20 +225,16 @@ async function tryClassicSlashStage(ctx, snap, revokeUrl) {
   if (runningCommandForRef.current === originChatKey) return true
   runningCommandForRef.current = originChatKey
   try {
-    const submitEditSeq = dr[12].current
-    const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
     const commands = cl[23].current === originSessionId
       ? cl[22].current
       : await cl[25]()
+    if (!isUntouchedLive(ctx, originChatKey, submitEditSeq)) return true
     const resolved = resolveClassicCommand(rawToken, commands)
     if (resolved) {
       await runResolvedClassicCommand(ctx, snap, resolved, hasArgs, rest, submitEditSeq, startDraftRev, revokeUrl)
       return true
     }
-    const stillValid = rt.mounted
-      && rt.chatKey === originChatKey
-      && dr[12].current === submitEditSeq
-    return !stillValid
+    return false
   } finally {
     if (runningCommandForRef.current === originChatKey) {
       runningCommandForRef.current = null
@@ -236,24 +242,28 @@ async function tryClassicSlashStage(ctx, snap, revokeUrl) {
   }
 }
 
-export async function runSlashCommandStages(ctx, snap, revokeUrl) {
+export async function runSlashCommandStages(ctx, snap, revokeUrl, submitEditSeqArg, startDraftRevArg) {
   const isAgentChat = ctx[6]
-  const [, rawValue, stagedQuotes, , items] = snap
+  const dr = ctx[10]
+  const [, rawValue, stagedQuotes, , items, originChatId, , originChatKey] = snap
+  const submitEditSeq = submitEditSeqArg !== undefined ? submitEditSeqArg : dr[12]?.current
+  const startDraftRev = startDraftRevArg !== undefined ? startDraftRevArg : (originChatId ? (draftRevision(originChatId) ?? 0) : null)
+  if (!isUntouchedLive(ctx, originChatKey, submitEditSeq)) return true
   // Stage 1: `/side` interception (Bot DM & group chats)
   if (!isAgentChat && stagedQuotes.length === 0 && /^\/side(?:\s|$)/u.test(rawValue)) {
-    if (await trySideCommandStage(ctx, snap, revokeUrl)) return true
+    if (await trySideCommandStage(ctx, snap, revokeUrl, submitEditSeq, startDraftRev)) return true
   }
   // Stage 2: `/new-part` interception (Bot DM & group chats)
   if (!isAgentChat && parseNewPartLine(rawValue) !== null) {
-    if (await executeNewPartStage(ctx, rawValue, revokeUrl)) return true
+    if (await executeNewPartStage(ctx, rawValue, revokeUrl, submitEditSeq, startDraftRev)) return true
   }
   // Stage 3: Bot bare local slash commands
   if (!isAgentChat && stagedQuotes.length === 0 && items.length === 0 && /^\/[^\s]+$/u.test(rawValue)) {
-    if (await tryBotBareSlashStage(ctx, snap)) return true
+    if (await tryBotBareSlashStage(ctx, snap, submitEditSeq, startDraftRev)) return true
   }
   // Stage 4: Classic slash commands & local pickers
   if (isAgentChat && stagedQuotes.length === 0 && rawValue.startsWith('/')) {
-    if (await tryClassicSlashStage(ctx, snap, revokeUrl)) return true
+    if (await tryClassicSlashStage(ctx, snap, revokeUrl, submitEditSeq, startDraftRev)) return true
   }
   return false
 }

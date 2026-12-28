@@ -25,6 +25,7 @@ import {
   MAX_DRAFT_REVISIONS,
   applyConditionalDraftUpdate,
   draftFilesOf,
+  draftRevision,
   draftSends,
   isLastDraftPersisted,
   liveDraftsByChat,
@@ -56,12 +57,19 @@ const ensureSubmitSlash = () => {
   return submitSlashPromise
 }
 
+const isUntouchedLive = (rt, dr, originChatKey, submitEditSeq) => (
+  rt.mounted && rt.chatKey === originChatKey && dr[12]?.current === submitEditSeq
+)
+
 export async function executeNewPartStage(ctx, effectiveLine) {
+  const [rt, , originChatId, , originChatKey, , , , , setError, dr] = ctx
+  const submitEditSeq = dr[12]?.current
+  const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
   try {
     const mod = await ensureSubmitSlash()
-    return await mod.executeNewPartStage(ctx, effectiveLine, revokeUrl)
+    if (!isUntouchedLive(rt, dr, originChatKey, submitEditSeq)) return true
+    return await mod.executeNewPartStage(ctx, effectiveLine, revokeUrl, submitEditSeq, startDraftRev)
   } catch (failure) {
-    const [rt, , , , originChatKey, , , , , setError] = ctx
     if (rt.mounted && rt.chatKey === originChatKey) {
       setError(hostText(failure?.message ?? String(failure)))
     }
@@ -364,6 +372,8 @@ export async function runComposerSubmit(ctx, options = {}) {
 
   // Stages 1-4: Slash-command interception (/side, /new-part, Bot bare slash, Classic slash)
   if (rawValue.startsWith('/')) {
+    const submitEditSeq = dr[12]?.current
+    const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
     let mod
     try {
       mod = await ensureSubmitSlash()
@@ -373,7 +383,9 @@ export async function runComposerSubmit(ctx, options = {}) {
       }
       return
     }
-    if (await mod.runSlashCommandStages(ctx, snap, revokeUrl)) return
+    if (!isUntouchedLive(rt, dr, originChatKey, submitEditSeq)) return
+    if (await mod.runSlashCommandStages(ctx, snap, revokeUrl, submitEditSeq, startDraftRev)) return
+    if (!isUntouchedLive(rt, dr, originChatKey, submitEditSeq)) return
   }
 
   // Stage 5: Idempotent send dispatch & optimistic clear

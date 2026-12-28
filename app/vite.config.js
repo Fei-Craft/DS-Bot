@@ -156,6 +156,7 @@ const EAGER_IMPORTERS = new Set([
   'app/ui/src/composer-draft-store.js',
   'app/ui/src/composer-failed-sends.js',
   'app/ui/src/composer-submit.js',
+  'app/ui/src/composer-submit-slash.js',
   'app/ui/src/deepseek-account.js',
   'app/ui/src/session-chat.js',
   'app/ui/src/chat-transcript.js',
