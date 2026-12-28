@@ -1168,6 +1168,7 @@ test('PluginsPage renders DelayedLoading skeleton when footer Refresh is clicked
     const refreshingDelayed = run.draw()
     const skeleton = findAll(refreshingDelayed, n => n.props?.className === 'bt-plg-skeleton')[0]
     assert.ok(skeleton, 'DelayedLoading must render PluginsSkeleton while refreshing with view === null')
+    assert.equal(skeleton.props.role, 'status')
 
     resolveRefresh(SAMPLE_VIEW)
     await flush()
@@ -1175,6 +1176,55 @@ test('PluginsPage renders DelayedLoading skeleton when footer Refresh is clicked
     assert.match(textOf(recovered), /Browser control/)
   } finally {
     run.unmount()
+  }
+})
+
+test('PluginsPage falls back to generic error message with Retry on empty rejection and shows delayed skeleton in only-mode', async () => {
+  // 1. Empty error message must fall back to "Request failed" and show Retry card instead of blank content.
+  const emptyErrRun = mountPluginsPage({
+    actions: {
+      pluginsList: () => Promise.reject(new Error('')),
+    },
+  })
+  try {
+    emptyErrRun.draw()
+    await flush()
+    const tree = emptyErrRun.draw()
+    assert.match(textOf(tree), /Request failed/, 'empty error message must fall back to generic text')
+    const retryBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.ok(retryBtn, 'empty error rejection must still render Retry card')
+  } finally {
+    emptyErrRun.unmount()
+  }
+
+  // 2. Single-plugin only-mode renders DelayedLoading skeleton with role="status" while loading with view === null.
+  let resolveOnly
+  const onlyRun = mountPluginsPage({
+    only: 'builtin:bot-browser',
+    actions: {
+      pluginsList: () => new Promise((resolve) => { resolveOnly = resolve }),
+    },
+  })
+  try {
+    const immediate = onlyRun.draw()
+    assert.equal(immediate.props['aria-busy'], true, 'only-mode must mark aria-busy while loading')
+    assert.equal(findAll(immediate, n => n.props?.className === 'bt-plg-skeleton').length, 0, 'skeleton stays hidden before 150ms')
+
+    await new Promise(r => setTimeout(r, 180))
+    const delayed = onlyRun.draw()
+    const skeleton = findAll(delayed, n => n.props?.className === 'bt-plg-skeleton')[0]
+    assert.ok(skeleton, 'only-mode must render PluginsSkeleton after 150ms while view === null')
+    assert.equal(skeleton.props.role, 'status')
+    assert.equal(skeleton.props['aria-busy'], true)
+
+    resolveOnly(SAMPLE_VIEW)
+    await flush()
+    const loaded = onlyRun.draw()
+    assert.equal(loaded.props['aria-busy'], undefined)
+    assert.equal(findAll(loaded, n => n.props?.className === 'bt-plg-skeleton').length, 0)
+    assert.match(textOf(loaded), /Bot Browser/)
+  } finally {
+    onlyRun.unmount()
   }
 })
 

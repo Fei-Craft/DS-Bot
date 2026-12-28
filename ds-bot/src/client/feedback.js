@@ -54,11 +54,16 @@ const SOURCES = { turn: 'Model call', host: 'DS Bot', api: 'DS Bot', browser: 'T
 const issueWindow = reserveWindow
 
 function FeedbackErrorsSkeleton() {
-  return h('div', { className: 'bt-set-row bt-fb-skel-row', 'aria-busy': true, 'aria-label': t('Loading…') },
+  return h('div', { className: 'bt-set-row bt-fb-skel-row', role: 'status', 'aria-busy': true, 'aria-label': t('Loading…') },
     h('span', { className: 'bt-fb-skel-dot' }),
     h('div', { className: 'bt-set-copy bt-fb-skel-copy' },
       h('span', { className: 'bt-fb-skel-line bt-fb-skel-title' }),
       h('span', { className: 'bt-fb-skel-line bt-fb-skel-sub' })))
+}
+
+function failureMessage(failure) {
+  const raw = typeof failure?.message === 'string' ? failure.message.trim() : String(failure ?? '').trim()
+  return (raw ? hostText(raw).trim() : '') || t('Request failed')
 }
 
 export function FeedbackPage({ actions, run, Section, Row }) {
@@ -76,23 +81,30 @@ export function FeedbackPage({ actions, run, Section, Row }) {
     return () => { aliveRef.current = false }
   }, [])
   // Each action reads the report again, so it holds errors from the last few seconds.
-  const fetchReport = (ticket = ++latestRef.current) => actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }).then((next) => {
-    if (aliveRef.current && ticket === latestRef.current) {
+  const fetchReport = (ticket = ++latestRef.current) => {
+    let req
+    try {
+      req = Promise.resolve(actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }))
+    } catch (failure) {
+      req = Promise.reject(failure)
+    }
+    return req.then((next) => {
+      if (!aliveRef.current || ticket !== latestRef.current) return null
       hasReportRef.current = true
       setReport(next)
       setLoadError('')
       setLoading(false)
-    }
-    return next
-  }, (failure) => {
-    if (!aliveRef.current || ticket !== latestRef.current) return null
-    setLoading(false)
-    if (!hasReportRef.current) {
-      setLoadError(hostText(failure?.message ?? String(failure)))
-      return null
-    }
-    throw failure
-  })
+      return next
+    }, (failure) => {
+      if (!aliveRef.current || ticket !== latestRef.current) return null
+      setLoading(false)
+      if (!hasReportRef.current) {
+        setLoadError(failureMessage(failure))
+        return null
+      }
+      throw failure
+    })
+  }
   const load = () => fetchReport().then(() => undefined)
   const loadInitial = (clearOuter = false) => {
     const ticket = ++latestRef.current

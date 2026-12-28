@@ -78784,7 +78784,10 @@ function useSchedulesState(actions) {
           latest = shared;
         }
       }).catch((failure) => {
-        if (!stopped && publishSeq === seq) setError(hostText(failure?.message ?? String(failure)));
+        if (!stopped && publishSeq === seq) {
+          const raw = typeof failure?.message === "string" ? failure.message.trim() : String(failure ?? "").trim();
+          setError((raw ? hostText(raw).trim() : "") || t("Request failed"));
+        }
         latest = shared;
       }).finally(() => {
         inFlight = false;
@@ -79287,7 +79290,7 @@ function AutomationOff({ view, actions, readOnly, onEnabled, onRetry }) {
 function SchedulesSkeleton() {
   return (0, import_react58.createElement)(
     "section",
-    { className: "bt-set-section", "aria-busy": true, "aria-label": t("Loading…") },
+    { className: "bt-set-section", role: "status", "aria-busy": true, "aria-label": t("Loading…") },
     (0, import_react58.createElement)(
       "div",
       { className: "bt-la-sec-head" },
@@ -94168,7 +94171,7 @@ var issueWindow = reserveWindow;
 function FeedbackErrorsSkeleton() {
   return (0, import_react84.createElement)(
     "div",
-    { className: "bt-set-row bt-fb-skel-row", "aria-busy": true, "aria-label": t("Loading…") },
+    { className: "bt-set-row bt-fb-skel-row", role: "status", "aria-busy": true, "aria-label": t("Loading…") },
     (0, import_react84.createElement)("span", { className: "bt-fb-skel-dot" }),
     (0, import_react84.createElement)(
       "div",
@@ -94177,6 +94180,10 @@ function FeedbackErrorsSkeleton() {
       (0, import_react84.createElement)("span", { className: "bt-fb-skel-line bt-fb-skel-sub" })
     )
   );
+}
+function failureMessage(failure) {
+  const raw = typeof failure?.message === "string" ? failure.message.trim() : String(failure ?? "").trim();
+  return (raw ? hostText(raw).trim() : "") || t("Request failed");
 }
 function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   const [what, setWhat] = (0, import_react84.useState)("");
@@ -94194,23 +94201,30 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
       aliveRef.current = false;
     };
   }, []);
-  const fetchReport = (ticket = ++latestRef.current) => actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }).then((next) => {
-    if (aliveRef.current && ticket === latestRef.current) {
+  const fetchReport = (ticket = ++latestRef.current) => {
+    let req;
+    try {
+      req = Promise.resolve(actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }));
+    } catch (failure) {
+      req = Promise.reject(failure);
+    }
+    return req.then((next) => {
+      if (!aliveRef.current || ticket !== latestRef.current) return null;
       hasReportRef.current = true;
       setReport(next);
       setLoadError("");
       setLoading(false);
-    }
-    return next;
-  }, (failure) => {
-    if (!aliveRef.current || ticket !== latestRef.current) return null;
-    setLoading(false);
-    if (!hasReportRef.current) {
-      setLoadError(hostText(failure?.message ?? String(failure)));
-      return null;
-    }
-    throw failure;
-  });
+      return next;
+    }, (failure) => {
+      if (!aliveRef.current || ticket !== latestRef.current) return null;
+      setLoading(false);
+      if (!hasReportRef.current) {
+        setLoadError(failureMessage(failure));
+        return null;
+      }
+      throw failure;
+    });
+  };
   const load = () => fetchReport().then(() => void 0);
   const loadInitial = (clearOuter = false) => {
     const ticket = ++latestRef.current;
@@ -104653,7 +104667,7 @@ init_i18n();
 function PluginsSkeleton() {
   return (0, import_react104.createElement)(
     "div",
-    { className: "bt-plg-skeleton", "aria-busy": true, "aria-label": t("Loading…") },
+    { className: "bt-plg-skeleton", role: "status", "aria-busy": true, "aria-label": t("Loading…") },
     (0, import_react104.createElement)(
       "section",
       { className: "bt-plg-section" },
@@ -105588,7 +105602,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       if (next) receiveView(next);
     }).catch((failure) => {
       if (!aliveRef.current || seq !== seqRef.current) return;
-      setError(hostText(failure?.message ?? String(failure)));
+      const raw = typeof failure?.message === "string" ? failure.message.trim() : String(failure ?? "").trim();
+      setError((raw ? hostText(raw).trim() : "") || t("Request failed"));
     }).finally(() => {
       if (!aliveRef.current || seq !== seqRef.current) return;
       setLoading(false);
@@ -106016,11 +106031,12 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   }
   if (only !== null) {
     const plugin = plugins.find((entry) => entry.id === only);
+    const onlyLoading = (loading || refreshing) && !view;
     return (0, import_react104.createElement)(
       "div",
-      { className: "bt-plugins-page bt-plg-only" },
+      { className: "bt-plugins-page bt-plg-only", "aria-busy": onlyLoading || void 0 },
       banners,
-      plugin ? (0, import_react104.createElement)("div", { className: "bt-plg-grid" }, (0, import_react104.createElement)(PluginTile, {
+      onlyLoading ? (0, import_react104.createElement)(DelayedLoading, null, (0, import_react104.createElement)(PluginsSkeleton)) : plugin ? (0, import_react104.createElement)("div", { className: "bt-plg-grid" }, (0, import_react104.createElement)(PluginTile, {
         plugin,
         compact: true,
         singleBrowser: singleBrowserMode,

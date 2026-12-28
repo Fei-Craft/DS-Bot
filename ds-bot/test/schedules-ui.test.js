@@ -192,8 +192,33 @@ test('SchedulesPage renders DelayedLoading skeleton card instead of immediate Lo
   const delayed = harness.render(el())
   const skelCard = findAll(delayed, n => n.props?.className?.includes('bt-task-skel-card'))[0]
   assert.ok(skelCard, 'SchedulesPage must render skeleton card after 150ms')
+  assert.equal(delayed.props.role, 'status')
   assert.equal(delayed.props['aria-busy'], true)
   assert.doesNotMatch(textOf(delayed), /Loading…/, 'skeleton must replace plain Loading… text')
+})
+
+test('SchedulesPage falls back to generic error message with Retry when schedules() rejects with empty message', async (t) => {
+  const code = await loadSchedulesModule()
+  const harness = makeReact()
+  t.after(() => harness.unmount())
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { SchedulesPage } = mod.exports
+
+  const actions = {
+    schedules: () => Promise.reject(new Error('')),
+    openSettings() {},
+  }
+  const el = () => harness.React.createElement(SchedulesPage, { roster: ROSTER, actions })
+  harness.render(el())
+  await tick()
+  await tick()
+  const failed = harness.render(el())
+  assert.match(textOf(failed), /Request failed/, 'empty error message must fall back to generic error text')
+  const retryBtn = findAll(failed, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+  assert.ok(retryBtn, 'empty error rejection must still offer a Retry button instead of sticking on skeleton')
 })
 
 test('SchedulesPage enables a disabled DSH schedule plugin in one click and opens TaskForm when started for a Bot', async (t) => {

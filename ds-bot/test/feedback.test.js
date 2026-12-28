@@ -164,11 +164,12 @@ function mountFeedbackPage({ diagnostics, diagnosticsLog = async () => '', initi
     return { ...node, children: (node.children ?? []).map((child, i) => render(child, `${prefix}.${child?.props?.key ?? i}`)).filter(c => c !== null) }
   }
 
+  const copiedTexts = []
   const module = { exports: {} }
   const window = { open: windowOpen, addEventListener: () => {}, removeEventListener: () => {} }
   runInNewContext(bundle.outputFiles[0].text, {
     module, exports: module.exports, window, URL, URLSearchParams, setTimeout, clearTimeout,
-    navigator: { clipboard: { writeText: () => Promise.resolve() } },
+    navigator: { clipboard: { writeText: (text) => { copiedTexts.push(text); return Promise.resolve() } } },
     require: (name) => {
       if (name === 'react') return react
       if (name === 'react-dom' || name === '@deepseek-ai/dsh-client-ui-primitives') return {}
@@ -206,7 +207,7 @@ function mountFeedbackPage({ diagnostics, diagnosticsLog = async () => '', initi
     effects.clear()
     states.clear()
   }
-  return { draw, unmount, runErrors, getOuterError: () => outerError }
+  return { draw, unmount, runErrors, copiedTexts, getOuterError: () => outerError }
 }
 
 function findNodes(node, pred, out = []) {
@@ -239,6 +240,7 @@ test('FeedbackPage hides "No errors recorded." while diagnostics load and render
     assert.doesNotMatch(nodeText(delayed), /No errors recorded\./)
     const skel = findNodes(delayed, n => n.props?.className?.includes('bt-fb-skel-row'))[0]
     assert.ok(skel, 'DelayedLoading must render skeleton row after 150ms')
+    assert.equal(skel.props.role, 'status')
     assert.equal(skel.props['aria-busy'], true)
 
     resolveDiagnostics({ markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 })
@@ -492,6 +494,116 @@ test('FeedbackPage Report on GitHub closes reserved window when diagnostics fail
     assert.equal(reservedWindows[3].closed, true, 'reserved window must close when fetchReport rejects after report is loaded')
     assert.equal(reservedWindows[3].location.href, '')
     assert.equal(mounted.getOuterError(), 'Post-load diagnostics timeout')
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('FeedbackPage ignores superseded and post-unmount diagnostics resolves so stale reports never leak to clipboard or GitHub', async () => {
+  const deferred = []
+  const reservedWindows = []
+  const mounted = mountFeedbackPage({
+    diagnostics: () => new Promise((resolve, reject) => { deferred.push({ resolve, reject }) }),
+    windowOpen: () => {
+      const win = { opener: 'initial', location: { href: '' }, closed: false, close() { this.closed = true } }
+      reservedWindows.push(win)
+      return win
+    },
+  })
+  try {
+    mounted.draw()
+    assert.equal(deferred.length, 1)
+    deferred[0].resolve({
+      markdown: '| pre-clear |',
+      issuesUrl: ISSUES,
+      entries: [{ time: new Date().toISOString(), level: 'error', source: 'host', text: 'Pre-clear error' }],
+      total: 1,
+    })
+    await new Promise(r => setTimeout(r, 0))
+    const loadedTree = mounted.draw()
+
+    // Click Report on GitHub, then supersede it by clicking Clear before it resolves.
+    const reportBtn = findNodes(loadedTree, n => n.type === 'button' && nodeText(n) === 'Report on GitHub')[0]
+    const clearBtn = findNodes(loadedTree, n => n.type === 'button' && nodeText(n) === 'Clear')[0]
+    assert.ok(reportBtn && clearBtn)
+    reportBtn.props.onClick()
+    assert.equal(reservedWindows.length, 1)
+    assert.equal(deferred.length, 2)
+
+    clearBtn.props.onClick()
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(deferred.length, 3, 'Clear triggers a newer diagnostics fetch')
+
+    // Superseded openIssue fetch resolves with stale pre-clear report: must return null, close tab, and not copy.
+    deferred[1].resolve({ markdown: '| STALE-PRE-CLEAR |', issuesUrl: ISSUES, entries: [], total: 1 })
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(reservedWindows[0].closed, true, 'superseded openIssue must close its reserved window on stale resolve')
+    assert.equal(reservedWindows[0].location.href, '', 'superseded openIssue must not navigate to GitHub with stale report')
+    assert.equal(mounted.copiedTexts.length, 0, 'superseded openIssue must not copy stale report to clipboard')
+
+    // Resolve the Clear-triggered load cleanly.
+    deferred[2].resolve({ markdown: '| post-clear |', issuesUrl: ISSUES, entries: [], total: 0 })
+    await new Promise(r => setTimeout(r, 0))
+
+    // Start Copy and Report on GitHub, then unmount before either resolves.
+    const postClearTree = mounted.draw()
+    const copyBtn = findNodes(postClearTree, n => n.type === 'button' && nodeText(n) === 'Copy')[0]
+    const reportBtn2 = findNodes(postClearTree, n => n.type === 'button' && nodeText(n) === 'Report on GitHub')[0]
+    copyBtn.props.onClick()
+    reportBtn2.props.onClick()
+    assert.equal(deferred.length, 5)
+    assert.equal(reservedWindows.length, 2)
+
+    mounted.unmount()
+    deferred[3].resolve({ markdown: '| POST-UNMOUNT-COPY |', issuesUrl: ISSUES, entries: [], total: 0 })
+    deferred[4].resolve({ markdown: '| POST-UNMOUNT-ISSUE |', issuesUrl: ISSUES, entries: [], total: 0 })
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(reservedWindows[1].closed, true, 'post-unmount openIssue must close its reserved window on resolve')
+    assert.equal(reservedWindows[1].location.href, '')
+    assert.equal(mounted.copiedTexts.length, 0, 'post-unmount Copy/Report must not copy diagnostics to clipboard')
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('FeedbackPage handles empty error messages and synchronous throws in actions.diagnostics() without getting stuck or leaking tabs', async () => {
+  let mode = 'empty'
+  const reservedWindows = []
+  const mounted = mountFeedbackPage({
+    diagnostics: () => {
+      if (mode === 'empty') return Promise.reject(new Error(''))
+      if (mode === 'sync-throw') throw new Error('Sync diagnostics crash')
+      return Promise.resolve({ markdown: '| ok |', issuesUrl: ISSUES, entries: [], total: 0 })
+    },
+    windowOpen: () => {
+      const win = { opener: 'initial', location: { href: '' }, closed: false, close() { this.closed = true } }
+      reservedWindows.push(win)
+      return win
+    },
+  })
+  try {
+    mounted.draw()
+    await new Promise(r => setTimeout(r, 0))
+    const emptyErrTree = mounted.draw()
+    assert.match(nodeText(emptyErrTree), /Request failed/, 'empty error message must fall back to generic error text')
+    const retryBtn = findNodes(emptyErrTree, n => n.type === 'button' && nodeText(n) === 'Retry')[0]
+    assert.ok(retryBtn, 'empty error message must still render Retry instead of sticking on skeleton')
+
+    // Synchronous throw during openIssue while report === null must be caught, surface loadError, and close reserved tab.
+    mode = 'sync-throw'
+    const reportBtn = findNodes(emptyErrTree, n => n.type === 'button' && nodeText(n) === 'Report on GitHub')[0]
+    assert.doesNotThrow(() => reportBtn.props.onClick())
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(reservedWindows.length, 1)
+    assert.equal(reservedWindows[0].closed, true, 'reserved tab must close when actions.diagnostics throws synchronously')
+    assert.match(nodeText(mounted.draw()), /Sync diagnostics crash/)
+
+    // Retry recovers cleanly.
+    mode = 'ok'
+    const retryBtn2 = findNodes(mounted.draw(), n => n.type === 'button' && nodeText(n) === 'Retry')[0]
+    retryBtn2.props.onClick()
+    await new Promise(r => setTimeout(r, 0))
+    assert.match(nodeText(mounted.draw()), /Recent errors · 0/)
   } finally {
     mounted.unmount()
   }

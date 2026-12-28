@@ -19,7 +19,7 @@ import { isReservedCuaPlugin, isUnsupportedPlatform, pluginText as localizedFiel
 import { DelayedLoading } from './delayed-loading.js'
 
 function PluginsSkeleton() {
-  return h('div', { className: 'bt-plg-skeleton', 'aria-busy': true, 'aria-label': t('Loading…') },
+  return h('div', { className: 'bt-plg-skeleton', role: 'status', 'aria-busy': true, 'aria-label': t('Loading…') },
     h('section', { className: 'bt-plg-section' },
       h('div', { className: 'bt-plg-sec-head' },
         h('span', { className: 'bt-plg-skel-bar bt-plg-skel-head' })),
@@ -892,7 +892,8 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
       })
       .catch((failure) => {
         if (!aliveRef.current || seq !== seqRef.current) return
-        setError(hostText(failure?.message ?? String(failure)))
+        const raw = typeof failure?.message === 'string' ? failure.message.trim() : String(failure ?? '').trim()
+        setError((raw ? hostText(raw).trim() : '') || t('Request failed'))
       })
       .finally(() => {
         if (!aliveRef.current || seq !== seqRef.current) return
@@ -1314,23 +1315,26 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
 
   if (only !== null) {
     const plugin = plugins.find(entry => entry.id === only)
-    return h('div', { className: 'bt-plugins-page bt-plg-only' },
+    const onlyLoading = (loading || refreshing) && !view
+    return h('div', { className: 'bt-plugins-page bt-plg-only', 'aria-busy': onlyLoading || undefined },
       banners,
-      plugin ? h('div', { className: 'bt-plg-grid' }, h(PluginTile, {
-        plugin,
-        compact: true,
-        singleBrowser: singleBrowserMode,
-        hint: plugin.slot === 'browser' ? t('Browser plugin') : t('Plugin'),
-        managerAvailable: view?.managerAvailable === true,
-        busyId,
-        readOnly,
-        onOpen: id => setSubview({ plugin: id }),
-        onActivateSlot: handleActivateSlot,
-        onInstall: handleInstall,
-        onToggle: handleToggle,
-        onCopy: handleCopy,
-        onConsent: handleConsent,
-      })) : null)
+      onlyLoading
+        ? h(DelayedLoading, null, h(PluginsSkeleton))
+        : plugin ? h('div', { className: 'bt-plg-grid' }, h(PluginTile, {
+          plugin,
+          compact: true,
+          singleBrowser: singleBrowserMode,
+          hint: plugin.slot === 'browser' ? t('Browser plugin') : t('Plugin'),
+          managerAvailable: view?.managerAvailable === true,
+          busyId,
+          readOnly,
+          onOpen: id => setSubview({ plugin: id }),
+          onActivateSlot: handleActivateSlot,
+          onInstall: handleInstall,
+          onToggle: handleToggle,
+          onCopy: handleCopy,
+          onConsent: handleConsent,
+        })) : null)
   }
 
   const showCategories = availableCategories.length > 2 || category !== 'all'

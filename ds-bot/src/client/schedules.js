@@ -59,7 +59,10 @@ export function useSchedulesState(actions) {
           }
         })
         .catch((failure) => {
-          if (!stopped && publishSeq === seq) setError(hostText(failure?.message ?? String(failure)))
+          if (!stopped && publishSeq === seq) {
+            const raw = typeof failure?.message === 'string' ? failure.message.trim() : String(failure ?? '').trim()
+            setError((raw ? hostText(raw).trim() : '') || t('Request failed'))
+          }
           latest = shared
         })
         .finally(() => { inFlight = false; schedule(latest) })
@@ -486,7 +489,7 @@ function AutomationOff({ view, actions, readOnly, onEnabled, onRetry }) {
 }
 
 function SchedulesSkeleton() {
-  return h('section', { className: 'bt-set-section', 'aria-busy': true, 'aria-label': t('Loading…') },
+  return h('section', { className: 'bt-set-section', role: 'status', 'aria-busy': true, 'aria-label': t('Loading…') },
     h('div', { className: 'bt-la-sec-head' },
       h('span', { className: 'bt-task-skel-bar bt-task-skel-head' })),
     h('div', { className: 'bt-set-card bt-task-skel-card' },
