@@ -27,6 +27,10 @@ on:
         description: Force rebuilding the Android APK even if mobile files did not change
         type: boolean
         default: false
+      target_version:
+        description: Optional target release core (e.g. 0.5.0 to start v0.5.0-alpha.1; pass force=true if dev has no new commits since the last Alpha)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -67,6 +71,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force }}
           FORCE_ANDROID: ${{ inputs.build_android }}
+          TARGET_VERSION: ${{ inputs.target_version }}
         run: |
           set -euo pipefail
           git fetch origin main dev --tags --force
@@ -76,9 +81,14 @@ jobs:
           main_tag="$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-*' origin/main)"
 
           git tag --list 'v*' > "$RUNNER_TEMP/tags.txt"
-          plan_json="$(node scripts/alpha-version.mjs next --main-tag "$main_tag" --tags-file "$RUNNER_TEMP/tags.txt")"
+          next_args=(scripts/alpha-version.mjs next --main-tag "$main_tag" --tags-file "$RUNNER_TEMP/tags.txt")
+          if [ -n "${TARGET_VERSION:-}" ]; then
+            next_args+=(--target-core "$TARGET_VERSION")
+          fi
+          plan_json="$(node "${next_args[@]}")"
           version="$(node -p "JSON.parse(process.argv[1]).version" "$plan_json")"
           tag="$(node -p "JSON.parse(process.argv[1]).tag" "$plan_json")"
+          target_stable="$(node -p "JSON.parse(process.argv[1]).targetStable" "$plan_json")"
           prev_alpha_tag="$(node -p "JSON.parse(process.argv[1]).latestAlphaTag || ''" "$plan_json")"
 
           # Resolve the clean dev commit represented by the previous Alpha tag (its parent when stamped
@@ -105,25 +115,51 @@ jobs:
                 should_run=false
                 echo "origin/dev ($short_sha) has no new commits since $prev_alpha_tag; skipping Alpha release." | tee -a "$GITHUB_STEP_SUMMARY"
               else
-                # Previous run pushed the tag but failed before publishing the GitHub Release;
-                # reuse the exact tag so the retry/next run heals cleanly instead of wedging.
-                tag="$prev_alpha_tag"
-                version="${prev_alpha_tag#v}"
-                echo "Orphaned tag $prev_alpha_tag for $short_sha has no GitHub Release; resuming publish for $tag." | tee -a "$GITHUB_STEP_SUMMARY"
-                prev_alpha_tag="$(node --input-type=module -e '
-                  import { readFileSync } from "node:fs";
-                  import { findLatestAlphaTag } from "./scripts/alpha-version.mjs";
-                  const skip = process.argv[1];
-                  const tags = readFileSync(process.argv[2], "utf8").split(/\r?\n/u).map(s => s.trim()).filter(t => t && t !== skip);
-                  process.stdout.write(findLatestAlphaTag(tags) || "");
-                ' "$tag" "$RUNNER_TEMP/tags.txt")"
-                prev_alpha_source=""
-                if [ -n "$prev_alpha_tag" ] && git rev-parse --verify "refs/tags/${prev_alpha_tag}^{commit}" >/dev/null 2>&1; then
-                  tagged_sha="$(git rev-parse "refs/tags/${prev_alpha_tag}^{commit}")"
-                  if git merge-base --is-ancestor "$tagged_sha" "$dev_sha"; then
-                    prev_alpha_source="$tagged_sha"
-                  elif git rev-parse --verify "${tagged_sha}^" >/dev/null 2>&1 && git merge-base --is-ancestor "${tagged_sha}^" "$dev_sha"; then
-                    prev_alpha_source="$(git rev-parse "${tagged_sha}^")"
+                # Previous run pushed the tag but failed before publishing the GitHub Release.
+                # Only resume the orphaned tag if it is still ahead of main and matches the planned
+                # target core; never downgrade an explicit target_version or resurrect a tag <= main.
+                orphan_action="$(node --input-type=module -e '
+                  import { parseAlphaVersion, parseStableVersion } from "./scripts/alpha-version.mjs";
+                  const prev = parseAlphaVersion(process.argv[1]);
+                  const main = parseStableVersion(process.argv[2]);
+                  const target = parseStableVersion(process.argv[3]);
+                  const explicitTarget = String(process.argv[4] || "").trim() !== "";
+                  const cmp = (a, b) => (a.major - b.major) || (a.minor - b.minor) || (a.patch - b.patch);
+                  if (!prev || !main || cmp(prev, main) <= 0) {
+                    process.stdout.write("advance");
+                  } else if (target && cmp(prev, target) !== 0) {
+                    process.stdout.write(explicitTarget ? "conflict" : "advance");
+                  } else {
+                    process.stdout.write("resume");
+                  }
+                ' "$prev_alpha_tag" "$main_tag" "$target_stable" "${TARGET_VERSION:-}")"
+                if [ "$orphan_action" = "conflict" ]; then
+                  echo "::error::Orphaned tag $prev_alpha_tag at $short_sha has no GitHub Release and does not match target_version=$TARGET_VERSION; clear target_version or pass force=true to publish $tag."
+                  exit 1
+                else
+                  orphaned_tag="$prev_alpha_tag"
+                  if [ "$orphan_action" = "resume" ]; then
+                    tag="$orphaned_tag"
+                    version="${orphaned_tag#v}"
+                    echo "Orphaned tag $orphaned_tag for $short_sha has no GitHub Release; resuming publish for $tag." | tee -a "$GITHUB_STEP_SUMMARY"
+                  else
+                    echo "Orphaned tag $orphaned_tag at $short_sha is behind $main_tag or target $target_stable; advancing to $tag." | tee -a "$GITHUB_STEP_SUMMARY"
+                  fi
+                  prev_alpha_tag="$(node --input-type=module -e '
+                    import { readFileSync } from "node:fs";
+                    import { findLatestAlphaTag } from "./scripts/alpha-version.mjs";
+                    const skip = process.argv[1];
+                    const tags = readFileSync(process.argv[2], "utf8").split(/\r?\n/u).map(s => s.trim()).filter(t => t && t !== skip);
+                    process.stdout.write(findLatestAlphaTag(tags) || "");
+                  ' "$orphaned_tag" "$RUNNER_TEMP/tags.txt")"
+                  prev_alpha_source=""
+                  if [ -n "$prev_alpha_tag" ] && git rev-parse --verify "refs/tags/${prev_alpha_tag}^{commit}" >/dev/null 2>&1; then
+                    tagged_sha="$(git rev-parse "refs/tags/${prev_alpha_tag}^{commit}")"
+                    if git merge-base --is-ancestor "$tagged_sha" "$dev_sha"; then
+                      prev_alpha_source="$tagged_sha"
+                    elif git rev-parse --verify "${tagged_sha}^" >/dev/null 2>&1 && git merge-base --is-ancestor "${tagged_sha}^" "$dev_sha"; then
+                      prev_alpha_source="$(git rev-parse "${tagged_sha}^")"
+                    fi
                   fi
                 fi
               fi
