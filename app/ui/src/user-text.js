@@ -368,35 +368,24 @@ function renderSegments(segments, {
       })
     }
     if (seg.kind === 'session') {
-      const chipLabel = `@${seg.label}`
-      if (interactive && typeof openSession === 'function' && seg.sessionId) {
-        return h('button', {
-          key: `${keyPrefix}sr:${index}`,
-          type: 'button',
-          className: 'dsb-sref-chip',
-          'data-session-ref': seg.sessionId,
-          title: seg.label,
-          onClick: () => openSession(seg.sessionId),
-        }, h('span', { className: 'dsb-chip-text' }, chipLabel))
-      }
-      return h('span', {
+      const clickable = interactive && typeof openSession === 'function' && seg.sessionId
+      return h(clickable ? 'button' : 'span', {
         key: `${keyPrefix}sr:${index}`,
-        className: 'dsb-sref-chip is-static',
+        type: clickable ? 'button' : undefined,
+        className: clickable ? 'dsb-sref-chip' : 'dsb-sref-chip is-static',
         'data-session-ref': seg.sessionId || undefined,
         title: seg.label,
-      }, h('span', { className: 'dsb-chip-text' }, chipLabel))
+        onClick: clickable ? () => openSession(seg.sessionId) : undefined,
+      }, h('span', { className: 'dsb-chip-text' }, `@${seg.label}`))
     }
     if (seg.kind === 'mention') {
-      if (!interactive || typeof onOpenBot !== 'function') {
-        return h('span', { key: `${keyPrefix}m:${index}`, className: 'bt-umention is-static' },
-          h(BotMark, { bot: seg.bot, size: 16 }), seg.label)
-      }
-      return h('button', {
+      const clickable = interactive && typeof onOpenBot === 'function'
+      return h(clickable ? 'button' : 'span', {
         key: `${keyPrefix}m:${index}`,
-        type: 'button',
-        className: 'bt-umention',
-        title: `@${seg.bot.name}`,
-        onClick: () => onOpenBot(seg.bot.id),
+        type: clickable ? 'button' : undefined,
+        className: clickable ? 'bt-umention' : 'bt-umention is-static',
+        title: clickable ? `@${seg.bot.name}` : undefined,
+        onClick: clickable ? () => onOpenBot(seg.bot.id) : undefined,
       }, h(BotMark, { bot: seg.bot, size: 16 }), seg.label)
     }
     if (seg.kind === 'file') {
@@ -408,21 +397,14 @@ function renderSegments(segments, {
       })
     }
     if (seg.kind === 'skill') {
-      if (interactive && typeof onOpenSkill === 'function') {
-        return h('button', {
-          key: `${keyPrefix}sk:${index}`,
-          type: 'button',
-          className: 'dsb-skill-chip',
-          'data-skill': seg.name,
-          title: seg.raw,
-          onClick: () => onOpenSkill(seg.name),
-        }, h('span', { className: 'dsb-chip-text' }, seg.raw))
-      }
-      return h('span', {
+      const clickable = interactive && typeof onOpenSkill === 'function'
+      return h(clickable ? 'button' : 'span', {
         key: `${keyPrefix}sk:${index}`,
-        className: 'dsb-skill-chip is-static',
+        type: clickable ? 'button' : undefined,
+        className: clickable ? 'dsb-skill-chip' : 'dsb-skill-chip is-static',
         'data-skill': seg.name,
         title: seg.raw,
+        onClick: clickable ? () => onOpenSkill(seg.name) : undefined,
       }, h('span', { className: 'dsb-chip-text' }, seg.raw))
     }
     return h(Fragment, { key: `${keyPrefix}t:${index}` }, seg.text)
