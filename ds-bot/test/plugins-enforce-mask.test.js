@@ -3863,7 +3863,7 @@ test('R19-P2-1: enforceBundleGateAlignment masks tools of a blocked bundle even 
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r19_overridden_tool'), true, 'blocked enabled bundle tools must still be masked in pluginDeniedRules')
 })
 
-test('R19-P2-2: standalone loader entry absent from listBundles unmasks cleanly on live re-enable via Engine Settings', async (t) => {
+test('R19-P2-2: standalone loader entry absent from listBundles fails closed on gated enable and unmasks cleanly on external sync', async (t) => {
   const pkg = 'r19-standalone-loader-pkg'
   const entryId = 'entry:r19-standalone'
   const calls = []
@@ -3894,10 +3894,20 @@ test('R19-P2-2: standalone loader entry absent from listBundles unmasks cleanly 
   assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryId, enabled: false })).ok, true)
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r19_standalone_tool'), true)
 
-  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryId, enabled: true })).ok, true)
+  // If the standalone entry is live-enabled externally, syncExternalPluginToggle still unmasks it cleanly.
+  rowEnabled = true
+  await h.rt.plugins.syncExternalPluginToggle(entryId, true, { changed: true, application: 'applied', target: entryId, enabled: true })
   assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
   assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r19_standalone_tool'), false)
+
+  // Gated enable via engine-plugins-toggle-plugin fails closed when no backing bundle exists in listBundles().
+  rowEnabled = false
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryId, enabled: false })).ok, true)
+  const gatedEnable = await h.call('engine-plugins-toggle-plugin', { id: entryId, enabled: true })
+  assert.equal(gatedEnable.ok, false)
+  assert.equal(gatedEnable.error?.code, 'bot/refused')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r19_standalone_tool'), true)
 })
 
 test('R20-P1: restart-required enable of a disabled sibling entry preserves running sibling entries and skips system bundles', async (t) => {
@@ -4197,11 +4207,15 @@ test('R23-P1-2: standalone loader plugin disabled and re-enabled with restart-re
   await h1.rt.reconcilePlugins()
   assert.equal((await h1.call('engine-plugins-toggle-plugin', { id: entryId, enabled: false })).ok, true)
   assert.equal(h1.rt.isPluginToolBlockedForBot('bot-1', 'r23_standalone_tool'), true)
-  assert.equal((await h1.call('engine-plugins-toggle-plugin', { id: entryId, enabled: true })).ok, true)
+  // Gated re-enable refuses unbundled standalone entries fail-closed, keeping the mask intact before restart.
+  const gatedReenable = await h1.call('engine-plugins-toggle-plugin', { id: entryId, enabled: true })
+  assert.equal(gatedReenable.ok, false)
+  assert.equal(gatedReenable.error?.code, 'bot/refused')
   assert.equal(h1.rt.isPluginToolBlockedForBot('bot-1', 'r23_standalone_tool'), true, 'still masked before host restart')
   await h1.stop()
 
-  // Fresh host process #2 (new PluginManager instance): standalone entry is enabled and clean -> stale mask must clear!
+  // Fresh host process #2 (new PluginManager instance): standalone entry is loaded enabled and clean -> stale mask must clear!
+  rowEnabled = true
   const h2 = startRuntime({
     home: sharedHome,
     services: {
