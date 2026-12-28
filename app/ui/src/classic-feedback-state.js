@@ -124,16 +124,101 @@ export async function retractSessionFeedbackRpc(sessionId, messageId, current) {
   }
 }
 
-const directFeedbackRpc = () => Promise.resolve({
+const defaultFeedbackRpc = {
   listSessionFeedbackRpc,
   submitSessionFeedbackRpc,
   retractSessionFeedbackRpc,
-})
+}
+
+export function createSessionFeedbackController(sessionId, onUpdate, rpc = defaultFeedbackRpc) {
+  let disposed = false
+  let available = false
+  let items = new Map()
+  let pendingIds = new Set()
+  const queues = new Map()
+  const emit = () => {
+    if (!disposed) onUpdate({ available, items, pendingIds })
+  }
+  const updateItem = (messageId, item) => {
+    const next = new Map(items)
+    if (item) next.set(messageId, item)
+    else next.delete(messageId)
+    items = next
+    emit()
+  }
+  const enqueue = (messageId, fn, fallbackMessage) => {
+    const prev = queues.get(messageId) ?? Promise.resolve()
+    const run = prev.catch(() => {}).then(async () => {
+      if (disposed) return { ok: false, stale: true }
+      pendingIds = new Set(pendingIds).add(messageId)
+      emit()
+      try {
+        return await fn()
+      } catch (failure) {
+        if (disposed) return { ok: false, stale: true }
+        const code = failure?.code
+        const message = code && typeof failure?.message === 'string' && failure.message
+          ? failure.message
+          : fallbackMessage
+        return {
+          ok: false,
+          ...(code ? { code } : {}),
+          ...(message ? { message } : {}),
+        }
+      } finally {
+        if (!disposed) {
+          const next = new Set(pendingIds)
+          next.delete(messageId)
+          pendingIds = next
+          emit()
+        }
+      }
+    })
+    queues.set(messageId, run)
+    return run
+  }
+  void Promise.resolve()
+    .then(() => rpc.listSessionFeedbackRpc(sessionId))
+    .then((res) => {
+      if (disposed) return
+      available = res.available
+      items = res.items
+      emit()
+    })
+    .catch(() => {
+      if (!disposed) {
+        available = false
+        emit()
+      }
+    })
+  return {
+    submit: (messageId, payload) => enqueue(messageId, async () => {
+      const outcome = await rpc.submitSessionFeedbackRpc(sessionId, messageId, payload, items.get(messageId) ?? null)
+      if (disposed) return { ok: false, stale: true }
+      if (outcome.ok && outcome.item) updateItem(messageId, outcome.item)
+      else if (outcome.code === 'version-conflict') updateItem(messageId, outcome.current)
+      return outcome
+    }, t('Could not submit feedback')),
+    retract: messageId => enqueue(messageId, async () => {
+      const outcome = await rpc.retractSessionFeedbackRpc(sessionId, messageId, items.get(messageId) ?? null)
+      if (disposed) return { ok: false, stale: true }
+      if (outcome.ok && outcome.absent) updateItem(messageId, null)
+      else if (outcome.code === 'version-conflict') updateItem(messageId, outcome.current)
+      return outcome
+    }, t('Could not remove feedback')),
+    dispose: () => {
+      disposed = true
+      queues.clear()
+    },
+  }
+}
+
+const directFeedbackController = () => Promise.resolve({ createSessionFeedbackController })
 
 /**
  * Manages per-session classic reply feedback state, serialized CAS mutations, and
  * version-conflict reconciliation for a single Classic Agent session.
  */
 export function useSessionFeedback(sessionId, enabled) {
-  return useSessionFeedbackState(sessionId, enabled, directFeedbackRpc)
+  return useSessionFeedbackState(sessionId, enabled, directFeedbackController)
 }

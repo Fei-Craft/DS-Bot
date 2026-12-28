@@ -12,18 +12,10 @@ const loadClassicFeedbackStateChunk = createChunkLoader(
   () => import('../classic-feedback-state.js'),
   'classic-feedback-state',
 )
-let cachedFeedbackState = null
-let inflightFeedbackState = null
-function loadClassicFeedbackState() {
-  if (cachedFeedbackState) return Promise.resolve(cachedFeedbackState)
-  if (!inflightFeedbackState) {
-    inflightFeedbackState = loadClassicFeedbackStateChunk(0)
-      .catch(() => loadClassicFeedbackStateChunk(1))
-      .then((mod) => { cachedFeedbackState = mod; return mod })
-      .finally(() => { inflightFeedbackState = null })
-  }
-  return inflightFeedbackState
-}
+let feedbackStateMod = null
+const loadClassicFeedbackState = () => (feedbackStateMod ??= loadClassicFeedbackStateChunk(0)
+  .catch(() => loadClassicFeedbackStateChunk(1))
+  .catch((err) => { feedbackStateMod = null; throw err }))
 
 export function useSessionFeedback(sessionId, enabled) {
   return useSessionFeedbackState(sessionId, enabled, loadClassicFeedbackState)
@@ -67,8 +59,6 @@ function createLazyWhen(loadModule, exportName, shouldRender) {
   return props => (shouldRender(props) ? h(Suspense, { fallback: null }, h(Lazy, props)) : null)
 }
 
-const LazyClassicPlanReviewTail = createRetryableLazy(loadClassicQuestions, m => m.ClassicPlanReviewTail)
-const LazyClassicQuestionTail = createRetryableLazy(loadClassicQuestions, m => m.ClassicQuestionTail)
 export const ClassicSidebar = createLazyPass(loadClassicSidebar, 'ClassicSidebar')
 export const ClassicHeader = createLazyPass(loadClassicSidebar, 'ClassicHeader')
 export const AgentEmptyHero = createLazyPass(loadClassicSidebar, 'AgentEmptyHero')
@@ -79,19 +69,8 @@ export const ClassicGoalIslandPod = createLazyWhen(loadClassicGoalIsland, 'Class
 export const ClassicFeedbackActions = createLazyWhen(loadClassicFeedback, 'ClassicFeedbackActions', props => Boolean(props?.messageId) && !props.readOnly)
 export const ClassicFeedbackDialog = createLazyGate(loadClassicFeedback, 'ClassicFeedbackDialog', props => Boolean(props?.draft))
 export const ClassicSessionFeedbackDialog = createLazyGate(loadClassicFeedback, 'ClassicSessionFeedbackDialog', props => Boolean(props?.open))
-
-export function ClassicPlanReviewTail(props) {
-  const { ctx } = props
-  const hasPlan = ctx.use.userQuestions(list => probeClassicPlan(list, ctx.sessionId))
-  if (!hasPlan) return null
-  return h(Suspense, { fallback: null }, h(LazyClassicPlanReviewTail, props))
-}
-export function ClassicQuestionTail(props) {
-  const { ctx } = props
-  const hasQuestion = ctx.use.userQuestions(list => probeClassicQuestion(list, ctx.sessionId))
-  if (!hasQuestion) return null
-  return h(Suspense, { fallback: null }, h(LazyClassicQuestionTail, props))
-}
+export const ClassicPlanReviewTail = createLazyWhen(loadClassicQuestions, 'ClassicPlanReviewTail', ({ ctx }) => ctx.use.userQuestions(list => probeClassicPlan(list, ctx.sessionId)))
+export const ClassicQuestionTail = createLazyWhen(loadClassicQuestions, 'ClassicQuestionTail', ({ ctx }) => ctx.use.userQuestions(list => probeClassicQuestion(list, ctx.sessionId)))
 
 export const ClassicSessionBar = createLazyPass(loadClassicSessionUi, 'ClassicSessionBar')
 export const ClassicPromptTrace = createLazyGate(loadClassicSessionUi, 'ClassicPromptTrace', props => Boolean(props?.active))

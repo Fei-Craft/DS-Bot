@@ -591,15 +591,20 @@ test('lazy wrappers export identical helper references and full turn-error failu
 
 test('useSessionFeedbackState handles loader and RPC rejections cleanly with unified catch behavior', async () => {
   const { useSessionFeedbackState } = await import('../ui/src/classic-feedback-hook.js')
+  const { createSessionFeedbackController } = await import('../ui/src/classic-feedback-state.js')
   const React = await import('react')
   const { createRoot } = await import('react-dom/client')
   const { installMiniDom } = await import('./mini-dom.mjs')
   installMiniDom()
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
+  const wrapRpc = (loadRpc) => () => Promise.resolve(loadRpc()).then(rpc => ({
+    createSessionFeedbackController: (sessionId, onUpdate) => createSessionFeedbackController(sessionId, onUpdate, rpc),
+  }))
+
   let latest = null
-  function Harness({ sessionId, enabled, loadRpc }) {
-    latest = useSessionFeedbackState(sessionId, enabled, loadRpc)
+  function Harness({ sessionId, enabled, loadController }) {
+    latest = useSessionFeedbackState(sessionId, enabled, loadController)
     return null
   }
 
@@ -608,14 +613,14 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
   const root = createRoot(container)
   try {
     // 1. Failing loader (e.g. chunk load failure) settles cleanly with available=false,
-    // and submit/retract resolve to { ok: false } instead of rejecting while clearing pendingIds.
+    // and submit/retract resolve to localized { ok: false, message } instead of rejecting.
     let failingLoaderCalls = 0
     const failingLoader = () => {
       failingLoaderCalls += 1
       return Promise.reject(new Error('chunk failed'))
     }
     await React.act(async () => {
-      root.render(React.createElement(Harness, { sessionId: 's1', enabled: true, loadRpc: failingLoader }))
+      root.render(React.createElement(Harness, { sessionId: 's1', enabled: true, loadController: failingLoader }))
     })
     await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
     assert.equal(failingLoaderCalls, 1)
@@ -628,7 +633,7 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
       failedSubmit = await latest.submit('m-chunk-fail', { rating: 'up' })
       failedRetract = await latest.retract('m-chunk-fail')
     })
-    assert.equal(failingLoaderCalls, 3)
+    assert.equal(failingLoaderCalls, 1)
     assert.equal(failedSubmit.ok, false)
     assert.equal(failedSubmit.message, 'Could not submit feedback')
     assert.equal(failedRetract.ok, false)
@@ -636,16 +641,16 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     assert.equal(latest.pendingIds.size, 0)
 
     // 2. Succeeding loader populates available and items.
-    const okLoader = () => Promise.resolve({
+    const okLoader = wrapRpc(() => Promise.resolve({
       listSessionFeedbackRpc: async () => ({
         available: true,
         items: new Map([['m1', { messageId: 'm1', rating: 'up', version: 1 }]]),
       }),
       submitSessionFeedbackRpc: async () => ({ ok: true, item: { messageId: 'm1', rating: 'down', version: 2 } }),
       retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
-    })
+    }))
     await React.act(async () => {
-      root.render(React.createElement(Harness, { sessionId: 's2', enabled: true, loadRpc: okLoader }))
+      root.render(React.createElement(Harness, { sessionId: 's2', enabled: true, loadController: okLoader }))
     })
     await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
     assert.equal(latest.available, true)
@@ -654,17 +659,18 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     // 2b. Switching sessionId while enabled stays true must immediately reset available=false
     // before the new session's listSessionFeedbackRpc resolves.
     let resolvePendingList
-    const deferredListLoader = () => Promise.resolve({
+    const deferredListLoader = wrapRpc(() => Promise.resolve({
       listSessionFeedbackRpc: () => new Promise((resolveList) => { resolvePendingList = resolveList }),
       submitSessionFeedbackRpc: async () => ({ ok: true }),
       retractSessionFeedbackRpc: async () => ({ ok: true }),
-    })
+    }))
     await React.act(async () => {
-      root.render(React.createElement(Harness, { sessionId: 's2-next', enabled: true, loadRpc: deferredListLoader }))
+      root.render(React.createElement(Harness, { sessionId: 's2-next', enabled: true, loadController: deferredListLoader }))
     })
     assert.equal(latest.available, false)
     assert.equal(latest.items.size, 0)
     await React.act(async () => {
+      await new Promise(r => setTimeout(r, 20))
       resolvePendingList({
         available: true,
         items: new Map([['m2', { messageId: 'm2', rating: 'down', version: 1 }]]),
@@ -678,7 +684,7 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     // available=false, resolved { ok: false } outcomes, and cleaned pendingIds.
     let rejectingLoaderCalls = 0
     let rejectingListCalls = 0
-    const rejectingRpcLoader = () => {
+    const rejectingRpcLoader = wrapRpc(() => {
       rejectingLoaderCalls += 1
       return Promise.resolve({
         listSessionFeedbackRpc: () => {
@@ -688,9 +694,9 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
         submitSessionFeedbackRpc: () => Promise.reject(Object.assign(new Error('submit crashed'), { code: 'rpc/fail' })),
         retractSessionFeedbackRpc: () => Promise.reject(new Error('retract crashed')),
       })
-    }
+    })
     await React.act(async () => {
-      root.render(React.createElement(Harness, { sessionId: 's3', enabled: true, loadRpc: rejectingRpcLoader }))
+      root.render(React.createElement(Harness, { sessionId: 's3', enabled: true, loadController: rejectingRpcLoader }))
     })
     await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
     assert.equal(rejectingLoaderCalls, 1)
@@ -716,7 +722,7 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     const seenRetractVersions = []
     let nextVersion = 1
     let conflictOnce = true
-    const casLoader = () => Promise.resolve({
+    const casLoader = wrapRpc(() => Promise.resolve({
       listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
       submitSessionFeedbackRpc: async (_sid, messageId, payload, current) => {
         seenSubmitVersions.push(current?.version ?? null)
@@ -736,9 +742,9 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
         seenRetractVersions.push(current?.version ?? null)
         return { ok: true, absent: true }
       },
-    })
+    }))
     await React.act(async () => {
-      root.render(React.createElement(Harness, { sessionId: 's4', enabled: true, loadRpc: casLoader }))
+      root.render(React.createElement(Harness, { sessionId: 's4', enabled: true, loadController: casLoader }))
     })
     await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
 

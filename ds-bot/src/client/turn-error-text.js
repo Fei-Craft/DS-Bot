@@ -1,8 +1,21 @@
-// Pure turn-failure copy formatter kept in its own module so bundlers can place
-// the ~5 KiB failure-code switch in lazy turn-error chunks while `turn-error-model.js`
-// and `turn-error-lazy.js` still re-export it as a single source of truth.
-import { knownFailure } from './diagnostics.js'
+// Pure turn-failure copy and facts formatters kept in their own module so bundlers
+// can place them in lazy turn-error chunks while `turn-error-model.js` and
+// `turn-error-lazy.js` still re-export them as a single source of truth.
+import { isAuthLikeFailure, knownFailure } from './diagnostics.js'
 import { t } from './i18n.js'
+
+// What Technical details lists, and copies in English for a report.
+export function failureFacts(data, blocked) {
+  const facts = []
+  if (data.code) facts.push(['Code', t('Code'), data.code])
+  const status = data.status ?? blocked?.status
+  if (status !== undefined) facts.push(['HTTP status', t('HTTP status'), String(status)])
+  const requestId = data.requestId ?? blocked?.requestId
+  if (requestId) facts.push(['Request ID', t('Request ID'), requestId])
+  // DSH already blanks an AUTH message; auth-shaped statuses never show here either way.
+  if (!isAuthLikeFailure(data.code, status) && data.message) facts.push(['Message', t('Provider message'), data.message])
+  return facts
+}
 
 // The sentence for one failure. `status` is the HTTP status, when the host has it.
 export function failureText(code, { name, provider, status } = {}) {

@@ -15,12 +15,13 @@ import {
   failureText,
   INPUT_CONTENT_BLOCKED,
   KEY_CODES,
-  REQUEST_TOO_LARGE,
   retryShown,
   retryShownForFailure,
   SIGNED_OUT,
-  TOOL_HISTORY_INVALID,
 } from './turn-error-model.js'
+
+const REQUEST_TOO_LARGE = 'REQUEST_TOO_LARGE'
+const TOOL_HISTORY_INVALID = 'TOOL_HISTORY_INVALID'
 
 export {
   blockedForFailure,

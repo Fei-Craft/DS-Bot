@@ -85028,6 +85028,16 @@ function isConsecutiveRecoverableCode(code, status) {
 // src/client/turn-error-text.js
 init_diagnostics();
 init_i18n();
+function failureFacts(data, blocked) {
+  const facts2 = [];
+  if (data.code) facts2.push(["Code", t("Code"), data.code]);
+  const status = data.status ?? blocked?.status;
+  if (status !== void 0) facts2.push(["HTTP status", t("HTTP status"), String(status)]);
+  const requestId = data.requestId ?? blocked?.requestId;
+  if (requestId) facts2.push(["Request ID", t("Request ID"), requestId]);
+  if (!isAuthLikeFailure(data.code, status) && data.message) facts2.push(["Message", t("Provider message"), data.message]);
+  return facts2;
+}
 function failureText(code, { name, provider, status } = {}) {
   switch (code) {
     case "MISSING_CREDENTIAL":
@@ -85121,25 +85131,11 @@ function failureText(code, { name, provider, status } = {}) {
 }
 
 // src/client/turn-error-model.js
-init_diagnostics();
-init_i18n();
 var SIGNED_OUT = /* @__PURE__ */ new Set(["ACCOUNT_SIGN_IN_REQUIRED", "ACCOUNT_SIGNED_OUT", "ACCOUNT_TOKEN_INVALID"]);
 var KEY_CODES = /* @__PURE__ */ new Set(["MISSING_CREDENTIAL", "INVALID_CREDENTIAL", "AUTH"]);
 var CREDENTIAL_CODES = /* @__PURE__ */ new Set([...KEY_CODES, ...SIGNED_OUT]);
 var INPUT_CONTENT_BLOCKED = "INPUT_CONTENT_BLOCKED";
-var REQUEST_TOO_LARGE = "REQUEST_TOO_LARGE";
-var TOOL_HISTORY_INVALID = "TOOL_HISTORY_INVALID";
 var retryShown = (code, blocked) => code !== INPUT_CONTENT_BLOCKED && (!CREDENTIAL_CODES.has(code) || blocked === void 0);
-function failureFacts(data, blocked) {
-  const facts2 = [];
-  if (data.code) facts2.push(["Code", t("Code"), data.code]);
-  const status = data.status ?? blocked?.status;
-  if (status !== void 0) facts2.push(["HTTP status", t("HTTP status"), String(status)]);
-  const requestId = data.requestId ?? blocked?.requestId;
-  if (requestId) facts2.push(["Request ID", t("Request ID"), requestId]);
-  if (!isAuthLikeFailure(data.code, status) && data.message) facts2.push(["Message", t("Provider message"), data.message]);
-  return facts2;
-}
 function blockedForFailure(bot, code, sessionId) {
   const blocked = bot?.blocked;
   return blocked != null && blocked.code === code && (blocked.sessionId === void 0 || blocked.sessionId === sessionId) ? blocked : void 0;
@@ -85157,6 +85153,8 @@ init_motion();
 init_diagnostics();
 init_i18n();
 init_deep_view();
+var REQUEST_TOO_LARGE = "REQUEST_TOO_LARGE";
+var TOOL_HISTORY_INVALID = "TOOL_HISTORY_INVALID";
 var OFFICIAL = "deepseek-official";
 var ACCOUNT = "deepseek-account";
 var TOP_UP_URL = "https://platform.deepseek.com/top_up";

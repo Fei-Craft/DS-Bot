@@ -6,6 +6,8 @@ export const CONTEXT_METER_SUBTLE_MIN_PCT = 70
 
 export const isComputerToolName = name => name === 'cua' || name === 'cua_run_code' || name === 'computer_handoff' || String(name ?? '').startsWith('cua_driver_native__')
 
+const nonEmptyStr = (...vals) => vals.find(v => typeof v === 'string' && v !== '') ?? ''
+
 /**
  * Extracts a deduplicated catalog of child subagent sessions from a SessionLog's
  * snapshot projection (`log.projections.values.subagentCatalog`) and live `subagent/catalog` events.
@@ -14,28 +16,22 @@ export function resolveSubagentCatalog(log) {
   const byId = new Map()
   const add = (raw) => {
     if (!raw || typeof raw !== 'object') return
-    const childSessionId = typeof raw.id === 'string' && raw.id !== '' ? raw.id
-      : (typeof raw.childId === 'string' && raw.childId !== '' ? raw.childId
-        : (typeof raw.childSessionId === 'string' && raw.childSessionId !== '' ? raw.childSessionId
-          : (typeof raw.sessionId === 'string' && raw.sessionId !== '' ? raw.sessionId : '')))
+    const childSessionId = nonEmptyStr(raw.id, raw.childId, raw.childSessionId, raw.sessionId)
     if (!childSessionId) return
     const prev = byId.get(childSessionId) ?? {}
     const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt
       : (Number.isFinite(raw.childCreatedAt) ? raw.childCreatedAt : prev.createdAt)
     byId.set(childSessionId, {
       childSessionId,
-      name: typeof raw.name === 'string' && raw.name !== '' ? raw.name : (prev.name ?? ''),
-      mode: typeof raw.mode === 'string' && raw.mode !== '' ? raw.mode : (prev.mode ?? 'unknown'),
-      label: typeof raw.label === 'string' && raw.label !== '' ? raw.label : (prev.label ?? ''),
+      name: nonEmptyStr(raw.name, prev.name),
+      mode: nonEmptyStr(raw.mode, prev.mode, 'unknown'),
+      label: nonEmptyStr(raw.label, prev.label),
       createdAt,
     })
   }
   const proj = log?.projections?.values?.subagentCatalog
-  if (Array.isArray(proj)) {
-    for (const item of proj) add(item)
-  } else if (proj && typeof proj === 'object') {
-    for (const item of Object.values(proj)) add(item)
-  }
+  if (Array.isArray(proj)) proj.forEach(add)
+  else if (proj && typeof proj === 'object') Object.values(proj).forEach(add)
   for (const event of Array.isArray(log?.events) ? log.events : []) {
     if (event?.type === 'subagent/catalog') add(event.data)
   }
