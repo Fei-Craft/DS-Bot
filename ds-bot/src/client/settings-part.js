@@ -588,8 +588,8 @@ export function settingsRoute({ page, id = null, roster, actions, dsh }) {
   const room = shown === 'groups' && id ? roster.roomsById[id] : undefined
   // One model provider's page, or the page that adds one, one level into Models.
   const provider = shown === 'models' && /^(?:add|custom|(?:provider|new):.+)$/.test(text) ? text : null
-  // One connector's detail page, the connected list, or the custom MCP server form, one level into Connectors.
-  const rawConnector = shown === 'connectors' && (text === 'connected' || text === 'custom' || /^app:./.test(text)) ? text : null
+  // One connector's detail page or the custom MCP server form, one level into Connectors.
+  const rawConnector = shown === 'connectors' && (text === 'custom' || /^app:./.test(text)) ? text : null
   const connectorAppId = rawConnector?.startsWith('app:') ? rawConnector.slice(4) : null
   const connectorEntry = connectorAppId && connectorAppId !== 'mail'
     ? (roster?.connectors?.connectors ?? []).find(entry => entry.id === connectorAppId)
