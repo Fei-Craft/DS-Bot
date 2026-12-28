@@ -1637,13 +1637,20 @@ test('GroupFailureEvent does not borrow newer same-room bot.blocked or dismiss i
   const roExpanded = readOnlyRow.render()
   assert.equal(walk(roExpanded, node => node.type === 'dd').map(textOf).includes('req-ro-1'), false, 'settled read-only row must not borrow blocked requestId')
 
-  // 3. roomId-only match without known member session does not borrow or dismiss bot.blocked carrying a sessionId.
+  // 3. roomId-only match without session, requestId, or timestamp confirmation does not borrow or dismiss bot.blocked.
   const roomOnlyBlocked = { code: 'AUTH', status: 401, requestId: 'req-room-only', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder-2', at: 3000 }
-  const roomOnlyCard = groupCell({ code: 'AUTH', time: 3000, memberSessions: {}, blocked: roomOnlyBlocked, signIn: false })
+  const roomOnlyCard = groupCell({ code: 'AUTH', time: undefined, memberSessions: {}, blocked: roomOnlyBlocked, signIn: false })
   roomOnlyCard.actionButtons(roomOnlyCard.render()).find(b => b.label === 'Dismiss').node.props.onClick()
   await tick()
-  assert.deepEqual(roomOnlyCard.calls, [], 'roomId-only match without session confirmation must not call dismissBlocked')
+  assert.deepEqual(roomOnlyCard.calls, [], 'roomId-only match without session/requestId/timestamp confirmation must not call dismissBlocked')
   assert.deepEqual(roomOnlyCard.bot.blocked, roomOnlyBlocked)
+
+  // 3b. Known memberSessionId mismatching blocked.sessionId still rejects bot.blocked even when roomId and timestamp match.
+  const mismatchedSessionCard = groupCell({ code: 'AUTH', time: 3000, memberSessions: { coder: 'room-1-coder-1' }, blocked: roomOnlyBlocked, signIn: false })
+  mismatchedSessionCard.actionButtons(mismatchedSessionCard.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  assert.deepEqual(mismatchedSessionCard.calls, [], 'known sessionId mismatch must not call dismissBlocked')
+  assert.deepEqual(mismatchedSessionCard.bot.blocked, roomOnlyBlocked)
 
   // 4. ISO string reply.time rejects newer blocked.at.
   const isoTime = '2026-12-28T03:00:00.000Z'
@@ -1790,6 +1797,113 @@ test('GroupFailureEvent binds joining to the initiated sign-in attempt and cance
   settledSide.render()
   await tick()
   assert.equal(settledSide.calls.some(call => call[0] === 'updateBot'), false, 'turning read-only must cancel joining')
+})
+
+test('GroupFailureEvent matches PART_SWITCH_FAILED bot.blocked when member session is cleared and preserves state when roomSeq arrives', async () => {
+  storageMap.clear()
+  sessionStorageMap.clear()
+
+  // 1. PART_SWITCH_FAILED clears room.sessions[bot.id] while bot.blocked still holds the switching sessionId.
+  const switchBlocked = { code: 'PART_SWITCH_FAILED', roomId: 'room-1', sessionId: 'switching-session-1', at: 5000 }
+  const switchSide = groupCell({
+    code: 'PART_SWITCH_FAILED',
+    time: 5000,
+    memberSessions: {},
+    blocked: switchBlocked,
+    signIn: false,
+  })
+  const switchButtons = switchSide.actionButtons(switchSide.render())
+  const retryBtn = switchButtons.find(b => b.label === 'Retry')
+  assert.ok(retryBtn, 'PART_SWITCH_FAILED with cleared member session must still expose Retry')
+  retryBtn.node.props.onClick()
+  await tick()
+  assert.deepEqual(
+    switchSide.calls,
+    [['resume', 'coder', { sessionId: 'switching-session-1', roomId: 'room-1' }]],
+    'Retry must pass blocked.sessionId to actions.resume',
+  )
+  const dismissSide = groupCell({
+    code: 'PART_SWITCH_FAILED',
+    time: 5000,
+    memberSessions: {},
+    blocked: switchBlocked,
+    signIn: false,
+  })
+  dismissSide.actionButtons(dismissSide.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  assert.deepEqual(
+    dismissSide.calls,
+    [['dismissBlocked', 'coder', 5000]],
+    'Dismiss must clear PART_SWITCH_FAILED bot.blocked on host',
+  )
+
+  // 2. Populating roomSeq on the same live failure must not reset open ModelKeyCard or in-flight Retry state.
+  const seqSide = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: 6000,
+    callId: 'call-seq',
+    replyIndex: 1,
+    replySessionId: 'room-1-coder',
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 6000 },
+    signIn: false,
+  })
+  const initialSeqButtons = seqSide.actionButtons(seqSide.render())
+  initialSeqButtons.find(b => b.label === 'Enter API key').node.props.onClick()
+  const openedKeyTree = seqSide.render()
+  const [openedKeyCard] = walk(openedKeyTree, node => node.type?.name === 'ModelKeyCard')
+  assert.ok(openedKeyCard, 'ModelKeyCard should be open before roomSeq arrives')
+  const keyBeforeSeq = openedKeyCard.key
+
+  seqSide.props.reply = { ...seqSide.props.reply, roomSeq: 42 }
+  const afterSeqTree = seqSide.render()
+  const [afterSeqKeyCard] = walk(afterSeqTree, node => node.type?.name === 'ModelKeyCard')
+  assert.ok(afterSeqKeyCard, 'ModelKeyCard must stay open when roomSeq is populated')
+  assert.equal(afterSeqKeyCard.key, keyBeforeSeq, 'ModelKeyCard key must remain stable when roomSeq is populated')
+
+  let resolveResume
+  const pendingResume = new Promise(resolve => { resolveResume = resolve })
+  const retrySeqSide = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 6002,
+    callId: 'call-seq-retry',
+    replyIndex: 3,
+    replySessionId: 'room-1-coder',
+  })
+  retrySeqSide.actions.resume = (id, opts) => {
+    retrySeqSide.calls.push(['resume', id, opts])
+    return pendingResume
+  }
+  retrySeqSide.actionButtons(retrySeqSide.render()).find(b => b.label === 'Retry').node.props.onClick()
+  assert.ok(retrySeqSide.actionButtons(retrySeqSide.render()).some(b => b.label === 'Retrying…'), 'Retry should be busy before roomSeq arrives')
+  retrySeqSide.props.reply = { ...retrySeqSide.props.reply, roomSeq: 43 }
+  assert.ok(retrySeqSide.actionButtons(retrySeqSide.render()).some(b => b.label === 'Retrying…'), 'in-flight Retry state must not reset when roomSeq is populated')
+  resolveResume(true)
+  await tick()
+
+  // 3. Dismissing a failure before roomSeq arrives must stay dismissed after roomSeq is populated (including across remount).
+  const dismissSeqSide = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 6001,
+    callId: 'call-seq-dismiss',
+    replyIndex: 2,
+    replySessionId: 'room-1-coder',
+  })
+  dismissSeqSide.actionButtons(dismissSeqSide.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  dismissSeqSide.props.reply = { ...dismissSeqSide.props.reply, roomSeq: 77 }
+  assert.equal(dismissSeqSide.actionButtons(dismissSeqSide.render()).length, 0, 'dismissed card must stay settled when roomSeq is populated')
+  const remountedWithSeq = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 6001,
+    callId: 'call-seq-dismiss',
+    replyIndex: 2,
+    replySessionId: 'room-1-coder',
+    roomSeq: 77,
+  })
+  assert.equal(remountedWithSeq.actionButtons(remountedWithSeq.render()).length, 0, 'remounted card with populated roomSeq must remain dismissed from storage')
 })
 
 

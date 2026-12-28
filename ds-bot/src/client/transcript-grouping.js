@@ -785,8 +785,9 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
   const room = roster.roomsById[sessionId]
   const stacked = stackReplies(replies)
   const compacted = compactGroupReplies(stacked)
-  const latestRound = range === undefined || view?.open === true
-  const trackLiveFailures = range !== undefined ? view?.open === true : done !== true
+  const awaitingOpenRows = range !== undefined && view === null && live.replies.length > 0
+  const latestRound = range === undefined || view?.open === true || awaitingOpenRows
+  const trackLiveFailures = range !== undefined ? (view?.open === true || awaitingOpenRows) : done !== true
   let lastPausedIndex = -1
   const liveFailureIndexByBot = new Map()
   if (latestRound) {

@@ -532,7 +532,7 @@ function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
   if (!roomMatches) return undefined
   const replySessionId = typeof reply?.sessionId === 'string' && reply.sessionId !== '' ? reply.sessionId : undefined
   const expectedSessionId = replySessionId ?? memberSessionId
-  if (blocked.sessionId !== undefined && blocked.sessionId !== expectedSessionId) {
+  if (expectedSessionId !== undefined && blocked.sessionId !== undefined && blocked.sessionId !== expectedSessionId) {
     return undefined
   }
   if (reply?.status !== undefined && blocked.status !== undefined && blocked.status !== reply.status) {
@@ -578,14 +578,21 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const hasRoomSeq = Number.isInteger(reply.roomSeq)
   const hasRequestId = typeof reply.requestId === 'string' && reply.requestId.trim() !== ''
   const hasRowIdentity = callId !== undefined && callId !== '' && Number.isInteger(replyIndex)
-  const failureToken = `${hasRoomSeq ? reply.roomSeq : ''}:${replySessionId ?? ''}:${reply.code ?? ''}:${hasReliableTime ? reply.time : ''}:${hasRequestId ? reply.requestId : ''}:${hasRowIdentity ? `${callId}#${replyIndex}` : ''}:${repeatCount}`
-  const canPersistDismiss = hasRoomSeq || hasReliableTime || hasRequestId || hasRowIdentity
+  const hasNonSeqIdentity = hasReliableTime || hasRequestId || hasRowIdentity
+  const baseFailureToken = `${replySessionId ?? ''}:${reply.code ?? ''}:${hasReliableTime ? reply.time : ''}:${hasRequestId ? reply.requestId : ''}:${hasRowIdentity ? `${callId}#${replyIndex}` : ''}:${repeatCount}`
+  const failureToken = `${hasRoomSeq ? reply.roomSeq : ''}:${baseFailureToken}`
+  const interactionToken = hasNonSeqIdentity ? baseFailureToken : failureToken
+  const canPersistDismiss = hasRoomSeq || hasNonSeqIdentity
   const dismissKey = room?.id !== undefined && bot?.id !== undefined && canPersistDismiss
     ? `${room.id}:${bot.id}:${failureToken}`
     : null
+  const fallbackDismissKey = room?.id !== undefined && bot?.id !== undefined && hasRoomSeq && hasNonSeqIdentity
+    ? `${room.id}:${bot.id}::${baseFailureToken}`
+    : null
   const memberInRoom = !Array.isArray(room?.members) || room.members.includes(bot?.id)
   const dismissed = (dismissKey !== null && (dismissedKey === dismissKey || isGroupFailureDismissed(dismissKey)))
-    || dismissedToken === failureToken
+    || (fallbackDismissKey !== null && (dismissedKey === fallbackDismissKey || isGroupFailureDismissed(fallbackDismissKey)))
+    || dismissedToken === interactionToken
   const interactive = liveFailure
     && !staleSession
     && !dismissed
@@ -601,7 +608,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const host = interactive && memberSessionId ? bot?.failures?.[memberSessionId] : undefined
   const currentProvider = providerOf(bot, roster)
   const provider = blocked?.provider ?? currentProvider ?? host?.provider
-  const keyTarget = `${failureToken}:${room?.id ?? ''}:${bot?.id ?? ''}:${memberSessionId ?? ''}:${provider ?? ''}`
+  const keyTarget = `${interactionToken}:${room?.id ?? ''}:${bot?.id ?? ''}:${memberSessionId ?? ''}:${provider ?? ''}`
   const keying = interactive && keyingTarget === keyTarget
   const status = interactive ? (reply.status ?? blocked?.status) : reply.status
   const requestId = interactive ? (reply.requestId ?? blocked?.requestId) : reply.requestId
@@ -637,7 +644,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
     setJoining(null)
     setKeyingTarget(null)
     setError('')
-  }, [failureToken])
+  }, [interactionToken])
   useEffect(() => {
     setKeyingTarget(null)
   }, [keyTarget])
@@ -649,7 +656,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   }, [interactive])
   useEffect(() => {
     if (joining === null) return undefined
-    if (!interactive || joining.token !== failureToken) { setJoining(null); return undefined }
+    if (!interactive || joining.token !== interactionToken) { setJoining(null); return undefined }
     if (joining.attempt !== null && signInAttempt !== null && signInAttempt !== joining.attempt) {
       setJoining(null)
       return undefined
@@ -663,7 +670,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
     void actions?.refreshModels?.()
     const timer = setTimeout(() => { setJoining(null); actions?.showDetails?.(bot.id ?? sessionId) }, ACCOUNT_MODELS_WAIT_MS)
     return () => clearTimeout(timer)
-  }, [joining, interactive, failureToken, signInAttempt, signedIn, listed, bot?.model])
+  }, [joining, interactive, interactionToken, signInAttempt, signedIn, listed, bot?.model])
   const label = t('{name} stopped: {reason}. {hint}', { name: bot.name, reason, hint })
   const settled = () => {
     const failBadges = [
@@ -701,7 +708,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
     const attempt = typeof returned === 'number' ? returned : actions.signInAttempt?.()
     setJoining({
       from: bot.model,
-      token: failureToken,
+      token: interactionToken,
       attempt: tracksSignIn && typeof attempt === 'number' ? attempt : null,
     })
   }
@@ -784,7 +791,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
       recordDismissedGroupFailure(dismissKey)
       setDismissedKey(dismissKey)
     } else {
-      setDismissedToken(failureToken)
+      setDismissedToken(interactionToken)
     }
   }
   const dismiss = () => {

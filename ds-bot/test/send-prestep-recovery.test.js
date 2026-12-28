@@ -483,6 +483,57 @@ test('dismiss-blocked drops lostUserPrompts so resume does not resend the abando
   assert.equal(events.filter(ev => ev?.type === 'user/message' && textOf(ev.data) === abandoned).length, 0)
 })
 
+test('dismiss-blocked on legacy group blocked record without roomId preserves DM lostUserPrompts', async (t) => {
+  const seenStreams = []
+  const host = await createRealDshWebHost(t, {
+    onStream: async (options) => {
+      seenStreams.push(options.messages.filter(m => m.role === 'user').map(textOf))
+    },
+  })
+  const chief = await chiefOf(host)
+  const dmPrompt = `DM-PRESERVED-QUESTION-${randomUUID()}`
+  let failPreStep = true
+  const off = host.root.on('agent/pre-step', async (payload, next) => {
+    if (failPreStep && payload.messages?.some(msg => msg?.source?.kind === 'user' && textOf(msg).includes(dmPrompt))) {
+      await delay(20)
+      throw new LlmError('quota exhausted', 'QUOTA')
+    }
+    return next()
+  })
+  t.after(off)
+
+  const failRes = await host.postBot('send', {
+    sessionId: chief.id,
+    requestId: `req-dm-preserve-${randomUUID()}`,
+    text: dmPrompt,
+  })
+  assert.equal(failRes.body.ok, false)
+  await waitAgentIdle(host, chief.sessionId)
+  failPreStep = false
+
+  // Simulate a legacy group blocked record without roomId whose sessionId belongs to a group member session.
+  const legacyGroupSessionId = `room-legacy-${randomUUID()}`
+  host.rt.groupOwners.set(legacyGroupSessionId, { botId: chief.id, roomId: 'room-legacy' })
+  t.after(() => host.rt.groupOwners.delete(legacyGroupSessionId))
+  const botRecord = host.rt.botOf(chief.id)
+  botRecord.blocked = { code: 'AUTH', sessionId: legacyGroupSessionId, at: Date.now() }
+
+  const dismissed = await host.postBot('dismiss-blocked', { botId: chief.id, at: botRecord.blocked.at })
+  assert.deepEqual(dismissed.body, { ok: true, value: { dismissed: [chief.id] } })
+  assert.equal(botRecord.blocked, undefined)
+
+  // Resuming DM must still recover and deliver the DM lost user prompt.
+  const resumed = await host.postBot('resume', { botId: chief.id })
+  assert.deepEqual(resumed.body, { ok: true, value: true })
+  await settle(() => seenStreams.length >= 1, 5000, 'DM resume after legacy group dismiss did not start a stream')
+  await waitAgentIdle(host, chief.sessionId)
+
+  assert.ok(
+    seenStreams.some(texts => texts.some(text => text.includes(dmPrompt))),
+    `DM lost prompt must survive legacy group dismiss-blocked, got ${JSON.stringify(seenStreams)}`,
+  )
+})
+
 test('resumeBot does not send a prompt dismissed while capabilities are loading', async (t) => {
   const host = await createRealDshWebHost(t)
   const chief = await chiefOf(host)

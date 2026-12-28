@@ -3624,10 +3624,12 @@ export function install(rt) {
         ? bot.blocked.sessionId
         : undefined
       const blockedRoomId = bot.blocked.roomId
+      const blockedIsGroupSession = blockedRoomId !== undefined
+        || (blockedSessionId !== undefined && (rt.groupOwners?.has(blockedSessionId) === true || rt.pastOwners?.has?.(blockedSessionId) === true))
       const currentId = typeof rt.chatOf === 'function' ? rt.chatOf(botId) : undefined
       delete bot.blocked
       if (blockedSessionId !== undefined) dropLostUserPrompt(blockedSessionId)
-      if (blockedRoomId === undefined && typeof currentId === 'string' && currentId !== '' && currentId !== blockedSessionId) {
+      if (!blockedIsGroupSession && typeof currentId === 'string' && currentId !== '' && currentId !== blockedSessionId) {
         dropLostUserPrompt(currentId)
       }
       dismissed.push(botId)

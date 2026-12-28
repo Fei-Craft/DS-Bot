@@ -709,6 +709,73 @@ test('GroupReplies tracks latest unresolved failure per botId in open ledger rou
   assert.equal(legacyRelays.length, 4)
   assert.ok(legacyRelays.every(n => n.props.liveFailure === false), 'completed legacy inline group_relay must stay read-only')
 
+  // Case 4: Live-to-done handoff keeps liveFailure=true while groupRows is still in flight (view === null, fallback to live.replies).
+  let resolveHandoffRows
+  const handoffRowsPromise = new Promise(resolve => { resolveHandoffRows = resolve })
+  const handoffReplies = [
+    { kind: 'failed', botId: 'b2', code: 'MISSING_CREDENTIAL', text: 'missing key', time: 9 },
+  ]
+  const handoffActions = {
+    ...openActions,
+    roomProgress: async () => [{ callId: 'c-handoff', replies: handoffReplies, speaking: ['b1'] }],
+    groupRows: () => handoffRowsPromise,
+  }
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-handoff',
+    done: false,
+    content: [],
+    roster: groupRoster,
+    actions: handoffActions,
+    parts,
+  }))
+  await flush()
+  scope = ''; cursor = 0
+  const liveHandoffTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-handoff',
+    done: false,
+    content: [],
+    roster: groupRoster,
+    actions: handoffActions,
+    parts,
+  }))
+  const liveHandoffRelays = walk(liveHandoffTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(liveHandoffRelays.length, 1)
+  assert.equal(liveHandoffRelays[0].props.liveFailure, true, 'active live round must pass liveFailure=true')
+
+  // Transition done false -> true with ledger range while groupRows has not resolved yet.
+  pendingEffects.length = 0; scope = ''; cursor = 0
+  const inFlightHandoffTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-handoff',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 40 }) }],
+    roster: groupRoster,
+    actions: handoffActions,
+    parts,
+  }))
+  const inFlightRelays = walk(inFlightHandoffTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(inFlightRelays.length, 1)
+  assert.equal(inFlightRelays[0].props.liveFailure, true, 'live-to-done handoff must preserve liveFailure=true while groupRows is in flight')
+
+  resolveHandoffRows({ rows: [{ ...handoffReplies[0], roomSeq: 41 }], open: true, active: false, speaking: [] })
+  await flush()
+  scope = ''; cursor = 0
+  const resolvedHandoffTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-handoff',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 40 }) }],
+    roster: groupRoster,
+    actions: handoffActions,
+    parts,
+  }))
+  const resolvedRelays = walk(resolvedHandoffTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(resolvedRelays.length, 1)
+  assert.equal(resolvedRelays[0].props.liveFailure, true, 'resolved open groupRows must keep liveFailure=true')
+
   // Touch target CSS guard for new GroupFailureEvent controls (>= 28px).
   assert.match(TURN_ERROR_CSS, /\.bt-fail-tech-toggle\{[^}]*min-height:28px/)
   assert.match(TURN_ERROR_CSS, /\.bt-group-fail-details \.bt-fail-copy\{[^}]*min-height:28px/)
