@@ -145,6 +145,25 @@ test('openModels opens DS Bot settings on the Models page and closes the menus',
   assert.deepEqual(ui.getSnapshot().settings, { page: 'overview', id: null })
 })
 
+test('openSettings({ reopen: true }) uses a monotonic session across close and reopen', () => {
+  const { actions, ui } = bench()
+  actions.openSettings('overview', null, { reopen: true })
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'overview', id: null, session: 1 })
+  actions.closeSettings()
+  assert.equal(ui.getSnapshot().settings, null)
+  // Reopening during the linger exit window must still receive a fresh key.
+  actions.openSettings('overview', null, { reopen: true })
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'overview', id: null, session: 2 })
+  actions.openSettings('models')
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'models', id: null, session: 2 })
+  actions.closeSettings()
+  actions.openSettings('overview')
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'overview', id: null })
+  ui.set(state => ({ ...state, settings: { page: 'overview', id: null, session: 5 } }))
+  actions.openSettings('overview', null, { reopen: true })
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'overview', id: null, session: 6 })
+})
+
 test('the details status line asks the host for one Bot\'s current part', async () => {
   const { actions, sent, pulls } = bench()
   await actions.runStats('chief')
