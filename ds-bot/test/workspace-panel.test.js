@@ -4684,3 +4684,76 @@ test('media revalidation preserves a trailing space in the real root', { skip: p
   assert.equal(response.status, 200)
   await response.arrayBuffer()
 })
+
+function movedPreview(t, folder) {
+  const workDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-3578-')))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+  const cwd = join(workDir, folder)
+  mkdirSync(cwd)
+  const opened = []
+  const sessionId = 'b1'
+  const { rt } = createRuntime(workDir, {
+    dshHome: join(workDir, 'data'),
+    bots: { b1: { id: 'b1', sessionId, workDir } },
+    liveSessions: new Map([[sessionId, { id: sessionId, header: { cwd } }]]),
+    extraRt: {
+      openWorkspacePath: async entry => { opened.push(entry) },
+      watchWorkspaceDir: () => ({ close() {} }),
+    },
+  })
+  t.after(() => rt.terminalDispose())
+  const request = (name, body) => rt.workspaceEndpoint(name, { sessionId, ...body })
+  return { workDir, cwd, rt, request, opened, sessionId }
+}
+
+test('#3578: a configured-only directory uses OS reveal without adding a file tree root', async t => {
+  const { workDir, cwd, request, opened } = movedPreview(t, 'sub')
+  const docs = join(workDir, 'docs')
+  mkdirSync(docs)
+  const listed = await request('list', { path: '' })
+  assert.deepEqual(listed.roots.map(r => r.path), [cwd])
+  await assert.rejects(request('list', { root: workDir, path: 'docs' }), { code: 'bot/refused' })
+  const dir = await request('read', { path: docs })
+  assert.deepEqual(dir, { kind: 'dir', name: 'docs', root: null, path: docs, outsideWorkspace: true })
+  await request('open', { path: dir.path, action: 'reveal' })
+  assert.equal(opened[0].target, docs)
+  assert.equal(opened[0].isDirectory, true)
+  assert.equal((await request('read', { path: cwd })).root, cwd)
+})
+
+test('#3578: a relative symlink returns the path within the configured parent', { skip: process.platform === 'win32' }, async t => {
+  const { workDir, cwd, request } = movedPreview(t, 'web')
+  mkdirSync(join(workDir, 'docs'))
+  writeFileSync(join(workDir, 'docs/guide.md'), 'web')
+  writeFileSync(join(workDir, 'README.md'), 'other')
+  symlinkSync('../docs/guide.md', join(cwd, 'README.md'))
+  const { root, path } = await request('read', { path: 'README.md' })
+  assert.deepEqual([root, path], [workDir, 'docs/guide.md'])
+  assert.equal((await request('read', { root, path })).text, 'web')
+})
+
+for (const operation of ['read', 'watch', 'open', 'desktop root', 'desktop expectedRoot']) {
+  test(`#3578: ${operation} preserves a trailing space in the preview root`, { skip: process.platform === 'win32' }, async t => {
+    const { cwd, request, sessionId, opened, rt } = movedPreview(t, 'web ')
+    const path = 'guide.md'
+    mkdirSync(cwd.trimEnd())
+    writeFileSync(join(cwd.trimEnd(), path), 'other')
+    writeFileSync(join(cwd, path), 'web')
+    const { root } = await request('read', { path })
+    assert.equal(root, cwd)
+    const body = { path, root, expectedRoot: root }
+    if (operation === 'read') {
+      assert.equal((await request('read', body)).text, 'web')
+      await assert.rejects(request('read', { ...body, expectedRoot: cwd.trimEnd() }), { code: 'bot/stale' })
+    } else if (operation === 'watch') {
+      assert.equal((await request('watch', { root, expectedRoot: root, dirs: [] })).root, cwd)
+    } else if (operation === 'open') {
+      await request('open', { ...body, action: 'reveal' })
+      assert.equal(opened[0].target, join(cwd, path))
+    } else {
+      if (operation === 'desktop expectedRoot') delete body.root
+      const result = await rt.resolveWorkspaceTarget({ sessionId, ...body })
+      assert.equal(result.target, join(cwd, path))
+    }
+  })
+}

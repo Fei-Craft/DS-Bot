@@ -1990,10 +1990,10 @@ export function install(rt, hooks = {}) {
     rawDir,
     roots,
     platform = (typeof hooks.platform === 'string' ? hooks.platform : process.platform),
-    { allowSubroot = false, sessionId, canonical = false } = {},
+    { allowSubroot = false, sessionId } = {},
   ) => {
-    // Watch and media records carry canonical paths. A trailing space can be part of the name.
-    const wanted = typeof rawDir === 'string' ? (canonical ? rawDir : rawDir.trim()) : ''
+    // Root paths round-trip through preview, watch, media and desktop IPC. Spaces are significant.
+    const wanted = typeof rawDir === 'string' ? rawDir : ''
     if (wanted === '' || wanted.includes('\0') || isWindowsDeviceNamespace(wanted, platform) || isPseudoFilesystemPath(wanted, platform)) return null
     const direct = roots.find(entry => sameRootPath(entry.path, wanted) || sameRootPath(entry.path, resolve(wanted)))
     if (direct) return direct
@@ -2173,7 +2173,9 @@ export function install(rt, hooks = {}) {
       if (await isProtectedData(realDir)) continue
       if (!(await rt.isFolder(realDir))) continue
       seen.add(key)
-      extras.push({ path: realDir, name: basename(realDir) || realDir, primary: false })
+      const entry = { path: realDir, name: basename(realDir) || realDir, primary: false }
+      if (dir === configuredRaw && !rawExtras.includes(dir)) entry.fileOnly = true
+      extras.push(entry)
     }
     return extras
   }
@@ -2215,7 +2217,7 @@ export function install(rt, hooks = {}) {
       allowMissingPrimary: true, botId: botIdHint, includeConfiguredRoot,
     })
 
-    const wanted = typeof requestedRoot === 'string' ? requestedRoot.trim() : ''
+    const wanted = typeof requestedRoot === 'string' ? requestedRoot : ''
     if (wanted !== '') {
       const matched = await matchAuthorizedRoot(wanted, roots, undefined, { allowSubroot: includeConfiguredRoot, sessionId })
       if (!matched) throw refused('Workspace folder is not allowed for this session')
@@ -2649,7 +2651,7 @@ export function install(rt, hooks = {}) {
         includeConfiguredRoot: true,
       })
       if (session.closed || disposed) return false
-      return Boolean(await matchAuthorizedRoot(session.root, currentRoots, undefined, { allowSubroot: true, sessionId: session.sessionId, canonical: true }))
+      return Boolean(await matchAuthorizedRoot(session.root, currentRoots, undefined, { allowSubroot: true, sessionId: session.sessionId }))
     } catch {
       return false
     }
@@ -3206,7 +3208,7 @@ export function install(rt, hooks = {}) {
       if (disposed) {
         return new Response('Host is shutting down', { status: 503, headers: { 'cache-control': 'no-store' } })
       }
-      if (!(await matchAuthorizedRoot(entry.root, currentRoots, undefined, { allowSubroot: true, sessionId: entry.sessionId, canonical: true }))) {
+      if (!(await matchAuthorizedRoot(entry.root, currentRoots, undefined, { allowSubroot: true, sessionId: entry.sessionId }))) {
         mediaTokens.delete(token)
         return new Response('Forbidden', { status: 403, headers: { 'cache-control': 'no-store' } })
       }
@@ -3314,7 +3316,7 @@ export function install(rt, hooks = {}) {
     if (name === 'search' && body.cancel === true) return searcher.cancel(body.searchId)
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     const botIdHint = typeof body.botId === 'string' ? body.botId.trim() : ''
-    const requestedRoot = typeof body.root === 'string' ? body.root.trim() : ''
+    const requestedRoot = typeof body.root === 'string' && body.root.trim() !== '' ? body.root : ''
     const fileAccess = name === 'read' || name === 'open'
     const targetHint = fileAccess && typeof body.path === 'string' ? body.path : ''
     const includeConfiguredRoot = fileAccess || name === 'watch'
@@ -3493,10 +3495,17 @@ export function install(rt, hooks = {}) {
       const withRoot = payload => (outsideWorkspace
         ? { ...payload, root: null, outsideWorkspace: true }
         : { ...payload, root: targetRoot })
+      const directoryPreview = () => {
+        // The retained configured root allows file access, but is not a FileTree root.
+        if (!roots.some(entry => !entry.fileOnly && withinRoot(target, entry.path))) {
+          return { kind: 'dir', name: fileName, path: target, root: null, outsideWorkspace: true }
+        }
+        return withRoot({ kind: 'dir', name: fileName, path: relPath })
+      }
       if (preOpened) {
         if (preOpened.isDirectory) {
           await preOpened.handle?.close?.().catch(() => {})
-          return withRoot({ kind: 'dir', name: fileName, path: relPath })
+          return directoryPreview()
         }
       } else {
         const targetInfo = await lstat(target)
@@ -3511,7 +3520,7 @@ export function install(rt, hooks = {}) {
           ) {
             throw refused('Path is inside protected data')
           }
-          return withRoot({ kind: 'dir', name: fileName, path: relPath })
+          return directoryPreview()
         }
         if (!targetInfo.isFile()) throw invalid('Path is not a file')
       }
@@ -4072,7 +4081,7 @@ export function install(rt, hooks = {}) {
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     const botIdHint = typeof body.botId === 'string' ? body.botId.trim() : ''
     const rawPath = typeof body.path === 'string' ? body.path : ''
-    const requestedRoot = typeof body.root === 'string' ? body.root.trim() : ''
+    const requestedRoot = typeof body.root === 'string' && body.root.trim() !== '' ? body.root : ''
     let realRoot
     let roots
     if (requestedRoot !== '') {

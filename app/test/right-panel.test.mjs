@@ -6389,3 +6389,100 @@ test('R4 P1: string-form openFile stamps active Bot sessionId/botId and Workspac
     sandbox.__testCall = prevCall
   }
 })
+
+test('#3578: relative symlink previews reload and reconnect with the resolved root and path together', async () => {
+  const previous = sandbox.__testCall
+  const saved = sandbox.localStorage.getItem('dsb.preview.autoRefresh')
+  sandbox.localStorage.removeItem('dsb.preview.autoRefresh')
+  const reads = []
+  let feed
+  const team = {
+    chat: { on(fn) { feed = fn; return () => { feed = null } } },
+    actions: {},
+    useRoster: select => select({ bots: [{ id: 'b1', workDir: '/proj' }] }),
+  }
+  sandbox.__testCall = async (name, body) => {
+    if (name === 'workspace-watch') return { watchId: 'linked', root: '/proj' }
+    if (name !== 'workspace-read') return {}
+    reads.push([body.root, body.path])
+    return { kind: 'markdown', name: 'guide.md', path: 'docs/guide.md', root: '/proj', text: '# Guide' }
+  }
+  const id = 'preview:linked'
+  const panel = { tab: id, tabs: [id], previews: { [id]: { path: 'README.md' } } }
+  const props = { sessionId: 'b1', panel, team, visible: true }
+  const view = mount(RightPanel, props)
+  try {
+    view.render()
+    await tick()
+    const tree = view.render()
+    feed('hello', { resumed: false })
+    await tick()
+    all(tree, n => n.type === 'button' && n.props['aria-label'] === 'Reload')[0].props.onClick()
+    await tick()
+    view.render({ ...props, refreshNonce: 1 })
+    await tick()
+    const menu = openPreviewMore(view, view.render())
+    all(menu, n => n.type === 'button' && n.props['aria-label'] === 'Auto-refresh')[0].props.onClick()
+    view.render()
+    feed('workspace-changed', { root: '/proj', paths: ['docs/guide.md'], watchIds: ['linked'] })
+    await tick()
+    assert.deepEqual(reads, [[undefined, 'README.md'], ...Array(4).fill(['/proj', 'docs/guide.md'])])
+  } finally {
+    view.unmount()
+    sandbox.__testCall = previous
+    if (saved == null) sandbox.localStorage.removeItem('dsb.preview.autoRefresh')
+    else sandbox.localStorage.setItem('dsb.preview.autoRefresh', saved)
+  }
+})
+
+for (const check of ['watch', 'actions']) {
+  test(`#3578: scope shrink suspends preview ${check} while the absolute path is rechecked`, async () => {
+    const previous = sandbox.__testCall
+    const calls = []
+    let extraDirs = ['/extra']
+    let finish
+    const team = {
+      chat: {}, actions: {},
+      useRoster: select => select({ bots: [{ id: 'b1', workDir: '/proj', extraDirs }] }),
+    }
+    const path = '/extra/sub/big.txt'
+    const file = { kind: 'text', root: '/extra', path: 'sub/big.txt', name: 'big.txt', text: 'start', hasMore: true, nextOffset: 5 }
+    sandbox.__testCall = async (name, body) => {
+      calls.push({ name, body })
+      if (name === 'workspace-watch') return { watchId: 'extra', root: body.root }
+      if (name !== 'workspace-read') return {}
+      if (extraDirs.length) return file
+      return new Promise(resolve => { finish = resolve })
+    }
+    const id = 'preview:extra'
+    const panel = { tab: id, tabs: [id], previews: { [id]: { path } } }
+    const view = mount(RightPanel, { sessionId: 'b1', panel, team, visible: true })
+    const buttons = tree => all(tree, n => n.type === 'button' && (n.props['aria-label'] === 'Show in folder' || textOf(n).includes('Load more')))
+    try {
+      view.render()
+      await tick()
+      const before = view.render()
+      await tick()
+      assert.equal(buttons(before).length, 2)
+      assert.ok(calls.some(c => c.name === 'workspace-watch' && c.body.root === '/extra'))
+      calls.length = 0
+      extraDirs = []
+      const pending = view.render()
+      await tick()
+      assert.equal(typeof finish, 'function')
+      if (check === 'watch') {
+        assert.equal(calls.some(c => c.name === 'workspace-watch'), false)
+      } else {
+        for (const button of buttons(pending)) button.props.onClick()
+        assert.deepEqual(calls.filter(c => c.name !== 'workspace-unwatch' && c.name !== 'workspace-watch')
+          .map(c => [c.name, c.body.path, c.body.root, c.body.expectedRoot]), [['workspace-read', path, undefined, undefined]])
+      }
+      finish({ ...file, path, root: null, outsideWorkspace: true })
+      await tick()
+      assert.equal(buttons(view.render()).length, 2)
+    } finally {
+      view.unmount()
+      sandbox.__testCall = previous
+    }
+  })
+}
