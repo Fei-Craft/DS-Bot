@@ -10,6 +10,7 @@ import { absoluteLinks } from './links.js'
 import { splitRef, stripReasoning, textOf } from './text.js'
 import { threadCurrentOfPart } from './threads.js'
 import { viaOf } from '../shared/im-platforms.js'
+import { isWorkerResultSource } from '../shared/worker-source.js'
 import { presentedFiles } from '../shared/group-replies.js'
 import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
@@ -493,7 +494,7 @@ export function install(rt) {
       ...(keeps && info.roomId ? { roomId: info.roomId } : {}),
       ...((keeps || selfStarted) && info.exchangeId ? { exchangeId: info.exchangeId } : {}),
       ...(nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' || selfStarted ? { idempotencyKey: randomUUID() } : {})),
-      ...((alone || given?.duty) && info?.imOrigin ? { imOrigin: info.imOrigin } : {}),
+      ...((alone || given?.duty || isWorkerResultSource(info)) && info?.imOrigin ? { imOrigin: info.imOrigin } : {}),
       ...given,
       ...(byUser ? { byUser: true } : {}),
       ...(info?.work ? { work: info.work } : {}),
