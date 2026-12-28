@@ -1558,3 +1558,50 @@ test('GroupFailureEvent isolates historical rows, settles rotated sessions, upda
   assert.deepEqual(delegatedConfig.actionButtons(delegatedConfig.render()).map(b => b.label), ['Pick another model', 'Open model settings', 'Dismiss'])
 })
 
+test('GroupFailureEvent does not borrow newer same-room bot.blocked or dismiss it on stale live/settled cards', async () => {
+  storageMap.clear()
+  sessionStorageMap.clear()
+
+  // 1. Same bot, same room, same session, same code: newer blocked (at > reply.time) arrived before transcript refresh.
+  const newerSameSession = { code: 'AUTH', status: 401, requestId: 'req-newer-2', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 1001 }
+  const staleLive = groupCell({ code: 'AUTH', time: 1000, replySessionId: 'room-1-coder', blocked: newerSameSession, signIn: false })
+  const staleTree = staleLive.render()
+  const [staleDetailsBtn] = walk(staleTree, node => node.type === 'button' && String(node.props.className ?? '').includes('bt-fail-tech-toggle'))
+  staleDetailsBtn.props.onClick()
+  const staleExpanded = staleLive.render()
+  const staleFacts = walk(staleExpanded, node => node.type === 'dd').map(textOf)
+  assert.equal(staleFacts.includes('req-newer-2'), false, 'older live card must not borrow newer requestId')
+  assert.equal(staleFacts.includes('401'), false, 'older live card must not borrow newer HTTP status')
+  staleLive.actionButtons(staleExpanded).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  assert.deepEqual(staleLive.calls, [], 'dismissing older live card must not call dismissBlocked with newer blocked.at')
+  assert.deepEqual(staleLive.bot.blocked, newerSameSession, 'newer bot.blocked must remain intact')
+
+  // 2. Non-interactive settled row (readOnly) with liveFailure=true still uses only its own fields.
+  const matchingBlocked = { code: 'AUTH', status: 401, requestId: 'req-ro-1', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 2000 }
+  const readOnlyRow = groupCell({ code: 'AUTH', time: 2000, replySessionId: 'room-1-coder', blocked: matchingBlocked, readOnly: 'Read-only window' })
+  const roTree = readOnlyRow.render()
+  assert.equal(readOnlyRow.actionButtons(roTree).length, 0)
+  const [roToggle] = walk(roTree, node => node.type === 'button' && String(node.props.className ?? '').includes('bt-fail-row-toggle'))
+  roToggle.props.onClick()
+  const roExpanded = readOnlyRow.render()
+  assert.equal(walk(roExpanded, node => node.type === 'dd').map(textOf).includes('req-ro-1'), false, 'settled read-only row must not borrow blocked requestId')
+
+  // 3. roomId-only match without known member session does not borrow or dismiss bot.blocked carrying a sessionId.
+  const roomOnlyBlocked = { code: 'AUTH', status: 401, requestId: 'req-room-only', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder-2', at: 3000 }
+  const roomOnlyCard = groupCell({ code: 'AUTH', time: 3000, memberSessions: {}, blocked: roomOnlyBlocked, signIn: false })
+  roomOnlyCard.actionButtons(roomOnlyCard.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  assert.deepEqual(roomOnlyCard.calls, [], 'roomId-only match without session confirmation must not call dismissBlocked')
+  assert.deepEqual(roomOnlyCard.bot.blocked, roomOnlyBlocked)
+
+  // 4. ISO string reply.time rejects newer blocked.at.
+  const isoTime = '2026-12-28T03:00:00.000Z'
+  const isoNewerBlocked = { code: 'AUTH', status: 401, requestId: 'req-iso-new', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: Date.parse(isoTime) + 1 }
+  const isoCard = groupCell({ code: 'AUTH', time: isoTime, replySessionId: 'room-1-coder', blocked: isoNewerBlocked, signIn: false })
+  isoCard.actionButtons(isoCard.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  assert.deepEqual(isoCard.calls, [], 'ISO reply.time must reject newer blocked.at')
+  assert.deepEqual(isoCard.bot.blocked, isoNewerBlocked)
+})
+

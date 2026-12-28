@@ -502,7 +502,14 @@ function recordDismissedGroupFailure(key) {
   }
 }
 
-const BLOCKED_TIME_SLACK_MS = 5000
+function replyTimestampMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return undefined
+}
 
 function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
   const blocked = bot?.blocked
@@ -511,20 +518,25 @@ function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
     || (blocked.roomId === undefined && memberSessionId !== undefined && blocked.sessionId === memberSessionId))
   if (!roomMatches) return undefined
   const replySessionId = typeof reply?.sessionId === 'string' && reply.sessionId !== '' ? reply.sessionId : undefined
-  if (replySessionId !== undefined && blocked.sessionId !== undefined && blocked.sessionId !== replySessionId) {
+  const expectedSessionId = replySessionId ?? memberSessionId
+  if (blocked.sessionId !== undefined && blocked.sessionId !== expectedSessionId) {
     return undefined
   }
-  if (memberSessionId !== undefined && blocked.sessionId !== undefined && blocked.sessionId !== memberSessionId) {
+  if (reply?.status !== undefined && blocked.status !== undefined && blocked.status !== reply.status) {
     return undefined
   }
   if (reply?.requestId && blocked.requestId && blocked.requestId !== reply.requestId) {
     return undefined
   }
-  if (typeof reply?.time === 'number' && Number.isFinite(reply.time)
-    && typeof blocked.at === 'number' && Number.isFinite(blocked.at)
-    && blocked.at > reply.time + BLOCKED_TIME_SLACK_MS) {
+  const replyTime = replyTimestampMs(reply?.time)
+  const blockedAt = typeof blocked.at === 'number' && Number.isFinite(blocked.at) ? blocked.at : undefined
+  if (replyTime !== undefined && blockedAt !== undefined && blockedAt > replyTime) {
     return undefined
   }
+  const confirmedBySession = expectedSessionId !== undefined && blocked.sessionId === expectedSessionId
+  const confirmedByRequest = Boolean(reply?.requestId && blocked.requestId === reply.requestId)
+  const confirmedByTime = replyTime !== undefined && blockedAt !== undefined && blockedAt <= replyTime
+  if (!confirmedBySession && !confirmedByRequest && !confirmedByTime) return undefined
   return blocked
 }
 
@@ -546,10 +558,6 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const replySessionId = typeof reply.sessionId === 'string' && reply.sessionId !== '' ? reply.sessionId : undefined
   const currentMemberSession = room?.memberSessions?.[bot?.id] ?? room?.sessions?.[bot?.id]
   const staleSession = replySessionId !== undefined && currentMemberSession !== undefined && currentMemberSession !== replySessionId
-  const allowHostState = liveFailure && !staleSession
-  const memberSessionId = replySessionId
-    ?? currentMemberSession
-    ?? (allowHostState && room?.id !== undefined && bot?.blocked?.roomId === room.id ? bot.blocked.sessionId : undefined)
   const hasReliableTime = (typeof reply.time === 'number' && Number.isFinite(reply.time))
     || (typeof reply.time === 'string' && reply.time.trim() !== '')
   const hasRoomSeq = Number.isInteger(reply.roomSeq)
@@ -560,13 +568,27 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const dismissKey = room?.id !== undefined && bot?.id !== undefined && canPersistDismiss
     ? `${room.id}:${bot.id}:${failureToken}`
     : null
-  const blocked = allowHostState ? groupBlockedForFailure(bot, reply, room?.id, memberSessionId) : undefined
-  const host = allowHostState && memberSessionId ? bot?.failures?.[memberSessionId] : undefined
+  const memberInRoom = !Array.isArray(room?.members) || room.members.includes(bot?.id)
+  const dismissed = (dismissKey !== null && (dismissedKey === dismissKey || isGroupFailureDismissed(dismissKey)))
+    || dismissedToken === failureToken
+  const interactive = liveFailure
+    && !staleSession
+    && !dismissed
+    && room?.id !== undefined
+    && bot?.id !== undefined
+    && memberInRoom
+    && !roster?.readOnly
+    && actions !== undefined
+    && actions !== null
+  const knownMemberSessionId = replySessionId ?? currentMemberSession
+  const blocked = interactive ? groupBlockedForFailure(bot, reply, room?.id, knownMemberSessionId) : undefined
+  const memberSessionId = knownMemberSessionId ?? blocked?.sessionId
+  const host = interactive && memberSessionId ? bot?.failures?.[memberSessionId] : undefined
   const currentProvider = providerOf(bot, roster)
   const provider = blocked?.provider ?? currentProvider ?? host?.provider
   const keyTarget = `${failureToken}:${bot?.id ?? ''}:${memberSessionId ?? ''}:${provider ?? ''}`
-  const status = reply.status ?? blocked?.status
-  const requestId = reply.requestId ?? blocked?.requestId
+  const status = interactive ? (reply.status ?? blocked?.status) : reply.status
+  const requestId = interactive ? (reply.requestId ?? blocked?.requestId) : reply.requestId
   const reason = failureLabelWithStatus(reply.code, status, reply.text)
   const hint = groupFailureHint(reply.code)
   const extracted = shouldShowProviderReason(reply.code, status, reply.text) ? extractProviderReason(reply.text, reply.code, status) : ''
@@ -584,18 +606,6 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
     if (typeof writer !== 'function') return
     void Promise.resolve(writer.call(navigator.clipboard, text)).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
   }
-  const memberInRoom = !Array.isArray(room?.members) || room.members.includes(bot?.id)
-  const dismissed = (dismissKey !== null && (dismissedKey === dismissKey || isGroupFailureDismissed(dismissKey)))
-    || dismissedToken === failureToken
-  const interactive = liveFailure
-    && !staleSession
-    && !dismissed
-    && room?.id !== undefined
-    && bot?.id !== undefined
-    && memberInRoom
-    && !roster?.readOnly
-    && actions !== undefined
-    && actions !== null
   const moveToAccount = () => {
     const model = accountModel(roster)
     if (model === undefined) { actions?.showDetails?.(bot?.id ?? sessionId); return }

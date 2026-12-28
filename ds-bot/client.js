@@ -84474,25 +84474,39 @@ function recordDismissedGroupFailure(key) {
     dismissedGroupFailuresFallback.delete(oldest);
   }
 }
-var BLOCKED_TIME_SLACK_MS = 5e3;
+function replyTimestampMs(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return void 0;
+}
 function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
   const blocked = bot?.blocked;
   if (blocked == null || blocked.code !== reply?.code) return void 0;
   const roomMatches = roomId !== void 0 && (blocked.roomId === roomId || blocked.roomId === void 0 && memberSessionId !== void 0 && blocked.sessionId === memberSessionId);
   if (!roomMatches) return void 0;
   const replySessionId = typeof reply?.sessionId === "string" && reply.sessionId !== "" ? reply.sessionId : void 0;
-  if (replySessionId !== void 0 && blocked.sessionId !== void 0 && blocked.sessionId !== replySessionId) {
+  const expectedSessionId = replySessionId ?? memberSessionId;
+  if (blocked.sessionId !== void 0 && blocked.sessionId !== expectedSessionId) {
     return void 0;
   }
-  if (memberSessionId !== void 0 && blocked.sessionId !== void 0 && blocked.sessionId !== memberSessionId) {
+  if (reply?.status !== void 0 && blocked.status !== void 0 && blocked.status !== reply.status) {
     return void 0;
   }
   if (reply?.requestId && blocked.requestId && blocked.requestId !== reply.requestId) {
     return void 0;
   }
-  if (typeof reply?.time === "number" && Number.isFinite(reply.time) && typeof blocked.at === "number" && Number.isFinite(blocked.at) && blocked.at > reply.time + BLOCKED_TIME_SLACK_MS) {
+  const replyTime = replyTimestampMs(reply?.time);
+  const blockedAt = typeof blocked.at === "number" && Number.isFinite(blocked.at) ? blocked.at : void 0;
+  if (replyTime !== void 0 && blockedAt !== void 0 && blockedAt > replyTime) {
     return void 0;
   }
+  const confirmedBySession = expectedSessionId !== void 0 && blocked.sessionId === expectedSessionId;
+  const confirmedByRequest = Boolean(reply?.requestId && blocked.requestId === reply.requestId);
+  const confirmedByTime = replyTime !== void 0 && blockedAt !== void 0 && blockedAt <= replyTime;
+  if (!confirmedBySession && !confirmedByRequest && !confirmedByTime) return void 0;
   return blocked;
 }
 function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions, liveFailure = false, callId, replyIndex }) {
@@ -84513,8 +84527,6 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
   const replySessionId = typeof reply.sessionId === "string" && reply.sessionId !== "" ? reply.sessionId : void 0;
   const currentMemberSession = room2?.memberSessions?.[bot?.id] ?? room2?.sessions?.[bot?.id];
   const staleSession = replySessionId !== void 0 && currentMemberSession !== void 0 && currentMemberSession !== replySessionId;
-  const allowHostState = liveFailure && !staleSession;
-  const memberSessionId = replySessionId ?? currentMemberSession ?? (allowHostState && room2?.id !== void 0 && bot?.blocked?.roomId === room2.id ? bot.blocked.sessionId : void 0);
   const hasReliableTime = typeof reply.time === "number" && Number.isFinite(reply.time) || typeof reply.time === "string" && reply.time.trim() !== "";
   const hasRoomSeq = Number.isInteger(reply.roomSeq);
   const hasRequestId = typeof reply.requestId === "string" && reply.requestId.trim() !== "";
@@ -84522,13 +84534,18 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
   const failureToken = `${hasRoomSeq ? reply.roomSeq : ""}:${replySessionId ?? ""}:${reply.code ?? ""}:${hasReliableTime ? reply.time : ""}:${hasRequestId ? reply.requestId : ""}:${hasRowIdentity ? `${callId}#${replyIndex}` : ""}:${repeatCount}`;
   const canPersistDismiss = hasRoomSeq || hasReliableTime || hasRequestId || hasRowIdentity;
   const dismissKey = room2?.id !== void 0 && bot?.id !== void 0 && canPersistDismiss ? `${room2.id}:${bot.id}:${failureToken}` : null;
-  const blocked = allowHostState ? groupBlockedForFailure(bot, reply, room2?.id, memberSessionId) : void 0;
-  const host = allowHostState && memberSessionId ? bot?.failures?.[memberSessionId] : void 0;
+  const memberInRoom = !Array.isArray(room2?.members) || room2.members.includes(bot?.id);
+  const dismissed = dismissKey !== null && (dismissedKey === dismissKey || isGroupFailureDismissed(dismissKey)) || dismissedToken === failureToken;
+  const interactive = liveFailure && !staleSession && !dismissed && room2?.id !== void 0 && bot?.id !== void 0 && memberInRoom && !roster?.readOnly && actions !== void 0 && actions !== null;
+  const knownMemberSessionId = replySessionId ?? currentMemberSession;
+  const blocked = interactive ? groupBlockedForFailure(bot, reply, room2?.id, knownMemberSessionId) : void 0;
+  const memberSessionId = knownMemberSessionId ?? blocked?.sessionId;
+  const host = interactive && memberSessionId ? bot?.failures?.[memberSessionId] : void 0;
   const currentProvider = providerOf(bot, roster);
   const provider = blocked?.provider ?? currentProvider ?? host?.provider;
   const keyTarget = `${failureToken}:${bot?.id ?? ""}:${memberSessionId ?? ""}:${provider ?? ""}`;
-  const status = reply.status ?? blocked?.status;
-  const requestId = reply.requestId ?? blocked?.requestId;
+  const status = interactive ? reply.status ?? blocked?.status : reply.status;
+  const requestId = interactive ? reply.requestId ?? blocked?.requestId : reply.requestId;
   const reason = failureLabelWithStatus(reply.code, status, reply.text);
   const hint = groupFailureHint(reply.code);
   const extracted = shouldShowProviderReason(reply.code, status, reply.text) ? extractProviderReason(reply.text, reply.code, status) : "";
@@ -84550,9 +84567,6 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
     }).catch(() => {
     });
   };
-  const memberInRoom = !Array.isArray(room2?.members) || room2.members.includes(bot?.id);
-  const dismissed = dismissKey !== null && (dismissedKey === dismissKey || isGroupFailureDismissed(dismissKey)) || dismissedToken === failureToken;
-  const interactive = liveFailure && !staleSession && !dismissed && room2?.id !== void 0 && bot?.id !== void 0 && memberInRoom && !roster?.readOnly && actions !== void 0 && actions !== null;
   const moveToAccount = () => {
     const model = accountModel(roster);
     if (model === void 0) {
