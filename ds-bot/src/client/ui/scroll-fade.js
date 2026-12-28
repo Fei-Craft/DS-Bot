@@ -2,25 +2,9 @@
 // Kept independent from heavy popover/menu carriers so `select-menu.js` and settings
 // strips can apply scroll-edge masks without pulling menu code into eager bundles.
 import { useLayoutEffect } from 'react'
+import { measureScrollFade } from './scroll-fade-measure.js'
 
-// Measures whether a scroll box has hidden overflow at its start/end edges and returns
-// the fade token ('top'|'bottom'|'both' for y; 'start'|'end'|'both' for x; '' if none).
-export function measureScrollFade(el, axis = 'y', threshold = 2) {
-  if (!el) return ''
-  if (axis === 'x') {
-    const max = (el.scrollWidth ?? 0) - (el.clientWidth ?? 0)
-    if (max <= threshold) return ''
-    const pos = Math.abs(el.scrollLeft ?? 0)
-    const start = pos > threshold
-    const end = pos < max - threshold
-    return start && end ? 'both' : start ? 'start' : end ? 'end' : ''
-  }
-  const max = (el.scrollHeight ?? 0) - (el.clientHeight ?? 0)
-  if (max <= threshold) return ''
-  const top = (el.scrollTop ?? 0) > threshold
-  const bottom = (el.scrollTop ?? 0) < max - threshold
-  return top && bottom ? 'both' : top ? 'top' : bottom ? 'bottom' : ''
-}
+export { measureScrollFade }
 
 // Keeps `data-fade` (vertical) or `data-fade-x` (horizontal) synced on a scrollable element
 // so CSS can apply edge fade masks only where clipped content exists. Re-measures on scroll,
