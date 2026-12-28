@@ -41,7 +41,7 @@ const CARD_OPTION_BYTES = 120
 // burst of cards must not grow the map without limit.
 const CARD_REGISTRY_MAX = 200
 // S5 (W34): the placeholder copy for streams opened by a card submission.
-const STREAM_PLACEHOLDER = '正在处理您的选择，请稍候...'
+let copyStreamPlaceholder = 'Processing your selection, please wait...'
 const QUEUE_REFUSAL_COOLDOWN_MS = 30_000
 // Real-time typing: a stream frame no sooner than this many ms per chat, and
 // only after this many new characters — a trade-off between liveliness and the
@@ -52,7 +52,7 @@ const STREAM_MIN_DELTA = 30
 const STREAM_CONTENT_MAX = 20480
 // The empty-submit hint rides the event's passive channel; it is copy, not a
 // data payload, so it lives with the other wire-facing strings here.
-const EMPTY_PICK_HINT = '未选择任何选项，请先勾选后再提交'
+let copyEmptyPickHint = 'Select at least one option before submitting.'
 // Truncate to a UTF-8 byte budget without splitting a code point (UTF-8
 // encodes whole code points, so walking code points is surrogate-pair-safe).
 const byteTruncate = (text, maxBytes) => {
@@ -579,7 +579,7 @@ export default {
           sendFrame({
             cmd: 'aibot_respond_msg',
             headers: { req_id: headers.req_id },
-            body: { msgtype: 'markdown', markdown: { content: EMPTY_PICK_HINT } },
+            body: { msgtype: 'markdown', markdown: { content: copyEmptyPickHint } },
           })
         }
         return
@@ -1009,7 +1009,7 @@ export default {
       typing.set(chatKey, held)
       void (async () => {
         try {
-          const frame = { msgtype: 'stream', stream: { id: held.id, state: 'OPEN', finish: false, content: STREAM_PLACEHOLDER } }
+          const frame = { msgtype: 'stream', stream: { id: held.id, state: 'OPEN', finish: false, content: copyStreamPlaceholder } }
           if (frame.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
           await serializePassive(reqId, () => request('aibot_respond_msg', frame, reqId))
         } catch {
@@ -1325,6 +1325,8 @@ export default {
       if (copy?.streamEmpty !== undefined) streamEmptyCopy = copy.streamEmpty
       if (copy?.queueBusy !== undefined) copyQueueBusy = copy.queueBusy
       if (copy?.inputTruncated !== undefined) copyInputTruncated = copy.inputTruncated
+      if (copy?.streamPlaceholder !== undefined) copyStreamPlaceholder = copy.streamPlaceholder
+      if (copy?.emptyPickHint !== undefined) copyEmptyPickHint = copy.emptyPickHint
     }
     return {
       setCopy,
@@ -1336,13 +1338,11 @@ export default {
         if (stopped || stopping.signal.aborted) throw stoppedError()
         const { text, buttons } = message
         const fullText = String(text ?? '')
-        // Any send on this chat may close the chat's live typing stream —
-        // detail markdown, the ask_user question itself, cards, the final
-        // answer are all legitimate closures of the turn's stream. The turn
-        // boundary itself is enforced in onCallback: a NEW inbound message
-        // closes the previous stream (watchdog included) before this send
-        // runs, so a stale stream can never be closed by a LATER turn's send.
-        typingThrottled.delete(chat.key)
+        // Only a reply that names its session owns the live typing stream. An
+        // interim card / notice on the same chat has no replyOfSession and must
+        // neither finish the stream bubble nor reset its typing throttle.
+        const ownsStream = typeof message.replyOfSession === 'string' && message.replyOfSession !== ''
+        if (ownsStream) typingThrottled.delete(chat.key)
         const chunks = chunkMarkdown(fullText, TEXT_LIMIT)
         // The core retries the same message object when a chunk fails, so the
         // chunks already out must not go again — the chat would read them twice.
@@ -1359,7 +1359,7 @@ export default {
         // loop below, which is exactly the pre-typing behavior; the card still
         // rides its own template_card frame either way.
         const typingHeld = typing.get(chat.key)
-        if (typingHeld !== undefined && typingHeld.closed === false) {
+        if (ownsStream && typingHeld !== undefined && typingHeld.closed === false) {
           typingHeld.closed = true
           if (typingHeld.timer !== undefined) clearTimeout(typingHeld.timer)
           let finished = false

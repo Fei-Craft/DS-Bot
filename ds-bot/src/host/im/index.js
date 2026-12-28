@@ -199,6 +199,8 @@ export function install(rt) {
         queueBusy: 'A message is still being processed; please wait before sending another one.',
         tokenBudget: `Hourly token budget reached (${values.used}/${values.budget}); please try again later.`,
         streamEmpty: 'Done.',
+        streamPlaceholder: 'Processing your selection, please wait...',
+        emptyPickHint: 'Select at least one option before submitting.',
         inputTruncated: `\n\n(Input truncated after ${values.chars} characters.)`,
       },
       zh: {
@@ -278,6 +280,8 @@ export function install(rt) {
         queueBusy: '当前有消息正在处理，请稍候后再发',
         tokenBudget: `当前小时额度已用完（已用 ${values.used}/${values.budget} tokens），请稍后再试`,
         streamEmpty: '处理完成。',
+        streamPlaceholder: '正在处理您的选择，请稍候...',
+        emptyPickHint: '未选择任何选项，请先勾选后再提交。',
         inputTruncated: `\n\n（输入过长，已截取前 ${values.chars} 字。）`,
       },
       'zh-TW': {
@@ -357,6 +361,8 @@ export function install(rt) {
         queueBusy: '目前有訊息正在處理，請稍候再傳',
         tokenBudget: `本小時額度已用完（已用 ${values.used}/${values.budget} tokens），請稍後再試`,
         streamEmpty: '處理完成。',
+        streamPlaceholder: '正在處理您的選擇，請稍候...',
+        emptyPickHint: '未選擇任何選項，請先勾選後再提交。',
         inputTruncated: `\n\n（輸入過長，已擷取前 ${values.chars} 字。）`,
       },
       ja: {
@@ -436,6 +442,8 @@ export function install(rt) {
         queueBusy: '前のメッセージを処理しています。しばらく待ってから送信してください。',
         tokenBudget: `1時間のトークン上限に達しました（${values.used}/${values.budget}）。しばらくしてからもう一度お試しください。`,
         streamEmpty: '処理が完了しました。',
+        streamPlaceholder: '選択を処理しています。しばらくお待ちください...',
+        emptyPickHint: 'オプションを1つ以上選択してから送信してください。',
         inputTruncated: `\n\n（入力が長すぎるため ${values.chars} 文字に切り詰めました。）`,
       },
       ko: {
@@ -515,6 +523,8 @@ export function install(rt) {
         queueBusy: '이전 메시지를 처리하고 있습니다. 잠시 후 다시 보내 주세요.',
         tokenBudget: `시간당 토큰 한도에 도달했습니다(${values.used}/${values.budget}). 잠시 후 다시 시도해 주세요.`,
         streamEmpty: '처리가 완료되었습니다.',
+        streamPlaceholder: '선택을 처리하는 중입니다. 잠시 기다려 주세요...',
+        emptyPickHint: '제출하기 전에 옵션을 하나 이상 선택하세요.',
         inputTruncated: `\n\n(입력이 길어 ${values.chars}자까지 잘렸습니다.)`,
       },
       es: {
@@ -594,6 +604,8 @@ export function install(rt) {
         queueBusy: 'Todavía hay un mensaje en proceso; espera antes de enviar otro.',
         tokenBudget: `Límite de tokens por hora alcanzado (${values.used}/${values.budget}); inténtalo de nuevo más tarde.`,
         streamEmpty: 'Hecho.',
+        streamPlaceholder: 'Procesando tu selección, espera un momento...',
+        emptyPickHint: 'Selecciona al menos una opción antes de enviar.',
         inputTruncated: `\n\n(Entrada truncada tras ${values.chars} caracteres.)`,
       },
       fr: {
@@ -673,6 +685,8 @@ export function install(rt) {
         queueBusy: 'Un message est encore en cours de traitement ; patientez avant d\'en envoyer un autre.',
         tokenBudget: `Quota horaire de tokens atteint (${values.used}/${values.budget}) ; réessayez plus tard.`,
         streamEmpty: 'Terminé.',
+        streamPlaceholder: 'Traitement de votre sélection, veuillez patienter...',
+        emptyPickHint: 'Sélectionnez au moins une option avant de valider.',
         inputTruncated: `\n\n(Entrée tronquée après ${values.chars} caractères.)`,
       },
       de: {
@@ -752,6 +766,8 @@ export function install(rt) {
         queueBusy: 'Eine Nachricht wird noch verarbeitet; bitte warten Sie, bevor Sie eine weitere senden.',
         tokenBudget: `Stundenlimit für Tokens erreicht (${values.used}/${values.budget}); bitte später erneut versuchen.`,
         streamEmpty: 'Erledigt.',
+        streamPlaceholder: 'Auswahl wird verarbeitet, bitte warten...',
+        emptyPickHint: 'Wähle mindestens eine Option aus, bevor du absendest.',
         inputTruncated: `\n\n(Eingabe nach ${values.chars} Zeichen gekürzt.)`,
       },
     }
@@ -5236,7 +5252,7 @@ export function install(rt) {
       // handed over once per connection, together with the deployment's wire
       // diagnostics path (`im.wireLog`, absent = off). Adapters without the
       // hook keep their built-in copy.
-      try { handle?.setCopy?.({ streamEmpty: text('streamEmpty'), queueBusy: text('queueBusy'), inputTruncated: chars => text('inputTruncated', { chars }) }) } catch { /* isolate adapter faults */ }
+      try { handle?.setCopy?.({ streamEmpty: text('streamEmpty'), queueBusy: text('queueBusy'), inputTruncated: chars => text('inputTruncated', { chars }), streamPlaceholder: text('streamPlaceholder'), emptyPickHint: text('emptyPickHint') }) } catch { /* isolate adapter faults */ }
       // A stop() or disable/swap during connect took the slot or eligibility back:
       // undo the just-started adapter instead of leaving it running unreachable.
       if (runners.get(conn.id) !== runner || runner.stopped === true || canStartConnection(conn.id) !== conn || runtimes.get(conn.id) !== envHeld || runtimes.get(conn.id)?.epoch !== envEpoch || envEpoch !== runtimeEpoch || isHeldLeaseStale(conn.id, envHeld)) {

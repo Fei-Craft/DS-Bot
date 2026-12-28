@@ -1832,7 +1832,7 @@ test('an empty submit asks the user to pick first and never reaches the core', a
   const hint = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_msg'))
   assert.equal(hint.headers.req_id, 'req-empty', 'the hint rides the event req_id')
   assert.equal(hint.body.msgtype, 'markdown', 'the hint carries a wire msgtype')
-  assert.ok(hint.body.markdown.content.includes('未选择任何选项'), 'the hint names the problem')
+  assert.ok(hint.body.markdown.content.includes('Select at least one option'), 'the hint names the problem')
   assert.equal(actions.length, 0, 'the empty submit never reached the core')
   await new Promise(done => setTimeout(done, 150))
   assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'), false, 'nothing was greyed out')
@@ -2027,6 +2027,27 @@ test('a reply during typing finishes the stream with the full text', async (t) =
   assert.equal(fake.packets.find(packet => packet.body?.msgtype === 'stream').body.stream.finish, false, 'the stream opened unfinished')
 })
 
+// Only a reply naming its session may close/reset the typing stream: interim
+// notices and cards on the same chat must leave the running bubble alone.
+test('an interim notice without replyOfSession neither finishes nor replaces the live typing stream', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'Answer so far', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Interim notice' })
+  await new Promise(done => setTimeout(done, 80))
+  assert.equal(fake.packets.some(packet => packet.body?.stream?.finish === true), false, 'the interim notice did not finish the stream')
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The final answer', replyOfSession: 'sess-a' })
+  const finish = await until(() => fake.packets.find(packet => packet.body?.stream?.finish === true))
+  assert.equal(finish.body.stream.content, 'The final answer', 'the reply with replyOfSession closes with its own text')
+})
+
 // Degradation: without a passive req_id (no callback yet) typing stays silent,
 // and a gateway rate limit stops the typing for that chat at once while the
 // reply keeps its ordinary path.
@@ -2173,7 +2194,7 @@ test('an ambiguous finish counts as delivered and a retry does not duplicate', a
 // with the text that send delivers — detail markdown, the ask_user question
 // itself, cards and the final answer are all legitimate closures of the turn's
 // stream. A later turn must not resurrect a closed stream.
-test('a card send mid-stream closes the typing stream with the draft, and later sends never resurrect it', async (t) => {
+test('a card send mid-stream leaves the typing stream open for the reply, and later sends never resurrect a closed stream', async (t) => {
   const fake = await fakeWecom()
   const statuses = []
   const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
@@ -2184,13 +2205,16 @@ test('a card send mid-stream closes the typing stream with the draft, and later 
   await new Promise(done => setTimeout(done, 120))
   handle.onReplyStream('u1', 'draft explanation', 'chunk')
   await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === 'draft explanation'))
-  // Same-turn send: the card legitimately closes the turn's stream (the draft
-  // went out inside it) and fires no separate markdown duplicate.
+  // A mid-stream card has no replyOfSession: it is an interim send and must not
+  // close or replace the bubble the running turn is streaming into.
   await handle.send({ key: 'u1', kind: 'direct' }, { text: '先选一个', buttons: [{ data: 'q:q1:0', label: 'A' }] })
   await until(() => fake.packets.some(packet => packet.body?.template_card !== undefined))
-  const finish = fake.packets.find(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true)
-  assert.ok(finish, 'the same-turn card closed the typing stream')
-  assert.equal(finish.body.stream.content, '先选一个', 'the closure carries the actual sent text (v3.1 semantics: finish = what the send delivers)')
+  assert.equal(fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true), false, 'the interim card left the typing stream open')
+  // The reply naming its session closes the stream with its own text.
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: '先选一个', replyOfSession: 'sess-t' })
+  const finish = await until(() => fake.packets.find(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true))
+  assert.ok(finish, 'the reply closed the typing stream')
+  assert.equal(finish.body.stream.content, '先选一个', 'the closure carries the actual reply text')
   const finishAt = fake.packets.indexOf(finish)
   assert.equal(fake.packets.slice(finishAt + 1).some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false), false, 'no stale typing frame follows the closure')
   // A LATER turn (a new inbound message already moved the passive req_id)
@@ -2832,7 +2856,7 @@ test('an empty reply finishes the stream with non-empty fallback content', async
   await new Promise(done => setTimeout(done, 120)) // the callback frame crosses the fake socket asynchronously
   handle.onReplyStream('u1', 'Working on it', 'chunk')
   await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
-  await handle.send({ key: 'u1', kind: 'direct' }, { text: '' })
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: '', replyOfSession: 'sess-empty' })
   const finish = await until(() => fake.packets.find(packet => packet.body?.stream?.finish === true))
   assert.ok(String(finish.body.stream.content).length > 0, 'the finish frame is never empty')
 })
@@ -2866,7 +2890,7 @@ test('a busy chat refuses a real callback without breaking the running stream', 
   handle.onReplyStream('u1', 'The answer is streaming — and still growing', 'chunk')
   await until(() => fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false).length === 2)
   busy = false
-  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The complete final answer' })
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The complete final answer', replyOfSession: 'sess-busy' })
   const finish = await until(() => fake.packets.find(packet => packet.body?.stream?.finish === true))
   assert.equal(finish.body.stream.id, openId, 'the original bubble finishes whole')
   assert.equal(finish.body.stream.content, 'The complete final answer')
