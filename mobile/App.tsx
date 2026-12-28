@@ -113,30 +113,38 @@ function useLang(): string | undefined {
     const read = () => void readPrefs().then(apply).catch(() => apply({}))
     read()
     const offPrefs = onPrefsChange(read)
+    const syncSystemLocale = () => {
+      if (!hydrated || getLang() !== 'system') return
+      const nextKey = `system:${resolveTargetLocale('system')}`
+      const pending = refreshSystemLang()
+      if (pending !== null) {
+        void pending.catch(() => {})
+      } else if (lastDisplayedKey !== nextKey) {
+        syncDisplay()
+      }
+    }
     const appSub = AppState.addEventListener('change', state => {
       if (state !== 'active' || isSelectLangInFlight()) return
       const err = getLangLoadError()
       if (err !== null) {
         // Retry only when the failed target matches the persisted preference;
-        // preserve unpersisted manual selection errors so LanguageSettings keeps its retry banner.
+        // otherwise keep unpersisted manual selection errors for LanguageSettings
+        // unless the OS locale itself changed while following system.
         void readPrefs().then(prefs => {
           if (!alive || isSelectLangInFlight()) return
           const persisted = normalizeMobileLangPref(prefs.lang) as LangPref
           if (persisted === err.pref) {
             void selectLang(persisted).catch(() => {})
+            return
           }
-        }).catch(() => {})
+          syncSystemLocale()
+        }).catch(() => {
+          if (!alive || isSelectLangInFlight()) return
+          syncSystemLocale()
+        })
         return
       }
-      if (hydrated && getLang() === 'system') {
-        const nextKey = `system:${resolveTargetLocale('system')}`
-        const pending = refreshSystemLang()
-        if (pending !== null) {
-          void pending.catch(() => {})
-        } else if (lastDisplayedKey !== nextKey) {
-          syncDisplay()
-        }
-      }
+      syncSystemLocale()
     })
     return () => { alive = false; setForegroundLanguageActive(false); offPrefs(); offLang(); appSub.remove() }
   }, [])

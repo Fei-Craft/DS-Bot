@@ -1,9 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
-import { writePrefs } from '../store.ts'
 import {
   getLang,
-  getLangLoadError,
   isLangLoaded,
   MOBILE_LANGUAGE_OPTIONS,
   onLangChange,
@@ -16,63 +14,20 @@ import { CheckIcon } from '../ui/icons.tsx'
 import { radius, shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { Page, PageScroll } from '../ui/form.tsx'
 import { TopBar } from '../ui/top-bar.tsx'
-
-interface LanguageError {
-  id: LangPref
-  message: string
-}
-
-let persistError: LanguageError | null = null
-let persistSeq = 0
-const persistErrorListeners = new Set<() => void>()
-
-function extractErrorDetail(err: unknown): string {
-  return err instanceof Error ? err.message.trim() : typeof err === 'string' ? err.trim() : ''
-}
-
-function setPersistError(next: LanguageError | null): void {
-  if (persistError === next) return
-  persistError = next
-  persistErrorListeners.forEach(listener => listener())
-}
-
-function onPersistErrorChange(listener: () => void): () => void {
-  persistErrorListeners.add(listener)
-  return () => { persistErrorListeners.delete(listener) }
-}
-
-function readLoadError(): LanguageError | null {
-  const err = getLangLoadError()
-  return err ? { id: err.pref, message: err.message || t('Something went wrong') } : null
-}
-
-function readError(): LanguageError | null {
-  if (persistError !== null && persistError.id === getLang()) return persistError
-  return readLoadError()
-}
-
-function persistLanguagePref(next: LangPref): void {
-  const seq = ++persistSeq
-  setPersistError(null)
-  void writePrefs({ lang: next }).then(
-    () => {
-      if (persistSeq === seq && persistError !== null) {
-        setPersistError(null)
-      }
-    },
-    (err: unknown) => {
-      if (persistSeq !== seq) return
-      const detail = extractErrorDetail(err)
-      setPersistError({ id: next, message: detail || t('Something went wrong') })
-    },
-  )
-}
+import {
+  extractErrorDetail,
+  onPersistErrorChange,
+  persistLanguagePref,
+  readLanguageError,
+  readPersistError,
+  type LanguageError,
+} from './language-persist.ts'
 
 export function LanguageSettings({ navigation }: { navigation: any }) {
   const { p } = useTheme()
   const [selected, setSelected] = useState<LangPref>(() => getLang())
   const [loadingId, setLoadingId] = useState<LangPref | null>(null)
-  const [failed, setFailed] = useState<LanguageError | null>(() => readError())
+  const [failed, setFailed] = useState<LanguageError | null>(() => readLanguageError())
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -81,11 +36,11 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
       if (!mountedRef.current) return
       setSelected(getLang())
       setLoadingId(null)
-      setFailed(readError())
+      setFailed(readLanguageError())
     })
     const offPersist = onPersistErrorChange(() => {
       if (!mountedRef.current) return
-      setFailed(readError())
+      setFailed(readLanguageError())
     })
     return () => {
       mountedRef.current = false
@@ -95,8 +50,6 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
   }, [])
 
   const pick = (next: LangPref) => {
-    persistSeq++
-    setPersistError(null)
     setFailed(null)
     const target = resolveTargetLocale(next)
     const needsLoad = !isLangLoaded(target)
@@ -104,13 +57,13 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
       setLoadingId(null)
       setSelected(next)
       void selectLang(next)
-      persistLanguagePref(next)
+      void persistLanguagePref(next)
       return
     }
     setLoadingId(next)
     void selectLang(next).then((applied) => {
       if (!applied) return
-      persistLanguagePref(next)
+      void persistLanguagePref(next)
       if (!mountedRef.current) return
       setLoadingId(null)
       setSelected(next)
@@ -118,6 +71,11 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
       if (!mountedRef.current) return
       setLoadingId(null)
       setSelected(getLang())
+      const currentPersistErr = readPersistError()
+      if (currentPersistErr !== null) {
+        setFailed(currentPersistErr)
+        return
+      }
       const detail = extractErrorDetail(err)
       setFailed({ id: next, message: detail || t('Something went wrong') })
     })

@@ -575,6 +575,61 @@ test('system locale switch to unloaded failing pack preserves system pref when d
   assert.equal(fresh.resolvedLang(), 'en')
 })
 
+test('abandoned manual selection error does not block refreshSystemLang when OS locale switches', async ctx => {
+  const { registerHooks } = await import('node:module')
+  const origDateTimeFormat = Intl.DateTimeFormat
+  let currentSystemLocale = 'en-US'
+  Intl.DateTimeFormat = function () {
+    return { resolvedOptions: () => ({ locale: currentSystemLocale }) }
+  } as unknown as typeof Intl.DateTimeFormat
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.endsWith('/locales/de.ts') || specifier.endsWith('/locales/de.js')) {
+        return { url: 'mock:fail-de-runtime', shortCircuit: true }
+      }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url === 'mock:fail-de-runtime') {
+        throw new Error('offline loading de')
+      }
+      return nextLoad(url, context)
+    },
+  })
+  ctx.after(() => {
+    Intl.DateTimeFormat = origDateTimeFormat
+    hooks.deregister()
+  })
+
+  const fresh = await import(`./i18n.ts?abandoned-manual-error=${Date.now()}`) as typeof import('./i18n.ts')
+  await fresh.selectLang('system')
+  assert.equal(fresh.getLang(), 'system')
+  assert.equal(fresh.resolvedLang(), 'en')
+
+  // User tries selecting unloaded 'de' offline, fails, and leaves LanguageSettings.
+  await assert.rejects(() => fresh.selectLang('de'), /offline loading de/)
+  assert.equal(fresh.getLang(), 'system')
+  assert.deepEqual(fresh.getLangLoadError(), {
+    pref: 'de',
+    locale: 'de',
+    message: 'offline loading de',
+  })
+
+  // Without an OS locale change, refreshSystemLang is a no-op and preserves the manual error banner.
+  assert.equal(fresh.refreshSystemLang(), null)
+  assert.equal(fresh.getLangLoadError()?.pref, 'de')
+
+  // User switches OS language from English to Simplified Chinese and resumes the app.
+  currentSystemLocale = 'zh-CN'
+  const pending = fresh.refreshSystemLang()
+  assert.notEqual(pending, null)
+  assert.equal(await pending, true)
+  assert.equal(fresh.getLang(), 'system')
+  assert.equal(fresh.resolvedLang(), 'zh')
+  assert.equal(fresh.getLangLoadError(), null, 'refreshSystemLang must clear stale abandoned manual error on commit')
+})
+
+
 
 
 
