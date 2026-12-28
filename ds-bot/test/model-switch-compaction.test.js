@@ -3,9 +3,18 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
+import { LlmRuntime } from '@deepseek-ai/dsh-llm'
+import * as PiAiPlugin from '@deepseek-ai/dsh-llm-pi-ai'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { createRuntime } from '../index.js'
-import { fakeContext } from './fake-ctx.js'
+import { install as installModels } from '../src/host/models.js'
+import { install as installProviders } from '../src/host/providers.js'
+import { fakeContext, fakePiAiImageRequestTarget } from './fake-ctx.js'
 import { stableCacheKey } from '../src/host/cache-key.js'
 import { isPrefixReusableCompaction } from '../src/host/cache-prefix.js'
 
@@ -73,6 +82,10 @@ function start({ summarize = true, outlet = false, stream, messages = [{ role: '
   Object.assign(ctx, {
     llm: {
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+      listConfigurableProviders: () => ['deepseek', 'old', 'small'].map(provider => ({
+        provider, displayName: ({ deepseek: 'DeepSeek', old: 'Old', small: 'Small' })[provider] ?? provider, settingsNs: 'llm-pi-ai', settingsPath: ['providers', provider], declared: true,
+      })),
+      imageRequestTarget: fakePiAiImageRequestTarget(['deepseek', 'old', 'small']),
       listModels: async () => [{ id: 'v4' }],
       resolveModelInfo: async () => ({ context: { contextWindow: 100_000 }, defaultMaxTokens: 8_000 }),
       stream(options) {
@@ -358,4 +371,98 @@ test('a checkpoint the route cannot write still fails outside a switch', async (
     () => compaction.compactNow(session, new AbortController().signal, 'command-1'),
     undefined,
   )
+})
+
+test('model switch through real BasicCompactionEngine succeeds after boot repair strips oversized maxTokens', async (t) => {
+  const dirtyProfile = {
+    displayName: 'Gateway',
+    api: 'openai-completions',
+    baseURL: 'https://gateway.example/v1',
+    compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+    models: [
+      { id: 'k3.1-pro', contextWindow: 1_048_576, maxTokens: 1_048_576 },
+      { id: 'MiniMax-M2.7', contextWindow: 204_800, maxTokens: 131_072 },
+      { id: 'qwen4-max-preview', contextWindow: 1_000_000, maxTokens: 393_216 },
+    ],
+  }
+  const makeEngine = async (profile) => {
+    const root = new Context()
+    root.provide('tokenMeter', {
+      measure: () => ({ totalTokens: 100, nodes: [] }),
+      estimateMessage: message => TokenMeter.prototype.estimateMessage(message),
+    })
+    await root.plugin(LlmRuntime)
+    await root.plugin(SessionStore)
+    await root.plugin(PersistedSessionDataService)
+    await root.plugin(SessionProjectionRegistry)
+    await root.plugin(PiAiPlugin, { providers: { gw: profile } })
+    await root.plugin(BasicCompactionEngine, { retainTail: true })
+    await new Promise(resolve => root.inject(['llm', 'compaction'], resolve))
+    t.after(() => root.fiber.dispose())
+    return root
+  }
+  const switchTo = async (root, model) => root.waterfall(
+    'agent/pre-step',
+    {
+      agent: {
+        options: { provider: 'deepseek', model: 'v4' },
+        session: {
+          id: 'switch-budget-e2e',
+          seq: 0,
+          surface: { nodes: [], replaceGeneration: 0 },
+          requestHeader: () => ({ config: { provider: 'deepseek', model: 'v4' } }),
+        },
+      },
+      signal: new AbortController().signal,
+      modelSelection: { provider: 'gw', model },
+    },
+    () => ({ provider: 'gw', model }),
+  )
+
+  const broken = await makeEngine(dirtyProfile)
+  await assert.rejects(
+    () => switchTo(broken, 'k3.1-pro'),
+    err => err?.code === 'MODEL_SWITCH_COMPACTION_FAILED',
+    'expected MODEL_SWITCH_COMPACTION_FAILED before repair for k3.1-pro',
+  )
+
+  let revision = 0
+  let stored = { providers: { gw: structuredClone(dirtyProfile) } }
+  const settings = {
+    describe: () => [{ ns: 'llm-pi-ai', revision, value: structuredClone(stored), user: structuredClone(stored), base: {} }],
+    mutate: async (_ns, ops, expected) => {
+      assert.equal(expected, revision)
+      const next = structuredClone(stored)
+      for (const op of ops) {
+        const parent = op.path.slice(0, -1).reduce((value, key) => (value[key] ??= {}), next)
+        if (op.op === 'set') parent[op.path.at(-1)] = op.value
+        else delete parent[op.path.at(-1)]
+      }
+      stored = next
+      revision += 1
+    },
+  }
+  const ctx = {
+    on: () => () => {},
+    get: name => (name === 'settings' ? settings : name === 'credentials' ? { describe: async () => ({ configured: true, writable: true }) } : undefined),
+    llm: {
+      listProviders: () => [{ id: 'gw', name: 'Gateway' }],
+      listModels: async () => stored.providers.gw.models,
+      listConfigurableProviders: () => [{ provider: 'gw', displayName: 'Gateway', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'gw'], declared: true }],
+      imageRequestTarget: fakePiAiImageRequestTarget(['gw']),
+      discoverModels: async () => [],
+    },
+  }
+  const rt = { ctx, state: { bots: {} }, contextRuntime: { clearWindowCache() {} } }
+  installModels(rt)
+  installProviders(rt)
+  await rt.providersView()
+
+  const repaired = await makeEngine(stored.providers.gw)
+  for (const model of ['k3.1-pro', 'MiniMax-M2.7', 'qwen4-max-preview']) {
+    const resolved = await switchTo(repaired, model)
+    assert.deepEqual(resolved, { provider: 'gw', model })
+  }
+  const qwenInfo = await repaired.llm.resolveModelInfo('gw', 'qwen4-max-preview')
+  assert.equal(qwenInfo.defaultMaxTokens, 393_216)
 })

@@ -14,7 +14,7 @@ const driverTools = (session, origin, handoffs) => refTools.map(tool => ({
     },
   }))
 
-export async function runTask({ session, goal, complete, origin, maxSteps = 8 }) {
+export async function runTask({ session, goal, complete, origin, maxSteps = 20 }) {
   if (typeof complete !== 'function') throw new Error('browser_task needs a Bot session model')
   const handoffs = []
   const result = await runToolLoop({
@@ -23,6 +23,7 @@ export async function runTask({ session, goal, complete, origin, maxSteps = 8 })
     goal,
     system: refsPrompt,
     maxSteps,
+    isHandedOff: () => Boolean(session.hold) || handoffs.length > 0,
   })
   const steps = result.trace.map(step => `${step.name} ${JSON.stringify(step.args)}`).join('\n')
   const text = [
@@ -45,6 +46,7 @@ export const toolDefs = [
   {
     name: 'browser_task',
     needsBrowser: true,
+    needsComplete: true,
     description: 'Run a whole web task in this Bot\'s browser: open pages, read them, click, and type. Returns the answer and the steps. Login, payment, and captcha are handed to the user.',
     parameters: {
       goal: { type: 'string', required: true, description: 'What to do on the web, including the address when you know it' },

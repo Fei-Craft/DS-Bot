@@ -35,7 +35,7 @@ import {
   logoOf,
   modelsFor,
   splitProfileRoute as clientSplitProfileRoute,
-} from '../src/client/agent-routes.js'
+} from '../src/shared/agent-routes.js'
 import { fakeContext } from './fake-ctx.js'
 
 function writeNodeModule(dir, name, body) {
@@ -67,7 +67,7 @@ async function collect(stream) {
 
 const userMsg = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
 
-test('profile route parsing, validation, env isolation, and sign-in hints', (t) => {
+test('profile route parsing, validation, env isolation, and sign-in hints', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-prof-home-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
 
@@ -101,18 +101,31 @@ test('profile route parsing, validation, env isolation, and sign-in hints', (t) 
   assert.throws(() => profileRoute('local-unknown', 'work'))
   assert.throws(() => profileRoute('local-claude-code', '../bad'))
 
-  // Only CLIs with verified env-var isolation support profiles (no blind XDG_CONFIG_HOME fallback)
+  // Only CLIs with verified isolation support profiles (no blind XDG_CONFIG_HOME fallback)
   assert.equal(profileEnvKeyFor('local-claude-code'), 'CLAUDE_CONFIG_DIR')
   assert.equal(profileEnvKeyFor('local-codex-cli'), 'CODEX_HOME')
-  assert.equal(supportsProfiles('local-claude-code'), true)
-  assert.equal(supportsProfiles('local-codex-cli'), true)
-  for (const unsupported of [
+  assert.equal(profileEnvKeyFor('local-cursor-cli', 'darwin'), null)
+  assert.equal(profileEnvKeyFor('local-cursor-cli', 'linux'), 'XDG_CONFIG_HOME')
+  assert.equal(profileEnvKeyFor('local-cursor-cli', 'win32'), 'APPDATA')
+  assert.equal(supportsProfiles('local-cursor-cli', 'darwin'), false, 'macOS Cursor CLI hardcodes ~/.cursor/auth.json')
+  assert.equal(supportsProfiles('local-cursor-cli', 'linux'), true)
+  assert.equal(supportsProfiles('local-cursor-cli', 'win32'), true)
+  assert.equal(profileEnvKeyFor('local-devin-cli', 'darwin'), 'XDG_DATA_HOME')
+  assert.equal(profileEnvKeyFor('local-devin-cli', 'win32'), 'APPDATA')
+  assert.equal(profileEnvKeyFor('local-antigravity'), null)
+  for (const supported of [
+    'local-claude-code',
+    'local-codex-cli',
+    'local-grok-cli',
     'local-devin-cli',
-    'local-cursor-cli',
+    'local-antigravity',
+  ]) {
+    assert.equal(supportsProfiles(supported), true, `${supported} supports verified profile isolation`)
+  }
+  for (const unsupported of [
     'local-gemini-cli',
     'local-qwen-code',
     'local-codebuddy',
-    'local-antigravity',
     'local-opencode',
   ]) {
     assert.equal(profileEnvKeyFor(unsupported), null, `${unsupported} must not fall back to XDG_CONFIG_HOME`)
@@ -121,6 +134,132 @@ test('profile route parsing, validation, env isolation, and sign-in hints', (t) 
     assert.throws(() => validateProfile({ baseRoute: unsupported, name: 'Work' }), /does not support isolated profiles/)
     assert.equal(engineOf(`${unsupported}@work`, [], [{ id: 'work', baseRoute: unsupported, name: 'Work' }], { home }), undefined)
   }
+
+  // Verified multi-var / flag isolation for Devin, Cursor (Linux/Windows), and Antigravity
+  const devinDir = join(home, 'cli-profiles', 'devin-work')
+  assert.deepEqual(profileEnvFor('local-devin-cli', devinDir, { XDG_DATA_HOME: '/wrong' }, { platform: 'darwin' }), {
+    XDG_DATA_HOME: `${devinDir}/data`,
+    XDG_CONFIG_HOME: `${devinDir}/config`,
+    XDG_CACHE_HOME: `${devinDir}/cache`,
+  })
+  assert.deepEqual(profileEnvFor('local-devin-cli', 'C:\\profiles\\devin-work', {}, { platform: 'win32' }), {
+    APPDATA: 'C:\\profiles\\devin-work\\roaming',
+    LOCALAPPDATA: 'C:\\profiles\\devin-work\\local',
+  })
+  const devinSpec = engineOf('local-devin-cli@work', [], [{ id: 'work', baseRoute: 'local-devin-cli', name: 'Work', configDir: devinDir }], { home })
+  assert.deepEqual(devinSpec.args, ['acp', '--process-model', 'in-process'])
+  assert.deepEqual(devinSpec.signedIn.args, ['auth', 'status', '--process-model', 'in-process'])
+  assert.equal(signInFor(devinSpec, '/usr/bin/devin'), undefined)
+
+  const cursorDir = '/tmp/cursor-work'
+  assert.throws(() => profileEnvFor('local-cursor-cli', cursorDir, {}, { platform: 'darwin' }), /does not support isolated profiles/)
+  assert.throws(() => validateProfile({ baseRoute: 'local-cursor-cli', name: 'Work' }, { platform: 'darwin' }), /does not support isolated profiles/)
+  assert.deepEqual(profileEnvFor('local-cursor-cli', cursorDir, { AGENT_CLI_CREDENTIAL_STORE: 'keychain' }, { platform: 'linux' }), {
+    XDG_CONFIG_HOME: '/tmp/cursor-work/config',
+    CURSOR_CONFIG_DIR: cursorDir,
+    CURSOR_DATA_DIR: cursorDir,
+    AGENT_CLI_CREDENTIAL_STORE: 'file',
+  })
+  assert.deepEqual(profileEnvFor('local-cursor-cli', 'C:\\profiles\\cursor-work', {}, { platform: 'win32' }), {
+    APPDATA: 'C:\\profiles\\cursor-work\\roaming',
+    CURSOR_CONFIG_DIR: 'C:\\profiles\\cursor-work',
+    CURSOR_DATA_DIR: 'C:\\profiles\\cursor-work',
+    AGENT_CLI_CREDENTIAL_STORE: 'file',
+  })
+  const cursorLinuxSpec = engineOf('local-cursor-cli@work', [], [{ id: 'work', baseRoute: 'local-cursor-cli', name: 'Work', configDir: cursorDir }], { home, platform: 'linux' })
+  assert.equal(cursorLinuxSpec.signedIn.fallback.macKeychain, undefined, 'Cursor profile must never fall back to macOS Keychain')
+  assert.equal(cursorLinuxSpec.signedIn.fallback.platformFile.default.env, 'XDG_CONFIG_HOME')
+  assert.equal(cursorLinuxSpec.signedIn.fallback.platformFile.win32.env, 'APPDATA')
+  assert.equal(signInFor(cursorLinuxSpec, '/usr/bin/cursor-agent', { platform: 'linux' }), undefined)
+  assert.throws(() => validateProfile({ baseRoute: 'local-cursor-cli', name: 'GlobalCursor', configDir: '/srv/u/.config/cursor' }, { platform: 'linux', userHome: '/srv/u', env: {} }), /default global directory/)
+
+  const agyDir = join(home, 'cli-profiles', 'agy-work')
+  assert.deepEqual(profileEnvFor('local-antigravity', agyDir), { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' })
+  const agyDefaultSpec = engineOf('local-antigravity')
+  assert.equal(agyDefaultSpec.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined, 'default Antigravity account must not force file token storage (keeps OS keychain / Credential Manager)')
+  const agySpec = engineOf('local-antigravity@work', [], [{ id: 'work', baseRoute: 'local-antigravity', name: 'Work', configDir: agyDir }], { home })
+  assert.equal(engineOf('local-antigravity@empty', [], [{ id: 'empty', baseRoute: 'local-antigravity', name: 'Empty', configDir: '' }], { home }), undefined, 'empty configDir must fail closed instead of building a profile spec')
+  assert.equal(engineOf('local-antigravity@blank', [], [{ id: 'blank', baseRoute: 'local-antigravity', name: 'Blank', configDir: '   ' }], { home }), undefined, 'whitespace configDir must fail closed')
+  assert.equal(engineOf('local-devin-cli@empty', [], [{ id: 'empty', baseRoute: 'local-devin-cli', name: 'Empty', configDir: '' }], { home }), undefined)
+  assert.equal(engineOf('local-cursor-cli@empty', [], [{ id: 'empty', baseRoute: 'local-cursor-cli', name: 'Empty', configDir: '' }], { home, platform: 'linux' }), undefined)
+  assert.deepEqual(agySpec.args, ['acp', '--gemini-dir', agyDir, '--app-data-dir', 'antigravity-acp'])
+  assert.equal(agySpec.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1', 'named Antigravity profile forces file token storage')
+  assert.equal(agySpec.modelsArgs, undefined, 'Antigravity profile omits global agy models probe')
+  // The profile keeps the quota probe: unlike `agy models`, `agy usage` is probed in an
+  // isolated staged HOME so it reads exactly this account's copied token. Dropping
+  // spec.quota here was what hid every named Antigravity account from the settings page.
+  assert.equal(typeof agySpec.quota?.probe, 'function', 'Antigravity profile keeps its quota probe')
+  assert.equal(agySpec.quota.minVersion, '1.5.20')
+  assert.equal(agySpec.profile, true)
+  assert.equal(agySpec.profileDir, agyDir)
+  assert.equal(agySpec.signedIn.antigravityProfileDir, agyDir)
+  assert.equal(signInFor(agySpec, '/usr/bin/agy'), undefined)
+  assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), false)
+  mkdirSync(join(agyDir, 'antigravity-acp'), { recursive: true })
+  const agyTokenPath = join(agyDir, 'antigravity-acp', 'antigravity-oauth-token')
+  writeFileSync(agyTokenPath, '{}')
+  assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), false, 'valid empty JSON with no token still reports signed out')
+  writeFileSync(agyTokenPath, '{"token":')
+  assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), null, 'mid-write truncated JSON reports unknown instead of signed out')
+  writeFileSync(agyTokenPath, JSON.stringify({
+    token: { access_token: 'at-1', refresh_token: 'rt-1', token_type: 'Bearer' },
+    auth_method: 'oauth-personal',
+    id_token_email: 'agy@example.invalid',
+  }))
+  assert.equal(
+    await probeSignIn('/usr/bin/agy', agySpec.signedIn, {
+      isolated: true,
+      readFile: () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }) },
+    }),
+    null,
+    'transient EBUSY read error reports unknown instead of signed out',
+  )
+  assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), true)
+  if (process.platform !== 'win32') {
+    // A saved symlinked config folder (accepted by validateProfile + ensureProfileDir)
+    // must still classify sign-in accurately instead of falsely reporting signed out.
+    const linkedTarget = join(home, 'external-disk', 'agy-work-real')
+    const linkedProfile = join(home, 'cli-profiles', 'agy-work-link')
+    mkdirSync(join(linkedTarget, 'antigravity-acp'), { recursive: true })
+    symlinkSync(linkedTarget, linkedProfile)
+    const validatedLinked = validateProfile(
+      { baseRoute: 'local-antigravity', name: 'Linked Work', configDir: linkedProfile },
+      { userHome: home, env: {} },
+    )
+    assert.equal(validatedLinked.configDir, linkedProfile, 'validateProfile preserves the configured symlink path')
+    assert.doesNotThrow(() => ensureProfileDir(linkedProfile, { managed: false }))
+    const linkedSpec = engineOf('local-antigravity@linked-work', [], [validatedLinked], { home })
+    assert.equal(await probeSignIn('/usr/bin/agy', linkedSpec.signedIn, { isolated: true }), false, 'signed-out linked folder still reports false')
+    writeFileSync(join(linkedTarget, 'antigravity-acp', 'antigravity-oauth-token'), JSON.stringify({
+      token: { access_token: 'at-linked', refresh_token: 'rt-linked', token_type: 'Bearer' },
+    }))
+    assert.equal(await probeSignIn('/usr/bin/agy', linkedSpec.signedIn, { isolated: true }), true, 'signed-in linked folder must report true, not false')
+
+    // Dangling config-folder symlink has no target directory -> confirmed missing (false).
+    const danglingLink = join(home, 'cli-profiles', 'agy-dangling-link')
+    symlinkSync(join(home, 'does-not-exist-target'), danglingLink)
+    assert.equal(await probeSignIn('/usr/bin/agy', { antigravityProfileDir: danglingLink }, { isolated: true }), false)
+
+    // Internal symlinks (antigravity-acp or token file) and oversized token files are
+    // neither followed nor treated as confirmed sign-out (return null so chat is not blocked).
+    const internalLinkProfile = join(home, 'cli-profiles', 'agy-internal-link')
+    mkdirSync(internalLinkProfile, { recursive: true })
+    symlinkSync(join(linkedTarget, 'antigravity-acp'), join(internalLinkProfile, 'antigravity-acp'))
+    assert.equal(await probeSignIn('/usr/bin/agy', { antigravityProfileDir: internalLinkProfile }, { isolated: true }), null, 'symlinked antigravity-acp must return unknown instead of false')
+
+    const tokenLinkProfile = join(home, 'cli-profiles', 'agy-token-link')
+    mkdirSync(join(tokenLinkProfile, 'antigravity-acp'), { recursive: true })
+    symlinkSync(join(linkedTarget, 'antigravity-acp', 'antigravity-oauth-token'), join(tokenLinkProfile, 'antigravity-acp', 'antigravity-oauth-token'))
+    assert.equal(await probeSignIn('/usr/bin/agy', { antigravityProfileDir: tokenLinkProfile }, { isolated: true }), null, 'symlinked token file must return unknown instead of false')
+
+    const oversizedProfile = join(home, 'cli-profiles', 'agy-oversized')
+    mkdirSync(join(oversizedProfile, 'antigravity-acp'), { recursive: true })
+    writeFileSync(join(oversizedProfile, 'antigravity-acp', 'antigravity-oauth-token'), `{"refresh_token":"${'x'.repeat(65 * 1024)}"}`)
+    assert.equal(await probeSignIn('/usr/bin/agy', { antigravityProfileDir: oversizedProfile }, { isolated: true }), null, 'oversized token file must return unknown instead of false')
+  }
+  assert.throws(() => validateProfile({ baseRoute: 'local-antigravity', name: 'GlobalAgy', configDir: join(homedir(), '.gemini') }), /default global directory/)
+  assert.throws(() => validateProfile({ baseRoute: 'local-devin-cli', name: 'GlobalDevin', configDir: '/srv/u/.local/share/devin' }, { platform: 'darwin', userHome: '/srv/u', env: {} }), /default global directory/)
+  assert.throws(() => validateProfile({ baseRoute: 'local-devin-cli', name: 'GlobalDevinWin', configDir: 'C:\\Users\\u\\AppData\\Roaming\\devin' }, { platform: 'win32', userHome: 'C:\\Users\\u', env: {} }), /default global directory/)
 
   // Isolated env vars per verified engine
   const dir = join(home, 'cli-profiles', 'test')

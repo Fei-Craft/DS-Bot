@@ -121,8 +121,9 @@ function skipOptionalTitleAndClose(text, from) {
 // slashes before Markdown parses them, while leaving code blocks, code spans, link
 // titles, UNC paths (`\\server`), and already-forward-slash destinations (`C:/...`
 // that may contain valid Markdown escapes like `\[`) untouched.
+const WINDOWS_DRIVE_LINK_RE = /[A-Za-z]:\\/
 export function normalizeFileLinks(text) {
-  if (typeof text !== 'string' || !text.includes('](') || !text.includes('\\')) return text
+  if (typeof text !== 'string' || !text.includes('](') || !WINDOWS_DRIVE_LINK_RE.test(text)) return text
   let out = ''
   let cursor = 0
   let i = 0
@@ -283,6 +284,7 @@ export function clockLabel(time, now = Date.now()) {
   const stamp = clock(time)
   if (days === 0) return t('Today {time}', { time: stamp })
   if (days === 1) return t('Yesterday {time}', { time: stamp })
+  if (days === -1) return t('Tomorrow {time}', { time: stamp })
   const sameYear = date.getFullYear() === new Date(now).getFullYear()
   const day = sameYear
     ? formatDateCached(date, 'wmd', { weekday: 'short', month: 'short', day: 'numeric' })
@@ -293,6 +295,14 @@ export function clockLabel(time, now = Date.now()) {
 // A message's own stamp: today only the clock, an earlier day named as a separator does.
 export function messageClock(time, now = Date.now()) {
   return daysBefore(new Date(time), now) === 0 ? clock(time) : clockLabel(time, now)
+}
+
+// Tooltip for a message stamp: omitted when the visible stamp already includes the full date,
+// so hovering an older timestamp does not spawn a redundant native browser tooltip.
+export function clockTitle(time, shown = messageClock(time), now = Date.now()) {
+  if (!Number.isFinite(time)) return undefined
+  const full = clockLabel(time, now)
+  return full && full !== shown ? full : undefined
 }
 
 // A short relative stamp for list rows: "just now", "5 min", "3 h", "2 d", then a date.
@@ -318,7 +328,9 @@ export const contentText = content => (content ?? [])
   .join('\n')
 // A name can contain brackets. Generated headers end at the newline; without a
 // newline, a legacy inline header still stops at its first closing bracket.
-export const HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/
+export const HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · what you take care of|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/
+// What the host tells a Bot that wakes by itself is no line of the chat.
+export const promptOf = entry => (/^\[(?:Your own time · what you take care of|You are back, as you set)\]/.test(entry.prompt ?? '') ? '' : entry.prompt ?? '')
 export const currentPart = bot => bot.sessionId ?? bot.id
 // The prompts in a due scheduled task's message. DSH frames it for the model: one
 // task as `reminder_prompt_json: "…"`, several as `reminders_json: [{reminder_prompt}]`.
@@ -333,6 +345,19 @@ export function reminderPrompts(text) {
     return []
   }
 }
+
+// DSH marks one administrative `[SCHEDULE CHANGE]` notice with the same source.kind
+// 'schedule' as a genuine reminder delivery. The first line still separates them without
+// ambiguity: every delivery frames its content as JSON field lines under
+// `[SCHEDULE REMINDER]` / `[SCHEDULE REMINDER BATCH]`, so a prompt that even starts with
+// or mentions `[SCHEDULE CHANGE]` can never move it to the first line. The header must
+// be its own line: `[SCHEDULE CHANGE]ing the plan` is user text, not a notice. This is
+// the same matcher the host keeps in schedules.js' isScheduleChangeNotice; the client
+// cannot import the host module, so both sides carry the one-line contract verbatim.
+const SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/
+export const isScheduleChangeText = text => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? '').trimStart())
+export const LIVE_VOICE_HEADER_RE = /^\[Live voice · [^\r\n]*\]\r?\n/
+export const stripLiveVoiceHeader = text => String(text ?? '').replace(LIVE_VOICE_HEADER_RE, '')
 export const stripHeader = text => text.replace(HEADER, '')
 
 // Of the Bots in a conversation, the one whose memory changed last, by the host's
@@ -375,13 +400,18 @@ export function isHiddenTurn(roster, sessionId, turn) {
 export const toolName = root => root.name || root.call?.name
 
 export function toolArgs(root) {
-  if (typeof root.args?.text === 'function') {
-    return { text: key => root.args.text(key) ?? undefined, value: key => (typeof root.args.value === 'function' ? root.args.value(key) : undefined) }
+  const args = root?.args
+  if (typeof args?.text === 'function') {
+    return {
+      text: k => args.text(k) ?? undefined,
+      // DSH PartialArguments.value() returns undefined for strings; fall back to text().
+      value: (k) => { const v = args.value?.(k); return v !== undefined ? v : args.text(k) ?? undefined },
+    }
   }
   let parsed
   const object = () => {
     if (parsed === undefined) {
-      try { parsed = JSON.parse(root.argsRaw ?? root.call?.argsRaw ?? '') } catch { parsed = null }
+      try { parsed = JSON.parse(root?.argsRaw ?? root?.call?.argsRaw ?? '') } catch { parsed = null }
       if (typeof parsed !== 'object' || Array.isArray(parsed)) parsed = null
     }
     return parsed
@@ -390,6 +420,15 @@ export function toolArgs(root) {
     text: (key) => { const value = object()?.[key]; return typeof value === 'string' ? value : undefined },
     value: key => object()?.[key],
   }
+}
+
+// What opens a turn nobody wrote for: a look at what the Bot takes care of, with what it
+// planned for it, or a return it set (host/initiative.js).
+export const SELF_START_ROLES = new Set(['own-time', 'come-back'])
+export const selfStartLabel = (role, text) => {
+  const named = typeof text === 'string' && text !== ''
+  if (role === 'come-back') return named ? t('Back to it: {text}', { text }) : t('Back to it')
+  return named ? t('Working on its own: {text}', { text }) : t('Working on its own')
 }
 
 // A relay context is a Bot-to-Bot request, reply or stop notice injected into the
@@ -444,7 +483,10 @@ export function relaysBefore(contexts, steps, step) {
 // never show in a one-to-one chat, so they do not break a run.
 // `order` lists the Session's turns; `peers` maps each relayed turn to its sender's id.
 // Returns null (unknown), 'folded', or { count, peerIds } for the run's first line.
-export function commRunOf(order, peers, turn, hiddenTurns = []) {
+// The indexed form of the same computation: each Session's outline and turn peers are
+// shared by every relayed trigger cell, so the normalized run table is built once per
+// snapshot and a cell only looks up its own turn (O(1) instead of scanning the outline).
+export function commRunIndex(order, peers, hiddenTurns = []) {
   const turns = []
   for (const entry of order) {
     const peer = peers[entry]
@@ -452,19 +494,37 @@ export function commRunOf(order, peers, turn, hiddenTurns = []) {
     if (hidden && peer === undefined) continue
     turns.push({ turn: entry, peer, hidden })
   }
-  const at = turns.findIndex(entry => entry.turn === turn)
-  if (at === -1 || turns[at].peer === undefined) return null
+  const at = new Map()
+  for (let index = 0; index < turns.length; index += 1) {
+    const turn = turns[index].turn
+    if (!at.has(turn)) at.set(turn, index)
+  }
+  // Run counts and peer lists from each index onward, so a lookup does not walk the run.
+  const countFrom = []
+  const peerIdsFrom = []
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const entry = turns[index]
+    if (entry.peer === undefined) continue
+    const next = entry.hidden && index + 1 < turns.length && turns[index + 1].peer !== undefined ? index + 1 : -1
+    countFrom[index] = (entry.hidden ? 2 : 1) + (next >= 0 ? countFrom[next] : 0)
+    const rest = next >= 0 ? peerIdsFrom[next] : []
+    peerIdsFrom[index] = [entry.peer, ...rest.filter(id => id !== entry.peer)]
+  }
+  return { turns, at, countFrom, peerIdsFrom }
+}
+
+export function commRunFromIndex(index, turn) {
+  const at = index.at.get(turn)
+  if (at === undefined) return null
+  const turns = index.turns
+  if (turns[at].peer === undefined) return null
   const previous = turns[at - 1]
   if (previous?.peer !== undefined && previous.hidden) return 'folded'
-  let count = 0
-  const peerIds = []
-  for (let index = at; index < turns.length; index += 1) {
-    const entry = turns[index]
-    if (entry.peer === undefined || (index > at && !turns[index - 1].hidden)) break
-    count += entry.hidden ? 2 : 1
-    if (!peerIds.includes(entry.peer)) peerIds.push(entry.peer)
-  }
-  return { count, peerIds }
+  return { count: index.countFrom[at], peerIds: index.peerIdsFrom[at] }
+}
+
+export function commRunOf(order, peers, turn, hiddenTurns = []) {
+  return commRunFromIndex(commRunIndex(order, peers, hiddenTurns), turn)
 }
 
 export function turnOutlineOf(list, id) {
@@ -478,63 +538,21 @@ export function previewOf(list, id, hiddenTurns = []) {
   for (let index = outline.length - 1; index >= 0; index -= 1) {
     const entry = outline[index]
     if (hiddenTurns.includes(entry.turn)) continue
-    const text = entry.response || entry.prompt || ''
+    const text = entry.response || promptOf(entry)
     if (text !== '') return stripHeader(text).replace(/\s+/g, ' ').trim()
   }
   return ''
 }
 
-const formatTokens = count => (count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count))
-
-// Same buckets as the shell's usage pill: every prompt-side billing bucket plus output.
-export function usageOf(list, ids) {
-  let input = 0
-  let cacheRead = 0
-  let output = 0
-  for (const id of ids) {
-    const usage = list.projectionsBySession?.[id]?.values?.tokenUsage
-    if (!usage) continue
-    input += (usage.uncachedInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
-    cacheRead += usage.cacheReadTokens ?? 0
-    output += usage.outputTokens ?? 0
+// Find the session currently retained by the main view without allocating an
+// `Object.values(list.byId)` array on every session-list subscriber tick.
+export function mainViewSessionOf(list) {
+  const byId = list?.byId
+  if (!byId || typeof byId !== 'object') return undefined
+  for (const key in byId) {
+    if (!Object.hasOwn(byId, key)) continue
+    const session = byId[key]
+    if ((session?.retainedBy?.mainView ?? 0) > 0) return session
   }
-  if (input + output === 0) return ''
-  const hit = input > 0 ? Math.round((cacheRead / input) * 100) : 0
-  return t('{tokens} tok · Cache hit {hit}%', { tokens: formatTokens(input + output), hit })
-}
-
-// A share that is not whole never reads as 100%: it gets decimals until it does not.
-function percentText(part, whole) {
-  if (part >= whole) return '100'
-  for (let places = 0; places < 3; places += 1) {
-    const text = ((part / whole) * 100).toFixed(places)
-    if (Number(text) < 100) return text
-  }
-  return '99.99'
-}
-
-// One Session's figures from DSH's sessionStats, tokenUsage and contextPressure views, as
-// its status bar counts them: turns, output tokens over decode time, cache reads over
-// every prompt-side token, and the context in use. Figures with nothing to count yet are left out.
-export function runStatsOf(values) {
-  const stats = values?.sessionStats
-  const usage = values?.tokenUsage
-  const pressure = values?.contextPressure
-  const shown = []
-  if (stats?.turns > 0) shown.push({ key: 'turns', text: stats.turns === 1 ? t('1 turn') : t('{count} turns', { count: stats.turns }) })
-  if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
-    const speed = stats.decodeTokens / (stats.decodeMs / 1000)
-    shown.push({ key: 'speed', text: t('{speed} tok/s', { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) })
-  }
-  const prompt = (usage?.uncachedInputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0)
-  if (prompt > 0) shown.push({ key: 'cache', text: t('Cache hit {hit}%', { hit: percentText(usage.cacheReadTokens ?? 0, prompt) }) })
-  const used = pressure?.projectedTokens ?? pressure?.pressureTokens
-  if (Number.isFinite(used) && pressure.contextWindow > 0) {
-    shown.push({
-      key: 'context',
-      text: t('Context {percent}%', { percent: Math.min(100, Math.round((used / pressure.contextWindow) * 100)) }),
-      title: t('{used} of {total} tokens of context in use', { used: formatTokens(used), total: formatTokens(pressure.contextWindow) }),
-    })
-  }
-  return shown
+  return undefined
 }

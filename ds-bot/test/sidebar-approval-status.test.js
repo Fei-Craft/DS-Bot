@@ -92,6 +92,7 @@ function renderSidebar({
   wide = true,
   actions = noopActions,
   sectionFolds,
+  update = {},
 } = {}) {
   const byId = Object.fromEntries(bots.flatMap(bot => [[bot.id, bot], ...(bot.sessionId ? [[bot.sessionId, bot]] : [])]))
   const roomsById = Object.fromEntries(rooms.flatMap(room => [[room.id, room], ...(room.sessionId ? [[room.sessionId, room]] : [])]))
@@ -115,7 +116,7 @@ function renderSidebar({
     useRegistry: pick => pick({}),
     useSessions: pick => pick(list),
     useBotCompletions: pick => pick(botCompletions),
-    useUpdate: () => ({}),
+    useUpdate: pick => (typeof pick === 'function' ? pick(update) : update),
     useSessionStatus: pick => pick(statusMap),
     useSessionRetainInfo: (id, pick) => pick(id === activeSession ? { retainedBy: { mainView: 1 } } : {}),
     useActivity: pick => pick(activity),
@@ -897,4 +898,105 @@ test('an approval line keeps its duration apart from the cut text, and the rail 
   }
   row.props.onMouseEnter({ currentTarget: fake })
   assert.equal(fake.title, 'Lead\nWaiting for your answer · 1h 5m\nWaiting for Coder to hand back')
+})
+
+test('DM capabilities preparation marks sidebar, header, and details avatars working before running flips true', () => {
+  const bot = { id: 'b1', sessionId: 'b1-p2', name: 'Worker', createdAt: 1 }
+  const work = { bots: { b1: { since: START - 2_000, tool: 'capabilities' } }, waiting: {}, rooms: {}, approvals: [] }
+  const activity = { b1: 'working' }
+  const statusMap = new Map([['b1-p2', { running: false }]])
+
+  const sidebar = renderSidebar({ bots: [bot], work, activity, statusMap })
+  const [row] = walk(sidebar, node => node.props?.['data-bot-id'] === 'b1' && classes(node).includes('bt-row'))
+  const [sidebarMark] = walk(row, node => node.props?.['data-state'] !== undefined)
+  const [preview] = walk(row, node => classes(node).includes('bt-row-preview'))
+  assert.equal(sidebarMark?.props?.['data-state'], 'working', 'sidebar avatar must animate working during DM preparation')
+  assert.equal(textOf(preview), 'Preparing tools…', 'sidebar row must show localized Preparing tools line')
+
+  const roster = { bots: [bot], rooms: [], byId: { b1: bot, 'b1-p2': bot }, roomsById: {}, exchangeTurns: {}, mainBotId: null, mainBotIds: [] }
+  const commonHooks = {
+    roster,
+    actions: { ...noopActions, beginVisit() {}, endVisit() {}, toggleDetails() {}, closeOverlay() {} },
+    useRoster: select => select(roster),
+    useSessions: select => select({ ids: [], byId: {} }),
+    useSessionStatus: select => select(statusMap),
+    useActivity: select => select(activity),
+    useWork: select => select(work),
+    useMemoryNews: select => select({}),
+    useTurnClock: select => select({}),
+    useUi: select => select({ visits: {} }),
+    useLive: select => select({}),
+    useCards: select => select({}),
+    useBrowserHolds: select => select({}),
+    useBrowserTabs: select => select({}),
+    useBrowserPages: select => select({}),
+    useComputer: select => select({ asks: {}, holds: {} }),
+  }
+  const header = expand(react.createElement(HeaderPill, { sessionId: 'b1-p2', ...commonHooks }))
+  const [headerMark] = walk(header, node => node.props?.['data-state'] !== undefined)
+  assert.equal(headerMark?.props?.['data-state'], 'working', 'header pill avatar must reflect working during DM preparation')
+
+  const drawer = expand(react.createElement(DetailsDrawer, { sessionId: 'b1-p2', ...commonHooks }))
+  const [drawerMark] = walk(drawer, node => node.props?.['data-state'] !== undefined)
+  assert.equal(drawerMark?.props?.['data-state'], 'working', 'details drawer avatar must reflect working during DM preparation')
+})
+
+test('a Bot row shows its role beside the name and in the accessible label, and a Bot without a role shows neither', () => {
+  const rowOf = bot => walk(renderSidebar({ bots: [bot] }), node => node.props?.['data-bot-id'] === bot.id && classes(node).includes('bt-row'))[0]
+  const tagsOf = row => walk(row, node => classes(node).includes('bt-tag'))
+
+  const withRole = rowOf({ id: 'writer', name: 'Writer', role: 'Researcher', createdAt: 1 })
+  assert.deepEqual(tagsOf(withRole).map(textOf), ['Researcher'])
+  assert.equal(withRole.props['aria-label'], 'Writer, Researcher')
+
+  const without = rowOf({ id: 'writer', name: 'Writer', createdAt: 1 })
+  assert.deepEqual(tagsOf(without), [])
+  assert.equal(without.props['aria-label'], 'Writer', 'an unset role leaves the label as it was')
+})
+
+test('the row keeps the engine badge next to the name and puts the role tag after it, as the settings page does', () => {
+  const row = walk(renderSidebar({ bots: [{ id: 'writer', name: 'Writer', role: 'Researcher', engine: 'local-codex-cli', createdAt: 1 }] }), node => node.props?.['data-bot-id'] === 'writer' && classes(node).includes('bt-row'))[0]
+  const [name] = walk(row, node => classes(node).includes('bt-row-name'))
+  const order = walk(name, node => ['bt-row-title', 'bt-agent-badge', 'bt-tag'].some(cls => classes(node).includes(cls))).map(node => node.props.className)
+  assert.deepEqual(order, ['bt-row-title', 'bt-agent-badge', 'bt-tag'])
+})
+
+test('UpdateButton aria-label and title reflect failed rollback or failed update instead of falling back to undefined DSH version', () => {
+  const buttonFor = (update) => walk(
+    renderSidebar({ update }),
+    node => node.type === 'button' && classes(node).includes('bt-update'),
+  )[0]
+
+  const rollbackFailed = buttonFor({
+    source: 'registry',
+    current: '0.4.14',
+    available: false,
+    phase: 'failed',
+    action: 'rollback',
+    targetVersion: '0.4.6',
+    error: 'network error',
+  })
+  assert.ok(rollbackFailed)
+  assert.equal(rollbackFailed.props['aria-label'], 'Could not roll back to 0.4.6.')
+  assert.equal(rollbackFailed.props.title, 'Could not roll back to 0.4.6.')
+
+  const rollbackFailedNoTarget = buttonFor({
+    source: 'registry',
+    current: '0.4.14',
+    available: false,
+    phase: 'failed',
+    action: 'rollback',
+    error: 'network error',
+  })
+  assert.equal(rollbackFailedNoTarget.props['aria-label'], 'Could not roll back.')
+
+  const updateFailed = buttonFor({
+    source: 'registry',
+    current: '0.4.14',
+    available: false,
+    phase: 'failed',
+    error: 'network timeout',
+  })
+  assert.equal(updateFailed.props['aria-label'], 'The update did not finish: network timeout')
+  assert.equal(updateFailed.props.title, 'The update did not finish: network timeout')
 })

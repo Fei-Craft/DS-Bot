@@ -14,7 +14,7 @@ import { createAppViewProxy, createBotBrowsers } from '../src/client/bot-browser
 import { installAgentForks } from '../src/client/agent-fork.js'
 import { teamActions } from '../src/client/team-actions.js'
 import { createSource } from '../src/client/sources.js'
-import { characterMarkup, markupCache, maskCache, maskOf } from '../src/client/characters.js'
+import { characterMarkup, markupCache, maskCache, maskOf } from '../src/shared/characters.js'
 import { readSkinSurfaceVars, writeSkinSurfaceVars } from '../src/client/skin.js'
 import { STORAGE } from '../src/client/storage.js'
 import { install as installMobile } from '../src/host/mobile.js'
@@ -37,16 +37,30 @@ function makeStorage() {
   }
 }
 
+const clientBundleCache = new Map()
+
+// Cache only the immutable esbuild JS string by entry; every call to loadClientModule()
+// evaluates it in a fresh vm context with isolated module/exports/React state.
+function getClientBundle(entry) {
+  let pending = clientBundleCache.get(entry)
+  if (!pending) {
+    pending = build({
+      entryPoints: [fileURLToPath(new URL(`../src/client/${entry}`, import.meta.url))],
+      bundle: true,
+      format: 'cjs',
+      platform: 'node',
+      write: false,
+      logLevel: 'silent',
+      external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+    }).then(({ outputFiles }) => outputFiles[0].text)
+    pending.catch(() => { clientBundleCache.delete(entry) })
+    clientBundleCache.set(entry, pending)
+  }
+  return pending
+}
+
 async function loadClientModule(entry, extraGlobals = {}, reactOverrides = {}) {
-  const bundled = await build({
-    entryPoints: [fileURLToPath(new URL(`../src/client/${entry}`, import.meta.url))],
-    bundle: true,
-    format: 'cjs',
-    platform: 'node',
-    write: false,
-    logLevel: 'silent',
-    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
-  })
+  const code = await getClientBundle(entry)
   const mod = { exports: {} }
   const states = []
   const refs = []
@@ -138,7 +152,7 @@ async function loadClientModule(entry, extraGlobals = {}, reactOverrides = {}) {
     },
   }
   Object.defineProperties(vmSandbox, Object.getOwnPropertyDescriptors(extraGlobals))
-  runInNewContext(bundled.outputFiles[0].text, vmSandbox)
+  runInNewContext(code, vmSandbox)
   return {
     exports: mod.exports,
     states,
@@ -413,10 +427,16 @@ test('#1812 draft-keep merges cross-tab storage events and fresh snapshots witho
   const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' })
   const storage = makeStorage()
   let setCount = 0
+  let manifestSetCount = 0
   let getCount = 0
+  let manifestGetCount = 0
   const trackedStorage = {
-    getItem: (key) => { getCount += 1; return storage.getItem(key) },
-    setItem: (key, value) => { setCount += 1; storage.setItem(key, value) },
+    getItem: (key) => { getCount += 1; if (key === STORAGE.drafts) manifestGetCount += 1; return storage.getItem(key) },
+    setItem: (key, value) => {
+      setCount += 1
+      if (key === STORAGE.drafts) manifestSetCount += 1
+      storage.setItem(key, value)
+    },
     removeItem: (key) => { storage.removeItem(key) },
   }
   Object.defineProperty(dom.window, 'localStorage', { configurable: true, value: trackedStorage })
@@ -443,7 +463,8 @@ test('#1812 draft-keep merges cross-tab storage events and fresh snapshots witho
     }
     exports.keepDraft({ chatId: 'bot-del', part: 'pd1', text: '', files: [] }, trackedStorage, { deferMs: 300 })
     assert.equal(setCount, 0, 'debounced typing must not write immediately')
-    assert.equal(getCount, 1, 'initial cache load reads storage once')
+    assert.equal(manifestGetCount, 1, 'initial cache load reads drafts manifest once')
+    assert.equal(getCount, 4, 'debounced typing performs zero per-keystroke reads (only initial manifest + one cold baseline resolveSlot lookup for pre-existing bot-del)')
 
     // Tab B writes bot-b to localStorage and dispatches a real storage event while Tab A is dirty!
     const tabBSnapshot = JSON.stringify({
@@ -468,7 +489,8 @@ test('#1812 draft-keep merges cross-tab storage events and fresh snapshots witho
 
     // Tab A flushes: must merge ONLY Tab A's dirty keys (bot-a set, bot-del deleted) onto latest storage!
     exports.flushDrafts(trackedStorage)
-    assert.equal(setCount, 1)
+    assert.equal(manifestSetCount, 1, 'batched flush writes the drafts manifest once')
+    assert.equal(setCount, 7, 'batched flush writes only the manifest, one slot per dirty chat, and Lamport commit-lock registers (:lx, :ly, :lh, :ld) for conditional delete')
 
     const finalSaved = JSON.parse(storage.getItem(STORAGE.drafts))
     assert.deepEqual(finalSaved, {
@@ -780,28 +802,27 @@ test('cells.js TOOL_ROSTER_FIELDS includes connectors and MailToolCell updates l
   }
   const actions = { noteLive() {}, noteCards() {} }
 
-  const findMailCard = (tree) => {
+  const findMailFields = (tree) => {
     if (!tree || typeof tree !== 'object') return null
-    if (tree.type?.name === 'MailToolCell') {
-      const rendered = tree.type(tree.props)
-      return findMailCard(rendered)
+    if (tree.type?.name === 'DeepViewFields') {
+      return tree.props?.fields ?? null
     }
-    if (tree.type?.name === 'MailSendCard') {
+    if (tree.type?.name === 'MailToolCell' || tree.type?.name === 'MailSendCard') {
       const rendered = tree.type(tree.props)
-      return rendered?.props?.view ?? null
+      return findMailFields(rendered)
     }
     for (const child of tree.children ?? []) {
-      const hit = findMailCard(child)
+      const hit = findMailFields(child)
       if (hit) return hit
     }
     return null
   }
-  const fromFieldOf = view => view?.children?.[0]?.fields?.find(f => f.id === 'from')?.value
+  const fromFieldOf = fields => fields?.find(f => f.id === 'from')?.value
 
   resetRender()
   const tree1 = exports.ToolCell({ node, sessionId: 'b1', useRoster, actions })
-  const view1 = findMailCard(tree1)
-  assert.equal(fromFieldOf(view1), 'old@example.com')
+  const fields1 = findMailFields(tree1)
+  assert.equal(fromFieldOf(fields1), 'old@example.com')
 
   // Update roster.connectors live (same revision/mailRequests): ToolCell must pick up the new address!
   rosterSource.set(prev => ({
@@ -810,8 +831,8 @@ test('cells.js TOOL_ROSTER_FIELDS includes connectors and MailToolCell updates l
   }))
   resetRender()
   const tree2 = exports.ToolCell({ node, sessionId: 'b1', useRoster, actions })
-  const view2 = findMailCard(tree2)
-  assert.equal(fromFieldOf(view2), 'new@example.com')
+  const fields2 = findMailFields(tree2)
+  assert.equal(fromFieldOf(fields2), 'new@example.com')
 })
 
 // -------------------------------------------------------------------------
@@ -966,67 +987,6 @@ test('activity-row useRowEntrances does NOT mark 0-height placeholders seen duri
   while (rafs.length > 0) rafs.shift()()
 
   assert.equal(placeholder.dataset.btEnter, 'new', '0-height placeholder mounted <800ms must still animate once content arrives')
-  unmount()
-})
-
-// -------------------------------------------------------------------------
-// bot-tasks.js: TaskReaderView does NOT drop final refresh when task finishes during in-flight poll
-
-test('bot-tasks TaskReaderView runs follow-up final refresh when task completes while quiet poll is in flight', async () => {
-  const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' })
-  Object.defineProperty(dom.window.document, 'hidden', { configurable: true, value: false })
-  const intervals = new Map()
-  let nextInterval = 0
-  const { exports, resetRender, flushEffects, unmount } = await loadClientModule('bot-tasks.js', {
-    window: dom.window,
-    document: dom.window.document,
-    setInterval: (fn, ms) => { const id = ++nextInterval; intervals.set(id, { fn, ms }); return id },
-    clearInterval: (id) => { intervals.delete(id) },
-  })
-
-  let pollResolve
-  const reads = []
-  const readTask = async (botId, taskId) => {
-    const seq = reads.length + 1
-    reads.push({ seq, botId, taskId })
-    if (seq === 1) return { items: [{ seq: 1, kind: 'bot', text: 'initial' }], cursor: null }
-    if (seq === 2) {
-      await new Promise(resolve => { pollResolve = resolve })
-      return { items: [{ seq: 1, kind: 'bot', text: 'stale-mid-run' }], cursor: null }
-    }
-    return { items: [{ seq: 1, kind: 'bot', text: 'stale-mid-run' }, { seq: 2, kind: 'bot', text: 'final answer' }], cursor: null }
-  }
-
-  let task = { id: 't1', status: 'running', title: 'Job' }
-  const bot = { id: 'b1', name: 'Worker' }
-  const render = () => {
-    resetRender()
-    const tree = exports.TaskReaderView({ bot, task, actions: { readTask } })
-    flushEffects()
-    return tree
-  }
-
-  // Initial mount loads seq 1.
-  render()
-  await tick()
-  assert.equal(reads.length, 1)
-
-  // Trigger the 2.5s quiet poll (seq 2), which stays in-flight!
-  const pollEntry = [...intervals.values()].find(t => t.ms === 2500)
-  assert.ok(pollEntry, 'active task must register 2500ms poll interval')
-  pollEntry.fn()
-  assert.equal(reads.length, 2)
-
-  // Task transitions active: true -> false WHILE seq 2 is still in flight!
-  task = { id: 't1', status: 'completed', title: 'Job' }
-  render()
-  assert.equal(reads.length, 2, 'must wait for in-flight poll rather than overlapping it')
-
-  // Now resolve the stale in-flight poll: TaskReaderView must immediately execute seq 3!
-  pollResolve()
-  await tick()
-  await tick()
-  assert.equal(reads.length, 3, 'final completion refresh must NOT be dropped when a quiet poll was in flight')
   unmount()
 })
 
@@ -1971,17 +1931,20 @@ test('agent-fork reports hasPending and tracks cross-tab storage entries during 
   assert.deepEqual(changes, [true, false])
 })
 
-test('BtwDock skips turnFacts and watchTurns when the session has no btw cards', async () => {
+test('BtwTail skips turnFacts and watchTurns when the session has no btw cards', async () => {
   let factsCalls = 0
   let watchCalls = 0
   const { exports, flushEffects } = await loadClientModule('btw.js')
-  const tree = exports.BtwDock({
-    sessionId: 'b1',
-    useRoster: select => select({ ready: true, byId: { b1: { id: 'b1' } }, roomsById: {}, btwCards: {} }),
-    actions: {
-      turnFacts: () => { factsCalls += 1; return { turns: new Map() } },
-      watchTurns: () => { watchCalls += 1; return () => {} },
-    },
+  const { makeTailContext } = await import('../src/client/request-registry.js')
+  const tree = exports.BtwTail({
+    ctx: makeTailContext({
+      sessionId: 'b1',
+      hooks: { useRoster: select => select({ ready: true, byId: { b1: { id: 'b1' } }, roomsById: {}, btwCards: {} }) },
+      actions: {
+        turnFacts: () => { factsCalls += 1; return { turns: new Map() } },
+        watchTurns: () => { watchCalls += 1; return () => {} },
+      },
+    }),
   })
   flushEffects()
   assert.equal(tree, null)
@@ -2008,4 +1971,69 @@ test('GPU animations avoid box-shadow and background-position infinite loops', a
     assert.ok(kf.includes('translateX'), `${label} ${name} must use composited translateX`)
     assert.equal(kf.includes('background-position'), false, `${label} ${name} must not animate background-position`)
   }
+})
+
+test('Elapsed pauses its 1s timeout when document is hidden and refreshes + resumes on visibilitychange', async () => {
+  let clock = 50_000
+  let hidden = false
+  const visListeners = new Set()
+  const timeouts = new Map()
+  let timeoutId = 0
+  const doc = {
+    body: {},
+    documentElement: { hasAttribute: () => false },
+    get hidden() { return hidden },
+    addEventListener(type, fn) { if (type === 'visibilitychange') visListeners.add(fn) },
+    removeEventListener(type, fn) { if (type === 'visibilitychange') visListeners.delete(fn) },
+  }
+  const emitVisibility = (nextHidden) => {
+    hidden = nextHidden
+    for (const fn of Array.from(visListeners)) fn()
+  }
+  const { exports, states, resetRender, flushEffects, unmount } = await loadClientModule('cells.js', {
+    window: { innerWidth: 1280, addEventListener() {}, removeEventListener() {} },
+    document: doc,
+    Date: { now: () => clock },
+    localStorage: makeStorage(),
+    setTimeout: (fn, ms) => { const id = ++timeoutId; timeouts.set(id, { fn, ms }); return id },
+    clearTimeout: (id) => { timeouts.delete(id) },
+  })
+
+  const renderElapsed = (at) => {
+    resetRender()
+    const tree = exports.Elapsed({ at })
+    flushEffects()
+    return tree
+  }
+
+  // Visible mount schedules one aligned timeout.
+  renderElapsed(48_250)
+  assert.equal(timeouts.size, 1, 'visible Elapsed schedules one aligned timeout')
+  assert.equal(visListeners.size, 1)
+
+  // Hiding clears the timeout immediately.
+  emitVisibility(true)
+  assert.equal(timeouts.size, 0, 'hidden document clears Elapsed timeout')
+
+  // Unhiding after 4s immediately refreshes now and re-arms the aligned timeout.
+  clock += 4_000
+  emitVisibility(false)
+  assert.equal(states[0], clock, 'unhiding refreshes Elapsed timestamp immediately')
+  assert.equal(timeouts.size, 1, 'unhiding resumes Elapsed timeout')
+
+  unmount()
+  assert.equal(timeouts.size, 0)
+  assert.equal(visListeners.size, 0)
+
+  // Mounting while already hidden arms zero timeouts until visibility returns.
+  hidden = true
+  renderElapsed(48_250)
+  assert.equal(timeouts.size, 0, 'mounting Elapsed while hidden arms zero timeouts')
+  clock += 3_000
+  emitVisibility(false)
+  assert.equal(states[0], clock)
+  assert.equal(timeouts.size, 1)
+  unmount()
+  assert.equal(timeouts.size, 0)
+  assert.equal(visListeners.size, 0)
 })

@@ -9,13 +9,14 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as jsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService from '@deepseek-ai/dsh-tools'
-import * as nativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as nativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { install as installCoordDb, openCoordinationDb } from '../src/host/coordination-db.js'
@@ -192,6 +193,7 @@ async function bootRealRuntime(tag, { bots, llmHandler, warn } = {}) {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(jsonlPersistence, { root: join(home, 'sessions'), compression: 'none' })
   await ctx.plugin(RealSessionQuery)
@@ -329,6 +331,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-delegate-1', 'delegate_work', {
               to: 'Builder',
               goal: 'Write the release summary file',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) {
@@ -404,6 +407,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-rev-1', 'delegate_work', {
               to: 'Chief',
               goal: 'Approve the rollout checklist',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) {
@@ -989,6 +993,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-del-busy', 'delegate_work', {
               to: 'Builder',
               goal: 'Compute metrics quickly',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) {
@@ -1387,6 +1392,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-card-delegate', 'delegate_work', {
               to: 'Builder',
               goal: 'Ask the user before finishing the report',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) return textStream('Delegated to Builder.')
@@ -1464,6 +1470,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-nested-root', 'delegate_work', {
               to: 'Builder',
               goal: 'Ask the user, then delegate one nested step',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) return textStream('Delegated to Builder.')
@@ -1480,6 +1487,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-nested-child', 'delegate_work', {
               to: 'Helper',
               goal: 'Compute the nested helper step',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 3) return textStream('I delegated the nested step to Helper.')
@@ -2697,6 +2705,7 @@ describe('PR #2951 concurrency review regressions', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(jsonlPersistence, { root: join(home, 'sessions'), compression: 'none' })
     await ctx.plugin(RealSessionQuery)

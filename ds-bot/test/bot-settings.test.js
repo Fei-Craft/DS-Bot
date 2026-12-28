@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
 import { build } from 'esbuild'
+import { createRuntime } from '../index.js'
+import { fakeContext } from './fake-ctx.js'
 
 const { outputFiles } = await build({
   stdin: {
@@ -100,18 +105,54 @@ test('a private Bot can always turn privacy off, and cannot become Main or be du
   assert.equal(tree.some(node => node.props?.onClick && node.props.className === 'bt-set-row bt-bs-row' && JSON.stringify(node).includes('Duplicate')), false)
 })
 
-test('RunModeCard combines Engine and Model into one card without prose hints', () => {
-  const tree = settings(bot)
-  const runCard = tree.find(node => typeof node.type === 'function' && node.type.name === 'RunModeCard')
-  assert.ok(runCard, 'BotSettingsForm mounts RunModeCard')
-  const rendered = walk(runCard.type(runCard.props))
-  const text = JSON.stringify(rendered)
-  assert.match(text, /Engine/)
-  assert.match(text, /Built-in engine/)
-  assert.match(text, /Switch/)
-  assert.match(text, /Model/)
-  assert.doesNotMatch(text, /Answers with a model served by DS Bot/)
-  assert.doesNotMatch(text, /Answers through this CLI/)
+test('RunModeCard keeps Model API row in global Settings while omitting redundant engine label in the right drawer', () => {
+  // Global Settings modal (default drawer=false): preserves Model API / CLI label and row structure.
+  const globalTree = settings(bot)
+  const globalCard = globalTree.find(node => typeof node.type === 'function' && node.type.name === 'RunModeCard')
+  assert.ok(globalCard, 'BotSettingsForm mounts RunModeCard')
+  assert.equal(globalCard.props.drawer, false)
+  const globalRendered = walk(globalCard.type(globalCard.props))
+  const globalText = JSON.stringify(globalRendered)
+  assert.match(globalText, /"title":"Model"/)
+  assert.match(globalText, /Model API/)
+  assert.equal(globalRendered.some(node => node.props?.className === 'bt-bs-label'), true, 'global RunModeCard keeps original row label')
+  assert.equal(globalRendered.some(node => typeof node.props?.className === 'string' && node.props.className.includes('bt-runmode-drawer')), false, 'global RunModeCard stays free of drawer-only classes')
+  assert.match(globalText, /"allowEngineSwitch":true/)
+  assert.doesNotMatch(globalText, /Answers with a model served by DS Bot/)
+  assert.doesNotMatch(globalText, /Answers through this CLI/)
+
+  // Bot right details drawer (drawer=true): omits redundant Model API / duplicate CLI row label.
+  const drawerTree = walk(BotSettingsForm({
+    bot,
+    roster: { mainBotIds: [], mainBotId: null, rooms: [], models: [], memory: false },
+    actions: {},
+    run: fn => fn,
+    drawer: true,
+  }))
+  const drawerCard = drawerTree.find(node => typeof node.type === 'function' && node.type.name === 'RunModeCard')
+  assert.ok(drawerCard, 'drawer BotSettingsForm mounts RunModeCard')
+  assert.equal(drawerCard.props.drawer, true)
+  const drawerRendered = walk(drawerCard.type(drawerCard.props))
+  const drawerText = JSON.stringify(drawerRendered)
+  assert.match(drawerText, /"title":"Model"/)
+  assert.doesNotMatch(drawerText, /Model API/)
+  assert.equal(drawerRendered.some(node => node.props?.className === 'bt-bs-label'), false, 'drawer RunModeCard omits redundant row label')
+  assert.equal(drawerRendered.some(node => typeof node.props?.className === 'string' && node.props.className.includes('bt-runmode-drawer-row')), true, 'drawer RunModeCard uses drawer-scoped full-width row')
+
+  const cliBot = { ...bot, model: 'local-claude-code/default', engine: 'local-claude-code' }
+  const cliDrawerTree = walk(BotSettingsForm({
+    bot: cliBot,
+    roster: {
+      mainBotIds: [], mainBotId: null, rooms: [], memory: false,
+      models: [{ ref: 'local-claude-code/default', provider: 'local-claude-code', providerName: 'Claude Code', name: 'CLI default' }],
+    },
+    actions: {},
+    run: fn => fn,
+    drawer: true,
+  }))
+  const cliDrawerCard = cliDrawerTree.find(node => typeof node.type === 'function' && node.type.name === 'RunModeCard')
+  const cliDrawerRendered = walk(cliDrawerCard.type(cliDrawerCard.props))
+  assert.equal(cliDrawerRendered.some(node => node.props?.className === 'bt-bs-label'), false, 'drawer CLI RunModeCard omits duplicate CLI row label')
 })
 
 test('working folder uses a fixed-height staged multi-select picker without layout-shifting chips', async () => {
@@ -250,7 +291,7 @@ test('a read-only roster disables the connector switches', () => {
   assert.equal(calls.length, 0)
 })
 
-test('local CLI Bots disable MCP connector switches with a note while keeping Mailbox interactive (#3087)', () => {
+test('local CLI Bots hide inapplicable MCP connectors without a note while keeping Mailbox and bridged connectors interactive', () => {
   const calls = []
   const actions = { connectorSet: (id, patch) => { calls.push([id, patch]); return 'sent' } }
   const connectors = {
@@ -276,18 +317,23 @@ test('local CLI Bots disable MCP connector switches with a note while keeping Ma
     const rows = rendered.filter(node => node.type?.name === 'SwitchRow')
     assert.deepEqual(
       rows.map(row => [row.props.label, row.props.on, row.props.disabled]),
-      [['Mailbox', true, false], ['GitHub', false, true], ['Notion', false, true]],
+      [['Mailbox', true, false]],
     )
-    const note = rendered.find(node => node.props?.className === 'bt-set-hint')
-    assert.equal(note?.props?.children?.[0], 'MCP connectors do not reach local agents. Local agents use their own integrations.')
-    // Disabled MCP switches never write offFor.
-    rows[1].props.onChange(true)
-    rows[2].props.onChange(true)
-    assert.equal(calls.length, 0)
+    assert.equal(rendered.some(node => node.props?.className === 'bt-set-hint'), false)
     // Mailbox is bridged via rt.teamTools and stays interactive.
     rows[0].props.onChange(false)
     assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['mail', { offFor: ['other', 'b'] }]])
   }
+
+  // When only unbridged MCP connectors exist and no Mailbox/bridged connectors are configured,
+  // BotConnectors renders nothing (no empty Connectors card or stray note).
+  const mcpOnlyCard = named(walk(BotSettingsForm({
+    bot: { ...bot, model: 'local-codex-cli/default', engine: 'local-codex-cli' },
+    roster: { ...baseRoster, connectors: { connectors: connectors.connectors, mail: { accounts: [] } } },
+    actions,
+    run: value => value,
+  })), 'BotConnectors')
+  assert.equal(mcpOnlyCard.type(mcpOnlyCard.props), null)
 
   // When only Mailbox is connected, no MCP warning note is shown.
   const mailOnlyCard = named(walk(BotSettingsForm({
@@ -440,4 +486,78 @@ test('deleting a Bot lists the groups it leaves without an admin', () => {
   assert.equal(JSON.stringify(deleteConsequences(bot, { rooms })), JSON.stringify(['Research, Design will have no admin.']))
   assert.equal(JSON.stringify(deleteConsequences(bot, { rooms: rooms.slice(1, 3) })), JSON.stringify([]))
   assert.equal(JSON.stringify(deleteConsequences(bot, {})), JSON.stringify([]))
+})
+
+test('BotSettingsForm omits redundant default hints on Label, Instructions, Pin, and resting Delete Bot', () => {
+  const roster = { mainBotIds: ['other'], mainBotId: 'other', rooms: [], models: [], memory: false }
+  const tree = walk(BotSettingsForm({ bot, roster, actions: { updateBot: () => {} }, run: fn => fn }))
+  const hints = tree.flatMap(node => {
+    const out = []
+    if (typeof node.props?.hint === 'string') out.push(node.props.hint)
+    if (node.props?.className === 'bt-set-hint') {
+      const text = (Array.isArray(node.props.children) ? node.props.children : [node.props.children]).filter(c => typeof c === 'string').join('')
+      if (text) out.push(text)
+    }
+    return out
+  })
+  for (const removed of [
+    'Optional. Shown under the name.',
+    "Its job on the team. Part of the Bot's system prompt.",
+    'Kept above the other chats.',
+    'Removes the Bot from the team.',
+  ]) {
+    assert.equal(hints.includes(removed), false, `should omit redundant hint: ${removed}`)
+  }
+})
+
+test('BotSettingsForm hides Code mode card when roster.codeModeAvailable is false while keeping default/true visible', () => {
+  const hasCodeModeCard = (rosterPatch = {}, botPatch = {}) => {
+    const roster = { mainBotIds: [], mainBotId: null, rooms: [], models: [], memory: false, ...rosterPatch }
+    const tree = walk(BotSettingsForm({ bot: { ...bot, ...botPatch }, roster, actions: { updateBot: () => {} }, run: fn => fn }))
+    return tree.some(node => node.props?.title === 'Code mode')
+  }
+  assert.equal(hasCodeModeCard(), true, 'omitted codeModeAvailable defaults to visible for backward compatibility')
+  assert.equal(hasCodeModeCard({ codeModeAvailable: true }), true, 'codeModeAvailable: true shows Code mode card')
+  assert.equal(hasCodeModeCard({ codeModeAvailable: false }), false, 'codeModeAvailable: false hides Code mode card in DSH plugin mode')
+  assert.equal(hasCodeModeCard({ codeModeAvailable: true }, { engine: 'local-codex-cli' }), false, 'local CLI Bots still hide Code mode card')
+})
+
+test('host state view exposes codeModeAvailable based on whether rt.codeModeFor is installed', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-cm-avail-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief of Staff', lab: 'deepseek', instructions: '', createdAt: 1 } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+  const ctx = fakeContext()
+  let route
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (options) => {
+    if (options.path === '/api/bot') route = options
+    return register(options)
+  }
+  const rt = createRuntime(ctx, { home })
+  t.after(() => ctx.dispose())
+  assert.ok(route, '/api/bot route must be registered')
+  const fetchState = async () => (await route.fetch(new Request('http://localhost/api/bot', {
+    method: 'POST',
+    body: JSON.stringify({ endpoint: 'state', payload: {} }),
+  }))).json()
+
+  // Without installBotCodeMode (e.g. DSH 0.3/0.4 plugin mode lacking executor API), codeModeAvailable is false.
+  const withoutCodeMode = await fetchState()
+  assert.equal(withoutCodeMode.ok, true, JSON.stringify(withoutCodeMode))
+  assert.equal(withoutCodeMode.value.codeModeAvailable, false)
+
+  // Once Code Mode installs rt.codeModeFor, state view reports codeModeAvailable: true.
+  rt.codeModeFor = () => 'layered'
+  const withCodeMode = await fetchState()
+  assert.equal(withCodeMode.ok, true, JSON.stringify(withCodeMode))
+  assert.equal(withCodeMode.value.codeModeAvailable, true)
 })

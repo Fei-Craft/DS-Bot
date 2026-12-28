@@ -1,6 +1,6 @@
 // The inbox: everything across the team that waits on the user, in one list.
 // It is derived from the state that already holds each thing — approvals, cards,
-// requests, holds, blocked Bots, paused work, proposals — and adds no record of its
+// requests, holds, blocked Bots, proposals — and adds no record of its
 // own. Every surface reads this one list: the sidebar's counts and marks, the inbox
 // page, the phone's Needs you page and its pushes, and the desktop notifications.
 //
@@ -10,11 +10,81 @@
 //   suggest — proposals that stop nothing.
 // Inside a group the item that has waited longest comes first.
 
+import { groupBlockSession, pendingPartSwitchSession } from './store.js'
+
+function parseEventAlertTargets(body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return null
+  if (Array.isArray(body.items)) {
+    const out = []
+    for (const entry of body.items.slice(0, 200)) {
+      if (typeof entry === 'string' && entry.trim() !== '') {
+        out.push({ ref: entry.trim() })
+      } else if (entry !== null && typeof entry === 'object' && !Array.isArray(entry) && typeof entry.ref === 'string' && entry.ref.trim() !== '') {
+        out.push({
+          ref: entry.ref.trim(),
+          ...(typeof entry.at === 'number' && Number.isFinite(entry.at) ? { at: entry.at } : {}),
+        })
+      } else {
+        return null
+      }
+    }
+    return out
+  }
+  if (Array.isArray(body.refs)) {
+    const out = []
+    for (const ref of body.refs.slice(0, 200)) {
+      if (typeof ref === 'string' && ref.trim() !== '') out.push({ ref: ref.trim() })
+      else return null
+    }
+    return out
+  }
+  if (typeof body.ref === 'string' && body.ref.trim() !== '') {
+    return [{
+      ref: body.ref.trim(),
+      ...(typeof body.at === 'number' && Number.isFinite(body.at) ? { at: body.at } : {}),
+    }]
+  }
+  return null
+}
+
+// The channel endpoints that act on the inbox's dismissible items. Both routes are
+// registered here (channel.js keeps no inline cases for them): writes, so read-only
+// windows are refused by the registry's default.
+export function inboxRoutes(rt) {
+  return {
+    'dismiss-blocked': {
+      readOnly: false,
+      handler: async ({ body }) => {
+        await rt.load()
+        // Dismiss one or more blocked-Bot failure notices from Inbox without retrying.
+        const targets = Array.isArray(body.items)
+          ? body.items.slice(0, 200)
+          : typeof body.botId === 'string' && body.botId.trim() !== ''
+            ? [{ botId: body.botId.trim(), ...(typeof body.at === 'number' && Number.isFinite(body.at) ? { at: body.at } : {}) }]
+            : null
+        if (targets === null) throw Object.assign(new Error('Choose a Bot first'), { code: 'bot/invalid' })
+        return rt.dismissBlocked(targets)
+      },
+    },
+    'dismiss-event-alert': {
+      readOnly: false,
+      handler: async ({ body }) => {
+        await rt.load()
+        // Dismiss one or more event-alert notices (watch pause alerts or notify alerts).
+        const targets = parseEventAlertTargets(body)
+        if (targets === null) throw Object.assign(new Error('Choose an alert first'), { code: 'bot/invalid' })
+        if (typeof rt.dismissEventAlert !== 'function') return { dismissed: [] }
+        return rt.dismissEventAlert(targets)
+      },
+    },
+  }
+}
+
 export const INBOX_GROUPS = ['decide', 'fix', 'suggest']
 const GROUP_OF = {
   approval: 'decide', question: 'decide', view: 'decide', secret: 'decide', connector: 'decide', mail: 'decide',
   computer: 'decide', handoff: 'decide', goal: 'decide',
-  blocked: 'fix', model: 'fix', paused: 'fix', 'room-paused': 'fix',
+  blocked: 'fix', model: 'fix', 'room-paused': 'fix',
   learning: 'suggest',
 }
 const TEXT_MAX = 300
@@ -63,7 +133,7 @@ export function install(rt) {
     ...(typeof sessionId === 'string' ? { sessionId } : {}),
   })
 
-  function collect() {
+  function collect(precomputed) {
     const items = []
     const add = (kind, ref, at, place, extra = {}) => {
       if (!known(place.botId, place.roomId)) return
@@ -72,7 +142,7 @@ export function install(rt) {
 
     // Tool approvals in a Bot's chat, a group, or a background task. One the model is
     // still reviewing is not the user's yet; one this window cannot answer is another's.
-    for (const approval of rt.approvalsView?.() ?? []) {
+    for (const approval of precomputed?.approvals ?? rt.approvalsView?.() ?? []) {
       if (approval.answerable === false || approval.review?.status === 'reviewing') continue
       const code = clip(approval.detail?.code)
       const note = clip(approval.detail?.text)
@@ -128,7 +198,7 @@ export function install(rt) {
 
     // A Bot waiting for the user to let it use an app, or to finish a step in its
     // browser or on the computer that it handed over.
-    const computer = rt.computerLive?.() ?? {}
+    const computer = precomputed?.computerLive ?? rt.computerLive?.() ?? {}
     for (const ask of Object.values(computer.asks ?? {})) {
       add('computer', ask.id, ask.at, ask, { text: clip(ask.appName) })
     }
@@ -137,7 +207,7 @@ export function install(rt) {
       if (hold?.by !== 'bot' && hold?.fromBot !== true && hold?.callId === undefined && !legacyBotReason) continue
       add('handoff', hold.id ?? botId, hold.at, { botId, sessionId: rt.chatOf?.(botId) }, { surface: 'computer', text: clip(hold.note), reason: String(hold.reason ?? '') })
     }
-    for (const [botId, hold] of Object.entries(rt.browserChannel?.holdSnapshot?.() ?? {})) {
+    for (const [botId, hold] of Object.entries(precomputed?.browserHolds ?? rt.browserChannel?.holdSnapshot?.() ?? {})) {
       if (hold?.callId === undefined) continue
       add('handoff', hold.callId, hold.at, { botId, sessionId: hold.sessionId ?? rt.chatOf?.(botId) }, { surface: 'browser', text: clip(hold.note || hold.reason), reason: String(hold.reason ?? '') })
     }
@@ -160,7 +230,18 @@ export function install(rt) {
     const catalogKnown = (rt.cachedCatalog?.() ?? []).length > 0
     for (const bot of Object.values(state.bots ?? {})) {
       if (bot.blocked != null) {
-        add('blocked', bot.id, bot.blocked.at, { botId: bot.id, sessionId: rt.chatOf?.(bot.id) }, {
+        const { roomId } = bot.blocked
+        const liveSessionId = roomId === undefined
+          ? (rt.chatOf?.(bot.id) ?? bot.blocked.sessionId)
+          : groupBlockSession(state.rooms, bot.id, bot.blocked)
+        const pendingSwitchSid = roomId !== undefined && liveSessionId === undefined
+          ? pendingPartSwitchSession(state.switching, state.rooms, bot.id, bot.blocked)
+          : undefined
+        if (roomId !== undefined && liveSessionId === undefined && pendingSwitchSid === undefined) continue
+        const sessionId = liveSessionId ?? pendingSwitchSid
+        // The DM repair action has always followed its current part.
+        const target = roomId === undefined ? { sessionId } : { sessionId, roomId }
+        add('blocked', bot.id, bot.blocked.at, { botId: bot.id, ...target }, {
           text: String(bot.blocked.code ?? ''),
           ...(bot.blocked.status !== undefined ? { status: bot.blocked.status } : {}),
           ...(bot.blocked.provider ? { provider: String(bot.blocked.provider) } : {}),
@@ -170,17 +251,8 @@ export function install(rt) {
       }
     }
 
-    // Work handed to another Bot that stopped on a loop or a question for the user.
-    for (const work of rt.pausedWorksView?.() ?? []) {
-      add('paused', work.id, work.at, { botId: work.from ?? work.to ?? undefined, ...(work.roomId ? { roomId: work.roomId } : {}) }, {
-        text: clip(work.question || work.goal),
-        ...(work.to ? { to: work.to } : {}),
-        ...(work.kind ? { reason: String(work.kind) } : {}),
-      })
-    }
-
     // Skills and AGENTS.md rules a Bot proposes to keep.
-    for (const [botId, proposals] of Object.entries(rt.learningView?.() ?? {})) {
+    for (const [botId, proposals] of Object.entries(precomputed?.learning ?? rt.learningView?.() ?? {})) {
       for (const proposal of proposals) {
         const label = proposal.kind === 'agents' ? `${proposal.folder}/AGENTS.md` : `skills/${proposal.name}/SKILL.md`
         add('learning', proposal.id, proposal.at, { botId, sessionId: rt.chatOf?.(botId) }, { text: clip(label), proposal: proposal.kind === 'agents' ? 'agents' : 'skill' })
@@ -204,8 +276,8 @@ export function install(rt) {
       .sort((a, b) => order(a) - order(b) || a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   }
 
-  const inboxView = () => {
-    const items = collect()
+  const inboxView = (precomputed) => {
+    const items = collect(precomputed)
     const counts = Object.fromEntries(INBOX_GROUPS.map(group => [group, items.filter(item => item.group === group).length]))
     return { count: items.length, counts, items }
   }

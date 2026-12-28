@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { installMiniDom } from './mini-dom.mjs'
+import { mountSelectionRange, selectionEdges, selectionForEdge, selectionStyles } from './text-selection-fixtures.mjs'
 
 const nodeRequire = createRequire(import.meta.url)
 const React = nodeRequire('react')
@@ -16,6 +17,7 @@ const entryCode = `
   export { UserMessageText, splitUserMessageBlocks, copyableUserText } from './ui/src/user-text.js'
   export { Composer } from './ui/src/composer-area.js'
   export { TextSelectionOverlay } from './ui/src/chat.js'
+  export { ChatRows } from '../ds-bot/src/client/cells.js'
 `
 
 const { outputFiles } = await build({
@@ -105,7 +107,7 @@ sandbox.self = sandbox
 sandbox.module.exports = sandbox.exports
 runInNewContext(outputFiles[0].text, sandbox)
 
-const { UserMessageText, splitUserMessageBlocks, copyableUserText, Composer, TextSelectionOverlay } = sandbox.module.exports
+const { UserMessageText, splitUserMessageBlocks, copyableUserText, Composer, TextSelectionOverlay, ChatRows } = sandbox.module.exports
 
 function createFreshBundleExports() {
   const fresh = { ...sandbox, module: { exports: {} }, exports: {} }
@@ -313,6 +315,107 @@ test('Composer stages AGY-style quote/annotation chips without dumping raw > int
   }
 })
 
+const replyBody = [
+  `A long explanation ${'with more details '.repeat(16)}`.trimEnd(),
+  '',
+  '```js',
+  '  if (a > b) send(a)',
+  '```',
+  'End of the message.',
+].join('\n')
+
+for (const inGroup of [false, true]) {
+  test(`hover Reply stages and sends the same quotes as selection in ${inGroup ? 'a rolled group' : 'a private chat'}`, async () => {
+    window.localStorage.clear()
+    const sessionId = inGroup ? 'room-reply-part2' : 'writer-reply-part2'
+    const bot = { id: 'writer-reply', name: 'Writer', color: 'gray', parts: ['writer-reply', sessionId] }
+    const room = inGroup ? { id: 'room-reply', sessionId, name: 'Review room', parts: ['room-reply', sessionId] } : undefined
+    const roster = {
+      byId: inGroup ? { [bot.id]: bot } : { [sessionId]: bot },
+      bots: [bot],
+      roomsById: room ? { [sessionId]: room } : {},
+      prefs: {},
+    }
+    const items = [
+      { kind: inGroup ? 'post' : 'bot', botId: bot.id, text: replyBody, texts: [replyBody], sessionId: room?.id ?? bot.id, seq: 7 },
+      { kind: 'post', botId: bot.id, text: '', files: [{ path: 'report.txt' }], seq: 8 },
+      { kind: 'post', botId: bot.id, text: ' \n ', seq: 9 },
+    ]
+    const insertQuoteRef = { current: undefined }
+    const sent = []
+    const sentTo = []
+    function Conversation() {
+      const [quote, setQuote] = React.useState(null)
+      const token = React.useRef(0)
+      const useUi = pick => pick({ quote, reactions: {} })
+      const useRoster = pick => pick(roster)
+      const actions = {
+        speech: () => undefined,
+        canReferenceChat: () => false,
+        quote: (target, text) => {
+          sentTo.push([target, text])
+          setQuote({ sessionId: target, text, token: ++token.current })
+        },
+        clearQuote: value => setQuote(current => current?.token === value ? null : current),
+      }
+      return React.createElement(React.Fragment, null,
+        React.createElement(ChatRows, { items, sessionId, roster, actions, useUi }),
+        React.createElement(Composer, { sessionId, insertQuoteRef, actions, useUi, useRoster, onSend: async text => { sent.push(text) } }))
+    }
+
+    const makeView = () => mountDom(React.createElement(Conversation))
+    let view = makeView()
+    try {
+      const textarea = view.host.querySelector('textarea')
+      const carets = []
+      textarea.setSelectionRange = (start, end) => { carets.push([start, end]) }
+      const replyButtons = view.host.querySelectorAll('[aria-label="Reply"]')
+      assert.equal(replyButtons.length, 1, 'attachment-only and whitespace-only rows do not offer Reply')
+      const reply = replyButtons[0]
+      reply.focus()
+      await React.act(async () => clickEl(reply))
+      assert.equal(textarea.value, '', 'Reply never writes markdown into the input')
+      assert.ok(view.host.querySelector('.dsb-quote-rail'))
+      assert.equal(view.host.querySelectorAll('.dsb-quote-chip').length, 1)
+      assert.equal(document.activeElement, textarea)
+      assert.deepEqual(carets.at(-1), [0, 0])
+
+      const body = 'Keep this draft'
+      await React.act(async () => reactProps(textarea).onChange({ target: { value: body, selectionStart: 2 } }))
+      reply.focus()
+      await React.act(async () => clickEl(reply))
+      assert.equal(textarea.value, body)
+      assert.equal(document.activeElement, textarea)
+      assert.deepEqual(carets.at(-1), [body.length, body.length])
+      assert.equal(view.host.querySelectorAll('.dsb-quote-chip').length, 2, 'each click appends a removable quote')
+      assert.deepEqual(sentTo, [[sessionId, replyBody], [sessionId, replyBody]])
+
+      view.unmount()
+      view = makeView()
+      assert.equal(view.host.querySelector('textarea').value, body)
+      assert.equal(view.host.querySelectorAll('.dsb-quote-chip').length, 2, 'both quotes survive a remount')
+      await React.act(async () => clickEl(view.host.querySelector('.dsb-send')))
+      assert.equal(sent.length, 1)
+      assert.equal(view.host.querySelectorAll('.dsb-quote-chip').length, 0)
+      assert.ok(sent[0].includes('>   if (a > b) send(a)'))
+      assert.ok(sent[0].includes('> End of the message.'), 'no 200-character truncation')
+      const parsed = splitUserMessageBlocks(sent[0])
+      assert.equal(parsed.filter(block => block.kind === 'quote').length, 2)
+      assert.equal(parsed.at(-1).text, body)
+
+      await React.act(async () => {
+        insertQuoteRef.current(replyBody)
+        insertQuoteRef.current(replyBody)
+        reactProps(view.host.querySelector('textarea')).onChange({ target: { value: body, selectionStart: 2 } })
+      })
+      await React.act(async () => clickEl(view.host.querySelector('.dsb-send')))
+      assert.deepEqual(sent, [sent[0], sent[0]], 'send payload matches the selection quote path')
+    } finally {
+      view.unmount()
+    }
+  })
+}
+
 test('TextSelectionOverlay shows floating Copy/Quote/Annotate bar and preserves native right-click menu', async () => {
   copiedValues.length = 0
   const inserted = []
@@ -330,7 +433,9 @@ test('TextSelectionOverlay shows floating Copy/Quote/Annotate bar and preserves 
     toString: () => selected,
     getRangeAt: () => ({
       startContainer: bubble.firstChild,
+      startOffset: 8,
       endContainer: bubble.firstChild,
+      endOffset: bubble.firstChild.data.length,
       getBoundingClientRect: () => ({ left: 120, right: 260, top: 180, bottom: 202, width: 140, height: 22 }),
     }),
     removeAllRanges: () => { selected = '' },
@@ -398,6 +503,40 @@ test('TextSelectionOverlay shows floating Copy/Quote/Annotate bar and preserves 
   }
 })
 
+for (const edge of selectionEdges) {
+  test(`last-line selection ${edge.name}`, async () => {
+    const { container, range, start, end } = mountSelectionRange(document, edge)
+    for (const [selector, property, value] of selectionStyles) {
+      for (const node of container.querySelectorAll(selector)) node.style.setProperty(property, value)
+    }
+    const previousSelection = window.getSelection
+    window.getSelection = () => selectionForEdge(edge, range)
+    const view = mountDom(React.createElement(TextSelectionOverlay, {
+      sessionId: 's1',
+      containerRef: { current: container },
+      insertQuoteRef: { current: () => true },
+      canQuote: true,
+      actions: { reportError() {} },
+      useRoster: select => select({ byId: { s1: { id: 'bot-1' } }, roomsById: {} }),
+    }))
+    try {
+      if (edge.visibility) {
+        const child = container.querySelector('[data-visibility-probe]')
+        assert.equal(window.getComputedStyle(child).visibility, edge.visibility)
+      }
+      await React.act(async () => { document.dispatchEvent(makeEvent('mouseup', { button: 0 })) })
+      const labels = Array.from(document.body.querySelectorAll('.bt-selection-action'), button => button.getAttribute('aria-label'))
+      assert.deepEqual(labels, edge.hidden ? [] : edge.copyOnly ? ['Copy'] : ['Copy', 'Quote', 'Annotate'])
+      assert.equal(range.startContainer, start, 'the selection start stays in place')
+      assert.equal(range.endContainer, end, 'the selection end stays in place')
+    } finally {
+      view.unmount()
+      window.getSelection = previousSelection
+      container.remove()
+    }
+  })
+}
+
 test('an acknowledgment while away preserves an identical replacement quote', async () => {
   window.localStorage.clear()
   const bot = { id: 'bot-quote-replace', name: 'Kai', parts: ['bot-quote-replace'] }
@@ -429,12 +568,11 @@ test('an acknowledgment while away preserves an identical replacement quote', as
 
   const returned = mountDom(React.createElement(Composer, props))
   try {
-    assert.equal(returned.host.querySelectorAll('.dsb-quote-row').length, 2)
+    assert.equal(returned.host.querySelectorAll('.dsb-quote-row').length, 0)
     await React.act(async () => {
-      clickEl(returned.host.querySelectorAll('.dsb-quote-x')[1])
       insertQuoteRef.current('Replace me', 'Same note')
     })
-    assert.equal(returned.host.querySelectorAll('.dsb-quote-row').length, 2)
+    assert.equal(returned.host.querySelectorAll('.dsb-quote-row').length, 1)
   } finally {
     returned.unmount()
   }
@@ -478,21 +616,26 @@ test('editing text after remount strips in-flight quotes by content and failure 
     first.unmount()
   }
 
-  const returned = mountDom(React.createElement(Composer, props))
+  const returned = mountDom(
+    React.createElement('div', { className: 'dsb-chat' },
+      React.createElement('div', { 'data-bt-flow': '' }),
+      React.createElement(Composer, props)))
   try {
-    assert.equal(returned.host.querySelectorAll('.dsb-quote-row, .dsb-quote-chip').length, 1)
+    assert.equal(returned.host.querySelectorAll('.dsb-quote-row, .dsb-quote-chip').length, 0)
     const textarea = returned.host.querySelector('textarea')
     await React.act(async () => {
       reactProps(textarea).onChange({ target: { value: 'follow-up', selectionStart: 9 } })
     })
-    assert.equal(returned.host.querySelectorAll('.dsb-quote-row, .dsb-quote-chip').length, 0, 'rehydrated in-flight quote must drop when the user edits the draft')
+    assert.equal(returned.host.querySelectorAll('.dsb-quote-row, .dsb-quote-chip').length, 0)
     await React.act(async () => { rejectSend(new Error('network down')) })
     await new Promise(resolve => setImmediate(resolve))
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(returned.host.querySelector('textarea').value, 'follow-up')
     assert.equal(returned.host.querySelectorAll('.dsb-quote-row, .dsb-quote-chip').length, 0)
-    const failed = returned.host.querySelector('[data-failed-sends]')
-    assert.ok(failed, 'FailedSendBar should hold the original quoted send')
+    const flow = returned.host.querySelector('[data-bt-flow]')
+    const failed = flow?.querySelector('[data-failed-sends]')
+    assert.ok(failed, 'FailedSendBar should project the original quoted send into [data-bt-flow]')
+    assert.equal(returned.host.querySelector('.dsb-composer-wrap [data-failed-sends]'), null, 'FailedSendBar must not mount inside the composer dock')
     assert.match(failed.textContent, /Quoted line/)
   } finally {
     returned.unmount()
@@ -583,6 +726,10 @@ test('Composer persists staged quotes across remount/restart, keeps IDs unique, 
     const noteEditor = secondMount.host.querySelector('.dsb-quote-note-input')
     assert.ok(noteEditor, 'inline annotation editor renders')
     assert.equal(noteEditor.tagName.toLowerCase(), 'textarea', 'inline annotation editor renders a textarea to preserve newlines')
+    assert.ok(noteEditor.classList.contains('bt-annotation-field'))
+    const editingRow = noteEditor.closest('.dsb-quote-row')
+    assert.equal(editingRow?.getAttribute('data-editing'), 'true')
+    assert.ok(editingRow.querySelector('.dsb-quote-x'))
     assert.equal(noteEditor.value, 'Line 1\nLine 2')
     await React.act(async () => {
       reactProps(noteEditor).onChange?.({ target: { value: 'Line 1 edited\nLine 2 kept' } })
@@ -657,6 +804,67 @@ test('Composer persists staged quotes across remount/restart, keeps IDs unique, 
     assert.equal(inlineView.host.textContent, '> Excerpt Follow up')
   } finally {
     inlineView.unmount()
+  }
+})
+
+test('EarlierUser with UserMessageText does not double-fold a 2,354-char quote or hide a short reply beneath it', async () => {
+  const longQuote = Array.from({ length: 35 }, (_, i) => `> 引用第 ${i + 1} 行：${'这是一段较长的引用内容用于测试长文本引用展示。'.repeat(3)}`).join('\n')
+  assert.ok(longQuote.length > 2000)
+  const withReply = `${longQuote}\n\n我建议保留，你看看这段`
+  const longBody = Array.from({ length: 30 }, (_, i) => `正文第 ${i + 1} 行：详细说明修改理由`).join('\n')
+  const withLongBody = `${longQuote}\n\n${longBody}`
+  const indentedPlain = `${Array(28).fill(`  > ${'文'.repeat(31)}`).join('\n')}\n\n好的`
+
+  const roster = { bots: [], byId: {}, rooms: [], roomsById: {} }
+  const renderUserText = ({ text, fullText, time, mentionRefs, revealedSecrets, onToggleSecret }) => React.createElement(UserMessageText, {
+    text,
+    fullText,
+    time,
+    mentionRefs,
+    bots: [],
+    revealedSecrets,
+    onToggleSecret,
+  })
+  const view = mountDom(React.createElement(ChatRows, {
+    items: [
+      { kind: 'user', seq: 1, text: longQuote },
+      { kind: 'user', seq: 2, text: withReply },
+      { kind: 'user', seq: 3, text: withLongBody },
+      { kind: 'user', seq: 4, text: indentedPlain },
+    ],
+    sessionId: 'room-1',
+    roster,
+    actions: {},
+    renderUserText,
+  }))
+  try {
+    const bubbles = Array.from(view.host.querySelectorAll('.bt-ububble'))
+    assert.equal(bubbles.length, 4)
+
+    // 1. Pure 2,354-char quote: clamped by UserQuoteBlock, NOT outer-folded by useFold.
+    assert.equal(bubbles[0].hasAttribute('data-folded'), false)
+    assert.equal(bubbles[0].querySelector('.bt-fold'), null)
+    const q0 = bubbles[0].querySelector('.dsb-uquote')
+    assert.ok(q0?.hasAttribute('data-clamped'))
+    assert.ok(q0.textContent.includes('引用第 35 行'), 'quote block holds full 35 lines without 600-char outer truncation')
+
+    // 2. Long quote + short reply: NOT outer-folded, short reply immediately visible.
+    assert.equal(bubbles[1].hasAttribute('data-folded'), false)
+    assert.equal(bubbles[1].querySelector('.bt-fold'), null)
+    assert.ok(bubbles[1].textContent.includes('我建议保留，你看看这段'))
+
+    // 3. Long quote + 30-line body: outer-folded while keeping full quote intact and showing body start.
+    assert.equal(bubbles[2].hasAttribute('data-folded'), true)
+    assert.ok(bubbles[2].querySelector('.bt-fold'))
+    assert.ok(bubbles[2].querySelector('.dsb-uquote')?.textContent.includes('引用第 35 行'))
+    assert.ok(bubbles[2].textContent.includes('正文第 1 行'))
+
+    // 4. Indented `  > ...` is plain text in UserMessageText (column-0 only), so EarlierUser still folds it.
+    assert.equal(bubbles[3].hasAttribute('data-folded'), true)
+    assert.equal(bubbles[3].querySelector('.dsb-uquote'), null)
+    assert.ok(bubbles[3].querySelector('.bt-fold'))
+  } finally {
+    view.unmount()
   }
 })
 

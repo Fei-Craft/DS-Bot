@@ -49,8 +49,24 @@ function effectiveMode(phone) {
   return phone.server && phone.server !== OFFICIAL_RELAY ? 'custom-relay' : 'official'
 }
 
+const CAPACITY_ERROR_COPY = {
+  RATE_LIMITED: 'The relay server is busy right now due to high traffic. Please try again later.',
+  SERVER_FULL: 'The relay server is currently at capacity. Please try again later.',
+  HOST_BUSY: 'The computer has too many remote connections right now. Please try again shortly.',
+  SLOW_CONSUMER: 'The relay connection was interrupted by heavy traffic. Please try again shortly.',
+}
+
+function phoneErrorText(phone) {
+  const raw = typeof phone.error === 'string' ? phone.error : ''
+  const code = typeof phone.errorCode === 'string' && phone.errorCode !== ''
+    ? phone.errorCode
+    : raw.trim()
+  if (Object.hasOwn(CAPACITY_ERROR_COPY, code)) return t(CAPACITY_ERROR_COPY[code])
+  return hostText(raw)
+}
+
 function statusText(phone, mode) {
-  if (phone.error) return hostText(phone.error)
+  if (phone.error) return phoneErrorText(phone)
   if (!phone.on) return t('Off')
   if (phone.status === 'online') {
     return (phone.phones ?? []).some(entry => entry.connected) ? t('Phone online') : t('Ready')
@@ -329,10 +345,24 @@ export function PhonePage({ roster, actions, Section, Row }) {
   const sshCommand = ssh.managed ? ssh.commands.reverseForward : ssh.commands.localForward
   const tsProbe = phone.probe?.tailscale
   const tsWarn = Boolean(tsProbe && !tsProbe.running)
+  const tsNoHttps = Boolean(
+    mode === 'tailscale'
+    && ts.useServe
+    && tsProbe?.running
+    && tsProbe.cliPath !== null
+    && Boolean(tsProbe.dnsName)
+    && tsProbe.httpsEnabled === false,
+  )
+  const sshNeedsPublicUrl = mode === 'ssh' && ssh.managed && ssh.remoteBind === '127.0.0.1' && !phone.server
+  const qrHint = sshNeedsPublicUrl
+    ? t('Set a wss:// Public address first')
+    : tsNoHttps && !online
+      ? t('Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS')
+      : null
 
   return h('div', { className: 'bt-phone' },
     h(Section, { title: t('Connection') },
-      h(Row, { label: t('Phone access'), hint: statusText(phone, mode), className: phone.error || phone.status === 'offline' ? 'bt-phone-warn' : '' },
+      h(Row, { label: t('Phone access'), settingId: 'phone-access', hint: statusText(phone, mode), className: phone.error || phone.status === 'offline' ? 'bt-phone-warn' : '' },
         h(Switch, {
           on: phone.on,
           label: t('Phone access'),
@@ -343,7 +373,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
             void run(actions.phoneSet({ on }))
           },
         })),
-      h(Row, { label: t('Connection mode'), stack: true, tour: 'phone-server' },
+      h(Row, { label: t('Connection mode'), stack: true, tour: 'phone-server', settingId: 'phone-mode' },
         h(Segmented, { label: t('Connection mode'), value: mode },
           MODES.map(([id, label]) => h('button', {
             key: id,
@@ -419,7 +449,10 @@ export function PhonePage({ roster, actions, Section, Row }) {
         h(Row, {
           key: 'ts-serve',
           label: t('Tailscale HTTPS'),
-          hint: ts.useServe ? 'tailscale serve' : t('Direct IP'),
+          hint: tsNoHttps
+            ? t('HTTPS Certificates not enabled in Tailscale DNS')
+            : ts.useServe ? 'tailscale serve' : t('Direct IP'),
+          className: tsNoHttps ? 'bt-phone-warn' : '',
         },
         h(Switch, {
           on: ts.useServe,
@@ -646,7 +679,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
 
     error ? h('div', { className: 'bt-connector-error bt-phone-error', role: 'alert' }, hostText(error)) : null,
 
-    h(Section, { title: t('Pair a phone'), tour: 'phone-pair' }, phone.pairing
+    h(Section, { title: t('Pair a phone'), tour: 'phone-pair', settingId: 'phone-pair' }, phone.pairing
       ? h('div', { className: 'bt-phone-pair' },
         h(QrCode, { text: phone.pairing.uri }),
         h('div', { className: 'bt-phone-pair-copy' },
@@ -663,10 +696,8 @@ export function PhonePage({ roster, actions, Section, Row }) {
       : h(Row, {
         key: 'qr',
         label: t('Show QR code'),
-        hint: mode === 'ssh' && ssh.managed && ssh.remoteBind === '127.0.0.1' && !phone.server
-          ? t('Set a wss:// Public address first')
-          : null,
-        className: mode === 'ssh' && ssh.managed && ssh.remoteBind === '127.0.0.1' && !phone.server ? 'bt-phone-warn' : '',
+        hint: qrHint,
+        className: qrHint ? 'bt-phone-warn' : '',
       },
         wantPair
           ? [
@@ -682,7 +713,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
       h(Row, { key: 'app', label: t('Android beta') },
         h('a', { className: 'bt-soft bt-soft-sm', href: APP_DOWNLOAD, target: '_blank', rel: 'noopener noreferrer' }, t('Download')))),
 
-    h(Section, { title: t('Paired devices') }, phone.phones.length === 0
+    h(Section, { title: t('Paired devices'), settingId: 'phone-devices' }, phone.phones.length === 0
       ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No phones yet')))
       : phone.phones.map(entry => h(Row, {
         key: entry.id,

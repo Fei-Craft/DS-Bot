@@ -1,14 +1,15 @@
 // Shared team action orchestration, update polling, Bot browser bridge actions,
 // navigation helpers, and computer-use desktop bridge shared by both hosts.
-import { createBotBrowsers, serveBrowserReads } from '../bot-browsers.js'
+import { blockedAddress, browserAddress, createBotBrowsers, serveBrowserReads } from '../bot-browsers.js'
 import { noteClientError } from '../diagnostics.js'
 import { chatOfSession } from '../draft-keep.js'
 import { sameVersion } from '../dsh-offer.js'
 import { t } from '../i18n.js'
 import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
+import { DELIVERY_PHASE, deliveryPhaseOf } from '../rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../send-request.js'
-import { FILE_TABS_MAX, closeFileTab, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps.js'
+import { FILE_TABS_MAX, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps-core.js'
 import { dropSession } from '../side-file-registry.js'
 import { countCards, createSource, heldCardKey } from '../sources.js'
 import { currentPart } from '../text.js'
@@ -32,7 +33,7 @@ export function sectionFoldWrites() {
 // source), requests to the host, and the notes the transcript keeps. The shell around the
 // views adds navigation and its own panels. `after` reads the team again once a request
 // is done; `partFor` maps a Bot id, or any part of its chat, to its current part.
-export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites }) {
+export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
@@ -50,7 +51,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   }
   const clearShortcutsPatch = state => (state.shortcuts ? { shortcuts: false } : {})
   // `id` opens one Bot (page 'bots') or one group chat (page 'groups').
-  const openSettings = (page = 'general', id = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page, id }, menu: null, palette: null, newChat: null })) }
+  const openSettings = (page = 'overview', id = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page, id }, menu: null, palette: null, newChat: null })) }
   const MAX_TURN_CLOCK_SESSIONS = 40
   const turnClockOrder = new Set()
   const setTurnClock = (state, sessionId, turns) => {
@@ -102,6 +103,36 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       }
     }
   }
+  const openSideApp = async (sessionId, descriptor, { auto = false, reopen = false } = {}) => {
+    const parsed = parseDescriptor(descriptor)
+    if (parsed === undefined) throw new Error('This card has no file to open.')
+    const tab = tabFromDescriptor(parsed, sessionId)
+    // A card from an earlier part reopens only after the host proves the file again against
+    // the conversation the card came from: an old card never rebinds to another folder, and
+    // a refusal leaves the panel as it was.
+    if (reopen) await call('side-app-open', reopenBody(tab))
+    const snap = roster.getSnapshot()
+    const subject = subjectOf(snap, sessionId)
+    let full = false
+    let replacedSessionId = null
+    ui.set((state) => {
+      const own = state.fileTabs?.[subject] ?? []
+      const prev = own.find(item => item.key === tab.key)
+      const result = openFileTab(own, tab)
+      full = result.full
+      if (result.full) return state
+      if (prev && prev.sessionId && tab.sessionId && prev.sessionId !== tab.sessionId) replacedSessionId = prev.sessionId
+      const keep = auto && state.details && subjectOf(snap, state.details) !== subject
+      return {
+        ...state,
+        fileTabs: { ...state.fileTabs, [subject]: result.tabs },
+        ...(keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app) }),
+      }
+    })
+    if (replacedSessionId !== null) dropSession(tab.key, replacedSessionId)
+    if (full) throw new Error(`Close a file tab first: a panel holds at most ${FILE_TABS_MAX}.`)
+    return tab
+  }
   return {
     // The pane starts at the rail's edge, so a floating drawer would stick out from under it.
     openNewChat: (mode, sectionId = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), newChat: mode, newChatSection: sectionId ?? null, inbox: false, inboxTarget: null, menu: null, palette: null, leftDrawer: false })) },
@@ -116,6 +147,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // Searching one group's own history, from its header.
     openGroupSearch: (roomId) => { if (roomId) ui.set(state => ({ ...state, ...clearShortcutsPatch(state), groupSearch: { roomId, token: Date.now() }, palette: null, newChat: null, menu: null })) },
     closeGroupSearch: (token) => { ui.set(state => (state.groupSearch && (token === undefined || state.groupSearch.token === token) ? { ...state, groupSearch: null } : state)) },
+    openGroupActivity: (roomId, botId, since, switching) => {
+      if (!roster.getSnapshot().roomsById[roomId]?.members.includes(botId)) return
+      ui.set(state => ({ ...state, groupActivity: { roomId, botId, since, switching } }))
+    },
+    closeGroupActivity: () => ui.set(state => (state.groupActivity ? { ...state, groupActivity: null } : state)),
     openExchange: (a, b) => { if (a && b) ui.set(state => ({ ...state, exchange: [a, b] })) },
     openVoice: (id) => { if (id) ui.set(state => ({ ...state, voice: id, menu: null })) },
     closeVoice: () => { ui.set(state => (state.voice ? { ...state, voice: null } : state)) },
@@ -153,7 +189,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
             : state.view === 'side' && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some(chat => chat?.id === state.side) ? 'details'
               : state.view === 'task' ? 'details'
                 : isFileApp(state.view) && !(state.fileTabs?.[subjectOf(snap, id)] ?? []).some(tab => tab.key === state.fileTab) ? 'details'
-                  : state.view
+                  : !hasSubject && getSideApp(state.view)?.teamOnly === true ? 'details'
+                    : state.view
         return { ...state, details: id, view, task: null, renaming: false, tab: null }
       })
     },
@@ -181,40 +218,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       if (!isSideApp(view) && view !== 'workspace') return
       ui.set(state => (state.details && state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view) } : state))
     },
-    // The Canvas and Reader tabs of a subject. A descriptor from a card, a tool result or
-    // an unconsumed open names the file; the host proves it again on every read. `auto`
-    // opens never move the user off the conversation they are in: they only touch the
-    // panel of the subject they belong to.
-    openSideApp: async (sessionId, descriptor, { auto = false, reopen = false } = {}) => {
-      const parsed = parseDescriptor(descriptor)
-      if (parsed === undefined) throw new Error('This card has no file to open.')
-      const tab = tabFromDescriptor(parsed, sessionId)
-      // A card from an earlier part reopens only after the host proves the file again against
-      // the conversation the card came from: an old card never rebinds to another folder, and
-      // a refusal leaves the panel as it was.
-      if (reopen) await call('side-app-open', reopenBody(tab))
-      const snap = roster.getSnapshot()
-      const subject = subjectOf(snap, sessionId)
-      let full = false
-      let replacedSessionId = null
-      ui.set((state) => {
-        const own = state.fileTabs?.[subject] ?? []
-        const prev = own.find(item => item.key === tab.key)
-        const result = openFileTab(own, tab)
-        full = result.full
-        if (result.full) return state
-        if (prev && prev.sessionId && tab.sessionId && prev.sessionId !== tab.sessionId) replacedSessionId = prev.sessionId
-        const keep = auto && state.details && subjectOf(snap, state.details) !== subject
-        return {
-          ...state,
-          fileTabs: { ...state.fileTabs, [subject]: result.tabs },
-          ...(keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app) }),
-        }
-      })
-      if (replacedSessionId !== null) dropSession(tab.key, replacedSessionId)
-      if (full) throw new Error(`Close a file tab first: a panel holds at most ${FILE_TABS_MAX}.`)
-      return tab
-    },
+    // The Canvas and Reader tabs of a subject. A descriptor from a card,
+    // a tool result or an unconsumed open names the file; the host proves it again on
+    // every read. `auto` opens never move the user off the conversation they are in.
+    openSideApp,
     activateSideApp: (sessionId, key) => {
       ui.set((state) => {
         const subject = subjectOf(roster.getSnapshot(), sessionId)
@@ -343,6 +350,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setFlags: (id, flags) => after(call('set-flags', { id, ...flags })),
     saveSection,
     reorderSections: ids => after(call('section-order', { ids })),
+    reorderPinned: payload => after(call('pin-order', payload)),
     deleteSection: id => after(call('section-delete', { id })),
     beginSectionRename: id => ui.set(state => ({ ...state, renameSection: id })),
     endSectionRename: () => ui.set(state => (state.renameSection ? { ...state, renameSection: null } : state)),
@@ -373,6 +381,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     deleteAvatar: id => call('avatar-delete', { id }),
     createRoom: (members, options = {}) => after(call('create-room', { members, ...options })),
     updateBot: (id, patch) => after(call('update-bot', { id, ...patch })),
+    sendWorker: (botId, workerId, message, revision, roomId) => after(call('worker-send', { botId, workerId, roomId, message, revision, requestId: newSendRequestId() })),
+    stopWorker: (botId, workerId, revision, roomId) => after(call('worker-stop', { botId, workerId, revision, roomId })),
+    inspectWorker: (botId, workerId, roomId) => call('worker-inspect', { botId, workerId, roomId }),
+    workerPage: (botId, roomId, before) => call('worker-page', { botId, roomId, before }),
     // Give up one wait the Bot has on a hand-off that will not come back.
     abandonWork: id => after(call('abandon-work', { id })),
     resumeWork: id => after(call('resume-work', { id })),
@@ -391,20 +403,45 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     chatgptCancel: () => call('chatgpt-cancel'),
     chatgptSignOut: () => call('chatgpt-sign-out'),
     chatgptModels: () => call('chatgpt-models'),
+    xaiPlan: () => call('xai-plan'),
+    xaiPlanSignIn: body => call('xai-plan-sign-in', body),
+    xaiPlanCode: body => call('xai-plan-code', body),
+    xaiPlanCancel: () => call('xai-plan-cancel'),
+    xaiPlanSignOut: () => call('xai-plan-sign-out'),
+    xaiPlanModels: () => call('xai-plan-models'),
     setProviderKey: (provider, value) => after(call('provider-key', { provider, value })),
     addProvider: body => after(call('provider-add', body)),
     providerModels: body => call('provider-models', body),
+    testProvider: body => call('provider-test', body),
     providerDetail: (provider, options) => call('provider-detail', { provider, ...options }),
     saveProvider: body => after(call('provider-save', body)),
     removeProvider: provider => after(call('provider-remove', { provider })),
     // After a failed turn: the Bot answers the user's last unanswered message, which is never sent again.
-    resume: botId => after(call('resume', { botId })),
+    resume: (botId, target) => {
+      const sessionId = typeof target === 'string' ? target : target?.sessionId
+      return after(call('resume', { botId, ...(sessionId === undefined ? {} : { sessionId }), ...(target?.roomId === undefined ? {} : { roomId: target.roomId }) }))
+    },
+    // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
+    dismissBlocked: (botIdOrItems, at) => after(call('dismiss-blocked', Array.isArray(botIdOrItems)
+      ? { items: botIdOrItems }
+      : { botId: botIdOrItems, ...(typeof at === 'number' && Number.isFinite(at) ? { at } : {}) })),
+    // Call off the return a Bot set for itself (`at` names the one the user saw).
+    cancelComeBack: (botId, at) => after(call('come-back-cancel', { botId, at })),
+    // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
+    dismissEventAlert: (refOrItems, at) => after(call('dismiss-event-alert', Array.isArray(refOrItems)
+      ? { items: refOrItems }
+      : { ref: refOrItems, ...(typeof at === 'number' && Number.isFinite(at) ? { at } : {}) })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
     newPart: (botId, sessionId, options) => after(call('new-part', {
       botId,
       ...(sessionId ? { sessionId } : {}),
       ...(options?.manual ? { manual: true } : {}),
       ...(options?.clean ? { clean: true } : {}),
+    })),
+    // Manual `/new-part` in a group chat: clean-rotates idle target Bots (or all idle members).
+    groupNewPart: (roomId, options) => after(call('group-new-part', {
+      roomId,
+      ...(Array.isArray(options?.botIds) && options.botIds.length > 0 ? { botIds: options.botIds } : {}),
     })),
     folders: () => call('folders'),
     folderPick: () => call('folder-pick'),
@@ -425,6 +462,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     releasePrivate: id => after(call('private-release', { id })),
     duplicateBot: id => after(call('duplicate-bot', { id })),
     setPrefs: prefs => after(call('set-prefs', prefs)),
+    // Plans only: what it returns is shown first and saved through the actions above.
+    planSettings: (request, signal) => call('settings-intent', request, signal),
     // Background pictures and a chat's own background (docs/plans/2026-11-21-appearance.md).
     addBackground: image => call('background-add', { image }),
     setChatBackground: body => after(call('set-chat-background', body)),
@@ -434,14 +473,21 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     roomTodoRemove: (roomId, id) => after(call('room-todo', { roomId, id, action: 'remove' })),
     roomTodoClear: roomId => after(call('room-todo', { roomId, action: 'clear' })),
     send: (sessionId, text, options = {}) => {
-      const request = options.request ?? { requestId: options.requestId ?? newSendRequestId() }
+      const explicitRequestId = typeof options.requestId === 'string' && options.requestId.trim() !== ''
+        ? options.requestId.trim()
+        : undefined
+      const generatedFresh = options.request === undefined && explicitRequestId === undefined
+      const request = options.request ?? { requestId: explicitRequestId ?? newSendRequestId() }
+      const freshFirstAttempt = options.fresh === true || generatedFresh
       const payload = {
         sessionId: partFor(sessionId),
         text,
         requestId: request.requestId,
+        ...(options.fresh === true ? { fresh: true } : {}),
         ...(options.mode === 'steer' || options.mode === 'queue' ? { mode: options.mode } : {}),
         ...(options.images?.length ? { images: options.images } : {}),
         ...(options.files?.length ? { files: options.files } : {}),
+        ...(options.liveContext?.active === true ? { liveContext: options.liveContext } : {}),
       }
       const dispatch = async body => {
         const result = await call('send', body)
@@ -450,18 +496,30 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       }
       const send = async () => {
         try {
-          return await dispatch(payload)
+          return await dispatch(freshFirstAttempt ? { ...payload, fresh: true } : payload)
         } catch (error) {
-          if (!updateSendRequest(request, error) || options.requestId) throw error
+          if (deliveryPhaseOf(error) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
+            request.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN
+          }
+          if (!updateSendRequest(request, error) || explicitRequestId) throw error
           try {
-            return await dispatch({ ...payload, requestId: request.requestId })
+            const { fresh: _fresh, ...retryPayload } = payload
+            return await dispatch({ ...retryPayload, requestId: request.requestId })
           } catch (retryError) {
+            if (deliveryPhaseOf(retryError) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
+              request.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN
+            }
             updateSendRequest(request, retryError)
             throw retryError
           }
         }
       }
-      return after(send())
+      return send().then((value) => {
+        // Refresh team state in the background once the host confirms durability so a slow
+        // `state` pull never keeps the composer locked on an already-accepted draft.
+        void Promise.resolve(after(Promise.resolve(value))).catch(() => {})
+        return value
+      })
     },
     stageImage: (mediaType, data, name, signal) => call('stage-image', { mediaType, data, ...(name ? { name } : {}) }, signal),
     stageFile: (name, data, mediaType, signal) => call('stage-file', { name, data, ...(mediaType ? { mediaType } : {}) }, signal),
@@ -483,8 +541,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     computerHandback: botId => after(call('computer-handback', { botId })),
     computerAllowForeground: botId => call('computer-allow-foreground', { botId }),
     computerAppAnswer: (id, answer) => after(call('computer-app-answer', { id, answer })),
-    computerHoldAnswer: (botId, { callId, outcome } = {}) => after(call('computer-hold-answer', { botId, ...(callId !== undefined ? { callId } : {}), outcome })),
+    computerHoldAnswer: (botId, { callId, holdId, outcome } = {}) => after(call('computer-hold-answer', { botId, ...(callId !== undefined ? { callId } : {}), ...(holdId !== undefined ? { holdId } : {}), outcome })),
     computerShot: attachmentId => call('computer-shot', { attachmentId }),
+    computerTargetIcon: (kind, target) => call('computer-target-icon', { kind, target }),
     computerUserActive: idleSeconds => call('computer-user-active', { idleSeconds }),
     stopMemberWork: (roomId, botId) => after(call('stop-member-work', { roomId, botId })),
     stopRoomWork: roomId => after(call('stop-room-work', { roomId })),
@@ -526,9 +585,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     secretEncrypt: passphrase => after(call('secret-encrypt', { passphrase })),
     secretDecrypt: passphrase => after(call('secret-decrypt', { passphrase })),
     secretRefreshExternal: (providerId, resolve = false) => after(call('secret-refresh-external', { ...(providerId ? { providerId } : {}), ...(resolve ? { resolve: true } : {}) })),
-    connectorConnect: (id, payload = {}) => after(call('connector-connect', { id, ...payload })),
+    connectorConnect: (id, payload = {}) => call('connector-connect', { id, ...payload }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
     connectorDisconnect: id => after(call('connector-disconnect', { id })),
-    connectorRetry: id => after(call('connector-retry', { id })),
+    connectorRetry: id => call('connector-retry', { id }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
     connectorSignInCode: (id, input) => after(call('connector-sign-in-code', { id, input })),
     connectorCancel: id => after(call('connector-cancel', { id })),
     connectorClient: (id, clientId, clientSecret) => after(call('connector-client', { id, clientId, clientSecret })),
@@ -550,6 +609,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setDeepseekServices: patch => after(call('deepseek-services-config', patch)),
     // One short piece of speech; the caller queues and plays the WAV it gets back.
     synthesizeSpeech: (body, signal) => call('deepseek-synthesize', body, signal),
+    // Live Realtime front-end availability & ephemeral token minting (keys stay on host).
+    liveRealtimeStatus: () => call('live-realtime-status', {}),
+    createRealtimeSession: (body, signal) => call('live-realtime-session', body ?? {}, signal),
     phoneSet: settings => after(call('phone-set', settings)),
     phonePair: () => after(call('phone-pair')),
     phonePairCancel: () => after(call('phone-pair-cancel')),
@@ -557,7 +619,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     phoneProbe: () => after(call('phone-probe')),
     phoneTest: server => call('phone-test', server === undefined ? {} : { server }),
     cloudAuthStatus: (refresh = false) => call('cloud-auth-status', { refresh }),
-    cloudAuthStart: provider => after(call('cloud-auth-start', { provider })),
+    cloudAuthStart: (provider, opts) => after(call('cloud-auth-start', {
+      provider,
+      ...(opts?.remote ? { remote: true } : {}),
+      ...(opts?.mode ? { mode: opts.mode } : {}),
+    })),
+    cloudAuthComplete: callbackUrl => after(call('cloud-auth-complete', { callbackUrl })),
     cloudAuthCancel: () => after(call('cloud-auth-cancel')),
     cloudAuthSignOut: () => after(call('cloud-auth-signout')),
     apiSet: settings => after(call('api-set', settings)),
@@ -597,15 +664,27 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     scheduleCreate: task => call('schedule-create', task),
     scheduleDelete: (sessionId, id) => call('schedule-delete', { sessionId, id }),
     schedulePause: (sessionId, id, active) => call('schedule-pause', { sessionId, id, active }),
+    scheduleRun: (id, dryRun = false) => call('schedule-run', { id, dryRun }),
+    scheduleTest: draft => call('schedule-test', draft),
     exchange: (a, b) => call('exchange', { a, b }).catch(() => []),
     exchangeText: (id, a, b) => call('exchange-text', { id, ...(a !== undefined && b !== undefined ? { a, b } : {}) }).catch(() => undefined),
     fileText: file => call('file-text', { file }).catch(() => undefined),
     roomProgress: roomId => call('room-progress', { roomId }).catch(() => []),
     groupRows: (roomId, from, to, anchor) => call('group-rows', { roomId, from, ...(to === undefined ? {} : { to }), ...(anchor === undefined ? {} : { anchor }) }).catch(() => null),
     groupRelayReplies: (sessionId, preview) => call('group-relay-replies', { sessionId, preview }).catch(() => null),
+    resolvedViews: (sessionId, { keys = [], prefixes = [] } = {}) => call('resolved-views', { sessionId, keys, prefixes }),
     earlier: (sessionId, cursor, deliverables = false) => call('earlier', { sessionId, cursor: cursor ?? null, ...(deliverables ? { deliverables: true } : {}) }),
     // Hours come back in this browser's time zone, so days start at local midnight.
-    usage: () => call('usage', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+    usage: (options) => call('usage', {
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...(options && typeof options === 'object' ? {
+        ...(Number.isFinite(options.sinceMs) ? { sinceMs: options.sinceMs } : {}),
+        ...(Number.isFinite(options.untilMs) ? { untilMs: options.untilMs } : {}),
+        ...(typeof options.ownerKey === 'string' && options.ownerKey !== '' ? { ownerKey: options.ownerKey } : {}),
+        ...(typeof options.focusKey === 'string' && options.focusKey !== '' ? { focusKey: options.focusKey } : {}),
+        ...(options.includeMeta === true ? { includeMeta: true } : {}),
+      } : {}),
+    }),
     // The details panel's status line: turns, speed, cache hits and context for one Bot.
     runStats: botId => call('run-stats', { botId }),
     // `summarize` starts a summary when the entries changed; `regenerate` always does.
@@ -633,8 +712,32 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       ui.set(state => ({ ...state, toast: { text: error?.message ?? String(error), token: Date.now() } }))
     },
     // A message with no failure behind it (a review that expired, a window without the
-    // column): a toast, but not in the client-error log.
-    notice: text => ui.set(state => ({ ...state, toast: { text, token: Date.now() } })),
+    // column, dictation notices, or `/new-part` feedback): a toast, not in the error log.
+    notice: (text, options) => ui.set(state => ({
+      ...state,
+      toast: {
+        text,
+        ...(options?.tone ? { tone: options.tone } : {}),
+        ...(options?.action && typeof options.action.run === 'function' ? { action: options.action } : {}),
+        token: Date.now(),
+      },
+    })),
+    // #3091: the earlier-parts surface reports how a steered jump walk ended ('done' |
+    // 'limited' | 'error'), for the jump driver's continuation channel; null clears it.
+    // The verdict carries the jump id it answers: one whose walk was superseded by a newer
+    // jump before its result arrived must not pollute the new jump's state.
+    finishEarlierJump: (status, id) => ui.set(state => (state.jumpEarlier === undefined || state.jumpEarlier === null
+      || (id !== undefined && state.jumpEarlier.id !== id)
+      ? state
+      : status === null ? { ...state, jumpEarlier: null } : { ...state, jumpEarlier: { ...state.jumpEarlier, status } })),
+    // #3091: track live EarlierParts mount count per sessionId so the plugin jump driver
+    // knows whether an earlier-parts surface is mounted to answer `jumpEarlier`.
+    noteEarlierMounted: (sessionId, mounted) => {
+      if (!earlierMounted || typeof sessionId !== 'string' || sessionId === '') return
+      const next = (earlierMounted.get(sessionId) ?? 0) + (mounted ? 1 : -1)
+      if (next > 0) earlierMounted.set(sessionId, next)
+      else earlierMounted.delete(sessionId)
+    },
     dismissToast: token => ui.set(state => (state.toast && (token === undefined || state.toast.token === token) ? { ...state, toast: null } : state)),
     noteTurnTime: (sessionId, turn, key, time) => {
       if (sessionId === undefined || !Number.isFinite(turn) || !Number.isFinite(time)) return
@@ -659,7 +762,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     },
     noteLive: (sessionId, id, entry) => {
       if (sessionId === undefined) return
-      live.set((state) => {
+      const update = live.setBatched ?? live.set
+      update((state) => {
         const own = state[sessionId] ?? {}
         const prev = own[id]
         if (entry === null ? prev === undefined : prev !== undefined && JSON.stringify({ ...prev, at: 0 }) === JSON.stringify({ ...entry, at: 0 })) return state
@@ -670,10 +774,14 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       })
     },
     noteCards: (sessionId, callIds, delta) => {
-      if (sessionId !== undefined) cards.set(state => countCards(state, sessionId, callIds, delta))
+      if (sessionId === undefined) return
+      const update = cards.setBatched ?? cards.set
+      update(state => countCards(state, sessionId, callIds, delta))
     },
     noteHeldCard: (sessionId, kind, requestId, delta) => {
-      if (sessionId !== undefined) heldCards.set(state => countCards(state, sessionId, [heldCardKey(kind, requestId)], delta))
+      if (sessionId === undefined) return
+      const update = heldCards.setBatched ?? heldCards.set
+      update(state => countCards(state, sessionId, [heldCardKey(kind, requestId)], delta))
     },
     readQuestionDraft: (kind, id, subId) => questionDrafts?.readDraft(kind, id, subId) ?? '',
     noteQuestionDraft: (entry) => {
@@ -690,6 +798,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       delete next[sessionId]
       return next
     }),
+    inspectSessionRecovery: sessionId => call('session-recovery', { sessionId }),
   }
 }
 
@@ -740,6 +849,7 @@ export function createNavigationActions({
 
   return {
     bumpNavSeq,
+    navSeq: () => seq,
     actions: {
       navSeq: () => seq,
       retryOpening: (target) => {
@@ -799,7 +909,10 @@ export function createUpdateController({
 }) {
   const mergeUpdate = (value) => {
     if (!value || typeof value !== 'object') return
-    update.set(previous => ({ ...previous, ...value, app: previous.app, ownApp: previous.ownApp }))
+    update.set((previous) => {
+      const { action: _action, targetVersion: _targetVersion, ...rest } = previous
+      return { ...rest, ...value, app: previous.app, ownApp: previous.ownApp }
+    })
   }
   let wakeUpdate = () => {}
   let scheduleUpdate = () => {}
@@ -839,7 +952,11 @@ export function createUpdateController({
     let unsubscribeOwn = null
     const ownAppUpdates = getOwnAppUpdates()
     if (ownAppUpdates?.state && ownAppUpdates.subscribe) {
-      const takeOwn = (ownApp) => { if (!stopped && ownApp) update.set(previous => ({ ...previous, ownApp })) }
+      const hasRollback = typeof ownAppUpdates.listVersions === 'function' && typeof ownAppUpdates.rollback === 'function'
+      const takeOwn = (ownApp) => {
+        if (stopped || !ownApp) return
+        update.set(previous => ({ ...previous, ownApp, ownAppCanRollback: hasRollback }))
+      }
       void Promise.resolve(ownAppUpdates.state()).then(takeOwn, () => {})
       unsubscribeOwn = ownAppUpdates.subscribe(takeOwn)
     }
@@ -871,6 +988,13 @@ export function createUpdateController({
       mergeUpdate(value)
       wakeUpdate()
     },
+    listUpdateVersions: async (options) => await call('update-versions', { fresh: options?.fresh === true }),
+    rollbackUpdate: async (version) => {
+      const value = await call('update-rollback', { version })
+      mergeUpdate(value)
+      wakeUpdate()
+      return value
+    },
     installDshUpdate: async () => {
       const dsh = await call('dsh-update-install')
       update.set(previous => ({ ...previous, dsh }))
@@ -884,11 +1008,16 @@ export function createUpdateController({
       if (sameVersion(app?.version, verified)) await appUpdates.open?.()
     },
     checkOwnApp: async () => { await getOwnAppUpdates()?.check?.() },
-    installOwnApp: async () => { await getOwnAppUpdates()?.install?.() },
+    installOwnApp: async () => await getOwnAppUpdates()?.install?.(),
     openOwnApp: async () => { await getOwnAppUpdates()?.open?.() },
     downloadOwnApp: async () => { await getOwnAppUpdates()?.download?.() },
     setOwnAppAutoUpdate: async (enabled) => { await getOwnAppUpdates()?.setAutoUpdate?.(enabled === true) },
     setOwnAppUpdateChannel: async (channel) => { await getOwnAppUpdates()?.setChannel?.(channel) },
+    listOwnAppVersions: async (options) => (
+      await getOwnAppUpdates()?.listVersions?.({ fresh: options?.fresh === true })
+    ) ?? { supported: false, canInstall: false, versions: [] },
+    rollbackOwnApp: async (version) => await getOwnAppUpdates()?.rollback?.(version),
+    cancelOwnAppRollback: async () => await getOwnAppUpdates()?.cancelRollback?.(),
   }
 
   return { actions, start }
@@ -898,6 +1027,7 @@ export function createUpdateController({
 export function createBrowserController({
   call,
   store,
+  shown = null,
   bridge = (globalThis.dshDesktop?.protocolVersion === 1 ? globalThis.dshDesktop.browser : globalThis.dsBotApp?.browser) ?? null,
   resolveOwner = null,
   extraRetainIds = () => [],
@@ -906,7 +1036,7 @@ export function createBrowserController({
   reconcileUi = null,
   onClosePanel = null,
 }) {
-  const { roster, ui } = store
+  const { roster, ui, surface } = store
   const hasBrowser = Boolean(bridge)
   const browserHolds = createSource({})
   const browserPages = createSource({})
@@ -915,6 +1045,17 @@ export function createBrowserController({
   let detachMirrors = null
   let activeRun = 0
   let activeStop = null
+  let pendingOpenSeq = 0
+  let pendingOpen = null
+
+  const clearPendingOpen = () => {
+    pendingOpenSeq += 1
+    if (pendingOpen !== null) {
+      const cleanup = pendingOpen.cleanup
+      pendingOpen = null
+      cleanup?.()
+    }
+  }
 
   const detachCurrent = () => {
     detachMirrors?.()
@@ -946,69 +1087,149 @@ export function createBrowserController({
 
   const actions = {}
   if (hasBrowser) {
-    Object.assign(actions, {
-      openBrowser: (id) => {
-        const target = ownerOf(id)
-        const inst = ensureBrowsers()
-        if (!target || !inst) return
-        inst.ensureTabs(target.ownerId)
-        if (inst.tabs.getSnapshot()[target.ownerId]?.active == null) inst.openTab(target.ownerId)
+    // Wait until the browser controller has a readable active tab before committing
+    // `view: 'browser'`, and cancel if the user closed the panel, toggled back, or
+    // navigated to another target/session while the lazy browser chunk was loading.
+    const openBrowserWhenReady = (id, prepareTabs) => {
+      const target = ownerOf(id)
+      const inst = ensureBrowsers()
+      if (!target || !inst) return null
+      clearPendingOpen()
+      const seq = pendingOpenSeq
+      const uiAtRequest = ui.getSnapshot()
+      const surfaceAtRequest = surface?.getSnapshot?.()?.mode
+      const shownChat = (snap, sid) => chatOfSession(snap, sid)?.id ?? sid ?? null
+      const shownAtRequest = shown ? shownChat(roster.getSnapshot(), shown.getSnapshot?.()) : null
+
+      const stillValid = () => {
+        if (pendingOpenSeq !== seq || currentBrowsers !== inst) return false
+        const snap = roster.getSnapshot()
+        if (snap.browser === false) return false
+        if (surface && surface.getSnapshot?.()?.mode !== surfaceAtRequest) return false
+        if (shown && shownChat(snap, shown.getSnapshot?.()) !== shownAtRequest) return false
+        const currentTarget = ownerOf(id)
+        if (!currentTarget || currentTarget.ownerId !== target.ownerId || currentTarget.isClassic !== target.isClassic) return false
+        return true
+      }
+
+      const commit = (browsers) => {
+        if (!stillValid()) return null
+        const result = prepareTabs(browsers)
+        const tabState = browsers.tabs.getSnapshot()[target.ownerId]
+        const hasActiveTab = Boolean(tabState && tabState.active != null && tabState.ids.includes(tabState.active))
+        clearPendingOpen()
+        if (!hasActiveTab) return result
+        const currentTarget = ownerOf(id) ?? target
         ui.set(state => ({
           ...state,
           inbox: false,
-          details: target.detailsId,
+          details: currentTarget.detailsId,
           view: 'browser',
           renaming: false,
           tab: null,
           panelYield: yieldBrowser(state),
         }))
+        return result
+      }
+
+      if (typeof inst.whenReady === 'function') {
+        let syncSettled = false
+        let syncResult = null
+        let cleanup = null
+        pendingOpen = {
+          seq,
+          ownerId: target.ownerId,
+          detailsId: target.detailsId,
+          isClassic: target.isClassic,
+          cleanup: () => { cleanup?.() },
+        }
+        inst.whenReady(
+          (browsers) => {
+            syncResult = commit(browsers)
+            syncSettled = true
+          },
+          () => {
+            if (pendingOpen?.seq === seq) clearPendingOpen()
+          },
+        )
+        if (!syncSettled && pendingOpen?.seq === seq) {
+          const offs = [
+            ui.subscribe(() => {
+              const nextUi = ui.getSnapshot()
+              if (
+                nextUi.details !== uiAtRequest.details
+                || nextUi.view !== uiAtRequest.view
+                || nextUi.inbox !== uiAtRequest.inbox
+                || nextUi.settings !== uiAtRequest.settings
+                || nextUi.rightPanel !== uiAtRequest.rightPanel
+                || nextUi.side !== uiAtRequest.side
+                || nextUi.task !== uiAtRequest.task
+                || nextUi.fileTab !== uiAtRequest.fileTab
+                || nextUi.tab !== uiAtRequest.tab
+                || nextUi.memory !== uiAtRequest.memory
+              ) {
+                clearPendingOpen()
+              }
+            }),
+          ]
+          if (typeof surface?.subscribe === 'function') {
+            offs.push(surface.subscribe(() => {
+              if (surface.getSnapshot?.()?.mode !== surfaceAtRequest) clearPendingOpen()
+            }))
+          }
+          if (typeof shown?.subscribe === 'function') {
+            offs.push(shown.subscribe(() => {
+              if (shownChat(roster.getSnapshot(), shown.getSnapshot?.()) !== shownAtRequest) clearPendingOpen()
+            }))
+          }
+          cleanup = () => { for (const off of offs) off() }
+        }
+        return syncResult
+      }
+      return commit(inst)
+    }
+
+    Object.assign(actions, {
+      openBrowser: (id) => {
+        openBrowserWhenReady(id, (browsers) => {
+          const target = ownerOf(id)
+          if (!target) return
+          browsers.ensureTabs(target.ownerId)
+          if (browsers.tabs.getSnapshot()[target.ownerId]?.active == null) browsers.openTab(target.ownerId)
+        })
       },
       toggleBrowser: (id) => {
         const snap = roster.getSnapshot()
         if (snap.browser === false) return
         const target = ownerOf(id)
         if (!target) return
+        if (pendingOpen !== null && pendingOpen.ownerId === target.ownerId && pendingOpen.isClassic === target.isClassic) {
+          clearPendingOpen()
+          return
+        }
         const state = ui.getSnapshot()
         const sameOwner = target.isClassic
           ? (!snap.byId?.[state.details] && !snap.roomsById?.[state.details])
           : ((snap.byId?.[state.details]?.id ?? state.details) === target.ownerId)
         if (state.details && state.view === 'browser' && sameOwner) {
+          clearPendingOpen()
           onClosePanel?.()
           return
         }
         actions.openBrowser(target.toggleId ?? target.ownerId)
       },
-      browserNewTab: (id) => {
+      browserNewTab: (id) => openBrowserWhenReady(id, (browsers) => {
         const target = ownerOf(id)
-        const inst = ensureBrowsers()
-        if (!target || !inst) return null
-        inst.ensureTabs(target.ownerId)
-        const tabId = inst.openTab(target.ownerId)
-        ui.set(state => ({
-          ...state,
-          inbox: false,
-          details: target.detailsId,
-          view: 'browser',
-          renaming: false,
-          tab: null,
-          panelYield: yieldBrowser(state),
-        }))
-        return tabId
-      },
+        if (!target) return null
+        browsers.ensureTabs(target.ownerId)
+        return browsers.openTab(target.ownerId)
+      }),
       browserPick: (id, tabId) => {
-        const target = ownerOf(id)
-        const inst = ensureBrowsers()
-        if (!target || !inst) return
-        inst.activate(target.ownerId, tabId)
-        ui.set(state => ({
-          ...state,
-          inbox: false,
-          details: target.detailsId,
-          view: 'browser',
-          renaming: false,
-          tab: null,
-          panelYield: yieldBrowser(state),
-        }))
+        openBrowserWhenReady(id, (browsers) => {
+          const target = ownerOf(id)
+          if (!target) return
+          browsers.activate(target.ownerId, tabId)
+        })
       },
       browserEnsure: botId => ensureBrowsers()?.ensureTabs(botId),
       browserCloseTab: onTabsEmptied
@@ -1024,8 +1245,14 @@ export function createBrowserController({
       browserActivate: (botId, tabId) => ensureBrowsers()?.activate(botId, tabId),
       browserShow: (tabId, box) => ensureBrowsers()?.show(tabId, box),
       browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
+      // `open_browser` (host) and a clicked local-preview link both land here: a fresh
+      // tab for that Bot, in its own strip, and the right panel switches to the browser.
+      browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url).then(result => result.ok),
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: tabId => ensureBrowsers()?.focus(tabId),
+      browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
+      browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
+      browserClearErrors: tabId => ensureBrowsers()?.clearConsoleErrors(tabId),
       browserTakeover: bridge.views ? async (botId) => {
         const result = await call('browser-takeover', { botId })
         await bridge.views.hold(botId, true)
@@ -1036,7 +1263,7 @@ export function createBrowserController({
         await bridge.views.hold(botId, true)
         return result
       } : undefined,
-      // `answer` is a handoff card's { callId, outcome }; the panel's Give back sends none.
+      // `answer` is a handoff card's { callId, holdId, outcome }; the panel's Give back sends none.
       browserGiveBack: bridge.views ? async (botId, answer = {}) => {
         const result = await call('browser-give-back', { botId, ...answer })
         await bridge.views.hold(botId, false)
@@ -1063,6 +1290,76 @@ export function createBrowserController({
     })
   }
 
+  async function openBrowserUrlResult(botId, url) {
+    const inst = ensureBrowsers()
+    if (!inst || typeof botId !== 'string' || botId === '') return { ok: false, error: 'This Bot has no browser panel here.' }
+    // Callers may hold a Session id (a chat row) rather than the Bot id.
+    const resolveTarget = () => ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id)
+    const target = resolveTarget()
+    if (!target) return { ok: false, error: 'This Bot has no browser panel here.' }
+    const resolved = browserAddress(url)
+    if (resolved === null || blockedAddress(resolved)) {
+      return { ok: false, error: resolved === null ? 'Only http and https addresses open here.' : 'Cloud metadata addresses do not open here.' }
+    }
+    const surfaceAtRequest = surface?.getSnapshot?.()?.mode
+    // The chat the user looks at, not its Session id: an automatic segment switch of the
+    // same Bot keeps the request current.
+    const shownChat = (snap, id) => chatOfSession(snap, id)?.id ?? id ?? null
+    const shownAtRequest = shown ? shownChat(roster.getSnapshot(), shown.getSnapshot?.()) : null
+    // Loading the browser chunk or the page takes time: the Bot may be deleted and the
+    // controller stopped meanwhile, which must neither open a tab nor pull the panel back.
+    const targetHolds = () => {
+      if (currentBrowsers !== inst) return false
+      const now = resolveTarget()
+      return Boolean(now && now.ownerId === target.ownerId && now.isClassic === target.isClassic)
+    }
+    // The right panel only follows while the user still looks where the request came from.
+    const panelIntentHolds = () => targetHolds()
+      && (!surface || surface.getSnapshot?.()?.mode === surfaceAtRequest)
+      && (!shown || shownChat(roster.getSnapshot(), shown.getSnapshot?.()) === shownAtRequest)
+    let browsers = inst
+    if (typeof inst.ready === 'function') {
+      try {
+        browsers = await inst.ready()
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    if (!browsers || !targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }
+    browsers.ensureTabs(target.ownerId)
+    const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null
+    const tabId = browsers.openTab(target.ownerId)
+    if (!tabId) return { ok: false, error: 'Could not open a browser tab.' }
+    let opened = false
+    let navError
+    try {
+      opened = (await browsers.navigate(tabId, resolved)) === true
+      if (!opened) navError = browsers.pages.getSnapshot()[tabId]?.error
+    } catch (error) {
+      navError = error instanceof Error ? error.message : String(error)
+    }
+    if (!opened) {
+      await browsers.closeTab(target.ownerId, tabId).catch(() => {})
+      if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
+        browsers.activate(target.ownerId, prevActive)
+      }
+      return { ok: false, error: navError || 'Could not open that page.' }
+    }
+    if (!targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }
+    if (!panelIntentHolds()) return { ok: true }
+    clearPendingOpen()
+    ui.set(state => ({
+      ...state,
+      inbox: false,
+      details: target.detailsId,
+      view: 'browser',
+      renaming: false,
+      tab: null,
+      panelYield: yieldBrowser(state),
+    }))
+    return { ok: true }
+  }
+
   const start = () => {
     if (!hasBrowser) return () => {}
     activeStop?.()
@@ -1075,7 +1372,7 @@ export function createBrowserController({
       const snapshot = roster.getSnapshot()
       if (!snapshot.ready) return
       const on = snapshot.browser === true
-      if (on && !stopReads) stopReads = serveBrowserReads({ browsers: inst, post: call })
+      if (on && !stopReads) stopReads = serveBrowserReads({ browsers: { ...inst, openUrl: openBrowserUrlResult }, post: call })
       if (!on && stopReads) { stopReads(); stopReads = null }
       const retainIds = [...snapshot.bots.map(bot => bot.id), ...extraRetainIds()]
       void Promise.resolve(inst.retain(retainIds)).catch(() => {})
@@ -1090,6 +1387,7 @@ export function createBrowserController({
     const stop = () => {
       if (stopped) return
       stopped = true
+      clearPendingOpen()
       offRoster()
       stopReads?.()
       stopReads = null
@@ -1112,6 +1410,7 @@ export function createBrowserController({
     browserHolds,
     browserPages,
     browserTabs,
+    cancelPendingOpen: clearPendingOpen,
     actions,
     start,
   }
@@ -1233,23 +1532,45 @@ export function startComputerBridge({
 
   if (typeof appComputer.idleSeconds === 'function') {
     let idleTimer = 0
-    const pushIdle = () => {
-      if (stopped) return
+    let idleSeq = 0
+    const shouldSampleIdle = () => {
+      if (stopped) return false
       const current = roster.getSnapshot()
-      if (current.computer?.enabled !== true) return
-      if (!needsIdleSample(computer.getSnapshot(), current.computer)) return
+      return current.computer?.enabled === true
+        && needsIdleSample(computer.getSnapshot(), current.computer)
+    }
+    const pushIdle = () => {
+      if (!shouldSampleIdle()) return
+      const seq = ++idleSeq
       void Promise.resolve(appComputer.idleSeconds()).then((idle) => {
-        if (!stopped && Number.isFinite(idle)) call('computer-user-active', { idleSeconds: idle }).catch(() => {})
+        if (seq !== idleSeq || !shouldSampleIdle() || !Number.isFinite(idle)) return
+        call('computer-user-active', { idleSeconds: idle }).catch(() => {})
       }).catch(() => {})
     }
     const syncIdle = () => {
-      const enabled = roster.getSnapshot().computer?.enabled === true
-      if (enabled && !idleTimer) idleTimer = setInterval(pushIdle, 2000)
-      else if (!enabled && idleTimer) { clearInterval(idleTimer); idleTimer = 0 }
+      if (stopped) return
+      const shouldSample = shouldSampleIdle()
+      if (shouldSample && !idleTimer) {
+        idleTimer = setInterval(pushIdle, 2000)
+        pushIdle()
+      } else if (!shouldSample && idleTimer) {
+        idleSeq += 1
+        clearInterval(idleTimer)
+        idleTimer = 0
+      }
     }
     syncIdle()
     const offIdleRoster = roster.subscribe(syncIdle)
-    cleanups.push(() => { offIdleRoster(); if (idleTimer) clearInterval(idleTimer) })
+    const offIdleComputer = computer.subscribe(syncIdle)
+    cleanups.push(() => {
+      offIdleRoster()
+      offIdleComputer()
+      idleSeq += 1
+      if (idleTimer) {
+        clearInterval(idleTimer)
+        idleTimer = 0
+      }
+    })
   }
 
   if (typeof appComputer.onComputerAction === 'function') {
@@ -1265,4 +1586,188 @@ export function startComputerBridge({
     stopped = true
     for (const cleanup of cleanups) cleanup()
   }
+}
+
+// Canonical settings page ids recognized by `selectPanel` in standalone mode.
+export const SETTINGS_PANEL_IDS = new Set([
+  'overview', 'account', 'general', 'shortcuts', 'appearance',
+  'models', 'local-agents', 'bot-models', 'deepseek-services',
+  'bots', 'groups', 'schedules',
+  'connectors', 'im', 'phone', 'api',
+  'computer', 'browser', 'web-search', 'capabilities', 'secrets',
+  'plugins', 'usage', 'about', 'privacy', 'feedback',
+])
+
+// Shared action assembler: builds the complete shared-view action surface from
+// team-core controllers plus narrow host callbacks, so neither adapter defines
+// shared-view actions directly.
+export function assembleTeamActions({
+  call,
+  after,
+  store,
+  foldWrites,
+  panelFolded,
+  nav,
+  updateCtrl,
+  browserCtrl,
+  earlierMounted,
+  clearPanelYieldOnToggle = false,
+  host = {},
+  extra = {},
+}) {
+  const { roster, ui, live, cards, heldCards, turnClock, questionDrafts, partFor } = store
+  const baseActions = teamActions({
+    call,
+    after,
+    partFor,
+    roster,
+    ui,
+    live,
+    cards,
+    heldCards,
+    turnClock,
+    panelFolded,
+    questionDrafts,
+    foldWrites,
+    earlierMounted,
+  })
+  const storeActions = createStoreActions({ store, clearPanelYieldOnToggle })
+
+  const actions = {}
+  const sharedActions = {
+    ...baseActions,
+    ...storeActions,
+    ...nav.actions,
+    ...updateCtrl.actions,
+    ...browserCtrl.actions,
+
+    closePanel: () => {
+      browserCtrl.cancelPendingOpen?.()
+      baseActions.closePanel()
+      host.afterClosePanel?.()
+    },
+    closeOverlay: () => {
+      browserCtrl.cancelPendingOpen?.()
+      if (ui.getSnapshot().groupActivity) {
+        actions.closeGroupActivity()
+        return
+      }
+      const hadDialog = Boolean(ui.getSnapshot().newChat || ui.getSnapshot().exchange)
+      baseActions.closeOverlay()
+      if (!hadDialog) host.afterCloseOverlay?.()
+    },
+    toggleDetails: (id, force) => {
+      browserCtrl.cancelPendingOpen?.()
+      baseActions.toggleDetails(id, force)
+      host.afterToggleDetails?.()
+    },
+    setPanelView: (view) => {
+      browserCtrl.cancelPendingOpen?.()
+      baseActions.setPanelView(view)
+    },
+    ...(typeof host.afterPluginsChange === 'function'
+      ? Object.fromEntries(
+        ['pluginsInstall', 'pluginsToggle', 'pluginsRemove', 'pluginsUpdate', 'pluginsConsent', 'pluginsRetry']
+          .map(key => [key, async (...args) => {
+            const res = await baseActions[key](...args)
+            try { await host.afterPluginsChange({ action: key }) } catch { /* host reports UI plugin sync errors */ }
+            return res
+          }]),
+      )
+      : {}),
+
+    openChanges: async (changes) => {
+      if (changes === null || typeof changes !== 'object'
+        || typeof changes.sessionId !== 'string'
+        || !Number.isInteger(changes.seq)
+        || (host.requireChangesTurn === true && !Number.isInteger(changes.turn))) return
+      let available = false
+      try { available = (await call('changes-check', { sessionId: changes.sessionId, seq: changes.seq })) === true } catch { available = false }
+      if (!available) { actions.notice(t('These changes are no longer available')); return }
+      await host.openChanges?.(changes, actions)
+    },
+
+    steerQueued: async (sessionId) => {
+      if (!sessionId || typeof host.steerQueued !== 'function') return
+      const tryBotBatch = async (ids) => {
+        if (roster.getSnapshot().byId?.[sessionId] === undefined) return 'fallback'
+        try {
+          const result = await actions.steerQueueBatch(sessionId, ids)
+          return result?.fallback === true ? 'fallback' : 'done'
+        } catch (error) {
+          return error?.code === 'bot/not-found' ? 'fallback' : 'failed'
+        }
+      }
+      const reportSteerError = () => {
+        actions.reportError(new Error(t('Couldn’t steer the queued messages. Try again.')), 'steer-queue')
+      }
+      await host.steerQueued(sessionId, { tryBotBatch, reportSteerError, actions })
+    },
+
+    isAgentSession: id => Boolean(host.isAgentSession?.(id)),
+    openSession: (id, message) => {
+      browserCtrl.cancelPendingOpen?.()
+      if (host.isAgentSession?.(id)) return actions.openAgentSession(id)
+      nav.bumpNavSeq()
+      const target = partFor(id)
+      const fromInbox = ui.getSnapshot().inbox === true
+      return host.openTeamSession?.({ id, target, fromInbox, message, actions })
+    },
+    openAgentSession: (sessionId) => {
+      browserCtrl.cancelPendingOpen?.()
+      return host.openAgentSession?.(sessionId, { nav, actions })
+    },
+    setSurface: (mode) => {
+      browserCtrl.cancelPendingOpen?.()
+      return host.setSurface?.(mode, { actions })
+    },
+
+    addAgent: (...args) => host.agent?.addAgent?.(...args),
+    openAgent: (...args) => host.agent?.openAgent?.(...args),
+    newAgentSession: (...args) => host.agent?.newAgentSession?.(...args),
+    archiveAgentSession: (...args) => host.agent?.archiveAgentSession?.(...args),
+    renameAgentSession: (...args) => host.agent?.renameAgentSession?.(...args),
+    forkSession: (...args) => host.agent?.forkSession?.(...args),
+    removeAgent: (...args) => host.agent?.removeAgent?.(...args),
+
+    selectPanel: id => host.selectPanel?.(id, actions),
+    toggleSidebar: () => (host.toggleSidebar ? host.toggleSidebar(actions) : actions.toggleLeftHidden()),
+    setSidebarWide: next => (host.setSidebarWide ? host.setSidebarWide(next, actions) : actions.setSidebarPref(next ? 'open' : 'hidden')),
+
+    canOpenFiles: () => Boolean(host.canOpenFiles?.()),
+    openFiles: () => host.openFiles?.(actions),
+    canOpenTerminal: () => Boolean(host.canOpenTerminal?.()),
+    newTerminal: () => host.newTerminal?.(actions),
+    canOpenRightStart: () => Boolean(host.canOpenRightStart?.()),
+    openRightStart: () => host.openRightStart?.(actions),
+    watchAgentTerminals: sessionId => host.watchAgentTerminals?.(sessionId, actions) ?? (() => {}),
+
+    canReferenceChat: () => Boolean(host.canReferenceChat?.()),
+    referenceChat: (sessionId, arg) => host.referenceChat?.(sessionId, arg),
+
+    speech: () => host.speech?.(),
+    voiceSetup: providerId => host.voiceSetup?.(providerId) ?? null,
+    closingReply: (sessionId, turn) => host.closingReply?.(sessionId, turn),
+    turnFacts: sessionId => host.turnFacts?.(sessionId),
+    refreshCards: () => after(Promise.resolve()),
+    watchTurns: (sessionId, listener) => host.watchTurns?.(sessionId, listener) ?? (() => {}),
+    watchStream: (sessionId, listener) => host.watchStream?.(sessionId, listener) ?? (() => {}),
+
+    draftFiles: ids => host.drafts?.draftFiles?.(ids) ?? [],
+    restoreDraftFiles: (sessionId, files) => host.drafts?.restoreDraftFiles?.(sessionId, files) ?? [],
+    releaseDraftFiles: ids => host.drafts?.releaseDraftFiles?.(ids),
+
+    signInEntry: () => host.account?.signInEntry?.() ?? null,
+    canSignIn: () => Boolean(host.account?.canSignIn?.()),
+    accountT: () => host.account?.accountT?.() ?? (key => key),
+
+    holdSettingsLook: () => (host.holdSettingsLook ? host.holdSettingsLook() : () => {}),
+  }
+
+  for (const key of Object.keys(extra)) {
+    if (Object.hasOwn(sharedActions, key)) {
+      throw new Error(`assembleTeamActions: extra action "${key}" collides with a shared action`)
+    }
+  }
+  return Object.assign(actions, sharedActions, extra)
 }

@@ -6,7 +6,8 @@ import { execFile as nodeExecFile, spawn as nodeSpawn } from 'node:child_process
 import { homedir as nodeHomedir, networkInterfaces as nodeNetworkInterfaces } from 'node:os'
 import { join as joinPath } from 'node:path'
 import { promisify } from 'node:util'
-import { LINK_PATH } from '../../link.js'
+import { LINK_PATH, relayErrorMessage } from '../../link.js'
+import { readBoundedText } from '../shared/http-bounded-text.js'
 
 const execFileAsync = promisify(nodeExecFile)
 
@@ -140,37 +141,80 @@ function defaultExecFile(file, args, options) {
   return execFileAsync(file, args, { windowsHide: true, ...options })
 }
 
+// The macOS Tailscale CLI falls back to launching its GUI when the environment has no
+// terminal type — and a Finder/Dock-launched Electron main process has no TERM at all —
+// printing plain text like `The Tailscale GUI failed to start: ...` instead of the JSON
+// the callers parse. Every CLI invocation therefore runs with a guaranteed non-empty
+// TERM, copied into a fresh object so neither the caller's env nor process.env is mutated.
+function tailscaleExecEnv(baseEnv = process.env, platform = process.platform) {
+  const source = baseEnv !== null && typeof baseEnv === 'object' ? baseEnv : process.env
+  const env = { ...source }
+  if (platform === 'win32') {
+    let existing = typeof env.TERM === 'string' && env.TERM.trim() !== '' ? env.TERM : null
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() !== 'TERM') continue
+      const value = env[key]
+      if (existing === null && typeof value === 'string' && value.trim() !== '') existing = value
+      delete env[key]
+    }
+    env.TERM = existing ?? 'dumb'
+    return env
+  }
+  if (typeof env.TERM !== 'string' || env.TERM.trim() === '') env.TERM = 'dumb'
+  return env
+}
+
+// Only a plain object is a valid `status --json` payload: arrays, primitives and null
+// are treated exactly like non-JSON noise so the probe never reports garbage as a status.
+function parseStatusJsonObject(raw) {
+  if (typeof raw !== 'string') return null
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
 export async function probeTailscale({
   execFileFn = defaultExecFile,
   networkInterfacesFn = nodeNetworkInterfaces,
   platform = process.platform,
+  env = process.env,
 } = {}) {
   const candidates = tailscaleCandidates(platform)
+  const cliEnv = tailscaleExecEnv(env, platform)
   let cliPath = null
   let statusJson = null
   let lastCliError = null
 
   for (const bin of candidates) {
     try {
-      const { stdout } = await execFileFn(bin, ['status', '--json'], {
+      const { stdout, stderr } = await execFileFn(bin, ['status', '--json'], {
         timeout: PROBE_TIMEOUT_MS,
         maxBuffer: 2 * 1024 * 1024,
+        env: cliEnv,
       })
       cliPath = bin
-      statusJson = JSON.parse(String(stdout ?? '{}'))
+      statusJson = parseStatusJsonObject(String(stdout ?? ''))
+      if (statusJson !== null) break
+      // The CLI exited 0 but printed no usable JSON (the TERM-less GUI fallback prints
+      // plain text): report the first output line, never a raw JSON SyntaxError.
+      lastCliError = firstErrorLine(stderr, stdout) || 'Tailscale returned invalid status output'
       break
     } catch (error) {
       if (error?.code === 'ENOENT') continue
       // CLI exists but tailscaled may be stopped or logged out; remember it and stop searching.
       if (typeof error?.stdout === 'string' && error.stdout.trim().startsWith('{')) {
-        try {
+        const parsed = parseStatusJsonObject(error.stdout)
+        if (parsed !== null) {
           cliPath = bin
-          statusJson = JSON.parse(error.stdout)
+          statusJson = parsed
           break
-        } catch { /* fall through */ }
+        }
       }
       cliPath = bin
-      lastCliError = firstLine(error?.stderr || error?.message || String(error))
+      lastCliError = firstErrorLine(error?.stderr, error?.stdout, error?.message, String(error)) || null
       break
     }
   }
@@ -247,10 +291,18 @@ export async function probeSsh({ execFileFn = defaultExecFile } = {}) {
 //   { TCP: { "443": { HTTPS: true } },
 //     Web: { "<host>:<port>": { Handlers: { "/": { Proxy: "http://127.0.0.1:8789" } } } } }
 // or the literal `null` when nothing is configured.
-function parseServeStatusJson(stdout) {
+function parseServeStatusJson(stdout, stderr = '') {
   const text = String(stdout ?? '').trim()
-  if (text === '') throw new Error('empty serve status output')
-  const parsed = JSON.parse(text) // invalid JSON must throw so callers fail closed
+  if (text === '') throw new Error(firstErrorLine(stderr) || 'empty serve status output')
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    // Invalid JSON must throw so callers fail closed, but the user deserves the
+    // readable first line of CLI output (e.g. the TERM-less GUI fallback text),
+    // never a raw `Unexpected token` SyntaxError.
+    throw new Error(firstErrorLine(stderr, text) || 'invalid serve status output')
+  }
   if (parsed === null) return null
   if (typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('unexpected serve status output')
   return parsed
@@ -392,6 +444,8 @@ export class TailscaleServeBridge {
     servePort = DEFAULT_TAILSCALE_SERVE_PORT,
     localPort,
     execFileFn = defaultExecFile,
+    env = process.env,
+    platform = process.platform,
     previousTargets = [],
     onBeforeWrite,
     onWriteSucceeded,
@@ -401,6 +455,7 @@ export class TailscaleServeBridge {
     this.servePort = normalizePort(servePort, DEFAULT_TAILSCALE_SERVE_PORT)
     this.localPort = normalizePort(localPort, DEFAULT_DIRECT_PORT)
     this.execFileFn = execFileFn
+    this.execEnv = tailscaleExecEnv(env, platform)
     this.previousTargets = Array.isArray(previousTargets)
       ? previousTargets.map(target => (typeof target === 'string' ? target.trim() : '')).filter(isOwnLoopbackTarget)
       : []
@@ -419,11 +474,12 @@ export class TailscaleServeBridge {
   }
 
   async readServeConfig() {
-    const { stdout } = await this.execFileFn(this.cliPath, ['serve', 'status', '--json'], {
+    const { stdout, stderr } = await this.execFileFn(this.cliPath, ['serve', 'status', '--json'], {
       timeout: SERVE_TIMEOUT_MS,
       maxBuffer: 2 * 1024 * 1024,
+      env: this.execEnv,
     })
-    return parseServeStatusJson(stdout)
+    return parseServeStatusJson(stdout, stderr)
   }
 
   async start() {
@@ -433,7 +489,7 @@ export class TailscaleServeBridge {
     try {
       config = await this.readServeConfig()
     } catch (error) {
-      const detail = firstLine(error?.stderr || error?.message || String(error))
+      const detail = firstErrorLine(error?.stderr, error?.stdout, error?.message, String(error))
       throw new Error(detail
         ? `Could not verify existing Tailscale Serve routes, leaving them untouched: ${detail}`
         : 'Could not verify existing Tailscale Serve routes, leaving them untouched')
@@ -477,7 +533,7 @@ export class TailscaleServeBridge {
     }
     if (this.stopped) return
     this.writeInFlight = true
-    const pendingWrite = Promise.resolve().then(() => this.execFileFn(this.cliPath, args, { timeout: SERVE_TIMEOUT_MS }))
+    const pendingWrite = Promise.resolve().then(() => this.execFileFn(this.cliPath, args, { timeout: SERVE_TIMEOUT_MS, env: this.execEnv }))
     this.writePromise = pendingWrite
     try {
       await pendingWrite
@@ -495,7 +551,7 @@ export class TailscaleServeBridge {
       }
       this.active = true
     } catch (error) {
-      const detail = firstLine(error?.stderr || error?.stdout || error?.message || String(error))
+      const detail = firstErrorLine(error?.stderr, error?.stdout, error?.message, String(error))
       throw new Error(detail ? `Tailscale Serve failed: ${detail}` : 'Tailscale Serve failed')
     } finally {
       this.writeInFlight = false
@@ -532,7 +588,7 @@ export class TailscaleServeBridge {
           }
           return
         }
-        await this.execFileFn(this.cliPath, ['serve', `--https=${this.servePort}`, '--set-path=/', 'off'], { timeout: SERVE_TIMEOUT_MS })
+        await this.execFileFn(this.cliPath, ['serve', `--https=${this.servePort}`, '--set-path=/', 'off'], { timeout: SERVE_TIMEOUT_MS, env: this.execEnv })
         try { if (this.onRouteRemoved !== null) await this.onRouteRemoved() } catch { /* best-effort hook */ }
         return
       }
@@ -561,7 +617,9 @@ export class TailscaleServeBridge {
 
 /**
  * Maintains an outbound `ssh -N -R` reverse tunnel pointing to the host's local DirectHostLink.
- * Uses `BatchMode=yes` and `ExitOnForwardFailure=yes` so auth or bind failures surface immediately.
+ * Uses `BatchMode=yes` and `ExitOnForwardFailure=yes` so auth or bind failures surface immediately,
+ * and disables OpenSSH connection multiplexing and background forking so the tunnel stays bound to
+ * this child process lifecycle.
  */
 export class SshTunnelBridge {
   constructor({
@@ -594,10 +652,14 @@ export class SshTunnelBridge {
     this.status = 'stopped'
     this.error = undefined
     this.child = null
+    this.probeChild = null
     this.readyTimer = null
     this.retryTimer = null
     this.killTimer = null
+    this.exitDrainTimer = null
+    this.probeCancel = null
     this.delay = retryMs[0]
+    this.disableForkOption = true
   }
 
   buildArgs() {
@@ -605,6 +667,12 @@ export class SshTunnelBridge {
       '-N', '-T',
       '-o', 'BatchMode=yes',
       '-o', 'ExitOnForwardFailure=yes',
+      // Prevent `~/.ssh/config` ControlMaster/ControlPersist or ForkAfterAuthentication
+      // from detaching the reverse forward outside this child process lifecycle.
+      '-o', 'ControlMaster=no',
+      '-o', 'ControlPath=none',
+      '-o', 'ControlPersist=no',
+      ...(this.disableForkOption ? ['-o', 'ForkAfterAuthentication=no'] : []),
       '-o', 'ServerAliveInterval=30',
       '-o', 'ServerAliveCountMax=3',
       '-o', `ConnectTimeout=${DEFAULT_SSH_CONNECT_TIMEOUT_SEC}`,
@@ -626,6 +694,14 @@ export class SshTunnelBridge {
   async stop() {
     this.running = false
     this.clearTimers()
+    const cancelProbe = this.probeCancel
+    this.probeCancel = null
+    cancelProbe?.()
+    const probe = this.probeChild
+    this.probeChild = null
+    if (probe && probe.exitCode === null && !probe.killed) {
+      try { probe.kill('SIGKILL') } catch {}
+    }
     const child = this.child
     this.child = null
     if (child && child.exitCode === null && !child.killed) {
@@ -661,6 +737,73 @@ export class SshTunnelBridge {
     if (this.readyTimer) { clearTimeout(this.readyTimer); this.readyTimer = null }
     if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null }
     if (this.killTimer) { clearTimeout(this.killTimer); this.killTimer = null }
+    if (this.exitDrainTimer) { clearTimeout(this.exitDrainTimer); this.exitDrainTimer = null }
+  }
+
+  probeForkOptionUnsupported(onDone) {
+    this.probeCancel?.()
+    this.probeCancel = null
+    let probe
+    try {
+      probe = this.spawnFn('ssh', ['-G', '-F', 'none', '-o', 'ForkAfterAuthentication=no', 'localhost'], {
+        shell: false,
+        windowsHide: true,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      })
+    } catch {
+      onDone(false)
+      return
+    }
+    this.probeChild = probe
+    let probeStderr = ''
+    let settled = false
+    let probeDrainTimer = null
+    const probeTimeout = setTimeout(() => {
+      try { probe.kill('SIGKILL') } catch {}
+      finish(false)
+    }, 2_000)
+    probeTimeout.unref?.()
+    const clearProbeTimers = () => {
+      clearTimeout(probeTimeout)
+      if (probeDrainTimer) { clearTimeout(probeDrainTimer); probeDrainTimer = null }
+    }
+    const finish = (unsupported) => {
+      if (settled) return
+      settled = true
+      clearProbeTimers()
+      const isCurrent = this.probeChild === probe
+      if (isCurrent) {
+        this.probeChild = null
+        this.probeCancel = null
+      }
+      if (!isCurrent) return
+      onDone(unsupported)
+    }
+    this.probeCancel = () => {
+      clearProbeTimers()
+      if (this.probeChild === probe) this.probeChild = null
+      if (probe.exitCode === null && !probe.killed) {
+        try { probe.kill('SIGKILL') } catch {}
+      }
+      settled = true
+    }
+    probe.stderr?.on('data', (chunk) => {
+      probeStderr = `${probeStderr}${String(chunk)}`.slice(-4096)
+    })
+    probe.once('error', () => finish(false))
+    probe.once('close', (code) => {
+      finish(code !== 0 && /bad configuration option:\s*forkafterauthentication\b/i.test(probeStderr))
+    })
+    probe.once('exit', (code) => {
+      if (probe.stderr && typeof probe.stderr.readableEnded === 'boolean' && !probe.stderr.readableEnded) {
+        probeDrainTimer = setTimeout(() => {
+          finish(code !== 0 && /bad configuration option:\s*forkafterauthentication\b/i.test(probeStderr))
+        }, 250)
+        probeDrainTimer.unref?.()
+        return
+      }
+      finish(code !== 0 && /bad configuration option:\s*forkafterauthentication\b/i.test(probeStderr))
+    })
   }
 
   launch() {
@@ -668,6 +811,7 @@ export class SshTunnelBridge {
     this.clearTimers()
     this.setStatus('connecting')
     let stderrBuf = ''
+    const usedDisableForkOption = this.disableForkOption
     let child
     try {
       child = this.spawnFn('ssh', this.buildArgs(), {
@@ -683,9 +827,10 @@ export class SshTunnelBridge {
     }
     this.child = child
     let establishedAt = 0
+    let exited = false
 
     const markOnline = () => {
-      if (!this.running || this.child !== child || child.exitCode !== null || establishedAt > 0) return
+      if (!this.running || this.child !== child || exited || child.exitCode !== null || child.signalCode != null || establishedAt > 0) return
       if (this.readyTimer) { clearTimeout(this.readyTimer); this.readyTimer = null }
       establishedAt = Date.now()
       this.error = undefined
@@ -705,10 +850,7 @@ export class SshTunnelBridge {
     this.readyTimer = setTimeout(markOnline, this.readyGraceMs)
     this.readyTimer.unref?.()
 
-    const onEnd = (code, signal, err) => {
-      if (this.child !== child) return
-      this.child = null
-      if (this.readyTimer) { clearTimeout(this.readyTimer); this.readyTimer = null }
+    const finalizeOffline = (code, signal, err) => {
       if (!this.running) {
         this.setStatus('stopped')
         return
@@ -724,8 +866,62 @@ export class SshTunnelBridge {
       this.scheduleRetry()
     }
 
+    let settled = false
+    let drainTimer = null
+    const onEnd = (code, signal, err) => {
+      if (settled) return
+      settled = true
+      exited = true
+      if (drainTimer) {
+        clearTimeout(drainTimer)
+        if (this.exitDrainTimer === drainTimer) this.exitDrainTimer = null
+        drainTimer = null
+      }
+      if (this.child !== child) return
+      this.child = null
+      if (this.readyTimer) { clearTimeout(this.readyTimer); this.readyTimer = null }
+      if (!this.running) {
+        this.setStatus('stopped')
+        return
+      }
+      // OpenSSH < 8.7 predates ForkAfterAuthentication; verify locally via an
+      // isolated `ssh -G -F none` probe so remote banners or proxy stderr cannot
+      // disable foreground protection on newer clients.
+      if (!err && code !== 0 && establishedAt === 0 && usedDisableForkOption
+        && /bad configuration option:\s*forkafterauthentication\b/i.test(stderrBuf)) {
+        this.probeForkOptionUnsupported((unsupported) => {
+          if (!this.running || this.child !== null) return
+          if (unsupported) {
+            this.disableForkOption = false
+            this.launch()
+            return
+          }
+          finalizeOffline(code, signal, err)
+        })
+        return
+      }
+      finalizeOffline(code, signal, err)
+    }
+
     child.once('error', err => onEnd(null, null, err))
-    child.once('exit', (code, signal) => onEnd(code, signal, null))
+    child.once('close', (code, signal) => onEnd(code, signal, null))
+    child.once('exit', (code, signal) => {
+      exited = true
+      if (this.child === child && this.readyTimer) {
+        clearTimeout(this.readyTimer)
+        this.readyTimer = null
+      }
+      // Wait briefly for `close` when stderr is an open Node Readable so late
+      // stderr chunks are captured, but bound the wait so a ProxyCommand child
+      // keeping stderr open can never stall reconnects.
+      if (child.stderr && typeof child.stderr.readableEnded === 'boolean' && !child.stderr.readableEnded) {
+        drainTimer = setTimeout(() => onEnd(code, signal, null), 250)
+        drainTimer.unref?.()
+        this.exitDrainTimer = drainTimer
+        return
+      }
+      onEnd(code, signal, null)
+    })
   }
 
   scheduleRetry() {
@@ -779,31 +975,6 @@ export function extractSshHostname(target) {
   return host
 }
 
-async function readBoundedText(res, maxBytes = TEST_MAX_BODY_BYTES) {
-  const reader = res.body?.getReader?.()
-  if (!reader) {
-    const text = await res.text()
-    return text.length > maxBytes ? null : text
-  }
-  const chunks = []
-  let total = 0
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      total += value.byteLength
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {})
-        return null
-      }
-      chunks.push(value)
-    }
-  } finally {
-    reader.releaseLock?.()
-  }
-  return Buffer.concat(chunks.map(c => Buffer.from(c))).toString('utf8')
-}
-
 export async function testRelayServer(rawUrl, { fetchFn = fetch } = {}) {
   let normalized
   try {
@@ -828,14 +999,29 @@ export async function testRelayServer(rawUrl, { fetchFn = fetch } = {}) {
     })
     const latencyMs = Math.max(1, Date.now() - started)
     if (authRes.ok) {
-      const body = await readBoundedText(authRes)
+      const body = await readBoundedText(authRes, TEST_MAX_BODY_BYTES, { onOverflow: 'null' })
       let json = null
       try { json = body !== null ? JSON.parse(body) : null } catch { json = null }
       if (json && typeof json === 'object' && (json.authMode === 'required' || json.authMode === 'optional' || json.authMode === 'off')) {
+        if (json.capacityCode === 'SERVER_FULL' || json.capacityCode === 'RATE_LIMITED') {
+          return {
+            ok: false,
+            url: normalized,
+            latencyMs,
+            status: authRes.status,
+            code: json.capacityCode,
+            error: relayErrorMessage(json.capacityCode),
+          }
+        }
         const authIssuer = typeof json.authIssuer === 'string' ? json.authIssuer : null
         return { ok: true, url: normalized, latencyMs, authMode: json.authMode, authIssuer, status: authRes.status }
       }
       return { ok: false, url: normalized, latencyMs, status: authRes.status, error: 'Server did not return valid DS Bot relay auth info' }
+    }
+    if (authRes.status === 429 || authRes.status === 503) {
+      await authRes.body?.cancel?.().catch(() => {})
+      const code = authRes.status === 503 ? 'SERVER_FULL' : 'RATE_LIMITED'
+      return { ok: false, url: normalized, latencyMs, status: authRes.status, code, error: relayErrorMessage(code) }
     }
     await authRes.body?.cancel?.().catch(() => {})
     // Older self-hosted relay servers without /v1/auth-info still answer /healthz with "ok".
@@ -846,13 +1032,17 @@ export async function testRelayServer(rawUrl, { fetchFn = fetch } = {}) {
     })
     const healthLatency = Math.max(1, Date.now() - healthStarted)
     if (healthRes.ok) {
-      const text = await readBoundedText(healthRes, 128)
+      const text = await readBoundedText(healthRes, 128, { onOverflow: 'null' })
       if (text !== null && text.trim().toLowerCase() === 'ok') {
         return { ok: true, url: normalized, latencyMs: healthLatency, authMode: 'off', authIssuer: null, status: healthRes.status }
       }
       return { ok: false, url: normalized, latencyMs: healthLatency, status: healthRes.status, error: 'Server did not answer as a DS Bot relay' }
     }
     await healthRes.body?.cancel?.().catch(() => {})
+    if (healthRes.status === 429 || healthRes.status === 503) {
+      const code = healthRes.status === 503 ? 'SERVER_FULL' : 'RATE_LIMITED'
+      return { ok: false, url: normalized, latencyMs: healthLatency, status: healthRes.status, code, error: relayErrorMessage(code) }
+    }
     return { ok: false, url: normalized, latencyMs: healthLatency, status: healthRes.status, error: `Server answered HTTP ${healthRes.status}` }
   } catch (error) {
     return {
@@ -863,9 +1053,53 @@ export async function testRelayServer(rawUrl, { fetchFn = fetch } = {}) {
   }
 }
 
+function cleanCliText(text) {
+  const raw = String(text ?? '')
+  let out = ''
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i)
+    if (code === 0x1b) {
+      const next = raw.charCodeAt(i + 1)
+      if (next === 0x5b) {
+        i += 2
+        while (i < raw.length && (raw.charCodeAt(i) < 0x40 || raw.charCodeAt(i) > 0x7e)) i += 1
+        continue
+      }
+      if (next === 0x5d) {
+        i += 2
+        while (i < raw.length) {
+          const c = raw.charCodeAt(i)
+          if (c === 0x07) break
+          if (c === 0x1b && raw.charCodeAt(i + 1) === 0x5c) { i += 1; break }
+          i += 1
+        }
+        continue
+      }
+      if (next >= 0x40 && next <= 0x7e) i += 1
+      continue
+    }
+    if (code === 0x0a || code === 0x0d || code === 0x09) {
+      out += raw[i]
+      continue
+    }
+    if (code < 0x20 || code === 0x7f) continue
+    out += raw[i]
+  }
+  return out
+}
+
 function firstLine(text) {
-  const line = String(text ?? '').split(/\r?\n/).map(s => s.trim()).find(Boolean) ?? ''
+  const line = cleanCliText(text).split(/\r?\n|\r/).map(s => s.trim()).find(Boolean) ?? ''
   return line.length > MAX_STDERR_LINE ? `${line.slice(0, MAX_STDERR_LINE)}…` : line
+}
+
+function firstErrorLine(...candidates) {
+  for (const candidate of candidates) {
+    if (candidate === undefined || candidate === null) continue
+    const line = firstLine(candidate)
+    if (line !== '') return line
+  }
+  return ''
 }
 
 function lastMeaningfulSshError(text) {

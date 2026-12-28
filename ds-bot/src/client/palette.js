@@ -1,12 +1,12 @@
 import { createElement as h, Fragment, useEffect, useState } from 'react'
 import { FishLogo } from './dsh-primitives.js'
 import { isMainOf } from './sources.js'
-import { currentPart, stripHeader } from './text.js'
+import { currentPart, promptOf, stripHeader } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
 import { PlusIcon, SearchIcon, PeopleIcon, CloseIcon, GearIcon, FolderIcon, GlobeIcon, KeyboardIcon, SwitchIcon, UnreadIcon } from './icons.js'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { sessionEventMessageId } from './message-jump.js'
-import { ESCAPE_PRIORITY, useCloseLayer, useEscape } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
 import { QUICK_EDGES, useFlip, useGlide } from './motion.js'
 import { t } from './i18n.js'
 import { effectiveBinding, formatBindingCaps, isMacPlatform, shortcutsStore } from './shortcuts-model.js'
@@ -26,8 +26,6 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     setLeaving(true)
     setTimeout(() => actions.closePalette(token), PALETTE_EXIT_MS)
   }
-  useEscape(close, true, { priority: ESCAPE_PRIORITY.PALETTE })
-  useCloseLayer(close, true, { priority: ESCAPE_PRIORITY.PALETTE })
   const rooms = new Map(roster.rooms.map(room => [currentPart(room), room]))
   const ids = [...roster.bots.map(currentPart), ...rooms.keys()]
   const found = useSessions((list) => {
@@ -41,7 +39,7 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
         const entry = outline[index]
         if (hidden.includes(entry.turn)) continue
         for (const role of ['response', 'prompt']) {
-          const text = stripHeader(entry[role] ?? '').replace(/\s+/g, ' ').trim()
+          const text = stripHeader(role === 'prompt' ? promptOf(entry) : entry.response ?? '').replace(/\s+/g, ' ').trim()
           const at = text.toLowerCase().indexOf(wanted)
           if (at < 0) continue
           const from = Math.max(0, at - 24)
@@ -186,9 +184,13 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     close()
   }
   let index = -1
-  return h('div', { className: 'bt-palette-layer', 'data-leaving': leaving || undefined },
-    h('div', { className: 'bt-backdrop', onMouseDown: close }),
-    h('div', { className: 'bt-palette', role: 'dialog', 'aria-label': t('Search'), 'aria-modal': true },
+  return h(Dialog, {
+    variant: 'palette',
+    leaving,
+    label: t('Search'),
+    onClose: close,
+    className: 'bt-palette',
+  },
       h('div', { className: 'bt-palette-head' },
         h('span', { className: 'bt-palette-glyph', 'aria-hidden': true }, h(SearchIcon)),
         h('input', {
@@ -225,5 +227,5 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
                   row.subtitle ? h('span', { className: 'bt-palette-sub' }, row.subtitle) : null),
                 row.badge ? h('span', { className: 'bt-palette-badge' }, row.badge) : null,
                 row.shortcut ? h(KeyCaps, { caps: capsFor(row.shortcut), className: 'bt-palette-kbd' }) : null)
-              }))))))
+              })))))
 }

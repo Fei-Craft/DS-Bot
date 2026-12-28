@@ -46,6 +46,34 @@ test('absolute paths, web links, anchors and code are left as they are', () => {
   assert.equal(absoluteLinks('[a](sub/a.txt)', undefined), '[a](sub/a.txt)')
 })
 
+test('only Windows rewrites a URL pathname with a drive for both clicks and file checks (#4047)', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  const text = '[ticket](/G:/My%20Project/ticket.ts#L2-L5 "source") [inbox](<%2Fg%3A%5CMy Project%5Cinbox.ts:4>)'
+  const expected = '[ticket](G:/My%20Project/ticket.ts#L2-L5 "source") [inbox](<g%3A%5CMy Project%5Cinbox.ts:4>)'
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    assert.equal(absoluteLinks(text, 'C:/other'), expected)
+    assert.equal(absoluteLinks(text, undefined), expected)
+    assert.equal(absoluteLinks(expected, 'C:/other'), expected)
+    assert.deepEqual(fileLinks(text), ['G:/My Project/ticket.ts', 'g:\\My Project\\inbox.ts:4'])
+    const encoded = '[doc](/G:/项目%E3%80%80资料/Road%C2%A0Map%20%26copy%3B.ts#L3-L6)'
+    const link = absoluteLinks(encoded, 'C:/other')
+    assert.equal(link, '[doc](G:/项目%E3%80%80资料/Road%C2%A0Map%20%26copy%3B.ts#L3-L6)')
+    assert.deepEqual(fileLinks(link), ['G:/项目\u3000资料/Road\u00a0Map &copy;.ts'])
+    const untouched = [
+      '[posix](/src/ticket.ts)', '[native](G:/src/ticket.ts)', '[relative drive](/G:ticket.ts)',
+      '[web](https://example.test/G:/a)', '[url](file:///G:/src/a)', '[remote](file://server/share/a)',
+      '[net](//server/share/a)', '[double](/G://src/a)', '[query](/G:/a?raw=1)', '[bad](/G:/%zz)', '`[example](/G:/a)`',
+    ].join(' ')
+    assert.equal(absoluteLinks(untouched, 'C:/other'), untouched)
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    assert.equal(absoluteLinks(text, '/work'), text)
+    assert.deepEqual(fileLinks('[a](/G:/src/a)'), ['/G:/src/a'])
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
 test('only the links outside code change', () => {
   const text = 'Use `[x](x.md)` like [y](y.md).'
   assert.equal(absoluteLinks(text, folder), `Use \`[x](x.md)\` like [y](${full('y.md').replace(/ /g, '%20')}).`)
@@ -122,4 +150,68 @@ test('indented code examples stay literal and real links after them still resolv
   const continuation = 'Intro\n    [real](real.md)'
   assert.equal(absoluteLinks(continuation, folder), 'Intro\n    ' + rewritten)
   assert.deepEqual(fileLinks(continuation), ['real.md'])
+})
+
+test('a stray backtick in one list item does not swallow links in the next item', () => {
+  const text = '1. Press the ` key to open the console.\n2. Read [setup](docs/setup.md) and run `npm test`.'
+  assert.deepEqual(fileLinks(text), ['docs/setup.md'])
+  // Build the expected absolute target the same cross-platform way the other
+  // tests do: a hard-coded POSIX regex never matches a Windows drive letter.
+  assert.equal(absoluteLinks(text, folder), `1. Press the \` key to open the console.\n2. Read [setup](${full('docs/setup.md').replaceAll(' ', '%20')}) and run \`npm test\`.`)
+})
+
+test('a stray backtick in a heading does not swallow links in the next block', () => {
+  assert.deepEqual(fileLinks('# Using `\nSee [notes](notes.md) and `x`.'), ['notes.md'])
+})
+
+test('a stray backtick cannot pair across a thematic break, setext underline or nested item', () => {
+  for (const text of [
+    'Press `\n---\nSee [real](real.md) and `x`.',
+    'Press `\n* * *\nSee [real](real.md) and `x`.',
+    'Title with `\n===\nSee [real](real.md) and `x`.',
+    '- a\n  - b\n    - press ` key\n    - read [real](real.md) and `x`',
+  ]) assert.deepEqual(fileLinks(text), ['real.md'], text)
+  assert.deepEqual(fileLinks('- Quoted ``first\n  [example](demo.md)``'), [])
+})
+
+// The chat renders these marker lines as paragraph text, so a code span still crosses them.
+test('a marker line that cannot interrupt a paragraph keeps the code span open', () => {
+  for (const text of [
+    'Text with `stray\n2. [example](demo.md) and `x',
+    'Text with `stray\n    - [example](demo.md) and `x',
+    'Text with `stray\n\t- [example](demo.md) and `x',
+    'Text with `stray\n1.\n[example](demo.md) and `x',
+    'Note `count is\n14. Next [example](demo.md)` and `x`.',
+    // Inside an item, a nested list must start at 1 and sit under four columns deeper.
+    '- a `stray\n  2. [example](demo.md) and `x',
+    '- a `stray\n      - [example](demo.md) and `x',
+    '1. a `stray\n   2. [example](demo.md) and `x',
+    // A paragraph after the list has ended is no longer inside an item.
+    '1. a\n\nText `stray\n2. [example](demo.md) and `x',
+    '- a\n# h\nText `stray\n2. [example](demo.md) and `x',
+  ]) assert.deepEqual(fileLinks(text), [], text)
+  assert.deepEqual(fileLinks('Compare ``\n    - foo\n`` with [real](real.md) and ``bar``.'), ['real.md'])
+})
+
+test('items of an open list still end the code span at any start number', () => {
+  for (const text of [
+    '1. a `stray\n14. [real](real.md) and `x',
+    '- a `stray\nlazy\n- [real](real.md) and `x',
+    '- a\n- b `stray\nText\n2. [real](real.md) and `x',
+    '- a `stray\n  1. [real](real.md) and `x',
+    '- a `stray\n\t- [real](real.md) and `x',
+    'Text with `stray\n   - [real](real.md) and `x',
+  ]) assert.deepEqual(fileLinks(text), ['real.md'], text)
+})
+
+test('indented code right after a heading or break stays literal', () => {
+  for (const text of [
+    '# Example\n    press ` key\nSee [real](real.md) and `x`.',
+    '---\n    press ` key\nSee [real](real.md) and `x`.',
+    'Title\n===\n    press ` key\nSee [real](real.md) and `x`.',
+  ]) assert.deepEqual(fileLinks(text), ['real.md'], text)
+  // Inside an item, four more columns are its content, not code.
+  assert.deepEqual(fileLinks('- a\n\n    more [real](real.md)'), ['real.md'])
+  // An underline outside the item is paragraph text, not a setext heading.
+  assert.deepEqual(fileLinks('- a `stray\n===\nlazy [example](demo.md) `'), [])
 })

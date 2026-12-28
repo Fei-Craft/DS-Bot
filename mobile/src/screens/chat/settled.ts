@@ -1,4 +1,6 @@
-import { t } from '../../ui/i18n.ts'
+import { failureReasonText, t } from '../../ui/i18n.ts'
+import { viewAnswerText } from '../../../../ds-bot/src/deep-view/core-lite.js'
+import type { ChatItem } from './items.tsx'
 
 export interface SettledQuestionData {
   id?: string
@@ -15,6 +17,7 @@ export interface RelayReplyData {
   color?: string
   text?: string
   code?: string
+  status?: number
   idle?: boolean
   count?: number
   names?: string[]
@@ -55,6 +58,55 @@ export function settledQuestionPicks(
   ]
 }
 
+export type SettledViewAnswer = NonNullable<ChatItem['answers']>[number]
+
+export function settledViewValues(answer: SettledViewAnswer | undefined, nodeId: unknown) {
+  return typeof nodeId === 'string' && answer?.action === nodeId ? answer.values : undefined
+}
+
+export function settledFormFieldValue(fields: Record<string, string>, id: string): string {
+  return Object.hasOwn(fields, id) ? fields[id] : ''
+}
+
+export function settledViewReplies(item: Pick<ChatItem, 'views' | 'answers'>) {
+  return (item.views ?? []).map((entry, index) => {
+    const answer = item.answers?.find(candidate => candidate.id === entry.id) ?? item.answers?.[index]
+    return {
+      ...entry,
+      detail: answer !== undefined && entry.view !== undefined ? viewAnswerText(entry.view, answer as never) : '',
+      answer,
+    }
+  })
+}
+
+interface ViewNode { children?: ViewNode[]; fields?: { id?: string; label?: unknown }[] }
+// A model wrote the view, so a node may be anything.
+const nodesOf = (node: ViewNode | null | undefined): ViewNode[] =>
+  node === null || typeof node !== 'object' ? [] : [node, ...(Array.isArray(node.children) ? node.children : []).flatMap(nodesOf)]
+
+// What the user answered, whole, for the message menu to copy: a card shows a shortened line of it.
+export function settledAnswerText(item: Pick<ChatItem, 'views' | 'answers'>): string {
+  const picks = (answer: SettledViewAnswer | undefined) => [...(answer?.selected ?? []), ...(answer?.custom ? [answer.custom] : [])].join(', ')
+  const replies = settledViewReplies(item)
+  if (replies.length === 0) return (item.answers ?? []).map(picks).join('\n')
+  return replies.map(({ view, answer, detail }) => {
+    const nodes = nodesOf(view as ViewNode | undefined)
+    const { fields, selected, inputs } = answer?.values ?? {}
+    const around = inputs === undefined || view === undefined ? '' : viewAnswerText(view, { ...answer, values: { inputs } } as never)
+    const whole = (lines: string[]) => [...lines, around].filter(line => line !== '').join('\n')
+    if (fields !== undefined) {
+      const labels = new Map(nodes.flatMap(node => Array.isArray(node.fields) ? node.fields : []).map(field => [field.id, field.label]))
+      return whole(Object.entries(fields).map(([id, value]) => {
+        const label = labels.get(id)
+        return `${typeof label === 'string' && label !== '' ? label : id}: ${value}`
+      }))
+    }
+    // Already the words picked or typed; another control may use the same word as an option's value.
+    if (selected !== undefined && selected.length > 0) return whole(selected)
+    return detail !== '' ? detail : picks(answer)
+  }).filter(text => text !== '').join('\n\n')
+}
+
 export function handoffTitleOf(reason?: string): string {
   switch (reason) {
     case 'sign-in': return t('Sign-in needed')
@@ -64,10 +116,13 @@ export function handoffTitleOf(reason?: string): string {
   }
 }
 
-export function roundEventText(name: string, event: string | undefined, text?: string, code?: string): string | undefined {
+export function roundEventText(name: string, event: string | undefined, text?: string, code?: string, status?: number): string | undefined {
   if (event === undefined) return undefined
   const map: Record<string, () => string> = {
-    failed: () => t('{name} could not answer: {reason}', { name, reason: text ?? code ?? '' }),
+    failed: () => {
+      const reason = failureReasonText(text, code, status)
+      return reason ? t('{name} could not answer: {reason}', { name, reason }) : t('{name} could not answer', { name })
+    },
     lookup: () => (text ? t('{name} looked up its own chat for “{text}”', { name, text }) : t('{name} looked up its own chat', { name })),
     missed: () => t("{name} didn't answer in time", { name }),
     'admin-passed': () => t('{name} did not answer or delegate to anyone. The user can address a member with @Name.', { name }),
@@ -93,5 +148,5 @@ export function relayReplyText(reply?: RelayReplyData): string | undefined {
       ? t('{names} went back and forth {count} times without progress and paused. Write here to go on', { count: reply.count ?? 0, names: [name, ...(reply.names ?? [])].join(joiner) })
       : t('Paused after {count} Bot relays. Waiting: {names}', { count: reply.count ?? 0, names: (reply.names ?? []).join(joiner) })
   }
-  return roundEventText(name, kind, reply.text, reply.code)
+  return roundEventText(name, kind, reply.text, reply.code, reply.status)
 }

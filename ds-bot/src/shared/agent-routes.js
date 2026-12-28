@@ -76,6 +76,22 @@ export const isLocalRoute = ref => badgeOf(String(ref ?? '').split('/')[0]) !== 
 
 export const routeOf = ref => String(ref ?? '').split('/')[0]
 
+// The engine route a model ref runs on: the CLI route for a local agent, or undefined
+// for DS Bot's built-in model loop.
+export const engineOfRef = ref => (isLocalRoute(ref) ? routeOf(ref) : undefined)
+
+export function botEngineOf(bot) {
+  if (typeof bot?.engine === 'string' && bot.engine !== '' && bot.engine !== 'dsh') return bot.engine
+  return engineOfRef(bot?.model ?? bot?.appliedModel)
+}
+
+// True when picking `targetRef` moves `bot` between built-in models and a local CLI,
+// or from one local CLI to another.
+export function isEngineSwitch(bot, targetRef) {
+  if (!targetRef) return false
+  return botEngineOf(bot) !== engineOfRef(targetRef)
+}
+
 // The models a pick can go to from `ref`: a local agent lists only its own, and
 // everything else lists DS Bot's models. What a Bot runs on changes in its settings.
 export function modelsFor(models, ref) {
@@ -83,6 +99,15 @@ export function modelsFor(models, ref) {
   return isLocalRoute(ref)
     ? list.filter(model => routeOf(model.ref) === routeOf(ref))
     : list.filter(model => !isLocalRoute(model.ref))
+}
+
+function utf8ToBase64(text) {
+  const bytes = new TextEncoder().encode(text)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i])
+  }
+  return btoa(binary)
 }
 
 // A badge-style avatar image for a new abot: the monogram large on its ink.
@@ -96,5 +121,5 @@ export function agentAvatar(engine) {
     ? `<rect width="64" height="64" rx="16" fill="${INKS.black[1]}"/><g transform="translate(14 14) scale(1.5)"><path d="${logo.d}" fill="#${logo.hex}"/></g>`
     : `<rect width="64" height="64" rx="16" fill="${INKS[ink][0]}"/><text x="32" y="41" text-anchor="middle" font-size="26" font-weight="700" fill="${INKS.black[1]}" font-family="system-ui,sans-serif">${glyph}</text>`
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${mark}</svg>`
-  return { image: `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}` }
+  return { image: `data:image/svg+xml;base64,${utf8ToBase64(svg)}` }
 }

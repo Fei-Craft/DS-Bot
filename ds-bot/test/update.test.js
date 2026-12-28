@@ -3,7 +3,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'node:test'
-import { cleanVersion, IN_PLACE_IDLE_TIMEOUT_MS, install, isEligiblePluginUpdate, newer, ROLLBACK_REPAIR_TIMEOUT_MS, sourceOf } from '../src/host/update.js'
+import { cleanVersion, defaultUpdateChannel, IN_PLACE_IDLE_TIMEOUT_MS, install, isEligiblePluginRollback, isEligiblePluginUpdate, MIN_COMPATIBLE_ROLLBACK_VERSION, newer, ROLLBACK_REPAIR_TIMEOUT_MS, sourceOf } from '../src/host/update.js'
+import { SCHEMA_VERSION } from '../src/host/coordination-db.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const flush = async () => { for (let index = 0; index < 14; index += 1) await Promise.resolve() }
@@ -68,12 +69,18 @@ function start({ source, registries, answers = {}, result = { application: 'rest
     setBundleEnabled: async (name, on) => { enables.push([name, on]); return typeof enable === 'function' ? enable() : enable },
   }
   const profileContext = profile ?? (profileDir ? { dir: profileDir } : undefined)
+  // Pin default channel to 'stable' unless a test explicitly configures or omits it via
+  // `Object.hasOwn(config, 'updateChannel')`, so stable-channel tests stay deterministic
+  // when Alpha CI stamps package.json with a `-alpha.N` prerelease version.
+  const effectiveConfig = Object.hasOwn(config, 'updateChannel')
+    ? config
+    : { updateChannel: 'stable', ...config }
   const rt = {
     ctx: {
       get: name => (name === 'pluginManager' ? pluginManager : name === 'profileContext' ? profileContext : name === 'loader' ? loader : undefined),
       effect: execute => { dispose = execute() },
     },
-    config,
+    config: effectiveConfig,
     home,
     ...(runPluginCommand ? { runPluginCommand } : {}),
     warn: (...args) => warnings.push(args),
@@ -1433,12 +1440,32 @@ test('disposal does not deadlock on pluginManager.installBundle HMR reconciliati
   rmSync(home, { recursive: true, force: true, maxRetries: 5 })
 })
 
-test('plugin update channel supports alpha dist-tag and guards against same-core rollback', async () => {
+test('plugin update channel supports alpha dist-tag and allows same-core stable promotion', async () => {
+  assert.equal(defaultUpdateChannel('0.4.10'), 'stable')
+  assert.equal(defaultUpdateChannel('0.4.10-alpha.1'), 'alpha')
+  // Stable channel never installs prereleases.
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10-alpha.5', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.11-alpha.1', '0.4.10', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10', 'stable'), false)
   assert.equal(isEligiblePluginUpdate('0.4.7-alpha.1', '0.4.6', 'stable'), false)
   assert.equal(isEligiblePluginUpdate('0.4.7-alpha.1', '0.4.6', 'alpha'), true)
-  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'alpha'), false)
-  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'stable'), false)
+  // Standard SemVer: 0.4.10-alpha.5 < 0.4.10, so same-core stable promotion is an upgrade.
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10-alpha.5', 'stable'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'stable'), true)
   assert.equal(isEligiblePluginUpdate('0.4.8', '0.4.7-alpha.3', 'stable'), true)
+  // Alpha channel advances monotonically; both channels reject downgrades.
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.11-alpha.1', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.11', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.11-alpha.1', '0.4.10', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10', 'alpha'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.4', '0.4.10-alpha.5', 'alpha'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.9', '0.4.10-alpha.5', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.9', '0.4.10-alpha.5', 'alpha'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10', 'alpha'), false)
 
   const { rt, fetched } = start({
     source: `${PKG.name}@^${PKG.version}`,
@@ -1467,4 +1494,302 @@ test('plugin update channel supports alpha dist-tag and guards against same-core
   assert.equal(stableView.channel, 'stable')
   assert.equal(stableView.available, false)
   assert.equal(stableFetched.includes(`https://registry.example/${PKG.name}/alpha`), false)
+
+  // Versioned GitHub installs on the alpha channel query the full releases list and pick prereleases.
+  const { rt: ghAlphaRt, fetched: ghAlphaFetched } = start({
+    source: 'github:Fei-Craft/DS-Bot#v0.4.0&path:/ds-bot',
+    config: { updateChannel: 'alpha' },
+    answers: {
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100': [
+        { tag_name: 'v9.2.0-alpha.1', draft: false, prerelease: true },
+        { tag_name: 'v9.1.0', draft: false, prerelease: false },
+      ],
+    },
+  })
+  const ghAlphaView = await ghAlphaRt.updateCheck({ fresh: true })
+  assert.equal(ghAlphaView.channel, 'alpha')
+  assert.equal(ghAlphaView.available, true)
+  assert.equal(ghAlphaView.latest, '9.2.0-alpha.1')
+  assert.deepEqual(ghAlphaFetched, ['https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100'])
+
+  // Alpha channel falls back to /releases/latest when 100 page-1 entries have no eligible release.
+  const { rt: ghAlphaFallbackRt, fetched: ghAlphaFallbackFetched } = start({
+    source: 'github:Fei-Craft/DS-Bot#v0.4.0&path:/ds-bot',
+    config: { updateChannel: 'alpha' },
+    answers: {
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100': Array.from({ length: 100 }, (_, i) => ({
+        tag_name: `v0.0.1-alpha.${i + 1}`,
+        draft: false,
+        prerelease: true,
+      })),
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest': {
+        tag_name: 'v9.3.0',
+        draft: false,
+        prerelease: false,
+        html_url: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v9.3.0',
+      },
+    },
+  })
+  const ghAlphaFallbackView = await ghAlphaFallbackRt.updateCheck({ fresh: true })
+  assert.equal(ghAlphaFallbackView.available, true)
+  assert.equal(ghAlphaFallbackView.latest, '9.3.0')
+  assert.deepEqual(ghAlphaFallbackFetched, [
+    'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100',
+    'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest',
+  ])
+
+  // Alpha channel with 100 eligible prereleases on page 1 (up to 9.3.0-alpha.100) must still
+  // consult /releases/latest when no valid current-or-newer stable appeared on page 1, so off-page 9.3.0 wins.
+  const { rt: ghAlphaBeatsPrereleaseRt, fetched: ghAlphaBeatsPrereleaseFetched } = start({
+    source: 'github:Fei-Craft/DS-Bot#v0.4.0&path:/ds-bot',
+    config: { updateChannel: 'alpha' },
+    answers: {
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100': Array.from({ length: 100 }, (_, i) => ({
+        tag_name: `v9.3.0-alpha.${100 - i}`,
+        draft: false,
+        prerelease: true,
+      })),
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest': {
+        tag_name: 'v9.3.0',
+        draft: false,
+        prerelease: false,
+        html_url: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v9.3.0',
+      },
+    },
+  })
+  const ghAlphaBeatsPrereleaseView = await ghAlphaBeatsPrereleaseRt.updateCheck({ fresh: true })
+  assert.equal(ghAlphaBeatsPrereleaseView.available, true)
+  assert.equal(ghAlphaBeatsPrereleaseView.latest, '9.3.0')
+  assert.deepEqual(ghAlphaBeatsPrereleaseFetched, [
+    'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100',
+    'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest',
+  ])
+
+  // Alpha channel: a page-1 stable entry at current version with non-HTTPS html_url must NOT block /releases/latest fallback.
+  const { rt: ghInsecureHtmlRt, fetched: ghInsecureHtmlFetched } = start({
+    source: 'github:Fei-Craft/DS-Bot#v0.4.0&path:/ds-bot',
+    config: { updateChannel: 'alpha' },
+    answers: {
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100': [
+        {
+          tag_name: `v${PKG.version}`,
+          draft: false,
+          prerelease: false,
+          html_url: `http://github.com/Fei-Craft/DS-Bot/releases/tag/v${PKG.version}`,
+        },
+        ...Array.from({ length: 99 }, (_, i) => ({
+          tag_name: `v9.3.0-alpha.${99 - i}`,
+          draft: false,
+          prerelease: true,
+        })),
+      ],
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest': {
+        tag_name: 'v9.3.0',
+        draft: false,
+        prerelease: false,
+        html_url: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v9.3.0',
+      },
+    },
+  })
+  const ghInsecureHtmlView = await ghInsecureHtmlRt.updateCheck({ fresh: true })
+  assert.equal(ghInsecureHtmlView.available, true)
+  assert.equal(ghInsecureHtmlView.latest, '9.3.0')
+  assert.deepEqual(ghInsecureHtmlFetched, [
+    'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100',
+    'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest',
+  ])
+})
+
+test('plugin version rollback lists older versions from registry/git and installs selected older version transactionally', async () => {
+  // Self-enforcing schema compatibility guard: bump MIN_COMPATIBLE_ROLLBACK_VERSION if SCHEMA_VERSION increases.
+  assert.equal(SCHEMA_VERSION, 4)
+  assert.equal(MIN_COMPATIBLE_ROLLBACK_VERSION, '0.4.5')
+  assert.equal(isEligiblePluginRollback('0.4.14', '0.4.15'), true)
+  assert.equal(isEligiblePluginRollback('0.4.5', '0.4.15'), true)
+  assert.equal(isEligiblePluginRollback('0.4.3', '0.4.15'), false)
+  assert.equal(isEligiblePluginRollback('0.3.10', '0.4.15'), false)
+  assert.equal(isEligiblePluginRollback('0.4.5-alpha.1', '0.4.15'), false)
+  assert.equal(isEligiblePluginRollback('0.4.15', '0.4.15'), false)
+  assert.equal(isEligiblePluginRollback('0.4.16', '0.4.15'), false)
+  assert.equal(isEligiblePluginRollback('0.4.15', '0.4.16-alpha.2'), true)
+  assert.equal(isEligiblePluginRollback('0.4.16', '0.4.16-alpha.2'), false)
+
+  // Path installs do not support rollback.
+  const { rt: pathRt } = start({ source: 'file:../ds-bot' })
+  assert.deepEqual(await pathRt.updateVersions(), { supported: false, canInstall: false, versions: [] })
+
+  // updateCheck: false still resolves install source locally without making network requests.
+  const { rt: disabledCheckRt } = start({
+    source: `^${PKG.version}`,
+    config: { updateCheck: false },
+    answers: {},
+  })
+  const disabledView = await disabledCheckRt.updateCheck()
+  assert.equal(disabledView.enabled, false)
+  assert.equal(disabledView.source, 'registry')
+
+  // Registry source lists older compatible versions sorted newest-first with timestamps and installs selected version.
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-plugin-rollback-'))
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-plugin-rollback-home-'))
+  try {
+    mkdirSync(join(dir, 'node_modules', PKG.name), { recursive: true })
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { [PKG.name]: `^${PKG.version}` } }))
+    writeFileSync(join(dir, 'node_modules', PKG.name, 'package.json'), JSON.stringify({ name: PKG.name, version: PKG.version, main: 'index.js' }))
+    writeFileSync(join(dir, 'node_modules', PKG.name, 'index.js'), 'export default {}\n')
+
+    const ranCommands = []
+    let targetInstalled = '0.4.10'
+    const { rt, installs } = start({
+      source: `^${PKG.version}`,
+      profileDir: dir,
+      home,
+      result: { application: 'failed', error: { code: 'already-installed' } },
+      runPluginCommand: async (_ctx, args) => {
+        ranCommands.push(args)
+        writeFileSync(join(dir, 'node_modules', PKG.name, 'package.json'), JSON.stringify({ name: PKG.name, version: targetInstalled, main: 'index.js' }))
+        return { exitCode: 0, output: '' }
+      },
+      answers: {
+        'https://registry.npmjs.org/ds-bot': {
+          versions: {
+            '0.3.10': {},
+            '0.4.3': {},
+            '0.4.9': {},
+            '0.4.10': {},
+            '0.4.11-alpha.1': {},
+            [PKG.version]: {},
+            '9.9.9': {},
+          },
+          time: {
+            '0.4.9': '2026-11-01T00:00:00.000Z',
+            '0.4.10': '2026-11-10T00:00:00.000Z',
+            '0.4.11-alpha.1': '2026-11-12T00:00:00.000Z',
+          },
+        },
+      },
+    })
+
+    const listed = await rt.updateVersions({ fresh: true })
+    assert.equal(listed.supported, true)
+    assert.equal(listed.canInstall, true)
+    assert.deepEqual(listed.versions.map(v => v.version), ['0.4.11-alpha.1', '0.4.10', '0.4.9'])
+    assert.equal(listed.versions[1].publishedAt, '2026-11-10T00:00:00.000Z')
+    assert.equal(listed.versions[0].prerelease, true)
+    assert.equal(listed.versions[1].prerelease, false)
+
+    await assert.rejects(() => rt.updateRollback(PKG.version), /older/u)
+    await assert.rejects(() => rt.updateRollback('9.9.9'), /older/u)
+    await assert.rejects(() => rt.updateRollback('0.4.3'), /at least 0\.4\.5/u)
+    await assert.rejects(() => rt.updateRollback('0.3.10'), /at least 0\.4\.5/u)
+    await assert.rejects(() => rt.updateRollback('0.4.6'), /not available/u)
+
+    const started = await rt.updateRollback('0.4.10')
+    assert.equal(started.phase, 'installing')
+    assert.equal(started.installed, null)
+    assert.equal(started.action, 'rollback')
+    assert.equal(started.targetVersion, '0.4.10')
+
+    await settle(rt)
+    const done = rt.updateView()
+    assert.equal(done.phase, 'installed')
+    assert.equal(done.action, 'rollback')
+    assert.equal(done.installed, '0.4.10')
+    assert.equal(installs[0][0], 'ds-bot@0.4.10')
+    assert.equal(ranCommands[0][0], 'add')
+    assert.equal(ranCommands[0][1], 'ds-bot@0.4.10')
+    assert.ok(ranCommands[0].includes('--save-exact'))
+    const marker = JSON.parse(readFileSync(join(home, 'update.json'), 'utf8'))
+    assert.equal(marker.to, '0.4.10')
+    assert.equal(marker.action, 'rollback')
+
+    // Starting another rollback before restart clears stale status.installed immediately.
+    targetInstalled = '0.4.9'
+    const startedSecond = await rt.updateRollback('0.4.9')
+    assert.equal(startedSecond.phase, 'installing')
+    assert.equal(startedSecond.installed, null)
+    assert.equal(startedSecond.targetVersion, '0.4.9')
+    await settle(rt)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  }
+
+  // GitHub tag source lists older non-draft compatible releases.
+  const { rt: gitRt } = start({
+    source: 'github:Fei-Craft/DS-Bot#v0.4.14&path:/ds-bot',
+    answers: {
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100': [
+        { tag_name: 'v9.0.0', draft: false, prerelease: false, html_url: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v9.0.0' },
+        { tag_name: 'v0.4.10', draft: false, prerelease: false, published_at: '2026-11-15T00:00:00Z', html_url: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.10' },
+        { tag_name: 'v0.4.3', draft: false, prerelease: false, published_at: '2026-11-01T00:00:00Z', html_url: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.3' },
+        { tag_name: 'v0.4.9', draft: true, prerelease: false, html_url: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.4.9' },
+      ],
+    },
+  })
+  const gitListed = await gitRt.updateVersions({ fresh: true })
+  assert.equal(gitListed.supported, true)
+  assert.deepEqual(gitListed.versions.map(v => v.version), ['0.4.10'])
+
+  // After restarting onto a rolled-back version, discovering a newer version clears stale installed/action metadata.
+  const restartHome = newHome()
+  try {
+    writeFileSync(join(restartHome, 'update.json'), JSON.stringify({
+      from: '9.0.0',
+      to: PKG.version,
+      spec: `${PKG.name}@${PKG.version}`,
+      action: 'rollback',
+      startedAt: new Date().toISOString(),
+    }))
+    const { rt: restarted } = start({
+      home: restartHome,
+      source: `${PKG.name}@^${PKG.version}`,
+      answers: { [`https://registry.npmjs.org/${PKG.name}/latest`]: { version: '9.0.0' } },
+    })
+    assert.equal(restarted.updateView().phase, 'updated')
+    assert.equal(restarted.updateView().action, 'rollback')
+    assert.equal(restarted.updateView().installed, PKG.version)
+
+    const checked = await restarted.updateCheck({ fresh: true })
+    assert.equal(checked.phase, 'idle')
+    assert.equal(checked.available, true)
+    assert.equal(checked.latest, '9.0.0')
+    assert.equal(checked.installed, null)
+    assert.equal(checked.action, null)
+    assert.equal(checked.targetVersion, null)
+    assert.equal(checked.rollbackSupported, true)
+
+    // Remote update-check masks rollbackSupported to false while local keeps it true.
+    const { updateRoutes } = await import('../src/host/channel-routes/domains.js')
+    const routes = updateRoutes(restarted, { fail: (message, code) => Object.assign(new Error(message), { code }) })
+    const localReply = await routes['update-check'].handler({ body: { fresh: false }, remote: false })
+    const remoteReply = await routes['update-check'].handler({ body: { fresh: false }, remote: true })
+    assert.equal(localReply.rollbackSupported, true)
+    assert.equal(remoteReply.rollbackSupported, false)
+    await assert.rejects(() => routes['update-versions'].handler({ body: {}, remote: true }), { code: 'bot/refused' })
+    await assert.rejects(() => routes['update-rollback'].handler({ body: { version: '0.4.10' }, remote: true }), { code: 'bot/refused' })
+
+    // Concurrent updateCheck() calls while a check is in flight must both resolve to full views (never undefined).
+    let releaseSlowFetch
+    const slowFetchStarted = new Promise(resolve => { releaseSlowFetch = resolve })
+    let finishSlowFetch
+    const { rt: concurrentRt } = start({
+      source: `${PKG.name}@^${PKG.version}`,
+    })
+    globalThis.fetch = async () => {
+      releaseSlowFetch()
+      await new Promise(resolve => { finishSlowFetch = resolve })
+      return { ok: true, status: 200, json: async () => ({ version: '9.0.0' }) }
+    }
+    const firstCheck = concurrentRt.updateCheck({ fresh: true })
+    await slowFetchStarted
+    const secondCheck = concurrentRt.updateCheck({ fresh: false })
+    finishSlowFetch()
+    const [viewA, viewB] = await Promise.all([firstCheck, secondCheck])
+    assert.equal(viewA?.current, PKG.version)
+    assert.equal(viewB?.current, PKG.version)
+    assert.equal(viewB?.latest, '9.0.0')
+    assert.equal(viewB?.rollbackSupported, true)
+  } finally {
+    rmSync(restartHome, { recursive: true, force: true, maxRetries: 5 })
+  }
 })

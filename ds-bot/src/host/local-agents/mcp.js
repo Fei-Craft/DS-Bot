@@ -2,6 +2,7 @@
 // with a random port and a per-session bearer token. It serves only the DS
 // Bot team tools; every call is handed to the adapter, which emits it as a
 // DSH tool call and answers here once the result arrives.
+import { constants as bufferConstants } from 'node:buffer'
 import { createServer } from 'node:http'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
@@ -50,17 +51,59 @@ function isLoopbackOrigin(origin) {
 
 const PROTOCOL_VERSION = '2025-03-26'
 const KEEPALIVE_MS = 20_000
+// One JSON-RPC POST can legitimately carry large tool arguments (diffs, file
+// contents), so the cap is generous; it exists to stop an unbounded string from
+// growing until the host runs out of memory. The read deadline is a total
+// deadline, not an idle one: a client trickling one byte at a time (slowloris)
+// must not hold the request open forever.
+export const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
+export const DEFAULT_BODY_TIMEOUT_MS = 30_000
+const BODY_SLAB_BYTES = 64 * 1024
+const MAX_TIMEOUT_MS = 0x7fffffff
+const MAX_BODY_LIMIT_BYTES = Math.min(bufferConstants.MAX_STRING_LENGTH, 256 * 1024 * 1024)
 export const META_LIST_TOOLS = 'dsbot_list_tools'
 export const META_CALL_TOOL = 'dsbot_call_tool'
 export const toolSignature = tools => (Array.isArray(tools) ? tools : []).map(tool => tool?.name).filter(Boolean).sort().join('\0')
+const readOnlyToolNameSetError = () => {
+  throw new TypeError('exposedToolNames() returns a read-only Set')
+}
+const freezeToolNameSet = (names) => {
+  Object.defineProperties(names, {
+    add: { value: readOnlyToolNameSetError, enumerable: false, configurable: false, writable: false },
+    delete: { value: readOnlyToolNameSetError, enumerable: false, configurable: false, writable: false },
+    clear: { value: readOnlyToolNameSetError, enumerable: false, configurable: false, writable: false },
+  })
+  return Object.freeze(names)
+}
+const EMPTY_TOOL_NAMES = freezeToolNameSet(new Set())
+// Key on tool names and description lengths (not `parameters` identity, which
+// `toolSchemasOf()` clones per call) so repeated streaming lookups avoid
+// per-delta schema flattening/JSON serialization while still catching catalog
+// changes; `tools/list`, `notifyToolsChanged`, `detach`, `rebind`, and `close`
+// explicitly refresh or clear the cache.
+const exposedToolsKey = (listed) => {
+  const parts = []
+  for (const tool of listed) {
+    if (typeof tool?.name !== 'string' || tool.name === '') continue
+    const descLen = typeof tool.description === 'string' ? tool.description.length : 0
+    parts.push(`${tool.name.length}:${tool.name}:${descLen}`)
+  }
+  return parts.sort().join('\0')
+}
 const INLINE_DEFERRED_NAMES_MAX_BYTES = 600
 const LIST_SUMMARY_MAX_CHARS = 180
 const LIST_QUERY_FULL_SCHEMA_LIMIT = 5
 
 // Priority order when a client's dynamic MCP schema budget forces progressive
-// disclosure (#2212): keep high-frequency coordination, memory, and approval
-// tools directly callable in one step before deferring larger/rarer tools.
-const DEFAULT_CORE_TOOLS = [
+// disclosure (#2212, #4800):
+// - Tier 1 keeps approvals, core team coordination, group chat, memory, and
+//   scheduling tools directly callable first so Tier 2 never displaces them.
+// - Tier 2 claims leftover schema budget (for example, DM or task sessions
+//   that omit group-only tools) for high-frequency browser, coordination,
+//   memory/schedule, and bot/group management tools ahead of smaller rare
+//   tools that would otherwise win the smallest-first fallback.
+export const DEFAULT_CORE_TOOLS = Object.freeze([
+  // Tier 1: approvals, coordination, group chat, memory, scheduling.
   'approve_agent_action',
   'delegate_work',
   'ask_back',
@@ -68,17 +111,53 @@ const DEFAULT_CORE_TOOLS = [
   'note_bot',
   'list_bots',
   'post_to_group',
+  'present',
   'read_group_chat',
   'group_task',
   'bot_recall',
   'bot_remember',
   'ask_user',
+  'come_back',
   'read_own_chat',
   'group_goal',
   'group_schedule_create',
   'schedule_create',
   'schedule_list',
-]
+  // Tier 2: high-frequency browser interaction tools (skipped at zero cost
+  // when a Bot session does not expose browser tools).
+  'browser_exec',
+  'browser_snapshot',
+  'browser_click',
+  'browser_type',
+  'browser_open',
+  'browser_tabs',
+  'browser_press',
+  'browser_select',
+  'browser_handoff',
+  'browser_resume',
+  'read_browser',
+  'open_browser',
+  // Tier 2: coordination, memory, and schedule follow-up tools.
+  'schedule_view',
+  'cancel_work',
+  'bot_forget',
+  'schedule_edit',
+  'group_todo',
+  // Tier 2: bot/group management, interactive surfaces, and optional connectors.
+  'stop_bot',
+  'show_view',
+  'create_group',
+  'create_bot',
+  'update_bot',
+  'update_group',
+  'open_canvas',
+  'open_reader',
+  'read_document',
+  'mail_search',
+  'mail_read',
+  'mail_draft',
+  'mail_send',
+])
 
 // Several CLIs refuse schemas with unions, refs or const, so every schema is
 // flattened to plain JSON Schema before tools/list — the same normalization the
@@ -203,7 +282,7 @@ export function packMcpTools(listed, { schemaBudget, coreTools = DEFAULT_CORE_TO
 export class LoopbackMcp {
   // onCall(name, args) -> Promise<{text, isError}> runs while the adapter waits
   // for the DSH result; it resolves when the tool call settles.
-  constructor(tools, onCall, { onToolsListed, onStreamsEmpty, onCallClosed, schemaBudget, coreTools } = {}) {
+  constructor(tools, onCall, { onToolsListed, onStreamsEmpty, onCallClosed, schemaBudget, coreTools, maxBodyBytes, bodyTimeoutMs } = {}) {
     this.token = randomBytes(32).toString('hex')
     this.tools = tools
     this.onCall = onCall
@@ -212,15 +291,28 @@ export class LoopbackMcp {
     this.onCallClosed = onCallClosed
     this.schemaBudget = Number.isSafeInteger(schemaBudget) && schemaBudget > 0 ? schemaBudget : undefined
     this.coreTools = Array.isArray(coreTools) ? coreTools : DEFAULT_CORE_TOOLS
+    this.maxBodyBytes = Number.isSafeInteger(maxBodyBytes) && maxBodyBytes > 0 && maxBodyBytes <= MAX_BODY_LIMIT_BYTES
+      ? maxBodyBytes
+      : DEFAULT_MAX_BODY_BYTES
+    this.bodyTimeoutMs = Number.isSafeInteger(bodyTimeoutMs) && bodyTimeoutMs > 0 && bodyTimeoutMs <= MAX_TIMEOUT_MS
+      ? bodyTimeoutMs
+      : DEFAULT_BODY_TIMEOUT_MS
     this.calls = new Map()
     this.streams = new Set()
     this.closed = false
     this.detached = false
     this.bindingEpoch = 0
+    this.admissionEpoch = 0
+    this.admissionClosedReason = undefined
+    this.lastAdmissionCloseReason = undefined
     this.lastServedToolSig = undefined
+    this.servedMetaTools = false
+    this.exposedToolsCache = undefined
     this.server = createServer((request, response) => void this.serve(request, response).catch(() => {
-      if (!response.headersSent) response.writeHead(500)
-      response.end()
+      try {
+        if (!response.headersSent && !response.destroyed) response.writeHead(500)
+        response.end()
+      } catch {}
     }))
     this.url = undefined
   }
@@ -250,6 +342,7 @@ export class LoopbackMcp {
   // Bot's scoped team tool list changed so they refresh tools/list without restart.
   // Returns the number of open SSE streams that received the notification.
   notifyToolsChanged() {
+    this.exposedToolsCache = undefined
     const payload = `data: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n\n`
     let notified = 0
     for (const stream of [...this.streams]) {
@@ -263,6 +356,31 @@ export class LoopbackMcp {
     return notified
   }
 
+  // Invalidates every in-flight HTTP request whose headers arrived before
+  // cancellation and blocks new tools/call admission until openAdmission().
+  closeAdmission(reason = 'the turn was stopped') {
+    this.admissionEpoch += 1
+    this.admissionClosedReason = String(reason ?? 'the turn was stopped')
+    this.lastAdmissionCloseReason = this.admissionClosedReason
+    return this.admissionEpoch
+  }
+
+  // Opens a fresh admission epoch for the replacement prompt. Requests
+  // captured in an earlier (pre-cancel or closed) epoch stay rejected.
+  openAdmission() {
+    this.admissionEpoch += 1
+    this.admissionClosedReason = undefined
+    return this.admissionEpoch
+  }
+
+  admissionError(epoch) {
+    if (this.admissionClosedReason !== undefined || epoch !== this.admissionEpoch) {
+      const reason = this.admissionClosedReason ?? this.lastAdmissionCloseReason ?? 'the turn was stopped'
+      return { isError: true, text: `${reason}. This tool call belongs to the cancelled turn and was not run; the replacement prompt starts over.` }
+    }
+    return undefined
+  }
+
   // Detaches the loopback server from an idle live session while keeping its
   // listener, bearer token, and open SSE streams alive for a shared CLI process.
   detach() {
@@ -274,7 +392,11 @@ export class LoopbackMcp {
       snapshot = []
     }
     this.bindingEpoch += 1
+    this.admissionEpoch += 1
+    this.admissionClosedReason = undefined
+    this.lastAdmissionCloseReason = undefined
     this.detached = true
+    this.exposedToolsCache = undefined
     this.onToolsListed = undefined
     this.onStreamsEmpty = undefined
     this.onCallClosed = undefined
@@ -287,7 +409,12 @@ export class LoopbackMcp {
   rebind(tools, onCall, { onToolsListed, onStreamsEmpty, onCallClosed, schemaBudget, coreTools } = {}) {
     if (this.closed) return
     this.bindingEpoch += 1
+    this.admissionEpoch += 1
+    this.admissionClosedReason = undefined
+    this.lastAdmissionCloseReason = undefined
     this.detached = false
+    this.servedMetaTools = false
+    this.exposedToolsCache = undefined
     this.tools = tools
     this.onCall = onCall
     this.onToolsListed = onToolsListed
@@ -301,7 +428,12 @@ export class LoopbackMcp {
     if (this.closed) return
     this.closed = true
     this.detached = false
+    this.servedMetaTools = false
+    this.exposedToolsCache = undefined
     this.bindingEpoch += 1
+    this.admissionEpoch += 1
+    this.admissionClosedReason = undefined
+    this.lastAdmissionCloseReason = undefined
     this.onToolsListed = undefined
     this.onStreamsEmpty = undefined
     this.onCallClosed = undefined
@@ -373,11 +505,52 @@ export class LoopbackMcp {
       return
     }
     if (request.method !== 'POST') { response.writeHead(405); response.end(); return }
-    // Capture the binding epoch before reading the body so a request that
-    // started while detached (or bound to a previous live) cannot dispatch
-    // into a newly rebound live after detach()/rebind().
+    // Capture both bindingEpoch and admissionEpoch before reading the body so a
+    // request that started while detached, bound to a previous live, or before
+    // a turn cancellation cannot dispatch into a rebound live or a replacement
+    // turn even if its body finishes streaming after admission reopens.
     const epoch = this.bindingEpoch
-    const body = await readBody(request)
+    const admissionEpoch = this.admissionEpoch
+    let body
+    try {
+      body = await readBody(request, this.maxBodyBytes, this.bodyTimeoutMs)
+    } catch (error) {
+      // A body that cannot be read never reaches JSON parsing. When the client
+      // already went away the response is destroyed and there is nothing to
+      // write to; otherwise the failure is answered like any other request.
+      if (response.destroyed || response.writableEnded) return
+      const status = error?.code === 'BODY_TOO_LARGE' ? 413 : error?.code === 'BODY_TIMEOUT' ? 408 : 400
+      const text = status === 413 ? 'request body too large' : status === 408 ? 'request body timeout' : 'request body read failed'
+      const incomplete = !request.closed && !request.destroyed && !request.readableEnded
+      response.writeHead(status, {
+        'content-type': 'application/json',
+        ...(incomplete ? { connection: 'close' } : {}),
+      })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32000, message: text } }))
+      // When the request body is still arriving, Connection: close tells node
+      // to close the connection cleanly once the error response flushes rather
+      // than racing an immediate socket.destroy() against a TCP RST. Keep a
+      // bounded fallback timer in case the peer stalls indefinitely, and clear
+      // it as soon as the request or underlying socket closes.
+      if (incomplete) {
+        const socket = request.socket
+        const clearDrain = () => {
+          clearTimeout(drainTimer)
+          request.removeListener('end', clearDrain)
+          request.removeListener('close', clearDrain)
+          socket?.removeListener('close', clearDrain)
+        }
+        const drainTimer = setTimeout(() => {
+          clearDrain()
+          socket?.destroy()
+        }, this.bodyTimeoutMs)
+        drainTimer.unref?.()
+        request.once('end', clearDrain)
+        request.once('close', clearDrain)
+        socket?.once('close', clearDrain)
+      }
+      return
+    }
     let message
     try { message = JSON.parse(body) } catch { response.writeHead(400); response.end(); return }
     const messages = Array.isArray(message) ? message : [message]
@@ -393,7 +566,7 @@ export class LoopbackMcp {
     }
     const toolsCall = calls.find(item => item.method === 'tools/call')
     if (toolsCall !== undefined) {
-      this.serveCall(toolsCall, response, epoch)
+      this.serveCall(toolsCall, response, epoch, admissionEpoch)
       return
     }
     const replies = calls.map(item => this.answer(item)).filter(Boolean)
@@ -404,6 +577,52 @@ export class LoopbackMcp {
   liveTools() {
     const listed = this.tools?.()
     return Array.isArray(listed) ? listed : []
+  }
+
+  cacheExposedToolNames(listed, key, includeMetaTools) {
+    const names = new Set()
+    for (const tool of listed) {
+      if (typeof tool?.name === 'string' && tool.name !== '') names.add(tool.name)
+    }
+    if (includeMetaTools) {
+      names.add(META_LIST_TOOLS)
+      names.add(META_CALL_TOOL)
+    }
+    const frozen = names.size === 0 ? EMPTY_TOOL_NAMES : freezeToolNameSet(names)
+    this.exposedToolsCache = {
+      key,
+      servedMetaTools: this.servedMetaTools,
+      schemaBudget: this.schemaBudget,
+      coreTools: this.coreTools,
+      names: frozen,
+    }
+    return frozen
+  }
+
+  // Tool names currently exposed by this loopback server (live team tools plus
+  // progressive-disclosure meta tools when the schema budget defers entries or
+  // tools/list previously advertised them).
+  exposedToolNames() {
+    if (this.closed) return EMPTY_TOOL_NAMES
+    const listed = this.liveTools()
+    const key = exposedToolsKey(listed)
+    const cached = this.exposedToolsCache
+    if (cached !== undefined
+      && cached.key === key
+      && cached.servedMetaTools === this.servedMetaTools
+      && cached.schemaBudget === this.schemaBudget
+      && cached.coreTools === this.coreTools) {
+      return cached.names
+    }
+    let includeMetaTools = false
+    if (this.schemaBudget !== undefined) {
+      if (this.servedMetaTools) {
+        includeMetaTools = true
+      } else if (key !== '') {
+        includeMetaTools = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools }).deferred.length > 0
+      }
+    }
+    return this.cacheExposedToolNames(listed, key, includeMetaTools)
   }
 
   handleListTools(rawArgs) {
@@ -514,10 +733,17 @@ export class LoopbackMcp {
       case 'ping':
         return { jsonrpc: '2.0', id, result: {} }
       case 'tools/list': {
+        const epoch = this.bindingEpoch
         const listed = this.liveTools()
         this.lastServedToolSig = toolSignature(listed)
         this.onToolsListed?.(listed)
-        const { tools } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })
+        const { tools, deferred } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })
+        if (this.closed || this.bindingEpoch !== epoch) {
+          this.exposedToolsCache = undefined
+        } else {
+          this.servedMetaTools = deferred.length > 0
+          this.cacheExposedToolNames(listed, exposedToolsKey(listed), this.schemaBudget !== undefined && this.servedMetaTools)
+        }
         return { jsonrpc: '2.0', id, result: { tools } }
       }
       default:
@@ -527,7 +753,7 @@ export class LoopbackMcp {
 
   // tools/call answers on an SSE stream: progress notifications keep the agent
   // patient while DSH runs the call, then the result arrives on the same stream.
-  serveCall({ id, params }, response, epoch = this.bindingEpoch) {
+  serveCall({ id, params }, response, epoch = this.bindingEpoch, admissionEpoch = this.admissionEpoch) {
     const callId = `mcp-${randomUUID()}`
     const progressToken = params?._meta?.progressToken ?? callId
     const onCall = this.onCall
@@ -539,6 +765,11 @@ export class LoopbackMcp {
     }
     if (this.closed || epoch !== this.bindingEpoch) {
       respondImmediately({ isError: true, text: this.closed ? 'the session closed' : 'The session state changed while handling the request.' })
+      return
+    }
+    const gated = this.admissionError(admissionEpoch)
+    if (gated !== undefined) {
+      respondImmediately(gated)
       return
     }
 
@@ -599,16 +830,120 @@ export class LoopbackMcp {
         if (this.closed || epoch !== this.bindingEpoch) {
           return { isError: true, text: this.closed ? 'the session closed' : 'The session state changed while handling the request.' }
         }
-        return onCall({ name: targetName, arguments: targetArgs, callId })
+        const gatedNow = this.admissionError(admissionEpoch)
+        if (gatedNow !== undefined) return gatedNow
+        return onCall({ name: targetName, arguments: targetArgs, callId, admissionEpoch })
       })
       .then(entry.settle, error => entry.settle({ isError: true, text: error?.message ?? String(error) }))
   }
 }
 
-const readBody = (request) => new Promise((resolve, reject) => {
-  let body = ''
-  request.setEncoding('utf8')
-  request.on('data', chunk => { body += chunk })
-  request.on('end', () => resolve(body))
-  request.on('error', reject)
+const bodyReadError = (code, message) => Object.assign(new Error(message), { code })
+
+// Reads one request body with a hard byte ceiling and a total (not idle)
+// deadline. Incoming bytes are copied into fixed-size slabs bounded by
+// maxBytes so heavily fragmented bodies cannot retain unbounded Buffer
+// wrapper objects. The body is decoded once at the end so multi-byte UTF-8
+// characters cannot slip past the cap through UTF-16 lengths or split across
+// chunk boundaries. A valid oversized Content-Length fails before the first
+// byte; a missing or misleading one is caught by the streaming byte count.
+const readBody = (request, maxBytes, timeoutMs) => new Promise((resolve, reject) => {
+  let slabs = null
+  let slab = null
+  let slabOffset = 0
+  let total = 0
+  let ended = false
+  let settled = false
+  let timer
+  const cleanup = () => {
+    clearTimeout(timer)
+    request.removeListener('data', onData)
+    request.removeListener('end', onEnd)
+    request.removeListener('error', onError)
+    request.removeListener('close', onClose)
+    slabs = null
+    slab = null
+    slabOffset = 0
+  }
+  const fail = (error) => {
+    if (settled) return
+    settled = true
+    cleanup()
+    // Keep the stream flowing with no listeners so node discards the rest of
+    // the body instead of leaving it unread in the socket buffer; whoever
+    // answers the request can then close or reuse the connection cleanly.
+    request.resume()
+    reject(error)
+  }
+  const onData = (chunk) => {
+    // Chunks that arrive in the same tick as a failure must not reach the
+    // slab list: cleanup() already dropped it.
+    if (settled) return
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    const len = buf.length
+    if (len === 0) return
+    if (len > maxBytes - total) {
+      fail(bodyReadError('BODY_TOO_LARGE', `request body exceeds the ${maxBytes} byte limit`))
+      return
+    }
+    let srcOffset = 0
+    while (srcOffset < len) {
+      if (slab === null || slabOffset === slab.length) {
+        const remainingCap = maxBytes - total
+        const allocSize = Math.min(BODY_SLAB_BYTES, remainingCap)
+        slab = Buffer.allocUnsafe(allocSize)
+        slabOffset = 0
+        slabs.push(slab)
+      }
+      const copyLen = Math.min(len - srcOffset, slab.length - slabOffset)
+      buf.copy(slab, slabOffset, srcOffset, srcOffset + copyLen)
+      slabOffset += copyLen
+      srcOffset += copyLen
+      total += copyLen
+    }
+  }
+  const onEnd = () => {
+    if (settled) return
+    ended = true
+    settled = true
+    const filledSlabs = slabs
+    const lastOffset = slabOffset
+    const byteCount = total
+    cleanup()
+    try {
+      if (byteCount === 0 || filledSlabs === null || filledSlabs.length === 0) {
+        resolve('')
+        return
+      }
+      if (filledSlabs.length === 1) {
+        resolve(filledSlabs[0].toString('utf8', 0, lastOffset))
+        return
+      }
+      filledSlabs[filledSlabs.length - 1] = filledSlabs[filledSlabs.length - 1].subarray(0, lastOffset)
+      resolve(Buffer.concat(filledSlabs, byteCount).toString('utf8'))
+    } catch (error) {
+      reject(error)
+    }
+  }
+  const onError = error => fail(error)
+  // 'close' fires after a completed body too; only a close before 'end' means
+  // the client went away mid-body and the bytes can never complete.
+  const onClose = () => {
+    if (!ended) fail(bodyReadError('BODY_INCOMPLETE', 'the connection closed before the request body completed'))
+  }
+  // Header names are lowercase in node. Any plain decimal non-negative integer
+  // exceeding maxBytes (including arbitrarily long digit strings) fails before
+  // reading; non-numeric values fall through to the authoritative byte count.
+  const contentLength = request.headers['content-length']
+  if (typeof contentLength === 'string' && /^\d+$/.test(contentLength) && BigInt(contentLength) > BigInt(maxBytes)) {
+    fail(bodyReadError('BODY_TOO_LARGE', `request body exceeds the ${maxBytes} byte limit`))
+    return
+  }
+  slabs = []
+  timer = setTimeout(() => fail(bodyReadError('BODY_TIMEOUT', `request body did not complete within ${timeoutMs} ms`)), timeoutMs)
+  timer.unref?.()
+  request.on('data', onData)
+  request.on('end', onEnd)
+  request.on('error', onError)
+  request.on('close', onClose)
 })

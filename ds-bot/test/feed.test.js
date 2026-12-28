@@ -51,6 +51,39 @@ function start({ pages = {}, services = {}, team = TEAM } = {}) {
   return { ctx, call, stop, routes }
 }
 
+// Fires one assistant-stream frame at every registered plain listener, as a real
+// emit does. Picking just the last listener (`.at(-1)`) breaks when a later module
+// (events/internal) registers its own `agent/assistant-stream` hook after feed.js:
+// the frame then never reaches the feed and the reader hangs until timeout.
+const emitStream = (ctx, payload) => {
+  for (const listener of ctx.listeners.get('agent/assistant-stream') ?? []) {
+    if (listener.length < 2) listener(payload)
+  }
+}
+
+// Fires one `{ agent, ... }` payload at every plain listener of an agent event
+// (`agent/status`, `agent/disposed`), as a real emit does. Same `.at(-1)` trap as
+// emitStream above: with events/internal registered last, `.at(-1)` is its hook,
+// not feed.js's, so the feed never hears the status change.
+const emitAgentEvent = (ctx, name, payload) => {
+  for (const listener of ctx.listeners.get(name) ?? []) {
+    if (listener.length < 2) listener(payload)
+  }
+}
+
+// Fires one `(session, event)` pair at feed.js's own `session/event` listener.
+// feed.js is identified by its `publish('message', ...)` call — not by position:
+// events/internal registers its `session/event` hook after feed.js, so the old
+// positional pick (`.at(-2)`) lands on an unrelated early listener that never
+// publishes to the feed, and every reader hangs. Other listeners are skipped
+// deliberately: they need a live dsh (the earlier suite comment said so).
+const emitSessionEvent = (ctx, session, event) => {
+  const onEvent = (ctx.listeners.get('session/event') ?? [])
+    .find(fn => String(fn).includes("publish('message'"))
+  assert.ok(onEvent, 'feed.js session/event listener not found')
+  onEvent(session, event)
+}
+
 // Reads Server-Sent Events off a response, one `{ event, data, id? }` per call.
 function reader(response, { withId = false } = {}) {
   const source = response.body.getReader()
@@ -114,8 +147,7 @@ for (const scenario of ['chunk', 'start', 'end']) {
     await call('state')
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const connect = async () => reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed')))
-    const onStream = ctx.listeners.get('agent/assistant-stream').at(-1)
-    const emit = frame => onStream({ agent: { id: 'm1c' }, frame: { attemptId: 'gap', ...frame } })
+    const emit = frame => emitStream(ctx, { agent: { id: 'm1c' }, frame: { attemptId: 'gap', ...frame } })
     const first = await connect()
     assert.equal((await first()).event, 'hello')
     if (scenario !== 'start') {
@@ -148,8 +180,7 @@ for (const outcome of [{ kind: 'committed', eventType: 'assistant/message', seq:
     await call('state')
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const connect = async () => reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed')))
-    const onStream = ctx.listeners.get('agent/assistant-stream').at(-1)
-    const emit = frame => onStream({ agent: { id: 'm1c' }, frame: { attemptId: 'rotating', ...frame } })
+    const emit = frame => emitStream(ctx, { agent: { id: 'm1c' }, frame: { attemptId: 'rotating', ...frame } })
     const target = { botId: 'm1', sessionId: 'm1c', attemptId: 'rotating' }
     const first = await connect()
     assert.equal((await first()).event, 'hello')
@@ -182,6 +213,100 @@ for (const outcome of [{ kind: 'committed', eventType: 'assistant/message', seq:
     assert.equal(await third(), undefined)
   })
 }
+
+for (const [dropped, event] of [
+  ['its agent goes idle', { name: 'agent/status', payload: { status: 'idle' } }],
+  ['its agent is disposed', { name: 'agent/disposed', payload: {} }],
+]) {
+  test(`an attempt dropped when ${dropped} tells the feed it ended`, async (t) => {
+    const { ctx, call, stop, routes } = start()
+    t.after(stop)
+    await call('state')
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const connect = async () => reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed')))
+    // Fire at every plain listener, as a real emit does (see emitStream).
+    const onStream = payload => emitStream(ctx, payload)
+    const agent = { id: 'm1c' }
+    const emit = frame => onStream({ agent, frame: { attemptId: 'dropped', ...frame } })
+    const target = { botId: 'm1', sessionId: 'm1c', attemptId: 'dropped' }
+    const next = await connect()
+    assert.equal((await next()).event, 'hello')
+    emit({ type: 'start', turn: 8 })
+    emit({ type: 'chunk', chunk: { type: 'text-delta', text: 'Half a reply' } })
+    assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'start' } })
+    assert.deepEqual(await next(), { event: 'stream', data: { ...target, text: 'Half a reply' } })
+    // The turn ends without its own `end` frame, so the attempt goes away with the agent.
+    // Every module that listens to the event hears it, as a real emit does.
+    for (const listener of ctx.listeners.get(event.name) ?? []) {
+      try { listener({ agent, ...event.payload }) } catch { /* another module needs services this bench lacks */ }
+    }
+    assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'end' } })
+    // Nothing is left of it: a late frame is not streamed, and a new connection replays nothing.
+    emit({ type: 'chunk', chunk: { type: 'text-delta', text: 'Late' } })
+    emit({ type: 'end', outcome: { kind: 'abandoned' } })
+    const again = await connect()
+    assert.equal((await again()).event, 'hello')
+    await call('set-prefs', { motion: 'lively' })
+    assert.equal((await again()).event, 'revision')
+  })
+}
+
+test('a stalled attempt evicted by its deadline tells the feed it ended', async (t) => {
+  const { ctx, call, stop, routes } = start()
+  t.after(stop)
+  await call('state')
+  t.mock.timers.enable({ apis: ['Date'] })
+  const next = reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed')))
+  assert.equal((await next()).event, 'hello')
+  // Fire at every plain listener, as a real emit does (see emitStream).
+  const onStream = payload => emitStream(ctx, payload)
+  const agent = { id: 'm1c' }
+  const target = { botId: 'm1', sessionId: 'm1c', attemptId: 'stalled' }
+  onStream({ agent, frame: { type: 'start', attemptId: 'stalled', turn: 8 } })
+  onStream({ agent, frame: { type: 'chunk', attemptId: 'stalled', chunk: { type: 'text-delta', text: 'Half' } } })
+  assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'start' } })
+  assert.deepEqual(await next(), { event: 'stream', data: { ...target, text: 'Half' } })
+  // Its `end` frame never comes; the next attempt's start evicts it once its deadline passes.
+  t.mock.timers.tick(5 * 60_000 + 1)
+  onStream({ agent, frame: { type: 'start', attemptId: 'fresh', turn: 9 } })
+  assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'end' } })
+  assert.deepEqual(await next(), { event: 'stream', data: { botId: 'm1', sessionId: 'm1c', attemptId: 'fresh', phase: 'start' } })
+})
+
+test('a fresh connection takes its cursor after the eviction it triggered, so a resume replays no stale end', async (t) => {
+  const { ctx, call, stop, routes } = start()
+  t.after(stop)
+  await call('state')
+  const connect = async (headers = {}) => reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { headers })), { withId: true })
+  // A window is already watching, so what the feed publishes goes into its replay history.
+  const watcher = await connect()
+  assert.equal((await watcher()).event, 'hello')
+  t.mock.timers.enable({ apis: ['Date'] })
+  // Fire at every plain listener, as a real emit does (see emitStream).
+  const onStream = payload => emitStream(ctx, payload)
+  const agent = { id: 'm1c' }
+  onStream({ agent, frame: { type: 'start', attemptId: 'stale', turn: 8 } })
+  onStream({ agent, frame: { type: 'chunk', attemptId: 'stale', chunk: { type: 'text-delta', text: 'Half' } } })
+  assert.equal((await watcher()).data.phase, 'start')
+  assert.equal((await watcher()).data.text, 'Half')
+  t.mock.timers.tick(6 * 60_000)
+  // A second connection evicts the stalled attempt while it opens: the watcher is told,
+  // and this connection's snapshot has no such attempt.
+  const second = await connect()
+  const hello = await second()
+  assert.equal(hello.event, 'hello')
+  assert.equal(hello.data.resumed, false)
+  const told = await watcher()
+  assert.equal(told.event, 'stream')
+  assert.deepEqual(told.data, { botId: 'm1', sessionId: 'm1c', attemptId: 'stale', phase: 'end' })
+  // Resuming from that hello must not replay the `end` frame the eviction published.
+  const resumed = await connect({ 'last-event-id': hello.id })
+  const again = await resumed()
+  assert.equal(again.event, 'hello')
+  assert.equal(again.data.resumed, true)
+  await call('set-prefs', { motion: 'lively' })
+  assert.equal((await resumed()).event, 'revision')
+})
 
 test('state and live feed keep question, view, roomReport and imReplyOrigin routing metadata private', async (t) => {
   const imOrigin = { connId: 'private-connection', chatKey: 'private-chat', binding: 'room:r1' }
@@ -232,15 +357,14 @@ test('the live feed tells a window about saves, new chat entries and the reply b
   assert.equal(saved.event, 'revision')
   assert.equal(saved.data.revision > TEAM.revision, true)
 
-  // The feed's own listener sits right before im's on session/event; the others need a live dsh.
-  const onEvent = ctx.listeners.get('session/event').at(-2)
-  onEvent({ id: 'm1c' }, userMessage('hello', 60))
+  emitSessionEvent(ctx, { id: 'm1c' }, userMessage('hello', 60))
   assert.deepEqual(await next(), { event: 'message', data: { botId: 'm1', sessionId: 'm1c', item: { kind: 'user', text: 'hello', time: 60 } } })
   // A group Session or an earlier part is not a Bot's own chat now.
-  onEvent({ id: 'm1' }, userMessage('old', 1))
-  onEvent({ id: 'm1c' }, botMessage('hidden', 61, 7))
+  emitSessionEvent(ctx, { id: 'm1' }, userMessage('old', 1))
+  emitSessionEvent(ctx, { id: 'm1c' }, botMessage('hidden', 61, 7))
 
-  const onStream = ctx.listeners.get('agent/assistant-stream').at(-1)
+  // Fire at every plain listener, as a real emit does (see emitStream).
+  const onStream = payload => emitStream(ctx, payload)
   const agent = { id: 'm1c' }
   onStream({ agent, frame: { type: 'start', attemptId: 'a7', turn: 7 } })
   onStream({ agent, frame: { type: 'chunk', attemptId: 'a7', chunk: { type: 'text-delta', text: 'hidden' } } })
@@ -257,9 +381,8 @@ test('the live feed tells a window about saves, new chat entries and the reply b
   assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'end' } })
 
   // Status changes in a burst come as one notice.
-  const onStatus = ctx.listeners.get('agent/status').at(-1)
-  for (const id of ['b2', 'm1c', 'b2']) onStatus({ agent: { id }, status: 'running' })
-  onStatus({ agent: { id: 'not-a-bot' }, status: 'running' })
+  for (const id of ['b2', 'm1c', 'b2']) emitAgentEvent(ctx, 'agent/status', { agent: { id }, status: 'running' })
+  emitAgentEvent(ctx, 'agent/status', { agent: { id: 'not-a-bot' }, status: 'running' })
   assert.deepEqual(await next(), { event: 'live', data: {} })
 
   abort.abort()
@@ -275,7 +398,7 @@ test('a DSH Agent Session changing status tells a window to read the live state'
   const response = await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { signal: abort.signal }))
   const next = reader(response)
   assert.equal((await next()).event, 'hello')
-  ctx.listeners.get('agent/status').at(-1)({ agent: { id: agent.sessions[0] }, status: 'running' })
+  for (const l of ctx.listeners.get('agent/status') ?? []) if (l.length < 2) l({ agent: { id: agent.sessions[0] }, status: 'running' })
   assert.deepEqual(await next(), { event: 'live', data: {} })
   abort.abort()
 })
@@ -285,8 +408,7 @@ test('a window that stops reading the feed is dropped', { timeout: 10_000 }, asy
   t.after(stop)
   await call('state')
   const response = await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed'))
-  const onEvent = ctx.listeners.get('session/event').at(-2)
-  for (let index = 0; index < 1000; index += 1) onEvent({ id: 'm1c' }, userMessage(`line ${index}`, index))
+  for (let index = 0; index < 1000; index += 1) emitSessionEvent(ctx, { id: 'm1c' }, userMessage(`line ${index}`, index))
   // What was queued before the drop still arrives, then the stream ends.
   const next = reader(response)
   let count = 0
@@ -376,8 +498,7 @@ test('view replay omits hidden, refused and interactive calls in pages and the l
   const response = await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { signal: abort.signal }))
   const next = reader(response)
   assert.equal((await next()).event, 'hello')
-  const onEvent = ctx.listeners.get('session/event').at(-2)
-  for (const event of events) onEvent({ id: 'm1c' }, event)
+  for (const event of events) emitSessionEvent(ctx, { id: 'm1c' }, event)
   assert.deepEqual(await next(), { event: 'message', data: { botId: 'm1', sessionId: 'm1c', item: expected } })
 })
 
@@ -388,7 +509,7 @@ test('a display view is retained when its part becomes earlier history', async (
   t.after(stop)
   await call('state')
   const page = (await call('earlier', { sessionId: 'm1c' })).value
-  assert.deepEqual(page.items, [{ kind: 'view', title: 'Earlier card', view, callId: 'old-view', time: 20 }])
+  assert.deepEqual(page.items, [{ kind: 'view', title: 'Earlier card', view, callId: 'old-view', sessionId: 'm1', time: 20 }])
 })
 
 test('a question or view card closed without an answer reads back in earlier history, including hidden turns; an answered one does not', async (t) => {
@@ -413,8 +534,8 @@ test('a question or view card closed without an answer reads back in earlier his
   const page = (await call('earlier', { sessionId: 'm1c' })).value
   assert.deepEqual(page.items, [
     { kind: 'closed', closed: 'replied', question: { question: 'Which draft?', options, multiSelect: false }, callId: 'q-closed', time: 20 },
-    { kind: 'closed', closed: 'dismissed', title: 'Pick a lane', view: pick, callId: 'v-closed', time: 22 },
-    { kind: 'closed', closed: 'replied', title: 'Browser default?', view: pick, callId: 'v-hidden-closed', time: 24 },
+    { kind: 'closed', closed: 'dismissed', title: 'Pick a lane', view: pick, callId: 'v-closed', sessionId: 'm1', time: 22 },
+    { kind: 'closed', closed: 'replied', title: 'Browser default?', view: pick, callId: 'v-hidden-closed', sessionId: 'm1', time: 24 },
   ])
 })
 
@@ -470,8 +591,7 @@ test('HTTP feed clean rotation resumes with resumed: true and zero duplicate eve
   assert.equal(hello2.id, `${boot}:${hello1.data.feedSeq}`)
 
   // Emit a live event while connected, then rotate and emit two events during the reconnect gap.
-  const onEvent = ctx.listeners.get('session/event').at(-2)
-  onEvent({ id: 'm1c' }, userMessage('before-gap', 60))
+  emitSessionEvent(ctx, { id: 'm1c' }, userMessage('before-gap', 60))
   const msg1 = await second()
   assert.equal(msg1.event, 'message')
   const seq1 = hello1.data.feedSeq + 1
@@ -482,7 +602,7 @@ test('HTTP feed clean rotation resumes with resumed: true and zero duplicate eve
 
   // Events occurring during the rotation gap must be retained and replayed on resume.
   await call('set-prefs', { motion: 'lively' })
-  onEvent({ id: 'm1c' }, userMessage('during-gap', 61))
+  emitSessionEvent(ctx, { id: 'm1c' }, userMessage('during-gap', 61))
 
   // Reconnect using boot-scoped Last-Event-ID header (without query params) also resumes cleanly.
   const third = reader(await connect('', { 'Last-Event-ID': `${boot}:${seq1}` }), { withId: true })
@@ -554,15 +674,14 @@ test('HTTP feed delivers full 512-event replay with concurrent live events witho
   assert.equal(await first(), undefined)
 
   // Fill the replay ring to its full 512-event capacity during the rotation gap.
-  const onEvent = ctx.listeners.get('session/event').at(-2)
   for (let i = 1; i <= 512; i += 1) {
-    onEvent({ id: 'm1c' }, userMessage(`replay-${i}`, 100 + i))
+    emitSessionEvent(ctx, { id: 'm1c' }, userMessage(`replay-${i}`, 100 + i))
   }
 
   // Reconnect with full 512-event replay pending, and publish 5 concurrent live events BEFORE the reader pulls.
   const res = await connect(`?after=${startSeq}&boot=${encodeURIComponent(boot)}`)
   for (let i = 1; i <= 5; i += 1) {
-    onEvent({ id: 'm1c' }, userMessage(`live-${i}`, 700 + i))
+    emitSessionEvent(ctx, { id: 'm1c' }, userMessage(`live-${i}`, 700 + i))
   }
 
   const next = reader(res, { withId: true })
@@ -638,8 +757,7 @@ test('HTTP feed reports resumed: false on sequence gap, future cursor, or mismat
   assert.equal(futureHello.data.resumed, false)
 
   // Overflow the replay ring (> 512 events) so startSeq is evicted -> resumed: false.
-  const onEvent = ctx.listeners.get('session/event').at(-2)
-  for (let i = 0; i < 600; i += 1) onEvent({ id: 'm1c' }, userMessage(`ev-${i}`, 100 + i))
+  for (let i = 0; i < 600; i += 1) emitSessionEvent(ctx, { id: 'm1c' }, userMessage(`ev-${i}`, 100 + i))
 
   const gapped = reader(await connect(`?after=${startSeq}&boot=${encodeURIComponent(boot)}`), { withId: true })
   const gappedHello = await gapped()
@@ -659,8 +777,7 @@ test('HTTP feed stamps per-seq block ordinal on multi-block messages including i
   const next = reader(response)
   assert.equal((await next()).event, 'hello')
 
-  const onEvent = ctx.listeners.get('session/event').at(-2)
-  onEvent({ id: 'm1c' }, {
+  emitSessionEvent(ctx, { id: 'm1c' }, {
     type: 'assistant/message',
     seq: 42,
     time: 1200,
