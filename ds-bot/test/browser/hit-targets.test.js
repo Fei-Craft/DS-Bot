@@ -129,6 +129,7 @@ const mainHtml = `<!doctype html>
     <div style="display:flex;align-items:center;gap:16px">
       <button type="button" class="bt-mini" id="mini-btn">Reset</button>
       <div id="switch-host">${renderedSwitchHtml}</div>
+      <button type="button" class="bt-hit-target" id="hit-target-btn" style="width:16px;height:16px;padding:0;border:0;border-radius:4px;background:var(--bt-hover)"></button>
     </div>
     <div id="search-host" style="width:220px">${renderedSearchHtml}</div>
   </section>
@@ -138,7 +139,7 @@ const mainHtml = `<!doctype html>
     <div class="bt-menu" id="sec-menu" role="menu">
       <div class="bt-menu-sub-head">Section color</div>
       <div class="bt-menu-colors" id="menu-colors">
-        <button type="button" class="bt-menu-color-dot" id="mc0" aria-checked="true" style="background:var(--bt-hover)"></button>
+        <button type="button" class="bt-menu-color-dot" id="mc0" aria-pressed="true" style="background:var(--bt-hover)"></button>
         <button type="button" class="bt-menu-color-dot" id="mc1" style="background:#4d6bfe"></button>
         <button type="button" class="bt-menu-color-dot" id="mc2" style="background:#ff9800"></button>
         <button type="button" class="bt-menu-color-dot" id="mc3" style="background:#00c972"></button>
@@ -160,7 +161,7 @@ const mainHtml = `<!doctype html>
     <div class="bt-menu" id="sec-menu-scroll" role="menu">
       <div class="bt-menu-sub-head">Section color</div>
       <div class="bt-menu-colors" id="menu-colors-scroll">
-        <button type="button" class="bt-menu-color-dot" id="mcs0" aria-checked="true" style="background:var(--bt-hover)"></button>
+        <button type="button" class="bt-menu-color-dot" id="mcs0" aria-pressed="true" style="background:var(--bt-hover)"></button>
         <button type="button" class="bt-menu-color-dot" id="mcs1" style="background:#4d6bfe"></button>
         <button type="button" class="bt-menu-color-dot" id="mcs2" style="background:#ff9800"></button>
         <button type="button" class="bt-menu-color-dot" id="mcs3" style="background:#00c972"></button>
@@ -248,6 +249,7 @@ test('ds-bot compact UI hit targets reach 28x28px without neighbor overlap, clip
       }
 
       for (const id of [
+        'hit-target-btn',
         ...swatchBtns.map(b => b.id),
         'us1', 'us2', 'us3',
         'avtab1', 'avtab2',
@@ -260,6 +262,16 @@ test('ds-bot compact UI hit targets reach 28x28px without neighbor overlap, clip
       }
       // Custom swatch input covers 28x28 centered on #sw-custom (::after intentionally disabled).
       check28('sw-custom', { expectId: 'sw-custom-input', checkPseudo: false })
+
+      // Verify SectionMenu color dot selected ring matches real aria-pressed="true" output.
+      const mc0Style = getComputedStyle(document.getElementById('mc0'))
+      const mc1Style = getComputedStyle(document.getElementById('mc1'))
+      if (mc0Style.outlineStyle !== 'solid' || mc0Style.outlineWidth !== '2px') {
+        failures.push(`#mc0 aria-pressed="true" outline=${mc0Style.outlineWidth} ${mc0Style.outlineStyle} (expected 2px solid)`)
+      }
+      if (mc1Style.outlineStyle !== 'none') {
+        failures.push(`#mc1 unselected outline=${mc1Style.outlineStyle} (expected none)`)
+      }
 
       // DynamicIsland aria-hidden pagination dots must render all 5 dots and remain compact (<= 60px wide).
       const dotsEl = document.getElementById('island-dots')

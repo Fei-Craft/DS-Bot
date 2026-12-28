@@ -122,9 +122,10 @@ test('Compact 28px ::after controls do not shrink on :active press', () => {
   assert.doesNotMatch(css.THEME_CARD_CSS, /\.bt-swatch:active\{[^}]*scale\(/, 'THEME_CARD_CSS must not shrink .bt-swatch on :active')
 })
 
-test('Sidebar color dots fit 200px menu with classic vertical scrollbar and support both aria-pressed and aria-checked', () => {
+test('Sidebar color dots fit 200px menu with classic vertical scrollbar and match aria-pressed', () => {
   assert.match(css.SIDEBAR_CSS, /\.bt-menu-colors\{display:flex;align-items:center;gap:13px;padding:6px 3px\}/)
-  assert.match(css.SIDEBAR_CSS, /\.bt-menu-color-dot:is\(\[aria-pressed=true\],\[aria-checked=true\]\)/)
+  assert.match(css.SIDEBAR_CSS, /\.bt-menu-color-dot\[aria-pressed=true\]/)
+  assert.doesNotMatch(css.SIDEBAR_CSS, /\.bt-menu-color-dot[^\n]*aria-checked/)
 })
 
 test('Usage swatches use >= 12px gap so 18px swatches have 2px clearance at 28px hit size', () => {
@@ -148,6 +149,44 @@ function splitTopLevelCommas(sel) {
   return out
 }
 
+function findMatchingParen(str, openIdx) {
+  let depth = 0
+  for (let i = openIdx; i < str.length; i++) {
+    if (str[i] === '(') depth++
+    else if (str[i] === ')') {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function expandFunctionalSelectors(part, out = []) {
+  const trimmed = part.trim()
+  if (!trimmed || /::[a-z-]+$/i.test(trimmed)) return out
+  out.push(trimmed)
+  // Expand nested or mid-selector :where(...) / :is(...) groups when the suffix after `)` does not descend
+  // into a child/sibling or pseudo-element (e.g. `:is(.bt-swatch,:not(.x)):hover` or `.card :where(.bt-swatch)[aria-pressed=true]`).
+  const fnRe = /:(?:where|is)\(/g
+  for (const m of trimmed.matchAll(fnRe)) {
+    const openIdx = m.index + m[0].length - 1
+    const closeIdx = findMatchingParen(trimmed, openIdx)
+    if (closeIdx === -1) continue
+    const tail = trimmed.slice(closeIdx + 1)
+    if (/::|[\s>+~]/.test(tail)) continue
+    const inner = trimmed.slice(openIdx + 1, closeIdx)
+    for (const innerPart of splitTopLevelCommas(inner)) {
+      expandFunctionalSelectors(innerPart, out)
+    }
+  }
+  return out
+}
+
+// Static literal guard over ds-bot/src/client/*.js CSS strings: catches direct, multiline, nested, and
+// mid-selector :where()/:is() rules declaring non-relative position on centralized hit-target classes.
+// Note: dynamic JS template interpolation of `position` declarations is outside static regex scope and
+// is covered at runtime by ds-bot/test/browser/hit-targets.test.js asserting getComputedStyle(el).position === 'relative'
+// for every centralized class under the full client CSS cascade.
 function findPositionOverrides(src, centralizedClasses) {
   const hits = []
   const posDeclRe = /([^{};`]+)\{([^{}]*position\s*:\s*(?:static|absolute|fixed|sticky)\b[^{}]*)\}/g
@@ -156,16 +195,7 @@ function findPositionOverrides(src, centralizedClasses) {
     const decl = m[2].trim()
     const candidates = []
     for (const rawPart of splitTopLevelCommas(sel)) {
-      const topPart = rawPart.trim()
-      if (!topPart || /::[a-z-]+$/i.test(topPart)) continue
-      candidates.push(topPart)
-      const group = topPart.match(/:(?:where|is)\(([^()]+)\)([^()]*)$/)
-      if (group && !/::|[\s>+~]/.test(group[2])) {
-        for (const innerPart of group[1].split(',')) {
-          const trimmed = innerPart.trim()
-          if (trimmed && !/::[a-z-]+$/i.test(trimmed)) candidates.push(trimmed)
-        }
-      }
+      expandFunctionalSelectors(rawPart, candidates)
     }
     for (const cls of centralizedClasses) {
       const targetsSelf = candidates.some((part) => {
@@ -180,12 +210,14 @@ function findPositionOverrides(src, centralizedClasses) {
   return hits
 }
 
-test('findPositionOverrides catches multiline selectors, comma whitespace, and mixed pseudo-element lists', () => {
+test('findPositionOverrides catches multiline, comma whitespace, nested/mid-selector :where/:is, and mixed pseudo-element lists', () => {
   const classes = ['bt-swatch', 'bt-mini']
   assert.equal(findPositionOverrides('.bt-swatch,\n.bt-other{position:absolute}', classes).length, 1)
   assert.equal(findPositionOverrides('.bt-swatch , .bt-other{position:fixed}', classes).length, 1)
   assert.equal(findPositionOverrides('.bt-swatch, .bt-other::after{position:sticky}', classes).length, 1)
   assert.equal(findPositionOverrides(':where(.bt-swatch , .bt-other):hover{position:static}', classes).length, 1)
+  assert.equal(findPositionOverrides(':is(.bt-swatch,:not(.x)){position:absolute}', classes).length, 1)
+  assert.equal(findPositionOverrides('.card :where(.bt-swatch)[aria-pressed=true]{position:fixed}', classes).length, 1)
   assert.equal(findPositionOverrides(':where(.bt-swatch,.bt-mini)::after{position:absolute}', classes).length, 0)
   assert.equal(findPositionOverrides(':is(.bt-swatch,.bt-mini) .child{position:absolute}', classes).length, 0)
 })
