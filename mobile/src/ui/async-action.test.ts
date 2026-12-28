@@ -127,7 +127,23 @@ test('feedback store dismisses only matching id or owner', () => {
   assert.equal(feedback.getSnapshot(), null)
 })
 
-function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unknown>) => Promise<unknown>) {
+const transpiledCache = new Map<string, string>()
+const transpileCached = (rel: string) => {
+  let out = transpiledCache.get(rel)
+  if (out === undefined) {
+    out = ts.transpileModule(
+      readFileSync(new URL(rel, import.meta.url), 'utf8'),
+      { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
+    ).outputText
+    transpiledCache.set(rel, out)
+  }
+  return out
+}
+
+function loadMobileUiHarness(
+  callImpl: (name: string, body?: Record<string, unknown>) => Promise<unknown>,
+  teamOverride?: Record<string, unknown>,
+) {
   // Real React DOM primitives mimicking React Native host components.
   // Crucially, Modal keeps children mounted even when visible={false} to catch any
   // assumption that RN Modal unmounts its subtree on close.
@@ -203,7 +219,7 @@ function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unkn
       onPress: props.onPress,
     }, props.label),
     ButtonRow: (props: any) => React.createElement('div', { 'data-ui': 'ButtonRow' }, props.children),
-    ErrorNote: (props: any) => (props.text ? React.createElement(rnMock.Text, null, props.text) : null),
+    ErrorNote: (props: any) => (props.text ? React.createElement('span', { 'data-rn': 'Text', 'data-ui': 'ErrorNote' }, props.text) : null),
     Segmented: (props: any) => React.createElement('div', { 'data-ui': 'Segmented' },
       (props.options ?? []).map((opt: any) => React.createElement(rnMock.Pressable, {
         key: opt.id,
@@ -221,11 +237,6 @@ function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unkn
     Field: (props: any) => React.createElement(rnMock.TextInput, { placeholder: props.placeholder ?? props.label, value: props.value ?? '', editable: !props.disabled }),
   }
 
-  const transpile = (rel: string) => ts.transpileModule(
-    readFileSync(new URL(rel, import.meta.url), 'utf8'),
-    { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
-  ).outputText
-
   const loadMod = (rel: string, extra: Record<string, unknown>) => {
     const mod = { exports: {} as Record<string, any> }
     const base: Record<string, unknown> = {
@@ -239,7 +250,7 @@ function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unkn
       '../ui/i18n.ts': { t: (s: string, params?: Record<string, unknown>) => params ? s.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? '')) : s, timeLabel: () => '' },
       './tokens.ts': { MONO: 'monospace', typedRow: {}, radius: { card: 12, row: 8, dialog: 12, item: 6 }, shadow: () => ({}), type: { small: {}, caption: {}, settingsRow: {}, rowPreview: {}, pageTitle: {} }, useTheme: () => ({ p: { card: '#fff', danger: '#c00', green: '#0a0', accent: '#06f', accentInk: '#fff', ink: '#111', ink2: '#666', ink3: '#999', line: '#eee', hover: '#f5f5f5' }, dark: false }) },
       '../ui/tokens.ts': { MONO: 'monospace', typedRow: {}, radius: { card: 12, row: 8, dialog: 12, item: 6 }, shadow: () => ({}), type: { small: {}, caption: {}, settingsRow: {}, rowPreview: {}, pageTitle: {} }, inkColor: () => '#111', useTheme: () => ({ p: { card: '#fff', danger: '#c00', green: '#0a0', accent: '#06f', accentInk: '#fff', ink: '#111', ink2: '#666', ink3: '#999', line: '#eee', hover: '#f5f5f5', bg: '#fff' }, dark: false }) },
-      '../team/context.tsx': { useTeam: () => ({ team: { bots: [], rooms: [] }, call: callImpl }) },
+      '../team/context.tsx': { useTeam: () => ({ team: teamOverride ?? { bots: [], rooms: [] }, call: callImpl }) },
       '../nav/sheet.tsx': { confirmDanger: (_t: string, _b: string, fn: () => void) => fn(), Sheet: (p: any) => React.createElement('div', null, p.children), SheetHeader: () => null, useInSheet: () => false },
       '../team/memory.ts': { memorySummaryText: () => null },
       '../ui/form.tsx': formMock,
@@ -251,10 +262,13 @@ function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unkn
       },
       '../ui/icons.tsx': { CheckIcon: () => null, ChevronLeftIcon: () => null, ChevronRightIcon: () => null, CloseIcon: () => null, FolderIcon: () => null, GearIcon: () => null, PauseIcon: () => null, PlayIcon: () => null, TrashIcon: () => null },
       '../ui/phrases.ts': { roomTitle: () => '' },
-      '../../../ds-bot/src/shared/characters.js': { lookOf: () => ({}), PICKER_SHAPES: [] },
+      '../ui/marks.tsx': { Avatar: () => null, RoomAvatar: () => null, COLOR_PAINT: {} },
+      './model-menu.tsx': { ModelMenu: () => null, ModelPicker: () => null },
+      '../nav/open-chat.ts': { openChat: () => {} },
+      '../../../ds-bot/src/shared/characters.js': { lookOf: () => ({ shape: 'star', color: 'blue' }), PICKER_SHAPES: [], SHAPES: {} },
       ...extra,
     }
-    runInNewContext(transpile(rel), {
+    runInNewContext(transpileCached(rel), {
       module: mod,
       exports: mod.exports,
       require: (name: string) => (name in base ? base[name] : {}),
@@ -340,18 +354,18 @@ test('Memory component preserves draft on save failure, clears stale error on ed
       await new Promise(resolve => setImmediate(resolve))
     })
 
-    // Modal stays open, draft is preserved, and full error message renders inside modal without numberOfLines truncation.
+    // Modal stays open, draft is preserved, and full error message renders inline via ErrorNote without a duplicate floating toast over Save.
     assert.equal(modal?.getAttribute('data-visible'), 'true', 'Modal must remain open on save failure')
     assert.equal(textInput.value, 'Initial draft v1', 'Draft must be preserved on save failure')
-    const alert = modal?.querySelector('[role="alert"]')
-    assert.ok(alert, 'Modal ActionFeedbackToast should display the save error')
-    assert.ok(alert.textContent.includes(longError), 'Full long error text should be rendered')
-    const msgSpan = alert.querySelector('[data-rn="Text"]')
-    assert.equal(msgSpan?.getAttribute('data-number-of-lines'), null, 'Toast message must not truncate with numberOfLines')
+    const errorNote = modal?.querySelector('[data-ui="ErrorNote"]')
+    assert.ok(errorNote, 'Modal should render inline ErrorNote for save failure')
+    assert.ok(errorNote.textContent.includes(longError), 'Full long error text should be rendered')
+    assert.equal(errorNote.getAttribute('data-number-of-lines'), null, 'Inline error must not truncate with numberOfLines')
+    assert.equal(container.querySelector('[role="alert"]'), null, 'No duplicate floating ActionFeedbackToast should render for inline sheet save errors')
 
-    // 3. Edit the draft after failure -> stale error banner must clear immediately so stale Retry cannot overwrite edits.
+    // 3. Edit the draft after failure -> stale error note must clear immediately.
     await React.act(async () => { setInputValue(textInput, 'Updated draft v2') })
-    assert.equal(container.querySelector('[role="alert"]'), null, 'Editing draft must dismiss stale error banner')
+    assert.equal(container.querySelector('[data-ui="ErrorNote"]'), null, 'Editing draft must clear inline error note')
 
     // 4. Save updated draft -> succeeds with v2, closes modal, and releases modalHostCount.
     failAdd = false
@@ -1004,19 +1018,263 @@ test('createAsyncActionController preserves newer dedupe:false failure and ignor
   assert.equal(controller.getState().canRetry, false)
   assert.equal(feedback.getSnapshot(), null)
 
-  // Stale older failure after a newer success must not show a stale error banner.
+  // Stale older failure after a newer success is suppressed when latestOnly: true (idempotent reads).
   let rejectStale!: (e: Error) => void
   const staleRun = controller.execute(
     () => new Promise<string>((_resolve, reject) => { rejectStale = reject }),
-    { dedupe: false },
+    { dedupe: false, latestOnly: true },
   )
-  const freshRes = await controller.execute(() => Promise.resolve('fresh'), { dedupe: false })
+  const freshRes = await controller.execute(() => Promise.resolve('fresh'), { dedupe: false, latestOnly: true })
   assert.equal(freshRes.ok, true)
   rejectStale(new Error('Stale error'))
   const staleRes = await staleRun
   assert.equal(staleRes.ok, false)
   assert.equal(controller.getState().error, null)
   assert.equal(feedback.getSnapshot(), null)
+})
+
+test('createAsyncActionController surfaces older failed write after newer concurrent write succeeds when latestOnly is false', async () => {
+  const feedback = createFeedbackStore()
+  const controller = createAsyncActionController({ ownerId: 'bot-edit', feedback })
+
+  let rejectNameWrite!: (e: Error) => void
+  const nameWrite = controller.execute(
+    () => new Promise<string>((_resolve, reject) => { rejectNameWrite = reject }),
+    { dedupe: false, showFeedback: false },
+  )
+  const colorWrite = await controller.execute(
+    () => Promise.resolve('ok'),
+    { dedupe: false, showFeedback: false },
+  )
+  assert.equal(colorWrite.ok, true)
+
+  rejectNameWrite(new Error('Another Bot has this name.'))
+  const nameRes = await nameWrite
+  assert.equal(nameRes.ok, false)
+  assert.equal(controller.getState().error, 'Another Bot has this name.')
+})
+
+test('BotEdit isolates once() delete-bot from in-flight run() mutations and surfaces out-of-order write errors', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let rejectSetMain!: (e: Error) => void
+  let resolvePrivate!: (v: unknown) => void
+  const calls: { name: string; body?: Record<string, unknown> }[] = []
+  const bot = { id: 'bot-1', name: 'Chief', role: '', instructions: '', avatar: { shape: 'star' }, color: 'blue', private: false }
+  const { ActionFeedbackProvider, BotEdit } = loadMobileUiHarness(
+    async (name, body) => {
+      calls.push({ name, body })
+      if (name === 'set-main') return await new Promise((_res, rej) => { rejectSetMain = rej })
+      if (name === 'update-bot') return await new Promise((res) => { resolvePrivate = res })
+      if (name === 'delete-bot') return { ok: true }
+      return { ok: true }
+    },
+    { bots: [bot], rooms: [], mainBotIds: [] },
+  )
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(BotEdit, { route: { params: { botId: 'bot-1' } }, navigation: { goBack() {}, navigate() {} } }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Start two concurrent run() mutations: set-main (seq 1) and update-bot private (seq 2).
+    const mainSwitch = [...container.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Main Bot')
+    const privateSwitch = [...container.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Private')
+    assert.ok(mainSwitch && privateSwitch)
+    await React.act(async () => {
+      clickBtn(mainSwitch)
+      clickBtn(privateSwitch)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(calls.filter(c => c.name === 'set-main').length, 1)
+    assert.equal(calls.filter(c => c.name === 'update-bot').length, 1)
+
+    // While run() mutations are still in flight, confirming Delete Bot must NOT be skipped by shared inflight dedupe.
+    const deleteBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Delete Bot')
+    assert.ok(deleteBtn)
+    assert.equal(deleteBtn.disabled, false, 'Delete Bot must remain enabled while an edit run() is in flight')
+    await React.act(async () => {
+      clickBtn(deleteBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(calls.filter(c => c.name === 'delete-bot').length, 1, 'delete-bot RPC must be sent even while run() is in flight')
+
+    // Resolve seq 2 first, then reject seq 1 -> seq 1 error must NOT be swallowed by succeededSeq.
+    await React.act(async () => {
+      resolvePrivate({ ok: true })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    await React.act(async () => {
+      rejectSetMain(new Error('Main Bot change refused'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Main Bot change refused'), 'older failed mutation must surface its error even after a newer mutation succeeded')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('useAsyncAction run/once do not invoke done() after reset() when Schedules switches botId', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveCreate!: (v: unknown) => void
+  let schedulesCalls = 0
+  const { ActionFeedbackProvider, Schedules } = loadMobileUiHarness(async (name) => {
+    if (name === 'schedules') {
+      schedulesCalls += 1
+      return { tasks: [], canPause: true }
+    }
+    if (name === 'schedule-create') {
+      return await new Promise((resolve) => { resolveCreate = resolve })
+    }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Schedules, { route: { params: { botId: 'bot-1', sessionId: 's-1', name: 'One' } }, navigation: { goBack() {} } }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(schedulesCalls, 1)
+
+    const titleInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Morning briefing')
+    const promptInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder')?.includes('Sum up'))
+    assert.ok(titleInput && promptInput)
+    await React.act(async () => {
+      setInputValue(titleInput, 'Bot 1 task')
+      setInputValue(promptInput, 'Check logs')
+    })
+    const createBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Create task')
+    assert.ok(createBtn)
+    await React.act(async () => {
+      clickBtn(createBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Switch to bot-2 while bot-1's schedule-create is still in flight -> reset() runs.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Schedules, { route: { params: { botId: 'bot-2', sessionId: 's-2', name: 'Two' } }, navigation: { goBack() {} } }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(schedulesCalls, 2)
+
+    // User types a new title for bot-2, then bot-1's in-flight schedule-create resolves.
+    const titleInput2 = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Morning briefing')
+    assert.ok(titleInput2)
+    await React.act(async () => { setInputValue(titleInput2, 'Bot 2 draft') })
+    await React.act(async () => {
+      resolveCreate({ ok: true })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    assert.equal(titleInput2.value, 'Bot 2 draft', 'reset() must prevent stale done() from clearing new bot inputs')
+    assert.equal(schedulesCalls, 2, 'reset() must prevent stale done() from triggering extra load()')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Updates checkAction toast Retry allocates fresh generation so results apply after pollAction advances appliedCheckGen', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let checkCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Updates } = loadMobileUiHarness(async (name) => {
+    if (name === 'diagnostics') return { total: 0, entries: [] }
+    if (name === 'update-check') {
+      checkCalls += 1
+      if (checkCalls === 1) {
+        return { update: { current: '1.0.0', latest: '1.1.0', available: true, phase: 'installing' }, dsh: null }
+      }
+      if (checkCalls === 2) throw new Error('Check timed out')
+      if (checkCalls === 3) {
+        // pollAction succeeds and advances appliedCheckGenRef to 3 while checkAction's Retry toast stays open.
+        return { update: { current: '1.0.0', latest: '1.1.0', available: true, phase: 'installing' }, dsh: null }
+      }
+      // Retry call (#4) returns the fresh installed state.
+      return { update: { current: '1.0.0', latest: '1.2.0', installed: '1.2.0', available: false, phase: 'installed' }, dsh: null }
+    }
+    return { ok: true }
+  })
+
+  const origSetInterval = globalThis.setInterval
+  const origClearInterval = globalThis.clearInterval
+  let pollCb: (() => void) | null = null
+  ;(globalThis as any).setInterval = (cb: () => void) => {
+    pollCb = cb
+    return 77 as any
+  }
+  ;(globalThis as any).clearInterval = () => {}
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    // 1. Initial check (#1) returns installing -> arms pollAction interval.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Updates, { navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(checkCalls, 1)
+    assert.ok(pollCb !== null, 'poll interval should be armed while installing')
+
+    // 2. Manual Check for updates (#2) fails -> persistent Retry toast appears.
+    const checkBtn = [...container.querySelectorAll('button')].find(b => b.textContent.includes('Check for updates'))
+    assert.ok(checkBtn)
+    await React.act(async () => {
+      clickBtn(checkBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(checkCalls, 2)
+    const alert = container.querySelector('[role="alert"]')
+    assert.ok(alert && alert.textContent.includes('Check timed out'))
+
+    // 3. Background pollAction (#3) succeeds -> advances appliedCheckGenRef to 3 while Retry toast stays open.
+    await React.act(async () => {
+      pollCb?.()
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(checkCalls, 3)
+
+    // 4. User taps Retry on checkAction's toast -> allocates fresh gen = 4 > 3 and applies installed 1.2.0.
+    const retryBtn = [...alert.querySelectorAll('button')].find(b => b.textContent === 'Retry')
+    assert.ok(retryBtn)
+    await React.act(async () => {
+      clickBtn(retryBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(checkCalls, 4)
+    assert.ok(
+      container.textContent.includes('Restart DSH to start using DS Bot 1.2.0.'),
+      'Retry must allocate a fresh generation and apply the returned update state instead of discarding it',
+    )
+    assert.equal(container.querySelector('[role="alert"]'), null, 'successful Retry should dismiss error toast')
+  } finally {
+    ;(globalThis as any).setInterval = origSetInterval
+    ;(globalThis as any).clearInterval = origClearInterval
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
 })
 
 test('Memory.ask ignores stale response after switching botId/roomId owner', async () => {

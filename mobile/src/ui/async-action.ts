@@ -42,8 +42,12 @@ export function useAsyncAction(defaultOptions?: AsyncActionRunOptions) {
   const state = useSyncExternalStore(controller.subscribe, controller.getState, controller.getState)
 
   const execute = useCallback(
-    <T,>(task: () => Promise<T>, options?: AsyncActionRunOptions): Promise<AsyncActionResult<T>> =>
-      controller.execute(task, { ...defaultsRef.current, ...options }),
+    <T,>(
+      task: () => Promise<T>,
+      options?: AsyncActionRunOptions,
+      onSuccess?: (value: T) => void,
+    ): Promise<AsyncActionResult<T>> =>
+      controller.execute(task, { ...defaultsRef.current, ...options }, onSuccess),
     [controller],
   )
 
@@ -53,17 +57,11 @@ export function useAsyncAction(defaultOptions?: AsyncActionRunOptions) {
       body?: Record<string, unknown>,
       done?: (value: unknown) => void,
       options?: AsyncActionRunOptions,
-    ): Promise<AsyncActionResult<unknown>> => {
-      const result = await controller.execute(
-        async () => {
-          const value = await call(name, body)
-          if (!controller.isDisposed()) done?.(value)
-          return value
-        },
-        { dedupe: false, ...defaultsRef.current, ...options },
-      )
-      return result
-    },
+    ): Promise<AsyncActionResult<unknown>> => controller.execute(
+      () => call(name, body),
+      { dedupe: false, ...defaultsRef.current, ...options },
+      done,
+    ),
     [call, controller],
   )
 
@@ -73,17 +71,11 @@ export function useAsyncAction(defaultOptions?: AsyncActionRunOptions) {
       body?: Record<string, unknown>,
       done?: (value: unknown) => void,
       options?: AsyncActionRunOptions,
-    ): Promise<AsyncActionResult<unknown>> => {
-      const result = await controller.execute(
-        async () => {
-          const value = await call(name, body)
-          if (!controller.isDisposed()) done?.(value)
-          return value
-        },
-        { dedupe: true, ...defaultsRef.current, ...options },
-      )
-      return result
-    },
+    ): Promise<AsyncActionResult<unknown>> => controller.execute(
+      () => call(name, body),
+      { dedupe: true, ...defaultsRef.current, ...options },
+      done,
+    ),
     [call, controller],
   )
 

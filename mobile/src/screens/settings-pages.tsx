@@ -539,9 +539,9 @@ export function Updates({ navigation }: any) {
   const [diag, setDiag] = useState<{ total?: number; entries?: { text?: string }[] } | null>(null)
   const [log, setLog] = useState<string[] | null>(null)
   const [copied, setCopied] = useState(false)
-  const checkAction = useAsyncAction()
-  const pollAction = useAsyncAction({ showFeedback: false })
-  const diagAction = useAsyncAction()
+  const checkAction = useAsyncAction({ latestOnly: true })
+  const pollAction = useAsyncAction({ showFeedback: false, latestOnly: true })
+  const diagAction = useAsyncAction({ latestOnly: true })
   const logAction = useAsyncAction()
   const clearAction = useAsyncAction()
   const installAction = useAsyncAction()
@@ -551,8 +551,11 @@ export function Updates({ navigation }: any) {
   const checkGenRef = useRef(0)
   const appliedCheckGenRef = useRef(0)
   const loadDiagnostics = () => {
-    const gen = ++diagGenRef.current
-    void diagAction.run('diagnostics', undefined, (v) => {
+    void diagAction.execute(async () => {
+      const gen = ++diagGenRef.current
+      const v = await call('diagnostics')
+      return { gen, v }
+    }, { dedupe: false }, ({ gen, v }) => {
       if (gen > appliedDiagGenRef.current) {
         appliedDiagGenRef.current = gen
         setDiag(v as typeof diag)
@@ -565,8 +568,11 @@ export function Updates({ navigation }: any) {
     setDsh((r as { dsh?: typeof dsh }).dsh ?? null)
   }
   const refreshUpdate = (action = checkAction) => {
-    const gen = ++checkGenRef.current
-    void action.run('update-check', undefined, (v) => {
+    void action.execute(async () => {
+      const gen = ++checkGenRef.current
+      const v = await call('update-check')
+      return { gen, v }
+    }, { dedupe: false }, ({ gen, v }) => {
       if (gen > appliedCheckGenRef.current) {
         appliedCheckGenRef.current = gen
         applyCheckResult(v)

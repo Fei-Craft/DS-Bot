@@ -86,6 +86,7 @@ export interface AsyncActionRunOptions {
   dedupe?: boolean
   showFeedback?: boolean
   retryable?: boolean
+  latestOnly?: boolean
 }
 
 export interface AsyncActionControllerState {
@@ -97,7 +98,7 @@ export interface AsyncActionControllerState {
 export interface AsyncActionController {
   getState: () => AsyncActionControllerState
   subscribe: (listener: () => void) => () => void
-  execute: <T>(task: () => Promise<T>, options?: AsyncActionRunOptions) => Promise<AsyncActionResult<T>>
+  execute: <T>(task: () => Promise<T>, options?: AsyncActionRunOptions, onSuccess?: (value: T) => void) => Promise<AsyncActionResult<T>>
   retry: () => Promise<AsyncActionResult<unknown>>
   clearError: () => void
   reset: () => void
@@ -121,6 +122,7 @@ export function createAsyncActionController(options: {
   let error: string | null = null
   let lastTask: (() => Promise<unknown>) | null = null
   let lastOptions: AsyncActionRunOptions | undefined
+  let lastOnSuccess: ((value: unknown) => void) | undefined
   let state: AsyncActionControllerState = { busy: false, error: null, canRetry: false }
   const listeners = new Set<() => void>()
 
@@ -139,6 +141,7 @@ export function createAsyncActionController(options: {
   const execute = async <T,>(
     task: () => Promise<T>,
     runOptions: AsyncActionRunOptions = {},
+    onSuccess?: (value: T) => void,
   ): Promise<AsyncActionResult<T>> => {
     if (disposed) return { ok: false, skipped: true }
     const dedupe = runOptions.dedupe !== false
@@ -154,8 +157,10 @@ export function createAsyncActionController(options: {
         error = null
         lastTask = null
         lastOptions = undefined
+        lastOnSuccess = undefined
         feedback?.dismissByOwner(ownerId)
       }
+      onSuccess?.(value)
       return { ok: true, value }
     } catch (failure) {
       if (disposed || runSeq <= minAcceptSeq) return { ok: false, skipped: true }
@@ -164,12 +169,14 @@ export function createAsyncActionController(options: {
       if (normalized === null) {
         return { ok: false, canceled: true }
       }
-      if (runSeq > succeededSeq && runSeq >= failedSeq) {
+      const staleAfterSuccess = runOptions.latestOnly === true && runSeq <= succeededSeq
+      if (!staleAfterSuccess && runSeq >= failedSeq) {
         failedSeq = runSeq
         error = normalized
         const allowRetry = runOptions.retryable !== false
         lastTask = allowRetry ? task : null
         lastOptions = allowRetry ? runOptions : undefined
+        lastOnSuccess = allowRetry ? (onSuccess as ((value: unknown) => void) | undefined) : undefined
         if (runOptions.showFeedback !== false) {
           feedback?.show({
             tone: 'error',
@@ -188,7 +195,7 @@ export function createAsyncActionController(options: {
 
   const retry = async (): Promise<AsyncActionResult<unknown>> => {
     if (disposed || lastTask === null) return { ok: false, skipped: true }
-    return execute(lastTask, lastOptions)
+    return execute(lastTask, lastOptions, lastOnSuccess)
   }
 
   const clearError = () => {
@@ -196,6 +203,7 @@ export function createAsyncActionController(options: {
     error = null
     lastTask = null
     lastOptions = undefined
+    lastOnSuccess = undefined
     feedback?.dismissByOwner(ownerId)
     publish()
   }
@@ -206,6 +214,7 @@ export function createAsyncActionController(options: {
     error = null
     lastTask = null
     lastOptions = undefined
+    lastOnSuccess = undefined
     feedback?.dismissByOwner(ownerId)
     publish()
   }
@@ -216,6 +225,7 @@ export function createAsyncActionController(options: {
     error = null
     lastTask = null
     lastOptions = undefined
+    lastOnSuccess = undefined
     feedback?.dismissByOwner(ownerId)
   }
 
