@@ -115,7 +115,7 @@ export function FeedbackPage({ actions, run, Section, Row }) {
       key: 'errors',
       title: report ? t('Recent errors · {count}', { count: total }) : t('Recent errors'),
       settingId: 'feedback-error-log',
-      action: h('div', { className: 'bt-la-sec-actions' },
+      action: h('div', { className: 'bt-fb-actions' },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: downloadLog }, t('Download')),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: clearLog, disabled: !report || total === 0 }, t('Clear'))),
     },
@@ -129,6 +129,7 @@ export function FeedbackPage({ actions, run, Section, Row }) {
 }
 
 export const FEEDBACK_CSS = `
+.bt-fb-actions{display:inline-flex;align-items:center;gap:6px}
 .bt-fb-what{cursor:default}
 .bt-fb-what:hover,.bt-fb-entry:hover,.bt-fb-preview:hover{background:none}
 .bt-fb-what .bt-input-area{min-height:80px}

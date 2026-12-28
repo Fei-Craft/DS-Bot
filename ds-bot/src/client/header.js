@@ -504,7 +504,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const islandSlot = showIsland
     ? h(IslandLiveScope, { channel: islandLive.channel }, goalIsland)
     : pill
-  return h('div', { ref: headRef, className: 'bt-head' },
+  return h('div', { ref: headRef, className: 'bt-head', 'data-bt-session': sessionId || undefined },
     islandSlot,
     cleanHistory ? h(CleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     room !== undefined && !away

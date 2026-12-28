@@ -11,7 +11,7 @@ const GEMINI_LIVE_WS = 'wss://generativelanguage.googleapis.com/ws/google.ai.gen
 const OPENAI_REALTIME_URL = 'https://api.openai.com/v1/realtime'
 const OPENAI_REALTIME_CALLS_URL = 'https://api.openai.com/v1/realtime/calls'
 const DEFAULT_CONNECT_TIMEOUT_MS = 12_000
-
+const DEFAULT_DISCONNECT_GRACE_MS = 4_000
 const isDesktopShell = () => {
   const scope = typeof window === 'undefined' ? globalThis : window
   return Boolean(scope?.dsBotApp ?? scope?.dshDesktop ?? globalThis.dsBotApp ?? globalThis.dshDesktop)
@@ -123,6 +123,7 @@ export function createRealtimeLiveSession({
   getTransport,
   hasWsRelay,
   connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
+  disconnectGraceMs = DEFAULT_DISCONNECT_GRACE_MS,
   onState,
   onCaption,
   onLevel,
@@ -149,11 +150,14 @@ export function createRealtimeLiveSession({
   let decodeChain = Promise.resolve()
   let sessionCtl = null
   let cancelHandshake = null
+  let connectTimer = null
+  let disconnectTimer = null
   let webRtcConnectTimer = null
   let geminiSetupTimer = null
   let geminiTurnInFlight = false
-  let geminiPendingTools = 0
+  let geminiAwaitingReply = false
   let silencedGeminiTurn = false
+  const activeGeminiToolCalls = new Set()
   let openAiResponseActive = false
   let openAiResponsePending = false
   let openAiOutputSilenced = false
@@ -168,6 +172,21 @@ export function createRealtimeLiveSession({
   let geminiOutputBuf = ''
 
   const isPtt = () => getInputMode?.() === 'ptt'
+  const isGeminiGenerationActive = () => geminiTurnInFlight || activeGeminiToolCalls.size > 0 || geminiAwaitingReply
+
+  const clearConnectTimer = () => {
+    if (connectTimer !== null) {
+      clearTimeout(connectTimer)
+      connectTimer = null
+    }
+  }
+
+  const clearDisconnectTimer = () => {
+    if (disconnectTimer !== null) {
+      clearTimeout(disconnectTimer)
+      disconnectTimer = null
+    }
+  }
 
   const emitPhase = (next) => {
     if (phase === next) return
@@ -206,8 +225,11 @@ export function createRealtimeLiveSession({
       geminiSetupTimer = null
     }
     geminiTurnInFlight = false
-    geminiPendingTools = 0
+    geminiAwaitingReply = false
     silencedGeminiTurn = false
+    activeGeminiToolCalls.clear()
+    clearConnectTimer()
+    clearDisconnectTimer()
     openAiResponseActive = false
     openAiResponsePending = false
     openAiOutputSilenced = false
@@ -229,18 +251,23 @@ export function createRealtimeLiveSession({
     cancelAnimationFrame(levelFrame)
     levelFrame = 0
     clearPcmAudio()
-    if (dc) {
-      dc.onopen = dc.onclose = dc.onerror = dc.onmessage = null
-      try { dc.close() } catch {}
+    const prevDc = dc
+    const prevPc = pc
+    const prevWs = ws
+    dc = null
+    pc = null
+    ws = null
+    if (prevDc) {
+      prevDc.onopen = prevDc.onmessage = prevDc.onclose = prevDc.onerror = null
+      try { prevDc.close() } catch {}
     }
-    if (pc) {
-      pc.onconnectionstatechange = null
-      pc.ontrack = null
-      try { pc.close() } catch {}
+    if (prevPc) {
+      prevPc.ontrack = prevPc.onconnectionstatechange = null
+      try { prevPc.close() } catch {}
     }
-    if (ws) {
-      ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null
-      try { ws.close() } catch {}
+    if (prevWs) {
+      prevWs.onopen = prevWs.onmessage = prevWs.onclose = prevWs.onerror = null
+      try { prevWs.close() } catch {}
     }
     if (remoteAudio) {
       remoteAudio.pause()
@@ -253,10 +280,26 @@ export function createRealtimeLiveSession({
     decodeChain = Promise.resolve()
     capture?.close()
     capture = null
-    dc = null
-    pc = null
-    ws = null
     onLevel?.(0)
+  }
+
+  const armConnectTimeout = (ownStart, label, onTimeout = null) => {
+    clearConnectTimer()
+    const ms = Number.isFinite(connectTimeoutMs) && connectTimeoutMs > 0 ? connectTimeoutMs : DEFAULT_CONNECT_TIMEOUT_MS
+    connectTimer = setTimeout(() => {
+      connectTimer = null
+      if (!active || ownStart !== startGen || connected) return
+      if (typeof onTimeout === 'function') {
+        onTimeout(`${label} connection timed out`)
+        return
+      }
+      startGen += 1
+      teardownTransport()
+      muted = true
+      onNote?.(`${label} connection timed out`)
+      emitPhase('muted')
+    }, ms)
+    connectTimer.unref?.()
   }
 
   const executeBridgeTool = async (name, rawArgs) => {
@@ -373,8 +416,7 @@ export function createRealtimeLiveSession({
 
   const canSendGeminiWorkPrompt = (socket = ws) => (
     !pttHolding
-    && !geminiTurnInFlight
-    && geminiPendingTools === 0
+    && !isGeminiGenerationActive()
     && active
     && !muted
     && !suspendedByReadAloud
@@ -425,7 +467,7 @@ export function createRealtimeLiveSession({
         openAiToolResponseNeeded = false
       } else if (openAiToolResponseNeeded && openAiPendingTools === 0) {
         openAiToolResponseNeeded = false
-        if (requestOpenAiResponse()) return
+        if (!muted && !suspendedByReadAloud && requestOpenAiResponse()) return
       }
       if (openAiPendingTools > 0) return
       if (drainPendingOpenAiWorkPrompt()) return
@@ -433,7 +475,7 @@ export function createRealtimeLiveSession({
         emitPhase(muted ? 'muted' : 'listening')
       }
     } else if (msg.type === 'response.function_call_arguments.done') {
-      if (!muted) emitPhase('thinking')
+      if (!muted && !suspendedByReadAloud) emitPhase('thinking')
       const callGen = openAiResponseGen
       openAiPendingTools += 1
       void executeBridgeTool(msg.name, msg.arguments)
@@ -456,7 +498,9 @@ export function createRealtimeLiveSession({
             // in the same turn to finish before requesting one follow-up response.
             if (!openAiResponseActive && !openAiResponsePending && openAiPendingTools === 0) {
               openAiToolResponseNeeded = false
-              if (!requestOpenAiResponse() && !drainPendingOpenAiWorkPrompt() && phase === 'thinking') {
+              if (muted || suspendedByReadAloud) {
+                if (phase === 'thinking') emitPhase(muted ? 'muted' : 'listening')
+              } else if (!requestOpenAiResponse() && !drainPendingOpenAiWorkPrompt() && phase === 'thinking') {
                 emitPhase(muted ? 'muted' : 'listening')
               }
             }
@@ -584,11 +628,11 @@ export function createRealtimeLiveSession({
     remoteAudio = audioEl
     peer.ontrack = (event) => {
       if (remoteAudio !== audioEl) return
-      const stream = event.streams?.[0] ?? (typeof MediaStream === 'function' && event.track ? new MediaStream([event.track]) : null)
-      if (stream) {
-        audioEl.srcObject = stream
-        void Promise.resolve(audioEl.play?.()).catch(() => {})
-      }
+      const stream = event?.streams?.[0]
+        ?? (event?.track && typeof MediaStream === 'function' ? new MediaStream([event.track]) : null)
+      if (!stream) return
+      audioEl.srcObject = stream
+      void Promise.resolve(audioEl.play?.()).catch(() => {})
     }
     const willAwaitChannel = (getTransport?.() || 'auto') === 'auto' && hasWsRelay?.() === true
     let resolveChannelOpen = null
@@ -601,28 +645,58 @@ export function createRealtimeLiveSession({
     channelReady.catch(() => {})
 
     const failPreConnect = (message) => {
+      clearConnectTimer()
       if (willAwaitChannel) {
         rejectChannelOpen?.(new Error(message))
         return
       }
       if (!active || ownStart !== startGen || connected) return
+      startGen += 1
       teardownTransport()
       muted = true
       onNote?.(message)
       emitPhase('muted')
     }
 
+    if (!willAwaitChannel) {
+      armConnectTimeout(ownStart, 'OpenAI Realtime')
+    }
+
     peer.onconnectionstatechange = () => {
       if (!active || ownStart !== startGen || pc !== peer) return
-      if (peer.connectionState === 'failed' || peer.connectionState === 'closed' || peer.connectionState === 'disconnected') {
+      if (peer.connectionState === 'connected') {
+        clearDisconnectTimer()
+        return
+      }
+      if (peer.connectionState === 'failed' || peer.connectionState === 'closed') {
         if (!connected) {
           failPreConnect(`OpenAI WebRTC connection ${peer.connectionState}`)
           return
         }
+        startGen += 1
         teardownTransport()
         muted = true
         onNote?.('Realtime session disconnected')
         emitPhase('muted')
+        return
+      }
+      if (peer.connectionState === 'disconnected') {
+        if (!connected) {
+          failPreConnect('OpenAI WebRTC connection disconnected')
+          return
+        }
+        if (disconnectTimer === null) {
+          disconnectTimer = setTimeout(() => {
+            disconnectTimer = null
+            if (!active || ownStart !== startGen || pc !== peer || peer.connectionState !== 'disconnected') return
+            startGen += 1
+            teardownTransport()
+            muted = true
+            onNote?.('Realtime session disconnected')
+            emitPhase('muted')
+          }, disconnectGraceMs)
+          disconnectTimer?.unref?.()
+        }
       }
     }
     for (const track of capture.stream.getTracks()) peer.addTrack(track, capture.stream)
@@ -630,40 +704,44 @@ export function createRealtimeLiveSession({
     const channel = peer.createDataChannel('oai-events')
     dc = channel
 
+    const handleOpenAiChannelDrop = (message) => {
+      if (dc !== channel) return
+      if (!connected) {
+        failPreConnect(message)
+        return
+      }
+      if (active && ownStart === startGen) {
+        startGen += 1
+        teardownTransport()
+        muted = true
+        onNote?.(message)
+        emitPhase('muted')
+      }
+    }
     channel.onopen = () => {
       if (!active || ownStart !== startGen || dc !== channel) return
+      clearConnectTimer()
       if (webRtcConnectTimer !== null) {
         clearTimeout(webRtcConnectTimer)
         webRtcConnectTimer = null
       }
       connected = true
-      safeSend(channel, buildOpenAiSessionUpdate({
+      const sent = safeSend(channel, buildOpenAiSessionUpdate({
         protocol: sessionInfo?.protocol || 'beta',
         transport: 'webrtc',
         instructions: sessionInfo?.instructions,
         voice: sessionInfo?.voice || voice,
         ptt: isPtt(),
       }))
+      if (!sent) {
+        handleOpenAiChannelDrop('Realtime connection error')
+        return
+      }
       emitPhase(muted ? 'muted' : 'listening')
       resolveChannelOpen?.()
     }
-    channel.onclose = () => {
-      if (dc !== channel) return
-      if (!connected) {
-        failPreConnect('OpenAI Realtime data channel closed')
-        return
-      }
-      if (active && ownStart === startGen) {
-        teardownTransport()
-        muted = true
-        onNote?.('Realtime session disconnected')
-        emitPhase('muted')
-      }
-    }
-    channel.onerror = () => {
-      if (dc !== channel) return
-      if (!connected) failPreConnect('OpenAI Realtime data channel error')
-    }
+    channel.onclose = () => handleOpenAiChannelDrop(connected ? 'Realtime session disconnected' : 'OpenAI Realtime data channel closed')
+    channel.onerror = () => handleOpenAiChannelDrop(connected ? 'Realtime connection error' : 'OpenAI Realtime data channel error')
     channel.onmessage = (event) => {
       handleOpenAiMessage(event.data, ownStart)
     }
@@ -766,6 +844,7 @@ export function createRealtimeLiveSession({
     capture = opened
     if (muted || suspendedByReadAloud || isPtt()) capture.setMuted(true)
     startLevelMeter()
+    armConnectTimeout(ownStart, 'Gemini Live')
 
     const ctl = new AbortController()
     sessionCtl = ctl
@@ -803,6 +882,7 @@ export function createRealtimeLiveSession({
         let msg
         try { msg = JSON.parse(raw) } catch { return }
         if (msg.setupComplete) {
+          clearConnectTimer()
           if (geminiSetupTimer !== null) {
             clearTimeout(geminiSetupTimer)
             geminiSetupTimer = null
@@ -814,12 +894,27 @@ export function createRealtimeLiveSession({
         }
         if (msg.serverContent?.interrupted) {
           geminiTurnInFlight = false
-          silencedGeminiTurn = false
+          geminiAwaitingReply = false
+          if (activeGeminiToolCalls.size === 0) silencedGeminiTurn = false
           geminiOutputBuf = ''
           clearPcmAudio()
           if (drainPendingGeminiWorkPrompt(socket)) return
           emitPhase(muted ? 'muted' : 'listening')
           return
+        }
+        const cancelledIds = msg.toolCallCancellation?.ids
+        if (Array.isArray(cancelledIds) && cancelledIds.length > 0) {
+          const cancelled = new Set(cancelledIds)
+          for (const entry of activeGeminiToolCalls) {
+            if (entry.id !== null && cancelled.has(entry.id)) {
+              activeGeminiToolCalls.delete(entry)
+            }
+          }
+          if (!isGeminiGenerationActive()) {
+            silencedGeminiTurn = false
+            if (drainPendingGeminiWorkPrompt(socket)) return
+            if (!pttHolding && phase === 'thinking') emitPhase(muted ? 'muted' : 'listening')
+          }
         }
         const inText = msg.serverContent?.inputTranscription?.text
         if (typeof inText === 'string' && inText.length > 0) {
@@ -836,8 +931,11 @@ export function createRealtimeLiveSession({
         const parts = msg.serverContent?.modelTurn?.parts
         if (Array.isArray(parts)) {
           geminiTurnInFlight = true
+          geminiAwaitingReply = false
           geminiInputBuf = ''
-          if (!silencedGeminiTurn) {
+          if (muted || suspendedByReadAloud) {
+            silencedGeminiTurn = true
+          } else if (!silencedGeminiTurn) {
             for (const part of parts) {
               if (part.inlineData?.data) playPcm24k(part.inlineData.data)
               if (typeof part.text === 'string' && part.text.trim()) {
@@ -848,7 +946,8 @@ export function createRealtimeLiveSession({
         }
         if (msg.serverContent?.turnComplete) {
           geminiTurnInFlight = false
-          silencedGeminiTurn = false
+          geminiAwaitingReply = false
+          if (activeGeminiToolCalls.size === 0) silencedGeminiTurn = false
           geminiOutputBuf = ''
           if (drainPendingGeminiWorkPrompt(socket)) return
           if (!pttHolding && activeSources.size === 0 && (phase === 'thinking' || phase === 'speaking')) {
@@ -857,23 +956,31 @@ export function createRealtimeLiveSession({
         }
         const calls = msg.toolCall?.functionCalls
         if (Array.isArray(calls) && calls.length > 0) {
+          const entries = calls.map(call => ({ id: call?.id ?? null, call }))
+          for (const entry of entries) activeGeminiToolCalls.add(entry)
           geminiTurnInFlight = false
-          silencedGeminiTurn = false
-          geminiPendingTools += calls.length
-          if (!muted) emitPhase('thinking')
-          void Promise.all(calls.map(async (call) => ({
-            id: call.id,
-            name: call.name,
-            response: await executeBridgeTool(call.name, call.args).catch(err => ({ ok: false, error: err?.message ?? String(err) })),
-          }))).then((responses) => {
-            if (!active || ownStart !== startGen || ws !== socket || socket.readyState !== 1) return
-            if (safeSend(socket, { toolResponse: { functionResponses: responses } })) {
-              geminiTurnInFlight = true
-            }
-          }).finally(() => {
+          geminiAwaitingReply = false
+          if (!muted && !suspendedByReadAloud && !silencedGeminiTurn) emitPhase('thinking')
+          void Promise.all(entries.map(async (entry) => ({
+            entry,
+            id: entry.call.id,
+            name: entry.call.name,
+            response: await executeBridgeTool(entry.call.name, entry.call.args).catch(err => ({ ok: false, error: err?.message ?? String(err) })),
+          }))).then((results) => {
             if (!active || ownStart !== startGen || ws !== socket) return
-            geminiPendingTools = Math.max(0, geminiPendingTools - calls.length)
-            if (!geminiTurnInFlight && geminiPendingTools === 0) {
+            const liveResponses = []
+            for (const { entry, id, name, response } of results) {
+              if (activeGeminiToolCalls.delete(entry)) {
+                liveResponses.push({ id, name, response })
+              }
+            }
+            if (liveResponses.length > 0 && socket.readyState === 1 && safeSend(socket, { toolResponse: { functionResponses: liveResponses } })) {
+              geminiAwaitingReply = true
+              geminiTurnInFlight = true
+              return
+            }
+            if (!isGeminiGenerationActive()) {
+              silencedGeminiTurn = false
               if (drainPendingGeminiWorkPrompt(socket)) return
               if (!pttHolding && activeSources.size === 0 && phase === 'thinking') {
                 emitPhase(muted ? 'muted' : 'listening')
@@ -886,6 +993,7 @@ export function createRealtimeLiveSession({
 
     socket.onclose = () => {
       if (!active || ownStart !== startGen || ws !== socket) return
+      startGen += 1
       teardownTransport()
       muted = true
       onNote?.('Realtime session disconnected')
@@ -918,13 +1026,14 @@ export function createRealtimeLiveSession({
     geminiSetupTimer = setTimeout(() => {
       geminiSetupTimer = null
       if (!active || ownStart !== startGen || ws !== socket || setupReady) return
+      startGen += 1
       teardownTransport()
       muted = true
       onNote?.('Gemini Live setup timed out')
       emitPhase('muted')
     }, connectTimeoutMs)
     geminiSetupTimer.unref?.()
-    safeSend(socket, {
+    if (!safeSend(socket, {
       setup: {
         model: tokenInfo.model || 'models/gemini-2.5-flash-native-audio-preview-12-2025',
         generationConfig: {
@@ -945,7 +1054,9 @@ export function createRealtimeLiveSession({
         systemInstruction: { parts: [{ text: tokenInfo.instructions }] },
         tools: [{ functionDeclarations: REALTIME_BRIDGE_TOOLS }],
       },
-    })
+    })) {
+      throw new Error('Gemini Live setup send failed')
+    }
   }
 
   const sendOpenAiWorkPrompt = (prompt) => {
@@ -971,14 +1082,17 @@ export function createRealtimeLiveSession({
 
   const sendGeminiWorkPrompt = (prompt) => {
     if (wsKind !== 'gemini' || ws?.readyState !== 1) return false
-    silencedGeminiTurn = false
+    if (!isGeminiGenerationActive()) silencedGeminiTurn = false
     const sent = safeSend(ws, {
       clientContent: {
         turns: [{ role: 'user', parts: [{ text: prompt }] }],
         turnComplete: true,
       },
     })
-    if (sent) geminiTurnInFlight = true
+    if (sent) {
+      geminiAwaitingReply = true
+      geminiTurnInFlight = true
+    }
     return sent
   }
 
@@ -1014,7 +1128,7 @@ export function createRealtimeLiveSession({
       closeGeminiPttIfHeld()
       suspendedByReadAloud = true
       pttHolding = false
-      if (ws && wsKind === 'gemini' && geminiTurnInFlight) silencedGeminiTurn = true
+      if (ws && wsKind === 'gemini' && isGeminiGenerationActive()) silencedGeminiTurn = true
       capture?.setMuted(true)
       clearPcmAudio()
       if (remoteAudio) remoteAudio.muted = true
@@ -1028,7 +1142,7 @@ export function createRealtimeLiveSession({
       if (!suspendedByReadAloud) return
       suspendedByReadAloud = false
       openAiOutputSilenced = false
-      if (!geminiTurnInFlight) silencedGeminiTurn = false
+      if (!isGeminiGenerationActive()) silencedGeminiTurn = false
       if (!active || muted) return
       if (!isPtt()) capture?.setMuted(false)
       if (remoteAudio) remoteAudio.muted = false
@@ -1116,7 +1230,7 @@ export function createRealtimeLiveSession({
       closeGeminiPttIfHeld()
       muted = true
       pttHolding = false
-      if (ws && wsKind === 'gemini' && geminiTurnInFlight) silencedGeminiTurn = true
+      if (ws && wsKind === 'gemini' && isGeminiGenerationActive()) silencedGeminiTurn = true
       capture?.setMuted(true)
       clearPcmAudio()
       if (remoteAudio) remoteAudio.muted = true
@@ -1126,6 +1240,14 @@ export function createRealtimeLiveSession({
     },
     unmute() {
       if (!active) return
+      if (phase === 'connecting') {
+        // Handshake is already in flight: clear muted state without aborting and restarting it.
+        muted = false
+        suspendedByReadAloud = false
+        capture?.setMuted(false)
+        if (remoteAudio) remoteAudio.muted = false
+        return
+      }
       if (!connected || !capture) {
         void start({ ignoreInitialMuted: true })
         return
@@ -1133,7 +1255,7 @@ export function createRealtimeLiveSession({
       muted = false
       suspendedByReadAloud = false
       openAiOutputSilenced = false
-      if (!geminiTurnInFlight) silencedGeminiTurn = false
+      if (!isGeminiGenerationActive()) silencedGeminiTurn = false
       speechController.claimLive(liveAudioOwner)
       if (!isPtt()) capture.setMuted(false)
       if (remoteAudio) remoteAudio.muted = false
@@ -1142,10 +1264,10 @@ export function createRealtimeLiveSession({
       drainPendingGeminiWorkPrompt()
     },
     interrupt() {
-      if (ws && wsKind === 'gemini' && geminiTurnInFlight) silencedGeminiTurn = true
+      if (ws && wsKind === 'gemini' && isGeminiGenerationActive()) silencedGeminiTurn = true
       clearPcmAudio()
       cancelOpenAiOutput()
-      if (active && phase === 'speaking') emitPhase(muted ? 'muted' : 'listening')
+      if (active && (phase === 'speaking' || phase === 'thinking')) emitPhase(muted ? 'muted' : 'listening')
     },
     beginPushToTalk() {
       if (!active || muted || suspendedByReadAloud || !connected || !capture) return false
@@ -1205,7 +1327,7 @@ export function createRealtimeLiveSession({
         }
         sendOpenAiWorkPrompt(prompt)
       } else if (wsKind === 'gemini' && ws?.readyState === 1) {
-        if (pttHolding || geminiTurnInFlight || geminiPendingTools > 0) {
+        if (pttHolding || isGeminiGenerationActive()) {
           pendingGeminiWorkPrompt = pendingGeminiWorkPrompt
             ? `${pendingGeminiWorkPrompt} ${summary}`
             : prompt
