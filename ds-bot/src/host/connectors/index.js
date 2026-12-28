@@ -20,6 +20,7 @@ import { matchSecretRefs } from '../secret-refs.js'
 import { DS_BOT_REPO } from '../diagnostics.js'
 import { preferredCallbackLang, sendOAuthCallbackPage } from '../oauth-callback-page.js'
 import { output } from '../tools.js'
+import { callMark } from '../call-mark.js'
 import { createMcpClientLoader } from '../mcp-client-loader.js'
 import { createTrackedMap } from '../live-versions.js'
 
@@ -253,6 +254,7 @@ export function install(rt) {
   const gateway = async () => {
     gateways.gw ??= createGateway({
       credential: upstreamOf,
+      reportExpiredToolCall: true,
       readOnly: id => state.connectors?.[id]?.readOnly === true,
       onUnauthorized: id => refreshConnector(id),
       sessionRecovery: id => {
@@ -1524,6 +1526,7 @@ export function install(rt) {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
         ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
+        ...callMark(rt, agentId, exec.callId),
         sessionId: agentId,
         connectorId: id,
         name: entry.name,

@@ -1298,6 +1298,7 @@ export function install(rt) {
   const statuses = createTrackedMap(bumpImStatus)
   /** @type {Map<string, Map<string, {state:string, error?:string, at:number}>>} */
   const sendStatuses = createTrackedMap(bumpImStatus)
+  const manualWorkerRetries = createTrackedMap(bumpImStatus)
   const failedSends = new Map()
   const pendingSends = new Map()
   const outboundWork = new Set()
@@ -1363,6 +1364,7 @@ export function install(rt) {
   const combinedStatus = (id) => {
     const adapter = statuses.get(id)
     if (adapter?.state === 'error' || adapter?.state === 'off') return adapter
+    if (manualWorkerRetries.has(id)) return { ...adapter, state: 'error', error: 'Worker receipt awaiting retry' }
     const byChat = sendStatuses.get(id)
     if (byChat !== undefined && byChat.size > 0) {
       let picked
@@ -1698,7 +1700,7 @@ export function install(rt) {
     if (list !== undefined) {
       while (list.length > FAILED_SENDS_MAX_PER_CHAT) {
         const dropped = list.shift()
-        void Promise.resolve(dropped?.onDrop?.()).catch(() => {})
+        void Promise.resolve((dropped?.onEvict ?? dropped?.onDrop)?.()).catch(() => {})
       }
       if (list.length === 0) {
         failedSends.get(id)?.delete(chatKey)
@@ -1753,12 +1755,18 @@ export function install(rt) {
     }
     const alias = (kind, id) => createHmac('sha256', attributionKey).update(JSON.stringify([conn.id, kind, id])).digest('hex').slice(0, 12)
     const pairedName = conn.paired?.find(peer => peer.id === msg.sender.id)?.name
-    const senderIds = [msg.sender.id]
-    const sender = label(pairedName, senderIds) || label(msg.sender.name, senderIds) || `participant ${alias('sender', msg.sender.id)}`
-    if (msg.chat.kind !== 'group') return `Sender ${JSON.stringify(sender)} in a direct chat.`
-    const groupIds = [msg.chat.key, msg.sender.id, ...(conn.paired ?? []).map(peer => peer.id)]
-    const group = label(chat.title, groupIds) || `group ${alias('chat', msg.chat.key)}`
-    return `Sender ${JSON.stringify(sender)} in group chat ${JSON.stringify(group)}.`
+    const inGroup = msg.chat.kind === 'group'
+    const qqGroup = inGroup && conn.platform === 'qq'
+    const groupIds = inGroup ? [msg.chat.key, msg.sender.id, ...(conn.paired ?? []).map(peer => peer.id)] : []
+    const senderIds = qqGroup ? groupIds : [msg.sender.id]
+    const name = label(pairedName, senderIds) || label(msg.sender.name, senderIds)
+    const sender = name || `participant ${alias('sender', msg.sender.id)}`
+    if (!inGroup) return `Sender ${JSON.stringify(sender)} in a direct chat.`
+    // QQ nicknames can collide or change. Keep the same opaque tag even when a name is available.
+    const tag = qqGroup && name ? ` (participant ${alias('sender', msg.sender.id)})` : ''
+    // A legacy QQ chat title may still be the OpenID of a member who has since unpaired.
+    const group = label(qqGroup ? msg.chat.title : chat.title, groupIds) || `group ${alias('chat', msg.chat.key)}`
+    return `Sender ${JSON.stringify(sender)}${tag} in group chat ${JSON.stringify(group)}.`
   }
   const rememberRequestChannel = (requestId, conn, attribution) => {
     const channel = channelNameOfConnection(conn)
@@ -1781,15 +1789,35 @@ export function install(rt) {
     while (resumedOrigins.size > RESUMED_ORIGINS_MAX) resumedOrigins.delete(resumedOrigins.keys().next().value)
     return token
   }
-  const captureImOrigin = (sessionId) => {
+  const currentAccount = entry => {
+    const conn = entry && connections()[entry.connId]
+    return Boolean(conn) && (entry.accountEpoch ?? 0) === (conn.accountEpoch ?? 0)
+  }
+  const captureImOrigin = (sessionId, workerRoomId) => {
     if (sessionId === undefined || mixed.has(sessionId)) return undefined
-    return normalizeImOrigin(origins.get(sessionId))
+    let entry = origins.get(sessionId)
+    if (workerRoomId !== undefined) {
+      // A member's assignment, not whichever IM chat currently owns the relay.
+      const round = memberRoundOrigins.get(sessionId)
+      const room = rt.roomOf(workerRoomId)
+      if (!room || !round?.origin || round.mixed || round.roomId !== workerRoomId
+        || round.origin.binding !== `room:${workerRoomId}` || roomWebRounds.has(workerRoomId)) return undefined
+      const sid = rt.sessionOfRoom(room)
+      if (nonImTurn.has(sessionId) || mixed.has(sid) || apiOrigins.has(sid) || nonImTurn.has(sid)
+        || (origins.has(sid) && !sameImChat(origins.get(sid), round.origin))) return undefined
+      entry = round.origin
+    }
+    // Pin the account that originated the request, never a later occupant
+    // of the connection with the same sender, chat and Bot binding.
+    if (!currentAccount(entry)) return undefined
+    return { ...normalizeImOrigin(entry), accountEpoch: entry.accountEpoch ?? 0 }
   }
   const originFromSaved = (entry) => {
     if (entry?.mixed === true) return undefined
     if (entry?.connId === undefined || entry?.chatKey === undefined) return undefined
     const conn = Object.values(connections()).find(item => item.id === entry.connId)
     if (conn === undefined || !runners.has(conn.id)) return undefined
+    if (!currentAccount(entry)) return undefined
     if (entry.senderId !== undefined && !paired(conn, entry.senderId)) return undefined
     const chat = conn.chats?.[entry.chatKey]
     if (chat === undefined) return undefined
@@ -1799,7 +1827,7 @@ export function install(rt) {
   const peekImOrigin = (sessionId, token) => {
     const entry = token === undefined ? undefined : resumedOrigins.get(token)
     if (entry === undefined) return
-    claimOrigin(sessionId, entry.connId, entry.chatKey, entry.senderId, entry.binding)
+    claimOrigin(sessionId, entry.connId, entry.chatKey, entry.senderId, entry.binding, entry.accountEpoch ?? 0)
     if (!mixed.has(sessionId)) entry.activeOn = sessionId
   }
   const dropImOrigin = (token) => {
@@ -1808,8 +1836,9 @@ export function install(rt) {
   const detachHeldOrigin = (sessionId) => {
     for (const held of resumedOrigins.values()) if (held.activeOn === sessionId) held.activeOn = undefined
   }
-  const claimOrigin = (sessionId, connId, chatKey, senderId, binding) => {
+  const claimOrigin = (sessionId, connId, chatKey, senderId, binding, accountEpoch = connections()[connId]?.accountEpoch ?? 0) => {
     if (sessionId === undefined || connId === undefined) return
+    if (!currentAccount({ connId, accountEpoch })) return dropOrigin(sessionId)
     if (apiOrigins.has(sessionId)) {
       markWithheldOrigin(sessionId, 'API turn cannot claim an IM origin', platformOfOrigin(connId))
       return
@@ -1819,7 +1848,7 @@ export function install(rt) {
       return
     }
     const previous = origins.get(sessionId)
-    if (previous !== undefined && (previous.connId !== connId || previous.chatKey !== chatKey || previous.senderId !== senderId)) {
+    if (previous !== undefined && (!sameImChat(previous, { connId, chatKey, accountEpoch }) || previous.senderId !== senderId)) {
       dropOrigin(sessionId)
       return
     }
@@ -1833,7 +1862,7 @@ export function install(rt) {
       const conn = Object.values(connections()).find(item => item.id === connId)
       bound = conn === undefined ? undefined : bindingOf(conn, chatKey)
     }
-    origins.set(sessionId, { connId, chatKey, senderId, binding: bound, at: Date.now() })
+    origins.set(sessionId, { connId, chatKey, senderId, binding: bound, accountEpoch, at: Date.now() })
     proactiveTurns.delete(sessionId)
     const claimedRoom = rt.roomOf(sessionId)
     if (claimedRoom !== undefined) roomWebRounds.delete(claimedRoom.id)
@@ -1973,7 +2002,7 @@ export function install(rt) {
    */
   const originOf = (sessionId) => {
     const entry = sessionId === undefined ? undefined : origins.get(sessionId)
-    if (entry === undefined) return undefined
+    if (!currentAccount(entry)) return undefined
     const conn = Object.values(connections()).find(item => item.id === entry.connId)
     if (conn === undefined || !runners.has(conn.id)) return undefined
     if (entry.senderId !== undefined && !paired(conn, entry.senderId)) return undefined
@@ -2006,7 +2035,8 @@ export function install(rt) {
     // `sessionId` lets the card-answer durability pre-check scan the right session
     // even after the answered question or view has left the state.
     rememberRequestChannel(requestId, conn, attribution)
-    requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), at: Date.now(), ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
+    requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), accountEpoch: conn.accountEpoch ?? 0,
+      at: Date.now(), ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
     while (requests.size > REQUESTS_MAX) requests.delete(requests.keys().next().value)
   }
   const restoreCardRoomOrigin = (sessionId, saved) => {
@@ -2110,13 +2140,20 @@ export function install(rt) {
   // forwarded from a background task, archived/switching segment, or a dispatched group report
   // must never claim an unrelated foreground Web or IM turn on this Bot.
   const shouldClaimApprovalChat = (conn, chat, entry) => {
-    if (entry === undefined || entry.taskId !== undefined || isArchivedOrSwitchingApproval(entry)) return false
+    if (entry === undefined || entry.taskId !== undefined || entry.workerId !== undefined || isArchivedOrSwitchingApproval(entry)) return false
     const target = conn.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
     if (target === undefined) return false
     if (target.roomId !== undefined) return entry.roomId === target.roomId
     return entry.roomId === undefined && entry.botId === target.botId
   }
   const approvalOrigin = (entry) => {
+    if (entry.workerId) {
+      const owner = rt.approvalById?.(entry.id)?.ownerSessionId ?? entry.sessionId
+      const worker = rt.workerOwners?.get(owner)
+      if (worker?.id !== entry.workerId || worker.runId !== entry.workerRun || worker.status !== 'running'
+        || worker.botId !== entry.botId || worker.roomId !== entry.roomId) return undefined
+      return verifiedApprovalOrigin(entry, originFromSaved(worker.imOrigin))
+    }
     if (isArchivedOrSwitchingApproval(entry)) return archivedApprovalOrigin(entry)
     const raw = entry.id === undefined ? undefined : rt.approvalById?.(entry.id)
     const ownerSid = entry.ownerSessionId ?? raw?.ownerSessionId ?? entry.sessionId
@@ -2452,6 +2489,105 @@ export function install(rt) {
     })
   }
   const sendText = (conn, chat, body, buttons, after) => enqueueAfterStage(conn, chat.key, { chat, text: body, buttons, after })
+  // Local ledger recovery and IM delivery have different commit points.
+  // Keep the row through connection startup, backoff and manual retry. Only
+  // one job per Worker may enter the adapter queue until its predecessor settles.
+  const workerSends = new Map()
+  const workerTarget = ({ imOrigin: saved, roomId, botId }) => {
+    const conn = connections()[saved.connId]
+    if (!conn || saved.mixed || saved.binding !== (roomId ? `room:${roomId}` : `bot:${botId}`)
+      || bindingOf(conn, saved.chatKey) !== saved.binding
+      || !currentAccount(saved)
+      || (saved.senderId !== undefined && !paired(conn, saved.senderId))
+      || !rt.botOf(botId) || rt.deletingBots?.has(botId)
+      || (roomId && (!rt.roomOf(roomId)?.members.includes(botId) || rt.deletingRooms?.has(roomId)))) return
+    return conn
+  }
+  function flushWorkerIm(retryConnId) {
+    if (stopped || !hasWriteLease()) return
+    try {
+      const outbox = readableCoordDb()?.workers
+      if (!outbox) return
+      const seen = new Set()
+      const pending = outbox.pendingRoomIm()
+      manualWorkerRetries.clear()
+      for (const w of pending) {
+        const { id, runId, imOrigin: saved } = w
+        if (seen.has(id)) continue
+        const conn = workerTarget(w)
+        if (!conn || workerSends.get(runId) === 'settled') {
+          outbox.ackRoom(runId)
+          workerSends.delete(runId)
+          continue
+        }
+        seen.add(id)
+        if (w.imRetry && conn.id !== retryConnId && !workerSends.has(runId)) {
+          manualWorkerRetries.set(conn.id, true)
+          continue
+        }
+        const runner = runners.get(conn.id)
+        if (workerSends.has(runId) || !runner?.handle || !isRunnerEpochLive(conn.id, runner)) continue
+        const epoch = runtimeEpoch
+        const lease = captureWriteLease()
+        const current = () => !stopped && epoch === runtimeEpoch && verifyWriteLease(lease, conn.id, false)
+          && readableCoordDb()?.workers === outbox
+        const finish = () => {
+          if (!current()) return
+          // Retry only the SQLite acknowledgement if that write fails.
+          workerSends.set(runId, 'settled')
+          flushWorkerIm()
+        }
+        let attempted = false
+        workerSends.set(runId, 'queued')
+        enqueueAfterStage(conn, saved.chatKey, {
+          chat: { ...conn.chats[saved.chatKey], key: saved.chatKey },
+          text: w.imText, deliveryKey: runId,
+          beforeSend: () => {
+            if (!current() || workerSends.get(runId) !== 'queued') return false
+            const live = workerTarget(w)
+            if (!live || live.enabled === false) return false
+            // Persist uncertainty before handing off to the adapter. A new
+            // writer cannot tell whether an interrupted send reached the chat.
+            try {
+              outbox.parkRoomIm(runId)
+              attempted = true
+              return true
+            } catch (error) {
+              rt.warn('ds-bot: could not persist Worker IM retry: %s', error.message)
+              return false
+            }
+          },
+          after: finish,
+          // A queued receipt that never entered send() stays in SQLite for
+          // reconnect, not in the manual retry queue as well.
+          releaseUnsent: () => {
+            if (attempted) return false
+            if (current()) workerSends.delete(runId)
+            return true
+          },
+          // Only the in-memory job was evicted, not the user's receipt.
+          onEvict: () => {
+            if (!current()) return
+            workerSends.delete(runId)
+            manualWorkerRetries.set(conn.id, true)
+          },
+          onDrop: () => {
+            if (epoch !== runtimeEpoch || workerSends.get(runId) !== 'queued') return
+            workerSends.delete(runId)
+            if (!current()) return
+            // A dropped transport job is not a delivery confirmation. Only
+            // discard an invalid destination; never auto-repeat an unknown send.
+            if (!workerTarget(w)) return flushWorkerIm()
+            if (!attempted) return
+            manualWorkerRetries.set(conn.id, true)
+            rt.warn('ds-bot: Worker IM receipt awaiting manual retry for run %s', runId)
+          },
+        })
+      }
+    } catch (error) {
+      rt.warn('ds-bot: pending Worker IM delivery: %s', error.message)
+    }
+  }
   const sendTo = (conn, chatKey, chat, body, buttons, after) => enqueueAfterStage(conn, chatKey, { chat, text: body, buttons, after })
   const originStillValid = (connId, chatKey, runner, senderId, binding) => {
     const liveConn = fresh(connId)
@@ -2828,7 +2964,8 @@ export function install(rt) {
   const rememberWeixinRequest = async (conn, requestId, chatKey, senderId, attribution) => {
     // DSH can restore its queued prompt after a restart. Commit the route
     // before handing it the request so the two cannot be saved in the wrong order.
-    const entry = { chatKey, senderId, binding: bindingOf(conn, chatKey), pairedAt: conn.paired?.find(peer => peer.id === senderId)?.at }
+    const entry = { chatKey, senderId, binding: bindingOf(conn, chatKey), accountEpoch: conn.accountEpoch ?? 0,
+      pairedAt: conn.paired?.find(peer => peer.id === senderId)?.at }
     const recent = conn.weixinRequests = { ...conn.weixinRequests, [requestId]: entry }
     const ids = Object.keys(recent)
     for (let i = 0; i < ids.length - WEIXIN_REQUESTS_KEEP; i++) delete recent[ids[i]]
@@ -4892,7 +5029,7 @@ export function install(rt) {
     const dropped = []
     for (const [chatKey, queue] of runner.queues) {
       clearSendRetry(queue)
-      const rest = queue.jobs.splice(queue.sending ? 1 : 0)
+      const rest = queue.jobs.splice(queue.sending ? 1 : 0).filter(job => !job.releaseUnsent?.())
       const pending = pendingSends.get(id)?.get(chatKey)
       if (!dropOnly && queue.sending && queue.stoppedSend === undefined) {
         let resolve
@@ -4976,6 +5113,7 @@ export function install(rt) {
         }
       }
       if (!hasWriteLease() && Object.keys(conns).length > 0) lockResetNeedsSync = true
+      flushWorkerIm()
       await diffCards()
     })
     syncing = run.catch(() => {})
@@ -5042,8 +5180,8 @@ export function install(rt) {
   // connection across several awaits (account swap, removal). Two overlapping
   // calls on the same connection interleave their mutation steps — one swap's
   // stop/reset/mutate sequence torn apart by the other — so they run one
-  // behind the other through this promise queue. The map never shrinks
-  // (ids are never reused), so a finished tail stays as the chain head.
+  // behind the other through this promise queue. Finished tails are pruned
+  // once no newer operation is queued behind them.
   const connectionOps = new Map()
   // The async-local operation context is what makes the per-connection mutex
   // re-entrant instead of deadlocking: updateConnection ends with a sync(),
@@ -5062,7 +5200,11 @@ export function install(rt) {
       () => connOpContext.run({ id }, op),
       () => connOpContext.run({ id }, op),
     )
-    connectionOps.set(id, run.catch(() => {}))
+    const settled = run.catch(() => {})
+    connectionOps.set(id, settled)
+    settled.finally(() => {
+      if (connectionOps.get(id) === settled) connectionOps.delete(id)
+    })
     return run
   }
 
@@ -6038,7 +6180,8 @@ export function install(rt) {
         if (runners.has(conn.id)) await stop(conn.id)
         await sync({ retryRecoveryId: conn.id })
       }
-      if (!runners.has(conn.id) || !isRunnerEpochLive(conn.id, runners.get(conn.id))) return true
+      if (!isRunnerEpochLive(conn.id, runners.get(conn.id))) return true
+      flushWorkerIm(conn.id)
       const chats = failedSends.get(conn.id)
       failedSends.delete(conn.id)
       const runner = runners.get(conn.id)
@@ -6300,13 +6443,13 @@ export function install(rt) {
       const { conn, entry } = savedRequest
       entry.consumedOn = sessionId
       void rt.save().catch(() => {})
-      claimOrigin(sessionId, conn.id, entry.chatKey, entry.senderId, entry.binding)
+      claimOrigin(sessionId, conn.id, entry.chatKey, entry.senderId, entry.binding, entry.accountEpoch ?? 0)
     } else if (asked === undefined) dropOrigin(sessionId, platform)
     else {
       consumedRequests.add(rpcId)
       if (consumedRequests.size > CONSUMED_REQUESTS_KEEP) consumedRequests.delete(consumedRequests.values().next().value)
-      restoreCardRoomOrigin(sessionId, asked.roomCardOrigin)
-      claimOrigin(sessionId, asked.connId, asked.chatKey, asked.senderId, asked.binding)
+      if (currentAccount(asked)) restoreCardRoomOrigin(sessionId, asked.roomCardOrigin)
+      claimOrigin(sessionId, asked.connId, asked.chatKey, asked.senderId, asked.binding, asked.accountEpoch ?? 0)
     }
     pulseTypingForSession(sessionId)
   }
@@ -6465,7 +6608,7 @@ export function install(rt) {
           // Still what the Bot started itself: the user may yet join it from elsewhere.
           if (resumed?.selfStarted === true) selfStarted.add(session.id)
           if (resumed === undefined) dropOrigin(session.id)
-          else claimOrigin(session.id, resumed.connId, resumed.chatKey, resumed.senderId, resumed.binding)
+          else claimOrigin(session.id, resumed.connId, resumed.chatKey, resumed.senderId, resumed.binding, resumed.accountEpoch ?? 0)
         } else if (isTaskReport) {
           // Resolve the persisted `imOrigin` from `rt.coordDb` (`works`) or legacy `task.imOrigin`
           // so deferred redelivery and post-restart recovery never lose the IM chat claim.
@@ -6788,7 +6931,8 @@ export function install(rt) {
   }
 
   const offRoomLine = rt.onRoomLine((room, line) => {
-    if (stopped) return
+    // Worker outbox delivery uses only the origin pinned at dispatch.
+    if (stopped || line.workerRun !== undefined) return
     if (line.questionId !== undefined || line.viewId !== undefined) return
     const roomSessionId = room.sessionId ?? room.id
     if (line.kind === 'notice' && (line.reason === 'failed' || line.reason === 'helper-failed')) {
@@ -6925,6 +7069,8 @@ export function install(rt) {
 
   const clearRuntimeCacheSync = () => {
     runtimeEpoch += 1
+    workerSends.clear()
+    manualWorkerRetries.clear()
     const pendingWrites = [...runtimeWriteChains.values()]
     for (const held of runtimes.values()) {
       if (held.timer !== undefined) {
@@ -7131,7 +7277,10 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imProactiveList, imProactiveSet, imProactiveRoutes, imDeliverProactiveNotify, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+  const imStats = () => ({ connectionOps: connectionOps.size })
+
+  Object.assign(rt, { imView, imStatusView, imStats, imViaView, questionImWithheld, imEndpoint, imProactiveList, imProactiveSet, imProactiveRoutes, imDeliverProactiveNotify, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+    flushWorkerIm,
     taskReportHasImOrigin: taskId => taskReportImOrigin(taskId)?.connId !== undefined,
   })
 }
