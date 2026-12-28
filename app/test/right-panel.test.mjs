@@ -5986,6 +5986,154 @@ test('Open absolute file preview re-evaluates outsideWorkspace badge, watch regi
   }
 })
 
+test('R4 P1: string-form openFile stamps active Bot sessionId/botId and WorkspacePaneBody never forges data-bt-session on unowned preview entries', async () => {
+  const prevCall = sandbox.__testCall
+  const rosterSnap = {
+    bots: [
+      { id: 'bot-priv', sessionId: 'bot-priv', name: 'Private', private: true, workDir: '/work/private' },
+      { id: 'bot-pub', sessionId: 'bot-pub', name: 'Public', private: false, workDir: '/work/public' },
+    ],
+    byId: {
+      'bot-priv': { id: 'bot-priv', sessionId: 'bot-priv', name: 'Private', private: true, workDir: '/work/private' },
+      'bot-pub': { id: 'bot-pub', sessionId: 'bot-pub', name: 'Public', private: false, workDir: '/work/public' },
+    },
+    rooms: [],
+    roomsById: {},
+  }
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint === 'state') {
+      return {
+        revision: 1,
+        mainBotId: 'bot-pub',
+        bots: rosterSnap.bots,
+        rooms: [],
+      }
+    }
+    if (endpoint === 'workspace-read') {
+      return { kind: 'text', name: 'notes.md', path: '/outside/notes.md', size: 12, text: 'hello world' }
+    }
+    return {}
+  }
+  const baseTeam = createTeam()
+  const uiProbe = mount(() => ({ type: 'probe', props: baseTeam.hooks.useUi(s => s.rightPanel) }), {})
+  let body = null
+  try {
+    await baseTeam.actions.refreshLocale()
+    baseTeam.actions.openSession('bot-priv')
+    // String-form openFile must stamp the currently active chat's sessionId and owning botId.
+    baseTeam.actions.openFile('/outside/notes.md')
+    const rp = uiProbe.render().props
+    const entry = rp.previews[rp.tab]
+    assert.equal(entry.sessionId, 'bot-priv')
+    assert.equal(entry.botId, 'bot-priv')
+    assert.equal(rp.fileSessionId, 'bot-priv')
+    assert.equal(rp.fileBotId, 'bot-priv')
+
+    // Legacy unowned preview entry (sessionId: null, botId: null) rendered under bot-pub's WorkspacePaneBody
+    // MUST NOT have data-bt-session forged from WorkspacePaneBody's sessionId prop!
+    const legacyPanel = {
+      tabs: ['preview:/outside/legacy.md', 'preview:/outside/owned.md'],
+      tab: 'preview:/outside/legacy.md',
+      previews: {
+        'preview:/outside/legacy.md': { id: 'preview:/outside/legacy.md', path: '/outside/legacy.md', sessionId: null, botId: null },
+        'preview:/outside/owned.md': { id: 'preview:/outside/owned.md', path: '/outside/owned.md', sessionId: 'bot-pub', botId: 'bot-pub' },
+      },
+    }
+    const team = { ...baseTeam, useRoster: (selector = s => s) => selector(rosterSnap) }
+    body = mount(WorkspacePaneBody, { sessionId: 'bot-pub', panel: legacyPanel, team, visible: true })
+    const tree = body.render()
+    const panes = all(tree, n => typeof n.props?.['data-preview-tab'] === 'string')
+    const legacyPane = panes.find(n => n.props['data-preview-tab'] === 'preview:/outside/legacy.md')
+    const ownedPane = panes.find(n => n.props['data-preview-tab'] === 'preview:/outside/owned.md')
+    assert.ok(legacyPane, 'legacy preview pane rendered')
+    assert.equal(legacyPane.props['data-bt-session'], undefined, 'unowned preview pane must NOT forge current sessionId')
+    assert.equal(legacyPane.props['data-bt-bot'], undefined, 'unowned preview pane must NOT forge current botId')
+    assert.ok(ownedPane, 'owned preview pane rendered')
+    assert.equal(ownedPane.props['data-bt-session'], 'bot-pub')
+    assert.equal(ownedPane.props['data-bt-bot'], 'bot-pub')
+
+    // Relative openFile stores resolvedRoot (while keeping root: null for primary host resolution),
+    // and switching to bot-pub + opening a same-path preview scopes matchedExisting by (sessionId, botId)
+    // and never carries over bot-priv's botId, root, or fallback onto bot-pub's entry.
+    baseTeam.actions.openSession('bot-priv')
+    const privFallback = () => {}
+    baseTeam.actions.openFile({ path: 'notes.md', onUnavailable: privFallback })
+    const rpPrivRel = uiProbe.render().props
+    const privRelEntry = rpPrivRel.previews[rpPrivRel.tab]
+    assert.equal(privRelEntry.root, null, 'relative openFile keeps root null for primary workspace resolution')
+    assert.equal(privRelEntry.resolvedRoot, '/work/private', 'relative openFile records effectiveRoot in resolvedRoot')
+    assert.equal(rpPrivRel.fileRoot, null)
+    assert.equal(rpPrivRel.fileResolvedRoot, '/work/private', 'syncActivePreviewFields must mirror resolvedRoot into fileResolvedRoot')
+    assert.equal(privRelEntry.sessionId, 'bot-priv')
+    assert.equal(privRelEntry.botId, 'bot-priv')
+    assert.equal(privRelEntry.fallback, privFallback)
+
+    baseTeam.actions.openFile({ path: '/shared/common.md', root: '/work/private', onUnavailable: privFallback })
+    const rpPrivAbs = uiProbe.render().props
+    const sharedTabId = rpPrivAbs.tab
+    assert.equal(rpPrivAbs.previews[sharedTabId].sessionId, 'bot-priv')
+    assert.equal(rpPrivAbs.previews[sharedTabId].root, '/work/private')
+
+    // Opening the same canonical absolute path for a different explicit owner while bot-priv's
+    // entry still occupies `preview:/shared/common.md` MUST allocate a distinct owner-scoped tabId
+    // instead of clobbering bot-priv's preview entry, and subsequent calls reuse it.
+    baseTeam.actions.openFile({ path: '/shared/common.md', sessionId: 'bot-pub', botId: 'bot-pub' })
+    const rpCollision = uiProbe.render().props
+    const pubScopedTabId = rpCollision.tab
+    assert.notEqual(pubScopedTabId, sharedTabId, 'occupiedByOther must allocate a distinct owner-scoped tabId for absolute canonical paths')
+    assert.equal(rpCollision.previews[sharedTabId]?.sessionId, 'bot-priv', 'existing bot-priv absolute preview entry must remain intact')
+    assert.equal(rpCollision.previews[sharedTabId]?.root, '/work/private')
+    assert.equal(rpCollision.previews[pubScopedTabId]?.sessionId, 'bot-pub')
+    assert.equal(rpCollision.previews[pubScopedTabId]?.botId, 'bot-pub')
+    assert.equal(rpCollision.previews[pubScopedTabId]?.root, null)
+    baseTeam.actions.openFile({ path: '/shared/common.md', sessionId: 'bot-pub', botId: 'bot-pub', line: 12 })
+    const rpCollisionReuse = uiProbe.render().props
+    assert.equal(rpCollisionReuse.tab, pubScopedTabId, 'matchedExisting must reuse the owner-scoped absolute tabId')
+    assert.equal(rpCollisionReuse.previews[pubScopedTabId]?.line, 12)
+
+    baseTeam.actions.openSession('bot-pub')
+    baseTeam.actions.openFile('/shared/common.md')
+    const rpPubAbs = uiProbe.render().props
+    const pubAbsEntry = rpPubAbs.previews[rpPubAbs.tab]
+    assert.equal(pubAbsEntry.sessionId, 'bot-pub')
+    assert.equal(pubAbsEntry.botId, 'bot-pub')
+    assert.equal(pubAbsEntry.root, null, 'must not inherit bot-priv root across session owners')
+    assert.equal(pubAbsEntry.fallback, null, 'must not inherit bot-priv fallback across session owners')
+
+    // saveSessionWorkspace & loadSavedWorkspaceMap must persist and restore resolvedRoot across
+    // session switches and full app reloads (recreating createTeam from localStorage).
+    baseTeam.actions.openSession('bot-priv')
+    const rpPrivAfterSwitch = uiProbe.render().props
+    const switchedRelEntry = Object.values(rpPrivAfterSwitch.previews).find(p => p.path === 'notes.md')
+    assert.equal(switchedRelEntry?.resolvedRoot, '/work/private', 'resolvedRoot must survive switching sessions via saveSessionWorkspace')
+
+    const persistedRaw = storageMap.get('dsb.workspace.tabs.v1')
+    assert.ok(persistedRaw, 'workspace tabs should be persisted to localStorage')
+    const persisted = JSON.parse(persistedRaw)
+    const savedPrivRel = Object.values(persisted['bot-priv']?.previews ?? {}).find(p => p.path === 'notes.md')
+    assert.equal(savedPrivRel?.root, null)
+    assert.equal(savedPrivRel?.resolvedRoot, '/work/private', 'saveSessionWorkspace must persist resolvedRoot')
+
+    const reloadedTeam = createTeam()
+    const reloadedProbe = mount(() => ({ type: 'probe', props: reloadedTeam.hooks.useUi(s => s.rightPanel) }), {})
+    try {
+      await reloadedTeam.actions.refreshLocale()
+      reloadedTeam.actions.openFiles()
+      reloadedTeam.actions.openSession('bot-priv')
+      const rpReloaded = reloadedProbe.render().props
+      const reloadedRelEntry = Object.values(rpReloaded.previews).find(p => p.path === 'notes.md')
+      assert.equal(reloadedRelEntry?.root, null)
+      assert.equal(reloadedRelEntry?.resolvedRoot, '/work/private', 'resolvedRoot must survive reload via loadSavedWorkspaceMap')
+    } finally {
+      reloadedProbe.unmount()
+    }
+  } finally {
+    body?.unmount()
+    uiProbe.unmount()
+    sandbox.__testCall = prevCall
+  }
+})
+
 test('SpreadsheetPreview exposes grid roles, roving tabIndex, Enter/Space selection, and merged-cell arrow navigation', () => {
   const { buildMergeLayout, nextGridCell, FilePreview } = mod.exports
   const spans = new Map([['0:0', { rowSpan: 2, colSpan: 2 }]])
