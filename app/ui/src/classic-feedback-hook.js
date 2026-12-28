@@ -2,6 +2,7 @@
 // RPC loader so eager lazy-wrapper callers and direct classic-feedback-state callers
 // execute one implementation with identical error handling.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { t } from '../../../ds-bot/src/client/i18n.js'
 
 /**
  * Manages per-session classic reply feedback state, serialized CAS mutations, and
@@ -38,7 +39,7 @@ export function useSessionFeedbackState(sessionId, enabled, loadRpc) {
     return () => { alive = false }
   }, [sessionId, enabled, loadRpc])
 
-  const enqueue = useCallback((messageId, fn) => {
+  const enqueue = useCallback((messageId, fn, fallbackMessage) => {
     const prev = queuesRef.current.get(messageId) ?? Promise.resolve()
     const run = prev.catch(() => {}).then(async () => {
       if (sessionRef.current !== sessionId) return { ok: false, stale: true }
@@ -47,10 +48,14 @@ export function useSessionFeedbackState(sessionId, enabled, loadRpc) {
         return await fn()
       } catch (failure) {
         if (sessionRef.current !== sessionId) return { ok: false, stale: true }
+        const code = failure?.code
+        const message = code && typeof failure?.message === 'string' && failure.message
+          ? failure.message
+          : fallbackMessage
         return {
           ok: false,
-          ...(failure?.code ? { code: failure.code } : {}),
-          ...(typeof failure?.message === 'string' && failure.message ? { message: failure.message } : {}),
+          ...(code ? { code } : {}),
+          ...(message ? { message } : {}),
         }
       } finally {
         if (sessionRef.current === sessionId) {
@@ -85,7 +90,7 @@ export function useSessionFeedbackState(sessionId, enabled, loadRpc) {
       updateItem(messageId, outcome.current)
     }
     return outcome
-  }), [sessionId, enqueue, loadRpc, updateItem])
+  }, t('Could not submit feedback')), [sessionId, enqueue, loadRpc, updateItem])
 
   const retract = useCallback((messageId) => enqueue(messageId, async () => {
     const mod = await loadRpc()
@@ -98,7 +103,7 @@ export function useSessionFeedbackState(sessionId, enabled, loadRpc) {
       updateItem(messageId, outcome.current)
     }
     return outcome
-  }), [sessionId, enqueue, loadRpc, updateItem])
+  }, t('Could not remove feedback')), [sessionId, enqueue, loadRpc, updateItem])
 
   return useMemo(
     () => ({ available, items, pendingIds, submit, retract }),

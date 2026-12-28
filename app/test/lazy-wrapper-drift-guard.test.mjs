@@ -630,9 +630,9 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     })
     assert.equal(failingLoaderCalls, 3)
     assert.equal(failedSubmit.ok, false)
-    assert.equal(failedSubmit.message, 'chunk failed')
+    assert.equal(failedSubmit.message, 'Could not submit feedback')
     assert.equal(failedRetract.ok, false)
-    assert.equal(failedRetract.message, 'chunk failed')
+    assert.equal(failedRetract.message, 'Could not remove feedback')
     assert.equal(latest.pendingIds.size, 0)
 
     // 2. Succeeding loader populates available and items.
@@ -707,7 +707,7 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     assert.equal(rejectedSubmit.code, 'rpc/fail')
     assert.equal(rejectedSubmit.message, 'submit crashed')
     assert.equal(rejectedRetract.ok, false)
-    assert.equal(rejectedRetract.message, 'retract crashed')
+    assert.equal(rejectedRetract.message, 'Could not remove feedback')
     assert.equal(latest.pendingIds.size, 0)
 
     // 4. Consecutive queued submit/retract/conflict mutations on the same messageId must
