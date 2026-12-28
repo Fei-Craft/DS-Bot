@@ -37,7 +37,7 @@ async function fakeWecom({ rejectStatus, subscribeReply, respondReply, ackDelayM
         if (packet.cmd === 'aibot_subscribe') {
           ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, ...(subscribeReply ?? { errcode: 0, errmsg: 'ok' }) }))
         }
-        if (packet.cmd === 'aibot_respond_msg') {
+        if (packet.cmd === 'aibot_respond_msg' || packet.cmd === 'aibot_respond_update_msg') {
           const reply = typeof respondReply === 'function' ? respondReply(packet) : (respondReply ?? { errcode: 0, errmsg: 'ok' })
           if (reply !== undefined) {
             const frame = JSON.stringify({ headers: { req_id: packet.headers.req_id }, ...reply })

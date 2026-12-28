@@ -459,11 +459,15 @@ export default {
         messageId: eventMsgId,
       }) === true
       if (!accepted || headers?.req_id === undefined || ids.length === 0) return
-      // S5 (W34): the accepted action opens a typing stream on the event's
-      // req_id — the answer for this submission grows in the chat.
-      openEventStream(key, headers.req_id)
+      const eventReqId = headers.req_id
       const greyTaskId = card.task_id ?? evt.task_id
       const reg = greyTaskId !== undefined ? cardRegistry.get(greyTaskId) : undefined
+      // The grey-out and the placeholder stream both ride the event's req_id.
+      // Send them one at a time through the per-req_id queue: two unacked
+      // frames on one req_id would let the FIFO receipt match settle the wrong
+      // waiter (a rate-limited grey-out would reject the stream's OPEN frame,
+      // and a rejected grey-out would leave the OPEN receipt unclaimed).
+      let greyBody
       if (reg === undefined) {
         // The registry entry is gone (restart, the 30-minute budget, an unknown
         // task_id): the core accepted the action, so grey the card out with
@@ -471,38 +475,28 @@ export default {
         // else unticked — instead of leaving an answered card clickable. The
         // option texts are best-effort reconstructions from the payload ids.
         env.log?.warn?.('ds-bot im: wecom card %s has no registry entry, greying out from the event', String(greyTaskId ?? '<none>'))
-        sendFrame({
-          cmd: 'aibot_respond_update_msg',
-          headers: { req_id: headers.req_id },
-          body: {
-            response_type: 'update_template_card',
-            ...(body.chattype === 'single' && body.from?.userid ? { userids: [String(body.from.userid)] } : {}),
-            template_card: {
-              card_type: 'vote_interaction',
-              ...(greyTaskId !== undefined ? { task_id: greyTaskId } : {}),
-              main_title: { title: '已提交' },
-              card_action: { type: 1, url: 'https://work.weixin.qq.com' },
-              checkbox: {
-                question_key: 'choice',
-                disable: true,
-                mode: 0,
-                option_list: ids.map(id => ({ id, text: id.slice(id.lastIndexOf(':') + 1), is_checked: true })),
-              },
-              submit_button: { text: '已提交', key: 'submit' },
+        greyBody = {
+          response_type: 'update_template_card',
+          ...(body.chattype === 'single' && body.from?.userid ? { userids: [String(body.from.userid)] } : {}),
+          template_card: {
+            card_type: 'vote_interaction',
+            ...(greyTaskId !== undefined ? { task_id: greyTaskId } : {}),
+            main_title: { title: '已提交' },
+            card_action: { type: 1, url: 'https://work.weixin.qq.com' },
+            checkbox: {
+              question_key: 'choice',
+              disable: true,
+              mode: 0,
+              option_list: ids.map(id => ({ id, text: id.slice(id.lastIndexOf(':') + 1), is_checked: true })),
             },
+            submit_button: { text: '已提交', key: 'submit' },
           },
-        })
-        if (greyTaskId !== undefined) cardRegistry.delete(greyTaskId)
-        return
-      }
-      // Accepted: grey the card out — update_template_card rides the event
-      // frame's req_id and must land inside WeCom's 5-second window, with the
-      // pick kept visible on the answered card.
-      const selSet = new Set(ids)
-      const greyed = sendFrame({
-        cmd: 'aibot_respond_update_msg',
-        headers: { req_id: headers.req_id },
-        body: {
+        }
+      } else {
+        // Accepted: grey the card out — update_template_card must land inside
+        // WeCom's 5-second window, with the pick kept visible on the card.
+        const selSet = new Set(ids)
+        greyBody = {
           response_type: 'update_template_card',
           ...(body.chattype === 'single' && body.from?.userid ? { userids: [String(body.from.userid)] } : {}),
           template_card: {
@@ -518,13 +512,26 @@ export default {
             },
             submit_button: { text: '已提交', key: 'submit' },
           },
-        },
-      })
-      // Dropping the entry before the frame left would waste the replay: if
-      // the grey-out never reached the wire, a later replay of this event can
+        }
+      }
+      let greyed = false
+      try {
+        await serializePassive(eventReqId, () => {
+          if (stopped || stopping.signal.aborted) return Promise.reject(new Error('stopped'))
+          return request('aibot_respond_update_msg', greyBody, eventReqId, { retireOnAmbiguous: true })
+        })
+        greyed = true
+      } catch (error) {
+        env.log?.warn?.('ds-bot im: wecom grey-out for card %s was not acknowledged: %s', String(greyTaskId ?? '<none>'), String(error?.message ?? error))
+      }
+      // Dropping the entry before the frame was acknowledged would waste the
+      // replay: if the grey-out never landed, a later replay of this event can
       // still grey the card out through the surviving registry entry.
-      if (greyed) cardRegistry.delete(greyTaskId)
-      else env.log?.warn?.('ds-bot im: wecom grey-out for card %s did not leave the socket, keeping the registry entry', String(greyTaskId))
+      if (greyed && greyTaskId !== undefined) cardRegistry.delete(greyTaskId)
+      // S5 (W34): the accepted action opens a typing stream on the event's
+      // req_id — the answer for this submission grows in the chat. Only once
+      // the grey-out is settled, so one req_id carries one unacked frame.
+      if (greyed) openEventStream(key, eventReqId)
     }
 
     const open = async () => {
@@ -963,12 +970,18 @@ export default {
       // facts were truncated: a destructive command must be readable
       // before it is approved. Best effort: a retried card chunk can
       // duplicate the detail message.
+      // The first non-empty line is the "<header>: <question>" skeleton the
+      // title and desc are built from; only the lines after it are body the
+      // card would lose (the header itself is not evidence of a long question).
+      const chunkLines = chunk.split('\n')
+      const firstLineAt = chunkLines.findIndex(l => l.trim() !== '')
+      const bodyLines = firstLineAt === -1 ? [] : chunkLines.slice(firstLineAt + 1)
       const needDetail = withDetail && (!isApproval
         ? (buttons.some(b => String(b.label ?? '').length > CARD_DETAIL_OPTION_CHARS)
           || cardDesc.length > CARD_DETAIL_DESC_CHARS
           || buttons.length > 20
           || descTruncated
-          || chunk.split('\n').some(l => l.trim().length > CARD_DETAIL_LINE_CHARS))
+          || bodyLines.some(l => l.trim().length > CARD_DETAIL_LINE_CHARS))
         : (descTruncated || plain.length > 120))
       if (needDetail) {
         try { await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chatKey }) } catch { /* best effort */ }
