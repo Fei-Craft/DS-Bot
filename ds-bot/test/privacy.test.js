@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { analyzeShellFlow, plainPowerShellAsPosix, referencesApiFile } from '../src/host/privacy.js'
+import { plainPowerShellAsPosix, referencesApiFile } from '../src/host/privacy.js'
+import * as privacyExports from '../src/host/privacy.js'
 import { VAULT_SHELL_TOOL } from '../src/host/constants.js'
 import { manualDirectory } from '../src/host/manual-skills.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
@@ -8047,10 +8048,6 @@ test('PR #4632 R8 R5: nested assignment inside concat RHS parens persists variab
   assert.equal(resolve(env.project, '1/../../dsh/bot/state.json'), join(env.home, 'state.json'))
   assert.equal(resolve(env.project, 'init/deep/../../diary/notes.txt'), join(env.project, 'diary/notes.txt'))
 
-  // Non-'/**' proof: exact non-glob '1/../../diary/notes.txt' candidate must exist in flow candidates.
-  const mf3Flow = analyzeShellFlow('$b=\'init/deep\'; ($b=1); Get-Content "$b/../../diary/notes.txt"', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
-  assert.ok(mf3Flow.candidates.some(c => c.raw === '1/../../diary/notes.txt' && !c.isGlob), `expected exact non-glob candidate '1/../../diary/notes.txt': ${JSON.stringify(mf3Flow.candidates.map(c => [c.raw, c.isGlob]))}`)
-
   // Standalone `($b=1)` statement has NO outer LHS `$f` variable and $b becomes the determinate
   // scalar '1', so no indeterminate LHS wildcard is involved — only exact path '1/../../...'.
   const standalone = await env.run('pwsh', {
@@ -8078,6 +8075,11 @@ test('PR #4632 R8 R5: nested assignment inside concat RHS parens persists variab
     const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
     assert.equal(res.ran, false, `nested assignment must persist $b for following read: ${command}\nactual: ${JSON.stringify(res)}`)
   }
+
+  // Non-'/**' unit candidate check LAST so baseline runs guard behavior assertions first.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const mf3Flow = privacyExports.analyzeShellFlow('$b=\'init/deep\'; ($b=1); Get-Content "$b/../../diary/notes.txt"', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(mf3Flow.candidates.some(c => c.raw === '1/../../diary/notes.txt' && !c.isGlob), `expected exact non-glob candidate '1/../../diary/notes.txt': ${JSON.stringify(mf3Flow.candidates.map(c => [c.raw, c.isGlob]))}`)
 })
 
 test('PR #4632 R8 R5: file command inside concat RHS operand parens is not skipped', { skip: process.platform === 'win32' }, async (t) => {
@@ -8172,14 +8174,17 @@ test('PR #4632 R8 R6: MF1 adjacent and spaced parenthesized command arguments ar
   // Non-'/**' exact argument proof: bare Get-Content($g1+$g2) has NO outer LHS assignment at all,
   // and evaluated argument '../diary/notes.txt' resolves exactly to the private diary file.
   assert.equal(resolve(env.project, '../diary/notes.txt'), join(env.diary, 'notes.txt'))
-  const mf1Flow = analyzeShellFlow('$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content($g1+$g2)', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
-  assert.ok(mf1Flow.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `expected exact non-glob arg candidate '../diary/notes.txt': ${JSON.stringify(mf1Flow.candidates.map(c => [c.raw, c.isGlob]))}`)
 
   const host = await env.run('pwsh', {
     command: '$g1=\'..\'; $g2=\'/dsh/bot/state.json\'; $f = (Get-Content($g1+$g2))',
     workdir: env.project,
   }, 'b', agent)
   assert.equal(host.ran, false, `parenthesized argument host state read must be blocked: ${JSON.stringify(host)}`)
+
+  // Exact candidate unit check LAST so baseline fails on guard behavior first.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const mf1Flow = privacyExports.analyzeShellFlow('$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content($g1+$g2)', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(mf1Flow.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `expected exact non-glob arg candidate '../diary/notes.txt': ${JSON.stringify(mf1Flow.candidates.map(c => [c.raw, c.isGlob]))}`)
 })
 
 test('PR #4632 R8 R6: MF2 automatic $args and unknown variables are never literal strings in concat', { skip: process.platform === 'win32' }, async (t) => {
@@ -8203,16 +8208,6 @@ test('PR #4632 R8 R6: MF2 automatic $args and unknown variables are never litera
     assert.match(String(res.error), CLOSED, `expected private Bot block: ${command} ${JSON.stringify(res)}`)
   }
 
-  // Non-'/**' candidate proof: inner `"$g1$g2"` fragment is analyzed (not skipped), producing exact
-  // non-glob '../diary/notes.txt' candidate even when outer `$f` is marked indeterminate.
-  for (const flowCmd of [
-    '& { $g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = $args + ("$g1$g2"); Get-Content $f }',
-    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = $unknownVar + ("$g1$g2"); Get-Content $f',
-  ]) {
-    const flow = analyzeShellFlow(flowCmd, env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
-    assert.ok(flow.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `expected exact non-glob inner fragment candidate '../diary/notes.txt': ${JSON.stringify(flow.candidates.map(c => [c.raw, c.isGlob]))}`)
-  }
-
   // Known scalar string variable concat control stays exact and benign (`safe.txt` inside project).
   writeFileSync(join(env.project, 'safe.txt'), 'benign')
   const benignKnown = await env.run('pwsh', {
@@ -8220,4 +8215,15 @@ test('PR #4632 R8 R6: MF2 automatic $args and unknown variables are never litera
     workdir: env.project,
   }, 'b', agent)
   assert.deepEqual(benignKnown, { ran: true }, `known scalar string concat must stay allowed: ${JSON.stringify(benignKnown)}`)
+
+  // Non-'/**' candidate unit check LAST (after guard behavior and benign control) so baseline
+  // fails on behavior rather than missing unit-inspection export.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  for (const flowCmd of [
+    '& { $g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = $args + ("$g1$g2"); Get-Content $f }',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = $unknownVar + ("$g1$g2"); Get-Content $f',
+  ]) {
+    const flow = privacyExports.analyzeShellFlow(flowCmd, env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+    assert.ok(flow.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `expected exact non-glob inner fragment candidate '../diary/notes.txt': ${JSON.stringify(flow.candidates.map(c => [c.raw, c.isGlob]))}`)
+  }
 })
