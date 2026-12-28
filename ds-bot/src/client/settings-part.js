@@ -440,7 +440,8 @@ function RecentlyDeletedSection({ roster, actions, run }) {
   const [confirmAction, setConfirmAction] = useState(null)
   const [pendingRetention, setPendingRetention] = useState(null)
   const [busy, setBusy] = useState(null)
-  const sameDeletedGen = (a, b) => a?.id === b?.id && a?.deletedAt === b?.deletedAt
+  const deletedGenOf = entry => (Number.isFinite(entry?.deletedAt) ? entry.deletedAt : undefined)
+  const sameDeletedGen = (a, b) => a?.id === b?.id && deletedGenOf(a) === deletedGenOf(b)
   const liveEmptyEntries = confirmAction?.kind === 'empty'
     ? confirmAction.entries.filter(target => deleted.some(item => sameDeletedGen(item, target)))
     : []
@@ -517,7 +518,7 @@ function RecentlyDeletedSection({ roster, actions, run }) {
     setConfirmAction(null)
     setPendingRetention(null)
     setBusy(`restore:${entry.id}`)
-    void Promise.resolve(run(actions.restoreBot(entry.id, entry.deletedAt).then((restored) => {
+    void Promise.resolve(run(actions.restoreBot(entry.id, deletedGenOf(entry)).then((restored) => {
       actions.notice?.(formatRestoredBotToast(restored, entry.name), { tone: 'info' })
     }))).finally(() => setBusy(null))
   }
@@ -525,7 +526,7 @@ function RecentlyDeletedSection({ roster, actions, run }) {
     if (readOnly || busy !== null) return
     setConfirmAction(null)
     setBusy(`purge:${entry.id}`)
-    void Promise.resolve(run(actions.purgeDeletedBot(entry.id, entry.deletedAt))).finally(() => setBusy(null))
+    void Promise.resolve(run(actions.purgeDeletedBot(entry.id, deletedGenOf(entry)))).finally(() => setBusy(null))
   }
   const confirmEmptyNow = () => {
     if (readOnly || busy !== null || liveEmptyEntries.length === 0) return
@@ -563,7 +564,10 @@ function RecentlyDeletedSection({ roster, actions, run }) {
       onClick: () => {
         if (readOnly || busy !== null) return
         setPendingRetention(null)
-        setConfirmAction({ kind: 'empty', entries: deleted.map(item => ({ id: item.id, deletedAt: item.deletedAt })) })
+        setConfirmAction({
+          kind: 'empty',
+          entries: deleted.map(item => ({ id: item.id, ...(Number.isFinite(item.deletedAt) ? { deletedAt: item.deletedAt } : {}) })),
+        })
       },
     }, t('Empty bin')) : null)
   const title = deleted.length > 0 ? t('Recently deleted · {count}', { count: deleted.length }) : t('Recently deleted')

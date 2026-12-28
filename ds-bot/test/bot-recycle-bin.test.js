@@ -296,8 +296,14 @@ test('expired recycle bin entries purge automatically on startup and retention t
   assert.equal(existsSync(oldArchive), false, 'expired archive directory should be removed on startup')
   assert.equal(existsSync(freshArchive), true)
 
-  // Configure retention to 7 days via set-prefs: immediately sweeps the 10-day-old entry.
-  const prefRes = await host.call('set-prefs', { deletedBotRetentionDays: 7 })
+  // Configure retention to 7 days via set-prefs: requires confirmation when an entry would expire, then sweeps it.
+  const previewRes = await host.call('set-prefs', { deletedBotRetentionDays: 7 })
+  assert.equal(previewRes.ok, true)
+  assert.equal(previewRes.value?.recycleBinCleanup?.requiresConfirmation, true)
+  const prefRes = await host.call('set-prefs', {
+    deletedBotRetentionDays: 7,
+    confirmedExpiredEntries: previewRes.value.recycleBinCleanup.expiringEntries,
+  })
   assert.equal(prefRes.ok, true)
   assert.equal(host.rt.state.prefs.deletedBotRetentionDays, 7)
   assert.equal(host.rt.state.deletedBots.length, 0)
@@ -1129,9 +1135,17 @@ test('BROWSER_ALLOWED allows restore-bot but denies permanent purge endpoints, a
   host.rt.state.deletedBots[0].deletedAt = Date.now() - 10 * 24 * 60 * 60 * 1000
   await host.rt.save()
 
-  const prefsRes = await host.call('set-prefs', { deletedBotRetentionDays: 7 })
+  const unconfirmedRes = await host.call('set-prefs', { deletedBotRetentionDays: 7 })
+  assert.equal(unconfirmedRes.ok, true)
+  assert.equal(unconfirmedRes.value?.recycleBinCleanup?.requiresConfirmation, true, 'omitting confirmedExpiredEntries must require confirmation')
+  assert.equal(host.rt.state.deletedBots.length, 1, 'unconfirmed retention shortening must not purge expired Bots')
+
+  const prefsRes = await host.call('set-prefs', {
+    deletedBotRetentionDays: 7,
+    confirmedExpiredEntries: unconfirmedRes.value.recycleBinCleanup.expiringEntries,
+  })
   assert.equal(prefsRes.ok, true)
-  assert.equal(host.rt.state.deletedBots.length, 0, 'lowering deletedBotRetentionDays should immediately purge newly expired Bots')
+  assert.equal(host.rt.state.deletedBots.length, 0, 'confirmed lowering of deletedBotRetentionDays should immediately purge newly expired Bots')
 })
 
 test('config.memory === false archives active Bot memory on delete and removes it on purge', async (t) => {
@@ -1477,7 +1491,14 @@ test('set-prefs returns recycleBinCleanup summary including skipped count when e
     return origPurge(archivePath, botId)
   }
 
-  const res = await host.call('set-prefs', { deletedBotRetentionDays: 7 })
+  const preview = await host.call('set-prefs', { deletedBotRetentionDays: 7 })
+  assert.equal(preview.ok, true)
+  assert.equal(preview.value?.recycleBinCleanup?.requiresConfirmation, true)
+
+  const res = await host.call('set-prefs', {
+    deletedBotRetentionDays: 7,
+    confirmedExpiredEntries: preview.value.recycleBinCleanup.expiringEntries,
+  })
   host.rt.purgeBotMemory = origPurge
 
   assert.equal(res.ok, true)
@@ -4467,6 +4488,135 @@ test('restoreBot re-checks section/capabilities before commit, resolves targetId
   host.rt.purgeBotMemory = origPurgeMem
   assert.equal(sweep.purged, 1, 'extending retention mid-sweep must prevent purging remaining non-expired Bots')
   assert.equal(host.rt.state.deletedBots.length, 1)
+})
+
+test('set-prefs requires confirmation when confirmedExpiredEntries is absent, including reset to default 30d', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    prefs: { deletedBotRetentionDays: 60 },
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      { id: 'aged-45d', name: 'Aged45d', role: '', instructions: '', deletedAt: Date.now() - 45 * 86_400_000 },
+      { id: 'fresh-2d', name: 'Fresh2d', role: '', instructions: '', deletedAt: Date.now() - 2 * 86_400_000 },
+    ],
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  // Resetting retention from 60d to null (default 30d) without confirmedExpiredEntries must not purge.
+  const resetPreview = await host.call('set-prefs', { deletedBotRetentionDays: null })
+  assert.equal(resetPreview.ok, true)
+  assert.equal(resetPreview.value?.recycleBinCleanup?.requiresConfirmation, true)
+  assert.deepEqual(resetPreview.value?.recycleBinCleanup?.expiringEntries?.map(e => e.id), ['aged-45d'])
+  assert.equal(host.rt.state.prefs.deletedBotRetentionDays, 60, 'prefs must remain unchanged until confirmed')
+  assert.equal(host.rt.state.deletedBots.length, 2, 'expired Bot must not be purged without confirmation')
+
+  // Shortening retention to 7d without confirmedExpiredEntries must also require confirmation.
+  const shortenPreview = await host.call('set-prefs', { deletedBotRetentionDays: 7 })
+  assert.equal(shortenPreview.ok, true)
+  assert.equal(shortenPreview.value?.recycleBinCleanup?.requiresConfirmation, true)
+  assert.deepEqual(shortenPreview.value?.recycleBinCleanup?.expiringEntries?.map(e => e.id), ['aged-45d'])
+  assert.equal(host.rt.state.prefs.deletedBotRetentionDays, 60)
+  assert.equal(host.rt.state.deletedBots.length, 2)
+
+  // Confirming with the returned expiringEntries applies the reset and purges only the confirmed entry.
+  const applied = await host.call('set-prefs', {
+    deletedBotRetentionDays: null,
+    confirmedExpiredEntries: resetPreview.value.recycleBinCleanup.expiringEntries,
+  })
+  assert.equal(applied.ok, true)
+  assert.equal(applied.value?.recycleBinCleanup?.purged, 1)
+  assert.equal(host.rt.state.prefs.deletedBotRetentionDays, undefined)
+  assert.deepEqual(host.rt.state.deletedBots.map(e => e.id), ['fresh-2d'])
+})
+
+test('emptyDeletedBots handles entries lacking a finite deletedAt while preserving generation binding', async (t) => {
+  const finiteTs = Date.now() - 3 * 86_400_000
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      { id: 'normal', name: 'Normal', role: '', instructions: '', deletedAt: finiteTs },
+      { id: 'missing-ts', name: 'MissingTs', role: '', instructions: '' },
+      { id: 'nan-ts', name: 'NanTs', role: '', instructions: '', deletedAt: Number.NaN },
+    ],
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+  // Restore missing/NaN deletedAt directly in memory since load() migrates missing deletedAt and JSON serializes NaN as null.
+  delete host.rt.state.deletedBots.find(e => e.id === 'missing-ts').deletedAt
+  host.rt.state.deletedBots.find(e => e.id === 'nan-ts').deletedAt = Number.NaN
+
+  // Invalid non-finite deletedAt payloads (null, NaN, string) must still be rejected.
+  await assert.rejects(() => host.rt.emptyDeletedBots({ entries: [{ id: 'missing-ts', deletedAt: null }] }), /Invalid recycle bin entry/)
+  await assert.rejects(() => host.rt.emptyDeletedBots({ entries: [{ id: 'nan-ts', deletedAt: Number.NaN }] }), /Invalid recycle bin entry/)
+
+  // Omitting deletedAt for a finite-deletedAt entry must NOT match it (preserves generation binding).
+  const mismatched = await host.rt.emptyDeletedBots({ entries: [{ id: 'normal' }] })
+  assert.equal(mismatched.purged, 0)
+  assert.equal(host.rt.state.deletedBots.length, 3)
+
+  // Emptying via RPC with deletedAt omitted for non-finite entries removes all three cleanly.
+  const emptyRes = await host.call('empty-deleted-bots', {
+    entries: [
+      { id: 'normal', deletedAt: finiteTs },
+      { id: 'missing-ts' },
+      { id: 'nan-ts' },
+    ],
+  })
+  assert.equal(emptyRes.ok, true)
+  assert.equal(host.rt.state.deletedBots.length, 0)
+})
+
+test('restoreBotMemory does not clear caches or bump memoryNews when rejected (read-only or conflict)', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      memo: { id: 'memo', name: 'Memo', role: '', instructions: 'Remember', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const activeDir = join(host.home, 'memory', 'bots', 'memo')
+  mkdirSync(activeDir, { recursive: true })
+  writeFileSync(join(activeDir, 'MEMORY.md'), '# Original\n')
+  await host.rt.deleteBot('memo')
+  const deletedEntry = host.rt.state.deletedBots.find(e => e.id === 'memo')
+  assert.ok(deletedEntry?.archivePath)
+
+  // Seed a live memoryNews bump tracker and simulate a read-only window.
+  let newsBumps = 0
+  const origBump = host.rt.bumpLive
+  host.rt.bumpLive = (topic) => {
+    if (topic === 'memoryNews') newsBumps += 1
+    return origBump?.(topic)
+  }
+
+  // 1) Read-only rejection must not bump memoryNews or move the archive.
+  const origReadOnly = host.rt.readOnly
+  host.rt.readOnly = () => 'read-only-test'
+  const roResult = await host.rt.restoreBotMemory('memo', deletedEntry.archivePath)
+  host.rt.readOnly = origReadOnly
+  assert.equal(roResult, false)
+  assert.equal(newsBumps, 0, 'rejected read-only restoreBotMemory must not bump memoryNews')
+  assert.equal(existsSync(deletedEntry.archivePath), true)
+
+  // 2) Conflict rejection (non-empty activeDir) must not bump memoryNews or clobber activeDir.
+  mkdirSync(activeDir, { recursive: true })
+  writeFileSync(join(activeDir, 'MEMORY.md'), '# Conflict\n')
+  await assert.rejects(() => host.rt.restoreBotMemory('memo', deletedEntry.archivePath), /Active memory folder already exists/)
+  assert.equal(newsBumps, 0, 'conflicting restoreBotMemory must not bump memoryNews')
+  assert.equal(existsSync(deletedEntry.archivePath), true)
+  host.rt.bumpLive = origBump
 })
 
 

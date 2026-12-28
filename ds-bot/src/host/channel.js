@@ -1214,26 +1214,33 @@ export function install(rt) {
         return { id: item.id, deletedAt: item.deletedAt }
       })
     }
-    if (body.deletedBotRetentionDays !== undefined && confirmedExpiredEntries !== undefined) {
+    let shortenedRetention = false
+    if (body.deletedBotRetentionDays !== undefined) {
       const oldDays = Number.isInteger(before.deletedBotRetentionDays) && before.deletedBotRetentionDays >= 1 && before.deletedBotRetentionDays <= 365
         ? before.deletedBotRetentionDays
         : 30
       const rawDays = body.deletedBotRetentionDays
       const nextDays = rawDays === null ? 30 : rawDays
       if (Number.isInteger(nextDays) && nextDays >= 1 && nextDays <= 365 && nextDays < oldDays) {
+        shortenedRetention = true
         cleanupNow = Date.now()
         const cutoff = cleanupNow - nextDays * 86_400_000
         const hostExpiring = (state.deletedBots ?? [])
           .filter(entry => !Number.isFinite(entry?.deletedAt) || entry.deletedAt <= cutoff)
           .map(entry => ({ id: entry.id, ...(Number.isFinite(entry.deletedAt) ? { deletedAt: entry.deletedAt } : {}) }))
-        const confirmedKeys = new Set(confirmedExpiredEntries.map(item => `${item.id}\0${item.deletedAt ?? ''}`))
-        const unconfirmed = hostExpiring.some(entry => !confirmedKeys.has(`${entry.id}\0${entry.deletedAt ?? ''}`))
-        if (unconfirmed) {
-          return {
-            recycleBinCleanup: {
-              requiresConfirmation: true,
-              expiringEntries: hostExpiring,
-            },
+        if (hostExpiring.length > 0) {
+          const confirmedKeys = confirmedExpiredEntries === undefined
+            ? undefined
+            : new Set(confirmedExpiredEntries.map(item => `${item.id}\0${item.deletedAt ?? ''}`))
+          const unconfirmed = confirmedKeys === undefined
+            || hostExpiring.some(entry => !confirmedKeys.has(`${entry.id}\0${entry.deletedAt ?? ''}`))
+          if (unconfirmed) {
+            return {
+              recycleBinCleanup: {
+                requiresConfirmation: true,
+                expiringEntries: hostExpiring,
+              },
+            }
           }
         }
       }
@@ -1272,8 +1279,8 @@ export function install(rt) {
       if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
       if (body.deletedBotRetentionDays !== undefined && before.deletedBotRetentionDays !== state.prefs.deletedBotRetentionDays) {
         try {
-          const purgeOpts = confirmedExpiredEntries !== undefined
-            ? { allowedEntries: confirmedExpiredEntries, ...(cleanupNow === undefined ? {} : { now: cleanupNow }) }
+          const purgeOpts = confirmedExpiredEntries !== undefined || shortenedRetention
+            ? { allowedEntries: confirmedExpiredEntries ?? [], ...(cleanupNow === undefined ? {} : { now: cleanupNow }) }
             : undefined
           const res = await rt.purgeExpiredDeletedBots?.(purgeOpts)
           if (res !== undefined) recycleBinCleanup = { purged: res.purged ?? 0, skipped: res.skipped ?? 0, failed: false }

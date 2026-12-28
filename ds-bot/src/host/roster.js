@@ -3005,9 +3005,11 @@ export function install(rt) {
     return cleared
   }
 
+  const deletedGenOf = entry => (Number.isFinite(entry?.deletedAt) ? entry.deletedAt : undefined)
+
   const sameDeletedEntry = (a, b) => a !== undefined && b !== undefined
     && a.id === b.id
-    && a.deletedAt === b.deletedAt
+    && deletedGenOf(a) === deletedGenOf(b)
     && a.archivePath === b.archivePath
 
   /** @type {Map<string, Promise<unknown>>} */
@@ -3555,7 +3557,10 @@ export function install(rt) {
         if (item === null || typeof item !== 'object' || Array.isArray(item)) {
           throw new Error('Invalid recycle bin entry')
         }
-        if (typeof item.id !== 'string' || item.id.trim() === '' || typeof item.deletedAt !== 'number' || !Number.isFinite(item.deletedAt)) {
+        if (typeof item.id !== 'string' || item.id.trim() === '') {
+          throw new Error('Invalid recycle bin entry')
+        }
+        if (item.deletedAt !== undefined && (typeof item.deletedAt !== 'number' || !Number.isFinite(item.deletedAt))) {
           throw new Error('Invalid recycle bin entry')
         }
         targetGenerations.set(item.id, item.deletedAt)
@@ -3563,7 +3568,7 @@ export function install(rt) {
       const inFlight = [...targetGenerations.keys()].map(id => purgingOps.get(id)).filter(Boolean)
       if (inFlight.length > 0) await Promise.allSettled(inFlight)
       assertWritable()
-      entries = [...(state.deletedBots ?? [])].filter(entry => targetGenerations.has(entry.id) && entry.deletedAt === targetGenerations.get(entry.id))
+      entries = [...(state.deletedBots ?? [])].filter(entry => targetGenerations.has(entry.id) && deletedGenOf(entry) === targetGenerations.get(entry.id))
     } else if (ids !== undefined) {
       if (!Array.isArray(ids)) throw new Error('Invalid ids list')
       const filterIds = new Set()

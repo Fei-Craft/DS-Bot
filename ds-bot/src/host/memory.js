@@ -2368,11 +2368,7 @@ export function install(rt) {
     })
   }
 
-  // Moves a soft-deleted Bot's archived memory directory back to its active Bot memory folder.
-  function restoreBotMemory(botId, archivePath) {
-    const targetArchive = archivedPathInside(archivePath, botId)
-    if (targetArchive === undefined) return Promise.resolve(false)
-    const dir = dirOf(ownScope(botId))
+  function clearBotMemoryCaches(botId, dir) {
     summaries.delete(botId)
     summaryFailures.delete(botId)
     if (news.delete(botId)) rt.bumpLive?.('memoryNews')
@@ -2381,6 +2377,13 @@ export function install(rt) {
     mainCache.delete(dir)
     recallCache.delete(dir)
     tailsRead.delete(join(dir, 'journal.jsonl'))
+  }
+
+  // Moves a soft-deleted Bot's archived memory directory back to its active Bot memory folder.
+  function restoreBotMemory(botId, archivePath) {
+    const targetArchive = archivedPathInside(archivePath, botId)
+    if (targetArchive === undefined) return Promise.resolve(false)
+    const dir = dirOf(ownScope(botId))
     return queued(async () => {
       if (!canWriteNow()) return false
       const lease = captureWriteLease('memory/restore')
@@ -2403,9 +2406,7 @@ export function install(rt) {
       await assertRealBotDir(dir, { allowMissing: true })
       assertWriteLease(lease, 'memory/restore')
       await rename(targetArchive, dir)
-      mainCache.delete(dir)
-      recallCache.delete(dir)
-      tailsRead.delete(join(dir, 'journal.jsonl'))
+      clearBotMemoryCaches(botId, dir)
       await journalRow({ id: randomUUID(), time: nextRowTime(), op: 'restore', scope: scopeKey(ownScope(botId)), actor: 'user', actorName: 'user', from: `archive/${basename(targetArchive)}` }, lease)
         .catch(error => rt.warn('ds-bot: restore of the memory of %s not logged: %s', botId, error))
       return true
@@ -2422,14 +2423,6 @@ export function install(rt) {
     const targetArchive = archivedPathInside(archivePath, botId)
     if (targetArchive === undefined) return Promise.resolve(false)
     const dir = dirOf(ownScope(botId))
-    summaries.delete(botId)
-    summaryFailures.delete(botId)
-    if (news.delete(botId)) rt.bumpLive?.('memoryNews')
-    windows.delete(botId)
-    contextRuntime.clearWindowCache()
-    mainCache.delete(dir)
-    recallCache.delete(dir)
-    tailsRead.delete(join(dir, 'journal.jsonl'))
     return queued(async () => {
       if (!canWriteNow()) return false
       const lease = captureWriteLease('memory/restore-rollback')
@@ -2445,9 +2438,7 @@ export function install(rt) {
       assertWriteLease(lease, 'memory/restore-rollback')
       if (!await canRollbackDeletedBotRestore(botId, targetArchive)) return false
       await rename(dir, targetArchive)
-      mainCache.delete(dir)
-      recallCache.delete(dir)
-      tailsRead.delete(join(dir, 'journal.jsonl'))
+      clearBotMemoryCaches(botId, dir)
       return true
     }).catch((error) => {
       rt.warn('ds-bot: rollback of restored memory for %s failed: %s', botId, error)
@@ -2461,14 +2452,6 @@ export function install(rt) {
     const targetArchive = archivedPathInside(archivePath, botId)
     if (targetArchive === undefined) return Promise.resolve(false)
     const dir = dirOf(ownScope(botId))
-    summaries.delete(botId)
-    summaryFailures.delete(botId)
-    if (news.delete(botId)) rt.bumpLive?.('memoryNews')
-    windows.delete(botId)
-    contextRuntime.clearWindowCache()
-    mainCache.delete(dir)
-    recallCache.delete(dir)
-    tailsRead.delete(join(dir, 'journal.jsonl'))
     return queued(async () => {
       if (!canWriteNow()) return false
       const lease = captureWriteLease('memory/archive-rollback')
@@ -2480,9 +2463,7 @@ export function install(rt) {
       assertWriteLease(lease, 'memory/archive-rollback')
       if (!await canRollbackBotArchive(botId, targetArchive)) return false
       await rename(targetArchive, dir)
-      mainCache.delete(dir)
-      recallCache.delete(dir)
-      tailsRead.delete(join(dir, 'journal.jsonl'))
+      clearBotMemoryCaches(botId, dir)
       return true
     }).catch((error) => {
       rt.warn('ds-bot: rollback of archived memory for %s failed: %s', botId, error)
