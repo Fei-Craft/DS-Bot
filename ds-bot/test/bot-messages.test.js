@@ -607,6 +607,20 @@ test('delete_bot re-checks the fences after the approval card comes back', async
   assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^Writer was already deleted/)
 })
 
+test('delete_bot deletes nothing when the turn is cancelled as the approval resolves', async (t) => {
+  const { rt, stop } = await start(team())
+  t.after(stop)
+  const controller = new AbortController()
+  rt.requestActionApproval = async () => {
+    controller.abort()
+    return 'allowed-once'
+  }
+  const def = rt.teamTools.find(d => d.name === 'delete_bot')
+  const out = await def.execute({ bot: 'Writer' }, { agent: { id: 'a' }, signal: controller.signal })
+  assert.deepEqual(out, { deleted: false, message: 'The deletion was cancelled before it started, so nothing was deleted.' })
+  assert.equal(rt.findBot('Writer') !== undefined, true, 'a cancellation racing the approval must leave the Bot in place')
+})
+
 test('create_bot surfaces delete_bot in the same turn when it creates the first deletable Bot', async (t) => {
   const { rt, emit, tool, stop } = await start(team())
   t.after(stop)

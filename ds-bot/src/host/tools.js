@@ -1829,6 +1829,7 @@ export function install(rt) {
         if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
           rt.assertTeamWriteLease(rt.teamWriteLease(), 'delete_bot')
         }
+        if (exec.signal?.aborted) return fail('The deletion was cancelled before it started, so nothing was deleted.')
         await rt.deleteBot(live.id)
         return { deleted: true, name: live.name, message: `Deleted ${live.name}. Its open work was stopped and its memory and history are archived.` }
       } catch (error) {
