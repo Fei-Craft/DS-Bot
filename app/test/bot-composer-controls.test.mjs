@@ -1287,9 +1287,12 @@ test('SilentErrorBoundary failure hides /model, /permission, and /folder from Bo
       const sendBtn = findOne(tree, n => String(n.props?.className ?? '').includes('dsb-send'))
       assert.ok(sendBtn, `renders send button for ${cmd}`)
       await sendBtn.props.onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
       tree = dmMounted.render()
       assert.equal(sentCount, 0, `${cmd} must not fall through to onSend when BotControls failed`)
       assert.equal(findOne(tree, n => n.type === 'textarea').props.value, cmd, `${cmd} draft is preserved when BotControls failed`)
+      const errNode = findOne(tree, n => n.props?.role === 'alert')
+      assert.ok(errNode && textOf(errNode).includes('Couldn’t run command'), `${cmd} surfaces visible error feedback when BotControls failed`)
     }
 
     // Switching to another Bot resets the failure state and restores commands
@@ -1438,9 +1441,12 @@ test('bot-controls-lazy.js resets RetryableLazy after chunk import rejection so 
     const sendPropsKey = Object.keys(sendBtn).find(k => k.startsWith('__reactProps$'))
     await React.act(async () => {
       await sendBtn[sendPropsKey].onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
     })
     assert.equal(sentCount, 0, 'degraded bare /folder does not fall through to onSend')
     assert.equal(textarea.value, '/folder', 'degraded bare /folder preserves draft')
+    const errAlert = host.querySelector('.dsb-composer-error')
+    assert.ok(errAlert && errAlert.getAttribute('role') === 'alert' && errAlert.textContent.includes('Couldn’t run command'), 'degraded bare /folder shows error feedback')
 
     // 3. Network recovers and user switches to bot-other -> RetryableLazy was reset, so attempt 2 imports and mounts!
     failNextImport = false

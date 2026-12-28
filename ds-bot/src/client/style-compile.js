@@ -1,5 +1,5 @@
 import { scaleCss } from './css-scale.js'
-import { installStyles } from './style-install.js'
+import { installStyles, syncTailOrder } from './style-install.js'
 
 // Shell chrome only exposes hashed CSS-module classes (`hem6sG_footArea`,
 // `_bubble_12mhf_1`), so the overrides above match on name fragments. Substring
@@ -52,14 +52,19 @@ function collectSheetNames() {
 
 function flushCompiledStyles(onlyMissing = false) {
   let names = null
+  let reattached = false
   for (const entry of compiledEntries) {
     if (entry.disposed) continue
-    if (!entry.style.isConnected) document.head.appendChild(entry.style)
+    if (!entry.style.isConnected) {
+      document.head.appendChild(entry.style)
+      reattached = true
+    }
     if (onlyMissing || !entry.needsCompile) continue
     if (names === null) names = collectSheetNames()
     const next = compileFragmentSelectors(entry.text, names)
     if (entry.style.textContent !== next) entry.style.textContent = next
   }
+  if (reattached) syncTailOrder()
 }
 
 const scheduleCompiledFlush = () => {
