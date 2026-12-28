@@ -97,6 +97,9 @@ const IPC = {
   startDrag: 'ds-bot:start-drag', copyText: 'ds-bot:copy-text', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
   systemLanguage: 'ds-bot:system-language',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
+  microphoneStatus: 'ds-bot:microphone-status',
+  microphoneRequest: 'ds-bot:microphone-request',
+  microphoneOpenSettings: 'ds-bot:microphone-open-settings',
 }
 const MOVE_PROBLEMS = { drive: 'dialog.move.drive', nested: 'dialog.move.nested', workspace: 'dialog.move.workspace', program: 'dialog.move.inProgram', notEmpty: 'dialog.move.notEmpty' }
 // The same problems as the start page's 「这里放不了」 reasons (reason.place.*).
@@ -352,6 +355,7 @@ let tokenSpent = false
 // The download handler and Host cookie isolation of the app's session are bound once, not once per window.
 let downloadsBound = false
 let cookieIsolationBound = false
+let mediaPermissionsBound = false
 // Quitting during the first run's import (its card or its copy) or a data move waits for it to
 // stop at a safe point, so that it leaves no half team and no temporary copy.
 let copying
@@ -1343,6 +1347,8 @@ const mainWindowState = {
   get origin() { return origin },
   get cookieIsolationBound() { return cookieIsolationBound },
   set cookieIsolationBound(value) { cookieIsolationBound = value },
+  get mediaPermissionsBound() { return mediaPermissionsBound },
+  set mediaPermissionsBound(value) { mediaPermissionsBound = value },
   get downloadsBound() { return downloadsBound },
   set downloadsBound(value) { downloadsBound = value },
   isRecoveryAllowed: () => (hostReady || bootstrap !== undefined) && !failed && !stopping && !relaunching && copying === undefined,
@@ -1409,6 +1415,7 @@ function handleIpc() {
       Notification,
       powerMonitor,
       screen,
+      shell: electronShell,
       systemPreferences,
     },
     config: { IPC, here, frameFile, fixed, preferredSystemLanguage },
@@ -1996,7 +2003,7 @@ function hideWindowSafely(win, shouldStillHide) {
 // Hidden, on the rect the start window grows into; the start window shows it at the hand-off.
 function createWindow() {
   return createMainWindow({
-    electron: { app, BrowserWindow, Menu, clipboard, shell: electronShell, nativeTheme, screen },
+    electron: { app, BrowserWindow, Menu, clipboard, shell: electronShell, nativeTheme, screen, systemPreferences },
     config: {
       IPC,
       here,

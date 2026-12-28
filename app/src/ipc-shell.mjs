@@ -2,6 +2,11 @@
 import { isAbsolute, join } from 'node:path'
 import { createComputerIndicator, indicatorHtml } from './computer-indicator.mjs'
 import { createComputerCursor } from './computer-cursor.mjs'
+import {
+  getMicrophoneAccessStatus,
+  openMicrophoneSettings,
+  requestMicrophoneAccess,
+} from './microphone-permission.mjs'
 import { badgeCount, createNotifications } from './notifications.mjs'
 import { writeStartFrame } from './start-frame.mjs'
 import { cssColor, nativeThemeSource } from './window-frame.mjs'
@@ -15,6 +20,7 @@ export function registerShellIpc({ electron, config, window, appShell, storage }
     Notification,
     powerMonitor,
     screen,
+    shell: electronShell,
     systemPreferences,
   } = electron
   const { IPC, here, frameFile, fixed, preferredSystemLanguage } = config
@@ -202,6 +208,19 @@ export function registerShellIpc({ electron, config, window, appShell, storage }
     const next = { ...getPlaces(), workspace: path }
     setPlaces(next)
     saveLocations(next)
+  })
+
+  ipcMain.handle(IPC.microphoneStatus, (event) => {
+    assertWindow(event)
+    return getMicrophoneAccessStatus({ platform: process.platform, systemPreferences })
+  })
+  ipcMain.handle(IPC.microphoneRequest, async (event) => {
+    assertWindow(event)
+    return requestMicrophoneAccess({ platform: process.platform, systemPreferences })
+  })
+  ipcMain.handle(IPC.microphoneOpenSettings, async (event) => {
+    assertWindow(event)
+    return openMicrophoneSettings({ platform: process.platform, openExternal: url => electronShell.openExternal(url) })
   })
 
   if (process.platform === 'win32') {

@@ -29,6 +29,9 @@ const IPC = {
   moveData: 'ds-bot:move-data',
   teamWorkspace: 'ds-bot:team-workspace',
   caption: 'ds-bot:caption',
+  microphoneStatus: 'ds-bot:microphone-status',
+  microphoneRequest: 'ds-bot:microphone-request',
+  microphoneOpenSettings: 'ds-bot:microphone-open-settings',
 }
 
 function createHarness({ platform = process.platform, window = undefined } = {}) {
@@ -89,6 +92,7 @@ function createHarness({ platform = process.platform, window = undefined } = {})
         Notification: { isSupported: () => false },
         powerMonitor,
         screen,
+        shell: { openExternal: async () => {} },
         systemPreferences: {},
       },
       config: {

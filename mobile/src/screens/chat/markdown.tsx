@@ -8,9 +8,18 @@ import type { Token, Tokens } from 'marked'
 import { checkShownView, compileDeepUiLang } from '../../../../ds-bot/src/deep-view/core-lite.js'
 import { isDeepViewFenceLanguage, isDeepViewHtmlFenceLanguage } from '../../../../ds-bot/src/deep-view/fence-languages.js'
 import { useTeam } from '../../team/context.tsx'
-import { fetchMarkdownImage, markdownImageCache, photoFromCachedImage, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
+import {
+  fetchMarkdownImage,
+  getImageCacheGeneration,
+  isImageCacheInvalidatedError,
+  markdownImageCache,
+  photoFromCachedImage,
+  retainImageEntry,
+  subscribeImageCacheGeneration,
+  type CachedImage,
+} from '../../team/image-cache.ts'
 import { t } from '../../ui/i18n.ts'
-import { MONO, radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
+import { MONO, radius, type as typeScale, useTheme, type Palette } from '../../ui/tokens.ts'
 import { photoFromDataUri, photoUri, type PhotoUnavailable } from '../../team/photo-bytes.ts'
 import { PhotoActions } from './photo-actions.tsx'
 import {
@@ -233,6 +242,8 @@ function MarkdownTable({ table, p, ink, textColor, fs, lh, top, bottom }: {
   const [copied, setCopied] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const insets = useSafeAreaInsets()
+  // The expanded table is a page of its own, so it takes the app's colors, not the bubble's.
+  const { p: page } = useTheme()
 
   const headerTexts = useMemo(() => table.header.map(c => tokenPlainText(c.tokens)), [table.header])
   const rowTexts = useMemo(() => table.rows.map(r => r.map(c => tokenPlainText(c.tokens))), [table.rows])
@@ -287,36 +298,36 @@ function MarkdownTable({ table, p, ink, textColor, fs, lh, top, bottom }: {
         </Pressable>
       </View>
       <Modal visible={expanded} animationType="slide" onRequestClose={() => setExpanded(false)} statusBarTranslucent>
-        <GestureHandlerRootView style={{ flex: 1, backgroundColor: p.main, paddingTop: insets.top + 8, paddingBottom: insets.bottom + 12 }}>
+        <GestureHandlerRootView style={{ flex: 1, backgroundColor: page.main, paddingTop: insets.top + 8, paddingBottom: insets.bottom + 12 }}>
           <View style={styles.modalHead}>
-            <Text style={[typeScale.headerTitle, { color: p.ink }]}>{t('Table')}</Text>
+            <Text style={[typeScale.headerTitle, { color: page.ink }]}>{t('Table')}</Text>
             <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Pressable accessibilityRole="button" onPress={copyTable} style={[styles.tableBtn, { backgroundColor: p.hover, borderColor: p.line }]}>
-                <Text style={[typeScale.small, { color: copied ? p.accent : p.ink2 }]}>{copied ? t('Copied') : t('Copy')}</Text>
+              <Pressable accessibilityRole="button" onPress={copyTable} style={[styles.tableBtn, { backgroundColor: page.hover, borderColor: page.line }]}>
+                <Text style={[typeScale.small, { color: copied ? page.accent : page.ink2 }]}>{copied ? t('Copied') : t('Copy')}</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" onPress={() => setExpanded(false)} style={[styles.tableBtn, { backgroundColor: p.accent, borderColor: p.accent }]}>
-                <Text style={[typeScale.small, { color: p.accentInk, fontWeight: '600' }]}>{t('Done')}</Text>
+              <Pressable accessibilityRole="button" onPress={() => setExpanded(false)} style={[styles.tableBtn, { backgroundColor: page.accent, borderColor: page.accent }]}>
+                <Text style={[typeScale.small, { color: page.accentInk, fontWeight: '600' }]}>{t('Done')}</Text>
               </Pressable>
             </View>
           </View>
           <ScrollView contentContainerStyle={{ padding: 14 }}>
             <GHScrollView horizontal nestedScrollEnabled directionalLockEnabled showsHorizontalScrollIndicator>
-              <View style={{ borderWidth: 1, borderColor: p.line2, borderRadius: radius.input, overflow: 'hidden', backgroundColor: p.card }}>
-                <View style={{ flexDirection: 'row', backgroundColor: p.hover }}>
+              <View style={{ borderWidth: 1, borderColor: page.line2, borderRadius: radius.input, overflow: 'hidden', backgroundColor: page.card }}>
+                <View style={{ flexDirection: 'row', backgroundColor: page.hover }}>
                   {table.header.map((cell, ci) => (
-                    <View key={ci} style={{ width: colWidths[ci] ?? 110, paddingHorizontal: 10, paddingVertical: 8, borderLeftWidth: ci > 0 ? StyleSheet.hairlineWidth : 0, borderLeftColor: p.line2 }}>
-                      <Text selectable style={{ color: p.ink, fontSize: fs - 1, lineHeight: lh - 4, fontWeight: '600' }}>
-                        <Inlines tokens={cell.tokens ?? []} p={p} color={p.ink} fs={fs - 1} />
+                    <View key={ci} style={{ width: colWidths[ci] ?? 110, paddingHorizontal: 10, paddingVertical: 8, borderLeftWidth: ci > 0 ? StyleSheet.hairlineWidth : 0, borderLeftColor: page.line2 }}>
+                      <Text selectable style={{ color: page.ink, fontSize: fs - 1, lineHeight: lh - 4, fontWeight: '600' }}>
+                        <Inlines tokens={cell.tokens ?? []} p={page} color={page.ink} fs={fs - 1} />
                       </Text>
                     </View>
                   ))}
                 </View>
                 {table.rows.map((row, ri) => (
-                  <View key={ri} style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: p.line }}>
+                  <View key={ri} style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: page.line }}>
                     {table.header.map((_, ci) => (
-                      <View key={ci} style={{ width: colWidths[ci] ?? 110, paddingHorizontal: 10, paddingVertical: 8, borderLeftWidth: ci > 0 ? StyleSheet.hairlineWidth : 0, borderLeftColor: p.line2 }}>
-                        <Text selectable style={{ color: p.ink, fontSize: fs - 1, lineHeight: lh - 4 }}>
-                          <Inlines tokens={row[ci]?.tokens ?? []} p={p} color={p.ink} fs={fs - 1} />
+                      <View key={ci} style={{ width: colWidths[ci] ?? 110, paddingHorizontal: 10, paddingVertical: 8, borderLeftWidth: ci > 0 ? StyleSheet.hairlineWidth : 0, borderLeftColor: page.line2 }}>
+                        <Text selectable style={{ color: page.ink, fontSize: fs - 1, lineHeight: lh - 4 }}>
+                          <Inlines tokens={row[ci]?.tokens ?? []} p={page} color={page.ink} fs={fs - 1} />
                         </Text>
                       </View>
                     ))}
@@ -368,20 +379,46 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
     const uri = dataRead?.photo === undefined ? href : photoUri(dataRead.photo)
     return { uri, mime: dataRead?.photo?.mime, bytes: 0, objectUrl: false, at: 0 }
   }, [remote, blockedCleartext, dataUri, href, dataRead])
-  const [loaded, setLoaded] = useState<CachedImage | null>(() => (remote ? remoteEntry : markdownImageCache.get(cacheKey) ?? null))
+  const [loaded, setLoaded] = useState<CachedImage | null>(() => {
+    if (remote) return remoteEntry
+    const hit = markdownImageCache.get(cacheKey)
+    // Avoid binding an unretained Web Blob URL in initial render state before useEffect retains it.
+    return hit !== undefined && !hit.objectUrl ? hit : null
+  })
   const [fullLoaded, setFullLoaded] = useState<CachedImage | null>(null)
   const [failed, setFailed] = useState(false)
   const [aspect, setAspect] = useState<number>(16 / 9)
   const [open, setOpen] = useState(false)
   const [epoch, setEpoch] = useState(mdImageEpoch)
+  const [cacheGen, setCacheGen] = useState(getImageCacheGeneration)
   const lastKeyRef = useRef(cacheKey)
+  const lastGenRef = useRef(cacheGen)
+  const loadedHoldRef = useRef<{ entry: CachedImage; release: () => void } | null>(null)
+  const fullHoldRef = useRef<{ entry: CachedImage; release: () => void } | null>(null)
   const insets = useSafeAreaInsets()
 
-  // Hold Web Blob URLs alive while this image is mounted, even if LRU evicts them.
-  useEffect(() => retainImageEntry(loaded), [loaded])
-  useEffect(() => retainImageEntry(fullLoaded), [fullLoaded])
-  // Drop stale lightbox full-res URI whenever the underlying file rev updates.
-  useEffect(() => { setFullLoaded(null) }, [loaded?.rev, cacheKey])
+  // Synchronously retain/release Web Blob URLs so handoff refs never drop before React
+  // commits `useEffect` (preventing concurrent LRU eviction from revoking in-flight entries).
+  const holdEntry = (ref: { current: { entry: CachedImage; release: () => void } | null }, next: CachedImage | null) => {
+    if (ref.current?.entry === next) return
+    const prev = ref.current
+    ref.current = next !== null ? { entry: next, release: retainImageEntry(next) } : null
+    prev?.release()
+  }
+
+  useEffect(() => () => {
+    holdEntry(loadedHoldRef, null)
+    holdEntry(fullHoldRef, null)
+  }, [])
+  useEffect(() => {
+    setCacheGen(getImageCacheGeneration())
+    return subscribeImageCacheGeneration(setCacheGen)
+  }, [])
+  // Drop stale lightbox full-res URI whenever the underlying file rev or cache generation updates.
+  useEffect(() => {
+    holdEntry(fullHoldRef, null)
+    setFullLoaded(null)
+  }, [loaded?.rev, cacheKey, cacheGen])
 
   useEffect(() => {
     const sync = (next: number) => setEpoch(next)
@@ -393,50 +430,80 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
   useEffect(() => {
     setFailed(false)
     if (remote) {
+      holdEntry(loadedHoldRef, null)
+      holdEntry(fullHoldRef, null)
       setLoaded(remoteEntry)
       return
     }
     const cached = markdownImageCache.get(cacheKey)
+    const genChanged = lastGenRef.current !== cacheGen
+    lastGenRef.current = cacheGen
     if (lastKeyRef.current !== cacheKey) {
       lastKeyRef.current = cacheKey
+      holdEntry(loadedHoldRef, cached ?? null)
+      holdEntry(fullHoldRef, null)
       setLoaded(cached ?? null)
       setFullLoaded(null)
     } else if (cached !== undefined) {
+      holdEntry(loadedHoldRef, cached)
       setLoaded(cached)
+    } else if (genChanged) {
+      holdEntry(loadedHoldRef, null)
+      setLoaded(null)
     }
     if (cached !== undefined && Date.now() - cached.at < MD_IMAGE_TTL_MS) return
-    if (!sessionId || !href) { setFailed(true); return }
+    if (!sessionId || !href) {
+      holdEntry(loadedHoldRef, null)
+      setLoaded(null)
+      setFailed(true)
+      return
+    }
     let active = true
     void fetchMarkdownImage(call, callBinary, { sessionId, path: href, botId, preview: true, knownRev: cached?.rev }, cacheKey)
       .then(entry => {
         if (!active) return
-        if (entry === null) { setFailed(true); return }
-        setLoaded(prev => (prev?.rev !== undefined && prev.rev === entry.rev && prev.uri === entry.uri && prev.svg === entry.svg ? prev : entry))
-      })
-      .catch((err: unknown) => {
-        if (!active) return
-        const code = (err as { code?: string })?.code
-        if (code === 'bot/not-found' || code === 'bot/forbidden' || code === 'bot/invalid' || code === 'bot/refused') {
+        if (entry === null || (entry.uri === undefined && entry.svg === undefined)) {
+          holdEntry(loadedHoldRef, null)
           setLoaded(null)
           setFailed(true)
           return
         }
-        if (markdownImageCache.get(cacheKey) === undefined) setFailed(true)
+        holdEntry(loadedHoldRef, entry)
+        setFailed(false)
+        setLoaded(prev => (prev === entry ? prev : entry))
+      })
+      .catch((err: unknown) => {
+        if (!active || isImageCacheInvalidatedError(err)) return
+        const code = (err as { code?: string })?.code
+        if (code === 'bot/not-found' || code === 'bot/forbidden' || code === 'bot/invalid' || code === 'bot/refused') {
+          holdEntry(loadedHoldRef, null)
+          setLoaded(null)
+          setFailed(true)
+          return
+        }
+        if (markdownImageCache.get(cacheKey) === undefined && loadedHoldRef.current === null) {
+          setLoaded(null)
+          setFailed(true)
+        }
       })
     return () => { active = false }
-  }, [call, callBinary, cacheKey, href, remote, remoteEntry, sessionId, botId, epoch])
+  }, [call, callBinary, cacheKey, href, remote, remoteEntry, sessionId, botId, epoch, cacheGen])
 
   // Load full-resolution image lazily only when the user opens the lightbox.
   useEffect(() => {
     if (!open || remote || !sessionId || !href || loaded?.isPreview !== true) return
     let active = true
-    void fetchMarkdownImage(call, callBinary, { sessionId, path: href, botId, preview: false }, `${cacheKey}:full`)
+    const fullCacheKey = `${cacheKey}:full`
+    const knownRev = markdownImageCache.get(fullCacheKey)?.rev
+    void fetchMarkdownImage(call, callBinary, { sessionId, path: href, botId, preview: false, knownRev }, fullCacheKey)
       .then(entry => {
-        if (active && entry?.uri !== undefined) setFullLoaded(entry)
+        if (!active || entry === null || entry.uri === undefined) return
+        holdEntry(fullHoldRef, entry)
+        setFullLoaded(entry)
       })
       .catch(() => {})
     return () => { active = false }
-  }, [open, remote, sessionId, href, botId, loaded?.isPreview, loaded?.rev, call, callBinary, cacheKey])
+  }, [open, remote, sessionId, href, botId, loaded?.isPreview, loaded?.rev, call, callBinary, cacheKey, cacheGen])
 
   const shownEntry = remote ? remoteEntry : loaded
   const hasLink = linkHref !== undefined && /^https?:\/\//i.test(linkHref)

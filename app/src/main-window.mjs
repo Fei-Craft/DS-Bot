@@ -9,6 +9,7 @@ import {
   windowOpenAction,
 } from './frame-navigation.mjs'
 import { createRendererRecovery, formatExitCodeHex } from './renderer-recovery.mjs'
+import { installMainSessionPermissionHandlers } from './microphone-permission.mjs'
 import { appCommandHistoryDirection } from './shortcut-match.mjs'
 import { langOf } from './start/text.mjs'
 import { deferMaximizeOnShow, isAllowedWindowTitle, watchWindowBounds } from './window-bounds.mjs'
@@ -497,7 +498,7 @@ function attachWindowLifecycle(win, contents, { electron, config, windowState, s
 
 // Hidden, on the rect the start window grows into; the start window shows it at the hand-off.
 export function createMainWindow({ electron, config, windowState, services, actions }) {
-  const { app, BrowserWindow, Menu, clipboard, shell: electronShell, nativeTheme } = electron
+  const { app, BrowserWindow, Menu, clipboard, shell: electronShell, nativeTheme, systemPreferences } = electron
   const { here, windowIcon, material, windowBoundsFile, origin } = config
   const { startWindow, shell, getBrowserGuests, getBotViews, getDownloadSaver, tx } = services
   const { savedMainBounds, setCachedSavedBounds, preferredSystemLanguage, clearPendingMenuActions, openOutside, pickOn } = actions
@@ -587,6 +588,14 @@ export function createMainWindow({ electron, config, windowState, services, acti
   // The session is the same for every window of the app, so the handlers are bound once.
   if (!windowState.cookieIsolationBound) {
     windowState.cookieIsolationBound = installHostCookieIsolation(contents.session, () => windowState.origin)
+  }
+  if (!windowState.mediaPermissionsBound) {
+    windowState.mediaPermissionsBound = installMainSessionPermissionHandlers(contents.session, {
+      getHostOrigin: () => windowState.origin,
+      getMainWebContents: () => windowState.window?.webContents ?? null,
+      platform: process.platform,
+      systemPreferences,
+    })
   }
   if (!windowState.downloadsBound) {
     windowState.downloadsBound = true
