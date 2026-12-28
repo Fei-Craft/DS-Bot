@@ -319,7 +319,7 @@ export function VersionRollbackDialog({
   ]
 }
 
-export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null, onStartTour = null, inlineFeedback = false }) {
+export function AboutPage({ useUpdate, roster = null, actions, run, Section, Row, Switch = null, onStartTour = null, inlineFeedback = false }) {
   const update = useUpdate(value => value) ?? {}
   const [checking, setChecking] = useState(false)
   const [installingOwn, setInstallingOwn] = useState(false)
@@ -453,6 +453,12 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
             dshPhase === 'installing' ? t('Updating…') : dshPhase === 'failed' ? t('Try again') : t('Update'))
         : null
   const repo = update.repoUrl
+  const anState = roster?.announcements ?? null
+  const anDisabledByEnv = typeof anState?.disabledByEnv === 'string' && anState.disabledByEnv !== '' ? anState.disabledByEnv : null
+  const anEnabled = anDisabledByEnv === null && anState?.enabled !== false
+  const anPendingCount = Array.isArray(anState?.pending) ? anState.pending.length : 0
+  const showNoticesToggle = anState !== null && Switch && typeof actions.setAnnouncementsEnabled === 'function'
+  const showAnnouncementsRow = anState !== null && typeof actions.openAnnouncements === 'function'
   const hasBotRow = Boolean((ownRow?.hint ?? botHint(update)) || botControl || (update.available && update.notesUrl))
   return [
     h('div', { key: 'hero', className: 'bt-about-hero' },
@@ -506,11 +512,31 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
           ? h(Row, { label: engineRowLabel(), settingId: hasBotRow ? null : 'about-updates' }, h('span', { className: 'bt-set-value' }, dsh.current))
           : h(Row, { label: engineRowLabel(), hint: dshHint(dsh, dshShown), settingId: hasBotRow ? null : 'about-updates' }, dshControl)
         : null,
+      showNoticesToggle
+        ? h(Row, {
+            label: t('Official notices'),
+            settingId: 'official-notices',
+            hint: anDisabledByEnv ? t('Turned off by {env}.', { env: anDisabledByEnv }) : null,
+          }, h(Switch, {
+            label: t('Official notices'),
+            on: anEnabled,
+            disabled: Boolean(anDisabledByEnv) || Boolean(roster?.readOnly),
+            onChange: next => run(actions.setAnnouncementsEnabled(next)),
+          }))
+        : null,
       onStartTour ? h(Row, { label: t('Settings guide'), settingId: 'settings-guide' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onStartTour }, t('Start'))) : null,
       repo ? h(Row, { label: t('Source code') }, h('a', linkProps(repo), t('Open'))) : null,
       typeof actions.openReleaseNotes === 'function'
         ? h(Row, { label: t('Release notes'), settingId: 'release-notes' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t('Open')))
         : update.notesUrl ? h(Row, { label: t('Release notes'), settingId: 'release-notes' }, h('a', linkProps(update.notesUrl), t('Open'))) : null,
+      showAnnouncementsRow
+        ? h(Row, { label: t('Announcements'), settingId: 'announcements' },
+            h('button', {
+              type: 'button',
+              className: 'bt-soft bt-soft-sm',
+              onClick: () => actions.openAnnouncements(),
+            }, anPendingCount > 0 ? `${t('Open')} (${anPendingCount})` : t('Open')))
+        : null,
       inlineFeedback ? null : h(Row, { label: t('Report a problem') }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings('feedback') }, t('Open')))),
     showRollbackRow && rollbackShown
       ? h(VersionRollbackDialog, {
