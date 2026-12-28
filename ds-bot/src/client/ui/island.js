@@ -362,12 +362,17 @@ export const ISLAND_CSS = `
 :where(.bt-live-act-end:hover:not(:disabled)){background:var(--bt-danger-soft);color:var(--bt-danger)}
 :where(.bt-live-act svg){width:14px;height:14px}
 :where(.bt-live-panel .bt-island-panel-body){gap:8px;padding:10px 14px 12px}
+:where(.bt-live-captions){display:flex;flex-direction:column;gap:4px;max-height:112px;overflow-y:auto;scrollbar-width:thin}
 :where(.bt-live-caption){font-size:13px;line-height:19px;color:var(--bt-ink);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 :where(.bt-live-caption[data-role=user]){color:var(--bt-ink-2)}
 :where(.bt-live-ctx){display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:8px;background:var(--bt-hover);font-size:12px;line-height:16px;color:var(--bt-ink-2);min-width:0}
 :where(.bt-live-ctx svg){flex:none;width:13px;height:13px;color:var(--bt-accent)}
 :where(.bt-live-ctx-text){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.bt-live-engine){display:flex;align-items:center}
+:where(.bt-live-controls){display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.bt-live-panel .bt-seg{border-radius:8px}
+.bt-live-panel .bt-seg button{min-height:24px;padding:0 10px;border-radius:6px;font-size:12px;line-height:24px}
+.bt-live-panel .bt-seg>.bt-thumb{border-radius:6px}
 :where(.bt-live-setup-row){display:flex;align-items:center}
 :where(.bt-live-note){font-size:12px;line-height:16px;color:var(--bt-danger)}
 @media (prefers-reduced-motion:reduce){:where(.bt-island-panel,.bt-live-wave i){animation:none}:where(.bt-island-slot,.bt-island-page-btn,.bt-island-page-dot,.bt-live-wave i,.bt-live-act){transition:none}}

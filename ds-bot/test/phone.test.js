@@ -10,7 +10,7 @@ import { startRelayServer } from '../../link/server/server.ts'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { PNG } from 'pngjs'
 import { makeFakeTailscale, rejectServeWrites } from './fake-tailscale.js'
-import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, DEFAULT_SERVER, STATE_VIEW_ENDPOINTS, install as installPhone, isDesktopAppHost, remoteAccessError, remoteState, resolveRelayCloudIssuer } from '../src/host/phone.js'
+import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, DEFAULT_SERVER, STATE_VIEW_ENDPOINTS, install as installPhone, isDesktopAppHost, remoteAccessError, remoteState, resolveRelayCloudIssuer, sanitizeUsageForBrowser } from '../src/host/phone.js'
 import { COMPUTER_ONLY_ENDPOINTS, COMPUTER_ONLY_PREFIXES, TEAM_COMPUTER_PREFIX_EXCEPTIONS, TEAM_ENDPOINTS, isClassifiedEndpoint, isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 
 const TEAM = {
@@ -102,6 +102,10 @@ test('a phone pairs with the QR code and calls the same endpoints as the window'
   const telemetry = await link.client.rpc('bot', { endpoint: 'telemetry-status', payload: {} })
   assert.equal(telemetry.ok, false)
   assert.equal(telemetry.error.code, 'bot/refused')
+  const announcements = await link.client.rpc('bot', { endpoint: 'announcement-status', payload: {} })
+  assert.equal(announcements.ok, false)
+  assert.equal(announcements.error.code, 'bot/refused')
+  assert.equal('announcements' in state.value, false, 'remote state payload strips local desktop announcements')
 
   const listed = (await desk.call('state', {})).value.phone
   assert.equal(listed.pairing, null)
@@ -2887,4 +2891,328 @@ test('installPhone forwards injected fetchFn to HostLink capacity probe on upgra
   assert.equal(view.errorCode, 'SERVER_FULL')
   assert.equal(view.error, 'The relay server is currently at capacity. Please try again later.')
   assert.ok(probedUrls.some(u => u === `http://127.0.0.1:${port}/v1/auth-info`), `expected injected fetchFn to probe /v1/auth-info, got ${JSON.stringify(probedUrls)}`)
+})
+
+test('P2-18: plugin-mode paired browsers filter Classic DSH Agent owners and rows from usage with remapped indices', async (t) => {
+  const usageFixture = {
+    owners: [
+      { key: 'agent:a1', kind: 'agent', id: 'a1', name: 'Secret Classic Agent' },
+      { key: 'm1', kind: 'bot', id: 'm1', name: 'Chief' },
+      { key: 'agent:a2', kind: 'agent', id: 'a2', name: 'Second Agent', deleted: true },
+      { key: 'room:r1', kind: 'room', id: 'r1', name: 'Design Room' },
+    ],
+    models: [
+      { key: 'anthropic/agent-only', provider: 'anthropic', model: 'agent-only', name: 'Agent Only' },
+      { key: 'deepseek/chat', provider: 'deepseek', model: 'chat', name: 'DeepSeek Chat' },
+    ],
+    kinds: ['agent-turn', 'chat', 'group'],
+    rows: [
+      ['2026-12-24 09', 0, 0, 0, 100, 0, 0, 50, 1],
+      ['2026-12-25 10', 1, 1, 1, 200, 10, 0, 80, 2],
+      ['2026-12-25 11', 2, 0, 0, 300, 0, 0, 90, 3],
+      ['2026-12-25 11', 3, 1, 2, 400, 20, 5, 120, 4],
+    ],
+    firstHour: '2026-12-24 09',
+    modelTotals: { 'anthropic/agent-only': 540, 'deepseek/chat': 835 },
+    dailyTotals: { '2026-12-24': 150, '2026-12-25': 1225 },
+    activeDays: ['2026-12-24', '2026-12-25'],
+    metaFocus: 'owner:agent:a1',
+    now: '2026-12-25 12',
+    scanning: false,
+  }
+
+  // Unit check: sanitizeUsageForBrowser drops agent owners & rows, drops agent-only models/kinds,
+  // remaps indices cleanly, recomputes dailyTotals/activeDays/modelTotals/firstHour from non-agent rows,
+  // and clears metaFocus targeting a stripped agent owner or agent-only model.
+  const sanitized = sanitizeUsageForBrowser(usageFixture)
+  assert.deepEqual(sanitized.owners.map(o => o.key), ['m1', 'room:r1'])
+  assert.deepEqual(sanitized.models.map(m => m.key), ['deepseek/chat'])
+  assert.deepEqual(sanitized.kinds, ['chat', 'group'])
+  assert.deepEqual(sanitized.rows, [
+    ['2026-12-25 10', 0, 0, 0, 200, 10, 0, 80, 2],
+    ['2026-12-25 11', 1, 0, 1, 400, 20, 5, 120, 4],
+  ])
+  assert.equal(sanitized.firstHour, '2026-12-25 10')
+  assert.deepEqual({ ...sanitized.dailyTotals }, { '2026-12-25': 835 })
+  assert.deepEqual(sanitized.activeDays, ['2026-12-25'])
+  assert.deepEqual({ ...sanitized.modelTotals }, { 'deepseek/chat': 835 })
+  assert.equal(sanitized.metaFocus, null)
+
+  // Agent-only model metaFocus is also cleared, while a valid kept non-agent owner focus is preserved and scoped.
+  const agentModelFocus = sanitizeUsageForBrowser({ ...usageFixture, metaFocus: 'model:anthropic/agent-only' })
+  assert.equal(agentModelFocus.metaFocus, null)
+  assert.deepEqual({ ...agentModelFocus.dailyTotals }, { '2026-12-25': 835 })
+
+  const validOwnerFocus = sanitizeUsageForBrowser({ ...usageFixture, metaFocus: 'owner:m1' })
+  assert.equal(validOwnerFocus.metaFocus, 'owner:m1')
+  assert.deepEqual({ ...validOwnerFocus.dailyTotals }, { '2026-12-25': 290 })
+  assert.deepEqual(validOwnerFocus.activeDays, ['2026-12-25'])
+
+  // End-to-end via callBot: plugin-mode browser gets filtered usage, while phone and desktop-app browser keep Classic Agents.
+  for (const ownWindow of [false, true]) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-browser-usage-${ownWindow ? 'app' : 'plugin'}-`))
+    const ctx = fakeContext()
+    const rt = {
+      home,
+      ctx,
+      config: { ownWindow },
+      state: { revision: 1 },
+      load: async () => {},
+      readOnly: () => undefined,
+    }
+    installPhone(rt)
+    rt.phoneServe(async (endpoint) => (endpoint === 'usage' ? { ok: true, value: usageFixture } : { ok: true, value: { revision: 1 } }))
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+    await until(async () => rt.phoneView(), view => view.status === 'online')
+
+    const pairBrowser = await rt.phoneEndpoint('phone-pair', {})
+    const browserLink = phone(parsePairingUri(pairBrowser.pairing.browserUri), { pairingCode: parsePairingUri(pairBrowser.pairing.browserUri).code, name: 'Web' })
+    await browserLink.client.connect()
+
+    const pairPhone = await rt.phoneEndpoint('phone-pair', {})
+    const phoneLink = phone(parsePairingUri(pairPhone.pairing.uri), { pairingCode: parsePairingUri(pairPhone.pairing.uri).code, name: 'Phone' })
+    await phoneLink.client.connect()
+
+    const browserUsage = await browserLink.client.rpc('bot', { endpoint: 'usage', payload: {} })
+    assert.equal(browserUsage.ok, true)
+    if (ownWindow) {
+      assert.deepEqual(browserUsage.value.owners.map(o => o.key), ['agent:a1', 'm1', 'agent:a2', 'room:r1'])
+      assert.equal(browserUsage.value.rows.length, 4)
+    } else {
+      assert.deepEqual(browserUsage.value.owners.map(o => o.key), ['m1', 'room:r1'])
+      assert.deepEqual(browserUsage.value.rows, sanitized.rows)
+      assert.equal(JSON.stringify(browserUsage.value).includes('Secret Classic Agent'), false)
+    }
+
+    const phoneUsage = await phoneLink.client.rpc('bot', { endpoint: 'usage', payload: {} })
+    assert.equal(phoneUsage.ok, true)
+    assert.deepEqual(phoneUsage.value.owners.map(o => o.key), ['agent:a1', 'm1', 'agent:a2', 'room:r1'])
+    assert.equal(phoneUsage.value.rows.length, 4)
+
+    await browserLink.client.close()
+    await phoneLink.client.close()
+  }
+
+  // Mid-flight revocation: if browser agent access is revoked while `serve('usage', ...)` is
+  // awaiting `usageView`, `callBot` must re-check `allowBrowserAgents()` after await and still
+  // sanitize the response before returning it to the browser.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-browser-usage-midflight-'))
+    const ctx = fakeContext()
+    const rt = {
+      home,
+      ctx,
+      config: { ownWindow: true },
+      state: { revision: 1 },
+      load: async () => {},
+      readOnly: () => undefined,
+    }
+    installPhone(rt)
+    let releaseUsage
+    const usageMetaCalls = []
+    const usageStarted = new Promise(resolve => {
+      rt.phoneServe(async (endpoint, _payload, _signal, meta) => {
+        if (endpoint === 'usage') {
+          usageMetaCalls.push(meta?.allowBrowserAgents)
+          if (usageMetaCalls.length === 1) {
+            assert.equal(meta?.allowBrowserAgents, true, 'initial RPC started while browser agent access was allowed')
+            resolve()
+            await new Promise(r => { releaseUsage = r })
+            return { ok: true, value: usageFixture }
+          }
+          assert.equal(meta?.allowBrowserAgents, false, 'mid-flight revocation must re-query usage with allowBrowserAgents: false')
+          return { ok: true, value: usageFixture }
+        }
+        return { ok: true, value: { revision: 1 } }
+      })
+    })
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+    await until(async () => rt.phoneView(), view => view.status === 'online')
+
+    const pairBrowser = await rt.phoneEndpoint('phone-pair', {})
+    const browserLink = phone(parsePairingUri(pairBrowser.pairing.browserUri), { pairingCode: parsePairingUri(pairBrowser.pairing.browserUri).code, name: 'Web' })
+    await browserLink.client.connect()
+
+    const pendingUsage = browserLink.client.rpc('bot', { endpoint: 'usage', payload: {} })
+    await usageStarted
+    // Revoke browser agent access mid-flight before serve('usage') resolves!
+    rt.config.ownWindow = false
+    releaseUsage()
+    const res = await pendingUsage
+    assert.equal(res.ok, true)
+    assert.deepEqual(usageMetaCalls, [true, false])
+    assert.deepEqual(res.value.owners.map(o => o.key), ['m1', 'room:r1'])
+    assert.deepEqual(res.value.rows, sanitized.rows)
+    assert.equal(res.value.metaFocus, null)
+    assert.equal(JSON.stringify(res.value).includes('Secret Classic Agent'), false)
+
+    await browserLink.client.close()
+  }
+
+  // Narrowed window (>7d old agent usage, 0 agent rows inside [sinceMs, now]):
+  // 1) sanitizeUsageForBrowser(..., { forceRecomputeMeta: true }) strips >7d agent metadata even
+  //    when view.owners contains zero agent:* entries;
+  // 2) mid-flight revocation re-queries usage with allowBrowserAgents: false (preserving full
+  //    non-agent 52w history without agent metadata), and falls back to forceRecomputeMeta when
+  //    re-query fails.
+  {
+    const narrowUnfiltered = {
+      owners: [{ key: 'm1', kind: 'bot', id: 'm1', name: 'Chief' }],
+      models: [{ key: 'deepseek/chat', provider: 'deepseek', model: 'chat', name: 'DeepSeek Chat' }],
+      kinds: ['chat'],
+      rows: [['2026-12-25 10', 0, 0, 0, 200, 10, 0, 80, 2]],
+      firstHour: '2026-11-01 08',
+      modelTotals: { 'anthropic/agent-secret-old': 999, 'deepseek/chat': 290 },
+      dailyTotals: { '2026-11-01': 999, '2026-12-25': 290 },
+      activeDays: ['2026-11-01', '2026-12-25'],
+      metaFocus: null,
+      now: '2026-12-25 12',
+      scanning: false,
+    }
+    const narrowFiltered52w = {
+      ...narrowUnfiltered,
+      firstHour: '2026-12-01 09',
+      modelTotals: { 'deepseek/chat': 590 },
+      dailyTotals: { '2026-12-01': 300, '2026-12-25': 290 },
+      activeDays: ['2026-12-01', '2026-12-25'],
+    }
+    const forced = sanitizeUsageForBrowser(narrowUnfiltered, { forceRecomputeMeta: true })
+    assert.equal(forced.firstHour, '2026-12-25 10')
+    assert.deepEqual({ ...forced.modelTotals }, { 'deepseek/chat': 290 })
+    assert.deepEqual({ ...forced.dailyTotals }, { '2026-12-25': 290 })
+    assert.deepEqual(forced.activeDays, ['2026-12-25'])
+
+    for (const requerySucceeds of [true, false]) {
+      const home = mkdtempSync(join(tmpdir(), `dsb-browser-usage-narrow-${requerySucceeds ? 'ok' : 'fail'}-`))
+      const ctx = fakeContext()
+      const rt = {
+        home,
+        ctx,
+        config: { ownWindow: true },
+        state: { revision: 1 },
+        load: async () => {},
+        readOnly: () => undefined,
+      }
+      installPhone(rt)
+      let releaseFirst
+      let calls = 0
+      const firstStarted = new Promise(resolve => {
+        rt.phoneServe(async (endpoint, _payload, _signal, meta) => {
+          if (endpoint === 'usage') {
+            calls += 1
+            if (calls === 1) {
+              assert.equal(meta?.allowBrowserAgents, true)
+              resolve()
+              await new Promise(r => { releaseFirst = r })
+              return { ok: true, value: narrowUnfiltered }
+            }
+            assert.equal(meta?.allowBrowserAgents, false)
+            return requerySucceeds
+              ? { ok: true, value: narrowFiltered52w }
+              : { ok: false, error: { code: 'bot/busy', message: 'busy' } }
+          }
+          return { ok: true, value: { revision: 1 } }
+        })
+      })
+      t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+      await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+      await until(async () => rt.phoneView(), view => view.status === 'online')
+
+      const pairBrowser = await rt.phoneEndpoint('phone-pair', {})
+      const browserLink = phone(parsePairingUri(pairBrowser.pairing.browserUri), { pairingCode: parsePairingUri(pairBrowser.pairing.browserUri).code, name: 'Web' })
+      await browserLink.client.connect()
+
+      const pending = browserLink.client.rpc('bot', { endpoint: 'usage', payload: { sinceMs: Date.UTC(2026, 11, 20), includeMeta: true } })
+      await firstStarted
+      rt.config.ownWindow = false
+      releaseFirst()
+      const res = await pending
+      assert.equal(res.ok, true)
+      assert.equal(calls, 2)
+      assert.equal(res.value.modelTotals['anthropic/agent-secret-old'], undefined, 'old >7d agent model must never leak')
+      assert.equal(res.value.dailyTotals['2026-11-01'], undefined, 'old >7d agent day must never leak')
+      assert.equal(res.value.activeDays.includes('2026-11-01'), false)
+      if (requerySucceeds) {
+        assert.deepEqual(res.value.activeDays, ['2026-12-01', '2026-12-25'], 'successful re-query preserves full 52w non-agent history')
+        assert.equal(res.value.firstHour, '2026-12-01 09')
+      } else {
+        assert.deepEqual(res.value.activeDays, ['2026-12-25'], 'failed re-query fails closed via forceRecomputeMeta')
+        assert.equal(res.value.firstHour, '2026-12-25 10')
+      }
+      await browserLink.client.close()
+    }
+  }
+
+  // Short-range non-agent metaFocus preservation: when `usageView` already ran with
+  // `excludeAgents: true` (`agentsExcluded: true`), a valid non-agent `owner:` or `model:`
+  // metaFocus with 52-week history but zero rows in the narrow `rows` window MUST preserve
+  // `metaFocus` and full 52-week metadata (while `owner:agent:*` is still fail-closed cleared).
+  {
+    const narrowExcludedOwnerFocus = {
+      owners: [{ key: 'm1', kind: 'bot', id: 'm1', name: 'Chief' }],
+      models: [{ key: 'deepseek/chat', provider: 'deepseek', model: 'chat', name: 'DeepSeek Chat' }],
+      kinds: ['chat'],
+      rows: [['2026-12-25 10', 0, 0, 0, 200, 10, 0, 80, 2]],
+      firstHour: '2026-06-01 09',
+      modelTotals: { 'deepseek/chat': 290, 'openai/gpt-5': 1200 },
+      dailyTotals: { '2026-06-01': 700, '2026-11-15': 500 },
+      activeDays: ['2026-06-01', '2026-11-15'],
+      metaFocus: 'owner:m2-historical',
+      now: '2026-12-25 12',
+      scanning: false,
+    }
+    const keptOwner = sanitizeUsageForBrowser(narrowExcludedOwnerFocus, { agentsExcluded: true })
+    assert.equal(keptOwner.metaFocus, 'owner:m2-historical')
+    assert.equal(keptOwner.firstHour, '2026-06-01 09')
+    assert.deepEqual(keptOwner.activeDays, ['2026-06-01', '2026-11-15'])
+    assert.deepEqual({ ...keptOwner.dailyTotals }, { '2026-06-01': 700, '2026-11-15': 500 })
+    assert.deepEqual({ ...keptOwner.modelTotals }, { 'deepseek/chat': 290, 'openai/gpt-5': 1200 })
+
+    const narrowModelFocus = { ...narrowExcludedOwnerFocus, metaFocus: 'model:openai/gpt-5' }
+    const keptModelDirect = sanitizeUsageForBrowser(narrowModelFocus)
+    assert.equal(keptModelDirect.metaFocus, 'model:openai/gpt-5')
+    assert.deepEqual(keptModelDirect.activeDays, ['2026-06-01', '2026-11-15'])
+
+    const blockedAgentFocus = sanitizeUsageForBrowser({ ...narrowExcludedOwnerFocus, metaFocus: 'owner:agent:a1' }, { agentsExcluded: true })
+    assert.equal(blockedAgentFocus.metaFocus, null)
+    assert.deepEqual(blockedAgentFocus.activeDays, ['2026-12-25'])
+
+    // End-to-end paired browser in plugin mode (`ownWindow: false`) preserves 52w metaFocus.
+    const home = mkdtempSync(join(tmpdir(), 'dsb-browser-usage-metafocus-'))
+    const ctx = fakeContext()
+    const rt = {
+      home,
+      ctx,
+      config: { ownWindow: false },
+      state: { revision: 1 },
+      load: async () => {},
+      readOnly: () => undefined,
+    }
+    installPhone(rt)
+    rt.phoneServe(async (endpoint, _payload, _signal, meta) => {
+      if (endpoint === 'usage') {
+        assert.equal(meta?.allowBrowserAgents, false)
+        return { ok: true, value: narrowExcludedOwnerFocus }
+      }
+      return { ok: true, value: { revision: 1 } }
+    })
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+    await until(async () => rt.phoneView(), view => view.status === 'online')
+    const pairBrowser = await rt.phoneEndpoint('phone-pair', {})
+    const browserLink = phone(parsePairingUri(pairBrowser.pairing.browserUri), { pairingCode: parsePairingUri(pairBrowser.pairing.browserUri).code, name: 'Web' })
+    await browserLink.client.connect()
+    const res = await browserLink.client.rpc('bot', {
+      endpoint: 'usage',
+      payload: { sinceMs: Date.UTC(2026, 11, 24), includeMeta: true, focusKey: 'owner:m2-historical' },
+    })
+    assert.equal(res.ok, true)
+    assert.equal(res.value.metaFocus, 'owner:m2-historical')
+    assert.equal(res.value.firstHour, '2026-06-01 09')
+    assert.deepEqual(res.value.activeDays, ['2026-06-01', '2026-11-15'])
+    assert.deepEqual({ ...res.value.dailyTotals }, { '2026-06-01': 700, '2026-11-15': 500 })
+    await browserLink.client.close()
+  }
 })
