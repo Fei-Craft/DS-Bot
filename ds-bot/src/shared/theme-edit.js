@@ -1,8 +1,8 @@
 // On-demand theme derivation helpers for Settings -> Appearance and VS Code theme import.
 // Re-exported from `themes.js`; kept separate so cold-start eager JS only loads runtime theme tokens.
-import { isHex } from '../shared/inks.js'
-import { BASE_KEYS, contrast, READABLE } from '../shared/appearance.js'
-import { accentInk } from '../shared/theme-palette.js'
+import { isHex } from './inks.js'
+import { BASE_KEYS, contrast, READABLE } from './appearance.js'
+import { accentInk } from './theme-palette.js'
 
 // Where a new background starts when the user picks its kind (appearance-page.js).
 export const BACKGROUND_STARTS = { color: { light: '#dfe6f5', dark: '#1d2433' }, from: '#9ab6ff', to: '#f7c6d9' }
