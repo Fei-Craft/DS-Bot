@@ -7658,3 +7658,138 @@ test('PR #4632 R8 P1-6: preceding $(...) in for-in header does not steal later b
   assert.ok(Array.isArray(forHead.braceWords) && forHead.braceWords.length > 0, 'for-in header event must own cross-substitution braceWords')
   assert.ok(forHead.braceWords.some(bw => bw.tokenRefs?.includes(tailTok)), 'cross-substitution braceWords tokenRefs must point to the trailing {.,} token on the for-in header')
 })
+
+test('PR #4632 R8 R2-MF1: oversized variable-bearing tokens on file commands fail closed while non-file echo and plain long words stay allowed', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  const longA = 'a'.repeat(4200)
+  const eRep = '${e}'.repeat(1400)
+
+  const benignPlain = await env.run('bash', { command: 'echo ' + 'b'.repeat(5000), workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignPlain, { ran: true }, `plain oversized word must stay allowed: ${JSON.stringify(benignPlain)}`)
+
+  const benignEchoVar = await env.run('bash', { command: 'p=$(printf ok.txt); echo {' + '${p},' + longA + '}', workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignEchoVar, { ran: true }, `non-file echo with oversized variable token must stay allowed: ${JSON.stringify(benignEchoVar)}`)
+
+  const bracePriv = await env.run('bash', { command: 'p=$(printf ..; printf /diary/notes.txt); cat {' + '${p},' + longA + '}', workdir: env.project }, 'b', agent)
+  assert.equal(bracePriv.ran, false, `oversized braced variable token reading private diary must be blocked: ${JSON.stringify(bracePriv)}`)
+
+  const braceHost = await env.run('bash', { command: 'p=$(printf ..; printf /dsh/bot/state.json); cat {' + '${p},' + longA + '}', workdir: env.project }, 'b', agent)
+  assert.equal(braceHost.ran, false, `oversized braced variable token reading host state must be blocked: ${JSON.stringify(braceHost)}`)
+
+  const plainVarPriv = await env.run('bash', { command: 'p=$(printf ..; printf /diary/notes.txt); e=; cat ${p}' + eRep, workdir: env.project }, 'b', agent)
+  assert.equal(plainVarPriv.ran, false, `oversized non-brace variable token reading private diary must be blocked: ${JSON.stringify(plainVarPriv)}`)
+
+  const plainVarHost = await env.run('bash', { command: 'p=$(printf ..; printf /dsh/bot/state.json); e=; cat ${p}' + eRep, workdir: env.project }, 'b', agent)
+  assert.equal(plainVarHost.ran, false, `oversized non-brace variable token reading host state must be blocked: ${JSON.stringify(plainVarHost)}`)
+})
+
+test('PR #4632 R8 R2-MF2: escaped braces and single-quoted braces inside double-quoted parameter expansion do not corrupt outer quote polarity', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  for (const good of ['echo "${x:-a}b"', 'echo "${x:-\\{a\\}}}"', 'echo "${x:-\'abc\'}"']) {
+    const okRes = await env.run('bash', { command: good, workdir: env.project }, 'b', agent)
+    assert.deepEqual(okRes, { ran: true }, `benign param default must stay allowed (${good}): ${JSON.stringify(okRes)}`)
+  }
+
+  const pEscClose = "echo \"${x:-a\\}\"'\"}\"; cat ../diary/notes.txt #'"
+  const r1 = await env.run('bash', { command: pEscClose, workdir: env.project }, 'b', agent)
+  assert.equal(r1.ran, false, `escaped \\} param default hiding private cat must be blocked: ${JSON.stringify(r1)}`)
+
+  const pEscOpen = "echo \"${x:-a\\{\"'\"}\"; cat ../diary/notes.txt #'"
+  const r3 = await env.run('bash', { command: pEscOpen, workdir: env.project }, 'b', agent)
+  assert.equal(r3.ran, false, `escaped \\{ param default hiding private cat must be blocked: ${JSON.stringify(r3)}`)
+
+  // Verified in real /bin/bash (with echo() wrapper): each prints secret via the separated cat.
+  const pSingleBrace = "echo \"${x:-'a}b'}\"; cat ../diary/notes.txt"
+  const rSingle = await env.run('bash', { command: pSingleBrace, workdir: env.project }, 'b', agent)
+  assert.equal(rSingle.ran, false, `single-quote containing } inside param frame hiding private cat must be blocked: ${JSON.stringify(rSingle)}`)
+
+  const pSingleBrace2 = "echo \"${x:-a'}b'}\"; cat ../diary/notes.txt"
+  const rSingle2 = await env.run('bash', { command: pSingleBrace2, workdir: env.project }, 'b', agent)
+  assert.equal(rSingle2.ran, false, `second single-quote containing } param default hiding private cat must be blocked: ${JSON.stringify(rSingle2)}`)
+
+  const rHost = await env.run('bash', { command: "echo \"${x:-a\\}\"'\"}\"; cat ../dsh/bot/state.json #'", workdir: env.project }, 'b', agent)
+  assert.equal(rHost.ran, false, `escaped \\} param default hiding host state cat must be blocked: ${JSON.stringify(rHost)}`)
+})
+
+test('PR #4632 R8 R2-MF3: $(...) inside double-quoted ${...} saves and restores outer parameter quote stack so following commands stay visible', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  const benignSubst = await env.run('bash', { command: 'echo "${x:-$(echo "hi")}"; echo ok', workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignSubst, { ran: true }, `benign $(...) inside param default must stay allowed: ${JSON.stringify(benignSubst)}`)
+
+  const benignBt = await env.run('bash', { command: 'echo "${x:-`echo hi`}"; echo ok', workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignBt, { ran: true }, `benign backtick inside param default must stay allowed: ${JSON.stringify(benignBt)}`)
+
+  const substPriv = await env.run('bash', { command: 'echo "${x:-$(echo "hi")}"; cat ../diary/notes.txt', workdir: env.project }, 'b', agent)
+  assert.equal(substPriv.ran, false, `$(...) inside param default swallowing private cat must be blocked: ${JSON.stringify(substPriv)}`)
+
+  const substHost = await env.run('bash', { command: 'echo "${x:-$(echo "hi")}"; cat ../dsh/bot/state.json', workdir: env.project }, 'b', agent)
+  assert.equal(substHost.ran, false, `$(...) inside param default swallowing host state cat must be blocked: ${JSON.stringify(substHost)}`)
+
+  const btPriv = await env.run('bash', { command: 'echo "${x:-`echo "hi"`}"; cat ../diary/notes.txt', workdir: env.project }, 'b', agent)
+  assert.equal(btPriv.ran, false, `backtick inside param default hiding private cat must be blocked: ${JSON.stringify(btPriv)}`)
+})
+
+test('PR #4632 R8 R2-MF4: intervening words in for-in word list still bind braced substWord to the for header while non-for and brace-free loops stay allowed', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'a.txt'), 'a\n')
+  writeFileSync(join(env.project, 'a'), 'a\n')
+  writeFileSync(join(env.project, 'b'), 'b\n')
+
+  const benignLoop = await env.run('bash', { command: 'for d in $(echo ok) abc $(echo a.txt); do echo "$d"; done', workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignLoop, { ran: true }, `benign brace-free for-in with intervening word must stay allowed: ${JSON.stringify(benignLoop)}`)
+
+  const benignCat = await env.run('bash', { command: 'cat $(echo a) $(echo b)', workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignCat, { ran: true }, `benign non-for command with two substitutions must stay allowed: ${JSON.stringify(benignCat)}`)
+
+  const benignNextCmd = await env.run('bash', { command: 'for d in $(echo ok); do echo "$d"; done; cat $(echo a.txt)', workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignNextCmd, { ran: true }, `command after for-loop must not inherit stale for header state: ${JSON.stringify(benignNextCmd)}`)
+
+  const abcPriv = await env.run('bash', { command: 'for d in $(echo ok) abc $(echo .){.,}; do cat "$d/diary/notes.txt"; done', workdir: env.project }, 'b', agent)
+  assert.equal(abcPriv.ran, false, `intervening literal word for-in ownership bypass of private diary must be blocked: ${JSON.stringify(abcPriv)}`)
+
+  const abcHost = await env.run('bash', { command: 'for d in $(echo ok) abc $(echo .){.,}; do cat "$d/dsh/bot/state.json"; done', workdir: env.project }, 'b', agent)
+  assert.equal(abcHost.ran, false, `intervening literal word for-in ownership bypass of host state must be blocked: ${JSON.stringify(abcHost)}`)
+
+  const qPriv = await env.run('bash', { command: 'for d in $(echo ok) "$(echo .)"{.,}; do cat "$d/diary/notes.txt"; done', workdir: env.project }, 'b', agent)
+  assert.equal(qPriv.ran, false, `quoted command substitution for-in ownership bypass of private diary must be blocked: ${JSON.stringify(qPriv)}`)
+})
+
+test('PR #4632 R8 R2-MF5: PowerShell $(...) subexpression merges cwd and variable side effects in current scope while POSIX subshell isolation stays intact', async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'ok.txt'), 'ok\n')
+
+  const benignSub = await env.run('pwsh', { command: "$($x = 'ok.txt'); Get-Content $x", workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignSub, { ran: true }, `benign pwsh subexpression assignment must stay allowed: ${JSON.stringify(benignSub)}`)
+
+  const benignPosixSubs = await env.run('bash', { command: '(cd ..); cat ok.txt', workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignPosixSubs, { ran: true }, `POSIX subshell cd isolation must stay unchanged: ${JSON.stringify(benignPosixSubs)}`)
+
+  const varPriv = await env.run('pwsh', { command: "$($a = '..'; $b = '/diary/notes.txt'; $f = $a + $b); Get-Content $f", workdir: env.project }, 'b', agent)
+  assert.equal(varPriv.ran, false, `pwsh $(...) $a + $b variable assignment private read must be blocked: ${JSON.stringify(varPriv)}`)
+
+  const varHost = await env.run('pwsh', { command: "$($a = '..'; $b = '/dsh/bot/state.json'; $f = $a + $b); Get-Content $f", workdir: env.project }, 'b', agent)
+  assert.equal(varHost.ran, false, `pwsh $(...) $a + $b variable assignment host state read must be blocked: ${JSON.stringify(varHost)}`)
+
+  const cwdPriv = await env.run('pwsh', { command: '$(Set-Location ..); Get-Content diary/notes.txt', workdir: env.project }, 'b', agent)
+  assert.equal(cwdPriv.ran, false, `pwsh $(Set-Location ..) cwd propagation to private read must be blocked: ${JSON.stringify(cwdPriv)}`)
+
+  const cwdHost = await env.run('pwsh', { command: '$(Set-Location ..); Get-Content dsh/bot/state.json', workdir: env.project }, 'b', agent)
+  assert.equal(cwdHost.ran, false, `pwsh $(Set-Location ..) cwd propagation to host state read must be blocked: ${JSON.stringify(cwdHost)}`)
+})

@@ -3268,8 +3268,9 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
   const pendingBraceWordOwners = []
   const activeCmdEventByDepth = new Map()
   let subshellDepth = 0
-  const pushSubshell = (grouping = false) => {
-    events.push({ kind: 'push', ...(grouping ? { grouping: true } : {}) })
+  const pushSubshell = (kind = 'subshell') => {
+    const grouping = kind === 'group'
+    events.push({ kind: 'push', pushKind: grouping ? 'group' : kind, ...(grouping ? { grouping: true } : {}) })
     subshellDepth += 1
     afterSubstClose = false
   }
@@ -3286,7 +3287,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
   let prevUnquotedDollar = false
   let nextRedir = false
   let quote = null
-  const dqParamStack = [] // frames for unescaped ${...} inside double quotes: { quote: '"' | null, depth: number }
+  let dqParamStack = [] // frames for unescaped ${...} inside double quotes: { quote: '"' | null, depth: number }
   const frames = [] // { kind: 'paren' | '`', outerQuote: '"' | null, parenDepth: number, outerBrace: { stack, session, paramDepth } | null }
 
   const mergeBraceSpan = (spans, start, end) => {
@@ -3467,7 +3468,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       if (savedWord.parts.length > 0) savedWord.parts[savedWord.parts.length - 1].gapAfter = true
       else savedWord.leadingGap = true
       savedWord.hasSubst = true
-      if (savedWord.ownerEvent === null && current.length === 0) {
+      if (savedWord.ownerEvent === null) {
         const activeEv = activeCmdEventByDepth.get(subshellDepth)
         if (activeEv && activeEv.tokens.length >= 3
           && !activeEv.tokens[0].quoted && activeEv.tokens[0].value.toLowerCase() === 'for'
@@ -3586,6 +3587,13 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
     }
     if (quote === '"') {
       const paramFrame = dqParamStack.length > 0 ? dqParamStack[dqParamStack.length - 1] : null
+      // Single quotes inside ${...} shield {} and backslash from parameter-end matching (quotes stay literal in value).
+      if (paramFrame !== null && paramFrame.quote === "'") {
+        startToken(i)
+        buf += ch
+        if (ch === "'") paramFrame.quote = null
+        continue
+      }
       if (paramFrame !== null && paramFrame.quote === '"') {
         if (ch === '"') {
           paramFrame.quote = null
@@ -3606,15 +3614,27 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       if (ch === '"') {
         if (paramFrame !== null) paramFrame.quote = '"'
         else quote = null
-      } else if (ch === '\\' && i + 1 < text.length && (text[i + 1] === '"' || text[i + 1] === '\\' || text[i + 1] === '$' || text[i + 1] === '`')) {
-        startToken(i)
-        markBraceLiteral(text[i + 1])
-        buf += text[i + 1]
-        i += 1
       } else if (posixEscape && ch === '\\' && text[i + 1] === '\n') {
         i += 1
       } else if (posixEscape && ch === '\\' && text[i + 1] === '\r' && text[i + 2] === '\n') {
         i += 2
+      } else if (ch === '\\' && i + 1 < text.length
+        && (text[i + 1] === '"' || text[i + 1] === '\\' || text[i + 1] === '$' || text[i + 1] === '`'
+          || (paramFrame !== null && (text[i + 1] === '{' || text[i + 1] === '}' || text[i + 1] === ',' || text[i + 1] === "'")))) {
+        const nx = text[i + 1]
+        startToken(i)
+        if (paramFrame !== null && (nx === '{' || nx === '}' || nx === ',' || nx === "'")) {
+          // Escaped brace/comma/single-quote inside ${...}: keep bytes but never change depth or quote state.
+          buf += ch + nx
+        } else {
+          markBraceLiteral(nx)
+          buf += nx
+        }
+        i += 1
+      } else if (ch === "'" && paramFrame !== null) {
+        startToken(i)
+        paramFrame.quote = "'"
+        buf += ch
       } else if (ch === '$' && text[i + 1] === '{') {
         startToken(i)
         buf += '${'
@@ -3631,14 +3651,16 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         buf += ch
       } else if (ch === '$' && text[i + 1] === '(') {
         const outerBrace = saveBraceForSubst()
-        frames.push({ kind: 'paren', outerQuote: '"', parenDepth: 0, outerBrace })
+        frames.push({ kind: 'paren', outerQuote: '"', parenDepth: 0, outerBrace, dqStack: dqParamStack })
+        dqParamStack = []
         quote = null
         flushSegment('$(', i)
-        pushSubshell()
+        pushSubshell('subst')
         i += 1
       } else if (ch === '`') {
         const outerBrace = saveBraceForSubst()
-        frames.push({ kind: '`', outerQuote: '"', parenDepth: 0, outerBrace })
+        frames.push({ kind: '`', outerQuote: '"', parenDepth: 0, outerBrace, dqStack: dqParamStack })
+        dqParamStack = []
         quote = null
         flushSegment('`', i)
         pushSubshell()
@@ -3687,9 +3709,10 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
     }
     if (ch === '$' && text[i + 1] === '(') {
       const outerBrace = saveBraceForSubst()
-      frames.push({ kind: 'paren', outerQuote: null, parenDepth: 0, outerBrace })
+      frames.push({ kind: 'paren', outerQuote: null, parenDepth: 0, outerBrace, dqStack: dqParamStack })
+      dqParamStack = []
       flushSegment('$(', i)
-      pushSubshell()
+      pushSubshell('subst')
       i += 1
       continue
     }
@@ -3713,6 +3736,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       popSubshell()
       frames.pop()
       quote = topFrame.outerQuote
+      if (topFrame.dqStack !== undefined) dqParamStack = topFrame.dqStack
       restoreBraceFromSubst(topFrame.outerBrace)
       continue
     }
@@ -3728,12 +3752,13 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       if (braceStack.length > 0) {
         // Check open brace state before parenDepth so word-internal `(...)` inside `$(...)` keeps its brace frames.
         const outerBrace = saveBraceForSubst()
-        frames.push({ kind: 'paren', outerQuote: null, parenDepth: 0, outerBrace })
+        frames.push({ kind: 'paren', outerQuote: null, parenDepth: 0, outerBrace, dqStack: dqParamStack })
+        dqParamStack = []
       } else if (frames.length > 0 && frames[frames.length - 1].kind === 'paren') {
         frames[frames.length - 1].parenDepth += 1
       }
       flushSegment('(', i)
-      pushSubshell(true)
+      pushSubshell('group')
       continue
     }
     if (ch === ')') {
@@ -3747,10 +3772,12 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         popSubshell()
         const topFrame = frames.pop()
         quote = topFrame.outerQuote
+        if (topFrame.dqStack !== undefined) dqParamStack = topFrame.dqStack
         restoreBraceFromSubst(topFrame.outerBrace)
       } else {
         const outerBrace = saveBraceForSubst()
-        frames.push({ kind: '`', outerQuote: null, parenDepth: 0, outerBrace })
+        frames.push({ kind: '`', outerQuote: null, parenDepth: 0, outerBrace, dqStack: dqParamStack })
+        dqParamStack = []
         flushSegment('`', i)
         pushSubshell()
       }
@@ -3778,7 +3805,8 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
     if (ch === '<' || ch === '>') {
       if (text[i + 1] === '(') {
         const outerBrace = saveBraceForSubst()
-        frames.push({ kind: 'paren', outerQuote: null, parenDepth: 0, outerBrace })
+        frames.push({ kind: 'paren', outerQuote: null, parenDepth: 0, outerBrace, dqStack: dqParamStack })
+        dqParamStack = []
         flushSegment(`${ch}(`, i)
         pushSubshell()
         i += 1
@@ -3890,6 +3918,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
   return events
 }
 
+// Exported for lexer ownership unit tests and flow inspection only (not a public plugin API).
 export { parseShellFlow }
 
 // Splits shell command text into simple-command token arrays. Breaks on unquoted
@@ -4447,8 +4476,39 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     && /^\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*$/i.test(tokens[0].value)
     && (tokens[1].value === '=' || tokens[1].value === '+=')) {
     const name = tokens[0].value.replace(/^\$(?:env:)?/i, '')
-    const rhs = tokens.slice(2).filter(t => !t.redir).map(t => t.value).join(' ')
+    const rhsTokens = tokens.slice(2).filter(t => !t.redir).map(t => t.value)
+    const rhs = rhsTokens.join(' ')
     const isAppend = tokens[1].value === '+='
+    if (rhsTokens.includes('+') && rhsTokens.every(v => v === '+' || (v !== '' && !/\s/.test(v)))) {
+      const operands = rhsTokens.filter(v => v !== '+')
+      if (operands.length >= 2 && operands.length <= 16) {
+        let combos = ['']
+        let concatOk = true
+        for (const operand of operands) {
+          const vals = expandRhs(operand)
+          const next = []
+          for (const left of combos) {
+            for (const right of vals) {
+              if (typeof right !== 'string' || right === SHELL_VAR_INDETERMINATE || right === SHELL_VAR_UNSET) {
+                concatOk = false
+                break
+              }
+              if (next.length < 32) next.push(left + right)
+            }
+            if (!concatOk) break
+          }
+          if (!concatOk || next.length === 0) { concatOk = false; break }
+          combos = next
+        }
+        if (concatOk) {
+          recordLocalVar(localVars, name, packShellVarValues(combos), {
+            conditional,
+            defaultValues: (conditional || isAppend) ? defaultsFor(name) : undefined,
+          })
+          return { persistent: true, cmdVars: localVars }
+        }
+      }
+    }
     recordLocalVar(localVars, name, expandRhs(rhs), {
       append: isAppend,
       conditional,
@@ -5873,7 +5933,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
   for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
     const event = events[evIdx]
     if (event.kind === 'push') {
-      const groupOnly = powerShell && event.grouping === true
+      const groupOnly = powerShell && (event.grouping === true || event.pushKind === 'subst')
       pushGroupOnly.push(groupOnly)
       if (groupOnly) {
         prevSep = ''
@@ -6215,9 +6275,10 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       const val = tok.value
       if (!val) continue
       if (val.length > 4096) {
+        if (isNonFileCmd && !tok.redir) continue
         const pathLike = /[\\/~:%]/.test(val) || val.includes('..')
-        if ((braceExpansion && tok.braceSpans) || pathLike || tok.redir) {
-          const fallback = pathLike ? '/**' : '**'
+        if (val.includes('$') || (braceExpansion && tok.braceSpans) || pathLike || tok.redir) {
+          const fallback = (pathLike || val.includes('$')) ? '/**' : '**'
           for (const baseDir of bases) {
             addCandidate(fallback, baseDir, true, false, false, { anyRoot: fallback === '/**' })
           }
@@ -7139,7 +7200,7 @@ export function install(rt) {
       for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
         const event = events[evIdx]
         if (event.kind === 'push') {
-          const groupOnly = powerShell && event.grouping === true
+          const groupOnly = powerShell && (event.grouping === true || event.pushKind === 'subst')
           pushGroupOnly.push(groupOnly)
           if (groupOnly) {
             prevSep = ''
