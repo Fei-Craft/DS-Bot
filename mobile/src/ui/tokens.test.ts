@@ -65,10 +65,10 @@ test('the mobile springs are the shared table exactly, no drift', () => {
   assert.deepEqual(SPRING_LIST, withMass(SPRINGS.list))
   assert.deepEqual(SPRING_STRETCH, withMass(SPRINGS.stretch))
   assert.deepEqual(SPRING_POP, withMass(SPRINGS.pop))
-  // The desktop physics: stretch 320/20 and pop 500/22, the values the old phone
+  // The desktop physics: stretch 320/20 and pop 500/31.3 (ζ=0.7), the values the old phone
   // recomputation drifted away from.
   assert.equal(SPRING_POP.stiffness, 500)
-  assert.equal(SPRING_POP.damping, 22)
+  assert.equal(SPRING_POP.damping, 31.3)
   assert.equal(SPRING_STRETCH.stiffness, 320)
   assert.equal(SPRING_STRETCH.damping, 20)
   // springOf still matches w²/2ζw for the clean parameters (micro-rounded exact).

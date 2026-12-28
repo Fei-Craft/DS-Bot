@@ -553,7 +553,7 @@ button.bt-q-opt:hover::before,button.bt-q-opt:hover+.bt-q-opt::before,.bt-q-opt[
 button.bt-q-opt:hover:not(:disabled){background:var(--bt-hover)}
 button.bt-q-opt:active:not(:disabled){background:var(--bt-active)}
 button.bt-q-opt:disabled{cursor:default}
-button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
+button.bt-q-opt:disabled:not([aria-busy]){opacity:.5;transition:opacity .15s ease .3s}
 .bt-q-opt:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-q-opt[aria-pressed=true]{background:var(--bt-active)}
 .bt-q :is(button.bt-q-opt:hover,.bt-q-opt[aria-pressed=true]) .bt-key{background:var(--bt-card);color:var(--bt-ink)}

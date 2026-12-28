@@ -410,10 +410,12 @@ body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,t
 .bt-dialog-log .bt-q-inline{margin:8px 0 4px}
 .bt-q-hold{width:100%;display:flex}
 /* A pending card the settled reply already claimed hides in the same frame so the fold-in never shows two copies. */
-.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed]{display:none}
+.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed],.bt-q-inline:has(>[data-bt-empty]:only-child){display:none}
 .bt-q-hold>.bt-q{margin:0;max-width:min(550px,86%)}
 .bt-q-hold>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
 .bt-q-settled{animation:none}
+.bt-q-inline:has(>.bt-q-ghost){position:relative}
+.bt-q-inline>.bt-q.bt-q-ghost{position:absolute;margin:0;max-width:none;overflow:hidden;background:none;box-shadow:none;animation:none;pointer-events:none}
 .bt-q-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
 .bt-q-head-row{display:flex;align-items:center;gap:4px;min-width:0}
 .bt-q-head-row>.bt-q-head{flex:1 1 auto}
