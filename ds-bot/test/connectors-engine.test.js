@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
+import { Context } from '@deepseek-ai/cordis'
 
 const execFileP = promisify(execFile)
 
@@ -496,9 +497,13 @@ test('refresh is single-flight, rotates the refresh token, and invalid_grant mea
   assert.equal(JSON.stringify(logs).includes('RT-2'), false)
   // A connector that needs sign-in again can still be asked for with a card.
   const ask = rt.teamTools.find(d => d.name === 'request_connector')
-  const asked = String(await ask.execute({ id: 'notion', purpose: 'Search pages' }, { agent: { id: 'm1' }, concludeTurn: () => {} }))
+  rt.callSeq = (id, callId) => (id === 'm1' && callId === 'call_0' ? 9 : undefined)
+  rt.callTime = (id, callId) => (id === 'm1' && callId === 'call_0' ? 2000 : undefined)
+  const asked = String(await ask.execute({ id: 'notion', purpose: 'Search pages' }, { agent: { id: 'm1' }, callId: 'call_0', concludeTurn: () => {} }))
   assert.doesNotMatch(asked, /already connected/)
-  assert.equal(rt.state.connectorRequests.m1.at(-1).name, 'Notion', 'the card names the service, not its id')
+  const card = rt.state.connectorRequests.m1.at(-1)
+  assert.equal(card.name, 'Notion', 'the card names the service, not its id')
+  assert.deepEqual([card.callId, card.callSeq, card.callTime], ['call_0', 9, 2000])
 })
 
 // An already-connected row's refresh re-discovers metadata on the stored
@@ -1736,20 +1741,17 @@ test('an expired remote MCP session transparently re-initializes in the gateway 
   const tools = new Map()
   const ready = new Map()
   let unregisterCount = 0
+  const mcp = new Context()
+  mcp.provide('tools', {
+    register(tool) {
+      tools.set(tool.name, tool)
+      return () => { unregisterCount++; tools.delete(tool.name) }
+    },
+  })
   ctx.plugin = (mounted, config) => {
-    const disposers = []
-    const fiber = { uid: 1 }
-    const child = {
-      root: ctx, fiber, get() {}, logger: ctx.logger, on() {}, inject() {},
-      effect(fn) { disposers.push(fn()) },
-      tools: { register(tool) { tools.set(tool.name, tool); return () => { unregisterCount++; tools.delete(tool.name) } } },
-    }
-    const startup = mounted.apply(child, mounted.Config(config))
-    ready.set(config.serverName, startup)
-    return {
-      await: () => startup,
-      async dispose() { fiber.uid = null; for (const dispose of disposers.reverse()) await dispose() },
-    }
+    const fiber = mcp.plugin(mounted, config)
+    ready.set(config.serverName, fiber.await())
+    return fiber
   }
   const sessions = new Map()
   const calls = []
@@ -1796,6 +1798,7 @@ test('an expired remote MCP session transparently re-initializes in the gateway 
   })
   t.after(async () => {
     await ctx.dispose()
+    await mcp.fiber.dispose()
     upstream.closeAllConnections()
     await new Promise(resolve => upstream.close(resolve))
     rmSync(home, { recursive: true, force: true })
@@ -2197,11 +2200,14 @@ test('mail account add verifies before saving; a bad code fails cleanly; send ne
   assert.ok(send && draft)
   let concluded = false
   const exec = { agent: { id: 'm1' }, callId: 'call-1', concludeTurn: () => { concluded = true } }
+  rt.callSeq = (id, callId) => (id === 'm1' && callId === 'call-1' ? 9 : undefined)
+  rt.callTime = (id, callId) => (id === 'm1' && callId === 'call-1' ? 2000 : undefined)
   const answer = await send.execute({ to: 'you@test.dev', subject: 'Hi', body: 'Body text' }, exec)
   assert.match(String(answer), /send card|on screen/i)
   assert.equal(concluded, true)
   const request = rt.state.mailRequests.m1.at(-1)
   assert.equal(request.status, 'pending')
+  assert.deepEqual([request.callSeq, request.callTime], [9, 2000])
   assert.equal(sessions.get(addressAt('163.com')).calls.some(c => c[0] === 'send'), false)
   // Cancel: nothing is sent; a new card, then Send, sends once.
   assert.equal(await rt.connectorEndpoint('mail-send-answer', { requestId: request.id, choice: 'cancel' }), true)

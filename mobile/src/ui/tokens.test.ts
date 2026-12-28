@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { inkColor, palette, springOf, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPRING_STRETCH, SPRING_TAP, SHARED_SPRINGS } from './tokens-core.ts'
+import { inkColor, over, palette, springOf, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPRING_STRETCH, SPRING_TAP, SHARED_SPRINGS } from './tokens-core.ts'
 import { accentIn, accentInk, BUILT_IN_THEMES, DARK_INK, darkAccent, resolveThemes } from '../../../ds-bot/src/shared/theme-palette.js'
 import { SPRINGS } from '../../../ds-bot/src/shared/motion-springs.js'
 
@@ -65,10 +65,10 @@ test('the mobile springs are the shared table exactly, no drift', () => {
   assert.deepEqual(SPRING_LIST, withMass(SPRINGS.list))
   assert.deepEqual(SPRING_STRETCH, withMass(SPRINGS.stretch))
   assert.deepEqual(SPRING_POP, withMass(SPRINGS.pop))
-  // The desktop physics: stretch 320/20 and pop 500/22, the values the old phone
+  // The desktop physics: stretch 320/20 and pop 500/31.3 (ζ=0.7), the values the old phone
   // recomputation drifted away from.
   assert.equal(SPRING_POP.stiffness, 500)
-  assert.equal(SPRING_POP.damping, 22)
+  assert.equal(SPRING_POP.damping, 31.3)
   assert.equal(SPRING_STRETCH.stiffness, 320)
   assert.equal(SPRING_STRETCH.damping, 20)
   // springOf still matches w²/2ζw for the clean parameters (micro-rounded exact).
@@ -79,7 +79,7 @@ test('the mobile springs are the shared table exactly, no drift', () => {
 test('the palette carries every token the carrier and cards read', () => {
   for (const dark of [false, true]) {
     const p = palette(dark)
-    for (const key of ['ink', 'ink2', 'ink3', 'bubble', 'main', 'card', 'line', 'line2', 'lineWeak', 'hover', 'accent', 'accentInk', 'user', 'userInk', 'tagBg', 'tagInk', 'warn', 'danger', 'green', 'star', 'knob'] as const) {
+    for (const key of ['ink', 'ink2', 'ink3', 'bubble', 'main', 'card', 'line', 'line2', 'lineWeak', 'hover', 'accent', 'accentInk', 'user', 'userInk', 'tagBg', 'tagInk', 'warn', 'danger', 'dangerInk', 'green', 'star', 'knob'] as const) {
       assert.equal(typeof p[key], 'string', `${key} missing in ${dark ? 'dark' : 'light'}`)
       assert.notEqual(p[key], '', `${key} empty`)
     }
@@ -101,4 +101,11 @@ test('the phone no longer reads the desktop client theme module', async () => {
   const shell = readFileSync(new URL('./tokens.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(shell, /client\/themes/)
   assert.match(shell, /export \* from '\.\/tokens-core\.ts'/)
+})
+
+test('a tint over a surface comes out solid, and an unknown color leaves the surface', () => {
+  assert.equal(over('rgba(160,160,160,.2)', '#1b1b1b'), 'rgb(54,54,54)')
+  assert.equal(over('rgba(119, 119, 119, 0.5)', '#ffffff'), 'rgb(187,187,187)')
+  assert.equal(over('#333333', '#f7f7f7'), '#f7f7f7')
+  for (const dark of [false, true]) assert.match(over(palette(dark).active, palette(dark).sidebar), /^rgb\(/)
 })
