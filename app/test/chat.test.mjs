@@ -3459,4 +3459,101 @@ test('ChatTranscript clears pending DM reply latch when a streaming turn ends/er
   }
 })
 
+test('ChatTranscript preserves non-streaming DM replies arriving during paging until paging settles without double-announcing', async () => {
+  const prevTestCall = sandbox.__testCall
+  let resolvePage = null
+  sandbox.__testCall = (endpoint) => {
+    if (endpoint === 'session-page') {
+      return new Promise((resolve) => { resolvePage = resolve })
+    }
+    return prevTestCall ? prevTestCall(endpoint) : Promise.resolve({})
+  }
+  const { pushFrame, tree, unmount } = view({})
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    pushFrame({
+      type: 'snapshot',
+      header: { id: 'b1', cwd: '/tmp' },
+      cursor: 10,
+      records: [
+        { event: { type: 'turn/start', seq: 9, time: 100, data: { turn: 2 } } },
+        { event: { type: 'assistant/message', seq: 10, time: 110, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'Existing reply' }] } } } },
+      ],
+      hasMore: true,
+    })
+    await tick()
+    await tick()
+    const initialTree = tree()
+    assert.equal(liveText(initialTree), '', 'initial history must not announce')
+
+    // Start paging earlier messages (dmChat.paging becomes true).
+    const [loadEarlier] = all(initialTree, node => node.type === 'button' && node.props.children.includes('Load earlier'))
+    assert.ok(loadEarlier, 'Load earlier button renders when hasMore is true')
+    void loadEarlier.props.onClick()
+    await tick()
+    tree()
+    assert.ok(resolvePage, 'session-page request is in flight')
+
+    // While paging is active, a new non-streaming visible assistant/message arrives.
+    pushFrame({
+      type: 'event',
+      event: { type: 'assistant/message', seq: 11, time: 200, data: { turn: 3, step: 1, message: { content: [{ type: 'text', text: 'Non-streaming reply during paging' }] } } },
+    })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'must wait until paging settles before announcing')
+
+    // Resolve earlier page with older records (seq 1..2) -> paging becomes false,
+    // and the non-streaming reply (seq 11) must now be announced instead of swallowed.
+    resolvePage({
+      records: [
+        { event: { type: 'turn/start', seq: 1, time: 10, data: { turn: 1 } } },
+        { event: { type: 'assistant/message', seq: 2, time: 20, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Older paged history' }] } } } },
+      ],
+      hasMore: true,
+    })
+    resolvePage = null
+    await tick()
+    await tick()
+    tree()
+    const afterFirstPage = tree()
+    const rawAfterNonStreaming = String(liveNode(afterFirstPage)?.props?.children?.[0] ?? '')
+    assert.equal(liveText(afterFirstPage), 'New reply from Bot', 'non-streaming reply arriving during paging announces once paging finishes')
+
+    // Next: a streaming reply settles while paging is active -> announces immediately,
+    // and must NOT double-announce when paging finishes.
+    const [loadEarlier2] = all(afterFirstPage, node => node.type === 'button' && node.props.children.includes('Load earlier'))
+    assert.ok(loadEarlier2, 'Load earlier button renders for second page')
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 12, time: 300, data: { turn: 4 } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 's4', revision: 1, turn: 4, step: 1, startedAfterSeq: 12 } })
+    await tick()
+    await tick()
+    tree()
+    void loadEarlier2.props.onClick()
+    await tick()
+    tree()
+    assert.ok(resolvePage, 'second session-page request is in flight')
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 13, time: 310, data: { turn: 4, step: 1, message: { content: [{ type: 'text', text: 'Streaming reply during paging' }] } } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 's4', revision: 2, index: 0 } })
+    await tick()
+    await tick()
+    tree()
+    const rawAfterStream = String(liveNode(tree())?.props?.children?.[0] ?? '')
+    assert.equal(liveText(tree()), 'New reply from Bot', 'streaming reply announces when it lands during paging')
+    assert.notEqual(rawAfterStream, rawAfterNonStreaming, 'fresh live announcement emitted for streaming reply')
+
+    resolvePage({ records: [], hasMore: false })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(String(liveNode(tree())?.props?.children?.[0] ?? ''), rawAfterStream, 'settling paging must not double-announce an already-announced streaming reply')
+  } finally {
+    sandbox.__testCall = prevTestCall
+    unmount()
+  }
+})
+
 

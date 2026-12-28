@@ -2079,7 +2079,12 @@ export const Transcript = memo(function Transcript({
       ) {
         announceReply(bot?.name)
       }
-      if (!pending) { baseCount = count; baseSeq = maxSeq; baseAllSeq = allMaxSeq; baseEventSeq = maxEventSeq }
+      if (!pending && (announced || (!dmChat.loading && !dmChat.paging))) {
+        baseCount = count
+        baseSeq = maxSeq
+        baseAllSeq = allMaxSeq
+        baseEventSeq = maxEventSeq
+      }
     }
     dmReplyRef.current = {
       sessionId: viewedSessionId,
