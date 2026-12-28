@@ -3,7 +3,7 @@ import { createServer as createHttpServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { connect as connectTcp } from 'node:net'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
@@ -2791,6 +2791,10 @@ test('resolveSessionContext maps a group\'s own Session and its archived parts t
   assert.ok(host, 'general native plugin should mount and expose its host')
 
   const resolve = id => host.resolveSessionContext(id)
+  rt.workerOwners.set('ws-a', { botId: 'bot-a', roomId: 'room-1' })
+  assert.deepEqual(resolve('ws-a'), {
+    sessionId: 'ws-a', botId: 'bot-a', botName: 'Alpha', roomId: 'room-1', roomName: 'Crew',
+  })
   const roomCtx = resolve('room-1')
   assert.deepEqual(
     { sessionId: roomCtx.sessionId, botId: roomCtx.botId, roomId: roomCtx.roomId, roomName: roomCtx.roomName },
@@ -3083,11 +3087,13 @@ test('plugin teardown does not deadlock on a lock-blocked pm.setBundleEnabled an
   await fourth.rt.load()
   await fourth.rt.reconcilePlugins()
 
-  // Start an out-of-queue slot switch that blocks inside disableDshSlotBundle -> pm.setBundleEnabled.
+  // Start a slot switch that blocks inside disableDshSlotBundle -> pm.setBundleEnabled.
   const slotSwitchPromise = fourth.call('plugins-slot-set', { slot: 'browser', id: 'builtin:refs' })
   await outOfQueueWriteEnteredPromise
 
-  // Simultaneously run a pure local mount on reconcileQueue that pauses mid-mount.
+  // Registering a native plugin while plugins-slot-set is in flight stays serialized on the
+  // unified plugin queue instead of interleaving mid-mutation, then starts once the switch ends.
+  let localMountStarted = false
   let localMountEntered
   const localMountEnteredPromise = new Promise((resolve) => { localMountEntered = resolve })
   let releaseLocalMount
@@ -3098,23 +3104,27 @@ test('plugin teardown does not deadlock on a lock-blocked pm.setBundleEnabled an
     name: 'Async Local',
     category: 'tools',
     async mount() {
+      localMountStarted = true
       localMountEntered()
       await localMountGate
       return { dispose() { localMountDisposed += 1 } }
     },
   }))
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(localMountStarted, false, 'background reconcile must wait behind an in-flight host mutation')
+
+  releaseOutOfQueueWrite()
   await localMountEnteredPromise
 
-  // Teardown must NOT skip draining reconcileQueue just because the out-of-queue PM write is pending.
+  // Teardown must drain the active local mount before returning and dispose it cleanly.
   let fourthStopped = false
   const fourthStopPromise = fourth.stop().then(() => { fourthStopped = true })
   await new Promise(resolve => setTimeout(resolve, 40))
-  assert.equal(fourthStopped, false, 'out-of-queue disableDshSlotBundle must not skip draining reconcileQueue')
+  assert.equal(fourthStopped, false, 'teardown must drain an active local reconcile before returning')
   releaseLocalMount()
   await fourthStopPromise
-  assert.equal(localMountDisposed, 1, 'local mount finishing during teardown must be disposed cleanly')
-  releaseOutOfQueueWrite()
   await slotSwitchPromise
+  assert.equal(localMountDisposed, 1, 'local mount finishing during teardown must be disposed cleanly')
 })
 
 test('native slot provider re-enable during teardown avoids a writer-lock deadlock and late mounts are disposed', async (t) => {
@@ -5990,13 +6000,13 @@ test('retired auto-heal preserves still-installed sibling package records, survi
 
     const reconcilePromise = sRace.rt.reconcilePlugins()
     await healStartedPromise
-    // Switch browser to `builtin:readonly` (or `dsh:alt-browser` via native provider) while auto-heal save is in flight.
+    // Switch browser to `builtin:readonly` while auto-heal save is in flight.
+    // Unified plugin op serialization queues `plugins-slot-set` strictly behind the active
+    // reconcile pass so auto-heal and user mutations never interleave; once auto-heal settles
+    // (whether it fails or succeeds), the user's switch executes next and wins.
     const switchPromise = sRace.call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
-    // Wait until setSlotInternal updates in-memory slot and persists before releasing the pending auto-heal save.
-    for (let i = 0; i < 50 && sRace.rt.state.plugins.slots.browser !== 'builtin:readonly'; i += 1) {
-      await delay(5)
-    }
-    assert.equal(sRace.rt.state.plugins.slots.browser, 'builtin:readonly')
+    await delay(15)
+    assert.equal(sRace.rt.state.plugins.slots.browser, 'dsh:dsh-ego-browser', 'queued slot switch must not interleave mid-reconcile')
     releaseHealSave()
     const [switchRes] = await Promise.all([switchPromise, reconcilePromise])
     sRace.rt.save = origSave
@@ -6070,4 +6080,185 @@ test('retired auto-heal preserves still-installed sibling package records, survi
   assert.equal(sScopedAlias.rt.state.plugins.slots.browser, 'builtin:bot-browser')
   assert.equal(sScopedAlias.rt.state.plugins.slotPackages?.browser, undefined)
   assert.equal(sScopedAlias.rt.state.plugins.managedBundles['@dshworks/dsh-ego-browser'], undefined)
+})
+
+test('A3-P1: refreshBundles skips pruning on non-array listBundles(), does not mutate store while read-only, and isolates multi-profile bundleTools/trustedOfficialBundles ownership', async (t) => {
+  // 1. Non-array listBundles() response must never wipe bundleTools or trustedOfficialBundles.
+  let listReturn = [
+    {
+      name: '@deepseek-ai/dsh-official-tool',
+      official: true,
+      availability: 'profile',
+      version: '1.0.0',
+      source: '@deepseek-ai/dsh-official-tool@1.0.0',
+      enabled: true,
+      installed: true,
+      removable: true,
+      tools: ['official_prefixless_run'],
+      rows: [],
+      overrides: [],
+    },
+  ]
+  const hNonArray = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: {},
+        enabled: {},
+        offFor: { 'dsh:@deepseek-ai/dsh-official-tool': ['bot-1'] },
+        custom: {},
+        snapshots: {},
+        bundleTools: { '@deepseek-ai/dsh-official-tool': ['official_prefixless_run'] },
+        trustedOfficialBundles: {
+          '@deepseek-ai/dsh-official-tool': { version: '1.0.0', source: '@deepseek-ai/dsh-official-tool@1.0.0' },
+        },
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    services: {
+      profileContext: { name: 'ds-bot', dir: '/tmp/profile-dsbot' },
+      pluginManager: { async listBundles() { return listReturn } },
+    },
+  })
+  t.after(hNonArray.stop)
+  await hNonArray.rt.load()
+  await hNonArray.rt.reconcilePlugins()
+  assert.deepEqual(hNonArray.rt.state.plugins.bundleTools['@deepseek-ai/dsh-official-tool'], ['official_prefixless_run'])
+  assert.deepEqual(hNonArray.rt.state.plugins.bundleToolProfiles['@deepseek-ai/dsh-official-tool'], ['name:ds-bot'])
+  assert.deepEqual(hNonArray.rt.state.plugins.trustedOfficialProfiles['@deepseek-ai/dsh-official-tool'], ['name:ds-bot'])
+
+  // Transient malformed non-array response from pluginManager.listBundles().
+  listReturn = { error: 'transient IPC failure' }
+  await hNonArray.rt.reconcilePlugins()
+  assert.deepEqual(
+    hNonArray.rt.state.plugins.bundleTools['@deepseek-ai/dsh-official-tool'],
+    ['official_prefixless_run'],
+    'non-array listBundles() must not wipe bundleTools',
+  )
+  assert.deepEqual(
+    hNonArray.rt.state.plugins.trustedOfficialBundles['@deepseek-ai/dsh-official-tool'],
+    { version: '1.0.0', source: '@deepseek-ai/dsh-official-tool@1.0.0' },
+    'non-array listBundles() must not wipe trustedOfficialBundles',
+  )
+  assert.equal(hNonArray.rt.isPluginToolBlockedForBot('bot-1', 'official_prefixless_run'), true)
+
+  // 2. Multi-profile isolation: Host B (profile `desktop`) sharing state.json must NOT wipe
+  // bundleTools / trustedOfficialBundles owned by Host A (profile `ds-bot`), and read-only
+  // refreshBundles() must never mutate store state.
+  const sharedHome = mkdtempSync(join(tmpdir(), 'ds-bot-a3-p1-shared-'))
+  t.after(() => rmSync(sharedHome, { recursive: true, force: true }))
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['bot-1'],
+    bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+    rooms: {},
+    plugins: {
+      slots: {},
+      enabled: {},
+      offFor: { 'dsh:pkg-only-dsbot': ['bot-1'], 'dsh:pkg-both': ['bot-1'] },
+      custom: {},
+      snapshots: {},
+      bundleTools: {
+        'pkg-only-dsbot': ['dsbot_only_tool'],
+        'pkg-both': ['both_profiles_tool'],
+      },
+      trustedOfficialBundles: {
+        'pkg-only-dsbot': { version: '1.0.0', source: 'pkg-only-dsbot@1.0.0' },
+        'pkg-both': { version: '2.0.0', source: 'pkg-both@2.0.0' },
+      },
+      sources: [],
+      knownPrefixes: {},
+      consent: {},
+    },
+  }))
+
+  let dsbotBundles = [
+    { name: 'pkg-only-dsbot', official: true, availability: 'profile', version: '1.0.0', source: 'pkg-only-dsbot@1.0.0', enabled: true, installed: true, removable: true, rows: [], overrides: [] },
+    { name: 'pkg-both', official: true, availability: 'profile', version: '2.0.0', source: 'pkg-both@2.0.0', enabled: true, installed: true, removable: true, rows: [], overrides: [] },
+  ]
+  const startShared = (profileName, getBundles) => {
+    const ctx = fakeContext({
+      services: {
+        profileContext: { name: profileName, dir: `/tmp/profile-${profileName}` },
+        pluginManager: { async listBundles() { return getBundles() } },
+      },
+    })
+    const rt = createRuntime(ctx, {
+      home: sharedHome,
+      pluginFetch: async () => { throw new Error('offline') },
+      browserExecutablePath: process.execPath,
+    })
+    return { ctx, rt, stop: () => ctx.dispose() }
+  }
+
+  // Host A (`ds-bot`) claims ownership of both installed packages.
+  const hostA = startShared('ds-bot', () => dsbotBundles)
+  await hostA.rt.load()
+  await hostA.rt.reconcilePlugins()
+  await hostA.rt.save({ required: true })
+  assert.deepEqual(hostA.rt.state.plugins.bundleToolProfiles['pkg-only-dsbot'], ['name:ds-bot'])
+  assert.deepEqual(hostA.rt.state.plugins.bundleToolProfiles['pkg-both'], ['name:ds-bot'])
+
+  // Host B (`desktop`, read-only while another live dsh process holds state.lock) has ONLY
+  // `pkg-both`, NOT `pkg-only-dsbot`: read-only refreshBundles() must NOT mutate Host B's store.
+  await hostA.stop()
+  const lockPath = join(sharedHome, 'state.lock')
+  writeFileSync(lockPath, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'host-a-owner' }))
+  let desktopBundles = [
+    { name: 'pkg-both', official: true, availability: 'profile', version: '2.0.0', source: 'pkg-both@2.0.0', enabled: true, installed: true, removable: true, rows: [], overrides: [] },
+  ]
+  const hostBReadOnly = startShared('desktop', () => desktopBundles)
+  await hostBReadOnly.rt.load()
+  assert.ok(hostBReadOnly.rt.readOnly(), 'Host B must start read-only while another host holds state.lock')
+  await hostBReadOnly.rt.plugins.buildPluginsView({ refreshCatalog: false })
+  assert.deepEqual(hostBReadOnly.rt.state.plugins.bundleTools['pkg-only-dsbot'], ['dsbot_only_tool'], 'read-only host must not prune in-memory bundleTools')
+  assert.deepEqual(hostBReadOnly.rt.state.plugins.trustedOfficialBundles['pkg-only-dsbot'], { version: '1.0.0', source: 'pkg-only-dsbot@1.0.0' })
+  await hostBReadOnly.stop()
+
+  // Release other host's lock so Host B (`desktop`) becomes the writable host.
+  rmSync(lockPath, { force: true })
+  const hostBWritable = startShared('desktop', () => desktopBundles)
+  await hostBWritable.rt.load()
+  assert.equal(hostBWritable.rt.readOnly(), undefined)
+  await hostBWritable.rt.reconcilePlugins()
+  await hostBWritable.rt.save({ required: true })
+  assert.deepEqual(
+    hostBWritable.rt.state.plugins.bundleTools['pkg-only-dsbot'],
+    ['dsbot_only_tool'],
+    'writable Host B (`desktop`) must preserve bundleTools owned by Host A (`ds-bot`)',
+  )
+  assert.deepEqual(
+    hostBWritable.rt.state.plugins.trustedOfficialBundles['pkg-only-dsbot'],
+    { version: '1.0.0', source: 'pkg-only-dsbot@1.0.0' },
+    'writable Host B (`desktop`) must preserve trustedOfficialBundles owned by Host A (`ds-bot`)',
+  )
+  assert.deepEqual(hostBWritable.rt.state.plugins.bundleToolProfiles['pkg-both'], ['name:ds-bot', 'name:desktop'])
+  assert.equal(hostBWritable.rt.isPluginToolBlockedForBot('bot-1', 'dsbot_only_tool'), true)
+
+  // Host B uninstalls `pkg-both` -> releases `name:desktop` only, keeping entries for `name:ds-bot`.
+  desktopBundles = []
+  await hostBWritable.rt.reconcilePlugins()
+  await hostBWritable.rt.save({ required: true })
+  assert.deepEqual(hostBWritable.rt.state.plugins.bundleTools['pkg-both'], ['both_profiles_tool'])
+  assert.deepEqual(hostBWritable.rt.state.plugins.bundleToolProfiles['pkg-both'], ['name:ds-bot'])
+  assert.ok(hostBWritable.rt.state.plugins.trustedOfficialBundles['pkg-both'])
+  await hostBWritable.stop()
+
+  // Host A (`ds-bot`) now uninstalls both packages -> last owner releases them and prunes cleanly + invalidates denial cache.
+  dsbotBundles = []
+  const hostA2 = startShared('ds-bot', () => dsbotBundles)
+  t.after(() => hostA2.stop())
+  await hostA2.rt.load()
+  assert.equal(hostA2.rt.isPluginToolBlockedForBot('bot-1', 'dsbot_only_tool'), true)
+  await hostA2.rt.reconcilePlugins()
+  assert.equal(hostA2.rt.state.plugins.bundleTools['pkg-only-dsbot'], undefined, 'owning profile uninstall must prune bundleTools')
+  assert.equal(hostA2.rt.state.plugins.bundleTools['pkg-both'], undefined)
+  assert.equal(hostA2.rt.state.plugins.trustedOfficialBundles['pkg-only-dsbot'], undefined, 'owning profile uninstall must prune trustedOfficialBundles')
+  assert.equal(hostA2.rt.state.plugins.trustedOfficialBundles['pkg-both'], undefined)
+  assert.equal(hostA2.rt.isPluginToolBlockedForBot('bot-1', 'dsbot_only_tool'), false, 'pruning bundleTools must invalidate denial-rule cache')
 })

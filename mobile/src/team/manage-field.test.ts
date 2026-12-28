@@ -13,6 +13,9 @@ type RenderedNode = { type: unknown; props: Record<string, any>; children: unkno
 const source = ts.transpileModule(readFileSync(new URL('../screens/manage.tsx', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText
+const formSource = ts.transpileModule(readFileSync(new URL('../ui/form.tsx', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+}).outputText
 
 const flushMicrotasks = async (turns = 6) => {
   for (let i = 0; i < turns; i++) await new Promise(setImmediate)
@@ -107,8 +110,9 @@ function createHarness(
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
     react: {
       Fragment: 'Fragment',
+      isValidElement: (value: unknown) => typeof value === 'object' && value !== null && 'props' in value,
       Children: {
-        toArray: (children: unknown): unknown[] => (Array.isArray(children) ? children.flat() : children === undefined || children === null ? [] : [children]),
+        toArray: (children: unknown): unknown[] => (Array.isArray(children) ? children.flat(Infinity) : children === undefined || children === null ? [] : [children]),
       },
       useCallback: (fn: unknown) => fn,
       useMemo: (fn: () => unknown) => fn(),
@@ -144,6 +148,8 @@ function createHarness(
       },
     },
     'react-native': {
+      ActivityIndicator: 'ActivityIndicator',
+      Alert: { alert: () => {} },
       Image: 'Image',
       KeyboardAvoidingView: 'KeyboardAvoidingView',
       Modal: 'Modal',
@@ -159,19 +165,46 @@ function createHarness(
     '../nav/sheet.tsx': { confirmDanger: (_confirm: string, _label: string, onConfirm: () => void) => onConfirm(), Sheet: 'Sheet', SheetHeader: 'SheetHeader', useInSheet: () => false },
     '../nav/open-chat.ts': { openChat: (nav: { dispatch: (action: unknown) => void }, target?: unknown) => nav.dispatch({ type: 'POP_TO', payload: { name: 'Chat', params: target } }) },
     '../team/context.tsx': { useTeam: () => ({ team: currentTeam, call }) },
-    '../ui/tokens.ts': { useTheme: () => ({ p: {}, dark: false }), type: {}, radius: {}, shadow: () => ({}), inkColor: () => '#000' },
+    '../ui/tokens.ts': { useTheme: () => ({ p: {}, dark: false }), type: {}, typedRow: {}, radius: {}, shadow: () => ({}), inkColor: () => '#000' },
     '../ui/avatar/LiveMark.tsx': { MarksShown: { Provider: 'marks-provider' } },
     '../team/mark-state.ts': { botMarkState: () => undefined, isTopBlockInView: () => true },
     '../ui/i18n.ts': { t: (value: string) => value },
     '../ui/phrases.ts': { roomTitle },
-    '../ui/icons.tsx': { CheckIcon: 'CheckIcon', ChevronLeftIcon: 'ChevronLeftIcon', ChevronRightIcon: 'ChevronRightIcon', GearIcon: 'GearIcon' },
+    '../ui/icons.tsx': { CheckIcon: 'CheckIcon', ChevronLeftIcon: 'ChevronLeftIcon', ChevronRightIcon: 'ChevronRightIcon', CloseIcon: 'CloseIcon', FolderIcon: 'FolderIcon', GearIcon: 'GearIcon', PauseIcon: 'PauseIcon', PlayIcon: 'PlayIcon', TrashIcon: 'TrashIcon' },
     '../ui/marks.tsx': { Avatar: 'Avatar', COLOR_PAINT: {}, RoomAvatar: 'RoomAvatar' },
-    '../../../ds-bot/src/shared/characters.js': { lookOf: () => ({ shape: 'star', color: 'blue' }), PICKER_SHAPES: ['star'] },
+    '../ui/press.tsx': { Press: 'Pressable', IconButton: 'Pressable' },
+    '../ui/top-bar.tsx': {
+      TopBar: ({ title, onBack }: { title?: string; onBack?: () => void }) =>
+        jsx('View', { children: [onBack ? jsx('Pressable', { accessibilityLabel: 'Back', onPress: onBack }) : null, title ? jsx('Text', { children: title }) : null] }),
+    },
+    '../ui/bottom-sheet.tsx': { BottomSheet: 'BottomSheet', OptionSheet: 'OptionSheet' },
+    '../../../ds-bot/src/shared/characters.js': { lookOf: () => ({ shape: 'star', color: 'blue' }), PICKER_SHAPES: ['star'], SHAPES: {} },
     '../../../ds-bot/src/shared/browser-endpoints.js': { canCallEndpoint: () => true },
     '../team/capabilities.ts': { capabilityStatusText: () => '' },
     './model-menu.tsx': { ModelMenu: 'ModelMenu', ModelPicker: 'ModelPicker' },
     '../team/model-picker.ts': { isLocalRoute: () => false },
   }
+
+  const animated = {
+    default: { View: 'View' },
+    __esModule: true,
+    useSharedValue: (value: unknown) => ({ value }),
+    useAnimatedStyle: () => ({}),
+    useReducedMotion: () => true,
+    withSpring: (value: unknown) => value,
+  }
+  const form: Record<string, unknown> = {}
+  const formModules: Record<string, unknown> = {
+    ...modules,
+    'react-native-reanimated': animated,
+    './press.tsx': modules['../ui/press.tsx'],
+    './icons.tsx': modules['../ui/icons.tsx'],
+    './bottom-sheet.tsx': modules['../ui/bottom-sheet.tsx'],
+    './tokens.ts': modules['../ui/tokens.ts'],
+    '../nav/in-sheet.ts': { useInSheet: () => false },
+  }
+  runInNewContext(formSource, { exports: form, require: (name: string) => formModules[name] ?? {} })
+  modules['../ui/form.tsx'] = form
 
   const exports: Record<string, any> = {}
   runInNewContext(source, { exports, require: (name: string) => modules[name] ?? {} })
@@ -508,34 +541,36 @@ test('blur and beforeRemove firing together reuse the in-flight save without dup
   harness.unmount()
 })
 
-test('GroupSettings read-only host shows visible error without writing and allows second back', async () => {
+test('GroupSettings read-only host disables Field saves without writing and pins ErrorNote outside ScrollView', async () => {
   const writes: unknown[] = []
   const team: Record<string, unknown> = groupTeam()
   const nav = createNavigation()
-  const harness = createHarness(team, async (name, body) => { writes.push([name, body]); return {} })
+  const harness = createHarness(team, async (name, body) => {
+    writes.push([name, body])
+    throw new Error('Host offline')
+  })
   const props = { route: { params: { roomId: 'r1' } }, navigation: nav.navigation }
   let tree = harness.render('GroupSettings', props)
 
+  // A failed write pins the error banner outside ScrollView so it remains visible regardless of scroll offset.
   findInputByPlaceholder(tree, 'Name after members').props.onChangeText('New Name')
-  // Host turns read-only before back flush with a raw diagnostic string.
-  team.readOnly = 'Locked by another process (pid 42)'
-  tree = harness.render('GroupSettings', props)
-
   findBackButton(tree).props.onPress()
   await flushMicrotasks()
   tree = harness.render('GroupSettings', props)
-  assert.deepEqual(writes, [])
+  assert.equal(writes.length, 1)
   assert.equal(nav.isRemoved(), false)
-  assert.ok(textContents(tree).includes('Opened in another window'), 'localized read-only reason is shown to the user')
-
-  // Error banner is pinned outside ScrollView so it remains visible regardless of scroll offset.
+  assert.ok(textContents(tree).includes('Host offline'), 'failure reason is shown to the user')
   const scrollView = collectNodes(tree).find(n => n.type === 'ScrollView')
   assert.ok(scrollView)
-  assert.equal(textContents(scrollView).includes('Opened in another window'), false, 'error is pinned outside ScrollView')
+  assert.equal(textContents(scrollView).includes('Host offline'), false, 'error is pinned outside ScrollView')
 
-  // Second back leaves cleanly.
+  // When the host turns read-only, the disabled Field writes nothing on back and lets the user leave.
+  writes.length = 0
+  team.readOnly = 'Locked by another process (pid 42)'
+  tree = harness.render('GroupSettings', props)
   findBackButton(tree).props.onPress()
   await flushMicrotasks()
+  assert.deepEqual(writes, [])
   assert.equal(nav.isRemoved(), true)
   harness.unmount()
 })
