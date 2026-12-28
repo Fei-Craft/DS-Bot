@@ -7,6 +7,22 @@ import { engineOfRef } from './model-picker.ts'
 // The reply's state, or a full reload after a failure, always wins afterwards.
 export const OPTIMISTIC = new Set(['update-bot', 'set-main', 'bot-capability', 'update-room'])
 
+function optimisticDuty(value: unknown, before: Bot['duty']): Bot['duty'] {
+  if (typeof value === 'string') {
+    const text = value.trim()
+    return text === '' ? undefined : { text, on: true }
+  }
+  if (value === null || typeof value !== 'object') return before
+  const rawText = 'text' in value ? value.text : undefined
+  const rawOn = 'on' in value ? value.on : undefined
+  if ((rawText !== undefined && typeof rawText !== 'string') || (rawOn !== undefined && typeof rawOn !== 'boolean')) {
+    return before
+  }
+  const text = (rawText ?? before?.text ?? '').trim()
+  const on = rawOn ?? ((rawText !== undefined && text !== '') || before?.on === true)
+  return text === '' && !on ? undefined : { text, on }
+}
+
 export function optimistic(team: TeamState | null, endpoint: string, payload: Record<string, unknown>): TeamState | null {
   if (team === null) return null
   switch (endpoint) {
@@ -16,8 +32,10 @@ export function optimistic(team: TeamState | null, endpoint: string, payload: Re
       const { id: _id, changeEngine, ...patch } = payload
       const prev = team.bots[index]
       const bot: Bot = { ...prev, ...patch }
-      if (patch.duty && typeof patch.duty === 'object') {
-        bot.duty = { ...prev.duty, ...(patch.duty as Partial<NonNullable<Bot['duty']>>) } as NonNullable<Bot['duty']>
+      if (patch.duty !== undefined) {
+        const duty = optimisticDuty(patch.duty, prev.duty)
+        if (duty === undefined) delete bot.duty
+        else bot.duty = duty
       }
       // The computer reads `null`/`''` as "clear"; the state omits the key.
       if (patch.effort === null) delete bot.effort

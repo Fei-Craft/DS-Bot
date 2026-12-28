@@ -106,6 +106,7 @@ function Row({ label, hint, value, onPress, disabled, end }: { label: string; hi
 
 type FieldEntry = {
   isDirty: () => boolean
+  hasFailed: () => boolean
   draftSnapshot: () => string | null
   flush: () => Promise<boolean>
 }
@@ -116,7 +117,11 @@ function isBackAction(action: unknown): boolean {
   return type === 'GO_BACK' || type === 'POP'
 }
 
-function useFieldFlush(navigation: any): FieldRegistry {
+function useFieldFlush(navigation: any): {
+  registry: FieldRegistry
+  leave: (action: () => void) => void
+  hasFailedFields: () => boolean
+} {
   const registryRef = useRef<FieldRegistry | null>(null)
   if (registryRef.current === null) registryRef.current = new Set()
   const flushingRef = useRef<{
@@ -126,6 +131,22 @@ function useFieldFlush(navigation: any): FieldRegistry {
   } | null>(null)
   const bypassRef = useRef(false)
   const failedRef = useRef<Map<FieldEntry, string> | null>(null)
+
+  const leave = (action: () => void) => {
+    bypassRef.current = true
+    try {
+      action()
+    } finally {
+      bypassRef.current = false
+    }
+  }
+
+  const hasFailedFields = () => {
+    for (const entry of registryRef.current!) {
+      if (entry.hasFailed()) return true
+    }
+    return false
+  }
 
   useEffect(() => {
     if (typeof navigation?.addListener !== 'function') return
@@ -147,7 +168,7 @@ function useFieldFlush(navigation: any): FieldRegistry {
       return true
     }
     const dispatchLeave = (action: unknown) => {
-      if (typeof navigation.isFocused === 'function' && !navigation.isFocused()) return
+      if (isBackAction(action) && typeof navigation.isFocused === 'function' && !navigation.isFocused()) return
       bypassRef.current = true
       try {
         navigation.dispatch(action)
@@ -157,9 +178,6 @@ function useFieldFlush(navigation: any): FieldRegistry {
     }
     const unsubscribe = navigation.addListener('beforeRemove', (event: { preventDefault: () => void; data: { action: unknown } }) => {
       if (bypassRef.current) return
-      // Only intercept user back actions; programmatic transitions (e.g. openChat/POP_TO
-      // after deleting or duplicating a Bot/group) should proceed without flushing.
-      if (!isBackAction(event.data.action)) return
       const dirty = [...registry].filter(entry => entry.isDirty())
       if (dirty.length === 0) {
         failedRef.current = null
@@ -211,13 +229,14 @@ function useFieldFlush(navigation: any): FieldRegistry {
     }
   }, [navigation])
 
-  return registryRef.current
+  return { registry: registryRef.current, leave, hasFailedFields }
 }
 
 function Field({ label, value, placeholder, multiline, disabled, registry, onSave }: { label: string; value?: string; placeholder?: string; multiline?: boolean; disabled?: boolean; registry?: FieldRegistry; onSave: (next: string) => boolean | Promise<boolean> | void }) {
   const { p } = useTheme()
   const [draft, setDraft] = useState<string | null>(null)
   const draftRef = useRef<string | null>(null)
+  const failedRef = useRef(false)
   const valueRef = useRef(value)
   valueRef.current = value
   const onSaveRef = useRef(onSave)
@@ -232,20 +251,27 @@ function Field({ label, value, placeholder, multiline, disabled, registry, onSav
     // fire together, or if whitespace changes while an optimistic save is still pending.
     if (inflightRef.current && inflightRef.current.next === next) return inflightRef.current.promise
     if (next === (valueRef.current ?? '')) {
+      failedRef.current = false
       draftRef.current = null
       setDraft(null)
       return Promise.resolve(true)
     }
+    failedRef.current = false
     let promise!: Promise<boolean>
     promise = (async () => {
       try {
         const ok = (await onSaveRef.current(next)) !== false
-        if (ok && draftRef.current !== null && draftRef.current.trim() === next) {
-          draftRef.current = null
-          setDraft(null)
+        if (ok) {
+          if (draftRef.current !== null && draftRef.current.trim() === next) {
+            draftRef.current = null
+            setDraft(null)
+          }
+        } else {
+          failedRef.current = true
         }
         return ok
       } catch {
+        failedRef.current = true
         return false
       } finally {
         if (inflightRef.current?.promise === promise) inflightRef.current = null
@@ -259,6 +285,7 @@ function Field({ label, value, placeholder, multiline, disabled, registry, onSav
   if (entryRef.current === null) {
     entryRef.current = {
       isDirty: () => draftRef.current !== null,
+      hasFailed: () => failedRef.current,
       draftSnapshot: () => draftRef.current,
       flush: () => commit(),
     }
@@ -344,7 +371,7 @@ type Model = NonNullable<TeamState['models']>[number]
 // The last segment of a host path, Windows or POSIX; a root keeps its own spelling.
 const folderName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
 
-function useWrite(navigation: any) {
+function useWrite(navigation: any, hasFailedFields?: () => boolean) {
   const { call } = useTeam()
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -358,7 +385,7 @@ function useWrite(navigation: any) {
     const startFailGen = failGen.current
     try {
       const value = await call(name, body)
-      if (failGen.current === startFailGen) setError(null)
+      if (failGen.current === startFailGen && !hasFailedFields?.()) setError(null)
       done?.(value)
       return true
     } catch (failure) {
@@ -381,7 +408,7 @@ function useWrite(navigation: any) {
 
 // Like the desktop, a Bot or group the user just made (or duplicated) opens
 // its chat, once the team lists it.
-function useOpenWhenListed(navigation: any) {
+function useOpenWhenListed(navigation: any, leave?: (action: () => void) => void) {
   const { team } = useTeam()
   const [target, setTarget] = useState<{ kind: 'bot' | 'room'; id: string } | null>(null)
   useEffect(() => {
@@ -389,7 +416,9 @@ function useOpenWhenListed(navigation: any) {
     const listed = target.kind === 'bot' ? botOf(team, target.id) !== undefined : (team?.rooms ?? []).some(room => room.id === target.id)
     if (!listed) return
     setTarget(null)
-    openChat(navigation, target)
+    const open = () => openChat(navigation, target)
+    if (leave) leave(open)
+    else open()
   }, [target, team])
   return setTarget
 }
@@ -685,10 +714,10 @@ function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null;
 export function BotEdit({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { registry: fields, leave, hasFailedFields } = useFieldFlush(navigation)
+  const { run, error } = useWrite(navigation, hasFailedFields)
   const [photoError, setPhotoError] = useState('')
-  const open = useOpenWhenListed(navigation)
-  const fields = useFieldFlush(navigation)
+  const open = useOpenWhenListed(navigation, leave)
   const bot = botOf(team, route.params?.botId ?? '')
   if (bot === undefined) return <Screen title=""><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
   const readOnly = Boolean(team?.readOnly)
@@ -751,7 +780,7 @@ export function BotEdit({ route, navigation }: any) {
         <BotCapabilities bot={bot} team={team} run={run} />
         <Section label={t('Bot')}>
           {bot.private === true ? null : <Row label={t('Duplicate')} hint={t('A copy with the same job and model, and fresh memory.')} onPress={() => void run('duplicate-bot', { id: bot.id }, value => open({ kind: 'bot', id: (value as Bot).id }))} />}
-          <DangerRow label={t('Delete Bot')} confirm={t('Delete {name}?', { name: bot.name })} onConfirm={() => void run('delete-bot', { id: bot.id }, () => openChat(navigation))} />
+          <DangerRow label={t('Delete Bot')} confirm={t('Delete {name}?', { name: bot.name })} onConfirm={() => void run('delete-bot', { id: bot.id }, () => leave(() => openChat(navigation)))} />
         </Section>
       </ScrollView>
     </Screen>
@@ -912,15 +941,13 @@ export function GroupDetails({ route, navigation }: any) {
 export function GroupSettings({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, hello } = useTeam()
-  const { run, error, fail } = useWrite(navigation)
+  const { registry: fields, leave, hasFailedFields } = useFieldFlush(navigation)
+  const { run, error, fail } = useWrite(navigation, hasFailedFields)
   const [photoError, setPhotoError] = useState('')
   // The host can turn read-only while a photo picker or a delete confirm is open:
   // those check the latest state when they finish, not the one they opened with.
   const readOnlyNow = useRef(false)
   readOnlyNow.current = Boolean(team?.readOnly)
-  const readOnlyReason = useRef<string | null>(null)
-  readOnlyReason.current = team?.readOnly ?? null
-  const fields = useFieldFlush(navigation)
   const room = roomOf(team, route.params?.roomId ?? '')
   if (room === undefined) return <Screen title=""><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
   const bots = team?.bots ?? []
@@ -937,7 +964,7 @@ export function GroupSettings({ route, navigation }: any) {
   // A read-only host keeps every edit off, as the desktop group settings do.
   const update = (patch: Record<string, unknown>): Promise<boolean> => {
     if (readOnlyNow.current) {
-      fail(t(readOnlyReason.current || 'Opened in another window'))
+      fail(t('Opened in another window'))
       return Promise.resolve(false)
     }
     return run('update-room', { id: room.id, ...patch })
@@ -1032,7 +1059,7 @@ export function GroupSettings({ route, navigation }: any) {
           })}
         </Section>
         <Section label={t('Danger')}>
-          <DangerRow label={t('Delete group')} confirm={t('Delete {name}?', { name: title })} disabled={readOnly} onConfirm={() => { if (!readOnlyNow.current) void run('delete-room', { id: room.id }, () => openChat(navigation)) }} />
+          <DangerRow label={t('Delete group')} confirm={t('Delete {name}?', { name: title })} disabled={readOnly} onConfirm={() => { if (!readOnlyNow.current) void run('delete-room', { id: room.id }, () => leave(() => openChat(navigation))) }} />
         </Section>
       </ScrollView>
     </Screen>

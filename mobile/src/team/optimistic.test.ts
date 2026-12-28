@@ -37,15 +37,35 @@ test('update-bot replaces the whole avatar object', () => {
   assert.deepEqual(next.bots[0].avatar, { shape: 'moon' })
 })
 
-test('update-bot merges nested duty patches without dropping on or text', () => {
+test('update-bot normalizes nested duty patches like host dutyFrom', () => {
   const withDuty: TeamState = {
     ...team,
     bots: [{ ...team.bots[0], duty: { on: true, text: 'Old task' } }, team.bots[1]],
   }
-  const textUpdated = optimistic(withDuty, 'update-bot', { id: 'b1', duty: { text: 'New task' } })!
+  const textUpdated = optimistic(withDuty, 'update-bot', { id: 'b1', duty: { text: '  New task  ' } })!
   assert.deepEqual(textUpdated.bots[0].duty, { on: true, text: 'New task' })
   const toggledOff = optimistic(textUpdated, 'update-bot', { id: 'b1', duty: { on: false } })!
   assert.deepEqual(toggledOff.bots[0].duty, { on: false, text: 'New task' })
+
+  // Bot initially without duty: turning on fills text: ''; text-only patch infers on: true.
+  const enabledEmpty = optimistic(team, 'update-bot', { id: 'b1', duty: { on: true } })!
+  assert.deepEqual(enabledEmpty.bots[0].duty, { text: '', on: true })
+  const textOnlyFromNone = optimistic(team, 'update-bot', { id: 'b1', duty: { text: ' Check CI ' } })!
+  assert.deepEqual(textOnlyFromNone.bots[0].duty, { text: 'Check CI', on: true })
+
+  // Replaying a queued text patch onto baseline (without duty) after an earlier { on: true } fails keeps on: true.
+  const replayed = withWrites(team, [{ endpoint: 'update-bot', payload: { id: 'b1', duty: { text: 'Check CI' } } }])
+  assert.deepEqual(replayed.bots[0].duty, { text: 'Check CI', on: true })
+
+  // Text-only patch when duty was off infers on: true.
+  const resumedByText = optimistic(toggledOff, 'update-bot', { id: 'b1', duty: { text: 'Resumed' } })!
+  assert.deepEqual(resumedByText.bots[0].duty, { text: 'Resumed', on: true })
+
+  // Empty text while off deletes bot.duty.
+  const clearedByOff = optimistic(enabledEmpty, 'update-bot', { id: 'b1', duty: { on: false } })!
+  assert.equal('duty' in clearedByOff.bots[0], false)
+  const clearedByEmptyText = optimistic(toggledOff, 'update-bot', { id: 'b1', duty: { text: '   ' } })!
+  assert.equal('duty' in clearedByEmptyText.bots[0], false)
 })
 
 test('update-bot strips changeEngine, clears blocked on model change, and updates engine', () => {

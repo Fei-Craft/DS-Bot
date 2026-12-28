@@ -156,7 +156,7 @@ function createHarness(
       View: 'View',
     },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) },
-    '../nav/sheet.tsx': { confirmDanger: () => {}, Sheet: 'Sheet', SheetHeader: 'SheetHeader', useInSheet: () => false },
+    '../nav/sheet.tsx': { confirmDanger: (_confirm: string, _label: string, onConfirm: () => void) => onConfirm(), Sheet: 'Sheet', SheetHeader: 'SheetHeader', useInSheet: () => false },
     '../nav/open-chat.ts': { openChat: (nav: { dispatch: (action: unknown) => void }, target?: unknown) => nav.dispatch({ type: 'POP_TO', payload: { name: 'Chat', params: target } }) },
     '../team/context.tsx': { useTeam: () => ({ team: currentTeam, call }) },
     '../ui/tokens.ts': { useTheme: () => ({ p: {}, dark: false }), type: {}, radius: {}, shadow: () => ({}), inkColor: () => '#000' },
@@ -517,8 +517,8 @@ test('GroupSettings read-only host shows visible error without writing and allow
   let tree = harness.render('GroupSettings', props)
 
   findInputByPlaceholder(tree, 'Name after members').props.onChangeText('New Name')
-  // Host turns read-only before back flush.
-  team.readOnly = 'Opened in another window'
+  // Host turns read-only before back flush with a raw diagnostic string.
+  team.readOnly = 'Locked by another process (pid 42)'
   tree = harness.render('GroupSettings', props)
 
   findBackButton(tree).props.onPress()
@@ -526,7 +526,7 @@ test('GroupSettings read-only host shows visible error without writing and allow
   tree = harness.render('GroupSettings', props)
   assert.deepEqual(writes, [])
   assert.equal(nav.isRemoved(), false)
-  assert.ok(textContents(tree).includes('Opened in another window'), 'read-only reason is shown to the user')
+  assert.ok(textContents(tree).includes('Opened in another window'), 'localized read-only reason is shown to the user')
 
   // Error banner is pinned outside ScrollView so it remains visible regardless of scroll offset.
   const scrollView = collectNodes(tree).find(n => n.type === 'ScrollView')
@@ -540,23 +540,104 @@ test('GroupSettings read-only host shows visible error without writing and allow
   harness.unmount()
 })
 
-test('programmatic POP_TO (openChat) is not blocked by dirty drafts', async () => {
+test('Delete Bot, Duplicate Bot, and Delete group bypass dirty-field flush on programmatic openChat', async () => {
+  // 1. Delete Bot with a dirty draft leaves immediately without flushing update-bot.
+  {
+    const writes: unknown[] = []
+    const nav = createNavigation()
+    const harness = createHarness(botTeam(), async (name, body) => {
+      writes.push([name, body])
+      if (name === 'delete-bot') return {}
+      throw new Error('Unexpected write')
+    })
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    const tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Bob').props.onChangeText('TakenName')
+    const deleteBtn = collectNodes(tree).find(n => n.type === 'Pressable' && textContents(n).includes('Delete Bot'))
+    assert.ok(deleteBtn)
+    deleteBtn.props.onPress()
+    await flushMicrotasks()
+
+    assert.equal(nav.isRemoved(), true, 'Delete Bot leaves via openChat without interception')
+    assert.deepEqual(JSON.parse(JSON.stringify(writes)), [['delete-bot', { id: 'b1' }]])
+    harness.unmount()
+  }
+
+  // 2. Duplicate Bot with a dirty draft leaves via useOpenWhenListed without flushing update-bot.
+  {
+    const writes: unknown[] = []
+    const nav = createNavigation()
+    const initial = botTeam()
+    const harness = createHarness(initial, async (name, body) => {
+      writes.push([name, body])
+      if (name === 'duplicate-bot') return { id: 'b2', name: 'Chief 2' }
+      throw new Error('Unexpected write')
+    })
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    const tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Bob').props.onChangeText('TakenName')
+    const dupBtn = collectNodes(tree).find(n => n.type === 'Pressable' && textContents(n).includes('Duplicate'))
+    assert.ok(dupBtn)
+    dupBtn.props.onPress()
+    await flushMicrotasks()
+
+    // Team state updates to list the duplicated bot -> useOpenWhenListed calls openChat.
+    harness.setTeam({ ...initial, bots: [...(initial.bots as any[]), { id: 'b2', name: 'Chief 2' }] })
+    harness.render('BotEdit', props)
+    await flushMicrotasks()
+
+    assert.equal(nav.isRemoved(), true, 'Duplicate Bot leaves via useOpenWhenListed without interception')
+    assert.deepEqual(JSON.parse(JSON.stringify(writes)), [['duplicate-bot', { id: 'b1' }]])
+    harness.unmount()
+  }
+
+  // 3. Delete group with a dirty draft leaves immediately without flushing update-room.
+  {
+    const writes: unknown[] = []
+    const nav = createNavigation()
+    const harness = createHarness(groupTeam(), async (name, body) => {
+      writes.push([name, body])
+      if (name === 'delete-room') return {}
+      throw new Error('Unexpected write')
+    })
+    const props = { route: { params: { roomId: 'r1' } }, navigation: nav.navigation }
+    const tree = harness.render('GroupSettings', props)
+
+    findInputByPlaceholder(tree, 'Name after members').props.onChangeText('Unsaved Group')
+    const deleteBtn = collectNodes(tree).find(n => n.type === 'Pressable' && textContents(n).includes('Delete group'))
+    assert.ok(deleteBtn)
+    deleteBtn.props.onPress()
+    await flushMicrotasks()
+
+    assert.equal(nav.isRemoved(), true, 'Delete group leaves via openChat without interception')
+    assert.deepEqual(JSON.parse(JSON.stringify(writes)), [['delete-room', { id: 'r1' }]])
+    harness.unmount()
+  }
+})
+
+test('user-initiated POP_TO (notification banner / deep link) flushes dirty drafts before leaving', async () => {
+  const saveGate = deferred<unknown>()
   const writes: unknown[] = []
   const nav = createNavigation()
   const harness = createHarness(botTeam(), async (name, body) => {
     writes.push([name, body])
-    throw new Error('Name is not available')
+    return saveGate.promise
   })
   const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
   const tree = harness.render('BotEdit', props)
 
-  // Leave a dirty draft on Name, then trigger programmatic POP_TO (as Delete Bot / Duplicate does).
-  findInputByPlaceholder(tree, 'Bob').props.onChangeText('TakenName')
+  findInputByPlaceholder(tree, 'What this Bot is for…').props.onChangeText('Check PRs daily')
   nav.navigation.popToChat()
-  await flushMicrotasks()
 
-  assert.equal(nav.isRemoved(), true, 'POP_TO proceeds immediately without interception')
-  assert.deepEqual(writes, [], 'POP_TO does not flush dirty drafts to a deleted/replaced entity')
+  assert.equal(nav.isRemoved(), false, 'POP_TO waits for dirty draft flush')
+  assert.deepEqual(JSON.parse(JSON.stringify(writes)), [['update-bot', { id: 'b1', instructions: 'Check PRs daily' }]])
+
+  saveGate.resolve({})
+  await flushMicrotasks()
+  assert.equal(nav.isRemoved(), true, 'POP_TO completes after flush succeeds')
+  assert.equal(nav.dispatched.length, 1)
   harness.unmount()
 })
 
@@ -712,5 +793,45 @@ test('multi-field beforeRemove flush keeps error visible when first field fails 
   const scrollView = collectNodes(tree).find(n => n.type === 'ScrollView')
   assert.ok(scrollView)
   assert.equal(textContents(scrollView).includes('Name Taken is not available'), false, 'error is pinned outside ScrollView')
+  harness.unmount()
+})
+
+test('subsequent write to another field or switch does not clear error while a failed field retains its draft', async () => {
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async (_name, body) => {
+    if (body.name === 'Taken') throw new Error('Name Taken is not available')
+    return {}
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // First field fails on blur -> error shown, draft retained.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Taken')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.ok(textContents(tree).includes('Name Taken is not available'))
+
+  // A subsequent write on another field succeeds -> error must remain visible.
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
+  findInputByPlaceholder(tree, 'Research, admin…').props.onBlur()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.ok(textContents(tree).includes('Name Taken is not available'), 'sibling field write does not clear failed field error')
+
+  // Toggling Private switch succeeds -> error must still remain visible.
+  const privateSwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && n.props.accessibilityLabel === 'Private')
+  assert.ok(privateSwitch)
+  privateSwitch.props.onPress()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.ok(textContents(tree).includes('Name Taken is not available'), 'switch write does not clear failed field error')
+
+  // Fixing the failed field and saving clears the error.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('ValidName')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.equal(textContents(tree).includes('Name Taken is not available'), false, 'error clears once failed field succeeds')
   harness.unmount()
 })
