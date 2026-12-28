@@ -3,7 +3,7 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { ACCENT_INKS, INKS } from '../shared/inks.js'
 import { t } from './i18n.js'
-import { SPRING_TAP } from './motion.js'
+import { SPRING_POP, SPRING_TAP } from './motion.js'
 
 const capitalize = word => word[0].toUpperCase() + word.slice(1)
 
@@ -133,8 +133,8 @@ button.bt-look-theme:active,.bt-look-theme-pick:active{transform:scale(.98)}
 .bt-swatch{transition:transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},box-shadow .18s ease,border-color .18s ease}
 .bt-swatch:hover{transform:scale(1.12)}
 .bt-swatch:active{transform:scale(.92)}
-@keyframes bt-swatch-pop{0%{transform:scale(.84)}60%{transform:scale(1.14)}100%{transform:scale(1)}}
-.bt-swatch[aria-pressed=true],.bt-swatch[data-on=true]{animation:bt-swatch-pop .24s ease-out}
+@keyframes bt-swatch-pop{from{transform:scale(.84)}}
+.bt-swatch[aria-pressed=true],.bt-swatch[data-on=true]{animation:bt-swatch-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-look-well{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:8px;background:none;cursor:pointer}
 .bt-look-well::-webkit-color-swatch-wrapper{padding:0}
 .bt-look-well::-webkit-color-swatch{border:0;border-radius:8px}
