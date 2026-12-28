@@ -10,7 +10,7 @@
 // ended part is sealed once it is complete, and deleting the file only costs a rebuild.
 // Without SQLite, read_own_chat falls back to scanning the logs directly.
 import { statSync } from 'node:fs'
-import { mkdir, unlink } from 'node:fs/promises'
+import { mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ANCHOR_LINE_MAX, HISTORY_PAGE, HISTORY_PAGES_MAX, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, OWN_CHAT_BRIEF, OWN_CHAT_LINE_MAX, OWN_CHAT_READ, OWN_CHAT_SEARCH, VAULT_SHELL_TOOL } from './constants.js'
 import { formatOwnChatBrief, isReplacementToolResult } from './context-pack.js'
@@ -18,6 +18,7 @@ import { imChannelNameOfSource } from './context-messages.js'
 import { excerpt, textOf } from './text.js'
 import { isMissingSessionError } from './threads.js'
 import { readSessionEventsPage } from './services.js'
+import { replaceFile } from './files.js'
 
 const INDEX_VERSION = 8
 const VIA_SCANS_MAX = 100
@@ -574,6 +575,7 @@ export function install(rt) {
     timer.unref?.()
     return () => {
       clearInterval(timer)
+      offLoaded?.()
       disposed = true
       const pending = indexOpening
       indexOpening = undefined
@@ -1400,7 +1402,7 @@ export function install(rt) {
       .map(part => ({ session: part.sessionId, throughSeq: part.throughSeq }))
     const run = (wanted, max) => {
       const { sql, args } = termQuery(wanted, sessions, max, hidden, bounds)
-      return index.db.prepare(sql).all(...args)
+      return index.db.prepare(sql).all(...args).filter(row => !purgedSessions.has(row.session))
     }
     const byTime = (a, b) => (a.time - b.time) || (sessions.indexOf(a.session) - sessions.indexOf(b.session)) || (a.seq - b.seq)
     const anyOf = (wanted) => {
@@ -1928,19 +1930,58 @@ export function install(rt) {
     }
   }
 
+  // Cleared sessions whose index rows could not be deleted (SQLite busy, index closed,
+  // rebuild failed). Kept in a small file beside the index so the next host load retries
+  // the deletion instead of leaving cleared messages in chat-index.sqlite forever.
+  const pendingPurgePath = join(home, 'chat-index-purge.json')
+  let pendingPurges
+  async function readPendingPurges() {
+    if (pendingPurges !== undefined) return pendingPurges
+    try {
+      const parsed = JSON.parse(await readFile(pendingPurgePath, 'utf8'))
+      pendingPurges = new Set(Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string' && id !== '') : [])
+    } catch {
+      pendingPurges = new Set()
+    }
+    return pendingPurges
+  }
+  async function writePendingPurges() {
+    const ids = [...(pendingPurges ?? [])]
+    try {
+      if (ids.length === 0) {
+        await rm(pendingPurgePath, { force: true })
+        return
+      }
+      await mkdir(home, { recursive: true })
+      const temp = `${pendingPurgePath}.${process.pid}.tmp`
+      await writeFile(temp, JSON.stringify(ids), 'utf8')
+      await replaceFile(temp, pendingPurgePath)
+    } catch (error) {
+      rt.warn('ds-bot: pending chat index purges not saved: %s', error)
+    }
+  }
+
   async function purgeChatIndexSessions(sessionIds) {
     const ids = [...new Set((Array.isArray(sessionIds) ? sessionIds : [sessionIds]).filter(id => typeof id === 'string' && id !== ''))]
-    if (ids.length === 0) return
-    for (const id of ids) {
+    const pending = await readPendingPurges()
+    for (const id of ids) pending.add(id)
+    if (pending.size === 0) return []
+    for (const id of pending) {
       purgedSessions.add(id)
       forgetGen.set(id, (forgetGen.get(id) ?? 0) + 1)
     }
+    await writePendingPurges()
     const index = await openIndex()
-    if (disposed || index === null || index !== chatIndex) return
+    if (disposed || index === null || index !== chatIndex) {
+      rt.warn('ds-bot: chat index is unavailable; %d cleared part(s) stay pending until the next purge', pending.size)
+      return [...pending]
+    }
+    const targets = [...pending]
     let removed = 0
-    for (const id of ids) {
+    const failed = new Set()
+    for (const id of targets) {
       await withSessionLock(id, async () => {
-        if (disposed || index !== chatIndex) return
+        if (disposed || index !== chatIndex) { failed.add(id); return }
         try {
           index.db.exec('BEGIN IMMEDIATE')
           index.db.prepare('DELETE FROM messages WHERE session = ?').run(id)
@@ -1954,22 +1995,37 @@ export function install(rt) {
           maybeCheckpoint(index)
         } catch (error) {
           try { index.db.exec('ROLLBACK') } catch {}
+          failed.add(id)
           rt.warn('ds-bot: clearing chat index rows for %s failed: %s', id, error)
         }
       })
     }
-    // One rebuild+optimize for the whole batch: per-session FTS5 rebuilds block the
-    // event loop once per cleared segment and repeat identical full-table work.
-    if (removed === 0 || disposed || index !== chatIndex) return
-    try {
-      index.db.exec("INSERT INTO lines(lines) VALUES('rebuild')")
-      index.db.exec("INSERT INTO tool_lines(tool_lines) VALUES('rebuild')")
-      index.db.exec("INSERT INTO lines(lines) VALUES('optimize')")
-      index.db.exec("INSERT INTO tool_lines(tool_lines) VALUES('optimize')")
-    } catch (error) {
-      rt.warn('ds-bot: rebuilding the chat index after a clear failed: %s', error)
+    if (disposed || index !== chatIndex) {
+      for (const id of targets) failed.add(id)
+    } else if (removed > 0) {
+      // One rebuild+optimize for the whole batch: per-session FTS5 rebuilds block the
+      // event loop once per cleared segment and repeat identical full-table work.
+      try {
+        index.db.exec("INSERT INTO lines(lines) VALUES('rebuild')")
+        index.db.exec("INSERT INTO tool_lines(tool_lines) VALUES('rebuild')")
+        index.db.exec("INSERT INTO lines(lines) VALUES('optimize')")
+        index.db.exec("INSERT INTO tool_lines(tool_lines) VALUES('optimize')")
+      } catch (error) {
+        for (const id of targets) failed.add(id)
+        rt.warn('ds-bot: rebuilding the chat index after a clear failed: %s', error)
+      }
     }
+    let left = false
+    for (const id of targets) if (!failed.has(id)) pending.delete(id)
+    for (const id of pending) left = true
+    await writePendingPurges()
+    if (left) rt.warn('ds-bot: %d cleared part(s) keep index rows pending retry: %s', pending.size, [...pending].join(', '))
+    return [...failed]
   }
+
+  const offLoaded = rt.onLoad?.(async () => {
+    await purgeChatIndexSessions([])
+  })
 
   const checkpointChatIndex = opts => (disposed || !chatIndex ? undefined : checkpointWal(chatIndex.db, { walPath: `${indexPath}-wal`, ...opts }))
   const chatIndexStats = () => ({ sessionOps: sessionOps.size, forgetGen: forgetGen.size })

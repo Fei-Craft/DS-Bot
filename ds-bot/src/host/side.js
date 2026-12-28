@@ -256,14 +256,35 @@ export function install(rt) {
 
   const newChat = botId => ({ id: randomUUID(), botId, createdAt: Date.now(), updatedAt: Date.now(), entries: [] })
 
+  function assertSideList(botId, list, sessionId) {
+    if (rt.isClearingBot?.(botId) === true || !Array.isArray(list) || chats.get(botId) !== list) {
+      throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+    }
+    if (typeof rt.chatOf === 'function' && rt.chatOf(botId) !== sessionId) {
+      throw Object.assign(new Error('This chat changed while the side question was being prepared. Try again.'), { code: 'bot/stale' })
+    }
+  }
+
   async function sideNew({ sessionId: raw }) {
     const { botId } = locatePrivate(rt, raw, GROUP_REFUSAL)
     if (rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
     const list = await readBot(botId)
-    if (rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+    if (rt.isClearingBot?.(botId) === true || !Array.isArray(list) || chats.get(botId) !== list) {
+      throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+    }
     const chat = newChat(botId)
     list.push(chat)
-    await persist(botId)
+    try {
+      await persist(botId)
+      if (rt.isClearingBot?.(botId) === true || chats.get(botId) !== list) {
+        throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+      }
+    } catch (error) {
+      const index = list.indexOf(chat)
+      if (index !== -1) list.splice(index, 1)
+      if (chats.get(botId) === list) await writeBot(botId).catch(() => {})
+      throw error
+    }
     return { chatId: chat.id }
   }
 
@@ -273,6 +294,7 @@ export function install(rt) {
     const { sessionId, botId } = locatePrivate(rt, raw, GROUP_REFUSAL)
     if (rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
     const list = await readBot(botId)
+    assertSideList(botId, list, sessionId)
     let chat
     if (typeof chatId === 'string' && chatId !== '') {
       chat = list.find(item => item.id === chatId)
@@ -300,7 +322,7 @@ export function install(rt) {
       if (abandoned(botId)) throw stopError(botId)
       // The inspection can await while the chat is being cleared: bail before touching
       // the list or disk, or a dead answering entry gets written back.
-      if (rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+      assertSideList(botId, list, sessionId)
       const route = snapshot.header?.config
       if (!route?.provider || !route?.model) throw new Error('This Bot has not called a model yet. Send a normal message first.')
       if (chat === undefined) {
@@ -315,7 +337,7 @@ export function install(rt) {
       chat.entries.push(entry)
       chat.updatedAt = entry.createdAt
       await persist(botId)
-      if (rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+      assertSideList(botId, list, sessionId)
       // Unload keeps the saved entry for the next owner. Deletion already removed it.
       if (abandoned(botId) || !alive(botId, chat, entry)) {
         if (disposing && present(botId, chat, entry)) return { chatId: chat.id, entryId: id }

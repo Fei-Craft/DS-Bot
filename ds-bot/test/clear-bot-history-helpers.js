@@ -165,7 +165,11 @@ export function openHost(t, { team = baseTeam(), events = {}, beforeApply, home:
   ctx.sessionTitle = { rename: async () => {} }
   ctx.sessions = { flush: async () => {} }
 
-  const rt = apply(ctx, { home, github: false })
+  // `browserPlugin: false` pins the browser slot to the zero-write read-only fallback so
+  // hosts without a Chromium install (bare CI containers) never emit the asynchronous
+  // plugin-slot fallback warning into `warnings` — that noise is unrelated to the
+  // chat-history clearing contracts these suites validate.
+  const rt = apply(ctx, { home, github: false, browserPlugin: false })
   const lifecycle = []
   const origClose = rt.closeLocalAgentSession
   const origForget = rt.forgetLocalAgentSession

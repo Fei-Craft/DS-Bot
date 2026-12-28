@@ -703,6 +703,60 @@ test('a side question that races the clear fails instead of returning a dead ent
   assert.equal(chatsFile(h.home).at(-1).entries.length, 0, 'the saved file has no racing entry either')
 })
 
+test('a side question whose list a completed clear detached is refused as busy, not orphaned', async (t) => {
+  const h = await setup({ side: { b1: [{ id: 'chat', botId: 'b1', createdAt: 1, updatedAt: 10, entries: [{ id: 'e1', question: 'Q?', answer: 'A', status: 'done', createdAt: 5 }] }] } })
+  t.after(h.stop)
+  const { rt, home } = h
+  await rt.sideView()
+  const asking = rt.sideAsk({ sessionId: 's-now', chatId: 'chat', text: 'racing the completed clear' })
+  asking.catch(() => {})
+  await rt.clearBotSideChats('b1')
+  await assert.rejects(asking, error => error?.code === 'bot/busy')
+  assert.equal(chatsOf(rt, 'b1').length, 0, 'the cleared side chats stay gone')
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), false, 'no orphan entry or file is written after the clear')
+})
+
+test('a side question whose chat switched to a new part while it was being prepared is refused as stale', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt } = h
+  const made = await rt.sideNew({ sessionId: 's-now' })
+  const first = await rt.sideAsk({ sessionId: 's-now', chatId: made.chatId, text: 'before switch' })
+  await rt.sideJoin(first.entryId)
+  const origResolve = rt.resolveAgent
+  let raced = false
+  rt.resolveAgent = async (...args) => {
+    if (!raced) {
+      raced = true
+      rt.state.bots.b1.sessionId = 's-next'
+      rt.chatOwners.set('s-next', 'b1')
+    }
+    return origResolve(...args)
+  }
+  await assert.rejects(rt.sideAsk({ sessionId: 's-now', chatId: made.chatId, text: 'racing the part switch' }), error => error?.code === 'bot/stale')
+  const chat = chatOf(rt, made.chatId)
+  assert.equal((chat.entries ?? []).length, 1, 'the stale entry does not stay in the chat')
+})
+
+test('a side new chat whose save races a completed clear is refused and leaves no ghost chat', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt, home } = h
+  const origSave = rt.save
+  let raced = false
+  rt.save = async (...args) => {
+    const out = await origSave(...args)
+    if (!raced) {
+      raced = true
+      await rt.clearBotSideChats('b1')
+    }
+    return out
+  }
+  await assert.rejects(rt.sideNew({ sessionId: 's-now' }), error => error?.code === 'bot/busy')
+  assert.equal(chatsOf(rt, 'b1').length, 0, 'the cleared side chats stay gone')
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), false, 'the racing new chat is not saved back')
+})
+
 test('side chats that cannot be deleted do not come back from the file', async (t) => {
   const h = await setup({
     side: {

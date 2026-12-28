@@ -437,3 +437,51 @@ test('fallback scans skip purged sessions instead of returning cleared content',
   await Promise.all(disposers.splice(0).map(close => close()))
   assert.deepEqual((await rt.searchOwnChat('b', 'CANARY_PURGE_4715')).lines, [], 'the log fallback no longer returns cleared content')
 })
+
+
+test('a purge that cannot delete rows is persisted and retried on the next load', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-purge-retry-'))
+  const disposers = []
+  const { historyEntry } = await import('../src/host/parts.js')
+  const makeRt = () => ({
+    home,
+    ctx: {
+      effect: fn => disposers.push(fn()),
+      sessionController: { page: async () => ({ records: [{ event: { seq: 0, time: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'CANARY_PURGE_RETRY_4715 message' }] } } }], hasMore: false }) },
+    },
+    partsOf: () => [{ sessionId: 's1', number: 1, startedAt: 0 }],
+    resolveAgent: async () => ({ session: { seq: 1 } }),
+    historyEntry: (event, group) => historyEntry(event, group),
+    clock: time => String(time),
+    warn: () => {},
+  })
+  const rt = makeRt()
+  install(rt)
+  t.after(async () => {
+    await Promise.all(disposers.splice(0).map(close => close()))
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  assert.ok((await rt.searchOwnChat('b', 'CANARY_PURGE_RETRY_4715')).lines.length > 0)
+  const lock = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  lock.exec('BEGIN IMMEDIATE')
+  const failed = await rt.purgeChatIndexSessions(['s1'])
+  assert.deepEqual(failed, ['s1'], 'the failed session is reported')
+  lock.exec('ROLLBACK')
+  lock.close()
+  const pendingFile = join(home, 'chat-index-purge.json')
+  assert.deepEqual(JSON.parse(readFileSync(pendingFile, 'utf8')), ['s1'], 'the unfinished purge is persisted')
+  assert.deepEqual((await rt.searchOwnChat('b', 'CANARY_PURGE_RETRY_4715')).lines, [], 'the cleared content stays hidden in this process')
+  const raw = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  assert.ok(raw.prepare('SELECT count(*) AS n FROM messages WHERE session = ?').get('s1').n > 0, 'the rows are still on disk until the retry')
+  raw.close()
+
+  await Promise.all(disposers.splice(0).map(close => close()))
+  const rt2 = makeRt()
+  install(rt2)
+  await rt2.load?.()
+  await rt2.purgeChatIndexSessions([])
+  const after = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  assert.equal(after.prepare('SELECT count(*) AS n FROM messages WHERE session = ?').get('s1').n, 0, 'the retry removes the leftover rows')
+  after.close()
+  assert.equal(existsSync(pendingFile), false, 'the pending list is cleared once the retry succeeds')
+})
