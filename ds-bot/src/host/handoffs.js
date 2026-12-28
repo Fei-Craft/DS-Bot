@@ -359,11 +359,37 @@ export function install(rt) {
   // Monotonic per-name generation counter and serialization chain so a losing async discard
   // can never unlink a file republished or committed by a concurrent winner for the same name,
   // and a yielded async stage can never overwrite or poison a newer synchronous `keepResult`.
+  // Each tracking map is LRU-bounded for inactive files while pinning currently staged or
+  // in-flight filenames until their operations settle.
+  const RESULT_FILE_TRACKING_MAX = 1024
+  let resultFileGenSeq = 0
+  let syncResultFileGenSeq = 0
+  let publishedFileGenSeq = 0
   const resultFileGen = new Map()
   const syncResultFileGen = new Map()
   const publishedFileGen = new Map()
   const publishedFileDigest = new Map()
   const resultFileOps = new Map()
+  const isResultFileActive = name => (stagedResultFiles.get(name) ?? 0) > 0 || resultFileOps.has(name)
+  const pruneBoundedResultMap = (map, keep) => {
+    if (map.size <= RESULT_FILE_TRACKING_MAX) return
+    for (const key of map.keys()) {
+      if (map.size <= RESULT_FILE_TRACKING_MAX) break
+      if (key === keep || isResultFileActive(key)) continue
+      map.delete(key)
+    }
+  }
+  const setBoundedResultMeta = (map, name, value) => {
+    map.delete(name)
+    map.set(name, value)
+    pruneBoundedResultMap(map, name)
+  }
+  const pruneAllResultMeta = () => {
+    pruneBoundedResultMap(resultFileGen)
+    pruneBoundedResultMap(syncResultFileGen)
+    pruneBoundedResultMap(publishedFileGen)
+    pruneBoundedResultMap(publishedFileDigest)
+  }
   const digestText = text => createHash('sha256').update(text).digest('hex')
   const isWorkAlreadyCommitted = (id, name) => {
     if (id === undefined || !hasCoordDb()) return false
@@ -380,38 +406,42 @@ export function install(rt) {
   const retainStagedResult = (name) => {
     stagedResultFiles.set(name, (stagedResultFiles.get(name) ?? 0) + 1)
   }
-  const releaseStagedResult = (name) => {
+  const releaseStagedResult = (name, { prune = true } = {}) => {
     const next = (stagedResultFiles.get(name) ?? 0) - 1
     if (next <= 0) {
       stagedResultFiles.delete(name)
+      if (prune) pruneAllResultMeta()
       return true
     }
     stagedResultFiles.set(name, next)
     return false
   }
   const bumpResultFileGen = (name) => {
-    const next = (resultFileGen.get(name) ?? 0) + 1
-    resultFileGen.set(name, next)
+    const next = ++resultFileGenSeq
+    setBoundedResultMeta(resultFileGen, name, next)
     return next
   }
   const bumpSyncResultFileGen = (name) => {
-    const next = (syncResultFileGen.get(name) ?? 0) + 1
-    syncResultFileGen.set(name, next)
+    const next = ++syncResultFileGenSeq
+    setBoundedResultMeta(syncResultFileGen, name, next)
     return next
   }
   const bumpPublishedFileGen = (name) => {
-    const next = (publishedFileGen.get(name) ?? 0) + 1
-    publishedFileGen.set(name, next)
+    const next = ++publishedFileGenSeq
+    setBoundedResultMeta(publishedFileGen, name, next)
     return next
   }
   const enqueueResultFileOp = (name, fn) => {
     const prev = resultFileOps.get(name)
     const run = (prev ? prev.then(fn, fn) : Promise.resolve().then(fn))
     resultFileOps.set(name, run)
-    run.then(
-      () => { if (resultFileOps.get(name) === run) resultFileOps.delete(name) },
-      () => { if (resultFileOps.get(name) === run) resultFileOps.delete(name) },
-    )
+    const clearOp = () => {
+      if (resultFileOps.get(name) === run) {
+        resultFileOps.delete(name)
+        pruneAllResultMeta()
+      }
+    }
+    run.then(clearOp, clearOp)
     activeResultWrites.add(run)
     run.then(
       () => activeResultWrites.delete(run),
@@ -429,12 +459,16 @@ export function install(rt) {
   function commitStagedResultFile(id, refOrName, text, { expectedGen } = {}) {
     const name = keptName(refOrName)
     if (name !== undefined) {
-      releaseStagedResult(name)
+      releaseStagedResult(name, { prune: false })
       uncommittedStartupResults.delete(name)
-      if (expectedGen !== undefined && (publishedFileGen.get(name) ?? 0) !== expectedGen) return
-      bumpResultFileGen(name)
-      bumpSyncResultFileGen(name)
-      if (!disposed && id !== undefined && text !== undefined) setWhole(id, String(text))
+      try {
+        if (expectedGen !== undefined && (publishedFileGen.get(name) ?? 0) !== expectedGen) return
+        bumpResultFileGen(name)
+        bumpSyncResultFileGen(name)
+        if (!disposed && id !== undefined && text !== undefined) setWhole(id, String(text))
+      } finally {
+        pruneAllResultMeta()
+      }
     } else if (!disposed && id !== undefined && text !== undefined) {
       setUnbackedWhole(id, String(text))
     }
@@ -469,10 +503,13 @@ export function install(rt) {
     const name = keptName(refOrName)
     if (name === undefined) return Promise.resolve(false)
     const gen = resultFileGen.get(name) ?? 0
-    const unreferenced = releaseStagedResult(name)
+    const unreferenced = releaseStagedResult(name, { prune: false })
     uncommittedStartupResults.delete(name)
-    if (!unreferenced || disposed || !writes()) return Promise.resolve(false)
-    return enqueueResultFileOp(name, async () => {
+    if (!unreferenced || disposed || !writes()) {
+      pruneAllResultMeta()
+      return Promise.resolve(false)
+    }
+    const run = enqueueResultFileOp(name, async () => {
       // Re-check lifecycle/write-lease, refcount, generation, and committed SQLite state
       // right before unlink. Fail closed if coordDb is closed or throws: real crash orphans
       // are safely cleaned on next startup by pruneOrphanResultFiles while holding the lock.
@@ -490,6 +527,8 @@ export function install(rt) {
       }
       return unlink(resultPath(name)).then(() => true, () => false)
     })
+    pruneAllResultMeta()
+    return run
   }
 
   function keepResultAsyncInternal(id, text, { stage = false } = {}) {
@@ -589,7 +628,7 @@ export function install(rt) {
           sync: true,
           onReplaced: () => {
             publishedGen = bumpPublishedFileGen(name)
-            publishedFileDigest.set(name, digestText(body))
+            setBoundedResultMeta(publishedFileDigest, name, digestText(body))
           },
         })
       } catch (error) {
@@ -729,7 +768,7 @@ export function install(rt) {
       bumpSyncResultFileGen(name)
       bumpPublishedFileGen(name)
       replaceFileSync(temp, path)
-      publishedFileDigest.set(name, digestText(body))
+      setBoundedResultMeta(publishedFileDigest, name, digestText(body))
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
       try { rmSync(temp, { force: true }) } catch {}
@@ -1407,6 +1446,9 @@ export function install(rt) {
     const callerBot = rt.botOf(callerBotId)
     const calleeBot = rt.botOf(calleeBotId)
     const cleanOrigin = normalizeImOrigin(imOrigin)
+    const incomingMergeOrigin = (imOrigin?.mixed === true || meta?.proactiveOrigin === true)
+      ? { mixed: true }
+      : cleanOrigin
     const privacyScoped = Boolean(callerBot?.private === true || calleeBot?.private === true)
     const effectiveScope = visibleScope ?? (privacyScoped ? 'private' : (roomId ? 'room' : 'direct'))
     const roster = Object.values(state.bots ?? {})
@@ -1449,6 +1491,7 @@ export function install(rt) {
               senderName: callerBot?.name ?? 'a teammate',
               extraPayload: {
                 source: initPayload.source ?? {},
+                imOrigin: incomingMergeOrigin ?? null,
                 ...(Array.isArray(initPayload.files) && initPayload.files.length > 0 ? { files: initPayload.files } : {}),
                 ...(initPayload.length !== undefined ? { length: initPayload.length } : {}),
                 ...(collisionWork !== undefined && callerBotId !== calleeBotId ? {
@@ -1581,6 +1624,9 @@ export function install(rt) {
       }
     })
     if (outcome?.duplicate !== undefined) {
+      if (outcome.duplicate.merged === true && outcome.duplicate.mergedWorkId !== undefined) {
+        mergeWorkImOrigin(outcome.duplicate.mergedWorkId, incomingMergeOrigin)
+      }
       if (outcome.duplicate.pairRecord !== undefined) {
         recordPairExchangeBestEffort({
           ...outcome.duplicate.pairRecord,
@@ -2253,9 +2299,28 @@ export function install(rt) {
   }
 
   const workImOrigin = (id) => {
+    if (typeof id === 'string' && id.startsWith('fg:')) return undefined
+    if (typeof id === 'string' && id !== '' && transientImOrigins.get(id)?.mixed === true) {
+      return { mixed: true }
+    }
     const work = findDbWork(id)
-    if (work === undefined) return undefined
-    if (work.meta?.imOriginMixed === true) return { mixed: true }
+    if (work === undefined || work.kind === 'foreground') return undefined
+    if (transientImOrigins.get(work.workId)?.mixed === true) return { mixed: true }
+    const apiMeta = work.apiMeta && typeof work.apiMeta === 'object' ? work.apiMeta : undefined
+    const meta = work.meta && typeof work.meta === 'object' ? work.meta : undefined
+    if (
+      apiMeta?.imOriginMixed === true
+      || apiMeta?.imOrigin?.mixed === true
+      || meta?.imOriginMixed === true
+      || meta?.imOrigin?.mixed === true
+      || work.imOrigin?.mixed === true
+    ) return { mixed: true }
+    if (apiMeta !== undefined && Object.hasOwn(apiMeta, 'imOrigin')) {
+      return apiMeta.imOrigin === null ? undefined : (apiMeta.imOrigin ?? undefined)
+    }
+    if (meta !== undefined && Object.hasOwn(meta, 'imOrigin')) {
+      return meta.imOrigin === null ? undefined : (meta.imOrigin ?? undefined)
+    }
     return work.imOrigin ?? undefined
   }
 
@@ -2263,6 +2328,9 @@ export function install(rt) {
     const isMixed = imOrigin?.mixed === true
     const cleanOrigin = isMixed ? undefined : normalizeImOrigin(imOrigin)
     if (typeof id !== 'string' || id === '' || (!isMixed && cleanOrigin === undefined)) return
+    // Never downgrade an already-tainted mixed origin back to a concrete IM chat.
+    if (!isMixed && (transientImOrigins.get(id)?.mixed === true || workImOrigin(id)?.mixed === true)) return
+    transientImOrigins.delete(id)
     transientImOrigins.set(id, isMixed ? { mixed: true, at: Date.now() } : { ...cleanOrigin, at: Date.now() })
     if (transientImOrigins.size > TRANSIENT_IM_MAX) {
       transientImOrigins.delete(transientImOrigins.keys().next().value)
@@ -2271,9 +2339,11 @@ export function install(rt) {
 
   function imReplyOrigin(id) {
     if (typeof id !== 'string' || id === '') return undefined
+    const transient = transientImOrigins.get(id)
+    if (transient?.mixed === true) return { mixed: true }
     const fromDb = workImOrigin(id)
     if (fromDb !== undefined) return fromDb
-    return transientImOrigins.get(id)
+    return transient
   }
 
   // Compatibility no-ops for removed heuristic pair-loop counters (replaced by hard-signal `recordWorkProgress`).
@@ -2321,10 +2391,28 @@ export function install(rt) {
   const lateWork = () => {}
   const answerMissed = () => {}
   const mergeWorkImOrigin = (id, nextImOrigin) => {
+    if (typeof id === 'string' && id.startsWith('fg:')) return
+    const work = findDbWork(id)
+    if (work?.kind === 'foreground') return
     const existing = imReplyOrigin(id)
-    const cleanNext = normalizeImOrigin(nextImOrigin)
-    if (existing !== undefined && existing.mixed !== true && !sameImOrigin(existing, cleanNext)) {
+    const nextMixed = nextImOrigin?.mixed === true
+    const cleanNext = nextMixed ? undefined : normalizeImOrigin(nextImOrigin)
+    const proactiveMerge = work?.meta?.proactiveOrigin === true
+    const originConflict = existing !== undefined
+      && existing.mixed !== true
+      && (nextMixed || !sameImOrigin(existing, cleanNext))
+    const webReceivesImOrMixed = existing === undefined && (nextMixed || cleanNext !== undefined)
+    if (proactiveMerge || originConflict || webReceivesImOrMixed) {
       rememberImReplyOrigin(id, { mixed: true })
+      if (work !== undefined) {
+        if (work.workId !== id) rememberImReplyOrigin(work.workId, { mixed: true })
+        const db = existingCoordDb()
+        if (db !== null && !db.isClosed?.() && db.readonly !== true && writes() && typeof db.updateApiMeta === 'function') {
+          try {
+            db.updateApiMeta(work.workId, current => ({ ...current, imOrigin: null, imOriginMixed: true }))
+          } catch { /* fail-closed: transientImOrigins already retains { mixed: true } */ }
+        }
+      }
     }
   }
 
@@ -2983,6 +3071,7 @@ export function install(rt) {
             senderName,
             extraPayload: {
               source: payload?.source ?? {},
+              imOrigin: payload?.imOrigin ?? null,
               ...(Array.isArray(payload?.files) && payload.files.length > 0 ? { files: payload.files } : {}),
               ...(payload?.length !== undefined ? { length: payload.length } : {}),
               ...(callerBotId !== calleeBotId ? {
@@ -3041,6 +3130,9 @@ export function install(rt) {
         }
       })
       if (outcome?.duplicate !== undefined) {
+        if (outcome.duplicate.merged === true && outcome.duplicate.mergedWorkId !== undefined) {
+          mergeWorkImOrigin(outcome.duplicate.mergedWorkId, payload?.imOrigin)
+        }
         if (outcome.duplicate.pairRecord !== undefined) {
           recordPairExchangeBestEffort({
             ...outcome.duplicate.pairRecord,

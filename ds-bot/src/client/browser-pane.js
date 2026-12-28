@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom'
 import { BotMark } from './mark.js'
 import { STORAGE } from './storage.js'
 import { chatRoom } from './chat-room.js'
-import { SPRING_LEAD, SPRING_POP, SPRING_SHAPE, SPRING_TAP, SPRING_TRAIL, reducedMotion, spring, stepMenuFocus, useMorph } from './motion.js'
+import { SPRING_LEAD, SPRING_POP, SPRING_SHAPE, SPRING_TAP, SPRING_TRAIL, glideHome, reducedMotion, spring, stopGlide, stepMenuFocus, useMorph } from './motion.js'
 import { FLIGHT_ENDS, INTENT_MS, createFlight, flightEnd, flightStart, planFlight, uniqueIds } from './mark-flight.js'
 import { DetailsDrawer } from './details-drawer.js'
 import { Favicon, GlobeIcon, PanelMenu, PlusTabIcon, menuItemFor, sideAppMenuItems } from './browser-menu.js'
@@ -130,6 +130,25 @@ const measureTabSpot = (box, node, isStickyBot) => {
   return { left, right: box.offsetWidth - left - node.offsetWidth, boxWidth: box.offsetWidth }
 }
 
+const EDGES = ['left', 'right']
+
+// Puts the active tab's capsule at `to`. With `glide` its edges spring there from `from`;
+// without, only a glide already under way goes on, now toward the new place.
+function moveCapsule(capsule, from, to, glide) {
+  capsule.style.left = `${to.left}px`
+  capsule.style.right = `${to.right}px`
+  const rests = EDGES.map(edge => stopGlide(capsule, edge))
+  if (from === null || reducedMotion()) return
+  const by = [from.left - to.left, from.right + (to.boxWidth - from.boxWidth) - to.right]
+  const moving = rests.some(rest => rest.offset !== 0)
+  if (!moving && (!glide || by.every(px => px === 0))) return
+  const ahead = by[0] + rests[0].offset < 0 ? 'right' : 'left'
+  EDGES.forEach((edge, index) => {
+    glideHome(capsule, by[index] + rests[index].offset, edge === ahead ? SPRING_LEAD : SPRING_TRAIL,
+      x => ({ [edge]: `${to[edge] + x}px` }), { velocity: rests[index].velocity, track: edge })
+  })
+}
+
 export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active, sides, side, workspace, files = [], fileKey = null, customApp = undefined, pinnedApps = [], onCloseSideApp = null, hasSubjectDetails = true, canBrowse, reading, onView, actions, useBrowserPages }) {
   const browserId = browserOwner ?? bot?.id ?? subject
   useSyncExternalStore(subscribeSideApps, sideAppsVersion, sideAppsVersion)
@@ -206,6 +225,11 @@ export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids,
     isStickyBot.current = sticky
     syncObserved()
     if (!node) {
+      // It fades where it is on screen, even when caught on its way.
+      for (const edge of EDGES) {
+        const { offset } = stopGlide(capsule, edge)
+        if (offset !== 0 && spot.current !== null) capsule.style[edge] = `${spot.current[edge] + offset}px`
+      }
       capsule.style.opacity = '0'
       spot.current = null
       syncStripOverflow(box)
@@ -217,20 +241,10 @@ export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids,
     else node.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
     syncStripOverflow(box)
     const to = measureTabSpot(box, node, sticky)
-    const rawFrom = spot.current
-    const from = rawFrom === null
-      ? null
-      : { left: rawFrom.left, right: rawFrom.right + (to.boxWidth - rawFrom.boxWidth) }
-    spot.current = to
     capsule.style.opacity = sticky && (box.scrollLeft ?? 0) > 0 ? '0' : '1'
-    capsule.style.left = `${to.left}px`
-    capsule.style.right = `${to.right}px`
-    if (from === null || (from.left === to.left && from.right === to.right) || reducedMotion()) return undefined
-    const ahead = to.left > from.left ? 'right' : 'left'
-    const behind = ahead === 'right' ? 'left' : 'right'
-    const lead = capsule.animate([{ [ahead]: `${from[ahead]}px` }, { [ahead]: `${to[ahead]}px` }], { duration: SPRING_LEAD.duration, easing: SPRING_LEAD.easing })
-    const trail = capsule.animate([{ [behind]: `${from[behind]}px` }, { [behind]: `${to[behind]}px` }], { duration: SPRING_TRAIL.duration, easing: SPRING_TRAIL.easing })
-    return () => { lead.cancel(); trail.cancel() }
+    moveCapsule(capsule, spot.current, to, true)
+    spot.current = to
+    return undefined
   }, [view, active, side, wsActive, fileKey, stripKey])
   // A drag resizes the strip without a render; sibling tab widths can change too
   // (e.g. a title or font loading), shifting the active tab's offsetLeft.
@@ -243,9 +257,9 @@ export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids,
       const node = under.current
       const capsule = ind.current
       if (!node?.isConnected || !capsule || spot.current === null) return
-      spot.current = measureTabSpot(box, node, isStickyBot.current)
-      capsule.style.left = `${spot.current.left}px`
-      capsule.style.right = `${spot.current.right}px`
+      const to = measureTabSpot(box, node, isStickyBot.current)
+      moveCapsule(capsule, spot.current, to, false)
+      spot.current = to
       if (isStickyBot.current) capsule.style.opacity = (box.scrollLeft ?? 0) > 0 ? '0' : '1'
     })
     const onScroll = () => {

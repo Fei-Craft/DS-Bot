@@ -94,22 +94,13 @@ test('the LibreOffice engine ships as plain files beside the asar, the kit insid
   assert.equal(extra(join(root, beside.from, 'libreoffice-kit/lib/index.js'), stat), false)
 })
 
-// The Cua Driver SDK passes its DLL's path, derived from its own module, to Windows' loader,
-// which cannot open a file inside the asar (#1025).
-test('on Windows the Cua Driver SDK and its runtime ship as plain files beside the asar', () => {
+// Native Computer Use helpers must stay unpacked beside the asar so macOS/Windows
+// can execute their signed native binaries directly.
+test('native Computer Use helpers unpack beside the asar on macOS and Windows', () => {
   const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
-  const root = resolve('app-fixture')
-  const stat = { isDirectory: () => false }
-  const modules = getNodeModuleFileMatcher(root, root, value => value, config.win, { config, debugLogger: { isEnabled: false } }).createFilter()
-  const packed = file => modules(join(root, 'node_modules', file), { ...stat, moduleFullFilePath: join('node_modules', file) })
-  for (const file of ['@trycua/cua-driver/dist/native/node-runtime.js', '@trycua/cua-driver-win32-x64-msvc/cua_driver_sdk.dll', '@ubjs/node/index.js', '@ubjs/core/package.json']) {
-    assert.equal(packed(file), false, file)
-  }
-  assert.equal(packed('@deepseek-ai/dsh-experimental-computer-use-cua-driver-native/lib/index.js'), true)
-  for (const scope of ['@trycua', '@ubjs']) {
-    const beside = config.win.extraResources.find(set => set.to === `node_modules/${scope}`)
-    assert.equal(beside?.from, `node_modules/${scope}`, scope)
-  }
+  const unpack = Array.isArray(config.asarUnpack) ? config.asarUnpack : []
+  assert.ok(unpack.includes('node_modules/@deepseek-ai/dsh-cua-macos/**'), 'dsh-cua-macos must be in asarUnpack')
+  assert.ok(unpack.includes('node_modules/@deepseek-ai/dsh-cua-windows/**'), 'dsh-cua-windows must be in asarUnpack')
 })
 
 test('Linux leaves the Host and its dependencies readable by plain Node', () => {
@@ -139,6 +130,10 @@ test('app lockfile mirrors ds-bot runtime dependencies (#3782)', () => {
   const lock = readJson('../package-lock.json')
   const snapshot = lock.packages['node_modules/ds-bot']
   assert.ok(snapshot, 'app lockfile must carry a node_modules/ds-bot entry')
+  // install-links caches the plugin manifest. A stale wildcard can select
+  // a different generation of the host's prerelease DSH packages.
+  assert.deepEqual(snapshot.peerDependencies, dsBot.peerDependencies)
+  assert.deepEqual(snapshot.peerDependenciesMeta, dsBot.peerDependenciesMeta)
   assert.deepEqual(snapshot.dependencies, dsBot.dependencies,
     'sync app/package-lock.json: node_modules/ds-bot dependencies must equal ds-bot/package.json dependencies')
   const missing = Object.keys(dsBot.dependencies)

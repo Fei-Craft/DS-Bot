@@ -329,6 +329,58 @@ test('adapters: bash 3-branch union normalization, formatExecuteValue, web_fetch
     () => adaptToolResult('bash', { command: 'false' }, { isError: true, error: { message: 'boom', code: 'E_FAIL' }, content: [] }),
     err => err.message === 'boom' && err.toolName === 'bash' && err.code === 'E_FAIL',
   )
+
+  // Generic tools returning primitive JSON values must keep their exact JS types instead of
+  // falling back to textOf(content), where "false" / "0" / "null" would become truthy strings.
+  assert.strictEqual(
+    adaptToolResult('file_exists', {}, { isError: false, value: false, content: [{ type: 'text', text: 'false' }] }).value,
+    false,
+  )
+  assert.strictEqual(
+    adaptToolResult('file_exists', {}, { isError: false, value: true, content: [{ type: 'text', text: 'true' }] }).value,
+    true,
+  )
+  assert.strictEqual(
+    adaptToolResult('count_items', {}, { isError: false, value: 0, content: [{ type: 'text', text: '0' }] }).value,
+    0,
+  )
+  assert.strictEqual(
+    adaptToolResult('count_items', {}, { isError: false, value: -3.5, content: [{ type: 'text', text: '-3.5' }] }).value,
+    -3.5,
+  )
+  assert.strictEqual(
+    adaptToolResult('find_record', {}, { isError: false, value: null, content: [{ type: 'text', text: 'null' }] }).value,
+    null,
+  )
+  assert.strictEqual(
+    adaptToolResult('find_record', {}, { isError: false, value: null, content: [] }).value,
+    null,
+  )
+  // Legacy tools that use value: null as a placeholder while carrying real prose/JSON in content keep their text.
+  assert.strictEqual(
+    adaptToolResult('legacy_text_tool', {}, { isError: false, value: null, content: [{ type: 'text', text: 'Updated 3 records' }] }).value,
+    'Updated 3 records',
+  )
+  assert.strictEqual(
+    adaptToolResult('non_finite_tool', {}, { isError: false, value: Number.NaN, content: [{ type: 'text', text: 'NaN' }] }).value,
+    'NaN',
+  )
+  assert.strictEqual(
+    adaptToolResult('mcp__custom__flag', {}, { isError: false, value: false, content: [{ type: 'text', text: 'false' }] }).value,
+    false,
+  )
+  assert.deepEqual(
+    adaptToolResult('render_chart', {}, { isError: false, value: true, content: [imgBlock] }).value,
+    imgBlock,
+  )
+  assert.deepEqual(
+    adaptToolResult('json_str_tool', {}, { isError: false, value: '{"ok":true}', content: [{ type: 'text', text: '{"ok":true}' }] }).value,
+    { ok: true },
+  )
+  assert.strictEqual(
+    adaptToolResult('text_only_tool', {}, { isError: false, value: undefined, content: [{ type: 'text', text: 'plain' }] }).value,
+    'plain',
+  )
 })
 
 test('dispatcher: parallel glob/grep concurrency and per-file canonical write barrier (with symlinks)', async () => {
