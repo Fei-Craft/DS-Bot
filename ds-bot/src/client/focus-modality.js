@@ -30,6 +30,21 @@ const COMBOBOX_NAV_KEYS = new Set([
 // editable field should not trigger keyboard focus rings after a mouse click.
 const EDIT_SHORTCUT_KEYS = new Set(['a', 'c', 'v', 'x', 'z', 'y', 'enter'])
 
+// Word/line cursor movement and deletion keys remain text editing when combined
+// with Option/Ctrl/Cmd inside a mouse-clicked editable field.
+const EDIT_INLINE_KEYS = new Set([
+  'Backspace',
+  'Delete',
+  'ArrowLeft',
+  'ArrowRight',
+])
+const EDIT_NAV_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'Home',
+  'End',
+])
+
 const NON_TEXT_INPUT_TYPES = new Set([
   'button',
   'checkbox',
@@ -82,6 +97,10 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
           if (event.altKey && !event.metaKey && isPrintableKey(key)) return
           // Standard text-editing shortcuts inside an already-focused editable field.
           if (!event.altKey && EDIT_SHORTCUT_KEYS.has(key.toLowerCase())) return
+          // Standard word/line deletion and horizontal cursor movement inside any editable field.
+          if (EDIT_INLINE_KEYS.has(key)) return
+          // Vertical cursor/line-boundary movement inside non-combobox editable fields.
+          if (!isCombobox(event.target) && EDIT_NAV_KEYS.has(key)) return
         }
         // Command/navigation shortcuts (e.g. Mod+K palette, Mod+I inbox, Mod+[/] switch)
         // engage keyboard modality.
@@ -100,9 +119,12 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
     const onPointerDown = () => {
       root.removeAttribute('data-bt-kbd')
     }
-    doc.addEventListener('keydown', onKeyDown, true)
-    doc.addEventListener('pointerdown', onPointerDown, true)
-    state = { count: 0, onKeyDown, onPointerDown }
+    // Bind on window (when available) so capture-phase window shortcuts that call
+    // stopPropagation() (e.g. Mod+K in SettingsIntent) do not block modality tracking.
+    const target = typeof doc.defaultView?.addEventListener === 'function' ? doc.defaultView : doc
+    target.addEventListener('keydown', onKeyDown, true)
+    target.addEventListener('pointerdown', onPointerDown, true)
+    state = { count: 0, target, onKeyDown, onPointerDown }
     activeByDoc.set(doc, state)
   }
   state.count += 1
@@ -112,8 +134,8 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
     disposed = true
     state.count -= 1
     if (state.count <= 0) {
-      doc.removeEventListener('keydown', state.onKeyDown, true)
-      doc.removeEventListener('pointerdown', state.onPointerDown, true)
+      state.target.removeEventListener('keydown', state.onKeyDown, true)
+      state.target.removeEventListener('pointerdown', state.onPointerDown, true)
       root.removeAttribute('data-bt-kbd')
       activeByDoc.delete(doc)
     }

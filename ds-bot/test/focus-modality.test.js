@@ -100,11 +100,66 @@ test('installFocusModality handles command shortcuts, type-to-search, and combob
   // List navigation keys inside a role="combobox" input activate keyboard modality, while typing does not.
   doc.dispatch('keydown', { key: 'a', target: combobox })
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+  // Word/line editing shortcuts inside a mouse-clicked textarea or combobox do not flash focus rings.
+  doc.dispatch('keydown', { key: 'Backspace', altKey: true, target: textarea })
+  doc.dispatch('keydown', { key: 'Backspace', ctrlKey: true, target: textarea })
+  doc.dispatch('keydown', { key: 'Backspace', metaKey: true, target: textarea })
+  doc.dispatch('keydown', { key: 'Delete', altKey: true, target: textarea })
+  doc.dispatch('keydown', { key: 'ArrowLeft', altKey: true, target: textarea })
+  doc.dispatch('keydown', { key: 'ArrowRight', ctrlKey: true, target: textarea })
+  doc.dispatch('keydown', { key: 'ArrowUp', metaKey: true, target: textarea })
+  doc.dispatch('keydown', { key: 'Home', ctrlKey: true, target: textarea })
+  doc.dispatch('keydown', { key: 'End', ctrlKey: true, target: textarea })
+  doc.dispatch('keydown', { key: 'Backspace', altKey: true, target: combobox })
+  doc.dispatch('keydown', { key: 'ArrowLeft', ctrlKey: true, target: combobox })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+  // Combobox vertical/list navigation still activates keyboard modality (even when modified).
+  doc.dispatch('keydown', { key: 'ArrowDown', altKey: true, target: combobox })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  doc.dispatch('pointerdown', { target: combobox })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
   doc.dispatch('keydown', { key: 'ArrowDown', target: combobox })
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
 
   off()
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+})
+
+test('installFocusModality binds capture listeners on doc.defaultView so window shortcuts with stopPropagation still engage keyboard modality', () => {
+  const winListeners = new Map()
+  const win = {
+    addEventListener(type, fn, capture) {
+      assert.equal(capture, true)
+      const set = winListeners.get(type) ?? new Set()
+      set.add(fn)
+      winListeners.set(type, set)
+    },
+    removeEventListener(type, fn, capture) {
+      assert.equal(capture, true)
+      winListeners.get(type)?.delete(fn)
+    },
+    dispatch(type, event) {
+      let stopped = false
+      const ev = { ...event, stopPropagation() { stopped = true } }
+      for (const fn of [...(winListeners.get(type) ?? [])]) fn(ev)
+      return stopped
+    },
+  }
+  const doc = createMockDoc()
+  doc.defaultView = win
+  const off = installFocusModality(doc)
+  // Simulate a later window-capture shortcut (e.g. SettingsIntent Mod+K) calling stopPropagation().
+  const shortcut = (event) => { event.stopPropagation() }
+  win.addEventListener('keydown', shortcut, true)
+  const stopped = win.dispatch('keydown', { key: 'k', metaKey: true, target: { tagName: 'DIV' } })
+  assert.equal(stopped, true)
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  win.dispatch('pointerdown', { target: { tagName: 'DIV' } })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+  win.removeEventListener('keydown', shortcut, true)
+  off()
+  assert.equal(winListeners.get('keydown')?.size ?? 0, 0)
+  assert.equal(winListeners.get('pointerdown')?.size ?? 0, 0)
 })
 
 test('installDeferredTrackers installs focus modality and isolates tracker errors', () => {

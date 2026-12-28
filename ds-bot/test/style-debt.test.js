@@ -96,7 +96,7 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:0px}'), ['.bt-foo-input'])
   assert.deepEqual(findUnreplacedFocusOutlines('input.bt-bar:focus{outline:none}'), ['input.bt-bar:focus'])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline:0px}'), ['.bt-foo-input', '.bt-foo-input:focus-visible'])
-  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline:0px solid var(--bt-accent)}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline:0px solid var(--bt-accent)}'), ['.bt-foo-input', '.bt-foo-input:focus-visible'])
   // Zero-alpha colors and zero-geometry shadows must not pass as visible replacements.
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline-color:rgba(0,0,0,0)}'), ['.bt-foo-input'])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{background-color:rgb(0 0 0 / 0)}'), ['.bt-foo-input'])
@@ -175,5 +175,49 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
   assert.deepEqual(
     findUnreplacedFocusOutlines('.dsb-login input.bt-input{outline:none}.bt-input:focus-visible{outline:2px solid var(--bt-accent)}'),
     [],
+  )
+  // Zero-border inputs must also fail when outline:none is declared on :focus/:focus-visible or border:0 is on a covering rule.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input{border:0}.bt-foo-input:focus-visible{outline:none;border-color:var(--bt-accent)}'),
+    ['.bt-foo-input:focus-visible'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('input{border:0}.bt-foo input{outline:none}.bt-foo input:focus-visible{border-color:var(--bt-accent)}'),
+    ['.bt-foo input'],
+  )
+  // Same-rule overrides, outline-style/outline-width resets, and lone outline-color must be caught.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input:focus-visible{outline:2px solid var(--bt-accent);outline:none}'),
+    ['.bt-foo-input:focus-visible'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input:focus-visible{outline-style:none}'),
+    ['.bt-foo-input:focus-visible'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input:focus-visible{outline-width:0}'),
+    ['.bt-foo-input:focus-visible'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline-color:var(--bt-accent)}'),
+    ['.bt-foo-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline-style:solid;outline-width:2px;outline-color:var(--bt-accent)}'),
+    [],
+  )
+  // Unrelated :has() inner selectors must not mask missing focus rings for another control.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo input{outline:none}.bt-foo:has(button:focus-visible){outline:2px solid var(--bt-accent)}'),
+    ['.bt-foo input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo input{outline:none}:where(html[data-bt-kbd]) .bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}'),
+    [],
+  )
+  // Modality-gated replacements must not pass in runtimes that do not install installFocusModality().
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-foo input{outline:none}:where(html[data-bt-kbd]) .bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}', { allowModality: false }),
+    ['.bt-foo input'],
   )
 })

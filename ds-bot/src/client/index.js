@@ -320,6 +320,7 @@ export function apply(ctx) {
 
   ctx.effect(() => () => { markupCache.clear(); resetPull() }, 'ds-bot: character markup')
   ctx.effect(() => installMotionRest(), 'ds-bot: motion rest')
+  ctx.effect(() => installFocusModality(), 'ds-bot: focus modality')
 
   // Mentions wear each Bot's color and character silhouette (or its photo). User text
   // DSH draws (a message waiting to be sent or to join a running turn, and since DSH
@@ -1417,7 +1418,6 @@ export function apply(ctx) {
     const themes = themesOf(prefs)
     const theme = themes[prefs.theme] ?? themes.deepseek
     const offs = [
-      installFocusModality(),
       roster.subscribe(syncEffects),
       ...SHELL_SHEETS.map(([text, tag]) => installCompiledStyles(botOwnCss(text), `settings-${tag}`)),
       installCompiledStyles(botOwnCss(themeCss(theme, isHex(prefs.accent) ? prefs.accent : undefined)), 'settings-theme'),
@@ -1469,7 +1469,6 @@ export function apply(ctx) {
     }),
     () => installFrameWatch(frame),
     () => installFrameSync(),
-    () => installFocusModality(),
     () => installTheme(),
     () => shadow('sidebar.workspaces', { priority: BOT_PRIORITY, inject: sidebarInject }, SidebarSeat),
     () => shadow('sidebar.brand.mark', { priority: BOT_PRIORITY }, BrandMark),
@@ -1762,7 +1761,6 @@ export function apply(ctx) {
   ctx.effect(() => {
     const offPluginSurface = watchPluginSurface(surface, call, error => actions.reportError(error, 'surface'))
     let offClassicCards
-    let offAgentFocusModality
     const groups = surfaceGroups({ shell: installShell, conversation: installConversation }, {
       onError: (_group, error) => actions.reportError(new Error(t('Bot mode could not be set up here: {error}', { error: error?.message ?? String(error) })), 'surface'),
     })
@@ -1808,12 +1806,9 @@ export function apply(ctx) {
       groups.reconcile(groupsFor(snapshot))
       if (snapshot.mode === 'agent') {
         offClassicCards ??= installCompiledStyles(BOT_BASE_TOKENS + DEEP_VIEW_CSS + DEEP_VIEW_BLOCKS_CSS, 'classic-cards')
-        offAgentFocusModality ??= installFocusModality()
       } else {
         offClassicCards?.()
         offClassicCards = undefined
-        offAgentFocusModality?.()
-        offAgentFocusModality = undefined
       }
       clearTimeout(verifyTimer)
       verifyAttempts = 0
@@ -1828,7 +1823,6 @@ export function apply(ctx) {
       clearTimeout(verifyTimer)
       groups.dispose()
       offClassicCards?.()
-      offAgentFocusModality?.()
     }
   }, 'ds-bot: surface')
 }

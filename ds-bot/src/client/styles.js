@@ -252,8 +252,8 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-newchat{flex:1;display:flex;flex-direction:column;min-width:0;position:relative;animation:bt-veil-in .18s ease-out}
 .bt-to-wrap{position:relative;flex:none}
 .bt-to{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-height:48px;padding:6px calc(100% - 32px - min(550px,100% - 64px)) 6px 12px;border-bottom:1px solid var(--bt-line);font-size:14px;box-sizing:border-box}
-html[data-bt-kbd] .bt-to:has(input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
-@supports not selector(:has(*)){html[data-bt-kbd] .bt-to:focus-within{outline:2px solid var(--bt-accent);outline-offset:-2px}}
+:where(html[data-bt-kbd]) .bt-to:has(input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-to:focus-within{outline:2px solid var(--bt-accent);outline-offset:-2px}}
 @media (forced-colors:active){.bt-to:has(input:focus-visible){outline:2px solid Highlight;outline-offset:-2px}@supports not selector(:has(*)){.bt-to:focus-within{outline:2px solid Highlight;outline-offset:-2px}}}
 .bt-to-label{color:var(--bt-ink-2)}
 .bt-to input{flex:1;min-width:120px;border:0;outline:none;background:none;color:var(--bt-ink);font-size:14px;height:26px}
@@ -274,8 +274,8 @@ html[data-bt-kbd] .bt-to:has(input:focus-visible){outline:2px solid var(--bt-acc
 .bt-nc-spacer{flex:1}
 .bt-nc-compose{padding:0 16px 14px;display:flex;justify-content:center}
 .bt-nc-card{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px;width:100%;max-width:var(--bt-chat-w,748px);min-height:44px;padding:4px 6px;border-radius:22px;border:1px solid var(--bt-line-2);background:var(--bt-main);box-shadow:0 2px 8px -2px rgba(0,0,0,.06);box-sizing:border-box}
-html[data-bt-kbd] .bt-nc-card:has(textarea:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
-@supports not selector(:has(*)){html[data-bt-kbd] .bt-nc-card:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
+:where(html[data-bt-kbd]) .bt-nc-card:has(textarea:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-nc-card:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
 @media (forced-colors:active){.bt-nc-card:has(textarea:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.bt-nc-card:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .bt-nc-plus{width:34px;height:34px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-2);background:var(--bt-hover);flex:none}
 .bt-nc-card textarea{flex:1;resize:none;border:0;outline:none;background:none;color:var(--bt-ink);font:inherit;font-size:14px;line-height:20px;padding:7px 4px;min-height:34px;max-height:140px;box-sizing:border-box}
@@ -418,7 +418,7 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-drawer-name{font-size:17px;line-height:24px;font-weight:500;border:0;background:none;color:inherit;cursor:text;padding:0 6px;border-radius:6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-drawer-name:hover{background:var(--bt-hover)}
 .bt-drawer-name-input{font-size:17px;line-height:24px;text-align:center;border:.5px solid var(--bt-line-2);border-radius:6px;padding:0 6px;background:var(--bt-main);color:var(--bt-ink);outline:none;font-weight:500}
-html[data-bt-kbd] .bt-drawer-name-input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+:where(html[data-bt-kbd]) .bt-drawer-name-input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 @media (forced-colors:active){.bt-drawer-name-input:focus-visible{outline:2px solid Highlight;outline-offset:2px}}
 .bt-drawer-role{font-size:12px;line-height:16px;color:var(--bt-ink-3);margin-top:6px;text-align:center}
 .bt-drawer-role-input{width:min(100%,220px);max-width:min(100%,220px);min-height:24px;box-sizing:border-box;margin-top:4px;padding:2px 10px;border:1px solid transparent;border-radius:999px;background:transparent;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:16px;text-align:center;outline:none;transition:background-color .12s ease,border-color .12s ease,color .12s ease}
@@ -1355,8 +1355,8 @@ body[data-ds-dark-theme] .bt-palette{background:color-mix(in srgb,var(--bt-card)
 .bt-ui-dialog-mask[data-leaving]>.bt-palette{animation:bt-dialog-sink .16s ease forwards}
 @keyframes bt-palette-in{from{translate:0 -10px;scale:.96}}
 .bt-palette-head{display:flex;align-items:center;gap:4px;padding:14px 10px 14px 14px;border-bottom:.5px solid var(--bt-line-2)}
-html[data-bt-kbd] .bt-palette-head:has(input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:16px 16px 0 0}
-@supports not selector(:has(*)){html[data-bt-kbd] .bt-palette-head:focus-within{outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:16px 16px 0 0}}
+:where(html[data-bt-kbd]) .bt-palette-head:has(input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:16px 16px 0 0}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-palette-head:focus-within{outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:16px 16px 0 0}}
 @media (forced-colors:active){.bt-palette-head:has(input:focus-visible){outline:2px solid Highlight;outline-offset:-2px;border-radius:16px 16px 0 0}@supports not selector(:has(*)){.bt-palette-head:focus-within{outline:2px solid Highlight;outline-offset:-2px;border-radius:16px 16px 0 0}}}
 .bt-palette-glyph{display:inline-flex;width:18px;height:18px;align-items:center;justify-content:center;color:var(--bt-ink-3);margin-right:4px}
 .bt-palette-head input{flex:1;min-width:0;border:0;outline:none;background:none;color:var(--bt-ink);font:inherit;font-size:15px;line-height:22px;padding:0}
@@ -1445,7 +1445,7 @@ html[data-bt-kbd] .bt-palette-head:has(input:focus-visible){outline:2px solid va
 body[data-ds-dark-theme] .bt-menu.bt-sel-menu{background:color-mix(in srgb,var(--bt-card) 96%,var(--bt-ink) 4%)}
 .bt-menu.bt-sel-menu[data-compact]{min-width:112px}
 .bt-sel-menu:focus,.bt-sel-menu:focus-visible{outline:none}
-html[data-bt-kbd] .bt-sel-menu:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+:where(html[data-bt-kbd]) .bt-sel-menu:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 @media (forced-colors:active){.bt-sel-menu:focus-visible{outline:2px solid Highlight;outline-offset:-2px}}
 .bt-sel-list{position:relative;display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
 .bt-sel-group-box{display:flex;flex-direction:column;gap:2px}
@@ -1602,8 +1602,8 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 .bt-mem-changes li[data-ok] svg{color:var(--bt-green)}
 .bt-mem-ask{display:flex;align-items:center;gap:8px;height:52px;padding:0 8px 0 22px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:0 4px 16px rgba(0,0,0,.06);box-sizing:border-box;transition:border-color .15s ease,box-shadow .15s ease}
 .bt-mem-ask:focus-within{border-color:var(--bt-ink-3);box-shadow:0 4px 20px rgba(0,0,0,.1)}
-html[data-bt-kbd] .bt-mem-ask:has(.bt-mem-input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
-@supports not selector(:has(*)){html[data-bt-kbd] .bt-mem-ask:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
+:where(html[data-bt-kbd]) .bt-mem-ask:has(.bt-mem-input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-mem-ask:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
 @media (forced-colors:active){.bt-mem-ask:has(.bt-mem-input:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.bt-mem-ask:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .bt-mem-input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--bt-ink);font:inherit;font-size:15px;line-height:22px;padding:0}
 .bt-mem-input::placeholder{color:var(--bt-ink-3)}

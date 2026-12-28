@@ -590,46 +590,127 @@ function ruleSetsVisibleBorderWidth(decls) {
   return false
 }
 
-function hasVisibleFocusStyle(decls, baseZeroBorder = false) {
-  const focusSetsBorderWidth = ruleSetsVisibleBorderWidth(decls)
+const OUTLINE_STYLE_VISIBLE_RE = /^(?:auto|solid|dashed|dotted|double|groove|ridge|inset|outset|var\(.+\))$/
+
+function analyzeOutline(decls) {
+  let style = 'unset'
+  let width = 'unset'
+  let color = 'unset'
   for (const { prop, val } of decls) {
     const cleanVal = val.trim().toLowerCase()
-    if (!cleanVal || INVISIBLE_KEYWORDS.has(cleanVal)) continue
-    const tokens = topLevelTokens(cleanVal)
+    if (!cleanVal) continue
     if (prop === 'outline') {
-      if (!tokens.some(t => t === 'none' || t === 'hidden' || ZERO_LENGTH_RE.test(t) || isInvisibleColor(t))) return true
+      const toks = topLevelTokens(cleanVal)
+      if (toks.length === 0 || toks.every(t => OUTLINE_RESET_VAL_RE.test(t))) {
+        style = 'none'
+        width = 'zero'
+        color = 'unset'
+      } else if (INVISIBLE_KEYWORDS.has(cleanVal)) {
+        style = cleanVal === 'hidden' ? 'none' : 'unset'
+        width = 'unset'
+        color = 'invisible'
+      } else {
+        if (toks.some(t => t === 'none' || t === 'hidden')) style = 'none'
+        else if (toks.some(t => OUTLINE_STYLE_VISIBLE_RE.test(t))) style = 'visible'
+        else style = 'none'
+        width = toks.some(t => ZERO_LENGTH_RE.test(t)) ? 'zero' : 'visible'
+        color = toks.some(t => isInvisibleColor(t)) ? 'invisible' : 'visible'
+      }
+    } else if (prop === 'outline-style') {
+      if (cleanVal === 'none' || cleanVal === 'hidden') style = 'none'
+      else if (INVISIBLE_KEYWORDS.has(cleanVal)) style = 'unset'
+      else style = 'visible'
+    } else if (prop === 'outline-width') {
+      if (ZERO_LENGTH_RE.test(cleanVal)) width = 'zero'
+      else if (INVISIBLE_KEYWORDS.has(cleanVal)) width = 'unset'
+      else width = 'visible'
     } else if (prop === 'outline-color') {
-      if (!isInvisibleColor(cleanVal)) return true
-    } else if (prop === 'box-shadow') {
-      if (isVisibleBoxShadow(cleanVal)) return true
-    } else if (prop === 'border') {
-      if (!tokens.some(t => t === 'none' || t === 'hidden' || ZERO_LENGTH_RE.test(t) || isInvisibleColor(t))) return true
-    } else if (prop === 'border-color') {
-      if ((!baseZeroBorder || focusSetsBorderWidth) && !tokens.every(t => isInvisibleColor(t))) return true
-    } else if (prop === 'background-color') {
-      if (!isInvisibleColor(cleanVal)) return true
-    } else if (prop === 'background') {
-      if (tokens.some(t => !isInvisibleColor(t))) return true
+      color = isInvisibleColor(cleanVal) ? 'invisible' : 'visible'
     }
   }
-  return false
+  return {
+    reset: style === 'none' || width === 'zero',
+    visible: style === 'visible' && width !== 'zero' && color !== 'invisible',
+  }
+}
+
+function hasVisibleFocusStyle(decls, baseZeroBorder = false) {
+  const outline = analyzeOutline(decls)
+  let boxShadowVisible = false
+  let borderZero = baseZeroBorder
+  let borderShorthandVisible = false
+  let borderColorVisible = false
+  let bgVisible = false
+  for (const { prop, val } of decls) {
+    const cleanVal = val.trim().toLowerCase()
+    if (!cleanVal) continue
+    const tokens = topLevelTokens(cleanVal)
+    if (prop === 'box-shadow') {
+      boxShadowVisible = !INVISIBLE_KEYWORDS.has(cleanVal) && isVisibleBoxShadow(cleanVal)
+    } else if (prop === 'border') {
+      if (tokens.some(t => t === 'none' || t === 'hidden' || ZERO_LENGTH_RE.test(t))) {
+        borderZero = true
+        borderShorthandVisible = false
+        borderColorVisible = false
+      } else if (INVISIBLE_KEYWORDS.has(cleanVal) || tokens.some(t => isInvisibleColor(t))) {
+        borderZero = false
+        borderShorthandVisible = false
+        borderColorVisible = false
+      } else {
+        borderZero = false
+        borderShorthandVisible = true
+      }
+    } else if (prop === 'border-width') {
+      if (tokens.length > 0 && tokens.every(t => ZERO_LENGTH_RE.test(t))) {
+        borderZero = true
+        borderShorthandVisible = false
+      } else if (tokens.some(t => !ZERO_LENGTH_RE.test(t) && !INVISIBLE_KEYWORDS.has(t))) {
+        borderZero = false
+      }
+    } else if (prop === 'border-style') {
+      if (tokens.length > 0 && tokens.every(t => t === 'none' || t === 'hidden')) {
+        borderZero = true
+        borderShorthandVisible = false
+      } else if (tokens.some(t => !INVISIBLE_KEYWORDS.has(t))) {
+        borderZero = false
+      }
+    } else if (prop === 'border-color') {
+      borderColorVisible = !INVISIBLE_KEYWORDS.has(cleanVal) && !tokens.every(t => isInvisibleColor(t))
+    } else if (prop === 'background-color') {
+      bgVisible = !isInvisibleColor(cleanVal)
+    } else if (prop === 'background') {
+      bgVisible = !INVISIBLE_KEYWORDS.has(cleanVal) && tokens.some(t => !isInvisibleColor(t))
+    }
+  }
+  const borderVisible = borderShorthandVisible || (!borderZero && borderColorVisible)
+  return outline.visible || boxShadowVisible || borderVisible || bgVisible
 }
 
 function hasOutlineReset(decls) {
-  return decls.some(({ prop, val }) => {
-    if (prop !== 'outline') return false
-    const toks = topLevelTokens(val.toLowerCase())
-    return toks.length > 0 && toks.every(t => OUTLINE_RESET_VAL_RE.test(t))
-  })
+  return analyzeOutline(decls).reset
 }
 
 function unwrapPseudo(sel) {
-  const m = sel.trim().match(/^:(?:where|is)\((.+)\)$/)
-  return m ? m[1].trim() : sel.trim()
+  const s = sel.trim()
+  const m = s.match(/^:(?:where|is)\(/i)
+  if (!m) return s
+  const open = m[0].length - 1
+  let depth = 1
+  let i = open + 1
+  while (i < s.length && depth > 0) {
+    if (s[i] === '(') depth += 1
+    else if (s[i] === ')') depth -= 1
+    i += 1
+  }
+  return depth === 0 && i === s.length ? s.slice(open + 1, -1).trim() : s
 }
 
-function stripModalityPrefix(sel) {
-  return sel.replace(/^html\[data-bt-kbd\]\s+/i, '').trim()
+function stripModalityPrefix(sel, allowModality = true) {
+  if (!allowModality) return sel.trim()
+  return sel
+    .replace(/^:where\(\s*html\[data-bt-kbd\]\s*\)\s+/i, '')
+    .replace(/^html\[data-bt-kbd\]\s+/i, '')
+    .trim()
 }
 
 function splitCombinators(sel) {
@@ -798,8 +879,41 @@ function compoundClasses(compound) {
   return classes
 }
 
-function isInteractiveSelector(sel) {
-  const clean = stripModalityPrefix(unwrapPseudo(sel)).trim()
+function extractHasFocusInnerSelectors(compound) {
+  const out = []
+  let i = 0
+  while (i < compound.length) {
+    if (compound[i] === ':' && /^:has\(/i.test(compound.slice(i))) {
+      const open = compound.indexOf('(', i)
+      let depth = 1
+      let j = open + 1
+      while (j < compound.length && depth > 0) {
+        if (compound[j] === '(') depth += 1
+        else if (compound[j] === ')') depth -= 1
+        j += 1
+      }
+      if (depth === 0) {
+        const inner = compound.slice(open + 1, j - 1)
+        for (const branch of splitTopLevel(inner, ',')) {
+          if (FOCUS_PSEUDO_RE.test(branch)) {
+            const normalized = branch
+              .replace(/^[\s>+~]+/, '')
+              .replace(/:(?:focus-visible|focus-within|focus)\b/g, '')
+              .trim()
+            if (normalized) out.push(normalized)
+          }
+        }
+      }
+      i = j
+      continue
+    }
+    i += 1
+  }
+  return out
+}
+
+function isInteractiveSelector(sel, allowModality = true) {
+  const clean = stripModalityPrefix(unwrapPseudo(sel), allowModality).trim()
   if (!clean) return false
   const subject = stripNegationAndHas(subjectCompound(clean)).trim()
   if (!subject) return false
@@ -814,7 +928,7 @@ function isRestrictedScope(atScopes, sel) {
   return atScopes.some(s => RESTRICTED_AT_SCOPE_RE.test(s)) || THEME_SCOPE_SELECTOR_RE.test(sel)
 }
 
-export function findUnreplacedFocusOutlines(text, { isJs = false } = {}) {
+export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality = true } = {}) {
   const rules = parseCssRules(text, isJs)
   const focusRules = rules.filter(r => r.selectors.some(sel => FOCUS_PSEUDO_RE.test(sel)))
   const out = []
@@ -824,16 +938,18 @@ export function findUnreplacedFocusOutlines(text, { isJs = false } = {}) {
     for (const r of rules) {
       if (r.atScopes.some(s => RESTRICTED_AT_SCOPE_RE.test(s))) continue
       for (const s of r.selectors) {
-        const clean = stripModalityPrefix(unwrapPseudo(s))
+        const clean = stripModalityPrefix(unwrapPseudo(s), allowModality)
         if (FOCUS_PSEUDO_RE.test(clean) || THEME_SCOPE_SELECTOR_RE.test(clean)) continue
-        if (clean === baseSel && ruleHasZeroBorder(r.decls)) zero = true
+        if (!selectorCovers(clean, baseSel)) continue
+        if (ruleHasZeroBorder(r.decls)) zero = true
+        else if (ruleSetsVisibleBorderWidth(r.decls)) zero = false
       }
     }
     return zero
   }
 
   const hasReplacementFor = (rule, sel) => {
-    const clean = stripModalityPrefix(unwrapPseudo(sel))
+    const clean = stripModalityPrefix(unwrapPseudo(sel), allowModality)
     const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
     const ruleRestricted = isRestrictedScope(rule.atScopes, sel)
     const zeroBorder = baseHasZeroBorder(base)
@@ -858,14 +974,19 @@ export function findUnreplacedFocusOutlines(text, { isJs = false } = {}) {
     for (const fr of focusRules) {
       for (const fs of fr.selectors) {
         if (!FOCUS_PSEUDO_RE.test(fs)) continue
+        if (!allowModality && /\[data-bt-kbd\b/i.test(fs)) continue
         // A scoped/fallback/dark-theme rule cannot mask a missing default-scope focus indicator.
         if (!ruleRestricted && isRestrictedScope(fr.atScopes, fs)) continue
-        const fClean = stripModalityPrefix(unwrapPseudo(fs))
+        const fClean = stripModalityPrefix(unwrapPseudo(fs), allowModality)
         const fBase = fClean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
         const directMatch = selectorCovers(fBase, base)
         if (directMatch && hasVisibleFocusStyle(fr.decls, zeroBorder)) return true
-        if (/:focus-within\b|:has\([^)]*:focus/.test(fClean)) {
-          const fAncSubjectClasses = compoundClasses(subjectCompound(fClean))
+        const fSubject = subjectCompound(fClean)
+        const isFocusWithin = /:focus-within\b/.test(fSubject)
+        const hasFocusInners = isFocusWithin ? [] : extractHasFocusInnerSelectors(fSubject)
+        if (isFocusWithin || hasFocusInners.length > 0) {
+          if (!isFocusWithin && !hasFocusInners.some(inner => selectorCovers(inner, base))) continue
+          const fAncSubjectClasses = compoundClasses(fSubject)
           for (const anc of ancestors) {
             if (fAncSubjectClasses.includes(anc)) {
               const ancZeroBorder = baseHasZeroBorder(anc)
@@ -881,8 +1002,10 @@ export function findUnreplacedFocusOutlines(text, { isJs = false } = {}) {
   for (const rule of rules) {
     if (!hasOutlineReset(rule.decls)) continue
     for (const sel of rule.selectors) {
-      if (!isInteractiveSelector(sel)) continue
-      if (/:(?:focus-visible|focus)\b/.test(sel) && hasVisibleFocusStyle(rule.decls, false)) continue
+      if (!isInteractiveSelector(sel, allowModality)) continue
+      const clean = stripModalityPrefix(unwrapPseudo(sel), allowModality)
+      const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
+      if (/:(?:focus-visible|focus)\b/.test(sel) && hasVisibleFocusStyle(rule.decls, baseHasZeroBorder(base))) continue
       if (!hasReplacementFor(rule, sel)) out.push(squeeze(sel))
     }
   }
@@ -891,23 +1014,23 @@ export function findUnreplacedFocusOutlines(text, { isJs = false } = {}) {
 
 export function findFocusOutlineViolations() {
   const violations = []
-  const scanDir = (root, prefix, exts, isJs) => {
+  const scanDir = (root, prefix, exts, isJs, allowModality) => {
     if (!existsSync(root)) return
     for (const raw of readdirSync(root, { recursive: true })) {
       const rel = String(raw).replaceAll('\\', '/')
       if (!exts.some(ext => rel.endsWith(ext))) continue
       if (rel.endsWith('.generated.js') || /(?:^|\/)vendor-/.test(rel)) continue
       const text = readFileSync(join(root, rel), 'utf8')
-      for (const sel of findUnreplacedFocusOutlines(text, { isJs })) {
+      for (const sel of findUnreplacedFocusOutlines(text, { isJs, allowModality })) {
         violations.push(`${prefix}/${rel}: ${sel}`)
       }
     }
   }
-  scanDir(CLIENT, 'ds-bot/src/client', ['.js'], true)
-  scanDir(APP_CSS, 'app/ui/src', ['.css'], false)
-  scanDir(START_CSS, 'app/src/start', ['.css'], false)
-  scanDir(DEEP_VIEW, 'ds-bot/src/deep-view', ['.js', '.jsx'], true)
-  scanDir(OFFICE, 'ds-bot/src/office', ['.js'], true)
+  scanDir(CLIENT, 'ds-bot/src/client', ['.js'], true, true)
+  scanDir(APP_CSS, 'app/ui/src', ['.css'], false, true)
+  scanDir(START_CSS, 'app/src/start', ['.css'], false, false)
+  scanDir(DEEP_VIEW, 'ds-bot/src/deep-view', ['.js', '.jsx'], true, true)
+  scanDir(OFFICE, 'ds-bot/src/office', ['.js'], true, false)
   return violations
 }
 
