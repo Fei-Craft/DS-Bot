@@ -153,6 +153,12 @@ test('leaves remote authorities, UNC, malformed escapes, controls, queries, and 
     '[encoded-query-literal](file:///tmp/a.md?x#L2)',
     '[empty](file://localhost)',
     '[backslash](file:///C:\\work\\a.md)',
+    '[enc-unc](file:///%5C%5Cserver/share/file.txt)',
+    '[enc-unc-lower](file:///%5c%5cserver/share/file.txt)',
+    '[enc-localhost-unc](file://localhost/%5C%5Cserver/share/a.txt)',
+    '[enc-win-bs](file:///C:/dir%5Cfile.txt)',
+    '[enc-win-bs-lower](file:///C:/dir%5cfile.txt)',
+    '[enc-dslash](file:///%2Fserver/share/a.txt)',
     '[unclosed](file:///tmp/unclosed.md',
     '[http](https://example.com/a.md) [mailto](mailto:a@b.c)',
   ]

@@ -260,7 +260,7 @@ test('malformed ticket strings are never interpolated into download URLs', async
 })
 
 test('PresentedFiles group fallback uses the shared HTTP ticket helper and reports notice on failure', async () => {
-  const tick = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
+  const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve() }
 
   const groupFile = { name: 'pelican.html', path: 'H:/work/pelican.html', sessionId: 'part-1', seq: 12, index: 0 }
   // user-message.js calls api.js's fetch('api/bot', ...) in its bundled call() binding.

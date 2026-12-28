@@ -98,6 +98,11 @@ export async function downloadPresentedFile(target, options = {}) {
     }
     const ticket = ticketReply?.ticket
     if (typeof ticket === 'string' && TICKET_RE.test(ticket)) {
+      // Hand off directly via `<a download>` so browsers and Android WebView's DownloadListener
+      // stream the attachment natively without buffering into a Blob. Pre-flight authorization
+      // and file resolution already ran in `presented-download-ticket`; once handed off, DOM
+      // does not expose the browser-managed GET status (403/404/409/503) back to JS, so the
+      // browser/OS downloader owns progress and failure UX from this point.
       clickDownloadLink({ href: presentedDownloadHref(ticket), download: '' }, doc)
       return { mode: 'http' }
     }

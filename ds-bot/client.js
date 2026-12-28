@@ -29758,6 +29758,173 @@ var init_diagnostics = __esm({
   }
 });
 
+// src/client/rpc-error.js
+function isAbortError(error) {
+  return Boolean(error && error.name === "AbortError");
+}
+function isTransportFailure(error) {
+  if (!error || isAbortError(error)) return false;
+  if (error.transport === true) return true;
+  const code = typeof error.code === "string" ? error.code : "";
+  return TRANSPORT_ERROR_CODES.has(code) || SERVER_HTTP_ERROR_CODE.test(code);
+}
+function deliveryPhaseOf(error) {
+  if (isAbortError(error)) return DELIVERY_PHASE.NOT_DELIVERED;
+  if (error?.phase === DELIVERY_PHASE.NOT_DELIVERED || error?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
+    return error.phase;
+  }
+  if (error?.code === "bot/unavailable" || error?.code === "bot/internal") return DELIVERY_PHASE.DELIVERED_UNKNOWN;
+  if (isTransportFailure(error)) return DELIVERY_PHASE.DELIVERED_UNKNOWN;
+  return DELIVERY_PHASE.NOT_DELIVERED;
+}
+function classifyRpcFailure(error) {
+  if (isAbortError(error)) {
+    return { code: null, transport: false, phase: DELIVERY_PHASE.NOT_DELIVERED, aborted: true };
+  }
+  const code = typeof error?.code === "string" && error.code !== "" ? error.code : null;
+  const transport = isTransportFailure(error);
+  const phase = deliveryPhaseOf(error);
+  return { code, transport, phase };
+}
+var DELIVERY_PHASE, TRANSPORT_ERROR_CODES, SERVER_HTTP_ERROR_CODE;
+var init_rpc_error = __esm({
+  "src/client/rpc-error.js"() {
+    DELIVERY_PHASE = Object.freeze({
+      NOT_DELIVERED: "not-delivered",
+      DELIVERED_UNKNOWN: "delivered-unknown"
+    });
+    TRANSPORT_ERROR_CODES = /* @__PURE__ */ new Set([
+      "NETWORK",
+      "HTTP_408",
+      "HTTP_500",
+      "HTTP_502",
+      "HTTP_503",
+      "HTTP_504",
+      "gateway/internal",
+      "gateway/timeout",
+      "gateway/unavailable",
+      "bot/network"
+    ]);
+    SERVER_HTTP_ERROR_CODE = /^HTTP_5\d\d$/;
+  }
+});
+
+// src/client/api.js
+function setApiTransport(transport) {
+  customTransport = typeof transport === "function" ? transport : null;
+}
+function hasDirectHttpTransport() {
+  if (customTransport !== null) return false;
+  const protocol = typeof globalThis !== "undefined" ? globalThis.location?.protocol : void 0;
+  if (typeof protocol === "string" && protocol !== "" && protocol !== "http:" && protocol !== "https:") return false;
+  return true;
+}
+function callKeepalive(endpoint, payload) {
+  if (customTransport !== null) return;
+  try {
+    if (typeof fetch !== "function") return;
+    void fetch(ROUTE, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ endpoint, payload: payload ?? null }),
+      keepalive: true
+    }).catch(() => {
+    });
+  } catch {
+  }
+}
+var ROUTE, REFUSALS, GATEWAY_TRANSPORT_CODES, customTransport, call;
+var init_api = __esm({
+  "src/client/api.js"() {
+    init_i18n();
+    init_diagnostics();
+    init_rpc_error();
+    ROUTE = "api/bot";
+    REFUSALS = /* @__PURE__ */ new Set([
+      "bot/refused",
+      "bot/invalid",
+      "bot/read-only",
+      "bot/not-found",
+      "bot/stale",
+      "bot/browser-off",
+      "bot/forbidden",
+      "bot/session-corrupt"
+    ]);
+    GATEWAY_TRANSPORT_CODES = /* @__PURE__ */ new Set(["gateway/internal", "gateway/timeout", "gateway/unavailable"]);
+    customTransport = null;
+    call = async (endpoint, payload, signal) => {
+      if (customTransport !== null) return customTransport(endpoint, payload, signal);
+      const offlineBeforeSend = typeof navigator !== "undefined" && navigator.onLine === false;
+      let response;
+      try {
+        response = await fetch(ROUTE, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ endpoint, payload: payload ?? null }),
+          signal
+        });
+      } catch (error) {
+        if (error?.name === "AbortError") throw error;
+        const phase = offlineBeforeSend ? DELIVERY_PHASE.NOT_DELIVERED : DELIVERY_PHASE.DELIVERED_UNKNOWN;
+        noteClientError(endpoint, Object.assign(new Error(`network error: ${error?.message ?? error}`), { code: "NETWORK", transport: true, phase }));
+        throw markNoted(Object.assign(new Error(t("Could not reach DSH. Check that it is still running.")), { code: "NETWORK", transport: true, phase, cause: error }));
+      }
+      if (!response.ok) {
+        const status = response.status;
+        const transport = status >= 500 || status === 408;
+        const phase = transport ? DELIVERY_PHASE.DELIVERED_UNKNOWN : DELIVERY_PHASE.NOT_DELIVERED;
+        const error = Object.assign(new Error(hostText(`HTTP ${status}`)), {
+          code: `HTTP_${status}`,
+          status,
+          transport,
+          phase
+        });
+        noteClientError(endpoint, error);
+        throw error;
+      }
+      let result;
+      try {
+        result = await response.json();
+      } catch (error) {
+        if (error?.name === "AbortError") throw error;
+        const phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;
+        noteClientError(endpoint, Object.assign(new Error(`invalid response: ${error?.message ?? error}`), { code: "NETWORK", transport: true, phase }));
+        throw markNoted(Object.assign(new Error(t("Lost connection while waiting for a response.")), { code: "NETWORK", transport: true, phase, cause: error }));
+      }
+      const hasStructuredError = result?.error !== null && typeof result?.error === "object" && !Array.isArray(result.error) && typeof result.error.code === "string" && result.error.code !== "";
+      if (result === null || typeof result !== "object" || Array.isArray(result) || typeof result.ok !== "boolean" || result.ok === false && !hasStructuredError || result.ok === true && endpoint === "send" && result.value !== true) {
+        const phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;
+        const error = Object.assign(new Error(t("Lost connection while waiting for a response.")), { code: "NETWORK", transport: true, phase });
+        noteClientError(endpoint, error);
+        throw markNoted(error);
+      }
+      if (!result.ok) {
+        const code = result.error.code;
+        const message = hostText(result.error.message ?? "Request failed");
+        const transport = GATEWAY_TRANSPORT_CODES.has(code);
+        const phase = REFUSALS.has(code) ? DELIVERY_PHASE.NOT_DELIVERED : DELIVERY_PHASE.DELIVERED_UNKNOWN;
+        const error = Object.assign(
+          new Error(code === "bot/internal" ? `${message} ${t("Settings → Feedback has the details.")}` : message),
+          {
+            code,
+            ...transport ? { transport: true } : {},
+            phase,
+            ...result.error.details !== void 0 ? { details: result.error.details } : {}
+          }
+        );
+        if (!REFUSALS.has(code)) {
+          noteClientError(endpoint, Object.assign(new Error(result.error.message ?? "Request failed"), { code }));
+          markNoted(error);
+        }
+        throw error;
+      }
+      return result.value;
+    };
+  }
+});
+
 // src/shared/learning-answer.js
 function proposalPlacement(proposal, turns2) {
   const settled = proposal?.outcome !== void 0;
@@ -30640,7 +30807,7 @@ function normalizeFileUrlPath(dest) {
   } catch {
     return null;
   }
-  if (hasControlChars(decodedPath) || decodedPath.startsWith("//") || decodedPath.startsWith("\\\\")) return null;
+  if (hasControlChars(decodedPath) || decodedPath.startsWith("//") || decodedPath.includes("\\")) return null;
   return rawPath.replace(FILE_URL_DRIVE_PREFIX_RE, "$1:") + fragment;
 }
 function normalizeFileLinks(text) {
@@ -36261,6 +36428,216 @@ var init_read_page = __esm({
   }
 });
 
+// src/shared/file-chunks.js
+function decodeBase64Bytes(b64) {
+  if (typeof Buffer !== "undefined") {
+    const buf = Buffer.from(b64, "base64");
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  const raw = atob(b64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
+  return out;
+}
+async function* fileChunks(call2, target, options = {}) {
+  const { callBinary, signal, onProgress } = options;
+  const pipeline = Math.max(1, Math.min(2, Number.isInteger(options.pipeline) ? options.pipeline : callBinary ? 2 : 1));
+  const internalAbort = new AbortController();
+  const onCallerAbort = () => internalAbort.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) internalAbort.abort(signal.reason);
+    else signal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  const effectiveSignal = internalAbort.signal;
+  const fetchChunk = async (offset, version2, chunkSignal = effectiveSignal) => {
+    chunkSignal.throwIfAborted?.();
+    if (callBinary) {
+      const { value, binary: binary2 } = await callBinary(
+        "file-download",
+        { ...target, offset, binary: true, ...version2 === void 0 ? {} : { version: version2 } },
+        void 0,
+        { signal: chunkSignal }
+      );
+      const bytes = binary2 instanceof Uint8Array ? binary2 : decodeBase64Bytes(value.bytes ?? "");
+      return { part: value, bytes };
+    }
+    const part = await call2("file-download", { ...target, offset, ...version2 === void 0 ? {} : { version: version2 } });
+    return { part, bytes: decodeBase64Bytes(part.bytes ?? "") };
+  };
+  try {
+    const first = await fetchChunk(0, void 0);
+    if (first.part.nextOffset === void 0) {
+      onProgress?.(first.bytes.length, first.part.size ?? first.bytes.length);
+      yield { ...first.part, data: first.bytes };
+      return;
+    }
+    if (first.part.nextOffset !== first.bytes.length || first.part.done !== true && first.bytes.length === 0) {
+      throw new Error("This file is no longer available");
+    }
+    const totalSize = first.part.size;
+    const version2 = first.part.version;
+    const chunkStep = first.bytes.length;
+    onProgress?.(first.part.nextOffset, totalSize ?? first.part.nextOffset);
+    yield { ...first.part, data: first.bytes };
+    if (first.part.done === true) return;
+    let expectedOffset = first.part.nextOffset;
+    const canPipeline = pipeline > 1 && Number.isSafeInteger(totalSize) && totalSize > expectedOffset && chunkStep > 0;
+    if (canPipeline) {
+      const queue2 = [];
+      let nextReqOffset = expectedOffset;
+      let fellBackToSequential = false;
+      const enqueue = () => {
+        while (queue2.length < pipeline && nextReqOffset < totalSize) {
+          const reqOffset = nextReqOffset;
+          nextReqOffset += chunkStep;
+          const itemAbort = new AbortController();
+          const onParentAbort = () => itemAbort.abort(effectiveSignal.reason);
+          if (effectiveSignal.aborted) itemAbort.abort(effectiveSignal.reason);
+          else effectiveSignal.addEventListener("abort", onParentAbort, { once: true });
+          const promise = fetchChunk(reqOffset, version2, itemAbort.signal).finally(() => {
+            effectiveSignal.removeEventListener("abort", onParentAbort);
+          });
+          promise.catch(() => {
+          });
+          queue2.push({ reqOffset, promise, abort: () => itemAbort.abort() });
+        }
+      };
+      enqueue();
+      try {
+        while (queue2.length > 0) {
+          const head = queue2.shift();
+          const { part, bytes } = await head.promise;
+          if (part.nextOffset !== expectedOffset + bytes.length || part.done !== true && bytes.length === 0 || version2 !== void 0 && version2 !== part.version) {
+            throw new Error("This file is no longer available");
+          }
+          expectedOffset = part.nextOffset;
+          onProgress?.(expectedOffset, part.size ?? expectedOffset);
+          if (part.done === true) {
+            yield { ...part, data: bytes };
+            return;
+          }
+          if (bytes.length !== chunkStep) {
+            while (queue2.length > 0) queue2.shift().abort();
+            yield { ...part, data: bytes };
+            fellBackToSequential = true;
+            break;
+          }
+          enqueue();
+          yield { ...part, data: bytes };
+        }
+      } finally {
+        while (queue2.length > 0) queue2.shift().abort();
+      }
+      if (!fellBackToSequential) {
+        throw new Error("This file is no longer available");
+      }
+    }
+    for (; ; ) {
+      const { part, bytes } = await fetchChunk(expectedOffset, version2);
+      if (part.nextOffset !== expectedOffset + bytes.length || part.done !== true && bytes.length === 0 || version2 !== void 0 && version2 !== part.version) {
+        throw new Error("This file is no longer available");
+      }
+      expectedOffset = part.nextOffset;
+      onProgress?.(expectedOffset, part.size ?? expectedOffset);
+      yield { ...part, data: bytes };
+      if (part.done === true) return;
+    }
+  } finally {
+    internalAbort.abort();
+    signal?.removeEventListener?.("abort", onCallerAbort);
+  }
+}
+var init_file_chunks = __esm({
+  "src/shared/file-chunks.js"() {
+  }
+});
+
+// src/client/file-download.js
+var file_download_exports = {};
+__export(file_download_exports, {
+  PRESENTED_DOWNLOAD_ROUTE: () => PRESENTED_DOWNLOAD_ROUTE,
+  PRESENTED_TICKET_ENDPOINT: () => PRESENTED_TICKET_ENDPOINT,
+  downloadPresentedFile: () => downloadPresentedFile,
+  hasDirectHttpOrigin: () => hasDirectHttpOrigin,
+  presentedDownloadHref: () => presentedDownloadHref,
+  savePresentedChunks: () => savePresentedChunks,
+  shouldFallbackToChunks: () => shouldFallbackToChunks
+});
+function hasDirectHttpOrigin(scope = typeof globalThis !== "undefined" ? globalThis : void 0) {
+  const protocol = scope?.location?.protocol;
+  if (typeof protocol !== "string" || protocol === "") return true;
+  return protocol === "http:" || protocol === "https:";
+}
+function presentedDownloadHref(ticket) {
+  return `${PRESENTED_DOWNLOAD_ROUTE}?ticket=${encodeURIComponent(ticket)}`;
+}
+function shouldFallbackToChunks(error) {
+  if (error?.code === "bot/not-found" && typeof error?.message === "string" && error.message.includes(`Unknown endpoint ${PRESENTED_TICKET_ENDPOINT}`)) return true;
+  if (error?.code === "bot/read-only") return true;
+  if (error?.code === "HTTP_404" || error?.code === "HTTP_405" || error?.code === "HTTP_501") return true;
+  return false;
+}
+function clickDownloadLink({ href, download: download3 }, doc) {
+  const link = Object.assign(doc.createElement("a"), { href, download: download3 });
+  doc.body.append(link);
+  link.click();
+  link.remove();
+}
+async function savePresentedChunks(target, options = {}) {
+  const callImpl = options.callImpl ?? call;
+  const doc = options.doc ?? document;
+  const urlApi = options.urlApi ?? URL;
+  const BlobClass = options.BlobCtor ?? Blob;
+  const schedule = options.setTimeoutFn ?? setTimeout;
+  const parts = [];
+  let saved;
+  for await (const part of fileChunks(callImpl, target)) {
+    parts.push(part.data);
+    saved = part;
+  }
+  if (saved === void 0) throw new Error("This file is no longer available");
+  const url = urlApi.createObjectURL(new BlobClass(parts, { type: saved.mime }));
+  clickDownloadLink({ href: url, download: saved.name }, doc);
+  schedule(() => urlApi.revokeObjectURL(url), 1e4);
+  return { mode: "blob" };
+}
+async function downloadPresentedFile(target, options = {}) {
+  if (target === null || typeof target !== "object" || typeof target.sessionId !== "string" || target.sessionId === "" || !Number.isInteger(target.seq) || !Number.isInteger(target.index)) {
+    throw Object.assign(new Error("This file is no longer available"), { code: "bot/invalid" });
+  }
+  const coordinates = { sessionId: target.sessionId, seq: target.seq, index: target.index };
+  const callImpl = options.callImpl ?? call;
+  const doc = options.doc ?? document;
+  const scope = options.scope ?? (typeof globalThis !== "undefined" ? globalThis : void 0);
+  const fallbackOptions = { callImpl, doc, urlApi: options.urlApi, BlobCtor: options.BlobCtor, setTimeoutFn: options.setTimeoutFn };
+  const transportDirect = typeof hasDirectHttpTransport === "function" ? hasDirectHttpTransport() && hasDirectHttpOrigin(scope) : hasDirectHttpOrigin(scope);
+  if (options.directHttp !== false && (options.directHttp === true || transportDirect)) {
+    let ticketReply;
+    try {
+      ticketReply = await callImpl(PRESENTED_TICKET_ENDPOINT, coordinates);
+    } catch (error) {
+      if (!shouldFallbackToChunks(error)) throw error;
+      return savePresentedChunks(coordinates, fallbackOptions);
+    }
+    const ticket = ticketReply?.ticket;
+    if (typeof ticket === "string" && TICKET_RE.test(ticket)) {
+      clickDownloadLink({ href: presentedDownloadHref(ticket), download: "" }, doc);
+      return { mode: "http" };
+    }
+  }
+  return savePresentedChunks(coordinates, fallbackOptions);
+}
+var PRESENTED_TICKET_ENDPOINT, PRESENTED_DOWNLOAD_ROUTE, TICKET_RE;
+var init_file_download = __esm({
+  "src/client/file-download.js"() {
+    init_file_chunks();
+    init_api();
+    PRESENTED_TICKET_ENDPOINT = "presented-download-ticket";
+    PRESENTED_DOWNLOAD_ROUTE = "api/bot/presented-download";
+    TICKET_RE = /^[A-Za-z0-9_-]{43}$/;
+  }
+});
+
 // src/shared/new-part-syntax.js
 function parseNewPartLine(line) {
   const trimmed2 = String(line ?? "").trim();
@@ -36643,162 +37020,6 @@ __export(index_exports, {
   inject: () => inject
 });
 module.exports = __toCommonJS(index_exports);
-
-// src/client/rpc-error.js
-var DELIVERY_PHASE = Object.freeze({
-  NOT_DELIVERED: "not-delivered",
-  DELIVERED_UNKNOWN: "delivered-unknown"
-});
-var TRANSPORT_ERROR_CODES = /* @__PURE__ */ new Set([
-  "NETWORK",
-  "HTTP_408",
-  "HTTP_500",
-  "HTTP_502",
-  "HTTP_503",
-  "HTTP_504",
-  "gateway/internal",
-  "gateway/timeout",
-  "gateway/unavailable",
-  "bot/network"
-]);
-var SERVER_HTTP_ERROR_CODE = /^HTTP_5\d\d$/;
-function isAbortError(error) {
-  return Boolean(error && error.name === "AbortError");
-}
-function isTransportFailure(error) {
-  if (!error || isAbortError(error)) return false;
-  if (error.transport === true) return true;
-  const code = typeof error.code === "string" ? error.code : "";
-  return TRANSPORT_ERROR_CODES.has(code) || SERVER_HTTP_ERROR_CODE.test(code);
-}
-function deliveryPhaseOf(error) {
-  if (isAbortError(error)) return DELIVERY_PHASE.NOT_DELIVERED;
-  if (error?.phase === DELIVERY_PHASE.NOT_DELIVERED || error?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
-    return error.phase;
-  }
-  if (error?.code === "bot/unavailable" || error?.code === "bot/internal") return DELIVERY_PHASE.DELIVERED_UNKNOWN;
-  if (isTransportFailure(error)) return DELIVERY_PHASE.DELIVERED_UNKNOWN;
-  return DELIVERY_PHASE.NOT_DELIVERED;
-}
-function classifyRpcFailure(error) {
-  if (isAbortError(error)) {
-    return { code: null, transport: false, phase: DELIVERY_PHASE.NOT_DELIVERED, aborted: true };
-  }
-  const code = typeof error?.code === "string" && error.code !== "" ? error.code : null;
-  const transport = isTransportFailure(error);
-  const phase = deliveryPhaseOf(error);
-  return { code, transport, phase };
-}
-
-// src/client/api.js
-init_i18n();
-init_diagnostics();
-var ROUTE = "api/bot";
-var REFUSALS = /* @__PURE__ */ new Set([
-  "bot/refused",
-  "bot/invalid",
-  "bot/read-only",
-  "bot/not-found",
-  "bot/stale",
-  "bot/browser-off",
-  "bot/forbidden",
-  "bot/session-corrupt"
-]);
-var GATEWAY_TRANSPORT_CODES = /* @__PURE__ */ new Set(["gateway/internal", "gateway/timeout", "gateway/unavailable"]);
-var customTransport = null;
-function setApiTransport(transport) {
-  customTransport = typeof transport === "function" ? transport : null;
-}
-function hasDirectHttpTransport() {
-  if (customTransport !== null) return false;
-  const protocol = typeof globalThis !== "undefined" ? globalThis.location?.protocol : void 0;
-  if (typeof protocol === "string" && protocol !== "" && protocol !== "http:" && protocol !== "https:") return false;
-  return true;
-}
-var call = async (endpoint, payload, signal) => {
-  if (customTransport !== null) return customTransport(endpoint, payload, signal);
-  const offlineBeforeSend = typeof navigator !== "undefined" && navigator.onLine === false;
-  let response;
-  try {
-    response = await fetch(ROUTE, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ endpoint, payload: payload ?? null }),
-      signal
-    });
-  } catch (error) {
-    if (error?.name === "AbortError") throw error;
-    const phase = offlineBeforeSend ? DELIVERY_PHASE.NOT_DELIVERED : DELIVERY_PHASE.DELIVERED_UNKNOWN;
-    noteClientError(endpoint, Object.assign(new Error(`network error: ${error?.message ?? error}`), { code: "NETWORK", transport: true, phase }));
-    throw markNoted(Object.assign(new Error(t("Could not reach DSH. Check that it is still running.")), { code: "NETWORK", transport: true, phase, cause: error }));
-  }
-  if (!response.ok) {
-    const status = response.status;
-    const transport = status >= 500 || status === 408;
-    const phase = transport ? DELIVERY_PHASE.DELIVERED_UNKNOWN : DELIVERY_PHASE.NOT_DELIVERED;
-    const error = Object.assign(new Error(hostText(`HTTP ${status}`)), {
-      code: `HTTP_${status}`,
-      status,
-      transport,
-      phase
-    });
-    noteClientError(endpoint, error);
-    throw error;
-  }
-  let result;
-  try {
-    result = await response.json();
-  } catch (error) {
-    if (error?.name === "AbortError") throw error;
-    const phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;
-    noteClientError(endpoint, Object.assign(new Error(`invalid response: ${error?.message ?? error}`), { code: "NETWORK", transport: true, phase }));
-    throw markNoted(Object.assign(new Error(t("Lost connection while waiting for a response.")), { code: "NETWORK", transport: true, phase, cause: error }));
-  }
-  const hasStructuredError = result?.error !== null && typeof result?.error === "object" && !Array.isArray(result.error) && typeof result.error.code === "string" && result.error.code !== "";
-  if (result === null || typeof result !== "object" || Array.isArray(result) || typeof result.ok !== "boolean" || result.ok === false && !hasStructuredError || result.ok === true && endpoint === "send" && result.value !== true) {
-    const phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;
-    const error = Object.assign(new Error(t("Lost connection while waiting for a response.")), { code: "NETWORK", transport: true, phase });
-    noteClientError(endpoint, error);
-    throw markNoted(error);
-  }
-  if (!result.ok) {
-    const code = result.error.code;
-    const message = hostText(result.error.message ?? "Request failed");
-    const transport = GATEWAY_TRANSPORT_CODES.has(code);
-    const phase = REFUSALS.has(code) ? DELIVERY_PHASE.NOT_DELIVERED : DELIVERY_PHASE.DELIVERED_UNKNOWN;
-    const error = Object.assign(
-      new Error(code === "bot/internal" ? `${message} ${t("Settings → Feedback has the details.")}` : message),
-      {
-        code,
-        ...transport ? { transport: true } : {},
-        phase,
-        ...result.error.details !== void 0 ? { details: result.error.details } : {}
-      }
-    );
-    if (!REFUSALS.has(code)) {
-      noteClientError(endpoint, Object.assign(new Error(result.error.message ?? "Request failed"), { code }));
-      markNoted(error);
-    }
-    throw error;
-  }
-  return result.value;
-};
-function callKeepalive(endpoint, payload) {
-  if (customTransport !== null) return;
-  try {
-    if (typeof fetch !== "function") return;
-    void fetch(ROUTE, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ endpoint, payload: payload ?? null }),
-      keepalive: true
-    }).catch(() => {
-    });
-  } catch {
-  }
-}
 
 // src/shared/inks.js
 var INKS = {
@@ -45037,6 +45258,7 @@ function requestWindowReload({ reload, onBlocked, onCancel } = {}) {
 }
 
 // src/client/team-core/drafts.js
+init_rpc_error();
 var pendingFailedByChat = /* @__PURE__ */ new Map();
 var heldFailedUrls = /* @__PURE__ */ new Set();
 var inFlightUrls = /* @__PURE__ */ new Set();
@@ -47094,6 +47316,7 @@ function dropSession(tabKey, sessionId) {
 // src/client/team-core/actions.js
 init_diagnostics();
 init_i18n();
+init_rpc_error();
 init_text();
 function sectionFoldWrites() {
   const saved = /* @__PURE__ */ new Map();
@@ -76181,6 +76404,7 @@ function runModeNotes({ bot, roster, target, agent }) {
 
 // src/client/agent-cards.js
 var import_react52 = require("react");
+init_api();
 init_icons();
 init_motion();
 init_i18n();
@@ -81061,6 +81285,7 @@ body[data-bt-effects=off] :is(.bt-swatch,.bt-look-theme){animation:none;transiti
 var import_react62 = require("react");
 var import_react_dom11 = require("react-dom");
 init_icons();
+init_api();
 init_motion();
 init_popup_ownership();
 init_overlay_hooks();
@@ -85664,6 +85889,7 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
 
 // src/client/session-mentions.js
 var import_react70 = require("react");
+init_api();
 var batches = /* @__PURE__ */ new Map();
 function request(sessionId, seq) {
   let batch = batches.get(sessionId);
@@ -88010,198 +88236,10 @@ function BtwTurnTail({ turn, sessionId, useRoster, actions, rowKey, facts: propF
   )));
 }
 
-// src/shared/file-chunks.js
-function decodeBase64Bytes(b64) {
-  if (typeof Buffer !== "undefined") {
-    const buf = Buffer.from(b64, "base64");
-    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-  }
-  const raw = atob(b64);
-  const out = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
-  return out;
-}
-async function* fileChunks(call2, target, options = {}) {
-  const { callBinary, signal, onProgress } = options;
-  const pipeline = Math.max(1, Math.min(2, Number.isInteger(options.pipeline) ? options.pipeline : callBinary ? 2 : 1));
-  const internalAbort = new AbortController();
-  const onCallerAbort = () => internalAbort.abort(signal?.reason);
-  if (signal) {
-    if (signal.aborted) internalAbort.abort(signal.reason);
-    else signal.addEventListener("abort", onCallerAbort, { once: true });
-  }
-  const effectiveSignal = internalAbort.signal;
-  const fetchChunk = async (offset, version2, chunkSignal = effectiveSignal) => {
-    chunkSignal.throwIfAborted?.();
-    if (callBinary) {
-      const { value, binary: binary2 } = await callBinary(
-        "file-download",
-        { ...target, offset, binary: true, ...version2 === void 0 ? {} : { version: version2 } },
-        void 0,
-        { signal: chunkSignal }
-      );
-      const bytes = binary2 instanceof Uint8Array ? binary2 : decodeBase64Bytes(value.bytes ?? "");
-      return { part: value, bytes };
-    }
-    const part = await call2("file-download", { ...target, offset, ...version2 === void 0 ? {} : { version: version2 } });
-    return { part, bytes: decodeBase64Bytes(part.bytes ?? "") };
-  };
-  try {
-    const first = await fetchChunk(0, void 0);
-    if (first.part.nextOffset === void 0) {
-      onProgress?.(first.bytes.length, first.part.size ?? first.bytes.length);
-      yield { ...first.part, data: first.bytes };
-      return;
-    }
-    if (first.part.nextOffset !== first.bytes.length || first.part.done !== true && first.bytes.length === 0) {
-      throw new Error("This file is no longer available");
-    }
-    const totalSize = first.part.size;
-    const version2 = first.part.version;
-    const chunkStep = first.bytes.length;
-    onProgress?.(first.part.nextOffset, totalSize ?? first.part.nextOffset);
-    yield { ...first.part, data: first.bytes };
-    if (first.part.done === true) return;
-    let expectedOffset = first.part.nextOffset;
-    const canPipeline = pipeline > 1 && Number.isSafeInteger(totalSize) && totalSize > expectedOffset && chunkStep > 0;
-    if (canPipeline) {
-      const queue2 = [];
-      let nextReqOffset = expectedOffset;
-      let fellBackToSequential = false;
-      const enqueue = () => {
-        while (queue2.length < pipeline && nextReqOffset < totalSize) {
-          const reqOffset = nextReqOffset;
-          nextReqOffset += chunkStep;
-          const itemAbort = new AbortController();
-          const onParentAbort = () => itemAbort.abort(effectiveSignal.reason);
-          if (effectiveSignal.aborted) itemAbort.abort(effectiveSignal.reason);
-          else effectiveSignal.addEventListener("abort", onParentAbort, { once: true });
-          const promise = fetchChunk(reqOffset, version2, itemAbort.signal).finally(() => {
-            effectiveSignal.removeEventListener("abort", onParentAbort);
-          });
-          promise.catch(() => {
-          });
-          queue2.push({ reqOffset, promise, abort: () => itemAbort.abort() });
-        }
-      };
-      enqueue();
-      try {
-        while (queue2.length > 0) {
-          const head = queue2.shift();
-          const { part, bytes } = await head.promise;
-          if (part.nextOffset !== expectedOffset + bytes.length || part.done !== true && bytes.length === 0 || version2 !== void 0 && version2 !== part.version) {
-            throw new Error("This file is no longer available");
-          }
-          expectedOffset = part.nextOffset;
-          onProgress?.(expectedOffset, part.size ?? expectedOffset);
-          if (part.done === true) {
-            yield { ...part, data: bytes };
-            return;
-          }
-          if (bytes.length !== chunkStep) {
-            while (queue2.length > 0) queue2.shift().abort();
-            yield { ...part, data: bytes };
-            fellBackToSequential = true;
-            break;
-          }
-          enqueue();
-          yield { ...part, data: bytes };
-        }
-      } finally {
-        while (queue2.length > 0) queue2.shift().abort();
-      }
-      if (!fellBackToSequential) {
-        throw new Error("This file is no longer available");
-      }
-    }
-    for (; ; ) {
-      const { part, bytes } = await fetchChunk(expectedOffset, version2);
-      if (part.nextOffset !== expectedOffset + bytes.length || part.done !== true && bytes.length === 0 || version2 !== void 0 && version2 !== part.version) {
-        throw new Error("This file is no longer available");
-      }
-      expectedOffset = part.nextOffset;
-      onProgress?.(expectedOffset, part.size ?? expectedOffset);
-      yield { ...part, data: bytes };
-      if (part.done === true) return;
-    }
-  } finally {
-    internalAbort.abort();
-    signal?.removeEventListener?.("abort", onCallerAbort);
-  }
-}
-
-// src/client/file-download.js
-var PRESENTED_TICKET_ENDPOINT = "presented-download-ticket";
-var PRESENTED_DOWNLOAD_ROUTE = "api/bot/presented-download";
-var TICKET_RE = /^[A-Za-z0-9_-]{43}$/;
-function hasDirectHttpOrigin(scope = typeof globalThis !== "undefined" ? globalThis : void 0) {
-  const protocol = scope?.location?.protocol;
-  if (typeof protocol !== "string" || protocol === "") return true;
-  return protocol === "http:" || protocol === "https:";
-}
-function presentedDownloadHref(ticket) {
-  return `${PRESENTED_DOWNLOAD_ROUTE}?ticket=${encodeURIComponent(ticket)}`;
-}
-function shouldFallbackToChunks(error) {
-  if (error?.code === "bot/not-found" && typeof error?.message === "string" && error.message.includes(`Unknown endpoint ${PRESENTED_TICKET_ENDPOINT}`)) return true;
-  if (error?.code === "bot/read-only") return true;
-  if (error?.code === "HTTP_404" || error?.code === "HTTP_405" || error?.code === "HTTP_501") return true;
-  return false;
-}
-function clickDownloadLink({ href, download: download3 }, doc) {
-  const link = Object.assign(doc.createElement("a"), { href, download: download3 });
-  doc.body.append(link);
-  link.click();
-  link.remove();
-}
-async function savePresentedChunks(target, options = {}) {
-  const callImpl = options.callImpl ?? call;
-  const doc = options.doc ?? document;
-  const urlApi = options.urlApi ?? URL;
-  const BlobClass = options.BlobCtor ?? Blob;
-  const schedule = options.setTimeoutFn ?? setTimeout;
-  const parts = [];
-  let saved;
-  for await (const part of fileChunks(callImpl, target)) {
-    parts.push(part.data);
-    saved = part;
-  }
-  if (saved === void 0) throw new Error("This file is no longer available");
-  const url = urlApi.createObjectURL(new BlobClass(parts, { type: saved.mime }));
-  clickDownloadLink({ href: url, download: saved.name }, doc);
-  schedule(() => urlApi.revokeObjectURL(url), 1e4);
-  return { mode: "blob" };
-}
-async function downloadPresentedFile(target, options = {}) {
-  if (target === null || typeof target !== "object" || typeof target.sessionId !== "string" || target.sessionId === "" || !Number.isInteger(target.seq) || !Number.isInteger(target.index)) {
-    throw Object.assign(new Error("This file is no longer available"), { code: "bot/invalid" });
-  }
-  const coordinates = { sessionId: target.sessionId, seq: target.seq, index: target.index };
-  const callImpl = options.callImpl ?? call;
-  const doc = options.doc ?? document;
-  const scope = options.scope ?? (typeof globalThis !== "undefined" ? globalThis : void 0);
-  const fallbackOptions = { callImpl, doc, urlApi: options.urlApi, BlobCtor: options.BlobCtor, setTimeoutFn: options.setTimeoutFn };
-  const transportDirect = typeof hasDirectHttpTransport === "function" ? hasDirectHttpTransport() && hasDirectHttpOrigin(scope) : hasDirectHttpOrigin(scope);
-  if (options.directHttp !== false && (options.directHttp === true || transportDirect)) {
-    let ticketReply;
-    try {
-      ticketReply = await callImpl(PRESENTED_TICKET_ENDPOINT, coordinates);
-    } catch (error) {
-      if (!shouldFallbackToChunks(error)) throw error;
-      return savePresentedChunks(coordinates, fallbackOptions);
-    }
-    const ticket = ticketReply?.ticket;
-    if (typeof ticket === "string" && TICKET_RE.test(ticket)) {
-      clickDownloadLink({ href: presentedDownloadHref(ticket), download: "" }, doc);
-      return { mode: "http" };
-    }
-  }
-  return savePresentedChunks(coordinates, fallbackOptions);
-}
-
 // src/client/user-message.js
 var import_react75 = require("react");
 init_mentions();
+init_api();
 init_icons();
 init_file_rows();
 init_i18n();
@@ -88536,7 +88574,7 @@ function Attachments({ attachments, renderMessageImages }) {
   }));
 }
 function savePresentedFile(target) {
-  return downloadPresentedFile(target);
+  return Promise.resolve().then(() => (init_file_download(), file_download_exports)).then(({ downloadPresentedFile: downloadPresentedFile2 }) => downloadPresentedFile2(target));
 }
 function PresentedFiles({ files, openFile, actions }) {
   if (!files?.length) return null;
@@ -88808,6 +88846,7 @@ init_live_voice_header();
 init_text();
 init_icons();
 init_i18n();
+init_api();
 init_worker_source();
 init_motion();
 init_transcript_compaction();
@@ -94946,6 +94985,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
 // src/client/quota-strip.js
 var import_react85 = require("react");
 var import_react_dom16 = require("react-dom");
+init_api();
 init_i18n();
 init_icons();
 init_overlay_hooks();
@@ -102619,6 +102659,7 @@ function KeptPrivateSection({ roster, actions, run: run2, Section: Section2, Row
 // src/client/local-agent-accounts.js
 var import_react99 = require("react");
 init_icons();
+init_api();
 init_i18n();
 var LOOPBACK = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
 function safeAuthUrl(value) {
@@ -103164,6 +103205,7 @@ function AccountRow({ account, readOnly = false, nested = false, quota = null, o
 // src/client/local-agents-page.js
 var import_react100 = require("react");
 init_icons();
+init_api();
 init_i18n();
 init_controls();
 function AgentForm({ initial, submit, close }) {
@@ -134148,6 +134190,7 @@ function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles, ca
 
 // src/client/side-chat.js
 var import_react141 = require("react");
+init_api();
 init_i18n();
 init_icons();
 init_enter_key();
@@ -135943,6 +135986,7 @@ function presentedFileTarget(actionUrl) {
 // src/client/file-save.js
 var import_react145 = require("react");
 init_i18n();
+init_file_download();
 function SaveFileAction({ actionUrl, pending = false }) {
   const [busy, setBusy] = (0, import_react145.useState)(false);
   const [error, setError] = (0, import_react145.useState)(null);
@@ -136240,6 +136284,7 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
 
 // src/client/group-search.js
 var import_react147 = require("react");
+init_api();
 init_i18n();
 init_icons();
 init_text();
@@ -136463,6 +136508,7 @@ function GroupSearch({ room: room2, roster, token, actions }) {
 
 // src/client/group-activity.js
 var import_react148 = require("react");
+init_api();
 init_i18n();
 init_text();
 var STATUS = {
@@ -139750,6 +139796,7 @@ function openerBeforeOpen({ panel, active: active2 }) {
 
 // src/client/side-file-source.js
 var import_react157 = require("react");
+init_api();
 var POLL_MS3 = 2e3;
 var BACKOFF_MAX_MS = 3e4;
 var MERGE_MS = 400;
@@ -143662,6 +143709,7 @@ var OPENING_CSS = `
 
 // src/client/side-app-opens.js
 var import_react163 = require("react");
+init_api();
 init_text();
 function opensToClaim({ opens, current: current2, hidden, claimed }) {
   if (hidden || current2 === null || opens === null || typeof opens !== "object") return [];
@@ -146194,6 +146242,7 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
 
 // src/client/index.js
 var import_react168 = require("react");
+init_api();
 init_text();
 init_worker_result();
 init_i18n();

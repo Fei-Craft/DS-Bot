@@ -169,7 +169,7 @@ function normalizeFileUrlPath(dest) {
   } catch {
     return null
   }
-  if (hasControlChars(decodedPath) || decodedPath.startsWith('//') || decodedPath.startsWith('\\\\')) return null
+  if (hasControlChars(decodedPath) || decodedPath.startsWith('//') || decodedPath.includes('\\')) return null
 
   return rawPath.replace(FILE_URL_DRIVE_PREFIX_RE, '$1:') + fragment
 }

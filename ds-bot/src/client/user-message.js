@@ -1,7 +1,6 @@
 import { createElement as h, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import * as ui from './dsh-primitives.js'
 import { createSource } from './sources.js'
-import { downloadPresentedFile } from './file-download.js'
 import { presentedFileName } from '../shared/presented-files.js'
 import { imPlatform } from '../shared/im-platforms.js'
 import { resolvedMentionSpans, sliceMentionRefs } from '../shared/mentions.js'
@@ -360,8 +359,9 @@ function Attachments({ attachments, renderMessageImages }) {
   }))
 }
 
+// Load the download helper on click so desktop cold start stays free of chunk/ticket logic.
 function savePresentedFile(target) {
-  return downloadPresentedFile(target)
+  return import('./file-download.js').then(({ downloadPresentedFile }) => downloadPresentedFile(target))
 }
 
 // The files a Bot presented in a group, rendered via the unified DeepViewFileRows

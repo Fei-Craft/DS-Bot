@@ -9,7 +9,9 @@ import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import {
   PRESENTED_DOWNLOAD_PATH,
   PRESENTED_DOWNLOAD_TICKET_RPC,
+  PRESENTED_TICKET_MAX_REDEMPTIONS,
   PRESENTED_TICKET_TTL_MS,
+  authorityAuthCookieNames,
   buildPresentedContentDisposition,
   createPresentedDownloads,
   normalizeAuthority,
@@ -267,20 +269,66 @@ test('real HTTP E2E: DSH cookie auth fence runs before route, ticket binds to is
   assert.notEqual(wrongHost.status, 200)
 })
 
-test('tickets are single-use under sequential and concurrent redemption, and expire after TTL or capacity eviction', async (t) => {
+test('tickets support 2-GET WebView DownloadListener handoff (including 0-byte), cap concurrent bursts, and expire after TTL or capacity eviction', async (t) => {
   const h = await setupHost(t)
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-replay-'))
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
-  const filePath = join(dir, 'once.txt')
-  writeFileSync(filePath, 'single use')
-  h.history[h.part1] = [{ seq: 8, type: 'deliverables/presented', data: { turn: 1, files: [{ path: filePath }] } }]
+  const filePath = join(dir, 'handoff.txt')
+  const emptyPath = join(dir, 'empty.txt')
+  writeFileSync(filePath, 'handoff bytes')
+  writeFileSync(emptyPath, '')
+  h.history[h.part1] = [{
+    seq: 8,
+    type: 'deliverables/presented',
+    data: { turn: 1, files: [{ path: filePath }, { path: emptyPath }] },
+  }]
   const coords = { sessionId: h.part1, seq: 8, index: 0 }
 
-  const { body: issued } = await h.issueTicket(coords)
-  const ticket = issued.value.ticket
-  const [r1, r2] = await Promise.all([h.getDownload(ticket), h.getDownload(ticket)])
-  assert.deepEqual([r1.status, r2.status].sort(), [200, 404])
-  assert.equal((await h.getDownload(ticket)).status, 404)
+  // 1. Sequential WebView DownloadListener handoff: GET #1 inspects headers and aborts,
+  //    GET #2 streams full bytes, GET #3 is rejected with 404.
+  const { body: webviewIssued } = await h.issueTicket(coords)
+  const webviewTicket = webviewIssued.value.ticket
+  const probeRes = await h.getDownload(webviewTicket)
+  assert.equal(probeRes.status, 200)
+  assert.match(probeRes.headers.get('content-disposition'), /^attachment; filename="handoff\.txt"/)
+  assert.equal(Number(probeRes.headers.get('content-length')), 13)
+  await probeRes.body?.cancel().catch(() => {})
+  const handoffRes = await h.getDownload(webviewTicket)
+  assert.equal(handoffRes.status, 200)
+  assert.equal(await handoffRes.text(), 'handoff bytes')
+  assert.equal((await h.getDownload(webviewTicket)).status, 404)
+
+  // 2. 0-byte deliverable also survives WebView header probe + DownloadManager GET #2, then 404s on GET #3.
+  const { body: emptyIssued } = await h.issueTicket({ sessionId: h.part1, seq: 8, index: 1 })
+  const emptyTicket = emptyIssued.value.ticket
+  const empty1 = await h.getDownload(emptyTicket)
+  assert.equal(empty1.status, 200)
+  assert.equal(Number(empty1.headers.get('content-length')), 0)
+  assert.equal(await empty1.text(), '')
+  const empty2 = await h.getDownload(emptyTicket)
+  assert.equal(empty2.status, 200)
+  assert.equal(await empty2.text(), '')
+  assert.equal((await h.getDownload(emptyTicket)).status, 404)
+
+  // 3. Concurrent burst of 3 parallel GETs never exceeds PRESENTED_TICKET_MAX_REDEMPTIONS (2).
+  assert.equal(PRESENTED_TICKET_MAX_REDEMPTIONS, 2)
+  const { body: burstIssued } = await h.issueTicket(coords)
+  const burstTicket = burstIssued.value.ticket
+  const [b1, b2, b3] = await Promise.all([h.getDownload(burstTicket), h.getDownload(burstTicket), h.getDownload(burstTicket)])
+  assert.deepEqual([b1.status, b2.status, b3.status].sort(), [200, 200, 404])
+  assert.equal((await h.getDownload(burstTicket)).status, 404)
+
+  // 4. File mutation between GET #1 and GET #2 returns 409 on GET #2 and burns the ticket.
+  const mutPath = join(dir, 'mut-between.txt')
+  writeFileSync(mutPath, 'v1')
+  h.history[h.part1].push({ seq: 9, type: 'deliverables/presented', data: { turn: 2, files: [{ path: mutPath }] } })
+  const { body: mutIssued } = await h.issueTicket({ sessionId: h.part1, seq: 9, index: 0 })
+  const mut1 = await h.getDownload(mutIssued.value.ticket)
+  assert.equal(mut1.status, 200)
+  assert.equal(await mut1.text(), 'v1')
+  appendFileSync(mutPath, '-changed')
+  assert.equal((await h.getDownload(mutIssued.value.ticket)).status, 409)
+  assert.equal((await h.getDownload(mutIssued.value.ticket)).status, 404)
 
   // Malformed tickets are refused without touching any session.
   assert.equal((await h.getDownload('not-a-ticket')).status, 404)
@@ -288,7 +336,7 @@ test('tickets are single-use under sequential and concurrent redemption, and exp
   // Deterministic clock tests on isolated ticket store (60s TTL + capacity bound).
   let clock = 1_000_000
   const store = createPresentedDownloads({
-    resolvePresentedFile: async () => ({ path: filePath, name: 'once.txt', size: 10, version: 'v' }),
+    resolvePresentedFile: async () => ({ path: filePath, name: 'handoff.txt', size: 13, version: 'v' }),
   }, { now: () => clock })
   const head = { host: '127.0.0.1:3000', cookie: 'dsh_sess=alpha' }
   const ttlOne = await store.issueTicket(coords, { requestHost: '127.0.0.1:3000', requestCookie: 'dsh_sess=alpha' })
@@ -297,7 +345,7 @@ test('tickets are single-use under sequential and concurrent redemption, and exp
   assert.equal(expired.status, 404)
 
   const tiny = createPresentedDownloads({
-    resolvePresentedFile: async () => ({ path: filePath, name: 'once.txt', size: 10, version: 'v' }),
+    resolvePresentedFile: async () => ({ path: filePath, name: 'handoff.txt', size: 13, version: 'v' }),
   }, { maxTickets: 2 })
   const a = await tiny.issueTicket(coords, { requestHost: '127.0.0.1:3000', requestCookie: 'dsh_sess=alpha' })
   await tiny.issueTicket(coords, { requestHost: '127.0.0.1:3000', requestCookie: 'dsh_sess=alpha' })
@@ -306,7 +354,7 @@ test('tickets are single-use under sequential and concurrent redemption, and exp
   assert.equal((await tiny.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${a.ticket}`, { headers: head }))).status, 404)
 })
 
-test('cookie fingerprint binds to DSH auth cookies without burning tickets on unrelated cookie churn', async (t) => {
+test('cookie fingerprint binds only to the current authority dsh-auth cookie and ignores sibling-port or unrelated cookie churn', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-cookie-'))
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
   const filePath = join(dir, 'cookie.txt')
@@ -317,9 +365,71 @@ test('cookie fingerprint binds to DSH auth cookies without burning tickets on un
       return { path: realpathSync(filePath), name: 'cookie.txt', size: info.size, version: `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}` }
     },
   })
-  const head = cookie => ({ host: '127.0.0.1:3000', cookie })
+  const head = (cookie, host = '127.0.0.1:3000') => ({ host, cookie })
   const coords = { sessionId: 's1', seq: 1, index: 0 }
 
+  // 1. Real DSH authority-hashed cookies on two sibling localhost ports:
+  //    port 4000 rotating or clearing its dsh-auth-* cookie must NOT reject port 3000's ticket.
+  const [port3000HttpCookie] = [...authorityAuthCookieNames('127.0.0.1:3000')]
+  const [port4000HttpCookie] = [...authorityAuthCookieNames('127.0.0.1:4000')]
+  assert.notEqual(port3000HttpCookie, port4000HttpCookie)
+  const multiPort = await store.issueTicket(coords, {
+    requestHost: '127.0.0.1:3000',
+    requestCookie: `${port3000HttpCookie}=tok3000; ${port4000HttpCookie}=tok4000; theme=dark`,
+  })
+  const siblingRotated = await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${multiPort.ticket}`, {
+    headers: head(`${port3000HttpCookie}=tok3000; ${port4000HttpCookie}=tok4000-rotated; theme=light`),
+  }))
+  assert.equal(siblingRotated.status, 200)
+  assert.equal(await siblingRotated.text(), 'cookie bytes')
+  // Clearing the sibling port's cookie completely also succeeds on handoff GET #2.
+  const siblingCleared = await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${multiPort.ticket}`, {
+    headers: head(`${port3000HttpCookie}=tok3000`),
+  }))
+  assert.equal(siblingCleared.status, 200)
+
+  // Rotating or removing THIS authority's cookie fails with 403 and immediately burns the ticket.
+  const ownRotatedTicket = await store.issueTicket(coords, {
+    requestHost: '127.0.0.1:3000',
+    requestCookie: `${port3000HttpCookie}=tok3000; ${port4000HttpCookie}=tok4000`,
+  })
+  assert.equal((await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${ownRotatedTicket.ticket}`, {
+    headers: head(`${port3000HttpCookie}=tok3000-new; ${port4000HttpCookie}=tok4000`),
+  }))).status, 403)
+  assert.equal((await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${ownRotatedTicket.ticket}`, {
+    headers: head(`${port3000HttpCookie}=tok3000; ${port4000HttpCookie}=tok4000`),
+  }))).status, 404)
+
+  // 2. HTTPS reverse proxy (Host: example.com:443) matches the https://example.com cookie hash
+  //    and ignores a sibling port's HTTPS cookie (example.com:8443).
+  const https443Names = [...authorityAuthCookieNames('example.com:443')]
+  const https443Cookie = https443Names[1]
+  const https8443Cookie = [...authorityAuthCookieNames('example.com:8443')][1]
+  const httpsTicket = await store.issueTicket(coords, {
+    requestHost: 'example.com:443',
+    requestCookie: `${https443Cookie}=tls-tok; ${https8443Cookie}=other-tls`,
+  })
+  const httpsOk = await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${httpsTicket.ticket}`, {
+    headers: head(`${https443Cookie}=tls-tok; ${https8443Cookie}=other-tls-2`, 'example.com:443'),
+  }))
+  assert.equal(httpsOk.status, 200)
+
+  // 3. When this authority has no auth cookie (only empty or sibling-port cookies), unrelated
+  //    cookie churn still succeeds, while an auth cookie newly appearing for this authority fails.
+  const noAuthTicket = await store.issueTicket(coords, {
+    requestHost: '127.0.0.1:3000',
+    requestCookie: `${port4000HttpCookie}=tok4000`,
+  })
+  const noAuthChurn = await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${noAuthTicket.ticket}`, {
+    headers: head(`${port4000HttpCookie}=tok4000-v2; theme=light`),
+  }))
+  assert.equal(noAuthChurn.status, 200)
+  const noAuthSurprise = await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${noAuthTicket.ticket}`, {
+    headers: head(`${port3000HttpCookie}=unexpected`),
+  }))
+  assert.equal(noAuthSurprise.status, 403)
+
+  // 4. Legacy/non-hashed dsh-auth-* cookies still ignore unrelated cookie churn and reject rotation.
   const first = await store.issueTicket(coords, { requestHost: '127.0.0.1:3000', requestCookie: 'dsh-auth-abc=tok1; theme=dark' })
   const churned = await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${first.ticket}`, {
     headers: head('theme=light; dsh-auth-abc=tok1; analytics=xyz'),
@@ -327,7 +437,6 @@ test('cookie fingerprint binds to DSH auth cookies without burning tickets on un
   assert.equal(churned.status, 200)
   assert.equal(await churned.text(), 'cookie bytes')
 
-  // Rotating the DSH auth cookie itself still refuses (403) and consumes the ticket.
   const second = await store.issueTicket(coords, { requestHost: '127.0.0.1:3000', requestCookie: 'dsh-auth-abc=tok1' })
   assert.equal((await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${second.ticket}`, {
     headers: head('dsh-auth-abc=tok2'),
