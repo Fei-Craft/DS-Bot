@@ -578,7 +578,7 @@ export function Actions({ visible, text, annotating, p, onClose, onSelect, onQuo
 function AnnotationEditor({ text, p, onClose, onAdd }: { text: string; p: Palette; onClose: () => void; onAdd: (note: string) => void }) {
   const [note, setNote] = useState('')
   return (
-    <>
+    <ScrollView keyboardShouldPersistTaps="handled" bounces={false}>
       <View style={styles.annotationBody}>
         <Text numberOfLines={3} style={[typeScale.small, styles.annotationQuote, { color: p.ink2, borderStartColor: p.accent }]}>{quotePreviewText(text, 180)}</Text>
         <TextInput value={note} onChangeText={setNote} multiline
@@ -593,7 +593,7 @@ function AnnotationEditor({ text, p, onClose, onAdd }: { text: string; p: Palett
           <Text style={[typeScale.settingsRow, { color: p.accent, fontWeight: '600' }]}>{t('Add')}</Text>
         </Pressable>
       </View>
-    </>
+    </ScrollView>
   )
 }
 
