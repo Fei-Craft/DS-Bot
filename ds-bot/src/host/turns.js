@@ -3720,9 +3720,9 @@ export function install(rt) {
     const childMessage = typeof childEntry === 'string' ? childEntry : (childEntry?.message ?? '')
     const childTool = typeof childEntry === 'string' ? '' : (childEntry?.tool ?? '')
     const raw = rawContentText(content).trim().replace(/^error:\s*/i, '')
-    // Support both legacy `@deepseek-ai/dsh-tool-executor-ptc`:
+    // Support both `@deepseek-ai/dsh-tool-registry-ptc` (and legacy `dsh-tool-executor-ptc`):
     //   `code run failed (<kind>): <failureText>[\nCaptured output:...][\nFile sandbox:...]`
-    // and v0.5.0 `CodeModeExecutor`:
+    // and `CodeModeRegistry`:
     //   `[<printed blocks>\n\n][Script failed · ...]\n\nError: <failureText>`
     let failure
     let isCodeModeV3 = false
@@ -4399,7 +4399,7 @@ export function install(rt) {
       // User-driven refusals, aborts and the host's own recovery envelopes are
       // neutral for the error streak: they neither count as failures nor reset it.
       const nonRunaway = isError && isNonRunawayToolError(event.data?.error)
-      // The real dsh-tool-executor-ptc rethrows a child's refusal into the script,
+      // The real dsh-tool-registry-ptc rethrows a child's refusal into the script,
       // so the parent `run_code` then fails with a generic CODE_RUN_FAILED. Track
       // per-parent child outcomes so the outer result can tell a failure the user
       // caused from one the program caused (#3003).
@@ -6161,6 +6161,8 @@ export function install(rt) {
     if (dispatchedSessionParent.has(id)) {
       handleDispatchedChildEvent(id, event)
     }
+    // A worker's errors, replies and cancellation belong to its own execution.
+    if (rt.workerOwners?.has(id)) return
     const ownerComposer = event.type === 'user/message' && rt.takeOwnerComposerPrompt?.(id, event.data?.source?.rpcId) === true
     const switchedEnd = event.type === 'turn/end' && live.get(id)?.switched === true && rt.pastOwners?.has(id)
     // A DSH Agent's plain Session is only watched for its running turn, for the phone's Stop.
@@ -6236,7 +6238,7 @@ export function install(rt) {
         rawResultValue: result?.value,
         content: result?.content,
         isError: result?.isError === true,
-        parentCallId: exec?.parent,
+        parentCallId: typeof exec?.parent === 'string' ? exec.parent : undefined,
         rootCallId: exec?.rootCallId,
       })
       return
