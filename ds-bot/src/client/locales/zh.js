@@ -603,6 +603,7 @@ export const ZH = {
   'Still needed: {fields}': '还差：{fields}',
   'At least one model': '至少一个模型',
   'This DSH cannot register local agent routes.': '这个 DSH 不能注册本地 Agent 路由。',
+  'DS Bot cannot register local agent routes.': 'DS Bot 无法注册本地 Agent 路由。',
   Refresh: '刷新',
   'No agent CLIs found': '没有找到 Agent CLI',
   'ACP-compatible agents, added by command.': '按命令添加的 ACP 兼容 Agent。',

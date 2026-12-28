@@ -651,6 +651,7 @@ var init_zh = __esm({
       "Still needed: {fields}": "还差：{fields}",
       "At least one model": "至少一个模型",
       "This DSH cannot register local agent routes.": "这个 DSH 不能注册本地 Agent 路由。",
+      "DS Bot cannot register local agent routes.": "DS Bot 无法注册本地 Agent 路由。",
       Refresh: "刷新",
       "No agent CLIs found": "没有找到 Agent CLI",
       "ACP-compatible agents, added by command.": "按命令添加的 ACP 兼容 Agent。",
@@ -5348,6 +5349,7 @@ var init_ja = __esm({
       "Still needed: {fields}": "まだ必要: {fields}",
       "At least one model": "モデルを1つ以上",
       "This DSH cannot register local agent routes.": "この DSH ではローカルエージェントのルートを登録できません。",
+      "DS Bot cannot register local agent routes.": "DS Bot ではローカルエージェントのルートを登録できません。",
       "Refresh": "更新",
       "No agent CLIs found": "エージェント CLI が見つかりません",
       "ACP-compatible agents, added by command.": "コマンドで追加された ACP 互換エージェント。",
@@ -10315,6 +10317,7 @@ var init_ko = __esm({
       "Still needed: {fields}": "아직 필요: {fields}",
       "At least one model": "모델 하나 이상",
       "This DSH cannot register local agent routes.": "이 DSH에서는 로컬 Agent 경로를 등록할 수 없습니다.",
+      "DS Bot cannot register local agent routes.": "DS Bot에서는 로컬 Agent 경로를 등록할 수 없습니다.",
       Refresh: "새로고침",
       "No agent CLIs found": "Agent CLI를 찾을 수 없음",
       "ACP-compatible agents, added by command.": "명령어로 추가한 ACP 호환 Agent입니다.",
@@ -15322,6 +15325,7 @@ var init_es = __esm({
       "Still needed: {fields}": "Falta: {fields}",
       "At least one model": "Al menos un modelo",
       "This DSH cannot register local agent routes.": "Este DSH no puede registrar rutas de agentes locales.",
+      "DS Bot cannot register local agent routes.": "DS Bot no puede registrar rutas de agentes locales.",
       Refresh: "Actualizar",
       "No agent CLIs found": "No se encontraron CLIs de agentes",
       "ACP-compatible agents, added by command.": "Agentes compatibles con ACP, añadidos por comando.",
@@ -20324,6 +20328,7 @@ var init_fr = __esm({
       "Still needed: {fields}": "Encore nécessaire : {fields}",
       "At least one model": "Au moins un modèle",
       "This DSH cannot register local agent routes.": "Ce DSH ne peut pas enregistrer de routes d’agent local.",
+      "DS Bot cannot register local agent routes.": "DS Bot ne peut pas enregistrer de routes d’agent local.",
       "Refresh": "Actualiser",
       "No agent CLIs found": "Aucun CLI d’agent trouvé",
       "ACP-compatible agents, added by command.": "Agents compatibles ACP, ajoutés par commande.",
@@ -25291,6 +25296,7 @@ var init_de = __esm({
       "Still needed: {fields}": "Noch nötig: {fields}",
       "At least one model": "Mindestens ein Modell",
       "This DSH cannot register local agent routes.": "Dieses DSH kann keine Routen für lokale Agenten registrieren.",
+      "DS Bot cannot register local agent routes.": "DS Bot kann keine Routen für lokale Agenten registrieren.",
       Refresh: "Aktualisieren",
       "No agent CLIs found": "Keine Agent-CLIs gefunden",
       "ACP-compatible agents, added by command.": "ACP-kompatible Agenten, per Befehl hinzugefügt.",
@@ -59081,8 +59087,14 @@ function rawToolId(approvalOrTool) {
 function stripNamespace(toolId) {
   const raw = cleanText(toolId);
   if (!raw) return { namespace: "", local: "", isMcp: false };
-  const mcpDouble = raw.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/i);
-  if (mcpDouble) return { namespace: mcpDouble[1], local: mcpDouble[2], isMcp: true };
+  if (raw.length > 5 && raw.slice(0, 5).toLowerCase() === "mcp__") {
+    const rest = raw.slice(5);
+    const sepIdx = rest.lastIndexOf("__");
+    if (sepIdx > 0 && sepIdx < rest.length - 2) {
+      return { namespace: rest.slice(0, sepIdx), local: rest.slice(sepIdx + 2), isMcp: true };
+    }
+    return { namespace: "mcp", local: rest, isMcp: true };
+  }
   const doubleIdx = raw.indexOf("__");
   if (doubleIdx > 0 && doubleIdx < raw.length - 2) {
     return { namespace: raw.slice(0, doubleIdx), local: raw.slice(doubleIdx + 2), isMcp: false };
@@ -77199,6 +77211,9 @@ function engineRowLabel(scope) {
 }
 function interruptedTurnMessage(scope) {
   return STANDALONE_BUILD3 || isStandaloneDesktop(scope) ? t("DS Bot stopped before this turn finished.") : t("DeepSeek Harness stopped before this turn finished.");
+}
+function localAgentsUnavailableHint(scope) {
+  return STANDALONE_BUILD3 || isStandaloneDesktop(scope) ? t("DS Bot cannot register local agent routes.") : t("This DSH cannot register local agent routes.");
 }
 
 // src/client/bot-draft.js
@@ -104461,7 +104476,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       )
     );
   }
-  if (view.available === false) return (0, import_react102.createElement)("p", { className: "bt-set-hint" }, t("This DSH cannot register local agent routes."));
+  if (view.available === false) return (0, import_react102.createElement)("p", { className: "bt-set-hint" }, localAgentsUnavailableHint());
   const edit = (key) => {
     if (readOnly) return;
     dropSignIn();

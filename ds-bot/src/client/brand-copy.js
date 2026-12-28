@@ -85,6 +85,12 @@ export function interruptedTurnMessage(scope) {
     : t('DeepSeek Harness stopped before this turn finished.')
 }
 
+export function localAgentsUnavailableHint(scope) {
+  return STANDALONE_BUILD || isStandaloneDesktop(scope)
+    ? t('DS Bot cannot register local agent routes.')
+    : t('This DSH cannot register local agent routes.')
+}
+
 export {
   botUpdateInstalledLabel,
   botUpdateRestartText,

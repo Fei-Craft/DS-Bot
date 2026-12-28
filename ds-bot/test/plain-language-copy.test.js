@@ -118,6 +118,7 @@ const {
   botUpdateRestartText,
   engineRowLabel,
   interruptedTurnMessage,
+  localAgentsUnavailableHint,
   engineUpdateDialogLabel,
   engineUpdatingLabel,
   engineInstalledRestartText,
@@ -200,6 +201,7 @@ test('brand helper adapts host, agent, preset, and update copy between standalon
     botUpdateRestartText('1.2.3', desktopWin),
     engineRowLabel(desktopWin),
     interruptedTurnMessage(desktopWin),
+    localAgentsUnavailableHint(desktopWin),
     engineUpdateDialogLabel(desktopWin),
     engineUpdatingLabel(desktopWin),
     engineInstalledRestartText('1.2.3', desktopWin),
@@ -224,6 +226,8 @@ test('brand helper adapts host, agent, preset, and update copy between standalon
   assert.equal(engineRowLabel(pluginWin), 'DeepSeek Harness')
   assert.equal(interruptedTurnMessage(desktopWin), 'DS Bot stopped before this turn finished.')
   assert.equal(interruptedTurnMessage(pluginWin), 'DeepSeek Harness stopped before this turn finished.')
+  assert.equal(localAgentsUnavailableHint(desktopWin), 'DS Bot cannot register local agent routes.')
+  assert.equal(localAgentsUnavailableHint(pluginWin), 'This DSH cannot register local agent routes.')
   assert.equal(engineUpdateDialogLabel(pluginWin), 'DSH update')
   assert.equal(engineUpdatingLabel(pluginWin), 'Updating DSH…')
 })
@@ -265,6 +269,8 @@ test('brand helper respects explicit __DS_BOT_STANDALONE__ false vs true build f
   assert.equal(standalone.presetFallbackDescription('missing', pluginScope), 'Standard is unavailable (missing); DS Bot will choose the preset.')
   assert.equal(standalone.engineRowLabel(pluginScope), 'Runtime engine')
   assert.equal(standalone.interruptedTurnMessage(pluginScope), 'DS Bot stopped before this turn finished.')
+  assert.equal(standalone.localAgentsUnavailableHint(pluginScope), 'DS Bot cannot register local agent routes.')
+  assert.equal(nonStandalone.localAgentsUnavailableHint(pluginScope), 'This DSH cannot register local agent routes.')
   assert.equal(standalone.failureText('INTERRUPTED', { name: 'Chief', provider: 'DeepSeek' }), 'DS Bot stopped before this turn finished.')
   assert.equal(nonStandalone.failureText('INTERRUPTED', { name: 'Chief', provider: 'DeepSeek' }), 'DeepSeek Harness stopped before this turn finished.')
 })
@@ -330,6 +336,14 @@ test('tool-labels maps built-in tools, namespaced MCP tools, and unknown snake_c
   assert.equal(formatToolApprovalTitle('mcp__default__bash', 'Chief'), 'Allow Chief to use Default: bash?')
   assert.equal(formatToolApprovalTitle('mcp__builtin__write', 'Chief'), 'Allow Chief to use Builtin: write?')
   assert.equal(formatToolApprovalTitle('mcp__mcp__bash', 'Chief'), 'Allow Chief to use MCP: bash?')
+
+  // MCP server names containing double underscores still extract server & local tool and stay isMcp: true
+  assert.equal(humanizeToolId('mcp__my__server__tool'), 'My server: tool')
+  assert.equal(formatToolApprovalTitle('mcp__my__server__tool', 'Chief'), 'Allow Chief to use My server: tool?')
+  assert.equal(formatToolApprovalTitle('mcp__my__server__bash', 'Chief'), 'Allow Chief to use My server: bash?')
+  assert.equal(humanizeToolId('mcp__bash'), 'MCP: bash')
+  assert.equal(formatToolApprovalTitle('mcp__bash', 'Chief'), 'Allow Chief to use MCP: bash?')
+  assert.equal(humanizeToolId('mcp__server__'), 'MCP: server')
 
   // Only unnamespaced, builtin, and default namespaces classify as generic built-in actions
   assert.equal(formatToolApprovalTitle('builtin:read_file', 'Chief'), 'Allow Chief to read files?')

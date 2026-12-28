@@ -744,6 +744,7 @@ export const FR = {
   "Still needed: {fields}": "Encore nécessaire : {fields}",
   "At least one model": "Au moins un modèle",
   "This DSH cannot register local agent routes.": "Ce DSH ne peut pas enregistrer de routes d’agent local.",
+  "DS Bot cannot register local agent routes.": "DS Bot ne peut pas enregistrer de routes d’agent local.",
   "Refresh": "Actualiser",
   "No agent CLIs found": "Aucun CLI d’agent trouvé",
   "ACP-compatible agents, added by command.": "Agents compatibles ACP, ajoutés par commande.",

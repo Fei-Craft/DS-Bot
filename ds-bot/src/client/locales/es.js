@@ -750,6 +750,7 @@ export const ES = {
   "Still needed: {fields}": "Falta: {fields}",
   "At least one model": "Al menos un modelo",
   'This DSH cannot register local agent routes.': 'Este DSH no puede registrar rutas de agentes locales.',
+  'DS Bot cannot register local agent routes.': 'DS Bot no puede registrar rutas de agentes locales.',
   Refresh: 'Actualizar',
   'No agent CLIs found': 'No se encontraron CLIs de agentes',
   'ACP-compatible agents, added by command.': 'Agentes compatibles con ACP, añadidos por comando.',

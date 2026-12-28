@@ -744,6 +744,7 @@ export const JA = {
   "Still needed: {fields}": "まだ必要: {fields}",
   "At least one model": "モデルを1つ以上",
   "This DSH cannot register local agent routes.": "この DSH ではローカルエージェントのルートを登録できません。",
+  "DS Bot cannot register local agent routes.": "DS Bot ではローカルエージェントのルートを登録できません。",
   "Refresh": "更新",
   "No agent CLIs found": "エージェント CLI が見つかりません",
   "ACP-compatible agents, added by command.": "コマンドで追加された ACP 互換エージェント。",

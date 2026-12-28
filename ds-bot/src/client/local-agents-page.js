@@ -7,6 +7,7 @@ import { AgentLogo } from './agent-cards.js'
 import { AccountRow, RowMenu, accountGroups, signedInOf, uniquePaths, usesOf } from './local-agent-accounts.js'
 import { ResetIcon } from './icons.js'
 import { call } from './api.js'
+import { localAgentsUnavailableHint } from './brand-copy.js'
 import { t } from './i18n.js'
 import { QuotaGlance, QuotaHoverRow, invalidateClientQuotas, useAutoQuotas } from './quota-strip.js'
 import { AddRow } from './ui/controls.js'
@@ -290,7 +291,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
           : h('div', { className: 'bt-set-row' },
               h('span', { className: 'bt-set-hint', role: 'status' }, t('Checking local agents…')))))
   }
-  if (view.available === false) return h('p', { className: 'bt-set-hint' }, t('This DSH cannot register local agent routes.'))
+  if (view.available === false) return h('p', { className: 'bt-set-hint' }, localAgentsUnavailableHint())
   const edit = (key) => {
     if (readOnly) return
     dropSignIn()

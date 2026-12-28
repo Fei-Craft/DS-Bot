@@ -750,6 +750,7 @@ export const KO = {
   'Still needed: {fields}': '아직 필요: {fields}',
   'At least one model': '모델 하나 이상',
   'This DSH cannot register local agent routes.': '이 DSH에서는 로컬 Agent 경로를 등록할 수 없습니다.',
+  'DS Bot cannot register local agent routes.': 'DS Bot에서는 로컬 Agent 경로를 등록할 수 없습니다.',
   Refresh: '새로고침',
   'No agent CLIs found': 'Agent CLI를 찾을 수 없음',
   'ACP-compatible agents, added by command.': '명령어로 추가한 ACP 호환 Agent입니다.',

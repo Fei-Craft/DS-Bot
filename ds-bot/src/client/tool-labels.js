@@ -76,9 +76,15 @@ export function rawToolId(approvalOrTool) {
 function stripNamespace(toolId) {
   const raw = cleanText(toolId)
   if (!raw) return { namespace: '', local: '', isMcp: false }
-  // `mcp__server__tool_name`
-  const mcpDouble = raw.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/i)
-  if (mcpDouble) return { namespace: mcpDouble[1], local: mcpDouble[2], isMcp: true }
+  // `mcp__server__tool_name` (including server names containing `__`)
+  if (raw.length > 5 && raw.slice(0, 5).toLowerCase() === 'mcp__') {
+    const rest = raw.slice(5)
+    const sepIdx = rest.lastIndexOf('__')
+    if (sepIdx > 0 && sepIdx < rest.length - 2) {
+      return { namespace: rest.slice(0, sepIdx), local: rest.slice(sepIdx + 2), isMcp: true }
+    }
+    return { namespace: 'mcp', local: rest, isMcp: true }
+  }
   // `server__tool_name`
   const doubleIdx = raw.indexOf('__')
   if (doubleIdx > 0 && doubleIdx < raw.length - 2) {
