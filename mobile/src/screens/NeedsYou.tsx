@@ -213,6 +213,12 @@ function CompactAction({ text, label, onPress, secondary, disabled = false, erro
   )
 }
 
+function hasDismissedBlocked(result: unknown): boolean {
+  if (typeof result !== 'object' || result === null || !('dismissed' in result)) return true
+  const dismissed = (result as { dismissed?: unknown }).dismissed
+  return Array.isArray(dismissed) ? dismissed.length > 0 : true
+}
+
 function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser, onSettled, isRowBusy = false, beginRowAction, endRowAction, p }: {
   row: PendingItem
   bot: Bot | undefined
@@ -242,7 +248,11 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
   const openInChat = () => {
     if (target !== null) onOpen(target)
   }
-  const runAction = (fn: () => Promise<unknown>, settledToken?: string) => {
+  const runAction = (
+    fn: () => Promise<unknown>,
+    settledToken?: string,
+    shouldNotify: (result: unknown) => boolean = () => true,
+  ) => {
     if (busyRef.current || isRowBusy || readOnly) return
     if (beginRowAction !== undefined && !beginRowAction()) return
     const actionKey = row.key
@@ -252,8 +262,8 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
     setError(null)
     void Promise.resolve()
       .then(fn)
-      .then(() => {
-        if (mountedRef.current) {
+      .then((result) => {
+        if (mountedRef.current && shouldNotify(result)) {
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
         }
         onSettled(settledToken)
@@ -419,7 +429,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
           secondary={canDismiss ? {
             label: t('Dismiss'),
             disabled: actionDisabled,
-            onPress: () => runAction(() => call('dismiss-blocked', dismissPayload), `${row.key}:${row.at}`),
+            onPress: () => runAction(() => call('dismiss-blocked', dismissPayload), `${row.key}:${row.at}`, hasDismissedBlocked),
           } : undefined}
           disabled={actionDisabled}
           error={visibleError}
@@ -618,17 +628,21 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
     setDismissingAll(true)
     setDismissAllError(null)
     let completedCount = 0
+    let dismissedAny = false
     void Promise.resolve()
       .then(async () => {
         for (let i = 0; i < payloadItems.length; i += DISMISS_BLOCKED_BATCH_LIMIT) {
           const chunk = payloadItems.slice(i, i + DISMISS_BLOCKED_BATCH_LIMIT)
-          await call('dismiss-blocked', { items: chunk })
+          const result = await call('dismiss-blocked', { items: chunk })
+          if (hasDismissedBlocked(result)) dismissedAny = true
           completedCount += chunk.length
         }
       })
       .then(() => {
         if (mountedRef.current) {
-          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+          if (dismissedAny) {
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+          }
           setDismissAllError(null)
         }
         refresh?.()

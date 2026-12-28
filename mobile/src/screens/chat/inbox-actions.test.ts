@@ -1596,3 +1596,82 @@ test('QuestionBody does not overwrite new question local input state when previo
     }
   }
 })
+
+test('NeedsYou skips success haptics when dismiss-blocked returns empty dismissed array while still refreshing', async () => {
+  const haptics: string[] = []
+  ;(globalThis as any).__qHaptics = haptics
+  let refreshCount = 0
+  let nextDismissed: string[] = []
+  const team = {
+    bots: [
+      { id: 'b1', name: 'Alpha', blocked: { at: 100, summary: 'Err 1' } },
+      { id: 'b2', name: 'Beta', blocked: { at: 100, summary: 'Err 2' } },
+    ],
+    rooms: [],
+    inbox: {
+      items: [
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', botId: 'b1', at: 100, summary: 'Err 1' },
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', botId: 'b2', at: 100, summary: 'Err 2' },
+      ],
+    },
+  }
+  const screen = mountNeedsYou({
+    team,
+    refresh: () => { refreshCount++ },
+    call: async () => ({ dismissed: nextDismissed }),
+  })
+  try {
+    const list = findNodes(screen.render(), n => n.type === 'SectionList')[0]
+    const fixSection = list.props.sections.find((s: any) => s.group === 'fix')
+    const b1Row = fixSection.data.find((r: any) => r.botId === 'b1')
+    const initialRefreshCount = refreshCount
+
+    // 1. Single-card Dismiss with empty dismissed: no success haptic, still calls refresh().
+    const itemBodyEl = findNodes(list.props.renderItem({ item: b1Row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const itemBody = mountFunctionNode(itemBodyEl)
+    try {
+      const rendered = expandShallow(itemBody.render())
+      const dismissBtn = findNodes(rendered, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss').length > 0)[0]
+      assert.ok(dismissBtn)
+      dismissBtn.props.onPress()
+      await new Promise(resolve => setTimeout(resolve, 10))
+      assert.deepEqual(haptics, [], 'single dismiss with empty dismissed must not trigger success haptic')
+      assert.equal(refreshCount, initialRefreshCount + 1, 'single dismiss with empty dismissed still calls refresh')
+
+      // 2. Single-card Dismiss with non-empty dismissed: triggers success haptic and calls refresh().
+      nextDismissed = ['b1']
+      const rendered2 = expandShallow(itemBody.render())
+      const dismissBtn2 = findNodes(rendered2, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss').length > 0)[0]
+      dismissBtn2.props.onPress()
+      await new Promise(resolve => setTimeout(resolve, 10))
+      assert.deepEqual(haptics, ['success'], 'single dismiss with non-empty dismissed triggers success haptic')
+      assert.equal(refreshCount, initialRefreshCount + 2, 'single dismiss with non-empty dismissed calls refresh')
+    } finally {
+      itemBody.unmount()
+    }
+
+    // 3. Bulk Dismiss all with empty dismissed: no success haptic, still calls refresh().
+    haptics.length = 0
+    nextDismissed = []
+    const header = list.props.renderSectionHeader({ section: fixSection })
+    const dismissAllBtn = findNodes(header, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
+    assert.ok(dismissAllBtn)
+    dismissAllBtn.props.onPress()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.deepEqual(haptics, [], 'bulk dismiss with empty dismissed must not trigger success haptic')
+    assert.equal(refreshCount, initialRefreshCount + 3, 'bulk dismiss with empty dismissed still calls refresh')
+
+    // 4. Bulk Dismiss all with non-empty dismissed: triggers success haptic and calls refresh().
+    nextDismissed = ['b1']
+    const listAfter = findNodes(screen.render(), n => n.type === 'SectionList')[0]
+    const headerAfter = listAfter.props.renderSectionHeader({ section: listAfter.props.sections.find((s: any) => s.group === 'fix') })
+    const dismissAllBtn2 = findNodes(headerAfter, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
+    dismissAllBtn2.props.onPress()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.deepEqual(haptics, ['success'], 'bulk dismiss with non-empty dismissed triggers success haptic')
+    assert.equal(refreshCount, initialRefreshCount + 4, 'bulk dismiss with non-empty dismissed calls refresh')
+  } finally {
+    delete (globalThis as any).__qHaptics
+    screen.unmount()
+  }
+})
