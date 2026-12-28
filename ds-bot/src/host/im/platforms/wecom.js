@@ -952,9 +952,10 @@ export default {
         try {
           const frame = { msgtype: 'stream', stream: { id: held.id, state: 'OPEN', finish: false, content: STREAM_PLACEHOLDER } }
           if (frame.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
-          await serializePassive(reqId, () => request('aibot_respond_msg', frame, reqId))
+          await serializePassive(reqId, () => request('aibot_respond_msg', frame, reqId, { retireOnAmbiguous: true }))
         } catch {
-          stopTyping(chatKey)
+          // Only tear down this stream: a newer stream may have replaced the entry.
+          if (typing.get(chatKey) === held) stopTyping(chatKey)
         }
       })()
     }
@@ -1005,7 +1006,7 @@ export default {
             const content = held.text
             const body = { msgtype: 'stream', stream: { id: held.id, state: 'TYPING', finish: false, content } }
             if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
-            return request('aibot_respond_msg', body, reqId).then((result) => {
+            return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true }).then((result) => {
               sent = true
               held.lastAt = Date.now()
               // Bookkeeping reflect what actually went on the wire, not text
@@ -1277,10 +1278,12 @@ export default {
                 try {
                   const body = await buildCardFrame(chat.key, chunks[chunks.length - 1], buttons, false)
                   messageId = await sendChunk(chat.key, body, messageId)
-                } catch {
+                } catch (cardError) {
                   // Retrying only needs the card: the stream already carried
                   // the full text, so the retry must not prepend a detail copy.
+                  // Rethrow so the core retries instead of marking the card sent.
                   delivered.set(message, { chatKey: chat.key, text: fullText, count: chunks.length - 1, messageId, streamed: true })
+                  throw cardError
                 }
               }
               return { messageId }

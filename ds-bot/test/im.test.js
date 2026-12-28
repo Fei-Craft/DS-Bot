@@ -25,7 +25,7 @@ import { answerSender } from '../src/host/turns.js'
 // messages, actions and statuses. `fail` makes send throw once per call queued.
 // `quote` says the platform hands back quoted replies, so the host keeps what it
 // sent; it is off by default, like most platforms.
-const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
+const fakeAdapter = ({ buttons = true, quote = false, media = false } = {}) => {
   const sent = []
   const sends = new EventEmitter()
   const edited = []
@@ -71,6 +71,10 @@ const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
         },
         edit: async (chat, messageId, body) => { edited.push({ chat, messageId, ...body }) },
         typing: async (chat) => { typed.push(chat) },
+        ...(media ? {
+          sendImage: async () => ({ messageId: String(++nextMessage) }),
+          sendFile: async () => ({ messageId: String(++nextMessage) }),
+        } : {}),
         onReplyStream: (chatKey, text, phase) => {
           adapter.streams = [...(adapter.streams ?? []), { chatKey, text, phase }]
         },
@@ -7443,43 +7447,7 @@ test('turn/end does not close a stream the reply already took over', async t => 
   assert.equal((s.fake.streamEnds ?? []).length, 0, 'turn/end did not close a stream the reply already took over')
 })
 
-// ---- Connection-level autoApprovePairs (feature request #3432, layer 3) ----
-
-test('autoApprovePairs pairs an unpaired user on their first message and answers it', async t => {
-  const s = await start()
-  t.after(s.stop)
-  const conn = await add(s)
-  const one = s.rt.state.im.connections[conn.id]
-  one.autoApprovePairs = true
-  one.paired = []
-  await s.rt.save()
-  dm(s, 'uNew', 'hello there')
-  await waitFor(() => (one.paired ?? []).some(p => p.id === 'uNew') && s.prompts.length > 0, { label: 'the user was auto-paired and the turn was created' })
-  s.imTurn('a') // the auto-paired user's turn runs exactly like a manually paired one
-  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'auto-paired reply' }] } })
-  await waitFor(() => (s.fake.sent ?? []).length > 0, { label: 'the reply went out' })
-  const entry = one.paired.find(p => p.id === 'uNew')
-  assert.ok(entry, 'the user was auto-paired')
-  assert.ok(entry.at > 0, 'the paired entry carries a timestamp, same shape as a manual approval')
-  assert.equal(entry.name, 'User uNew')
-  assert.equal((one.requests ?? []).some(r => r.id === 'uNew'), false, 'no pairing request was parked')
-})
-
-test('autoApprovePairs covers an unpaired group member @-ing the bot', async t => {
-  const s = await start()
-  t.after(s.stop)
-  const conn = await add(s)
-  const one = s.rt.state.im.connections[conn.id]
-  one.autoApprovePairs = true
-  one.paired = []
-  await s.rt.save()
-  gm(s, 'uNew', '介绍一下你')
-  await waitFor(() => (one.paired ?? []).some(p => p.id === 'uNew'), { label: 'the group member was auto-paired' })
-  assert.equal(one.paired.find(p => p.id === 'uNew').id, 'uNew')
-  assert.equal((one.requests ?? []).some(r => r.id === 'uNew'), false, 'no pairing request was parked')
-})
-
-test('with autoApprovePairs off an unpaired user still goes through the requested flow', async t => {
+test('an unpaired user goes through the requested flow', async t => {
   const s = await start()
   t.after(s.stop)
   const conn = await add(s)
@@ -12678,4 +12646,57 @@ test('R35: 2-hop proactive fan-out batches stay untainted when triggerKind match
   )
   s.rt.coordDb.settleWork({ workId: wC.workId, outcome: 'done', force: true, summary: 'done', notifyParents: false })
   s.rt.coordDb.settleWork({ workId: wP.workId, outcome: 'done', force: true, summary: 'done', notifyParents: false })
+})
+
+// P1-4: an origin revoked while a reply is still in its async media stage must
+// not receive the buffered typing text through onReplyStreamEnd.
+test('a revoked origin does not finish a staged reply bubble with buffered typing text', async (t) => {
+  const s = await start({ adapter: fakeAdapter({ media: true }) })
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  const gate = Promise.withResolvers()
+  let gateStarted = false
+  s.rt.mobileEndpoint = () => { gateStarted = true; return gate.promise }
+  dm(s, 'u1', 'hi')
+  await waitFor(() => s.prompts.length > 0, { label: 'the turn session was created' })
+  const sessionId = s.prompts.at(-1).sessionId
+  s.imTurn(sessionId)
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', text: 'buffered partial' })
+  await waitFor(() => (s.fake.streams ?? []).length > 0, { label: 'typing started' })
+  const sentBefore = s.fake.sent.length
+  s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text: 'See ![pic](C:/tmp/pic.png)' }] } })
+  await waitFor(() => gateStarted, { label: 'the staged reply reached image resolution' })
+  // The sender is unpaired while async staging is still preparing the reply.
+  one.paired = []
+  await s.rt.save()
+  gate.resolve({ data: 'Zm9v', mediaType: 'image/png' })
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal((s.fake.streamEnds ?? []).length, 0, 'the revoked origin did not receive buffered typing text')
+  assert.equal(s.fake.sent.length, sentBefore, 'nothing was sent to the revoked chat')
+})
+
+// P1-1: id-bearing actions expose (and cache) processAction's acceptance boolean.
+test('id-bearing card actions return and cache the core acceptance boolean', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const action = { id: 'evt-1', chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0', messageId: 1 }
+  assert.equal(await s.fake.handlers.onAction(action), true, 'an accepted id-bearing action resolves true')
+  assert.equal(await s.fake.handlers.onAction(action), true, 'a replay returns the cached acceptance')
+  assert.equal(s.agents.get('a')?.followed, 1, 'the replay did not answer twice')
+  const rejected = { ...action, id: 'evt-2', chat: { key: 'dm-u2', kind: 'direct', title: 'U2' }, sender: { id: 'stranger', name: 'Stranger' } }
+  assert.equal(await s.fake.handlers.onAction(rejected), false, 'a rejected id-bearing action resolves false')
 })

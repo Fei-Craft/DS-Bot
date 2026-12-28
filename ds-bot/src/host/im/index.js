@@ -3284,7 +3284,9 @@ export function install(rt) {
         await runner.ready
       }
       const before = originStillValid(conn.id, chatKey, runner, senderId, binding)
-      if (before === undefined) { finishPendingTyping(pendingTyping); return }
+      // Revoked (unpaired / rebound / stale lease): drop the pending typing text
+      // rather than finishing the bubble on a chat that no longer owns it.
+      if (before === undefined) return
       const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
       const canFiles = maybeFiles && typeof runner?.handle?.sendFile === 'function'
       if (!canImages && !canFiles) {
@@ -3309,7 +3311,7 @@ export function install(rt) {
         rt.warn('ds-bot: im outbound %s %s skipped: %s', failure.kind ?? 'image', failure.path, failure.reason)
       }
       const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
-      if (liveConn === undefined) { finishPendingTyping(pendingTyping); return }
+      if (liveConn === undefined) return
       const mediaCount = prepared.images.length + prepared.files.length
       const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
       if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText, replyOfSession: sessionId })
@@ -4244,26 +4246,11 @@ export function install(rt) {
     assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
     if (!paired(conn, msg.sender.id)) {
       if (msg.chat.kind === 'group' && !msg.mentioned) return
-      // Connection-level auto-approve: the enterprise already controls who can
-      // reach the bot through the WeCom admin visibility scope, so a human
-      // pairing approval per user is redundant friction there. When enabled,
-      // the first message from an unpaired user pairs them (same ledger shape
-      // as a manual approval) and the message continues down the paired path
-      // — it is answered, not parked in the requests list. Default off: with
-      // the flag absent or false, the requested flow behaves exactly as before.
-      if (conn.autoApprovePairs === true) {
-        conn.paired = [...(conn.paired ?? []), { id: msg.sender.id, name: msg.sender.name, at: Date.now() }]
-        conn.chats ??= {}
-        conn.chats[msg.chat.key] ??= { kind: msg.chat.kind, title: msg.chat.title, at: Date.now() }
-        await rt.save()
-        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
-      } else {
-        if (!requested(conn, msg)) return
-        await rt.save()
-        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
-        await sendText(conn, msg.chat, text('requested'))
-        return
-      }
+      if (!requested(conn, msg)) return
+      await rt.save()
+      assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+      await sendText(conn, msg.chat, text('requested'))
+      return
     }
     conn.chats ??= {}
     if (msg.chat.kind === 'group' && !msg.mentioned) return
@@ -4780,13 +4767,15 @@ export function install(rt) {
   // Actions answered through this connection, by their platform id: telegram
   // redelivers a callback_query when the batch retries, and the second delivery
   // must resolve as a no-op instead of appending the same card answer twice.
-  const seenActionIds = new Set()
+  // Remember the acceptance boolean too, so a redelivery with action.id gets the
+  // same answer an id-less adapter would receive from processAction.
+  const seenActionIds = new Map()
   const actionInFlight = new Map()
   const MAX_SEEN_ACTION_IDS = 1000
-  const markActionSeen = (key) => {
-    seenActionIds.add(key)
+  const markActionSeen = (key, accepted) => {
+    seenActionIds.set(key, accepted)
     while (seenActionIds.size > MAX_SEEN_ACTION_IDS) {
-      seenActionIds.delete(seenActionIds.values().next().value)
+      seenActionIds.delete(seenActionIds.keys().next().value)
     }
   }
 
@@ -4795,18 +4784,20 @@ export function install(rt) {
     if (actionId === '') return processAction(conn, action, actionId, accountPin, expectedRunner)
     const accountKey = accountKeyOf(conn, accountPin)
     const actionKey = `${conn.id}:${accountKey}:${actionId}`
-    if (seenActionIds.has(actionKey)) return Promise.resolve()
+    if (seenActionIds.has(actionKey)) return Promise.resolve(seenActionIds.get(actionKey) === true)
     const inFlight = actionInFlight.get(actionKey)
     if (inFlight !== undefined) return inFlight
     const delivery = (async () => {
+      let accepted = false
       try {
-        await processAction(conn, action, actionId, accountPin, expectedRunner)
+        accepted = await processAction(conn, action, actionId, accountPin, expectedRunner)
         // Only a completed handling earns the durable dedupe mark; a failure
         // releases it so the redelivery is processed for real.
-        markActionSeen(actionKey)
+        markActionSeen(actionKey, accepted === true)
       } finally {
         if (actionInFlight.get(actionKey) === delivery) actionInFlight.delete(actionKey)
       }
+      return accepted === true
     })()
     actionInFlight.set(actionKey, delivery)
     return delivery

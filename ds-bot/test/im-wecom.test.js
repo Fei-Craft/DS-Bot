@@ -2793,3 +2793,98 @@ test('WeCom preserves previousMessageId when passive receipt omits msgid and sco
     error => error.unknown === true && /closed before send was acknowledged/.test(error.message),
   )
 })
+
+test('a timed-out typing frame retires its req_id so the final reply cannot reuse it', async (t) => {
+  const sentPackets = []
+  const wss = await fakeWsServer({
+    checkUpgrade: () => undefined,
+    onSocket(ws) {
+      ws.on('message', (raw) => {
+        const packet = JSON.parse(raw)
+        sentPackets.push(packet)
+        const ack = (body) => ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, errcode: 0, errmsg: 'ok', ...(body ? { body } : {}) }))
+        if (packet.cmd === 'aibot_subscribe') { ack(); return }
+        if (packet.cmd === 'aibot_respond_msg') {
+          if (packet.body?.msgtype === 'stream') return // withhold the typing frame's ack
+          ack({ msgid: 'm-passive' })
+          return
+        }
+        if (packet.cmd === 'aibot_send_msg') ack({ msgid: 'm-active' })
+      })
+    },
+  })
+  const statuses = []
+  const messages = []
+  const baseEnv = env({ url: wss.url, close: () => wss.close() })
+  const handle = wecom.connect(FIELDS, { ...baseEnv, config: { ...baseEnv.config, sendTimeoutMs: 100 } }, {
+    onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: s => statuses.push(s),
+  })
+  t.after(() => { handle.stop(); wss.close() })
+  const ws = await until(() => wss.sockets[0])
+  await until(() => statuses.some(s => s.state === 'ready'))
+  ws.send(JSON.stringify({ cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing-timeout' }, body: { msgid: 'm-typing-timeout', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } }))
+  await until(() => messages.length === 1)
+  handle.onReplyStream('u1', 'partial typing', 'chunk')
+  await until(() => sentPackets.some(p => p.cmd === 'aibot_respond_msg' && p.body?.msgtype === 'stream'))
+  await new Promise(done => setTimeout(done, 350)) // the typing frame times out ambiguously
+  const sent = await handle.send({ key: 'u1', kind: 'direct' }, { text: 'final answer' })
+  assert.equal(sent.messageId, 'm-active', 'the final reply fell back to an active send')
+  assert.equal(
+    sentPackets.filter(p => p.cmd === 'aibot_respond_msg' && p.headers?.req_id === 'req-typing-timeout').length,
+    1,
+    'the timed-out typing req_id is retired and never reused by the final reply',
+  )
+  assert.equal(sentPackets.some(p => p.cmd === 'aibot_send_msg' && p.body?.chatid === 'u1'), true)
+})
+
+test('a card send failure after an ambiguous finish rejects so the core retries only the card', async (t) => {
+  const sentPackets = []
+  let cardAttempts = 0
+  const wss = await fakeWsServer({
+    checkUpgrade: () => undefined,
+    onSocket(ws) {
+      ws.on('message', (raw) => {
+        const packet = JSON.parse(raw)
+        sentPackets.push(packet)
+        const send = (reply) => ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, ...reply }))
+        if (packet.cmd === 'aibot_subscribe') { send({ errcode: 0, errmsg: 'ok' }); return }
+        if (packet.cmd === 'aibot_respond_msg') {
+          if (packet.body?.msgtype === 'stream') {
+            if (packet.body.stream?.finish === true) return // ambiguous finish: no receipt
+            send({ errcode: 0, errmsg: 'ok', body: { msgid: 'm-stream' } })
+            return
+          }
+          send({ errcode: 0, errmsg: 'ok', body: { msgid: 'm-passive' } })
+          return
+        }
+        if (packet.cmd === 'aibot_send_msg') {
+          if (packet.body?.msgtype === 'template_card') {
+            cardAttempts += 1
+            if (cardAttempts === 1) { send({ errcode: 45009, errmsg: 'api freq out of limit' }); return }
+            send({ errcode: 0, errmsg: 'ok', body: { msgid: 'm-card' } })
+            return
+          }
+          send({ errcode: 0, errmsg: 'ok', body: { msgid: 'm-active' } })
+        }
+      })
+    },
+  })
+  const statuses = []
+  const messages = []
+  const baseEnv = env({ url: wss.url, close: () => wss.close() })
+  const handle = wecom.connect(FIELDS, { ...baseEnv, config: { ...baseEnv.config, sendTimeoutMs: 100 } }, {
+    onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: s => statuses.push(s),
+  })
+  t.after(() => { handle.stop(); wss.close() })
+  const ws = await until(() => wss.sockets[0])
+  await until(() => statuses.some(s => s.state === 'ready'))
+  ws.send(JSON.stringify({ cmd: 'aibot_msg_callback', headers: { req_id: 'req-card-stream' }, body: { msgid: 'm-card-stream', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } }))
+  await until(() => messages.length === 1)
+  handle.onReplyStream('u1', 'partial draft', 'chunk')
+  await until(() => sentPackets.some(p => p.cmd === 'aibot_respond_msg' && p.body?.msgtype === 'stream'))
+  const message = { text: 'Complete answer', buttons: [{ data: 'q:q1:0', label: 'A' }] }
+  await assert.rejects(() => handle.send({ key: 'u1', kind: 'direct' }, message), /api freq out of limit/)
+  await handle.send({ key: 'u1', kind: 'direct' }, message)
+  assert.equal(cardAttempts, 2, 'the retry sends the card again')
+  assert.equal(sentPackets.some(p => p.body?.msgtype === 'markdown'), false, 'the retry does not duplicate the streamed text')
+})
