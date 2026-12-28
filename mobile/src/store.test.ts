@@ -318,3 +318,73 @@ test('store helpers merge host channels, record attempts/lastGood, reorder, togg
   assert.deepEqual(removed?.localChannelOrder, ['official-relay'])
   assert.equal(removed?.server, 'ws://192.168.1.5:8789/v1/link')
 })
+
+test('removeLocalChannel deleting the last local ws-link channel clears server and does not resurrect legacy-primary', async () => {
+  resetStorage()
+  const hostKeys = generateKeyPair()
+  const hostDeviceId = deviceIdFor(hostKeys.publicKey)
+  await storeMod.addComputer({
+    server: 'wss://relay.dsbot.app/v1/link',
+    hostDeviceId,
+    hostKey: hostKeys.publicKey,
+    code: 'c1',
+    name: 'No-WS Host',
+  })
+  // Host syncs an empty channel list (e.g. all host channels disabled/removed).
+  const emptySynced = await storeMod.mergeAndSaveHostChannels(hostDeviceId, [], 2)
+  assert.equal(emptySynced?.server, '')
+  assert.deepEqual(emptySynced?.channels, [])
+
+  // Add a local ws-link channel, then remove it: server must return to '' and not resurrect legacy-primary.
+  const added = await storeMod.upsertLocalChannel(hostDeviceId, {
+    id: 'local-adb',
+    type: 'local:loopback',
+    label: 'ADB',
+    priority: 1,
+    enabled: true,
+    driver: 'ws-link',
+    scope: 'loopback',
+    dial: { driver: 'ws-link', url: 'ws://127.0.0.1:8789/v1/link' },
+  })
+  assert.equal(added?.server, 'ws://127.0.0.1:8789/v1/link')
+
+  const removed = await storeMod.removeLocalChannel(hostDeviceId, 'local-adb')
+  assert.deepEqual(removed?.channels, [])
+  assert.equal(removed?.server, '', 'removing the last local ws-link channel must clear computer.server')
+  assert.deepEqual(resolveOrderedChannels(removed!), [], 'deleted local channel must never resurrect as legacy-primary')
+})
+
+test('addComputer re-pair with same hostKey and timed-out link-channels preserves existing synced host channels and local preferences', async () => {
+  resetStorage()
+  const hostKeys = generateKeyPair()
+  const hostDeviceId = deviceIdFor(hostKeys.publicKey)
+  const offer: PairingOffer = {
+    server: 'wss://relay.dsbot.app/v1/link',
+    hostDeviceId,
+    hostKey: hostKeys.publicKey,
+    code: 'c1',
+    name: 'Studio Mac',
+  }
+  await storeMod.addComputer(
+    offer,
+    [
+      makeHostChannel('direct-lan', 'ws://192.168.1.10:8789/v1/link', 10, 'lan'),
+      makeHostChannel('official-relay', 'wss://relay.dsbot.app/v1/link', 50, 'wan'),
+    ],
+    3,
+  )
+  await storeMod.setChannelLocalEnabled(hostDeviceId, 'official-relay', false)
+  await storeMod.setLocalChannelOrder(hostDeviceId, ['direct-lan', 'official-relay'])
+  await storeMod.recordChannelAttempt(hostDeviceId, 'direct-lan', { at: 2000, ok: true, rttMs: 9 })
+  await storeMod.recordLastGoodChannel(hostDeviceId, 'direct-lan', 2000)
+
+  // Re-pair same hostKey via v=1 QR while post-pair link-channels RPC times out (syncedChannels = undefined).
+  const repaired = await storeMod.addComputer({ ...offer, code: 'c2', name: 'Studio Mac Updated' }, undefined, undefined)
+  assert.equal(repaired.name, 'Studio Mac Updated')
+  assert.equal(repaired.channelSyncVersion, 3)
+  assert.deepEqual(repaired.channels?.map(c => c.id), ['direct-lan', 'official-relay'])
+  assert.deepEqual(repaired.localChannelOrder, ['direct-lan', 'official-relay'])
+  assert.deepEqual(repaired.lastGoodChannel, { id: 'direct-lan', at: 2000 })
+  assert.equal(repaired.channels?.find(c => c.id === 'official-relay')?.localEnabled, false)
+  assert.deepEqual(repaired.channels?.find(c => c.id === 'direct-lan')?.lastAttempt, { at: 2000, ok: true, rttMs: 9 })
+})

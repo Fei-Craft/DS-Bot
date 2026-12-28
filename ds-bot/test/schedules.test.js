@@ -7,7 +7,7 @@ import { setTimeout as realDelay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as TimeContext from '@deepseek-ai/dsh-time-context'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
@@ -1994,7 +1994,7 @@ async function createRealRelayRig(t, { streamHandler, team = structuredClone(REA
   const agents = new Map()
   const registerSession = async (sid) => {
     if (agents.has(sid)) return agents.get(sid)
-    const agent = await root.agentLoop.create(SessionId(sid), { provider: 'test', model: 'mock', cwd: workDir })
+    const agent = await createTestAgent(root, SessionId(sid), { provider: 'test', model: 'mock', cwd: workDir })
     agents.set(sid, agent)
     return agent
   }

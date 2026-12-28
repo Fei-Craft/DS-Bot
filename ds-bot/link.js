@@ -12772,7 +12772,6 @@ async function waitForResponder(inner, noise, hello, timeoutMs, signal) {
       () => finish(Object.assign(new Error("The secure handshake timed out."), { code: "HANDSHAKE_TIMEOUT" })),
       timeoutMs
     );
-    timer.unref?.();
     signal?.addEventListener("abort", onAbort, { once: true });
     const unsubscribe = inner.onHandshake((step, data) => {
       if (settled) return;
@@ -12921,6 +12920,9 @@ function prefilterChannel(ch, driver, network, platform) {
   }
   if (ch.scope === "lan") {
     if (!network.hasWifi && !network.hasEthernet) {
+      if (network.hasVpn && !network.hasCellular) {
+        return { eligible: true, budgetCapMs: VPN_SHORT_PROBE_MS };
+      }
       return { eligible: false, reasonCode: "SKIP_NETWORK_SCOPE" };
     }
     return { eligible: true };
@@ -13038,7 +13040,9 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
   let authFailure;
   let configBlockedCount = 0;
   let rateLimitedFailedCount = 0;
-  let rateLimitedSkippedCount = 0;
+  let nonRateLimitedFailedCount = 0;
+  let networkOfflineSkippedCount = 0;
+  let deadlineExceeded = false;
   let lastFailureCode;
   for (let i = 0; i < queue.length; i += 1) {
     throwIfAborted(ctx.signal);
@@ -13082,6 +13086,7 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
         durationMs: 0
       });
       if (CONFIG_BLOCKED_CODES.has(precheck.reasonCode)) configBlockedCount += 1;
+      else if (precheck.reasonCode === "NETWORK_OFFLINE") networkOfflineSkippedCount += 1;
       continue;
     }
     const cooldownUntil = ctx.cooldowns?.get(ch.id) ?? 0;
@@ -13094,7 +13099,6 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
         code: "CHANNEL_COOLDOWN",
         durationMs: 0
       });
-      rateLimitedSkippedCount += 1;
       continue;
     }
     const remainingMs = deadlineAt - now();
@@ -13107,6 +13111,7 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
         code: "TOTAL_DEADLINE_EXCEEDED",
         durationMs: 0
       });
+      deadlineExceeded = true;
       break;
     }
     let perChannelMs = Math.min(ch.timeoutMs ?? budget.perScopeMs[ch.scope], remainingMs);
@@ -13281,6 +13286,8 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
           rateLimitedFailedCount += 1;
         } else if (CONFIG_BLOCKED_CODES.has(classification.code)) {
           configBlockedCount += 1;
+        } else {
+          nonRateLimitedFailedCount += 1;
         }
       }
     } finally {
@@ -13289,7 +13296,7 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
     }
   }
   const allConfigBlocked = configBlockedCount === queue.length;
-  const allRateLimited = authFailure === void 0 && rateLimitedFailedCount + rateLimitedSkippedCount === queue.length;
+  const allRateLimited = authFailure === void 0 && rateLimitedFailedCount > 0 && nonRateLimitedFailedCount === 0 && networkOfflineSkippedCount === 0 && !deadlineExceeded;
   throw buildAggregateFailure(attempts, {
     authFailure,
     allConfigBlocked,
@@ -17107,6 +17114,7 @@ var RelayTransport = class extends BaseTransport {
           () => this.failConnection(Object.assign(new Error("Relay control handshake timed out"), { code: "SERVER_UNREACHABLE" })),
           this.options.handshakeTimeoutMs ?? 1e4
         );
+        this.handshakeTimer.unref?.();
         const socket = this.socket;
         const stale = () => this.socket !== socket;
         let ended = false;
@@ -17249,6 +17257,7 @@ var RelayTransport = class extends BaseTransport {
           }
           if (now - this.lastHeard >= silenceMs) this.probeNow(now);
         }, watchdogIntervalMs);
+        watchdog.unref?.();
       });
     } catch (error) {
       if (abortedBySignal || signal?.aborted) {
@@ -17349,6 +17358,7 @@ var RelayTransport = class extends BaseTransport {
       if (this.socket !== socket || this.probeAt === 0) return;
       this.endCurrent?.(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
     }, Math.max(0, limit));
+    this.probeTimer.unref?.();
   }
   clearProbe() {
     this.probeAt = 0;

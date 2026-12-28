@@ -1175,3 +1175,132 @@ test('RelayTransport.connect and probeRelayEndpoint preserve close reason codes 
       && err.allRateLimited === false,
   )
 })
+
+test('dialWithFallback preserves allRateLimited when LAN or platform-ineligible channels are pre-filtered, and fails open on opaque split-tunnel VPNs', async () => {
+  const host = makeIdentity()
+  const phone = makeIdentity()
+
+  // 1. Cellular network skips LAN (SKIP_NETWORK_SCOPE) and WAN relay returns RATE_LIMITED -> allRateLimited: true.
+  const rateRegistry = new ClientChannelRegistry()
+  rateRegistry.register({
+    driverId: 'ws-link',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: () => makeWorkingLoopbackTransport(host, phone, {
+      failConnectWith: Object.assign(new Error('Too many requests'), { code: 'RATE_LIMITED' }),
+    }),
+  })
+  await assert.rejects(
+    dialWithFallback(
+      [
+        makeChannel({ id: 'direct-lan', scope: 'lan', priority: 10, dial: { driver: 'ws-link', url: 'ws://192.168.1.5:8789/v1/link' } }),
+        makeChannel({ id: 'official-relay', scope: 'wan', priority: 50, dial: { driver: 'ws-link', url: 'wss://relay.dsbot.app/v1/link' } }),
+      ],
+      rateRegistry,
+      {
+        hostDeviceId: host.deviceId,
+        hostKey: host.publicKey,
+        identity: phone,
+        profile: 'foreground',
+        network: CELLULAR_ONLY,
+        platform: ANDROID_PLATFORM,
+      },
+    ),
+    (err: unknown) => err instanceof AggregateDialError
+      && err.code === 'RATE_LIMITED'
+      && err.allRateLimited === true
+      && err.attempts[0]?.code === 'SKIP_NETWORK_SCOPE'
+      && err.attempts[1]?.code === 'RATE_LIMITED',
+  )
+
+  // 2. Platform-ineligible driver skipped (DRIVER_UNAVAILABLE) + WAN SERVER_FULL -> allRateLimited: true.
+  const serverFullRegistry = new ClientChannelRegistry()
+  serverFullRegistry.register({
+    driverId: 'ws-link',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: () => makeWorkingLoopbackTransport(host, phone, {
+      failConnectWith: Object.assign(new Error('Server full'), { code: 'SERVER_FULL' }),
+    }),
+  })
+  await assert.rejects(
+    dialWithFallback(
+      [
+        makeChannel({ id: 'ble-only', driver: 'ble-gatt', scope: 'local-radio', priority: 5, dial: { driver: 'ble-gatt', params: {} } }),
+        makeChannel({ id: 'official-relay', scope: 'wan', priority: 50, dial: { driver: 'ws-link', url: 'wss://relay.dsbot.app/v1/link' } }),
+      ],
+      serverFullRegistry,
+      {
+        hostDeviceId: host.deviceId,
+        hostKey: host.publicKey,
+        identity: phone,
+        profile: 'foreground',
+        network: WIFI_ONLINE,
+        platform: ANDROID_PLATFORM,
+      },
+    ),
+    (err: unknown) => err instanceof AggregateDialError
+      && err.code === 'SERVER_FULL'
+      && err.allRateLimited === true,
+  )
+
+  // 3. Mixed recoverable failure (CONNECT_TIMEOUT) + RATE_LIMITED keeps allRateLimited: false.
+  const mixedRegistry = new ClientChannelRegistry()
+  mixedRegistry.register({
+    driverId: 'ws-link',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: (desc) => makeWorkingLoopbackTransport(host, phone, {
+      failConnectWith: Object.assign(
+        new Error(desc.id === 'direct-lan' ? 'timed out' : 'busy'),
+        { code: desc.id === 'direct-lan' ? 'CONNECT_TIMEOUT' : 'RATE_LIMITED' },
+      ),
+    }),
+  })
+  await assert.rejects(
+    dialWithFallback(
+      [
+        makeChannel({ id: 'direct-lan', scope: 'lan', priority: 10, dial: { driver: 'ws-link', url: 'ws://192.168.1.5:8789/v1/link' } }),
+        makeChannel({ id: 'official-relay', scope: 'wan', priority: 50, dial: { driver: 'ws-link', url: 'wss://relay.dsbot.app/v1/link' } }),
+      ],
+      mixedRegistry,
+      {
+        hostDeviceId: host.deviceId,
+        hostKey: host.publicKey,
+        identity: phone,
+        profile: 'foreground',
+        network: WIFI_ONLINE,
+        platform: ANDROID_PLATFORM,
+      },
+    ),
+    (err: unknown) => err instanceof AggregateDialError
+      && err.code === 'ALL_CHANNELS_FAILED'
+      && err.allRateLimited === false,
+  )
+
+  // 4. Opaque split-tunnel VPN (hasVpn=true without Wi-Fi/Ethernet/Cellular) fails open for LAN with 1.5s cap,
+  //    while VPN over Cellular still skips LAN with SKIP_NETWORK_SCOPE.
+  const wsDriver = rateRegistry.get('ws-link')!
+  const lanCh = makeChannel({ id: 'direct-lan', scope: 'lan', priority: 10, dial: { driver: 'ws-link', url: 'ws://192.168.1.5:8789/v1/link' } })
+  const opaqueVpnNet: NetworkSnapshot = {
+    known: true,
+    online: true,
+    hasWifi: false,
+    hasEthernet: false,
+    hasCellular: false,
+    hasVpn: true,
+    generation: 1,
+  }
+  const cellularVpnNet: NetworkSnapshot = {
+    ...opaqueVpnNet,
+    hasCellular: true,
+  }
+  assert.deepEqual(
+    prefilterChannel(lanCh, wsDriver, opaqueVpnNet, ANDROID_PLATFORM),
+    { eligible: true, budgetCapMs: 1_500 },
+  )
+  assert.deepEqual(
+    prefilterChannel(lanCh, wsDriver, cellularVpnNet, ANDROID_PLATFORM),
+    { eligible: false, reasonCode: 'SKIP_NETWORK_SCOPE' },
+  )
+})

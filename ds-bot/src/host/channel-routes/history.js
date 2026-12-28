@@ -151,8 +151,9 @@ export function usageRoutes(rt) {
   return {
     usage: {
       readOnly: true,
-      handler: async ({ body }) => {
+      handler: async ({ body, meta }) => {
         await rt.load()
+        const excludeAgents = meta?.browser === true && meta?.allowBrowserAgents !== true
         const timeZone = typeof body.timeZone === 'string' ? body.timeZone.slice(0, 64) : undefined
         const sinceMs = typeof body.sinceMs === 'number' && Number.isFinite(body.sinceMs) ? body.sinceMs : undefined
         const untilMs = typeof body.untilMs === 'number' && Number.isFinite(body.untilMs) ? body.untilMs : undefined
@@ -166,6 +167,7 @@ export function usageRoutes(rt) {
           ...(ownerKey !== undefined ? { ownerKey } : {}),
           ...(focusKey !== undefined ? { focusKey } : {}),
           ...(includeMeta ? { includeMeta } : {}),
+          ...(excludeAgents ? { excludeAgents: true } : {}),
         })
       },
     },

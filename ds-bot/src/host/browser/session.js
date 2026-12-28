@@ -1025,7 +1025,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     })))
   }
 
-  async function snapshotText({ observe = true, updateRefs = true, drainNotices = true, from = 0, query, waitMs, waitFor, scroll, allowDiff = false, signal } = {}) {
+  async function snapshotText({ observe = true, updateRefs = true, drainNotices = true, from = 0, query, waitMs, waitFor, scroll, allowDiff = false, signal, onObserved } = {}) {
     ready()
     await pendingPageReady
     const target = activePage()
@@ -1146,7 +1146,10 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     }
     if (observe) {
       const unknown = unknownByOrigin.get(originOf(target))
-      if (unknown) unknown.observed = true
+      if (unknown) {
+        if (inScriptDepth === 0) unknown.observed = true
+        else onObserved?.(unknown)
+      }
     }
     return lines.join('\n')
   }
@@ -1819,6 +1822,11 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       // fallback binding; navigating back to the write's origin still unlocks via its
       // live origin, while opening an unrelated site must never unlock it.
       unknownPageOrigins.delete(target)
+      if (activeScriptState) {
+        for (const write of activeScriptState.writes) {
+          if (write.target === target) write.target = null
+        }
+      }
       return finishAction(async () => {
         const response = await target.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 })
         const server = await response?.serverAddr?.().catch(() => null)
@@ -2097,6 +2105,11 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       ready()
       await clearPendingDelete()
       const target = activePage()
+      if (target && activeScriptState) {
+        for (const write of activeScriptState.writes) {
+          if (write.target === target) write.target = null
+        }
+      }
       return finishAction(() => target.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => {}), target, false)
     },
     shot,
@@ -2140,9 +2153,18 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       let lastHandoffText = ''
       let capturedScreenshot = false
       const scriptAbort = new AbortController()
+      const preExistingUnknowns = new Set(
+        [...unknownByOrigin.values()].filter(entry => !entry.observed),
+      )
+      const scriptState = { writes: [], finished: false, observedUnknowns: new Set() }
       const helpers = {
         goto: url => this.open(url),
-        snapshot: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false, signal: scriptAbort.signal }),
+        snapshot: options => this.snapshotText({
+          ...publicSnapshotOptions(options),
+          allowDiff: false,
+          signal: scriptAbort.signal,
+          onObserved: entry => scriptState.observedUnknowns.add(entry),
+        }),
         items: async options => {
           const opts = publicSnapshotOptions(options)
           if (opts.query !== undefined || opts.from !== undefined) {
@@ -2205,7 +2227,12 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           capturedScreenshot = Boolean(picture.image)
           return picture.text
         },
-        text: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false, signal: scriptAbort.signal }),
+        text: options => this.snapshotText({
+          ...publicSnapshotOptions(options),
+          allowDiff: false,
+          signal: scriptAbort.signal,
+          onObserved: entry => scriptState.observedUnknowns.add(entry),
+        }),
         upload: (ref, paths) => this.upload(ref, paths),
         handoff: async (reason, note) => {
           const message = onScriptHandoff
@@ -2257,7 +2284,6 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         }
         if (finished || scriptAbort.signal.aborted) throw new Error('The browser script has finished.')
       }
-      const scriptState = { writes: [], finished: false }
       const prevScriptState = activeScriptState
       activeScriptState = scriptState
       inScriptDepth += 1
@@ -2289,9 +2315,27 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           // A write that executed before the script failed/aborted OR was left unawaited
           // when the script returned may have landed without the model verifying it.
           // Mark its origin unknown so retries must snapshot and verify before writing again.
+          // Only bind `target` as fallback observation evidence if it was not navigated away
+          // to an unrelated origin after the write; otherwise unlocking must require
+          // inspecting `action.origin` directly.
           for (const { action, target } of unverifiedWrites) {
             const existing = unknownByOrigin.get(action.origin)
-            if (!existing || existing.observed) markWriteUnknown(action, target)
+            if (!existing || existing.observed) {
+              let bindTarget = target && !target.isClosed?.() ? target : null
+              if (bindTarget) {
+                let currentUrl = ''
+                let currentOrigin = ''
+                try {
+                  currentUrl = String(bindTarget.url() || '')
+                  currentOrigin = new URL(currentUrl).origin
+                } catch {}
+                const isErrorOrBlank = currentUrl === 'about:blank' || currentUrl.startsWith('chrome-error://')
+                if (currentOrigin !== action.origin && !isErrorOrBlank) {
+                  bindTarget = null
+                }
+              }
+              markWriteUnknown(action, bindTarget)
+            }
           }
         }
         if (!scriptSucceeded || !capturedScreenshot) lastImage = ''
@@ -2306,6 +2350,15 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           : ''
         const warning = pendingWriteError(pendingUnknown).message
         return snap ? `${warning}\n\n${snap}` : warning
+      }
+      const hasNewUnknownWrite = [...unknownByOrigin.values()]
+        .some(entry => !entry.observed && !preExistingUnknowns.has(entry))
+      if (scriptSucceeded && inScriptDepth === 0 && answer !== null && !hasNewUnknownWrite && scriptState.observedUnknowns.size > 0) {
+        for (const entry of scriptState.observedUnknowns) {
+          if (preExistingUnknowns.has(entry) && unknownByOrigin.get(entry.origin) === entry) {
+            entry.observed = true
+          }
+        }
       }
       if (answer !== null) return answer
       const externalHold = getHold?.()

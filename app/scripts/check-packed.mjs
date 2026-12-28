@@ -90,13 +90,13 @@ if (!existsSync(executable)) {
   // macOS carries the signed "DSH Computer Use" helper outside the asar, in a
   // hash-named folder; find it by its name rather than the changing hash.
   if (process.platform === 'darwin') {
-    const rootDir = join(resources, unpacked, 'node_modules', '@deepseek-ai', 'dsh-experimental-cua-macos', 'native', 'bin')
+    const rootDir = join(resources, unpacked, 'node_modules', '@deepseek-ai', 'dsh-cua-macos', 'native', 'bin')
     const dirs = existsSync(rootDir) ? readdirSync(rootDir) : []
     const helper = dirs.flatMap(dir => {
       const here = join(rootDir, dir)
       return existsSync(here) ? readdirSync(here).map(hash => join(here, hash, 'DSH Computer Use.app')) : []
     }).find(entry => existsSync(entry))
-    if (helper === undefined) missing.push(join(unpacked, 'node_modules', '@deepseek-ai', 'dsh-experimental-cua-macos', 'native', 'bin', '<arch>', '<hash>', 'DSH Computer Use.app'))
+    if (helper === undefined) missing.push(join(unpacked, 'node_modules', '@deepseek-ai', 'dsh-cua-macos', 'native', 'bin', '<arch>', '<hash>', 'DSH Computer Use.app'))
   }
   if (missing.length > 0) {
     console.error(`check-packed: FAILED: missing from ${resources}:\n  ${missing.join('\n  ')}`)
@@ -413,26 +413,24 @@ function checkPlaywright(app) {
   `, 30_000)
 }
 
-// Computer use on Windows loads the Cua Driver SDK's DLL by a path that the SDK derives from its
-// own module; a module inside the asar gives a path that Windows' loader cannot open (#1025).
-// The SDK is found the way the provider's import finds it, then asked for its tools.
+// Computer use on Windows runs the prebuilt native helper inside @deepseek-ai/dsh-cua-windows;
+// it must be unpacked outside app.asar so Windows can spawn it directly.
 function checkComputerUse(app) {
-  runInHost(app, 'computer use driver', `
-    const { existsSync } = require('node:fs')
-    const { join } = require('node:path')
-    const { pathToFileURL } = require('node:url')
+  runInHost(app, 'computer use provider', `
+    const { existsSync, readdirSync } = require('node:fs')
+    const { dirname, join } = require('node:path')
     ;(async () => {
-      const provider = appRequire.resolve('@deepseek-ai/dsh-experimental-computer-use-cua-driver-native')
-      const sdk = createRequire(provider).resolve.paths('@trycua/cua-driver')
-        .map(dir => join(dir, '@trycua', 'cua-driver')).find(dir => existsSync(join(dir, 'package.json')))
-      assert.ok(sdk !== undefined, 'the provider finds no @trycua/cua-driver')
-      assert.ok(!/[\\\\/]app\\.asar[\\\\/]/u.test(sdk), 'the Cua Driver SDK is inside the asar: ' + sdk)
-      const { CuaDriver } = await import(pathToFileURL(join(sdk, 'dist', 'index.js')).href)
-      const driver = CuaDriver.create(undefined)
-      const { tools } = JSON.parse(await driver.listToolsJson())
-      assert.ok(tools.length > 0, 'the Cua Driver lists no tools')
-      await driver.shutdown?.()
-      console.log('check-packed: the Cua Driver loads from ' + sdk + ' and lists ' + tools.length + ' tools')
+      const pkgJson = appRequire.resolve('@deepseek-ai/dsh-cua-windows/package.json')
+      const pkgDir = dirname(pkgJson).replace(/([\\\\/])app\\.asar(?=[\\\\/]|$)/u, '$1app.asar.unpacked')
+      const binRoot = join(pkgDir, 'native', 'bin')
+      assert.ok(existsSync(binRoot), 'missing dsh-cua-windows native/bin outside app.asar: ' + binRoot)
+      const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+        const full = join(dir, entry.name)
+        return entry.isDirectory() ? walk(full) : [full]
+      })
+      const exes = walk(binRoot).filter(file => /\\.exe$/iu.test(file))
+      assert.ok(exes.length > 0, 'no native .exe found under ' + binRoot)
+      console.log('check-packed: dsh-cua-windows native helper unpacked at ' + exes[0])
     })().then(() => process.exit(process.exitCode ?? 0), error => { console.error(error); process.exit(1) })
   `, 60_000)
 }
