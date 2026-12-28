@@ -195,7 +195,13 @@ function start(home, { listedExtra, logsExtra, subagentsExtra, background = fals
   const pages = []
   const warnings = []
   const ctx = fakeContext()
-  ctx.logger.warn = (template, ...args) => warnings.push([template, ...args])
+  ctx.logger.warn = (template, ...args) => {
+    const text = [template, ...args].map(v => String(v ?? '')).join(' ')
+    // Headless Linux environments without Chromium log a startup browser-slot fallback
+    // unrelated to usage ledger diagnostics.
+    if (text.includes('plugin slot browser fell back')) return
+    warnings.push([template, ...args])
+  }
   ctx.sessionController = {
     list: async () => ({ items: [
       { sessionId: 's-x', projections: { kind: 'cached', asOfSeq: 1, values: {} } },
@@ -2150,6 +2156,148 @@ test('usageView scopes includeMeta (firstHour, modelTotals, dailyTotals, activeD
   assert.equal(usedModel.firstHour, '1970-01-01 00')
   assert.deepEqual(usedModel.modelTotals, { 'deepseek/v4-flash': 390, 'deepseek/v4-pro': 330 })
   assert.deepEqual(usedModel.activeDays, ['1970-01-01'])
+})
+
+test('usageView excludeAgents strips DSH agents from rows, dailyTotals, activeDays, modelTotals, firstHour, and metaFocus', async (t) => {
+  const { usageRoutes } = await import('../src/host/channel-routes/history.js')
+  const { call, stop } = start(undefined, {
+    logsExtra: {
+      // Give DSH Agent a1 an earlier day (1970-01-02) and an agent-only model, while non-agent b1 has 1970-01-03.
+      'b1': [header('deepseek', 'v4-flash'), message(1, 0, usage(100, 10, 50), 2 * DAY_MS)],
+      's-b1': [header('deepseek', 'v4-flash'), message(1, 0, usage(200, 20), 2 * DAY_MS + HOUR)],
+      's-g1': [header('deepseek', 'v4-pro'), message(1, 0, usage(300, 30), 2 * DAY_MS + HOUR)],
+      's-sub': [header('deepseek', 'v4-flash'), message(1, 0, usage(5, 5), 2 * DAY_MS + HOUR)],
+      's-x': [header('kimi', 'k3'), message(1, 0, usage(40, 4), 2 * DAY_MS + 2 * HOUR)],
+      's-a1': [header('anthropic', 'agent-secret'), message(1, 0, usage(70, 7), DAY_MS)],
+    },
+  })
+  t.after(stop)
+  // Warm up ledger scan via normal usage call.
+  const full = (await call('usage', { timeZone: 'UTC', includeMeta: true })).value
+  assert.equal(full.owners.some(o => o.kind === 'agent'), true)
+  assert.equal(full.activeDays.includes('1970-01-02'), true, 'unfiltered view includes agent-only day')
+  assert.equal(full.firstHour, '1970-01-02 00', 'unfiltered firstHour comes from earlier agent slot')
+  assert.equal(full.modelTotals['anthropic/agent-secret'], 77)
+
+  // Install usage on a dedicated fresh home with timestamped session logs and drive usageRoutes directly.
+  const home2 = mkdtempSync(join(tmpdir(), 'ds-bot-usage-excl-'))
+  t.after(() => rmSync(home2, { recursive: true, force: true, maxRetries: 5 }))
+  const ctx2 = fakeContext()
+  const nowDayMs = Date.UTC(2026, 11, 20, 10, 0, 0)
+  const agentOnlyDayMs = nowDayMs - 2 * DAY_MS
+  const botHistoryDayMs = nowDayMs - 5 * DAY_MS
+  const logs2 = {
+    's-b1': [
+      header('deepseek', 'v4-flash'),
+      message(1, 0, usage(100, 50), botHistoryDayMs),
+      message(2, 0, usage(200, 100), nowDayMs),
+    ],
+    's-a1': [
+      header('anthropic', 'agent-secret'),
+      message(1, 0, usage(500, 200), agentOnlyDayMs),
+      header('deepseek', 'v4-flash'),
+      message(2, 0, usage(90, 10), nowDayMs),
+    ],
+  }
+  for (const log of Object.values(logs2)) log.forEach((event, seq) => { event.seq = seq })
+  ctx2.sessionController = {
+    list: async () => ({ items: [] }),
+    projections: async ({ sessionId }) => (logs2[sessionId] ? { asOfSeq: logs2[sessionId].length - 1, values: {} } : null),
+    page: async ({ address, throughSeq, beforeSeq }) => {
+      const events = (logs2[address.sessionId] ?? []).filter(event => event.seq <= throughSeq && (beforeSeq === undefined || event.seq < beforeSeq))
+      return { records: events.map(event => ({ event })), hasMore: false }
+    },
+  }
+  const state2 = {
+    version: 1,
+    mainBotIds: ['b1'],
+    revision: 1,
+    bots: { b1: { id: 'b1', sessionId: 's-b1', name: 'Chief', instructions: '', createdAt: 1 } },
+    rooms: {},
+    agents: { a1: { id: 'a1', name: 'Secret Agent', sessions: ['s-a1'], createdAt: 2 } },
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }
+  const rt2 = {
+    home: home2,
+    ctx: ctx2,
+    state: state2,
+    config: {},
+    warn: () => {},
+    load: async () => {},
+    botOf: id => state2.bots[id],
+    chatOf: id => state2.bots[id]?.sessionId ?? id,
+    roomOf: () => undefined,
+    sessionOfRoom: room => room?.sessionId,
+    onSessionReleased: () => () => {},
+    originalSessionId: id => id,
+    isRetiring: () => false,
+    own: (map, id) => map[id],
+    cachedCatalog: () => [],
+  }
+  installUsage(rt2)
+  t.after(() => ctx2.dispose())
+
+  const routeHandler = usageRoutes(rt2).usage.handler
+  const browserView = await routeHandler({
+    body: { timeZone: 'UTC', sinceMs: nowDayMs - DAY_MS, includeMeta: true },
+    meta: { browser: true, allowBrowserAgents: false },
+  })
+  assert.deepEqual(browserView.owners.map(o => o.key), ['b1'])
+  assert.deepEqual(browserView.models.map(m => m.key), ['deepseek/v4-flash'])
+  assert.equal(browserView.firstHour, '2026-12-15 10')
+  assert.deepEqual({ ...browserView.modelTotals }, { 'deepseek/v4-flash': 450 })
+  assert.deepEqual(browserView.activeDays, ['2026-12-15', '2026-12-20'], 'agent-only Dec 18 day must be excluded while non-agent Dec 15 history stays intact')
+  assert.equal(browserView.dailyTotals['2026-12-18'], undefined)
+  assert.equal(browserView.dailyTotals['2026-12-15'], 150)
+  assert.equal(browserView.dailyTotals['2026-12-20'], 300, 'Dec 20 total must exclude agent tokens')
+  assert.equal(browserView.metaFocus, null)
+
+  // Attempting to focus an agent owner or agent-only model fails closed to non-agent overview with metaFocus: null.
+  for (const focusKey of ['owner:agent:a1', 'model:anthropic/agent-secret']) {
+    const focused = await routeHandler({
+      body: { timeZone: 'UTC', includeMeta: true, focusKey },
+      meta: { browser: true, allowBrowserAgents: false },
+    })
+    assert.equal(focused.metaFocus, null, `browser without agent access must ignore ${focusKey}`)
+    assert.deepEqual(focused.owners.map(o => o.key), ['b1'])
+    assert.deepEqual(focused.activeDays, ['2026-12-15', '2026-12-20'])
+  }
+
+  // Attempting to query ownerKey: 'agent:a1' directly returns empty data and zero agent metadata.
+  const directAgent = await routeHandler({
+    body: { timeZone: 'UTC', ownerKey: 'agent:a1', includeMeta: true },
+    meta: { browser: true, allowBrowserAgents: false },
+  })
+  assert.deepEqual(directAgent.rows, [])
+  assert.deepEqual(directAgent.owners, [])
+  assert.deepEqual(directAgent.activeDays, [])
+  assert.equal(directAgent.firstHour, null)
+
+  // Desktop-app browser (`allowBrowserAgents: true`) still receives full agent usage.
+  const desktopBrowser = await routeHandler({
+    body: { timeZone: 'UTC', includeMeta: true },
+    meta: { browser: true, allowBrowserAgents: true },
+  })
+  assert.equal(desktopBrowser.owners.some(o => o.key === 'agent:a1'), true)
+  assert.equal(desktopBrowser.activeDays.includes('2026-12-18'), true)
+})
+
+test('sqliteLedger applies excludeSessions even when sessions filter is also provided', async (t) => {
+  const { ledger } = await openBook(t)
+  const slotMs = 15 * 60_000
+  const slotEarly = Math.floor(Date.parse('2026-12-10T10:00:00Z') / slotMs)
+  const slotMid = Math.floor(Date.parse('2026-12-15T10:00:00Z') / slotMs)
+  const slotLate = Math.floor(Date.parse('2026-12-20T10:00:00Z') / slotMs)
+  ledger.add({ key: 'c1', session: 's-agent', time: slotEarly * slotMs, provider: 'anthropic', model: 'agent-only', kind: 'chat', input: 400, cacheRead: 0, cacheWrite: 0, output: 100, calls: 1 })
+  ledger.add({ key: 'c2', session: 's-bot', time: slotMid * slotMs, provider: 'deepseek', model: 'chat', kind: 'chat', input: 100, cacheRead: 0, cacheWrite: 0, output: 50, calls: 1 })
+  ledger.add({ key: 'c3', session: 's-bot', time: slotLate * slotMs, provider: 'deepseek', model: 'chat', kind: 'chat', input: 200, cacheRead: 0, cacheWrite: 0, output: 50, calls: 1 })
+  const combined = { sessions: new Set(['s-agent', 's-bot']), excludeSessions: new Set(['s-agent']) }
+  assert.equal(ledger.minSlot(combined), slotMid)
+  assert.deepEqual(ledger.modelTotals(combined), [{ provider: 'deepseek', model: 'chat', total: 400 }])
+  assert.deepEqual(ledger.slotTotals(slotEarly, combined), [{ slot: slotMid, total: 150 }, { slot: slotLate, total: 250 }])
+  assert.deepEqual(ledger.activeSlotsBefore(slotLate, combined), [slotMid])
 })
 
 

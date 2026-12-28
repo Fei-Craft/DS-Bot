@@ -83,10 +83,11 @@ mac:
   hardenedRuntime: false
   icon: assets/icon.png
   category: public.app-category.productivity
-  # Without this key macOS registers no Local Network entry for the app and
-  # blocks LAN connections from tool processes outright ("No route to host").
+  # Without these keys macOS registers no Local Network or Microphone TCC entries
+  # for the app and blocks LAN connections or microphone capture outright.
   extendInfo:
     NSLocalNetworkUsageDescription: DS Bot runs commands that connect to devices on your local network.
+    NSMicrophoneUsageDescription: DS Bot uses the microphone for voice input and Live voice conversations.
 linux:
   # The Linux Host uses the payload's plain Node, which cannot read asar archives.
   asar: false
