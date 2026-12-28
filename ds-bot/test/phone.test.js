@@ -102,6 +102,10 @@ test('a phone pairs with the QR code and calls the same endpoints as the window'
   const telemetry = await link.client.rpc('bot', { endpoint: 'telemetry-status', payload: {} })
   assert.equal(telemetry.ok, false)
   assert.equal(telemetry.error.code, 'bot/refused')
+  const announcements = await link.client.rpc('bot', { endpoint: 'announcement-status', payload: {} })
+  assert.equal(announcements.ok, false)
+  assert.equal(announcements.error.code, 'bot/refused')
+  assert.equal('announcements' in state.value, false, 'remote state payload strips local desktop announcements')
 
   const listed = (await desk.call('state', {})).value.phone
   assert.equal(listed.pairing, null)
