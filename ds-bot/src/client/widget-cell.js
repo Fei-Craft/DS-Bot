@@ -1,8 +1,8 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { CellEmpty } from './cell-empty.js'
 import { t } from './i18n.js'
-import { reducedMotion, useMorph } from './motion.js'
-import { AnsweredCell, clearJustAnswered, closedLabel, noteJustAnswered, sameCardContainer, useAnswerMorph, useFoldCard } from './questions.js'
+import { reducedEffects, reducedMotion, useMorph } from './motion.js'
+import { AnsweredCell, cardScene, clearJustAnswered, closedLabel, noteJustAnswered, sameCardContainer, useAnswerMorph, useFoldCard } from './questions.js'
 import { useDockHold } from './card-hold.js'
 import { SettledHandoff } from './handoff-card.js'
 import { SettledComputerHandoff } from './computer.js'
@@ -203,7 +203,7 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
         if (current.dataset) current.dataset.claimed = ''
         setAnswered(view.id)
         return true
-      })
+      }, reducedEffects() ? null : cardScene(boxRef.current?.firstElementChild))
     }
     void runAction({
       make: () => actions.answerView(sessionId, view.id, action, values),
