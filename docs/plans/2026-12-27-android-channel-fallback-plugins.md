@@ -90,13 +90,13 @@ flowchart TB
 
 | 决策类别 | 覆盖错误码 / 来源 | Fallback 行为与会话后果 |
 |---|---|---|
-| **`TerminalAll`** | `PEER_IDENTITY_MISMATCH`（含 `NoiseIkSession.readHandshake()` 对 initiator step-2 AEAD 解密失败的显式包装及 `SecureTransport` 设备 ID 校验）、`NOT_PAIRED`、`DEVICE_REVOKED`、`PAIRING_REJECTED`、`UNSUPPORTED_PROTOCOL`、`UNSUPPORTED_VERSION`、`AUTH_INVALID` | **立即中止全部后续通道**，绝不降级；`handleKeepalive` 立即退出循环并更新通知文案，`useTeamLink` 停止自动重连并清空 `team`。 |
+| **`TerminalAll`** | 仅限**不可由单条未认证中继伪造**的终态故障：① 本地不可恢复身份不变量损坏（如本地设备密钥或配对 `host.identityKey` 缺失/损坏、`SecureTransport` `connectionInfo()` 本地设备 ID 不匹配）；② Noise_IK 认证完成后的宿主吊销；③ 聚合升级：队列中**全部启用通道均完成尝试且全部命中** `PEER_IDENTITY_MISMATCH` / `DEVICE_REVOKED` / `NOT_PAIRED` / `PAIRING_REJECTED`（`allTerminal === true`，天然覆盖单通道配置） | **立即中止全部后续通道**（或按 `allTerminal` 聚合升级），绝不降级；`handleKeepalive` 立即退出循环并更新通知文案，`useTeamLink` 停止自动重连并清空 `team`。 |
 | **`Aborted`** | `LINK_ABORTED`、`AbortError`（父 `signal`） | 静默退出，不记为通道故障。 |
-| **`SkipChannel`** | `HANDSHAKE_FAILED`（防异常中继伪造错误阻断回退到局域网/Tailscale）、`ANDROID_RELAY_TLS_REQUIRED`、`INVALID_CHANNEL_CONFIG`、`DRIVER_UNAVAILABLE`、`WEB_REMOTE_UNSUPPORTED`、`SERVER_UNREACHABLE`、`HOST_OFFLINE`、`CONNECT_TIMEOUT`、`HANDSHAKE_TIMEOUT`、`SKIP_NETWORK_SCOPE`、`NETWORK_OFFLINE` | 清理当前传输并继续下一通道；仅当**队列中全部启用通道均命中确定性配置错误码**（`ANDROID_RELAY_TLS_REQUIRED`、`INVALID_CHANNEL_CONFIG`、`DRIVER_UNAVAILABLE`、`WEB_REMOTE_UNSUPPORTED`，严格排除 `NETWORK_OFFLINE`、`SKIP_NETWORK_SCOPE`、`HOST_OFFLINE`、`CONNECT_TIMEOUT`、`HANDSHAKE_FAILED` 等临时/网络错误）即 `allConfigBlocked === true` 时，才设置会话级 `configBlocked = true`。 |
+| **`SkipChannel`** | ① **单通道中继控制面/协议错误**：`UNSUPPORTED_PROTOCOL`、`UNSUPPORTED_VERSION`、`AUTH_INVALID`（发生在 `hello.ack` 或中继侧 `error`/`connect.rejected`，不影响后续健康通道）；<br>② **未认证线缆上的单通道安全/配对拒绝**：`PEER_IDENTITY_MISMATCH`（`NoiseIkSession.readHandshake()` 对 initiator step-2 AEAD 解密失败的显式包装）、未认证 `connect.rejected`/`error`/关闭码（`NOT_PAIRED`、`DEVICE_REVOKED`、`PAIRING_REJECTED`）及 `HANDSHAKE_FAILED`——**立即销毁该通道 Noise 会话并关闭传输，记录单通道 `securityFailure`/`revokedFailure` 后继续尝试后续通道**（每条通道均独立固定同一 `host.identityKey` 与 `host.deviceId`，绝不降级；若后续通道连接成功，在失败通道的 `lastAttempt` 中保留非阻塞安全/配对警告）；<br>③ **确定性配置错误**：`ANDROID_RELAY_TLS_REQUIRED`、`INVALID_CHANNEL_CONFIG`、`DRIVER_UNAVAILABLE`、`WEB_REMOTE_UNSUPPORTED`；<br>④ **临时/网络错误**：`SERVER_UNREACHABLE`、`HOST_OFFLINE`、`CONNECT_TIMEOUT`、`HANDSHAKE_TIMEOUT`、`SKIP_NETWORK_SCOPE`、`NETWORK_OFFLINE` | 清理当前传输并继续下一通道；仅当**队列中全部启用通道均命中确定性配置错误码**（上述第 ③ 组，严格排除临时/网络、协议与安全错误）即 `allConfigBlocked === true` 时，才设置会话级 `configBlocked = true`。 |
 | **`AuthRequiredChannel`** | `ACCOUNT_AUTH_REQUIRED`、`ACCOUNT_AUTH_EXPIRED`、`ACCOUNT_AUTH_INVALID` | 清除缓存的 Relay auth-info（`EXPIRED` 同通道强刷重试 1 次），记录 `authFailure` 并继续尝试后续非云通道；仅在全通道失败时向 UI 暴露登录引导与精确 `url`。 |
 | **`RateLimitedChannel`** | `RATE_LIMITED`、`SERVER_FULL`、`HOST_BUSY`、`SLOW_CONSUMER` | 清理后立即切下一通道，并为当前通道写入 15 秒冷却（仅当存在后续候选通道时跳过，最后一条仍兜底尝试）；全部失败且均限流时外层退避取 `RATE_LIMIT_RETRY_MS (15s)`。 |
 
-全部通道失败抛出 `AggregateDialError`（含逐条 `ChannelAttemptRecord[]`），外层主错误码按以下优先级决议以兼容既有 UI：`authFailure.code` → `allConfigBlocked`（`ANDROID_RELAY_TLS_REQUIRED` 等）→ `allRateLimited`（`RATE_LIMITED`）→ `ALL_CHANNELS_FAILED`。
+全部通道失败抛出 `AggregateDialError`（含逐条 `ChannelAttemptRecord[]`、`allTerminal`、`securityFailure?`、`revokedFailure?`、`authFailure?`、`allConfigBlocked`、`allRateLimited`），外层主错误码按以下优先级决议以兼容既有 UI：① `allTerminal === true` 时按 `PEER_IDENTITY_MISMATCH` → `DEVICE_REVOKED` → `NOT_PAIRED` → `PAIRING_REJECTED` 升级为 `TerminalAll`；② 否则按 `authFailure.code` → `allConfigBlocked`（`ANDROID_RELAY_TLS_REQUIRED` 等）→ `allRateLimited`（`RATE_LIMITED`）→ `securityFailure.code` / `revokedFailure.code`（`allTerminal: false`：在 UI 与通道诊断中如实提示并暂停该拒绝通道以防 5 秒空转，但因仍存在未尝试的局域网/VPN 等启用通道，不永久清空 `team` 或杀死 Keepalive，待 `onNetworkChange`/登录/通道编辑后可恢复）→ `ALL_CHANNELS_FAILED`（保留单通道 `UNSUPPORTED_PROTOCOL` / `UNSUPPORTED_VERSION` / `AUTH_INVALID` 等明细于 `attempts`）。
 
 #### 2.4 网络感知预过滤（`DsBotNetworkModule.kt`）
 
@@ -123,8 +123,8 @@ flowchart TB
   - `useTeamLink` 与 `handleKeepalive` 监听 `onNetworkChange`：断线退避态恢复联网立即清零定时器从 index 0 重拨；断网且当前在 `wan`/`lan`/`vpn` 通道时主动 `client.probe(3_000)` 加速感知半开断开。
   - 当低优先级通道在线而更高优先级通道变为可用时，执行防抖与保护机制：网络稳定 3 秒、前台 60 秒 / 后台 180 秒迟滞、失败目标 5 分钟冷却，且检查 `hasActiveTransferHolds()`（有分片上传/下载时推迟到 `onTransferHoldsIdle()` 后复检）。
   - **防中继假阳性规则**：非侵入 `probeReachable()` 仅执行 `hello → hello.ack`（绝不发 `connect.request`）并返回 `ProbeReachableResult`（含 `kind: 'direct-host' | 'relay-server' | 'custom'`、`serverVersion`、`rttMs`、`authRequired`）。仅在满足以下之一时才允许优雅切线（`upgrading = true` → `close()` → 0 ms 从 index 0 重拨）：
-    1. 目标已实证为桌面直连（`probe.kind === 'direct-host'`，即 `serverVersion` 以 `ds-bot-direct/` 开头，或明确排除 `probe.kind === 'relay-server'` 的非中继直连驱动）；或
-    2. 目标为中继或隧道服务（`probe.kind === 'relay-server'`，无论其 `scope` 为 `lan`、`vpn` 还是 `wan`），且当前已加密的 `link-channels` 实时快照明确报告该通道在桌面端 `hostOnline === true`，同时 `probe.reachable && !probe.authRequired`。
+    1. **端到端直连白名单路径**：通道类型已明确声明并由宿主权威标记为非中继直连（内置 `direct-lan`、`tailscale` 直连、`ssh` 直连，经宿主描述符标明 `capabilities.directHost === true`；或手机本地显式非中继直连驱动 `loopback` / Tier-3A `local-radio`；对 `source === 'host'` 通道若加密 `link-channels` 快照已明确报告 `hostOnline === false` 则仍拒绝），且 `probe.reachable === true && !probe.authRequired && probe.kind === 'direct-host'`。`hello.ack` 中未认证的 `serverVersion`（`ds-bot-direct/` 前缀）仅作为与直连通道声明互相印证的启发式提示，**不能**单独使中继/隧道或未声明为直连的通道绕过 `hostOnline === true` 门禁，也**绝不**将未识别的 `probe.kind === 'custom'` 按“排除 `relay-server`”默认视作直连；或
+    2. **中继 / 隧道 / `custom` 统一门禁路径**：凡非上述直连白名单通道，或 `probe.kind` 为 `'relay-server'` / `'custom'`（无论其 `scope` 为 `lan`、`vpn` 还是 `wan`），**一律**要求当前已加密的 `link-channels` 实时快照明确报告该通道在桌面端 `hostOnline === true`，同时 `probe.reachable === true && !probe.authRequired`。
 - **生命周期解耦与恢复钩子**：`useTeamLink` 的 `useEffect` 移除对 `computer.server` 的依赖（经 `computerRef` 读取通道配置），防止 `link-channels` 自动同步打断活跃会话；同时暴露 `reconnectNow()` / `onChannelsMutated()`，在用户修改/重排/修复通道后立即重置 `configBlocked = false` 与冷却表并按需触发重连。
 
 ### 3. 桌面端多通道并发运行与 `HostLinkHub`
@@ -145,11 +145,11 @@ flowchart TB
 - **并发隔离运行时**：`phone.js` 持有单一 `HostLinkHub` 与 `channelRuntimes: Map<string, ChannelRuntime>`（每通道独立持有 `configKey`、`generation`、`instance`、`abortController`、`stopTail`、`status`、`error`、`errorCode`、`diagnostic`、`endpoints`、`retryTimer`）。单通道故障只进入自身退避重试，不影响其他在线通道；全局关闭时并行等待所有 `stopTail`（5 秒硬上限）再 `hub.stopAll()`。
 - **Secret Vault 生命周期联动**：启动含 `secret: true` 字段的通道前先 `await rt.loadSecrets?.()`；若 `rt.secretStoreStatus?.().locked === true`，将通道状态置为 `'vault-locked'` 而非误报未配置；订阅 `rt.onSecretsChanged?.(() => reconcile())` 在解锁或更新密钥后自动拉起。
 - **避免默认端口冲突**：仅在需要固定端口供外部直连或手敲命令的通道默认使用 `8789`（`direct-lan`、手动 SSH 转发、Tailscale Direct IP）；经本机回环反代/隧道的通道（Tailscale Serve、托管 SSH 反向隧道、插件 `createLocalDirectListener()`）默认 `localPort: 0`（OS 分配空闲端口）。升级迁移时保留历史配置中**显式填写**的 `localPort`；若旧配置未填写 `localPort`，回环反代/托管隧道模式迁移为 `0`（避免多通道并发冲突），手动/直连模式保持 `8789`（关闭 `useServe`/`managed` 且未传新端口时同样回填 `8789`）。
-- **新增内置 `direct-lan` 通道**：支持 `bindMode: 'auto' | 'manual'`（默认 `'auto'`）与 `port`（默认 `8789`）。`'auto'` 扫描 `os.networkInterfaces()` 选出活跃的非回环、非链路本地、非 Tailscale 私网 IPv4（优先 RFC1918）或 IPv6 ULA 具体地址绑定（严禁 `0.0.0.0` / `::`），并通过 30 秒接口比对与 listener error 检测应对 Wi-Fi 切换/DHCP 续约，重绑后自动广播最新 `link-channels`。
+- **新增内置 `direct-lan` 通道**：支持 `bindMode: 'auto' | 'manual'`（默认 `'auto'`）与 `port`（默认 `8789`）。`'auto'` 扫描 `os.networkInterfaces()` 选出活跃的非回环、非链路本地、非 Tailscale 的具体私网地址绑定（严禁 `0.0.0.0` / `::`），按确定性规则排除/降权常见虚拟与容器/隧道网卡（如 `docker*`、`veth*`、`br-*`、`virbr*`、`cni*`、`flannel*`、`calico*`、`kube-*`、`podman*`、`vboxnet*`、`vmnet*`、`vEthernet (WSL*)`、`vEthernet (Default Switch)`、`utun*`、`tun*`、`tap*`、`wg*`、`zt*`、`ham*`、`tailscale*`），避免多网卡桌面环境误绑手机不可达的 Docker/WSL/Hyper-V 虚拟网桥（如 `172.17.0.0/16`）；在物理网卡中按确定性优先级选址（RFC1918 IPv4 `192.168.0.0/16` → `10.0.0.0/8` → `172.16.0.0/12` → 非 Tailscale IPv6 ULA `fc00::/7`，同级按网卡名与地址字典序稳定决胜），多候选网卡或无物理局域网地址时在桌面诊断与配置页列出候选地址并引导用户通过 `bindMode: 'manual'` 显式固定绑定 IP；运行时通过 30 秒接口比对与 listener error 检测应对 Wi-Fi 切换/DHCP 续约（当前已绑地址仍存活时保持不变以防双网卡抖动），重绑后自动广播最新 `link-channels`。
 - **`phone.json` v2 与无损迁移**（PR 2 落地时同步就地更新 [远程传输模式](2026-12-05-remote-transports.md) 第 2 节中的标量 `mode` 互斥说明）：
   - Schema 升至 `version: 2`，新增 `channelSyncVersion` 与有序 `channels[]`（`id`、`type`、`pluginId?`、`label`、`enabled`、`priority`、`config`）。
   - 既有 `phone.json` 无 `version` 字段，`read()` 对任意 `version !== 2`（含缺失 `version`）的配置自动触发迁移，按既有 `effectiveMode()` 推断规则将当前模式映射为启用通道，其余已填写的历史通道配置保留为 `enabled: false` 不丢数据。
-  - `phone-set` 保持向后兼容，新增本机专用路由 `phone-channel-add`、`phone-channel-update`、`phone-channel-remove`（按通道 ID 无损唯一编码键名并反查该通道声明的 `secret: true` 字段精确清理 Secret Vault 对应密钥，严禁按模糊前缀通配符批量删除，避免 `foo-bar`/`foo.bar`/`foo_bar` 归一化碰撞或 `foo` 误删 `foo_bar`）、`phone-channel-reorder`、`phone-channel-test`（归属 `phone-*`，远端不可调用）。
+  - `phone-set` 保持向后兼容，新增本机专用路由 `phone-channel-add`、`phone-channel-update`、`phone-channel-remove`（按符合 `secrets.js` `SECRET_NAME` `/^[A-Z][A-Z0-9_]{0,63}$/` 的无损单射编码派生 Vault 键名：对 `channelId` 与 `fieldKey` 逐字符转义——小写转大写、数字保留、大写转 `_C<X>`、`_`→`_U`、`-`→`_D`、`.`→`_P`、其余 UTF-8 字节 `_X<HH>`，确保单段不含 `__`——拼接为 `LINK_CHANNEL_<ENC_ID>__<ENC_FIELD>`，超过 64 字符上限时回退至隔离命名空间 `LINK_CHANNEL__H_<SHA256(channelId + '\0' + fieldKey) 前 48 位大写十六进制>`；保证 `my-ch`/`my.ch`/`my_ch` 单射互不碰撞，删除时反查该通道声明的 `secret: true` 字段逐键精确清理，严禁按模糊前缀通配符批量删除）、`phone-channel-reorder`、`phone-channel-test`（归属 `phone-*`，远端不可调用）。
   - `remoteState()` 将剥离清单扩展为 `['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening', 'diagnostic', 'channels', 'availableProviders']`；自定义 Relay 与插件诊断统一经过 `redactCustomRelayHost` 与 `rt.redactSecrets?.()` 清洗；`rt.phoneOnCloudAuthChanged` 仅通知 `usesCloudAuth === true` 的通道重连。
 
 ### 4. 可插拔通道 SPI（双端三层）与插件治理
@@ -168,7 +168,7 @@ flowchart TB
 - **便携客户端 SPI（`link/src/channels.ts`，导出自 `link/src/index.ts`）**：定义 `ChannelNetworkScope`、`ChannelDialSpec`、`ChannelEndpointDescriptor`、`ProbeReachableResult`、`ClientTransportContext`、`ClientChannelDriver`、`ClientChannelRegistry`，并向后兼容扩展 `TransportStats`（`mode` 允许 `'Plugin'` 等可扩展值，附可选 `channelId`/`channelType`/`driver`/`rttMs`）。
 - **桌面 Host SDK（`ds-bot/plugin-sdk` 与 `ds-bot/link-channel`）**：
   - `HostChannelProvider`（声明 `type`、`name`、`defaultScope`、`fields`、`supportsWebRemote?`、`usesCloudAuth?`、`multiInstance?`、`validateConfig`、`probe?`、`create`）、`HostChannelInstance`（`start`、`stop`、`status`、`endpoints`、`onChange`、`reconnectNow?`、`test?`）与 `HostChannelContext`（`hub: HostLinkHubAcceptor`、`createLocalDirectListener`、`getSecret` 返回 `ok | missing | vault-locked`、`sanitizeChildEnv`、`pluginDataDir`、`onDispose`、`log`）。
-  - **宿主权威赋权**：`HostChannelInstance.endpoints()` 仅返回原始目标 `HostChannelEndpointTarget[]`；最终下发给客户端的 `id`、`type`、`priority`、`enabled`、`capabilities.webRemote` 一律由 `HostChannelRegistry` / `phone.js` 按 `phone.json` 与 `provider.supportsWebRemote === true` 权威填充，插件无法篡改优先级或冒充 Web Remote。
+  - **宿主权威赋权**：`HostChannelInstance.endpoints()` 仅返回原始目标 `HostChannelEndpointTarget[]`；最终下发给客户端的 `id`、`type`、`priority`、`enabled`、`capabilities.webRemote` 与 `capabilities.directHost` 一律由 `HostChannelRegistry` / `phone.js` 按 `phone.json` 与 `provider` 权威元信息填充，插件无法篡改优先级、冒充 Web Remote 或伪造端到端直连标识。
   - `defineLinkChannelPlugin(spec)` 强制 `slot: null`、`supportsPerBot: false`、`category: 'connect'`、`execution: 'trusted-worker'`；`defineChannelPreset(spec)` 为纯 Schema 辅助函数（无运行期 `mount()`），面向 `kind: 'channel-preset'`（`execution: 'data'`、`capabilities: []`）。
   - `ctx.sanitizeChildEnv(declaredEnv)` 仅调用 `sanitizePluginEnv(process.env, declaredEnv)`（严格白名单），不混入 `envNullificationOverlay` 以免向直接 `spawn` 的子进程注入空串敏感环境变量。
 
@@ -183,14 +183,14 @@ flowchart TB
 - **`v=1` 兼容扩展（主方案）**：在现有 `dsbot://pair?v=1&server=...` 上按优先级追加最多 2 个紧凑 `alt` 备用 `ws-link` URL，总长度严格控制在 **≤ 420 ASCII 字符**（按基础 URI 不删减、逐个追加 `alt`、超出 420 字符即确定性丢弃多余 `alt` 的规则生成；桌面端在多地址载荷下使用低密度纠错级别以保持扫码识别率）。`server` 选取可达性最高的在线 `ws-link` 保障旧版 App 零失败配对；`browserUri` 仅由 `supportsWebRemote === true` 的在线通道生成，绝不附带 `alt`。
 - **配对后同步与 `v=2` 预留**：新版手机在非 Web / 非浏览器配对成功建立加密隧道后，在关闭前追加 1 次 3 秒超时的 `link-channels` RPC 拉取完整有序列表（失败不阻塞配对）。仅当桌面端无任何 `ws-link` 通道（纯非 WS 通道）时启用 `v=2&ch=<base64url>`，`parsePairingUri()` 同时兼容 `v=1` 与 `v=2`。
 - **Phone vs Browser 严格隔离**：`mobile.js` 的 `CAPABILITIES` 新增 `'link-channels'`；宿主在 `phoneRoutes(rt)` 注册只读 `'link-channels'` 真实路由（满足 `phone.test.js` 端点分类守卫），将其加入 `TEAM_ENDPOINTS` 且**绝不加入** `BROWSER_ALLOWED`；`phone.js` 的 `browserFeedPayload()` 显式对 `event === 'link-channels'` 返回 `undefined`，`hub.emit('link-channels', undefined, forDevice)` 仅向 `deviceKindOf(deviceId) === 'phone'` 推送。
-- **双端描述符清洗门禁**：桌面端签发与手机端 `mergeHostChannels()` 各自独立校验：每主机上限 12 条通道、单条 JSON ≤ 2 KiB、ID 满足 `/^[a-z0-9][a-z0-9._-]{0,63}$/`、`ws-link` 禁止凭据/控制字符与非 `ws:`/`wss:` scheme，且**禁止第三方桌面插件产出 `127.0.0.1` / `localhost` / `::1` 回环地址**（防远程主机探测手机本地端口）。
+- **双端描述符清洗门禁**：桌面端签发与手机端 `mergeHostChannels()` 各自独立校验：每主机上限 12 条通道、单条 JSON ≤ 2 KiB、ID 满足 `/^[a-z0-9][a-z0-9._-]{0,63}$/`、`ws-link` 禁止凭据/控制字符与非 `ws:`/`wss:` scheme，且**禁止第三方桌面插件产出任何回环或未指定地址**：覆盖 `localhost`（含 `*.localhost` 与尾随点变体）、整个 `127.0.0.0/8`、`::1`、未指定地址 `0.0.0.0` / `::` 以及 IPv4 映射/兼容 IPv6 形式（如 `::ffff:127.0.0.0/104` / `::ffff:127.0.0.1`、`::ffff:0.0.0.0`、`::ffff:7f00:1`、`::ffff:0:0`），双端统一复用 `link/src/local-host.ts` 中与 `isLocalRelayHost()` 同等的规范化解析逻辑（`isLoopbackOrUnspecifiedHost()`：去方括号、大小写折叠、严格 `0..255` 八位组与 IPv6 规范化）以防编码绕过并阻止远程主机探测手机本地端口。
 
 ### 6. 安全边界（诚实声明）
 
-- **抗 MITM 降级与抗中继 DoS**：Noise_IK initiator step-2 解密失败与 `verifyRemoteStatic()` / `connectionInfo()` 不一致统一产生 `PEER_IDENTITY_MISMATCH` 并触发 `TerminalAll`；中继侧可伪造的 `HANDSHAKE_FAILED` 归为 `SkipChannel`，避免受损中继阻断回退到可信直连。
+- **抗 MITM 降级与抗中继 DoS**：每条候选通道均独立执行 `SecureTransport` + `NoiseIkSession` 静态公钥固定（`host.identityKey` + `host.deviceId`），永不降级或接受未认证数据；仅本地不可恢复身份不变量损坏或 Noise_IK 认证完成后的宿主吊销会立即触发 `TerminalAll`。拨号阶段来自未认证线缆的单通道故障——包括中继控制面错误（`UNSUPPORTED_PROTOCOL`、`UNSUPPORTED_VERSION`、`AUTH_INVALID`、`HANDSHAKE_FAILED`）、未认证 `connect.rejected`/`error`/关闭码（`NOT_PAIRED`、`DEVICE_REVOKED`、`PAIRING_REJECTED`）以及中继篡改 `secure.handshake` step-2 或 `connectionId` 引发的 Noise_IK initiator step-2 AEAD 解密失败（包装为 `PEER_IDENTITY_MISMATCH`）——一律立即销毁该通道会话并记录单通道安全/配对警告后**继续回退至后续通道**，确保单个异常、配置错误或受损中继无法阻断手机回退至可信直连通道；仅当全部启用通道均完成尝试且全部命中 `PEER_IDENTITY_MISMATCH` / `DEVICE_REVOKED` / `NOT_PAIRED` / `PAIRING_REJECTED`（`allTerminal === true`）时，才聚合升级为 `TerminalAll`（停止自动重连、清空 `team` 并退出 Keepalive）。
 - **按单通道校验 Cloud Auth**：每条 `ws-link` 独立执行 `canSendCloudTokenToRelay(url)` + `resolveRelayTokenIssuer(url)` + `isRelayTrustedForIssuer(...)`，不在权威 Issuer 可信中继清单内的通道永不发送 `accountToken`。
 - **桌面插件信任边界**：`trusted-worker` 插件在 Node 宿主同进程运行，具备完整进程权限——针对恶意插件的真正防线是 `tiers.js` + `consent.js` SHA-256 指纹 + `kill-list.js` + 人工审批；`HostLinkHubAcceptor` 属于最小权限与协议正确性边界，不构成进程内对抗沙箱；真正的零第三方代码隔离层级是 `kind: 'channel-preset'`（`execution: 'data'`）。
-- **Android 明文策略与双端判定一致**：保持 `DsBotRelaySockets.kt` TLS 策略不放松；`isLocalRelayHost()` 抽至 `link/src/local-host.ts`（去方括号、大小写不敏感、严格 `0..255` IPv4 八位组，覆盖 loopback、RFC1918、`169.254/16`、`100.64.0.0/10`、IPv6 ULA）并配双端一致性测试。
+- **Android 明文策略与双端判定一致**：保持 `DsBotRelaySockets.kt` TLS 策略不放松；`isLocalRelayHost()` 与 `isLoopbackOrUnspecifiedHost()` 抽至 `link/src/local-host.ts`（去方括号、大小写不敏感、严格 `0..255` IPv4 八位组与 IPv6 规范化，覆盖 loopback `127/8`、`0.0.0.0`/`::`、IPv4 映射 IPv6、RFC1918、`169.254/16`、`100.64.0.0/10`、IPv6 ULA）并配双端一致性测试。
 - **CSWSH 与私网拓扑保护**：`DirectHostLink` 与 `createLocalDirectListener()` 恒拒 `Origin` 头（HTTP 403）；`remoteState()` 剥离本地配置、诊断与监听详情。
 
 ### 7. 界面与交互
@@ -206,12 +206,12 @@ flowchart TB
 
 | 阶段 | PR 范围 | 核心交付与验证门禁 |
 |---|---|---|
-| **PR 1** | `link/` 协议演进、`HostLinkHub`、`FallbackDialer`、`local-host.ts` 与重建 `ds-bot/link.js` | `AbortSignal` 穿透、Noise initiator MITM 包装、复合键隔离与跨通道 `CONNECTION_REPLACED`、`v=1+alt`/`v=2`、`FallbackDialer` 全分类单测；通过 `link` + `ds-bot` + `mobile` 校验。 |
+| **PR 1** | `link/` 协议演进、`HostLinkHub`、`FallbackDialer`、`local-host.ts` 与重建 `ds-bot/link.js` | `AbortSignal` 穿透、Noise initiator MITM 包装、复合键隔离与跨通道 `CONNECTION_REPLACED`、`v=1+alt`/`v=2`、`FallbackDialer` 全分类单测（含单通道未认证错误回退与 `allTerminal` 聚合升级）；通过 `link` + `ds-bot` + `mobile` 校验。 |
 | **PR 2** | 桌面端多通道并发引擎、`phone-channels/`（5 内置通道含 `direct-lan`）、`phone.json` v2、`link-channels` 同步 | 并发 reconcile、端口 `0` 防冲突、`direct-lan` 自动私网绑定与轮换、v1→v2 迁移、`vault-locked`、`remoteState()` 脱敏、`rt-contract` 与 `smoke.mjs`。 |
 | **PR 3** | 桌面端通道插件 SPI 与 `ds-bot/src/host/plugins/` 治理集成 | `defineLinkChannelPlugin`、`defineChannelPreset`、`ctx.provide('dsBotChannels')`、`channel-preset` (`data`) 闭环、宿主权威赋权、`sanitizePluginEnv` 与停用/卸载一致性测试。 |
 | **PR 4** | Android `DsBotNetworkModule.kt` 与 `FallbackDialer` 全 4 处入口接入 | 4 处入口接入、回调注销防泄漏、修复 `configBlocked` 与 `handleKeepalive` 死循环、`hasDialableChannel`、`Pair.tsx` 同步、`isLocalRelayHost` 双端一致与 Web 编译检查。 |
 | **PR 5** | 桌面端与移动端极简配置 UX | `Plugins`（`connect` 分类）+ `Connect → Phone` 有序列表与声明式表单；移动端 `ComputerChannels.tsx` 与 `Test order`；Light/Dark 截图与 UI/架构守卫零违约。 |
-| **PR 6** | 机会主义高优先级升级与通道插件开发文档 | 防抖/迟滞/`transfer-hold` 保护与直连实证/`hostOnline` 安全升级逻辑；补齐 Tier 2 / Tier 3A / Tier 3B 插件文档与示例。 |
+| **PR 6** | 机会主义高优先级升级与通道插件开发文档 | 防抖/迟滞/`transfer-hold` 保护与直连白名单/`hostOnline` 安全升级逻辑；补齐 Tier 2 / Tier 3A / Tier 3B 插件文档与示例。 |
 
 ## 不做什么
 
@@ -232,3 +232,4 @@ flowchart TB
 ## 变更
 
 - 2026-12-27：定案 Android 端按序多通道 Fallback 引擎、桌面 `HostLinkHub` 多通道并发、双端三层可插拔通道插件 SPI 与 6-PR 分阶段落地路线。
+- 2026-12-28：收紧拨号错误分类（中继控制面与未认证单通道安全/配对拒绝不中断回退、按 `allTerminal` 聚合升级，闭环抗中继 DoS）、`probeReachable()` 端到端直连白名单与 `custom` 门禁、`direct-lan` 虚拟网卡排除与确定性选址、Secret Vault 单射键名编码及回环/未指定/IPv4 映射 IPv6 清洗范围。
