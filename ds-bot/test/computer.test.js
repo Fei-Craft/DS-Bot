@@ -559,7 +559,10 @@ test('the provider mounts when the switch comes on and reports its status', asyn
   assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'fake-provider' })
   // registry + provider fibers mounted, provider with the platform config
   assert.equal(fibers.length, 2)
-  assert.deepEqual(fibers[1].config, process.platform === 'darwin' ? { agentPreset: false } : {})
+  assert.deepEqual(
+    fibers[1].config,
+    process.platform === 'linux' ? {} : { agentPreset: false, blockSystemInput: false },
+  )
   // switching off disposes the provider
   await rt.computerEndpoint('set-enabled', { enabled: false })
   assert.deepEqual(rt.computerStatus(), { state: 'off' })
@@ -591,7 +594,7 @@ test('provider status: occupied, missing, unsupported, error and retry', async (
   // the status says what to install, at the running DSH's version (#1050)
   const { install } = rt.computerStatus()
   assert.equal(install.packages.length, 1)
-  assert.match(install.packages[0], /^@deepseek-ai\/dsh-experimental-[\w-]+@\d/)
+  assert.match(install.packages[0], /^@deepseek-ai\/dsh-(?:cua-(?:macos|windows)|experimental-[\w-]+)@\d/)
   assert.equal(install.command, `pnpm add ${install.packages[0]}`)
   // without the registry both packages are missing, and the profile folder is named
   services.profileContext = { dir: '/profiles/desktop' }

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
 import { writePrefs } from '../store.ts'
 import {
   getLang,
@@ -14,7 +14,8 @@ import {
 } from '../ui/i18n.ts'
 import { CheckIcon } from '../ui/icons.tsx'
 import { radius, shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
-import { SettingsBack, SettingsScreen } from './settings-primitives.tsx'
+import { Page, PageScroll } from '../ui/form.tsx'
+import { TopBar } from '../ui/top-bar.tsx'
 
 function readLoadError(): { id: LangPref; message: string } | null {
   const err = getLangLoadError()
@@ -70,9 +71,9 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
   }
 
   return (
-    <SettingsScreen>
-      <SettingsBack title={t('Language')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+    <Page>
+      <TopBar title={t('Language')} onBack={() => navigation.goBack()} />
+      <PageScroll contentContainerStyle={styles.scrollContent}>
         <View
           style={[styles.card, { backgroundColor: p.card, borderColor: p.line }]}
           accessibilityRole="radiogroup"
@@ -145,8 +146,8 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
             </Pressable>
           </View>
         ) : null}
-      </ScrollView>
-    </SettingsScreen>
+      </PageScroll>
+    </Page>
   )
 }
 
