@@ -6,6 +6,7 @@ import { Switch } from './ui/controls.js'
 import { Dialog } from './ui/dialog.js'
 import { ShieldIcon } from './icons.js'
 import { t } from './i18n.js'
+import { InfoLabel } from './info-label.js'
 import { SPRING_SHAPE } from './motion.js'
 
 const linkProps = href => ({ className: 'bt-soft bt-soft-sm bt-about-link', href, target: '_blank', rel: 'noopener noreferrer' })
@@ -59,8 +60,7 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
       : null,
     h(Section, { key: 'dsbot', title: t('DS Bot data') },
       h(Row, {
-        label: t('Anonymous usage statistics'),
-        hint: t('Daily active count, versions, OS, built-in features, and rough token totals.'),
+        label: h(InfoLabel, { label: t('Anonymous usage statistics'), info: t('Daily active count, versions, OS, built-in features, and rough token totals.') }),
         settingId: 'privacy-usage',
       }, h(Switch, {
         label: t('Anonymous usage statistics'),
@@ -69,8 +69,7 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
         onChange: usage => save(state?.noticeAccepted === true ? { usage } : { usage, errors: false, noticeAccepted: true }),
       })),
       h(Row, {
-        label: t('Anonymous error reports'),
-        hint: t('Error codes and DS Bot source frames only. No messages, file paths, or chats.'),
+        label: h(InfoLabel, { label: t('Anonymous error reports'), info: t('Error codes and DS Bot source frames only. No messages, file paths, or chats.') }),
         settingId: 'privacy-errors',
       }, h(Switch, {
         label: t('Anonymous error reports'),
@@ -79,12 +78,10 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
         onChange: errors => save(state?.noticeAccepted === true ? { errors } : { usage: false, errors, noticeAccepted: true }),
       })),
       h(Row, {
-        label: t('Anonymous ID'),
-        hint: state ? `${state.anonId} · ${t('Rotates monthly on {month}', { month: state.anonMonth })}` : t('Loading…'),
-      }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || state === null, onClick: resetId }, t('Reset'))),
+        label: h(InfoLabel, { label: t('Anonymous ID'), info: state ? `${state.anonId} · ${t('Rotates monthly on {month}', { month: state.anonMonth })}` : null }),
+      }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || state === null, onClick: resetId }, t('Change'))),
       h(Row, {
         label: t('Recently sent data'),
-        hint: t('Inspect the exact JSON sent from this computer (last 20 entries).'),
       },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: state === null, 'aria-expanded': showLog, onClick: () => setShowLog(v => !v) }, showLog ? t('Hide') : t('Show')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || state === null || recent.length === 0, onClick: clearLog }, t('Clear'))),
@@ -96,11 +93,10 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
     h(Section, { key: 'dsh', title: t('DeepSeek Harness') },
       state?.dshSessionLogWritable === false
         ? h('div', { className: 'bt-set-row', role: 'status' },
-          h('span', { className: 'bt-set-hint' }, t('Engine settings are read-only in this profile.')))
+          h('div', { className: 'bt-set-copy' }, h('span', { className: 'bt-set-hint' }, t('Engine settings are read-only in this profile.'))))
         : null,
       h(Row, {
-        label: t('Upload Session Log to DeepSeek API'),
-        hint: t('Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded.'),
+        label: h(InfoLabel, { label: t('Upload Session Log to DeepSeek API'), info: t('Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded.') }),
         settingId: 'privacy-session-log',
       },
       state?.dshSessionLogOverridden === true
@@ -118,8 +114,7 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
         onChange: dshSessionLog => save({ dshSessionLog }),
       })),
       h(Row, {
-        label: t('Send feedback sessions to DeepSeek'),
-        hint: t('Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully.'),
+        label: h(InfoLabel, { label: t('Send feedback sessions to DeepSeek'), info: t('Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully.') }),
         settingId: 'privacy-feedback-sessions',
       }, h(Switch, {
         label: t('Send feedback sessions to DeepSeek'),

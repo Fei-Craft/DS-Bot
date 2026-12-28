@@ -140,11 +140,13 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     }
     const same = asked => asked?.page === nextPage && (asked.id ?? null) === nextId
     if (nextPage !== 'connectors' || !nextId) connectorStateRef.current.nav = null
+    if (nextPage !== 'connectors') connectorStateRef.current.connect = null
     if (nextPage !== 'connectors' || counted) connectorStateRef.current.scrollTop = null
     if (tourRef.current || same(routeRef.current)) {
       // Back to where the page already is: a change on its way elsewhere is dropped.
       if (transition.busy() && !same(askedRef.current)) {
         connectorStateRef.current.nav = null
+        connectorStateRef.current.connect = null
         transition.cancel()
       }
       return apply()
@@ -175,6 +177,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const close = useCallback(() => {
     if (hostActions.isSettingsSaving?.()) return
     connectorStateRef.current.nav = null
+    connectorStateRef.current.connect = null
     connectorStateRef.current.scrollTop = null
     dismissTour()
     closeWindow()
@@ -233,13 +236,11 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const activeGroup = section ? null : groups.find(group => group.pages.some(([key]) => key === shown)) ?? groups[0]
   const usageFocus = shown === 'usage' && id ? id : null
   const atHome = shown === 'overview'
-  const connectorLabel = connectorRoute === 'connected'
-    ? t('Connected')
-    : connectorRoute === 'custom'
-      ? t('Other MCP server')
-      : connectorAppId === 'mail'
-        ? t('Mailbox')
-        : connectorEntry?.name ?? null
+  const connectorLabel = connectorRoute === 'custom'
+    ? t('Other MCP server')
+    : connectorAppId === 'mail'
+      ? t('Mailbox')
+      : connectorEntry?.name ?? null
   const label = section ? section.label : creatingBot ? t('New Bot') : connectorLabel ?? (enginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label))
   // Phone width: the rail hides and Overview lists the pages, so each page leads back there.
   const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : connectorRoute ? t('Back to Connectors') : enginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
@@ -333,6 +334,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     if (leaving) {
       pendingSettingRef.current = null
       connectorStateRef.current.nav = null
+      connectorStateRef.current.connect = null
       connectorStateRef.current.scrollTop = null
       clearSearchHighlight()
     }
@@ -773,7 +775,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     diagnostics: diagSubTarget, diagnosticsToken: diagOpenToken,
   }
   // Beside its siblings a part keeps what it was asked for; the plugin filter goes with the route.
-  const partPage = key => settingsPage(key, request(key)?.id ?? (key === 'plugins' && shown === key ? id : null), { ...env, requestKey: request(key)?.key })
+  const partPage = key => settingsPage(key, request(key)?.id ?? (key === 'plugins' && shown === key ? id : null), { ...env, inlineFeedback: true, requestKey: request(key)?.key })
   const beta = key => (key === 'phone' ? h('span', { className: 'bt-tag bt-tab-tag' }, t('Beta')) : null)
 
   const body = () => {
