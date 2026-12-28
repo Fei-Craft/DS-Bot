@@ -687,7 +687,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     connectorDisconnect: id => after(call('connector-disconnect', { id })),
     connectorRetry: id => call('connector-retry', { id }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
     connectorSignInCode: (id, input) => after(call('connector-sign-in-code', { id, input })),
-    connectorCancel: id => after(call('connector-cancel', { id })),
+    connectorCancel: (id, which = {}) => after(call('connector-cancel', { ...which, id })),
     connectorClient: (id, clientId, clientSecret) => after(call('connector-client', { id, clientId, clientSecret })),
     connectorSet: (id, patch) => after(call('connector-set', { id, ...patch })),
     connectorAdd: spec => after(call('connector-add', spec)),
