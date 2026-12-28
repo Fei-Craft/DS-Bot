@@ -1696,4 +1696,179 @@ test('in-flight chunked upload abort merges uploadId and late stagedId without d
   clearPendingHostAborts()
 })
 
+test('count eviction shares newly reserved abort bytes with byte eviction without over-evicting another chat', async () => {
+  const hostA = 'host-evict-share'
+  const chatA = `${hostA}:bot:a`
+  const chatB = `${hostA}:bot:b`
+  const chatC = `${hostA}:bot:c`
+  const sixMiB = 6 * 1024 * 1024
+  const abortResolvers: Array<() => void> = []
+  let holdAborts = true
+
+  const makeTransport = () => ({
+    call: async () => ({}),
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 25 * 1024 * 1024,
+    maxFileBytes: 50 * 1024 * 1024,
+    uploadFn: async (item: PickedAttachment) => ({ id: `staged-${item.id}`, kind: item.kind, size: item.size }),
+    abortFn: async () => (holdAborts ? new Promise<void>(resolve => { abortResolvers.push(resolve) }) : undefined),
+  })
+
+  const itemsA = Array.from({ length: 10 }, (_, i) => makeItem(`a-${i}`, { kind: 'file', size: sixMiB }))
+  const itemsB = Array.from({ length: 10 }, (_, i) => makeItem(`b-${i}`, { kind: 'file', size: sixMiB }))
+  const itemsC = Array.from({ length: 10 }, (_, i) => makeItem(`c-${i}`, { kind: 'file', size: sixMiB }))
+
+  assert.equal(enqueueDraftAttachments(chatA, itemsA, makeTransport()).error, null)
+  assert.equal(enqueueDraftAttachments(chatB, itemsB, makeTransport()).error, null)
+  for (let i = 0; i < 15; i += 1) await flush()
+  assert.equal(draftAttachmentsOf(chatA).every(a => a.status === 'ready'), true)
+  assert.equal(draftAttachmentsOf(chatB).every(a => a.status === 'ready'), true)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 20)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 120 * 1024 * 1024)
+
+  // Chat C enqueues 10 x 6 MiB files (60 MiB):
+  // Count eviction evicts Chat A (10 files, 60 MiB) with in-flight abort reservations.
+  // Byte eviction must account for A's 60 MiB pending abort reservation so Chat B (60 MiB)
+  // + Chat C (60 MiB) = 120 MiB <= 128 MiB does NOT unnecessarily evict Chat B.
+  const res = enqueueDraftAttachments(chatC, itemsC, makeTransport())
+  assert.equal(res.error, null)
+  assert.equal(res.accepted.length, 10)
+  assert.equal(draftAttachmentsOf(chatA).length, 0, 'oldest inactive chat A should be evicted')
+  assert.equal(draftAttachmentsOf(chatB).length, 10, 'chat B must not be over-evicted while chat A aborts are in flight')
+  assert.equal(itemsB.every(item => !item.cleaned), true, 'chat B local files must stay intact')
+  assert.equal(abortResolvers.length, 10, 'only chat A aborts should have fired')
+
+  holdAborts = false
+  for (const resolve of abortResolvers) resolve()
+  await flush()
+  assert.equal(hostAttachmentCount(hostA, 'file'), 20)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 120 * 1024 * 1024)
+
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
+test('trackOutboxAttachments shares count-eviction reserved bytes with byte eviction', async () => {
+  const hostA = 'host-outbox-evict-share'
+  const chatA = `${hostA}:bot:a`
+  const chatB = `${hostA}:bot:b`
+  const chatC = `${hostA}:bot:c`
+  const sixMiB = 6 * 1024 * 1024
+  const abortResolvers: Array<() => void> = []
+  let holdAborts = true
+
+  const makeTransport = () => ({
+    call: async () => ({}),
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 25 * 1024 * 1024,
+    maxFileBytes: 50 * 1024 * 1024,
+    uploadFn: async (item: PickedAttachment) => ({ id: `staged-${item.id}`, kind: item.kind, size: item.size }),
+    abortFn: async () => (holdAborts ? new Promise<void>(resolve => { abortResolvers.push(resolve) }) : undefined),
+  })
+
+  const itemsA = Array.from({ length: 10 }, (_, i) => makeItem(`oa-${i}`, { kind: 'file', size: sixMiB }))
+  const itemsB = Array.from({ length: 10 }, (_, i) => makeItem(`ob-${i}`, { kind: 'file', size: sixMiB }))
+  assert.equal(enqueueDraftAttachments(chatA, itemsA, makeTransport()).error, null)
+  assert.equal(enqueueDraftAttachments(chatB, itemsB, makeTransport()).error, null)
+  for (let i = 0; i < 15; i += 1) await flush()
+
+  const retryOutbox = Array.from({ length: 10 }, (_, i) => ({
+    item: makeItem(`oc-${i}`, { kind: 'file', size: sixMiB }),
+    status: 'queued' as const,
+    progress: 0,
+    handle: {},
+  }))
+  const tracked = trackOutboxAttachments(chatC, retryOutbox, { call: async () => ({}), canChunkUpload: true })
+  assert.equal(tracked.ok, true)
+  assert.equal(draftAttachmentsOf(chatA).length, 0)
+  assert.equal(draftAttachmentsOf(chatB).length, 10, 'chat B must not be over-evicted during outbox re-track')
+  assert.equal(itemsB.every(item => !item.cleaned), true)
+
+  holdAborts = false
+  for (const resolve of abortResolvers) resolve()
+  await flush()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
+test('confirmed stage-upload-abort prevents subsequent failed duplicate aborts from creating phantom quota reservations', async () => {
+  const hostA = 'host-confirmed-abort'
+  const chatA = `${hostA}:bot:a`
+  const fortyMiB = 40 * 1024 * 1024
+  const item = makeItem('confirmed-file', { kind: 'file', size: fortyMiB })
+
+  const liveAborts: Array<{ uploadId?: string; id?: string }> = []
+  const liveCall = async (endpoint: string, payload?: unknown) => {
+    if (endpoint === 'stage-upload-abort') {
+      liveAborts.push(payload as { uploadId?: string; id?: string })
+      return { ok: true, aborted: true }
+    }
+    return {}
+  }
+
+  let closedCalls = 0
+  const closedCall = async () => {
+    closedCalls += 1
+    throw new Error('TRANSPORT_CLOSED')
+  }
+
+  enqueueDraftAttachments(chatA, [item], {
+    call: liveCall,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 25 * 1024 * 1024,
+    maxFileBytes: 50 * 1024 * 1024,
+    uploadFn: async () => ({ id: 's-confirmed-1', kind: 'file', size: fortyMiB }),
+  })
+  await flush()
+  const taken = takeDraftAttachments(chatA)
+  assert.equal(taken.length, 1)
+  assert.equal(taken[0].handle.stagedId, 's-confirmed-1')
+
+  // 1. Host switch onBeforeClose confirms stage-upload-abort via liveCall.
+  await clearHostDraftAttachments(hostA, liveCall)
+  assert.equal(liveAborts.length, 1)
+  assert.equal(liveAborts[0].id, 's-confirmed-1')
+  assert.equal(pendingHostAbortCount(hostA), 0)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 0)
+
+  // 2. Late deliver() compensation abort using the now-closed old call must not create a phantom reservation.
+  await abortOutboxStagedTarget(hostA, taken[0], { id: 's-confirmed-1' }, closedCall, true)
+  assert.equal(closedCalls, 0, 'already-confirmed staged id should skip duplicate abort RPC')
+  assert.equal(pendingHostAbortCount(hostA), 0)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 0)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 0)
+
+  // 3. Concurrent race: duplicate abort starts before live abort confirms, then fails after live abort confirms.
+  let resolveLive!: () => void
+  let rejectStale!: (err: Error) => void
+  const racingLiveCall = () => new Promise<void>(resolve => { resolveLive = resolve })
+  const racingStaleCall = () => new Promise<void>((_resolve, reject) => { rejectStale = reject })
+  const pLive = abortOutboxStagedTarget(hostA, taken[0], { id: 's-race-confirmed' }, racingLiveCall, true)
+  const pStale = abortOutboxStagedTarget(hostA, taken[0], { id: 's-race-confirmed' }, racingStaleCall, true)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), fortyMiB)
+
+  resolveLive()
+  await pLive
+  rejectStale(new Error('TRANSPORT_CLOSED'))
+  await pStale
+  assert.equal(pendingHostAbortCount(hostA), 0, 'stale rejection after live confirmation must not enqueue pending abort')
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 0)
+
+  // 4. Safety check: confirming { uploadId } alone must NOT suppress aborting a subsequently committed { uploadId, id }.
+  await abortHostStagedAttachment(hostA, { uploadId: 'u-only-1' }, liveCall)
+  await abortOutboxStagedTarget(hostA, taken[0], { uploadId: 'u-only-1', id: 's-committed-after-upload-abort' }, closedCall, true)
+  assert.equal(closedCalls, 1, 'committed staged id must still be aborted even if uploadId-only abort succeeded earlier')
+  assert.equal(pendingHostAbortCount(hostA), 1)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), fortyMiB)
+
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
 

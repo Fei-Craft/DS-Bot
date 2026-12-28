@@ -16,6 +16,7 @@ export const HOST_STAGED_DISK_QUOTA_BYTES = 128 * 1024 * 1024
 export const HOST_STAGED_TTL_MS = 30 * 60 * 1000
 export const ABORT_FLUSH_TIMEOUT_MS = 1_500
 const MAX_PENDING_HOST_ABORTS = 64
+const MAX_CONFIRMED_HOST_ABORTS = 128
 
 export type AttachmentQuotaPool = 'memory' | 'disk'
 
@@ -104,6 +105,12 @@ interface InflightHostAbort {
   activeCount: number
 }
 
+interface ConfirmedHostAbort {
+  uploadId?: string
+  id?: string
+  expiresAt: number
+}
+
 interface QueuedUpload {
   chatKey: string
   id: string
@@ -140,6 +147,7 @@ const entries = new Map<string, AttachmentChatEntry>()
 const inflightOutbox = new Map<DraftAttachment, InflightOutboxEntry>()
 const pendingHostAborts = new Map<string, PendingHostAbort[]>()
 const inflightHostAborts = new Set<InflightHostAbort>()
+const confirmedHostAborts = new Map<string, ConfirmedHostAbort[]>()
 const hostTeardownGenerations = new Map<string, number>()
 let globalTeardownGeneration = 0
 const listeners = new Map<string, Set<() => void>>()
@@ -254,6 +262,54 @@ function abortTargetsMatch(
   return false
 }
 
+// Checks whether the specific host target has already been confirmed aborted.
+// Note: when `target.id` is present (a committed staged entry), only a prior
+// confirmed abort of that same `id` counts as confirmed; an earlier abort of
+// `{ uploadId }` alone may have missed a race where `finalizeUpload` had already
+// promoted the upload into `staged` under `target.id`.
+function isAbortConfirmed(
+  hostId: string | undefined,
+  target: { uploadId?: string; id?: string },
+  now = Date.now(),
+): boolean {
+  if (!hostId || (!target.uploadId && !target.id)) return false
+  const list = confirmedHostAborts.get(hostId)
+  if (list === undefined) return false
+  const active = list.filter(entry => entry.expiresAt > now)
+  if (active.length === 0) {
+    confirmedHostAborts.delete(hostId)
+    return false
+  }
+  if (active.length !== list.length) confirmedHostAborts.set(hostId, active)
+  if (target.id !== undefined) {
+    return active.some(entry => entry.id === target.id)
+  }
+  return active.some(entry => entry.uploadId === target.uploadId)
+}
+
+function recordConfirmedAbort(
+  hostId: string | undefined,
+  target: { uploadId?: string; id?: string },
+  now = Date.now(),
+): void {
+  if (!hostId || (!target.uploadId && !target.id)) return
+  const expiresAt = now + HOST_STAGED_TTL_MS
+  const list = (confirmedHostAborts.get(hostId) ?? []).filter(entry => entry.expiresAt > now)
+  const existing = list.find(entry => (
+    (target.id !== undefined && entry.id === target.id)
+    || (target.id === undefined && target.uploadId !== undefined && entry.uploadId === target.uploadId)
+  ))
+  if (existing === undefined) {
+    list.push({ uploadId: target.uploadId, id: target.id, expiresAt })
+    while (list.length > MAX_CONFIRMED_HOST_ABORTS) list.shift()
+  } else {
+    if (existing.uploadId === undefined && target.uploadId !== undefined) existing.uploadId = target.uploadId
+    if (existing.id === undefined && target.id !== undefined) existing.id = target.id
+    existing.expiresAt = Math.max(existing.expiresAt, expiresAt)
+  }
+  confirmedHostAborts.set(hostId, list)
+}
+
 function enqueuePendingAbort(
   hostId: string | undefined,
   target: { uploadId?: string; id?: string },
@@ -264,6 +320,7 @@ function enqueuePendingAbort(
   if (!hostId || (!target.uploadId && !target.id)) return
   const now = Date.now()
   if (expiresAt <= now) return
+  if (isAbortConfirmed(hostId, target, now)) return
   const list = (pendingHostAborts.get(hostId) ?? []).filter(entry => entry.expiresAt > now)
   const existing = list.find(entry => abortTargetsMatch(entry, target))
   if (existing === undefined) {
@@ -338,11 +395,15 @@ function sendAbortWithRetry(
   options?: { quota?: PendingAbortQuota; reserveUntilConfirmed?: boolean },
 ): Promise<void> {
   if (!target.uploadId && !target.id) return Promise.resolve()
+  const now = Date.now()
+  if (isAbortConfirmed(hostId, target, now)) {
+    removeMatchingPendingAborts(hostId, target)
+    return Promise.resolve()
+  }
   if (call === undefined) {
     enqueuePendingAbort(hostId, target, abortFn, undefined, options?.quota)
     return Promise.resolve()
   }
-  const now = Date.now()
   let reservation: InflightHostAbort | undefined
   if (
     options?.reserveUntilConfirmed === true
@@ -357,10 +418,13 @@ function sendAbortWithRetry(
     : Promise.resolve(call('stage-upload-abort', target)).then(() => {})
   return request.then(() => {
     releaseInflightAbort(reservation)
+    recordConfirmedAbort(hostId, target)
     removeMatchingPendingAborts(hostId, target)
   }, () => {
     releaseInflightAbort(reservation)
-    enqueuePendingAbort(hostId, target, abortFn, undefined, options?.quota)
+    if (!isAbortConfirmed(hostId, target)) {
+      enqueuePendingAbort(hostId, target, abortFn, undefined, options?.quota)
+    }
   })
 }
 
@@ -497,8 +561,10 @@ export function clearPendingHostAborts(hostId?: string): void {
   if (hostId === undefined) {
     pendingHostAborts.clear()
     inflightHostAborts.clear()
+    confirmedHostAborts.clear()
   } else {
     pendingHostAborts.delete(hostId)
+    confirmedHostAborts.delete(hostId)
     for (const entry of [...inflightHostAborts]) {
       if (entry.hostId === hostId) inflightHostAborts.delete(entry)
     }
@@ -514,6 +580,7 @@ export function flushPendingHostAborts(hostId: string, call: AttachmentCall): Pr
   for (const entry of queued) {
     if (entry.expiresAt <= now) continue
     const target = { uploadId: entry.uploadId, id: entry.id }
+    if (isAbortConfirmed(hostId, target, now)) continue
     let reservation: InflightHostAbort | undefined
     if (entry.quota !== undefined && (entry.quota.expiresAt ?? entry.expiresAt) > now) {
       reservation = reserveInflightAbort(hostId, target, entry.quota)
@@ -523,10 +590,13 @@ export function flushPendingHostAborts(hostId: string, call: AttachmentCall): Pr
       : Promise.resolve(call('stage-upload-abort', target)).then(() => {})
     attempts.push(request.then(() => {
       releaseInflightAbort(reservation)
+      recordConfirmedAbort(hostId, target)
       removeMatchingPendingAborts(hostId, target)
     }, () => {
       releaseInflightAbort(reservation)
-      enqueuePendingAbort(hostId, target, entry.abortFn, entry.expiresAt, entry.quota)
+      if (!isAbortConfirmed(hostId, target)) {
+        enqueuePendingAbort(hostId, target, entry.abortFn, entry.expiresAt, entry.quota)
+      }
     }))
   }
   return Promise.allSettled(attempts).then(() => {})
@@ -628,34 +698,45 @@ function evictChatEntry(chatKey: string, overrideCall?: AttachmentCall): Promise
   return aborts
 }
 
-function evictChatKind(chatKey: string, kind: AttachmentKind, overrideCall?: AttachmentCall): number {
+interface EvictedKindResult {
+  reservedCount: number
+  reservedBytesByPool: Record<AttachmentQuotaPool, number>
+}
+
+function evictChatKind(chatKey: string, kind: AttachmentKind, overrideCall?: AttachmentCall): EvictedKindResult {
+  const empty: EvictedKindResult = { reservedCount: 0, reservedBytesByPool: { memory: 0, disk: 0 } }
   const chatEntry = entries.get(chatKey)
-  if (chatEntry === undefined) return 0
+  if (chatEntry === undefined) return empty
   const evicted: DraftAttachment[] = []
   const kept: DraftAttachment[] = []
   for (const attachment of chatEntry.attachments) {
     if (attachment.item.kind === kind && occupiesHostQuota(attachment)) evicted.push(attachment)
     else kept.push(attachment)
   }
-  if (evicted.length === 0) return 0
+  if (evicted.length === 0) return empty
   if (kept.length === 0) {
     entries.delete(chatKey)
   } else {
     chatEntry.attachments = kept
   }
+  const hostId = chatEntry.hostId
   const call = overrideCall ?? chatEntry.transport.call
   const abortFn = chatEntry.transport.abortFn
-  let reservedCount = 0
+  const beforeCount = totalHostPendingAbortsByKind(hostId, kind)
+  const beforeMemoryBytes = totalHostPendingAbortBytesByPool(hostId, 'memory')
+  const beforeDiskBytes = totalHostPendingAbortBytesByPool(hostId, 'disk')
   for (const attachment of evicted) {
     removeQueued(chatKey, attachment.item.id)
     const quota = quotaOfAttachment(attachment, chatEntry.transport.canChunkUpload)
-    if (attachment.handle?.uploadId ?? attachment.uploadId ?? attachment.handle?.stagedId ?? attachment.stagedId) {
-      reservedCount += 1
-    }
-    void abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId, { quota, reserveUntilConfirmed: true })
+    void abortAndCleanup(attachment, call, abortFn, true, hostId, { quota, reserveUntilConfirmed: true })
+  }
+  const reservedCount = Math.max(0, totalHostPendingAbortsByKind(hostId, kind) - beforeCount)
+  const reservedBytesByPool: Record<AttachmentQuotaPool, number> = {
+    memory: Math.max(0, totalHostPendingAbortBytesByPool(hostId, 'memory') - beforeMemoryBytes),
+    disk: Math.max(0, totalHostPendingAbortBytesByPool(hostId, 'disk') - beforeDiskBytes),
   }
   notify(chatKey)
-  return reservedCount
+  return { reservedCount, reservedBytesByPool }
 }
 
 function evictChatPool(chatKey: string, pool: AttachmentQuotaPool, overrideCall?: AttachmentCall): number {
@@ -676,17 +757,16 @@ function evictChatPool(chatKey: string, pool: AttachmentQuotaPool, overrideCall?
   } else {
     chatEntry.attachments = kept
   }
+  const hostId = chatEntry.hostId
   const call = overrideCall ?? chatEntry.transport.call
   const abortFn = chatEntry.transport.abortFn
-  let reservedBytes = 0
+  const beforePoolBytes = totalHostPendingAbortBytesByPool(hostId, pool)
   for (const attachment of evicted) {
     removeQueued(chatKey, attachment.item.id)
     const quota = quotaOfAttachment(attachment, chatEntry.transport.canChunkUpload)
-    if (quota !== undefined && (attachment.handle?.uploadId ?? attachment.uploadId ?? attachment.handle?.stagedId ?? attachment.stagedId)) {
-      reservedBytes += quota.stagedBytes
-    }
-    void abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId, { quota, reserveUntilConfirmed: true })
+    void abortAndCleanup(attachment, call, abortFn, true, hostId, { quota, reserveUntilConfirmed: true })
   }
+  const reservedBytes = Math.max(0, totalHostPendingAbortBytesByPool(hostId, pool) - beforePoolBytes)
   notify(chatKey)
   return reservedBytes
 }
@@ -818,8 +898,9 @@ function evictOldestInactiveForHost(
   activeChatKey: string,
   kind: AttachmentKind,
   incomingCount: number,
-): void {
-  if (incomingCount <= 0) return
+): Record<AttachmentQuotaPool, number> {
+  const freedBytesByPool: Record<AttachmentQuotaPool, number> = { memory: 0, disk: 0 }
+  if (incomingCount <= 0) return freedBytesByPool
   let pendingAbortFreed = 0
   while (totalHostAttachments(hostId, kind) - pendingAbortFreed + incomingCount > MAX_DOCUMENTS) {
     let victim: string | undefined
@@ -830,8 +911,12 @@ function evictOldestInactiveForHost(
       break
     }
     if (victim === undefined) break
-    pendingAbortFreed += evictChatKind(victim, kind)
+    const evicted = evictChatKind(victim, kind)
+    pendingAbortFreed += evicted.reservedCount
+    freedBytesByPool.memory += evicted.reservedBytesByPool.memory
+    freedBytesByPool.disk += evicted.reservedBytesByPool.disk
   }
+  return freedBytesByPool
 }
 
 function evictOldestInactiveForHostBytes(
@@ -839,10 +924,11 @@ function evictOldestInactiveForHostBytes(
   activeChatKey: string,
   pool: AttachmentQuotaPool,
   incomingBytes: number,
+  initialPendingAbortFreedBytes = 0,
 ): void {
   if (incomingBytes <= 0) return
   const quota = quotaForPool(pool)
-  let pendingAbortFreedBytes = 0
+  let pendingAbortFreedBytes = initialPendingAbortFreedBytes
   while (totalHostBytes(hostId, pool) - pendingAbortFreedBytes + incomingBytes > quota) {
     let victim: string | undefined
     for (const [key, entry] of entries.entries()) {
@@ -1136,14 +1222,17 @@ export function trackOutboxAttachments(
     }
   }
 
+  const freedBytesByPool: Record<AttachmentQuotaPool, number> = { memory: 0, disk: 0 }
   for (const kind of ['file', 'image'] as const) {
     if (deltaCountByKind[kind] > 0) {
-      evictOldestInactiveForHost(hostId, chatKey, kind, deltaCountByKind[kind])
+      const freed = evictOldestInactiveForHost(hostId, chatKey, kind, deltaCountByKind[kind])
+      freedBytesByPool.memory += freed.memory
+      freedBytesByPool.disk += freed.disk
     }
   }
   for (const pool of ['memory', 'disk'] as const) {
     if (deltaBytesByPool[pool] > 0) {
-      evictOldestInactiveForHostBytes(hostId, chatKey, pool, deltaBytesByPool[pool])
+      evictOldestInactiveForHostBytes(hostId, chatKey, pool, deltaBytesByPool[pool], freedBytesByPool[pool])
     }
   }
 
@@ -1314,15 +1403,18 @@ export function enqueueDraftAttachments(
 
   // Step 3: Evict oldest inactive chats for this host to satisfy both per-kind count caps
   // and cross-kind byte quotas, then admit the validated candidates.
+  const freedBytesByPool: Record<AttachmentQuotaPool, number> = { memory: 0, disk: 0 }
   for (const kind of ['file', 'image'] as const) {
     const incoming = candidatesByKind[kind]
     if (incoming.length === 0) continue
-    evictOldestInactiveForHost(hostId, chatKey, kind, incoming.length)
+    const freed = evictOldestInactiveForHost(hostId, chatKey, kind, incoming.length)
+    freedBytesByPool.memory += freed.memory
+    freedBytesByPool.disk += freed.disk
   }
   for (const pool of ['memory', 'disk'] as const) {
     const incomingBytes = incomingBytesByPool[pool]
     if (incomingBytes <= 0) continue
-    evictOldestInactiveForHostBytes(hostId, chatKey, pool, incomingBytes)
+    evictOldestInactiveForHostBytes(hostId, chatKey, pool, incomingBytes, freedBytesByPool[pool])
   }
   for (const kind of ['file', 'image'] as const) {
     for (const item of candidatesByKind[kind]) {
@@ -1444,8 +1536,8 @@ export function retryDraftAttachment(
     return { ok: false, error }
   }
 
-  evictOldestInactiveForHost(hostId, chatKey, kind, 1)
-  evictOldestInactiveForHostBytes(hostId, chatKey, nextPool, nextStagedBytes)
+  const freedBytesByPool = evictOldestInactiveForHost(hostId, chatKey, kind, 1)
+  evictOldestInactiveForHostBytes(hostId, chatKey, nextPool, nextStagedBytes, freedBytesByPool[nextPool])
 
   target.handle.uploadId = undefined
   target.handle.promise = undefined
