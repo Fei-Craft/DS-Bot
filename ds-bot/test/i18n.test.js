@@ -85,6 +85,15 @@ test('i18n starts English-only and loads non-English locales dynamically on dema
     assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, 'Start page'), `${loc} must include Start page translation`)
     assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, 'Reload window?'), `${loc} must include Reload window? translation`)
     assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, 'Unsent attachments will be removed.'), `${loc} must include Unsent attachments will be removed. translation`)
+    for (const key of [
+      'Update existing secret',
+      'Replaces saved key · {scope}',
+      'Updated {name}',
+      '{bot} asked to update {name}',
+      'Asks to update the secret {name}',
+    ]) {
+      assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, key), `${loc} must include "${key}" translation`)
+    }
   }
 })
 
@@ -737,6 +746,39 @@ test('localAgentHostText never prints a doubled period before the Traditional Ch
     assert.equal(simplified, 'Antigravity 无法切换模型 gemini-4-neon：Model not supported。请在 Bot 设置中更换模型')
     const innerPunct = localAgentHostText('Codex did not switch to the model m: 失败. 请重试')
     assert.equal(innerPunct, 'Codex 无法切换模型 m：失败. 请重试。请在 Bot 设置中更换模型')
+  } finally {
+    off()
+  }
+})
+
+test('plugin slot availability host errors and Use Bot Browser translate across all locales', async () => {
+  await loadAllLocales()
+  const errors = [
+    'Plugin "dsh-ego-browser" is not installed in this profile.',
+    'Plugin "dsh-ego-browser" is disabled in Engine plugins.',
+    'Plugin "dsh:dsh-ego-browser" is not loaded yet.',
+  ]
+  const mock = fakeLocale('zh')
+  const off = installLocale(mock)
+  try {
+    assert.equal(t('Use Bot Browser'), '使用 Bot Browser')
+    assert.equal(hostText(errors[0]), '插件「dsh-ego-browser」未安装在当前配置中。')
+    assert.equal(hostText(errors[1]), '插件「dsh-ego-browser」已在引擎插件中停用。')
+    assert.equal(hostText(errors[2]), '插件「dsh:dsh-ego-browser」尚未加载。')
+
+    mock.setActive('zh-TW')
+    assert.equal(t('Use Bot Browser'), '使用 Bot Browser')
+    assert.match(hostText(errors[0]), /外掛「dsh-ego-browser」未安裝/)
+
+    for (const loc of ['ja', 'ko', 'es', 'fr', 'de']) {
+      mock.setActive(loc)
+      assert.notEqual(t('Use Bot Browser'), 'Use Bot Browser', `${loc} missing Use Bot Browser`)
+      for (const err of errors) {
+        const translated = hostText(err)
+        assert.notEqual(translated, err, `${loc} did not translate: ${err}`)
+        assert.match(translated, /dsh-ego-browser/, `${loc} dropped plugin name for: ${err}`)
+      }
+    }
   } finally {
     off()
   }

@@ -21,7 +21,8 @@ const { outputFiles } = await build({
       export { settingsRoute, settingsRoutePage } from './src/client/settings-part.js'
       export { searchHits } from './src/client/settings-palette.js'
       export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'
-      export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } from './src/client/settings-intent-model.js'
+      export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, valueText } from './src/client/settings-intent-model.js'
+      export { acceptValue, cleanSpecs } from './src/shared/settings-intent.js'
       export { liveBlocks } from './src/client/settings-live.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { drawRimMap } from './src/client/ui/liquid.js'
@@ -52,7 +53,7 @@ after(() => window.close())
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
   id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsDialog, SettingsPages, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingsRoute, settingsRoutePage } = loaded.exports
+const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsDialog, SettingsPages, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingsRoute, settingsRoutePage, acceptValue, cleanSpecs, valueText } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -501,6 +502,31 @@ test('colors asked for together with a theme or a mode land there, in one save, 
   assert.match(moved[0].theme, /^my-(?!first$)/, 'a copy of the theme that was asked for')
   assert.equal(moved[0].themes['my-first'], undefined, 'the theme left behind is not touched')
   assert.deepEqual(moved[1], { theme: 'my-first', themes: { [moved[0].theme]: null } })
+})
+
+test('Settings Intent carries accent preset identities through specs and labels', () => {
+  const roster = makeRoster({ prefs: { theme: 'deepseek', accent: 'charcoal' } })
+  const catalog = intentCatalog({ roster, actions: {} })
+  const control = catalog.controls.get('accent')
+  assert.ok(control.presets.includes('charcoal'))
+  assert.equal(valueText(control, 'charcoal'), 'Charcoal')
+  assert.equal(valueText(control, 'graphite'), 'Graphite')
+  assert.equal(valueText(control, '#202225'), '#202225', 'a custom color still shows its hex')
+  assert.deepEqual(planRows([{ id: 'accent', value: 'graphite' }], catalog), [{ id: 'accent', proposed: 'graphite' }])
+  assert.deepEqual(planRows([{ id: 'accent', value: 'not-a-preset' }], catalog), [{ id: 'accent' }])
+  // A team that saved a preset's old color has that preset, so asking for it changes nothing.
+  const old = intentCatalog({ roster: makeRoster({ prefs: { theme: 'deepseek', accent: '#4D6BFE' } }), actions: {} })
+  assert.equal(old.controls.get('accent').value, 'deepseek')
+  assert.deepEqual(planRows([{ id: 'accent', value: 'deepseek' }], old), [{ id: 'accent' }])
+  const spec = intentSpecs(catalog).find(item => item.id === 'accent')
+  assert.deepEqual(spec.presets, control.presets)
+  assert.equal(spec.value, 'charcoal')
+  const contract = cleanSpecs([spec]).get('accent')
+  assert.deepEqual(contract.presets, control.presets)
+  assert.deepEqual(acceptValue(contract, 'graphite'), { value: 'graphite' })
+  assert.deepEqual(acceptValue(contract, '#AABBCC'), { value: '#aabbcc' })
+  assert.equal(acceptValue(contract, 'not-a-preset'), undefined)
+  assert.equal(acceptValue({ kind: 'color' }, 'graphite'), undefined, 'a color without presets only accepts hex')
 })
 
 test('a color asked for with another mode counts even when the mode on screen has it already', () => {
@@ -1469,4 +1495,55 @@ test('raceWith clears its timeout cleanly on fast settlement and abort', async (
     globalThis.setTimeout = origSetTimeout
     globalThis.clearTimeout = origClearTimeout
   }
+})
+
+test('searching "fei" in Settings intent matches Theme, DS Headbot, and Feishu without leaking an unrelated browser slot error', async () => {
+  const brokenPluginsView = {
+    managerAvailable: true,
+    catalog: { fetchedAt: Date.now(), offline: false, errors: [{ sourceId: 'team', message: 'HTTP 502' }] },
+    sources: [],
+    slots: {
+      browser: {
+        active: 'builtin:readonly',
+        desired: 'dsh:dsh-ego-browser',
+        status: 'unavailable',
+        error: 'Plugin "dsh-ego-browser" is not installed in this profile.',
+        restartReason: null,
+      },
+    },
+    plugins: [
+      {
+        id: 'builtin:readonly', name: 'Read-only Browser', category: 'browser', slot: 'browser',
+        kind: 'builtin', installed: true, enabled: true, active: true, desired: false, status: 'ready', builtin: true,
+      },
+      {
+        id: 'builtin:bot-browser', name: 'Bot Browser', category: 'browser', slot: 'browser',
+        kind: 'builtin', installed: true, enabled: false, active: false, desired: false, status: 'inactive', builtin: true,
+      },
+      {
+        id: 'dsh:ds-headbot', name: 'DS Headbot', description: 'Multi-team manager with Feishu support',
+        category: 'productivity', slot: null, kind: 'dsh', installed: false, enabled: false, active: false,
+        status: 'unavailable', builtin: false, packageName: 'ds-headbot', installSpec: 'ds-headbot', tags: ['feishu'],
+      },
+    ],
+  }
+  const ui = await open({
+    roster: makeRoster({ im: { platforms: ['feishu'], connections: [] } }),
+    more: { pluginsList: async () => brokenPluginsView },
+  })
+  await ui.type('fei')
+  await ui.wait(220)
+  const items = ui.text('.bt-intent-item').join('\n')
+  assert.match(items, /DS Headbot/)
+  assert.match(items, /Feishu|Lark/)
+  assert.ok(ui.$('.bt-live-page .bt-plg-grid > .bt-plg-tile'), 'Settings intent plugin row wraps tile in .bt-plg-grid for rail alignment')
+  assert.doesNotMatch(items, /dsh-ego-browser/, 'browser slot error must never leak into unrelated Settings intent plugin rows')
+  assert.doesNotMatch(items, /HTTP 502/, 'catalog sync warning must not leak into Settings intent plugin rows')
+
+  // Clicking the plugin tile opens its detail view in place with a single compact Back button.
+  await ui.click('.bt-plg-main')
+  assert.ok(ui.$('.bt-plg-subview .bt-plg-back'), 'plugin detail opens inline with compact Back button')
+  assert.equal(ui.$('.bt-plg-sub-head h3'), null, 'detail subview does not duplicate the plugin name above the hero')
+  await ui.click('.bt-plg-back')
+  assert.equal(ui.$('.bt-plg-subview'), null, 'Back returns to the single-plugin row')
 })

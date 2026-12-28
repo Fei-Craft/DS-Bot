@@ -54,6 +54,7 @@ import {
   normalizeStrictIssuer,
   relayAuthInfoUrl,
 } from '../shared/cloud-auth-issuer.js'
+import { ACCENT_INKS, legacyAccent } from '../shared/inks.js'
 import { computerOnlyError, unclassifiedRemoteError } from '../shared/remote-endpoints.js'
 
 const RAW_BYTES = Symbol.for('dsbot.host.rawBytes')
@@ -266,14 +267,17 @@ const REMOTE_LOCAL_FIELDS = [
   'api',
   'telemetryPrompt',
   'releaseNotes',
+  'announcements',
   'userQuestions',
   'sessionQueues',
   'sideAppOpens',
   'corruptSessions',
   'cloudAuth',
+  'resolvedViews',
+  'resolvedViewsRev',
 ]
 const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening', 'diagnostic']
-const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs']
+const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'closedCards', 'closedCardSeqs']
 export const STATE_VIEW_ENDPOINTS = new Set([
   'state',
   'pin-order',
@@ -436,6 +440,10 @@ export function remoteState(state, { browser = false, allowBrowserAgents = false
   let next = state
   const ensureCopy = () => {
     if (next === state) next = { ...state }
+  }
+  if (!browser && ACCENT_INKS.includes(next.prefs?.accent)) {
+    ensureCopy()
+    next.prefs = { ...next.prefs, accent: legacyAccent(next.prefs.accent) }
   }
   for (const field of REMOTE_LOCAL_FIELDS) {
     if (Object.hasOwn(next, field)) {
@@ -634,6 +642,142 @@ function remoteFolders(value) {
   const copy = { ...value }
   delete copy.data
   return copy
+}
+
+export function sanitizeUsageForBrowser(view, { forceRecomputeMeta = false, agentsExcluded = false } = {}) {
+  if (!isPlainObject(view) || !Array.isArray(view.owners) || !Array.isArray(view.rows)) return view
+  const ownerMap = new Map()
+  const owners = []
+  const keptOwnerKeys = new Set()
+  for (let i = 0; i < view.owners.length; i += 1) {
+    const entry = view.owners[i]
+    if (entry?.kind === 'agent' || (typeof entry?.key === 'string' && entry.key.startsWith('agent:'))) continue
+    ownerMap.set(i, owners.length)
+    owners.push(entry)
+    if (typeof entry?.key === 'string' && entry.key !== '') keptOwnerKeys.add(entry.key)
+  }
+  const strippedAgents = owners.length !== view.owners.length
+  const initialModelKeys = new Set(
+    Array.isArray(view.models)
+      ? view.models.map(entry => entry?.key).filter(key => typeof key === 'string' && key !== '')
+      : [],
+  )
+  const focusInvalid = typeof view.metaFocus === 'string' && (
+    view.metaFocus.startsWith('owner:agent:')
+    || (!agentsExcluded && (
+      (view.metaFocus.startsWith('owner:') && !keptOwnerKeys.has(view.metaFocus.slice('owner:'.length)))
+      || (view.metaFocus.startsWith('model:')
+        && Array.isArray(view.models)
+        && !initialModelKeys.has(view.metaFocus.slice('model:'.length))
+        && !(isPlainObject(view.modelTotals) && Object.hasOwn(view.modelTotals, view.metaFocus.slice('model:'.length))))
+    ))
+  )
+  if (!strippedAgents && !focusInvalid && !forceRecomputeMeta) return view
+  const rows = []
+  const usedModels = new Set()
+  const usedKinds = new Set()
+  for (const row of view.rows) {
+    if (!Array.isArray(row)) continue
+    const nextOwner = ownerMap.get(row[1])
+    if (nextOwner === undefined) continue
+    const nextRow = row.slice()
+    nextRow[1] = nextOwner
+    rows.push(nextRow)
+    if (Number.isInteger(nextRow[2])) usedModels.add(nextRow[2])
+    if (Number.isInteger(nextRow[3])) usedKinds.add(nextRow[3])
+  }
+  let models = view.models
+  if (Array.isArray(view.models)) {
+    const modelMap = new Map()
+    const nextModels = []
+    for (let i = 0; i < view.models.length; i += 1) {
+      if (!usedModels.has(i)) continue
+      modelMap.set(i, nextModels.length)
+      nextModels.push(view.models[i])
+    }
+    models = nextModels
+    for (const row of rows) {
+      if (modelMap.has(row[2])) row[2] = modelMap.get(row[2])
+    }
+  }
+  let kinds = view.kinds
+  if (Array.isArray(view.kinds)) {
+    const kindMap = new Map()
+    const nextKinds = []
+    for (let i = 0; i < view.kinds.length; i += 1) {
+      if (!usedKinds.has(i)) continue
+      kindMap.set(i, nextKinds.length)
+      nextKinds.push(view.kinds[i])
+    }
+    kinds = nextKinds
+    for (const row of rows) {
+      if (kindMap.has(row[3])) row[3] = kindMap.get(row[3])
+    }
+  }
+  const keptModelKeys = new Set(
+    Array.isArray(models)
+      ? models.map(entry => entry?.key).filter(key => typeof key === 'string' && key !== '')
+      : [],
+  )
+  const sanitized = {
+    ...view,
+    owners,
+    models,
+    kinds,
+    rows,
+  }
+  // Defense-in-depth when sanitizing an unfiltered view that still included agent rows or
+  // an agent/stripped focus: recomputation here is intentionally fail-closed and scoped to
+  // the queried `rows` window (clearing metaFocus whenever it points at a stripped owner
+  // or model). Normal browser callers pass `excludeAgents: true` into `usageView` whenever
+  // `!allowBrowserAgents()` so full 52-week non-agent metadata is filtered at the source.
+  const recomputeMeta = strippedAgents || focusInvalid || forceRecomputeMeta
+  if (recomputeMeta && ('dailyTotals' in view || 'activeDays' in view || 'modelTotals' in view || 'firstHour' in view || 'metaFocus' in view)) {
+    let nextMetaFocus = view.metaFocus ?? null
+    if (typeof nextMetaFocus === 'string') {
+      if (nextMetaFocus.startsWith('owner:')) {
+        const key = nextMetaFocus.slice('owner:'.length)
+        if (key.startsWith('agent:') || !keptOwnerKeys.has(key)) nextMetaFocus = null
+      } else if (nextMetaFocus.startsWith('model:')) {
+        const key = nextMetaFocus.slice('model:'.length)
+        if (!keptModelKeys.has(key)) nextMetaFocus = null
+      }
+    }
+    const focusOwnerIdx = typeof nextMetaFocus === 'string' && nextMetaFocus.startsWith('owner:')
+      ? owners.findIndex(entry => entry?.key === nextMetaFocus.slice('owner:'.length))
+      : -1
+    const focusModelIdx = typeof nextMetaFocus === 'string' && nextMetaFocus.startsWith('model:') && Array.isArray(models)
+      ? models.findIndex(entry => entry?.key === nextMetaFocus.slice('model:'.length))
+      : -1
+    const dailyTotals = Object.create(null)
+    const activeDays = new Set()
+    const modelTotals = Object.create(null)
+    let firstHour = null
+    for (const row of rows) {
+      const hour = typeof row[0] === 'string' ? row[0] : ''
+      const total = (Number(row[4]) || 0) + (Number(row[5]) || 0) + (Number(row[6]) || 0) + (Number(row[7]) || 0)
+      if (hour !== '' && (firstHour === null || hour < firstHour)) firstHour = hour
+      if (Array.isArray(models) && Number.isInteger(row[2])) {
+        const modelKey = models[row[2]]?.key
+        if (typeof modelKey === 'string' && modelKey !== '') {
+          modelTotals[modelKey] = (modelTotals[modelKey] ?? 0) + total
+        }
+      }
+      if (focusOwnerIdx >= 0 && row[1] !== focusOwnerIdx) continue
+      if (focusModelIdx >= 0 && row[2] !== focusModelIdx) continue
+      if (total > 0 && hour.length >= 10) {
+        const day = hour.slice(0, 10)
+        activeDays.add(day)
+        dailyTotals[day] = (dailyTotals[day] ?? 0) + total
+      }
+    }
+    if ('dailyTotals' in view) sanitized.dailyTotals = dailyTotals
+    if ('activeDays' in view) sanitized.activeDays = [...activeDays].sort()
+    if ('modelTotals' in view) sanitized.modelTotals = modelTotals
+    if ('firstHour' in view) sanitized.firstHour = firstHour
+    if ('metaFocus' in view) sanitized.metaFocus = nextMetaFocus
+  }
+  return sanitized
 }
 
 export function phoneRoutes(rt) {
@@ -1144,52 +1288,56 @@ export function install(rt, {
   // revocation stays visible and retryable instead of looking done.
   let revokingWrite = false
   const write = () => {
-    mkdirSync(rt.home, { recursive: true })
-    // Unique random suffix: a leftover temp from a dead process is never
-    // truncated/reused, so the 0600 create-mode always applies to a freshly
-    // created file.
-    const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
     try {
-      // Flushed before the rename publishes it: after a crash or power loss, a
-      // renamed phone.json whose bytes never reached the disk can come back empty,
-      // and an empty file reads as an unconfigured link that silently forgets every
-      // paired phone (#2238).
-      writeFileFlushedSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
-      chmodSync(temp, 0o600)
-      replaceFileSync(temp, path)
-    } catch (error) {
-      try { rmSync(temp, { force: true }) } catch {}
-      throw error
-    }
-    // The rename is already published, so a directory-fsync failure can never
-    // un-publish it: it only means the new pairing/revocation may reappear or
-    // vanish after a power loss before the next write flushes the directory.
-    // The owed revocations settle ONLY behind the proven flush — never behind
-    // the rename alone: a power loss inside that window resurrects the
-    // pre-revocation phone.json and re-grants the revoked device access, so
-    // the revocation must stay visible and retryable until the directory
-    // itself is proven flushed.
-    if (revokingWrite) {
-      // The write carrying a revocation is a strict durability barrier: it
-      // throws on POSIX when the flush fails or cannot even be attempted
-      // (EINVAL), and Windows degrades to the documented no-op. The caller
-      // keeps the revocation in effect (disconnected, blocked) and records
-      // the owed persistence while surfacing the retryable failure — success
-      // is only ever reported behind the flush that genuinely ran.
-      syncDirRequiredSync(rt.home)
-      unpersistedRevocations.clear()
-      return
-    }
-    try {
-      // An ordinary write stays lenient — the change is already the truth on
-      // disk and throwing here would report a failure for a write that is
-      // already published — but it still settles owed revocations only when
-      // its flush genuinely ran: the published memory state and the durable
-      // memory state are only the same thing behind the proven barrier.
-      const proven = syncDirSync(rt.home)
-      if (proven === true || process.platform === 'win32') unpersistedRevocations.clear()
-    } catch (error) {
-      rt.warn?.('ds-bot: phone.json is written but its directory could not be flushed, so a power loss before the next write may lose this change: %s', error)
+      mkdirSync(rt.home, { recursive: true })
+      // Unique random suffix: a leftover temp from a dead process is never
+      // truncated/reused, so the 0600 create-mode always applies to a freshly
+      // created file.
+      const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+      try {
+        // Flushed before the rename publishes it: after a crash or power loss, a
+        // renamed phone.json whose bytes never reached the disk can come back empty,
+        // and an empty file reads as an unconfigured link that silently forgets every
+        // paired phone (#2238).
+        writeFileFlushedSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
+        chmodSync(temp, 0o600)
+        replaceFileSync(temp, path)
+      } catch (error) {
+        try { rmSync(temp, { force: true }) } catch {}
+        throw error
+      }
+      // The rename is already published, so a directory-fsync failure can never
+      // un-publish it: it only means the new pairing/revocation may reappear or
+      // vanish after a power loss before the next write flushes the directory.
+      // The owed revocations settle ONLY behind the proven flush — never behind
+      // the rename alone: a power loss inside that window resurrects the
+      // pre-revocation phone.json and re-grants the revoked device access, so
+      // the revocation must stay visible and retryable until the directory
+      // itself is proven flushed.
+      if (revokingWrite) {
+        // The write carrying a revocation is a strict durability barrier: it
+        // throws on POSIX when the flush fails or cannot even be attempted
+        // (EINVAL), and Windows degrades to the documented no-op. The caller
+        // keeps the revocation in effect (disconnected, blocked) and records
+        // the owed persistence while surfacing the retryable failure — success
+        // is only ever reported behind the flush that genuinely ran.
+        syncDirRequiredSync(rt.home)
+        unpersistedRevocations.clear()
+        return
+      }
+      try {
+        // An ordinary write stays lenient — the change is already the truth on
+        // disk and throwing here would report a failure for a write that is
+        // already published — but it still settles owed revocations only when
+        // its flush genuinely ran: the published memory state and the durable
+        // memory state are only the same thing behind the proven barrier.
+        const proven = syncDirSync(rt.home)
+        if (proven === true || process.platform === 'win32') unpersistedRevocations.clear()
+      } catch (error) {
+        rt.warn?.('ds-bot: phone.json is written but its directory could not be flushed, so a power loss before the next write may lose this change: %s', error)
+      }
+    } finally {
+      rt.bumpLive?.('phone')
     }
   }
   const effectiveMode = () => {
@@ -1503,27 +1651,51 @@ export function install(rt, {
     }
     const wanted = params?.state !== null && typeof params?.state === 'object' && !Array.isArray(params.state) ? params.state : undefined
     const before = rt.state.revision
-    const answer = await serve(endpoint, params?.payload ?? null, signal, {
+    const browserAgentsAllowed = allowBrowserAgents()
+    let answer = await serve(endpoint, params?.payload ?? null, signal, {
       deviceId: device.deviceId,
       ...(binary !== undefined ? { binary } : {}),
       supportsBinary,
-      ...(browser ? { browser: true, allowBrowserAgents: allowBrowserAgents() } : {}),
+      ...(browser ? { browser: true, allowBrowserAgents: browserAgentsAllowed } : {}),
     })
+    // Re-evaluate browser agent access AFTER awaiting `serve(...)`: if access was revoked
+    // mid-flight during a `usage` RPC, re-query with `allowBrowserAgents: false` so `usageView`
+    // filters out agent sessions at the source (including 52-week `includeMeta` summaries even
+    // when the queried rows window has zero agent rows); if re-query fails, force fail-closed
+    // metadata recomputation in `sanitizeUsageForBrowser`.
+    const browserAgentsStillAllowed = browser ? allowBrowserAgents() : false
+    let forceUsageMetaRecompute = false
+    if (browser && browserAgentsAllowed && !browserAgentsStillAllowed && endpoint === 'usage' && answer?.ok === true && isPlainObject(answer.value)) {
+      const requery = await serve(endpoint, params?.payload ?? null, signal, {
+        deviceId: device.deviceId,
+        ...(binary !== undefined ? { binary } : {}),
+        supportsBinary,
+        browser: true,
+        allowBrowserAgents: false,
+      })
+      if (requery?.ok === true && isPlainObject(requery.value)) {
+        answer = requery
+      } else {
+        forceUsageMetaRecompute = true
+      }
+    }
     const result = STATE_VIEW_ENDPOINTS.has(endpoint) && answer?.ok === true && isPlainObject(answer.value)
       ? { ...answer, value: remoteState(answer.value, remoteStateOpts(browser)) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }
         : browser && endpoint === 'hello' && answer?.ok === true && isPlainObject(answer.value)
           ? { ...answer, value: sanitizeHelloForBrowser(answer.value) }
-          : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
-            ? {
-                ...answer,
-                value: {
-                  ...answer.value,
-                  notices: answer.value.notices.filter(entry => browserFeedPayload('notice', entry) !== undefined),
-                },
-              }
-            : answer
+          : browser && !browserAgentsStillAllowed && endpoint === 'usage' && answer?.ok === true && isPlainObject(answer.value)
+            ? { ...answer, value: sanitizeUsageForBrowser(answer.value, { forceRecomputeMeta: forceUsageMetaRecompute, agentsExcluded: !forceUsageMetaRecompute }) }
+            : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
+              ? {
+                  ...answer,
+                  value: {
+                    ...answer.value,
+                    notices: answer.value.notices.filter(entry => browserFeedPayload('notice', entry) !== undefined),
+                  },
+                }
+              : answer
     const rawBytes = supportsBinary && result?.ok === true && result.value?.[RAW_BYTES] instanceof Uint8Array
       ? result.value[RAW_BYTES]
       : undefined
@@ -1904,6 +2076,7 @@ export function install(rt, {
       running?.stop(),
     ])).then(() => undefined, () => undefined)
     stopTail = next
+    rt.bumpLive?.('phone')
     return next
   }
 
@@ -1923,6 +2096,7 @@ export function install(rt, {
       readyCount = count
       if (count <= 0) clearStreamBuffers()
       reconcileFeed(joined)
+      rt.notifyLive?.('phone')
     },
     onStatus: (status) => {
       if (myGen !== runGen) return
@@ -1945,7 +2119,7 @@ export function install(rt, {
         if (relayWasOnline && !relayHadErrorSinceOnline) resetRelayDiagDedup()
         relayWasOnline = false
       }
-      rt.notifyLive?.()
+      rt.notifyLive?.('phone')
     },
   })
 
@@ -1953,7 +2127,7 @@ export function install(rt, {
     if (!targetServer) {
       transportStatus = 'offline'
       transportError = 'Enter a custom Relay Server URL'
-      rt.notifyLive?.()
+      rt.notifyLive?.('phone')
       return
     }
     const allowCloudToken = canSendCloudTokenToRelay(targetServer)
@@ -1986,12 +2160,12 @@ export function install(rt, {
         clearRelayDiagStableTimer()
         relayHadErrorSinceOnline = true
         recordRelayDiagnostic(diagnostic, targetServer)
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       },
       onAuthError: () => {
         if (myGen !== runGen) return
         authInfoCache.clear()
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       },
     })
     link.start()
@@ -2002,6 +2176,7 @@ export function install(rt, {
     const ts = tailscaleConfig()
     transportStatus = 'connecting'
     transportError = undefined
+    rt.bumpLive?.('phone')
     const job = stopTail.then(async () => {
       let direct = null
       let bridge = null
@@ -2014,32 +2189,32 @@ export function install(rt, {
           transportStatus = 'offline'
           transportError = info?.error ?? 'Tailscale is not running on this computer'
           scheduleDirectRetry(myGen)
-          rt.notifyLive?.()
+          rt.notifyLive?.('phone')
           return
         }
         if (ts.useServe) {
           if (!info.cliPath) {
             transportStatus = 'offline'
             transportError = 'Tailscale CLI not found; switch off Tailscale HTTPS to bind the Tailscale IP directly'
-            rt.notifyLive?.()
+            rt.notifyLive?.('phone')
             return
           }
           if (!info.dnsName) {
             transportStatus = 'offline'
             transportError = 'Tailscale MagicDNS is not enabled on this Tailnet'
-            rt.notifyLive?.()
+            rt.notifyLive?.('phone')
             return
           }
           if (info.httpsEnabled === false) {
             transportStatus = 'offline'
             transportError = 'Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS'
-            rt.notifyLive?.()
+            rt.notifyLive?.('phone')
             return
           }
         } else if (!info.ip) {
           transportStatus = 'offline'
           transportError = 'No Tailscale IPv4 address detected on this computer'
-          rt.notifyLive?.()
+          rt.notifyLive?.('phone')
           return
         }
 
@@ -2142,7 +2317,7 @@ export function install(rt, {
         directRetryDelayMs = 5_000
         transportStatus = 'online'
         transportError = undefined
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       } catch (error) {
         await bridge?.stop().catch(() => {})
         await direct?.stop().catch(() => {})
@@ -2152,7 +2327,7 @@ export function install(rt, {
         transportStatus = 'offline'
         transportError = error?.message ?? String(error)
         scheduleDirectRetry(myGen)
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       }
     })
     stopTail = job.then(() => undefined, () => undefined)
@@ -2163,11 +2338,12 @@ export function install(rt, {
     if (ssh.managed && !ssh.target) {
       transportStatus = 'offline'
       transportError = 'Enter an SSH target (e.g. user@server) for the reverse tunnel'
-      rt.notifyLive?.()
+      rt.notifyLive?.('phone')
       return
     }
     transportStatus = 'connecting'
     transportError = undefined
+    rt.bumpLive?.('phone')
 
     const job = stopTail.then(async () => {
       let direct = null
@@ -2192,7 +2368,7 @@ export function install(rt, {
           directRetryDelayMs = 5_000
           transportStatus = 'online'
           transportError = undefined
-          rt.notifyLive?.()
+          rt.notifyLive?.('phone')
           return
         }
 
@@ -2210,12 +2386,12 @@ export function install(rt, {
             if (status === 'online') directRetryDelayMs = 5_000
             transportStatus = status
             transportError = bridge.error
-            rt.notifyLive?.()
+            rt.notifyLive?.('phone')
           },
         })
         sshBridge = bridge
         bridge.start()
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       } catch (error) {
         await bridge?.stop().catch(() => {})
         await direct?.stop().catch(() => {})
@@ -2225,7 +2401,7 @@ export function install(rt, {
         transportStatus = 'offline'
         transportError = error?.message ?? String(error)
         scheduleDirectRetry(myGen)
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       }
     })
     stopTail = job.then(() => undefined, () => undefined)
@@ -2235,13 +2411,20 @@ export function install(rt, {
     read()
     const mode = effectiveMode()
     const needsWebSocket = mode === 'official' || mode === 'custom-relay'
-    blocked = !data.on ? undefined
+    const nextBlocked = !data.on ? undefined
       : rt.readOnly() !== undefined ? 'Another dsh has this Bot team open, so phones connect to that one'
         : needsWebSocket && typeof WebSocket !== 'function' ? 'This dsh runs on a Node without WebSocket'
           : undefined
+    if (nextBlocked !== blocked) {
+      blocked = nextBlocked
+      rt.bumpLive?.('phone')
+    }
     const want = data.on === true && serve !== null && blocked === undefined
     const nextKey = configKey()
-    if ((link !== null || activeKey !== null) && (!want || activeKey !== nextKey)) void stop()
+    if ((link !== null || activeKey !== null) && (!want || activeKey !== nextKey)) {
+      void stop()
+      rt.bumpLive?.('phone')
+    }
     if (!want || activeKey === nextKey) return
     activeKey = nextKey
     const myGen = ++runGen
@@ -2271,6 +2454,14 @@ export function install(rt, {
     }
     if (transportStatus !== null) return transportStatus
     return link?.status ?? 'off'
+  }
+
+  rt.sweepPhonePairing = () => {
+    reconcile()
+    if (pairing !== null && !registry.pairingOpen()) {
+      pairing = null
+      rt.bumpLive?.('phone')
+    }
   }
 
   rt.phoneView = () => {
@@ -2438,6 +2629,7 @@ export function install(rt, {
         if ((mode === 'tailscale' || mode === 'ssh') && data.on && combinedStatus() === 'offline') {
           void stop()
         }
+        rt.bumpLive?.('phone')
         break
       }
       case 'phone-test': {
@@ -2466,11 +2658,13 @@ export function install(rt, {
           ...(webSupported ? { browserUri: pairingUri({ ...offer, code: browserCode, device: 'browser' }) } : {}),
           expiresAt,
         }
+        rt.bumpLive?.('phone')
         break
       }
       case 'phone-pair-cancel':
         registry.closePairing()
         pairing = null
+        rt.bumpLive?.('phone')
         break
       case 'phone-remove': {
         const id = String(body.id ?? '')
@@ -2506,6 +2700,7 @@ export function install(rt, {
           unpersistedRevocations.set(id, unpersistedRevocations.get(id) ?? snapshotBeforeRevoke)
         } finally {
           revokingWrite = false
+          rt.bumpLive?.('phone')
         }
         if (!removed && unpersistedRevocations.has(id)) {
           // Retry of a revocation whose first write failed: the device is

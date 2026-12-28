@@ -95,9 +95,15 @@ const LIST_SUMMARY_MAX_CHARS = 180
 const LIST_QUERY_FULL_SCHEMA_LIMIT = 5
 
 // Priority order when a client's dynamic MCP schema budget forces progressive
-// disclosure (#2212): keep high-frequency coordination, memory, and approval
-// tools directly callable in one step before deferring larger/rarer tools.
-const DEFAULT_CORE_TOOLS = [
+// disclosure (#2212, #4800):
+// - Tier 1 keeps approvals, core team coordination, group chat, memory, and
+//   scheduling tools directly callable first so Tier 2 never displaces them.
+// - Tier 2 claims leftover schema budget (for example, DM or task sessions
+//   that omit group-only tools) for high-frequency browser, coordination,
+//   memory/schedule, and bot/group management tools ahead of smaller rare
+//   tools that would otherwise win the smallest-first fallback.
+export const DEFAULT_CORE_TOOLS = Object.freeze([
+  // Tier 1: approvals, coordination, group chat, memory, scheduling.
   'approve_agent_action',
   'delegate_work',
   'ask_back',
@@ -111,12 +117,47 @@ const DEFAULT_CORE_TOOLS = [
   'bot_recall',
   'bot_remember',
   'ask_user',
+  'come_back',
   'read_own_chat',
   'group_goal',
   'group_schedule_create',
   'schedule_create',
   'schedule_list',
-]
+  // Tier 2: high-frequency browser interaction tools (skipped at zero cost
+  // when a Bot session does not expose browser tools).
+  'browser_exec',
+  'browser_snapshot',
+  'browser_click',
+  'browser_type',
+  'browser_open',
+  'browser_tabs',
+  'browser_press',
+  'browser_select',
+  'browser_handoff',
+  'browser_resume',
+  'read_browser',
+  'open_browser',
+  // Tier 2: coordination, memory, and schedule follow-up tools.
+  'schedule_view',
+  'cancel_work',
+  'bot_forget',
+  'schedule_edit',
+  'group_todo',
+  // Tier 2: bot/group management, interactive surfaces, and optional connectors.
+  'stop_bot',
+  'show_view',
+  'create_group',
+  'create_bot',
+  'update_bot',
+  'update_group',
+  'open_canvas',
+  'open_reader',
+  'read_document',
+  'mail_search',
+  'mail_read',
+  'mail_draft',
+  'mail_send',
+])
 
 // Several CLIs refuse schemas with unions, refs or const, so every schema is
 // flattened to plain JSON Schema before tools/list — the same normalization the

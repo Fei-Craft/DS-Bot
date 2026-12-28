@@ -1,40 +1,13 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { build } from 'esbuild'
 
-import { findSystemChromiumExecutable, playwrightHeadlessShellExists } from '../../ds-bot/src/host/browser/executable.js'
+import { launchTestBrowser, NO_TEST_BROWSER } from './helpers/test-browser.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const app = join(root, 'app')
-function loadPlaywright() {
-  for (const pkgPath of [join(app, 'package.json'), join(root, 'ds-bot/package.json')]) {
-    try {
-      return createRequire(pkgPath)('playwright-core')
-    } catch (error) {
-      if (error.code !== 'MODULE_NOT_FOUND') throw error
-    }
-  }
-  return undefined
-}
-const chromium = loadPlaywright()?.chromium
-function resolveLaunchOptions() {
-  if (!chromium) return undefined
-  if (process.env.BROWSER_EXECUTABLE_PATH) {
-    return existsSync(process.env.BROWSER_EXECUTABLE_PATH)
-      ? { headless: true, executablePath: process.env.BROWSER_EXECUTABLE_PATH }
-      : undefined
-  }
-  const pwPath = chromium.executablePath()
-  if ((pwPath && existsSync(pwPath)) || playwrightHeadlessShellExists(pwPath)) {
-    return { headless: true }
-  }
-  const systemPath = findSystemChromiumExecutable()
-  return systemPath ? { headless: true, executablePath: systemPath } : undefined
-}
-const launchOptions = resolveLaunchOptions()
 
 async function bundle(native) {
   const { outputFiles } = await build({
@@ -126,7 +99,7 @@ async function bundle(native) {
         builder.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({
           path: native ? 'native' : 'projected', namespace: 'fixture',
         }))
-        builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$|^clsx$/ }, ({ path }) => ({
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives(?:\/client)?$|^clsx$/ }, ({ path }) => ({
           path: path === 'clsx' ? 'clsx' : 'native-content', namespace: 'fixture',
         }))
         builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({
@@ -134,10 +107,10 @@ async function bundle(native) {
             native: "export * from './ui/src/primitives.js'; export const projectUserText = undefined",
             projected: "export * from './ui/src/primitives.js'; export const projectUserText = text => text",
             'native-content': `
-              export { UserMessageBubble } from '@deepseek-ai/dsh-client-ui-primitives/src/UserMessageBubble.tsx'
-              export { FileTypeIcon, fileExtension } from '@deepseek-ai/dsh-client-ui-primitives/src/FileTypeIcon.tsx'
-              export { fileSizeText } from '@deepseek-ai/dsh-client-ui-primitives/src/file-size.ts'
-              export { JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives/src/markdown/JsonBlock.tsx'
+              export { UserMessageBubble } from '@deepseek-ai/dsh-client-ui-primitives/src/client/UserMessageBubble.tsx'
+              export { FileTypeIcon, fileExtension } from '@deepseek-ai/dsh-client-ui-primitives/src/client/FileTypeIcon.tsx'
+              export { fileSizeText } from '@deepseek-ai/dsh-client-ui-primitives/src/client/file-size.ts'
+              export { JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives/src/client/markdown/JsonBlock.tsx'
             `,
             clsx: "export default (...classes) => classes.filter(Boolean).join(' ')",
           }[path],
@@ -213,16 +186,12 @@ async function checkHoverAndKeyboard(page, surface, layout, label, failures) {
 }
 
 test('Copy sits beside user text with files and images across chat layouts', async (t) => {
-  if (!launchOptions) {
-    if (process.env.DSB_REQUIRE_BROWSER === '1') throw new Error('playwright-core or Chromium executable unavailable')
-    t.skip('playwright-core or Chromium executable unavailable')
-    return
-  }
-  const bundles = await Promise.all([bundle(false), bundle(true)])
-  const browser = await chromium.launch(launchOptions)
+  const browser = await launchTestBrowser()
+  if (!browser) return t.skip(NO_TEST_BROWSER)
   const results = []
   const failures = []
   try {
+    const bundles = await Promise.all([bundle(false), bundle(true)])
     for (const surface of ['desktop', 'projected', 'native']) {
       const fixture = bundles[Number(surface === 'native')]
       for (const width of [1280, 650]) {
