@@ -139,8 +139,10 @@ test('every danger color reads --bt-danger, which the base sheet sets once', () 
     || before.endsWith('var(--bt-danger,') // feedback.js: its toast shows without the base sheet too
     || before.endsWith('.bt-voice-end:hover{background:') // recording reds: not decided yet
     || /FF3E51['"],\s*['"]$/i.test(before) // the red Bot color, not a danger color
-  const loose = [...bundle.matchAll(/#e02135|#c21d2e/gi)]
-    .map(match => bundle.slice(Math.max(0, match.index - 40), match.index))
+    || /\bDANGER_DARK\s*=\s*['"]$/.test(before) // theme-palette.js dark danger token definition
+    || /\bdanger\s*=\s*dark\s*\?\s*DANGER_DARK\s*:\s*['"]$/.test(before) // theme-palette.js light danger token definition
+  const loose = [...bundle.matchAll(/#e02135|#c21d2e|#c01427|#ff787e/gi)]
+    .map(match => bundle.slice(Math.max(0, match.index - 45), match.index))
     .filter(before => !allowed(before))
   assert.deepEqual(loose, [])
 })

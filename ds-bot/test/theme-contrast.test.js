@@ -78,6 +78,20 @@ test('every built-in theme mode passes WCAG 2.2 AA contrast for semantic status 
         }
       }
 
+      // Secondary surfaces (sidebar & bubble): primary text, danger, and warn meet 4.5:1;
+      // green meets 4.5:1 on sidebar and >= 3.0:1 UI contrast on bubble; star icons meet >= 3.0:1.
+      for (const [name, surface] of [['sidebar', tokens.sidebar], ['bubble', tokens.bubble]]) {
+        for (const key of ['ink', 'danger', 'warn']) {
+          const ratio = pairContrast(tokens[key], surface)
+          assert.ok(ratio >= TEXT_MIN, `${label} ${key} on ${name}: ${ratio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
+        }
+        const greenMin = name === 'sidebar' ? TEXT_MIN : UI_MIN
+        const greenRatio = pairContrast(tokens.green, surface)
+        assert.ok(greenRatio >= greenMin, `${label} green on ${name}: ${greenRatio.toFixed(2)}:1 < ${greenMin}:1`)
+        const starRatio = pairContrast(tokens.star, surface)
+        assert.ok(starRatio >= UI_MIN, `${label} star on ${name}: ${starRatio.toFixed(2)}:1 < ${UI_MIN}:1`)
+      }
+
       // SC 1.4.3: danger button foreground on danger fill >= 4.5:1 (prevents dark #fff on bright red < 3:1).
       const dangerInkRatio = pairContrast(tokens.dangerInk, tokens.danger)
       assert.ok(dangerInkRatio >= TEXT_MIN, `${label} dangerInk (${tokens.dangerInk}) on danger (${tokens.danger}): ${dangerInkRatio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
