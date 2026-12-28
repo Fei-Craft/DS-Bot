@@ -83,7 +83,7 @@ const SECTION_TOURS = {
     },
   ],
   connectors: [
-    { target: 'conn-grid', title: 'Connectors', cue: 'Click "Connect" on any card to sign in or paste credentials.' },
+    { target: 'conn-grid', title: 'Connectors', cue: 'Click + on any app to sign in or paste credentials.' },
     { target: 'conn-custom', title: 'Custom', cue: 'Click "+ Custom" to add your own MCP server.' },
   ],
   im: [
