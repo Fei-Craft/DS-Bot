@@ -329,7 +329,7 @@ test('#4224: a clean ACP stop hides the exchange and sends nothing to its paired
   const connection = rt.state.im.connections[id]
   connection.paired.push({ id: 'u1', name: 'User', at: 1 })
   connection.chats.dm = { kind: 'direct', title: 'User', at: 1 }
-  const imOrigin = { connId: id, chatKey: 'dm', senderId: 'u1', binding: 'bot:a' }
+  const imOrigin = { connId: id, chatKey: 'dm', senderId: 'u1', binding: 'bot:a', accountEpoch: 0 }
   const emit = (type, data) => {
     for (const listener of ctx.listeners.get('session/event') ?? []) {
       if (listener.length >= 2) listener({ id: 'a' }, { type, data, time: Date.now() })
@@ -339,7 +339,7 @@ test('#4224: a clean ACP stop hides the exchange and sends nothing to its paired
     const source = { ...reply, exchangeId: 'reply-' + turn, imOrigin }
     emit('turn/start', { turn })
     emit('user/message', message(source))
-    assert.deepEqual(rt.captureImOrigin('a'), { ...imOrigin, accountEpoch: 0 })
+    assert.deepEqual(rt.captureImOrigin('a'), imOrigin)
     const { blocks } = await drain(pieces, { source, host: rt })
     emit('assistant/message', { turn, step: 1, message: { role: 'assistant', content: blocks } })
     emit('turn/end', { turn, reason: { kind: 'completed' } })
