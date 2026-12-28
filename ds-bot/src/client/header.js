@@ -57,7 +57,7 @@ function MemoryNotice({ shown, targetName, onOpen }) {
   })
 }
 
-export function ConnectionIslandPod({ status, onReconnect }) {
+export function ConnectionIslandPod({ status, onReconnect, announce = true }) {
   if (!status || status === 'connected') return null
   const isError = status === 'error'
   return h(IslandPod, {
@@ -65,8 +65,10 @@ export function ConnectionIslandPod({ status, onReconnect }) {
     label: isError ? t('Live updates paused: message too large') : t('Reconnecting…'),
     expandable: false,
     barAttrs: {
-      role: isError ? 'alert' : 'status',
-      'aria-live': isError ? 'assertive' : 'polite',
+      ...(announce ? {
+        role: isError ? 'alert' : 'status',
+        'aria-live': isError ? 'assertive' : 'polite',
+      } : {}),
       'data-tone': isError ? 'error' : 'warn',
     },
     action: isError && typeof onReconnect === 'function'
@@ -507,17 +509,28 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
   const workerOpen = activeExtraPod === 'workers'
   const workerOwner = room ?? bot
+  const workersList = !away && workerOwner?.workers?.length && (room || bot.sessionId === sessionId)
+    ? workerOwner.workers
+    : null
+  const workerCount = workersList
+    ? (workersList.filter(w => ['needs_input', 'blocked', 'queued', 'starting', 'running', 'stopping'].includes(w.status)).length
+      || (workersList.some(w => w.hasOlder) ? `${workersList.length}+` : workersList.length))
+    : 0
   const extraPods = [
     connStatus ? {
       id: 'connection',
-      node: h(ConnectionIslandPod, { status: connStatus, onReconnect }),
+      node: h(ConnectionIslandPod, { status: connStatus, onReconnect, announce: false }),
       open: false,
       announcement: connStatus === 'error' ? t('Live updates paused: message too large') : t('Reconnecting…'),
       live: connStatus === 'error' ? 'assertive' : 'polite',
     } : null,
-    !away && workerOwner?.workers?.length && (room || bot.sessionId === sessionId) ? {
-      id: 'workers', open: workerOpen,
+    workersList ? {
+      id: 'workers',
+      open: workerOpen,
+      count: workerCount,
       node: h(WorkerIslandPod, { bot: workerOwner, roster, actions, open: workerOpen, onToggle: () => toggleExtraPod('workers') }),
+      announcement: `${t('Workers')} · ${workerCount}`,
+      live: 'polite',
     } : null,
     showLiveVoice ? {
       id: 'live-voice',

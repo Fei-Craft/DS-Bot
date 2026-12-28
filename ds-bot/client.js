@@ -120312,10 +120312,11 @@ var POD_PRIORITY = Object.freeze({
   "live-voice": 2,
   goal: 3,
   tasks: 4,
-  computer: 5,
-  learning: 6,
-  todo: 7,
-  "member-work": 8
+  workers: 5,
+  computer: 6,
+  learning: 7,
+  todo: 8,
+  "member-work": 9
 });
 function rankPods(pods) {
   return pods.filter(Boolean).map((pod, index) => ({ pod, index, rank: POD_PRIORITY[pod.id] ?? 100 })).sort((a, b2) => a.rank - b2.rank || a.index - b2.index).map((entry) => entry.pod);
@@ -120634,7 +120635,7 @@ var GOAL_CSS = `
 body[data-ds-dark-theme] .bt-island{background:linear-gradient(168deg,color-mix(in srgb,var(--bt-card) 86%,transparent) 0%,color-mix(in srgb,var(--bt-main) 80%,transparent) 54%,color-mix(in srgb,var(--bt-card) 84%,transparent) 100%);-webkit-backdrop-filter:blur(40px) saturate(185%) brightness(1.05);backdrop-filter:blur(40px) saturate(185%) brightness(1.05)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island{background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{display:none}
-.bt-island:has(.bt-pill-mem-btn,.bt-island-more){width:min(460px,calc(100% - 48px))}
+.bt-island:has(.bt-pill-mem-btn,.bt-island-more){width:min(460px,calc(100% - 120px))}
 .bt-island[data-open]{width:min(560px,calc(100% - 48px));border-radius:22px}
 .bt-island[data-open][data-tasks-open]{width:min(450px,calc(100% - 48px))}
 .bt-island[data-compact]{width:auto;max-width:min(380px,calc(100% - 120px));border-radius:20px}
@@ -124369,7 +124370,7 @@ function MemoryNotice({ shown, targetName, onOpen }) {
     onClick: onOpen
   });
 }
-function ConnectionIslandPod({ status, onReconnect }) {
+function ConnectionIslandPod({ status, onReconnect, announce = true }) {
   if (!status || status === "connected") return null;
   const isError = status === "error";
   return (0, import_react134.createElement)(IslandPod, {
@@ -124377,8 +124378,10 @@ function ConnectionIslandPod({ status, onReconnect }) {
     label: isError ? t("Live updates paused: message too large") : t("Reconnecting…"),
     expandable: false,
     barAttrs: {
-      role: isError ? "alert" : "status",
-      "aria-live": isError ? "assertive" : "polite",
+      ...announce ? {
+        role: isError ? "alert" : "status",
+        "aria-live": isError ? "assertive" : "polite"
+      } : {},
       "data-tone": isError ? "error" : "warn"
     },
     action: isError && typeof onReconnect === "function" ? (0, import_react134.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-island-conn-btn", onClick: onReconnect }, t("Reconnect")) : null
@@ -124776,18 +124779,23 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const memberWorkOpen = activeExtraPod === "member-work" && memberWorkExpandable;
   const workerOpen = activeExtraPod === "workers";
   const workerOwner = room2 ?? bot;
+  const workersList = !away && workerOwner?.workers?.length && (room2 || bot.sessionId === sessionId) ? workerOwner.workers : null;
+  const workerCount = workersList ? workersList.filter((w) => ["needs_input", "blocked", "queued", "starting", "running", "stopping"].includes(w.status)).length || (workersList.some((w) => w.hasOlder) ? `${workersList.length}+` : workersList.length) : 0;
   const extraPods = [
     connStatus ? {
       id: "connection",
-      node: (0, import_react134.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect }),
+      node: (0, import_react134.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect, announce: false }),
       open: false,
       announcement: connStatus === "error" ? t("Live updates paused: message too large") : t("Reconnecting…"),
       live: connStatus === "error" ? "assertive" : "polite"
     } : null,
-    !away && workerOwner?.workers?.length && (room2 || bot.sessionId === sessionId) ? {
+    workersList ? {
       id: "workers",
       open: workerOpen,
-      node: (0, import_react134.createElement)(WorkerIslandPod, { bot: workerOwner, roster, actions, open: workerOpen, onToggle: () => toggleExtraPod("workers") })
+      count: workerCount,
+      node: (0, import_react134.createElement)(WorkerIslandPod, { bot: workerOwner, roster, actions, open: workerOpen, onToggle: () => toggleExtraPod("workers") }),
+      announcement: `${t("Workers")} · ${workerCount}`,
+      live: "polite"
     } : null,
     showLiveVoice ? {
       id: "live-voice",

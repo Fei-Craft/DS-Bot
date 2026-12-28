@@ -22,10 +22,11 @@ export const POD_PRIORITY = Object.freeze({
   'live-voice': 2,
   goal: 3,
   tasks: 4,
-  computer: 5,
-  learning: 6,
-  todo: 7,
-  'member-work': 8,
+  workers: 5,
+  computer: 6,
+  learning: 7,
+  todo: 8,
+  'member-work': 9,
 })
 
 function rankPods(pods) {
@@ -287,7 +288,7 @@ export const GOAL_CSS = `
 body[data-ds-dark-theme] .bt-island{background:linear-gradient(168deg,color-mix(in srgb,var(--bt-card) 86%,transparent) 0%,color-mix(in srgb,var(--bt-main) 80%,transparent) 54%,color-mix(in srgb,var(--bt-card) 84%,transparent) 100%);-webkit-backdrop-filter:blur(40px) saturate(185%) brightness(1.05);backdrop-filter:blur(40px) saturate(185%) brightness(1.05)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island{background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{display:none}
-.bt-island:has(.bt-pill-mem-btn,.bt-island-more){width:min(460px,calc(100% - 48px))}
+.bt-island:has(.bt-pill-mem-btn,.bt-island-more){width:min(460px,calc(100% - 120px))}
 .bt-island[data-open]{width:min(560px,calc(100% - 48px));border-radius:22px}
 .bt-island[data-open][data-tasks-open]{width:min(450px,calc(100% - 48px))}
 .bt-island[data-compact]{width:auto;max-width:min(380px,calc(100% - 120px));border-radius:20px}

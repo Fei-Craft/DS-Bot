@@ -1194,9 +1194,65 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   assert.match(politeText, /Ship v2\.4 Release/, 'hidden overflow goal pod announces its title')
   assert.match(politeText, /Computer use · 1/, 'hidden overflow computer pod announces active leases')
   assert.match(politeText, /Nova/, 'hidden overflow member-work pod announces member activity')
+  // ConnectionIslandPod omits duplicate role/aria-live on its bar inside HeaderPill so
+  // screen readers only hear DynamicIsland's persistent .bt-sr live region once.
+  const connBar = island.querySelector('[data-tone="warn"]')
+  assert.ok(connBar, 'connection bar renders')
+  assert.equal(connBar.getAttribute('role'), null, 'connection bar omits duplicate role inside DynamicIsland')
+  assert.equal(connBar.getAttribute('aria-live'), null, 'connection bar omits duplicate aria-live inside DynamicIsland')
+  assert.equal(island.querySelectorAll('[aria-live="polite"]').length, 1, 'only one polite live region exists in island')
+
+  // Verify error connection state uses assertive .bt-sr without duplicating role="alert" on the bar,
+  // and that workers pod ranks ahead of computer/member-work with polite live announcement.
+  const workerRoom = {
+    ...room,
+    workers: [{ id: 'w1', botId: 'a', roomId: 'r1', title: 'Run release checks', status: 'running', updatedAt: 100 }],
+  }
+  const workerRoster = { ...teamRoster, roomsById: { r1: workerRoom } }
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...props({}),
+      useRoster: hook(workerRoster),
+      useConnection: hook({ status: 'error' }),
+      useWork: hook({
+        bots: {},
+        rooms: { r1: [{ botId: 'b', since: 300, tool: 'edit' }] },
+        approvals: [],
+      }),
+    }))
+  })
+  const errorBar = island.querySelector('[data-tone="error"]')
+  assert.ok(errorBar, 'error connection bar renders')
+  assert.equal(errorBar.getAttribute('role'), null, 'error connection bar omits duplicate alert role inside DynamicIsland')
+  assert.equal(errorBar.getAttribute('aria-live'), null, 'error connection bar omits duplicate assertive aria-live inside DynamicIsland')
+  assert.equal(island.querySelectorAll('[aria-live="assertive"]').length, 1, 'only one assertive live region exists in island')
+  assert.match(island.querySelector('.bt-sr[aria-live="assertive"]')?.textContent ?? '', /Live updates paused: message too large/)
+  assert.match(island.querySelector('.bt-sr[aria-live="polite"]')?.textContent ?? '', /Workers · 1/, 'workers pod announces active count')
+
+  // Without connection/approvals, goal (rank 3) and workers (rank 5) take the top 2 primary slots
+  // ahead of computer (rank 6) and member-work (rank 9).
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...props({}),
+      useRoster: hook(workerRoster),
+      useConnection: hook({ status: 'connected' }),
+      useWork: hook({
+        bots: {},
+        rooms: { r1: [{ botId: 'b', since: 300, tool: 'edit' }] },
+        approvals: [],
+      }),
+    }))
+  })
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')?.hidden, false, 'goal stays in primary rows')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="workers"]')?.hidden, false, 'workers ranks ahead of computer and member-work into primary rows')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="computer"]')?.hidden, true, 'computer overflows behind workers')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="member-work"]')?.hidden, true, 'member-work overflows behind workers')
+
+  // Restore original 5-pod state (connection + approvals + goal + computer + member-work) for overflow interaction checks.
+  await act(async () => { root.render(h(RealHeaderPill, props({ approvalOpen: 'r1' }))) })
 
   // Clicking +3 more closes open approval panel and reveals hidden pods in-place inside .bt-goal-pod.
-  await act(async () => { moreBtn.click() })
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
   assert.deepEqual(closedCalls, ['closeApproval'])
   // Re-render with approvalOpen cleared (as host UI store does when closeApproval fires).
   await act(async () => { root.render(h(RealHeaderPill, props({ approvalOpen: null }))) })
@@ -1486,4 +1542,25 @@ test('DynamicIsland defaults to uncapped rows, preserves mounted pod instances a
   assert.equal(voiceMounts, 1, 'revealing overflow pod does not remount it')
   assert.equal(voiceUnmounts, 0, 'revealing overflow pod does not unmount it')
   assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="live-voice"]')?.hidden, false, 'live-voice becomes visible when overflow opens')
+})
+
+test('ConnectionIslandPod retains ARIA live attrs by default and widened collapsed island preserves 120px side clearance', async () => {
+  const { ConnectionIslandPod } = module.exports
+  const warnPod = ConnectionIslandPod({ status: 'reconnecting' })
+  assert.equal(warnPod.props.barAttrs.role, 'status')
+  assert.equal(warnPod.props.barAttrs['aria-live'], 'polite')
+  const errPod = ConnectionIslandPod({ status: 'error' })
+  assert.equal(errPod.props.barAttrs.role, 'alert')
+  assert.equal(errPod.props.barAttrs['aria-live'], 'assertive')
+  const silentPod = ConnectionIslandPod({ status: 'error', announce: false })
+  assert.equal(silentPod.props.barAttrs.role, undefined)
+  assert.equal(silentPod.props.barAttrs['aria-live'], undefined)
+  assert.equal(silentPod.props.barAttrs['data-tone'], 'error')
+
+  const { GOAL_CSS, POD_PRIORITY } = await import('../src/client/goal.js')
+  assert.equal(typeof POD_PRIORITY.workers, 'number', 'workers is registered in POD_PRIORITY')
+  assert.ok(POD_PRIORITY.workers < POD_PRIORITY.computer, 'workers ranks ahead of computer')
+  assert.ok(POD_PRIORITY.workers < POD_PRIORITY.todo, 'workers ranks ahead of todo')
+  assert.ok(POD_PRIORITY.workers < POD_PRIORITY['member-work'], 'workers ranks ahead of member-work')
+  assert.match(GOAL_CSS, /\.bt-island:has\(\.bt-pill-mem-btn,\.bt-island-more\)\{width:min\(460px,calc\(100% - 120px\)\)\}/)
 })
