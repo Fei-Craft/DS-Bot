@@ -161,29 +161,54 @@ function findMatchingParen(str, openIdx) {
   return -1
 }
 
+function stripParensAndBrackets(str) {
+  let out = ''
+  let parenDepth = 0
+  let bracketDepth = 0
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i]
+    if (ch === '(') parenDepth++
+    else if (ch === ')' && parenDepth > 0) parenDepth--
+    else if (ch === '[' && parenDepth === 0) bracketDepth++
+    else if (ch === ']' && parenDepth === 0 && bracketDepth > 0) bracketDepth--
+    else if (parenDepth === 0 && bracketDepth === 0) out += ch
+  }
+  return out
+}
+
 function expandFunctionalSelectors(part, out = []) {
   const trimmed = part.trim()
-  if (!trimmed || /::[a-z-]+$/i.test(trimmed)) return out
+  if (!trimmed || /::[a-z-]+$/i.test(stripParensAndBrackets(trimmed))) return out
   out.push(trimmed)
-  // Expand nested or mid-selector :where(...) / :is(...) groups when the suffix after `)` does not descend
-  // into a child/sibling or pseudo-element (e.g. `:is(.bt-swatch,:not(.x)):hover` or `.card :where(.bt-swatch)[aria-pressed=true]`).
-  const fnRe = /:(?:where|is)\(/g
-  for (const m of trimmed.matchAll(fnRe)) {
-    const openIdx = m.index + m[0].length - 1
+  // Expand top-level :where(...) / :is(...) groups (and recurse into nested ones) when the suffix after `)`
+  // has no top-level combinator or pseudo-element (e.g. `:is(.bt-swatch,:not(.x)):hover` or `.card :where(.bt-swatch)[aria-pressed=true]`).
+  // Skipping depth > 0 prevents expanding `:is(...)` nested inside `:not(...)` or `:has(...)`.
+  let depth = 0
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]
+    if (ch === '(') { depth++; continue }
+    if (ch === ')') { if (depth > 0) depth--; continue }
+    if (depth !== 0 || ch !== ':') continue
+    const m = /^:(?:where|is)\(/.exec(trimmed.slice(i))
+    if (!m) continue
+    const openIdx = i + m[0].length - 1
     const closeIdx = findMatchingParen(trimmed, openIdx)
     if (closeIdx === -1) continue
-    const tail = trimmed.slice(closeIdx + 1)
-    if (/::|[\s>+~]/.test(tail)) continue
-    const inner = trimmed.slice(openIdx + 1, closeIdx)
-    for (const innerPart of splitTopLevelCommas(inner)) {
-      expandFunctionalSelectors(innerPart, out)
+    const tail = stripParensAndBrackets(trimmed.slice(closeIdx + 1))
+    if (!/::|[\s>+~]/.test(tail)) {
+      const inner = trimmed.slice(openIdx + 1, closeIdx)
+      for (const innerPart of splitTopLevelCommas(inner)) {
+        expandFunctionalSelectors(innerPart, out)
+      }
     }
+    i = closeIdx
   }
   return out
 }
 
 // Static literal guard over ds-bot/src/client/*.js CSS strings: catches direct, multiline, nested, and
-// mid-selector :where()/:is() rules declaring non-relative position on centralized hit-target classes.
+// mid-selector :where()/:is() rules declaring non-relative position on centralized hit-target classes,
+// while ignoring matches inside `:not(...)` / attribute values and whitespace inside functional pseudo-classes.
 // Note: dynamic JS template interpolation of `position` declarations is outside static regex scope and
 // is covered at runtime by ds-bot/test/browser/hit-targets.test.js asserting getComputedStyle(el).position === 'relative'
 // for every centralized class under the full client CSS cascade.
@@ -198,11 +223,14 @@ function findPositionOverrides(src, centralizedClasses) {
       expandFunctionalSelectors(rawPart, candidates)
     }
     for (const cls of centralizedClasses) {
+      const clsRe = new RegExp(`\\.${cls}(?![a-z0-9_-])`, 'g')
       const targetsSelf = candidates.some((part) => {
-        const idx = part.lastIndexOf(`.${cls}`)
-        if (idx === -1) return false
-        const tail = part.slice(idx + cls.length + 1)
-        return !/^[a-z0-9_-]/.test(tail) && !/::|[\s>+~]/.test(tail)
+        const topLevel = stripParensAndBrackets(part)
+        for (const cm of topLevel.matchAll(clsRe)) {
+          const tail = topLevel.slice(cm.index + cls.length + 1)
+          if (!/::|[\s>+~]/.test(tail)) return true
+        }
+        return false
       })
       if (targetsSelf) hits.push(`${sel}{${decl}}`)
     }
@@ -210,7 +238,7 @@ function findPositionOverrides(src, centralizedClasses) {
   return hits
 }
 
-test('findPositionOverrides catches multiline, comma whitespace, nested/mid-selector :where/:is, and mixed pseudo-element lists', () => {
+test('findPositionOverrides catches multiline, comma whitespace, nested/mid-selector :where/:is, and parameterized :not() without false positives', () => {
   const classes = ['bt-swatch', 'bt-mini']
   assert.equal(findPositionOverrides('.bt-swatch,\n.bt-other{position:absolute}', classes).length, 1)
   assert.equal(findPositionOverrides('.bt-swatch , .bt-other{position:fixed}', classes).length, 1)
@@ -218,6 +246,14 @@ test('findPositionOverrides catches multiline, comma whitespace, nested/mid-sele
   assert.equal(findPositionOverrides(':where(.bt-swatch , .bt-other):hover{position:static}', classes).length, 1)
   assert.equal(findPositionOverrides(':is(.bt-swatch,:not(.x)){position:absolute}', classes).length, 1)
   assert.equal(findPositionOverrides('.card :where(.bt-swatch)[aria-pressed=true]{position:fixed}', classes).length, 1)
+  assert.equal(findPositionOverrides('.bt-swatch:not(.a, .b){position:absolute}', classes).length, 1)
+  assert.equal(findPositionOverrides('.bt-swatch:not(.a .b){position:absolute}', classes).length, 1)
+  assert.equal(findPositionOverrides(':is(.bt-swatch):not(.a, .b){position:absolute}', classes).length, 1)
+  assert.equal(findPositionOverrides('.bt-swatch[data-label="a b"]{position:fixed}', classes).length, 1)
+  assert.equal(findPositionOverrides('.foo:not(.bt-swatch){position:absolute}', classes).length, 0)
+  assert.equal(findPositionOverrides('.foo:not(:is(.bt-swatch)){position:absolute}', classes).length, 0)
+  assert.equal(findPositionOverrides('.bt-swatch:not(.a) .child{position:absolute}', classes).length, 0)
+  assert.equal(findPositionOverrides('.bt-swatch:not(.a)::after{position:absolute}', classes).length, 0)
   assert.equal(findPositionOverrides(':where(.bt-swatch,.bt-mini)::after{position:absolute}', classes).length, 0)
   assert.equal(findPositionOverrides(':is(.bt-swatch,.bt-mini) .child{position:absolute}', classes).length, 0)
 })

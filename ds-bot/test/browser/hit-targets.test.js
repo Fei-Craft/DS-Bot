@@ -21,10 +21,11 @@ async function loadClientModules() {
         "export { BOT_SETTINGS_CSS } from './src/client/bot-settings.js'",
         "export { FOLDER_CSS } from './src/client/folder-menu.js'",
         "export { SIDEBAR_CSS } from './src/client/sidebar.js'",
+        "export { ContextMenu } from './src/client/context-menu.js'",
         "export { APPEARANCE_PAGE_CSS } from './src/client/appearance-page.js'",
         "export { AccentSwatches } from './src/client/theme-card.js'",
         "export { SETTINGS_INTENT_CSS } from './src/client/settings-intent.js'",
-        "export { USAGE_CSS } from './src/client/usage-page.js'",
+        "export { USAGE_CSS, ModelColorSwatches } from './src/client/usage-page.js'",
         "export { SPRING_TAP } from './src/client/springs.js'",
       ].join('\n'),
       resolveDir: PLUGIN,
@@ -54,6 +55,16 @@ const client = await loadClientModules()
 
 const renderedSwatchesHtml = renderToStaticMarkup(
   React.createElement(client.AccentSwatches, { value: null, fallback: '#4d6bfe', pick: () => {} }),
+)
+const renderedModelSwatchesHtml = renderToStaticMarkup(
+  React.createElement(client.ModelColorSwatches, { value: null, defaultInk: 'deepseek', onPick: () => {} }),
+)
+const renderedSectionMenuHtml = renderToStaticMarkup(
+  React.createElement(client.ContextMenu, {
+    menu: { kind: 'section', id: 's1', x: 0, y: 0 },
+    roster: { sections: [{ id: 's1', name: 'Work', color: null }], bots: [], rooms: [], byId: {}, roomsById: {} },
+    actions: { closeMenu: () => {} },
+  }),
 )
 const renderedSwitchHtml = renderToStaticMarkup(
   React.createElement(client.Switch, { on: true, onChange: () => {}, label: 'Toggle' }),
@@ -103,21 +114,17 @@ const mainHtml = `<!doctype html>
   .card h3 { margin: 0; font-size: 12px; color: var(--bt-ink-2); }
   .card .bt-menu { position: relative; left: auto; top: auto; width: 200px; animation: none; }
   /* Simulate a 17px classic Windows/Linux vertical scrollbar inside a 200px menu. */
-  #sec-menu-scroll { max-height: 110px; overflow-y: scroll; scrollbar-width: auto; }
-  #sec-menu-scroll::-webkit-scrollbar { width: 17px; height: 17px; }
-  #sec-menu-scroll::-webkit-scrollbar-thumb { background: var(--bt-line-2); }
+  #sec-menu-scroll-host .bt-menu { max-height: 110px; overflow-y: scroll; scrollbar-width: auto; }
+  #sec-menu-scroll-host .bt-menu::-webkit-scrollbar { width: 17px; height: 17px; }
+  #sec-menu-scroll-host .bt-menu::-webkit-scrollbar-thumb { background: var(--bt-line-2); }
 </style>
 </head>
 <body>
 <div class="grid">
   <section class="card">
-    <h3>Swatches &amp; Custom Swatch (real AccentSwatches)</h3>
+    <h3>Swatches &amp; Model Swatches (real AccentSwatches &amp; ModelColorSwatches)</h3>
     <div id="swatches-host">${renderedSwatchesHtml}</div>
-    <div class="bt-us-swatches" id="us-swatches">
-      <button type="button" class="bt-swatch bt-us-swatch" id="us1" style="background:#4d6bfe"></button>
-      <button type="button" class="bt-swatch bt-us-swatch" id="us2" style="background:#ff9800"></button>
-      <button type="button" class="bt-swatch bt-us-swatch" id="us3" style="background:#00c972"></button>
-    </div>
+    <div id="us-swatches-host">${renderedModelSwatchesHtml}</div>
   </section>
 
   <section class="card">
@@ -135,41 +142,20 @@ const mainHtml = `<!doctype html>
   </section>
 
   <section class="card">
-    <h3>Sidebar Section Menu Color Dots (200px menu)</h3>
-    <div class="bt-menu" id="sec-menu" role="menu">
-      <div class="bt-menu-sub-head">Section color</div>
-      <div class="bt-menu-colors" id="menu-colors">
-        <button type="button" class="bt-menu-color-dot" id="mc0" aria-pressed="true" style="background:var(--bt-hover)"></button>
-        <button type="button" class="bt-menu-color-dot" id="mc1" style="background:#4d6bfe"></button>
-        <button type="button" class="bt-menu-color-dot" id="mc2" style="background:#ff9800"></button>
-        <button type="button" class="bt-menu-color-dot" id="mc3" style="background:#00c972"></button>
-        <button type="button" class="bt-menu-color-dot" id="mc4" style="background:#a97efe"></button>
-        <button type="button" class="bt-menu-color-dot" id="mc5" style="background:#ff5eb1"></button>
+    <h3>Sidebar Section Menu Color Dots (real SectionMenu in 200px menu)</h3>
+    <div id="sec-menu-host">${renderedSectionMenuHtml}</div>
+    <div class="bt-folder-mode">
+      <div class="bt-folder-mode-left">
+        <span class="bt-folder-mode-label">Mode</span>
+        <button type="button" class="bt-folder-mode-switch" id="fm-switch" role="switch" aria-checked="true"><span class="bt-switch-knob"></span></button>
       </div>
-      <div class="bt-folder-mode">
-        <div class="bt-folder-mode-left">
-          <span class="bt-folder-mode-label">Mode</span>
-          <button type="button" class="bt-folder-mode-switch" id="fm-switch" role="switch" aria-checked="true"><span class="bt-switch-knob"></span></button>
-        </div>
-        <button type="button" class="bt-folder-mode-done" id="fm-done">Done</button>
-      </div>
+      <button type="button" class="bt-folder-mode-done" id="fm-done">Done</button>
     </div>
   </section>
 
   <section class="card">
-    <h3>200px Menu with Classic 17px Vertical Scrollbar &amp; DynamicIsland Dots (real IslandPager)</h3>
-    <div class="bt-menu" id="sec-menu-scroll" role="menu">
-      <div class="bt-menu-sub-head">Section color</div>
-      <div class="bt-menu-colors" id="menu-colors-scroll">
-        <button type="button" class="bt-menu-color-dot" id="mcs0" aria-pressed="true" style="background:var(--bt-hover)"></button>
-        <button type="button" class="bt-menu-color-dot" id="mcs1" style="background:#4d6bfe"></button>
-        <button type="button" class="bt-menu-color-dot" id="mcs2" style="background:#ff9800"></button>
-        <button type="button" class="bt-menu-color-dot" id="mcs3" style="background:#00c972"></button>
-        <button type="button" class="bt-menu-color-dot" id="mcs4" style="background:#a97efe"></button>
-        <button type="button" class="bt-menu-color-dot" id="mcs5" style="background:#ff5eb1"></button>
-      </div>
-      <div style="height:120px"></div>
-    </div>
+    <h3>200px Menu with Classic 17px Vertical Scrollbar &amp; DynamicIsland Dots (real SectionMenu &amp; IslandPager)</h3>
+    <div id="sec-menu-scroll-host">${renderedSectionMenuHtml}</div>
     <div id="island-host">${renderedIslandPagerHtml}</div>
   </section>
 </div>
@@ -205,6 +191,32 @@ test('ds-bot compact UI hit targets reach 28x28px without neighbor overlap, clip
         const inp = swCustom.querySelector('input[type="color"]')
         if (inp) inp.id = 'sw-custom-input'
       }
+      const usSwatchBtns = [...document.querySelectorAll('#us-swatches-host button.bt-us-swatch')]
+      usSwatchBtns.forEach((btn, i) => { btn.id = `us${i + 1}` })
+      if (usSwatchBtns.length < 11) {
+        failures.push(`ModelColorSwatches rendered ${usSwatchBtns.length} swatch buttons (expected >= 11 including default)`)
+      }
+      const usCustom = document.querySelector('#us-swatches-host .bt-swatch-custom.bt-us-swatch')
+      if (usCustom) {
+        usCustom.id = 'us-custom'
+        const inp = usCustom.querySelector('input[type="color"]')
+        if (inp) inp.id = 'us-custom-input'
+      }
+      const secMenu = document.querySelector('#sec-menu-host .bt-menu')
+      if (secMenu) secMenu.id = 'sec-menu'
+      const mcDots = [...document.querySelectorAll('#sec-menu-host .bt-menu-color-dot')]
+      mcDots.forEach((btn, i) => { btn.id = `mc${i}` })
+      if (mcDots.length !== 6) failures.push(`#sec-menu rendered ${mcDots.length} color dots (expected 6)`)
+      const secMenuScroll = document.querySelector('#sec-menu-scroll-host .bt-menu')
+      if (secMenuScroll) {
+        secMenuScroll.id = 'sec-menu-scroll'
+        // Scroll the real menu so the color-dot row is in view inside the 110px scrollable container.
+        const row = secMenuScroll.querySelector('.bt-menu-colors')
+        if (row) row.scrollIntoView({ block: 'center' })
+      }
+      const mcsDots = [...document.querySelectorAll('#sec-menu-scroll-host .bt-menu-color-dot')]
+      mcsDots.forEach((btn, i) => { btn.id = `mcs${i}` })
+      if (mcsDots.length !== 6) failures.push(`#sec-menu-scroll rendered ${mcsDots.length} color dots (expected 6)`)
       const swBtn = document.querySelector('#switch-host .bt-switch')
       if (swBtn) swBtn.id = 'switch-btn'
       const searchClear = document.querySelector('#search-host .bt-ui-search-clear')
@@ -251,17 +263,18 @@ test('ds-bot compact UI hit targets reach 28x28px without neighbor overlap, clip
       for (const id of [
         'hit-target-btn',
         ...swatchBtns.map(b => b.id),
-        'us1', 'us2', 'us3',
+        ...usSwatchBtns.map(b => b.id),
         'avtab1', 'avtab2',
         'mini-btn', 'switch-btn', 'search-clear',
-        'mc0', 'mc1', 'mc2', 'mc3', 'mc4', 'mc5',
-        'mcs0', 'mcs1', 'mcs2', 'mcs3', 'mcs4', 'mcs5',
+        ...mcDots.map(b => b.id),
+        ...mcsDots.map(b => b.id),
         'fm-switch', 'fm-done',
       ]) {
         check28(id)
       }
-      // Custom swatch input covers 28x28 centered on #sw-custom (::after intentionally disabled).
+      // Custom swatch inputs cover 28x28 centered on #sw-custom and #us-custom (::after intentionally disabled).
       check28('sw-custom', { expectId: 'sw-custom-input', checkPseudo: false })
+      check28('us-custom', { expectId: 'us-custom-input', checkPseudo: false })
 
       // Verify SectionMenu color dot selected ring matches real aria-pressed="true" output.
       const mc0Style = getComputedStyle(document.getElementById('mc0'))

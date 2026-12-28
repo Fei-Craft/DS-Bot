@@ -392,7 +392,39 @@ test('Desktop shell and start wizard hit targets reach 28x28px without overlap, 
         failures.push(`newerUpdating .card-scroll vertical overflow: scrollHeight=${newerScroll.scrollHeight} > clientHeight=${newerScroll.clientHeight}`)
       }
 
-      // 3) Unhide .footrow .place for the real data-look="small" button active-scale test.
+      // 3) failed card with .banner-down downloading link and disclose link using long Chinese copy.
+      newerCard.hidden = true
+      const failedCard = document.querySelector('section.card[data-kind="failed"]')
+      failedCard.hidden = false
+      failedCard.querySelector('.lead').textContent = '启动核心服务失败，已检测到新版本可用于修复当前启动异常。'
+      failedCard.querySelector('.do').textContent = '建议先等待更新包下载完成，或展开详细信息并复制诊断日志后重试。'
+      const banner = failedCard.querySelector('.banner')
+      banner.hidden = false
+      banner.querySelector('.banner-row .lead').textContent = '发现新版本 v1.2.0，正在后台获取安装包'
+      banner.querySelector('[data-u="available"]').hidden = true
+      banner.querySelector('[data-u="installing"]').hidden = true
+      banner.querySelector('[data-u="failed"]').hidden = true
+      const bannerDown = banner.querySelector('.banner-down')
+      bannerDown.hidden = false
+      bannerDown.querySelector('[data-t="card.update.downloading"]').textContent = '正在下载更新 42%（18.4 / 43.8 MB）'
+      bannerDown.querySelector('[data-t="card.update.slow"]').textContent = '下载太慢？'
+      const failedManualLink = bannerDown.querySelector('[data-act="manualDownload"]')
+      failedManualLink.textContent = '前往浏览器手动下载安装包'
+      failedCard.querySelector('[data-main]').textContent = '重新启动'
+      failedCard.querySelector('[data-act="copyDetails"]').textContent = '复制详情'
+      failedCard.querySelector('[data-act="saveLog"]').textContent = '保存日志'
+      const failedDisclose = failedCard.querySelector('[data-act="toggleDetails"]')
+      failedDisclose.querySelector('span').textContent = '展开详细信息'
+      check28(failedManualLink, 'failed .banner-down manualDownload')
+      check28(failedDisclose, 'failed disclose toggleDetails')
+      const failedScroll = failedCard.querySelector('.card-scroll')
+      if (failedScroll.scrollHeight > failedScroll.clientHeight) {
+        failures.push(`failed card .card-scroll overflowed at 720x540: ${failedScroll.scrollHeight} > ${failedScroll.clientHeight}`)
+      }
+
+      // Restore newerUpdating for the edge-press test below, and unhide .footrow .place for data-look="small".
+      failedCard.hidden = true
+      newerCard.hidden = false
       const place = document.querySelector('footer.footrow .place')
       place.hidden = false
       place.querySelector('.place-text').textContent = '~/.ds-bot'
@@ -433,6 +465,55 @@ test('Desktop shell and start wizard hit targets reach 28x28px without overlap, 
       if (activeScale !== 'none') startFailures.push(`#${id} shrunk on :active (scale=${activeScale})`)
       if (!clicked) startFailures.push(`#${id} dropped outer-edge click at (${x.toFixed(1)},${y.toFixed(1)})`)
     }
+
+    // 4) Short-window 720x500 (@media (max-height:520px)) check with Chinese/long copy on import & failed cards.
+    await page.setViewportSize({ width: 720, height: 500 })
+    const shortViewportFailures = await page.evaluate(() => {
+      const failures = []
+      const hitAt = (x, y) => document.elementFromPoint(x, y)
+      const check28 = (el, label) => {
+        const r = el.getBoundingClientRect()
+        const cx = r.left + r.width / 2
+        const cy = r.top + r.height / 2
+        const halfW = Math.max(r.width / 2, 14) - 0.6
+        const halfH = Math.max(r.height / 2, 14) - 0.6
+        for (const [side, x, y] of [
+          ['left', cx - halfW, cy],
+          ['right', cx + halfW, cy],
+          ['top', cx, cy - halfH],
+          ['bottom', cx, cy + halfH],
+        ]) {
+          const hit = hitAt(x, y)
+          if (!hit || !el.contains(hit)) {
+            failures.push(`720x500 ${label} ${side} (${x.toFixed(1)},${y.toFixed(1)}) hit ${hit ? `${hit.tagName}#${hit.id}.${hit.className}` : 'null'}`)
+          }
+        }
+      }
+      document.querySelector('section.card[data-kind="newerUpdating"]').hidden = true
+      const importCard = document.querySelector('section.card[data-kind="import"]')
+      importCard.hidden = false
+      importCard.querySelector('.more .models').hidden = true
+      importCard.querySelector('.card-title').textContent = '从已有配置导入你的助手与设置'
+      importCard.querySelector('[data-t^="card.import.extra"]').textContent = '复制之前的助手记忆、模型配置和常用工作区偏好设置。'
+      importCard.querySelector('[data-t="card.import.model"]').textContent = '当前默认模型：deepseek-chat'
+      const changeModelBtn = importCard.querySelector('[data-act="toggleModels"]')
+      changeModelBtn.textContent = '更换默认模型'
+      const [opt1, opt2] = importCard.querySelectorAll('.opts label')
+      opt1.querySelector('span').textContent = '重新生成本地密钥'
+      opt2.querySelector('span').textContent = '跳过工作区文件'
+      check28(changeModelBtn, 'import changeModel')
+      check28(opt1, 'import opt1')
+      check28(opt2, 'import opt2')
+      check28(importCard.querySelector('[data-act="toggleMore"]'), 'import toggleMore')
+
+      importCard.hidden = true
+      const failedCard = document.querySelector('section.card[data-kind="failed"]')
+      failedCard.hidden = false
+      check28(failedCard.querySelector('.banner-down [data-act="manualDownload"]'), 'failed manualDownload')
+      check28(failedCard.querySelector('[data-act="toggleDetails"]'), 'failed toggleDetails')
+      return failures
+    })
+    startFailures.push(...shortViewportFailures)
 
     assert.deepEqual(startFailures, [], `Start wizard hit-target failures:\n${startFailures.join('\n')}`)
   } finally {

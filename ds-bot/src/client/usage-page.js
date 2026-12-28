@@ -278,7 +278,7 @@ export function Chart({ range, columns, series, tipSeries, by, onBy, onPick }) {
 
 const capitalize = name => name.slice(0, 1).toUpperCase() + name.slice(1)
 
-function ModelColorSwatches({ value, defaultInk, onPick }) {
+export function ModelColorSwatches({ value, defaultInk, onPick }) {
   const customHex = isHex(value) ? value : null
   const pickerHex = customHex ?? (INKS[value]?.[0] ?? INKS[defaultInk]?.[0] ?? INKS.deepseek[0])
   return h('div', { className: 'bt-us-swatches', role: 'group', 'aria-label': t('Model colors') },
