@@ -134,6 +134,7 @@ function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unkn
   const announcements: string[] = []
   const rnMock = {
     AccessibilityInfo: { announceForAccessibility(msg: string) { announcements.push(msg) } },
+    ActivityIndicator: () => React.createElement('span', { 'data-rn': 'ActivityIndicator' }),
     Alert: { alert() {} },
     Image: (props: any) => React.createElement('img', { src: props.source?.uri }),
     KeyboardAvoidingView: (props: any) => React.createElement('div', { 'data-rn': 'KeyboardAvoidingView' }, props.children),
@@ -149,7 +150,7 @@ function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unkn
       onClick: () => { if (!props.disabled) props.onPress?.() },
     }, props.children),
     ScrollView: (props: any) => React.createElement('div', { 'data-rn': 'ScrollView' }, props.children),
-    StyleSheet: { create: (s: unknown) => s },
+    StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 },
     Switch: (props: any) => React.createElement('input', { type: 'checkbox', checked: Boolean(props.value), onChange: () => props.onValueChange?.(!props.value) }),
     Text: (props: any) => React.createElement('span', {
       'data-rn': 'Text',
@@ -170,6 +171,56 @@ function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unkn
     }, props.children),
   }
 
+  const formMock = {
+    PAGE_INSET: 16,
+    Page: (props: any) => React.createElement('div', { 'data-ui': 'Page' }, props.children),
+    PageScroll: (props: any) => React.createElement('div', { 'data-ui': 'PageScroll' }, props.children),
+    Section: (props: any) => React.createElement('div', { 'data-ui': 'Section' },
+      props.label ? React.createElement(rnMock.Text, null, props.label) : null,
+      props.children,
+    ),
+    Row: (props: any) => {
+      const content = [
+        React.createElement(rnMock.Text, { key: 'l' }, props.label),
+        props.hint ? React.createElement(rnMock.Text, { key: 'h' }, props.hint) : null,
+        props.value !== undefined ? React.createElement(rnMock.Text, { key: 'v' }, props.value) : null,
+        props.end ?? null,
+      ]
+      return props.onPress
+        ? React.createElement(rnMock.Pressable, { disabled: props.disabled, accessibilityLabel: props.accessibilityLabel, onPress: props.onPress }, content)
+        : React.createElement('div', { 'data-ui': 'Row' }, content)
+    },
+    InputRow: (props: any) => React.createElement('div', { 'data-ui': 'InputRow' },
+      React.createElement(rnMock.TextInput, {
+        ...props,
+        placeholder: props.placeholder ?? props.label,
+        editable: !props.disabled && props.editable !== false,
+      }),
+      props.end ?? null,
+    ),
+    Button: (props: any) => React.createElement(rnMock.Pressable, {
+      disabled: Boolean(props.disabled || props.busy),
+      onPress: props.onPress,
+    }, props.label),
+    ButtonRow: (props: any) => React.createElement('div', { 'data-ui': 'ButtonRow' }, props.children),
+    ErrorNote: (props: any) => (props.text ? React.createElement(rnMock.Text, null, props.text) : null),
+    Segmented: (props: any) => React.createElement('div', { 'data-ui': 'Segmented' },
+      (props.options ?? []).map((opt: any) => React.createElement(rnMock.Pressable, {
+        key: opt.id,
+        disabled: props.disabled,
+        onPress: () => props.onPick?.(opt.id),
+      }, opt.label)),
+    ),
+    SwitchRow: (props: any) => React.createElement(rnMock.Pressable, {
+      disabled: props.disabled,
+      accessibilityLabel: props.label,
+      onPress: () => props.onChange?.(!props.on),
+    }, props.label),
+    ChoiceRow: (props: any) => React.createElement('div', { 'data-ui': 'ChoiceRow' }, props.label),
+    RadioRow: (props: any) => React.createElement(rnMock.Pressable, { disabled: props.disabled, onPress: props.onPress }, props.label),
+    Field: (props: any) => React.createElement(rnMock.TextInput, { placeholder: props.placeholder ?? props.label, value: props.value ?? '', editable: !props.disabled }),
+  }
+
   const transpile = (rel: string) => ts.transpileModule(
     readFileSync(new URL(rel, import.meta.url), 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
@@ -186,12 +237,19 @@ function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unkn
       './async-action-core.ts': { createAsyncActionController, createFeedbackStore, isUnlockCanceledError, normalizeActionError },
       './i18n.ts': { t: (s: string, params?: Record<string, unknown>) => params ? s.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? '')) : s, timeLabel: () => '' },
       '../ui/i18n.ts': { t: (s: string, params?: Record<string, unknown>) => params ? s.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? '')) : s, timeLabel: () => '' },
-      './tokens.ts': { radius: { card: 12 }, shadow: () => ({}), type: { small: {}, caption: {}, settingsRow: {} }, useTheme: () => ({ p: { card: '#fff', danger: '#c00', green: '#0a0', accent: '#06f', accentInk: '#fff', ink: '#111', ink2: '#666', ink3: '#999', line: '#eee', hover: '#f5f5f5' }, dark: false }) },
-      '../ui/tokens.ts': { radius: { card: 12 }, shadow: () => ({}), type: { small: {}, caption: {}, settingsRow: {} }, inkColor: () => '#111', useTheme: () => ({ p: { card: '#fff', danger: '#c00', green: '#0a0', accent: '#06f', accentInk: '#fff', ink: '#111', ink2: '#666', ink3: '#999', line: '#eee', hover: '#f5f5f5', bg: '#fff' }, dark: false }) },
+      './tokens.ts': { MONO: 'monospace', typedRow: {}, radius: { card: 12, row: 8, dialog: 12, item: 6 }, shadow: () => ({}), type: { small: {}, caption: {}, settingsRow: {}, rowPreview: {}, pageTitle: {} }, useTheme: () => ({ p: { card: '#fff', danger: '#c00', green: '#0a0', accent: '#06f', accentInk: '#fff', ink: '#111', ink2: '#666', ink3: '#999', line: '#eee', hover: '#f5f5f5' }, dark: false }) },
+      '../ui/tokens.ts': { MONO: 'monospace', typedRow: {}, radius: { card: 12, row: 8, dialog: 12, item: 6 }, shadow: () => ({}), type: { small: {}, caption: {}, settingsRow: {}, rowPreview: {}, pageTitle: {} }, inkColor: () => '#111', useTheme: () => ({ p: { card: '#fff', danger: '#c00', green: '#0a0', accent: '#06f', accentInk: '#fff', ink: '#111', ink2: '#666', ink3: '#999', line: '#eee', hover: '#f5f5f5', bg: '#fff' }, dark: false }) },
       '../team/context.tsx': { useTeam: () => ({ team: { bots: [], rooms: [] }, call: callImpl }) },
       '../nav/sheet.tsx': { confirmDanger: (_t: string, _b: string, fn: () => void) => fn(), Sheet: (p: any) => React.createElement('div', null, p.children), SheetHeader: () => null, useInSheet: () => false },
       '../team/memory.ts': { memorySummaryText: () => null },
-      '../ui/icons.tsx': { CheckIcon: () => null, ChevronLeftIcon: () => null, ChevronRightIcon: () => null, GearIcon: () => null },
+      '../ui/form.tsx': formMock,
+      '../ui/top-bar.tsx': { TopBar: (props: any) => React.createElement('div', { 'data-ui': 'TopBar' }, props.title) },
+      '../ui/bottom-sheet.tsx': { BottomSheet: (props: any) => React.createElement(rnMock.Modal, { visible: props.visible }, props.children) },
+      '../ui/press.tsx': {
+        Press: (props: any) => React.createElement(rnMock.Pressable, props),
+        IconButton: (props: any) => React.createElement(rnMock.Pressable, { accessibilityLabel: props.label, disabled: props.disabled, onPress: props.onPress }, props.children),
+      },
+      '../ui/icons.tsx': { CheckIcon: () => null, ChevronLeftIcon: () => null, ChevronRightIcon: () => null, CloseIcon: () => null, FolderIcon: () => null, GearIcon: () => null, PauseIcon: () => null, PlayIcon: () => null, TrashIcon: () => null },
       '../ui/phrases.ts': { roomTitle: () => '' },
       '../../../ds-bot/src/shared/characters.js': { lookOf: () => ({}), PICKER_SHAPES: [] },
       ...extra,
