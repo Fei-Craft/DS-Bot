@@ -74,6 +74,12 @@ if (startPage !== undefined) {
     proxy: proxyBridge(),
     // The app's own launch-at-login setting (Windows / macOS / Linux).
     loginItem: loginItemBridge(),
+    // Native OS microphone permission status, request prompt, and privacy settings link.
+    microphone: {
+      status: () => ipcRenderer.invoke('ds-bot:microphone-status'),
+      request: () => ipcRenderer.invoke('ds-bot:microphone-request'),
+      openSettings: () => ipcRenderer.invoke('ds-bot:microphone-open-settings'),
+    },
     // Computer use: the OS idle time behind the foreground gate, and the floating
     // indicator's entries; the window answers its buttons.
     idleSeconds: () => ipcRenderer.invoke('ds-bot:idle-seconds'),
