@@ -1578,7 +1578,8 @@ async function restoreBackupArchiveUnlocked({
           throw new Error('Invalid backup archive: bot-home/secrets.json is not valid JSON')
         }
         let archiveSecretsPayload
-        if (isEncryptedSecretsFile(parsedSecrets)) {
+        const archiveEncrypted = isEncryptedSecretsFile(parsedSecrets)
+        if (archiveEncrypted) {
           if (typeof passphrase !== 'string' || passphrase.trim().length === 0) {
             throw new Error('This backup archive contains encrypted secrets.json. Provide the archive passphrase to verify and restore it.')
           }
@@ -1622,6 +1623,9 @@ async function restoreBackupArchiveUnlocked({
           const serializedSecrets = existingEncrypted
             ? encryptSecrets(mergedSecrets, passphrase)
             : mergedSecrets
+          if (archiveEncrypted && !existingEncrypted) {
+            report.warnings.push('Encrypted secrets.json from the backup archive was merged into an unencrypted local secrets.json vault and written as plaintext. Enable secrets encryption if you want secrets encrypted at rest.')
+          }
           await writeFileFlushed(secretsDest, `${JSON.stringify(serializedSecrets, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
           mergeOverwriteFiles.add('secrets.json')
         } else {

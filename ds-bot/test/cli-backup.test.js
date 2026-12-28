@@ -536,31 +536,67 @@ test('ds-bot CLI supports --flag=true|false, rejects corrupt backup-config.json,
   }
 })
 
-test('ds-bot CLI honors DSH_HOME alongside --home and outputs JSON error for restore missing archive path', () => {
+test('ds-bot CLI isolates --home from ambient DSH_HOME, supports --dsh-home, and preserves DS_BOT_HOME+DSH_HOME pairing', () => {
   const { dshRoot, home } = makeCliHome()
-  const customDsh = mkdtempSync(join(tmpdir(), 'ds-bot-cli-dsh-env-'))
+  const liveDsh = mkdtempSync(join(tmpdir(), 'ds-bot-cli-live-dsh-'))
+  const stagingRoot = mkdtempSync(join(tmpdir(), 'ds-bot-cli-staging-'))
+  const flatDsh = mkdtempSync(join(tmpdir(), 'ds-bot-cli-flat-dsh-'))
   const outDir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-dsh-out-'))
   try {
-    // Place a session only under customDsh (not under dirname(home)) and pass --home + DSH_HOME.
-    const sessDir = join(customDsh, 'sessions', '_no-cwd', 'part-cli')
-    mkdirSync(sessDir, { recursive: true })
+    // 1. Place a live session under ambient DSH_HOME and run backup + replace restore against --home staging.
+    const liveSessDir = join(liveDsh, 'sessions', '_no-cwd', 'live-part')
+    mkdirSync(liveSessDir, { recursive: true })
+    const liveSessFile = join(liveSessDir, 'session.v4.jsonl')
+    writeFileSync(liveSessFile, 'live-session-sentinel\n')
+
+    const archiveOut = join(outDir, 'staging-backup.zip')
+    runCli(['backup', '--home', home, '--out', archiveOut, '--json'], { DSH_HOME: liveDsh })
+    const stagingHome = join(stagingRoot, 'bot')
+    runCli(['restore', archiveOut, '--home', stagingHome, '--mode', 'replace', '--json'], { DSH_HOME: liveDsh })
+    assert.equal(readFileSync(liveSessFile, 'utf8'), 'live-session-sentinel\n', 'ambient DSH_HOME/sessions must not be overwritten or deleted when --home is passed')
+    assert.ok(existsSync(join(stagingRoot, 'sessions', '_no-cwd', 'part-cli', 'session.v4.jsonl')), 'restored sessions must land under --home parent, not ambient DSH_HOME')
+
+    // 2. Place a session only under liveDsh (not under dirname(home)):
+    //    - --home + --dsh-home explicitly targets liveDsh
+    //    - DS_BOT_HOME + DSH_HOME env pairing continues to target liveDsh
+    const customSessDir = join(liveDsh, 'sessions', '_no-cwd', 'part-cli')
+    mkdirSync(customSessDir, { recursive: true })
     const header = { type: 'session', version: 4, id: 'part-cli', createdAt: 1736931600000 }
     const events = [
       { seq: 1, type: 'turn/start', time: 1736931600000, data: { turn: 1 } },
       { seq: 2, type: 'user/message', time: 1736931601000, data: { source: { kind: 'user' }, content: 'From DSH_HOME' } },
     ]
-    writeFileSync(join(sessDir, 'session.v4.jsonl'), serializeSessionLogBuffer(header, events, { compressed: false }))
-    // Remove session from default dshRoot to prove customDsh was used.
+    writeFileSync(join(customSessDir, 'session.v4.jsonl'), serializeSessionLogBuffer(header, events, { compressed: false }))
     rmSync(join(dshRoot, 'sessions'), { recursive: true, force: true })
 
-    const exportOut = join(outDir, 'from-dsh-home.json')
-    runCli(['export', '--home', home, '--bot', 'bot-cli', '--format', 'json', '--out', exportOut, '--json'], {
-      DSH_HOME: customDsh,
-    })
-    const exported = JSON.parse(readFileSync(exportOut, 'utf8'))
-    assert.deepEqual(exported.messages.map(m => m.text), ['From DSH_HOME'])
+    const exportFlagOut = join(outDir, 'from-dsh-flag.json')
+    runCli(['export', '--home', home, '--dsh-home', liveDsh, '--bot', 'bot-cli', '--format', 'json', '--out', exportFlagOut, '--json'])
+    assert.deepEqual(JSON.parse(readFileSync(exportFlagOut, 'utf8')).messages.map(m => m.text), ['From DSH_HOME'])
 
-    // restore --json with missing archive path must exit 2 and emit valid JSON to stdout.
+    const exportEnvOut = join(outDir, 'from-dsh-env-pair.json')
+    runCli(['export', '--bot', 'bot-cli', '--format', 'json', '--out', exportEnvOut, '--json'], {
+      DS_BOT_HOME: home,
+      DSH_HOME: liveDsh,
+    })
+    assert.deepEqual(JSON.parse(readFileSync(exportEnvOut, 'utf8')).messages.map(m => m.text), ['From DSH_HOME'])
+
+    // 3. When state.json sits directly inside DSH_HOME (no bot/ subdir), dshHome must stay DSH_HOME (not dirname(DSH_HOME)).
+    writeFileSync(join(flatDsh, 'state.json'), readFileSync(join(home, 'state.json')))
+    const flatSessDir = join(flatDsh, 'sessions', '_no-cwd', 'part-cli')
+    mkdirSync(flatSessDir, { recursive: true })
+    const flatEvents = [
+      { seq: 1, type: 'turn/start', time: 1736931600000, data: { turn: 1 } },
+      { seq: 2, type: 'user/message', time: 1736931601000, data: { source: { kind: 'user' }, content: 'From flat DSH_HOME' } },
+    ]
+    writeFileSync(join(flatSessDir, 'session.v4.jsonl'), serializeSessionLogBuffer(header, flatEvents, { compressed: false }))
+    const flatExportOut = join(outDir, 'from-flat-dsh.json')
+    runCli(['export', '--bot', 'bot-cli', '--format', 'json', '--out', flatExportOut, '--json'], {
+      DSH_HOME: flatDsh,
+      DS_BOT_HOME: '',
+    })
+    assert.deepEqual(JSON.parse(readFileSync(flatExportOut, 'utf8')).messages.map(m => m.text), ['From flat DSH_HOME'])
+
+    // 4. restore --json with missing archive path must exit 2 and emit valid JSON to stdout.
     const res = spawnSync(process.execPath, [CLI_PATH, 'restore', '--home', home, '--json'], {
       encoding: 'utf8',
     })
@@ -570,7 +606,9 @@ test('ds-bot CLI honors DSH_HOME alongside --home and outputs JSON error for res
     assert.match(errPayload.error, /specify an archive path/i)
   } finally {
     rmSync(dshRoot, { recursive: true, force: true })
-    rmSync(customDsh, { recursive: true, force: true })
+    rmSync(liveDsh, { recursive: true, force: true })
+    rmSync(stagingRoot, { recursive: true, force: true })
+    rmSync(flatDsh, { recursive: true, force: true })
     rmSync(outDir, { recursive: true, force: true })
   }
 })

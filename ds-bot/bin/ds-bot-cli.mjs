@@ -188,6 +188,7 @@ function usage() {
     'Global options:',
     '  --endpoint <url>        Override base URL (default: auto-discover api-endpoint.json)',
     '  --home <dir>            Specify DS Bot data directory for endpoint discovery',
+    '  --dsh-home <dir>        Override DSH home directory (sessions/attachments) for backup/restore/export',
     '  --token-file <path>     Read Bearer token from file (default: DS_BOT_API_TOKEN env)',
     '  --json                  Output raw JSON',
   ].join('\n')
@@ -490,42 +491,56 @@ export async function main(argv) {
     const asJson = flags.json === true
     const legacyProductName = (await import('../src/host/legacy.mjs').catch(() => ({}))).LEGACY_PRODUCT_NAME || ''
     const resolveBotHome = () => {
+      const explicitDsh = typeof flags['dsh-home'] === 'string' && flags['dsh-home'].trim() !== ''
+        ? resolve(expandHomePath(flags['dsh-home'].trim()))
+        : ''
       const envDsh = process.env.DSH_HOME?.trim() || ''
       const resolvedEnvDsh = envDsh ? resolve(expandHomePath(envDsh)) : ''
-      const explicitBot = typeof flags.home === 'string' && flags.home.trim() !== ''
+      const explicitHomeFlag = typeof flags.home === 'string' && flags.home.trim() !== ''
         ? flags.home.trim()
-        : (process.env.DS_BOT_HOME?.trim() || '')
-      if (explicitBot) {
-        const resolved = resolve(expandHomePath(explicitBot))
-        if (existsSync(join(resolved, 'state.json'))) return { home: resolved, dshHome: resolvedEnvDsh || dirname(resolved) }
-        if (existsSync(join(resolved, 'bot', 'state.json'))) return { home: join(resolved, 'bot'), dshHome: resolvedEnvDsh || resolved }
+        : ''
+      const envBotHome = process.env.DS_BOT_HOME?.trim() || ''
+      if (explicitHomeFlag || envBotHome) {
+        const resolved = resolve(expandHomePath(explicitHomeFlag || envBotHome))
+        // Explicit --home isolates the operation from ambient DSH_HOME unless --dsh-home is also supplied.
+        // Env DS_BOT_HOME continues to pair with env DSH_HOME (or explicit --dsh-home).
+        const dshOverride = explicitHomeFlag ? explicitDsh : (explicitDsh || resolvedEnvDsh)
+        if (existsSync(join(resolved, 'state.json'))) return { home: resolved, dshHome: dshOverride || dirname(resolved) }
+        if (existsSync(join(resolved, 'bot', 'state.json'))) return { home: join(resolved, 'bot'), dshHome: dshOverride || resolved }
         return basename(resolved) === 'bot'
-          ? { home: resolved, dshHome: resolvedEnvDsh || dirname(resolved) }
-          : { home: join(resolved, 'bot'), dshHome: resolvedEnvDsh || resolved }
+          ? { home: resolved, dshHome: dshOverride || dirname(resolved) }
+          : { home: join(resolved, 'bot'), dshHome: dshOverride || resolved }
       }
+      const effectiveDsh = explicitDsh || resolvedEnvDsh
       const appData = desktopDataDir(legacyProductName)
       const candidates = [
-        ...(resolvedEnvDsh ? [resolvedEnvDsh, join(resolvedEnvDsh, 'bot')] : []),
+        ...(effectiveDsh ? [join(effectiveDsh, 'bot'), effectiveDsh] : []),
         ...(appData ? [join(appData, 'bot')] : []),
         join(homedir(), '.ds-bot', 'bot'),
         join(homedir(), '.dsh', 'bot'),
       ]
       for (const dir of candidates) {
-        if (existsSync(join(dir, 'state.json'))) return { home: dir, dshHome: dirname(dir) }
+        if (existsSync(join(dir, 'state.json'))) {
+          const dshHome = explicitDsh
+            || (dir === effectiveDsh
+              ? (basename(effectiveDsh) === 'bot' ? dirname(effectiveDsh) : effectiveDsh)
+              : dirname(dir))
+          return { home: dir, dshHome }
+        }
       }
-      if (resolvedEnvDsh) {
-        return basename(resolvedEnvDsh) === 'bot'
-          ? { home: resolvedEnvDsh, dshHome: dirname(resolvedEnvDsh) }
-          : { home: join(resolvedEnvDsh, 'bot'), dshHome: resolvedEnvDsh }
+      if (effectiveDsh) {
+        return basename(effectiveDsh) === 'bot'
+          ? { home: effectiveDsh, dshHome: explicitDsh || dirname(effectiveDsh) }
+          : { home: join(effectiveDsh, 'bot'), dshHome: effectiveDsh }
       }
       if (appData) {
-        return { home: join(appData, 'bot'), dshHome: appData }
+        return { home: join(appData, 'bot'), dshHome: explicitDsh || appData }
       }
       const fallback = join(homedir(), '.ds-bot', 'bot')
       if (!asJson) {
         console.error(`ds-bot ${command}: no existing state.json found in default locations; using ${fallback} (pass --home <dir> to override)`)
       }
-      return { home: fallback, dshHome: dirname(fallback) }
+      return { home: fallback, dshHome: explicitDsh || dirname(fallback) }
     }
 
     const loadLocalSecretsVault = async (homeDir) => {
@@ -727,6 +742,9 @@ export async function main(argv) {
         else {
           const r = restored.report
           console.log(`Restored (${r.mode}): +${r.addedBots.length} bots (${r.skippedBots.length} skipped), +${r.addedRooms.length} groups (${r.skippedRooms.length} skipped).`)
+          if (Array.isArray(r.warnings) && r.warnings.length > 0) {
+            for (const w of r.warnings) console.error(`Warning: ${w}`)
+          }
         }
         return 0
       }
@@ -1346,7 +1364,7 @@ export async function main(argv) {
             }
           }
           if (requireReadable && readableSessions === 0) {
-            throw new Error(`No readable DSH session logs found for Bot "${bot.name || bot.id}" under ${join(dshHome, 'sessions')}. Start DS Bot and export from Settings → Backup & export, or check --home / DSH_HOME.`)
+            throw new Error(`No readable DSH session logs found for Bot "${bot.name || bot.id}" under ${join(dshHome, 'sessions')}. Start DS Bot and export from Settings → Backup & export, or check --home / --dsh-home / DSH_HOME.`)
           }
           return {
             title: bot.name || bot.id,

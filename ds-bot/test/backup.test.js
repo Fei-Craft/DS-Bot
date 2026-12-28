@@ -1489,6 +1489,10 @@ test('merge restore merges encrypted secrets.json into plaintext or matching enc
     })
     assert.equal(mergedPlain.ok, true)
     assert.equal(mergedPlain.report.secretsRestored, true)
+    assert.ok(
+      mergedPlain.report.warnings.some(w => /encrypted secrets\.json.*plaintext/i.test(w)),
+      'merging encrypted archive secrets into a plaintext local vault must emit a clear warning',
+    )
     assert.deepEqual(reloadArgs, { secretsRestored: true, passphrase })
 
     const diskPlain = JSON.parse(readFileSync(join(targetHome, 'secrets.json'), 'utf8'))
@@ -1511,6 +1515,7 @@ test('merge restore merges encrypted secrets.json into plaintext or matching enc
       passphrase,
     })
     assert.equal(mergedEnc.ok, true)
+    assert.equal(mergedEnc.report.warnings.length, 0, 'merging into an encrypted local vault must not emit a plaintext warning')
     const diskEnc = JSON.parse(readFileSync(join(targetHome, 'secrets.json'), 'utf8'))
     assert.equal(isEncryptedSecretsFile(diskEnc), true, 'encrypted local vault must remain encrypted after merge')
     const decryptedMerged = decryptSecrets(diskEnc, passphrase)
