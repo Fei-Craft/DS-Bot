@@ -4,6 +4,7 @@
 // queues, and mutual exclusion across message read-aloud and Live voice.
 import { createSource } from './sources.js'
 import { stripHeader } from './text.js'
+import { clampTtsRate, resolveEffectiveTts } from '../shared/voice-prefs.js'
 
 // Han script, supplementary planes included — the same rule the host bills by.
 const CJK = /\p{Script=Han}/u
@@ -252,7 +253,7 @@ export const bytesOf = (base64) => {
 
 // One clip: an object URL on an audio element, 'done' | 'failed' | 'aborted'.
 // The URL is revoked at every outcome — none survives its clip.
-export const playClip = (clip, signal) => new Promise((resolve) => {
+export const playClip = (clip, signal, { rate = 1 } = {}) => new Promise((resolve) => {
   if (signal?.aborted || typeof Audio !== 'function') { resolve(signal?.aborted ? 'aborted' : 'failed'); return }
   if (typeof clip?.audioBase64 !== 'string' || clip.audioBase64 === '') { resolve('failed'); return }
   let url
@@ -263,6 +264,8 @@ export const playClip = (clip, signal) => new Promise((resolve) => {
     return
   }
   const audio = new Audio()
+  const safeRate = clampTtsRate(rate)
+  if (safeRate !== 1) audio.playbackRate = safeRate
   let settled = false
   const finish = (outcome) => {
     if (settled) return
@@ -282,8 +285,63 @@ export const playClip = (clip, signal) => new Promise((resolve) => {
   Promise.resolve().then(() => audio.play()).catch(() => finish('failed'))
 })
 
-// Speak one chunk through browser speechSynthesis with clean abort support.
-export const playSystemChunk = (text, { signal, rate = 1, voiceURI = '' } = {}) => new Promise((resolve) => {
+// Enumerate deduplicated browser/OS speechSynthesis voices sorted by language & name.
+export function listSystemVoices() {
+  const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
+  if (!synth || typeof synth.getVoices !== 'function') return []
+  try {
+    const raw = synth.getVoices()
+    if (!Array.isArray(raw)) return []
+    const seen = new Set()
+    const out = []
+    for (const voice of raw) {
+      const uri = typeof voice?.voiceURI === 'string' && voice.voiceURI ? voice.voiceURI : String(voice?.name ?? '')
+      if (!uri || seen.has(uri)) continue
+      seen.add(uri)
+      out.push({
+        voiceURI: uri,
+        name: String(voice?.name ?? uri),
+        lang: String(voice?.lang ?? ''),
+        localService: voice?.localService === true,
+        default: voice?.default === true,
+      })
+    }
+    out.sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name))
+    return out
+  } catch {
+    return []
+  }
+}
+
+export function onSystemVoicesChanged(listener) {
+  const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
+  if (!synth || typeof listener !== 'function') return () => {}
+  if (typeof synth.addEventListener === 'function') {
+    synth.addEventListener('voiceschanged', listener)
+    return () => synth.removeEventListener('voiceschanged', listener)
+  }
+  const prev = synth.onvoiceschanged
+  synth.onvoiceschanged = () => { prev?.(); listener() }
+  return () => { if (synth.onvoiceschanged !== prev) synth.onvoiceschanged = prev ?? null }
+}
+
+const langPrefixOf = tag => String(tag ?? '').trim().toLowerCase().split(/[-_]/)[0]
+const SCRIPT_SPECIFIC_LANGS = new Set(['zh', 'ja', 'ko'])
+
+// CJK / Kana / Hangul scripts are detected reliably per chunk: require exact match so
+// an English voice never reads Chinese (and vice versa). Latin/unclassified text falls
+// back to 'en-US' in detectSpeechLang, so allow any non-CJK voice (en, fr, de, es, ...).
+const voiceMatchesDetectedLang = (voiceLang, detectedLang) => {
+  const voicePrefix = langPrefixOf(voiceLang)
+  if (!voicePrefix) return true
+  const detectedPrefix = langPrefixOf(detectedLang)
+  if (SCRIPT_SPECIFIC_LANGS.has(detectedPrefix)) return voicePrefix === detectedPrefix
+  return !SCRIPT_SPECIFIC_LANGS.has(voicePrefix)
+}
+
+// Speak one chunk through browser speechSynthesis with clean abort support,
+// Chromium 15s stall-prevention keepalive, and bounded safety watchdog.
+export const playSystemChunk = (text, { signal, rate = 1, voiceURI = '', forceVoice = false, keepaliveMs = 10_000, watchdogMs = 0 } = {}) => new Promise((resolve) => {
   if (signal?.aborted) { resolve('aborted'); return }
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
   if (!synth || typeof SpeechSynthesisUtterance !== 'function') { resolve('failed'); return }
@@ -294,13 +352,25 @@ export const playSystemChunk = (text, { signal, rate = 1, voiceURI = '' } = {}) 
   utterance.lang = lang
   if (Number.isFinite(rate) && rate >= 0.5 && rate <= 2) utterance.rate = rate
   if (voiceURI && typeof synth.getVoices === 'function') {
-    const match = synth.getVoices().find(v => v?.voiceURI === voiceURI || v?.name === voiceURI)
-    if (match) utterance.voice = match
+    const voices = synth.getVoices()
+    const match = Array.isArray(voices)
+      ? voices.find(v => v?.voiceURI === voiceURI || v?.name === voiceURI)
+      : null
+    if (match && (forceVoice || voiceMatchesDetectedLang(match.lang, lang))) {
+      utterance.voice = match
+      if (match.lang && (forceVoice || !SCRIPT_SPECIFIC_LANGS.has(langPrefixOf(lang)))) {
+        utterance.lang = match.lang
+      }
+    }
   }
   let settled = false
+  let keepaliveTimer = null
+  let watchdogTimer = null
   const finish = (outcome) => {
     if (settled) return
     settled = true
+    if (keepaliveTimer !== null) clearInterval(keepaliveTimer)
+    if (watchdogTimer !== null) clearTimeout(watchdogTimer)
     signal?.removeEventListener('abort', onAbort)
     utterance.onend = utterance.onerror = null
     resolve(outcome)
@@ -312,6 +382,23 @@ export const playSystemChunk = (text, { signal, rate = 1, voiceURI = '' } = {}) 
   utterance.onend = () => finish('done')
   utterance.onerror = (event) => finish(event?.error === 'canceled' || event?.error === 'interrupted' ? 'aborted' : 'failed')
   signal?.addEventListener('abort', onAbort, { once: true })
+  if (keepaliveMs > 0 && typeof synth.pause === 'function' && typeof synth.resume === 'function') {
+    keepaliveTimer = setInterval(() => {
+      try {
+        if (synth.speaking && !synth.paused) {
+          synth.pause()
+          synth.resume()
+        }
+      } catch {}
+    }, keepaliveMs)
+  }
+  const effectiveWatchdog = watchdogMs > 0
+    ? watchdogMs
+    : Math.max(25_000, Math.min(180_000, Math.round((clean.length * 450) / Math.max(0.5, Number(rate) || 1))))
+  watchdogTimer = setTimeout(() => {
+    try { synth.cancel() } catch {}
+    finish('done')
+  }, effectiveWatchdog)
   try {
     synth.speak(utterance)
   } catch {
@@ -319,15 +406,15 @@ export const playSystemChunk = (text, { signal, rate = 1, voiceURI = '' } = {}) 
   }
 })
 
-// The team pref `prefs.deepseekServices` picks the reply voice: 'deepseek'
-// plays the answer through the TTS endpoint, anything else keeps the browser's
-// own synthesizer. The pane trusts the choice the settings page gated on a
-// configured service — a key that went away since then answers as a service
-// error, never a silent switch to another paid path. Returns the voice name or
-// null for the system engine.
-export const replyVoice = (prefs) => (prefs?.deepseekServices?.tts === 'deepseek'
-  ? (prefs.deepseekServices?.voice === 'tide' ? 'tide' : 'stella')
-  : null)
+// Unified TTS configuration resolved from `prefs.voice` with legacy fallback to
+// `prefs.deepseekServices`. Returns `{ engine: 'system' | 'deepseek' | 'openai', voice, rate }`.
+export const replyTts = (prefs) => resolveEffectiveTts(prefs)
+
+// Legacy helper returning the active DeepSeek voice name or null.
+export const replyVoice = (prefs) => {
+  const tts = resolveEffectiveTts(prefs)
+  return tts.engine === 'deepseek' ? (tts.voice === 'tide' ? 'tide' : 'stella') : null
+}
 
 // A say's completion is a pane event only while that say is still the current
 // speech: a replaced or stopped say resolves 'aborted' and touches nothing —
@@ -429,6 +516,7 @@ export function createStreamingSpeechQueue({
   voice = null,
   systemRate = 1,
   systemVoiceURI = '',
+  forceVoice = false,
   prefetch = 1,
   limit = 800,
   onState = null,
@@ -509,7 +597,7 @@ export function createStreamingSpeechQueue({
           playing = true
           for (let i = 0; i < Math.min(lookahead, queue.length); i += 1) startSynth(queue[i])
           onState?.('speaking', item.text)
-          const played = await playClip(res.clip, item.abort.signal)
+          const played = await playClip(res.clip, item.abort.signal, { rate: systemRate })
           playing = false
           activeControllers.delete(item.abort)
           if (own !== generation || played === 'aborted') { outcome = 'aborted'; break }
@@ -519,7 +607,7 @@ export function createStreamingSpeechQueue({
           activeControllers.add(abort)
           playing = true
           onState?.('speaking', item.text)
-          const played = await playSystemChunk(item.text, { signal: abort.signal, rate: systemRate, voiceURI: systemVoiceURI })
+          const played = await playSystemChunk(item.text, { signal: abort.signal, rate: systemRate, voiceURI: systemVoiceURI, forceVoice })
           playing = false
           activeControllers.delete(abort)
           if (own !== generation || played === 'aborted') { outcome = 'aborted'; break }
@@ -655,7 +743,7 @@ function createSpeechController() {
     releaseLive(owner) {
       if (liveOwner === owner) liveOwner = null
     },
-    toggleMessage({ key, text, prefs, synthesizeSpeech, onError }) {
+    toggleMessage({ key, text, prefs, synthesizeSpeech, synthesizeVoice, forceVoice = false, onError }) {
       if (!key) return
       if (state.getSnapshot().activeKey === key) {
         stopMessage(key)
@@ -668,16 +756,29 @@ function createSpeechController() {
       suspendLive()
       stopMessage(undefined, { resume: false })
       const own = ++seq
-      const cloudVoice = typeof synthesizeSpeech === 'function' ? replyVoice(prefs) : null
-      if (!cloudVoice && (typeof window === 'undefined' || !window.speechSynthesis)) {
+      const tts = replyTts(prefs)
+      const cloudSynth = tts.engine === 'openai' && typeof synthesizeVoice === 'function'
+        ? (chunk, voice, signal) => synthesizeVoice({ engine: 'openai', text: chunk, voice, rate: tts.rate }, signal)
+        : tts.engine === 'deepseek'
+          ? (typeof synthesizeVoice === 'function'
+              ? (chunk, voice, signal) => synthesizeVoice({ engine: 'deepseek', text: chunk, voice, rate: tts.rate }, signal)
+              : (typeof synthesizeSpeech === 'function'
+                  ? (chunk, voice, signal) => synthesizeSpeech({ text: chunk, voice }, signal)
+                  : null))
+          : null
+      const cloudVoice = cloudSynth ? tts.voice : null
+      if (!cloudSynth && (typeof window === 'undefined' || !window.speechSynthesis)) {
         resumeLive()
         onError?.('Speech playback is not available in this browser')
         return
       }
-      set(key, cloudVoice ? 'loading' : 'speaking')
+      set(key, cloudSynth ? 'loading' : 'speaking')
       const queue = createStreamingSpeechQueue({
-        synthesize: cloudVoice ? (chunk, voice, signal) => synthesizeSpeech({ text: chunk, voice }, signal) : null,
+        synthesize: cloudSynth,
         voice: cloudVoice,
+        systemRate: tts.engine === 'openai' ? 1 : tts.rate,
+        systemVoiceURI: tts.engine === 'system' ? tts.voice : '',
+        forceVoice,
         prefetch: 1,
         onState: (nextStatus) => {
           if (seq !== own) return

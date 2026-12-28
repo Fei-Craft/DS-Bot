@@ -3,12 +3,13 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join, resolve } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { scopeOf as dshScopeOf } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
 import { codeModeRegistries } from './code-mode/registry-view.js'
-import { isPtcToolRoot, sameToolDefinition } from './dsh-tools-compat.js'
+import { isPtcToolRoot, sameToolDefinition, unwrapToolOrigin } from './dsh-tools-compat.js'
 import {
   CATALOG_PACK_TOOLS,
   COLORS,
@@ -103,6 +104,11 @@ function isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface = false
         if (tools.selectExecutor(agent)?.nonEnumerableToolSurface === true) return true
       } catch {}
     }
+    if (typeof tools?.selectBaseRoot === 'function') {
+      try {
+        if (tools.selectBaseRoot(agent)?.nonEnumerableToolSurface === true) return true
+      } catch {}
+    }
     if (typeof tools?.selectRoot === 'function') {
       try {
         if (tools.selectRoot(agent)?.nonEnumerableToolSurface === true) return true
@@ -147,7 +153,8 @@ function rawToolEntriesOf(ctx, agent, { preferDefinitions = false, modelFacing =
     entries = enumerate()
     if (!Array.isArray(entries)) return undefined
     if (!modelFacing) {
-      const registry = codeModeRegistries.get(entries.find(entry => entry?.name === 'run_code'))
+      const runCodeEntry = entries.find(entry => entry?.name === 'run_code')
+      const registry = codeModeRegistries.get(runCodeEntry) ?? codeModeRegistries.get(unwrapToolOrigin(runCodeEntry))
       if (registry !== undefined) {
         const registrations = registry.registrations(agent)
         const visible = preferDefinitions ? registrations : registry.visibleTools(registrations)
@@ -246,7 +253,7 @@ export function toolSchemasByName(ctx, agent, names) {
 }
 const BLOCKING_QUESTION_TOOL = 'ask_user_question'
 const GOAL_TOOLS = ['create_goal', 'update_goal', 'get_goal']
-const DELEGATION_TOOLS = ['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'list_subagent_models', 'send_message', 'interrupt_agent', 'list_agents', 'workflow', 'ralph', 'spawn_teammate', 'wait_agent', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update']
+const DELEGATION_TOOLS = ['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'list_subagent_models', 'send_message', 'session_send_message', 'interrupt_agent', 'list_agents', 'workflow', 'ralph', 'spawn_teammate', 'wait_agent', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update']
 const HIDDEN_TOOL_GROUPS = [[BLOCKING_QUESTION_TOOL, ...GOAL_TOOLS], DELEGATION_TOOLS]
 const HIDDEN_TOOLS = HIDDEN_TOOL_GROUPS.flat()
 const HIDDEN_SECTIONS = new Set([...HIDDEN_TOOLS.map(name => `tool:${name}`), 'tool:goal', 'team:policy'])
@@ -334,14 +341,36 @@ export function install(rt) {
   const callerImOrigin = (exec) => {
     const sessionId = exec.agent?.id
     if (sessionId === undefined) return undefined
-    const taskOrigin = rt.taskBySession?.(sessionId)?.task?.imOrigin
-    if (taskOrigin !== undefined) return taskOrigin
+    const taskEntry = rt.taskBySession?.(sessionId)
+    if (taskEntry?.task !== undefined) {
+      const taskId = taskEntry.task.id
+      const coordOrigin = taskId === undefined
+        ? undefined
+        : (rt.coordWorkImOrigin?.(`task:${taskId}`) ?? rt.workImOrigin?.(`task:${taskId}`))
+      if (coordOrigin?.mixed === true) return undefined
+      if (coordOrigin !== undefined) return coordOrigin
+      const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      if (taskId !== undefined && coordDb && !coordDb.isClosed?.() && coordDb.getWork?.(`task:${taskId}`) !== undefined) {
+        return undefined
+      }
+      return taskEntry.task.imOrigin?.mixed === true ? undefined : taskEntry.task.imOrigin
+    }
     const owner = rt.groupOwners.get(sessionId)
     if (owner !== undefined) {
-      const room = rt.roomOf(owner.roomId)
-      return room === undefined ? undefined : rt.captureImOrigin?.(rt.sessionOfRoom(room))
+      return rt.captureImOrigin?.(sessionId, owner.roomId) ?? rt.captureCleanRoomReportOrigin?.(sessionId)
     }
-    return rt.captureImOrigin?.(sessionId)
+    const liveOrigin = rt.captureImOrigin?.(sessionId)
+    if (liveOrigin !== undefined) return liveOrigin
+    const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (coordDb && !coordDb.isClosed?.() && typeof coordDb.getWorkBySessionId === 'function') {
+      const activeWork = coordDb.getWorkBySessionId(sessionId)
+      if (activeWork && activeWork.kind === 'task' && !['done', 'failed', 'stopped', 'idle'].includes(activeWork.status)) {
+        const coordOrigin = rt.coordWorkImOrigin?.(activeWork.workId) ?? rt.workImOrigin?.(activeWork.workId)
+        if (coordOrigin?.mixed === true) return undefined
+        if (coordOrigin !== undefined) return coordOrigin
+      }
+    }
+    return undefined
   }
 
   const sectionNameOf = id => (state.sections ?? []).find(sec => sec.id === id)?.name
@@ -504,7 +533,7 @@ export function install(rt) {
     return `Not sent: ${target.name} is not in "${room.name}", and work for this group stays in it. Ask the user to add ${target.name} to the group${add}.`
   }
 
-  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, parentWorkId, returnAddress } = {}) => {
+  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, callerSessionId, parentBatchKey, parentWorkId, returnAddress } = {}) => {
     if (waitsOnMember(rt.coordDb ?? state.roomBatches, room.id, sender.id, target.id, { callerWorkId: parentWorkId })) {
       refuse(`Not sent: ${target.name} is already waiting for your result. Write the result or blocking question in your reply, or use ask_back.`)
     }
@@ -517,6 +546,7 @@ export function install(rt) {
       ...(worked ? { worked: true } : {}),
       ...(callerExchangeId ? { callerExchangeId } : {}),
       ...(callerId ? { callerId } : {}),
+      ...(callerSessionId ? { callerSessionId } : {}),
       ...(parentBatchKey ? { parentBatchKey } : {}),
       ...(parentWorkId ? { parentWorkId } : {}),
       ...(returnAddress ? { returnAddress } : {}),
@@ -849,6 +879,22 @@ export function install(rt) {
       }
 
       const targetChat = rt.chatOf(target.id)
+      const askCallerProv = fromSessionId !== undefined && imOrigin === undefined
+        ? rt.noteMemberDelegation?.(fromSessionId, [])
+        : undefined
+      const askCallerWork = fromSessionId !== undefined ? rt.resolveWorkForSession?.(fromSessionId) : undefined
+      const askProactiveOrigin = imOrigin === undefined && (
+        askCallerProv?.kind === 'room-proactive'
+        || askCallerProv?.kind === 'room-proactive-report'
+        || (askCallerWork?.meta?.proactiveOrigin === true && rt.coordWorkImOrigin?.(askCallerWork.workId)?.mixed !== true)
+      )
+      const askProactiveTriggerKind = askProactiveOrigin
+        ? (typeof askCallerProv?.triggerKind === 'string' && askCallerProv.triggerKind !== ''
+            ? askCallerProv.triggerKind
+            : (typeof askCallerWork?.meta?.proactiveTriggerKind === 'string' && askCallerWork.meta.proactiveTriggerKind !== ''
+                ? askCallerWork.meta.proactiveTriggerKind
+                : undefined))
+        : undefined
       let created
       try {
         created = rt.openCall({
@@ -886,7 +932,12 @@ export function install(rt) {
               pairExchange: { id: exchangeId, from: sender.id, to: target.id, work: exchangeId },
             },
           },
-          meta: { ...(fromPart ? { fromPart } : {}), when, ...rt.givenBy?.(fromSessionId) },
+          meta: {
+            ...(fromPart ? { fromPart } : {}),
+            ...(askProactiveOrigin ? { proactiveOrigin: true, ...(askProactiveTriggerKind ? { proactiveTriggerKind: askProactiveTriggerKind } : {}) } : {}),
+            when,
+            ...rt.givenBy?.(fromSessionId),
+          },
         })
       } catch (error) {
         if (error?.code === 'coordination/wait_cycle') {
@@ -901,6 +952,9 @@ export function install(rt) {
       }
 
       const boundSessionId = targetChat
+      if (fromSessionId !== undefined && created?.workId !== undefined) {
+        rt.noteMemberDelegation?.(fromSessionId, [created.workId, created.call?.callId, created.callId, `c_${created.workId}`])
+      }
 
       try {
         await rt.recordPairExchange?.({
@@ -1155,6 +1209,7 @@ export function install(rt) {
             worked: callerWorked,
             callerExchangeId: trigger?.exchangeId,
             callerId: trigger?.askedBy,
+            ...(exec.agent?.id ? { callerSessionId: exec.agent.id } : {}),
             ...(parentBatchKey ? { parentBatchKey } : {}),
             ...(parentWorkId ? { parentWorkId } : {}),
             ...(retAddr ? { returnAddress: retAddr } : {}),
@@ -2104,11 +2159,27 @@ export function install(rt) {
       const missingFiles = folder === undefined ? [] : missingFileRefs(text, folder)
       const claims = missingFiles.length > 0 ? { missingFiles } : undefined
 
+      const delegationProv = reportBack && reportId !== undefined
+        ? rt.noteMemberDelegation?.(exec.agent?.id, [reportId, `room-report:${reportId}`, `call:report:${reportId}`])
+        : undefined
+      const proactiveOrigin = imOrigin === undefined && (
+        delegationProv?.kind === 'room-proactive'
+        || delegationProv?.kind === 'room-proactive-report'
+        || (activeWork?.meta?.proactiveOrigin === true && rt.coordWorkImOrigin?.(activeWork.workId)?.mixed !== true)
+      )
+      const proactiveTriggerKind = proactiveOrigin
+        ? (typeof delegationProv?.triggerKind === 'string' && delegationProv.triggerKind !== ''
+            ? delegationProv.triggerKind
+            : (typeof activeWork?.meta?.proactiveTriggerKind === 'string' && activeWork.meta.proactiveTriggerKind !== ''
+                ? activeWork.meta.proactiveTriggerKind
+                : undefined))
+        : undefined
       let posted
       try {
         posted = await rt.postToRoom(room, sender, long.text, {
           mentions,
           externalPost: true,
+          ...(exec.agent?.id ? { callerSessionId: exec.agent.id } : {}),
           ...(rt.forDuty?.(exec.agent?.id) === true ? { forDuty: true } : {}),
           ...(notice ? { route: roomNote(), quiet: true } : named.length > 0 ? { route: roomRequest(named) } : {}),
           ...(claims ? { claims } : {}),
@@ -2120,6 +2191,7 @@ export function install(rt) {
             ...(callerReturn ? { returnAddress: callerReturn } : {}),
             ...(fromTaskId ? { fromTaskId } : {}),
             ...(imOrigin ? { imOrigin } : {}),
+            ...(proactiveOrigin ? { proactiveOrigin: true, ...(proactiveTriggerKind ? { proactiveTriggerKind } : {}) } : {}),
             ...callerRoom(exec),
             ...callerPart(exec),
           } : {}),
@@ -2213,7 +2285,9 @@ export function install(rt) {
         options,
         multiSelect: args.multiSelect === true,
         ...(args.allowCustom === true ? { allowCustom: true } : {}),
-        ...(owner === undefined ? {} : { imOrigin: rt.captureImOrigin?.(rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId) }),
+        // Group question cards intentionally only forward to the group's own `room:<roomId>` IM binding,
+        // never cross-channel `room-report` callers (enforced by `cardOrigin` / `restoreCardRoomOrigin`).
+        ...(owner === undefined ? {} : { imOrigin: rt.captureImOrigin?.(id, owner.roomId) }),
         askedAt: Date.now(),
       }
       state.questions[id] = card
@@ -2406,7 +2480,11 @@ export function install(rt) {
         }
         return `The view is on screen.${revisionNote}`
       }
-      const imOrigin = rt.captureImOrigin?.(owner === undefined ? id : rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId)
+      // Group view cards intentionally only forward to the group's own `room:<roomId>` IM binding,
+      // never cross-channel `room-report` callers (enforced by `cardOrigin` / `restoreCardRoomOrigin`).
+      const imOrigin = owner === undefined
+        ? rt.captureImOrigin?.(id)
+        : rt.captureImOrigin?.(id, owner.roomId)
       const prevView = rt.own(state.views, id)
       const mark = callMark(rt, id, exec.callId)
       if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || !isWaitingCall(prevView, { callId: exec.callId, ...mark }))) {
@@ -3089,16 +3167,24 @@ export function install(rt) {
       if (rt.isBotSession(id) && isConnectorDeniedTool(rt.selfOf(id), name)) return true
       return (rt.isBotSession(id) || rt.workerOwners?.has(id) === true) && rt.workerToolAllowed?.(id, name) === false
     }
-    const dispose = ctx.tools.setHosts(new class extends NativeToolRegistry {
-      get(name, scope) {
-        return denied(scope, name) ? undefined : super.get(name, scope)
-      }
+    try {
+      const dispose = ctx.tools.setHosts(new class extends NativeToolRegistry {
+        get(name, scope) {
+          return denied(scope, name) ? undefined : super.get(name, scope)
+        }
 
-      getAll(scope) {
-        return super.getAll(scope).filter(tool => !denied(scope, tool.name))
-      }
-    }())
-    if (typeof dispose === 'function') disposeToolHosts = dispose
+        getAll(scope) {
+          return super.getAll(scope).filter(tool => !denied(scope, tool.name))
+        }
+      }())
+      if (typeof dispose === 'function') disposeToolHosts = dispose
+    } catch (error) {
+      if (!/only one tool host registry/i.test(String(error?.message ?? error))) throw error
+      // Another host plugin (e.g. @deepseek-ai/dsh-exec-host-policy) already owns the
+      // scope's execution-host registry; fall back to per-Agent masks, toolStep filtering,
+      // worker-sessions tools/execute guard, and ctx.tools.guard() instead of aborting startup.
+      rt.warn('ds-bot: tools.setHosts() unavailable (%s); using guard and prompt filters instead', error?.message ?? error)
+    }
   }
 
   // Tools joined after the first scoping (mail tools appear when the first
@@ -3714,11 +3800,40 @@ export function install(rt) {
     withToolMutation(id, () => {
       try {
         // DSH >= 0.2.3 can run without the legacy Code Mode plugin. Select a
-        // native root on this Agent before the first tool step is declared.
+        // native root on this Agent before the first tool step is declared, and
+        // track its disposer in the shared fallback map so live Router -> Code Mode
+        // transitions can synchronously detach it before mounting CodeModeRegistry.
         if (NativeToolRegistry && rt.isRouterPrimarySession?.(id, { includePeerTurns: true })) {
           const tools = agent.ctx?.tools
-          if (typeof tools?.setRoot === 'function' && isPtcToolRoot(tools.getAll(agent))) {
-            tools.setRoot(new NativeToolRegistry('ds-bot: router native root'))
+          let ptcRoot = false
+          if (typeof tools?.setRoot === 'function') {
+            try { ptcRoot = isPtcToolRoot(tools.getAll(agent)) } catch {}
+          }
+          if (ptcRoot) {
+            const key = dshScopeOf(agent.ctx)
+            const fallbacks = key === undefined ? undefined : (globalThis[Symbol.for('ds-bot:code-mode-fallbacks')] ??= new WeakMap())
+            const existing = fallbacks?.get(key)
+            if (existing !== undefined) {
+              fallbacks.delete(key)
+              try {
+                const selectors = []
+                if (typeof tools.selectBaseRoot === 'function') selectors.push(() => tools.selectBaseRoot(key))
+                if (typeof tools.selectExecutor === 'function') selectors.push(() => tools.selectExecutor(key))
+                const active = selectors.length === 0 || selectors.some((select) => {
+                  try { return select() === existing.executor } catch { return false }
+                })
+                const done = active ? existing.dispose?.() : existing.fiber?.dispose?.()
+                if (done !== null && done !== undefined && typeof done.then === 'function') Promise.resolve(done).catch(() => {})
+              } catch { /* stale fallback already disposed */ }
+            }
+            const executor = new NativeToolRegistry('ds-bot: router native root')
+            const disposeRoot = tools.setRoot(executor)
+            if (fallbacks !== undefined) {
+              fallbacks.set(key, {
+                executor,
+                dispose: () => { disposeRoot?.() },
+              })
+            }
           }
         }
         ready = rt.scopeCodeMode?.(agent)?.catch?.(error => rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', id, error))

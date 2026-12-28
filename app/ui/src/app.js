@@ -478,7 +478,7 @@ export function App({ initialTeam } = {}) {
   }, [sidebarPanel?.key])
   useEffect(() => {
     const builtInSettingsPages = new Set([
-      'overview', 'general', 'appearance', 'shortcuts', 'models', 'local-agents',
+      'overview', 'general', 'voice', 'appearance', 'shortcuts', 'models', 'local-agents',
       'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors',
       'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities',
       'secrets', 'plugins', 'usage', 'privacy', 'feedback', 'about', 'account',
