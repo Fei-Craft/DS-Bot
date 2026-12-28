@@ -571,7 +571,7 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
           <button type="button" class="bt-set-row bt-pv-row" id="row-provider-summary">
             <span class="bt-pv-logo" data-size="32">D</span>
             <span class="bt-set-copy"><span class="bt-pv-row-title">DeepSeek OpenAI</span><span class="bt-set-hint">2 models</span></span>
-            <span class="bt-set-control"><span class="bt-pv-state" data-state="outside" title="Key set outside DS Bot"><span class="bt-pv-state-text">Key set outside DS Bot</span></span><span class="bt-pv-chevron">›</span></span>
+            <span class="bt-set-control"><span class="bt-pv-chevron">›</span></span>
           </button>
         </div>
       </section>
@@ -809,8 +809,17 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
   } finally { await browser.close() }
 })
 
-test('a setting shown alone keeps what its page says about it, and nothing else of the page', async () => {
-  const browser = await launchBrowser()
+test('a setting shown alone keeps what its page says about it, and nothing else of the page', async (t) => {
+  let browser
+  try {
+    browser = await launchBrowser()
+  } catch (error) {
+    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) {
+      t.skip('Chromium or Chrome is required for the settings layout regression')
+      return
+    }
+    throw error
+  }
   try {
     const page = await browser.newPage()
     await page.setContent(`<style>${aloneStyle('one', '[data-setting="api-tokens"]')}</style><div data-live="one"><div class="bt-live-page"><div class="page">
