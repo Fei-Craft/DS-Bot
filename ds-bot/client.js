@@ -90564,6 +90564,11 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       return eventText(prompts.length > 0 ? t("Scheduled task: {text}", { text: prompts.join(" · ").slice(0, 80) }) : t("Routine started"));
     }
     if (source.kind === "user-question-reply" || source.kind === "goal") return null;
+    if (source.kind === "code-mode") {
+      if (source.reminder === true || source.form === "soft-reminder" || /^\[code-mode\]\s/.test(contentText(data.content).trimStart())) {
+        return null;
+      }
+    }
     return eventText(contentText(data.content).slice(0, 80) || t("Update"));
   }
 }
@@ -130325,6 +130330,7 @@ function LiveVoicePod({
   const [inputMode, setInputMode] = (0, import_react140.useState)(() => voicePrefs.liveInputMode);
   const [pttActive, setPttActive] = (0, import_react140.useState)(false);
   const [phase, setPhase] = (0, import_react140.useState)("connecting");
+  const phaseRef = (0, import_react140.useRef)("connecting");
   const [captions, setCaptions] = (0, import_react140.useState)([]);
   const [note, setNote] = (0, import_react140.useState)("");
   const [micBlocked, setMicBlocked] = (0, import_react140.useState)(false);
@@ -130333,6 +130339,15 @@ function LiveVoicePod({
   const [realtimeProviders, setRealtimeProviders] = (0, import_react140.useState)({ openai: false, gemini: false, wsRelay: false });
   const waveRef = (0, import_react140.useRef)(null);
   const sessionRef = (0, import_react140.useRef)(null);
+  const mountedRef = (0, import_react140.useRef)(true);
+  const setupSeqRef = (0, import_react140.useRef)(0);
+  const setLivePhase = (next) => {
+    if (phaseRef.current === "preparing" && next !== "preparing") {
+      setupSeqRef.current += 1;
+    }
+    phaseRef.current = next;
+    setPhase(next);
+  };
   const attachRef = (0, import_react140.useRef)(attachWorkspace);
   attachRef.current = attachWorkspace;
   const inputModeRef = (0, import_react140.useRef)(inputMode);
@@ -130343,6 +130358,13 @@ function LiveVoicePod({
   const latestReplyRef = (0, import_react140.useRef)("");
   const userMutedRef = (0, import_react140.useRef)(false);
   const pttActiveRef = (0, import_react140.useRef)(false);
+  (0, import_react140.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      setupSeqRef.current += 1;
+    };
+  }, []);
   (0, import_react140.useEffect)(() => {
     setInputMode(voicePrefs.liveInputMode);
   }, [voicePrefs.liveInputMode]);
@@ -130586,7 +130608,7 @@ function LiveVoicePod({
   const liveTransportKey = engine !== "cascade" ? voicePrefs.liveTransport ?? "auto" : "";
   (0, import_react140.useEffect)(() => {
     if (!engineResolved) {
-      setPhase("connecting");
+      setLivePhase("connecting");
       return void 0;
     }
     setSetupCatalog(null);
@@ -130630,7 +130652,7 @@ function LiveVoicePod({
           pttActiveRef.current = false;
           setPttActive(false);
         }
-        setPhase(next);
+        setLivePhase(next);
       },
       onCaption: (next) => {
         if (live2) appendCaption(next);
@@ -130652,6 +130674,7 @@ function LiveVoicePod({
     void session.start();
     return () => {
       live2 = false;
+      setupSeqRef.current += 1;
       pttActiveRef.current = false;
       session.stop();
       if (sessionRef.current === session) sessionRef.current = null;
@@ -130723,12 +130746,12 @@ function LiveVoicePod({
         setSetupCatalog(next);
         const step = preparationStep(next, { allowDeepseekAsr, preferredEngine: preferredAsrEngine });
         if (step.state === "usable") {
-          setPhase("connecting");
+          setLivePhase("connecting");
           void sessionRef.current?.start();
           return;
         }
         if (step.state === "done") {
-          setPhase("setup");
+          setLivePhase("setup");
           if (step.failed) setNote(t("Couldn't prepare voice input"));
           else if (step.reason === "sign-in-required") setNote(t("Sign in to DeepSeek to use cloud speech recognition"));
           else if (typeof step.reason === "string" && step.reason !== "") setNote(hostText(step.reason));
@@ -130737,7 +130760,7 @@ function LiveVoicePod({
         setNote(step.pct === void 0 ? "" : t("Downloading the speech model… {pct}%", { pct: step.pct }));
       } catch {
         if (!stopped) {
-          setPhase("setup");
+          setLivePhase("setup");
           return;
         }
       }
@@ -130751,6 +130774,7 @@ function LiveVoicePod({
   }, [phase, engine, actions, allowDeepseekAsr, preferredAsrEngine]);
   const close = (event) => {
     event?.stopPropagation?.();
+    setupSeqRef.current += 1;
     pttActiveRef.current = false;
     sessionRef.current?.stop();
     actions?.closeVoice?.();
@@ -130806,12 +130830,19 @@ function LiveVoicePod({
       openSetup.navigate();
       return;
     }
-    setPhase("preparing");
-    void Promise.resolve(openSetup.prepare()).then((started) => {
+    const seq = ++setupSeqRef.current;
+    setLivePhase("preparing");
+    void Promise.resolve().then(() => openSetup.prepare()).then((started) => {
+      if (!mountedRef.current || setupSeqRef.current !== seq || phaseRef.current !== "preparing") return;
       if (started === false) {
-        setPhase("setup");
+        setLivePhase("setup");
         setNote(t("Couldn't prepare voice input"));
       }
+    }).catch((error) => {
+      if (!mountedRef.current || setupSeqRef.current !== seq || phaseRef.current !== "preparing") return;
+      setLivePhase("setup");
+      const message = typeof error?.message === "string" && error.message.trim() !== "" ? hostText(error.message) : t("Couldn't prepare voice input");
+      setNote(message);
     });
   };
   const speaking = phase === "speaking";
