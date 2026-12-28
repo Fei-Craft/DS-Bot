@@ -8,9 +8,11 @@ import { createStreamingStore } from '../screens/chat/streaming-store.ts'
 let hooks: ReturnType<typeof registerHooks> | undefined
 let useTeamLinkFn: any
 let errorTextFn: (error: unknown) => string
-let reconnectDelayMsFn: (hadLink: boolean, failStreak: number, authError?: boolean, capacityError?: boolean) => number
+let reconnectDelayMsFn: (hadLink: boolean, failStreak: number, authError?: boolean, capacityError?: boolean, random?: () => number) => number
 let authRetryMs = 30_000
 let rateLimitRetryMs = 15_000
+let rateLimitMaxRetryMs = 60_000
+let rateLimitJitter = 0.2
 let bgDisconnectMs = 15_000
 let foregroundProbeMs = 5_000
 let resumeConnectMs = 4_000
@@ -74,6 +76,8 @@ before(async () => {
   reconnectDelayMsFn = mod.reconnectDelayMs
   authRetryMs = mod.AUTH_RETRY_MS
   rateLimitRetryMs = mod.RATE_LIMIT_RETRY_MS
+  rateLimitMaxRetryMs = mod.RATE_LIMIT_MAX_RETRY_MS
+  rateLimitJitter = mod.RATE_LIMIT_JITTER
   bgDisconnectMs = mod.BACKGROUND_DISCONNECT_MS
   foregroundProbeMs = mod.FOREGROUND_PROBE_MS
   resumeConnectMs = mod.RESUME_CONNECT_MS
@@ -1943,22 +1947,52 @@ test('direct call("state", { since: -1 }) merges fresh sideChats into team immed
 })
 
 test('errorText and useTeamLink surface friendly relay capacity copy and back off on dial failure and mid-session drops', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
   assert.equal(errorTextFn(Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' })), 'The relay server is busy right now due to high traffic. Please try again later.')
   assert.equal(errorTextFn(new Error('RATE_LIMITED')), 'The relay server is busy right now due to high traffic. Please try again later.')
   assert.equal(errorTextFn(Object.assign(new Error('SERVER_FULL'), { code: 'SERVER_FULL' })), 'The relay server is currently at capacity. Please try again later.')
   assert.equal(errorTextFn(Object.assign(new Error('HOST_BUSY'), { code: 'HOST_BUSY' })), 'The computer has too many remote connections right now. Please try again shortly.')
   assert.equal(errorTextFn(Object.assign(new Error('SLOW_CONSUMER'), { code: 'SLOW_CONSUMER' })), 'The relay connection was interrupted by heavy traffic. Please try again shortly.')
   assert.equal(errorTextFn(Object.assign(new Error('Too many calls at once.'), { code: 'RATE_LIMITED', source: 'rpc' })), 'Too many calls at once.')
-  assert.equal(reconnectDelayMsFn(true, 0, false, true), rateLimitRetryMs)
-  assert.equal(reconnectDelayMsFn(false, 0, false, true), rateLimitRetryMs)
+  assert.equal(reconnectDelayMsFn(true, 0, false, true, () => 0.5), rateLimitRetryMs)
+  assert.equal(reconnectDelayMsFn(false, 0, false, true, () => 0.5), rateLimitRetryMs)
+  // Capped exponential backoff (15s -> 30s -> 60s -> 60s) with ±20% jitter.
+  assert.equal(reconnectDelayMsFn(true, 0, false, true, () => 0), Math.round(rateLimitRetryMs * (1 - rateLimitJitter)))
+  assert.equal(reconnectDelayMsFn(true, 0, false, true, () => 1), Math.round(rateLimitRetryMs * (1 + rateLimitJitter)))
+  assert.equal(reconnectDelayMsFn(true, 1, false, true, () => 0.5), rateLimitRetryMs * 2)
+  assert.equal(reconnectDelayMsFn(true, 2, false, true, () => 0.5), rateLimitMaxRetryMs)
+  assert.equal(reconnectDelayMsFn(true, 5, false, true, () => 0.5), rateLimitMaxRetryMs)
+  assert.equal(reconnectDelayMsFn(true, 5, false, true, () => 0), Math.round(rateLimitMaxRetryMs * (1 - rateLimitJitter)))
+  assert.equal(reconnectDelayMsFn(true, 5, false, true, () => 1), Math.round(rateLimitMaxRetryMs * (1 + rateLimitJitter)))
 
-  // 1. Mid-session drop with closeReason=RATE_LIMITED surfaces error immediately and backs off.
+  const inJitterRange = (ms: number, base: number) =>
+    ms >= Math.round(base * (1 - rateLimitJitter)) && ms <= Math.round(base * (1 + rateLimitJitter))
+
+  const scheduled: { id: number; ms: number; run: () => void }[] = []
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  let nextId = 1
+  const timers = new Map<number, { cleared: boolean }>()
+  ;(globalThis as any).setTimeout = (fn: () => void, ms?: number) => {
+    const id = nextId++
+    timers.set(id, { cleared: false })
+    scheduled.push({ id, ms: ms ?? 0, run: fn })
+    return id
+  }
+  ;(globalThis as any).clearTimeout = (id: number) => {
+    const entry = timers.get(id)
+    if (entry) entry.cleared = true
+  }
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+  })
+
+  // 1. Mid-session drop with closeReason=RATE_LIMITED surfaces error immediately and backs off (~15s ±20%).
   let openAttempts = 0
   const h = mountUseTeamLink({
     async onOpen(attempt) {
       openAttempts = attempt
-      if (attempt === 2) throw Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' })
+      if (attempt >= 2) throw Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' })
     },
     async onStateCall() {
       return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} } as TeamState
@@ -1974,21 +2008,80 @@ test('errorText and useTeamLink surface friendly relay capacity copy and back of
   const dropped = h.render()
   assert.equal(dropped.online, false)
   assert.equal(dropped.error, 'The relay server is busy right now due to high traffic. Please try again later.')
-  t.mock.timers.tick(rateLimitRetryMs - 1)
-  await flushAsync()
-  assert.equal(openAttempts, 1, 'mid-session RATE_LIMITED drop must schedule rate-limit backoff instead of 0ms reconnect')
+  const dropRetry = scheduled.find(entry => inJitterRange(entry.ms, rateLimitRetryMs) && !timers.get(entry.id)?.cleared)
+  assert.ok(dropRetry, 'mid-session RATE_LIMITED drop must schedule jittered ~15s backoff instead of 0ms reconnect')
 
-  // 2. Subsequent dial rejection with RATE_LIMITED keeps the friendly error and backoff.
-  t.mock.timers.tick(1)
+  // 2. Subsequent dial rejection with RATE_LIMITED escalates to ~30s ±20%, then caps at ~60s ±20%.
+  scheduled.length = 0
+  dropRetry.run()
   await flushAsync()
   assert.equal(openAttempts, 2)
   assert.equal(h.render().error, 'The relay server is busy right now due to high traffic. Please try again later.')
-  t.mock.timers.tick(rateLimitRetryMs - 1)
+  const secondRetry = scheduled.find(entry => inJitterRange(entry.ms, rateLimitRetryMs * 2) && !timers.get(entry.id)?.cleared)
+  assert.ok(secondRetry, 'second consecutive RATE_LIMITED failure must back off to ~30s ±20%')
+
+  scheduled.length = 0
+  secondRetry.run()
   await flushAsync()
-  assert.equal(openAttempts, 2, 'dial RATE_LIMITED rejection must schedule rate-limit backoff')
-  t.mock.timers.tick(1)
+  assert.equal(openAttempts, 3)
+  const thirdRetry = scheduled.find(entry => inJitterRange(entry.ms, rateLimitMaxRetryMs) && !timers.get(entry.id)?.cleared)
+  assert.ok(thirdRetry, 'third consecutive RATE_LIMITED failure must back off to capped ~60s ±20%')
+
+  // 3. Dedicated capacityStreak: repeated hello -> mid-session SLOW_CONSUMER drops STILL escalate
+  //    (15s -> 30s -> 60s) instead of resetting on hello, AND prior non-capacity failures do NOT
+  //    inflate the first capacity backoff beyond ~15s!
+  scheduled.length = 0
+  let isoAttempts = 0
+  const hIso = mountUseTeamLink({
+    async onOpen(attempt) {
+      isoAttempts = attempt
+      if (attempt <= 2) throw new Error('offline')
+      if (attempt === 3) throw Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' })
+      // Attempts 4, 5, 6 succeed hello cleanly, then drop with SLOW_CONSUMER.
+    },
+    async onStateCall() {
+      return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} } as TeamState
+    },
+  })
+  t.after(hIso.cleanup)
+  hIso.render()
   await flushAsync()
-  assert.equal(openAttempts, 3, 'dial RATE_LIMITED rejection must retry after rateLimitRetryMs')
+  assert.equal(isoAttempts, 1)
+  // Attempt 1 failed non-capacity (2000ms) -> run attempt 2 (also non-capacity, failStreak becomes 2).
+  const nonCap1 = scheduled.find(entry => entry.ms === 2_000 && !timers.get(entry.id)?.cleared)
+  assert.ok(nonCap1)
+  scheduled.length = 0
+  nonCap1.run()
+  await flushAsync()
+  assert.equal(isoAttempts, 2)
+  const nonCap2 = scheduled.find(entry => entry.ms === 2_000 && !timers.get(entry.id)?.cleared)
+  assert.ok(nonCap2)
+  scheduled.length = 0
+  nonCap2.run()
+  await flushAsync()
+  assert.equal(isoAttempts, 3)
+  // First capacity failure AFTER 2 non-capacity failures MUST start at ~15s (not 60s!).
+  const capAfterNonCap = scheduled.find(entry => inJitterRange(entry.ms, rateLimitRetryMs) && !timers.get(entry.id)?.cleared)
+  assert.ok(capAfterNonCap, 'prior non-capacity failStreak must not inflate first capacity backoff')
+
+  // Attempt 4 succeeds hello, then immediately drops with SLOW_CONSUMER -> MUST escalate to ~30s (NOT reset to 15s on hello!).
+  scheduled.length = 0
+  capAfterNonCap.run()
+  await flushAsync()
+  assert.equal(isoAttempts, 4)
+  assert.equal(hIso.render().online, true)
+  hIso.dropLink(Object.assign(new Error('SLOW_CONSUMER'), { code: 'SLOW_CONSUMER' }))
+  const capAfterHello1 = scheduled.find(entry => inJitterRange(entry.ms, rateLimitRetryMs * 2) && !timers.get(entry.id)?.cleared)
+  assert.ok(capAfterHello1, 'hello followed by immediate SLOW_CONSUMER drop must escalate capacityStreak to ~30s')
+
+  // Attempt 5 succeeds hello, then immediately drops with SLOW_CONSUMER -> MUST cap at ~60s!
+  scheduled.length = 0
+  capAfterHello1.run()
+  await flushAsync()
+  assert.equal(isoAttempts, 5)
+  hIso.dropLink(Object.assign(new Error('SLOW_CONSUMER'), { code: 'SLOW_CONSUMER' }))
+  const capAfterHello2 = scheduled.find(entry => inJitterRange(entry.ms, rateLimitMaxRetryMs) && !timers.get(entry.id)?.cleared)
+  assert.ok(capAfterHello2, 'repeated hello -> SLOW_CONSUMER loop must escalate to capped ~60s')
 })
 
 test('useTeamLink preserves capacity and auth closeReason errors when link drops while initial hello RPC is in flight', async (t) => {
@@ -2056,6 +2149,60 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   t.mock.timers.tick(60_000)
   await flushAsync()
   assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
+})
+
+test('useTeamLink treats NOT_PAIRED closeReason as terminal both mid-session and during initial hello RPC', async (t) => {
+  const origSetTimeout = globalThis.setTimeout
+  const scheduledMs: number[] = []
+  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    if (typeof ms === 'number' && ms >= 500) scheduledMs.push(ms)
+    return origSetTimeout(fn, ms, ...args)
+  }
+  t.after(() => { globalThis.setTimeout = origSetTimeout })
+
+  // 1. Mid-session unpair via onClose(NOT_PAIRED): wipes team, sets error copy, and stops all reconnects.
+  const mid = mountUseTeamLink({
+    async onStateCall() {
+      return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }] } as TeamState
+    },
+  })
+  t.after(mid.cleanup)
+  mid.render()
+  await new Promise(resolve => origSetTimeout(resolve, 25))
+  assert.equal(mid.render().online, true)
+  assert.ok(mid.render().team !== null)
+  scheduledMs.length = 0
+
+  mid.dropLink(Object.assign(new Error('NOT_PAIRED'), { code: 'NOT_PAIRED' }))
+  await new Promise(resolve => origSetTimeout(resolve, 25))
+  assert.equal(mid.render().online, false)
+  assert.equal(mid.render().team, null, 'mid-session NOT_PAIRED closeReason must clear team state')
+  assert.ok(mid.render().error !== null, 'mid-session NOT_PAIRED closeReason must surface pairing error copy')
+  assert.deepEqual(scheduledMs, [], 'mid-session NOT_PAIRED closeReason must not schedule reconnects')
+
+  // 2. Unpair during initial hello RPC (hello rejects with TRANSPORT_CLOSED, closeReason is NOT_PAIRED):
+  //    catch(failure) uses effectiveFailure so it also stays terminal and wipes team state cleanly.
+  let rejectHello!: (error: Error) => void
+  const duringHello = mountUseTeamLink({
+    async onHelloCall() {
+      return await new Promise((_resolve, reject) => { rejectHello = reject })
+    },
+    async onStateCall() {
+      return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }] } as TeamState
+    },
+  })
+  t.after(duringHello.cleanup)
+  duringHello.render()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  scheduledMs.length = 0
+
+  rejectHello(Object.assign(new Error('RPC hello ended because the link closed'), { code: 'TRANSPORT_CLOSED' }))
+  duringHello.dropLink(Object.assign(new Error('NOT_PAIRED'), { code: 'NOT_PAIRED' }))
+  await new Promise(resolve => origSetTimeout(resolve, 25))
+  assert.equal(duringHello.render().online, false)
+  assert.equal(duringHello.render().team, null, 'NOT_PAIRED closeReason during hello must clear team state')
+  assert.ok(duringHello.render().error !== null, 'NOT_PAIRED closeReason during hello must surface error copy')
+  assert.deepEqual(scheduledMs, [], 'NOT_PAIRED closeReason during hello must not schedule reconnects')
 })
 
 test('useTeamLink clears photoCache on host switch and ignores stale avatar replies from the old host', async (t) => {
@@ -2225,4 +2372,54 @@ test('rapid Host A -> Host B -> Host A switch does not let stale Host A finally(
   pendingHostAFetches[1]({ ref: 'ref-aba', image: 'fresh-img-from-second-visit' })
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal((h.render(hostA).team as TeamState).bots[0].avatar?.image, 'fresh-img-from-second-visit')
+})
+
+test('stale client bot/read-only write rejection after host switch does not poison readOnly on the new host', async (t) => {
+  const hostA = { server: 's-a', hostDeviceId: 'host-ro-a', hostKey: 'ka', name: 'Mac A' }
+  const hostB = { server: 's-b', hostDeviceId: 'host-ro-b', hostKey: 'kb', name: 'Mac B' }
+  let currentHost = 'host-ro-a'
+  let rejectHostAWrite: ((err: Error) => void) | undefined
+  let hostBWriteCalls = 0
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return {
+        revision: 1,
+        bots: [{ id: 'b1', name: currentHost === 'host-ro-a' ? 'Alpha' : 'Beta' }],
+      } as TeamState
+    },
+    async onCallBotState(endpoint) {
+      if (endpoint === 'bot-update') {
+        if (currentHost === 'host-ro-a') {
+          return await new Promise((_resolve, reject) => { rejectHostAWrite = reject })
+        }
+        hostBWriteCalls += 1
+        return { value: { ok: true }, state: { revision: 2, bots: [{ id: 'b1', name: 'Beta2' }] } as TeamState }
+      }
+      return { value: true }
+    },
+  })
+  t.after(h.cleanup)
+
+  // 1. Mount on Host A and start an optimistic write that stays in flight.
+  h.render(hostA)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const staleWrite = h.render(hostA).call('bot-update', { id: 'b1', name: 'Alpha2' }).catch((err: unknown) => err)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(rejectHostAWrite, 'Host A write should be in flight')
+
+  // 2. Switch to writable Host B.
+  currentHost = 'host-ro-b'
+  h.render(hostB)
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  // 3. Stale Host A write rejects with bot/read-only after switch -> MUST NOT mark Host B read-only!
+  rejectHostAWrite(Object.assign(new Error('read-only'), { code: 'bot/read-only' }))
+  const err = await staleWrite
+  assert.equal((err as { code?: string })?.code, 'bot/read-only')
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // 4. Subsequent write on Host B must still go through without failing READ_ONLY.
+  await h.render(hostB).call('bot-update', { id: 'b1', name: 'Beta2' })
+  assert.equal(hostBWriteCalls, 1, 'writable Host B must not be poisoned by stale Host A read-only rejection')
 })
