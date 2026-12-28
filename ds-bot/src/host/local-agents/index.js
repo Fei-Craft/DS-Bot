@@ -1924,9 +1924,9 @@ export function install(rt, {
     for (const sid of Object.keys(sessions)) {
       if (
         liveIds.has(sid)
-        // Do not prune bindings created or replaced while the listing was pending.
-        || (inventory && inventory.bindings.get(sid) !== sessions[sid])
-        || (inventory?.workspaceIds.has(sid) && !privateArchiveIds.has(sid) && !isTeamSession(sid))
+        // A stale listing protects only workspace threads, including new or replaced bindings.
+        || (inventory && !privateArchiveIds.has(sid) && !isTeamSession(sid)
+          && (inventory.workspaceIds.has(sid) || inventory.bindings.get(sid) !== sessions[sid]))
         || classicAgentIds.has(sid)
         || rt.agentOf?.(sid) !== undefined
         || restorableArchived.has(sid)

@@ -2316,8 +2316,9 @@ export function install(rt) {
       return { bindings, workspaceIds }
     }
     const signal = AbortSignal.any([pruneStop.signal, AbortSignal.timeout(15_000)])
+    if (signal.aborted) return { bindings, workspaceIds: new Set(bindings.keys()) }
     // A provider may ignore cancellation. Bound the wait for archive and disposal.
-    const stopped = new Promise(resolve => { signal.onabort = () => resolve(undefined) })
+    const stopped = new Promise(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }))
     const records = await Promise.race([listWorkspaceSessions(signal).catch(() => undefined), stopped])
     // Only a complete listing can prove a cold workspace thread was deleted.
     if (!Array.isArray(records) || signal.aborted) return { bindings, workspaceIds: new Set(bindings.keys()) }

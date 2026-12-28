@@ -1921,20 +1921,35 @@ test('snapshot pruning retains persisted workspace CLI threads without a Bot own
   })
   const rt = createRuntime(ctx, { home, memoryReview: false })
   await rt.load()
+  await rt.pruneMemorySnapshots()
+  rt.state.bots.b = { id: 'b', sessionId: 'current', segments: [{ sessionId: 'team' }, { sessionId: 'lateTeam' }] }
+  rt.state.privateArchives = [{ id: 'private', sessionIds: ['latePrivate'] }]
+  await rt.save()
+  assert.ok(rt.isTeamSession('lateTeam'))
   const binding = id => ({ route: 'local-antigravity', cliSessionId: id })
   const sessions = rt.state.localAgents.sessions
   sessions.workspace = binding('original')
   sessions.deleted = binding('orphan')
+  sessions.replaced = binding('old')
+  sessions.team = binding('settled')
+  sessions.private = binding('archived')
   ctx.sessionQuery = {
     async listSessions() {
       sessions.added = binding('concurrent')
-      return [{ header: { id: 'workspace' } }]
+      sessions.replaced = binding('new')
+      sessions.lateTeam = binding('settled')
+      sessions.latePrivate = binding('archived')
+      return ['workspace', 'team', 'private', 'lateTeam', 'latePrivate'].map(id => ({ header: { id } }))
     },
   }
   await rt.pruneMemorySnapshots()
   assert.equal(sessions.workspace?.cliSessionId, 'original')
   assert.equal(sessions.deleted, undefined)
   assert.equal(sessions.added?.cliSessionId, 'concurrent')
+  assert.equal(sessions.replaced?.cliSessionId, 'new')
+  for (const id of ['team', 'private', 'lateTeam', 'latePrivate']) {
+    assert.equal(sessions[id], undefined, `${id} remains eligible for cleanup`)
+  }
 
   ctx.sessionQuery.listSessions = async () => { throw new Error('inventory unavailable') }
   await rt.pruneMemorySnapshots()
@@ -1988,12 +2003,18 @@ test('overlapping sweeps share a bounded inventory and disposal releases a stuck
   sessions.added = { route: 'local-antigravity', cliSessionId: 'concurrent' }
   const second = rt.pruneMemorySnapshots()
   await new Promise(resolve => setImmediate(resolve))
-  timer.mock.restore()
   deadline.abort()
   await Promise.all([first, second])
   assert.equal(signals.length, 1)
   assert.equal(sessions.added?.cliSessionId, 'concurrent')
   assert.equal(signals[0].aborted, true)
+  assert.equal(sessions.cold?.cliSessionId, 'original')
+
+  // The mocked deadline is already aborted when the next sweep starts.
+  ctx.sessionQuery.listSessions = () => { signals.push(null); return [] }
+  await rt.pruneMemorySnapshots()
+  timer.mock.restore()
+  assert.equal(signals.length, 1, 'a cancelled sweep must not start another query')
   assert.equal(sessions.cold?.cliSessionId, 'original')
 
   const pending = Promise.withResolvers()
