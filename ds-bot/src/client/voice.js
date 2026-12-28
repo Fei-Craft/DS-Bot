@@ -2,7 +2,7 @@
 // Replaces the legacy full-pane voice overlay so the user can see and use
 // chat, code previews, terminal, and built-in browser while speaking naturally.
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
-import { CloseIcon, MicIcon, MicOffIcon, MonitorIcon, StopIcon } from './icons.js'
+import { CloseIcon, GearIcon, MicIcon, MicOffIcon, MonitorIcon, StopIcon } from './icons.js'
 import { Shimmer } from './cells.js'
 import { hostText, t } from './i18n.js'
 import { Segmented } from './ui/controls.js'
@@ -10,9 +10,11 @@ import { HoverTip } from './ui/hover.js'
 import { IslandPanel, IslandPod } from './ui/island.js'
 import { frameLayout } from './frame-layout.js'
 import { preparationStep, selectedSpeechProvider, speechCatalog, transcribeWave } from './speech.js'
+import { plainSpeakableText } from './speech-playback.js'
 import { createCascadeLiveSession } from './live/cascade-session.js'
 import { createRealtimeLiveSession } from './live/realtime-session.js'
 import { collectWorkspaceContext, resolveRosterBot } from './live/context-collector.js'
+import { resolveVoicePrefs } from '../shared/voice-prefs.js'
 
 const LIVE_LABELS = {
   connecting: 'Connecting…',
@@ -64,12 +66,38 @@ export function watchReply(read, watch, consume) {
 }
 
 const WAVE_BARS = [0.45, 0.9, 1, 0.78, 0.5]
+const MAX_CAPTION_HISTORY = 6
+const MAX_WORK_SUMMARY = 480
 const useNullHook = () => null
 const useFalseHook = () => false
 const useZeroHook = () => 0
+const useEmptyListHook = () => []
 const isDesktopShell = () => {
   const scope = typeof window === 'undefined' ? globalThis : window
   return Boolean(scope?.dsBotApp ?? scope?.dshDesktop ?? globalThis.dsBotApp ?? globalThis.dshDesktop)
+}
+const INTERACTIVE_PTT_SELECTOR = 'input,textarea,select,button,a[href],summary,[contenteditable]:not([contenteditable="false"]),[role="button"],[role="menuitem"],[role="option"],[role="switch"],[role="slider"],[role="tab"],[role="checkbox"],[role="radio"]'
+export const isInteractiveOrEditableTarget = (target) => {
+  if (!target || typeof target !== 'object') return false
+  // Exempt the Hold-to-talk button itself so keyboard users who focus it can hold Space to speak.
+  if (typeof target.closest === 'function' && target.closest('[data-live-ptt-btn]')) return false
+  if (typeof target.hasAttribute === 'function' && target.hasAttribute('data-live-ptt-btn')) return false
+  const tag = String(target.tagName ?? '').toUpperCase()
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY' || target.isContentEditable === true) {
+    return true
+  }
+  const editableAttr = typeof target.getAttribute === 'function' ? target.getAttribute('contenteditable') : null
+  if (editableAttr !== null && String(editableAttr).toLowerCase() !== 'false') return true
+  const role = typeof target.getAttribute === 'function' ? String(target.getAttribute('role') ?? '').toLowerCase() : ''
+  if (role === 'button' || role === 'menuitem' || role === 'option' || role === 'switch' || role === 'slider' || role === 'tab' || role === 'checkbox' || role === 'radio') {
+    return true
+  }
+  return typeof target.closest === 'function' && Boolean(target.closest(INTERACTIVE_PTT_SELECTOR))
+}
+const clipWorkSummary = (text) => {
+  const clean = plainSpeakableText(text).replace(/\s+/g, ' ').trim()
+  if (!clean) return ''
+  return clean.length > MAX_WORK_SUMMARY ? `${clean.slice(0, MAX_WORK_SUMMARY - 1)}…` : clean
 }
 
 function LiveWaveform({ levelRef, phase }) {
@@ -90,6 +118,7 @@ export function LiveVoicePod({
   useUi,
   useSessionStatus,
   useWork,
+  useUserQuestions,
   useBrowserPages,
   useFrame,
   useSidebarPref,
@@ -99,6 +128,7 @@ export function LiveVoicePod({
   const useReadUi = useUi ?? useNullHook
   const useReadPages = useBrowserPages ?? useNullHook
   const useReadWork = useWork ?? useZeroHook
+  const useReadUserQuestions = useUserQuestions ?? useEmptyListHook
   const useReadFrame = useFrame ?? useNullHook
   const useReadSidebarPref = useSidebarPref ?? useNullHook
   const running = useReadStatus(map => map?.get?.(sessionId)?.running === true) === true
@@ -106,21 +136,50 @@ export function LiveVoicePod({
   runningRef.current = running
   const prefsRef = useRef(roster?.prefs)
   prefsRef.current = roster?.prefs
+  const voicePrefs = useMemo(() => resolveVoicePrefs(roster?.prefs), [roster?.prefs])
 
   const [engine, setEngine] = useState('cascade')
+  const [engineResolved, setEngineResolved] = useState(
+    () => !(resolveVoicePrefs(roster?.prefs).liveEngine !== 'cascade' && typeof actions?.liveRealtimeStatus === 'function'),
+  )
+  const [inputMode, setInputMode] = useState(() => voicePrefs.liveInputMode)
+  const [pttActive, setPttActive] = useState(false)
   const [phase, setPhase] = useState('connecting')
-  const [caption, setCaption] = useState({ role: '', text: '' })
+  const [captions, setCaptions] = useState([])
   const [note, setNote] = useState('')
+  const [micBlocked, setMicBlocked] = useState(false)
   // Privacy-first: workspace file/browser/selection context is opt-in per Live session.
   const [attachWorkspace, setAttachWorkspace] = useState(false)
   const [setupCatalog, setSetupCatalog] = useState(null)
-  const [realtimeProviders, setRealtimeProviders] = useState({ openai: false, gemini: false })
+  const [realtimeProviders, setRealtimeProviders] = useState({ openai: false, gemini: false, wsRelay: false })
   const waveRef = useRef(null)
   const sessionRef = useRef(null)
   const attachRef = useRef(attachWorkspace)
   attachRef.current = attachWorkspace
+  const inputModeRef = useRef(inputMode)
+  inputModeRef.current = inputMode
+  const realtimeProvidersRef = useRef(realtimeProviders)
+  realtimeProvidersRef.current = realtimeProviders
+  const userChoseEngineRef = useRef(false)
+  const latestReplyRef = useRef('')
   // Persist explicit user mute across engine switches and automatic session restarts.
   const userMutedRef = useRef(false)
+  const pttActiveRef = useRef(false)
+
+  useEffect(() => {
+    setInputMode(voicePrefs.liveInputMode)
+  }, [voicePrefs.liveInputMode])
+
+  const appendCaption = (next) => {
+    if (!next?.text) return
+    setCaptions((prev) => {
+      const last = prev.at(-1)
+      if (last && last.role === next.role && (next.text.startsWith(last.text) || last.text === next.text)) {
+        return [...prev.slice(0, -1), { role: next.role, text: next.text }]
+      }
+      return [...prev.slice(-(MAX_CAPTION_HISTORY - 1)), { role: next.role, text: next.text }]
+    })
+  }
 
   // Read live workspace context snapshot (right panel file / browser page / selection).
   const uiSnap = useReadUi(state => state)
@@ -180,15 +239,73 @@ export function LiveVoicePod({
     ],
   )
 
-  // Watch pending approvals on this Bot so Live can verbally remind the user
-  // without ever auto-confirming permissions.
+  // Watch pending approvals & questions on this Bot so Live can verbally remind
+  // the user without ever auto-confirming permissions or answers.
   const approvalCount = useReadWork((work) => {
     if (!bot || !Array.isArray(work?.approvals)) return 0
     return work.approvals.filter(a => a.botId === bot.id && !a.roomId && a.answerable !== false).length
   }) ?? 0
+  const sessionQuestion = useReadStatus((map) => {
+    const pending = map?.get?.(sessionId)?.pendingInteraction
+    if (!pending) return null
+    if (
+      pending.kind === 'question'
+      || pending.kind === 'ask_user_question'
+      || pending.type === 'ask_user_question'
+      || Array.isArray(pending.questions)
+    ) {
+      return pending
+    }
+    return null
+  })
+  const desktopQuestions = useReadUserQuestions((items) => {
+    if (!Array.isArray(items)) return []
+    return items.filter(item => item?.sessionId === sessionId && item.kind !== 'plan-review')
+  })
+  const questionCount = useMemo(() => {
+    const ids = new Set()
+    if (Array.isArray(desktopQuestions)) {
+      desktopQuestions.forEach((item, index) => {
+        const key = item?.callId ?? item?.id ?? `desktop-${index}`
+        ids.add(String(key))
+      })
+    }
+    if (sessionQuestion) {
+      const key = sessionQuestion.callId ?? sessionQuestion.id ?? sessionQuestion.requestId
+      if (key !== undefined && key !== null && key !== '') ids.add(String(key))
+      else if (ids.size === 0) ids.add('session-question')
+    }
+    const rosterQuestion = roster?.questions?.[sessionId]
+    if (rosterQuestion) {
+      const key = rosterQuestion.callId ?? rosterQuestion.id
+      if (key !== undefined && key !== null && key !== '') ids.add(String(key))
+      else if (ids.size === 0) ids.add('roster-question')
+    }
+    return ids.size
+  }, [desktopQuestions, sessionQuestion, roster?.questions, sessionId])
   const approvalCountRef = useRef(approvalCount)
   approvalCountRef.current = approvalCount
+  const questionCountRef = useRef(questionCount)
+  questionCountRef.current = questionCount
   const prevApprovalsRef = useRef(approvalCount)
+  const prevQuestionsRef = useRef(questionCount)
+
+  // Reset per-session transcript, workspace consent, reply memory, and reminder baselines
+  // if `LiveVoicePod` switches to another `sessionId` without unmounting (prevents leaking
+  // a Private Bot's reply or captions into another Bot's Realtime context).
+  const prevSessionIdRef = useRef(sessionId)
+  useEffect(() => {
+    if (prevSessionIdRef.current === sessionId) return
+    prevSessionIdRef.current = sessionId
+    latestReplyRef.current = ''
+    setCaptions([])
+    setAttachWorkspace(false)
+    setNote('')
+    setSetupCatalog(null)
+    prevApprovalsRef.current = approvalCountRef.current
+    prevQuestionsRef.current = questionCountRef.current
+  }, [sessionId])
+
   useEffect(() => {
     if (approvalCount > prevApprovalsRef.current && sessionRef.current) {
       sessionRef.current.notifyWorkEvent(t('A tool approval is waiting for your confirmation on screen.'))
@@ -197,40 +314,146 @@ export function LiveVoicePod({
   }, [approvalCount])
 
   useEffect(() => {
+    if (questionCount > prevQuestionsRef.current && sessionRef.current) {
+      sessionRef.current.notifyWorkEvent(t('The Bot asked a question on screen and is waiting for your answer.'))
+    }
+    prevQuestionsRef.current = questionCount
+  }, [questionCount])
+
+  useEffect(() => {
     sessionRef.current?.syncRunning?.(running)
   }, [running])
 
+  // In Realtime mode, watch the Bot's main chat stream so completed work, replies,
+  // and errors feed back to the Realtime voice front-end automatically.
+  useEffect(() => {
+    if (engine === 'cascade' || typeof actions?.watchStream !== 'function') return undefined
+    let lastNotifiedText = ''
+    const seenItemKeys = new Set()
+    let pendingKind = ''
+    let pendingParts = []
+    let flushTimer = null
+    const flushPending = () => {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer)
+        flushTimer = null
+      }
+      if (pendingParts.length === 0) return
+      const summary = clipWorkSummary(pendingParts.join(' '))
+      const kind = pendingKind
+      pendingParts = []
+      pendingKind = ''
+      if (!summary) return
+      latestReplyRef.current = summary
+      sessionRef.current?.notifyWorkEvent(
+        kind === 'error'
+          ? `The Bot reported an error: ${summary}`
+          : `The Bot finished and replied: ${summary}`,
+      )
+    }
+    const off = actions.watchStream(sessionId, (event, data) => {
+      if (data?.sessionId !== undefined && data.sessionId !== sessionId) return
+      if (event === 'stream' && data?.phase === 'start') {
+        lastNotifiedText = ''
+        return
+      }
+      if (event !== 'message') return
+      const item = data?.item
+      const kind = item?.kind
+      if (kind === 'user') {
+        lastNotifiedText = ''
+        return
+      }
+      if (kind !== 'bot' && kind !== 'error') return
+      if (String(item?.text ?? '').trim() === '[PASS]') return
+      const summary = clipWorkSummary(item.text)
+      if (!summary) return
+      const rawItemId = item?.id ?? item?.seq ?? item?.at
+      if (rawItemId !== undefined && rawItemId !== null && rawItemId !== '') {
+        const itemKey = `${kind}:${String(rawItemId)}:${summary}`
+        if (seenItemKeys.has(itemKey)) return
+        seenItemKeys.add(itemKey)
+        if (seenItemKeys.size > 64) {
+          const oldest = seenItemKeys.values().next().value
+          if (oldest !== undefined) seenItemKeys.delete(oldest)
+        }
+      } else if (summary === lastNotifiedText) {
+        return
+      }
+      lastNotifiedText = summary
+      if (pendingKind && pendingKind !== kind) flushPending()
+      pendingKind = kind
+      if (!pendingParts.includes(summary)) pendingParts.push(summary)
+      if (flushTimer !== null) clearTimeout(flushTimer)
+      flushTimer = setTimeout(flushPending, 180)
+    })
+    return () => {
+      if (flushTimer !== null) clearTimeout(flushTimer)
+      off?.()
+    }
+  }, [engine, sessionId, actions])
+
   // Query host for optional Realtime provider availability (official keys only).
   useEffect(() => {
-    if (typeof actions?.liveRealtimeStatus !== 'function') return undefined
+    if (typeof actions?.liveRealtimeStatus !== 'function') {
+      setEngineResolved(true)
+      return undefined
+    }
     let live = true
     void Promise.resolve(actions.liveRealtimeStatus()).then((res) => {
-      if (!live || !res?.providers) return
-      setRealtimeProviders({
-        openai: res.providers.openai?.configured === true,
-        gemini: res.providers.gemini?.configured === true,
-      })
-    }).catch(() => {})
+      if (!live) return
+      if (res?.providers) {
+        const nextProviders = {
+          openai: res.providers.openai?.configured === true,
+          gemini: res.providers.gemini?.configured === true,
+          wsRelay: res.wsRelay === true,
+        }
+        setRealtimeProviders(nextProviders)
+        if (!userChoseEngineRef.current) {
+          const preferred = resolveVoicePrefs(prefsRef.current).liveEngine
+          const desktop = isDesktopShell()
+          if (preferred === 'openai' && nextProviders.openai) setEngine('openai')
+          else if (preferred === 'gemini' && nextProviders.gemini && (!desktop || nextProviders.wsRelay)) setEngine('gemini')
+        }
+      }
+    }).catch(() => {}).finally(() => {
+      if (live) setEngineResolved(true)
+    })
     return () => { live = false }
   }, [actions])
 
   useEffect(() => {
     if (!note) return undefined
-    const timer = setTimeout(() => setNote(''), 3200)
+    const timer = setTimeout(() => setNote(''), 4200)
     return () => clearTimeout(timer)
   }, [note])
 
   // Mount & drive the active LiveSession (cascade by default, or openai/gemini Realtime).
+  const cascadeAsrKey = engine === 'cascade' ? (voicePrefs.asrEngine ?? 'auto') : ''
+  const liveTransportKey = engine !== 'cascade' ? (voicePrefs.liveTransport ?? 'auto') : ''
   useEffect(() => {
+    if (!engineResolved) {
+      setPhase('connecting')
+      return undefined
+    }
+    setSetupCatalog(null)
+    setNote('')
     let live = true
+    pttActiveRef.current = false
+    setPttActive(false)
+    setMicBlocked(false)
     const writeLevel = (val) => {
       waveRef.current?.style.setProperty('--bt-level', String(val))
     }
     const common = {
       sessionId,
+      botId: bot?.id ?? sessionId,
       actions,
       getPrefs: () => prefsRef.current,
       getRunning: () => runningRef.current,
+      getInputMode: () => inputModeRef.current,
+      getTransport: () => resolveVoicePrefs(prefsRef.current).liveTransport,
+      hasWsRelay: () => realtimeProvidersRef.current.wsRelay === true,
       getWorkspaceContext: () => collectWorkspaceContext({
         ui: uiSnapRef.current,
         roster: rosterRef.current,
@@ -240,11 +463,39 @@ export function LiveVoicePod({
       }),
       getAttachWorkspace: () => attachRef.current,
       getInitialMuted: () => userMutedRef.current,
-      getWorkSummary: () => (approvalCountRef.current > 0 ? 'Waiting for user approval' : runningRef.current ? 'Working' : 'Idle'),
-      onState: (next) => { if (live) setPhase(next) },
-      onCaption: (next) => { if (live) setCaption(next) },
+      getWorkSummary: () => (
+        approvalCountRef.current > 0 ? 'Waiting for user approval'
+          : questionCountRef.current > 0 ? 'Waiting for user answer'
+            : runningRef.current ? 'Working' : 'Idle'
+      ),
+      getWorkStatus: () => ({
+        running: runningRef.current === true,
+        pendingApprovals: approvalCountRef.current,
+        pendingQuestions: questionCountRef.current,
+        latestReply: latestReplyRef.current || null,
+        summary: approvalCountRef.current > 0
+          ? 'Waiting for user approval on screen'
+          : questionCountRef.current > 0
+            ? 'Waiting for user answer on screen'
+            : runningRef.current
+              ? 'Working'
+              : (latestReplyRef.current ? `Idle. Latest reply: ${latestReplyRef.current}` : 'Idle'),
+      }),
+      onState: (next) => {
+        if (!live) return
+        if (next === 'unsupported' || next === 'setup' || next === 'preparing' || next === 'connecting' || next === 'muted') {
+          pttActiveRef.current = false
+          setPttActive(false)
+        }
+        setPhase(next)
+      },
+      onCaption: (next) => { if (live) appendCaption(next) },
       onLevel: (val) => { if (live) writeLevel(val) },
-      onNote: (msg) => { if (live) setNote(hostText(msg)) },
+      onNote: (msg) => {
+        if (!live) return
+        setMicBlocked(msg === 'Microphone access is blocked')
+        setNote(hostText(msg))
+      },
       onSetupNeeded: (cat) => { if (live) setSetupCatalog(cat ?? null) },
     }
     const session = engine === 'cascade'
@@ -254,14 +505,72 @@ export function LiveVoicePod({
     void session.start()
     return () => {
       live = false
+      pttActiveRef.current = false
       session.stop()
       if (sessionRef.current === session) sessionRef.current = null
       writeLevel(0)
     }
-  }, [sessionId, engine, actions])
+  }, [sessionId, engine, engineResolved, inputMode, actions, cascadeAsrKey, liveTransportKey])
+
+  const blocked = phase === 'unsupported' || phase === 'setup' || phase === 'preparing' || phase === 'connecting'
+  const muted = phase === 'muted'
+  const pttReady = !blocked && !muted
+  const pttReadyRef = useRef(false)
+  pttReadyRef.current = pttReady
+
+  useEffect(() => {
+    if (!pttReady) {
+      pttActiveRef.current = false
+      setPttActive(false)
+    }
+  }, [pttReady])
+
+  const activatePtt = () => {
+    if (pttActiveRef.current || !pttReadyRef.current) return false
+    const started = sessionRef.current?.beginPushToTalk?.()
+    if (started === false) return false
+    pttActiveRef.current = true
+    setPttActive(true)
+    return true
+  }
+
+  const releasePtt = () => {
+    if (!pttActiveRef.current) return
+    pttActiveRef.current = false
+    setPttActive(false)
+    sessionRef.current?.endPushToTalk?.()
+  }
+
+  // Spacebar Push-to-Talk shortcut when inputMode is 'ptt' and focus is outside editable or interactive controls.
+  useEffect(() => {
+    if (inputMode !== 'ptt' || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+    const onKeyDown = (event) => {
+      if (event.code !== 'Space' || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return
+      if (!pttReadyRef.current) return
+      if (isInteractiveOrEditableTarget(event.target)) return
+      if (!activatePtt()) return
+      event.preventDefault()
+    }
+    const onKeyUp = (event) => {
+      if (event.code !== 'Space') return
+      releasePtt()
+    }
+    const onBlur = () => {
+      releasePtt()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [inputMode])
 
   // Poll speech model preparation while in 'preparing' phase.
-  const allowDeepseekAsr = roster?.prefs?.deepseekServices?.asr !== false
+  const preferredAsrEngine = voicePrefs.asrEngine === 'local' || voicePrefs.asrEngine === 'deepseek' ? voicePrefs.asrEngine : 'auto'
+  const allowDeepseekAsr = preferredAsrEngine !== 'local' && roster?.prefs?.deepseekServices?.asr !== false
   useEffect(() => {
     if (phase !== 'preparing' || engine !== 'cascade') return undefined
     const speech = typeof actions?.speech === 'function' ? actions.speech() : undefined
@@ -270,10 +579,10 @@ export function LiveVoicePod({
     let timer
     const tick = async () => {
       try {
-        const { catalog: next } = await speechCatalog(speech, { allowDeepseekAsr })
+        const { catalog: next } = await speechCatalog(speech, { allowDeepseekAsr, preferredEngine: preferredAsrEngine })
         if (stopped) return
         setSetupCatalog(next)
-        const step = preparationStep(next, { allowDeepseekAsr })
+        const step = preparationStep(next, { allowDeepseekAsr, preferredEngine: preferredAsrEngine })
         if (step.state === 'usable') {
           setPhase('connecting')
           void sessionRef.current?.start()
@@ -294,10 +603,11 @@ export function LiveVoicePod({
     }
     timer = setTimeout(tick, 800)
     return () => { stopped = true; clearTimeout(timer) }
-  }, [phase, engine, actions, allowDeepseekAsr])
+  }, [phase, engine, actions, allowDeepseekAsr, preferredAsrEngine])
 
   const close = (event) => {
     event?.stopPropagation?.()
+    pttActiveRef.current = false
     sessionRef.current?.stop()
     actions?.closeVoice?.()
   }
@@ -306,11 +616,26 @@ export function LiveVoicePod({
     event.stopPropagation()
     if (phase === 'muted') {
       userMutedRef.current = false
+      setMicBlocked(false)
       sessionRef.current?.unmute()
     } else {
       userMutedRef.current = true
+      pttActiveRef.current = false
+      setPttActive(false)
       sessionRef.current?.mute()
     }
+  }
+
+  const startPtt = (event) => {
+    event.stopPropagation()
+    if (blocked || muted) return
+    if (!activatePtt()) return
+    try { event.currentTarget?.setPointerCapture?.(event.pointerId) } catch {}
+  }
+
+  const endPtt = (event) => {
+    event.stopPropagation()
+    releasePtt()
   }
 
   const toggleAttach = (event) => {
@@ -323,7 +648,17 @@ export function LiveVoicePod({
     sessionRef.current?.interrupt()
   }
 
-  const setupProviderId = selectedSpeechProvider(setupCatalog, { allowDeepseekAsr })?.id
+  const openVoiceSettings = (event) => {
+    event?.stopPropagation?.()
+    actions?.openSettings?.('voice')
+  }
+
+  const openSystemMicSettings = (event) => {
+    event?.stopPropagation?.()
+    void globalThis.dsBotApp?.microphone?.openSettings?.()
+  }
+
+  const setupProviderId = selectedSpeechProvider(setupCatalog, { allowDeepseekAsr, preferredEngine: preferredAsrEngine })?.id
   const openSetup = phase === 'setup' && typeof actions?.voiceSetup === 'function'
     ? actions.voiceSetup(setupProviderId)
     : null
@@ -336,19 +671,22 @@ export function LiveVoicePod({
     })
   }
 
-  const blocked = phase === 'unsupported' || phase === 'setup' || phase === 'preparing' || phase === 'connecting'
-  const muted = phase === 'muted'
   const speaking = phase === 'speaking'
-  const labelNode = phase === 'thinking' || phase === 'transcribing'
-    ? h(Shimmer, null, t(LIVE_LABELS[phase]))
+  const statusLabel = inputMode === 'ptt' && phase === 'listening'
+    ? t('Hold to talk')
     : t(LIVE_LABELS[phase] ?? 'Live voice')
+  const labelNode = phase === 'thinking' || phase === 'transcribing'
+    ? h(Shimmer, null, statusLabel)
+    : statusLabel
 
   const desktopShell = isDesktopShell()
+  const geminiUsable = realtimeProviders.gemini && (!desktopShell || realtimeProviders.wsRelay)
   const engineOptions = [
     ['cascade', t('Standard')],
     ...(realtimeProviders.openai ? [['openai', 'OpenAI Live']] : []),
-    ...(!desktopShell && realtimeProviders.gemini ? [['gemini', 'Gemini Live']] : []),
+    ...(geminiUsable ? [['gemini', 'Gemini Live']] : []),
   ]
+  const canOpenSystemMic = micBlocked && typeof globalThis.dsBotApp?.microphone?.openSettings === 'function'
 
   const barActions = h('span', { className: 'bt-live-acts', onClick: event => event.stopPropagation() },
     speaking ? h(HoverTip, { label: t('Stop speaking') },
@@ -358,16 +696,30 @@ export function LiveVoicePod({
         'aria-label': t('Stop speaking'),
         onClick: interruptSpeech,
       }, h(StopIcon))) : null,
-    h(HoverTip, { label: muted ? t('Unmute microphone') : t('Mute microphone') },
-      h('button', {
-        type: 'button',
-        className: 'bt-live-act',
-        'data-active': muted ? '' : undefined,
-        'aria-pressed': muted,
-        'aria-label': muted ? t('Unmute microphone') : t('Mute microphone'),
-        disabled: blocked,
-        onClick: toggleMute,
-      }, muted ? h(MicOffIcon) : h(MicIcon))),
+    inputMode === 'ptt' && !blocked && !muted
+      ? h(HoverTip, { label: t('Hold to talk') },
+        h('button', {
+          type: 'button',
+          className: 'bt-live-act',
+          'data-live-ptt-btn': '',
+          'data-accent': pttActive ? '' : undefined,
+          'aria-pressed': pttActive,
+          'aria-label': t('Hold to talk'),
+          onPointerDown: startPtt,
+          onPointerUp: endPtt,
+          onPointerLeave: endPtt,
+          onPointerCancel: endPtt,
+        }, h(MicIcon)))
+      : h(HoverTip, { label: muted ? t('Unmute microphone') : t('Mute microphone') },
+        h('button', {
+          type: 'button',
+          className: 'bt-live-act',
+          'data-active': muted ? '' : undefined,
+          'aria-pressed': muted,
+          'aria-label': muted ? t('Unmute microphone') : t('Mute microphone'),
+          disabled: blocked,
+          onClick: toggleMute,
+        }, muted ? h(MicOffIcon) : h(MicIcon))),
     h(HoverTip, { label: attachWorkspace ? t('Workspace context attached') : t('Attach workspace context') },
       h('button', {
         type: 'button',
@@ -387,23 +739,17 @@ export function LiveVoicePod({
 
   const setupAutoOpened = useRef(false)
   useEffect(() => {
-    if (phase === 'setup' && !open && !setupAutoOpened.current) {
+    if ((phase === 'setup' || micBlocked) && !open && !setupAutoOpened.current) {
       setupAutoOpened.current = true
       onToggle?.()
     }
-    if (phase !== 'setup') setupAutoOpened.current = false
-  }, [phase, open, onToggle])
+    if (phase !== 'setup' && !micBlocked) setupAutoOpened.current = false
+  }, [phase, micBlocked, open, onToggle])
 
-  const hasPanelContent = Boolean(
-    caption.text
-    || (attachWorkspace && workspaceContext?.summary)
-    || engineOptions.length > 1
-    || openSetup
-    || note,
-  )
-
-  const panel = hasPanelContent ? h(IslandPanel, { label: t('Live voice'), className: 'bt-live-panel' },
-    caption.text ? h('div', { className: 'bt-live-caption', 'data-role': caption.role }, caption.text) : null,
+  const hasPanelContent = true
+  const panel = h(IslandPanel, { label: t('Live voice'), className: 'bt-live-panel' },
+    captions.length > 0 ? h('div', { className: 'bt-live-captions' },
+      captions.map((item, idx) => h('div', { key: `${item.role}-${idx}`, className: 'bt-live-caption', 'data-role': item.role }, item.text))) : null,
     attachWorkspace && workspaceContext?.summary
       ? h('div', { className: 'bt-live-ctx' },
         h(MonitorIcon),
@@ -416,12 +762,27 @@ export function LiveVoicePod({
             key: id,
             type: 'button',
             'aria-pressed': engine === id,
-            onClick: () => { if (engine !== id) setEngine(id) },
+            onClick: () => { if (engine !== id) { userChoseEngineRef.current = true; setEngine(id) } },
           }, text))))
       : null,
+    h('div', { className: 'bt-live-controls' },
+      h(Segmented, { label: t('Input mode'), value: inputMode },
+        h('button', { type: 'button', 'aria-pressed': inputMode === 'vad', onClick: () => setInputMode('vad') }, t('Hands-free')),
+        h('button', { type: 'button', 'aria-pressed': inputMode === 'ptt', onClick: () => setInputMode('ptt') }, t('Push to talk'))),
+      typeof actions?.openSettings === 'function'
+        ? h(HoverTip, { label: t('Voice settings') },
+          h('button', {
+            type: 'button',
+            className: 'bt-live-act',
+            'aria-label': t('Voice settings'),
+            onClick: openVoiceSettings,
+          }, h(GearIcon)))
+        : null),
     openSetup ? h('div', { className: 'bt-live-setup-row' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: startSetup }, t('Set up voice input'))) : null,
-    note ? h('div', { className: 'bt-live-note', role: 'alert' }, note) : null) : null
+    canOpenSystemMic ? h('div', { className: 'bt-live-setup-row' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: openSystemMicSettings }, t('Open system settings'))) : null,
+    note ? h('div', { className: 'bt-live-note', role: 'alert' }, note) : null)
 
   return h(IslandPod, {
     icon: h(LiveWaveform, { levelRef: waveRef, phase }),
