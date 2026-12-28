@@ -9,7 +9,7 @@ import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
 import { DELIVERY_PHASE, deliveryPhaseOf } from '../rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../send-request.js'
-import { FILE_TABS_MAX, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps.js'
+import { FILE_TABS_MAX, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps-core.js'
 import { dropSession } from '../side-file-registry.js'
 import { countCards, createSource, heldCardKey } from '../sources.js'
 import { currentPart } from '../text.js'
@@ -589,7 +589,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     connectorDisconnect: id => after(call('connector-disconnect', { id })),
     connectorRetry: id => call('connector-retry', { id }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
     connectorSignInCode: (id, input) => after(call('connector-sign-in-code', { id, input })),
-    connectorCancel: id => after(call('connector-cancel', { id })),
+    connectorCancel: (id, which = {}) => after(call('connector-cancel', { ...which, id })),
     connectorClient: (id, clientId, clientSecret) => after(call('connector-client', { id, clientId, clientSecret })),
     connectorSet: (id, patch) => after(call('connector-set', { id, ...patch })),
     connectorAdd: spec => after(call('connector-add', spec)),
