@@ -2,6 +2,7 @@
 // what it sends out waits for the user. DSH does not fence reads, so this closes the
 // tools DS Bot owns and checks the paths that the file tools and the shell are given;
 // a shell can still reach any file the account can (see docs/plans).
+import { createHash } from 'node:crypto'
 import { accessSync, constants as fsConstants, lstatSync, opendirSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -15,6 +16,9 @@ import { derivePrivacyLists } from './storage-manifest.js'
 
 const PRIVACY_LISTS = derivePrivacyLists()
 const joinManifestPath = (base, rel) => join(base, ...rel.split('/'))
+// Matches `@deepseek-ai/dsh-office-kit` `ownerDirectory(owner)`: per-Session output directory under
+// `<DSH_HOME>/office-kit/outputs/session-<sha256(sessionId).slice(0,24)>/`.
+const officeKitOwnerDir = sessionId => `session-${createHash('sha256').update(String(sessionId)).digest('hex').slice(0, 24)}`
 
 // Older DSH releases lack @deepseek-ai/dsh-fs-patch; patchPathsOf also scans headers directly.
 const { parsePatch } = await import('@deepseek-ai/dsh-fs-patch').catch(() => ({}))
@@ -5235,6 +5239,7 @@ export function install(rt) {
     ...coordSessionsOf(bot.id),
   ])])]
   const dataRoots = () => [rt.dshHome, rt.home, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
+  const dshDataRoots = () => [rt.dshHome, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
 
   // A path as it is and as the file system resolves it, folded for comparing. realBeyond
   // also resolves a link above a file that does not exist yet. When the raw path or base
@@ -5485,6 +5490,7 @@ export function install(rt) {
     join(rt.home, 'side', `${bot.id}.json`),
     join(rt.home, 'btw', bot.id),
     bot.archivePath,
+    ...dshDataRoots().flatMap(root => sessionsOf(bot).map(id => join(root, 'office-kit', 'outputs', officeKitOwnerDir(id)))),
   ].filter(Boolean).map(dir => spellings(dir, memo))).then(list => list.flat())
 
   const sharedFiles = memo => Promise.all([...new Set([
@@ -5741,10 +5747,19 @@ export function install(rt) {
     })
   }
 
+  const matchesOwnOfficeOutput = (key, root, ownOfficeDirs) => {
+    if (!within(key, root) || ownOfficeDirs.length === 0) return false
+    const rel = normalizeSlashes(key.slice(root.length)).replace(/^\/+/, '')
+    const prefix = 'office-kit/outputs/'
+    if (!rel.startsWith(prefix)) return false
+    const rest = rel.slice(prefix.length)
+    return ownOfficeDirs.some(dir => rest === dir || rest.startsWith(`${dir}/`))
+  }
+
   // The private Bot that `path` belongs to, other than `self`; undefined when it is open.
   // `search` is for tools that walk a folder: a folder that holds a closed one is closed
   // too, and so are the data folders, where the walk cannot be told which files to skip.
-  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map(), lexical = false, readAttachment } = {}) {
+  async function ownerOfPath(path, { self, callerSessionId, search = false, globDir = false, base, memo = new Map(), lexical = false, readAttachment } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
     const expanded = expandHome(path)
@@ -5753,7 +5768,8 @@ export function install(rt) {
       : await spellings(expanded, memo, base)
     for (const bot of bots) {
       if (bot.id === self) continue
-      const needles = sessionsOf(bot).map(fold)
+      const rawIds = sessionsOf(bot)
+      const needles = [...rawIds.map(fold), ...rawIds.map(id => fold(officeKitOwnerDir(id)))]
       const regions = await regionsOf(bot, memo)
       for (const key of keys) {
         if (regions.some(region => within(key, region) || (search && within(region, key)))) return bot
@@ -5770,7 +5786,12 @@ export function install(rt) {
         if (keys.some(key => within(key, dir) || (search && within(dir, key)))) return other
       }
       const ownBot = rt.botOf(self)
-      const ownIds = ownBot === undefined ? [] : sessionsOf(ownBot).map(fold)
+      const ownRawIds = [...new Set([
+        ...(ownBot === undefined ? [] : sessionsOf(ownBot)),
+        ...(typeof callerSessionId === 'string' && callerSessionId !== '' ? [callerSessionId] : []),
+      ])]
+      const ownIds = ownRawIds.map(fold)
+      const ownOfficeDirs = ownRawIds.map(id => fold(officeKitOwnerDir(id)))
       const archiveSpellings = await spellings(memoryArchive, memo)
       const isPurgingArchiveKey = (key) => archiveSpellings.some((archiveRoot) => {
         if (!within(key, archiveRoot) || key === archiveRoot) return false
@@ -5796,7 +5817,7 @@ export function install(rt) {
         // can hold the same private text without naming the Session in its file name.
         for (const root of roots) {
           if (within(key, root)) {
-            if (!search && !globDir && matchesOwnIdUnderRoot(key, root, ownIds)) continue
+            if (!search && !globDir && (matchesOwnIdUnderRoot(key, root, ownIds) || matchesOwnOfficeOutput(key, root, ownOfficeDirs))) continue
             if (!search && !globDir && await readAttachment?.()) continue
             return other
           }
@@ -6225,7 +6246,8 @@ export function install(rt) {
     for (const bot of bots) {
       if (bot.id === self) continue
       const spelled = (await regionsOf(bot, memo)).flatMap(asShell)
-      const sessionIds = sessionsOf(bot).map(fold)
+      const rawIds = sessionsOf(bot)
+      const sessionIds = [...rawIds.map(fold), ...rawIds.map(id => fold(officeKitOwnerDir(id)))]
       for (const flat of flats) {
         if (spelled.some(region => flat.includes(region)) || sessionIds.some(id => flat.includes(id))) return bot
       }
@@ -6497,6 +6519,23 @@ export function install(rt) {
         }
         return
       }
+      case 'session_send_message': {
+        const targetSid = typeof args.session_id === 'string' ? args.session_id.trim() : ''
+        if (targetSid !== '') {
+          const targetBot = await ownerOfSession(targetSid, self)
+          if (targetBot) throw new Error(`Not sent: ${targetBot.name} is a private Bot, and other Bots cannot message it. Ask the user to pass it on.`)
+        }
+        if (isPrivate(self) || isPrivacyScopedWork(activeCoordWork)) {
+          const body = String(args.message ?? '')
+          const senderName = rt.botOf(self)?.name ?? 'This Bot'
+          const dest = targetSid !== '' ? `session ${targetSid}` : 'another session'
+          await approve(exec, {
+            en: `Let ${senderName} send this message to ${dest}?\n\n${body}`,
+            zh: `允许 ${senderName} 把下面的消息发给 ${dest} 吗？\n\n${body}`,
+          })
+        }
+        return
+      }
       default:
     }
   }
@@ -6523,12 +6562,11 @@ export function install(rt) {
     }
   }
 
-  const dshDataRoots = () => [rt.dshHome, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
-
   // The file tools, the shell and the session search: where the path or text names a
   // closed place, the call fails before it runs.
   async function guardFiles(exec, self, termCtx, execCache) {
     const args = exec.arguments ?? {}
+    const callerSessionId = exec.agent?.session?.id ?? exec.agent?.id
     const folder = () => rt.sessionFolder(exec.agent?.session ?? exec.agent)
     const refuse = (bot) => { throw closed(bot, 'files') }
     const name = exec.name
@@ -6558,7 +6596,7 @@ export function install(rt) {
     if (target.kind === 'present') {
       const base = folder()
       for (const path of target.paths) {
-        const bot = await ownerOfPath(path, { self, base, memo })
+        const bot = await ownerOfPath(path, { self, callerSessionId, base, memo })
         if (bot) refuse(bot)
       }
       return
@@ -6569,7 +6607,7 @@ export function install(rt) {
       const allowAttachmentRead = ATTACHMENT_READ_TOOLS.has(name)
         || (name === 'str_replace_editor' && args.command === 'view')
       const readAttachment = allowAttachmentRead ? makeReadAttachment(target.expandedPath, base) : undefined
-      const bot = await ownerOfPath(target.expandedPath, { self, base, memo, readAttachment })
+      const bot = await ownerOfPath(target.expandedPath, { self, callerSessionId, base, memo, readAttachment })
       if (bot) refuse(bot)
       // A private Bot's file changes stay in its own folder unless the user allows them.
       if (isPrivate(self) && target.isWrite && !(name === 'str_replace_editor' && args.command === 'view')) {
@@ -6598,7 +6636,7 @@ export function install(rt) {
       if (paths.length === 0) return
       const base = folder()
       for (const path of paths) {
-        const bot = await ownerOfPath(path, { self, base, memo })
+        const bot = await ownerOfPath(path, { self, callerSessionId, base, memo })
         if (bot) refuse(bot)
       }
       if (isPrivate(self)) {
@@ -6707,7 +6745,7 @@ export function install(rt) {
           // Only `run_code` (QuickJS sandbox with no host fs; nested `tools.*` calls
           // re-enter `guardFiles`) gets the received-attachment read exception.
           const readAttachment = name === 'run_code' ? makeReadAttachment(resolved, baseDir) : undefined
-          const targetBot = await ownerOfPath(resolved, { self, base: baseDir, memo, readAttachment })
+          const targetBot = await ownerOfPath(resolved, { self, callerSessionId, base: baseDir, memo, readAttachment })
           if (targetBot) refuse(targetBot)
         })
         const otherPrivate = protectedBots().find(found => found.id !== self)
@@ -6746,7 +6784,7 @@ export function install(rt) {
           if (targetBot) refuse(targetBot)
         },
         onPath: async (resolved, cand) => {
-          const targetBot = await ownerOfPath(resolved, { self, search: cand.search, base: cand.baseDir, memo })
+          const targetBot = await ownerOfPath(resolved, { self, callerSessionId, search: cand.search, base: cand.baseDir, memo })
           if (targetBot) refuse(targetBot)
         },
       })
