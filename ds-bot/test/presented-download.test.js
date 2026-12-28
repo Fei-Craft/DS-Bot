@@ -316,6 +316,7 @@ test('tickets support 2-GET WebView DownloadListener handoff (including 0-byte),
   const burstTicket = burstIssued.value.ticket
   const [b1, b2, b3] = await Promise.all([h.getDownload(burstTicket), h.getDownload(burstTicket), h.getDownload(burstTicket)])
   assert.deepEqual([b1.status, b2.status, b3.status].sort(), [200, 200, 404])
+  await Promise.all([b1, b2, b3].map(res => res.text()))
   assert.equal((await h.getDownload(burstTicket)).status, 404)
 
   // 4. File mutation between GET #1 and GET #2 returns 409 on GET #2 and burns the ticket.
@@ -387,6 +388,7 @@ test('cookie fingerprint binds only to the current authority dsh-auth cookie and
     headers: head(`${port3000HttpCookie}=tok3000`),
   }))
   assert.equal(siblingCleared.status, 200)
+  assert.equal(await siblingCleared.text(), 'cookie bytes')
 
   // Rotating or removing THIS authority's cookie fails with 403 and immediately burns the ticket.
   const ownRotatedTicket = await store.issueTicket(coords, {
@@ -413,6 +415,7 @@ test('cookie fingerprint binds only to the current authority dsh-auth cookie and
     headers: head(`${https443Cookie}=tls-tok; ${https8443Cookie}=other-tls-2`, 'example.com:443'),
   }))
   assert.equal(httpsOk.status, 200)
+  assert.equal(await httpsOk.text(), 'cookie bytes')
 
   // 3. When this authority has no auth cookie (only empty or sibling-port cookies), unrelated
   //    cookie churn still succeeds, while an auth cookie newly appearing for this authority fails.
@@ -424,6 +427,7 @@ test('cookie fingerprint binds only to the current authority dsh-auth cookie and
     headers: head(`${port4000HttpCookie}=tok4000-v2; theme=light`),
   }))
   assert.equal(noAuthChurn.status, 200)
+  assert.equal(await noAuthChurn.text(), 'cookie bytes')
   const noAuthSurprise = await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${noAuthTicket.ticket}`, {
     headers: head(`${port3000HttpCookie}=unexpected`),
   }))
@@ -856,6 +860,7 @@ test('HTTPS reverse proxy forwarding Host: example.com:443 accepts matching http
     headers: { host: 'example.com:443', origin: 'https://example.com:443', cookie: 'dsh-auth-1=abc' },
   }))
   assert.equal(okRes2.status, 200)
+  assert.equal(await okRes2.text(), 'https proxy bytes')
 
   // 3. Mismatched http://example.com (port 80) against Host: example.com:443 is still rejected with 403.
   const badScheme = await store.issueTicket(coords, { requestHost: 'example.com:443', requestCookie: 'dsh-auth-1=abc' })
