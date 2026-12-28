@@ -81,6 +81,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const pane = shown ?? kept
   // The settings shell draws the dialog while DS Bot holds the seat.
   const shellHeld = useReadSettingsShellHeld(value => value)
+  const [settingsLinger] = useLinger(ui.settings, DIALOG_EXIT_MS)
   const [settings, settingsLeaving] = useLinger(shellHeld ? null : ui.settings, DIALOG_EXIT_MS)
   // The memory dialog shows a Bot's memory or a group chat's.
   const memoryOwner = (id) => {
@@ -359,11 +360,11 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     ui.newChat ? h(OverlayBoundary, {
       name: 'new-chat', reset: `${ui.newChat}:${ui.newChatSection ?? ''}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(), actions,
-    }, createPortal(h(NewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ''}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, modal: !ui.settings && !settings, roster, actions }), document.body)) : null,
+    }, createPortal(h(NewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ''}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, modal: !ui.settings && !settingsLinger, roster, actions }), document.body)) : null,
     ui.inbox === true && !ui.newChat ? h(OverlayBoundary, {
       name: 'inbox', reset: 'inbox',
       onDismiss: () => actions.closeInbox?.(), actions,
-    }, createPortal(h(InboxPane, { paneLeft: layout.column, modal: !ui.settings && !settings, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }), document.body)) : null,
+    }, createPortal(h(InboxPane, { paneLeft: layout.column, modal: !ui.settings && !settingsLinger, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }), document.body)) : null,
     ui.palette ? h(OverlayBoundary, {
       name: 'palette', reset: paletteToken,
       onDismiss: () => actions.closePalette?.(paletteToken), actions,

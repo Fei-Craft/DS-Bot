@@ -13,7 +13,7 @@ import { t } from './i18n.js'
 import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
 import { OverviewPage, UsagePage } from './settings-pages.js'
 import { settingSelector } from './settings-live.js'
-import { dshPages, hasSection, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
+import { dshPages, hasSection, keepCreateBotDraftRoute, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
 export { dshPages, GeneralPage, settingsPageAvailable } from './settings-part.js'
 
 // The settings pages: a nav rail beside the page, under the window's one input
@@ -77,8 +77,6 @@ const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.
 // Parts whose own top section heading already titles the part (promoted directly to
 // Level-2 typography so no duplicate outer heading ever stacks above it).
 const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback'])
-// Pages visited while stepping out of inline Create Bot to configure a model and returning.
-const CREATE_BOT_DRAFT_PAGES = new Set(['models', 'local-agents', 'bot-models', 'deepseek-services', 'bots'])
 
 /**
  * The rail and the page, drawn into the Settings window (`frameRef`, its `.bt-settings` box).
@@ -327,7 +325,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     const cur = highlightedRef.current
     if (cur.el && cur.pageKey !== pageKey) clearSearchHighlight()
   }, [pageKey, clearSearchHighlight])
-  const keepCreateBotDraft = !leaving && !bot && !room && !section && !connectorRoute && !enginePlugins && CREATE_BOT_DRAFT_PAGES.has(shown)
+  const keepCreateBotDraft = keepCreateBotDraftRoute(opened, { leaving, narrowNav })
   useEffect(() => {
     if (!keepCreateBotDraft && createBotDraft !== null) setCreateBotDraft(null)
   }, [keepCreateBotDraft, createBotDraft])
@@ -772,7 +770,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   }))
 
   const env = {
-    roster, actions, run, dsh, useUpdate, close, deviceSaves, jump, pluginsView, connectorStateRef, createBotDraft, setCreateBotDraft, startTour: () => startTour('full'),
+    roster, actions, run, dsh, useUpdate, close, leaving, deviceSaves, jump, pluginsView, connectorStateRef, createBotDraft, setCreateBotDraft, startTour: () => startTour('full'),
     openAdvanced: advancedToken, openMoreColors: moreColorsToken, resetShortcuts: shortcutsResetToken,
     diagnostics: diagSubTarget, diagnosticsToken: diagOpenToken,
   }

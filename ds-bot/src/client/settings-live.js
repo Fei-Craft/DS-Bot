@@ -6,7 +6,7 @@ import { createElement as h, useCallback, useEffect, useId, useLayoutEffect, use
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { t } from './i18n.js'
-import { PageBoundary, settingsPage, settingsRoute, settingsRoutePage } from './settings-part.js'
+import { keepCreateBotDraftRoute, PageBoundary, settingsPage, settingsRoute, settingsRoutePage } from './settings-part.js'
 
 // A row that a switch above it hides, or that the engine draws, is found by what stands for it.
 const STAND_INS = {
@@ -69,7 +69,8 @@ function useLive({ env, start }) {
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
   const [createBotDraft, setCreateBotDraft] = useState(null)
   const at = trail.at(-1)
-  const keepCreateBotDraft = at.page === 'models' || at.page === 'local-agents' || (at.page === 'bots' && at.id === 'new')
+  const route = settingsRoute({ page: at.page, id: at.id ?? null, roster: env.roster, actions: env.actions, dsh: env.dsh })
+  const keepCreateBotDraft = keepCreateBotDraftRoute(route, { leaving: env.leaving })
   useEffect(() => {
     if (!keepCreateBotDraft && createBotDraft !== null) setCreateBotDraft(null)
   }, [keepCreateBotDraft, createBotDraft])

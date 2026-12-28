@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useId, useRef, useState } from 'react'
+import { createElement as h, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BotMark } from './mark.js'
 import { CharacterGrid } from './bot-settings.js'
 import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
@@ -36,7 +36,11 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [mode, setMode] = useState(() => initialDraft?.mode ?? 'model')
   const [routing, setRouting] = useState(() => initialDraft?.routing ?? { workMode: 'direct' })
   const defaultModel = startModel(roster)
-  const [model, setModel] = useState(() => initialDraft?.model || defaultModel)
+  const [model, setModel] = useState(() => {
+    const draftModel = initialDraft?.model
+    if (draftModel && modelsFor(roster.models).some(item => item.ref === draftModel && item.needsKey !== true)) return draftModel
+    return defaultModel
+  })
   const [agentModel, setAgentModel] = useState(() => initialDraft?.agentModel ?? '')
   const [ownLook, setOwnLook] = useState(() => Boolean(initialDraft?.ownLook))
   const [effort, setEffort] = useState(() => initialDraft?.effort)
@@ -74,8 +78,8 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     onDraftChange?.(null)
     actions.closeOverlay()
   }
-  useEscape(cancel, inline || modal)
-  useCloseLayer(cancel, inline || modal)
+  useEscape(cancel, modal)
+  useCloseLayer(cancel, modal)
   const fallbackName = freshBotName(roster, t('New Bot'))
   const finalName = name.trim() || fallbackName
   const clash = roster.bots.some(bot => bot.name.toLowerCase() === finalName.toLowerCase())
@@ -151,21 +155,28 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     if (!openModels) return
     openSettingsForModel('models')
   }
-  const modelMenuActions = openModels || actions.openSettings
-    ? new Proxy(actions, {
-        get: (target, key) => {
-          if (key === 'openModels' && openModels) return configureModel
-          if (key === 'openSettings' && target.openSettings) {
-            return (page, id = null, options = null) => (
-              (page === 'models' || page === 'local-agents') && options == null
-                ? openSettingsForModel(page, id)
-                : target.openSettings(page, id, options)
-            )
-          }
-          return target[key]
-        },
-      })
-    : actions
+  const openSettingsForModelRef = useRef(openSettingsForModel)
+  useLayoutEffect(() => {
+    openSettingsForModelRef.current = openSettingsForModel
+  })
+  const hasOpenModels = Boolean(openModels)
+  const modelMenuActions = useMemo(() => (
+    hasOpenModels || actions.openSettings
+      ? new Proxy(actions, {
+          get: (target, key) => {
+            if (key === 'openModels' && hasOpenModels) return () => openSettingsForModelRef.current('models')
+            if (key === 'openSettings' && target.openSettings) {
+              return (page, id = null, options = null) => (
+                (page === 'models' || page === 'local-agents') && options == null
+                  ? openSettingsForModelRef.current(page, id)
+                  : target.openSettings(page, id, options)
+              )
+            }
+            return target[key]
+          },
+        })
+      : actions
+  ), [actions, hasOpenModels])
   const collapsedLocalScanning = !moreOpen && local && chosen === '' && (!localAgents.known || localAgents.scanning)
   const collapsedLocalNote = !moreOpen && local && chosen === ''
     ? (collapsedLocalScanning

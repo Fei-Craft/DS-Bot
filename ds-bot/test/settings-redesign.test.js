@@ -2693,4 +2693,88 @@ test('inline CreateBot draft is consumed on return and cleared when leaving the 
   })
 })
 
+test('narrow-screen Settings preserves inline CreateBot draft across models -> overview -> bots -> bots/new and disables inline CreateBot modal when leaving', async () => {
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
+  await withGlobals(async () => {
+    const prevMatchMedia = globalThis.window.matchMedia
+    globalThis.window.matchMedia = query => ({
+      matches: query === '(max-width: 768px)',
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    })
+    try {
+      const harness = makeStatefulReact()
+      const createBotProps = []
+      const origCreateElement = harness.React.createElement
+      const testReact = {
+        ...harness.React,
+        createElement(type, props, ...children) {
+          if (typeof type === 'function' && type.name === 'CreateBot') createBotProps.push(props)
+          return origCreateElement(type, props, ...children)
+        },
+      }
+      const mod = { exports: {} }
+      new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+        id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : testReact
+      ))
+      const { SettingsDialog } = mod.exports
+      let current = { page: 'bots', id: 'new' }
+      let leaving = false
+      const roster = { ...baseRoster, models: [] }
+      const frameRef = { current: null }
+      const actions = {
+        closeSettings: () => {},
+        openSettings: (page = 'overview', id = null) => { current = { page, id } },
+        openModels: () => { current = { page: 'models', id: null } },
+        providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
+        deepseekServices: () => Promise.resolve(null),
+        folders: () => Promise.resolve({ team: '/work' }),
+        schedules: () => Promise.resolve({ available: true, tasks: [] }),
+      }
+      const draw = () => harness.render(testReact.createElement(SettingsDialog, {
+        frameRef, page: current.page, id: current.id, leaving, roster, actions,
+      }))
+      const nameInput = tree => findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === 'Name')[0]
+      const btn = (tree, label) => findAll(tree, n => n.type === 'button' && textOf(n) === label)[0]
+
+      // 1. On narrow screen, type "NarrowBot" and jump to models.
+      let tree = draw()
+      assert.equal(createBotProps.at(-1)?.modal, true)
+      nameInput(tree).props.onChange({ target: { value: 'NarrowBot' } })
+      tree = draw()
+      btn(tree, 'Configure a model').props.onClick()
+      assert.equal(current.page, 'models')
+      draw()
+
+      // 2. Back on narrow screen lands on overview -> user navigates to bots -> bots/new: draft survives.
+      current = { page: 'overview', id: null }
+      draw()
+      current = { page: 'bots', id: null }
+      draw()
+      current = { page: 'bots', id: 'new' }
+      draw()
+      assert.equal(createBotProps.at(-1)?.initialDraft?.name, 'NarrowBot')
+
+      // 3. When Settings starts leaving, inline CreateBot receives modal: false so Escape/CloseLayer unregister.
+      leaving = true
+      draw()
+      assert.equal(createBotProps.at(-1)?.modal, false)
+      harness.unmount()
+    } finally {
+      globalThis.window.matchMedia = prevMatchMedia
+    }
+  })
+
+  // Also verify Overlays keeps an unconditional settingsLinger for NewChat & InboxPane modal props
+  // so DSH plugin mode (shellHeld === true) respects the 160ms exit linger, and settings-live.js
+  // shares keepCreateBotDraftRoute with SettingsPages.
+  const overlaysSrc = readFileSync(join(repoRoot, 'ds-bot', 'src', 'client', 'overlays.js'), 'utf8')
+  assert.match(overlaysSrc, /const \[settingsLinger\] = useLinger\(ui\.settings, DIALOG_EXIT_MS\)/)
+  assert.match(overlaysSrc, /h\(NewChat,[^\n]*modal:\s*!ui\.settings && !settingsLinger/)
+  assert.match(overlaysSrc, /h\(InboxPane,[^\n]*modal:\s*!ui\.settings && !settingsLinger/)
+  const liveSrc = readFileSync(join(repoRoot, 'ds-bot', 'src', 'client', 'settings-live.js'), 'utf8')
+  assert.match(liveSrc, /keepCreateBotDraftRoute\(route,\s*\{\s*leaving:\s*env\.leaving\s*\}\)/)
+})
+
 

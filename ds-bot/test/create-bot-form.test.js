@@ -70,8 +70,18 @@ const react = {
   Fragment: 'fragment',
   useCallback: fn => fn,
   useId: () => 'bt-id',
-  useMemo: make => make(),
-  useEffect() {}, useLayoutEffect() {},
+  useMemo: (make, deps) => {
+    const key = `${hookPath}#${idx++}`
+    const prev = slots.get(key)
+    if (prev && Array.isArray(deps) && Array.isArray(prev.deps) && deps.length === prev.deps.length && deps.every((v, i) => Object.is(v, prev.deps[i]))) {
+      return prev.value
+    }
+    const value = make()
+    slots.set(key, { deps, value })
+    return value
+  },
+  useEffect() {},
+  useLayoutEffect: (fn) => { fn() },
   useState: (init) => {
     const key = `${hookPath}#${idx++}`
     if (!slots.has(key)) slots.set(key, typeof init === 'function' ? init() : init)
@@ -525,11 +535,45 @@ test('ModelMenu footer links inside CreateBot preserve overlay state and inline 
     actions: { openModels: () => { inlineModels += 1 } },
   })
   const field = label => collect(n => (n.type === 'input' || n.type === 'textarea') && n.props['aria-label'] === label)[0]
+  const initialMenuActions = modelMenuProps.actions
   field('Name').props.onChange({ target: { value: 'MenuDraftBot' } })
+  assert.strictEqual(modelMenuProps.actions, initialMenuActions, 'modelMenuActions stays referentially stable across Name keystrokes')
   field('Instructions').props.onChange({ target: { value: 'Via ModelMenu footer.' } })
+  assert.strictEqual(modelMenuProps.actions, initialMenuActions, 'modelMenuActions stays referentially stable across Instructions keystrokes')
   modelMenuProps.actions.openModels()
   assert.equal(inlineModels, 1)
   assert.equal(hostDraft?.name, 'MenuDraftBot')
   assert.equal(hostDraft?.instructions, 'Via ModelMenu footer.')
+})
+
+test('inline draft restoration falls back to defaultModel when the stashed model was removed or needs a key', () => {
+  const remaining = [
+    { ref: 'providerB/m1', provider: 'providerB', providerName: 'Provider B' },
+    { ref: 'providerC/m2', provider: 'providerC', providerName: 'Provider C', needsKey: true },
+  ]
+  // Removed providerA/m1 falls back to startModel(roster) -> providerB/m1.
+  render({ models: remaining, defaultModel: 'providerB/m1' }, {
+    inline: true,
+    initialDraft: { name: 'Recovered', model: 'providerA/m1' },
+  })
+  assert.equal(modelMenuProps.bot.model, 'providerB/m1')
+
+  // Model that now requires a key also falls back to the usable defaultModel.
+  render({ models: remaining, defaultModel: 'providerB/m1' }, {
+    inline: true,
+    initialDraft: { name: 'Recovered', model: 'providerC/m2' },
+  })
+  assert.equal(modelMenuProps.bot.model, 'providerB/m1')
+
+  // Usable stashed model that still exists in roster.models is preserved.
+  const both = [
+    { ref: 'providerB/m1', provider: 'providerB', providerName: 'Provider B' },
+    { ref: 'providerA/m1', provider: 'providerA', providerName: 'Provider A' },
+  ]
+  render({ models: both, defaultModel: 'providerB/m1' }, {
+    inline: true,
+    initialDraft: { name: 'Recovered', model: 'providerA/m1' },
+  })
+  assert.equal(modelMenuProps.bot.model, 'providerA/m1')
 })
 

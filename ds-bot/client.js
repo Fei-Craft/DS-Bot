@@ -99471,7 +99471,11 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const [mode, setMode] = (0, import_react96.useState)(() => initialDraft2?.mode ?? "model");
   const [routing, setRouting] = (0, import_react96.useState)(() => initialDraft2?.routing ?? { workMode: "direct" });
   const defaultModel = startModel(roster);
-  const [model, setModel] = (0, import_react96.useState)(() => initialDraft2?.model || defaultModel);
+  const [model, setModel] = (0, import_react96.useState)(() => {
+    const draftModel = initialDraft2?.model;
+    if (draftModel && modelsFor(roster.models).some((item) => item.ref === draftModel && item.needsKey !== true)) return draftModel;
+    return defaultModel;
+  });
   const [agentModel, setAgentModel] = (0, import_react96.useState)(() => initialDraft2?.agentModel ?? "");
   const [ownLook, setOwnLook] = (0, import_react96.useState)(() => Boolean(initialDraft2?.ownLook));
   const [effort, setEffort] = (0, import_react96.useState)(() => initialDraft2?.effort);
@@ -99507,8 +99511,8 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     onDraftChange?.(null);
     actions.closeOverlay();
   };
-  useEscape(cancel, inline || modal);
-  useCloseLayer(cancel, inline || modal);
+  useEscape(cancel, modal);
+  useCloseLayer(cancel, modal);
   const fallbackName = freshBotName(roster, t("New Bot"));
   const finalName = name.trim() || fallbackName;
   const clash = roster.bots.some((bot) => bot.name.toLowerCase() === finalName.toLowerCase());
@@ -99597,15 +99601,20 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     if (!openModels) return;
     openSettingsForModel("models");
   };
-  const modelMenuActions = openModels || actions.openSettings ? new Proxy(actions, {
+  const openSettingsForModelRef = (0, import_react96.useRef)(openSettingsForModel);
+  (0, import_react96.useLayoutEffect)(() => {
+    openSettingsForModelRef.current = openSettingsForModel;
+  });
+  const hasOpenModels = Boolean(openModels);
+  const modelMenuActions = (0, import_react96.useMemo)(() => hasOpenModels || actions.openSettings ? new Proxy(actions, {
     get: (target, key) => {
-      if (key === "openModels" && openModels) return configureModel;
+      if (key === "openModels" && hasOpenModels) return () => openSettingsForModelRef.current("models");
       if (key === "openSettings" && target.openSettings) {
-        return (page, id = null, options = null) => (page === "models" || page === "local-agents") && options == null ? openSettingsForModel(page, id) : target.openSettings(page, id, options);
+        return (page, id = null, options = null) => (page === "models" || page === "local-agents") && options == null ? openSettingsForModelRef.current(page, id) : target.openSettings(page, id, options);
       }
       return target[key];
     }
-  }) : actions;
+  }) : actions, [actions, hasOpenModels]);
   const collapsedLocalScanning = !moreOpen && local && chosen === "" && (!localAgents.known || localAgents.scanning);
   const collapsedLocalNote = !moreOpen && local && chosen === "" ? collapsedLocalScanning ? t("Looking for agent CLIs…") : localAgents.agents.length === 0 ? t("No agent CLIs found") : t("Select a local agent in More options.") : null;
   const presetSummary = pickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : presetState(agentPreset, presets, dsBotDefault).name;
@@ -117800,12 +117809,18 @@ function settingsPage(page, id, env) {
       return null;
   }
 }
+var CREATE_BOT_DRAFT_PAGES = /* @__PURE__ */ new Set(["models", "local-agents", "bot-models", "deepseek-services", "bots"]);
+function keepCreateBotDraftRoute(route, { leaving = false, narrowNav = false } = {}) {
+  if (leaving || !route) return false;
+  if (route.bot || route.room || route.section || route.connector || route.engine) return false;
+  return CREATE_BOT_DRAFT_PAGES.has(route.shown) || narrowNav && route.shown === "overview";
+}
 function settingsRoutePage(route, env) {
   const { roster, actions, run: run2, dsh, close } = env;
   const { bot, room: room2, section, provider } = route;
   if (section) return (0, import_react121.createElement)("div", { className: "bt-dsh-section", "data-page": section.id }, dsh.renderSlot("settings.section", { close, subTarget: route.sub, openModels: () => actions.openSettings("models") }, { only: section.id }));
   if (route.engine) return (0, import_react121.createElement)("div", { className: "bt-dsh-section" }, dsh.renderSlot("settings.section", { close, subTarget: route.sub, jump: env.jump }, { only: "plugins" }));
-  if (route.creatingBot) return (0, import_react121.createElement)("div", { className: "bt-settings-form" }, (0, import_react121.createElement)(CreateBot, { roster, actions, inline: true, initialDraft: env.createBotDraft, onDraftChange: env.setCreateBotDraft, onBack: () => actions.openSettings("bots"), onCreated: (created) => actions.openSettings("bots", created.id) }));
+  if (route.creatingBot) return (0, import_react121.createElement)("div", { className: "bt-settings-form" }, (0, import_react121.createElement)(CreateBot, { roster, actions, inline: true, modal: !env.leaving, initialDraft: env.createBotDraft, onDraftChange: env.setCreateBotDraft, onBack: () => actions.openSettings("bots"), onCreated: (created) => actions.openSettings("bots", created.id) }));
   if (provider) return (0, import_react121.createElement)(ProviderPage, { key: provider, route: provider, actions, roster });
   if (route.connector) return (0, import_react121.createElement)(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster });
   if (bot) return (0, import_react121.createElement)("div", { className: "bt-settings-form" }, (0, import_react121.createElement)(BotSettingsForm, { key: bot.id, bot, roster, actions, run: run2 }));
@@ -117870,7 +117885,8 @@ function useLive2({ env, start }) {
   const connectorStateRef = (0, import_react122.useRef)({ nav: null, scrollTop: null });
   const [createBotDraft, setCreateBotDraft] = (0, import_react122.useState)(null);
   const at3 = trail.at(-1);
-  const keepCreateBotDraft = at3.page === "models" || at3.page === "local-agents" || at3.page === "bots" && at3.id === "new";
+  const route = settingsRoute({ page: at3.page, id: at3.id ?? null, roster: env.roster, actions: env.actions, dsh: env.dsh });
+  const keepCreateBotDraft = keepCreateBotDraftRoute(route, { leaving: env.leaving });
   (0, import_react122.useEffect)(() => {
     if (!keepCreateBotDraft && createBotDraft !== null) setCreateBotDraft(null);
   }, [keepCreateBotDraft, createBotDraft]);
@@ -118066,7 +118082,6 @@ function partAt(box) {
 var SCROLL_KEYS = /* @__PURE__ */ new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 var reducedMotion2 = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 var OWN_HEAD_PARTS = /* @__PURE__ */ new Set(["groups", "schedules", "capabilities", "feedback"]);
-var CREATE_BOT_DRAFT_PAGES = /* @__PURE__ */ new Set(["models", "local-agents", "bot-models", "deepseek-services", "bots"]);
 function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
   (0, import_react123.useEffect)(() => {
     if (leaving) {
@@ -118276,7 +118291,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     const cur = highlightedRef.current;
     if (cur.el && cur.pageKey !== pageKey) clearSearchHighlight();
   }, [pageKey, clearSearchHighlight]);
-  const keepCreateBotDraft = !leaving && !bot && !room2 && !section && !connectorRoute && !enginePlugins && CREATE_BOT_DRAFT_PAGES.has(shown);
+  const keepCreateBotDraft = keepCreateBotDraftRoute(opened, { leaving, narrowNav });
   (0, import_react123.useEffect)(() => {
     if (!keepCreateBotDraft && createBotDraft !== null) setCreateBotDraft(null);
   }, [keepCreateBotDraft, createBotDraft]);
@@ -118726,6 +118741,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     dsh,
     useUpdate,
     close,
+    leaving,
     deviceSaves,
     jump,
     pluginsView,
@@ -121266,6 +121282,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     deviceSaves,
     plugins: device.plugins,
     close: onClose,
+    leaving,
     startTour: () => open({ tour: true })
   };
   const blockNode = (block) => {
@@ -143867,6 +143884,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, ui.fileTab, shown === null]);
   const pane = shown ?? kept;
   const shellHeld = useReadSettingsShellHeld((value) => value);
+  const [settingsLinger] = useLinger(ui.settings, DIALOG_EXIT_MS2);
   const [settings, settingsLeaving] = useLinger(shellHeld ? null : ui.settings, DIALOG_EXIT_MS2);
   const memoryOwner = (id) => {
     const bot = roster.byId[id];
@@ -144109,13 +144127,13 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       reset: `${ui.newChat}:${ui.newChatSection ?? ""}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(),
       actions
-    }, (0, import_react_dom26.createPortal)((0, import_react166.createElement)(NewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ""}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, modal: !ui.settings && !settings, roster, actions }), document.body)) : null,
+    }, (0, import_react_dom26.createPortal)((0, import_react166.createElement)(NewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ""}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, modal: !ui.settings && !settingsLinger, roster, actions }), document.body)) : null,
     ui.inbox === true && !ui.newChat ? (0, import_react166.createElement)(OverlayBoundary, {
       name: "inbox",
       reset: "inbox",
       onDismiss: () => actions.closeInbox?.(),
       actions
-    }, (0, import_react_dom26.createPortal)((0, import_react166.createElement)(InboxPane, { paneLeft: layout.column, modal: !ui.settings && !settings, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }), document.body)) : null,
+    }, (0, import_react_dom26.createPortal)((0, import_react166.createElement)(InboxPane, { paneLeft: layout.column, modal: !ui.settings && !settingsLinger, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }), document.body)) : null,
     ui.palette ? (0, import_react166.createElement)(OverlayBoundary, {
       name: "palette",
       reset: paletteToken,
