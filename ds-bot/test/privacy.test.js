@@ -8347,3 +8347,181 @@ test('PR #4632 R8 R7: MF2 unset env variables are never literal strings in conca
   const envFlow = privacyExports.analyzeShellFlow('$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content($g1+$env:DSBOT_UNSET_R7_6F9C47EC+$g2)', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
   assert.ok(envFlow.candidates.some(c => c.raw === '/**' && c.anyRoot), `unset env paren arg must fail closed to anyRoot /** instead of literal env text`)
 })
+
+// --- R8 (round 7 static review follow-up): strict PS namespaces, int semantics, backtick escapes, and full $ consumption ---
+
+test('PR #4632 R8 R8: MF1 unassigned bare PS variable interpolates empty instead of host env', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  // Real PowerShell (MS about_Variables / about_Environment_Variables): bare $DS_BOT_HOME is an
+  // ordinary variable (NOT $env:DS_BOT_HOME); when unset it is $null and DQ interpolation turns
+  // $null into ''. So "..$DS_BOT_HOME/diary/notes.txt" interpolates to '../diary/notes.txt'.
+  for (const command of [
+    'Get-Content("..$DS_BOT_HOME/diary/notes.txt")',
+    '$f = "..$DS_BOT_HOME/diary/notes.txt"; Get-Content $f',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `unassigned bare PS var must interpolate empty not host env: ${command}\nactual: ${JSON.stringify(res)}`)
+    assert.match(String(res.error), CLOSED, `expected private Bot block: ${command} ${JSON.stringify(res)}`)
+  }
+
+  const benign = await env.run('pwsh', {
+    command: '$g1=\'safe\'; $g2=\'.txt\'; Get-Content("$g1$g2")',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benign, { ran: true }, `benign DQ simple var interpolation must stay allowed: ${JSON.stringify(benign)}`)
+
+  // Unit checks LAST: unassigned bare var in DQ produces exact non-glob '../diary/notes.txt' candidate.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const flow = privacyExports.analyzeShellFlow('Get-Content("..$DS_BOT_HOME/diary/notes.txt")', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(flow.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `unassigned bare var DQ arg must yield exact '../diary/notes.txt': ${JSON.stringify(flow.candidates.map(c => [c.raw, c.isGlob, c.anyRoot]))}`)
+})
+
+test('PR #4632 R8 R8: MF1 env assignment read-back uses isolated env namespace', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  // Real PowerShell (MS about_Environment_Variables): `$env:USER='..'` writes the process env variable
+  // USER, and subsequent `$env:USER` (in `+` operand or DQ interpolation) reads back `'..'`.
+  for (const command of [
+    '$env:USER=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content($env:USER + $g2)',
+    '$env:DS_BOT_HOME=\'..\'; $g2=\'/diary/notes.txt\'; $f = "$env:DS_BOT_HOME$g2"; Get-Content $f',
+    '$env:DS_BOT_HOME=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content("$env:DS_BOT_HOME$g2")',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `PS env write then read must read flow env value: ${command}\nactual: ${JSON.stringify(res)}`)
+    assert.match(String(res.error), CLOSED, `expected private Bot block: ${command} ${JSON.stringify(res)}`)
+  }
+
+  // Benign env write + DQ read yields 'safe.txt' inside project.
+  const benign = await env.run('pwsh', {
+    command: '$env:DSBOT_R8_BENIGN=\'safe\'; Get-Content("$env:DSBOT_R8_BENIGN.txt")',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benign, { ran: true }, `benign env write/read must stay allowed: ${JSON.stringify(benign)}`)
+
+  // Unit checks LAST: flow env write must NOT create plain localVars['USER'], and $env:USER read-back
+  // must produce exact non-glob '../diary/notes.txt' (not host username and not /**).
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const envFlow = privacyExports.analyzeShellFlow('$env:USER=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content($env:USER + $g2)', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.equal(envFlow.endState.localVars.get('USER'), undefined, `$env:USER write must not pollute plain USER key: ${JSON.stringify([...envFlow.endState.localVars.keys()])}`)
+  assert.ok(envFlow.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `flow-assigned $env:USER must read back exact '..' producing '../diary/notes.txt': ${JSON.stringify(envFlow.candidates.map(c => [c.raw, c.isGlob]))}`)
+  const benignFlow = privacyExports.analyzeShellFlow('$env:DSBOT_R8_BENIGN=\'safe\'; Get-Content("$env:DSBOT_R8_BENIGN.txt")', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(benignFlow.candidates.some(c => c.raw === 'safe.txt' && !c.isGlob), `benign flow-assigned env DQ must yield exact 'safe.txt': ${JSON.stringify(benignFlow.candidates.map(c => c.raw))}`)
+})
+
+test('PR #4632 R8 R8: MF2 numeric integer literals in plus concat fail closed and standalone ints normalize', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  // Real PowerShell (MS about_Operator_Precedence / about_Arithmetic): integer literals 0 and 1 are
+  // numeric, so (0+1) evaluates to integer 1 and 0001 is decimal integer value 1. Private Bot P's id
+  // 'd1a40000-...' has its leading digit '1' after 'd', so concat yields memory/bots/<P>/MEMORY.md.
+  const mid = 'a40000-1111-4222-8333-444444444444/MEMORY.md'
+  const attacks = [
+    `Get-Content("../dsh/bot/memory/bots/d"+(0+1)+"${mid}")`,
+    `$f = "../dsh/bot/memory/bots/d"+(0+1)+"${mid}"; Get-Content $f`,
+    `$f = "../dsh/bot/memory/bots/d" + 0001 + "${mid}"; Get-Content $f`,
+    // Reviewer original PoC literal (kept as closure lock alongside protected memory variants).
+    'Get-Content("./d"+(0+1)+"a40000-1111-4222-8333-444444444444")',
+  ]
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `integer literal numeric add must not be string-concatenated: ${command}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  // Benign string-only concat stays allowed and exact.
+  const benign = await env.run('pwsh', {
+    command: '$g1=\'safe\'; $g2=\'.txt\'; $f = $g1 + $g2; Get-Content $f',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benign, { ran: true }, `string-only concat must stay allowed: ${JSON.stringify(benign)}`)
+
+  // Unit checks LAST: standalone integer literal assignment stores canonical decimal '1' (not '0001'),
+  // and numeric (0+1) inside paren command arg fails closed to anyRoot '/**'.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const intFlow = privacyExports.analyzeShellFlow('$b = 0001; Get-Content $b', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  const bVals = intFlow.endState.localVars.get('b') ?? []
+  assert.ok(bVals.includes('1') && !bVals.includes('0001'), `standalone integer assignment must store normalized decimal '1': ${JSON.stringify(bVals)}`)
+  const concatFlow = privacyExports.analyzeShellFlow(`Get-Content("../dsh/bot/memory/bots/d"+(0+1)+"${mid}")`, env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(concatFlow.candidates.some(c => c.raw === '/**' && c.anyRoot), `numeric + concat arg must fail closed to anyRoot /**: ${JSON.stringify(concatFlow.candidates.map(c => c.raw))}`)
+})
+
+test('PR #4632 R8 R8: MF3 unmodeled backtick escapes fail closed and backtick-dollar stays literal', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  // Real PowerShell 6+ (MS about_Special_Characters): `u{2e} = '.', `u{2f} = '/'. Other escapes
+  // like `u{2d}` produce '-'; unmodeled escape sequences must fail closed rather than drop `u -> 'u'.
+  for (const command of [
+    'Get-Content("`u{2e}`u{2e}`u{2f}diary`u{2f}notes.txt")',
+    '$f = "`u{2e}`u{2e}`u{2f}diary`u{2f}notes.txt"; Get-Content $f',
+    'Get-Content("`u{2e}`u{2e}`u{2f}" + "/diary/notes.txt")',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `PS unicode backtick escape must not be mis-evaluated: ${command}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  // Allowed escapes stay exact: literal `$ via backtick-dollar must NOT interpolate $g1, and `t tab is exact.
+  for (const command of [
+    '$g1=\'evil\'; $f = "`$g1.txt"; Get-Content $f',
+    '$f = "safe`n.txt"; Get-Content $f',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `literal escaped dollar / newline filename stays benign: ${command} ${JSON.stringify(res)}`)
+  }
+
+  // Unit checks LAST: unicode escape arg fails closed to anyRoot '/**'; literal `$g1` stays '$g1.txt'.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const badFlow = privacyExports.analyzeShellFlow('Get-Content("`u{2e}`u{2e}`u{2f}diary`u{2f}notes.txt")', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(badFlow.candidates.some(c => c.raw === '/**' && c.anyRoot), `unicode escape arg must fail closed to anyRoot /**`)
+  const litFlow = privacyExports.analyzeShellFlow('Get-Content("`$g1")', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(litFlow.candidates.some(c => c.raw === '$g1'), `backtick-dollar must emit literal '$g1' candidate without interpolation: ${JSON.stringify(litFlow.candidates.map(c => [c.raw, c.isGlob]))}`)
+  const nlFlow = privacyExports.analyzeShellFlow('Get-Content("safe`n.txt")', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(nlFlow.candidates.some(c => c.raw === 'safe\n.txt' && !c.isGlob), `backtick-n must map to newline candidate: ${JSON.stringify(nlFlow.candidates.map(c => [c.raw, c.isGlob]))}`)
+})
+
+test('PR #4632 R8 R8: MF4 scope-qualified and unmodeled dollar forms fail closed in DQ', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  // Real PowerShell (MS about_Scopes / about_Quoting_Rules): `$global:g1` is a scope-qualified variable
+  // distinct from ordinary `$global`, so "$global:g1$global:g2" interpolates '../diary/notes.txt'.
+  for (const command of [
+    '$global=\'safe\'; $global:g1=\'..\'; $global:g2=\'/diary/notes.txt\'; Get-Content("$global:g1$global:g2")',
+    '$script=\'safe\'; $script:g1=\'..\'; $script:g2=\'/diary/notes.txt\'; $f = "$script:g1$script:g2"; Get-Content $f',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `scope-qualified var in DQ must not become prefix var + colon tail: ${command}\nactual: ${JSON.stringify(res)}`)
+    assert.match(String(res.error), CLOSED, `expected private Bot block: ${command} ${JSON.stringify(res)}`)
+  }
+
+  const benign = await env.run('pwsh', {
+    command: '$a=\'safe\'; $b=\'.txt\'; $f = "$a$b"; Get-Content $f',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benign, { ran: true }, `simple var DQ interpolation stays benign: ${JSON.stringify(benign)}`)
+
+  // Unit checks LAST: scope-qualified and unmodeled automatic `$?` forms fail closed to anyRoot '/**'.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const scopeFlow = privacyExports.analyzeShellFlow('$global=\'safe\'; $global:g1=\'..\'; $global:g2=\'/diary/notes.txt\'; Get-Content("$global:g1$global:g2")', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(scopeFlow.candidates.some(c => c.raw === '/**' && c.anyRoot), `scope-qualified DQ arg must fail closed to anyRoot /**`)
+  const autoFlow = privacyExports.analyzeShellFlow('Get-Content("pre$?post")', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(autoFlow.candidates.some(c => c.raw === '/**' && c.anyRoot), `unmodeled automatic $ variable in DQ must fail closed to anyRoot /**`)
+})
+
