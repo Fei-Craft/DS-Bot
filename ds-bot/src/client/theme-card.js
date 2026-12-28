@@ -1,9 +1,9 @@
 // What a theme and an accent look like wherever they are picked: Settings → Appearance and
 // the Settings input (settings-intent.js) draw the same cards and swatches.
 import { createElement as h, useEffect, useRef, useState } from 'react'
-import { ACCENT_INKS, INKS } from '../shared/inks.js'
+import { ACCENT_INKS, ACCENTS, accentPreset, isAccent } from '../shared/inks.js'
 import { t } from './i18n.js'
-import { SPRING_TAP } from './motion.js'
+import { SPRING_POP, SPRING_TAP } from './motion.js'
 
 const capitalize = word => word[0].toUpperCase() + word.slice(1)
 
@@ -101,15 +101,19 @@ export function ThemeCard({ id, theme, current, dark, pick, disabled = false, ch
  * The accent: the theme's own, the preset inks, or any color.
  * @param {{ value: string | null, fallback: string, disabled?: boolean, pick: (accent: string | null) => unknown }} props
  */
-export function AccentSwatches({ value, fallback, disabled = false, pick, delay }) {
-  const [accent, pickAccent, dropAccent] = useResting(value ?? fallback, pick, delay)
-  const custom = value !== null && !ACCENT_INKS.some(ink => INKS[ink][0] === value)
+export function AccentSwatches({ value: saved, fallback, disabled = false, pick, delay }) {
+  // An accent that is neither a preset nor a color shows as the theme's, as the page paints it.
+  const value = isAccent(saved) ? saved : null
+  const preset = value === null ? undefined : accentPreset(value)
+  const shown = value === null ? fallback : preset === undefined ? value : ACCENTS[preset][0]
+  const [accent, pickAccent, dropAccent] = useResting(shown, pick, delay)
+  const custom = value !== null && preset === undefined
   const choose = (next) => { if (disabled) return; dropAccent(); void pick(next) }
   return h('div', { className: 'bt-swatches' },
     h('button', { type: 'button', className: 'bt-swatch bt-swatch-default', disabled, title: t('Theme accent'), 'aria-label': t('Theme accent'), 'aria-pressed': value === null, onClick: () => choose(null) }),
     ACCENT_INKS.map(ink => h('button', {
-      key: ink, type: 'button', className: 'bt-swatch', disabled, title: t(capitalize(ink)), 'aria-label': t(capitalize(ink)), 'aria-pressed': value === INKS[ink][0],
-      style: { background: `var(--bt-ink-${ink})` }, onClick: () => choose(INKS[ink][0]),
+      key: ink, type: 'button', className: 'bt-swatch', disabled, title: t(capitalize(ink)), 'aria-label': t(capitalize(ink)), 'aria-pressed': preset === ink,
+      style: { background: `var(--bt-preset-${ink})` }, onClick: () => choose(ink),
     })),
     h('label', { className: 'bt-swatch bt-swatch-custom', title: t('Custom accent'), 'data-on': custom },
       h('input', { type: 'color', value: accent, disabled, 'aria-label': t('Custom accent'), onChange: event => { if (!disabled) pickAccent(event.target.value) } })))
@@ -133,8 +137,8 @@ button.bt-look-theme:active,.bt-look-theme-pick:active{transform:scale(.98)}
 .bt-swatch{transition:transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},box-shadow .18s ease,border-color .18s ease}
 .bt-swatch:hover{transform:scale(1.12)}
 .bt-swatch:active{transform:scale(.92)}
-@keyframes bt-swatch-pop{0%{transform:scale(.84)}60%{transform:scale(1.14)}100%{transform:scale(1)}}
-.bt-swatch[aria-pressed=true],.bt-swatch[data-on=true]{animation:bt-swatch-pop .24s ease-out}
+@keyframes bt-swatch-pop{from{transform:scale(.84)}}
+.bt-swatch[aria-pressed=true],.bt-swatch[data-on=true]{animation:bt-swatch-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-look-well{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:8px;background:none;cursor:pointer}
 .bt-look-well::-webkit-color-swatch-wrapper{padding:0}
 .bt-look-well::-webkit-color-swatch{border:0;border-radius:8px}
