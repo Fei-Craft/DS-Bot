@@ -26,28 +26,43 @@ function parseSkill(raw, path) {
   return { description: metadata.description, content: raw.slice(frontmatter[0].length).trim() }
 }
 
-function candidate(name, root = ROOT) {
+function resolveSkill(item, root = ROOT) {
+  if (typeof item?.name === 'string' && item.name) {
+    return SKILLS.includes(item.name) ? item.name : undefined
+  }
+  if (typeof item?.locator === 'string' && item.locator) {
+    const normalized = unpackedPath(item.locator.replaceAll('/', sep))
+    return SKILLS.find(name => goalSkillPath(name, root) === item.locator || goalSkillPath(name, root) === normalized)
+  }
+  return undefined
+}
+
+function loadSkill(name, root = ROOT) {
   const locator = goalSkillPath(name, root)
   const directory = dirname(locator)
-  const { description } = parseSkill(readFileSync(locator, 'utf8'), locator)
+  const { description, content } = parseSkill(readFileSync(locator, 'utf8'), locator)
   return {
-    name, description,
-    invocation: { modelInvocable: true, userInvocable: true },
-    provider: PROVIDER, source: 'bundled', rank: 550,
-    resourceBase: { kind: 'directory', path: directory.split(sep).join('/') },
-    locator,
+    entry: {
+      name, description,
+      invocation: { modelInvocable: true, userInvocable: true },
+      provider: PROVIDER, source: 'bundled', rank: 550,
+      resourceBase: { kind: 'directory', path: directory.split(sep).join('/') },
+      locator,
+    },
+    content,
   }
 }
 
 export function goalProvider(root = ROOT) {
-  const all = SKILLS.map(name => candidate(name, root))
+  const all = SKILLS.map(name => loadSkill(name, root).entry)
   return {
     name: PROVIDER,
     list: () => Promise.resolve(all),
     async get(item) {
-      const locator = unpackedPath(item.locator)
-      const { description, content } = parseSkill(readFileSync(locator, 'utf8'), locator)
-      return { ...item, locator, description, content }
+      const name = resolveSkill(item, root)
+      if (!name) return undefined
+      const { entry, content } = loadSkill(name, root)
+      return { ...item, ...entry, content }
     },
   }
 }
