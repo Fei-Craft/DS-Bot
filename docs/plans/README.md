@@ -87,6 +87,7 @@
 | [搜索来源摘要](2026-11-14-search-summaries.md) | `auto` 联网搜索接入同源官方 Search API 与来源 summary 透传 |
 | [DeepSeek 文档识别](2026-11-14-read-document.md) | 独立 DeepSeek API Key 驱动的只读 `read_document` OCR 与凭据隔离 |
 | [DeepSeek 语音](2026-11-14-deepseek-services.md) | 独立 DeepSeek API Key 驱动的 ASR 听写与分段串行 TTS 朗读 |
+| [全栈语音能力（Real Voice Stack）](2026-12-26-real-voice-stack.md) | macOS 原生麦克风 TCC 与权限、同源 AudioWorklet 与代理穿透 Realtime WS 中继、多引擎 ASR/TTS、Live 闭环与统一语音设置页（英文） |
 | [Office 文档](2026-10-27-office-documents.md) | 离线读写 `.docx` / `.pptx` / `.xlsx` 与页面渲染核对 |
 
 ### 6. 桌面应用、移动端、IM 与外部访问
@@ -107,6 +108,7 @@
 | [云账号登录与官方 Relay 鉴权](2026-11-30-cloud-auth.md) | 开源 Cloudflare Worker + D1 账号服务（Google / GitHub / 知乎 OAuth + Ed25519 JWT）、Relay 三态验签（自建默认关）与三端 PKCE 登录 |
 | [iOS 出包与 TestFlight](2026-11-13-ios-release.md) | Apple 账号准备、签名归档与 TestFlight 上传指引 |
 | [IM](2026-11-04-im.md) | 微信、飞书、钉钉、企业微信、QQ、Telegram、Discord、Slack 双向桥接与配对边界 |
+| [官方远程主动公告通知](2026-12-25-remote-notices.md) | 基于公开静态 JSON 清单的三端官方公告通知（与遥测物理隔离、代理/SSRF 防护、不叠窗队列与关于页开关） |
 | [对外统一 API](2026-11-21-external-api.md) | 持锁宿主自建本机网关（默认关闭、`127.0.0.1:17830`）：独立可撤销 Bearer Token、Scope × 目标白名单与隐私隔离、统一 `Run` 状态机、`/v1/*` REST+SSE、`/mcp` Streamable HTTP、薄层 `ds-bot` CLI 与可选 OpenAI 兼容层 |
 
 ### 7. 界面与交互
