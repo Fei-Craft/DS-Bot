@@ -27,7 +27,7 @@ Check these thresholds when investigating truncated context, frequent handoffs, 
 
 - **Context windows & trigger math (`steward.js` / `context-runtime.js`):**
   - Default fallback window when a model declares no `contextWindow`: `500,000` tokens.
-  - Auto-handoff check triggers at `0.8` (`checkRatio`) of the usable window (no default hard token ceiling; an explicit `checkTokens` config caps it when set), with a hard ceiling of `0.95 * usable`.
+  - Auto-handoff check resolves `checkRatio` / `checkTokens` per field in order **Bot-level override > global `bot.config` > default** (`checkRatio` default `0.8`) of the usable window (no default hard token ceiling; an explicit `checkTokens` caps it when set), with a hard ceiling of `0.95 * usable`. A valid Bot-level override also floors the effective check line at `min(hard, 32,768)` (`MIN_CHECK_TOKENS`); global and inherited settings keep no absolute floor. Bot-level `checkTokens` must be >= 32,768 and `checkRatio` >= 0.01 (invalid values are ignored and fall back to inheritance).
   - Reserved headroom/summary defaults: `16,384` response reserve and `4,096` token budget parameters during summary/compaction.
 - **Handoff failure backoff:** Failed handoff retries back off through `1m`, `5m`, and `15m` delays before retrying automatically.
 - **Non-retryable `BLOCKING_CODES`:** Provider/request failures classified as blocking (including HTTP `403` `CONTENT_POLICY`) stop automatic retries immediately instead of looping; inspect `diagnostics.jsonl` for the exact blocking code and status.
