@@ -950,8 +950,8 @@ test('Local agents page renders flat peer account rows with a single header Add 
   await flush(8)
   tree = render()
   const pageText = textOf(tree)
-  assert.match(pageText, /Detected agents/)
-  assert.match(pageText, /Custom agents/)
+  // No headings that only repeat the part's own title or announce an empty list.
+  assert.doesNotMatch(pageText, /Detected agents|Custom agents/)
   assert.match(pageText, /Codex CLI/)
   assert.match(pageText, /Work laptop/)
   assert.equal(pageText.includes('Global'), false, 'the nested Global row name is gone')
