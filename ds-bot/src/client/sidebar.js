@@ -14,7 +14,7 @@ export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { reducedMotion } from './activity-row.js'
 import { Shimmer, workPhrase } from './cells.js'
-import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, liveSprings, stepMenuFocus, useAutoHideScrollbar, useLinger, useViewport, viewBottom } from './motion.js'
+import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, glideHome, liveSprings, stepMenuFocus, useAutoHideScrollbar, useLinger, useViewport, viewBottom } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { clientErrors } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
@@ -703,13 +703,7 @@ function useListGlide(listRef, layout, key) {
             const localDelta = delta - parentDelta
             if (isSec && Math.abs(delta) > 0.5) secDeltas.set(row, delta)
             if (Math.abs(localDelta) > 0.5) {
-              for (const running of row.getAnimations?.() ?? []) {
-                if (running.id === 'bt-list-glide') running.cancel()
-              }
-              row.animate?.(
-                [{ transform: `translateY(${localDelta}px)` }, { transform: 'none' }],
-                { duration: SPRING_GLIDE.duration, easing: SPRING_GLIDE.easing, id: 'bt-list-glide' },
-              )
+              if (row.animate) glideHome(row, localDelta, SPRING_GLIDE, y => ({ transform: `translateY(${y}px)` }), { id: 'bt-list-glide' })
             }
           }
         }
