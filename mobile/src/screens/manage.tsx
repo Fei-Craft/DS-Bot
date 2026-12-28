@@ -3,6 +3,7 @@
 // "new" sheet. Every write goes through the same endpoints the desktop calls.
 import { useCallback, useContext, useEffect, useRef, useState, type ComponentRef } from 'react'
 import { Alert, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
+import { NavigationRouteContext, PreventRemoveContext } from '@react-navigation/native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { confirmDanger, Sheet, SheetHeader } from '../nav/sheet.tsx'
 import { openChat } from '../nav/open-chat.ts'
@@ -57,16 +58,26 @@ function isBackAction(action: unknown): boolean {
   return type === 'GO_BACK' || type === 'POP'
 }
 
+let nextPreventRemoveId = 0
+
 // Intercepts screen removal when any registered Field has unsaved edits, flushes
 // those edits before leaving, and keeps the user on screen with their draft intact
-// if a write fails (allowing a second back action for the same failed draft to leave).
-function useFieldFlush(navigation: any): {
+// if a write fails (allowing a back action for already-failed drafts to leave).
+function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: string): {
   registry: FieldRegistry
   leave: (action: () => void, discard?: boolean) => void
   hasFailedFields: () => boolean
 } {
-  const registryRef = useRef<FieldRegistry | null>(null)
-  if (registryRef.current === null) registryRef.current = new Set()
+  const preventRemove = typeof useContext === 'function' && PreventRemoveContext !== undefined ? useContext(PreventRemoveContext) : undefined
+  const contextRoute = typeof useContext === 'function' && NavigationRouteContext !== undefined ? useContext(NavigationRouteContext) : undefined
+  const routeKey = route?.key ?? contextRoute?.key
+  const preventIdRef = useRef<string | null>(null)
+  if (preventIdRef.current === null) preventIdRef.current = `field-flush-${++nextPreventRemoveId}`
+  const preventCtxRef = useRef({ preventRemove, routeKey })
+  preventCtxRef.current = { preventRemove, routeKey }
+  const preventedRef = useRef(false)
+  const entriesRef = useRef<Set<FieldEntry> | null>(null)
+  if (entriesRef.current === null) entriesRef.current = new Set()
   const flushingRef = useRef<{
     snapshot: Map<FieldEntry, string>
     action: unknown
@@ -74,41 +85,86 @@ function useFieldFlush(navigation: any): {
     wasFocused: boolean
   } | null>(null)
   const bypassRef = useRef(false)
-  const failedRef = useRef<Map<FieldEntry, string> | null>(null)
+
+  const shouldPreventRemove = () => {
+    if (bypassRef.current) return false
+    const dirty = [...entriesRef.current!].filter(entry => entry.isDirty())
+    if (dirty.length === 0) return false
+    if (flushingRef.current !== null) return true
+    return !dirty.every(entry => entry.hasFailed())
+  }
+
+  const syncPreventRemove = () => {
+    const { preventRemove: ctx, routeKey: key } = preventCtxRef.current
+    if (ctx === undefined || key === undefined) return
+    const next = shouldPreventRemove()
+    if (preventedRef.current === next) return
+    preventedRef.current = next
+    ctx.setPreventRemove(preventIdRef.current!, key, next)
+    ctx.notifyPreventRemove()
+  }
+
+  const registryRef = useRef<FieldRegistry | null>(null)
+  if (registryRef.current === null) {
+    registryRef.current = {
+      add: entry => { entriesRef.current!.add(entry) },
+      delete: entry => { entriesRef.current!.delete(entry) },
+      onChange: () => { syncPreventRemove() },
+    }
+  }
 
   const leave = (action: () => void, discard = true) => {
     bypassRef.current = true
     if (discard) {
-      for (const entry of registryRef.current ?? []) entry.discard()
+      for (const entry of entriesRef.current ?? []) entry.discard()
     }
     try { action() }
-    finally { bypassRef.current = false }
+    finally {
+      bypassRef.current = false
+      syncPreventRemove()
+    }
   }
 
   const hasFailedFields = () => {
-    const registry = registryRef.current
-    if (registry === null) return false
-    for (const entry of registry) {
+    const entries = entriesRef.current
+    if (entries === null) return false
+    for (const entry of entries) {
       if (entry.hasFailed()) return true
     }
     return false
   }
 
   useEffect(() => {
+    if (preventRemove === undefined || routeKey === undefined) return
+    const id = preventIdRef.current!
+    const next = shouldPreventRemove()
+    preventedRef.current = next
+    preventRemove.setPreventRemove(id, routeKey, next)
+    preventRemove.notifyPreventRemove()
+    return () => {
+      preventedRef.current = false
+      preventRemove.setPreventRemove(id, routeKey, false)
+      preventRemove.notifyPreventRemove()
+    }
+  }, [preventRemove, routeKey, entityKey])
+
+  useEffect(() => {
+    syncPreventRemove()
+  })
+
+  useEffect(() => {
     const addListener = navigation?.addListener
     if (typeof addListener !== 'function') return
     let active = true
-    const registry = registryRef.current!
+    const entries = entriesRef.current!
     const isFocused = () => typeof navigation?.isFocused !== 'function' || navigation.isFocused()
     const snapshotDirty = (dirty: FieldEntry[]) => {
       const snap = new Map<FieldEntry, string>()
       for (const entry of dirty) snap.set(entry, entry.draftSnapshot())
       return snap
     }
-    const matchesSnapshot = (saved: Map<FieldEntry, string> | null, dirty: FieldEntry[]) => {
-      if (saved === null || saved.size !== dirty.length) return false
-      return dirty.every(entry => saved.get(entry) === entry.draftSnapshot())
-    }
+    const subsetOfSnapshot = (saved: Map<FieldEntry, string>, dirty: FieldEntry[]) =>
+      dirty.every(entry => saved.get(entry) === entry.draftSnapshot())
     const dispatchLeave = (action: unknown, wasFocused: boolean) => {
       // Do not replay a stale leave action (GO_BACK, POP, or POP_TO) if this screen
       // lost focus while flushing (e.g. user pushed Settings or Folder), and never
@@ -118,50 +174,42 @@ function useFieldFlush(navigation: any): {
     }
     const unsubscribe = addListener('beforeRemove', (event: { preventDefault: () => void; data: { action: unknown } }) => {
       if (bypassRef.current) return
-      const dirty = [...registry].filter(entry => entry.isDirty())
-      if (dirty.length === 0) { failedRef.current = null; return }
+      const dirty = [...entries].filter(entry => entry.isDirty())
+      if (dirty.length === 0) return
       if (flushingRef.current !== null) {
         event.preventDefault()
-        if (matchesSnapshot(flushingRef.current.snapshot, dirty)) {
+        if (subsetOfSnapshot(flushingRef.current.snapshot, dirty)) {
           flushingRef.current.retryBack = true
           flushingRef.current.action = event.data.action
           flushingRef.current.wasFocused = isFocused()
         }
         return
       }
-      if (matchesSnapshot(failedRef.current, dirty) && dirty.every(entry => entry.hasFailed())) {
-        failedRef.current = null
-        return
-      }
+      if (dirty.every(entry => entry.hasFailed())) return
       event.preventDefault()
       const state = { snapshot: snapshotDirty(dirty), action: event.data.action, retryBack: false, wasFocused: isFocused() }
       flushingRef.current = state
-      failedRef.current = null
+      syncPreventRemove()
       void Promise.all(dirty.map(entry => entry.flush())).then(results => {
         if (flushingRef.current === state) flushingRef.current = null
         if (!active) return
-        const remaining = [...registry].filter(entry => entry.isDirty())
+        syncPreventRemove()
+        const remaining = [...entries].filter(entry => entry.isDirty())
         if (results.every(Boolean) && remaining.length === 0) {
           dispatchLeave(state.action, state.wasFocused)
           return
         }
-        if (!results.every(Boolean)) {
-          if (state.retryBack && matchesSnapshot(state.snapshot, remaining)) {
-            dispatchLeave(state.action, state.wasFocused)
-            return
-          }
-          const failed = remaining.filter(entry => entry.hasFailed())
-          failedRef.current = failed.length > 0 ? snapshotDirty(failed) : null
-        } else {
-          failedRef.current = null
+        if (!results.every(Boolean) && state.retryBack && subsetOfSnapshot(state.snapshot, remaining)) {
+          dispatchLeave(state.action, state.wasFocused)
         }
       })
     })
     return () => {
       active = false
+      flushingRef.current = null
       unsubscribe?.()
     }
-  }, [navigation])
+  }, [navigation, entityKey])
 
   return { registry: registryRef.current, leave, hasFailedFields }
 }
@@ -172,21 +220,27 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean) {
   const [busy, setBusy] = useState(false)
   const inflight = useRef(false)
   const failGen = useRef(0)
+  const writeGen = useRef(0)
+  const lastFail = useRef<{ gen: number; keys: string } | null>(null)
   const here = useRef(true)
   useEffect(() => { here.current = true; return () => { here.current = false } }, [])
   // Answers whether it landed. A page that is gone has nowhere to say why it did not, and
   // nothing left to close: what `done` would leave is by then another page.
   const run = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void): Promise<boolean> => {
     const startFailGen = failGen.current
+    const myGen = ++writeGen.current
+    const keys = `${name}:${Object.keys(body).sort().join(',')}`
     try {
       const value = await call(name, body)
-      if (failGen.current === startFailGen && !hasFailedFields?.()) setError(null)
+      const supersededSameWrite = lastFail.current !== null && myGen > lastFail.current.gen && lastFail.current.keys === keys
+      if ((failGen.current === startFailGen || supersededSameWrite) && !hasFailedFields?.()) setError(null)
       if (here.current) done?.(value)
       return true
     } catch (failure) {
       const code = (failure as { code?: string })?.code
       if (code === 'unlock/canceled') return false
       failGen.current += 1
+      lastFail.current = { gen: myGen, keys }
       const reason = t((failure as Error)?.message ?? String(failure))
       if (here.current) setError(reason)
       else if (Platform.OS === 'web') window.alert(`${t('Not saved')}\n\n${reason}`)
@@ -196,6 +250,7 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean) {
   }
   const fail = (message: string) => {
     failGen.current += 1
+    lastFail.current = { gen: ++writeGen.current, keys: '' }
     setError(message)
   }
   // For a write that leaves the screen when it lands: a second tap while the first is
@@ -445,7 +500,8 @@ function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null;
 export function BotEdit({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { registry: fields, leave, hasFailedFields } = useFieldFlush(navigation)
+  const bot = botOf(team, route.params?.botId ?? '')
+  const { registry: fields, leave, hasFailedFields } = useFieldFlush(navigation, route, bot?.id ?? '')
   const { run, once, error, busy, fail } = useWrite(navigation, hasFailedFields)
   const [photoError, setPhotoError] = useState('')
   const [open, opening] = useOpenWhenListed(navigation, openChatNow => leave(openChatNow, false))
@@ -453,7 +509,6 @@ export function BotEdit({ route, navigation }: any) {
   const deleting = useRef(false)
   // A text sent alone switches the duty on; one still being typed when it is switched off must not.
   const dutyOn = useRef(false)
-  const bot = botOf(team, route.params?.botId ?? '')
   // Deleted elsewhere, or the phone turned to another computer: the fields leave with it
   // and have nothing left to save to.
   const gone = useRef(false)
@@ -668,7 +723,8 @@ export function GroupDetails({ route, navigation }: any) {
 export function GroupSettings({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, hello } = useTeam()
-  const { registry: fields, leave, hasFailedFields } = useFieldFlush(navigation)
+  const room = roomOf(team, route.params?.roomId ?? '')
+  const { registry: fields, leave, hasFailedFields } = useFieldFlush(navigation, route, room?.id ?? '')
   const { run, once, error, busy, fail } = useWrite(navigation, hasFailedFields)
   const [photoError, setPhotoError] = useState('')
   // The host can turn read-only while a photo picker or a delete confirm is open:
@@ -676,7 +732,6 @@ export function GroupSettings({ route, navigation }: any) {
   const readOnlyNow = useRef(false)
   readOnlyNow.current = Boolean(team?.readOnly)
   const deleting = useRef(false)
-  const room = roomOf(team, route.params?.roomId ?? '')
   const gone = useRef(false)
   gone.current = room === undefined
   if (room === undefined) return <Page><TopBar title="" onBack={() => navigation.goBack()} /></Page>

@@ -202,7 +202,11 @@ export type FieldEntry = {
   discard: () => void
 }
 
-export type FieldRegistry = Set<FieldEntry>
+export type FieldRegistry = {
+  add: (entry: FieldEntry) => void
+  delete: (entry: FieldEntry) => void
+  onChange: () => void
+}
 
 // A saved value edited in place: written when the field, or the page under it, is left.
 // `onSave` answers whether it landed; until it has, the field keeps what was typed.
@@ -210,18 +214,19 @@ export type FieldRegistry = Set<FieldEntry>
 // one Bot or group in order, so the last thing typed is what stays.
 export function Field({ label, value, placeholder, multiline, disabled, required = false, registry, onSave }: { label: string; value?: string; placeholder?: string; multiline?: boolean; disabled?: boolean; required?: boolean; registry?: FieldRegistry; onSave: (next: string) => boolean | Promise<boolean> | void }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const latest = useRef({ draft, value, disabled, required, onSave })
-  latest.current = { draft, value, disabled, required, onSave }
+  const latest = useRef({ draft, value, disabled, required, onSave, registry })
+  latest.current = { draft, value, disabled, required, onSave, registry }
   const sending = useRef<{ text: string; promise: Promise<boolean> } | null>(null)
   const refused = useRef<string | null>(null)
   const updateDraft = (next: string | null | ((now: string | null) => string | null)) => {
     if (typeof next === 'function') {
       latest.current.draft = next(latest.current.draft)
       setDraft(next)
-      return
+    } else {
+      latest.current.draft = next
+      setDraft(next)
     }
-    latest.current.draft = next
-    setDraft(next)
+    latest.current.registry?.onChange()
   }
   const commit = useCallback((leaving: boolean): Promise<boolean> => {
     const { draft: typed, value: saved, disabled: off, required: needed, onSave: save } = latest.current
@@ -241,7 +246,11 @@ export function Field({ label, value, placeholder, multiline, disabled, required
       // A later edit is on its way, and has the last word.
       if (sending.current !== write) return ok
       sending.current = null
-      if (!ok) { refused.current = next; return false }
+      if (!ok) {
+        refused.current = next
+        latest.current.registry?.onChange()
+        return false
+      }
       // What was typed since stays.
       updateDraft(now => now !== null && now.trim() === next ? null : now)
       return true
@@ -249,6 +258,7 @@ export function Field({ label, value, placeholder, multiline, disabled, required
     write = { text: next, promise }
     sending.current = write
     refused.current = null
+    latest.current.registry?.onChange()
     return promise
   }, [])
   const entryRef = useRef<FieldEntry | null>(null)
@@ -275,9 +285,15 @@ export function Field({ label, value, placeholder, multiline, disabled, required
   }
   useEffect(() => {
     const entry = entryRef.current!
-    if (registry !== undefined) registry.add(entry)
+    if (registry !== undefined) {
+      registry.add(entry)
+      registry.onChange()
+    }
     return () => {
-      if (registry !== undefined) registry.delete(entry)
+      if (registry !== undefined) {
+        registry.delete(entry)
+        registry.onChange()
+      }
       void commit(true)
     }
   }, [registry, commit])
