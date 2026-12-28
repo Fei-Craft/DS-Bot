@@ -355,6 +355,28 @@ test('a live expanded focused tool card in classic mode keeps its DOM node and d
   container.remove()
 })
 
+test('Bot DM keeps an interrupted MCP child visible beside foldable activity (#2407)', () => {
+  const parent = { turn: 4, step: 2, callId: 'run', name: 'run_code', arguments: '{}' }
+  const child = { turn: 4, parentCallId: 'run', rootCallId: 'run', arguments: '{}' }
+  const saved = [{ type: 'text', text: 'Saved to memory.' }]
+  let log = baseLog()
+  for (const frame of [
+    ev(10, T0 + 10, 'turn/start', { turn: 4 }),
+    ev(11, T0 + 11, 'tool/call', { turn: 4, step: 1, callId: 'first', name: 'bot_remember', arguments: '{}' }),
+    ev(12, T0 + 12, 'tool/result', { turn: 4, step: 1, message: { toolCallId: 'first', content: saved } }),
+    ev(13, T0 + 13, 'tool/call', parent),
+    ev(14, T0 + 14, 'tool/ptc-dispatch', { ...child, subCallId: 'memory', name: 'bot_remember', content: saved }),
+    ev(15, T0 + 15, 'tool/ptc-dispatch-start', { ...child, subCallId: 'write', name: 'mcp__github__issue_write' }),
+    ev(16, T0 + 16, 'turn/end', { turn: 4, reason: { kind: 'interrupted' } }),
+  ]) log = applyFrame(log, frame).log
+  const view = mount()
+  try {
+    view.render(log)
+    assert.match(view.text(), /mcp__github__issue_write/)
+    assert.match(view.text(), /The outcome is unknown/)
+  } finally { view.unmount() }
+})
+
 test('Bot DM mode hides compaction checkpoints and non-Bot/MCP tool cards while still reporting live notes, rendering PTC Bot tools, and loading persisted cua screenshots via real ToolCell', async () => {
   resetRenderCounts()
   const liveNotes = []
