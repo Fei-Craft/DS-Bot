@@ -14,6 +14,9 @@ const { outputFiles } = await build({
       "export { stackReplies } from './src/shared/group-replies.js'",
       "export { QuestionTail, SettledQuestion } from './src/client/questions.js'",
       "export { SecretTail } from './src/client/secret-card.js'",
+      "export { ConnectorTail, MailTail } from './src/client/connectors.js'",
+      "export { HandoffTail } from './src/client/handoff-card.js'",
+      "export { AppAccessTail, ComputerHandoffTail } from './src/client/computer.js'",
       "export { countCards } from './src/client/sources.js'",
       "export { DetailsDrawer } from './src/client/details-drawer.js'",
       "export { installLocale } from './src/client/i18n.js'",
@@ -75,7 +78,7 @@ runInNewContext(outputFiles[0].text, {
   },
 })
 const { ToolCell, TriggerCell, ProfileUpdateCell, ChatRows, callTree, stackReplies, CellEmpty, Bubbles, QuestionTail, SettledQuestion, SecretTail, countCards, ViewMenuList, WidgetView, ViewTail, SettledView, AnsweredView, ClosedView, makeTailContext } = module.exports
-const { DetailsDrawer, installLocale } = module.exports
+const { DetailsDrawer, installLocale, ConnectorTail, MailTail, HandoffTail, AppAccessTail, ComputerHandoffTail } = module.exports
 
 // Runs the effects collected since the last render; returns the cleanups.
 const mount = () => {
@@ -294,10 +297,10 @@ test('a group post drawn from its trigger shows the time it came in', () => {
   effects = []
 })
 
-const props = (root, { sessionId = chief.id, roster = team(), actions = {}, turn = 1, held = {}, openFile } = {}) => ({
+const props = (root, { sessionId = chief.id, roster = team(), actions = {}, turn = 1, held = {}, openFile, holds = {}, computer = {} } = {}) => ({
   node: { key: 'node', data: { root }, location: { turn: { turn } } }, sessionId, openFile,
   useRoster: select => select(roster), useUi: select => select({ reactions: {}, visits: {} }), actions,
-  useHeldCards: select => select(held),
+  useHeldCards: select => select(held), useBrowserHolds: select => select(holds), useComputer: select => select(computer),
 })
 const show = (root, options) => {
   const out = expand(ToolCell(props(root, options)))
@@ -659,29 +662,30 @@ const cardStore = () => {
 }
 const draw = (root, store, options = {}) => {
   effects = []
-  ToolCell(props(root, { ...options, actions: { noteLive() {}, noteCards: store.noteCards } }))
+  expand(ToolCell(props(root, { ...options, actions: { noteLive() {}, ...options.actions, noteCards: store.noteCards } })))
   const unmount = mount()
   return { out: show(root, options), unmount }
 }
 
-test('a cell tells the docks which card calls it draws, until it unmounts', () => {
+test('a cell tells the docks which waiting cards it draws, until it unmounts', () => {
   const store = cardStore()
   const root = program([call('ask_user', 'program:ptc:1'), call('request_secret', 'program:ptc:2'), call('message_bot', 'program:ptc:3')])
-  ToolCell(props(root, { actions: { noteCards: store.noteCards } }))
+  const waiting = { questions: { chief: question('program:ptc:1') }, secretRequests: { chief: [request('program:ptc:2')] } }
+  ToolCell(props(root, { actions: { noteCards: store.noteCards }, roster: team(waiting) }))
   const unmount = mount()
-  assert.deepEqual(JSON.parse(JSON.stringify(store.state)), { chief: { 'program:ptc:1': 1, 'program:ptc:2': 1 } })
-  ToolCell(props(root, { actions: { noteCards: store.noteCards } }))
+  assert.deepEqual(JSON.parse(JSON.stringify(store.state)), { chief: { question: 1, request: 1 } })
+  ToolCell(props(root, { actions: { noteCards: store.noteCards }, roster: team(waiting) }))
   const second = mount()
-  assert.equal(store.state.chief['program:ptc:1'], 2)
+  assert.equal(store.state.chief.question, 2)
   second()
   unmount()
   assert.deepEqual(JSON.parse(JSON.stringify(store.state)), { chief: {} })
-  ToolCell(props(root, { actions: { noteCards: store.noteCards }, roster: team({ exchangeTurns: { chief: [1] } }) }))
+  ToolCell(props(root, { actions: { noteCards: store.noteCards }, roster: team({ ...waiting, exchangeTurns: { chief: [1] } }) }))
   mount()
   assert.deepEqual(JSON.parse(JSON.stringify(store.state)), { chief: {} })
 })
 
-const dockProps = (store, roster, { sessionId = chief.id, openState = 'open', actions = {}, held = {} } = {}) => ({
+const dockProps = (store, roster, { sessionId = chief.id, openState = 'open', actions = {}, held = {}, holds = {}, computer = {} } = {}) => ({
   ctx: makeTailContext({
     sessionId,
     actions,
@@ -690,6 +694,8 @@ const dockProps = (store, roster, { sessionId = chief.id, openState = 'open', ac
       useCards: select => select(store.state),
       useHeldCards: select => select(held),
       useSession: select => select({ openState }),
+      useBrowserHolds: select => select(holds),
+      useComputer: select => select(computer),
     },
   }),
 })
@@ -1208,6 +1214,74 @@ test("on DSH's own page a waiting card goes to the dock while an earlier call wi
     assert.match(text(own.out), wanted)
     assert.equal(expand(Tail(dockProps(store, roster))), null)
     own.unmount()
+  }
+})
+
+// Every form that waits for the user, and how it looks while it waits and once it is settled.
+const askedAt = { callId: 'call_0', callSeq: 9, callTime: 2000 }
+const form = (over = {}) => ({ ...askedAt, id: 'form', sessionId: chief.id, status: 'pending', askedAt: 2001, ...over })
+const FORMS = [
+  { tool: 'request_secret', Tail: SecretTail, waits: /Chief needs a key/, put: over => ({ roster: team({ secretRequests: { chief: [form({ name: 'DEMO_TOKEN', kind: 'fill', ...over })] } }) }), settled: [{ status: 'filled', scope: 'all' }, /Saved DEMO_TOKEN/] },
+  { tool: 'request_connector', Tail: ConnectorTail, waits: /Chief needs Notion/, put: over => ({ roster: team({ connectorRequests: { chief: [form({ connectorId: 'notion', name: 'Notion', ...over })] } }) }), settled: [{ status: 'connected' }, /Chief needs Notion.*Connected/] },
+  { tool: 'mail_send', Tail: MailTail, waits: /Discard.*Send/, put: over => ({ roster: team({ connectors: { mail: { accounts: [] } }, mailRequests: { chief: [form({ to: 'team@example.com', subject: 'Weekly', body: 'Hi', ...over })] } }) }), settled: [{ status: 'sent' }, /Sent.*Weekly|Weekly.*Sent/] },
+  { tool: 'browser_handoff', Tail: HandoffTail, waits: /Sign-in needed/, put: over => ({ roster: team(), holds: { chief: { ...form(over), by: 'bot', reason: 'login', note: '' } } }) },
+  { tool: 'computer_handoff', Tail: ComputerHandoffTail, waits: /Sign-in needed/, put: over => ({ roster: team(), computer: { holds: { chief: { ...form(over), by: 'bot', reason: 'login', note: '' } } } }) },
+  { tool: 'cua', Tail: AppAccessTail, waits: /Notes/, put: over => ({ roster: team(), computer: { asks: { form: { ...form(over), botId: 'chief', appName: 'Notes' } } } }) },
+]
+const formActions = { browserGiveBack() {}, computerHoldAnswer() {}, computerAppAnswer() {} }
+// The calls of a chat as one page has them, each in its own row, and the dock below.
+const page = (calls, Tail, options) => {
+  const store = cardStore()
+  const cells = calls.map(root => draw(root, store, { ...options, actions: formActions }))
+  const rows = calls.map(root => shown(root, { ...options, actions: formActions }))
+  const dock = text(expand(Tail(dockProps(store, options.roster, { ...options, actions: formActions }))))
+  effects = []
+  for (const cell of cells) cell.unmount()
+  return { rows, dock }
+}
+
+test('a waiting form shows once, at its own call, when a later call has the same id', () => {
+  const view = { ...call('show_view', 'call_0', { args: { title: 'Test runs', view: { type: 'metric', label: 'Runs', value: 12 } } }), callSeq: 20, callTime: 3000 }
+  for (const { tool, Tail, waits, put } of FORMS) {
+    const options = put()
+    const asked = { ...call(tool, 'call_0'), callSeq: 9, callTime: 2000 }
+    // DS Bot's own page keeps a row for each call: the earlier one takes an id of its own.
+    const own = page([{ ...asked, callId: 'call_0@1.1', modelCallId: 'call_0' }, view], Tail, options)
+    assert.match(own.rows[0], waits, tool)
+    assert.doesNotMatch(own.rows[1], waits, tool)
+    assert.equal(own.dock, '', tool)
+    // DSH's page has one row for an id, which is the later call now.
+    const { callSeq: _seq, ...later } = view
+    const merged = page([later], Tail, options)
+    assert.match(merged.rows[0], /Test runs/, tool)
+    assert.match(merged.dock, waits, tool)
+    // A later call of the same tool does not take the form either.
+    const again = page([{ ...asked, callSeq: 20, callTime: 3000 }], Tail, options)
+    assert.doesNotMatch(again.rows[0], waits, tool)
+    assert.match(again.dock, waits, tool)
+    // Nor does a call with the id in another part of the chat.
+    const elsewhere = put({ sessionId: 'chief-old' })
+    assert.doesNotMatch(page([asked], Tail, elsewhere).rows[0], waits, tool)
+  }
+})
+
+test('a settled form stays at the call that asked, whatever the later calls are', () => {
+  for (const { tool, Tail, waits, put, settled } of FORMS.filter(each => each.settled)) {
+    const [over, done] = settled
+    const asked = { ...call(tool, 'call_0@1.1'), modelCallId: 'call_0', callSeq: 9, callTime: 2000 }
+    const { roster } = put(over)
+    const list = Object.values(roster).find(value => Array.isArray(value?.chief)).chief
+    const next = { ...call(tool, 'call_0'), callSeq: 20, callTime: 3000 }
+    const alone = page([asked, next], Tail, { roster })
+    assert.match(alone.rows[0], done, tool)
+    assert.equal(alone.rows[1], '', tool)
+    assert.equal(alone.dock, '', tool)
+    // The next form with that id waits at the next call.
+    list.push({ ...list[0], id: 'next', status: 'pending', callSeq: 20, callTime: 3000 })
+    const both = page([asked, next], Tail, { roster })
+    assert.match(both.rows[0], done, tool)
+    assert.match(both.rows[1], waits, tool)
+    assert.equal(both.dock, '', tool)
   }
 })
 
@@ -1733,4 +1807,52 @@ test('#3204: only a profile update gets a visible event in the passive context c
   assert.doesNotMatch(text(render('update')), /Private instructions/)
   assert.ok(emptied(render('note')))
   assert.ok(emptied(expand(ProfileUpdateCell({ node: {} }))))
+})
+
+test('TriggerCell hides internal code-mode soft reminders while keeping background script notices visible', () => {
+  const renderCodeMode = (key, content, source = { kind: 'code-mode', internal: true }) => {
+    const out = expand(TriggerCell({
+      node: {
+        key,
+        kind: 'turn-trigger',
+        location: { turn: { turn: 2 } },
+        data: { seq: 12, content: text$(content), source },
+      },
+      sessionId: 'writer',
+      actions: {},
+      useRoster: select => select(team()),
+      useSessions: select => select({ byId: {} }),
+      useTurnClock: select => select({}),
+      useUi: select => select({ visits: {}, reactions: {} }),
+    }))
+    effects = []
+    return out
+  }
+
+  const scriptReminder = renderCodeMode(
+    'cm-reminder-script',
+    '[code-mode] Note: "bot_search" is bound inside run_code as tools.bot.search(args). Next time, call it inside run_code to batch related steps in one turn.',
+  )
+  assert.ok(emptied(scriptReminder), 'script-mode [code-mode] Note reminder must render CellEmpty')
+  assert.equal(text(scriptReminder), '', 'raw [code-mode] Note reminder text must not leak into chat stream')
+
+  const layeredReminder = renderCodeMode(
+    'cm-reminder-layered',
+    '[code-mode] "bot_search" is available inside run_code as tools.bot.search(args). Next time batch it in run_code to save turns.',
+  )
+  assert.ok(emptied(layeredReminder), 'layered-mode [code-mode] soft reminder must render CellEmpty')
+
+  const bgComplete = renderCodeMode(
+    'cm-bg-complete',
+    '[Background script rc-bg-1 completed]\nall green\n[Script completed · 1.0 s · 1 call]',
+  )
+  assert.ok(!emptied(bgComplete), 'background script completion trigger must remain visible')
+  assert.match(text(bgComplete), /\[Background script rc-bg-1 completed\]/, 'background script completion summary stays visible')
+
+  const scriptNotify = renderCodeMode(
+    'cm-script-notify',
+    '[Script notify (rc-bg-1)]\nBuild 50% complete',
+  )
+  assert.ok(!emptied(scriptNotify), 'background script notify trigger must remain visible')
+  assert.match(text(scriptNotify), /\[Script notify \(rc-bg-1\)\]/, 'script notify summary stays visible')
 })

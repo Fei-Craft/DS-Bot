@@ -20,6 +20,7 @@ export const SEARCH_ENTRIES = [
   { id: 'general', label: 'General', group: 'General', page: 'general', icon: 'general', isPage: true, keywords: 'basics language workspace 通用 基础 语言 工作区' },
   { id: 'default-model', label: 'Default model', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'default-model', keywords: 'new bots model default 默认模型 新建 机器人 模型' },
   { id: 'default-agent-preset', label: 'Agent preset', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'default-agent-preset', keywords: 'new bots team default preset agent 新建 默认预设 预设 角色' },
+  { id: 'worker-routing', label: 'Worker routing', group: 'General', page: 'general', icon: 'general', settingId: 'worker-routing', keywords: 'router worker executor profile routing 执行器 路由 工作会话' },
   { id: 'permission', label: 'Default permissions', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'permission', requiresDshItem: 'permission', keywords: 'permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问' },
   { id: 'language', label: 'Language', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'language', requiresDshItem: 'language', keywords: 'language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言' },
   { id: 'enter-send', label: 'Enter sends message', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'enter-send', keywords: 'input keyboard enter send newline 回车 发送 换行 输入' },
@@ -43,6 +44,17 @@ export const SEARCH_ENTRIES = [
   { id: 'memory-limit-team', label: 'Team memory size', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-limit-team', expandAdvanced: true, keywords: 'team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量' },
   { id: 'background', label: 'Background commands after (seconds)', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'background-after', expandAdvanced: true, keywords: 'background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒' },
   { id: 'notifications', label: 'Notifications', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'notifications', expandAdvanced: true, requiresDshItem: 'notifications', keywords: 'notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音' },
+
+  // Voice
+  { id: 'voice', label: 'Voice', group: 'General', page: 'voice', icon: 'deepseek-services', isPage: true, keywords: 'voice microphone mic dictation speech tts asr read aloud live realtime push to talk 语音 麦克风 语音输入 语音通话 实时语音 朗读 语速 按住说话' },
+  { id: 'voice-mic-device', label: 'Input device', group: 'General', section: 'Voice', page: 'voice', icon: 'deepseek-services', settingId: 'voice-mic-device', keywords: 'microphone input device mic audio source 麦克风 输入设备 音频输入' },
+  { id: 'voice-mic-test', label: 'Microphone test', group: 'General', section: 'Voice', page: 'voice', icon: 'deepseek-services', settingId: 'voice-mic-test', keywords: 'microphone test level meter check audio 麦克风测试 试麦 音量检测' },
+  { id: 'voice-asr-engine', label: 'Speech recognition engine', group: 'General', section: 'Voice', page: 'voice', icon: 'deepseek-services', settingId: 'voice-asr-engine', keywords: 'asr dictation stt speech recognition local sensevoice openai deepseek whisper 语音识别引擎 听写 本地模型 语音转文字' },
+  { id: 'voice-tts-engine', label: 'Read aloud engine', group: 'General', section: 'Voice', page: 'voice', icon: 'deepseek-services', settingId: 'voice-tts-engine', keywords: 'tts read aloud voice synthesis system openai deepseek 朗读引擎 语音合成' },
+  { id: 'voice-tts-voice', label: 'Read aloud voice', group: 'General', section: 'Voice', page: 'voice', icon: 'deepseek-services', settingId: 'voice-tts-voice', keywords: 'tts voice timbre speaker accent coral stella 朗读音色 声音' },
+  { id: 'voice-tts-rate', label: 'Speech speed', group: 'General', section: 'Voice', page: 'voice', icon: 'deepseek-services', settingId: 'voice-tts-rate', keywords: 'speech rate speed playback tempo faster slower 语速 朗读速度 播放速度' },
+  { id: 'voice-live-engine', label: 'Live voice engine', group: 'General', section: 'Voice', page: 'voice', icon: 'deepseek-services', settingId: 'voice-live-engine', keywords: 'live voice realtime openai gemini standard engine 实时语音 实时语音引擎 语音通话' },
+  { id: 'voice-live-input', label: 'Live input mode', group: 'General', section: 'Voice', page: 'voice', icon: 'deepseek-services', settingId: 'voice-live-input', keywords: 'push to talk ptt hands free vad spacebar live input 按住说话 自由对话 语音输入模式 空格' },
 
   // Shortcuts
   { id: 'shortcuts', label: 'Keyboard shortcuts', group: 'General', page: 'shortcuts', icon: 'shortcuts', isPage: true, keywords: 'shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 键盘' },
@@ -142,6 +154,8 @@ export const SEARCH_ENTRIES = [
   { id: 'version-rollback', label: 'Roll back version', group: 'About DS Bot', section: 'Updates', page: 'about', icon: 'about', settingId: 'version-rollback', keywords: 'rollback downgrade previous older version history revert 回退版本 降级 旧版本 历史版本 退回' },
   { id: 'settings-guide', label: 'Settings guide', group: 'About DS Bot', page: 'about', icon: 'about', settingId: 'settings-guide', keywords: 'guide walkthrough tour tutorial onboarding replay 设置引导 新手引导 教程' },
   { id: 'release-notes', label: 'Release notes', group: 'About DS Bot', page: 'about', icon: 'about', settingId: 'release-notes', keywords: 'release notes changelog what is new version history 更新日志 变更记录 新版本' },
+  { id: 'official-notices', label: 'Official notices', group: 'About DS Bot', section: 'Updates', page: 'about', icon: 'about', settingId: 'official-notices', keywords: 'official notices announcements remote alert broadcast opt out 官方通知 官方公告 远程通知 公告开关' },
+  { id: 'announcements', label: 'Announcements', group: 'About DS Bot', page: 'about', icon: 'about', settingId: 'announcements', keywords: 'announcements official notices broadcast news 官方公告 公告 通知' },
   { id: 'privacy', label: 'Privacy', group: 'About DS Bot', page: 'privacy', icon: 'privacy', isPage: true, keywords: 'telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭' },
   { id: 'privacy-usage', label: 'Anonymous usage statistics', group: 'About DS Bot', section: 'Privacy', page: 'privacy', icon: 'privacy', settingId: 'privacy-usage', keywords: 'telemetry analytics usage statistics opt out 匿名使用统计 使用统计 遥测 数据收集' },
   { id: 'privacy-errors', label: 'Anonymous error reports', group: 'About DS Bot', section: 'Privacy', page: 'privacy', icon: 'privacy', settingId: 'privacy-errors', keywords: 'error reports crash telemetry opt out 匿名错误报告 崩溃报告 错误上报' },
