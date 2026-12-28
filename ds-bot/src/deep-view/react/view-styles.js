@@ -174,6 +174,8 @@ const viewStyles = `
 .dvui-root .dvui-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
 .dvui-root .dvui-submit,.dvui-root .dvui-button { flex: none; }
 .dvui-root button:disabled { opacity: .45; cursor: default; }
+/* An answer that lands at once does not dim the options first. */
+.dvui-root button.dvui-option:disabled { transition: opacity .15s ease .3s; }
 .dvui-root .dvui-badge { display: inline-flex; align-items: center; min-height: 20px; padding: 1px 8px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
 .dvui-root .dvui-badge[data-tone=good] { background: var(--dvui-good-bg); color: var(--dvui-good-ink); }
 .dvui-root .dvui-badge[data-tone=warn] { background: var(--dvui-warn-bg); color: var(--dvui-warn-ink); }
