@@ -11,6 +11,7 @@ import { Collapse } from './ui/collapse.js'
 import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
+import { WorkerRoutingSection } from './worker-settings.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
 import { noteClientError } from './diagnostics.js'
@@ -117,6 +118,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         }),
         prefs.defaultBotPreset ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotPreset: null })) }, t('Reset')) : null),
       ...newBotDsh.map(id => dshItem(dsh, id))),
+    h(WorkerRoutingSection, { key: 'worker-routing', roster, actions, run, readOnly }),
     h(SetSection, { key: 'basics', title: t('Basics') },
       basicDsh.includes('language') ? dshItem(dsh, 'language') : null,
       h(SetRow, { label: t('Enter sends message'), settingId: 'enter-send' },
@@ -493,8 +495,8 @@ export function settingsRoute({ page, id = null, roster, actions, dsh }) {
   const room = shown === 'groups' && id ? roster.roomsById[id] : undefined
   // One model provider's page, or the page that adds one, one level into Models.
   const provider = shown === 'models' && /^(?:add|custom|(?:provider|new):.+)$/.test(text) ? text : null
-  // One connector's detail page, the connected list, or the custom MCP server form, one level into Connectors.
-  const rawConnector = shown === 'connectors' && (text === 'connected' || text === 'custom' || /^app:./.test(text)) ? text : null
+  // One connector's detail page or the custom MCP server form, one level into Connectors.
+  const rawConnector = shown === 'connectors' && (text === 'custom' || /^app:./.test(text)) ? text : null
   const connectorAppId = rawConnector?.startsWith('app:') ? rawConnector.slice(4) : null
   const connectorEntry = connectorAppId && connectorAppId !== 'mail'
     ? (roster?.connectors?.connectors ?? []).find(entry => entry.id === connectorAppId)

@@ -11,7 +11,7 @@ import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
 import { t } from '../i18n.js'
 
 // Transient horizontal stretch notice inside the main capsule (e.g. "Memory updated").
-// Measures its real scrollWidth so the capsule's SPRING_STRETCH runs between true widths.
+// Measures its real scrollWidth so the capsule's spring runs between true widths.
 export function IslandNotice({ shown, icon = null, label, className = '' }) {
   const inner = useRef(null)
   const [width, setWidth] = useState(0)
@@ -28,7 +28,6 @@ export function IslandNotice({ shown, icon = null, label, className = '' }) {
     label))
 }
 
-const ISLAND_EXIT_MS = 230
 const canAnimateExit = () => typeof Element !== 'undefined'
   && typeof Element.prototype?.animate === 'function'
   && !reducedEffects()
@@ -67,7 +66,7 @@ export function useIslandExit(open, panel) {
       const timer = setTimeout(() => {
         setExiting(false)
         lastPanelRef.current = null
-      }, ISLAND_EXIT_MS)
+      }, SPRING_SLIDE.duration)
       return () => clearTimeout(timer)
     }
     lastPanelRef.current = null
@@ -146,13 +145,13 @@ export function IslandPod({
 }
 
 // Standardized expanded panel body inside DynamicIsland.
-export function IslandPanel({ label, className = '', footer = null, children }) {
+export function IslandPanel({ label, className = '', footer = null, children, bodyRef }) {
   return h('div', {
     className: className ? `bt-island-panel ${className}` : 'bt-island-panel',
     role: 'region',
     'aria-label': label,
   },
-  h('div', { className: 'bt-island-panel-body' }, children),
+  h('div', { className: 'bt-island-panel-body', ref: bodyRef }, children),
   footer ? h('div', { className: 'bt-island-panel-foot' }, footer) : null)
 }
 
@@ -327,6 +326,10 @@ export const ISLAND_CSS = `
 :where(.bt-todo-island-item[data-status=completed] .bt-todo-island-mark){border-color:var(--bt-green);background:var(--bt-green);color:var(--bt-knob,var(--bt-main))}
 :where(.bt-todo-island-mark svg){width:10px;height:10px}
 :where(.bt-todo-island-text){min-width:0;overflow-wrap:anywhere}
+:where([data-worker-row]){justify-content:space-between}
+:where([data-worker-row]+[data-worker-row]){border-top:1px solid var(--bt-line);padding-top:8px}
+:where(.bt-worker-history){margin-block:6px}
+:where(.bt-worker-history ol){max-height:35vh;overflow:auto;overscroll-behavior:contain;padding-inline-start:22px;white-space:pre-wrap;overflow-wrap:anywhere}
 :where(.bt-cgoal-island-bar .bt-island-pod-label){display:flex;align-items:center;gap:8px}
 :where(.bt-cgoal-island-bar[data-phase=active] .bt-island-pod-ico){color:var(--bt-accent)}
 :where(.bt-cgoal-island-bar[data-phase=blocked] .bt-island-pod-ico){color:var(--bt-danger)}
