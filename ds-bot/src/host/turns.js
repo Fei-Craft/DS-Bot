@@ -4829,6 +4829,8 @@ export function install(rt) {
       ...(source.wakeSnapshot !== undefined ? { wakeSnapshot: source.wakeSnapshot } : {}),
       ...(Number.isInteger(source.throughSeq) ? { throughSeq: source.throughSeq } : {}),
       ...(source.via !== undefined ? { via: source.via } : {}),
+      ...(source.trust ? { trust: source.trust } : {}),
+      ...(source.trustResolved === true ? { trustResolved: true } : {}),
       ...(source.resultOnly ? { resultOnly: true } : {}),
       ...(source.again ? { again: true } : {}),
       ...(source.stopped ? { stopped: true } : {}),
@@ -4869,6 +4871,8 @@ export function install(rt) {
         ...(source.goal !== undefined ? { goal: source.goal } : {}),
         ...(source.goalId !== undefined ? { goalId: source.goalId } : {}),
         ...(source.via !== undefined ? { via: source.via } : {}),
+        ...(source.trust ? { trust: source.trust } : {}),
+        ...(source.trustResolved === true ? { trustResolved: true } : {}),
       })
       rt.roomRelayTaken?.(roomId, source.exchangeId)
       return
@@ -5177,6 +5181,7 @@ export function install(rt) {
     } else if (source?.kind === 'schedule' && rt.roomOf(id)) {
       queueRoomMessage(rt.roomOf(id).id, {
         text: reminderText(textOf(event.data.content)),
+        schedule: true,
         ...(Number.isInteger(event.seq) ? { eventSeq: event.seq, eventSession: id } : {}),
       })
     } else if (source?.kind === REFERENCE_KIND && rt.roomOf(id)) {

@@ -1615,6 +1615,8 @@ export interface HostRuntime {
   /** @owner src/host/dsh-adapter.js */
   registerPromptGate: any
   /** @owner src/host/store.js */
+  registerShutdownDrain: any
+  /** @owner src/host/store.js */
   registerStorageMigration: any
   /** @owner src/host/dsh-adapter.js */
   releaseAdoptedDispatchedContinuation: any

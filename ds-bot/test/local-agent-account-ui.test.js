@@ -54,8 +54,22 @@ function textOf(node) {
   if (Array.isArray(node)) return node.map(textOf).join('')
   return (node.children ?? []).map(textOf).join('')
 }
-// The dialog's Esc and its × run the same close.
-const closeByEsc = panel => find(panel, node => node.type === 'button' && node.props?.['aria-label'] === 'Close').props.onClick()
+// A document that takes key listeners, so Escape goes through the page's own Escape layers.
+function keyDocument(t) {
+  const before = globalThis.document
+  const listeners = new Set()
+  globalThis.document = {
+    ...menuDocument(),
+    addEventListener: (type, listener) => { if (type === 'keydown') listeners.add(listener) },
+    removeEventListener: (type, listener) => { listeners.delete(listener) },
+  }
+  t.after(() => { globalThis.document = before })
+  return () => {
+    const event = { key: 'Escape', defaultPrevented: false, preventDefault() { event.defaultPrevented = true }, stopPropagation() {} }
+    for (const listener of [...listeners]) listener(event)
+    return event.defaultPrevented
+  }
+}
 const buttonByText = (tree, label) => find(tree, node => node.type === 'button' && textOf(node).includes(label))
 
 function installFetch(t, handler) {
@@ -619,6 +633,7 @@ test('review: an explicit cancel that fails keeps the panel open with the error,
 
 test('review: Esc behaves like an explicit cancel — failure keeps the panel, the panel itself is focusable', async (t) => {
   const { harness, AccountRow } = await load()
+  const pressEscape = keyDocument(t)
   const calls = installControllableFetch(t, async (endpoint) => {
     if (endpoint === 'local-agent-login-begin') {
       return { flow: 'device', url: 'https://auth.openai.com/codex/device', userCode: 'FCOD-E42A', expiresAt: Date.now() + 60_000, acceptsCode: false, state: 'waiting' }
@@ -643,7 +658,7 @@ test('review: Esc behaves like an explicit cancel — failure keeps the panel, t
   assert.ok(panel, 'panel open')
   assert.equal(panel.props.tabIndex, -1, 'the panel is focusable so Esc reaches it without clicking inside first')
 
-  closeByEsc(panel)
+  assert.ok(pressEscape(), 'the dialog takes Escape')
   await flush(10)
   tree = render()
   assert.equal(calls.filter(call => call.endpoint === 'local-agent-login-cancel').length, 1, 'Esc triggers the host cancel')
@@ -768,6 +783,7 @@ test('r3-5: the Local agents page renders no Add account control for a CLI whose
 
 test('r3-5: a failed cancel offers no Close bypass — only retrying the stop until the host confirms', async (t) => {
   const { harness, AccountRow } = await load()
+  const pressEscape = keyDocument(t)
   let cancelFails = true
   const calls = installControllableFetch(t, async (endpoint) => {
     if (endpoint === 'local-agent-login-begin') {
@@ -808,7 +824,7 @@ test('r3-5: a failed cancel offers no Close bypass — only retrying the stop un
 
   // Esc shares the same semantics: it retries the stop, never closes around it.
   const cancelsBeforeEsc = calls.filter(call => call.endpoint === 'local-agent-login-cancel').length
-  closeByEsc(panel)
+  assert.ok(pressEscape(), 'the dialog takes Escape')
   await flush(10)
   tree = render()
   assert.ok(find(tree, node => node.props?.className?.includes?.('bt-la-login')), 'Esc while the stop is unconfirmed keeps the panel too')
@@ -1245,4 +1261,153 @@ test('adding an account whose list then fails to load opens no sign-in, not even
   find(draw(), node => node.props?.['aria-label'] === 'Refresh').props.onClick()
   assert.ok(menuTrigger(await settle(), 'Work'), 'the refresh lists the new account')
   assert.equal(calls.filter(call => call.endpoint === 'local-agent-login-begin').length, 0)
+})
+
+test('a sign-in waiting for a new account gives way to whatever was opened meanwhile', async (t) => {
+  for (const step of ['confirm', 'edit', 'sign in', 'read-only', 'nothing']) {
+    const { harness, LocalAgentsPage } = await loadPage()
+    const profiles = [{ id: 'old', baseRoute: 'local-codex-cli', route: 'local-codex-cli@old', name: 'Old', signIn: 'codex login', signedIn: false, available: true }]
+    const capabilities = { loginFlows: ['device'], logout: true, namedAccounts: true }
+    const accounts = () => ({ accounts: ['local-codex-cli', ...profiles.map(p => p.route)].map(route => ({ route, baseRoute: 'local-codex-cli', loginState: 'signed-out', capabilities })) })
+    let held = null
+    let hold = false
+    const calls = installControllableFetch(t, async (endpoint, payload) => {
+      if (endpoint === 'local-agent-accounts') return hold ? new Promise((resolve) => { held = () => resolve(accounts()) }) : accounts()
+      if (endpoint === 'local-agent-profile-add') {
+        const added = { id: 'work', baseRoute: payload.baseRoute, route: 'local-codex-cli@work', name: payload.name, signIn: 'codex login', signedIn: false, available: true }
+        profiles.push(added)
+        hold = true
+        return added
+      }
+      if (endpoint === 'local-agent-login-begin') return { flow: 'device', url: 'https://auth.openai.com/codex/device', userCode: 'FCOD-E42A', expiresAt: Date.now() + 60_000, state: 'waiting' }
+      if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+      return { available: true, detected: [{ route: 'local-codex-cli', name: 'Codex CLI', version: '1.0.0', path: '/bin/codex', signIn: 'codex login', signedIn: false, supportsProfiles: true }], profiles: [...profiles], custom: [] }
+    })
+    let readOnly = false
+    const draw = () => harness.render(harness.React.createElement(LocalAgentsPage, { readOnly, run: promise => promise.then(() => true, () => false) }), attachMenus)
+    const settle = async () => { for (let i = 0; i < 4; i++) { draw(); await flush(6) } return draw() }
+    const begun = () => calls.filter(call => call.endpoint === 'local-agent-login-begin').map(call => call.payload.route)
+    await settle()
+    chooseMenu(draw, 'Codex CLI', 'Add account')
+    find(draw(), node => node.type === 'input').props.onChange({ target: { value: 'Work' } })
+    buttonByText(draw(), 'Save').props.onClick()
+    const listed = await settle()
+    assert.ok(menuTrigger(listed, 'Work'), `${step}: the account is listed before its details are in`)
+    assert.deepEqual(begun(), [], step)
+    if (step === 'confirm') chooseMenu(draw, 'Old', 'Delete')
+    if (step === 'edit') chooseMenu(draw, 'Work', 'Edit')
+    if (step === 'sign in') buttonByText(listed, 'Sign in').props.onClick()
+    if (step === 'read-only') { readOnly = true; await settle(); readOnly = false }
+    await settle()
+    const before = begun()
+    held()
+    await settle()
+    if (step === 'edit') { buttonByText(draw(), 'Cancel').props.onClick(); await settle() }
+    assert.deepEqual(begun(), step === 'nothing' ? ['local-codex-cli@work'] : before, step)
+    assert.equal(before.length, step === 'sign in' ? 1 : 0, step)
+    harness.unmount()
+  }
+})
+
+test('a code that cannot be copied says so and is left selected; a later copy clears the notice', async (t) => {
+  const { harness, AccountRow } = await load()
+  const before = [globalThis.window, globalThis.getSelection]
+  let ok = false
+  const selected = []
+  globalThis.window = { ...menuWindow(), dsBotApp: { copyText: async () => ({ ok }) } }
+  globalThis.getSelection = () => ({ selectAllChildren: node => selected.push(node) })
+  t.after(() => { [globalThis.window, globalThis.getSelection] = before; harness.unmount() })
+  installFetch(t, async () => ({ flow: 'device', url: 'https://auth.openai.com/codex/device', userCode: 'COPY-FAIL', expiresAt: Date.now() + 60_000, state: 'waiting' }))
+  const account = { route: 'local-codex-cli', isGlobal: true, title: 'Global', name: 'Codex CLI', version: '0.80.0', signIn: 'codex login', signedIn: false, available: true, canLogin: true }
+  const codeNode = { id: 'code' }
+  const render = () => harness.render(harness.React.createElement(AccountRow, { account }), (tree) => {
+    const code = find(tree, node => node.type === 'code')
+    if (code?.props.ref) code.props.ref.current = codeNode
+  })
+  const box = tree => find(tree, node => node.props?.className === 'bt-la-usercode')
+  buttonByText(render(), 'Sign in').props.onClick()
+  render()
+  await flush()
+  box(render()).props.onClick()
+  await flush(10)
+  assert.match(textOf(render()), /Copy failed/)
+  assert.deepEqual(selected, [codeNode])
+  assert.equal(find(render(), node => node.props?.['data-copied'] !== undefined), undefined)
+  assert.equal(box(render()).props.onClick, undefined, 'selecting the code by hand does not copy again')
+  ok = true
+  find(render(), node => node.props?.className?.includes?.('bt-la-usercode-copy')).props.onClick()
+  await flush(10)
+  assert.doesNotMatch(textOf(render()), /Copy failed/)
+  assert.ok(find(render(), node => node.props?.['data-copied'] !== undefined))
+})
+
+test('a code the CLI is still checking keeps Submit code, disabled', async (t) => {
+  const { harness, AccountRow } = await load()
+  const answer = state => ({ flow: 'code', url: 'https://claude.ai/oauth/authorize', expiresAt: Date.now() + 60_000, acceptsCode: true, state })
+  installFetch(t, async endpoint => answer(endpoint === 'local-agent-login-submit' ? 'submitting' : 'waiting'))
+  const account = { route: 'local-claude-code', isGlobal: true, title: 'Global', name: 'Claude Code', version: '2.0.0', signIn: 'claude', signedIn: false, available: true, canLogin: true }
+  const render = () => harness.render(harness.React.createElement(AccountRow, { account }))
+  buttonByText(render(), 'Sign in').props.onClick()
+  render()
+  await flush()
+  find(render(), node => node.type === 'input').props.onChange({ target: { value: 'code' } })
+  buttonByText(render(), 'Submit code').props.onClick()
+  await flush(8)
+  assert.equal(buttonByText(render(), 'Submit code').props.disabled, true)
+  assert.equal(find(render(), node => node.type === 'input').props.disabled, true)
+  harness.unmount()
+})
+
+test('an add whose list then comes from a failed refresh leaves no sign-in behind', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const profiles = []
+  const capabilities = { loginFlows: ['device'], logout: true, namedAccounts: true }
+  const list = () => ({ available: true, detected: [{ route: 'local-codex-cli', name: 'Codex CLI', version: '1.0.0', path: '/bin/codex', signIn: 'codex login', signedIn: false, supportsProfiles: true }], profiles: [...profiles], custom: [] })
+  let release = null
+  let down = false
+  const calls = installControllableFetch(t, async (endpoint, payload) => {
+    if (endpoint === 'local-agent-accounts') return { accounts: ['local-codex-cli', ...profiles.map(p => p.route)].map(route => ({ route, baseRoute: 'local-codex-cli', loginState: 'signed-out', capabilities })) }
+    if (endpoint === 'local-agent-profile-add') {
+      const added = { id: 'work', baseRoute: payload.baseRoute, route: 'local-codex-cli@work', name: payload.name, signIn: 'codex login', signedIn: false, available: true }
+      profiles.push(added)
+      down = true
+      return added
+    }
+    if (endpoint === 'local-agent-refresh' && down) throw new Error('down')
+    if (down) return new Promise((resolve) => { release = () => resolve(list()) })
+    return list()
+  })
+  const draw = () => harness.render(harness.React.createElement(LocalAgentsPage, { run: promise => promise.then(() => true, () => false) }), attachMenus)
+  const settle = async () => { for (let i = 0; i < 4; i++) { draw(); await flush(6) } return draw() }
+  const refresh = () => find(draw(), node => node.props?.['aria-label'] === 'Refresh').props.onClick()
+  await settle()
+  chooseMenu(draw, 'Codex CLI', 'Add account')
+  find(draw(), node => node.type === 'input').props.onChange({ target: { value: 'Work' } })
+  buttonByText(draw(), 'Save').props.onClick()
+  await settle()
+  refresh()
+  await settle()
+  release()
+  await settle()
+  down = false
+  refresh()
+  assert.ok(menuTrigger(await settle(), 'Work'))
+  assert.equal(calls.filter(call => call.endpoint === 'local-agent-login-begin').length, 0)
+  harness.unmount()
+})
+
+test('pressing a confirmation twice acts once', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const calls = installFetch(t, async endpoint => (endpoint === 'local-agents'
+    ? { available: true, detected: [], profiles: [], custom: [{ id: 'mine', route: 'acp-mine', name: 'Mine', command: 'mine', args: [] }] }
+    : endpoint === 'local-agent-accounts' ? { accounts: [] } : {}))
+  const draw = () => harness.render(harness.React.createElement(LocalAgentsPage, { run: promise => promise.then(() => true, () => false) }), attachMenus)
+  for (let i = 0; i < 3; i++) { draw(); await flush(6) }
+  chooseMenu(draw, 'Mine', 'Delete')
+  const yes = find(draw(), node => node.props?.['data-confirm'] !== undefined)
+  yes.props.onClick()
+  yes.props.onClick()
+  await flush(6)
+  assert.equal(calls.filter(call => call.endpoint === 'local-agent-remove').length, 1)
+  harness.unmount()
 })
