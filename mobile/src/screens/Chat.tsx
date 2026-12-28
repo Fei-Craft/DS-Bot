@@ -841,7 +841,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const queueSessionId = resolveQueueSessionId({
     kind,
     sessionId,
+    pageSessionId: page?.sessionId,
+    startedPartSessionId: startedPart.current?.sessionId,
     botSessionId: bot?.sessionId,
+    botParts: bot?.parts,
     roomId: room?.id,
     roomSessionId: room?.sessionId,
     pageTipSessionId: page?.tip?.sessionId,

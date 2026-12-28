@@ -135,6 +135,56 @@ test('resolveQueueSessionId uses room.sessionId (or page.tip.sessionId) over roo
     'm1',
   )
   assert.equal(
+    resolveQueueSessionId({ kind: 'bot', sessionId: '' }),
+    undefined,
+  )
+  // Bot rolled to a new part while the local page cache still shows the archived part.
+  assert.equal(
+    resolveQueueSessionId({
+      kind: 'bot',
+      sessionId: 'm1-p1',
+      pageSessionId: 'm1-p1',
+      botSessionId: 'm1-p2',
+      botParts: ['m1-p1'],
+    }),
+    'm1-p2',
+  )
+  // `/new-part` just set startedPart before either page or bot.sessionId caught up.
+  assert.equal(
+    resolveQueueSessionId({
+      kind: 'bot',
+      sessionId: 'm1-p1',
+      pageSessionId: 'm1-p1',
+      startedPartSessionId: 'm1-p2',
+      botSessionId: 'm1-p1',
+      botParts: [],
+    }),
+    'm1-p2',
+  )
+  // Bot moved even further ahead after startedPart was archived.
+  assert.equal(
+    resolveQueueSessionId({
+      kind: 'bot',
+      sessionId: 'm1-p1',
+      pageSessionId: 'm1-p1',
+      startedPartSessionId: 'm1-p2',
+      botSessionId: 'm1-p3',
+      botParts: ['m1-p1', 'm1-p2'],
+    }),
+    'm1-p3',
+  )
+  // Page already rolled ahead while team state lags behind (not archived yet).
+  assert.equal(
+    resolveQueueSessionId({
+      kind: 'bot',
+      sessionId: 'm1-p2',
+      pageSessionId: 'm1-p2',
+      botSessionId: 'm1-p1',
+      botParts: [],
+    }),
+    'm1-p2',
+  )
+  assert.equal(
     resolveQueueSessionId({ kind: 'agent', sessionId: '' }),
     undefined,
   )

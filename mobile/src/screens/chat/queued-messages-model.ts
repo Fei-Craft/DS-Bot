@@ -1,5 +1,6 @@
 import { maskSecrets } from '../../../../ds-bot/src/shared/secret-mask.js'
 import type { QueuedContentBlock, QueuedMessage, QueuedMessageAttachment } from '../../connection.ts'
+import { sendPart } from './new-part.ts'
 import type { Outgoing } from './rows.ts'
 
 // Kinds carrying the user's own queued sends: composer submissions, scheduled
@@ -81,14 +82,22 @@ function nonEmptyId(value: string | undefined): string | undefined {
 
 /**
  * Resolves the active session id used to read `team.sessionQueues` and target
- * `bot-queue-update`. Group chats (`kind === 'room'`) roll to a fresh session id
- * on `/new-part` or overflow, so `room.sessionId` (or `page.tip.sessionId`) takes
- * precedence over `room.id`.
+ * `bot-queue-update`.
+ * - Group chats (`kind === 'room'`) roll to a fresh session id on `/new-part`
+ *   or overflow, so `room.sessionId` (or `page.tip.sessionId`) takes precedence
+ *   over `room.id`.
+ * - Direct Bot chats (`kind === 'bot'`) reuse `sendPart` so a newly started
+ *   part (`startedPartSessionId`) or a rolled `bot.sessionId` whose previous
+ *   page is archived in `bot.parts` takes precedence over a stale cached page
+ *   `sessionId` (matching `sendSessionId()` and the host's `pastOwners` guard).
  */
 export function resolveQueueSessionId(params: {
   kind: 'bot' | 'room' | 'agent'
   sessionId?: string
+  pageSessionId?: string
+  startedPartSessionId?: string
   botSessionId?: string
+  botParts?: readonly string[]
   roomId?: string
   roomSessionId?: string
   pageTipSessionId?: string
@@ -96,7 +105,17 @@ export function resolveQueueSessionId(params: {
   if (params.kind === 'room') {
     return nonEmptyId(params.roomSessionId) ?? nonEmptyId(params.pageTipSessionId) ?? nonEmptyId(params.roomId)
   }
-  return nonEmptyId(params.sessionId) ?? (params.kind === 'bot' ? nonEmptyId(params.botSessionId) : undefined)
+  if (params.kind === 'bot') {
+    const fallback = nonEmptyId(params.sessionId) ?? nonEmptyId(params.botSessionId)
+    return nonEmptyId(sendPart({
+      started: nonEmptyId(params.startedPartSessionId),
+      shown: nonEmptyId(params.pageSessionId ?? params.sessionId),
+      current: nonEmptyId(params.botSessionId),
+      parts: params.botParts,
+      fallback: fallback ?? '',
+    }))
+  }
+  return nonEmptyId(params.sessionId)
 }
 
 /**

@@ -1286,6 +1286,8 @@ test('paired phone and browser enforce bot-queue-update remote boundary and Clas
     load: async () => {},
     readOnly: () => undefined,
     feedTap: () => () => {},
+    botOf: id => (id === 'm1' ? { id: 'm1' } : undefined),
+    roomOf: () => undefined,
     agentOf: id => (id === 'classic-1' ? { id: 'a1' } : undefined),
   }
   installPhone(rt)
@@ -1303,12 +1305,21 @@ test('paired phone and browser enforce bot-queue-update remote boundary and Clas
   const browserPeer = phone(browserOffer, { pairingCode: browserOffer.code, name: 'Web' })
   await browserPeer.client.connect()
 
-  // Browser may update a Bot session queue, but must be refused on Classic Agent sessions.
+  // Browser may update a Bot session queue, but must be refused on Classic Agent
+  // and unadopted standalone DSH sessions (exercising BROWSER_SESSION_ENDPOINTS).
   const botUpdate = await browserPeer.client.rpc('bot', {
     endpoint: 'bot-queue-update',
     payload: { sessionId: 'm1', itemId: 'q1', action: { kind: 'remove' } },
   })
   assert.equal(botUpdate.ok, true)
+
+  const unadoptedUpdate = await browserPeer.client.rpc('bot', {
+    endpoint: 'bot-queue-update',
+    payload: { sessionId: 'unadopted-dsh-session', itemId: 'u1', action: { kind: 'remove' } },
+  })
+  assert.equal(unadoptedUpdate.ok, false)
+  assert.equal(unadoptedUpdate.error.code, 'bot/refused')
+  assert.equal(calls.length, 1, 'refused browser calls must not reach phoneServe')
 
   const agentUpdate = await browserPeer.client.rpc('bot', {
     endpoint: 'bot-queue-update',
