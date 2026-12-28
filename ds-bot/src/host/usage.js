@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { openSessions, taskSessionIds } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { isOfficialPresetRoute, presetOf, providerMeta } from './provider-presets.js'
-import { serviceOf } from './services.js'
+import { hasSessionEventsReader, readSessionEventsPage, serviceOf } from './services.js'
 import { defaultPrefixTracker } from './cache-prefix.js'
 import { calculateTokenCost, isLocalBaseUrl, resolveModelPricing } from '../shared/usage-pricing.js'
 
@@ -1270,7 +1270,7 @@ export function install(rt) {
     let beforeSeq
     for (let reached = false; !reached;) {
       if (disposed || book !== ledger) return
-      const page = await ctx.sessionController.page({
+      const page = await readSessionEventsPage(ctx.sessionController, {
         address,
         throughSeq: through,
         ...(beforeSeq === undefined ? {} : { beforeSeq }),
@@ -2276,7 +2276,7 @@ export function install(rt) {
     }
     if (rt.readOnly?.() !== undefined) return false
     const hasReader = typeof optionalService('sessionQuery')?.observeSession === 'function'
-      || (typeof ctx.sessionController?.projections === 'function' && typeof ctx.sessionController?.page === 'function')
+      || (typeof ctx.sessionController?.projections === 'function' && hasSessionEventsReader(ctx.sessionController))
     if (!hasReader) return false
 
     const ended = endedSegments()
@@ -2787,7 +2787,7 @@ export function install(rt) {
   const scheduleTurnSync = (sessionId) => {
     if (disposed || rt.readOnly?.() !== undefined || typeof sessionId !== 'string' || sessionId === '') return
     const hasReader = typeof optionalService('sessionQuery')?.observeSession === 'function'
-      || (typeof ctx.sessionController?.projections === 'function' && typeof ctx.sessionController?.page === 'function')
+      || (typeof ctx.sessionController?.projections === 'function' && hasSessionEventsReader(ctx.sessionController))
     if (!hasReader) return
     if (unreadable.has(sessionId)) return
     if (turnSyncing.has(sessionId)) {

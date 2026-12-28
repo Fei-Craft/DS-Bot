@@ -4,7 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { SESSION_FORMAT_VERSION, Session, SessionId, SessionStore } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { createTestSession } from './test-session.js'
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SqliteSessionQueryEngine from '@deepseek-ai/dsh-session-query-sqlite'
 import { apply } from '../index.js'
@@ -212,7 +216,7 @@ function start(home, { listedExtra, logsExtra, subagentsExtra, background = fals
   }
   let route
   ctx.connection.fetch.register = (options) => { route = options; return () => {} }
-  apply(ctx, { home })
+  apply(ctx, { home, browserExecutablePath: process.execPath })
   const call = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
@@ -1386,6 +1390,8 @@ test('real DSH zstd persistence + sessionQuery contract: incremental revision ca
     await host.fiber.dispose()
     rmSync(root, { recursive: true, force: true, maxRetries: 5 })
   })
+  await host.plugin(PersistedSessionDataService)
+  await host.plugin(SessionProjectionRegistry)
   await host.plugin(SessionStore)
   await host.plugin(SessionPersistence, { root: sessionsRoot })
   await host.plugin(SqliteSessionQueryEngine, { path: ':memory:', openAt: 'never' })
@@ -1421,7 +1427,7 @@ test('real DSH zstd persistence + sessionQuery contract: incremental revision ca
   }
   const writeSession = async (id, createdAt, build) => {
     const hdr = makeHeader(id, createdAt)
-    const session = Session.create(hdr.id, undefined, hdr)
+    const session = await createTestSession(t, hdr.id, { header: hdr })
     build(session)
     const handle = await host.sessionPersistence.create(hdr)
     try {
