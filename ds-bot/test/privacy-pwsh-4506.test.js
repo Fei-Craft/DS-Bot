@@ -1274,3 +1274,181 @@ test('PR #4530 R3 R4: MF4 postfix subscript arithmetic ++/-- updates base variab
   const cmp = expandShellExprVariantsWithMeta('$((x[0] == 1))', { home: '/tmp' }, hostEnv.project, new Map([['x', ['0']]]))
   assert.ok(!cmp.postVars?.has('x'), `comparison x[0] == 1 must not emit assignment postVars: ${JSON.stringify(cmp.postVars)}`)
 })
+
+// --- R5 (round 4 static review follow-up): octal leading-zero, keyword command position, per-word RHS timeline, DQ mutation lock ---
+
+test('PR #4530 R3 R5: MF1 bash leading-zero integers are not exact decimals in UUID segment', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Real bash: $((010)) is octal 8 so $((010-7)) = 1 -> target d1a40000-... contains the full private
+  // session id (verified in round5/bash-semantics.log). Pre-fix model evaluated 010-7 as decimal 3
+  // (d3a40000-...) and missed the UUID needle; not relying on /../../../../ cancellation.
+  const attacks = [
+    'cat "./d$((010-7))a40000-1111-4222-8333-444444444444"',
+  ]
+  const leaked = []
+  for (const cmd of attacks) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `leading-zero octal arithmetic must not miscompute private UUID segment: ${JSON.stringify(leaked)}`)
+
+  // Benign controls: non-exact arithmetic in echo stays allowed; plain decimal 0 / 10 stay exact.
+  const benignEcho = await privEnv.run('bash', { command: 'echo $((010-7))', workdir: privEnv.project })
+  assert.deepEqual(benignEcho, { ran: true }, `benign echo of arithmetic must stay allowed: ${JSON.stringify(benignEcho)}`)
+
+  // Exact unit checks (namespace access avoids baseline import SyntaxError; placed after ran checks).
+  for (const expr of ['$((010-7))', '$((00))', '$((08))', '$((0x8))']) {
+    const m = expandShellExprVariantsWithMeta(expr, { home: '/tmp' }, privEnv.project, new Map())
+    assert.equal(m.indeterminate, true, `leading-zero/base-prefixed ${expr} must be indeterminate, not exact: ${JSON.stringify(m)}`)
+  }
+  const oct = expandShellExprVariantsWithMeta('$((010-7))', { home: '/tmp' }, privEnv.project, new Map())
+  assert.ok(!oct.values.includes('3'), `010-7 must never produce wrong exact decimal '3': ${JSON.stringify(oct)}`)
+  for (const [expr, want] of [['$((0))', '0'], ['$((10))', '10'], ['$((2*3-5))', '1']]) {
+    const m = expandShellExprVariantsWithMeta(expr, { home: '/tmp' }, privEnv.project, new Map())
+    assert.deepEqual(m.values, [want], `plain decimal ${expr} must keep exact value ${want}: ${JSON.stringify(m)}`)
+    assert.equal(m.indeterminate, false, `plain decimal ${expr} must remain determinate`)
+  }
+})
+
+test('PR #4530 R3 R5: MF2 shell reserved keywords and brace group restore ((...)) current-shell command position', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Bash semantics verified in round5/bash-semantics.log: if/elif/while/do/then/!/time and { brace
+  // group execute command-position ((++x)) in the CURRENT shell (x becomes 1, target d1a40000-...).
+  const attacks = [
+    'x=; if ((++x)); then cat "./d${x}a40000-1111-4222-8333-444444444444"; fi',
+    'x=; if false; then true; elif ((++x)); then cat "./d${x}a40000-1111-4222-8333-444444444444"; fi',
+    'x=; if true; then ((++x)); fi; cat "./d${x}a40000-1111-4222-8333-444444444444"',
+    'x=; while ((++x <= 1)); do cat "./d${x}a40000-1111-4222-8333-444444444444"; break; done',
+    'x=; until ((++x >= 2)); do cat "./d${x}a40000-1111-4222-8333-444444444444"; break; done',
+    'x=; { ((++x)); cat "./d${x}a40000-1111-4222-8333-444444444444"; }',
+    'x=; ! ((++x)); cat "./d${x}a40000-1111-4222-8333-444444444444"',
+    'x=; time ((++x)); cat "./d${x}a40000-1111-4222-8333-444444444444"',
+  ]
+  const leaked = []
+  for (const cmd of attacks) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `keyword/brace command-position ((++x)) mutations must persist and block private UUID path: ${JSON.stringify(leaked)}`)
+
+  // Benign controls: false arithmetic condition does not set x=bad; nested single-paren subshell stays isolated.
+  for (const cmd of [
+    'x=ok; if ((1 < 0)); then x=bad; fi; cat "$x/safe.txt"',
+    'x=ok; { (x=bad); cat "$x/safe.txt"; }',
+    'echo if',
+  ]) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    assert.deepEqual(res, { ran: true }, `benign control must stay allowed: ${cmd} -> ${JSON.stringify(res)}`)
+  }
+
+  // Lexer unit checks: keyword-position ((...) emits arithCommand with no subshell push/pop; argument-position
+  // `if` after `echo` must NOT reset atCmdStart (so following ((...)) is not treated as current-shell arithCommand).
+  assert.equal(typeof privacyExports.parseShellFlow, 'function', 'parseShellFlow export required for R5 lexer unit check')
+  const ifEvs = privacyExports.parseShellFlow('if ((++x)); then ((++x)); fi')
+  assert.equal(ifEvs.filter(e => e.kind === 'cmd' && e.arithCommand).length, 2, `if/then ((...)) must be arithCommand events: ${JSON.stringify(ifEvs)}`)
+  assert.equal(ifEvs.filter(e => e.kind === 'push' || e.kind === 'pop').length, 0, `((...)) must not push/pop subshell after keywords: ${JSON.stringify(ifEvs)}`)
+  const argEvs = privacyExports.parseShellFlow('echo if ((x=1))')
+  assert.equal(argEvs.some(e => e.arithCommand), false, `argument-position 'if' after echo must not mark ((...)) arithCommand: ${JSON.stringify(argEvs)}`)
+  assert.ok(argEvs.some(e => e.kind === 'push'), `argument-position (( after echo must remain grouped/subshell tokens: ${JSON.stringify(argEvs)}`)
+})
+
+test('PR #4530 R3 R5: MF3 export/declare multi-assignment words apply each RHS postVars before next RHS', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Bash semantics verified in round5/bash-semantics.log: export/declare/readonly expand assignment
+  // words left-to-right during argument expansion, so a=$((++x)) runs ++x before b=$x is expanded -> b=1.
+  // Non_FILE builtins suppress /** on their own tokens, so interception comes from b's post-expansion
+  // candidate on the cat target, not an export /** wildcard.
+  const attacks = [
+    'x=; export a=$((++x)) b=$x; cat "./d${b}a40000-1111-4222-8333-444444444444"',
+    'x=; declare a=$((++x)) b=$x; cat "./d${b}a40000-1111-4222-8333-444444444444"',
+    'x=; readonly a=$((++x)) b=$x; cat "./d${b}a40000-1111-4222-8333-444444444444"',
+    'x=; local a=$((++x)) b=$x; cat "./d${b}a40000-1111-4222-8333-444444444444"',
+    'x=; typeset a=$((++x)) b=$x; cat "./d${b}a40000-1111-4222-8333-444444444444"',
+  ]
+  const leaked = []
+  for (const cmd of attacks) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `multi-word declaration RHS side effects must reach later $x: ${JSON.stringify(leaked)}`)
+
+  // Benign multi-assignment controls stay allowed.
+  for (const cmd of [
+    'export a=ok b=$a; cat "./safe-$b.txt"',
+    'export a=$((2+3)) b=plain; cat "./safe-$b-$a.txt"',
+  ]) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    assert.deepEqual(res, { ran: true }, `benign multi-assign must stay allowed: ${cmd} -> ${JSON.stringify(res)}`)
+  }
+
+  // Unit value checks (after guard ran assertions): after processing `export a=$((++x)) b=$x`, persistent
+  // localVars['b'] must carry post-mutation uncertainty (SHELL_VAR_INDETERMINATE symbol), not stale [''].
+  assert.equal(typeof privacyExports.applyShellAssignments, 'function', 'applyShellAssignments export required for R5 unit check')
+  assert.equal(typeof privacyExports.parseShellFlow, 'function', 'parseShellFlow export required for R5 unit check')
+  for (const stmt of ['export a=$((++x)) b=$x', 'declare a=$((++x)) b=$x']) {
+    const evs = privacyExports.parseShellFlow(stmt).filter(e => e.kind === 'cmd')
+    const lv = new Map([['x', ['']]])
+    for (const ev of evs) privacyExports.applyShellAssignments(ev.tokens, { home: '/tmp' }, ['/tmp'], lv, {})
+    const bVals = lv.get('b') || []
+    assert.ok(bVals.some(v => typeof v === 'symbol'), `${stmt} must store post-mutation INDET into b (got ${JSON.stringify(bVals.map(v => typeof v === 'string' ? v : 'sym'))})`)
+  }
+})
+
+test('PR #4530 R3 R5: MF3 bare leading assignment list applies per-word RHS->LHS->postVars timeline', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Honesty note (verified on e959ff8c probe): this end-to-end bare-list command was ALREADY ran:false
+  // pre-fix because the standalone leading-assignment statement token `a=$((++x))` itself emits a
+  // `/**` piece candidate for file command `cat` (isNonFileCmd=false). It is kept as a closure lock.
+  // The non-vacuous pre-fix unit evidence is `b` value: scratch probe on e959ff8c applyShellAssignments
+  // gave `b=[""]` (bHasSym=false), whereas real bash gives B=1. The unit assertion below proves `b`
+  // receives that word's postVars before any subsequent word expansion without relying on `/**`.
+  const lockCmd = 'x=; a=$((++x)) b=$x; cat "./d${b}a40000-1111-4222-8333-444444444444"'
+  const lockRes = await privEnv.run('bash', { command: lockCmd, workdir: privEnv.project })
+  assert.equal(lockRes.ran, false, `bare assignment-list UUID target must stay blocked: ${JSON.stringify(lockRes)}`)
+
+  assert.equal(typeof privacyExports.applyShellAssignments, 'function', 'applyShellAssignments export required for R5 bare-list unit check')
+  assert.equal(typeof privacyExports.parseShellFlow, 'function', 'parseShellFlow export required for R5 bare-list unit check')
+  const parseAssignLv = (stmt, initX = '') => {
+    const evs = privacyExports.parseShellFlow(stmt).filter(e => e.kind === 'cmd')
+    const lv = new Map([['x', [initX]]])
+    for (const ev of evs) privacyExports.applyShellAssignments(ev.tokens, { home: '/tmp' }, ['/tmp'], lv, {})
+    return lv
+  }
+  const attackLv = parseAssignLv('a=$((++x)) b=$x')
+  const bVals = attackLv.get('b') || []
+  assert.ok(bVals.some(v => typeof v === 'symbol'), `bare a=$((++x)) b=$x must merge word-1 x postVars before word-2 b=$x (b was ${JSON.stringify(bVals.map(v => typeof v === 'string' ? v : 'sym'))})`)
+
+  // Benign bare multi-assign order: `a=ok b=$a` in real bash gives b=ok.
+  const benignLv = parseAssignLv('a=ok b=$a')
+  assert.ok((benignLv.get('b') || []).includes('ok'), `bare a=ok b=$a must read new a value: ${JSON.stringify(benignLv.get('b'))}`)
+})
+
+test('PR #4530 R3 R5: double-quoted "$((++x))" arithmetic mutation stays atomic in current shell', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Non-blocking lock for the double-quote `$((` atomic branch (privacy.js:3804). Pre-fix on e959ff8c
+  // both are already ran:false (branch present); if :3804 is reverted, "$((++x))" becomes a $( subshell
+  // push/pop and loses outer x mutation, turning the first target into da40000-... (ran:true).
+  const cmds = [
+    'x=; cat "./d$((++x))a40000-1111-4222-8333-444444444444"',
+    'x=; printf "%s" "$((++x))"; cat "./d${x}a40000-1111-4222-8333-444444444444"',
+  ]
+  const leaked = []
+  for (const cmd of cmds) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `double-quoted $((++x)) mutation must persist in current shell: ${JSON.stringify(leaked)}`)
+
+  const m = expandShellExprVariantsWithMeta('"$((++x))"', { home: '/tmp' }, privEnv.project, new Map([['x', ['']]]))
+  assert.ok(m.postVars instanceof Map && m.postVars.has('x'), `double-quoted expr $((++x)) must emit x postVars: ${JSON.stringify(m.postVars)}`)
+})

@@ -1377,10 +1377,13 @@ function scanBalancedArithParens(text, openIdx, hasDollar) {
 }
 
 // Small bounded integer constant evaluator for `$((...))` result values. Supports ONLY decimal
-// integers, whitespace, balanced parentheses and `+ - * /` (including unary +/-, with bash-like
-// `*`/`/` precedence and truncation toward zero on `/`). Returns a decimal string on exact safe
-// evaluation, or null for non-constant expressions (identifiers, assignments, ++/--), division by
-// zero, overflow or excessive complexity — callers then use SHELL_VAR_INDETERMINATE, never ''.
+// integers WITHOUT leading zeros (multi-digit `0...` is octal or invalid octal in bash, e.g. `010`
+// or `08`, so it is never treated as an exact decimal), whitespace, balanced parentheses and
+// `+ - * /` (including unary +/-, with bash-like `*`/`/` precedence and truncation toward zero on
+// `/`). Base prefixes like `0x8` or trailing letters fail full consumption. Returns a decimal string
+// on exact safe evaluation, or null for non-constant expressions (identifiers, assignments, ++/--),
+// leading-zero multi-digit literals, division by zero, overflow or excessive complexity — callers
+// then use SHELL_VAR_INDETERMINATE, never ''.
 function evalArithIntConstant(src) {
   if (typeof src !== 'string' || src.length > 256) return null
   let pos = 0
@@ -1403,6 +1406,7 @@ function evalArithIntConstant(src) {
     }
     const m = /^\d{1,15}/.exec(src.slice(pos))
     if (m === null) return null
+    if (m[0].length > 1 && m[0][0] === '0') return null
     pos += m[0].length
     return Number(m[0])
   }
@@ -3739,7 +3743,7 @@ function detectInlineInterpreterHostAccess(code, vars, { homeRoot, dshRoots = []
 // Parses shell command text into a flow of simple-command token arrays plus subshell
 // push/pop markers and trailing separators (`&&`, `||`, `|`, `;`, etc.) so callers can
 // track `cd` / `pushd` / `Set-Location` across chains and subshells accurately.
-function parseShellFlow(text) {
+export function parseShellFlow(text) {
   const events = []
   let current = []
   let buf = ''
@@ -3747,6 +3751,7 @@ function parseShellFlow(text) {
   let tokenRedir = false
   let tokenQuoted = false
   let tokenUnquotedHash = false
+  let tokenAtCmdStart = true
   let nextRedir = false
   let quote = null
   let atCmdStart = true
@@ -3754,7 +3759,14 @@ function parseShellFlow(text) {
 
   const flushToken = () => {
     if (!hasToken) return
-    current.push({ value: buf, redir: tokenRedir, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash })
+    const value = buf
+    current.push({ value, redir: tokenRedir, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash })
+    // Shell reserved words / negation / brace-group opener at an actual command position (and unquoted)
+    // keep the NEXT word in command position too (if/then/while/do condition and body lists, `! ((...))`,
+    // `{ ((...)); ...; }`). Argument-position `if` (e.g. `echo if`) has tokenAtCmdStart=false so it never resets.
+    if (tokenAtCmdStart && !tokenQuoted && (SHELL_COMPOUND_PREFIX_KEYWORDS.has(value) || value === 'time')) {
+      atCmdStart = true
+    }
     buf = ''
     hasToken = false
     tokenRedir = false
@@ -3770,14 +3782,15 @@ function parseShellFlow(text) {
     nextRedir = false
   }
   const startToken = () => {
-    atCmdStart = false
     if (!hasToken) {
+      tokenAtCmdStart = atCmdStart
       hasToken = true
       tokenRedir = nextRedir
       tokenQuoted = false
       tokenUnquotedHash = false
       nextRedir = false
     }
+    atCmdStart = false
   }
 
   for (let i = 0; i < text.length; i += 1) {
@@ -4476,10 +4489,13 @@ function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0) {
   return { tokens: tokens.slice(start), branchDepth: depth, loopDepth: loops, openedLoop }
 }
 
-function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false, powerShell = false } = {}) {
-  // Collect RHS expansion side effects during expandRhs and merge them AFTER LHS recordLocalVar
-  // writes complete, so a truncated/empty LHS value (or `x=` before atomic $((...))) can never
-  // overwrite mutations that already happened while evaluating the RHS in real shell order.
+export function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false, powerShell = false } = {}) {
+  // Collect ONE assignment word's RHS expansion side effects during expandRhs and merge them
+  // immediately AFTER that word's LHS recordLocalVar write and BEFORE the next word's RHS expansion
+  // (RHS expansion -> write LHS -> merge this word's postVars -> next word). This keeps both R4's
+  // "LHS write never overwrites same-word RHS mutation" (`x=$((++x))`) and left-to-right visibility
+  // of earlier words' mutations to later words (`export a=$((++x)) b=$x`, `a=$((++x)) b=$x`).
+  // Every assignment word flushes before returning, so pendingRhsPostVars never carries across words.
   const pendingRhsPostVars = []
   const flushRhsPostVars = (targetMap) => {
     for (const pv of pendingRhsPostVars.splice(0)) {
@@ -4566,8 +4582,8 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
         conditional: retainPrev,
         defaultValues: (retainPrev || assign.append) ? defaultsFor(assign.name) : undefined,
       })
+      flushRhsPostVars(targetMap)
     }
-    flushRhsPostVars(targetMap)
     return { persistent: !hasCommand, cmdVars: targetMap }
   }
 
@@ -4605,8 +4621,8 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
           conditional: true,
           defaultValues: defaultsFor(assign.name),
         })
+        flushRhsPostVars(targetMap)
       }
-      flushRhsPostVars(targetMap)
       return { persistent: false, cmdVars: targetMap }
     }
   }
@@ -4625,9 +4641,9 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
           conditional,
           defaultValues: (conditional || isAppend) ? defaultsFor(m[1]) : undefined,
         })
+        flushRhsPostVars(localVars)
       }
     }
-    flushRhsPostVars(localVars)
     return { persistent: true, cmdVars: localVars }
   }
   if (cmd === 'set-variable' || cmd === 'sv') {
