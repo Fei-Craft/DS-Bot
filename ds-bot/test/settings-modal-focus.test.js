@@ -861,7 +861,33 @@ test('useModalFocusTrap ignores inline non-modal alertdialogs and wraps Tab clea
       listbox.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
     })
     assert.equal(listbox.hasAttribute('data-leaving'), true, 'Tab marks closing SelectMenu listbox data-leaving synchronously')
+    assert.equal(Boolean(listbox.inert), true, 'useModalFocusTrap marks leaving SelectMenu listbox inert during linger')
     assert.equal(doc.activeElement, firstBtn, 'Tab wraps cleanly to first dialog control instead of landing in closing listbox')
+
+    // Reopen the same SelectMenu immediately within MENU_EXIT_MS (120ms) linger while listbox.inert is still true:
+    // pointer click (detail: 1) must transfer focus into the reopened listbox once inert clears.
+    act(() => {
+      selBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+    })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(doc.querySelector('[role="listbox"]') === listbox, true, 'reopen within linger reuses the same listbox node')
+    assert.equal(Boolean(listbox.inert), false, 'reopened listbox is no longer inert')
+    assert.equal(doc.activeElement === listbox, true, 'pointer reopen within 120ms linger transfers focus into listbox after inert clears')
+
+    // Repeat with keyboard reopen (Tab -> ArrowDown on trigger within 120ms linger): focus must land on selected option.
+    act(() => {
+      listbox.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    })
+    assert.equal(Boolean(listbox.inert), true)
+    act(() => {
+      selBtn.focus()
+      selBtn.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(Boolean(listbox.inert), false)
+    const selectedOpt = listbox.querySelector('button[role="option"][aria-selected="true"]')
+    assert.ok(selectedOpt)
+    assert.equal(doc.activeElement === selectedOpt, true, 'keyboard reopen within 120ms linger transfers focus to selected option')
 
     // 3. Closing the trapped modal restores focus to opener (NOT into the inline non-modal alertdialog).
     act(() => root.render(React.createElement(TrappedModal, { open: false })))

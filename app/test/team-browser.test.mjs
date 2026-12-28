@@ -1602,5 +1602,32 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   assert.ok(querySelectorAllCalls > qsaBeforeNoise, 'relevant cover mutation triggers DOM scan')
   assert.equal(skipLink().props.tabIndex, -1)
   assert.equal(skipLink().props['aria-hidden'], true)
+
+  // Dropping .bt-opening via class mutation on a nested element (parentNode !== doc.body, no data-overlay)
+  // must re-sync and restore the skip link, while stream-container class noise while open stays ignored.
+  const qsaWhileOpen = querySelectorAllCalls
+  const streamPlain = { ...plainEl, closest: sel => (sel.includes('[data-bt-flow]') ? {} : null) }
+  for (const cb of [...observerCallbacks]) {
+    cb([{ type: 'attributes', target: streamPlain, attributeName: 'class' }])
+  }
+  assert.equal(querySelectorAllCalls, qsaWhileOpen, 'stream-container class noise while open must not scan DOM')
+
+  const nestedWrapper = { nodeType: 1 }
+  const nestedOpening = {
+    nodeType: 1,
+    parentNode: nestedWrapper,
+    firstElementChild: null,
+    matches: () => false,
+    closest: () => null,
+    hasAttribute: () => false,
+  }
+  domNodes = []
+  for (const cb of [...observerCallbacks]) {
+    cb([{ type: 'attributes', target: nestedOpening, attributeName: 'class' }])
+  }
+  tree = render()
+  assert.ok(querySelectorAllCalls > qsaWhileOpen, 'nested .bt-opening class removal triggers DOM scan')
+  assert.equal(skipLink().props.tabIndex, undefined)
+  assert.equal(skipLink().props['aria-hidden'], undefined)
 })
 

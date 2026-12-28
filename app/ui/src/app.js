@@ -403,7 +403,7 @@ const nodeTouchesDomCover = node => Boolean(
   && (matchesDomCover(node) || (node.firstElementChild !== null && node.querySelector?.(COVERING_DOM_SELECTOR) !== null)),
 )
 
-function hasRelevantDomCoverMutation(records, doc, openNow = false) {
+function hasRelevantDomCoverMutation(records, openNow = false) {
   if (!Array.isArray(records) || records.length === 0) return true
   for (const r of records) {
     const t = r.target
@@ -412,7 +412,7 @@ function hasRelevantDomCoverMutation(records, doc, openNow = false) {
       const a = r.attributeName
       if (a === 'aria-modal' || a === 'data-overlay'
         || ((a === 'data-leaving' || a === 'aria-hidden') && nodeTouchesDomCover(t))
-        || (a === 'class' && (matchesDomCover(t) || (openNow && (t === doc?.body || t.parentNode === doc?.body || t.hasAttribute?.('data-overlay')))))) return true
+        || (a === 'class' && (matchesDomCover(t) || (openNow && !t.closest?.(STREAM_COVER_IGNORE_CONTAINERS))))) return true
       continue
     }
     if (r.type !== 'childList') continue
@@ -461,7 +461,7 @@ function useDomCoverOpen() {
     sync()
     if (typeof MutationObserver !== 'function') return () => { active = false }
     const observer = new MutationObserver((records) => {
-      if (!hasRelevantDomCoverMutation(records, document, openNow)) return
+      if (!hasRelevantDomCoverMutation(records, openNow)) return
       scheduleSync()
     })
     observer.observe(document.body, {

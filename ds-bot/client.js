@@ -34121,20 +34121,43 @@ function SelectMenu({
     if (refined) return;
     const intent = openIntent.current;
     if (intent === null || !box) return;
-    openIntent.current = null;
     const items = Array.from(box.querySelectorAll?.('button[role="option"]:not(:disabled)') ?? []);
     const activeItem = items.find((node) => node.getAttribute("aria-selected") === "true");
     const scrollTarget = activeItem ?? box.querySelector?.('button[role="option"][aria-selected="true"]');
     if (scrollTarget && scroller) revealInBox(scroller, scrollTarget, true);
-    if (intent === "pointer") {
-      box.focus?.({ preventScroll: true });
-    } else if (items.length > 0) {
-      const focusTarget = activeItem ?? (intent === "last" ? items[items.length - 1] : items[0]);
-      if (focusTarget) {
-        if (scroller) revealInBox(scroller, focusTarget, true);
-        focusTarget.focus?.({ preventScroll: true });
+    const focusMenu = () => {
+      if (intent === "pointer") {
+        box.focus?.({ preventScroll: true });
+      } else if (items.length > 0) {
+        const focusTarget = activeItem ?? (intent === "last" ? items[items.length - 1] : items[0]);
+        if (focusTarget) {
+          if (scroller) revealInBox(scroller, focusTarget, true);
+          focusTarget.focus?.({ preventScroll: true });
+        }
       }
+    };
+    if (box.inert || box.closest?.("[inert]")) {
+      let canceled = false;
+      let attempts = 0;
+      const tryFocus = () => {
+        if (canceled || openIntent.current !== intent || menu.current !== box || !box.isConnected || box.hasAttribute?.("data-leaving")) return;
+        if (!box.inert && !box.closest?.("[inert]")) {
+          openIntent.current = null;
+          focusMenu();
+          return;
+        }
+        if (attempts < 3 && typeof queueMicrotask === "function") {
+          attempts += 1;
+          queueMicrotask(tryFocus);
+        }
+      };
+      if (typeof queueMicrotask === "function") queueMicrotask(tryFocus);
+      return () => {
+        canceled = true;
+      };
     }
+    openIntent.current = null;
+    focusMenu();
   }, [isOpen, place, tick2, resizeTick, variant, minMenuWidth, flat.length]);
   const choose = (option) => {
     if (option.disabled) return;

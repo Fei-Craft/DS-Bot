@@ -290,6 +290,9 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
 
 // True when Settings owns the active keyboard modal layer (not covered by another
 // non-leaving modal dialog such as ShortcutsDialog, PresetModal, or a DSH modal).
+// Intentionally retains `[role="alertdialog"]` (unlike `activeModalsIn`) so Settings ⌘K
+// and auto release-notes/announcements defer while an inline sign-out/account confirmation
+// is active.
 export function settingsOwnsKeyboard(dialog, doc = typeof document === 'undefined' ? null : document) {
   if (dialog && dialog.isConnected === false) return false
   if (!doc || typeof doc.querySelectorAll !== 'function') return true
