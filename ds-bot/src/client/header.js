@@ -7,7 +7,7 @@ import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { ActivityIndicator } from './activity-row.js'
-import { clockLabel, newDividerIn, openingTurn, unseenSince } from './cells.js'
+import { clockLabel, newDividerIn, openingTurn, subscribeNewDividers, unseenSince } from './cells.js'
 import { GoalIsland, goalView } from './goal.js'
 import { InlineCleanHistory } from './inline-clean-history.js'
 import { LearningIslandPod, usePendingLearning } from './learning-card.js'
@@ -518,6 +518,12 @@ export function useTranscriptView(headRef) {
   useEffect(() => {
     let frame = 0
     let watched = null
+    let watchedHead = null
+    let watchedHasTailAttr = false
+    let layoutDirty = true
+    let cachedBox = null
+    let cachedHeaderBottom = 0
+    let cachedComposerInset = 0
     const unpinned = pinWatch()
     const inComposer = (record) => {
       const target = record.target
@@ -525,60 +531,104 @@ export function useTranscriptView(headRef) {
       return typeof el?.closest === 'function' && el.closest('[data-bt-composer]') !== null
     }
     const observer = new MutationObserver((records) => {
-      if (records.length > 0 && records.every(inComposer)) return
+      let relevant = false
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          if (record.attributeName === 'style') layoutDirty = true
+          relevant = true
+          continue
+        }
+        if (!inComposer(record)) relevant = true
+      }
+      if (!relevant) return
       schedule()
     })
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => schedule()) : null
+    const bindScrollerObserver = (scroller) => {
+      observer.disconnect()
+      watchedHasTailAttr = Boolean(scroller?.hasAttribute?.('data-bt-following-tail'))
+      if (!scroller) return
+      // Both desktop `Chat` and DSH plugin mode (`adapter-dsh.js`) publish
+      // `data-bt-following-tail`, and DSH writes `--dsh-composer-height` to
+      // `scroller.style`. Avoid `childList + subtree` unless a host omits the flag.
+      if (watchedHasTailAttr) {
+        observer.observe(scroller, { attributes: true, attributeFilter: ['data-bt-following-tail', 'style'] })
+      } else {
+        observer.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-following-tail', 'style'] })
+      }
+    }
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+      layoutDirty = true
+      schedule()
+    }) : null
     const measure = () => {
       frame = 0
       const scroller = watched?.isConnected ? watched : document.querySelector('[data-bt-scroll]')
+      const headNode = headRef?.current?.isConnected ? headRef.current : null
       if (scroller !== watched) {
-        observer.disconnect()
-        ro?.disconnect()
         watched = scroller
+        watchedHead = headNode
+        ro?.disconnect()
         if (scroller) {
-          observer.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-following-tail'] })
+          bindScrollerObserver(scroller)
           ro?.observe(scroller)
+          if (headNode) ro?.observe(headNode)
+        } else {
+          observer.disconnect()
+        }
+        layoutDirty = true
+      } else if (scroller) {
+        const hasTailAttr = Boolean(scroller.hasAttribute?.('data-bt-following-tail'))
+        if (hasTailAttr !== watchedHasTailAttr) bindScrollerObserver(scroller)
+        if (headNode !== watchedHead) {
+          if (watchedHead) ro?.unobserve?.(watchedHead)
+          watchedHead = headNode
+          if (headNode) ro?.observe(headNode)
+          layoutDirty = true
         }
       }
       if (!scroller) { setView(null); return }
-      const box = scroller.getBoundingClientRect()
-      const headNode = headRef?.current?.isConnected ? headRef.current : null
-      const headerBottom = headNode?.getBoundingClientRect?.().bottom ?? box.top + 50
+      if (layoutDirty || !cachedBox) {
+        layoutDirty = false
+        cachedBox = scroller.getBoundingClientRect()
+        cachedHeaderBottom = headNode?.getBoundingClientRect?.().bottom ?? cachedBox.top + 50
+        cachedComposerInset = parseFloat(getComputedStyle(scroller).getPropertyValue('--bt-composer-inset')) || 0
+      }
       const sep = newDividerIn(scroller)
       let divider = null
       if (sep) {
         const at = sep.getBoundingClientRect()
-        divider = at.bottom <= headerBottom ? 'above' : at.top >= box.bottom ? 'below' : 'in-view'
+        divider = at.bottom <= cachedHeaderBottom ? 'above' : at.top >= cachedBox.bottom ? 'below' : 'in-view'
       }
-      const composerInset = parseFloat(getComputedStyle(scroller).getPropertyValue('--bt-composer-inset')) || 0
       const next = {
         unpinned: unpinned(scroller),
         divider,
-        center: Math.round(box.left + box.width / 2),
-        top: Math.round(headerBottom + 8),
-        bottom: Math.round(viewBottom() - box.bottom + composerInset + 8),
+        center: Math.round(cachedBox.left + cachedBox.width / 2),
+        top: Math.round(cachedHeaderBottom + 8),
+        bottom: Math.round(viewBottom() - cachedBox.bottom + cachedComposerInset + 8),
       }
       setView(prev => (prev && Object.keys(next).every(key => prev[key] === next[key]) ? prev : next))
     }
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure) }
+    const scheduleLayout = () => { layoutDirty = true; schedule() }
     const onScroll = (event) => {
       if (watched?.isConnected && event.target !== watched) return
       schedule()
     }
+    const unsubscribeDividers = subscribeNewDividers(schedule)
     document.addEventListener('scroll', onScroll, true)
-    window.addEventListener('resize', schedule)
-    window.visualViewport?.addEventListener('resize', schedule)
-    window.visualViewport?.addEventListener('scroll', schedule)
-    schedule()
+    window.addEventListener('resize', scheduleLayout)
+    window.visualViewport?.addEventListener('resize', scheduleLayout)
+    window.visualViewport?.addEventListener('scroll', scheduleLayout)
+    scheduleLayout()
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()
       ro?.disconnect()
+      unsubscribeDividers()
       document.removeEventListener('scroll', onScroll, true)
-      window.removeEventListener('resize', schedule)
-      window.visualViewport?.removeEventListener('resize', schedule)
-      window.visualViewport?.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', scheduleLayout)
+      window.visualViewport?.removeEventListener('resize', scheduleLayout)
+      window.visualViewport?.removeEventListener('scroll', scheduleLayout)
     }
   }, [])
   return view

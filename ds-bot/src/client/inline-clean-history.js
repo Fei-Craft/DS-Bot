@@ -48,14 +48,132 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
     let frame = 0
     let scheduled = false
     let active = true
+    let watchedScope = null
+    let watchedFlow = null
+    let watchedMode = ''
+    const ATTR_FILTER = ['data-bt-center', 'data-bt-flow', 'data-bt-scroll', 'data-bt-column']
+    const STRUCTURE_SELECTOR = '[data-bt-flow],[data-bt-scroll],[data-bt-column]'
+    const isRelevantNode = (node, checkEarlier) => {
+      if (!node || node.nodeType !== 1) return false
+      if (node === host || host.contains(node)) return false
+      if (checkEarlier && (node.classList?.contains('bt-earlier') || (node.firstElementChild !== null && node.querySelector?.('.bt-earlier') !== null))) return true
+      if (node.hasAttribute?.('data-bt-flow') || node.hasAttribute?.('data-bt-scroll') || node.hasAttribute?.('data-bt-column')) return true
+      return node.firstElementChild !== null && node.querySelector?.(STRUCTURE_SELECTOR) !== null
+    }
     const scopeOf = () => {
       if (headRef) {
         const head = headRef.current
         if (!head?.isConnected) return null
-        syncHostAncestors(head)
-        return head.closest?.('[data-bt-center]') ?? null
+        let scope = head.closest?.('[data-bt-center]') ?? null
+        if (!scope) {
+          syncHostAncestors(head)
+          scope = head.closest?.('[data-bt-center]') ?? null
+        }
+        return scope
       }
       return document.querySelector('[data-bt-center]') ?? null
+    }
+    const root = document.body ?? document.documentElement
+    const schedule = () => {
+      if (scheduled) return
+      scheduled = true
+      const id = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(sync) : setTimeout(sync, 0)
+      if (scheduled) frame = id
+    }
+    const observer = typeof MutationObserver === 'function' && root
+      ? new MutationObserver((records) => {
+        if (records.every(record => host.contains(record.target))) return
+        const head = headRef?.current ?? null
+        if (watchedMode === 'scope' && watchedScope?.isConnected) {
+          let relevant = false
+          for (const record of records) {
+            if (record.type === 'attributes') {
+              relevant = true
+              break
+            }
+            const target = record.target
+            if (watchedFlow?.isConnected && target !== watchedFlow && watchedFlow.contains(target)) {
+              for (const n of record.addedNodes) {
+                if (isRelevantNode(n, true)) { relevant = true; break }
+              }
+              if (!relevant) {
+                for (const n of record.removedNodes) {
+                  if (isRelevantNode(n, true)) { relevant = true; break }
+                }
+              }
+              if (relevant) break
+              continue
+            }
+            if (watchedFlow && target === watchedFlow) {
+              for (const n of record.addedNodes) {
+                if (isRelevantNode(n, true)) { relevant = true; break }
+              }
+              if (!relevant) {
+                for (const n of record.removedNodes) {
+                  if (isRelevantNode(n, true)) { relevant = true; break }
+                }
+              }
+              if (relevant) break
+              continue
+            }
+            // Outside `[data-bt-flow]` inside `scope`: ignore composer-internal churn.
+            const el = target?.nodeType === 1 ? target : target?.parentElement
+            if (el?.closest?.('[data-bt-composer]')) continue
+            relevant = true
+            break
+          }
+          if (!relevant) return
+        } else if (watchedMode === 'ancestors') {
+          let relevant = false
+          for (const record of records) {
+            if (record.type === 'attributes') { relevant = true; break }
+            if (head && [...record.removedNodes].some(n => n === head || n.contains?.(head))) {
+              relevant = true
+              break
+            }
+          }
+          if (!relevant) return
+        } else {
+          const scope = host.isConnected ? scopeOf() : null
+          if (scope && scope.contains(host)) {
+            const touchesScope = records.some(record => (
+              record.target === scope
+              || scope.contains(record.target)
+              || Boolean(record.target?.contains?.(scope))
+            ))
+            if (!touchesScope) return
+          }
+        }
+        schedule()
+      })
+      : null
+    const rebindObserver = (scope, flow) => {
+      if (!observer) return
+      observer.disconnect()
+      watchedScope = scope
+      watchedFlow = flow
+      const head = headRef?.current ?? null
+      if (scope?.isConnected) {
+        watchedMode = 'scope'
+        observer.observe(scope, { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER })
+        // Shallow childList watches along ancestors detect `scope` or ancestor replacement/removal
+        // without subscribing to `document.body` subtree churn.
+        for (let cur = scope.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+          observer.observe(cur, { childList: true })
+          if (cur === root) break
+        }
+        return
+      }
+      if (head?.isConnected) {
+        watchedMode = 'ancestors'
+        for (let cur = head.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+          observer.observe(cur, { childList: true, attributes: true, attributeFilter: ATTR_FILTER })
+          if (cur === root) break
+        }
+        return
+      }
+      watchedMode = 'root'
+      observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER })
     }
     const sync = () => {
       scheduled = false
@@ -67,39 +185,19 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
         if (host.isConnected) host.remove()
         setPortal(null)
         report(false)
+        rebindObserver(scope, scope?.querySelector?.('[data-bt-flow]') ?? null)
         return
       }
       const { parent, before } = target
       if (before !== host && (host.parentElement !== parent || host.nextSibling !== before)) {
         parent.insertBefore(host, before)
       }
+      const flow = scope.querySelector('[data-bt-flow]') ?? null
       const scroller = scope.querySelector('[data-bt-scroll]') ?? parent
+      rebindObserver(scope, flow)
       setPortal(prev => (prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller }))
       report(true)
     }
-    const schedule = () => {
-      if (scheduled) return
-      scheduled = true
-      const id = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(sync) : setTimeout(sync, 0)
-      if (scheduled) frame = id
-    }
-    const root = document.body ?? document.documentElement
-    const observer = typeof MutationObserver === 'function' && root
-      ? new MutationObserver((records) => {
-        if (records.every(record => host.contains(record.target))) return
-        const scope = host.isConnected ? scopeOf() : null
-        if (scope && scope.contains(host)) {
-          const touchesScope = records.some(record => (
-            record.target === scope
-            || scope.contains(record.target)
-            || Boolean(record.target?.contains?.(scope))
-          ))
-          if (!touchesScope) return
-        }
-        schedule()
-      })
-      : null
-    observer?.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-center', 'data-bt-flow', 'data-bt-scroll', 'data-bt-column'] })
     sync()
     return () => {
       active = false
