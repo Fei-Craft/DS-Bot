@@ -4503,6 +4503,13 @@ test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed
   assert.deepEqual([...(mixedRow?.texts ?? [])], ['pass'], 'human steer overrides bot silent vocabulary while stripping [PASS]')
   assert.deepEqual(JSON.parse(JSON.stringify(mixedRow?.mentionRefsByText ?? null)), [[{ botId: 'b', name: 'Bob' }]], 'mentionRefsByText stays aligned after stripping [PASS]')
 
+  const senderRows = source => buildSessionRows(applyFrame(emptyLog(), snapshot([
+    ev('turn/start', 1, 1000, { turn: 4 }),
+    ev('user/message', 2, 1001, { turn: 4, source: { kind: 'bot', role: 'reply', ...source }, content: [{ type: 'text', text: 'done' }] }),
+  ], 2)).log, { roster, sessionId: 's1' }).filter(r => r.kind === 'event').length
+  assert.equal(senderRows({ senderName: 'Check agy', workRef: 'ws_1' }), 0, 'a Worker is not another Bot, so its result draws no sender row')
+  assert.equal(senderRows({ senderSessionId: 'b', workRef: 'W13' }), 1)
+
   // #3690 review (klarkxy): on a mixed turn the HUMAN input locks the turn out of the
   // Bot-only silent-vocabulary set. Any later silent Bot event in the SAME turn — a note,
   // a stopped/cancelled notice, or a queued relay — must NEVER re-mark the turn
