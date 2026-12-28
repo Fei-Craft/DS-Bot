@@ -66,10 +66,15 @@ function doubleQuotedScalar(scalar) {
   return JSON.parse(json)
 }
 
+const MAX_FLOW_DEPTH = 32
+
 // Validate a single- or multi-line YAML flow mapping for `metadata:` frontmatter.
 // Scans raw text directly so `#` inside quoted values is not stripped as a comment.
 function validFlowMapping(src) {
   let i = 0
+  const skipInlineWs = () => {
+    while (i < src.length && (src[i] === ' ' || src[i] === '\t')) i++
+  }
   const skipWs = () => {
     while (i < src.length) {
       if (src[i] === ' ' || src[i] === '\t' || src[i] === '\n') { i++; continue }
@@ -80,11 +85,13 @@ function validFlowMapping(src) {
       break
     }
   }
-  const readQuoted = quote => {
+  const readQuoted = (quote, multiline = true) => {
     i++
     while (i < src.length) {
+      if (!multiline && src[i] === '\n') return false
       if (quote === '"' && src[i] === '\\') {
         if (i + 1 >= src.length) return false
+        if (!multiline && src[i + 1] === '\n') return false
         i += 2
         continue
       }
@@ -94,29 +101,49 @@ function validFlowMapping(src) {
     }
     return false
   }
-  const readPlain = () => {
+  const readPlain = (multiline = false) => {
     const start = i
-    while (i < src.length && !',{}[]\n'.includes(src[i])) {
+    while (i < src.length && !',{}[]'.includes(src[i])) {
+      if (src[i] === '\n') {
+        if (!multiline) break
+        // YAML flow plain values may fold across blank lines onto indented continuation
+        // lines, but comments or closing/flow indicators terminate the scalar.
+        let j = i
+        let indent = 0
+        while (j < src.length && src[j] === '\n') {
+          j++
+          const lineStart = j
+          while (j < src.length && (src[j] === ' ' || src[j] === '\t')) j++
+          indent = j - lineStart
+          if (j < src.length && src[j] === '\n') continue
+          break
+        }
+        if (j < src.length && indent > 0 && src[j] !== '#' && !',{}[]'.includes(src[j])) {
+          i = j
+          continue
+        }
+        break
+      }
       if (src[i] === '#' && i > start && (src[i - 1] === ' ' || src[i - 1] === '\t')) break
       if (src[i] === ':' && (i + 1 === src.length || ' \t\n,{}[]'.includes(src[i + 1]))) break
       i++
     }
     return src.slice(start, i).trim().length > 0
   }
-  const readValue = () => {
+  const readValue = depth => {
     skipWs()
     if (i >= src.length) return false
-    if (src[i] === '{') return readMapping()
-    if (src[i] === '[') return readSequence()
-    if (src[i] === '"' || src[i] === "'") return readQuoted(src[i])
-    return readPlain()
+    if (src[i] === '{') return readMapping(depth)
+    if (src[i] === '[') return readSequence(depth)
+    if (src[i] === '"' || src[i] === "'") return readQuoted(src[i], true)
+    return readPlain(true)
   }
-  const readSequence = () => {
-    if (src[i++] !== '[') return false
+  const readSequence = depth => {
+    if (depth >= MAX_FLOW_DEPTH || src[i++] !== '[') return false
     skipWs()
     if (src[i] === ']') { i++; return true }
     while (true) {
-      if (!readValue()) return false
+      if (!readValue(depth + 1)) return false
       skipWs()
       if (src[i] === ',') {
         i++
@@ -128,20 +155,21 @@ function validFlowMapping(src) {
       return false
     }
   }
-  const readMapping = () => {
-    if (src[i++] !== '{') return false
+  const readMapping = depth => {
+    if (depth >= MAX_FLOW_DEPTH || src[i++] !== '{') return false
     skipWs()
     if (src[i] === '}') { i++; return true }
     while (true) {
       skipWs()
+      // YAML 1.2 implicit keys in flow mappings must stay on the same line as `:`.
       if (src[i] === '"' || src[i] === "'") {
-        if (!readQuoted(src[i])) return false
-      } else if (!readPlain()) {
+        if (!readQuoted(src[i], false)) return false
+      } else if (!readPlain(false)) {
         return false
       }
-      skipWs()
+      skipInlineWs()
       if (src[i++] !== ':') return false
-      if (!readValue()) return false
+      if (!readValue(depth + 1)) return false
       skipWs()
       if (src[i] === ',') {
         i++
@@ -154,7 +182,7 @@ function validFlowMapping(src) {
     }
   }
   skipWs()
-  if (!readMapping()) return false
+  if (!readMapping(0)) return false
   skipWs()
   return i === src.length
 }
@@ -190,7 +218,7 @@ export function parsePluginSkill(id, bytes) {
       const parts = [value]
       while (idx + 1 < lines.length) {
         const next = lines[idx + 1]
-        if (!next.trim() || next.startsWith('#') || next.startsWith(' ') || next.startsWith('\t') || /^\}(?:\s+#.*)?$/u.test(next)) {
+        if (!next.trim() || next.startsWith('#') || next.startsWith(' ') || next.startsWith('\t') || /^\}(?:[ \t]+(?:#.*)?)?$/u.test(next)) {
           parts.push(next)
           idx++
           continue
@@ -252,7 +280,7 @@ function stdio(server, files, directories) {
 }
 
 function credentialKey(key) {
-  return /(?:auth|authorization|cookie|apikey|token|password|passwd|secret|credential|signature|sessionid|bearer)$|^(?:key|sig|pwd|session)$/u.test(key.toLowerCase().replace(/[^a-z0-9]/gu, ''))
+  return /(?:auth|authorization|cookie|(?:api|access|secret|private|auth)key|token|password|passwd|secret|credential|signature|sessionid|bearer)$|^(?:key|sig|pwd|session)$/u.test(key.toLowerCase().replace(/[^a-z0-9]/gu, ''))
 }
 
 function httpTarget({ url, headers = {} }) {

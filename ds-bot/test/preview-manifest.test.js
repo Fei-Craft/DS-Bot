@@ -102,6 +102,12 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
     '{\n  author: Example,\n  version: "1.0"\n  }',
     '{author: Example,\n  version: "1.0"}',
     '{\n  # wrapped comment\n  author: "Jane Doe",\n  tags: [\n    a,\n    b\n  ]\n}',
+    '{\n  author: Example\n}   ',
+    '{\n  author: Example\n}   # trailing comment',
+    '{\n  author:\n    Jane Doe\n}',
+    '{\n  author: Jane\n    Doe,\n  version: "1.0"\n}',
+    '{\n  author: Jane\n\n    Doe\n}',
+    '{\n  tags: [\n    Jane\n      Doe,\n    other\n  ]\n}',
   ]) {
     const inlineMeta = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: ' + meta + '\n---\n')
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': inlineMeta }).components,
@@ -111,9 +117,14 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
   const wrappedBeforeDesc = Buffer.from('---\nname: demo\nmetadata: {\n  author: Example,\n  version: "1.0"\n  }\ndescription: Valid skill\n---\n')
   assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': wrappedBeforeDesc }).components,
     [{ type: 'skill', id: 'demo', dependencies: [] }])
+  const trailingSpaceCloseBeforeDesc = Buffer.from('---\nname: demo\nmetadata: {\n  author: Example\n}   \ndescription: Valid skill\n---\n')
+  assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': trailingSpaceCloseBeforeDesc }).components,
+    [{ type: 'skill', id: 'demo', dependencies: [] }])
   const smuggledName = Buffer.from('---\nmetadata: {\n  name: demo\n  }\ndescription: Valid skill\n---\n')
   assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': smuggledName }).diagnostics,
     ['Skipped invalid skill (demo)', 'No usable components'])
+  const deepSeq = '{a:' + '['.repeat(6000) + ']'.repeat(6000) + '}'
+  const deepMap = '{a:'.repeat(64) + '1' + '}'.repeat(64)
   for (const badMeta of [
     '{author: Example',
     '{author: Example}}',
@@ -125,11 +136,25 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
     '{: Example}',
     '{\n  author: Example,\n  version: "1.0"',
     '{\n  author: Example\n  version: "1.0"\n  }',
+    '{\n  author\n  : Jane Doe\n}',
+    '{\n  author # comment\n  : Jane Doe\n}',
+    '{\n  "author\n  name": Jane\n}',
+    '{\n  author: Jane # comment\n    Doe\n}',
+    '{\n  author: Example\n}#missing-space',
+    deepSeq,
+    deepMap,
   ]) {
     const malformed = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: ' + badMeta + '\n---\n')
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': malformed }).diagnostics,
-      ['Skipped invalid skill (demo)', 'No usable components'], badMeta)
+      ['Skipped invalid skill (demo)', 'No usable components'], badMeta.slice(0, 64))
   }
+  // Deeply nested bad skill must be isolated without breaking sibling components.
+  const isolated = preview('1.1.0', {}, { local }, {
+    'skills/demo/SKILL.md': skill,
+    'skills/bad/SKILL.md': Buffer.from('---\nname: bad\ndescription: Deep\nmetadata: ' + deepSeq + '\n---\n'),
+  })
+  assert.deepEqual(isolated.components.map(c => c.id), ['demo', 'local'])
+  assert.deepEqual(isolated.diagnostics, ['Skipped invalid skill (bad)'])
 })
 
 test('quoted skill descriptions and boolean invocation flags share one parser', () => {
@@ -159,12 +184,17 @@ test('unsafe and unknown servers are skipped individually', () => {
     ...['bin', '/bin', './missing', '${PLUGIN_DATA}/../bin', './..\\bin'].map(cwd => ({ ...local, cwd })),
     ...['PLUGIN_ROOT', 'PLUGIN_DATA'].map(key => ({ ...local, env: { [key]: 'private' } })),
     ...['http://127.example.org', 'http://example.org', 'https://private@host', 'https://host/#', 'file:///private'].map(url => ({ ...http, url })),
-    ...['Authorization', 'Proxy-Authorization', 'Cookie', 'X-API-Key', 'X-Auth-Token'].map(key => ({ ...http, headers: { [key]: 'test' } })),
-    ...['access_token', 'api%5Fkey', 'password', 'client_secret', 'X-Amz-Signature'].map(key => ({ ...http, url: http.url + '?' + key + '=private' })),
+    ...['Authorization', 'Proxy-Authorization', 'Cookie', 'X-API-Key', 'X-Auth-Token', 'X-Secret-Key', 'X-Access-Key', 'X-Private-Key', 'X-Auth-Key'].map(key => ({ ...http, headers: { [key]: 'test' } })),
+    ...['access_token', 'api%5Fkey', 'secret_key', 'access_key', 'private_key', 'password', 'client_secret', 'X-Amz-Signature'].map(key => ({ ...http, url: http.url + '?' + key + '=private' })),
     { ...local, type: 'unknown' }, { ...local, args: [1] }, { ...local, extra: 1 },
     { ...http, headers: { X: 'private', x: 'other' } }, { ...http, headers: { X: 'private\n' } },
   ]
-  const servers = { ...invalid, local, loop: { ...http, url: 'http://[::1]:8000/mcp' }, data: { ...local, cwd: '${PLUGIN_DATA}/cache' } }
+  const servers = {
+    ...invalid,
+    local,
+    loop: { ...http, url: 'http://[::1]:8000/mcp?idempotency_key=ok' },
+    data: { ...local, cwd: '${PLUGIN_DATA}/cache' },
+  }
   const result = preview('1.1.0', {}, servers)
   assert.deepEqual(result.components.map(item => item.id), ['local', 'loop', 'data'])
   assert.equal(result.diagnostics.length, invalid.length)

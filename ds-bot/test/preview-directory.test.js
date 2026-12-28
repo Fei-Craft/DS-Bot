@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { chmod, link, mkdir, mkdtemp, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
+import { previewPluginDirectory, readEntry } from '../src/host/plugins/preview-directory.js'
 
 async function fixture(t, version = '1.1.0') {
   const base = await mkdtemp(join(await realpath(tmpdir()), 'preview-'))
@@ -83,6 +83,31 @@ test('rejects DEL and C1 control characters in filenames during preview', async 
     const root = await fixture(t)
     await writeFile(join(root, 'resource' + character), 'data')
     await assert.rejects(previewPluginDirectory(root), { code: 'bot/invalid', message: 'Invalid plugin path' })
+  }
+})
+
+test('readEntry maps TOCTOU symlink swaps, non-directory paths, and deletions to bot/invalid without leaking host paths', async t => {
+  const root = await fixture(t)
+  const target = join(root, 'plugin.json')
+  const fakeExpected = { ino: 0, dev: 0, size: 1 }
+  await assert.rejects(readEntry(join(root, 'vanished'), fakeExpected), error => {
+    assert.equal(error.code, 'bot/invalid')
+    assert.equal(error.message, 'Plugin entry changed')
+    return true
+  })
+  const swapped = join(root, 'swapped')
+  await symlink(target, swapped)
+  await assert.rejects(readEntry(swapped, fakeExpected), error => {
+    assert.equal(error.code, 'bot/invalid')
+    assert.doesNotMatch(error.message, /swapped/)
+    if (process.platform !== 'win32') assert.equal(error.message, 'Plugin links and special files are not supported')
+    return true
+  })
+  if (process.platform !== 'win32') {
+    await assert.rejects(readEntry(join(target, 'child'), fakeExpected), {
+      code: 'bot/invalid',
+      message: 'Plugin links and special files are not supported',
+    })
   }
 })
 

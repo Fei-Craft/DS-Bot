@@ -10,13 +10,30 @@ const MAX_TOTAL = 64 * 1024 * 1024
 const MANIFEST = /^(?:plugin\.json|mcp\.json|skills\/[^/]+\/SKILL\.md)$/
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
+function mapEntryError(error) {
+  if (error?.code === 'ELOOP' || error?.code === 'ENOTDIR') return invalid('Plugin links and special files are not supported')
+  if (error?.code === 'ENOENT' || error?.code === 'EISDIR') return invalid('Plugin entry changed')
+  return error
+}
+
 // Bind the bytes we parse to the opened file, even if an entry changes during traversal.
-async function readEntry(path, expected) {
-  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+export async function readEntry(path, expected) {
+  let handle
+  try {
+    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  } catch (error) {
+    throw mapEntryError(error)
+  }
   try {
     const stat = await handle.stat()
+    let resolved
+    try {
+      resolved = await realpath(path)
+    } catch (error) {
+      throw mapEntryError(error)
+    }
     if (!stat.isFile() || stat.nlink !== 1 || stat.ino !== expected.ino || stat.dev !== expected.dev
-      || stat.size !== expected.size || relative(path, await realpath(path))) throw invalid('Plugin entry changed')
+      || stat.size !== expected.size || relative(path, resolved)) throw invalid('Plugin entry changed')
     const bytes = Buffer.alloc(stat.size + 1)
     let offset = 0
     while (offset < bytes.length) {
@@ -39,8 +56,7 @@ async function openPinnedDir(dir, expected) {
   try {
     handle = await open(dir, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0))
   } catch (error) {
-    if (error.code === 'ELOOP' || error.code === 'ENOTDIR') throw invalid('Plugin links and special files are not supported')
-    throw error
+    throw mapEntryError(error)
   }
   try {
     const stat = await handle.stat()
@@ -54,8 +70,15 @@ async function openPinnedDir(dir, expected) {
 }
 
 async function verifyDirIdentity(dir, expected) {
-  if (relative(dir, await realpath(dir))) throw invalid('Unsafe plugin directory')
-  const stat = await lstat(dir)
+  let resolved
+  let stat
+  try {
+    resolved = await realpath(dir)
+    stat = await lstat(dir)
+  } catch (error) {
+    throw mapEntryError(error)
+  }
+  if (relative(dir, resolved)) throw invalid('Unsafe plugin directory')
   if (!stat.isDirectory()) throw invalid('Plugin links and special files are not supported')
   if (expected && (stat.ino !== expected.ino || stat.dev !== expected.dev)) throw invalid('Plugin entry changed')
   return stat
@@ -88,7 +111,7 @@ export async function previewPluginDirectory(path, signal) {
         const key = prefix + name
         if (key.length > 1024 || /[\\:\p{Cc}\ufffd]/u.test(name)) throw invalid('Invalid plugin path')
         const full = join(dir, name)
-        const stat = await lstat(full)
+        const stat = await lstat(full).catch(error => { throw mapEntryError(error) })
         if (stat.isDirectory()) {
           directories.add(key)
           hash.update(JSON.stringify(['dir', key]))
@@ -113,8 +136,8 @@ export async function previewPluginDirectory(path, signal) {
     throw error
   })
   if (!rootStat.isDirectory()) throw invalid('Choose a directory without links')
-  const rootReal = await realpath(root)
-  const current = await lstat(rootReal)
+  const rootReal = await realpath(root).catch(error => { throw mapEntryError(error) })
+  const current = await lstat(rootReal).catch(error => { throw mapEntryError(error) })
   if (!current.isDirectory() || current.dev !== rootStat.dev || current.ino !== rootStat.ino) throw invalid('Plugin directory changed')
   await walk(rootReal, '', 0, current)
   return { sourceCandidate: root, canonicalSourcePath: rootReal, fingerprint: hash.digest('hex'), ...parsePluginPreview(files, directories) }
