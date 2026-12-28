@@ -26,6 +26,7 @@ export function createRoomReports(rt, deps) {
     activeInRoom,
     runningRound,
     isFinalizing,
+    hasPendingRoomPost,
     isDisposed = () => false,
     laterPostsOf,
     bookOf,
@@ -33,6 +34,8 @@ export function createRoomReports(rt, deps) {
     rowOf,
     saveSoon,
     nextRoomSeq,
+    isRoomIdle,
+    onRoomIdle,
   } = deps
 
   const db = () => rt.coordDb ?? null
@@ -132,11 +135,27 @@ export function createRoomReports(rt, deps) {
     map.delete(exchangeId)
     if (map.size === 0) queuedRelays.delete(roomId)
   }
-  const enterLate = (roomId) => inFlightLate.set(roomId, (inFlightLate.get(roomId) ?? 0) + 1)
-  const leaveLate = (roomId) => {
-    const next = (inFlightLate.get(roomId) ?? 1) - 1
-    if (next <= 0) inFlightLate.delete(roomId)
-    else inFlightLate.set(roomId, next)
+  const enterLate = (roomId, sessionId = '') => {
+    let bySession = inFlightLate.get(roomId)
+    if (bySession === undefined) inFlightLate.set(roomId, bySession = new Map())
+    bySession.set(sessionId, (bySession.get(sessionId) ?? 0) + 1)
+  }
+  const leaveLate = (roomId, sessionId = '') => {
+    const bySession = inFlightLate.get(roomId)
+    if (bySession === undefined) return
+    const next = (bySession.get(sessionId) ?? 1) - 1
+    if (next <= 0) bySession.delete(sessionId)
+    else bySession.set(sessionId, next)
+    if (bySession.size === 0) inFlightLate.delete(roomId)
+  }
+  const hasInFlightLate = (roomId, excludeSessionId) => {
+    const bySession = inFlightLate.get(roomId)
+    if (bySession === undefined || bySession.size === 0) return false
+    if (excludeSessionId === undefined) return true
+    for (const [sid, count] of bySession) {
+      if (sid !== excludeSessionId && count > 0) return true
+    }
+    return false
   }
 
   // Projects a SQLite `room_work` tracker row into a normalized report record.
@@ -165,6 +184,7 @@ export function createRoomReports(rt, deps) {
       fromSeq: merged.fromSeq,
       ...(Array.isArray(merged.ids) ? { ids: merged.ids } : {}),
       ...(merged.paused === true || work.status === 'paused' ? { paused: true } : {}),
+      ...(merged.paused === true || work.status === 'paused' || work.status === 'needs_verification' ? { held: true } : {}),
       passed: Array.isArray(merged.passed) ? merged.passed : [],
       failed: Array.isArray(merged.failed) ? merged.failed : [],
       worked: merged.worked === true,
@@ -175,6 +195,8 @@ export function createRoomReports(rt, deps) {
       ...(merged.fromTaskId ? { fromTaskId: merged.fromTaskId } : {}),
       ...(merged.fromRoomId ? { fromRoomId: merged.fromRoomId } : {}),
       ...(merged.fromPart ? { fromPart: merged.fromPart } : {}),
+      ...(merged.proactiveOrigin === true ? { proactiveOrigin: true } : {}),
+      ...(typeof merged.proactiveTriggerKind === 'string' && merged.proactiveTriggerKind !== '' ? { proactiveTriggerKind: merged.proactiveTriggerKind } : {}),
       ...(merged.returnAddress ? { returnAddress: merged.returnAddress } : {}),
       ...(imOrigin !== undefined ? { imOrigin } : {}),
       ...(imOriginMixed ? { imOriginMixed: true } : {}),
@@ -252,6 +274,8 @@ export function createRoomReports(rt, deps) {
     fromPart,
     imOrigin,
     imOriginMixed = false,
+    proactiveOrigin = false,
+    proactiveTriggerKind,
     given,
   }) => {
     const handle = writableDb()
@@ -301,6 +325,7 @@ export function createRoomReports(rt, deps) {
         returnAddress: lockedReturn,
         ...(effectiveOrigin ? { imOrigin: effectiveOrigin } : {}),
         ...(imOriginMixed ? { imOriginMixed: true } : {}),
+        ...(proactiveOrigin ? { proactiveOrigin: true, ...(typeof proactiveTriggerKind === 'string' && proactiveTriggerKind !== '' ? { proactiveTriggerKind } : {}) } : {}),
         ...given,
       }
       const created = handle.createWork({
@@ -349,7 +374,7 @@ export function createRoomReports(rt, deps) {
     const wId = reportWorkId(id)
     const work = handle.getWork(wId)
     if (!work || ['done', 'failed', 'stopped'].includes(work.status)) return
-    handle.stopWork(wId, { reason: 'Report cancelled before delivery' })
+    handle.stopWork(wId, { reason: 'Report cancelled before delivery', notifyParents: false })
   }
 
   // Only already-tracking non-scoped reports carry whole-room outcomes (such as group_goal
@@ -359,12 +384,15 @@ export function createRoomReports(rt, deps) {
     .some(report => report.botId === botId && report.status === 'tracking' && !Array.isArray(report.ids))
 
   const roomReportImOrigin = (roomId, targetBotId) => {
+    const roomState = roomOrigins.get(roomId)
+    if (roomState?.mixed === true) return undefined
     const active = listActiveReports(roomId).filter(report => rt.botOf(report.botId) !== undefined)
     if (active.length === 0) return undefined
     const first = active[0].imOrigin
     if (first === undefined) return undefined
+    if (roomState?.origin !== undefined && !sameImOrigin(roomState.origin, first)) return undefined
     for (const report of active) {
-      if (!sameImOrigin(report.imOrigin, first)) return undefined
+      if (report.imOriginMixed === true || !sameImOrigin(report.imOrigin, first)) return undefined
     }
     if (targetBotId !== undefined && !active.some(report => !Array.isArray(report.ids) || report.ids.includes(targetBotId))) {
       return undefined
@@ -375,16 +403,55 @@ export function createRoomReports(rt, deps) {
   // Unrelated local Web input or a conflicting Bot post entering a room while an IM-origin
   // report is pending taints the report's IM origin so unrelated replies and local approvals
   // never leak back to the IM chat.
-  const taintRoomReportOrigins = (roomId, incomingOrigin, { excludeReportId } = {}) => {
-    const handle = writableDb()
-    if (handle === null) return
-    for (const report of listActiveReports(roomId)) {
-      if (report.id === excludeReportId) continue
-      if (report.imOrigin === undefined) continue
-      if (!sameImOrigin(report.imOrigin, incomingOrigin)) {
-        patchReport(report.id, { imOrigin: null, imOriginMixed: true })
+  const taintRoomReportOrigins = (roomId, incomingOrigin, { excludeReportId, ignoreHeldForReturn = false } = {}) => {
+    let tainted = false
+    let taintedHeldOnly = false
+    const existing = existingDb()
+    if (existing !== null && !existing.isClosed?.()) {
+      try {
+        const toTaint = []
+        let nonHeldHit = false
+        for (const report of listActiveReports(roomId)) {
+          if (report.id === excludeReportId) continue
+          const isHeld = report.held === true || report.paused === true
+          if (report.proactiveOrigin === true) {
+            if (report.imOriginMixed !== true) toTaint.push(report.id)
+            if (!ignoreHeldForReturn || !isHeld) nonHeldHit = true
+            continue
+          }
+          if (report.imOrigin === undefined) continue
+          if (!sameImOrigin(report.imOrigin, incomingOrigin)) {
+            toTaint.push(report.id)
+            if (!ignoreHeldForReturn || !isHeld) nonHeldHit = true
+          }
+        }
+        if (toTaint.length > 0 && writableDb() !== null) {
+          for (const id of toTaint) patchReport(id, { imOrigin: null, imOriginMixed: true })
+        }
+        if (nonHeldHit) tainted = true
+        else if (ignoreHeldForReturn && toTaint.length > 0) taintedHeldOnly = true
+      } catch {
+        tainted = true
       }
     }
+    const prior = roomOrigins.get(roomId)
+    const priorConflicts = prior !== undefined
+      && prior.mixed !== true
+      && ((prior.origin !== undefined && !sameImOrigin(prior.origin, incomingOrigin))
+        || (prior.proactive === true && excludeReportId === undefined))
+    if (priorConflicts) {
+      const room = rt.roomOf(roomId)
+      const roomBusy = room === undefined
+        || hasRoomPendingWork(room)
+        || room.members.some(id => memberBusyForReport(room, id))
+        || hasActiveRoomCalls(room.id)
+      if (!ignoreHeldForReturn || !taintedHeldOnly || roomBusy) tainted = true
+      roomOrigins.set(roomId, { origin: undefined, mixed: true })
+    } else if (tainted) {
+      roomOrigins.set(roomId, { origin: undefined, mixed: true })
+    }
+    bumpOriginVersion(roomId)
+    return tainted
   }
 
   const memberBusyForReport = (room, botId, ignoreTaskId) => {
@@ -411,54 +478,86 @@ export function createRoomReports(rt, deps) {
     return false
   }
 
-  const hasRoomPendingWork = (room, { includeAllInbox = false } = {}) =>
+  const hasRoomPendingWork = (room, { includeAllInbox = false, ignoreRoomInbox = false, excludeSessionId, excludeInFlightLate = true } = {}) =>
     runningRound(room.id) !== undefined
     || isFinalizing(room.id)
-    || (inFlightLate.get(room.id) ?? 0) > 0
+    || hasPendingRoomPost?.(room.id) === true
+    || hasInFlightLate(room.id, excludeInFlightLate ? excludeSessionId : undefined)
     || laterPostsOf(room.id).some(isBotPendingPost)
-    || (includeAllInbox
+    || (!ignoreRoomInbox && (includeAllInbox
       ? (rt.roomInbox.get(room.id)?.length ?? 0) > 0
-      : (rt.roomInbox.get(room.id) ?? []).some(isBotPendingPost))
+      : (rt.roomInbox.get(room.id) ?? []).some(isBotPendingPost)))
     || (queuedRelays.get(room.id)?.size ?? 0) > 0
 
-  const isRoomWorking = (room) => hasRoomPendingWork(room, { includeAllInbox: true })
+  const isRoomWorking = (room, { ignoreRoomInbox = false } = {}) =>
+    hasRoomPendingWork(room, { includeAllInbox: !ignoreRoomInbox, ignoreRoomInbox })
     || room.members.some(id => memberBusyForReport(room, id))
     || hasActiveRoomCalls(room.id)
+
+  const clearRoomOriginState = (roomId) => {
+    if (roomOrigins.delete(roomId)) bumpOriginVersion(roomId)
+    rt.clearRoomWebRound?.(roomId)
+  }
 
   const clearRoomOriginIfIdle = (room) => {
     if (room === undefined) return
     if (isRoomWorking(room)) return
-    if (listActiveReports(room.id).length > 0) return
-    if (roomOrigins.delete(room.id)) bumpOriginVersion(room.id)
-    rt.clearRoomWebRound?.(room.id)
+    if (listActiveReports(room.id).some(r => r.held !== true && r.paused !== true)) return
+    if (typeof isRoomIdle === 'function' && !isRoomIdle(room)) {
+      onRoomIdle?.(room)
+      return
+    }
+    clearRoomOriginState(room.id)
+    onRoomIdle?.(room)
   }
 
   // Records a new opening post or user message entering `room`, returning whether an
   // incoming IM origin collided with unrelated active/queued work in the same room.
-  const applyIncomingOrigin = (room, incomingOrigin, { excludeReportId, wasWorking } = {}) => {
-    const working = wasWorking ?? isRoomWorking(room)
+  const applyIncomingOrigin = (room, incomingOrigin, { excludeReportId, wasWorking, proactiveOrigin = false, forceTaint = false } = {}) => {
+    const working = wasWorking ?? (isRoomWorking(room) || (typeof isRoomIdle === 'function' && !isRoomIdle(room)))
     const origin = normalizeImOrigin(incomingOrigin)
     const otherReports = listActiveReports(room.id).filter(report => report.id !== excludeReportId)
+    if (forceTaint) {
+      roomOrigins.set(room.id, { origin: undefined, mixed: true })
+      taintRoomReportOrigins(room.id, undefined)
+      return { tainted: true, version: bumpOriginVersion(room.id) }
+    }
     if (!working && otherReports.length === 0) {
-      roomOrigins.set(room.id, { origin, mixed: false })
+      roomOrigins.set(room.id, { origin, mixed: false, ...(proactiveOrigin ? { proactive: true } : {}) })
       return { tainted: false, version: bumpOriginVersion(room.id) }
     }
+    if (proactiveOrigin) {
+      roomOrigins.set(room.id, { origin: undefined, mixed: true })
+      taintRoomReportOrigins(room.id, undefined)
+      return { tainted: true, version: bumpOriginVersion(room.id) }
+    }
     const existingMixed = origin !== undefined && otherReports
-      .some(other => other.imOriginMixed === true || !sameImOrigin(other.imOrigin, origin))
+      .some(other => other.imOriginMixed === true || other.proactiveOrigin === true || !sameImOrigin(other.imOrigin, origin))
     const priorState = roomOrigins.get(room.id)
     const sameAsPrior = origin !== undefined && (priorState !== undefined
-      ? priorState.mixed !== true && sameImOrigin(priorState.origin, origin)
+      ? priorState.mixed !== true && priorState.proactive !== true && sameImOrigin(priorState.origin, origin)
       : sameImOrigin(rt.captureImOrigin?.(rt.sessionOfRoom(room)) ?? roomReportImOrigin(room.id), origin))
     const tainted = origin !== undefined && (existingMixed || !sameAsPrior)
+    let becameMixed = false
     if (origin !== undefined && !tainted) {
       roomOrigins.set(room.id, { origin, mixed: false })
-    } else if (origin === undefined && priorState !== undefined && priorState.mixed !== true && priorState.origin === undefined
-      && !otherReports.some(other => other.imOrigin !== undefined)) {
+    } else if (
+      origin === undefined
+      && (priorState !== undefined
+        ? (priorState.mixed !== true && priorState.proactive !== true && priorState.origin === undefined)
+        : rt.captureImOrigin?.(rt.sessionOfRoom(room)) === undefined)
+      && !otherReports.some(other => other.imOrigin !== undefined || other.imOriginMixed === true || other.proactiveOrigin === true)
+    ) {
       roomOrigins.set(room.id, { origin: undefined, mixed: false })
     } else {
       roomOrigins.set(room.id, { origin: undefined, mixed: true })
+      becameMixed = true
     }
-    taintRoomReportOrigins(room.id, origin, { excludeReportId })
+    if (becameMixed) {
+      taintRoomReportOrigins(room.id, undefined)
+    } else {
+      taintRoomReportOrigins(room.id, origin, { excludeReportId })
+    }
     return { tainted, version: bumpOriginVersion(room.id) }
   }
 
@@ -478,7 +577,11 @@ export function createRoomReports(rt, deps) {
       })
     }
     return {
-      priorRoom: priorRoom === undefined ? undefined : { origin: priorRoom.origin ? { ...priorRoom.origin } : undefined, mixed: priorRoom.mixed },
+      priorRoom: priorRoom === undefined ? undefined : {
+        origin: priorRoom.origin ? { ...priorRoom.origin } : undefined,
+        mixed: priorRoom.mixed,
+        ...(priorRoom.proactive === true ? { proactive: true } : {}),
+      },
       reportOrigins,
     }
   }
@@ -486,8 +589,8 @@ export function createRoomReports(rt, deps) {
   // Only roll back if no concurrent post, user message, or stop mutated this room's
   // origin state while the failed flush was awaiting (fail-closed against erasing taint).
   const restoreOriginState = (roomId, snapshot, expectedVersion) => {
-    if (snapshot === undefined) return
-    if (expectedVersion !== undefined && (originVersions.get(roomId) ?? 0) !== expectedVersion) return
+    if (snapshot === undefined) return false
+    if (expectedVersion !== undefined && (originVersions.get(roomId) ?? 0) !== expectedVersion) return false
     if (snapshot.priorRoom === undefined) roomOrigins.delete(roomId)
     else roomOrigins.set(roomId, snapshot.priorRoom)
     for (const [id, saved] of snapshot.reportOrigins) {
@@ -495,8 +598,12 @@ export function createRoomReports(rt, deps) {
         imOrigin: saved.imOrigin !== undefined ? saved.imOrigin : null,
         imOriginMixed: saved.imOriginMixed === true,
       })
+      if (saved.imOriginMixed !== true) {
+        rt.untaintCoordReport?.(reportWorkId(id))
+      }
     }
     bumpOriginVersion(roomId)
+    return true
   }
 
   const registerQueuedReport = (room, sender, postExtra, { imOrigin, tainted = false } = {}) => {
@@ -516,6 +623,8 @@ export function createRoomReports(rt, deps) {
       fromPart: postExtra.fromPart,
       imOrigin,
       imOriginMixed: tainted,
+      proactiveOrigin: postExtra.proactiveOrigin === true,
+      proactiveTriggerKind: postExtra.proactiveTriggerKind,
       // Whether the turn it is asked for in was started by a Bot itself (`givenBy`).
       given: postExtra.fromTaskId === undefined
         ? rt.givenBy?.(postExtra.fromRoomId === undefined ? rt.chatOf(sender.id) : rt.roomOf(postExtra.fromRoomId)?.sessions?.[sender.id])
@@ -542,6 +651,8 @@ export function createRoomReports(rt, deps) {
         fromTaskId: post.fromTaskId,
         fromRoomId: post.fromRoomId,
         fromPart: post.fromPart,
+        proactiveOrigin: post.proactiveOrigin === true,
+        proactiveTriggerKind: post.proactiveTriggerKind,
       })
     }
   }
@@ -571,6 +682,8 @@ export function createRoomReports(rt, deps) {
         fromTaskId: extra.fromTaskId,
         fromRoomId: extra.fromRoomId,
         fromPart: extra.fromPart,
+        proactiveOrigin: extra.proactiveOrigin === true,
+        proactiveTriggerKind: extra.proactiveTriggerKind,
       })
     }
   }
@@ -603,6 +716,8 @@ export function createRoomReports(rt, deps) {
         fromTaskId: postExtra.fromTaskId,
         fromRoomId: postExtra.fromRoomId,
         fromPart: postExtra.fromPart,
+        proactiveOrigin: postExtra.proactiveOrigin === true,
+        proactiveTriggerKind: postExtra.proactiveTriggerKind,
       })
     }
   }
@@ -811,16 +926,30 @@ export function createRoomReports(rt, deps) {
     const target = back ?? part
     // Never carry a group IM origin onto the Bot's own chat if the Bot left or the origin group was deleted.
     const replyOrigin = report.imOriginMixed === true ? { mixed: true } : report.imOrigin
-    const safeOrigin = replyOrigin !== undefined && !(report.fromRoomId !== undefined && back === undefined) ? replyOrigin : undefined
+    const orphanedFromRoom = report.fromRoomId !== undefined && back === undefined
+    const safeOrigin = replyOrigin !== undefined && !orphanedFromRoom ? replyOrigin : undefined
 
     if (!writeLease.isStillValid()) return
     const liveHandle = entryHandle ?? writableDb()
     const coordDbExpected = writeLease.expectCoordDb || hasCoordDbConfigured()
     if (coordDbExpected && liveHandle === null) return
 
+    const hasTrackedOrigin = replyOrigin !== undefined || report.proactiveOrigin === true
+    if (orphanedFromRoom && hasTrackedOrigin) {
+      patchReport(report.id, { imOrigin: null, imOriginMixed: true })
+      if (report.sub !== undefined && report.sub !== report.id) {
+        rt.rememberImReplyOrigin?.(reportKey, { mixed: true })
+        if (liveHandle !== null && typeof liveHandle.updateApiMeta === 'function') {
+          try {
+            liveHandle.updateApiMeta(reportKey, current => ({ ...current, imOrigin: null, imOriginMixed: true }))
+          } catch { /* best-effort: reportKey already tainted in transientImOrigins */ }
+        }
+      }
+    }
     if (safeOrigin !== undefined) {
       rt.rememberImReplyOrigin?.(reportKey, safeOrigin)
     }
+    const metaImOrigin = orphanedFromRoom && hasTrackedOrigin ? { mixed: true } : safeOrigin
 
     // Atomic single-settlement in SQLite: writes `inbox(kind='result')` onto the caller's work,
     // resolves `wait(kind='call')`, and enqueues `ready` in ONE transaction. `dsh-adapter.js`
@@ -832,14 +961,16 @@ export function createRoomReports(rt, deps) {
         role: 'report',
         roomId: room.id,
         replyTo: reportKey,
+        ...(report.id !== reportKey ? { reportId: report.id } : {}),
         renderedText,
         ...(target ? { sessionId: target } : {}),
         ...(long?.files ? { files: long.files } : {}),
         ...(long?.length !== undefined ? { length: long.length, ...(Number.isFinite(long?.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
-        ...(safeOrigin !== undefined ? { imOrigin: safeOrigin } : {}),
+        ...(metaImOrigin !== undefined ? { imOrigin: metaImOrigin } : {}),
         ...(work ? { work } : {}),
         source: {
           replyTo: reportKey,
+          ...(report.id !== reportKey ? { reportId: report.id } : {}),
           ...(work ? { work } : {}),
         },
       }
@@ -1079,9 +1210,6 @@ export function createRoomReports(rt, deps) {
   function stopRoomReports(roomId) {
     for (const exchangeId of queuedRelays.get(roomId)?.keys() ?? []) rememberStoppedRelay(exchangeId)
     queuedRelays.delete(roomId)
-    roomOrigins.delete(roomId)
-    bumpOriginVersion(roomId)
-    rt.clearRoomWebRound?.(roomId)
     for (const report of listActiveReports(roomId)) {
       if (report.status === 'queued') {
         rememberStoppedRelay(report.id)
@@ -1089,6 +1217,21 @@ export function createRoomReports(rt, deps) {
       } else if (report.stopped !== true) {
         patchReport(report.id, { stopped: true })
       }
+    }
+    const room = rt.roomOf(roomId)
+    const roomIdle = room === undefined
+      || (typeof isRoomIdle === 'function' ? isRoomIdle(room) : (!isRoomWorking(room) && rt.roomHasLiveWork?.(roomId) !== true))
+    if (roomIdle) {
+      clearRoomOriginState(roomId)
+      onRoomIdle?.(room)
+    } else {
+      // Preserve `roomWebRounds`, taint all active reports, and mark `roomOrigins` mixed
+      // while live/stopping room work or settling reports are still winding down so stale
+      // IM claims cannot hijack the room or leak into new works/approvals.
+      taintRoomReportOrigins(roomId, undefined)
+      rt.taintRoomImOrigin?.(roomId, undefined)
+      roomOrigins.set(roomId, { origin: undefined, mixed: true })
+      bumpOriginVersion(roomId)
     }
   }
 
@@ -1172,7 +1315,10 @@ export function createRoomReports(rt, deps) {
     settleQueuedReportInRound,
     expandScopedReports,
     recordRoundOnReports,
+    hasRoomPendingWork,
     isRoomWorking,
+    clearRoomOriginState,
+    clearRoomOriginIfIdle,
     settleRoomReports,
     forgetRoomReports,
     forgetBotRoomReports,
