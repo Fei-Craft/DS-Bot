@@ -1465,10 +1465,11 @@ export const Transcript = memo(function Transcript({
           }
           keep.current = null
           if (found.el) {
-            // Non-virtualized rows use `content-visibility: auto`, so re-verify once after
-            // paint before clearing `pendingRestoreRef` in case real bubble heights expand.
+            // Content visibility and a folded group's first mounted measurements can
+            // change the anchor geometry after the initial scroll write.
             const virtualized = Boolean(node.hasAttribute?.('data-bt-virtual'))
-            if (!virtualized && typeof requestAnimationFrame === 'function' && (!target.paintVerified || moved)) {
+            if ((!virtualized || found.offset !== undefined)
+              && typeof requestAnimationFrame === 'function' && (!target.paintVerified || moved)) {
               // Count frames, not calls: several layout callbacks can land here within one frame.
               if (restoreSettleRafRef.current) return 'positioned'
               target.positionAttempts = (target.positionAttempts ?? 0) + 1
