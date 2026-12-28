@@ -67,12 +67,19 @@ function useLang(): string | undefined {
         }
         return
       }
-      if (hydrated && next === lastPrefsLang && getLang() === next && isLangLoaded(resolveTargetLocale(next))) {
+      const target = resolveTargetLocale(next)
+      const err = getLangLoadError()
+      if (
+        hydrated &&
+        next === lastPrefsLang &&
+        ((getLang() === next && isLangLoaded(target)) ||
+          (err !== null && err.pref === next && err.locale === target))
+      ) {
         return
       }
       lastPrefsLang = next
       hydrated = true
-      if (isLangLoaded(resolveTargetLocale(next))) {
+      if (isLangLoaded(target)) {
         setLang(next)
         syncDisplay()
         return

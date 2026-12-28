@@ -301,11 +301,12 @@ export function installLocale(locale, options = {}) {
     for (const key of supplements.keys()) dropSupplement(key)
   })
 
+  const hasExplicitZhTw = (text) => Object.keys(text).some(key => key.toLowerCase().replaceAll('_', '-') === 'zh-tw')
   const origResolveText = typeof locale.resolveText === 'function' ? locale.resolveText.bind(locale) : null
   if (origResolveText) {
     locale.resolveText = (text) => {
       const resolved = origResolveText(text)
-      if (resolveLangKey(language()) === 'zh-TW' && typeof text === 'object' && text !== null && !('zh-tw' in text) && zhTwTools?.toTraditional) {
+      if (resolveLangKey(language()) === 'zh-TW' && typeof text === 'object' && text !== null && !hasExplicitZhTw(text) && zhTwTools?.toTraditional) {
         return zhTwTools.toTraditional(resolved)
       }
       return resolved
@@ -338,11 +339,13 @@ export function hostText(message) {
     ? 'Reading session history timed out. Try again.'
     : message
   const lang = resolveLangKey(language())
-  if (lang === 'en') return normalized
+  if (typeof normalized !== 'string' || normalized === '' || lang === 'en') return normalized
   const pack = loadedPacks.get(lang)
   if (pack?.dict && Object.hasOwn(pack.dict, normalized)) return t(normalized)
+  const trimmed = normalized.trim()
+  if (pack?.dict && trimmed !== normalized && Object.hasOwn(pack.dict, trimmed)) return t(trimmed)
   for (const [pattern, template] of HOST_ERROR_TABLE[lang] ?? []) {
-    if (pattern.test(normalized)) return normalized.replace(pattern, template)
+    if (pattern.test(trimmed)) return trimmed.replace(pattern, template)
   }
   return normalized
 }

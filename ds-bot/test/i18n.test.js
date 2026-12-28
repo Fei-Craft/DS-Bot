@@ -1058,3 +1058,43 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
   assert.doesNotMatch(mobileZhTwSrc, /二維碼|標籤頁|許可權|這臺|映象|團佇列表/, 'mobile/src/ui/locales/zh-tw.ts contains Mainland/corrupted terms')
   assert.deepEqual(leaks, [], `Simplified character leaks in zh-tw:\n${leaks.join('\n')}`)
 })
+
+test('hostText trims leading and trailing whitespace before matching HOST_ERRORS and dict keys', async () => {
+  const locale = fakeLocale('ja')
+  const off = installLocale(locale)
+  try {
+    await ensureLocale('ja')
+    assert.equal(
+      hostText('  No model is available yet. Add one in Settings.\n'),
+      hostText('No model is available yet. Add one in Settings.'),
+    )
+    assert.notEqual(
+      hostText('  No model is available yet. Add one in Settings.\n'),
+      '  No model is available yet. Add one in Settings.\n',
+    )
+    assert.equal(hostText('  Settings  '), hostText('Settings'))
+  } finally {
+    off()
+  }
+})
+
+test('locale.resolveText skips runtime toTraditional when text already provides explicit zh-TW key regardless of case', async () => {
+  const locale = fakeLocale('zh-TW')
+  locale.resolveText = (text) => {
+    if (typeof text !== 'object' || text === null) return String(text ?? '')
+    return text['zh-TW'] ?? text['zh-tw'] ?? text['zh_TW'] ?? text.zh ?? text.en ?? ''
+  }
+  const off = installLocale(locale)
+  try {
+    await ensureLocale('zh-TW')
+    // Explicit canonical 'zh-TW' or 'zh_TW' must not be rewritten by toTraditional().
+    assert.equal(locale.resolveText({ 'zh-TW': '原生设置文案', zh: '简体设置' }), '原生设置文案')
+    assert.equal(locale.resolveText({ zh_TW: '原生设置文案', zh: '简体设置' }), '原生设置文案')
+    assert.equal(locale.resolveText({ 'zh-tw': '原生设置文案', zh: '简体设置' }), '原生设置文案')
+    // Without any zh-tw key, zh fallback is converted via toTraditional().
+    assert.equal(locale.resolveText({ zh: '旧设置', en: 'Old settings' }), '舊設定')
+  } finally {
+    off()
+  }
+})
+

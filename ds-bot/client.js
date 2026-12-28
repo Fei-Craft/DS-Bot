@@ -29448,11 +29448,12 @@ function installLocale(locale, options = {}) {
   offs.push(() => {
     for (const key of supplements.keys()) dropSupplement(key);
   });
+  const hasExplicitZhTw = (text) => Object.keys(text).some((key) => key.toLowerCase().replaceAll("_", "-") === "zh-tw");
   const origResolveText = typeof locale.resolveText === "function" ? locale.resolveText.bind(locale) : null;
   if (origResolveText) {
     locale.resolveText = (text) => {
       const resolved = origResolveText(text);
-      if (resolveLangKey(language()) === "zh-TW" && typeof text === "object" && text !== null && !("zh-tw" in text) && zhTwTools?.toTraditional) {
+      if (resolveLangKey(language()) === "zh-TW" && typeof text === "object" && text !== null && !hasExplicitZhTw(text) && zhTwTools?.toTraditional) {
         return zhTwTools.toTraditional(resolved);
       }
       return resolved;
@@ -29481,11 +29482,13 @@ function presetText(key) {
 function hostText(message) {
   const normalized2 = message === "session observation was aborted" ? "Reading session history timed out. Try again." : message;
   const lang = resolveLangKey(language());
-  if (lang === "en") return normalized2;
+  if (typeof normalized2 !== "string" || normalized2 === "" || lang === "en") return normalized2;
   const pack = loadedPacks.get(lang);
   if (pack?.dict && Object.hasOwn(pack.dict, normalized2)) return t(normalized2);
+  const trimmed2 = normalized2.trim();
+  if (pack?.dict && trimmed2 !== normalized2 && Object.hasOwn(pack.dict, trimmed2)) return t(trimmed2);
   for (const [pattern, template] of HOST_ERROR_TABLE[lang] ?? []) {
-    if (pattern.test(normalized2)) return normalized2.replace(pattern, template);
+    if (pattern.test(trimmed2)) return trimmed2.replace(pattern, template);
   }
   return normalized2;
 }

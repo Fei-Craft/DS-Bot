@@ -329,5 +329,54 @@ test('mobile locale terminology consistency and singular unread copy', async ctx
   assert.equal(t('{count} new', { count: 3 }), '3 nouveaux')
   assert.equal(t('In-app banners'), 'Bannières dans l’application')
   assert.equal(t('Replies channel'), 'Canal « Réponses et tâches terminées »')
+  assert.equal(
+    hostText('  No model is available yet. Add one in Settings.\n'),
+    hostText('No model is available yet. Add one in Settings.'),
+  )
+  assert.notEqual(
+    hostText('  No model is available yet. Add one in Settings.\n'),
+    '  No model is available yet. Add one in Settings.\n',
+  )
+  assert.equal(hostText('  Settings  '), hostText('Settings'))
 })
+
+test('cold-start selectLang(system) failure preserves system pref while falling back display to en', async ctx => {
+  const { registerHooks } = await import('node:module')
+  const origDateTimeFormat = Intl.DateTimeFormat
+  const fakeDtf = function () {
+    return { resolvedOptions: () => ({ locale: 'ja-JP' }) }
+  } as unknown as typeof Intl.DateTimeFormat
+  Intl.DateTimeFormat = fakeDtf
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.endsWith('/locales/ja.ts') || specifier.endsWith('/locales/ja.js')) {
+        return { url: 'mock:fail-ja-pack', shortCircuit: true }
+      }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url === 'mock:fail-ja-pack') {
+        throw new Error('offline chunk load failed')
+      }
+      return nextLoad(url, context)
+    },
+  })
+  ctx.after(() => {
+    Intl.DateTimeFormat = origDateTimeFormat
+    hooks.deregister()
+  })
+
+  const fresh = await import(`./i18n.ts?cold-start-fail=${Date.now()}`) as typeof import('./i18n.ts')
+  assert.equal(fresh.getLang(), 'system')
+  assert.equal(fresh.resolvedLang(), 'en')
+  await assert.rejects(() => fresh.selectLang('system'), /offline chunk load failed/)
+  assert.equal(fresh.getLang(), 'system', 'cold-start failure must keep persisted system preference instead of mutating to en')
+  assert.equal(fresh.resolvedLang(), 'en', 'display locale must still fall back to en while pack is unloaded')
+  assert.deepEqual(fresh.getLangLoadError(), {
+    pref: 'system',
+    locale: 'ja',
+    message: 'offline chunk load failed',
+  })
+})
+
 

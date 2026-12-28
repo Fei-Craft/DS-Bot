@@ -640,7 +640,9 @@ export function isSelectLangInFlight(): boolean {
 
 const rollbackLoadedPref = (): LangPref => {
   const committedTarget = resolveTargetLocale(committedPref)
-  return isLangLoaded(committedTarget) ? committedPref : (displayLocale ?? 'en')
+  if (isLangLoaded(committedTarget)) return committedPref
+  if (displayLocale !== null) return displayLocale
+  return committedPref
 }
 
 const extractErrorMessage = (err: unknown): string => {
@@ -841,6 +843,7 @@ export function hostText(message: string): string {
   if (pack === undefined) return normalized
   if (Object.hasOwn(pack.ui, normalized)) return t(normalized)
   const trimmed = normalized.trim()
+  if (trimmed !== normalized && Object.hasOwn(pack.ui, trimmed)) return t(trimmed)
   for (const [pattern, template] of pack.hostErrors) {
     if (pattern.test(trimmed)) return trimmed.replace(pattern, template)
   }
