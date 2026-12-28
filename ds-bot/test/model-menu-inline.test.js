@@ -578,15 +578,17 @@ test('unsetLabel renders as an active value (not empty placeholder) and stays se
   const local = { ref: 'local-codex-cli/default', provider: 'local-codex-cli', providerName: 'Codex CLI', name: 'CLI default' }
   const picks = []
 
-  // Without unsetLabel, an empty picker sets data-empty (placeholder muted ink).
-  const emptyView = mount(ModelMenu({
+  // Without unsetLabel, an empty picker sets data-empty (placeholder muted ink) on both wide and compact triggers.
+  const emptyProps = {
     bot: { id: 'b1', name: 'B1', model: undefined },
     roster: { models: [api] }, actions: {}, wide: true, withEfforts: false, onPick: () => {},
-  }).type, {
-    bot: { id: 'b1', name: 'B1', model: undefined },
-    roster: { models: [api] }, actions: {}, wide: true, withEfforts: false, onPick: () => {},
-  })
+  }
+  const emptyView = mount(ModelMenu(emptyProps).type, emptyProps)
   assert.equal(nodes(emptyView.tree, n => n.props.className === 'bt-model-trigger')[0].props['data-empty'], true)
+  emptyView.rerender({ ...emptyProps, wide: false, compact: true })
+  assert.equal(nodes(emptyView.tree, n => String(n.props.className ?? '').includes('bt-model-trigger-compact'))[0].props['data-empty'], true)
+  emptyView.rerender({ ...emptyProps, wide: false, compact: true, unsetLabel: 'Same model as Bot' })
+  assert.equal(nodes(emptyView.tree, n => String(n.props.className ?? '').includes('bt-model-trigger-compact'))[0].props['data-empty'], undefined)
   emptyView.unmount()
 
   // With unsetLabel, the default value is intentional (no data-empty), and stays reachable on the Local agents tab.
@@ -604,14 +606,25 @@ test('unsetLabel renders as an active value (not empty placeholder) and stays se
   const trigger = nodes(view.tree, n => n.props.className === 'bt-model-trigger')[0]
   assert.equal(trigger.props['data-empty'], undefined)
 
-  // Switch to a local agent model: reopening lands on the Local agents tab and still exposes unsetLabel to clear it.
+  // Switch to a local agent model: reopening lands on the Local agents tab and still exposes unsetLabel + separator.
   view.rerender({ ...workerProps, bot: { ...workerProps.bot, model: local.ref } })
   const localTrigger = nodes(view.tree, n => n.props.className === 'bt-model-trigger')[0]
-  localTrigger.props.ref.current = { getBoundingClientRect: () => ({ left: 280, right: 420, width: 140, top: 300, bottom: 332 }) }
+  localTrigger.props.ref.current = { getBoundingClientRect: () => ({ left: 280, right: 420, width: 140, top: 300, bottom: 332 }), querySelector: () => null }
   localTrigger.props.onClick()
   const resetItem = nodes(view.tree, n => n.props.role === 'menuitemradio' && n.children?.[0]?.children?.[0] === 'Same model as Bot')[0]
   assert.ok(resetItem, 'Local agents tab must expose unsetLabel so a local worker model can be reset in one click')
+  assert.equal(nodes(view.tree, n => n.props.role === 'separator').length, 1, 'separator separates unsetRow from local agents when present')
   resetItem.props.onClick()
   assert.deepEqual(picks, [null])
+
+  // When no local agents exist on the Local agents tab, unsetLabel stays visible without a dangling separator.
+  view.rerender({ ...workerProps, bot: { ...workerProps.bot, model: undefined }, roster: { models: [api] } })
+  const reopened = nodes(view.tree, n => n.props.className === 'bt-model-trigger')[0]
+  reopened.props.ref.current = { getBoundingClientRect: () => ({ left: 280, right: 420, width: 140, top: 300, bottom: 332 }), querySelector: () => null }
+  reopened.props.onClick()
+  const localTabBtn = nodes(view.tree, n => n.type === 'button' && n.children?.[0] === 'Local agents')[0]
+  localTabBtn.props.onClick()
+  assert.equal(nodes(view.tree, n => n.props.role === 'menuitemradio' && n.children?.[0]?.children?.[0] === 'Same model as Bot').length, 1)
+  assert.equal(nodes(view.tree, n => n.props.role === 'separator').length, 0, 'no dangling separator when local agent list is empty')
   view.unmount()
 })

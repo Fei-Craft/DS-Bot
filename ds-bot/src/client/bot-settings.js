@@ -381,7 +381,7 @@ label.bt-bs-row{cursor:text}
 .bt-runmode-drawer-hint{padding:0 2px}
 .bt-wm{display:flex;flex-direction:column;min-width:0}
 .bt-wm-sub{border-top:.5px solid var(--bt-line)}
-.bt-wm-confirm-wrap{padding:0 16px 12px}
+.bt-runmode.bt-wm-confirm-wrap{padding:0 16px 12px}
 .bt-wm-confirm-note{color:var(--bt-ink-2)}
 .bt-wm-seg{flex:0 0 auto;width:auto;min-width:216px;max-width:100%}
 .bt-wm-seg button{flex:1 1 0;min-width:0}
@@ -405,18 +405,18 @@ label.bt-bs-row{cursor:text}
 /* Narrow cards (320px right details panel and phones): stack field rows so inputs and
    pickers never squeeze labels or hints into single-character vertical columns. */
 @container (max-width:440px){
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select),.bt-bs-row.bt-wm-row{flex-direction:column;align-items:stretch;gap:8px}
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select)>.bt-set-copy,.bt-bs-row.bt-wm-row>.bt-set-copy{width:100%;flex:none}
-  .bt-bs-row.bt-wm-row>.bt-wm-seg{width:100%;min-width:0}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select,>.bt-seg){flex-direction:column;align-items:stretch;gap:8px}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select,>.bt-seg)>.bt-set-copy{width:100%;flex:none}
+  .bt-bs-row>.bt-wm-seg{width:100%;min-width:0}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area){flex:none;width:100%;min-width:0;max-width:100%;height:34px;margin:0;padding:0 10px;text-align:left}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):not(:focus){border:.5px solid var(--bt-line-2);background:var(--bt-card)}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):hover:not(:focus){background:var(--bt-card);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
   .bt-bs-row>:is(.bt-model-trigger,.bt-sel,.bt-select){flex:none;width:100%;min-width:0;max-width:100%;box-sizing:border-box;justify-content:space-between}
 }
 @media (max-width:768px){
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select),.bt-bs-row.bt-wm-row{flex-direction:column;align-items:stretch;gap:8px}
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select)>.bt-set-copy,.bt-bs-row.bt-wm-row>.bt-set-copy{width:100%;flex:none}
-  .bt-bs-row.bt-wm-row>.bt-wm-seg{width:100%;min-width:0}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select,>.bt-seg){flex-direction:column;align-items:stretch;gap:8px}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select,>.bt-seg)>.bt-set-copy{width:100%;flex:none}
+  .bt-bs-row>.bt-wm-seg{width:100%;min-width:0}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area){flex:none;width:100%;min-width:0;max-width:100%;height:34px;margin:0;padding:0 10px;text-align:left}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):not(:focus){border:.5px solid var(--bt-line-2);background:var(--bt-card)}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):hover:not(:focus){background:var(--bt-card);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}

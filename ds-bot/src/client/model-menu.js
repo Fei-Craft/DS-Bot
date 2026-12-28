@@ -446,9 +446,10 @@ const unsetRow = (unsetLabel, current, pick) => (unsetLabel !== undefined
 const modelScroll = (picker, pick, unsetLabel, close) => {
   const { roster, models, current, currentEngine, local, reading, readingRoute, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker
   if (allowEngineSwitch && tab === 'local') {
+    const hasLocalAgents = mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0
     return h('div', { className: 'bt-model-scroll' },
       unsetRow(unsetLabel, current, pick),
-      unsetLabel !== undefined ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
+      unsetLabel !== undefined && hasLocalAgents ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
       h(LocalAgentMenuList, {
         ...localAgents,
         rosterModels: roster.models,

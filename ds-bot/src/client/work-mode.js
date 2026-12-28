@@ -16,10 +16,10 @@ export function workerDefaultLabel(roster) {
       : ((roster?.models ?? []).find(m => m?.provider === shown?.provider && m.providerName)?.providerName ?? shown?.provider)
     const label = shown
       ? (isLocalRoute(teamDefault) && provider
-          ? (teamDefault.endsWith('/default') || shown.name === provider
+          ? (teamDefault.endsWith('/default') || !shown.name || shown.name === provider
               ? provider
               : `${provider} · ${shown.name}`)
-          : shown.name)
+          : (shown.name || teamDefault))
       : teamDefault
     return `${label} · ${t('Default')}`
   }
@@ -69,8 +69,12 @@ export function WorkMode({ mode, model, actions, roster, disabled, change, porta
   const confirm = async () => {
     if (!pending || saving || disabled) return
     setSaving(true)
-    try { await change({ workMode: pending, changeWorkMode: true }) }
-    finally { setSaving(false); setPending(undefined) }
+    try {
+      const done = await Promise.resolve(change({ workMode: pending, changeWorkMode: true })).catch(() => false)
+      if (done !== false) setPending(undefined)
+    } finally {
+      setSaving(false)
+    }
   }
 
   return h('div', { className: 'bt-wm', 'data-work-mode': current },

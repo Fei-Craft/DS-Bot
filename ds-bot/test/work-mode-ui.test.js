@@ -12,6 +12,7 @@ const bundle = await build({
       "export { WorkMode, workerDefaultLabel } from './src/client/work-mode.js'",
       "export { BotSettingsForm, BOT_SETTINGS_CSS } from './src/client/bot-settings.js'",
       "export { SETTINGS_LOOK_CSS } from './src/client/settings-look.js'",
+      "export { SHELL_CSS } from './src/client/styles.js'",
       "export { ModelMenu } from './src/client/model-menu.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
@@ -60,7 +61,7 @@ runInNewContext(bundle.outputFiles[0].text, {
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
 
-const { WorkMode, workerDefaultLabel, BotSettingsForm, BOT_SETTINGS_CSS, SETTINGS_LOOK_CSS, ModelMenu } = module.exports
+const { WorkMode, workerDefaultLabel, BotSettingsForm, BOT_SETTINGS_CSS, SETTINGS_LOOK_CSS, SHELL_CSS, ModelMenu } = module.exports
 
 const expand = (node) => {
   if (node === null || node === undefined || typeof node !== 'object') return node
@@ -130,6 +131,10 @@ test('workerDefaultLabel resolves human-readable team default names instead of r
     workerDefaultLabel({ models: MODELS, prefs: { workerConfig: { defaultModel: 'custom/my-model' } } }),
     'my-model · Default',
   )
+  assert.equal(
+    workerDefaultLabel({ models: MODELS, prefs: { workerConfig: { defaultModel: 'custom-model' } } }),
+    'custom-model · Default',
+  )
 })
 
 test('WorkMode inside BotSettingsForm uses padded setting rows, hairline divider, explicit Worker model label, and Collapse confirm', async () => {
@@ -176,6 +181,35 @@ test('WorkMode inside BotSettingsForm uses padded setting rows, hairline divider
   const confirmBtn = view.nodes(n => n.type === 'button' && textOf(n) === 'Confirm')[0]
   await confirmBtn.props.onClick()
   assert.deepEqual(JSON.parse(JSON.stringify(writes)), [{ workMode: 'direct', changeWorkMode: true }])
+
+  // Failed or rejected confirmation saves keep the confirmation panel open and clear saving.
+  let nextResult = false
+  const failView = mountWorkMode({
+    existing: true,
+    drawer: false,
+    mode: 'router',
+    model: undefined,
+    actions: {},
+    roster,
+    disabled: false,
+    change: async () => {
+      if (nextResult === 'reject') throw new Error('busy')
+      return nextResult
+    },
+  })
+  failView.nodes(n => n.type === 'button' && textOf(n) === 'Work directly')[0].props.onClick()
+  await failView.nodes(n => n.type === 'button' && textOf(n) === 'Confirm')[0].props.onClick()
+  assert.ok(failView.nodes(n => n.props?.['data-work-mode-confirm'] === 'direct')[0], 'failed save keeps confirm open')
+  assert.equal(failView.nodes(n => n.type === 'button' && textOf(n) === 'Confirm')[0].props.disabled, false)
+
+  nextResult = 'reject'
+  await failView.nodes(n => n.type === 'button' && textOf(n) === 'Confirm')[0].props.onClick()
+  assert.ok(failView.nodes(n => n.props?.['data-work-mode-confirm'] === 'direct')[0], 'rejected save keeps confirm open without throwing')
+  assert.equal(failView.nodes(n => n.type === 'button' && textOf(n) === 'Confirm')[0].props.disabled, false)
+
+  nextResult = true
+  await failView.nodes(n => n.type === 'button' && textOf(n) === 'Confirm')[0].props.onClick()
+  assert.equal(failView.nodes(n => n.props?.['data-work-mode-confirm']).length, 0)
 })
 
 test('WorkMode in drawer mode stacks the segmented control without redundant Mode label and matches RunModeCard drawer confirm', () => {
@@ -247,5 +281,9 @@ test('BotSettingsForm forwards drawer prop to WorkMode and styles align sub-rows
   assert.equal(wm.props.drawer, true)
   assert.equal(wm.props.existing, true)
   assert.match(BOT_SETTINGS_CSS, /\.bt-wm-sub\{border-top:\.5px solid var\(--bt-line\)\}/)
+  assert.match(BOT_SETTINGS_CSS, /\.bt-runmode\.bt-wm-confirm-wrap\{padding:0 16px 12px\}/)
   assert.match(SETTINGS_LOOK_CSS, /\.bt-intent \.bt-wm-sub/)
+  // Both responsive narrow/mobile row-preservation blocks in styles.js must exempt >.bt-seg so Mode stacks cleanly.
+  const segExemptions = SHELL_CSS.match(/\.bt-bs-row:not\(\.bt-bs-stack\):not\(:has\(>\.bt-bs-input,>\.bt-model-trigger,>\.bt-sel,>\.bt-select,>\.bt-seg\)\)/g) ?? []
+  assert.equal(segExemptions.length, 4)
 })

@@ -52427,8 +52427,8 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
   .bt-set-row{flex-direction:column;align-items:stretch;gap:8px}
   .bt-set-row>.bt-set-copy{width:100%;flex:none}
   .bt-set-row>.bt-set-control{max-width:100%;justify-content:flex-start}
-  .bt-set-row:is(.bt-set-collapse,.bt-bs-row:not(.bt-bs-stack):not(:has(>.bt-bs-input,>.bt-model-trigger,>.bt-sel,>.bt-select))),button.bt-set-row,.bt-set-row:has(>.bt-set-control>:is(.bt-switch,.bt-soft,.bt-send):only-child){flex-direction:row;align-items:center;justify-content:space-between}
-  .bt-set-row:is(.bt-set-collapse,.bt-bs-row:not(.bt-bs-stack):not(:has(>.bt-bs-input,>.bt-model-trigger,>.bt-sel,>.bt-select)))>.bt-set-copy,button.bt-set-row>.bt-set-copy,.bt-set-row:has(>.bt-set-control>:is(.bt-switch,.bt-soft,.bt-send):only-child)>.bt-set-copy{width:auto;flex:1 1 0%;min-width:0}
+  .bt-set-row:is(.bt-set-collapse,.bt-bs-row:not(.bt-bs-stack):not(:has(>.bt-bs-input,>.bt-model-trigger,>.bt-sel,>.bt-select,>.bt-seg))),button.bt-set-row,.bt-set-row:has(>.bt-set-control>:is(.bt-switch,.bt-soft,.bt-send):only-child){flex-direction:row;align-items:center;justify-content:space-between}
+  .bt-set-row:is(.bt-set-collapse,.bt-bs-row:not(.bt-bs-stack):not(:has(>.bt-bs-input,>.bt-model-trigger,>.bt-sel,>.bt-select,>.bt-seg)))>.bt-set-copy,button.bt-set-row>.bt-set-copy,.bt-set-row:has(>.bt-set-control>:is(.bt-switch,.bt-soft,.bt-send):only-child)>.bt-set-copy{width:auto;flex:1 1 0%;min-width:0}
   .bt-browser-form>.bt-set-row>.bt-set-control,.bt-plg-form>.bt-set-row>.bt-set-control{flex:1 1 auto;justify-content:flex-start}
   .bt-browser-form :is(.bt-select,.bt-sel){width:100%;min-width:0;max-width:100%}
   .bt-browser-action-list{justify-content:flex-start}
@@ -52482,8 +52482,8 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
   .bt-set-row{flex-direction:column;align-items:stretch;gap:8px}
   .bt-set-row>.bt-set-copy{width:100%;flex:none}
   .bt-set-row>.bt-set-control{max-width:100%}
-  .bt-set-row:is(.bt-set-collapse,.bt-bs-row:not(.bt-bs-stack):not(:has(>.bt-bs-input,>.bt-model-trigger,>.bt-sel,>.bt-select))),button.bt-set-row,.bt-set-row:has(>.bt-set-control>:is(.bt-switch,.bt-soft,.bt-send):only-child){flex-direction:row;align-items:center;justify-content:space-between}
-  .bt-set-row:is(.bt-set-collapse,.bt-bs-row:not(.bt-bs-stack):not(:has(>.bt-bs-input,>.bt-model-trigger,>.bt-sel,>.bt-select)))>.bt-set-copy,button.bt-set-row>.bt-set-copy,.bt-set-row:has(>.bt-set-control>:is(.bt-switch,.bt-soft,.bt-send):only-child)>.bt-set-copy{width:auto;flex:1 1 0%;min-width:0}
+  .bt-set-row:is(.bt-set-collapse,.bt-bs-row:not(.bt-bs-stack):not(:has(>.bt-bs-input,>.bt-model-trigger,>.bt-sel,>.bt-select,>.bt-seg))),button.bt-set-row,.bt-set-row:has(>.bt-set-control>:is(.bt-switch,.bt-soft,.bt-send):only-child){flex-direction:row;align-items:center;justify-content:space-between}
+  .bt-set-row:is(.bt-set-collapse,.bt-bs-row:not(.bt-bs-stack):not(:has(>.bt-bs-input,>.bt-model-trigger,>.bt-sel,>.bt-select,>.bt-seg)))>.bt-set-copy,button.bt-set-row>.bt-set-copy,.bt-set-row:has(>.bt-set-control>:is(.bt-switch,.bt-soft,.bt-send):only-child)>.bt-set-copy{width:auto;flex:1 1 0%;min-width:0}
   .bt-browser-form>.bt-set-row>.bt-set-control,.bt-plg-form>.bt-set-row>.bt-set-control{flex:1 1 auto;justify-content:flex-start}
   .bt-browser-form :is(.bt-select,.bt-sel){width:100%;min-width:0;max-width:100%}
   .bt-browser-action-list{justify-content:flex-start}
@@ -76963,11 +76963,12 @@ var unsetRow = (unsetLabel, current2, pick2) => unsetLabel !== void 0 ? (0, impo
 var modelScroll = (picker, pick2, unsetLabel, close) => {
   const { roster, models: models2, current: current2, currentEngine, local, reading, readingRoute, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker;
   if (allowEngineSwitch && tab === "local") {
+    const hasLocalAgents = mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0;
     return (0, import_react53.createElement)(
       "div",
       { className: "bt-model-scroll" },
       unsetRow(unsetLabel, current2, pick2),
-      unsetLabel !== void 0 ? (0, import_react53.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
+      unsetLabel !== void 0 && hasLocalAgents ? (0, import_react53.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
       (0, import_react53.createElement)(LocalAgentMenuList, {
         ...localAgents,
         rosterModels: roster.models,
@@ -81891,7 +81892,7 @@ function workerDefaultLabel(roster) {
   if (typeof teamDefault === "string" && teamDefault !== "") {
     const shown = modelOf({ model: teamDefault }, roster);
     const provider = shown?.served ? shown.provider : (roster?.models ?? []).find((m) => m?.provider === shown?.provider && m.providerName)?.providerName ?? shown?.provider;
-    const label = shown ? isLocalRoute(teamDefault) && provider ? teamDefault.endsWith("/default") || shown.name === provider ? provider : `${provider} · ${shown.name}` : shown.name : teamDefault;
+    const label = shown ? isLocalRoute(teamDefault) && provider ? teamDefault.endsWith("/default") || !shown.name || shown.name === provider ? provider : `${provider} · ${shown.name}` : shown.name || teamDefault : teamDefault;
     return `${label} · ${t("Default")}`;
   }
   return t("Same model as Bot");
@@ -81951,10 +81952,10 @@ function WorkMode({ mode, model, actions, roster, disabled, change, portalRef, e
     if (!pending || saving || disabled) return;
     setSaving(true);
     try {
-      await change({ workMode: pending, changeWorkMode: true });
+      const done = await Promise.resolve(change({ workMode: pending, changeWorkMode: true })).catch(() => false);
+      if (done !== false) setPending(void 0);
     } finally {
       setSaving(false);
-      setPending(void 0);
     }
   };
   return (0, import_react63.createElement)(
@@ -82583,7 +82584,7 @@ label.bt-bs-row{cursor:text}
 .bt-runmode-drawer-hint{padding:0 2px}
 .bt-wm{display:flex;flex-direction:column;min-width:0}
 .bt-wm-sub{border-top:.5px solid var(--bt-line)}
-.bt-wm-confirm-wrap{padding:0 16px 12px}
+.bt-runmode.bt-wm-confirm-wrap{padding:0 16px 12px}
 .bt-wm-confirm-note{color:var(--bt-ink-2)}
 .bt-wm-seg{flex:0 0 auto;width:auto;min-width:216px;max-width:100%}
 .bt-wm-seg button{flex:1 1 0;min-width:0}
@@ -82607,18 +82608,18 @@ label.bt-bs-row{cursor:text}
 /* Narrow cards (320px right details panel and phones): stack field rows so inputs and
    pickers never squeeze labels or hints into single-character vertical columns. */
 @container (max-width:440px){
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select),.bt-bs-row.bt-wm-row{flex-direction:column;align-items:stretch;gap:8px}
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select)>.bt-set-copy,.bt-bs-row.bt-wm-row>.bt-set-copy{width:100%;flex:none}
-  .bt-bs-row.bt-wm-row>.bt-wm-seg{width:100%;min-width:0}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select,>.bt-seg){flex-direction:column;align-items:stretch;gap:8px}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select,>.bt-seg)>.bt-set-copy{width:100%;flex:none}
+  .bt-bs-row>.bt-wm-seg{width:100%;min-width:0}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area){flex:none;width:100%;min-width:0;max-width:100%;height:34px;margin:0;padding:0 10px;text-align:left}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):not(:focus){border:.5px solid var(--bt-line-2);background:var(--bt-card)}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):hover:not(:focus){background:var(--bt-card);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
   .bt-bs-row>:is(.bt-model-trigger,.bt-sel,.bt-select){flex:none;width:100%;min-width:0;max-width:100%;box-sizing:border-box;justify-content:space-between}
 }
 @media (max-width:768px){
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select),.bt-bs-row.bt-wm-row{flex-direction:column;align-items:stretch;gap:8px}
-  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select)>.bt-set-copy,.bt-bs-row.bt-wm-row>.bt-set-copy{width:100%;flex:none}
-  .bt-bs-row.bt-wm-row>.bt-wm-seg{width:100%;min-width:0}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select,>.bt-seg){flex-direction:column;align-items:stretch;gap:8px}
+  .bt-bs-row:has(>.bt-bs-input:not(.bt-bs-area),>.bt-model-trigger,>.bt-sel,>.bt-select,>.bt-seg)>.bt-set-copy{width:100%;flex:none}
+  .bt-bs-row>.bt-wm-seg{width:100%;min-width:0}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area){flex:none;width:100%;min-width:0;max-width:100%;height:34px;margin:0;padding:0 10px;text-align:left}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):not(:focus){border:.5px solid var(--bt-line-2);background:var(--bt-card)}
   .bt-bs-row>.bt-bs-input:not(.bt-bs-area):hover:not(:focus){background:var(--bt-card);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
