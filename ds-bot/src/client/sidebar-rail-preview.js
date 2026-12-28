@@ -126,7 +126,7 @@ export function SidebarRailPreview({ columnRef }) {
       if (input === 'keyboard' && rowAt(event.target) === anchor && !rowAt(event.relatedTarget)) close()
     }
     const cancelPending = (event) => {
-      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
       if (!visible || overlayOpen()) { close(); return }
       // A focus handler can open the preview before the Escape stack commits.
       if (!escapeRegistered.current) {

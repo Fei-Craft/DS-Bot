@@ -201,6 +201,23 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     assert.equal(await chief.getAttribute('aria-describedby'), null)
   })
 
+  await t.test('legacy IME Escape passes through during keyboard preview activation', async () => {
+    const page = await openRail()
+    const chief = page.getByRole('button', { name: /Chief/ })
+    const result = await chief.evaluate(row => {
+      // Dispatch in the same task as focus, before React commits the Escape handler.
+      row.focus()
+      const event = new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true })
+      row.dispatchEvent(event)
+      return [row.matches(':focus-visible'), event.keyCode, event.defaultPrevented]
+    })
+    assert.deepEqual(result, [true, 229, false])
+    const card = page.getByRole('tooltip')
+    await card.getByText('Team lead').waitFor()
+    await page.keyboard.press('Escape')
+    await card.waitFor({ state: 'hidden' })
+  })
+
   await t.test('Tab describes the focused row, Escape dismisses and Enter still opens it', async () => {
     const page = await openRail()
     const chief = page.getByRole('button', { name: /Chief/ })

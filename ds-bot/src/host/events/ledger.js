@@ -72,6 +72,7 @@ export const TERMINAL_DECISION_OUTCOMES = new Set([
   'denied_source_scope',
   'skipped_stale_watch',
   'blocked_causal_loop',
+  'filtered_only',
   'dry_run',
   'no_match',
 ])
@@ -104,6 +105,9 @@ const newEventId = () => `ev_${randomBytes(6).toString('hex')}`
 
 export function createEventLedger(rt) {
   const dedupeCache = new Map()
+  // Keyed weakly by the live `records` array owned by `rt.ledger` so evicting or
+  // replacing a monthly book immediately releases both its event payloads and index.
+  let bookDedupeIndexes = new WeakMap()
   const inFlightDedupe = new Map()
   const completedDeliveryCache = new Set()
 
@@ -113,6 +117,57 @@ export function createEventLedger(rt) {
     while (dedupeCache.size > DEDUPE_CACHE_MAX) {
       dedupeCache.delete(dedupeCache.keys().next().value)
     }
+  }
+
+  const indexDedupeRecord = (map, rec) => {
+    if (rec?.recordKind === 'event' && rec.dryRun !== true && typeof rec.dedupeKey === 'string' && rec.dedupeKey !== '') {
+      map.set(rec.dedupeKey, rec.id)
+    }
+  }
+
+  const getBookDedupeIndex = (book, records) => {
+    if (!Array.isArray(records)) return new Map()
+    const gen = rt.ledger?.persistedGen?.(book) ?? 0
+    const len = records.length
+    const cached = bookDedupeIndexes.get(records)
+    const canReuse = cached !== undefined
+      && cached.book === book
+      && len >= cached.len
+      && gen >= cached.persistedGen
+      && (cached.len === 0 || (records[0] === cached.first && records[cached.len - 1] === cached.last))
+    if (canReuse) {
+      if (len > cached.len) {
+        let lastRec = cached.last
+        for (let i = cached.len; i < len; i += 1) {
+          const rec = records[i]
+          if (i === 0) cached.first = rec
+          indexDedupeRecord(cached.map, rec)
+          lastRec = rec
+        }
+        cached.len = len
+        cached.last = lastRec
+      }
+      cached.persistedGen = gen
+      return cached.map
+    }
+    const map = new Map()
+    let firstRec
+    let lastRec
+    for (let i = 0; i < len; i += 1) {
+      const rec = records[i]
+      if (i === 0) firstRec = rec
+      indexDedupeRecord(map, rec)
+      lastRec = rec
+    }
+    bookDedupeIndexes.set(records, {
+      book,
+      len,
+      first: firstRec,
+      last: lastRec,
+      persistedGen: gen,
+      map,
+    })
+    return map
   }
 
   const rememberCompletedDelivery = (key) => {
@@ -126,6 +181,7 @@ export function createEventLedger(rt) {
 
   const resetCaches = () => {
     dedupeCache.clear()
+    bookDedupeIndexes = new WeakMap()
     completedDeliveryCache.clear()
   }
 
@@ -135,14 +191,15 @@ export function createEventLedger(rt) {
     const cached = dedupeCache.get(cacheKey)
     if (cached !== undefined) return cached
     for (const book of booksToScan({ privateBotId, nowMs })) {
-      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) {
+        continue
+      }
       const records = rt.ledger.records(book)
-      for (let i = records.length - 1; i >= 0; i -= 1) {
-        const rec = records[i]
-        if (rec?.recordKind === 'event' && rec.dryRun !== true && rec.dedupeKey === dedupeKey) {
-          rememberDedupe(cacheKey, rec.id)
-          return rec.id
-        }
+      const map = getBookDedupeIndex(book, records)
+      if (map.has(dedupeKey)) {
+        const id = map.get(dedupeKey)
+        if (id !== undefined) rememberDedupe(cacheKey, id)
+        return id
       }
     }
     return undefined
@@ -290,9 +347,10 @@ export function createEventLedger(rt) {
     return target.kind === 'room' ? `room:${target.roomId}` : `bot:${target.botId}`
   }
 
-  function hasTerminalDecision(deliveryKey, { eventId, watchId, targetKey, privateBotId, nowMs = Date.now(), includeFolded = true } = {}) {
-    const cacheKey = deliveryKey ? `${privateBotId ?? 'shared'}\u0000${deliveryKey}` : ''
-    if (includeFolded && cacheKey && completedDeliveryCache.has(cacheKey)) return true
+  function findMatchingDecision(deliveryKey, { outcomes, eventId, watchId, targetKey, privateBotId, nowMs = Date.now(), includeFolded = false } = {}) {
+    const hasKey = typeof deliveryKey === 'string' && deliveryKey !== ''
+    const hasFallback = Boolean(eventId && watchId)
+    if (!hasKey && !hasFallback) return undefined
     const books = []
     if (privateBotId) books.push(...booksToScan({ privateBotId, nowMs }))
     books.push(...booksToScan({ nowMs }))
@@ -304,47 +362,55 @@ export function createEventLedger(rt) {
       const records = rt.ledger.records(book)
       for (let i = records.length - 1; i >= 0; i -= 1) {
         const rec = records[i]
-        if (rec?.recordKind !== 'decision' || !TERMINAL_DECISION_OUTCOMES.has(rec.outcome)) continue
-        if (deliveryKey && rec.deliveryKey === deliveryKey) {
-          rememberCompletedDelivery(cacheKey)
-          return true
+        if (rec?.recordKind !== 'decision') continue
+        if (outcomes && !outcomes.has(rec.outcome)) continue
+        if (hasKey && rec.deliveryKey === deliveryKey) {
+          return rec
         }
-        if (includeFolded && deliveryKey && Array.isArray(rec.foldedDeliveryKeys) && rec.foldedDeliveryKeys.includes(deliveryKey)) {
-          rememberCompletedDelivery(cacheKey)
-          return true
+        if (includeFolded && hasKey && Array.isArray(rec.foldedDeliveryKeys) && rec.foldedDeliveryKeys.includes(deliveryKey)) {
+          return rec
         }
-        if (eventId && rec.eventId === eventId) {
+        if (hasFallback && rec.eventId === eventId) {
           const recWatchId = rec.watchId ?? rec.subId ?? null
           const recTargetKey = decisionTargetKey(rec.target)
-          if (watchId && recWatchId === watchId && (!targetKey || recTargetKey === targetKey)) {
-            if (cacheKey) rememberCompletedDelivery(cacheKey)
-            return true
+          if (recWatchId === watchId && (!targetKey || recTargetKey === targetKey)) {
+            return rec
           }
         }
       }
     }
+    return undefined
+  }
+
+  function hasTerminalDecision(deliveryKey, { eventId, watchId, targetKey, privateBotId, nowMs = Date.now(), includeFolded = true } = {}) {
+    const cacheKey = deliveryKey ? `${privateBotId ?? 'shared'}\u0000${deliveryKey}` : ''
+    if (includeFolded && cacheKey && completedDeliveryCache.has(cacheKey)) return true
+    const rec = findMatchingDecision(deliveryKey, {
+      outcomes: TERMINAL_DECISION_OUTCOMES,
+      eventId,
+      watchId,
+      targetKey,
+      privateBotId,
+      nowMs,
+      includeFolded,
+    })
+    if (rec) {
+      if (cacheKey) rememberCompletedDelivery(cacheKey)
+      return true
+    }
     return false
   }
 
-  function findDecisionByDeliveryKey(deliveryKey, { outcomes, privateBotId, nowMs = Date.now() } = {}) {
-    if (typeof deliveryKey !== 'string' || deliveryKey === '') return undefined
-    const books = []
-    if (privateBotId) books.push(...booksToScan({ privateBotId, nowMs }))
-    books.push(...booksToScan({ nowMs }))
-    const seenBooks = new Set()
-    for (const book of books) {
-      if (seenBooks.has(book)) continue
-      seenBooks.add(book)
-      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
-      const records = rt.ledger.records(book)
-      for (let i = records.length - 1; i >= 0; i -= 1) {
-        const rec = records[i]
-        if (rec?.recordKind !== 'decision' || rec.deliveryKey !== deliveryKey) continue
-        if (outcomes && !outcomes.has(rec.outcome)) continue
-        return rec
-      }
-    }
-    return undefined
+  function findDecisionByDeliveryKey(deliveryKey, { outcomes, eventId, watchId, targetKey, privateBotId, nowMs = Date.now(), includeFolded = false } = {}) {
+    return findMatchingDecision(deliveryKey, {
+      outcomes,
+      eventId,
+      watchId,
+      targetKey,
+      privateBotId,
+      nowMs,
+      includeFolded,
+    })
   }
 
   function hasAnyTerminalDecision(eventId, { privateBotId, nowMs = Date.now() } = {}) {
