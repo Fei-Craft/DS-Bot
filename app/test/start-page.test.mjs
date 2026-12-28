@@ -437,3 +437,7 @@ test('the generated blocks of the start page are current', () => {
   const result = spawnSync(process.execPath, [script, '--check'], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr || result.stdout)
 })
+
+test('moving mode shows the import card immediately without waiting on director.through(0)', () => {
+  assert.match(code['start.js'], /if \(name === 'import' && name !== shown && !jump && START !== 'moving'\) director\.through\(0\)/u)
+})

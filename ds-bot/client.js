@@ -114505,12 +114505,21 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   const [moving, setMoving] = (0, import_react117.useState)(false);
   const busy = (0, import_react117.useRef)(false);
   const mounted2 = (0, import_react117.useRef)(true);
-  const refreshImportStatus = () => {
+  const statusInFlight = (0, import_react117.useRef)(null);
+  const statusSeq = (0, import_react117.useRef)(0);
+  const lastPassiveStatusAt = (0, import_react117.useRef)(0);
+  const refreshImportStatus = ({ force = false } = {}) => {
     if (typeof app?.importStatus !== "function") return Promise.resolve(null);
-    return Promise.resolve(app.importStatus()).then((info) => {
-      if (mounted2.current) setImportInfo(info);
+    if (!force && statusInFlight.current !== null) return statusInFlight.current;
+    const seq = ++statusSeq.current;
+    const pending = Promise.resolve(app.importStatus()).then((info) => {
+      if (mounted2.current && seq === statusSeq.current) setImportInfo(info);
       return info;
-    }).catch(() => null);
+    }).catch(() => null).finally(() => {
+      if (statusInFlight.current === pending) statusInFlight.current = null;
+    });
+    statusInFlight.current = pending;
+    return pending;
   };
   (0, import_react117.useEffect)(() => {
     mounted2.current = true;
@@ -114528,11 +114537,17 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
       });
       void refreshImportStatus();
     }
-    const onFocus = () => {
+    const refreshPassive = () => {
+      const now3 = Date.now();
+      if (now3 - lastPassiveStatusAt.current < 1500) return;
+      lastPassiveStatusAt.current = now3;
       void refreshImportStatus();
     };
+    const onFocus = () => {
+      refreshPassive();
+    };
     const onVisible = () => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") void refreshImportStatus();
+      if (typeof document === "undefined" || document.visibilityState === "visible") refreshPassive();
     };
     if (app !== void 0 && typeof app.importStatus === "function") {
       globalThis.window?.addEventListener?.("focus", onFocus);
@@ -114563,18 +114578,19 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   const pickTeam = (path2) => runExclusive(() => Promise.resolve(actions.setTeamWorkspace(path2)).then((answer) => {
     setTeam(answer.team);
     app?.teamWorkspaceChanged(answer.team);
-    void refreshImportStatus();
+    void refreshImportStatus({ force: true });
   }));
   const moveData = () => {
     if (typeof app?.moveData !== "function") return;
     void runExclusive(() => app.moveData(team ?? void 0));
   };
-  const importDisabled = moving || readOnly || Boolean(data?.fixed) || Boolean(importInfo?.fixed);
+  const importFixed = Boolean(data?.fixed) || Boolean(importInfo?.fixed);
+  const importDisabled = moving || readOnly || importFixed;
   const startImport = () => {
     if (importDisabled || typeof app?.importTeam !== "function") return;
     void runExclusive(() => Promise.resolve(app.importTeam()).then(async (started) => {
       if (started === false) {
-        const latest = await refreshImportStatus();
+        const latest = await refreshImportStatus({ force: true });
         if (latest !== null && !latest.available) {
           throw new Error(latest.reason === "workspace" ? t("Choose a different team workspace before importing.") : t("No DeepSeek Harness team found to import."));
         }
@@ -114605,7 +114621,7 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
       { label: t("Data location"), hint: data.path, settingId: "data-location" },
       data.fixed ? null : (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: moving || readOnly, onClick: moveData }, t("Change…"))
     ),
-    app !== void 0 && importInfo?.available ? (0, import_react117.createElement)(
+    app !== void 0 && importInfo?.available && !importFixed ? (0, import_react117.createElement)(
       SettingRow,
       { label: t("DeepSeek Harness team"), hint: importHint, settingId: "dsh-team-import" },
       (0, import_react117.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: importDisabled, onClick: startImport }, t("Import…"))

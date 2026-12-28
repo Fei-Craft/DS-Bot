@@ -209,14 +209,24 @@ function LocationsSection({ actions, run, readOnly = false }) {
   const [moving, setMoving] = useState(false)
   const busy = useRef(false)
   const mounted = useRef(true)
-  const refreshImportStatus = () => {
+  const statusInFlight = useRef(null)
+  const statusSeq = useRef(0)
+  const lastPassiveStatusAt = useRef(0)
+  const refreshImportStatus = ({ force = false } = {}) => {
     if (typeof app?.importStatus !== 'function') return Promise.resolve(null)
-    return Promise.resolve(app.importStatus())
+    if (!force && statusInFlight.current !== null) return statusInFlight.current
+    const seq = ++statusSeq.current
+    const pending = Promise.resolve(app.importStatus())
       .then((info) => {
-        if (mounted.current) setImportInfo(info)
+        if (mounted.current && seq === statusSeq.current) setImportInfo(info)
         return info
       })
       .catch(() => null)
+      .finally(() => {
+        if (statusInFlight.current === pending) statusInFlight.current = null
+      })
+    statusInFlight.current = pending
+    return pending
   }
   useEffect(() => {
     mounted.current = true
@@ -230,9 +240,15 @@ function LocationsSection({ actions, run, readOnly = false }) {
       void Promise.resolve(app.dataLocation()).then((info) => { if (active) setData(info) }).catch(() => {})
       void refreshImportStatus()
     }
-    const onFocus = () => { void refreshImportStatus() }
+    const refreshPassive = () => {
+      const now = Date.now()
+      if (now - lastPassiveStatusAt.current < 1500) return
+      lastPassiveStatusAt.current = now
+      void refreshImportStatus()
+    }
+    const onFocus = () => { refreshPassive() }
     const onVisible = () => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') void refreshImportStatus()
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') refreshPassive()
     }
     if (app !== undefined && typeof app.importStatus === 'function') {
       globalThis.window?.addEventListener?.('focus', onFocus)
@@ -263,18 +279,19 @@ function LocationsSection({ actions, run, readOnly = false }) {
   const pickTeam = path => runExclusive(() => Promise.resolve(actions.setTeamWorkspace(path)).then((answer) => {
     setTeam(answer.team)
     app?.teamWorkspaceChanged(answer.team)
-    void refreshImportStatus()
+    void refreshImportStatus({ force: true })
   }))
   const moveData = () => {
     if (typeof app?.moveData !== 'function') return
     void runExclusive(() => app.moveData(team ?? undefined))
   }
-  const importDisabled = moving || readOnly || Boolean(data?.fixed) || Boolean(importInfo?.fixed)
+  const importFixed = Boolean(data?.fixed) || Boolean(importInfo?.fixed)
+  const importDisabled = moving || readOnly || importFixed
   const startImport = () => {
     if (importDisabled || typeof app?.importTeam !== 'function') return
     void runExclusive(() => Promise.resolve(app.importTeam()).then(async (started) => {
       if (started === false) {
-        const latest = await refreshImportStatus()
+        const latest = await refreshImportStatus({ force: true })
         if (latest !== null && !latest.available) {
           throw new Error(latest.reason === 'workspace'
             ? t('Choose a different team workspace before importing.')
@@ -303,7 +320,7 @@ function LocationsSection({ actions, run, readOnly = false }) {
       team === null ? null : h(FolderMenu, { value: team, team: true, actions, run, onPick: pickTeam, disabled: moving || readOnly })),
     data === null ? null : h(SetRow, { label: t('Data location'), hint: data.path, settingId: 'data-location' },
       data.fixed ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: moving || readOnly, onClick: moveData }, t('Change…'))),
-    app !== undefined && importInfo?.available
+    app !== undefined && importInfo?.available && !importFixed
       ? h(SetRow, { label: t('DeepSeek Harness team'), hint: importHint, settingId: 'dsh-team-import' },
         h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: importDisabled, onClick: startImport }, t('Import…')))
       : null)

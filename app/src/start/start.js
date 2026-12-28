@@ -527,7 +527,7 @@ function apply(next) {
   placeUI(next.place)
   const name = blockFor(next)
   // The import card comes once the data folder's arc has filled (start-window §6).
-  if (name === 'import' && name !== shown && !jump) director.through(0).then(() => { if (blockFor(s) === 'import') showBlock('import', false) })
+  if (name === 'import' && name !== shown && !jump && START !== 'moving') director.through(0).then(() => { if (blockFor(s) === 'import') showBlock('import', false) })
   else if (name !== shown) showBlock(name, jump)
   else { fillBlock(name); resize() }
   timeUI()

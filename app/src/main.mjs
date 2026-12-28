@@ -2200,6 +2200,7 @@ async function runImportFromSettings(offer, workspace) {
     mainWindow?.hide()
     if (startWindow.view !== undefined) startWindow.moving()
     else startWindow.open('moving')
+    startWindow.done('data')
     await stopHost()
     const sizes = await teamSizes(offer.from, offer.team).catch((error) => { console.error(error); return { sessions: 0 } })
     if (signal.aborted) {

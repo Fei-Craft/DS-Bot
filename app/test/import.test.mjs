@@ -2314,4 +2314,94 @@ describe('finding the team', () => {
     assert.deepEqual(persisted.keys, [])
     assert.deepEqual(persisted.keptKeys, ['.credentials.yaml', '.env'])
   })
+
+  test('replace: true avoids colliding with existing -sessions or -keys backup directories', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-backup-suffix-collision-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'notes.txt'), 'imported-chat')
+    write(join(from, '.credentials.yaml'), 'version: 1\nrecords:\n  deepseek/default:\n    apiKey: from-key\n')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing', sessionId: 's1' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's1', 'notes.txt'), 'existing-chat')
+    write(join(to, '.credentials.yaml'), 'version: 1\nrecords:\n  client-connection/grant: host-only\n')
+
+    const fixedIso = '2026-12-28T00:00:00.000Z'
+    const fixedStamp = fixedIso.replace(/[:.]/gu, '-')
+    const preExistingSessions = join(to, `bot-backup-${fixedStamp}-sessions`)
+    const preExistingKeys = join(to, `bot-backup-${fixedStamp}-keys`)
+    write(join(preExistingSessions, 'keep.txt'), 'prior-sessions-backup')
+    write(join(preExistingKeys, 'keep.txt'), 'prior-keys-backup')
+
+    t.mock.method(Date.prototype, 'toISOString', () => fixedIso)
+    const summary = await importTeam({ from, to, workspace, replace: true })
+
+    assert.equal(readFileSync(join(preExistingSessions, 'keep.txt'), 'utf8'), 'prior-sessions-backup')
+    assert.equal(readFileSync(join(preExistingKeys, 'keep.txt'), 'utf8'), 'prior-keys-backup')
+    assert.equal(summary.backup, join(to, `bot-backup-${fixedStamp}-1`))
+    assert.equal(summary.backupSessions, join(to, `bot-backup-${fixedStamp}-1-sessions`))
+    assert.equal(readFileSync(join(summary.backupSessions, 'g', 's1', 'notes.txt'), 'utf8'), 'existing-chat')
+  })
+
+  test('resolveModelPatchTarget throws ELOOP on symlink cycle or deep symlink chain without overwriting symlinks', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-patch-eloop-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), '- id: agent-default-model\n  config:\n    model: imported-model\n')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+
+    // 1. Two-hop symlink cycle (cordis.patch.yml -> hop.yml -> cordis.patch.yml).
+    const patchDir = join(to, 'profiles', 'ds-bot')
+    mkdirSync(patchDir, { recursive: true })
+    const patchLink = join(patchDir, 'cordis.patch.yml')
+    const hopLink = join(patchDir, 'hop.yml')
+    symlinkSync('hop.yml', patchLink)
+    symlinkSync('cordis.patch.yml', hopLink)
+
+    await assert.rejects(
+      () => importTeam({ from, to, workspace, profile: 'desktop', replace: true }),
+      (error) => error?.code === 'ELOOP',
+    )
+    assert.equal(lstatSync(patchLink).isSymbolicLink(), true)
+    assert.equal(lstatSync(hopLink).isSymbolicLink(), true)
+
+    // 2. Deep dangling symlink chain (>40 hops) must also reject with ELOOP rather than overwriting a link.
+    rmSync(patchDir, { recursive: true, force: true })
+    mkdirSync(patchDir, { recursive: true })
+    symlinkSync('hop-1.yml', patchLink)
+    for (let i = 1; i <= 42; i += 1) {
+      symlinkSync(`hop-${String(i + 1)}.yml`, join(patchDir, `hop-${String(i)}.yml`))
+    }
+    await assert.rejects(
+      () => importTeam({ from, to, workspace, profile: 'desktop', replace: true }),
+      (error) => error?.code === 'ELOOP',
+    )
+    assert.equal(lstatSync(join(patchDir, 'hop-40.yml')).isSymbolicLink(), true)
+  })
+
+  test('replace: true succeeds and backs up when existing target bot/state.json is corrupt', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-corrupt-state-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(to, 'bot', 'state.json'), '{truncated-corrupt-json')
+
+    const summary = await importTeam({ from, to, workspace, replace: true })
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.dsh1.name, 'Imported')
+    assert.ok(summary.backup)
+    assert.equal(readFileSync(join(summary.backup, 'state.json'), 'utf8'), '{truncated-corrupt-json')
+  })
 })

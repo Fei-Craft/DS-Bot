@@ -571,7 +571,9 @@ async function resolveModelPatchTarget(file) {
       cur = resolve(dirname(cur), raw)
     }
   }
-  return { target: cur, targetExisted: false }
+  const error = new Error(`ELOOP: too many symbolic links encountered, open '${file}'`)
+  error.code = 'ELOOP'
+  throw error
 }
 
 async function prepareModelRows(to, rows) {
@@ -642,11 +644,12 @@ async function restoreModelPatch({ dir, file, target = file, isSymlink = false, 
 }
 
 function uniqueBackupPath(to, prefix = 'bot-backup', stamp = new Date().toISOString().replace(/[:.]/gu, '-')) {
+  const taken = candidate => existsSync(candidate) || existsSync(`${candidate}-sessions`) || existsSync(`${candidate}-keys`)
   const base = join(to, `${prefix}-${stamp}`)
-  if (!existsSync(base)) return base
+  if (!taken(base)) return base
   for (let i = 1; ; i += 1) {
     const candidate = `${base}-${String(i)}`
-    if (!existsSync(candidate)) return candidate
+    if (!taken(candidate)) return candidate
   }
 }
 
@@ -671,8 +674,10 @@ export async function importTeam({ from, to, workspace, profile, dsh, currentVer
   if (within(real(workspace), real(join(to, 'bot')))) {
     throw new Error(`Workspace ${workspace} cannot be inside ${join(to, 'bot')}`)
   }
-  const present = existsSync(join(to, 'bot', 'state.json')) ? readJson(join(to, 'bot', 'state.json')) : undefined
-  if (!replace && Object.keys(present?.bots ?? {}).length > 0) throw new Error(`${to} already has a Bot team`)
+  if (!replace) {
+    const present = existsSync(join(to, 'bot', 'state.json')) ? readJson(join(to, 'bot', 'state.json')) : undefined
+    if (Object.keys(present?.bots ?? {}).length > 0) throw new Error(`${to} already has a Bot team`)
+  }
   for (const name of (existsSync(to) ? readdirSync(to) : []).filter(entry => /^\.import-\d+$/u.test(entry))) {
     await rm(join(to, name), { recursive: true, force: true })
   }
@@ -794,10 +799,9 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
 
   const targetBot = join(to, 'bot')
   const backupStamp = new Date().toISOString().replace(/[:.]/gu, '-')
-  const backupPath = replace && existsSync(targetBot) ? uniqueBackupPath(to, 'bot-backup', backupStamp) : undefined
-  const backupBase = replace
-    ? basename(backupPath ?? uniqueBackupPath(to, 'bot-backup', backupStamp))
-    : undefined
+  const backupCandidate = replace ? uniqueBackupPath(to, 'bot-backup', backupStamp) : undefined
+  const backupPath = replace && existsSync(targetBot) ? backupCandidate : undefined
+  const backupBase = backupCandidate !== undefined ? basename(backupCandidate) : undefined
   const sessionsBackupDir = backupBase !== undefined ? join(to, `${backupBase}-sessions`) : undefined
   const keysBackupDir = backupBase !== undefined ? join(to, `${backupBase}-keys`) : undefined
   const willBackupSessions = replace && sessions.some(({ id, group }) => existsSync(join(to, 'sessions', group, id)))

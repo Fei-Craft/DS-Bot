@@ -115,6 +115,7 @@ test('Settings Locations import status, confirmation cancel, and full backup + I
 
   await waitFor(() => startWindows().length >= 2 && startState()?.card?.kind === 'import', 'open start window with import card')
   assert.equal(win.visible, false, 'main window hidden during import')
+  assert.equal(startState().done.includes('data'), true, 'data phase marked done so import card does not wait on arc 0')
   assert.equal(startState().card.bots, 2)
   assert.equal(startState().card.groups, 1)
 
