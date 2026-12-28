@@ -70,6 +70,8 @@ export interface HostRuntime {
   agentPresetRows: any
   /** @owner src/host/turns.js */
   agentWorkView: any
+  /** @owner src/host/announcements.js */
+  announcements: any
   /** @owner src/host/approvals.js */
   answerApproval: any
   /** @owner src/host/handoffs.js */
@@ -289,6 +291,8 @@ export interface HostRuntime {
   /** @owner src/host/capabilities.js */
   capabilityStatusesView: any
   /** @owner src/host/im/index.js */
+  captureCleanRoomReportOrigin: any
+  /** @owner src/host/im/index.js */
   captureImOrigin: any
   /** @owner src/host/turns.js */
   carryRunawayGuard: any
@@ -360,6 +364,8 @@ export interface HostRuntime {
   cleanExtraDirs: any
   /** @owner src/host/permissions.js */
   cleanRoomPermission: any
+  /** @owner src/host/im/index.js */
+  cleanRoomReportOrigin: any
   /** @owner src/host/folders.js */
   cleanWorkDir: any
   /** @owner src/host/turns.js */
@@ -382,6 +388,8 @@ export interface HostRuntime {
   clearProviderKey: any
   /** @owner src/host/groups.js */
   clearRoomIdleStreak: any
+  /** @owner src/host/groups.js */
+  clearRoomOriginState: any
   /** @owner src/host/im/index.js */
   clearRoomWebRound: any
   /** @owner src/host/turns.js */
@@ -812,6 +820,8 @@ export interface HostRuntime {
   hasActiveSessionClaim: any
   /** @owner src/host/dsh-adapter.js */
   hasActiveWorkClaim: any
+  /** @owner src/host/im/index.js */
+  hasCleanProactiveRoomReport: any
   /** @owner src/host/turns.js */
   hasDispatchedSessions: any
   /** @owner src/host/coordination-db.js */
@@ -1244,6 +1254,8 @@ export interface HostRuntime {
   noteHeldPartDeliveryRecovery: any
   /** @owner src/host/turns.js */
   noteLocalAgentEvent: any
+  /** @owner src/host/im/index.js */
+  noteMemberDelegation: any
   /** @owner src/host/resume.js */
   notePendingDelivery: any
   /** @owner src/host/models.js */
@@ -1601,6 +1613,8 @@ export interface HostRuntime {
   /** @owner src/host/dsh-adapter.js */
   registerPromptGate: any
   /** @owner src/host/store.js */
+  registerShutdownDrain: any
+  /** @owner src/host/store.js */
   registerStorageMigration: any
   /** @owner src/host/dsh-adapter.js */
   releaseAdoptedDispatchedContinuation: any
@@ -1736,6 +1750,10 @@ export interface HostRuntime {
   roomFolderNotice: any
   /** @owner src/host/im/index.js */
   roomHasImOrigin: any
+  /** @owner src/host/groups.js */
+  roomHasLiveWork: any
+  /** @owner src/host/groups.js */
+  roomHasPendingWork: any
   /** @owner src/host/turns.js */
   roomInbox: any
   /** @owner src/host/groups.js */
@@ -2032,6 +2050,8 @@ export interface HostRuntime {
   tagUsage: any
   /** @owner src/host/im/index.js */
   taintRoomImOrigin: any
+  /** @owner src/host/groups.js */
+  taintRoomReportOrigins: any
   /** @owner src/host/handoffs.js */
   takenWork: any
   /** @owner src/host/channel.js */
@@ -2104,6 +2124,8 @@ export interface HostRuntime {
   undeliveredReplyOf: any
   /** @owner src/host/resume.js */
   unreadOf: any
+  /** @owner src/host/im/index.js */
+  untaintCoordReport: any
   /** @owner src/host/roster.js */
   updateBot: any
   /** @owner src/host/update.js */

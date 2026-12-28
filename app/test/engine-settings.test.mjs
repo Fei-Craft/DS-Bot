@@ -557,7 +557,7 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
   const diagItems = findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'])
   assert.deepEqual(Array.from(diagItems, b => b.props['data-builtin-config']), ['shell', 'agent-loop'])
 
-  // WebSearchSettingsPage renders Search & Web fetch sections directly without duplicating namespace names.
+  // WebSearchSettingsPage renders its rows without headings that only repeat the row labels.
   const webHarness = createHarness(mod.WebSearchSettingsPage, { readOnly: false })
   webHarness.render()
   await new Promise(resolve => setTimeout(resolve, 15))
@@ -566,7 +566,7 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
   assert.ok(textOf(webTree).includes('Search provider'))
   assert.equal(textOf(webTree).includes('Max searches per request'), false, 'auto search provider hides unrelated legacy fields')
   const sectionHeadings = findAll(webTree, n => n.type === 'h3').map(textOf)
-  assert.deepEqual(sectionHeadings, ['Search', 'Web fetch'], 'WebSearchSettingsPage uses Search and Web fetch sections')
+  assert.deepEqual(Array.from(sectionHeadings), [], 'WebSearchSettingsPage adds no section headings of its own')
 
   // Reopening PluginsSettingsPage renders cached data immediately (zero blank Loading… flash) while revalidating.
   const reopenHarness = createHarness(mod.PluginsSettingsPage, { readOnly: false })
@@ -2920,17 +2920,17 @@ test('PluginsSettingsPage onlyWindowPlugins mode skips RPCs, hides when empty, r
   const fullTree = fullHarness.render()
   assert.equal(findAll(fullTree, n => n.props?.['data-ui-plugin'] === 'local:demo-badge').length, 1, 'Window plugins render immediately before engine-plugins-list resolves')
 
-  // 4) EngineDiagnosticsSection keeps summary hint rendered across toggle and expands items independently.
+  // 4) EngineDiagnosticsSection is a title-only toggle and expands items independently.
   const diagHarness = createHarness(mod.EngineDiagnosticsSection, { readOnly: false })
   let diagTree = diagHarness.render({ readOnly: false })
   const toggleBtn = findAll(diagTree, n => n.type === 'button' && n.props?.['data-engine-diagnostics-toggle'] !== undefined)[0]
-  assert.equal(findAll(toggleBtn, n => n.props?.className === 'bt-set-hint').length, 1, 'collapsed toggle renders summary hint')
+  assert.equal(findAll(toggleBtn, n => n.props?.className === 'bt-set-hint').length, 0, 'collapsed toggle is title only')
   toggleBtn.props.onClick()
   diagHarness.render({ readOnly: false })
   await new Promise(resolve => setTimeout(resolve, 25))
   diagTree = diagHarness.render({ readOnly: false })
   const openToggleBtn = findAll(diagTree, n => n.type === 'button' && n.props?.['data-engine-diagnostics-toggle'] !== undefined)[0]
-  assert.equal(findAll(openToggleBtn, n => n.props?.className === 'bt-set-hint').length, 1, 'expanded toggle keeps summary hint for stable header height')
+  assert.equal(findAll(openToggleBtn, n => n.props?.className === 'bt-set-hint').length, 0, 'expanded toggle keeps the same header height')
 
   const shellBtn = findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'shell')[0]
   const loopBtn = findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'agent-loop')[0]
