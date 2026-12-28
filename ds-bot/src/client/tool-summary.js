@@ -20,16 +20,17 @@ export const TOOL_PHRASES = [
 ]
 
 // Non-excluded built-in tools that `toolActivity` names individually.
-const NAMED_PHRASES = {
+const NAMED_PHRASES = Object.assign(Object.create(null), {
   capabilities: 'Preparing tools',
   list_secrets: 'Checking the keys',
   list_bots: 'Checking the team',
   read_own_chat: 'Looking back through the chat',
   bot_recall: 'Checking memory',
   recall: 'Checking memory',
-}
+})
 
 const FAILED_SUFFIX = /\s+[—-]\s+failed$/i
+const READ_ONLY_BLOCKED = /^blocked in read-only mode:\s*/i
 const SECRET_RES = [
   [/\b(Authorization)\s*:\s*(?:Bearer|Basic)\s+\S+/gi, '$1: [hidden]'],
   [/\b(api[-_]?key|apikey|access[-_]?token|auth[-_]?token|token|client[-_]?secret|password|passwd|secret|private[-_]?key)\b(\s*[=:]\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1$2[hidden]'],
@@ -51,15 +52,29 @@ export function isToolSummaryExcluded(name) {
 function nativeCategory(name) {
   const raw = String(name ?? '').trim()
   const bare = bareToolName(raw)
-  const named = NAMED_PHRASES[raw] ?? NAMED_PHRASES[bare]
+  const named = (Object.hasOwn(NAMED_PHRASES, raw) ? NAMED_PHRASES[raw] : undefined)
+    ?? (Object.hasOwn(NAMED_PHRASES, bare) ? NAMED_PHRASES[bare] : undefined)
   if (named !== undefined) return named
   const probe = bare !== '' ? bare : raw
   return TOOL_PHRASES.find(([pattern]) => pattern.test(probe) || (probe !== raw && pattern.test(raw)))?.[1] ?? 'Using a tool'
 }
 
+// Match bare tool identifiers (`ask_user`, `Show_View`), explicit MCP/team namespaces
+// (`mcp__...`, `dsbot/...`), or call-syntax `<server>/<tool>(...)` without dropping
+// arbitrary file paths (`src/client/show_view`) or verb-prefixed titles (`Read:src/remember`).
 function isExcludedHeadToken(text) {
+  if (cliActivityCategory(text) !== null) return false
   const head = /^([A-Za-z_][A-Za-z0-9_.:/-]*)/.exec(text)?.[1]
-  return head !== undefined && isToolSummaryExcluded(head)
+  if (head === undefined) return false
+  if (head.includes('/')) {
+    const parts = head.split('/')
+    if (parts.length !== 2 || /[:.]/.test(parts[0])) return false
+    const isNamespacedCall = text[head.length] === '('
+      || /^(?:ds-?bot|mcp)/i.test(parts[0])
+      || /^(?:bot_|cua|computer_)/i.test(parts[1])
+    if (!isNamespacedCall) return false
+  }
+  return isToolSummaryExcluded(head)
 }
 
 function normalizeCliDesc(raw) {
@@ -120,13 +135,17 @@ export function cliActivityCategory(line) {
 
 function classifyCliActivity(raw) {
   if (typeof raw !== 'string') return null
-  const desc = normalizeCliDesc(raw)
-  if (desc === '' || metaToolTextName(desc) !== undefined || isExcludedHeadToken(desc)) return null
-  const failed = FAILED_SUFFIX.test(desc)
-  const base = desc.replace(FAILED_SUFFIX, '').trim()
-  if (base === '' || /-----[A-Z0-9 ]*PRIVATE KEY-----/i.test(base)) return null
+  // Detect trailing ` — failed` on the full trimmed text before collapsing multiline
+  // inputs to their first line so multiline failure replays keep their failed flag.
+  const full = raw.replace(/^\s*▸\s*/, '').trim()
+  const hasFailedSuffix = FAILED_SUFFIX.test(full)
+  const desc = normalizeCliDesc(hasFailedSuffix ? full.replace(FAILED_SUFFIX, '').trim() : full)
+  if (desc === '') return null
+  const blocked = READ_ONLY_BLOCKED.test(desc)
+  const base = (blocked ? desc.replace(READ_ONLY_BLOCKED, '') : desc).trim()
+  if (base === '' || metaToolTextName(base) !== undefined || isExcludedHeadToken(base) || /-----[A-Z0-9 ]*PRIVATE KEY-----/i.test(base)) return null
   const cat = cliActivityCategory(base)
-  return { ...(cat ?? { labelKey: 'Using a tool' }), failed, rawDesc: base }
+  return { ...(cat ?? { labelKey: 'Using a tool' }), failed: hasFailedSuffix || blocked, rawDesc: base }
 }
 
 /**

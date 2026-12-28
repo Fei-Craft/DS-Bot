@@ -191,6 +191,7 @@ export function resolvedTurnToolsSource(nodes, turn) {
   if (existing !== undefined) return existing
 
   let cached
+  let dirty = true
   let active = false
   let offBase
   const listeners = new Set()
@@ -224,19 +225,21 @@ export function resolvedTurnToolsSource(nodes, turn) {
     const wantedKeys = new Set()
     for (const node of toolNodes) {
       const rawId = node?.data?.root?.callId
-      const key = typeof rawId === 'string' && rawId !== '' ? sameIdKey(rawId) : undefined
+      const key = typeof rawId === 'string' ? sameIdKey(rawId) : undefined
       if (key !== undefined) wantedKeys.add(key)
       const sameId = key !== undefined ? nodes.source(key)?.getSnapshot() : undefined
       const root = callOf(node, sameId)
       if (root !== null) next.push({ root })
     }
     if (active) syncSameIdSubs(wantedKeys)
+    dirty = false
     if (cached !== undefined && sameRoots(cached, next)) return cached
     cached = next
     return cached
   }
 
   const notify = () => {
+    dirty = true
     const before = cached
     const after = read()
     if (after !== before) {
@@ -245,11 +248,12 @@ export function resolvedTurnToolsSource(nodes, turn) {
   }
 
   const source = {
-    getSnapshot: () => read(),
+    getSnapshot: () => (active && !dirty && cached !== undefined ? cached : read()),
     subscribe: (listener) => {
       listeners.add(listener)
       if (!active) {
         active = true
+        dirty = true
         offBase = base.subscribe(notify)
         read()
       }
@@ -257,6 +261,7 @@ export function resolvedTurnToolsSource(nodes, turn) {
         listeners.delete(listener)
         if (listeners.size === 0 && active) {
           active = false
+          dirty = true
           offBase?.()
           offBase = undefined
           for (const off of sameIdSubs.values()) off()

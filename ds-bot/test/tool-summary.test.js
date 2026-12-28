@@ -398,3 +398,48 @@ test('slash-namespaced and mixed-case ACP card/event/cua tools are excluded from
   assert.equal(summary.total, 2)
   assert.deepEqual(summary.items.map(i => i.labelKey), ['Opening a file', 'Opening a file'])
 })
+
+test('multiline failed CLI activity, read-only blocked lines, path/verb tokens, and prototype tool names classify safely', () => {
+  // 1. Direct multiline input keeps trailing ` — failed` before taking first line and folds in place.
+  const multi = buildToolSummary({
+    activities: ['▸ Run git commit -m "a\nb"', '▸ Run git commit -m "a\nb" — failed'],
+    running: false,
+  })
+  assert.equal(multi.total, 1)
+  assert.equal(multi.failed, 1)
+  assert.equal(multi.items[0].labelKey, 'Running shell commands')
+  assert.equal(sanitizeToolSummaryActivity('▸ Run echo one\necho two — failed')?.failed, true)
+
+  // 2. Read-only blocked lines classify by inner action as failed and fold against a prior matching start line.
+  const blockedPaired = buildToolSummary({
+    activities: ['▸ Run `rm -rf tmp`', '▸ Blocked in read-only mode: Run `rm -rf tmp`'],
+    running: false,
+  })
+  assert.equal(blockedPaired.total, 1)
+  assert.equal(blockedPaired.failed, 1)
+  assert.equal(blockedPaired.items[0].labelKey, 'Running shell commands')
+  const blockedAlone = sanitizeToolSummaryActivity('▸ Blocked in read-only mode: Edit src/a.js')
+  assert.equal(blockedAlone?.failed, true)
+  assert.equal(blockedAlone?.labelKey, 'Writing changes')
+
+  // 3. Verb-prefixed or file-path tokens ending in excluded names are NOT dropped.
+  const paths = buildToolSummary({
+    activities: ['▸ Read:src/remember', '▸ edit:tools/forget', '▸ src/client/show_view', '▸ src/remember'],
+    running: false,
+  })
+  assert.equal(paths.total, 4)
+  assert.deepEqual(paths.items.map(i => i.labelKey), ['Opening a file', 'Writing changes', 'Using a tool', 'Using a tool'])
+
+  // 4. Native tool names colliding with Object.prototype properties never yield functions/objects.
+  const proto = buildToolSummary({
+    tools: ['constructor', 'toString', 'hasOwnProperty', '__proto__', 'mcp__srv__constructor']
+      .map((name, i) => tool({ callId: `p${i}`, name })),
+    running: false,
+  })
+  assert.equal(proto.total, 5)
+  for (const item of proto.items) {
+    assert.equal(typeof item.labelKey, 'string')
+    assert.equal(item.labelKey, 'Using a tool')
+    assert.equal(typeof item.label, 'string')
+  }
+})

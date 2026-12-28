@@ -818,3 +818,121 @@ test('Desktop mixed Bot+human turn emits pure-tool summary and DSH Web stays liv
   assert.equal(rowOf(closedCell).length, 1)
   assert.equal(rowOf(closedCell)[0].props.summary.live, false, 'closed turn settles DSH Web summary')
 })
+
+test('pure-tool synthetic summary row receives New unread divider while keeping empty-page auto-fill count at 0', async () => {
+  const { SessionTranscript, h, mountDom } = await desktopHarness()
+  const deferStates = []
+  const pureToolLog = {
+    kind: 'ds-bot/session-log',
+    version: 1,
+    sessionId: SESSION,
+    segment: 0,
+    closed: true,
+    events: [
+      { type: 'turn/start', seq: 1, time: 2000, data: { turn: 1 } },
+      { type: 'tool/call', seq: 2, time: 2001, data: { turn: 1, step: 1, callId: 'c1', name: 'read_file', arguments: {} } },
+      { type: 'tool/result', seq: 3, time: 2002, data: { turn: 1, step: 1, callId: 'c1', message: { source: { callId: 'c1' }, isError: false, content: [{ type: 'text', text: 'ok' }] } } },
+      { type: 'turn/end', seq: 4, time: 2003, data: { turn: 1, reason: { kind: 'completed' } } },
+    ],
+    writing: null,
+  }
+  const view = mountDom(h(SessionTranscript, {
+    log: pureToolLog,
+    sessionId: SESSION,
+    bot,
+    roster: { ...roster, prefs: { thinking: false } },
+    useUi: pick => pick({ visits: { [SESSION]: { seen: 1500, entered: 2500 } } }),
+    actions: { openSession() {}, noteTurnTime() {} },
+    onDeferState: (...args) => deferStates.push(args),
+    classic: false,
+  }))
+  try {
+    assert.ok(view.host.querySelector('.bt-agent-acts'), 'synthetic pure-tool summary row renders')
+    assert.ok(view.host.querySelector('.bt-new-sep'), 'New unread divider renders on pure-tool synthetic summary row')
+    const lastDefer = deferStates.at(-1)
+    assert.ok(lastDefer, 'onDeferState fired')
+    assert.equal(lastDefer[2], 0, 'deferVisibleRowCount excludes synthetic-only tool tails so empty-page auto-fill still escalates')
+  } finally {
+    view.unmount()
+  }
+})
+
+test('activity-row-lazy stays dormant on idle sessions, activates when running/preparing, and exposes compact-lazy reset', async () => {
+  let dynamicImports = 0
+  let lazyMounted = 0
+  const proxyBundle = await build({
+    stdin: {
+      contents: "export { ActivityIndicator } from './ui/src/lazy-client/activity-row-lazy.js'",
+      resolveDir: appDir,
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react'],
+    plugins: [{
+      name: 'stub-compact-lazy',
+      setup(b) {
+        b.onResolve({ filter: /compact-lazy\.js$/ }, () => ({ path: 'compact-lazy', namespace: 'stub' }))
+        b.onResolve({ filter: /activity-row\.js$/ }, () => ({ path: 'activity-row', namespace: 'stub' }))
+        b.onLoad({ filter: /^activity-row$/, namespace: 'stub' }, () => ({ contents: 'export const ActivityIndicator = () => null', loader: 'js' }))
+        b.onLoad({ filter: /^compact-lazy$/, namespace: 'stub' }, () => ({
+          contents: `
+            export function createCompactLazy({ name, load }) {
+              let resets = 0
+              function Comp(props) {
+                globalThis.__onLazyMount(name, load)
+                return { type: 'compact-lazy', props: { name, ...props } }
+              }
+              Comp.reset = () => { resets += 1; globalThis.__onReset(resets) }
+              return Comp
+            }
+          `,
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+  const mod = { exports: {} }
+  let resetCalls = 0
+  const refCell = { current: false }
+  runInNewContext(proxyBundle.outputFiles[0].text, {
+    module: mod,
+    exports: mod.exports,
+    __onLazyMount: (_name, load) => { lazyMounted += 1; if (typeof load === 'function') dynamicImports += 1 },
+    __onReset: n => { resetCalls = n },
+    require: (name) => {
+      if (name === 'react') return { createElement: (type, props) => ({ type, props }), useRef: () => refCell }
+      throw new Error(`unexpected require ${name}`)
+    },
+  })
+  const { ActivityIndicator } = mod.exports
+  assert.equal(typeof ActivityIndicator.reset, 'function', 'ActivityIndicator exposes reset for error-boundary recovery')
+  ActivityIndicator.reset()
+  assert.equal(resetCalls, 1)
+
+  const idleOut = ActivityIndicator({
+    sessionId: 's1',
+    away: false,
+    useRoster: pick => pick({ byId: { s1: { id: 's1' } }, roomsById: {} }),
+    useSessionStatus: pick => pick(new Map()),
+    useWork: pick => pick({ bots: {} }),
+    useLive: pick => pick({}),
+  })
+  assert.equal(idleOut, null, 'idle session must not mount lazy ActivityIndicator or fetch chunk')
+  assert.equal(lazyMounted, 0)
+  assert.equal(dynamicImports, 0)
+
+  const runningOut = ActivityIndicator({
+    sessionId: 's1',
+    away: false,
+    useRoster: pick => pick({ byId: { s1: { id: 's1' } }, roomsById: {} }),
+    useSessionStatus: pick => pick(new Map([['s1', { running: true }]])),
+    useWork: pick => pick({ bots: {} }),
+    useLive: pick => pick({}),
+  })
+  assert.ok(runningOut, 'running session mounts LazyActivityIndicator')
+  assert.equal(refCell.current, true)
+})

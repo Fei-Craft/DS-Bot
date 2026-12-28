@@ -371,4 +371,43 @@ test('resolvedTurnToolsSource isolates settled turn summaries across reused shor
   const sameTurnSummary = buildToolSummary({ tools: sameTurnRecords, running: false })
   assert.equal(sameTurnSummary.total, 2, 'same-turn callId reuse keeps both steps')
   assert.equal(sameTurnSummary.failed, 1, 'earlier step failure is preserved')
+
+  // 3. Repeated empty callId ('') resolves via sameIdKey('') so earlier step state is not overwritten.
+  const s3 = session()
+  const emptyIdChat = page()
+  const emptyIdNodes = emptyIdChat.assembler.snapshot('chat').nodes
+  emptyIdChat.add(
+    s3.turnStart(1),
+    s3.stepStart(1, 1), s3.call(1, 1, '', 11, 'read_file'), s3.result(1, 1, '', { isError: true }), s3.stepEnd(1, 1),
+    s3.stepStart(1, 2), s3.call(1, 2, '', 12, 'bash'), s3.result(1, 2, ''), s3.stepEnd(1, 2),
+    s3.turnEnd(1),
+  )
+  const emptyIdRecords = collectTurnToolCalls(resolvedTurnToolsSource(emptyIdNodes, 1).getSnapshot())
+  assert.deepEqual(emptyIdRecords.map(r => [r.name, r.failed]), [
+    ['read_file', true],
+    ['bash', false],
+  ])
+  const emptyIdSummary = buildToolSummary({ tools: emptyIdRecords, running: false })
+  assert.equal(emptyIdSummary.total, 2)
+  assert.equal(emptyIdSummary.failed, 1)
+
+  // 4. Subscribed getSnapshot() serves cached array in O(1) without rescanning nodes.values().
+  let valuesScans = 0
+  const baseValues = emptyIdNodes.values.bind(emptyIdNodes)
+  const countingNodes = Object.create(emptyIdNodes, {
+    values: { value: () => { valuesScans += 1; return baseValues() } },
+  })
+  const cachedSource = resolvedTurnToolsSource(countingNodes, 1)
+  const offCached = cachedSource.subscribe(() => {})
+  try {
+    const scansAfterSub = valuesScans
+    const first = cachedSource.getSnapshot()
+    const second = cachedSource.getSnapshot()
+    const third = cachedSource.getSnapshot()
+    assert.equal(first, second)
+    assert.equal(second, third)
+    assert.equal(valuesScans, scansAfterSub, 'repeated getSnapshot() calls while subscribed must not rescan nodes.values()')
+  } finally {
+    offCached()
+  }
 })

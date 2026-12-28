@@ -14,6 +14,15 @@ import { serviceOf } from './services.js'
 
 export const currentSession = bot => (typeof bot?.sessionId === 'string' && bot.sessionId !== '' ? bot.sessionId : bot?.id)
 
+// Execution scope is not the foreground chat address: a Worker has its own
+// Session, but still acts for the room that dispatched it.
+export function executionRoomId(rt, id, { includePast = false } = {}) {
+  const group = rt.groupOwners?.get?.(id)
+  return (typeof group === 'string' ? group : group?.roomId)
+    ?? rt.workerOwners?.get(id)?.roomId ?? rt.taskOwners?.get?.(id)?.roomId
+    ?? (includePast ? rt.pastOwners?.get?.(id)?.roomId : undefined)
+}
+
 export const MAX_PARENT_SESSION_DEPTH = 32
 
 const CALLER_RESOLUTION_MESSAGES = {

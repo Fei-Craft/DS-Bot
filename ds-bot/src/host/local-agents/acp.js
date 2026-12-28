@@ -3912,16 +3912,19 @@ const waitingSubagentStatus = (turn) => {
   const [label] = turn.asyncSubagents.values()
   return label ? `Waiting on subagent · ${label}` : 'Waiting on subagent'
 }
+const oneLine = value => String(value ?? '').replace(/\s+/g, ' ').trim()
 // One line a person can act on: what kind of action, on what.
 export const describeCall = (call, ownOpts) => {
   if (isSubagentCall(call, ownOpts)) return describeSubagentCall(call)
   const input = inputOf(call)
-  const command = input.command ?? input.cmd ?? input.CommandLine
-  const target = typeof command === 'string' ? `\`${command.length > 160 ? `${command.slice(0, 157)}…` : command}\``
-    : (call.locations ?? []).map(location => location?.path).filter(Boolean).join(', ')
-      || input.path || input.file_path || input.Path || input.TargetFile || input.url || input.query || input.pattern || ''
+  const rawCommand = input.command ?? input.cmd ?? input.CommandLine
+  const command = typeof rawCommand === 'string' ? oneLine(rawCommand) : undefined
+  const target = command !== undefined ? `\`${command.length > 160 ? `${command.slice(0, 157)}…` : command}\``
+    : oneLine((call.locations ?? []).map(location => location?.path).filter(Boolean).join(', ')
+      || input.path || input.file_path || input.Path || input.TargetFile || input.url || input.query || input.pattern || '')
   const verb = VERBS[call.kind]
-  const title = typeof call.title === 'string' && call.title.trim() !== '' ? call.title.trim() : undefined
+  const titleText = typeof call.title === 'string' ? oneLine(call.title) : ''
+  const title = titleText !== '' ? titleText : undefined
   const rawTarget = String(target).replaceAll('`', '')
   if (title !== undefined && (target === '' || (title.includes(rawTarget) && (verb === undefined || title !== rawTarget)))) return title
   if (verb !== undefined && target !== '') return `${verb} ${target}`

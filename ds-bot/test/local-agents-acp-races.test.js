@@ -1097,3 +1097,25 @@ test('ACP failure reuses the first reported activity description when input arri
   assert.ok(activityTexts[0].startsWith('▸ '))
   assert.equal(activityTexts[1], `${activityTexts[0]} — failed`)
 })
+
+test('ACP collapses multiline commands and titles to single-line activity and failure replay lines', async t => {
+  const { engine, worker } = sharedWorker()
+  t.after(() => engine.close())
+  const session = worker.createSession('multiline-test')
+  session.acpSessionId = 'acp-multiline'
+  engine.sessions.set('multiline-test', session)
+  const events = []
+  session.push = event => events.push(event)
+  const send = update => engine.onNotice('session/update', { sessionId: 'acp-multiline', update })
+
+  send({ sessionUpdate: 'tool_call', toolCallId: 'm1', kind: 'execute', rawInput: { command: 'cd app\nnpm test' }, status: 'in_progress' })
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'm1', status: 'failed' })
+  send({ sessionUpdate: 'tool_call', toolCallId: 'm2', title: 'Run git commit\n-m "a\nb"', status: 'failed' })
+
+  const activityTexts = events.filter(e => e.type === 'activity').map(e => e.text)
+  assert.equal(activityTexts.length, 3)
+  for (const line of activityTexts) assert.equal(/[\r\n]/.test(line), false, `activity line must be single-line: ${JSON.stringify(line)}`)
+  assert.equal(activityTexts[0], '▸ Run `cd app npm test`')
+  assert.equal(activityTexts[1], '▸ Run `cd app npm test` — failed')
+  assert.equal(activityTexts[2], '▸ Run git commit -m "a b" — failed')
+})
