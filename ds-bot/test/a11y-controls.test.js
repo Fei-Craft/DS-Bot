@@ -134,6 +134,23 @@ test('SettingRow auto-wires label IDs via useId without overwriting explicit ari
   assert.equal(iconBtn.props['aria-labelledby'], iconBtnLabel.props.id)
   assert.equal(iconBtn.props.id, undefined)
 
+  // 9b. Native button rendering visible text via a custom child component preserves Label in Name.
+  function ButtonLabel({ text }) { return h('span', null, text) }
+  tree = harness.render(h(SettingRow, { label: 'Export data' },
+    h('button', { type: 'button' }, h(ButtonLabel, { text: 'Export' }))))
+  const compBtnLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const compBtn = findAll(tree, n => n.type === 'button')[0]
+  assert.ok(compBtn.props.id, 'button with custom child component gets an id for compound aria-labelledby')
+  assert.equal(compBtn.props['aria-labelledby'], `${compBtnLabel.props.id} ${compBtn.props.id}`)
+
+  // 9c. Single control alongside a decorative badge span still gets aria-labelledby directly.
+  tree = harness.render(h(SettingRow, { label: 'Experimental mode' },
+    h('span', { className: 'bt-badge' }, 'Beta'),
+    h(Switch, { on: false, onChange: () => {} })))
+  const badgeRowLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const badgeRowSwitch = findAll(tree, n => n.props?.role === 'switch')[0]
+  assert.equal(badgeRowSwitch.props['aria-labelledby'], badgeRowLabel.props.id)
+
   // 10. Nested array children (e.g. [items.map(...)]) are flattened for both single-control and group wiring.
   tree = harness.render(h(SettingRow, { label: 'Mapped input' }, [[h('input', { type: 'text' })]]))
   const mappedSingleLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]

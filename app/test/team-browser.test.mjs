@@ -1469,6 +1469,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     { leftDrawer: true },
     { memory: 'b1' },
     { releaseNotes: { mode: 'manual' } },
+    { announcements: { mode: 'manual' } },
   ]) {
     uiState = nextUi
     tree = render()
@@ -1493,7 +1494,12 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
 
   const makeDomNode = (spec) => ({
     ...spec,
-    closest: sel => (sel === '[data-leaving]' && spec.leaving === true ? {} : null),
+    closest: sel => (
+      (sel.includes('[data-leaving]') && spec.leaving === true)
+      || (sel.includes('[aria-hidden="true"]') && spec.ancestorAriaHidden === true)
+        ? {}
+        : null
+    ),
     getAttribute: name => (name === 'aria-hidden' ? (spec.ariaHidden ?? null) : null),
   })
   const syncObservers = () => {
@@ -1543,13 +1549,20 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   clickSkip()
   assert.equal(mainFocusCalls, 4)
 
-  // Leaving modal (`data-leaving`) restores skip link availability.
+  // Leaving modal (`data-leaving`) or modal hidden by an ancestor `aria-hidden="true"` restores skip link.
   domNodes = [makeDomNode({ ariaModal: 'true', leaving: true })]
   syncObservers()
   assert.equal(skipLink().props.tabIndex, undefined)
   assert.equal(skipLink().props['aria-hidden'], undefined)
   clickSkip()
   assert.equal(mainFocusCalls, 5)
+
+  domNodes = [makeDomNode({ ariaModal: 'true', ancestorAriaHidden: true })]
+  syncObservers()
+  assert.equal(skipLink().props.tabIndex, undefined)
+  assert.equal(skipLink().props['aria-hidden'], undefined)
+  clickSkip()
+  assert.equal(mainFocusCalls, 6)
 
   // Irrelevant streaming / terminal childList mutations and unrelated class/aria-hidden/data-leaving
   // attribute mutations must NOT trigger document.querySelectorAll scans.

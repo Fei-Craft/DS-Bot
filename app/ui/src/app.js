@@ -411,8 +411,7 @@ function hasRelevantDomCoverMutation(records, doc, openNow = false) {
       if (t?.nodeType !== 1) continue
       const a = r.attributeName
       if (a === 'aria-modal' || a === 'data-overlay'
-        || (a === 'data-leaving' && nodeTouchesDomCover(t))
-        || (a === 'aria-hidden' && matchesDomCover(t))
+        || ((a === 'data-leaving' || a === 'aria-hidden') && nodeTouchesDomCover(t))
         || (a === 'class' && (matchesDomCover(t) || (openNow && (t === doc?.body || t.parentNode === doc?.body || t.hasAttribute?.('data-overlay')))))) return true
       continue
     }
@@ -431,7 +430,7 @@ function hasActiveDomCover(doc = typeof document === 'undefined' ? null : docume
   if (!doc) return false
   if (typeof doc.querySelectorAll === 'function') {
     for (const cover of doc.querySelectorAll(COVERING_DOM_SELECTOR)) {
-      if (typeof cover.closest === 'function' && cover.closest('[data-leaving]')) continue
+      if (typeof cover.closest === 'function' && cover.closest('[data-leaving], [aria-hidden="true"]')) continue
       if (typeof cover.getAttribute === 'function' && cover.getAttribute('aria-hidden') === 'true') continue
       return true
     }
@@ -491,7 +490,8 @@ function hasCoveringUiOverlay(state, overlaysChunkFailed) {
     || state.exchange
     || state.groupActivity
     || state.memory
-    || state.releaseNotes,
+    || state.releaseNotes
+    || state.announcements,
   )
 }
 

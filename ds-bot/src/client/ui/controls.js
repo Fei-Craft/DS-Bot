@@ -218,10 +218,22 @@ function hasVisibleText(node) {
   if (isReactElement(node)) {
     const ariaHidden = node.props?.['aria-hidden']
     if (ariaHidden === true || ariaHidden === 'true') return false
+    if (typeof node.type === 'function' || (typeof node.type === 'object' && node.type !== null)) return true
     return hasVisibleText(node.props?.children ?? node.children)
   }
   return false
 }
+
+const isDirectControl = el => (typeof el.type === 'string'
+  ? (NATIVE_LABELED_CONTROLS.has(el.type) || Boolean(el.props?.role))
+  : acceptsAriaLabelledby(el.type))
+
+const isSimpleBadge = el => (
+  typeof el.type === 'string'
+  && (el.type === 'span' || el.type === 'small' || el.type === 'code')
+  && !el.props?.role && !el.props?.onClick && el.props?.tabIndex == null
+  && (typeof el.props?.children === 'string' || typeof el.props?.children === 'number' || el.props?.children == null)
+)
 
 function wireSettingControl(children, labelId) {
   if (!children) return { content: children, groupProps: null }
@@ -231,10 +243,15 @@ function wireSettingControl(children, labelId) {
     if (isReactElement(list[i])) validIndexes.push(i)
   }
   if (validIndexes.length === 0) return { content: children, groupProps: null }
+  let idx = validIndexes[0]
   if (validIndexes.length > 1) {
-    return { content: children, groupProps: { role: 'group', 'aria-labelledby': labelId } }
+    const ctrlIndexes = validIndexes.filter(i => isDirectControl(list[i]))
+    if (ctrlIndexes.length === 1 && validIndexes.every(i => i === ctrlIndexes[0] || isSimpleBadge(list[i]))) {
+      idx = ctrlIndexes[0]
+    } else {
+      return { content: children, groupProps: { role: 'group', 'aria-labelledby': labelId } }
+    }
   }
-  const idx = validIndexes[0]
   const child = list[idx]
   const props = child.props ?? {}
   if (props['aria-label'] || props['aria-labelledby'] || props.label) {

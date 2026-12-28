@@ -34442,6 +34442,7 @@ function hasVisibleText(node) {
   if (isReactElement(node)) {
     const ariaHidden = node.props?.["aria-hidden"];
     if (ariaHidden === true || ariaHidden === "true") return false;
+    if (typeof node.type === "function" || typeof node.type === "object" && node.type !== null) return true;
     return hasVisibleText(node.props?.children ?? node.children);
   }
   return false;
@@ -34454,10 +34455,15 @@ function wireSettingControl(children, labelId) {
     if (isReactElement(list[i])) validIndexes.push(i);
   }
   if (validIndexes.length === 0) return { content: children, groupProps: null };
+  let idx = validIndexes[0];
   if (validIndexes.length > 1) {
-    return { content: children, groupProps: { role: "group", "aria-labelledby": labelId } };
+    const ctrlIndexes = validIndexes.filter((i) => isDirectControl(list[i]));
+    if (ctrlIndexes.length === 1 && validIndexes.every((i) => i === ctrlIndexes[0] || isSimpleBadge(list[i]))) {
+      idx = ctrlIndexes[0];
+    } else {
+      return { content: children, groupProps: { role: "group", "aria-labelledby": labelId } };
+    }
   }
-  const idx = validIndexes[0];
   const child = list[idx];
   const props = child.props ?? {};
   if (props["aria-label"] || props["aria-labelledby"] || props.label) {
@@ -34569,7 +34575,7 @@ function SearchInput({ value, onChange, placeholder = "", label = "", className 
     }, (0, import_react13.createElement)(CloseIcon)) : null
   );
 }
-var import_react13, NATIVE_LABELED_CONTROLS, isReactElement, cloneWithProps, acceptsAriaLabelledby, CONTROLS_CSS;
+var import_react13, NATIVE_LABELED_CONTROLS, isReactElement, cloneWithProps, isDirectControl, isSimpleBadge, acceptsAriaLabelledby, CONTROLS_CSS;
 var init_controls = __esm({
   "src/client/ui/controls.js"() {
     import_react13 = require("react");
@@ -34580,6 +34586,8 @@ var init_controls = __esm({
     NATIVE_LABELED_CONTROLS = /* @__PURE__ */ new Set(["input", "textarea", "select", "button"]);
     isReactElement = (node) => typeof import_react13.isValidElement === "function" ? (0, import_react13.isValidElement)(node) : Boolean(node && typeof node === "object" && "type" in node && "props" in node);
     cloneWithProps = (el, extra) => typeof import_react13.cloneElement === "function" ? (0, import_react13.cloneElement)(el, extra) : { ...el, props: { ...el.props, ...extra } };
+    isDirectControl = (el) => typeof el.type === "string" ? NATIVE_LABELED_CONTROLS.has(el.type) || Boolean(el.props?.role) : acceptsAriaLabelledby(el.type);
+    isSimpleBadge = (el) => typeof el.type === "string" && (el.type === "span" || el.type === "small" || el.type === "code") && !el.props?.role && !el.props?.onClick && el.props?.tabIndex == null && (typeof el.props?.children === "string" || typeof el.props?.children === "number" || el.props?.children == null);
     acceptsAriaLabelledby = (type) => type === Switch || type === InlineText || type === Choice || type === Segmented || type === SelectMenu;
     CONTROLS_CSS = `
 :root{--bt-spring-slide:${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
