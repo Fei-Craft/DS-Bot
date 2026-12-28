@@ -47891,7 +47891,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     setBotCapability: (botId, name, attached, mode = "always") => after(call2("bot-capability", { botId, name, attached, mode })),
     pluginsList: (refresh = false) => call2("plugins-list", { refresh }),
     pluginsCatalogRefresh: () => call2("plugins-catalog-refresh", {}),
-    pluginsPreview: (path2) => call2("plugins-preview", { path: path2 }),
+    pluginsPreview: (path2, signal) => call2("plugins-preview", { path: path2 }, signal),
     pluginsInstall: (body) => after(call2("plugins-install", body)),
     pluginsToggle: (id, enabled) => after(call2("plugins-toggle", { id, enabled })),
     pluginsRemove: (id) => after(call2("plugins-remove", { id })),
@@ -105437,12 +105437,15 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
   const [sourceUrl, setSourceUrl] = (0, import_react104.useState)("");
   const [localError, setLocalError] = (0, import_react104.useState)("");
   const mountedRef = (0, import_react104.useRef)(true);
+  const previewAbortRef = (0, import_react104.useRef)(null);
   const specRef = (0, import_react104.useRef)(spec);
   specRef.current = spec;
   (0, import_react104.useEffect)(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      previewAbortRef.current?.abort();
+      previewAbortRef.current = null;
     };
   }, []);
   const disabled = readOnly || busy || !view;
@@ -105453,17 +105456,29 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
   }), [actions.folders, actions.folderList, actions.folderPick]);
   const [result, setResult] = (0, import_react104.useState)(null);
   const showError = (error) => ({ error: pluginErrorText(error?.message || error) || t("Failed to load") });
+  const cancelPreview = () => {
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    setResult(null);
+  };
   const previewFolder = async (path2) => {
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
     const pending = { path: path2 };
     setResult(pending);
     try {
-      const response = await actions.pluginsPreview(path2);
+      const response = await actions.pluginsPreview(path2, controller.signal);
+      if (controller.signal.aborted || !mountedRef.current) return;
       setResult((current2) => current2 === pending ? response : current2);
     } catch (error) {
+      if (controller.signal.aborted || error?.name === "AbortError" || !mountedRef.current) return;
       setResult((current2) => current2 === pending ? showError(error) : current2);
+    } finally {
+      if (previewAbortRef.current === controller) previewAbortRef.current = null;
     }
   };
-  if (result) return (0, import_react104.createElement)(LocalPluginPreview, { result, onBack: () => setResult(null), Section: Section2, Row: Row4 });
+  if (result) return (0, import_react104.createElement)(LocalPluginPreview, { result, onBack: cancelPreview, Section: Section2, Row: Row4 });
   const clearLocalError = () => {
     if (mountedRef.current) setLocalError("");
   };

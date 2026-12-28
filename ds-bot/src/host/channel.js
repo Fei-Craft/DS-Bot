@@ -1387,9 +1387,22 @@ export function install(rt) {
   }
 
   const isLoopbackAuthority = (raw) => {
-    if (typeof raw !== 'string' || raw.trim() === '') return false
+    if (typeof raw !== 'string') return false
+    const trimmed = raw.trim()
+    if (trimmed === '' || /[/?#@\\\s]/u.test(trimmed)) return false
     try {
-      return isLoopbackHost(new URL(`http://${raw.trim()}`).hostname)
+      const parsed = new URL(`http://${trimmed}`)
+      if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '' || parsed.username !== '' || parsed.password !== '') return false
+      return isLoopbackHost(parsed.hostname)
+    } catch {
+      return false
+    }
+  }
+
+  const isSyntheticInternalOrigin = (origin) => {
+    if (typeof origin !== 'string' || origin === '') return false
+    try {
+      return new URL(origin).hostname.toLowerCase() === 'dsh.internal'
     } catch {
       return false
     }
@@ -1407,13 +1420,15 @@ export function install(rt) {
   }
 
   // Enforce local-only access for both remote phone/relay links and non-loopback
-  // or proxied HTTP sessions (failing closed on synthetic dsh.internal URLs without
-  // a loopback Host header).
+  // or proxied HTTP sessions: require non-synthetic requestOrigin to be loopback,
+  // validate requestHost when present, and fail closed on bare dsh.internal.
   const isRemoteChannelRequest = (remote, meta) => {
     if (remote) return true
     if (meta?.forwarded === true) return true
+    const syntheticInternal = meta?.requestOrigin !== undefined && isSyntheticInternalOrigin(meta.requestOrigin)
+    if (meta?.requestOrigin !== undefined && !syntheticInternal && !isLoopbackOrigin(meta.requestOrigin)) return true
     if (meta?.requestHost !== undefined) return !isLoopbackAuthority(meta.requestHost)
-    if (meta?.requestOrigin !== undefined) return !isLoopbackOrigin(meta.requestOrigin)
+    if (syntheticInternal) return true
     return false
   }
 

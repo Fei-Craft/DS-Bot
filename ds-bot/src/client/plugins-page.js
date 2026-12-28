@@ -646,11 +646,16 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
   const [sourceUrl, setSourceUrl] = useState('')
   const [localError, setLocalError] = useState('')
   const mountedRef = useRef(true)
+  const previewAbortRef = useRef(null)
   const specRef = useRef(spec)
   specRef.current = spec
   useEffect(() => {
     mountedRef.current = true
-    return () => { mountedRef.current = false }
+    return () => {
+      mountedRef.current = false
+      previewAbortRef.current?.abort()
+      previewAbortRef.current = null
+    }
   }, [])
   const disabled = readOnly || busy || !view
   // Leave folder creation out: this picker only previews existing directories.
@@ -659,17 +664,29 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
   }), [actions.folders, actions.folderList, actions.folderPick])
   const [result, setResult] = useState(null)
   const showError = error => ({ error: pluginErrorText(error?.message || error) || t('Failed to load') })
+  const cancelPreview = () => {
+    previewAbortRef.current?.abort()
+    previewAbortRef.current = null
+    setResult(null)
+  }
   const previewFolder = async path => {
+    previewAbortRef.current?.abort()
+    const controller = new AbortController()
+    previewAbortRef.current = controller
     const pending = { path }
     setResult(pending)
     try {
-      const response = await actions.pluginsPreview(path)
+      const response = await actions.pluginsPreview(path, controller.signal)
+      if (controller.signal.aborted || !mountedRef.current) return
       setResult(current => current === pending ? response : current)
     } catch (error) {
+      if (controller.signal.aborted || error?.name === 'AbortError' || !mountedRef.current) return
       setResult(current => current === pending ? showError(error) : current)
+    } finally {
+      if (previewAbortRef.current === controller) previewAbortRef.current = null
     }
   }
-  if (result) return h(LocalPluginPreview, { result, onBack: () => setResult(null), Section, Row })
+  if (result) return h(LocalPluginPreview, { result, onBack: cancelPreview, Section, Row })
 
   const clearLocalError = () => {
     if (mountedRef.current) setLocalError('')
