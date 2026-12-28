@@ -6,7 +6,7 @@ import { takePairingFragment } from './src/team/pair-fragment.ts'
 import { completeCloudSignIn, parseMobileAuthCallbackUrl, takeWebAuthCallbackParams } from './src/team/cloud-auth.ts'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { DefaultTheme, NavigationContainer, type NavigationState } from '@react-navigation/native'
-import { getLang, getLangLoadError, isLangLoaded, isSelectLangInFlight, normalizeMobileLangPref, onLangChange, resolvedLang, resolveTargetLocale, selectLang, setForegroundLanguageActive, setLang, type LangPref } from './src/ui/i18n.ts'
+import { getLang, getLangLoadError, isLangLoaded, isSelectLangInFlight, normalizeMobileLangPref, onLangChange, refreshSystemLang, resolvedLang, resolveTargetLocale, selectLang, setForegroundLanguageActive, setLang, type LangPref } from './src/ui/i18n.ts'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { listComputers, loadComputer, loadIdentityWithMeta, onPrefsChange, readPrefs, setActiveComputer, type PhoneIdentity, type SavedComputer } from './src/store.ts'
 import { ComputersCtx, type ComputerActions } from './src/nav/computers.ts'
@@ -52,12 +52,14 @@ function useLang(): string | undefined {
     let alive = true
     let hydrated = false
     let lastPrefsLang: LangPref | null = null
+    let lastDisplayedKey: string | null = null
     let lastNativeKey: string | null = null
     let notifiedDuringSet = false
     setForegroundLanguageActive(true)
     const syncDisplay = (syncNative = true) => {
       if (!alive) return
       const nextKey = `${getLang()}:${resolvedLang()}`
+      lastDisplayedKey = nextKey
       setLangKey(nextKey)
       if (
         syncNative &&
@@ -90,7 +92,7 @@ function useLang(): string | undefined {
       if (
         hydrated &&
         next === lastPrefsLang &&
-        ((getLang() === next && isLangLoaded(target)) ||
+        ((getLang() === next && isLangLoaded(target) && lastDisplayedKey === `${next}:${target}`) ||
           (err !== null && err.pref === next && err.locale === target))
       ) {
         return
@@ -126,8 +128,14 @@ function useLang(): string | undefined {
         }).catch(() => {})
         return
       }
-      if (getLang() === 'system' && resolveTargetLocale('system') !== resolvedLang()) {
-        void selectLang('system').catch(() => {})
+      if (hydrated && getLang() === 'system') {
+        const nextKey = `system:${resolveTargetLocale('system')}`
+        const pending = refreshSystemLang()
+        if (pending !== null) {
+          void pending.catch(() => {})
+        } else if (lastDisplayedKey !== nextKey) {
+          syncDisplay()
+        }
       }
     })
     return () => { alive = false; setForegroundLanguageActive(false); offPrefs(); offLang(); appSub.remove() }

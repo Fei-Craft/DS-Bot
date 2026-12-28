@@ -638,11 +638,15 @@ export function isSelectLangInFlight(): boolean {
   return activeSelectionSeq !== 0 && activeSelectionSeq === langSelectionSeq
 }
 
-const rollbackLoadedPref = (): LangPref => {
-  const committedTarget = resolveTargetLocale(committedPref)
-  if (isLangLoaded(committedTarget)) return committedPref
-  if (displayLocale !== null) return displayLocale
-  return committedPref
+const rollbackLoadedPref = (): LangPref => committedPref
+
+// Re-applies 'system' when the OS locale changed since the last committed displayLocale,
+// covering both loaded -> loaded (e.g. en -> zh) and loaded -> unloaded switches.
+export function refreshSystemLang(): Promise<boolean> | null {
+  if (langOverride !== 'system') return null
+  const target = resolveTargetLocale('system')
+  if (displayLocale === target) return null
+  return selectLang('system')
 }
 
 const extractErrorMessage = (err: unknown): string => {

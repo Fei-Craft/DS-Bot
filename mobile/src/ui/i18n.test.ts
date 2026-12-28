@@ -482,5 +482,99 @@ test('refreshNativeLocaleChannels skips Android sync while selectLang is in flig
   assert.deepEqual(calls, ['ja'])
 })
 
+test('refreshSystemLang detects loaded-to-loaded system locale switch and notifies listeners', async ctx => {
+  const origDateTimeFormat = Intl.DateTimeFormat
+  let currentSystemLocale = 'en-US'
+  Intl.DateTimeFormat = function () {
+    return { resolvedOptions: () => ({ locale: currentSystemLocale }) }
+  } as unknown as typeof Intl.DateTimeFormat
+  ctx.after(() => {
+    Intl.DateTimeFormat = origDateTimeFormat
+  })
+
+  const fresh = await import(`./i18n.ts?loaded-to-loaded=${Date.now()}`) as typeof import('./i18n.ts')
+  await fresh.selectLang('system')
+  assert.equal(fresh.getLang(), 'system')
+  assert.equal(fresh.resolvedLang(), 'en')
+
+  let notifications = 0
+  const off = fresh.onLangChange(() => { notifications++ })
+  ctx.after(off)
+
+  // No-op when system locale has not changed.
+  assert.equal(fresh.refreshSystemLang(), null)
+  assert.equal(notifications, 0)
+
+  // Switch system locale from loaded 'en' to loaded 'zh'.
+  currentSystemLocale = 'zh-CN'
+  // resolvedLang() already sees 'zh', which previously hid the change from App.tsx.
+  assert.equal(fresh.resolvedLang(), 'zh')
+  const pending = fresh.refreshSystemLang()
+  assert.notEqual(pending, null, 'refreshSystemLang must trigger even when the new system locale is already loaded')
+  assert.equal(await pending, true)
+  assert.equal(fresh.getLang(), 'system')
+  assert.equal(fresh.resolvedLang(), 'zh')
+  assert.equal(notifications, 1, 'onLangChange must fire so App.tsx remounts NavigationContainer and refreshes Android channels')
+
+  // Subsequent resume without another system change is a no-op.
+  assert.equal(fresh.refreshSystemLang(), null)
+  assert.equal(notifications, 1)
+})
+
+test('system locale switch to unloaded failing pack preserves system pref when displayLocale is already set', async ctx => {
+  const { registerHooks } = await import('node:module')
+  const origDateTimeFormat = Intl.DateTimeFormat
+  let currentSystemLocale = 'en-US'
+  Intl.DateTimeFormat = function () {
+    return { resolvedOptions: () => ({ locale: currentSystemLocale }) }
+  } as unknown as typeof Intl.DateTimeFormat
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.endsWith('/locales/ja.ts') || specifier.endsWith('/locales/ja.js')) {
+        return { url: 'mock:fail-ja-runtime', shortCircuit: true }
+      }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url === 'mock:fail-ja-runtime') {
+        throw new Error('network error loading ja')
+      }
+      return nextLoad(url, context)
+    },
+  })
+  ctx.after(() => {
+    Intl.DateTimeFormat = origDateTimeFormat
+    hooks.deregister()
+  })
+
+  const fresh = await import(`./i18n.ts?system-switch-fail=${Date.now()}`) as typeof import('./i18n.ts')
+  // Hydrate with 'system' -> 'en' so displayLocale is non-null ('en') and committedPref is 'system'.
+  await fresh.selectLang('system')
+  assert.equal(fresh.getLang(), 'system')
+  assert.equal(fresh.resolvedLang(), 'en')
+
+  // Switch OS language to unloaded 'ja-JP' and simulate foreground resume failing to load 'ja'.
+  currentSystemLocale = 'ja-JP'
+  const pending = fresh.refreshSystemLang()
+  assert.notEqual(pending, null)
+  await assert.rejects(() => pending!, /network error loading ja/)
+  assert.equal(fresh.getLang(), 'system', 'failed selectLang(system) must preserve system pref instead of rewriting to displayLocale')
+  assert.equal(fresh.resolvedLang(), 'en', 'display locale must keep falling back to previously loaded en')
+  assert.deepEqual(fresh.getLangLoadError(), {
+    pref: 'system',
+    locale: 'ja',
+    message: 'network error loading ja',
+  })
+
+  // Also verify setLang('system') error path preserves 'system'.
+  await new Promise<void>(resolve => {
+    const off = fresh.onLangChange(() => { off(); resolve() })
+    fresh.setLang('system')
+  })
+  assert.equal(fresh.getLang(), 'system', 'failed setLang(system) must preserve system pref instead of rewriting to displayLocale')
+  assert.equal(fresh.resolvedLang(), 'en')
+})
+
+
 
 

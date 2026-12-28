@@ -233,7 +233,14 @@ quickjs-emscripten-core and @jitl/quickjs-ng-wasmfile-release-sync
 (https://github.com/justjake/quickjs-emscripten, MIT License, Copyright (c)
 Jake Teton-Landis; bundles QuickJS-ng, MIT License) and acorn
 (https://github.com/acornjs/acorn, MIT License, Copyright (c) Marijn Haverbeke
-and contributors) from npm. esbuild is a build tool only. The plugin's
+and contributors) from npm. esbuild is a build tool only. opencc-js
+(https://github.com/nk2028/opencc-js, MIT AND Apache-2.0; MIT License,
+Copyright (c) 2020-2021 The nk2028 Project; dictionary data from opencc-data,
+https://github.com/nk2028/opencc-data, Apache License, Version 2.0) is a
+build-time devDependency used by ds-bot/scripts/build-zh-tw.mjs to generate
+the Traditional Chinese (zh-TW) locale files
+(ds-bot/src/shared/locales/zh-tw.js, ds-bot/src/shared/locales/zh-tw-runtime.js,
+and mobile/src/ui/locales/zh-tw.ts). The plugin's
 client.js bundles qrcode-generator from npm (MIT, Copyright (c) 2009 Kazuhiko
 Arase), and its link.js bundles the phone link from link/ with the packages
 it uses, listed below. The desktop app
