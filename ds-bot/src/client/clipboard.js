@@ -6,6 +6,16 @@ import { lruSet } from './memo.js'
 
 function fallbackCopyText(text) {
   if (typeof document === 'undefined' || !document.body || typeof document.execCommand !== 'function') return false
+  // The copy event carries the text: a dialog that keeps the focus to itself takes it
+  // back from the field at once, and the selection alone would then copy nothing.
+  let carried = false
+  const onCopy = (event) => {
+    if (!event.clipboardData) return
+    event.clipboardData.setData('text/plain', String(text ?? ''))
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    carried = true
+  }
   const area = document.createElement('textarea')
   area.value = String(text ?? '')
   area.setAttribute('readonly', '')
@@ -17,7 +27,12 @@ function fallbackCopyText(text) {
   area.focus()
   area.select()
   let ok = false
-  try { ok = document.execCommand('copy') === true } catch { ok = false }
+  document.addEventListener('copy', onCopy, true)
+  try {
+    const selected = document.activeElement === area
+    ok = document.execCommand('copy') === true && (carried || selected)
+  } catch { ok = false }
+  document.removeEventListener('copy', onCopy, true)
   area.remove()
   if (previous && typeof previous.focus === 'function') previous.focus()
   return ok
@@ -48,20 +63,36 @@ const MAX_CODE_COPIES = 50
 export const codeCopies = new Map()
 const autoCopyInFlight = new Map()
 const copyWatchers = new Set()
+let lastCopied = null
+// How often this text was copied, or 0 once another one took its place.
+export const copiedNow = text => text && lastCopied === text ? codeCopies.get(text) ?? 0 : 0
+
+const noteCopied = (code) => {
+  lastCopied = code
+  lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES)
+  for (const watcher of copyWatchers) watcher()
+}
 
 export const copyCode = (code) => {
   if (!code) return Promise.resolve(false)
   return writeClipboardText(code).then((ok) => {
-    if (!ok) return false
-    lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES)
-    for (const watcher of copyWatchers) watcher()
-    return true
+    if (ok) noteCopied(code)
+    return ok
   })
+}
+
+// Copies inside the current click, before anything else can take the focus or use the
+// click up. False where only an asynchronous write can do it (the Desktop bridge).
+export const copyCodeNow = (code) => {
+  if (!code || (typeof window !== 'undefined' && typeof window.dsBotApp?.copyText === 'function')) return false
+  if (!fallbackCopyText(code)) return false
+  noteCopied(code)
+  return true
 }
 
 export const autoCopyCode = (code) => {
   if (!code) return Promise.resolve(false)
-  if ((codeCopies.get(code) ?? 0) > 0) return Promise.resolve(true)
+  if (copiedNow(code) > 0) return Promise.resolve(true)
   const existing = autoCopyInFlight.get(code)
   if (existing) return existing
   const pending = copyCode(code).finally(() => {
