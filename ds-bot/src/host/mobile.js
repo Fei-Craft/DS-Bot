@@ -639,7 +639,13 @@ export function install(rt) {
     const kind = INBOX_NOTICE_KIND[item.kind] ?? 'alert'
     const room = item.roomId === undefined ? undefined : rt.roomOf(item.roomId)
     const text = item.kind === 'approval' ? item.tool ?? '' : item.text ?? ''
-    const entry = { kind, ...(item.sessionId ? { sessionId: item.sessionId } : {}), ...(room ? { roomId: room.id, title: room.name } : {}), text }
+    const entry = {
+      kind,
+      ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+      ...(room ? { roomId: room.id, title: room.name } : {}),
+      ...(item.kind === 'secret' && typeof item.need === 'string' ? { need: item.need } : {}),
+      text,
+    }
     if (item.botId !== undefined && rt.botOf(item.botId) !== undefined) botNotice(item.botId, entry)
     else if (room !== undefined) addNotice({ name: room.name, ...entry })
   })
