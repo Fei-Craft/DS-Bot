@@ -6489,6 +6489,34 @@ test('feed stream events reach the IM adapter through the origin lookup', async 
   s.rt.publishFeed('stream', { botId: 'a', sessionId: 'session-desktop', attemptId: 'at2', text: 'desktop text' })
   await new Promise(done => setTimeout(done, 60))
   assert.ok(s.fake.streams.every(stream => stream.chatKey !== undefined && stream.text !== 'desktop text'), 'non-IM sessions are skipped')
+  // A turn that ends without a closing send (cancel, error, tool-only) closes
+  // the open bubble through the adapter's onReplyStreamEnd hook.
+  s.emitEvent(sessionId, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await waitFor(() => (s.fake.streamEnds ?? []).some(end => end.chatKey === 'dm-u1' && end.text === 'streamed reply'), { label: 'turn/end closed the typing bubble' })
+})
+
+// A reply that already took over the stream (sendReply hands the bubble to the
+// adapter's send) must not be closed again by turn/end with partial text.
+test('turn/end does not close a stream the reply already took over', async t => {
+  const s = await start()
+  t.after(() => s.stop())
+  await add(s)
+  const conn = Object.values(s.rt.state.im.connections)[0]
+  conn.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await s.flush()
+  dm(s, 'u1', 'hi')
+  await waitFor(() => s.prompts.length > 0, { label: 'the turn session was created' })
+  const sessionId = s.prompts.at(-1).sessionId
+  s.imTurn(sessionId)
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', text: 'streamed reply' })
+  await waitFor(() => (s.fake.streams ?? []).length > 0, { label: 'the streaming started' })
+  s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text: 'final answer' }] } })
+  await waitFor(() => s.fake.sent.some(item => item.text === 'final answer'), { label: 'the reply went out' })
+  s.emitEvent(sessionId, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await new Promise(done => setTimeout(done, 60))
+  assert.equal((s.fake.streamEnds ?? []).length, 0, 'turn/end did not close a stream the reply already took over')
 })
 
 // ---- Connection-level autoApprovePairs (feature request #3432, layer 3) ----

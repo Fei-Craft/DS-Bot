@@ -9,7 +9,6 @@
 // matches Connection / Upgrade case-sensitively, so the socket comes from `ws`:
 // Node's built-in WebSocket sends those header names in lowercase.
 import { createDecipheriv } from 'node:crypto'
-import { appendFileSync as _appendDiag } from 'node:fs'
 import { chunkMarkdown } from '../format.js'
 import { createChatQueue, discardBody, FILE_LIMIT, IMAGE_LIMIT, mediaSignal, readCappedBytes } from './media.js'
 import { retryDelay } from './retry.js'
@@ -38,14 +37,6 @@ const CARD_OPTION_BYTES = 120
 const CARD_REGISTRY_MAX = 200
 // S5 (W34): the placeholder copy for streams opened by a card submission.
 const STREAM_PLACEHOLDER = '正在处理您的选择，请稍候...'
-// Wire diagnostics (W30): every onReplyStream decision lands in the wire log
-// so a missing typing frame can be traced to the exact early-return reason.
-const WIRE_DIAG_LOG = '/root/.dsh/bot/workspace/logs/wecom-wire.log'
-const diag = (tag, extra = {}) => {
-  try {
-    _appendDiag(WIRE_DIAG_LOG, JSON.stringify({ t: new Date().toISOString(), tag, ...extra }) + '\n')
-  } catch { /* diagnostics never break the stream */ }
-}
 // Real-time typing: a stream frame no sooner than this many ms per chat, and
 // only after this many new characters — a trade-off between liveliness and the
 // gateway's rate budgets. The final content always goes out whole in the
@@ -464,6 +455,7 @@ export default {
         chat: { key, kind: body.chattype === 'single' ? 'direct' : 'group', title: '' },
         sender: { id: String(body.from?.userid ?? card.userid ?? ''), name: '' },
         data: actionData,
+        id: eventMsgId,
         messageId: eventMsgId,
       }) === true
       if (!accepted || headers?.req_id === undefined || ids.length === 0) return
@@ -743,7 +735,6 @@ export default {
     // per-chat typing entry does not linger. Hoisted: onCallback calls it
     // before this lexical position.
     function closePrevTurnStream(chatKey) {
-      const prevReqId = passiveReqId(chatKey)
       const held = typing.get(chatKey)
       if (held === undefined || held.closed) return
       // P-A (W43): do NOT send a tail finish here — a follow-up message
@@ -769,12 +760,20 @@ export default {
       held.closed = true
       if (held.timer !== undefined) clearTimeout(held.timer)
       typing.delete(chatKey)
-      if (passiveReqId(chatKey) === undefined) return
+      // Resolve the channel once: the stream was opened on this req_id (a
+      // message callback's or a card event's). Re-reading passiveReqId later
+      // could pick up the next turn's message req_id.
+      const reqId = held.reqId ?? passiveReqId(chatKey)
+      if (reqId === undefined) return
       void (async () => {
         try {
-          const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: String(text ?? '') } }
+          const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: byteTruncate(String(text ?? ''), STREAM_CONTENT_MAX) } }
           if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
-          await serializePassive(passiveReqId(chatKey), () => request('aibot_respond_msg', body, passiveReqId(chatKey), { retireOnAmbiguous: true }))
+          await serializePassive(reqId, () => {
+            if (stopped || stopping.signal.aborted) return Promise.resolve()
+            if ((held.reqId ?? passiveReqId(chatKey)) !== reqId) return Promise.resolve()
+            return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
+          })
         } catch { /* best effort: the bubble just stays partial */ }
       })()
     }
@@ -804,63 +803,80 @@ export default {
       })()
     }
     const onReplyStream = (chatKey, text, phase) => {
+      const nextText = String(text ?? '')
       const reason = (!typingConfig.enabled ? 'disabled' : stopped || stopping.signal.aborted ? 'stopped' : typingThrottled.has(chatKey) ? 'throttled' : (typing.get(chatKey)?.reqId ?? passiveReqId(chatKey)) === undefined ? 'no-reqid' : undefined)
-      diag('ors-enter', { chatKey, textLen: String(text ?? '').length, phase, reason })
       if (reason) return
       let held = typing.get(chatKey)
-      if (held?.closed === true) { diag('ors-skip', { chatKey, why: 'closed' }); return }
+      if (held?.closed === true) return
       if (held === undefined) {
-        if (phase === 'end') { diag('ors-skip', { chatKey, why: 'end-no-session' }); return }
-        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
+        if (phase === 'end') return
+        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId: passiveReqId(chatKey), state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false, inFlight: false }
         typing.set(chatKey, held)
       }
-      // Attempt reset after a tool call: the accumulator restarts from zero,
-      // so the throttle bookkeeping must restart with it — otherwise the
-      // stream stalls until the new text outgrows the old attempt's length.
-      if (held.text.length > String(text ?? '').length) held.lastLen = Math.min(held.lastLen, String(text ?? '').length)
-      held.text = String(text ?? '')
+      // A new attempt after a tool call restarts the accumulator from zero:
+      // reset the throttle bookkeeping with it, or the new attempt stays
+      // silent until it grows past the previous attempt's length.
+      if (nextText.length < held.text.length) { held.lastLen = 0; held.lastAt = 0 }
+      held.text = nextText
       const flush = async () => {
         held.timer = undefined
-        if (held.closed || stopped || stopping.signal.aborted) { diag('flush-skip', { chatKey, why: 'closed/stopped' }); return }
-        if (held.text === '' && held.lastLen === 0) { diag('flush-skip', { chatKey, why: 'empty' }); return }
-        const reqId = passiveReqId(chatKey)
-        if (reqId === undefined) { diag('flush-skip', { chatKey, why: 'no-reqid' }); stopTyping(chatKey); return }
+        if (held.closed || stopped || stopping.signal.aborted || held.inFlight) return
+        if (held.text === '' && held.lastLen === 0) return
+        const reqId = held.reqId ?? passiveReqId(chatKey)
+        if (reqId === undefined) { stopTyping(chatKey); return }
         // The first frame goes out whatever its size (the chat should see the
         // stream start right away); later frames wait for a worthwhile delta
         // inside an open throttle window.
         const first = held.lastAt === 0
-        if (!first && held.text.length - held.lastLen < STREAM_MIN_DELTA) { diag('flush-skip', { chatKey, why: 'min-delta' }); return }
-        // Past the protocol content cap the gateway would refuse the frame:
-        // stop typing here, the reply's finish path decides how to close.
+        if (!first && held.text.length - held.lastLen < STREAM_MIN_DELTA) return
+        // Past the protocol content cap the gateway would refuse the frame: stop
+        // sending typing frames, but keep the entry so the reply's send() can
+        // finish the open bubble (deleting it here would orphan the bubble).
         if (Buffer.byteLength(held.text, 'utf8') > STREAM_CONTENT_MAX) {
           typingThrottled.add(chatKey)
-          stopTyping(chatKey)
           return
         }
+        held.inFlight = true
+        let sent = false
         try {
           // The typing frame joins the same per-req_id serialization as the
-          // reply chunks, so a finish frame can never overtake a queued
-          // typing frame on the wire. The frame content is re-read under the
-          // lock: a burst of deltas during the first RTT queues several
-          // evaluations, and each transmits the LATEST accumulated text —
-          // frames are ordered and content-monotonic, never stale.
-          const body = { msgtype: 'stream', stream: { id: held.id, state: 'TYPING', finish: false, content: held.text } }
-          if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+          // reply chunks, so a finish frame can never overtake a queued typing
+          // frame. The content is read under the lock so deltas that arrived
+          // during the previous round trip are coalesced into one latest frame.
           await serializePassive(reqId, () => {
             if (held.closed || stopped || stopping.signal.aborted) return Promise.resolve()
-            return request('aibot_respond_msg', body, reqId)
+            if ((held.reqId ?? passiveReqId(chatKey)) !== reqId) return Promise.resolve()
+            const content = held.text
+            const body = { msgtype: 'stream', stream: { id: held.id, state: 'TYPING', finish: false, content } }
+            if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+            return request('aibot_respond_msg', body, reqId).then((result) => {
+              sent = true
+              held.lastAt = Date.now()
+              // Bookkeeping reflect what actually went on the wire, not text
+              // that arrived while the frame was unacknowledged.
+              held.lastLen = content.length
+              return result
+            })
           })
-          held.lastAt = Date.now()
-          held.lastLen = held.text.length
         } catch {
           // Rate limit, retired req_id, lost socket: stop typing for this chat
-          // at once — the reply itself still goes out through the ordinary
-          // loop, which is exactly the pre-typing behavior.
+          // at once — the reply itself still goes out through the ordinary loop.
           typingThrottled.add(chatKey)
           stopTyping(chatKey)
+          held.inFlight = false
+          return
+        }
+        held.inFlight = false
+        if (!sent || held.closed) return
+        // Text that arrived while the frame was in flight still needs a frame:
+        // wait out the rest of the throttle window, then send the latest text.
+        if (held.text.length > held.lastLen && held.timer === undefined) {
+          held.timer = setTimeout(() => { void flush() }, Math.max(0, typingConfig.throttleMs - (Date.now() - held.lastAt)))
+          held.timer.unref?.()
         }
       }
       // First frame immediately, later frames inside the throttle window.
+      if (held.inFlight) return
       if (held.lastAt !== 0 && Date.now() - held.lastAt < typingConfig.throttleMs) {
         if (held.timer === undefined) {
           held.timer = setTimeout(() => { void flush() }, typingConfig.throttleMs - (Date.now() - held.lastAt))
@@ -1057,7 +1073,22 @@ export default {
             // otherwise duplicate the whole reply on top of the possibly
             // delivered stream. The ledger below makes that retry a no-op.
             if (error?.unknown === true) {
+              typing.delete(chat.key)
+              // The finish frame may have landed, but the interactive card is a
+              // separate frame and has NOT been sent yet. Send it now; if it
+              // also fails transiently, leave it unaccounted in the ledger so
+              // the core's retry delivers it.
               delivered.set(message, { text: fullText, count: chunks.length, messageId })
+              if (buttons?.length > 0) {
+                try {
+                  const body = await buildCardFrame(chat.key, chunks[chunks.length - 1], buttons, false)
+                  messageId = await sendChunk(chat.key, body, messageId)
+                } catch {
+                  // Retrying only needs the card: the stream already carried
+                  // the full text, so the retry must not prepend a detail copy.
+                  delivered.set(message, { text: fullText, count: chunks.length - 1, messageId, streamed: true })
+                }
+              }
               return { messageId }
             }
             finished = false
@@ -1068,7 +1099,7 @@ export default {
             // interactive card is NOT yet (P2-4): a transient card failure
             // must let the retry re-send the card instead of short-circuiting
             // and dropping it.
-            delivered.set(message, { text: fullText, count: chunks.length - (buttons?.length > 0 ? 1 : 0), messageId })
+            delivered.set(message, { text: fullText, count: chunks.length - (buttons?.length > 0 ? 1 : 0), messageId, streamed: true })
             // The stream carried the full text, so the detail markdown that
             // guards long cards would only repeat it: the card is built with
             // detail suppressed, exactly like the chunk loop's own last chunk.
@@ -1088,7 +1119,8 @@ export default {
           let body = { msgtype: 'markdown', markdown: { content: chunk } }
           // Buttons ride a template card on the last chunk.
           if (index === chunks.length - 1 && buttons?.length > 0) {
-            body = await buildCardFrame(chat.key, chunk, buttons, true)
+            // A retry after a streamed finish only needs the card itself.
+            body = await buildCardFrame(chat.key, chunk, buttons, done?.streamed !== true)
           }
           // One callback req_id answers the whole turn: the protocol streams a
           // reply across several frames on the same req_id, so the id is reused

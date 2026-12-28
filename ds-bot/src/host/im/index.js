@@ -1197,21 +1197,30 @@ export function install(rt) {
   // adapter is the adapter's to degrade from — this tap only forwards. Purely
   // additive: nothing here touches the reply path when the platform has no
   // onReplyStream.
-  const streamTyping = new Map() // sessionId → { attemptId, text }
+  const streamTyping = new Map() // sessionId → { attemptId, text, connId?, chatKey? }
   const STREAM_TYPING_MAX = 200
-  // Wire diagnostics (W30): feed stream events and origin misses land in the
-  // workspace wire log so a missing typing frame can be traced to the exact
-  // break point (feed filter vs origin lookup vs adapter early-return).
-  const diag = (tag, extra = {}) => {
-    try {
-      _diagAppend('/root/.dsh/bot/workspace/logs/wecom-wire.log', JSON.stringify({ t: new Date().toISOString(), tag, ...extra }) + '\n')
-    } catch { /* diagnostics never break the bridge */ }
+  const finishPendingTyping = (held) => {
+    if (held === undefined || held.connId === undefined || held.chatKey === undefined) return
+    try { runners.get(held.connId)?.handle?.onReplyStreamEnd?.(held.chatKey, held.text) } catch { /* isolate adapter faults */ }
   }
-  const offReplyStream = rt.subscribeFeed?.((event, data) => {
+  const closeTypingStream = (sessionId) => {
+    const held = streamTyping.get(sessionId)
+    if (held === undefined) return
+    streamTyping.delete(sessionId)
+    finishPendingTyping(held)
+  }
+  const replyStreamTap = (event, data) => {
     if (event !== 'stream' || data === undefined) return
     const { sessionId, attemptId, phase } = data
-    diag('feed-ev', { sessionId: String(sessionId ?? '').slice(-8), attemptId: String(attemptId ?? '').slice(-6), phase, textLen: String(data.text ?? '').length })
     if (sessionId === undefined) return
+    // Accumulate only for sessions that actually started from an IM chat: a
+    // desktop/API turn with the same bot streams nothing, and capturing it
+    // would only fill the ledger.
+    const origin = originOf(sessionId)
+    if (origin === undefined) {
+      if (phase === 'start') streamTyping.delete(sessionId)
+      return
+    }
     if (phase !== undefined) {
       // attempt ends do not close the typing stream: tool calls produce
       // several start/end pairs for one reply, and only send() finishes it.
@@ -1223,11 +1232,6 @@ export function install(rt) {
     }
     const held = streamTyping.get(sessionId)
     if (held === undefined) return
-    // Accumulate only for sessions that actually started from an IM chat: a
-    // desktop/API turn with the same bot streams nothing, and capturing it
-    // would only fill the ledger.
-    const origin = originOf(sessionId)
-    if (origin === undefined) { diag('origin-miss', { sessionId: String(sessionId).slice(-8) }); return }
     if (attemptId !== undefined && held.attemptId !== attemptId) {
       held.attemptId = attemptId
       held.text = ''
@@ -1238,11 +1242,24 @@ export function install(rt) {
     held.connId = origin.conn.id
     held.chatKey = origin.chatKey
     try { runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk') } catch { /* isolate adapter faults */ }
-  })
+  }
+  // The feed tap exists only while a running adapter can actually stream
+  // replies: feed.listening() stays false for deployments without such an IM
+  // runner, so ordinary sessions pay nothing for the hook.
+  let offReplyStream
+  const syncReplyStreamTap = () => {
+    const needed = [...runners.values()].some(runner => typeof runner.handle?.onReplyStream === 'function')
+    if (needed && offReplyStream === undefined) {
+      offReplyStream = rt.subscribeFeed?.(replyStreamTap)
+    } else if (!needed && offReplyStream !== undefined) {
+      offReplyStream()
+      offReplyStream = undefined
+    }
+  }
   // A released session (turn cancelled, bot deleted, conversation reset) will
-  // never see its closing send(): drop the accumulator so the entry does not
-  // linger until the LRU evicts it.
-  rt.onSessionReleased?.((id) => { streamTyping.delete(id) })
+  // never see its closing send(): close the bubble with what was generated and
+  // drop the accumulator so the entry does not linger until the LRU evicts it.
+  rt.onSessionReleased?.((id) => { closeTypingStream(id) })
   rt.roomHasImOrigin = roomId => originOf(rt.roomOf(roomId)?.sessionId ?? roomId) !== undefined
   const cardOrigin = (sessionId, card) => {
     const owner = rt.groupOwners.get(sessionId)
@@ -1535,6 +1552,11 @@ export function install(rt) {
     const where = { key: chatKey, kind: chat.kind, title: chat.title }
     const stageKey = `${conn.id}:${chatKey}`
     const runner = runners.get(conn.id)
+    // The reply owns closing the live typing bubble: the adapter's send()
+    // finishes it when the reply goes out. Hand it over now so turn/end does
+    // not close with partial text while an async media stage is preparing it.
+    const pendingTyping = sessionId === undefined ? undefined : streamTyping.get(sessionId)
+    if (sessionId !== undefined) streamTyping.delete(sessionId)
     const imageLinks = extractLocalMarkdownImages(body)
     const filesPossible = typeof runner?.handle?.sendFile === 'function' || runner?.handle === undefined
     const fileLinks = filesPossible ? extractLocalMarkdownFiles(body) : []
@@ -1548,7 +1570,7 @@ export function install(rt) {
     }
     afterStage(conn, chatKey, async () => {
       const before = originStillValid(conn.id, chatKey, runner, senderId, binding)
-      if (before === undefined) return
+      if (before === undefined) { finishPendingTyping(pendingTyping); return }
       const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
       const canFiles = maybeFiles && typeof runner?.handle?.sendFile === 'function'
       if (!canImages && !canFiles) {
@@ -1573,10 +1595,11 @@ export function install(rt) {
         rt.warn('ds-bot: im outbound %s %s skipped: %s', failure.kind ?? 'image', failure.path, failure.reason)
       }
       const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
-      if (liveConn === undefined) return
+      if (liveConn === undefined) { finishPendingTyping(pendingTyping); return }
       const mediaCount = prepared.images.length + prepared.files.length
       const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
       if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText, replyOfSession: sessionId })
+      else finishPendingTyping(pendingTyping)
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
     })
@@ -2598,7 +2621,7 @@ export function install(rt) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
-      return false
+      return answered !== false && answered !== 'stale'
     }
     if (data.startsWith('a:') && cut > 2) {
       if (choice === 'allow' || choice === 'reject') {
@@ -3046,6 +3069,7 @@ export function install(rt) {
       const env = await envFor(conn)
       if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {
         if (runners.get(conn.id) === runner) runners.delete(conn.id)
+        syncReplyStreamTap()
         return
       }
       // The adapter writes its polling position (offset/cursor) into the shared
@@ -3112,10 +3136,12 @@ export function install(rt) {
       // undo the just-started adapter instead of leaving it running unreachable.
       if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {
         if (runners.get(conn.id) === runner) runners.delete(conn.id)
+        syncReplyStreamTap()
         void Promise.resolve(handle?.stop?.()).catch(() => {})
         return
       }
       runner.handle = handle
+      syncReplyStreamTap()
       for (const chatKey of runner.queues.keys()) void drain(conn, chatKey)
       if (typeof runner.handle?.typing === 'function') {
         runner.typing = setInterval(() => {
@@ -3133,12 +3159,14 @@ export function install(rt) {
       await diffCards()
     } catch (error) {
       runners.delete(conn.id)
+      syncReplyStreamTap()
       setStatus(conn.id, { state: 'error', error: String(error?.message ?? error).slice(0, 300), at: Date.now() })
     }
   }
   const stop = async (id) => {
     const runner = runners.get(id)
     runners.delete(id)
+    syncReplyStreamTap()
     if (runner === undefined) {
       sendStatuses.delete(id)
       if (statuses.get(id)?.state !== 'error') setStatus(id, { state: 'off', at: Date.now() })
@@ -4319,6 +4347,9 @@ export function install(rt) {
       }
     }
     if (event.type === 'turn/end') {
+      // A turn that ends without a closing send (cancelled, errored, or a
+      // tool-only turn) still has to finish the bubble the chat is watching.
+      closeTypingStream(session.id)
       // A background job or subagent started in a clean IM turn outlives it: carry
       // its launch origin past this turn's end so a settlement notice arriving in a
       // later turn can still reach the originating chat (#2033). A turn whose origin

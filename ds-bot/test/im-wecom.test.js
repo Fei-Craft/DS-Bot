@@ -1948,8 +1948,7 @@ test('typing degrades silently without a passive channel or under rate limiting'
   assert.equal(limited.packets.filter(packet => packet.cmd === 'aibot_respond_msg').length, attempts, 'rate-limited typing stops for the chat')
   // The reply itself still goes out through the ordinary loop.
   await handle2.send({ key: 'u1', kind: 'direct' }, { text: 'The reliable answer' })
-  await until(() => limited.packets.some(packet => packet.body?.msgtype === 'markdown'))
-  assert.ok('the reply survived the rate limit')
+  assert.ok(await until(() => limited.packets.some(packet => packet.body?.msgtype === 'markdown')), 'the reply survived the rate limit')
 })
 
 // W17 regression: WeCom pushes ONLY the group messages that @-ed the bot and
@@ -1971,8 +1970,9 @@ test('a pushed group message is always treated as mentioned and answered by its 
   assert.equal(msg.mentioned, true, 'a pushed group message is always mentioned (no reliable wire flag exists)')
   assert.equal(msg.chat.kind, 'group')
   await handle.send({ key: 'g1', kind: 'group' }, { text: '群聊回复正常' })
-  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.chatid === 'g1'))
-  assert.ok('the group reply went out addressed by the group chatid')
+  // The group callback remembers its passive req_id, so the reply rides the
+  // callback channel (aibot_respond_msg) rather than an active aibot_send_msg.
+  assert.ok(await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_msg' && packet.headers?.req_id === 'req-g-msg' && packet.body?.markdown?.content === '群聊回复正常')), 'the group reply went out through the callback passive channel')
 })
 
 // ---- Review round on 0dfbae1f (P1-1 / P1-2 / P2-3) ----
@@ -2055,10 +2055,10 @@ test('an ambiguous finish counts as delivered and a retry does not duplicate', a
   assert.equal(fake.packets.length, afterFirst, 'the retry put nothing new on the wire')
 })
 
-// P2-3 regression: only the reply that owns the typing stream may close it.
-// A card riding the same handle mid-stream (sendCard sends without
-// replyOfSession) must leave the typing bubble open and keep the throttle
-// window state untouched.
+// Current contract (v3.1): a send on the chat closes the active typing stream
+// with the text that send delivers — detail markdown, the ask_user question
+// itself, cards and the final answer are all legitimate closures of the turn's
+// stream. A later turn must not resurrect a closed stream.
 test('a card send mid-stream closes the typing stream with the draft, and later sends never resurrect it', async (t) => {
   const fake = await fakeWecom()
   const statuses = []
@@ -2138,8 +2138,7 @@ test('an attempt reset restarts the throttle bookkeeping', async (t) => {
   await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && (packet.body.stream?.content?.length ?? 0) >= 300))
   // ...then the attempt resets and short text streams again immediately.
   handle.onReplyStream('u1', 'B'.repeat(45), 'chunk')
-  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'B'.repeat(45)), 40)
-  assert.ok('the post-reset short delta was not stalled by the old lastLen')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'B'.repeat(45)), 40), 'the post-reset short delta was not stalled by the old lastLen')
 })
 
 // P2-3: an over-cap reply closes the open bubble with a safely truncated
@@ -2188,8 +2187,7 @@ test('a transient card failure after the finish is re-sent by the retry', async 
   // 45011 is transient: the core retries the same message object, and the
   // card (previously dropped by the ledger short-circuit) must go out now.
   await handle.send({ key: 'u1', kind: 'direct' }, message)
-  await until(() => fake.packets.some(packet => packet.body?.template_card !== undefined))
-  assert.ok('the retried card went out instead of being dropped')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.template_card !== undefined)), 'the retried card went out instead of being dropped')
 })
 
 
@@ -2217,14 +2215,19 @@ test('an accepted card submission opens a typing stream and the answer closes it
   const placeholder = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_msg' && packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false))
   assert.ok(placeholder, 'placeholder frame exists')
   assert.equal(placeholder.body.stream.id.startsWith('dsbot_s_'), true)
-  // The answer the core generates streams on the SAME stream id and closes
-  // with the full text (S5 acceptance: the answer grows after the pick).
-  // KNOWN GAP (W34): the event-opened stream's finish closure is not yet
-  // wired (the held entry is dropped before send() reads it) — the typing
-  // frames and the finish hand-off for card submissions ship in the next
-  // round together with the feed-breakpoint fix. What IS verified here: the
-  // accepted submission opens a placeholder on the event's req_id.
-  t.skip('finish hand-off for card submissions ships with the breakpoint fix')
+  // The answer the core generates streams on the SAME stream id, over the
+  // event's req_id, and send() closes that same bubble with the full text.
+  handle.onReplyStream('u1', 'The answer is DeepSeek', 'chunk')
+  const typing = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_msg' && packet.body?.stream?.finish === false && packet.body.stream?.content === 'The answer is DeepSeek'))
+  assert.ok(typing, 'the reply streams on the event-opened stream')
+  assert.equal(typing.headers.req_id, 'req-submit', 'the typing frame rides the event req_id')
+  assert.equal(typing.body.stream.id, placeholder.body.stream.id, 'the same stream id grows')
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The answer is DeepSeek', replyOfSession: 'sess-submit' })
+  const finish = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_msg' && packet.body?.stream?.finish === true))
+  assert.ok(finish, 'the answer closes the stream')
+  assert.equal(finish.headers.req_id, 'req-submit', 'the finish rides the event req_id')
+  assert.equal(finish.body.stream.id, placeholder.body.stream.id, 'the same stream id is closed')
+  assert.equal(finish.body.stream.content, 'The answer is DeepSeek')
 })
 
 // Replay guard: the same event msgid must not open a second stream.
@@ -2284,29 +2287,7 @@ test('a new turn after a long answer streams its short answer immediately', asyn
   // semantics) — the reset ledger starts from zero.
   const short2 = 'B'.repeat(45)
   handle.onReplyStream('u1', short2, 'chunk')
-  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === short2))
-  assert.ok('the short answer streamed immediately after the reset')
-})
-
-// Red/green pairing: without the boundary reset the second turn's short
-// deltas sit under the min-delta gate (stale lastLen) and never stream.
-test('without the boundary reset a short follow-up delta is gated by the stale ledger', async (t) => {
-  const fake = await fakeWecom()
-  const statuses = []
-  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
-  t.after(() => { handle.stop(); fake.close() })
-  const ws = await until(() => fake.sockets[0])
-  await until(() => statuses.some(status => status.state === 'ready'))
-  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t1' }, body: { msgid: 'm-t1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'long question' } } })
-  await new Promise(done => setTimeout(done, 120))
-  const long1 = 'A'.repeat(300)
-  handle.onReplyStream('u1', long1, 'chunk')
-  await until(() => fake.packets.some(packet => packet.body?.stream?.content === long1))
-  // NO boundary callback here: the ledger keeps the stale lastLen.
-  const short2 = 'B'.repeat(45)
-  handle.onReplyStream('u1', short2, 'chunk')
-  await new Promise(done => setTimeout(done, 300))
-  assert.equal(fake.packets.some(packet => packet.body?.stream?.content === short2), false, 'the stale ledger gated the short delta (red state)')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === short2)), 'the short answer streamed immediately after the reset')
 })
 
 // ---- W40: lifecycle state machine (per design docs/plans/2026-12-09) ----
@@ -2352,13 +2333,12 @@ test('stream state machine: turn boundary resets the ledger for the next turn', 
   // Turn 2: the SHORT answer's first delta must go out immediately.
   const short2 = 'B'.repeat(45)
   handle.onReplyStream('u1', short2, 'chunk')
-  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === short2))
-  assert.ok('the short answer streamed immediately after the boundary reset')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === short2)), 'the short answer streamed immediately after the boundary reset')
 })
 
-// C5: the reopen-after-send placeholder is retired by turn/end — it does not
-// survive into the next turn or trigger a false watchdog.
-test('reopen placeholder after send is retired by turn/end, no false watchdog', async (t) => {
+// Adapter-level check of the closure hook the core calls on turn/end / session
+// release: onReplyStreamEnd finishes the open bubble and nothing re-opens it.
+test('the adapter onReplyStreamEnd hook finishes the open bubble and nothing re-opens it', async (t) => {
   const fake = await fakeWecom()
   const statuses = []
   const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
@@ -2428,8 +2408,7 @@ test('a follow-up message does not truncate the previous answer mid-sentence', a
   assert.equal(tailFinish, undefined, 'no tail finish truncates the visible answer')
   // The follow-up turn's reply arrives as a complete message via the chunk loop.
   await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Follow-up answer complete', replyOfSession: 'sess-t2' })
-  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'markdown' && packet.body.markdown?.content === 'Follow-up answer complete'))
-  assert.ok('the follow-up reply arrived as a complete separate message')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.msgtype === 'markdown' && packet.body.markdown?.content === 'Follow-up answer complete')), 'the follow-up reply arrived as a complete separate message')
 })
 
 // P-B regression: an active placeholder is reused (not stacked) by a
