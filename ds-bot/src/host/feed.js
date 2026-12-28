@@ -302,7 +302,7 @@ export function install(rt) {
   function* streamFrames(attempts) {
     for (const { attemptId, target, meta, runs } of attempts) {
       yield { ...target, attemptId, phase: 'start', ...meta }
-      for (const run of runs) if (run.text !== '') yield { ...target, attemptId, ...meta, ...run }
+      for (const run of runs) if (run.text !== '') yield { ...target, attemptId, ...run }
     }
   }
   const replay = (listener, attempts = snapshot()) => {

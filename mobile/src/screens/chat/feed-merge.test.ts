@@ -38,3 +38,11 @@ test('rows without a seq keep appending, as before', () => {
   assert.equal(withFeedItem([one], two).length, 2)
   assert.equal(withFeedItem([one], one).length, 2)
 })
+
+test('out-of-order numbered blocks for the same seq are preserved in ascending block order and deduplicated', () => {
+  const after1 = withFeedItem([], bot(7, 1, 'B'))
+  const after0 = withFeedItem(after1, bot(7, 0, 'A'))
+  assert.deepEqual(after0.map(item => [item.block, item.text]), [[0, 'A'], [1, 'B']])
+  assert.equal(withFeedItem(after0, bot(7, 0, 'A')), after0)
+  assert.equal(withFeedItem(after0, bot(7, 1, 'B')), after0)
+})

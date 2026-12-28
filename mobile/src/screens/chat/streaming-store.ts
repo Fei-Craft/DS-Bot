@@ -114,9 +114,19 @@ export function createStreamingStore(sessionId: string, hooks?: StreamingStoreHo
   const collectBlocks = (): readonly StreamingBlock[] => {
     const list: StreamingBlock[] = []
     for (const attempt of attempts.values()) {
+      const attemptBlocks: StreamingBlock[] = []
       for (const block of attempt.blocks.values()) {
-        if (block.text !== '') list.push(block)
+        if (block.text !== '') attemptBlocks.push(block)
       }
+      if (attemptBlocks.length > 1) {
+        // Match host persistence (parts.js) by ordering indexed blocks ascending, with unindexed blocks last.
+        attemptBlocks.sort((a, b) => {
+          const ai = a.fenceBlock ?? Number.POSITIVE_INFINITY
+          const bi = b.fenceBlock ?? Number.POSITIVE_INFINITY
+          return ai - bi
+        })
+      }
+      for (const block of attemptBlocks) list.push(block)
     }
     return list.length === 0 ? EMPTY_BLOCKS : list
   }
@@ -153,13 +163,36 @@ export function createStreamingStore(sessionId: string, hooks?: StreamingStoreHo
       const isStart = data.phase === 'start'
       const isEnd = data.phase === 'end'
       if (isStart) {
-        attempts.set(attemptId, { turn: data.turn, step: data.step, blocks: new Map() })
+        attempts.set(attemptId, {
+          ...(Number.isInteger(data.turn) ? { turn: data.turn } : {}),
+          ...(Number.isInteger(data.step) ? { step: data.step } : {}),
+          blocks: new Map(),
+        })
       } else if (typeof data.text === 'string') {
         if (data.text === '') return
         let attempt = attempts.get(attemptId)
         if (attempt === undefined) {
-          attempt = { blocks: new Map() }
+          attempt = {
+            ...(Number.isInteger(data.turn) ? { turn: data.turn } : {}),
+            ...(Number.isInteger(data.step) ? { step: data.step } : {}),
+            blocks: new Map(),
+          }
           attempts.set(attemptId, attempt)
+        } else {
+          let addrUpdated = false
+          if (attempt.turn === undefined && Number.isInteger(data.turn)) {
+            attempt.turn = data.turn
+            addrUpdated = true
+          }
+          if (attempt.step === undefined && Number.isInteger(data.step)) {
+            attempt.step = data.step
+            addrUpdated = true
+          }
+          if (addrUpdated) {
+            for (const [key, existing] of attempt.blocks.entries()) {
+              attempt.blocks.set(key, { ...existing, turn: attempt.turn, step: attempt.step })
+            }
+          }
         }
         const fenceBlock = data.fenceBlock !== undefined && Number.isSafeInteger(data.fenceBlock) && data.fenceBlock >= 0
           ? data.fenceBlock : undefined
