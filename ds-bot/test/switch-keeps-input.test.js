@@ -159,7 +159,7 @@ async function start({ fail = {}, services = {}, home: reuse, state: seed = TEAM
     route = options
     return register(options)
   }
-  rt = createRuntime(ctx, { home })
+  rt = createRuntime(ctx, { home, browserExecutablePath: process.execPath })
   const call = async (endpoint, payload) => (await route.fetch(new Request('http://localhost/api/bot', {
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()

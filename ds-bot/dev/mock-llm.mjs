@@ -198,11 +198,33 @@ const systemOf = body => systemText(body.system) + '\n' + (body.messages ?? []).
 // for a `run_code` script. The scenarios below know nothing of that: a call to such a tool
 // leaves here as a one-line script, and on the next request reads as the plain call again.
 const SCRIPTED_CALL = /^return await tools\.(\w+)\((.*)\)$/s
+// Layered mode lists its long-tail tools by name only, grouped per namespace:
+// `- team (3 tools): create_group, delete_group, update_group`. Read complete
+// built-in rows; MCP rows are leaf names and a `...` row is only a sample.
+function compactIndexNames(prompt, offered) {
+  const names = new Set()
+  for (const section of prompt.matchAll(/^More tools(?:, listed by name only\.| are now available inside `run_code`\.)[^\n]*$/gm)) {
+    const lines = prompt.slice(section.index + section[0].length).split('\n').slice(1)
+    for (const line of lines) {
+      if (!line.startsWith('- ')) break
+      const row = /^- ([\w.]+) \((\d+) tools?\): (.+)$/.exec(line)
+      if (row === null) break
+      const [, ns, count, list] = row
+      if (ns === 'mcp' || ns.startsWith('mcp.') || list.endsWith(', ...')) continue
+      const entries = list.split(', ')
+      if (entries.length !== Number(count)) continue
+      for (const name of entries) if (/^\w+$/.test(name) && !offered.has(name)) names.add(name)
+    }
+  }
+  return names
+}
+
 function decide(body) {
   const offered = new Set((body.tools ?? []).map(entry => entry.name))
   if (!offered.has('run_code')) return decideCalls(body)
   const prompt = [systemOf(body), ...body.tools.map(entry => entry.description ?? '')].join('\n')
   const scripted = new Set([...prompt.matchAll(/^ {2}(\w+)\(input\??: /gm)].map(match => match[1]).filter(name => !offered.has(name)))
+  for (const name of compactIndexNames(prompt, offered)) scripted.add(name)
   // Native DSH PTC lists input shapes by property, not method signatures.
   if (offered.size === 1 && /^  worker_report: \{/m.test(prompt)) {
     for (const match of prompt.matchAll(/^  (worker_\w+|write|bash|pwsh): \{/gm)) scripted.add(match[1])
@@ -1069,7 +1091,7 @@ function capabilityReport(me, tools, messages, filter, found = '') {
 }
 
 function secretNote(note, tools) {
-  const ready = /The user (?:saved|let you use) ([A-Z][A-Z0-9_]*)/.exec(note)
+  const ready = /The user (?:saved|updated|let you use) ([A-Z][A-Z0-9_]*)/.exec(note)
   return ready ? [text(`收到 ${ready[1]}，我来试一下。`), echoSecret(ready[1], tools)] : [text('好，不用这个密钥了。')]
 }
 // Prints a secret's variable in whichever shell the profile offers.
