@@ -2018,8 +2018,12 @@ function handleIpc() {
     const safeName = basename(String(name || 'image.png')).replace(/[\x00-\x1f\x7f]/g, '').trim() || 'image.png'
     const picked = await askPicker(mainWindow, { mode: 'save', title: tx('dialog.saveAs'), start: knownFolder('downloads'), name: safeName })
     if (picked === undefined) return { ok: false, canceled: true }
-    await writeFile(picked, buf)
-    return { ok: true, path: picked }
+    try {
+      await writeFile(picked, buf)
+      return { ok: true, path: picked }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err || 'write-failed') }
+    }
   })
   if (process.platform === 'win32') {
     // Windows ignores the alpha of the caption buttons' color, so they take the opaque color

@@ -316,6 +316,7 @@ export function BotEdit({ route, navigation }: any) {
   // The switch shows its new state at once (optimistic.ts), so this follows it with no wait for the computer.
   dutyOn.current = bot.duty?.on === true
   const runEdit = (endpoint: string, body: Record<string, unknown>) => {
+    setPhotoError('')
     duplicateAction.clearError()
     deleteAction.clearError()
     return editAction.run(endpoint, body)
@@ -324,6 +325,7 @@ export function BotEdit({ route, navigation }: any) {
   const remove = () => {
     if (readOnlyNow.current || deleting.current || duplicatingNow.current || gone.current) return
     deleting.current = true
+    setPhotoError('')
     editAction.clearError()
     duplicateAction.clearError()
     void deleteAction.once('delete-bot', { id: bot.id }, () => openChat(navigation)).then(res => { deleting.current = res.ok })
@@ -381,7 +383,7 @@ export function BotEdit({ route, navigation }: any) {
         </Section>
         <BotCapabilities bot={bot} team={team} run={runEdit} />
         <Section>
-          {bot.private === true ? null : <Row action disabled={duplicateAction.busy || deleteAction.busy || opening || readOnly} label={t('Duplicate')} hint={t('A copy with the same job and model, and fresh memory.')} onPress={() => { if (deleting.current) return; editAction.clearError(); deleteAction.clearError(); void duplicateAction.once('duplicate-bot', { id: bot.id }, value => open({ kind: 'bot', id: (value as Bot).id })) }} />}
+          {bot.private === true ? null : <Row action disabled={duplicateAction.busy || deleteAction.busy || opening || readOnly} label={t('Duplicate')} hint={t('A copy with the same job and model, and fresh memory.')} onPress={() => { if (deleting.current) return; setPhotoError(''); editAction.clearError(); deleteAction.clearError(); void duplicateAction.once('duplicate-bot', { id: bot.id }, value => open({ kind: 'bot', id: (value as Bot).id })) }} />}
           <Row danger label={t('Delete Bot')} disabled={readOnly || deleteAction.busy || duplicateAction.busy || opening} onPress={() => confirmDanger(t('Delete {name}?', { name: bot.name }), t('Delete Bot'), remove)} />
         </Section>
       </PageScroll>
@@ -548,12 +550,14 @@ export function GroupSettings({ route, navigation }: any) {
   // A read-only host keeps every edit off, as the desktop group settings do.
   const update = async (patch: Record<string, unknown>) => {
     if (readOnlyNow.current || deleting.current || gone.current) return false
+    setPhotoError('')
     deleteAction.clearError()
     return (await editAction.run('update-room', { id: room.id, ...patch })).ok
   }
   const remove = () => {
     if (readOnlyNow.current || deleting.current || gone.current) return
     deleting.current = true
+    setPhotoError('')
     editAction.clearError()
     void deleteAction.once('delete-room', { id: room.id }, () => openChat(navigation)).then(res => { deleting.current = res.ok })
   }

@@ -206,3 +206,122 @@ test('ImageContextMenu suppresses Details CTA when ImageLightbox opens while asy
     globalThis.fetch = prevFetch
   }
 })
+
+test('ImageLightbox handleSave reports error alert without <a download> fallback when Electron saveImage rejects', async () => {
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const prevBridge = window.dsBotApp
+  const prevCreateElement = document.createElement.bind(document)
+  let anchorClicks = 0
+  document.createElement = (tag, ...rest) => {
+    const el = prevCreateElement(tag, ...rest)
+    if (String(tag).toLowerCase() === 'a') {
+      const origClick = typeof el.click === 'function' ? el.click.bind(el) : null
+      el.click = (...args) => {
+        anchorClicks += 1
+        return origClick?.(...args)
+      }
+    }
+    return el
+  }
+  window.dsBotApp = {
+    saveImage: async () => { throw new Error('EACCES: permission denied') },
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ToastHarness, null,
+        React.createElement(ImageLightbox, {
+          open: true,
+          src: 'data:image/png;base64,iVBORw0KGgo=',
+          alt: 'locked.png',
+          onClose: () => {},
+        }),
+      ))
+    })
+
+    const saveLink = document.body.querySelector('.dsb-lightbox-save')
+    assert.ok(saveLink, 'save link should render inside lightbox')
+
+    await React.act(async () => {
+      clickEl(saveLink)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    const alert = container.querySelector('[role="alert"]')
+    assert.ok(alert, 'ErrorToast should render role="alert" when bridge.saveImage rejects')
+    assert.match(alert.textContent, /Could not save this file/)
+    assert.equal(anchorClicks, 0, 'Electron mode must not fall through to <a download> on saveImage rejection')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+    document.createElement = prevCreateElement
+    window.dsBotApp = prevBridge
+  }
+})
+
+test('ImageLightbox handleSave reports error alert without <a download> fallback when Electron image fetch fails', async () => {
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const prevBridge = window.dsBotApp
+  const prevFetch = globalThis.fetch
+  const prevCreateElement = document.createElement.bind(document)
+  let anchorClicks = 0
+  document.createElement = (tag, ...rest) => {
+    const el = prevCreateElement(tag, ...rest)
+    if (String(tag).toLowerCase() === 'a') {
+      const origClick = typeof el.click === 'function' ? el.click.bind(el) : null
+      el.click = (...args) => {
+        anchorClicks += 1
+        return origClick?.(...args)
+      }
+    }
+    return el
+  }
+  let saveCalls = 0
+  window.dsBotApp = {
+    saveImage: async () => { saveCalls += 1; return { ok: true } },
+  }
+  globalThis.fetch = async () => ({ ok: false })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ToastHarness, null,
+        React.createElement(ImageLightbox, {
+          open: true,
+          src: 'https://example.invalid/revoked.png',
+          alt: 'revoked.png',
+          onClose: () => {},
+        }),
+      ))
+    })
+
+    const saveLink = document.body.querySelector('.dsb-lightbox-save')
+    assert.ok(saveLink, 'save link should render inside lightbox')
+
+    await React.act(async () => {
+      clickEl(saveLink)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    const alert = container.querySelector('[role="alert"]')
+    assert.ok(alert, 'ErrorToast should render role="alert" when resolveImageData fails in Electron mode')
+    assert.match(alert.textContent, /Could not save this file/)
+    assert.equal(saveCalls, 0, 'bridge.saveImage should not be invoked when image bytes could not be resolved')
+    assert.equal(anchorClicks, 0, 'Electron mode must not fall through to <a download> when image fetch fails')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+    document.createElement = prevCreateElement
+    window.dsBotApp = prevBridge
+    globalThis.fetch = prevFetch
+  }
+})

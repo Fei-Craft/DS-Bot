@@ -141,23 +141,25 @@ export function BottomSheet({ visible, onClose, onWindow, title, locked = false,
     <Modal visible={mounted} onDismiss={() => { if (!windowed.current) gone() }} transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={() => { if (visible && !locked) onClose() }}>
       <GestureHandlerRootView style={{ flex: 1 }} pointerEvents={visible ? 'auto' : 'none'}>
         <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? 'rgba(0,0,0,0.56)' : 'rgba(0,0,0,0.36)' }, scrim]} />
-        <KeyboardAvoidingView behavior="padding" style={[styles.fill, { paddingTop: top + 8 }]} pointerEvents="box-none">
-          <Pressable style={StyleSheet.absoluteFill} disabled={locked} onPress={onClose} accessibilityRole="button" accessibilityLabel={t('Close')} />
-          <Animated.View accessibilityViewIsModal onLayout={event => onLayout(event.nativeEvent.layout.height)} style={[styles.hold, { maxHeight: screen * 0.86 }, panel]}>
-            {/* Runs on behind the keyboard, whose glass and round corners show what is under them. */}
-            <View pointerEvents="none" style={[styles.under, { height: screen, backgroundColor: p.card }]} />
-            <View style={[styles.panel, { backgroundColor: p.card, borderColor: p.line, paddingBottom: Math.max(typing ? 0 : floorOf(insets.bottom), 12) + 4 }]}>
-              <GestureDetector gesture={drag}>
-                <View collapsable={false} style={styles.head}>
-                  <View style={[styles.grip, { backgroundColor: p.line2 }]} />
-                  {view.title !== undefined ? <Text accessibilityRole="header" style={[typeScale.headerTitle, styles.title, { color: p.ink }]}>{view.title}</Text> : null}
-                </View>
-              </GestureDetector>
-              <Fragment key={opening.current.count}>{view.children}</Fragment>
-            </View>
-          </Animated.View>
+        <KeyboardAvoidingView behavior="padding" style={[styles.kav, { paddingTop: top + 8 }]} pointerEvents="box-none">
+          <View style={styles.fill} pointerEvents="box-none">
+            <Pressable style={StyleSheet.absoluteFill} disabled={locked} onPress={onClose} accessibilityRole="button" accessibilityLabel={t('Close')} />
+            <Animated.View accessibilityViewIsModal onLayout={event => onLayout(event.nativeEvent.layout.height)} style={[styles.hold, { maxHeight: screen * 0.86 }, panel]}>
+              {/* Runs on behind the keyboard, whose glass and round corners show what is under them. */}
+              <View pointerEvents="none" style={[styles.under, { height: screen, backgroundColor: p.card }]} />
+              <View style={[styles.panel, { backgroundColor: p.card, borderColor: p.line, paddingBottom: Math.max(typing ? 0 : floorOf(insets.bottom), 12) + 4 }]}>
+                <GestureDetector gesture={drag}>
+                  <View collapsable={false} style={styles.head}>
+                    <View style={[styles.grip, { backgroundColor: p.line2 }]} />
+                    {view.title !== undefined ? <Text accessibilityRole="header" style={[typeScale.headerTitle, styles.title, { color: p.ink }]}>{view.title}</Text> : null}
+                  </View>
+                </GestureDetector>
+                <Fragment key={opening.current.count}>{view.children}</Fragment>
+              </View>
+            </Animated.View>
+            <ActionFeedbackToast inModal active={visible} bottomOffset={typing ? 12 : undefined} />
+          </View>
         </KeyboardAvoidingView>
-        <ActionFeedbackToast inModal active={visible} />
       </GestureHandlerRootView>
     </Modal>
   )
@@ -201,6 +203,7 @@ export function OptionSheet<T extends string>({ visible, title, options, value, 
 }
 
 const styles = StyleSheet.create({
+  kav: { flex: 1 },
   fill: { flex: 1, justifyContent: 'flex-end' },
   // Shrinks to what the keyboard leaves, so its head never goes off the top.
   hold: { flexShrink: 1, alignSelf: 'center', width: '100%', maxWidth: 560 },

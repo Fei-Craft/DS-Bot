@@ -195,13 +195,14 @@ export async function saveImageSource(src, filename) {
   const bridge = typeof window !== 'undefined' ? window.dsBotApp : null
   if (typeof bridge?.saveImage === 'function') {
     const resolved = await resolveImageData(src)
-    if (resolved?.base64) {
-      try {
-        const res = await bridge.saveImage(resolved.base64, name)
-        if (res?.canceled === true) return true
-        if (res && res.ok === false) return false
-        return true
-      } catch { /* fall through to browser download */ }
+    if (!resolved?.base64) return false
+    try {
+      const res = await bridge.saveImage(resolved.base64, name)
+      if (res?.canceled === true) return true
+      if (res && res.ok === false) return false
+      return true
+    } catch {
+      return false
     }
   }
   if (typeof document !== 'undefined' && document.body) {

@@ -116,7 +116,7 @@ export function createAsyncActionController(options: {
   onUnmountedError?: (message: string) => void
 }): AsyncActionController {
   const { ownerId, feedback = null, defaultFallback, translateError, onUnmountedError } = options
-  let inflight = 0
+  const activeRuns = new Set<number>()
   let nextSeq = 0
   let failedSeq = 0
   let succeededSeq = 0
@@ -133,7 +133,7 @@ export function createAsyncActionController(options: {
   const publish = () => {
     if (disposed) return
     const next: AsyncActionControllerState = {
-      busy: inflight > 0,
+      busy: activeRuns.size > 0,
       error,
       canRetry: lastTask !== null,
     }
@@ -156,12 +156,14 @@ export function createAsyncActionController(options: {
   ): Promise<AsyncActionResult<T>> => {
     if (disposed) return { ok: false, skipped: true }
     const dedupe = runOptions.dedupe !== false
-    if (dedupe && inflight > 0) return { ok: false, skipped: true }
+    if (dedupe && activeRuns.size > 0) return { ok: false, skipped: true }
     const runSeq = ++nextSeq
-    inflight += 1
+    activeRuns.add(runSeq)
     publish()
+    let succeeded = false
+    let value!: T
     try {
-      const value = await task()
+      value = await task()
       if (disposed || runSeq <= minAcceptSeq) return { ok: false, skipped: true }
       if (runSeq > succeededSeq) succeededSeq = runSeq
       if (runSeq >= failedSeq) {
@@ -171,8 +173,7 @@ export function createAsyncActionController(options: {
         lastOnSuccess = undefined
         feedback?.dismissByOwner(ownerId)
       }
-      onSuccess?.(value)
-      return { ok: true, value }
+      succeeded = true
     } catch (failure) {
       if (runSeq <= resetSeq) return { ok: false, skipped: true }
       if (disposed) {
@@ -210,9 +211,14 @@ export function createAsyncActionController(options: {
       }
       return { ok: false, error: normalized }
     } finally {
-      inflight = Math.max(0, inflight - 1)
+      activeRuns.delete(runSeq)
       publish()
     }
+    if (succeeded) {
+      onSuccess?.(value)
+      return { ok: true, value }
+    }
+    return { ok: false, skipped: true }
   }
 
   const retry = async (): Promise<AsyncActionResult<unknown>> => {
@@ -234,6 +240,7 @@ export function createAsyncActionController(options: {
     if (disposed) return
     resetSeq = nextSeq
     minAcceptSeq = nextSeq
+    activeRuns.clear()
     error = null
     lastTask = null
     lastOptions = undefined
@@ -245,6 +252,7 @@ export function createAsyncActionController(options: {
   const dispose = () => {
     disposed = true
     minAcceptSeq = nextSeq
+    activeRuns.clear()
     error = null
     lastTask = null
     lastOptions = undefined

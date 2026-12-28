@@ -2101,8 +2101,87 @@ test('Updates suppresses stale manual update-check rejection after a newer backg
   }
 })
 
-test('BottomSheet mounts ActionFeedbackToast inModal active={visible}', () => {
+test('BottomSheet mounts ActionFeedbackToast inModal active={visible} inside KeyboardAvoidingView', () => {
   const src = readFileSync(new URL('./bottom-sheet.tsx', import.meta.url), 'utf8')
   assert.match(src, /import\s*\{\s*ActionFeedbackToast\s*\}\s*from\s*'\.\/action-feedback\.tsx'/)
-  assert.match(src, /<ActionFeedbackToast\s+inModal\s+active=\{visible\}\s*\/>/)
+  assert.match(src, /<KeyboardAvoidingView[\s\S]*<ActionFeedbackToast\s+inModal\s+active=\{visible\}[\s\S]*\/>[\s\S]*<\/KeyboardAvoidingView>/)
+})
+
+test('createAsyncActionController reset() and dispose()/activate() clear abandoned runs so busy unlocks and deduped actions run', async () => {
+  const feedback = createFeedbackStore()
+  const controller = createAsyncActionController({ ownerId: 'reset-active-runs', feedback })
+
+  // 1. reset() while a dedupe: true run is in flight clears busy and lets a new dedupe: true run start immediately.
+  let resolveOld!: (v: string) => void
+  let resolveNew!: (v: string) => void
+  const oldRun = controller.execute(
+    () => new Promise<string>((resolve) => { resolveOld = resolve }),
+    { dedupe: true },
+  )
+  assert.equal(controller.getState().busy, true)
+
+  controller.reset()
+  assert.equal(controller.getState().busy, false, 'reset() must clear busy immediately even while abandoned run is pending')
+
+  const newRun = controller.execute(
+    () => new Promise<string>((resolve) => { resolveNew = resolve }),
+    { dedupe: true },
+  )
+  assert.equal(controller.getState().busy, true, 'new deduped run must start immediately after reset()')
+
+  // Abandoned run settling later must NOT clear the new run's busy state.
+  resolveOld('old')
+  assert.deepEqual(await oldRun, { ok: false, skipped: true })
+  assert.equal(controller.getState().busy, true, 'settling abandoned run must not clear active new run busy state')
+
+  resolveNew('fresh')
+  assert.deepEqual(await newRun, { ok: true, value: 'fresh' })
+  assert.equal(controller.getState().busy, false)
+
+  // 2. dispose() + activate() (StrictMode / Activity remount) while a dedupe: true run is in flight also unlocks busy and dedupe.
+  let resolveDisposed!: (v: string) => void
+  const disposedRun = controller.execute(
+    () => new Promise<string>((resolve) => { resolveDisposed = resolve }),
+    { dedupe: true },
+  )
+  assert.equal(controller.getState().busy, true)
+
+  controller.dispose()
+  controller.activate()
+  assert.equal(controller.getState().busy, false, 'dispose()+activate() must clear abandoned in-flight busy state')
+
+  const reactivatedRes = await controller.execute(() => Promise.resolve('after-activate'), { dedupe: true })
+  assert.deepEqual(reactivatedRes, { ok: true, value: 'after-activate' })
+
+  resolveDisposed('stale')
+  assert.deepEqual(await disposedRun, { ok: false, skipped: true })
+  assert.equal(controller.getState().busy, false)
+})
+
+test('createAsyncActionController does not catch synchronous onSuccess errors as retryable action failures', async () => {
+  const feedback = createFeedbackStore()
+  const controller = createAsyncActionController({ ownerId: 'onsuccess-throw', feedback })
+  let taskCalls = 0
+
+  await assert.rejects(
+    () => controller.execute(
+      async () => {
+        taskCalls += 1
+        return 'committed'
+      },
+      { retryable: true },
+      () => {
+        throw new Error('post-success UI bug')
+      },
+    ),
+    /post-success UI bug/,
+  )
+
+  assert.equal(taskCalls, 1)
+  assert.equal(controller.getState().busy, false)
+  assert.equal(controller.getState().error, null, 'onSuccess error must not be recorded as a host action error')
+  assert.equal(controller.getState().canRetry, false, 'onSuccess error must not arm Retry for an already-committed task')
+  assert.equal(feedback.getSnapshot(), null, 'onSuccess error must not emit an error toast with Retry')
+  assert.deepEqual(await controller.retry(), { ok: false, skipped: true })
+  assert.equal(taskCalls, 1)
 })

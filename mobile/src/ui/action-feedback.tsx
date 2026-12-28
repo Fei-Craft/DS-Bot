@@ -73,7 +73,7 @@ function useActiveNotice(store: FeedbackStore | null): FeedbackNotice | null {
 
 // Floating dismissible feedback toast layered above active screens and modal sheets.
 // Non-blocking notices auto-dismiss; errors stay visible until dismissed or retried.
-export function ActionFeedbackToast({ inModal = false, active: hostActive = true }: { inModal?: boolean; active?: boolean }) {
+export function ActionFeedbackToast({ inModal = false, active: hostActive = true, bottomOffset }: { inModal?: boolean; active?: boolean; bottomOffset?: number }) {
   const ctx = useActionFeedback()
   const modalHostCount = useContext(ModalHostCountContext)
   const { p } = useTheme()
@@ -97,7 +97,7 @@ export function ActionFeedbackToast({ inModal = false, active: hostActive = true
   return (
     <View
       pointerEvents="box-none"
-      style={[styles.host, { bottom: Math.max(insets.bottom, 16) + 8 }]}
+      style={[styles.host, { bottom: bottomOffset ?? Math.max(insets.bottom, 16) + 8 }]}
     >
       <View
         accessibilityRole={isError ? 'alert' : 'summary'}
