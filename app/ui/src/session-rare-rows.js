@@ -490,6 +490,7 @@ function projectClassicRows(source, isVisible, initialTime) {
   let prevTime = initialTime
   let visibleCount = 0
   const rows = []
+  const clocks = new Map()
   for (const segment of groupClassicTurnRows(source)) {
     const grouped = segment.kind === 'turn-process'
     const row = grouped ? segment : segment.row
@@ -509,10 +510,11 @@ function projectClassicRows(source, isVisible, initialTime) {
     }
     const pause = firstTime !== undefined
       && (prevTime === undefined || firstTime - prevTime >= CLASSIC_TIME_SEPARATOR_GAP_MS)
-    rows.push(pause ? { ...row, classicClockTime: firstTime } : row)
+    if (pause) clocks.set(row.key, firstTime)
+    rows.push(row)
     prevTime = endTime
   }
-  return { rows, visibleCount, endTime: prevTime }
+  return { rows, clocks, visibleCount, endTime: prevTime }
 }
 
 export function prepareClassicTranscript(committed, liveTurn, isVisible) {
@@ -521,6 +523,7 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
   const rows = timeline.rows
   return {
     settled: rows,
+    clocks: timeline.clocks,
     projectLive: live => projectClassicRows([...trailing, ...live], isVisible, timeline.endTime),
     findProcess: matches => rows.findIndex(row => row.kind === 'turn-process' && row.rows.some(matches)),
     capturePageAnchor(scroller, flow, previousRows, captureViewportAnchor) {
@@ -558,7 +561,7 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
   }
 }
 
-function renderClassicGrouped(rows, props, renderRows, overrides, wrapMode) {
+function renderClassicGrouped(rows, clocks, props, renderRows, overrides, wrapMode) {
   const render = (items, inProcess) => renderRows({
     ...props, rows: items, inProcess, timeSeparators: false,
   })
@@ -569,12 +572,12 @@ function renderClassicGrouped(rows, props, renderRows, overrides, wrapMode) {
     const rendered = grouped
       ? [h(TurnProcessBar, { key: `${props.sessionId}:${row.key}`, group: row, overrides }, content)]
       : content
-    if (row.classicClockTime !== undefined) {
-      const separator = h('div', { key: `${row.key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(row.classicClockTime))
+    const clock = clocks?.get(row.key)
+    if (clock !== undefined) {
+      const separator = h('div', { key: `${row.key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(clock))
       const afterUnread = typeof rendered[0]?.key === 'string' && rendered[0].key.endsWith(':new')
       rendered.splice(afterUnread ? 1 : 0, 0, separator)
     }
-    if (!wrapMode) return rendered
     return [h('div', {
       key: row.key,
       className: 'dsb-vrow',
@@ -587,7 +590,9 @@ function renderClassicGrouped(rows, props, renderRows, overrides, wrapMode) {
 
 export const ClassicGroupedRows = memo(function ClassicGroupedRows({
   visibleCommitted,
+  committedClocks,
   live,
+  liveClocks,
   baseRowProps,
   rowProps,
   overrides,
@@ -596,8 +601,9 @@ export const ClassicGroupedRows = memo(function ClassicGroupedRows({
   renderRows,
 }) {
   const committedElements = useMemo(() => renderClassicGrouped(
-    visibleCommitted, baseRowProps, renderRows, overrides, virtualActive ? 'committed' : 'classic',
-  ), [baseRowProps, visibleCommitted, overrides, virtualActive, renderRows])
-  const liveElements = renderClassicGrouped(live, rowProps, renderRows, overrides, virtualActive ? 'live' : null)
+    visibleCommitted, committedClocks, baseRowProps, renderRows, overrides, virtualActive ? 'committed' : 'classic',
+  ), [baseRowProps, visibleCommitted, committedClocks, overrides, virtualActive, renderRows])
+  // Keep the same keyed wrapper when a streamed tool becomes a committed row.
+  const liveElements = renderClassicGrouped(live, liveClocks, rowProps, renderRows, overrides, 'live')
   return h(Fragment, null, ...committedElements, ...bottomSpacer, ...liveElements)
 })

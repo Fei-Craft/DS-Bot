@@ -1958,7 +1958,7 @@ function estimateCommittedRowHeight(row, { classic, showThinking, roster, sessio
     case 'turn-tail': return 0
     default: base = 54; break
   }
-  return base > 0 ? base + rowGapPx + (row.classicClockTime === undefined ? 0 : 36) : 0
+  return base > 0 ? base + rowGapPx : 0
 }
 
 function findOffsetIndex(offsets, target, upper = false) {
@@ -2605,7 +2605,8 @@ export function SessionTranscript({
       const est = estimateCommittedRowHeight(rows[i], { classic, showThinking, roster, sessionId, rooms: roster?.rooms, rowGapPx })
       const real = measured.get(rows[i].key)
       // Structurally hidden rows (`est === 0`) must never retain stale non-zero cached heights.
-      acc += est === 0 ? 0 : (real !== undefined ? real : est)
+      const clockHeight = classicSplit?.clocks.has(rows[i].key) ? 36 : 0
+      acc += est === 0 ? 0 : (real ?? (est + clockHeight))
     }
     offsets[n] = acc
     const firstKey = n > 0 ? rows[0].key : null
@@ -3319,7 +3320,9 @@ export function SessionTranscript({
       onGroupingReady: setClassicGroupingResult,
       prepared: classicSplit !== null,
       visibleCommitted,
+      committedClocks: classicSplit?.clocks,
       live: classicLive?.rows ?? rowParts.live,
+      liveClocks: classicLive?.clocks,
       baseRowProps,
       rowProps,
       overrides: classicProcessOverrides,
