@@ -1,6 +1,6 @@
-import { isHex } from './inks.js'
+import { isHex, luminance } from './inks.js'
 import { BASE_KEYS, contrast, READABLE } from './appearance.js'
-import { accentInk } from './theme-palette.js'
+import { accentInk, bubbleFollows, bubbleTint } from './theme-palette.js'
 
 // Where a new background starts when the user picks its kind (appearance-page.js).
 export const BACKGROUND_STARTS = { color: { light: '#dfe6f5', dark: '#1d2433' }, from: '#9ab6ff', to: '#f7c6d9' }
@@ -47,6 +47,13 @@ export function followBasics(mode, change) {
     if (user !== undefined) next.user = next[user]
     if (userText !== undefined) next.userText = next[userText]
   }
+  // A bubble that is the tint of the accent (DeepSeek) stays one, for the new text color.
+  if (bubbleFollows(mode)) {
+    const onDark = luminance(next.text) > 0.4
+    next.user = bubbleTint(next.accent, onDark)
+    next.userText = [next.text, onDark ? '#ffffff' : '#141414'].find(color => contrast(color, next.user) >= READABLE)
+    return next
+  }
   // One of the pair keeps its own color (Moonlight's blue bubble): the other one follows
   // whichever basic color reads on it, when the one it sat on no longer does.
   const basics = [next.bg, next.text]
@@ -67,6 +74,11 @@ export function moveBasics(colors, change) {
   const base = colors.base ?? Object.fromEntries(BASE_KEYS.map(key => [key, colors[key]]))
   const moved = followBasics({ ...colors, ...base }, { bg: colors.bg, text: colors.text, ...change })
   return { ...colors, ...Object.fromEntries(BASE_KEYS.map(key => [key, moved[key]])), base }
+}
+/** The colors with a new accent. A bubble that is the tint of the accent moves with it. */
+export function moveAccent(colors, accent) {
+  const follow = mode => (bubbleFollows({ ...mode, accent: colors.accent }) ? { ...mode, user: bubbleTint(accent, luminance(mode.userText) > 0.4) } : mode)
+  return { ...follow(colors), accent, ...colors.base ? { base: follow(colors.base) } : {} }
 }
 // Deriving a whole mode from two picked colors (the canvas and the accent, in Settings →
 // Appearance): the surfaces are small lightness steps off the canvas in the mode's
