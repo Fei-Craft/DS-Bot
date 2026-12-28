@@ -143,11 +143,16 @@ function useFieldFlush(navigation: any): {
           dispatchLeave(state.action, state.wasFocused)
           return
         }
-        if (state.retryBack && matchesSnapshot(state.snapshot, remaining)) {
-          dispatchLeave(state.action, state.wasFocused)
-          return
+        if (!results.every(Boolean)) {
+          if (state.retryBack && matchesSnapshot(state.snapshot, remaining)) {
+            dispatchLeave(state.action, state.wasFocused)
+            return
+          }
+          const failed = remaining.filter(entry => entry.hasFailed())
+          failedRef.current = failed.length > 0 ? snapshotDirty(failed) : null
+        } else {
+          failedRef.current = null
         }
-        failedRef.current = remaining.length > 0 ? snapshotDirty(remaining) : null
       })
     })
     return () => {

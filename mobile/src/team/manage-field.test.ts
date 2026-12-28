@@ -114,7 +114,15 @@ function createHarness(
       Children: {
         toArray: (children: unknown): unknown[] => (Array.isArray(children) ? children.flat(Infinity) : children === undefined || children === null ? [] : [children]),
       },
-      useCallback: (fn: unknown) => fn,
+      useCallback: (fn: unknown, deps?: unknown[]) => {
+        const slot = activeSlot!
+        const index = hookCursor++
+        const prev = slot.states[index] as { fn: unknown; deps: unknown[] | undefined } | undefined
+        if (!prev || depsChanged(prev.deps, deps)) {
+          slot.states[index] = { fn, deps }
+        }
+        return (slot.states[index] as { fn: unknown }).fn
+      },
       useMemo: (fn: () => unknown) => fn(),
       useContext: () => ({}),
       useRef: (initial: unknown) => {
@@ -951,5 +959,89 @@ test('overlapping older failed write does not permanently lock error state after
 
   tree = harness.render('BotEdit', props)
   assert.equal(textContents(tree).includes('Name Taken is not available'), false, 'error clears because stale failure did not lock hasFailed()')
+  harness.unmount()
+})
+
+test('new edit typed while beforeRemove flush succeeds is still flushed on next back', async () => {
+  const firstGate = deferred<unknown>()
+  const secondGate = deferred<unknown>()
+  const writes: Record<string, unknown>[] = []
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async (_name, body) => {
+    writes.push(body)
+    if (body.role === 'First') return firstGate.promise
+    if (body.role === 'Second') return secondGate.promise
+    return {}
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  const tree = harness.render('BotEdit', props)
+
+  // First edit triggers flush on back.
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('First')
+  const firstBack = nav.navigation.goBack()
+  assert.equal(firstBack.prevented, true)
+  assert.equal(writes.length, 1)
+
+  // User continues typing while the first flush is still in flight.
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Second')
+
+  // First flush succeeds, but 'Second' is still dirty so the screen stays open.
+  firstGate.resolve({})
+  await flushMicrotasks()
+  assert.equal(nav.isRemoved(), false, 'stays on screen while newer draft is unsaved')
+
+  // Next back must flush 'Second' rather than treating it as a failed draft snapshot.
+  const secondBack = nav.navigation.goBack()
+  assert.equal(secondBack.prevented, true, 'intercepts back to flush newly edited draft')
+  assert.equal(nav.isRemoved(), false)
+  assert.equal(writes.length, 2)
+  assert.equal(writes[1].role, 'Second')
+
+  secondGate.resolve({})
+  await flushMicrotasks()
+  assert.equal(nav.isRemoved(), true, 'leaves once newer draft finishes saving')
+  harness.unmount()
+})
+
+test('new edit in another field during a failed beforeRemove flush is still flushed on next back', async () => {
+  const firstNameGate = deferred<unknown>()
+  const writes: Record<string, unknown>[] = []
+  let nameAttempts = 0
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async (_name, body) => {
+    writes.push(body)
+    if (body.name === 'Taken') {
+      nameAttempts += 1
+      if (nameAttempts === 1) return firstNameGate.promise
+      throw new Error('Name Taken is not available')
+    }
+    return {}
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  const tree = harness.render('BotEdit', props)
+
+  // Name edit starts flushing on back.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Taken')
+  const firstBack = nav.navigation.goBack()
+  assert.equal(firstBack.prevented, true)
+
+  // While Name flush is in flight, user edits Label (never attempted yet).
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
+
+  firstNameGate.reject(new Error('Name Taken is not available'))
+  await flushMicrotasks()
+  assert.equal(nav.isRemoved(), false)
+
+  // Second back must still intercept and flush Label ('Ops') instead of bypassing via failedRef.
+  const secondBack = nav.navigation.goBack()
+  assert.equal(secondBack.prevented, true)
+  await flushMicrotasks()
+  assert.equal(writes.some(w => w.role === 'Ops'), true, 'unattempted Label draft is flushed on second back')
+  assert.equal(nav.isRemoved(), false, 'stays on screen because Name failed again')
+
+  // Third back with only the unchanged failed Name draft leaves via escape hatch.
+  const thirdBack = nav.navigation.goBack()
+  assert.equal(thirdBack.prevented, false)
+  assert.equal(nav.isRemoved(), true)
   harness.unmount()
 })
