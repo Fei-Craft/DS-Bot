@@ -205,3 +205,67 @@ test('archived memory stays gone after a restart', async (t) => {
   assert.equal(rt2.chatOf('b1'), freshId)
   assert.deepEqual(await rt2.searchOwnChat('b1', CANARY).then(result => result.lines), [])
 })
+
+test('a private Bot whose archive guard cannot be saved leaves its memory in place and reports it is not cleared', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home, warnings } = h
+  await rt.load()
+  rt.state.bots.b1.private = true
+  assert.equal((await rt.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_MEM_OWN_B1 Keep me' })).ok, true)
+  const origSave = rt.save
+  let required = 0
+  rt.save = (opts) => {
+    if (opts?.required === true) {
+      required += 1
+      if (required === 2) return Promise.reject(new Error('lock lost'))
+    }
+    return origSave(opts)
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, false)
+  assert.equal(rt.state.bots.b1.archiving, undefined)
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b1', 'MEMORY.md')), true, 'the memory stays in place')
+  assert.equal(existsSync(join(home, 'memory', 'archive')), false)
+  assert.ok(warnings.some(line => line.includes('archive guard for') && line.includes('not saved; the memory stays in place: lock lost')))
+  rt.save = origSave
+})
+
+test('a private Bot whose cleared memory registration cannot be saved reports memoryCleared false and keeps the archive closed', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home, warnings } = h
+  await rt.load()
+  rt.state.bots.b1.private = true
+  assert.equal((await rt.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_MEM_OWN_B1 Keep me' })).ok, true)
+  const origSave = rt.save
+  let required = 0
+  rt.save = (opts) => {
+    if (opts?.required === true) {
+      required += 1
+      if (required === 3) return Promise.reject(new Error('lock lost'))
+    }
+    return origSave(opts)
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, false, 'the registration was not saved')
+  assert.equal(rt.state.bots.b1.archiving, true, 'the archive stays closed in memory')
+  assert.ok(rt.state.bots.b1.archivePath?.startsWith(join(home, 'memory', 'archive')))
+  assert.ok(warnings.some(line => line.includes('cleared memory registration of') && line.includes('not saved: lock lost')))
+  rt.save = origSave
+})
+
+test('a hashed memory folder counts as memory when the Bot id is not a plain folder name', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home } = h
+  await rt.load()
+  const bat = { ...rt.state.bots.b1, id: 'b.1' }
+  rt.state.bots['b.1'] = bat
+  assert.equal((await rt.channelCall('memory-add', { botId: 'b.1', scope: 'own', text: 'CANARY_MEM_ODD_B1 Keep me' })).ok, true)
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b.1')), false, 'the folder is hashed, not named after the raw id')
+  rt.botMemoryEntryCount = async () => 0
+  rt.archiveBotMemory = async () => undefined
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b.1', clearMemory: true })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, false, 'the skipped archive of a hashed memory folder is not reported as cleared')
+})

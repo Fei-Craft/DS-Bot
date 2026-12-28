@@ -1960,11 +1960,14 @@ export function install(rt) {
     }
     // One rebuild+optimize for the whole batch: per-session FTS5 rebuilds block the
     // event loop once per cleared segment and repeat identical full-table work.
-    if (removed > 0) {
+    if (removed === 0 || disposed || index !== chatIndex) return
+    try {
       index.db.exec("INSERT INTO lines(lines) VALUES('rebuild')")
       index.db.exec("INSERT INTO tool_lines(tool_lines) VALUES('rebuild')")
       index.db.exec("INSERT INTO lines(lines) VALUES('optimize')")
       index.db.exec("INSERT INTO tool_lines(tool_lines) VALUES('optimize')")
+    } catch (error) {
+      rt.warn('ds-bot: rebuilding the chat index after a clear failed: %s', error)
     }
   }
 

@@ -23,6 +23,7 @@ import { replaceFile, replaceFileSync } from './files.js'
 import { createTrackedMap } from './live-versions.js'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
+import { memoryId } from './memory-entries.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, RATE_OR_QUOTA_LIMIT, httpStatusOfError, isContentModerationFailure, isContextOverflowMessage, isImageUrlRejection, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
@@ -11590,7 +11591,7 @@ export function install(rt) {
         // first archive's protection. The guard is persisted before the move, so a crash
         // between the rename and the final save keeps the root closed until the retry.
         const hadMemory = (await rt.botMemoryEntryCount?.(bot.id).catch(() => 0)) > 0
-          || existsSync(join(rt.home, 'memory', 'bots', bot.id))
+          || existsSync(join(rt.home, 'memory', 'bots', memoryId(bot.id)))
         let cleared = false
         let moved = false
         let registrationSaved = true
@@ -11598,7 +11599,7 @@ export function install(rt) {
         if (bot.private === true) {
           bot.archiving = true
           try {
-            await rt.save()
+            await rt.save({ required: true })
           } catch (error) {
             guardFailed = true
             delete bot.archiving
@@ -11619,10 +11620,13 @@ export function install(rt) {
           } finally {
             if (bot.private === true) {
               delete bot.archiving
-              await rt.save().catch(error => {
+              try {
+                await rt.save({ required: true })
+              } catch (error) {
                 registrationSaved = false
+                if (moved) bot.archiving = true
                 rt.warn('ds-bot: cleared memory registration of %s not saved: %s', bot.name, error)
-              })
+              }
             }
           }
         }

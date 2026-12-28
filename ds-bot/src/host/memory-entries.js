@@ -91,6 +91,8 @@ export function splitMeta(body) {
 const metaValue = value => String(value ?? '').replace(/[;[\]\n]/g, ' ').replace(/\s+/g, ' ').trim()
 export const bodySize = parsed => parsed.entries.reduce((sum, entry) => sum + entry.text.length, 0)
 
+export const memoryId = id => (/^[\w-]{1,128}$/.test(id) ? id : createHash('sha256').update(String(id)).digest('hex').slice(0, 32))
+
 // An entry is named by a short id. One saved before ids has none in its file, and its
 // text gives it one that stays the same as long as the text does.
 export const entryId = entry => entry.meta?.id ?? createHash('sha256').update(squash(entry.text)).digest('hex').slice(0, 4)

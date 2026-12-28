@@ -300,7 +300,7 @@ export function install(rt) {
       if (abandoned(botId)) throw stopError(botId)
       // The inspection can await while the chat is being cleared: bail before touching
       // the list or disk, or a dead answering entry gets written back.
-      if (controller.signal.aborted || rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+      if (rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
       const route = snapshot.header?.config
       if (!route?.provider || !route?.model) throw new Error('This Bot has not called a model yet. Send a normal message first.')
       if (chat === undefined) {
@@ -315,7 +315,7 @@ export function install(rt) {
       chat.entries.push(entry)
       chat.updatedAt = entry.createdAt
       await persist(botId)
-      if (controller.signal.aborted || rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+      if (rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
       // Unload keeps the saved entry for the next owner. Deletion already removed it.
       if (abandoned(botId) || !alive(botId, chat, entry)) {
         if (disposing && present(botId, chat, entry)) return { chatId: chat.id, entryId: id }
