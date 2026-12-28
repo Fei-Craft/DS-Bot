@@ -43,7 +43,6 @@ export function IslandNotice({ shown, icon = null, label, onClick = null, ariaLa
     label))
 }
 
-const ISLAND_EXIT_MS = 230
 const canAnimateExit = () => typeof Element !== 'undefined'
   && typeof Element.prototype?.animate === 'function'
   && !reducedEffects()
@@ -82,7 +81,7 @@ export function useIslandExit(open, panel) {
       const timer = setTimeout(() => {
         setExiting(false)
         lastPanelRef.current = null
-      }, ISLAND_EXIT_MS)
+      }, SPRING_SLIDE.duration)
       return () => clearTimeout(timer)
     }
     lastPanelRef.current = null
