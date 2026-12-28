@@ -4,7 +4,7 @@
 // sync, and UnifiedPush v2 connector) without affecting iOS or Web builds.
 const { copyFileSync, mkdirSync } = require('node:fs')
 const { join } = require('node:path')
-const { withAndroidManifest, withAppBuildGradle, withDangerousMod, withMainApplication } = require('expo/config-plugins')
+const { AndroidConfig, withAndroidManifest, withAndroidStyles, withAppBuildGradle, withDangerousMod, withMainApplication } = require('expo/config-plugins')
 
 const SYSTEM_PKG = 'io.github.fei2411.dsbot.system'
 const PACKAGE_IMPORT = `import ${SYSTEM_PKG}.DsBotAndroidPackage`
@@ -250,6 +250,16 @@ function withAndroidNativeFiles(config) {
   }])
 }
 
+// The caret, the selection handles and the highlight of every field and selectable text
+// come from the theme; without these they show the system's teal instead of the app's blue.
+const ACCENT = '#4d6bfe'
+const TEXT_COLORS = { colorAccent: ACCENT, 'android:textColorHighlight': `#40${ACCENT.slice(1)}` }
+
+function patchStyles(xml) {
+  return Object.entries(TEXT_COLORS).reduce((next, [name, value]) =>
+    AndroidConfig.Styles.assignStylesValue(next, { add: true, parent: AndroidConfig.Styles.getAppThemeGroup(), name, value }), xml)
+}
+
 module.exports = (config) => {
   let next = withAndroidNativeFiles(config)
   next = withAppBuildGradle(next, (mod) => {
@@ -264,12 +274,18 @@ module.exports = (config) => {
     mod.modResults = patchManifest(mod.modResults)
     return mod
   })
+  next = withAndroidStyles(next, (mod) => {
+    mod.modResults = patchStyles(mod.modResults)
+    return mod
+  })
   return next
 }
 
 module.exports.patchAppBuildGradle = patchAppBuildGradle
 module.exports.patchMainApplication = patchMainApplication
 module.exports.patchManifest = patchManifest
+module.exports.patchStyles = patchStyles
+module.exports.ACCENT = ACCENT
 module.exports.REQUIRED_PERMISSIONS = REQUIRED_PERMISSIONS
 module.exports.KOTLIN_FILES = KOTLIN_FILES
 module.exports.KOTLIN_TEST_FILES = KOTLIN_TEST_FILES
