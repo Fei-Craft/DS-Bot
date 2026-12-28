@@ -6,7 +6,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
-import { isMetadataHost } from 'ds-bot/browser-url-policy'
+import { isMetadataHost } from './proxy-prefs.mjs'
 import { credentialFree, isAppHost } from 'ds-bot/sidebar-link-url'
 
 const KEY_MAX = 4096
@@ -15,6 +15,7 @@ const BLANK = 'about:blank#'
 /** The persistent partition of a storage key: the same key keeps the same storage across restarts. */
 export const partitionOf = key => `persist:ds-bot-browser-${createHash('sha256').update(key).digest('hex').slice(0, 32)}`
 
+export { isAppHost }
 async function resolveMetadataVerdict(hostname, resolveAddresses) {
   const bare = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/u, '')
   if (!bare) return 'blocked'
