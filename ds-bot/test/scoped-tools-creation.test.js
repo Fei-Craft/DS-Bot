@@ -1,10 +1,10 @@
 import { Context } from '@deepseek-ai/cordis'
 import * as cuaProtocol from '@deepseek-ai/dsh-cua/protocol'
-const CuaSystemPointerRequest = cuaProtocol.SystemInputRequest ?? cuaProtocol.SystemPointerRequest
+const CuaSystemInputRequest = cuaProtocol.SystemInputRequest ?? cuaProtocol.SystemPointerRequest
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -59,6 +59,7 @@ const start = (team = TEAM, services = {}, globals = [], shared = {}) => {
   const liveAgents = shared.liveAgents ?? new Map()
   services.agents ??= { list: () => [...liveAgents.values()], get: id => liveAgents.get(id) }
   const ctx = fakeContext({ services })
+  if (services.setToolHosts) ctx.tools.setHosts = services.setToolHosts
   // Another plugin's global show_view, in place before ds-bot loads.
   ctx.tools.register({ name: 'show_view', description: 'global', execute: async () => 'global' })
   for (const tool of globals) ctx.tools.register(tool)
@@ -290,7 +291,7 @@ for (const main of [false, true]) {
       root.llm.registerAdapter(['role-test'], new Adapter())
       await mountAgentLoopTestHarness(root)
       attachHostBuiltinFilters(root, host)
-      const agent = await root.agentLoop.create(SessionId(id), { provider: 'role-test', model: 'test' })
+      const agent = await createTestAgent(root, SessionId(id), { provider: 'role-test', model: 'test' })
       await host.ctx.listeners.get('agent/created').find(listener => String(listener).includes('hideBotUnusedTools(agent)'))({ agent })
       const message = text => createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
       agent.ctx.tools.register({ name: 'flip_role', description: 'Change role', parameters: { type: 'object', properties: {} },
@@ -341,7 +342,7 @@ test("an upgraded team's Main Bot keeps team-admin while an ordinary Bot's Agent
   const created = host.ctx.listeners.get('agent/created').find(listener => String(listener).includes('hideBotUnusedTools(agent)'))
   const agents = {}
   for (const id of ['a', 'b']) {
-    agents[id] = await root.agentLoop.create(SessionId(id), { provider: 'role-test', model: 'test' })
+    agents[id] = await createTestAgent(root, SessionId(id), { provider: 'role-test', model: 'test' })
     await created({ agent: agents[id] })
   }
   for (const id of ['a', 'b']) {
@@ -383,7 +384,7 @@ test('Main Bot keeps team-admin across switched parts and background tasks while
   })
   const agents = {}
   for (const id of ['a-cur', 'a-task', 'b']) {
-    agents[id] = await root.agentLoop.create(SessionId(id), { provider: 'role-test', model: 'test' })
+    agents[id] = await createTestAgent(root, SessionId(id), { provider: 'role-test', model: 'test' })
     await created({ agent: agents[id] })
   }
   assert.deepEqual(addedFilterHooks, [], 'creating Bot Agents adds no per-Agent llm/stream or system-prompt/assemble hooks')
@@ -646,7 +647,7 @@ test('a warm Router executes a peer request and restores dispatch on the same Ag
   root.on('tools/execute', host.ctx.listeners.get('tools/execute').find(fn => fn.name === 'guardWorkerTools'))
   rt.ownsWork = (botId, workId) => botId === 'b' && workId === 'peer-job'
   for (const id of ['b', 'gb']) {
-    const agent = await root.agentLoop.create(SessionId(id), { provider: 'peer-test', model: 'test' })
+    const agent = await createTestAgent(root, SessionId(id), { provider: 'peer-test', model: 'test' })
     liveAgents.set(id, agent)
     await rt.hideBotUnusedTools(agent)
     requests.length = 0
@@ -752,7 +753,7 @@ test('a modern DSH PTC root serves a Router native Worker calls while other sess
   root.llm.registerAdapter(['ptc-router'], new Adapter())
   await mountAgentLoopTestHarness(root)
   attachHostBuiltinFilters(root, host)
-  const agent = await root.agentLoop.create(SessionId('a'), { provider: 'ptc-router', model: 'test' })
+  const agent = await createTestAgent(root, SessionId('a'), { provider: 'ptc-router', model: 'test' })
   assert.deepEqual(root.tools.getAll(agent).map(tool => tool.name), ['run_code'])
   rt.hideBotUnusedTools(agent)
   agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'List work' }] }))
@@ -1186,7 +1187,7 @@ test('the real DSH loop normalizes connector parameters after tool assembly', as
     output: { schema: { type: 'string' }, render: () => [] }, execute: async () => '',
   })
   await mountAgentLoopTestHarness(root)
-  const agent = await root.agentLoop.create(SessionId('schema-session'), { provider: 'schema-test', model: 'test' })
+  const agent = await createTestAgent(root, SessionId('schema-session'), { provider: 'schema-test', model: 'test' })
   const idle = new Promise(resolve => {
     const off = root.on('agent/status', ({ agent: subject, status }) => { if (subject === agent && status === 'idle') { off(); resolve() } })
   })
@@ -1212,7 +1213,7 @@ test('the real DSH loop strips recursive $ref/$defs from cua, Notion MCP, and bu
   root.on('llm/stream', listener)
   host.ctx.llm.stream = options => root.llm.stream(options)
 
-  const cuaParameters = { ...z.record(z.string(), z.json()).parse(z.toJSONSchema(CuaSystemPointerRequest)), type: 'object' }
+  const cuaParameters = { ...z.record(z.string(), z.json()).parse(z.toJSONSchema(CuaSystemInputRequest)), type: 'object' }
   const notionParameters = {
     type: 'object',
     $defs: {
@@ -1254,7 +1255,7 @@ test('the real DSH loop strips recursive $ref/$defs from cua, Notion MCP, and bu
     })
   }
   await mountAgentLoopTestHarness(root)
-  const agent = await root.agentLoop.create(SessionId('schema-cua-session'), { provider: 'schema-test', model: 'gemini-4' })
+  const agent = await createTestAgent(root, SessionId('schema-cua-session'), { provider: 'schema-test', model: 'gemini-4' })
   const idle = new Promise(resolve => {
     const off = root.on('agent/status', ({ agent: subject, status }) => { if (subject === agent && status === 'idle') { off(); resolve() } })
   })
@@ -1462,7 +1463,7 @@ test('real DSH ReactLoopAgent: background tasks prune task-blocked tools (team +
       execute: async () => 'ok',
     })
   }
-  host.ctx.tools.schemas = agent => root.tools.schemas(agent)
+  host.ctx.tools.getAll = agent => root.tools.getAll(agent)
 
   const seenBySession = new Map()
   class Adapter extends LlmAdapter {
@@ -1494,7 +1495,7 @@ test('real DSH ReactLoopAgent: background tasks prune task-blocked tools (team +
 
   // 1) Own-chat background task & group background task on real ReactLoopAgent.
   for (const sid of ['b-task', 'b-gtask', 'b-fork-task', 'b-gfork-task', 'b-handoff-task', 'b-peer-task', 'b-fork-seg2']) {
-    const agent = await root.agentLoop.create(SessionId(sid), { provider: 'prune-test', model: 'test' })
+    const agent = await createTestAgent(root, SessionId(sid), { provider: 'prune-test', model: 'test' })
     await created({ agent })
     agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'run task' }] }))
     await agent.whenIdle()
@@ -1547,7 +1548,7 @@ test('real DSH ReactLoopAgent: background tasks prune task-blocked tools (team +
   // 2) KV-cache stability mid-turn: Worker starts groupless & packless; mid-turn tool adds a room
   // and attaches a catalog pack; Step 2 of Turn 1 MUST see the exact same frozen tool set as Step 1,
   // and Turn 2 MUST see the newly unlocked group + catalog pack tools!
-  const workerAgent = await root.agentLoop.create(SessionId('b'), { provider: 'prune-test', model: 'test' })
+  const workerAgent = await createTestAgent(root, SessionId('b'), { provider: 'prune-test', model: 'test' })
   await created({ agent: workerAgent })
   workerAgent.ctx.tools.register({
     name: 'mutate_mid_turn',
@@ -1575,7 +1576,7 @@ test('real DSH ReactLoopAgent: background tasks prune task-blocked tools (team +
   // 3) Main Bot creating the very first group mid-turn immediately unlocks post_to_group on Step 2!
   delete rt.state.rooms.r9
   await rt.save()
-  const chiefAgent = await root.agentLoop.create(SessionId('a'), { provider: 'prune-test', model: 'test' })
+  const chiefAgent = await createTestAgent(root, SessionId('a'), { provider: 'prune-test', model: 'test' })
   await created({ agent: chiefAgent })
   chiefAgent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'make first group' }] }))
   await chiefAgent.whenIdle()
@@ -1714,8 +1715,8 @@ test('real DSH ToolsService + ReactLoopAgent contract: mail_* unmount/restore wi
   rt.addTeamTool(makeMailTool('mail_search'))
   rt.addTeamTool(makeMailTool('mail_send'))
 
-  const agentA = await root.agentLoop.create(SessionId('a'), { provider: 'mail-mask-test', model: 'test' })
-  const agentB = await root.agentLoop.create(SessionId('b'), { provider: 'mail-mask-test', model: 'test' })
+  const agentA = await createTestAgent(root, SessionId('a'), { provider: 'mail-mask-test', model: 'test' })
+  const agentB = await createTestAgent(root, SessionId('b'), { provider: 'mail-mask-test', model: 'test' })
   await created({ agent: agentA })
   await created({ agent: agentB })
 
@@ -1820,7 +1821,7 @@ test('real DSH ToolsService: a tools/change burst masks a turned-off connector a
   await mountAgentLoopTestHarness(root)
   attachHostBuiltinFilters(root, host)
   const created = host.ctx.listeners.get('agent/created').find(listener => String(listener).includes('hideBotUnusedTools(agent)'))
-  const agentA = await root.agentLoop.create(SessionId('a'), { provider: 'burst-test', model: 'test' })
+  const agentA = await createTestAgent(root, SessionId('a'), { provider: 'burst-test', model: 'test' })
   await created({ agent: agentA })
   await new Promise(resolve => setImmediate(resolve))
   const notion = name => name.startsWith('mcp__notion__')
@@ -1832,7 +1833,7 @@ test('real DSH ToolsService: a tools/change burst masks a turned-off connector a
   changes = 0
   localCliNotifications = 0
   shellShadowRefreshes = 0
-  const agentB = await root.agentLoop.create(SessionId('b'), { provider: 'burst-test', model: 'test' })
+  const agentB = await createTestAgent(root, SessionId('b'), { provider: 'burst-test', model: 'test' })
   await created({ agent: agentB })
   await new Promise(resolve => setImmediate(resolve))
   assert.ok(changes > 10, `scoping a Bot emits a burst of tools/change (${changes})`)
@@ -1885,7 +1886,10 @@ test('real DSH ToolsService: a tools/change burst masks a turned-off connector a
 test('a prompt assembled during nested tools/change excludes the second Bot’s disabled connector', async (t) => {
   const root = new Context()
   await mountAgentLoopTestDependencies(root)
-  const host = start(TEAM, { systemPrompt: root.systemPrompt })
+  const host = start(TEAM, {
+    systemPrompt: root.systemPrompt,
+    setToolHosts: registry => root.tools.setHosts(registry),
+  })
   t.after(async () => {
     await root.fiber.dispose()
     await host.stop()
@@ -1906,14 +1910,14 @@ test('a prompt assembled during nested tools/change excludes the second Bot’s 
   await mountAgentLoopTestHarness(root)
   attachHostBuiltinFilters(root, host)
   const created = host.ctx.listeners.get('agent/created').find(listener => String(listener).includes('hideBotUnusedTools(agent)'))
-  const agentA = await root.agentLoop.create(SessionId('a'), { provider: 'nested-mask-test', model: 'test' })
+  const agentA = await createTestAgent(root, SessionId('a'), { provider: 'nested-mask-test', model: 'test' })
   await created({ agent: agentA })
-  const agentB = await root.agentLoop.create(SessionId('b'), { provider: 'nested-mask-test', model: 'test' })
+  const agentB = await createTestAgent(root, SessionId('b'), { provider: 'nested-mask-test', model: 'test' })
   await created({ agent: agentB })
   await new Promise(resolve => setImmediate(resolve))
 
   const name = 'mcp__notion__search'
-  const seesConnector = agent => readNestedDefs(agent).some(tool => tool.name === name)
+  const seesConnector = agent => root.tools.getRegistration(name, agent) !== undefined
   let pending
   const stopListening = root.on('tools/change', () => {
     // The first Bot's restrict() emits synchronously before the second is masked.
@@ -1961,7 +1965,7 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
     // Seed a legacy pre-existing custom connector sharing the capability's ID;
     // `connector-add` now avoids minting IDs that collide with saved MCP capabilities.
     connectors: { shared: { custom: { name: 'Shared', url: 'https://example.invalid/mcp' } } },
-  }, { systemPrompt: root.systemPrompt, loader })
+  }, { systemPrompt: root.systemPrompt, loader, setToolHosts: registry => root.tools.setHosts(registry) })
   t.after(async () => {
     await root.fiber.dispose()
     await host.stop()
@@ -1983,13 +1987,14 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
   await mountAgentLoopTestHarness(root)
   attachHostBuiltinFilters(root, host)
   root.on('llm/stream', host.ctx.listeners.get('llm/stream').find(listener => listener.name === 'plainConnectorSchemas'))
-  const agent = await root.agentLoop.create(SessionId('b'), { provider: 'connector-collision-test', model: 'test' })
+  const agent = await createTestAgent(root, SessionId('b'), { provider: 'connector-collision-test', model: 'test' })
   await host.ctx.listeners.get('agent/created').find(listener => listener.name === 'prepareCapabilities')({ agent })
   assert.ok(readCollisionDefs(agent).some(tool => tool.name === name))
   assert.equal((await host.call('connector-set', { id: 'shared', offFor: ['b'] })).ok, true)
   assert.deepEqual(rt.connectorOffFor('b'), ['mcp__shared__'])
 
-  assert.ok(readCollisionDefs(agent).some(tool => tool.name === name), 'the capability stays registered while disabled')
+  assert.ok(root.tools.getRegistration(name, agent), 'the capability stays registered while disabled')
+  assert.equal(root.tools.get(name, agent), undefined, 'the disabled capability cannot be admitted')
   const context = { agent, scope: agent }
   const assemble = () => root.systemPrompt.assemble(context)
   const whileOff = await assemble()

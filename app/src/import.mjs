@@ -3,9 +3,8 @@ import { homedir, hostname } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { parseSessionFormatLogFilename } from '@deepseek-ai/dsh-session-format'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
-import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import { parseEntryYaml, stringifyEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import { pidAlive, processStartDefault } from 'ds-bot/process-identity'
-import { dump, load } from 'js-yaml'
 import { parse } from 'yaml'
 import { copyTree, disk, within } from './copy-tree.mjs'
 
@@ -80,7 +79,7 @@ function modelProfiles(from) {
     if (!existsSync(file)) return []
     let patch
     try {
-      patch = load(readFileSync(file, 'utf8'), { schema: entryListSchema })
+      patch = parseEntryYaml(readFileSync(file, 'utf8'))
     } catch (error) {
       // An unreadable profile has no model settings to copy; the team is still there.
       console.warn(`DS Bot: skipped the model settings in ${file}: ${error instanceof Error ? error.message : String(error)}`)
@@ -562,7 +561,7 @@ async function prepareModelRows(to, rows) {
   const { target, targetExisted } = await resolveModelPatchTarget(file)
   const previousContent = targetExisted ? await readFile(target, 'utf8') : undefined
   const targetDirRootCreated = targetExisted ? undefined : firstMissingAncestor(dirname(target))
-  const current = previousContent !== undefined ? load(previousContent, { schema: entryListSchema }) : undefined
+  const current = previousContent !== undefined ? parseEntryYaml(previousContent) : undefined
   const ids = new Set(rows.map(row => row.id))
   const kept = Array.isArray(current) ? current.filter(row => !ids.has(row?.id)) : []
   return {
@@ -572,7 +571,7 @@ async function prepareModelRows(to, rows) {
     isSymlink,
     linkTarget,
     targetDirRootCreated,
-    content: dump([...kept, ...rows], { schema: entryListSchema }),
+    content: stringifyEntryYaml([...kept, ...rows]),
     existed: targetExisted,
     previousContent,
   }
