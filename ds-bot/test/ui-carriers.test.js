@@ -640,11 +640,17 @@ test('DynamicIsland hoverReveal expands on focus, stays open while focus remains
     }
     globalThis.clearTimeout = (id) => { timers.delete(id) }
 
-    // 1. Starts compact before focus or hover.
+    // 1. Starts compact before focus or hover (pods stay mounted but hidden/aria-hidden/inert).
     let tree = render(ui.DynamicIsland, props)
     currentTree = tree
     assert.equal(tree.props['data-compact'], true)
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-goal-pod').length, 0)
+    const compactPods = findAll(tree, n => n.props?.className === 'bt-goal-pod')
+    assert.equal(compactPods.length, 1, 'pods wrapper stays mounted in compact mode for live status continuity')
+    assert.equal(compactPods[0].props.hidden, true)
+    assert.equal(compactPods[0].props['aria-hidden'], true)
+    const fakeCompactPods = { inert: false }
+    compactPods[0].props.ref(fakeCompactPods)
+    assert.equal(fakeCompactPods.inert, true)
     tree.props.ref.current = fakeIslandEl
 
     // 1b. Mouse-click focus (:focus-visible === false) must NOT expand hoverReveal pods.
@@ -652,14 +658,19 @@ test('DynamicIsland hoverReveal expands on focus, stays open while focus remains
     tree = render(ui.DynamicIsland, props)
     currentTree = tree
     assert.equal(tree.props['data-compact'], true, 'pointer focus must not stick hoverReveal open')
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-goal-pod').length, 0)
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-goal-pod')[0]?.props.hidden, true)
 
     // 2. Keyboard focus (:focus-visible === true) expands hoverReveal pods.
     tree.props.onFocus({ target: { matches: sel => sel === ':focus-visible' } })
     tree = render(ui.DynamicIsland, props)
     currentTree = tree
     assert.equal(tree.props['data-compact'], undefined)
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-goal-pod').length, 1)
+    const revealedPods = findAll(tree, n => n.props?.className === 'bt-goal-pod')
+    assert.equal(revealedPods.length, 1)
+    assert.equal(revealedPods[0].props.hidden, undefined)
+    assert.equal(revealedPods[0].props['aria-hidden'], undefined)
+    revealedPods[0].props.ref(fakeCompactPods)
+    assert.equal(fakeCompactPods.inert, false)
 
     // 3. Blurring to a descendant inside the island keeps pods open.
     tree.props.onBlur({ relatedTarget: insideNode })
@@ -695,7 +706,7 @@ test('DynamicIsland hoverReveal expands on focus, stays open while focus remains
     currentTree = tree
     assert.equal(tree.props['data-compact'], undefined)
     const podsNode = findAll(tree, n => n.props?.className === 'bt-goal-pod')[0]
-    if (podsNode?.props?.ref) podsNode.props.ref.current = fakePodsEl
+    if (typeof podsNode?.props?.ref === 'function') podsNode.props.ref(fakePodsEl)
     fakeDoc.activeElement = podChildNode
     const keydownHandlers = [...(winListeners.get('keydown') ?? []), ...(docListeners.get('keydown') ?? [])]
     assert.ok(keydownHandlers.length > 0, 'Escape listener mounted while hoverReveal is expanded')
@@ -727,7 +738,7 @@ test('DynamicIsland hoverReveal expands on focus, stays open while focus remains
     currentTree = tree
     assert.equal(tree.props['data-compact'], undefined)
     const hoveredPodsNode = findAll(tree, n => n.props?.className === 'bt-goal-pod')[0]
-    if (hoveredPodsNode?.props?.ref) hoveredPodsNode.props.ref.current = fakePodsEl
+    if (typeof hoveredPodsNode?.props?.ref === 'function') hoveredPodsNode.props.ref(fakePodsEl)
     tree.props.onFocus({ target: { matches: () => false } })
     fakeDoc.activeElement = podChildNode
     tree.props.onMouseLeave()
@@ -847,4 +858,137 @@ test('Dialog confirm variant defaults to ALERT layer, alertdialog role, sm size,
   assert.equal(dlg.props['aria-labelledby'], 't-id')
   assert.equal(dlg.props['aria-describedby'], 'd-id')
   assert.match(dlg.props.className, /\bbt-ui-dialog-sm\b/)
+})
+
+test('useIslandLiveRegion announces lower-priority polite pods while a higher-priority pod stays mounted and toggles repeat text', () => {
+  const { ui, h, render } = loadUi()
+  const prevNow = Date.now
+  const prevSetTimeout = globalThis.setTimeout
+  const prevClearTimeout = globalThis.clearTimeout
+  let now = 10000
+  const timers = new Map()
+  let nextId = 1
+
+  const Host = ({ showGoal, todoText, noticeText, connText }) => h(ui.IslandLiveProvider, null,
+    showGoal ? h(ui.IslandPod, { label: 'Goal active', live: 'polite', livePriority: 3 }) : null,
+    todoText ? h(ui.IslandPod, { label: todoText, live: 'polite', livePriority: 1 }) : null,
+    noticeText ? h(ui.IslandNotice, { shown: true, label: noticeText, live: 'polite', livePriority: 2 }) : null,
+    connText ? h(ui.IslandPod, { label: connText, live: 'polite', livePriority: 4 }) : null)
+
+  try {
+    Date.now = () => now
+    globalThis.setTimeout = (cb) => { const id = nextId++; timers.set(id, cb); return id }
+    globalThis.clearTimeout = (id) => { timers.delete(id) }
+
+    // 1. Mount persistent priority-3 pod (e.g. ClassicGoalIslandPod / ApprovalIslandPod).
+    render(Host, { showGoal: true, todoText: '', noticeText: '', connText: '' })
+    let tree = render(Host, { showGoal: true, todoText: '', noticeText: '', connText: '' })
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Goal active')
+
+    // 2. After throttle window, lower-priority TodoIslandPod updates -> MUST announce instead of being starved.
+    now += 1500
+    render(Host, { showGoal: true, todoText: 'Tasks (1/3)', noticeText: '', connText: '' })
+    tree = render(Host, { showGoal: true, todoText: 'Tasks (1/3)', noticeText: '', connText: '' })
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Tasks (1/3)')
+
+    // 3. Transient priority-2 MemoryNotice mounts after throttle window while priority-3 goal is still mounted -> MUST announce.
+    now += 1500
+    render(Host, { showGoal: true, todoText: 'Tasks (1/3)', noticeText: 'Memory updated', connText: '' })
+    tree = render(Host, { showGoal: true, todoText: 'Tasks (1/3)', noticeText: 'Memory updated', connText: '' })
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Memory updated')
+
+    // 4. Clearing transient notice leaves no unannounced entries and must NOT re-announce stale pods or arm a timer.
+    now += 1500
+    render(Host, { showGoal: true, todoText: 'Tasks (1/3)', noticeText: '', connText: '' })
+    tree = render(Host, { showGoal: true, todoText: 'Tasks (1/3)', noticeText: '', connText: '' })
+    assert.equal(timers.size, 0, 'no throttle timer armed when no unannounced polite entries remain')
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), '')
+
+    // 5. High-priority reconnect arriving immediately after clearing notice is not delayed by a poisoned meta.lastAt.
+    render(Host, { showGoal: true, todoText: 'Tasks (1/3)', noticeText: '', connText: 'Reconnecting…' })
+    tree = render(Host, { showGoal: true, todoText: 'Tasks (1/3)', noticeText: '', connText: 'Reconnecting…' })
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Reconnecting…')
+
+    // 6. Newly unannounced entry repeating exact current text toggles zero-width space so SR re-announces.
+    now += 1500
+    render(Host, { showGoal: true, todoText: 'Reconnecting…', noticeText: '', connText: 'Reconnecting…' })
+    tree = render(Host, { showGoal: true, todoText: 'Reconnecting…', noticeText: '', connText: 'Reconnecting…' })
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Reconnecting…\u200B')
+  } finally {
+    Date.now = prevNow
+    globalThis.setTimeout = prevSetTimeout
+    globalThis.clearTimeout = prevClearTimeout
+  }
+})
+
+test('DynamicIsland hoverReveal transfers focus on Shift+Tab onto compactBadge and keeps live pods reporting while compact', () => {
+  const fakeDoc = { activeElement: null, body: { id: 'body' }, addEventListener() {}, removeEventListener() {} }
+  const { ui, h, render } = loadUi({ document: fakeDoc })
+
+  const compactBadgeBtn = { id: 'compact-badge', matches: sel => sel === ':focus-visible' }
+  const podBtn = {
+    id: 'pod-btn',
+    focusCalls: 0,
+    focus() {
+      this.focusCalls += 1
+      fakeDoc.activeElement = this
+    },
+  }
+  const topBtn = {
+    id: 'top-btn',
+    focusCalls: 0,
+    focus() {
+      this.focusCalls += 1
+      fakeDoc.activeElement = this
+    },
+  }
+  let compactBadgeMounted = true
+  const fakePodsEl = {
+    inert: false,
+    querySelectorAll: () => [podBtn],
+    contains: node => node === podBtn,
+  }
+  const fakeIslandEl = {
+    contains: node => node === topBtn || node === podBtn || (compactBadgeMounted && node === compactBadgeBtn),
+    querySelector: sel => (sel.includes('.bt-goal-pod') ? fakePodsEl : sel.includes('.bt-island-top') ? topBtn : null),
+    getAnimations: () => [],
+    getBoundingClientRect: () => ({ width: 200, height: 40 }),
+    style: {},
+    dataset: {},
+  }
+
+  const makeProps = (label) => ({
+    hoverReveal: true,
+    pill: h('button', { type: 'button', className: 'bt-pill' }, 'Bot'),
+    compactBadge: h('button', { type: 'button', className: 'bt-island-chip' }, '1'),
+    pods: [{ id: 'p1', node: h(ui.IslandPod, { label, onClick: () => {}, live: 'polite', livePriority: 1 }) }],
+  })
+
+  // 1. Compact mode keeps podsEl mounted (hidden/inert) so live pod announces while collapsed.
+  render(ui.DynamicIsland, makeProps('Background task running'))
+  let tree = render(ui.DynamicIsland, makeProps('Background task running'))
+  assert.equal(tree.props['data-compact'], true)
+  const compactPodsNode = findAll(tree, n => n.props?.className === 'bt-goal-pod')[0]
+  assert.ok(compactPodsNode, 'podsEl stays mounted while compact')
+  assert.equal(compactPodsNode.props.hidden, true)
+  assert.equal(compactPodsNode.props['aria-hidden'], true)
+  compactPodsNode.props.ref(fakePodsEl)
+  assert.equal(fakePodsEl.inert, true)
+  tree.props.ref.current = fakeIslandEl
+  assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Background task running',
+    'live pod announces even while DynamicIsland is compact')
+
+  // 2. Shift+Tab lands on compactBadge -> expands island -> compactBadge unmounts ->
+  //    browser resets activeElement to document.body -> useLayoutEffect transfers focus to podBtn.
+  fakeDoc.activeElement = compactBadgeBtn
+  tree.props.onFocus({ target: compactBadgeBtn })
+  // Simulate React unmounting compactBadge during commit before useLayoutEffect runs.
+  compactBadgeMounted = false
+  fakeDoc.activeElement = fakeDoc.body
+  tree = render(ui.DynamicIsland, makeProps('Background task running'))
+  assert.equal(tree.props['data-compact'], undefined, 'island expanded on keyboard focus')
+  assert.equal(podBtn.focusCalls, 1, 'focus transferred synchronously to last focusable pod control')
+  assert.equal(fakeDoc.activeElement, podBtn, 'activeElement is inside island instead of dropped to body')
+  assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Background task running',
+    'revealing island does not remount pods or replay/toggle unchanged live announcement')
 })

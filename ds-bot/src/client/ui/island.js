@@ -242,6 +242,8 @@ function isKeyboardFocus(target) {
   }
 }
 
+const FOCUSABLE_SEL = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
 // The single canonical morphing top surface of DS Bot.
 // Accepts the primary `pill` plus an ordered list of active `pods`:
 //   { id: string, node: ReactNode, open?: boolean, hoverOnly?: boolean }
@@ -262,6 +264,7 @@ export function DynamicIsland({
   const leaveTimer = useRef(null)
   const blurTimer = useRef(null)
   const suppressFocusReveal = useRef(false)
+  const pendingFocusRescue = useRef(null)
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const focusedRef = useRef(false)
@@ -275,6 +278,8 @@ export function DynamicIsland({
   anyOpenRef.current = anyOpen
   const revealed = hovered || focused
   const compact = hoverReveal && hasPods && !anyOpen && !revealed
+  const compactRef = useRef(false)
+  compactRef.current = compact
   const resolvedMorphKey = compact ? `compact:${morphKey}` : morphKey
   useMorph(island, resolvedMorphKey, { width: true, curve: anyOpen ? SPRING_SHAPE : SPRING_SLIDE })
 
@@ -286,10 +291,34 @@ export function DynamicIsland({
     if (!hoverReveal || !hasPods) {
       if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
       if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
+      pendingFocusRescue.current = null
       setHovered(false)
       setFocused(false)
     }
   }, [hoverReveal, hasPods])
+
+  // When keyboard focus (e.g. Shift+Tab) lands on compactBadge and expands the island,
+  // compactBadge unmounts; synchronously transfer focus into the revealed pods (or top
+  // pill trigger) so focus never drops to document.body and wedges focused=true.
+  useLayoutEffect(() => {
+    const prevTarget = pendingFocusRescue.current
+    pendingFocusRescue.current = null
+    if (!hoverReveal || !focused || compact || !prevTarget || typeof document === 'undefined') return
+    const root = island.current
+    if (!root) return
+    const active = document.activeElement
+    if (active && root.contains?.(active)) return
+    if (root.contains?.(prevTarget)) return
+    const podsNode = podsRef.current ?? root.querySelector?.('.bt-goal-pod')
+    const podFocusables = podsNode?.querySelectorAll?.(FOCUSABLE_SEL)
+    const target = (podFocusables && podFocusables.length > 0 ? podFocusables[podFocusables.length - 1] : null)
+      ?? root.querySelector?.('.bt-island-top button:not([disabled]), .bt-island-top [tabindex]:not([tabindex="-1"])')
+    if (typeof target?.focus === 'function') {
+      target.focus()
+    } else {
+      setFocused(false)
+    }
+  }, [hoverReveal, focused, compact])
 
   const restoreFocusFromPods = () => {
     if (typeof document === 'undefined') return
@@ -325,6 +354,9 @@ export function DynamicIsland({
     if (!focusedRef.current && !isKeyboardFocus(event?.target)) return
     if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
+    if (compactRef.current && compactBadge && event?.target && island.current?.contains?.(event.target)) {
+      pendingFocusRescue.current = event.target
+    }
     setFocused(true)
   } : undefined
   const onBlur = hoverReveal ? (event) => {
@@ -359,12 +391,22 @@ export function DynamicIsland({
     || (hoverReveal && hasPods && revealed)
   const hasTop = (pill !== null && pill !== undefined) || Boolean(compact && compactBadge)
   const topEl = hasTop ? h('div', { className: 'bt-island-top' }, pill, compact ? compactBadge : null) : null
-  const podsEl = compact || !hasPods
+  // Keep pods mounted while compact (visually hidden & inert) so live IslandPod status
+  // updates continue reporting while collapsed and do not replay on every hover/focus reveal.
+  const podsEl = !hasPods
     ? null
-    : h('div', { ref: podsRef, className: 'bt-goal-pod' },
-        visiblePods.map((entry, idx) => h(Fragment, { key: entry.id ?? idx },
-          idx > 0 ? h('span', { className: 'bt-island-sep', 'aria-hidden': true }) : null,
-          entry.node)))
+    : h('div', {
+        ref: (node) => {
+          podsRef.current = node
+          if (node && 'inert' in node) node.inert = compact
+        },
+        className: 'bt-goal-pod',
+        hidden: compact || undefined,
+        'aria-hidden': compact || undefined,
+      },
+      visiblePods.map((entry, idx) => h(Fragment, { key: entry.id ?? idx },
+        idx > 0 ? h('span', { className: 'bt-island-sep', 'aria-hidden': true }) : null,
+        entry.node)))
   const contentEl = !parentLive
     ? h(IslandLiveContext.Provider, { value: ownLive.channel }, topEl, podsEl)
     : h(Fragment, null, topEl, podsEl)

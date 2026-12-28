@@ -73,16 +73,27 @@ export function useIslandLiveRegion() {
   useEffect(() => clearTimer, [])
   const channel = useMemo(() => {
     const setText = (politeness, text) => setLiveState(cur => (cur[politeness] === text ? cur : { ...cur, [politeness]: text }))
+    const setPoliteAnnouncement = (text) => setLiveState((cur) => {
+      if (!text) return cur.polite === '' ? cur : { ...cur, polite: '' }
+      const next = cur.polite === text ? `${text}\u200B` : text
+      return { ...cur, polite: next }
+    })
     const commit = (politeness) => {
-      const best = pickLiveEntry(entriesRef.current, politeness)
       if (politeness === 'polite') {
-        if (best) {
-          best.announced = true
-          metaRef.current.displayedPoliteToken = best.token
-        } else {
-          metaRef.current.displayedPoliteToken = null
+        const best = pickLiveEntry(entriesRef.current, 'polite', true)
+        if (!best) {
+          if (!pickLiveEntry(entriesRef.current, 'polite')) {
+            metaRef.current.displayedPoliteToken = null
+            setText('polite', '')
+          }
+          return ''
         }
+        best.announced = true
+        metaRef.current.displayedPoliteToken = best.token
+        setPoliteAnnouncement(best.text)
+        return best.text
       }
+      const best = pickLiveEntry(entriesRef.current, politeness)
       const next = best?.text ?? ''
       setText(politeness, next)
       return next
@@ -96,18 +107,22 @@ export function useIslandLiveRegion() {
         setText('polite', '')
         return
       }
+      if (!pickLiveEntry(entriesRef.current, 'polite', true)) {
+        clearTimer()
+        return
+      }
       const now = Date.now()
       const elapsed = now - meta.lastAt
       if (meta.lastAt === 0 || elapsed >= POLITE_THROTTLE_MS) {
         clearTimer()
-        meta.lastAt = now
-        commit('polite')
+        if (commit('polite')) meta.lastAt = now
         return
       }
       if (!meta.timer) {
         meta.timer = setTimeout(() => {
           meta.timer = null
-          meta.lastAt = commit('polite') ? Date.now() : 0
+          if (commit('polite')) meta.lastAt = Date.now()
+          else if (!pickLiveEntry(entriesRef.current, 'polite')) meta.lastAt = 0
         }, POLITE_THROTTLE_MS - elapsed)
       }
     }
@@ -121,7 +136,7 @@ export function useIslandLiveRegion() {
           unannounced.announced = true
           meta.displayedPoliteToken = unannounced.token
           meta.lastAt = Date.now()
-          setText('polite', unannounced.text)
+          setPoliteAnnouncement(unannounced.text)
         } else {
           schedulePolite()
         }

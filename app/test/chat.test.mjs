@@ -3334,3 +3334,58 @@ test('ChatTranscript matchesPendingStep falls back to seq when earlier same-turn
   }
 })
 
+test('ChatTranscript matchesPendingStep does not settle prematurely on earlier hidden message when step and startedAfterSeq are both absent', async () => {
+  const { pushFrame, tree, unmount } = view({})
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    pushFrame({
+      type: 'snapshot',
+      header: { id: 'b1', cwd: '/tmp' },
+      cursor: 2,
+      records: [
+        { event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } },
+        { event: { type: 'assistant/message', seq: 2, time: 105, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Earlier visible reply' }] } } } },
+      ],
+      hasMore: false,
+    })
+    await tick()
+    tree()
+
+    // Turn 2, step 1: hidden tool-call assistant/message with seq 4 (> visible maxSeq 2) and NO numeric ev.data.step.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 3, time: 200, data: { turn: 2 } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 't2s1', revision: 1, turn: 2, step: 1 } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 4, time: 210, data: { turn: 2, message: { content: [{ type: 'tool-call', id: 'tc1', name: 'bash', args: {} }] } } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 't2s1', revision: 2, index: 0 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'hidden step 1 must not announce')
+
+    // Turn 2, step 2: stream starts and ends WITHOUT startedAfterSeq before step 2 assistant/message commits.
+    // Must compare against allMaxSeq (4), NOT visible-only maxSeq (2), so hidden step 1 (seq 4) does not settle pending.
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 't2s2', revision: 3, turn: 2, step: 2 } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 't2s2', revision: 4, index: 0 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'pending step 2 must wait for step 2 commit even without startedAfterSeq')
+
+    // Step 2 visible reply finally commits -> must announce once!
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 5, time: 220, data: { turn: 2, step: 2, message: { content: [{ type: 'text', text: 'Visible final reply' }] } } } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), 'New reply from Bot', 'final visible reply announces once when step 2 commits')
+  } finally {
+    unmount()
+  }
+})
+
