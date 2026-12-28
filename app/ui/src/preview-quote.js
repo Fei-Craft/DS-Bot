@@ -56,3 +56,24 @@ export function pdfPreviewSelection(stage, selection, url) {
   }
   return first > 0 && last >= first ? { url, text, first, last } : null
 }
+
+export function dispatchPreviewQuote({ sessionId, excerpt, roster, chat, actions, currentPart, t }) {
+  const snapshot = roster.getSnapshot()
+  if (snapshot.readOnly) {
+    actions.notice(t('Read-only'))
+    return
+  }
+  const quote = sessionId ? previewQuoteFile(excerpt) : null
+  if (!quote) {
+    actions.notice(t('Select text'))
+    return
+  }
+  let accepted = false
+  const bot = snapshot.byId?.[sessionId]
+  const room = snapshot.roomsById?.[sessionId]
+  const target = bot && (sessionId === bot.id || bot.parts?.includes(sessionId)) ? currentPart(bot)
+    : room && (sessionId === room.id || room.ownParts?.includes(sessionId)) ? room.sessionId ?? room.id
+      : sessionId
+  chat.emit('attach-preview-quote', { sessionId: target, quote, accept: () => { accepted = true } })
+  if (!accepted) actions.notice(t('Session unavailable'))
+}
