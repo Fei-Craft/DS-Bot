@@ -107,6 +107,24 @@ function buildSoftHost({
   }
 }
 
+test('lowering the effective thresholds mid-turn clears a spent soft-line latch', async () => {
+  const config = { checkRatio: 0.8, checkTokens: 12_000 }
+  const host = buildSoftHost({ tokens: 38_000, config, onCompact: () => null })
+  // Step 1: soft line 18,000; condense fails and latches the soft line.
+  await host.runStep(1)
+  assert.equal(host.counts().condenseCalls, 1)
+  // A second step at the same thresholds stays suppressed by the spent latch.
+  await host.runStep(2)
+  assert.equal(host.counts().condenseCalls, 1, 'the spent latch still suppresses a retry at unchanged thresholds')
+  // Lower check 12,000 -> 8,000 mid-turn: the soft line becomes 12,000 and the
+  // stale latch written for the old line must no longer block condense. Grow past
+  // the C/4 gate as well so the soft branch is actually reached.
+  config.checkTokens = 8_000
+  host.setTokens(41_000)
+  await host.runStep(3)
+  assert.equal(host.counts().condenseCalls, 2, 'a threshold change clears the stale soft latch')
+})
+
 test('a failed soft-line condense still lets later steps prune below the soft line', async () => {
   let prunable = false
   let pruneCalls = 0

@@ -3463,6 +3463,9 @@ export function install(rt) {
   // A mid-turn soft condensation re-arms only after tokens fall back below the
   // soft line; otherwise one committed pass could retrigger every step.
   const softCondenseSpent = new Set()
+  // The effective threshold signature (check/hard/mid-turn soft) under which the
+  // latch above was spent; a mid-turn settings change makes the old latch stale.
+  const softCondenseSignature = new Map()
   // Parts whose below-hard idle switch was deferred while live activity (jobs, approvals,
   // subagents, required waits) was active; checkContext/checkLocal bypasses the C/4 growth
   // gate once that live activity clears (or hard is crossed).
@@ -7137,6 +7140,16 @@ export function install(rt) {
       botOverride: effectiveCheck.botOverride === true,
     })
     if (lines !== undefined && tokens !== undefined && (tokens < lines.hard || payload.step === 1)) hardPreStepBackoff.delete(agent.id)
+    if (lines !== undefined && tokens !== undefined) {
+      // Lowering (or otherwise changing) the effective check thresholds mid-turn
+      // changes this signature: the latch spent under the old thresholds must not
+      // suppress condense under the new ones.
+      const softSignature = `${lines.check}:${lines.hard}:${midTurnSoft}`
+      if (softCondenseSignature.get(agent.id) !== softSignature) {
+        softCondenseSignature.set(agent.id, softSignature)
+        softCondenseSpent.delete(agent.id)
+      }
+    }
     if (lines !== undefined && tokens !== undefined && tokens < midTurnSoft) softCondenseSpent.delete(agent.id)
     if (lines === undefined || tokens === undefined || tokens < midTurnSoft || !grown(agent.id, tokens, lines) || readOnly()) return next()
     // When an explicit binding checkTokens cap lowers check well below hard, condense
