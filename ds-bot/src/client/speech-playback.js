@@ -4,6 +4,8 @@
 // queues, and mutual exclusion across message read-aloud and Live voice.
 import { createSource } from './sources.js'
 import { stripHeader } from './text.js'
+import { stripLiveVoiceHeader } from '../shared/live-voice-header.js'
+import { clampTtsRate, resolveEffectiveTts } from '../shared/voice-prefs.js'
 
 // Han script, supplementary planes included — the same rule the host bills by.
 const CJK = /\p{Script=Han}/u
@@ -14,30 +16,45 @@ const ALWAYS_END = /^[!?。！？…；;]/
 const CLOSER = /^['"”’」』）)\]]/
 const ABBREV = /(?:^|[\s(["'“‘])(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)$/i
 const LIST_NUM = /(?:^|\s)\d{1,3}$/
+const HAS_SPEAKABLE = /[\p{L}\p{N}]/u
 // A cut inside a long run steps back to the last pause in its tail when one is
 // near the end, so chunks break at clause bounds instead of mid-word.
 const SOFT = /[\s,，、：:—–-][^,，、：:—–-\s]*$/
-const LIVE_HEADER_RE = /^\[Live(?:\s+voice)?[^\r\n]*\]\s*(?:\r?\n+|$)/i
 
 // Clean Markdown/code/tables/URLs into natural spoken text. Unclosed fenced
 // blocks (mid-stream) are stripped from their opening fence onward so code is
 // never read aloud while a reply streams.
 export function plainSpeakableText(text) {
   if (typeof text !== 'string' || text === '') return ''
-  let s = stripHeader(text).replace(LIVE_HEADER_RE, '')
+  let s = stripLiveVoiceHeader(stripHeader(text))
   // Complete fenced code blocks
   s = s.replace(/```[\s\S]*?```/g, ' ')
-  // Unclosed trailing fence (mid-stream)
-  const openFence = s.indexOf('```')
-  if (openFence !== -1) s = s.slice(0, openFence)
-  // Markdown tables (header + separator + rows)
+  // Unclosed trailing fence (mid-stream; line-start only so inline code containing ``` is preserved)
+  s = s.replace(/(?:^|\r?\n)[ \t]*```[\s\S]*$/, '')
+  // Protect inline code spans before stripping Markdown tables/images/links so prose
+  // explaining syntax like ``Use `![alt]` to add an image.`` is never truncated.
+  const codeSpans = []
+  s = s.replace(/(`+)([^`\r\n]+?)\1/g, (_, _ticks, inner) => {
+    const idx = codeSpans.push(inner) - 1
+    return `\uE000${idx}\uE001`
+  })
+  // Markdown tables (complete rows + unclosed trailing table row mid-stream)
   s = s.replace(/^\s*\|.*\|\s*$/gm, ' ')
+  s = s.replace(/(?:^|\r?\n)[ \t]*\|[^\r\n]*$/, '')
   // Markdown links & images: keep readable label for links, drop image syntax
+  // (including unclosed trailing image syntax mid-stream: `![alt`, `![alt]`, `![alt](url`)
   s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+  s = s.replace(/!\[[^\]\r\n]*(?:\](?:\([^)\r\n]*)?)?$/, '')
   s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+  // Hold back unclosed trailing markdown link target mid-stream (`[label](url...`)
+  // so relative URLs containing dots/spaces never emit prematurely and replay on close.
+  s = s.replace(/\[[^\]\r\n]*\]\([^)\r\n]*$/, '')
   // Bare URLs
   s = s.replace(/https?:\/\/\S+/g, ' ')
-  // Inline code & formatting tokens (drop emphasis markers without inserting spaces before punctuation)
+  // Restore protected inline code spans & strip remaining backtick / formatting tokens
+  if (codeSpans.length > 0) {
+    s = s.replace(/\uE000(\d+)\uE001/g, (_, idx) => codeSpans[Number(idx)] ?? '')
+  }
   s = s.replace(/`([^`]+)`/g, '$1')
   s = s.replace(/[*_~]+/g, '')
   s = s.replace(/[#>|]+/g, ' ')
@@ -153,10 +170,69 @@ function endsWithNonTerminalDot(piece) {
 // markdown snapshots (or deltas) and emits each completed spoken sentence as
 // soon as a stable boundary lands, holding back unfinished tails & open fences.
 export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
-  let emittedChunks = []
+  let baselineChunks = []
   let rawBuffer = ''
   let lastClean = ''
-  let emittedText = ''
+
+  const normChunk = chunk => String(chunk ?? '').replace(/[[\]()!|`*_~]+/g, '').replace(/\s+/g, ' ').trim()
+
+  // Align `all` against the previously committed `baselineChunks`. Tracks stable
+  // prefixes and handles shrinking/rewritten cleaned markdown (e.g. a multi-line
+  // image or link closing mid-stream) so subsequent sentences are never silenced
+  // while already-spoken chunks are never replayed.
+  const diffChunks = (baseline, all) => {
+    if (all.length === 0) return { fresh: [], nextBaseline: baseline }
+    const fresh = []
+    let b = 0
+    let a = 0
+    while (b < baseline.length && a < all.length) {
+      if (baseline[b] === all[a]) {
+        b += 1
+        a += 1
+        continue
+      }
+      const nb = normChunk(baseline[b])
+      const na = normChunk(all[a])
+      if (nb !== '' && nb === na) {
+        b += 1
+        a += 1
+        continue
+      }
+      let skippedB = -1
+      for (let j = b + 1; j < baseline.length; j += 1) {
+        if (baseline[j] === all[a] || (na !== '' && normChunk(baseline[j]) === na)) {
+          skippedB = j
+          break
+        }
+      }
+      if (skippedB !== -1) {
+        b = skippedB + 1
+        a += 1
+        continue
+      }
+      let rawTail = null
+      if (all[a].length > baseline[b].length && all[a].startsWith(baseline[b])) {
+        rawTail = all[a].slice(baseline[b].length)
+      } else if (nb !== '' && na.length > nb.length && na.startsWith(nb) && !HAS_SPEAKABLE.test(na[nb.length])) {
+        rawTail = na.slice(nb.length)
+      }
+      if (rawTail !== null) {
+        const tail = rawTail.trim()
+        if (tail) {
+          for (const part of splitSpeech(tail, limit)) {
+            if (HAS_SPEAKABLE.test(part)) fresh.push(part)
+          }
+        }
+        b += 1
+        a += 1
+        continue
+      }
+      fresh.push(...all.slice(a))
+      return { fresh, nextBaseline: all }
+    }
+    if (a < all.length) fresh.push(...all.slice(a))
+    return { fresh, nextBaseline: a === all.length && b < baseline.length ? baseline : all }
+  }
 
   const extractComplete = (clean, { hasTrailingSpace = false } = {}) => {
     const ready = []
@@ -176,12 +252,13 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         if (isLastPiece && !endsSentence && !overLimit) continue
         if (isLastPiece && endsSentence && piece.length < minChars && !overLimit) continue
         // Also hold a single trailing '.' when the stream might still be typing a
-        // decimal or version (e.g. "v0." before "4") unless trailing whitespace arrived.
-        if (isLastPiece && /\.$/.test(piece) && !/\.\.$/.test(piece) && !hasTrailingSpace) continue
+        // decimal or version (e.g. "v0." before "4") unless trailing whitespace or
+        // subsequent stripped syntax (unclosed fence/image/table) already arrived.
+        if (isLastPiece && piece.endsWith('.') && !piece.endsWith('..') && !hasTrailingSpace) continue
         const chunks = splitSpeech(piece, limit)
         // When an unpunctuated tail crosses `limit`, emit only the already-full
         // leading chunk(s) and keep the unfinished trailing chunk buffered so
-        // subsequent tokens appended to it are never skipped by emittedChunks.
+        // subsequent tokens appended to it are never skipped by baselineChunks.
         const emitChunks = isLastPiece && !endsSentence && overLimit
           ? chunks.slice(0, -1)
           : chunks
@@ -199,11 +276,14 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       const clean = plainSpeakableText(rawBuffer)
       lastClean = clean
       if (!clean) return []
-      const all = extractComplete(clean, { hasTrailingSpace: /\s$/.test(rawBuffer) })
-      if (all.length <= emittedChunks.length) return []
-      const fresh = all.slice(emittedChunks.length)
-      emittedChunks = all
-      emittedText = all.join(' ')
+      const hasUnclosedFence = /(?:^|\r?\n)[ \t]*```[\s\S]*$/.test(rawBuffer.replace(/```[\s\S]*?```/g, ' '))
+      const hasTrailingSpace = /\s$/.test(rawBuffer)
+        || !rawBuffer.trimEnd().endsWith('.')
+        || hasUnclosedFence
+        || /(?:```[^\r\n]*|(?:^|\r?\n)[ \t]*\|[^\r\n]*|!?\[[^\]\r\n]*\]\([^)\r\n]*|!\[[^\]\r\n]*\]?)$/.test(rawBuffer)
+      const all = extractComplete(clean, { hasTrailingSpace })
+      const { fresh, nextBaseline } = diffChunks(baselineChunks, all)
+      baselineChunks = nextBaseline
       return fresh
     },
     flush(finalRaw) {
@@ -212,33 +292,15 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       lastClean = clean
       if (!clean) return []
       const all = splitSpeech(clean, limit)
-      if (all.length > emittedChunks.length) {
-        const fresh = all.slice(emittedChunks.length)
-        emittedChunks = all
-        emittedText = all.join(' ')
-        return fresh
-      }
-      // Safety net: if a previously emitted tail chunk merged with newly arrived text
-      // under markdown/abbreviation re-tokenization, emit the unspoken suffix so no
-      // trailing content is silently dropped.
-      if (emittedChunks.length > 0 && all.length === emittedChunks.length) {
-        const prevLast = emittedChunks[emittedChunks.length - 1]
-        const nextLast = all[all.length - 1]
-        if (nextLast.length > prevLast.length && nextLast.startsWith(prevLast)) {
-          const tail = nextLast.slice(prevLast.length).trim()
-          emittedChunks = all
-          emittedText = all.join(' ')
-          return tail ? splitSpeech(tail, limit) : []
-        }
-      }
-      return []
+      const { fresh, nextBaseline } = diffChunks(baselineChunks, all)
+      baselineChunks = nextBaseline
+      return fresh
     },
-    spokenSoFar() { return emittedText },
+    spokenSoFar() { return baselineChunks.join(' ') },
     reset() {
-      emittedChunks = []
+      baselineChunks = []
       rawBuffer = ''
       lastClean = ''
-      emittedText = ''
     },
   }
 }
@@ -252,7 +314,7 @@ export const bytesOf = (base64) => {
 
 // One clip: an object URL on an audio element, 'done' | 'failed' | 'aborted'.
 // The URL is revoked at every outcome — none survives its clip.
-export const playClip = (clip, signal) => new Promise((resolve) => {
+export const playClip = (clip, signal, { rate = 1 } = {}) => new Promise((resolve) => {
   if (signal?.aborted || typeof Audio !== 'function') { resolve(signal?.aborted ? 'aborted' : 'failed'); return }
   if (typeof clip?.audioBase64 !== 'string' || clip.audioBase64 === '') { resolve('failed'); return }
   let url
@@ -263,6 +325,8 @@ export const playClip = (clip, signal) => new Promise((resolve) => {
     return
   }
   const audio = new Audio()
+  const safeRate = clampTtsRate(rate)
+  if (safeRate !== 1) audio.playbackRate = safeRate
   let settled = false
   const finish = (outcome) => {
     if (settled) return
@@ -282,8 +346,63 @@ export const playClip = (clip, signal) => new Promise((resolve) => {
   Promise.resolve().then(() => audio.play()).catch(() => finish('failed'))
 })
 
-// Speak one chunk through browser speechSynthesis with clean abort support.
-export const playSystemChunk = (text, { signal, rate = 1, voiceURI = '' } = {}) => new Promise((resolve) => {
+// Enumerate deduplicated browser/OS speechSynthesis voices sorted by language & name.
+export function listSystemVoices() {
+  const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
+  if (!synth || typeof synth.getVoices !== 'function') return []
+  try {
+    const raw = synth.getVoices()
+    if (!Array.isArray(raw)) return []
+    const seen = new Set()
+    const out = []
+    for (const voice of raw) {
+      const uri = typeof voice?.voiceURI === 'string' && voice.voiceURI ? voice.voiceURI : String(voice?.name ?? '')
+      if (!uri || seen.has(uri)) continue
+      seen.add(uri)
+      out.push({
+        voiceURI: uri,
+        name: String(voice?.name ?? uri),
+        lang: String(voice?.lang ?? ''),
+        localService: voice?.localService === true,
+        default: voice?.default === true,
+      })
+    }
+    out.sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name))
+    return out
+  } catch {
+    return []
+  }
+}
+
+export function onSystemVoicesChanged(listener) {
+  const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
+  if (!synth || typeof listener !== 'function') return () => {}
+  if (typeof synth.addEventListener === 'function') {
+    synth.addEventListener('voiceschanged', listener)
+    return () => synth.removeEventListener('voiceschanged', listener)
+  }
+  const prev = synth.onvoiceschanged
+  synth.onvoiceschanged = () => { prev?.(); listener() }
+  return () => { if (synth.onvoiceschanged !== prev) synth.onvoiceschanged = prev ?? null }
+}
+
+const langPrefixOf = tag => String(tag ?? '').trim().toLowerCase().split(/[-_]/)[0]
+const SCRIPT_SPECIFIC_LANGS = new Set(['zh', 'ja', 'ko'])
+
+// CJK / Kana / Hangul scripts are detected reliably per chunk: require exact match so
+// an English voice never reads Chinese (and vice versa). Latin/unclassified text falls
+// back to 'en-US' in detectSpeechLang, so allow any non-CJK voice (en, fr, de, es, ...).
+const voiceMatchesDetectedLang = (voiceLang, detectedLang) => {
+  const voicePrefix = langPrefixOf(voiceLang)
+  if (!voicePrefix) return true
+  const detectedPrefix = langPrefixOf(detectedLang)
+  if (SCRIPT_SPECIFIC_LANGS.has(detectedPrefix)) return voicePrefix === detectedPrefix
+  return !SCRIPT_SPECIFIC_LANGS.has(voicePrefix)
+}
+
+// Speak one chunk through browser speechSynthesis with clean abort support,
+// Chromium 15s stall-prevention keepalive, and bounded safety watchdog.
+export const playSystemChunk = (text, { signal, rate = 1, voiceURI = '', forceVoice = false, keepaliveMs = 10_000, watchdogMs = 0 } = {}) => new Promise((resolve) => {
   if (signal?.aborted) { resolve('aborted'); return }
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
   if (!synth || typeof SpeechSynthesisUtterance !== 'function') { resolve('failed'); return }
@@ -294,13 +413,25 @@ export const playSystemChunk = (text, { signal, rate = 1, voiceURI = '' } = {}) 
   utterance.lang = lang
   if (Number.isFinite(rate) && rate >= 0.5 && rate <= 2) utterance.rate = rate
   if (voiceURI && typeof synth.getVoices === 'function') {
-    const match = synth.getVoices().find(v => v?.voiceURI === voiceURI || v?.name === voiceURI)
-    if (match) utterance.voice = match
+    const voices = synth.getVoices()
+    const match = Array.isArray(voices)
+      ? voices.find(v => v?.voiceURI === voiceURI || v?.name === voiceURI)
+      : null
+    if (match && (forceVoice || voiceMatchesDetectedLang(match.lang, lang))) {
+      utterance.voice = match
+      if (match.lang && (forceVoice || !SCRIPT_SPECIFIC_LANGS.has(langPrefixOf(lang)))) {
+        utterance.lang = match.lang
+      }
+    }
   }
   let settled = false
+  let keepaliveTimer = null
+  let watchdogTimer = null
   const finish = (outcome) => {
     if (settled) return
     settled = true
+    if (keepaliveTimer !== null) clearInterval(keepaliveTimer)
+    if (watchdogTimer !== null) clearTimeout(watchdogTimer)
     signal?.removeEventListener('abort', onAbort)
     utterance.onend = utterance.onerror = null
     resolve(outcome)
@@ -312,6 +443,23 @@ export const playSystemChunk = (text, { signal, rate = 1, voiceURI = '' } = {}) 
   utterance.onend = () => finish('done')
   utterance.onerror = (event) => finish(event?.error === 'canceled' || event?.error === 'interrupted' ? 'aborted' : 'failed')
   signal?.addEventListener('abort', onAbort, { once: true })
+  if (keepaliveMs > 0 && typeof synth.pause === 'function' && typeof synth.resume === 'function') {
+    keepaliveTimer = setInterval(() => {
+      try {
+        if (synth.speaking && !synth.paused) {
+          synth.pause()
+          synth.resume()
+        }
+      } catch {}
+    }, keepaliveMs)
+  }
+  const effectiveWatchdog = watchdogMs > 0
+    ? watchdogMs
+    : Math.max(25_000, Math.min(180_000, Math.round((clean.length * 450) / Math.max(0.5, Number(rate) || 1))))
+  watchdogTimer = setTimeout(() => {
+    try { synth.cancel() } catch {}
+    finish('done')
+  }, effectiveWatchdog)
   try {
     synth.speak(utterance)
   } catch {
@@ -319,15 +467,15 @@ export const playSystemChunk = (text, { signal, rate = 1, voiceURI = '' } = {}) 
   }
 })
 
-// The team pref `prefs.deepseekServices` picks the reply voice: 'deepseek'
-// plays the answer through the TTS endpoint, anything else keeps the browser's
-// own synthesizer. The pane trusts the choice the settings page gated on a
-// configured service — a key that went away since then answers as a service
-// error, never a silent switch to another paid path. Returns the voice name or
-// null for the system engine.
-export const replyVoice = (prefs) => (prefs?.deepseekServices?.tts === 'deepseek'
-  ? (prefs.deepseekServices?.voice === 'tide' ? 'tide' : 'stella')
-  : null)
+// Unified TTS configuration resolved from `prefs.voice` with legacy fallback to
+// `prefs.deepseekServices`. Returns `{ engine: 'system' | 'deepseek' | 'openai', voice, rate }`.
+export const replyTts = (prefs) => resolveEffectiveTts(prefs)
+
+// Legacy helper returning the active DeepSeek voice name or null.
+export const replyVoice = (prefs) => {
+  const tts = resolveEffectiveTts(prefs)
+  return tts.engine === 'deepseek' ? (tts.voice === 'tide' ? 'tide' : 'stella') : null
+}
 
 // A say's completion is a pane event only while that say is still the current
 // speech: a replaced or stopped say resolves 'aborted' and touches nothing —
@@ -429,6 +577,7 @@ export function createStreamingSpeechQueue({
   voice = null,
   systemRate = 1,
   systemVoiceURI = '',
+  forceVoice = false,
   prefetch = 1,
   limit = 800,
   onState = null,
@@ -509,8 +658,8 @@ export function createStreamingSpeechQueue({
           playing = true
           for (let i = 0; i < Math.min(lookahead, queue.length); i += 1) startSynth(queue[i])
           onState?.('speaking', item.text)
-          const played = await playClip(res.clip, item.abort.signal)
-          playing = false
+          const played = await playClip(res.clip, item.abort.signal, { rate: systemRate })
+          if (own === generation) playing = false
           activeControllers.delete(item.abort)
           if (own !== generation || played === 'aborted') { outcome = 'aborted'; break }
           if (played === 'failed') { outcome = 'failed'; break }
@@ -519,8 +668,8 @@ export function createStreamingSpeechQueue({
           activeControllers.add(abort)
           playing = true
           onState?.('speaking', item.text)
-          const played = await playSystemChunk(item.text, { signal: abort.signal, rate: systemRate, voiceURI: systemVoiceURI })
-          playing = false
+          const played = await playSystemChunk(item.text, { signal: abort.signal, rate: systemRate, voiceURI: systemVoiceURI, forceVoice })
+          if (own === generation) playing = false
           activeControllers.delete(abort)
           if (own !== generation || played === 'aborted') { outcome = 'aborted'; break }
           if (played === 'failed') { outcome = 'failed'; break }
@@ -600,6 +749,7 @@ export function createStreamingSpeechQueue({
       ended = false
       donePromise = Promise.resolve('done')
     },
+    isPlaying() { return playing },
     isBusy() { return busy || queue.length > 0 },
     isActive() { return running || queue.length > 0 },
     wait() { return donePromise },
@@ -655,7 +805,7 @@ function createSpeechController() {
     releaseLive(owner) {
       if (liveOwner === owner) liveOwner = null
     },
-    toggleMessage({ key, text, prefs, synthesizeSpeech, onError }) {
+    toggleMessage({ key, text, prefs, synthesizeSpeech, synthesizeVoice, forceVoice = false, onError }) {
       if (!key) return
       if (state.getSnapshot().activeKey === key) {
         stopMessage(key)
@@ -668,16 +818,29 @@ function createSpeechController() {
       suspendLive()
       stopMessage(undefined, { resume: false })
       const own = ++seq
-      const cloudVoice = typeof synthesizeSpeech === 'function' ? replyVoice(prefs) : null
-      if (!cloudVoice && (typeof window === 'undefined' || !window.speechSynthesis)) {
+      const tts = replyTts(prefs)
+      const cloudSynth = tts.engine === 'openai' && typeof synthesizeVoice === 'function'
+        ? (chunk, voice, signal) => synthesizeVoice({ engine: 'openai', text: chunk, voice, rate: tts.rate }, signal)
+        : tts.engine === 'deepseek'
+          ? (typeof synthesizeVoice === 'function'
+              ? (chunk, voice, signal) => synthesizeVoice({ engine: 'deepseek', text: chunk, voice, rate: tts.rate }, signal)
+              : (typeof synthesizeSpeech === 'function'
+                  ? (chunk, voice, signal) => synthesizeSpeech({ text: chunk, voice }, signal)
+                  : null))
+          : null
+      const cloudVoice = cloudSynth ? tts.voice : null
+      if (!cloudSynth && (typeof window === 'undefined' || !window.speechSynthesis)) {
         resumeLive()
         onError?.('Speech playback is not available in this browser')
         return
       }
-      set(key, cloudVoice ? 'loading' : 'speaking')
+      set(key, cloudSynth ? 'loading' : 'speaking')
       const queue = createStreamingSpeechQueue({
-        synthesize: cloudVoice ? (chunk, voice, signal) => synthesizeSpeech({ text: chunk, voice }, signal) : null,
+        synthesize: cloudSynth,
         voice: cloudVoice,
+        systemRate: tts.engine === 'openai' ? 1 : tts.rate,
+        systemVoiceURI: tts.engine === 'system' ? tts.voice : '',
+        forceVoice,
         prefetch: 1,
         onState: (nextStatus) => {
           if (seq !== own) return

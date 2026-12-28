@@ -375,6 +375,7 @@ test('team-core update controller merges plugin, DSH, and ownApp updates without
     call: async (name, body) => {
       calls.push([name, body])
       if (name === 'update-check') return { phase: 'available', latest: '0.4.3', current: '0.4.2' }
+      if (name === 'update-rollback') return { phase: 'failed', action: 'rollback', targetVersion: body.version, error: 'boom' }
       if (name === 'update-install') return { phase: 'installing' }
       if (name === 'dsh-update-install') return { phase: 'installing', latest: '1.2.0' }
       return {}
@@ -391,13 +392,23 @@ test('team-core update controller merges plugin, DSH, and ownApp updates without
   try {
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(store.update.getSnapshot().latest, '0.4.3')
-    assert.equal(store.update.getSnapshot().ownApp.version, '0.4.2')
+    assert.deepEqual(store.update.getSnapshot().ownApp, { phase: 'idle', version: '0.4.2' })
+    assert.equal(store.update.getSnapshot().ownAppCanRollback, false)
 
     const countBefore = calls.filter(([n]) => n === 'update-check').length
     await ctrl.actions.checkUpdate()
     const countAfter = calls.filter(([n]) => n === 'update-check').length
     // Fresh checkUpdate must NOT trigger a second immediate update-check.
     assert.equal(countAfter - countBefore, 1)
+
+    // Starting a forward update after a failed rollback must strip stale rollback action/targetVersion.
+    await ctrl.actions.rollbackUpdate('0.4.1')
+    assert.equal(store.update.getSnapshot().action, 'rollback')
+    assert.equal(store.update.getSnapshot().targetVersion, '0.4.1')
+    await ctrl.actions.installUpdate()
+    assert.equal(store.update.getSnapshot().phase, 'installing')
+    assert.equal(store.update.getSnapshot().action, undefined)
+    assert.equal(store.update.getSnapshot().targetVersion, undefined)
 
     ownListener?.({ phase: 'available', version: '0.4.3' })
     assert.equal(store.update.getSnapshot().ownApp.phase, 'available')
