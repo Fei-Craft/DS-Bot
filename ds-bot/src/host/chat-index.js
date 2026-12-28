@@ -2020,9 +2020,8 @@ export function install(rt) {
         rt.warn('ds-bot: rebuilding the chat index after a clear failed: %s', error)
       }
     }
-    let left = false
     for (const id of targets) if (!failed.has(id)) pending.delete(id)
-    for (const id of pending) left = true
+    const left = pending.size > 0
     await writePendingPurges()
     if (left) rt.warn('ds-bot: %d cleared part(s) keep index rows pending retry: %s', pending.size, [...pending].join(', '))
     return [...failed]
