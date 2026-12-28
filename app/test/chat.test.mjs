@@ -3162,6 +3162,19 @@ test('ChatTranscript announces newly arrived room bot replies without announcing
     await tick()
     const rawAfterDisjointOld = String(liveNode(room.rowsOf().tree)?.props?.children?.[0] ?? '')
     assert.equal(rawAfterDisjointOld, rawAfterDisjointNew, 'disjoint older window does not emit a new announcement')
+
+    // Disjoint cross-part refresh on a new sessionId at the exact same millisecond as maxTime
+    // MUST still announce the new bot reply.
+    pageItems = [
+      { id: '1', sessionId: 'r1-part-2', kind: 'bot', botId: 'b2', name: 'Beta', text: 'New part same ms', time: 10050 },
+    ]
+    room.emit('hello', {})
+    await tick()
+    room.rowsOf()
+    await tick()
+    const rawAfterCrossPart = String(liveNode(room.rowsOf().tree)?.props?.children?.[0] ?? '')
+    assert.equal(liveText(room.rowsOf().tree), 'New reply from Beta', 'cross-part same-ms disjoint refresh announces new sender')
+    assert.notEqual(rawAfterCrossPart, rawAfterDisjointOld, 'cross-part same-ms disjoint refresh triggers a fresh announcement')
   } finally {
     room.unmount()
   }

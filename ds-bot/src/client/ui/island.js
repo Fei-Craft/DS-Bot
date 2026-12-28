@@ -7,7 +7,7 @@
 import { createElement as h, Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../icons.js'
 import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, reducedEffects, reducedMotion, spring, useMorph } from '../motion.js'
-import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
+import { ESCAPE_PRIORITY, useEscape, useInert } from '../overlay-hooks.js'
 import { t } from '../i18n.js'
 import { IslandLiveContext, IslandLiveNodes, IslandLiveProvider, IslandLiveScope, IslandNotice, useIslandLiveRegion } from './island-live.js'
 
@@ -242,7 +242,29 @@ function isKeyboardFocus(target) {
   }
 }
 
-const FOCUSABLE_SEL = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+const FOCUSABLE_SEL = 'button:not([disabled]):not([tabindex="-1"]):not([hidden]), [href]:not([tabindex="-1"]):not([hidden]), input:not([disabled]):not([type="hidden"]):not([tabindex="-1"]):not([hidden]), select:not([disabled]):not([tabindex="-1"]):not([hidden]), textarea:not([disabled]):not([tabindex="-1"]):not([hidden]), [tabindex]:not([tabindex="-1"]):not([hidden])'
+const TOP_TRIGGER_SEL = '.bt-island-top button:not([disabled]):not([tabindex="-1"]):not([hidden]), .bt-island-top [tabindex]:not([tabindex="-1"]):not([hidden])'
+
+function isTabbableElement(el) {
+  if (!el || el.disabled || el.hidden) return false
+  if (typeof el.tabIndex === 'number' && el.tabIndex < 0) return false
+  if (el.getAttribute?.('tabindex') === '-1') return false
+  if (typeof el.closest === 'function' && el.closest('[hidden], [inert]')) return false
+  return true
+}
+
+function findTopTrigger(root) {
+  if (!root) return null
+  if (typeof root.querySelectorAll === 'function') {
+    const candidates = root.querySelectorAll(TOP_TRIGGER_SEL)
+    for (const el of candidates) {
+      if (isTabbableElement(el)) return el
+    }
+    return null
+  }
+  const el = root.querySelector?.(TOP_TRIGGER_SEL)
+  return isTabbableElement(el) ? el : null
+}
 
 // The single canonical morphing top surface of DS Bot.
 // Accepts the primary `pill` plus an ordered list of active `pods`:
@@ -293,6 +315,7 @@ export function DynamicIsland({
   useEffect(() => {
     if (!hoverReveal || typeof document === 'undefined') return undefined
     const onKeyDown = (event) => {
+      skipCompactFocusRestore.current = false
       if (event?.key === 'Tab') lastTabBackward.current = Boolean(event.shiftKey)
     }
     document.addEventListener('keydown', onKeyDown, true)
@@ -313,7 +336,7 @@ export function DynamicIsland({
     const active = document.activeElement
     const podsEl = podsRef.current ?? island.current?.querySelector?.('.bt-goal-pod')
     if (active && podsEl?.contains?.(active)) {
-      const topTrigger = island.current?.querySelector?.('.bt-island-top button:not([disabled]), .bt-island-top [tabindex]:not([tabindex="-1"])')
+      const topTrigger = findTopTrigger(island.current)
       if (typeof topTrigger?.focus === 'function') {
         suppressFocusReveal.current = true
         try {
@@ -321,6 +344,10 @@ export function DynamicIsland({
         } finally {
           suppressFocusReveal.current = false
         }
+      } else if (typeof active.blur === 'function') {
+        // No top pill trigger to receive focus; blur explicitly before podsEl becomes
+        // hidden + inert so focus does not remain trapped inside an inert subtree.
+        active.blur()
       }
     }
   }
@@ -337,6 +364,15 @@ export function DynamicIsland({
     }
   }, [hoverReveal, compact])
 
+  // Clear any armed pointer-dismiss suppression if a render commits while still expanded
+  // (e.g. onClose deferred or omitted) so a later keyboard-driven collapse still restores focus.
+  useLayoutEffect(() => {
+    if (!compact) skipCompactFocusRestore.current = false
+  })
+
+  // Sync podsEl inert via ref-counted overlay-hooks lock with a stable ref object.
+  useInert(podsRef, compact)
+
   // When keyboard focus (Tab / Shift+Tab) lands on compactBadge and expands the island,
   // compactBadge unmounts; synchronously transfer focus into the revealed pods (first
   // control on forward Tab, last control on Shift+Tab, or top pill trigger fallback) so
@@ -351,11 +387,12 @@ export function DynamicIsland({
     if (active && root.contains?.(active)) return
     if (root.contains?.(rescue.target)) return
     const podsNode = podsRef.current ?? root.querySelector?.('.bt-goal-pod')
-    const podFocusables = podsNode?.querySelectorAll?.(FOCUSABLE_SEL)
-    const target = (podFocusables && podFocusables.length > 0
+    const rawFocusables = podsNode?.querySelectorAll?.(FOCUSABLE_SEL)
+    const podFocusables = rawFocusables ? Array.from(rawFocusables).filter(isTabbableElement) : []
+    const target = (podFocusables.length > 0
       ? podFocusables[rescue.backward ? podFocusables.length - 1 : 0]
       : null)
-      ?? root.querySelector?.('.bt-island-top button:not([disabled]), .bt-island-top [tabindex]:not([tabindex="-1"])')
+      ?? findTopTrigger(root)
     if (typeof target?.focus === 'function') {
       target.focus()
     } else {
@@ -402,19 +439,19 @@ export function DynamicIsland({
     }, 180)
   } : undefined
 
+  const hasOpenDismiss = (anyOpen || dismissible) && typeof onClose === 'function'
   const dismissHoverReveal = (reason) => {
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
     if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
     if (reason === 'escape') restoreFocusFromPods()
-    else if (reason === 'pointer') skipCompactFocusRestore.current = true
+    else if (reason === 'pointer' && (!anyOpenRef.current || hasOpenDismiss)) skipCompactFocusRestore.current = true
     setHovered(false)
     setFocused(false)
   }
   const handleDismiss = (reason) => {
-    if ((anyOpen || dismissible) && typeof onClose === 'function') onClose()
+    if (hasOpenDismiss) onClose()
     if (hoverReveal) dismissHoverReveal(reason)
   }
-  const hasOpenDismiss = (anyOpen || dismissible) && typeof onClose === 'function'
   const canDismiss = hasOpenDismiss || (hoverReveal && hasPods && revealed)
   const dismissPriority = hasOpenDismiss ? ESCAPE_PRIORITY.ISLAND : ESCAPE_PRIORITY.PANEL
   const hasTop = (pill !== null && pill !== undefined) || Boolean(compact && compactBadge)
@@ -424,10 +461,7 @@ export function DynamicIsland({
   const podsEl = !hasPods
     ? null
     : h('div', {
-        ref: (node) => {
-          podsRef.current = node
-          if (node && 'inert' in node) node.inert = compact
-        },
+        ref: podsRef,
         className: 'bt-goal-pod',
         hidden: compact || undefined,
         'aria-hidden': compact || undefined,

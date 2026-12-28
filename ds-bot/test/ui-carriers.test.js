@@ -650,8 +650,8 @@ test('DynamicIsland hoverReveal expands on focus, stays open while focus remains
     assert.equal(compactPods[0].props.hidden, true)
     assert.equal(compactPods[0].props['aria-hidden'], true)
     const fakeCompactPods = { inert: false }
-    compactPods[0].props.ref(fakeCompactPods)
-    assert.equal(fakeCompactPods.inert, true)
+    assert.equal(typeof compactPods[0].props.ref, 'object', 'podsEl uses a stable ref object instead of an inline callback')
+    compactPods[0].props.ref.current = fakeCompactPods
     tree.props.ref.current = fakeIslandEl
 
     // 1b. Mouse-click focus (:focus-visible === false) must NOT expand hoverReveal pods.
@@ -670,7 +670,7 @@ test('DynamicIsland hoverReveal expands on focus, stays open while focus remains
     assert.equal(revealedPods.length, 1)
     assert.equal(revealedPods[0].props.hidden, undefined)
     assert.equal(revealedPods[0].props['aria-hidden'], undefined)
-    revealedPods[0].props.ref(fakeCompactPods)
+    assert.equal(revealedPods[0].props.ref, compactPods[0].props.ref, 'podsEl ref object stays stable across renders')
     assert.equal(fakeCompactPods.inert, false)
 
     // 3. Blurring to a descendant inside the island keeps pods open.
@@ -699,6 +699,7 @@ test('DynamicIsland hoverReveal expands on focus, stays open while focus remains
     tree = render(ui.DynamicIsland, props)
     currentTree = tree
     assert.equal(tree.props['data-compact'], true)
+    assert.equal(fakeCompactPods.inert, true, 'useInert marks podsEl inert when collapsing to compact')
 
     // 6. Re-focusing inside an expanded pod and pressing Escape collapses hoverReveal pods
     //    AND returns focus to the .bt-island-top button without re-expanding pods.
@@ -706,8 +707,9 @@ test('DynamicIsland hoverReveal expands on focus, stays open while focus remains
     tree = render(ui.DynamicIsland, props)
     currentTree = tree
     assert.equal(tree.props['data-compact'], undefined)
+    assert.equal(fakeCompactPods.inert, false, 'useInert releases podsEl inert when re-expanding')
     const podsNode = findAll(tree, n => n.props?.className === 'bt-goal-pod')[0]
-    if (typeof podsNode?.props?.ref === 'function') podsNode.props.ref(fakePodsEl)
+    if (podsNode?.props?.ref && typeof podsNode.props.ref === 'object') podsNode.props.ref.current = fakePodsEl
     fakeDoc.activeElement = podChildNode
     const keydownHandlers = [...(winListeners.get('keydown') ?? []), ...(docListeners.get('keydown') ?? [])]
     assert.ok(keydownHandlers.length > 0, 'Escape listener mounted while hoverReveal is expanded')
@@ -739,7 +741,7 @@ test('DynamicIsland hoverReveal expands on focus, stays open while focus remains
     currentTree = tree
     assert.equal(tree.props['data-compact'], undefined)
     const hoveredPodsNode = findAll(tree, n => n.props?.className === 'bt-goal-pod')[0]
-    if (typeof hoveredPodsNode?.props?.ref === 'function') hoveredPodsNode.props.ref(fakePodsEl)
+    if (hoveredPodsNode?.props?.ref && typeof hoveredPodsNode.props.ref === 'object') hoveredPodsNode.props.ref.current = fakePodsEl
     tree.props.onFocus({ target: { matches: () => false } })
     fakeDoc.activeElement = podChildNode
     tree.props.onMouseLeave()
@@ -973,8 +975,7 @@ test('DynamicIsland hoverReveal transfers focus on Shift+Tab onto compactBadge a
   assert.ok(compactPodsNode, 'podsEl stays mounted while compact')
   assert.equal(compactPodsNode.props.hidden, true)
   assert.equal(compactPodsNode.props['aria-hidden'], true)
-  compactPodsNode.props.ref(fakePodsEl)
-  assert.equal(fakePodsEl.inert, true)
+  compactPodsNode.props.ref.current = fakePodsEl
   tree.props.ref.current = fakeIslandEl
   assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Background task running',
     'live pod announces even while DynamicIsland is compact')
@@ -1198,7 +1199,7 @@ test('DynamicIsland hoverReveal rescues focus when a mouse-opened pod closes wit
     let tree = render(ui.DynamicIsland, makeProps(false))
     currentTree = tree
     tree.props.ref.current = fakeIslandEl
-    findAll(tree, n => n.props?.className === 'bt-goal-pod')[0].props.ref(fakePodsEl)
+    findAll(tree, n => n.props?.className === 'bt-goal-pod')[0].props.ref.current = fakePodsEl
     assert.equal(tree.props['data-compact'], true)
 
     // 2. Forward Tab onto compactBadge rescues focus to the FIRST pod control (not last).
@@ -1334,5 +1335,128 @@ test('useIslandLiveRegion preserves throttle window when the last polite entry c
     globalThis.setTimeout = prevSetTimeout
     globalThis.clearTimeout = prevClearTimeout
   }
+})
+
+test('DynamicIsland focus rescue skips tabindex=-1/hidden controls, clears stale pointer-dismiss suppression, and blurs when no top trigger exists', () => {
+  const docListeners = new Map()
+  const winListeners = new Map()
+  const fakeDoc = {
+    activeElement: null,
+    body: { id: 'body' },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set())
+      docListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn) },
+  }
+  const fakeWin = {
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set())
+      winListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn) },
+  }
+  const { ui, h, render } = loadUi({ document: fakeDoc, window: fakeWin })
+
+  const compactBadgeBtn = { id: 'compact-badge', matches: sel => sel === ':focus-visible' }
+  const nonTabbableFirst = { id: 'dot-btn', tabIndex: -1, focusCalls: 0, focus() { this.focusCalls += 1; fakeDoc.activeElement = this } }
+  const hiddenLast = { id: 'hidden-btn', hidden: true, focusCalls: 0, focus() { this.focusCalls += 1; fakeDoc.activeElement = this } }
+  const realPodBtn = {
+    id: 'real-pod-btn',
+    tabIndex: 0,
+    focusCalls: 0,
+    blurCalls: 0,
+    focus() { this.focusCalls += 1; fakeDoc.activeElement = this },
+    blur() { this.blurCalls += 1; fakeDoc.activeElement = fakeDoc.body },
+  }
+  let currentTree = null
+  let hasTopTrigger = true
+  const topBtn = {
+    id: 'top-btn',
+    tabIndex: 0,
+    focusCalls: 0,
+    focus() {
+      this.focusCalls += 1
+      fakeDoc.activeElement = this
+      currentTree?.props?.onFocus?.({ target: topBtn })
+    },
+    matches: sel => sel === ':focus-visible',
+  }
+  let compactBadgeMounted = true
+  const queriedSelectors = []
+  const fakePodsEl = {
+    inert: false,
+    querySelectorAll: (sel) => {
+      queriedSelectors.push(sel)
+      return [nonTabbableFirst, realPodBtn, hiddenLast]
+    },
+    contains: node => node === nonTabbableFirst || node === realPodBtn || node === hiddenLast,
+  }
+  const fakeIslandEl = {
+    contains: node => (hasTopTrigger && node === topBtn) || fakePodsEl.contains(node) || (compactBadgeMounted && node === compactBadgeBtn),
+    querySelector: sel => (sel.includes('.bt-goal-pod') ? fakePodsEl : (hasTopTrigger && sel.includes('.bt-island-top') ? topBtn : null)),
+    getAnimations: () => [],
+    getBoundingClientRect: () => ({ width: 200, height: 40 }),
+    style: {},
+    dataset: {},
+  }
+  const makeProps = ({ open = false, onClose = null, pill = h('button', { type: 'button', className: 'bt-pill' }, 'Bot') } = {}) => ({
+    hoverReveal: true,
+    pill,
+    onClose,
+    compactBadge: h('button', { type: 'button', className: 'bt-island-chip' }, '2'),
+    pods: [{ id: 'p1', open, node: h(ui.IslandPod, { label: 'Pod 1', onClick: () => {} }) }],
+  })
+
+  // 1. Focus rescue skips tabindex=-1 and hidden controls on forward Tab.
+  let tree = render(ui.DynamicIsland, makeProps())
+  currentTree = tree
+  tree.props.ref.current = fakeIslandEl
+  findAll(tree, n => n.props?.className === 'bt-goal-pod')[0].props.ref.current = fakePodsEl
+  for (const fn of Array.from(docListeners.get('keydown') ?? [])) fn({ key: 'Tab', shiftKey: false })
+  fakeDoc.activeElement = compactBadgeBtn
+  tree.props.onFocus({ target: compactBadgeBtn })
+  compactBadgeMounted = false
+  fakeDoc.activeElement = fakeDoc.body
+  tree = render(ui.DynamicIsland, makeProps())
+  currentTree = tree
+  assert.ok(queriedSelectors[0].includes('button:not([disabled]):not([tabindex="-1"]):not([hidden])'), 'FOCUSABLE_SEL excludes tabindex=-1 and hidden')
+  assert.equal(nonTabbableFirst.focusCalls, 0, 'focus rescue skips tabindex=-1 control')
+  assert.equal(hiddenLast.focusCalls, 0, 'focus rescue skips hidden control')
+  assert.equal(realPodBtn.focusCalls, 1, 'focus rescue lands on tabbable pod trigger')
+  assert.equal(fakeDoc.activeElement, realPodBtn)
+
+  // 2. Pointer dismiss while open with deferred/no-op onClose must NOT leave skipCompactFocusRestore armed.
+  const deferredProps = makeProps({ open: true, onClose: () => {} })
+  tree = render(ui.DynamicIsland, deferredProps)
+  currentTree = tree
+  fakeDoc.activeElement = realPodBtn
+  for (const fn of Array.from(docListeners.get('pointerdown') ?? [])) fn({ target: { id: 'outside' } })
+  tree = render(ui.DynamicIsland, deferredProps)
+  currentTree = tree
+  assert.equal(tree.props['data-compact'], undefined, 'deferred onClose keeps island expanded')
+  // Later keyboard close collapses compact false -> true and must still restore focus to top trigger.
+  for (const fn of Array.from(docListeners.get('keydown') ?? [])) fn({ key: 'Enter', shiftKey: false })
+  tree = render(ui.DynamicIsland, makeProps({ open: false, onClose: () => {} }))
+  currentTree = tree
+  assert.equal(tree.props['data-compact'], true)
+  assert.equal(topBtn.focusCalls, 1, 'keyboard collapse after deferred pointer dismiss still restores focus to top trigger')
+
+  // 3. When no top trigger exists, Escape collapse blurs activeElement inside pods instead of leaving it inside inert podsEl.
+  hasTopTrigger = false
+  tree = render(ui.DynamicIsland, makeProps({ open: false, pill: null }))
+  currentTree = tree
+  tree.props.onMouseEnter()
+  tree = render(ui.DynamicIsland, makeProps({ open: false, pill: null }))
+  currentTree = tree
+  fakeDoc.activeElement = realPodBtn
+  for (const fn of [...(winListeners.get('keydown') ?? []), ...(docListeners.get('keydown') ?? [])]) {
+    fn({ key: 'Escape', defaultPrevented: false, isComposing: false, preventDefault() {}, stopPropagation() {} })
+  }
+  tree = render(ui.DynamicIsland, makeProps({ open: false, pill: null }))
+  currentTree = tree
+  assert.equal(tree.props['data-compact'], true)
+  assert.equal(realPodBtn.blurCalls, 1, 'restoreFocusFromPods explicitly blurs pod control when no top trigger exists')
+  assert.equal(fakeDoc.activeElement, fakeDoc.body)
 })
 

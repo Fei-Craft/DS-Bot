@@ -35372,6 +35372,25 @@ function isKeyboardFocus(target) {
     return true;
   }
 }
+function isTabbableElement(el) {
+  if (!el || el.disabled || el.hidden) return false;
+  if (typeof el.tabIndex === "number" && el.tabIndex < 0) return false;
+  if (el.getAttribute?.("tabindex") === "-1") return false;
+  if (typeof el.closest === "function" && el.closest("[hidden], [inert]")) return false;
+  return true;
+}
+function findTopTrigger(root) {
+  if (!root) return null;
+  if (typeof root.querySelectorAll === "function") {
+    const candidates = root.querySelectorAll(TOP_TRIGGER_SEL);
+    for (const el2 of candidates) {
+      if (isTabbableElement(el2)) return el2;
+    }
+    return null;
+  }
+  const el = root.querySelector?.(TOP_TRIGGER_SEL);
+  return isTabbableElement(el) ? el : null;
+}
 function DynamicIsland({
   pill,
   pods = [],
@@ -35417,6 +35436,7 @@ function DynamicIsland({
   (0, import_react15.useEffect)(() => {
     if (!hoverReveal || typeof document === "undefined") return void 0;
     const onKeyDown = (event) => {
+      skipCompactFocusRestore.current = false;
       if (event?.key === "Tab") lastTabBackward.current = Boolean(event.shiftKey);
     };
     document.addEventListener("keydown", onKeyDown, true);
@@ -35442,7 +35462,7 @@ function DynamicIsland({
     const active2 = document.activeElement;
     const podsEl2 = podsRef.current ?? island.current?.querySelector?.(".bt-goal-pod");
     if (active2 && podsEl2?.contains?.(active2)) {
-      const topTrigger = island.current?.querySelector?.('.bt-island-top button:not([disabled]), .bt-island-top [tabindex]:not([tabindex="-1"])');
+      const topTrigger = findTopTrigger(island.current);
       if (typeof topTrigger?.focus === "function") {
         suppressFocusReveal.current = true;
         try {
@@ -35450,6 +35470,8 @@ function DynamicIsland({
         } finally {
           suppressFocusReveal.current = false;
         }
+      } else if (typeof active2.blur === "function") {
+        active2.blur();
       }
     }
   };
@@ -35463,6 +35485,10 @@ function DynamicIsland({
     }
   }, [hoverReveal, compact2]);
   (0, import_react15.useLayoutEffect)(() => {
+    if (!compact2) skipCompactFocusRestore.current = false;
+  });
+  useInert(podsRef, compact2);
+  (0, import_react15.useLayoutEffect)(() => {
     const rescue = pendingFocusRescue.current;
     pendingFocusRescue.current = null;
     if (!hoverReveal || !focused || compact2 || !rescue || typeof document === "undefined") return;
@@ -35472,8 +35498,9 @@ function DynamicIsland({
     if (active2 && root.contains?.(active2)) return;
     if (root.contains?.(rescue.target)) return;
     const podsNode = podsRef.current ?? root.querySelector?.(".bt-goal-pod");
-    const podFocusables = podsNode?.querySelectorAll?.(FOCUSABLE_SEL);
-    const target = (podFocusables && podFocusables.length > 0 ? podFocusables[rescue.backward ? podFocusables.length - 1 : 0] : null) ?? root.querySelector?.('.bt-island-top button:not([disabled]), .bt-island-top [tabindex]:not([tabindex="-1"])');
+    const rawFocusables = podsNode?.querySelectorAll?.(FOCUSABLE_SEL);
+    const podFocusables = rawFocusables ? Array.from(rawFocusables).filter(isTabbableElement) : [];
+    const target = (podFocusables.length > 0 ? podFocusables[rescue.backward ? podFocusables.length - 1 : 0] : null) ?? findTopTrigger(root);
     if (typeof target?.focus === "function") {
       target.focus();
     } else {
@@ -35528,6 +35555,7 @@ function DynamicIsland({
       setFocused(false);
     }, 180);
   } : void 0;
+  const hasOpenDismiss = (anyOpen || dismissible) && typeof onClose === "function";
   const dismissHoverReveal = (reason) => {
     if (leaveTimer.current) {
       clearTimeout(leaveTimer.current);
@@ -35538,15 +35566,14 @@ function DynamicIsland({
       blurTimer.current = null;
     }
     if (reason === "escape") restoreFocusFromPods();
-    else if (reason === "pointer") skipCompactFocusRestore.current = true;
+    else if (reason === "pointer" && (!anyOpenRef.current || hasOpenDismiss)) skipCompactFocusRestore.current = true;
     setHovered(false);
     setFocused(false);
   };
   const handleDismiss = (reason) => {
-    if ((anyOpen || dismissible) && typeof onClose === "function") onClose();
+    if (hasOpenDismiss) onClose();
     if (hoverReveal) dismissHoverReveal(reason);
   };
-  const hasOpenDismiss = (anyOpen || dismissible) && typeof onClose === "function";
   const canDismiss = hasOpenDismiss || hoverReveal && hasPods && revealed;
   const dismissPriority = hasOpenDismiss ? ESCAPE_PRIORITY.ISLAND : ESCAPE_PRIORITY.PANEL;
   const hasTop = pill !== null && pill !== void 0 || Boolean(compact2 && compactBadge);
@@ -35554,10 +35581,7 @@ function DynamicIsland({
   const podsEl = !hasPods ? null : (0, import_react15.createElement)(
     "div",
     {
-      ref: (node) => {
-        podsRef.current = node;
-        if (node && "inert" in node) node.inert = compact2;
-      },
+      ref: podsRef,
       className: "bt-goal-pod",
       hidden: compact2 || void 0,
       "aria-hidden": compact2 || void 0
@@ -35589,7 +35613,7 @@ function DynamicIsland({
     !parentLive ? (0, import_react15.createElement)(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }) : null
   );
 }
-var import_react15, canAnimateExit, FOCUSABLE_SEL, ISLAND_CSS;
+var import_react15, canAnimateExit, FOCUSABLE_SEL, TOP_TRIGGER_SEL, ISLAND_CSS;
 var init_island = __esm({
   "src/client/ui/island.js"() {
     import_react15 = require("react");
@@ -35599,7 +35623,8 @@ var init_island = __esm({
     init_i18n();
     init_island_live();
     canAnimateExit = () => typeof Element !== "undefined" && typeof Element.prototype?.animate === "function" && !reducedEffects() && !reducedMotion();
-    FOCUSABLE_SEL = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    FOCUSABLE_SEL = 'button:not([disabled]):not([tabindex="-1"]):not([hidden]), [href]:not([tabindex="-1"]):not([hidden]), input:not([disabled]):not([type="hidden"]):not([tabindex="-1"]):not([hidden]), select:not([disabled]):not([tabindex="-1"]):not([hidden]), textarea:not([disabled]):not([tabindex="-1"]):not([hidden]), [tabindex]:not([tabindex="-1"]):not([hidden])';
+    TOP_TRIGGER_SEL = '.bt-island-top button:not([disabled]):not([tabindex="-1"]):not([hidden]), .bt-island-top [tabindex]:not([tabindex="-1"]):not([hidden])';
     ISLAND_CSS = `
 :where(.bt-island-pod-bar){position:relative;z-index:1;display:flex;align-items:center;gap:12px;width:100%;min-width:0;min-height:32px;padding:4px 12px 4px 11.5px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;box-sizing:border-box;cursor:pointer;transition:background-color .12s ease}
 :where(div.bt-island-pod-bar){cursor:default}
