@@ -632,7 +632,7 @@ export function findLegacyImportMetaUrl(file, source) {
       return
     } else if (node.type === 'UpdateExpression' && node.argument?.type === 'Identifier') {
       setBinding(node.argument.name, 'other', { isAssignment: true })
-    } else if (node.type === 'CallExpression' && node.arguments.length === 1) {
+    } else if (node.type === 'CallExpression' && node.arguments.length >= 1) {
       if (isImportMetaUrlExpr(node.arguments[0]) && isFileUrlToPathExpr(node.callee)) {
         hits.push(`${file}: use import.meta.dirname or import.meta.filename instead of fileURLToPath(import.meta.url)`)
       }
@@ -698,6 +698,8 @@ test('Node ESM files use import.meta.dirname / import.meta.filename instead of f
   assert.equal(findLegacyImportMetaUrl('bad14.mjs', "let u = 'other'\nu = import.meta.url\nconst f = fileURLToPath(u)").length, 1)
   assert.equal(findLegacyImportMetaUrl('bad15.mjs', "import { 'fileURLToPath' as toPath } from 'node:url'\nconst f = toPath(import.meta.url)").length, 1)
   assert.equal(findLegacyImportMetaUrl('bad16.mjs', "import { fileURLToPath } from 'node:url'\nfunction f(c) { if (c) { var toPath = fileURLToPath } return toPath(import.meta.url) }").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad17.mjs', "import { fileURLToPath } from 'node:url'\nconst f = fileURLToPath(import.meta.url, {})").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad18.mjs', "import { fileURLToPath } from 'node:url'\nconst f = fileURLToPath(import.meta.url, { windows: true })").length, 1)
   assert.equal(findLegacyImportMetaUrl('ok1.mjs', "const p = fileURLToPath(new URL('../foo.js', import.meta.url))").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok2.mjs', "const p = fileURLToPath(import.meta.resolve('pkg'))").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok3.mjs', 'const p = fileURLToPath(dynamicUrl)').length, 0)
