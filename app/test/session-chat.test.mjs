@@ -2264,6 +2264,41 @@ test('calls that share a short call id keep a row each, in the order they ran', 
   assert.deepEqual(plain(tools.map(row => row.block.callSeq)), events.filter(({ event }) => event.type === 'tool/call').map(({ event }) => event.seq))
 })
 
+test('scripts that share a call id keep their own calls', () => {
+  const events = []
+  const add = (type, data) => events.push({ type: 'event', event: { type, seq: events.length + 1, time: 1000 + events.length, data } })
+  const script = (turn, names) => {
+    add('turn/start', { turn })
+    add('step/start', { turn, step: 1 })
+    add('tool/call', { turn, step: 1, callId: 'call_0', name: 'run_code', arguments: { code: `script ${turn}` } })
+    for (const [index, name] of names.entries()) {
+      const ids = { rootCallId: 'call_0', parentCallId: 'call_0', subCallId: `call_0:ptc:${index + 1}`, name, arguments: { turn } }
+      add('tool/ptc-dispatch-start', ids)
+      add('tool/ptc-dispatch', { ...ids, content: [{ type: 'text', text: `${name} ${turn}` }] })
+    }
+    add('tool/result', { turn, step: 1, message: { toolCallId: 'call_0', content: [{ type: 'text', text: 'done' }] } })
+    add('step/end', { turn, step: 1 })
+    add('turn/end', { turn, reason: { kind: 'completed' } })
+  }
+  const rowsOf = () => {
+    const { log } = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'writer', cwd: '/repo' }, cursor: events.length, hasMore: false, records: events })
+    return buildSessionRows(log, { sessionId: 'writer' }).filter(row => row.kind === 'tool')
+  }
+  script(1, ['request_connector', 'request_secret'])
+  const alone = plain(rowsOf()[0].block.subCalls)
+  script(2, ['request_connector'])
+  const [first, second, ...more] = rowsOf()
+  assert.equal(more.length, 0)
+  // What the first script asked stays with it, with the time a form is known by.
+  assert.deepEqual(plain(first.block.subCalls.map(call => [call.name, call.callId, call.modelCallId, call.callTime, call.content[0].text])), [
+    ['request_connector', 'call_0:ptc:1@1.1', 'call_0:ptc:1', alone[0].callTime, 'request_connector 1'],
+    // The second script did not use this id.
+    ['request_secret', 'call_0:ptc:2', null, alone[1].callTime, 'request_secret 1'],
+  ])
+  assert.deepEqual(plain(second.block.subCalls.map(call => [call.callId, call.modelCallId, call.content[0].text])), [['call_0:ptc:1', null, 'request_connector 2']])
+  assert.notEqual(second.block.subCalls[0].callTime, alone[0].callTime)
+})
+
 test('a call cut off with its turn keeps its row when a later turn uses its id', () => {
   const events = []
   const add = (type, data) => events.push({ type: 'event', event: { type, seq: events.length + 1, time: 1000 + events.length, data } })
@@ -4839,4 +4874,29 @@ test('UserImageThumb retries failed preview loads with backoff, then by click, a
     sandbox.clearTimeout = realClearTimeout
     sandbox.__testCall = prevCall
   }
+})
+
+test('a turn the Bot started itself opens with one line, and leaves none when it had nothing to tell', () => {
+  const event = (type, seq, data) => ({ type, seq, time: 1000 + seq, data })
+  const turnOf = (turn, seq, source, text) => [
+    event('turn/start', seq, { turn }),
+    event('user/message', seq + 1, { turn, source: { kind: 'bot', ...source }, content: [{ type: 'text', text: '[Your own time · what you take care of]\nWork' }] }),
+    event('assistant/message', seq + 2, { turn, step: 1, message: { content: [{ type: 'text', text }] } }),
+    event('turn/end', seq + 3, { turn, reason: { kind: 'completed' } }),
+  ]
+  const log = {
+    events: [
+      ...turnOf(1, 1, { role: 'own-time' }, 'The links are checked.'),
+      ...turnOf(2, 5, { role: 'come-back', note: 'See if the build passed' }, 'It passed.'),
+      ...turnOf(3, 9, { role: 'own-time' }, '[PASS]'),
+      ...turnOf(4, 13, { role: 'own-time', retried: true }, '[PASS]'),
+    ],
+    writing: null,
+  }
+  const roster = { bots: [], byId: {}, rooms: [], roomsById: {}, prefs: {}, exchangeTurns: { s1: [3, 4] } }
+  const rows = buildSessionRows(log, { roster, sessionId: 's1' }).filter(row => row.kind === 'event')
+  assert.deepEqual([...rows].map(row => [row.turn, row.eventKind, row.text]), [[1, 'own-time', undefined], [2, 'come-back', 'See if the build passed']])
+  // The line is there while the Bot still works, before the turn turns out silent.
+  const open = buildSessionRows({ ...log, events: log.events.slice(0, 10) }, { roster: { ...roster, exchangeTurns: {} }, sessionId: 's1' })
+  assert.equal([...open].filter(row => row.kind === 'event').length, 3)
 })

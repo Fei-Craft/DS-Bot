@@ -7,9 +7,9 @@ import { matchProviderId, providerLogoSpec, providerSvgXml } from '../../../ds-b
 import { useTeam } from '../team/context.tsx'
 import { compact, percent, rankUsage, usageActivity, usageChart, usageRanges, usageReport, type UsageBucket, type UsageRange, type UsageReport, type UsageView } from '../team/usage.ts'
 import { t } from '../ui/i18n.ts'
-import { ChevronLeftIcon } from '../ui/icons.tsx'
+import { Page } from '../ui/form.tsx'
 import { BotMark } from '../ui/marks.tsx'
-import { SafeScreen } from '../ui/safe-area.tsx'
+import { TopBar } from '../ui/top-bar.tsx'
 import { inkColor, radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 
 const rangeName = (id: string) => t(({ '24h': '24 hours', '7d': '7 days', '30d': '30 days', '12w': '12 weeks', '12m': '12 months' })[id] ?? id)
@@ -252,12 +252,8 @@ export function TeamUsage({ navigation }: any) {
     : id === -2 ? { id, name: t('Other'), color: p.ink3 }
     : (by === 'bot' ? ownerSeries : modelSeries)[id]).filter((item): item is Series => item !== undefined)
   const refresh = () => { setRefreshing(true); setReload(value => value + 1) }
-  return <SafeScreen edges={['top', 'left', 'right']}>
-    <View style={styles.header}>
-      <Pressable accessibilityRole="button" accessibilityLabel={t('Back')} onPress={() => navigation.goBack()} style={styles.back}><ChevronLeftIcon size={20} /></Pressable>
-      <Text accessibilityRole="header" style={[typeScale.headerTitle, { color: p.ink }]}>{t('Usage')}</Text>
-      <View style={styles.back} />
-    </View>
+  return <Page plain>
+    <TopBar title={t('Usage')} onBack={() => navigation.goBack()} />
     <ScrollView contentContainerStyle={[styles.content, { paddingBottom: Math.max(32, insets.bottom + 20) }]}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={p.accent} colors={[p.accent]} />}>
       {error ? <View accessibilityRole="alert" style={[styles.message, { backgroundColor: p.hover }]}>
@@ -283,12 +279,10 @@ export function TeamUsage({ navigation }: any) {
         <Activity view={view} />
       </> : null}
     </ScrollView>
-  </SafeScreen>
+  </Page>
 }
 
 const styles = StyleSheet.create({
-  header: { minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8 },
-  back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   content: { paddingHorizontal: 16, gap: 16, alignSelf: 'center', width: '100%', maxWidth: 720 },
   ranges: { gap: 6, paddingVertical: 2 },
   choice: { minHeight: 44, paddingHorizontal: 14, paddingVertical: 10, borderRadius: radius.pill, justifyContent: 'center', alignItems: 'center' },

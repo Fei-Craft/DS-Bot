@@ -182,30 +182,37 @@ test('migrated screens and modals use shared safe-area primitives without hardco
   assert.match(sheet, /Platform\.OS === 'ios'/)
   assert.match(sheet, /<SafeScreen/)
 
+  const form = read('./form.tsx')
+  assert.match(form, /<SafeScreen edges=\{\['top', 'left', 'right'\]\}/)
+
+  const bottomSheet = read('./bottom-sheet.tsx')
+  assert.match(bottomSheet, /statusBarTranslucent/)
+  assert.match(bottomSheet, /navigationBarTranslucent/)
+  assert.match(bottomSheet, /insets\.bottom/)
+
   const items = read('../screens/chat/items.tsx')
-  assert.match(items, /<SafeModal\s+variant="sheet"/)
+  assert.match(items, /<BottomSheet\s+visible=\{visible\}/)
   assert.match(items, /<SafeModal\s+variant="custom"/)
   assert.doesNotMatch(items, /<Modal[\s>]/)
   assert.doesNotMatch(items, /marginBottom:\s*34/)
 
   const modelMenu = read('../screens/model-menu.tsx')
-  assert.equal((modelMenu.match(/<SafeModal\s+variant="custom"/g) ?? []).length, 2)
+  assert.match(modelMenu, /<BottomSheet\s+visible=\{visible\}/)
   assert.doesNotMatch(modelMenu, /<Modal\s/)
 
   const shell = read('../nav/ShellB.tsx')
-  assert.match(shell, /<SafeModal\s+variant="sheet"/)
+  assert.match(shell, /<BottomSheet\s+visible=\{newOpen\}/)
 
   const releaseNotes = read('./ReleaseNotesModal.tsx')
   assert.match(releaseNotes, /<SafeModal[\s\S]*variant="card"/)
 
   const chat = read('../screens/Chat.tsx')
   assert.match(chat, /import \{ SafeModal as Modal \} from '\.\.\/ui\/safe-area\.tsx'/)
-  assert.match(chat, /<Modal\s+variant="fullscreen"\s+visible=\{readerText !== null\}/)
+  assert.match(chat, /<Modal\s+variant="fullscreen"\s+includeBottom\s+visible=\{preview !== null\}/)
   assert.match(chat, /reader:\s*\{\s*flex:\s*1\s*\}/)
 
   const manage = read('../screens/manage.tsx')
-  assert.match(manage, /<Screen title=\{t\('Browser'\)\} edges=\{\['top', 'left', 'right'\]\}>/)
-  assert.match(manage, /paddingBottom:\s*14 \+ insets\.bottom/)
+  assert.match(manage, /paddingBottom:\s*PAGE_INSET \+ insets\.bottom/)
 
   // Only a single ThemeContext-driven useAndroidSystemBars call should exist in App.tsx
   // so toggling dark mode with a custom team theme cannot be overwritten by a parent root effect.

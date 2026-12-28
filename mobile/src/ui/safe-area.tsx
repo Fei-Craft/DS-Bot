@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo } from 'react'
 import { Modal, Platform, Pressable, StyleSheet, View, type ModalProps, type StyleProp, type ViewStyle } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { InSheet, useInSheet } from '../nav/in-sheet.ts'
 import { t } from './i18n.ts'
 import {
   ALL_SAFE_EDGES,
@@ -14,12 +15,7 @@ import {
 } from './safe-area-layout.ts'
 import { useTheme } from './tokens.ts'
 
-export { ALL_SAFE_EDGES, type SafeEdge, type SafeModalVariant }
-
-// Tracks whether the current subtree lives inside a modal Sheet (iOS pageSheet
-// starts below the status bar; Android covers the full screen).
-export const InSheetContext = createContext(false)
-export const useInSheet = () => useContext(InSheetContext)
+export { ALL_SAFE_EDGES, InSheet as InSheetContext, useInSheet, type SafeEdge, type SafeModalVariant }
 
 // Tracks which safe-area edges an enclosing SafeScreen/Sheet has already padded
 // so nested screens never double-apply bottom or horizontal insets.
