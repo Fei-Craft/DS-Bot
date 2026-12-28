@@ -279,8 +279,8 @@ test('targeted reduced-motion rules override base animations in cascade order', 
   assertRuleAfter(
     islandSrc,
     waveBase,
-    islandSrc.search(/body\[data-bt-effects=reduced\]\s+\.bt-live-wave\s+i\{animation:\s*none\}/),
-    'island.js .bt-live-wave i effects=reduced',
+    islandSrc.search(/body:is\(\[data-bt-effects=reduced\],\[data-bt-effects=off\]\)\s+\.bt-live-wave\s+i\{animation:\s*none\}/),
+    'island.js .bt-live-wave i effects=reduced|off',
   )
 })
 

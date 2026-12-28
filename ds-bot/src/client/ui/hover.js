@@ -297,6 +297,7 @@ export function HoverTip({
       ptr.current.over = false
       scheduleHoverClose()
     }
+    const onVis = () => { if (document.hidden) onLeave() }
     if (ptr.current.xy) {
       const [x, y] = ptr.current.xy
       ptr.current.xy = null
@@ -308,6 +309,7 @@ export function HoverTip({
       [window, 'pointermove', onMove, { passive: true }],
       [window, 'blur', onLeave],
       [document.documentElement, 'mouseleave', onLeave],
+      [document, 'visibilitychange', onVis],
     ]
     for (const [target, type, fn, opts] of listeners) target?.addEventListener?.(type, fn, opts)
     return () => {
@@ -361,13 +363,14 @@ export function HoverTip({
           hover.cancelClose()
           return
         }
-        if (!place || !tipRef.current) ptr.current.xy = [x, y]
+        if (hover.isOpen() && (!place || !tipRef.current)) ptr.current.xy = [x, y]
       }
       if (!ptr.current.over) scheduleHoverClose()
     },
     onMouseDown: () => closeNow('press'),
     onFocus: (event) => {
       if (event?.target?.matches?.(':focus-visible')) {
+        ptr.current.xy = null
         if (hover.isOpen()) {
           ptr.current.reason = 'focus'
           hover.cancelClose()

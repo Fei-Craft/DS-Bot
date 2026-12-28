@@ -35539,7 +35539,7 @@ var init_island = __esm({
 :where(.bt-live-setup-row){display:flex;align-items:center}
 :where(.bt-live-note){font-size:12px;line-height:16px;color:var(--bt-danger)}
 @media (prefers-reduced-motion:reduce){:where(.bt-island-panel,.bt-live-wave i){animation:none}:where(.bt-island-slot,.bt-island-page-btn,.bt-island-page-dot,.bt-live-wave i,.bt-live-act){transition:none}}
-body[data-bt-effects=reduced] .bt-live-wave i{animation:none}
+body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-live-wave i{animation:none}
 `;
   }
 });
@@ -54043,6 +54043,9 @@ function HoverTip({
       ptr.current.over = false;
       scheduleHoverClose();
     };
+    const onVis = () => {
+      if (document.hidden) onLeave();
+    };
     if (ptr.current.xy) {
       const [x, y] = ptr.current.xy;
       ptr.current.xy = null;
@@ -54053,7 +54056,8 @@ function HoverTip({
       [window, "pointerdown", hide, true],
       [window, "pointermove", onMove, { passive: true }],
       [window, "blur", onLeave],
-      [document.documentElement, "mouseleave", onLeave]
+      [document.documentElement, "mouseleave", onLeave],
+      [document, "visibilitychange", onVis]
     ];
     for (const [target, type, fn2, opts] of listeners6) target?.addEventListener?.(type, fn2, opts);
     return () => {
@@ -54098,13 +54102,14 @@ function HoverTip({
           hover.cancelClose();
           return;
         }
-        if (!place || !tipRef.current) ptr.current.xy = [x, y];
+        if (hover.isOpen() && (!place || !tipRef.current)) ptr.current.xy = [x, y];
       }
       if (!ptr.current.over) scheduleHoverClose();
     },
     onMouseDown: () => closeNow("press"),
     onFocus: (event) => {
       if (event?.target?.matches?.(":focus-visible")) {
+        ptr.current.xy = null;
         if (hover.isOpen()) {
           ptr.current.reason = "focus";
           hover.cancelClose();

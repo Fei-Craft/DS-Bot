@@ -495,6 +495,21 @@ test('HoverTip stays open when pointer bridges onto tooltip via pointermove, per
   tree = render(Single, { label: 'Copy message updated' })
   tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
   assert.ok(tip && tip.props['data-leaving'] === undefined, 'recalculating place while hovering tooltip must not replay stale mouseleave coordinates')
+  wrap().props.onMouseDown()
+  await wait(120)
+
+  // Aborted cold hover before openDelay must not record stale coordinates in ptr.current.xy
+  // that would replay on a subsequent :focus-visible open.
+  wrap().props.onMouseEnter()
+  wrap().props.onMouseLeave({ clientX: 212, clientY: 182 })
+  wrap().props.onFocus({ target: { matches: sel => sel === ':focus-visible' } })
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip && tip.props['data-leaving'] === undefined, 'focus-visible opens tooltip cleanly after aborted cold hover')
+  tip.props.ref.current = { getBoundingClientRect: () => ({ left: 162, right: 262, top: 170, bottom: 194, width: 100, height: 24 }) }
+  // Subsequent hover leave after blur/re-open must not inherit stale ptr.current.over.
+  wrap().props.onBlur()
+  await wait(120)
 })
 
 test('HoverTip in warm group stays open if mouseleave lands on tooltip before pointermove effect attaches', async () => {
