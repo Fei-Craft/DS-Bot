@@ -22,7 +22,11 @@ export const approvalDetailPath = (entry) => {
     const source = typeof detail?.codeField === 'string' ? detail.codeField : ''
     let value = trimmed
     let fromJsonFile = false
-    if (trimmed.startsWith('{')) {
+    // The legacy JSON `file_path` shortcut only applies when the source field is
+    // unset or itself a path: an explicit command/query/url whose JSON text
+    // happens to contain a file_path key must be kept verbatim.
+    const jsonPathAllowed = source === '' || source === 'file_path' || source === 'path'
+    if (trimmed.startsWith('{') && jsonPathAllowed) {
       let parsed
       try { parsed = JSON.parse(trimmed) } catch { parsed = undefined }
       if (parsed !== undefined && typeof parsed?.file_path === 'string' && parsed.file_path !== '') {

@@ -1989,7 +1989,7 @@ test('an empty submit asks the user to pick first and never reaches the core', a
   const fake = await fakeWecom()
   const statuses = []
   const actions = []
-  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async action => { actions.push(action); return true }, onStatus: status => statuses.push(status) })
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async action => { actions.push(action); return true }, isPaired: () => true, onStatus: status => statuses.push(status) })
   t.after(() => { handle.stop(); fake.close() })
   const ws = await until(() => fake.sockets[0])
   await until(() => statuses.some(status => status.state === 'ready'))
@@ -2008,6 +2008,72 @@ test('an empty submit asks the user to pick first and never reaches the core', a
   assert.equal(actions.length, 0, 'the empty submit never reached the core')
   await new Promise(done => setTimeout(done, 150))
   assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'), false, 'nothing was greyed out')
+})
+
+test('an unpaired sender gets no empty-pick hint', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {}, onAction: async action => { actions.push(action); return true },
+    isPaired: () => false, onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-empty-unpaired' },
+    body: {
+      msgid: 'm-empty-unpaired', chattype: 'group', from: { userid: 'stranger' },
+      event: { eventtype: 'template_card_event', task_id: 'dsbot_q_x', event_key: 'submit' },
+    },
+  })
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_msg'), false, 'no passive hint for an unpaired sender')
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'), false, 'no active hint for an unpaired sender')
+  assert.equal(actions.length, 0)
+})
+
+test('a card event forwards its msgid as the action id for core dedupe', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {}, onAction: async action => { actions.push(action); return true }, onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-id-check' },
+    body: {
+      msgid: 'm-id-check', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: 'dsbot_q_x', event_key: 'q:q1:0' },
+    },
+  })
+  await until(() => actions.length === 1)
+  assert.equal(actions[0].id, 'm-id-check', 'the event msgid is forwarded as action.id')
+  assert.equal(actions[0].messageId, 'm-id-check')
+})
+
+test('a short choice-bearing view card sends its body text as markdown before the card', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief shared a card:\nConfirm deploy?\n1. Yes\n2. No\n(numbers)',
+    buttons: [{ data: 'v:view1:0', label: 'Yes' }, { data: 'v:view1:1', label: 'No' }],
+  })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg'
+    && packet.body?.msgtype === 'markdown' && String(packet.body.markdown?.content ?? '').includes('Confirm deploy?')))
+  assert.ok(detail, 'the card body is delivered as a detail message')
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.ok(fake.packets.indexOf(detail) < fake.packets.indexOf(card), 'the full text precedes the card')
+  assert.equal(card.body.template_card.checkbox.option_list.length, 2)
 })
 
 // The gateway replays card events: the same msgid must run the action once and
@@ -2518,7 +2584,7 @@ test('an empty submit without a req_id still delivers the hint through an active
   const statuses = []
   let actions = 0
   const handle = wecom.connect(FIELDS, env(fake), {
-    onMessage: () => {}, onAction: async () => { actions += 1; return true }, onStatus: status => statuses.push(status),
+    onMessage: () => {}, onAction: async () => { actions += 1; return true }, isPaired: () => true, onStatus: status => statuses.push(status),
   })
   t.after(() => { handle.stop(); fake.close() })
   const ws = await until(() => fake.sockets[0])
@@ -2541,7 +2607,7 @@ test('localized card strings from handlers drive submit, submitted and empty-pic
   const fake = await fakeWecom()
   const statuses = []
   const handle = wecom.connect(FIELDS, env(fake), {
-    onMessage: () => {}, onAction: async () => true, onStatus: status => statuses.push(status),
+    onMessage: () => {}, onAction: async () => true, isPaired: () => true, onStatus: status => statuses.push(status),
     strings: { submit: '提交', submitted: '已提交', emptyPickHint: '未选择任何选项，请先勾选后再提交' },
   })
   t.after(() => { handle.stop(); fake.close() })

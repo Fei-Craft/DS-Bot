@@ -759,6 +759,10 @@ export default {
       // tell the user right away instead of forwarding a bare 'submit'.
       const eventKey = String(card.event_key ?? card.key ?? '')
       if (ids.length === 0 && eventKey === 'submit') {
+        // Only an authorized sender gets a reply: an unpaired group member must
+        // not be able to make the bot post hint messages into the group chat.
+        const senderId = String(body.from?.userid ?? card.userid ?? '')
+        if (typeof handlers.isPaired !== 'function' || !handlers.isPaired(senderId)) return
         rememberSeenEvent(eventMsgId)
         let hinted = false
         if (reqIdUsable()) {
@@ -788,6 +792,7 @@ export default {
           chat: { key, kind: body.chattype === 'single' ? 'direct' : 'group', title: '' },
           sender: { id: String(body.from?.userid ?? card.userid ?? ''), name: '' },
           data: actionData,
+          ...(eventMsgId !== '' ? { id: eventMsgId } : {}),
           messageId: eventMsgId,
         }) === true
       } catch (error) {
@@ -1201,7 +1206,8 @@ export default {
               }))
               const plainLength = plainChars.length
               needDetail = !isApproval
-                ? (buttons.some(b => Array.from(String(b.label ?? '')).length > CARD_DETAIL_OPTION_CHARS)
+                ? (cardDesc === ''
+                  || buttons.some(b => Array.from(String(b.label ?? '')).length > CARD_DETAIL_OPTION_CHARS)
                   || Array.from(cardDesc).length > CARD_DETAIL_DESC_CHARS
                   || buttons.length > 20
                   || descTruncated

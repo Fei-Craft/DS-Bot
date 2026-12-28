@@ -51,6 +51,14 @@ test('commands and queries keep their whole value when the source field is known
   assert.equal(approvalDetailPath({ detail: { code: '/data/prod/config.yaml', codeField: 'path' } }), 'prod/config.yaml')
 })
 
+test('an explicit command/query/url field keeps JSON-looking text verbatim', () => {
+  const code = '{"file_path":"/data/prod/config.yaml"}'
+  for (const codeField of ['command', 'query', 'url']) {
+    assert.equal(approvalDetailPath({ detail: { code, codeField } }), code, `${codeField} is not reinterpreted as a JSON file_path`)
+  }
+  assert.equal(approvalDetailPath({ detail: { code, codeField: 'file_path' } }), 'prod/config.yaml', 'a path field still uses the file_path shortcut')
+})
+
 // Absent or unusable input stays quiet.
 test('absent input returns an empty string', () => {
   assert.equal(approvalDetailPath(undefined), '')

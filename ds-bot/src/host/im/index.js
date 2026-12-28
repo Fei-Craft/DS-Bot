@@ -5690,6 +5690,10 @@ export function install(rt) {
           if (current === undefined) return Promise.reject(staleRunnerError())
           return trackOutbound(onAction(current, accountPin(), runner)(action).catch(markUnretryable))
         },
+        isPaired: (senderId) => {
+          const current = liveConn()
+          return current !== undefined && paired(current, String(senderId ?? ''))
+        },
         onStatus: (next) => {
           if (!adapterAlive()) return
           if (next?.account?.id !== undefined && next.account.id !== null) {
