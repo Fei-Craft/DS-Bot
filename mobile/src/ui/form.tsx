@@ -196,7 +196,6 @@ export function InputRow({ label, error, end, multiline, disabled, style, ...inp
 
 export type FieldEntry = {
   isDirty: () => boolean
-  draftSnapshot: () => string
   hasFailed: () => boolean
   flush: () => Promise<boolean>
   discard: () => void
@@ -208,14 +207,16 @@ export type FieldRegistry = {
   onChange: () => void
 }
 
+type FieldSaveResult = boolean | 'canceled' | void
+
 // A saved value edited in place: written when the field, or the page under it, is left.
 // `onSave` answers whether it landed; until it has, the field keeps what was typed.
 // Edits go out as they are made: the team link shows a write at once and sends those to
 // one Bot or group in order, so the last thing typed is what stays.
-export function Field({ label, value, placeholder, multiline, disabled, required = false, registry, onSave }: { label: string; value?: string; placeholder?: string; multiline?: boolean; disabled?: boolean; required?: boolean; registry?: FieldRegistry; onSave: (next: string) => boolean | Promise<boolean> | void }) {
+export function Field({ label, value, placeholder, multiline, disabled, required = false, registry, onRevert, onSave }: { label: string; value?: string; placeholder?: string; multiline?: boolean; disabled?: boolean; required?: boolean; registry?: FieldRegistry; onRevert?: () => void; onSave: (next: string) => FieldSaveResult | Promise<FieldSaveResult> }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const latest = useRef({ draft, value, disabled, required, onSave, registry })
-  latest.current = { draft, value, disabled, required, onSave, registry }
+  const latest = useRef({ draft, value, disabled, required, onSave, onRevert, registry })
+  latest.current = { draft, value, disabled, required, onSave, onRevert, registry }
   const sending = useRef<{ text: string; promise: Promise<boolean> } | null>(null)
   const refused = useRef<string | null>(null)
   const updateDraft = (next: string | null | ((now: string | null) => string | null)) => {
@@ -228,24 +229,34 @@ export function Field({ label, value, placeholder, multiline, disabled, required
     }
     latest.current.registry?.onChange()
   }
+  const clearDraft = () => {
+    const wasRefused = refused.current !== null
+    refused.current = null
+    updateDraft(null)
+    if (wasRefused) latest.current.onRevert?.()
+  }
   const commit = useCallback((leaving: boolean): Promise<boolean> => {
     const { draft: typed, value: saved, disabled: off, required: needed, onSave: save } = latest.current
     if (typed === null) return Promise.resolve(true)
     const next = typed.trim()
-    if (off === true || (needed && next === '')) { refused.current = null; updateDraft(null); return Promise.resolve(true) }
+    if (off === true || (needed && next === '')) { clearDraft(); return Promise.resolve(true) }
     if (sending.current !== null && next === sending.current.text) return sending.current.promise
-    if (sending.current === null && next === (saved ?? '')) { refused.current = null; updateDraft(null); return Promise.resolve(true) }
+    if (sending.current === null && next === (saved ?? '')) { clearDraft(); return Promise.resolve(true) }
     // Its failure was shown on the page: leaving gives it up.
     if (leaving && next === refused.current) return Promise.resolve(false)
-    let raw: Promise<boolean | void>
+    let raw: Promise<FieldSaveResult>
     try { raw = Promise.resolve(save(next)) }
     catch { raw = Promise.resolve(false) }
     let write!: { text: string; promise: Promise<boolean> }
-    const promise = raw.catch(() => false).then(landed => {
-      const ok = landed !== false
+    const promise = raw.catch(() => false as const).then(landed => {
+      const ok = landed !== false && landed !== 'canceled'
       // A later edit is on its way, and has the last word.
       if (sending.current !== write) return ok
       sending.current = null
+      if (landed === 'canceled') {
+        latest.current.registry?.onChange()
+        return false
+      }
       if (!ok) {
         refused.current = next
         latest.current.registry?.onChange()
@@ -265,11 +276,13 @@ export function Field({ label, value, placeholder, multiline, disabled, required
   if (entryRef.current === null) {
     entryRef.current = {
       isDirty: () => {
-        const { draft: typed, value: saved, disabled: off } = latest.current
+        const { draft: typed, value: saved, disabled: off, required: needed } = latest.current
         if (off === true || typed === null) return false
-        return sending.current !== null || typed.trim() !== (saved ?? '')
+        if (sending.current !== null) return true
+        const next = typed.trim()
+        if (needed && next === '') return false
+        return next !== (saved ?? '')
       },
-      draftSnapshot: () => latest.current.draft ?? '',
       hasFailed: () => {
         const { draft: typed, value: saved, disabled: off } = latest.current
         if (off === true || typed === null || refused.current === null) return false
@@ -277,10 +290,7 @@ export function Field({ label, value, placeholder, multiline, disabled, required
         return typed.trim() === refused.current
       },
       flush: () => commit(false),
-      discard: () => {
-        refused.current = null
-        updateDraft(null)
-      },
+      discard: () => { clearDraft() },
     }
   }
   useEffect(() => {

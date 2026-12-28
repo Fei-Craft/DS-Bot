@@ -82,9 +82,7 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
   const entriesRef = useRef<Set<FieldEntry> | null>(null)
   if (entriesRef.current === null) entriesRef.current = new Set()
   const flushingRef = useRef<{
-    snapshot: Map<FieldEntry, string>
     action: unknown
-    retryBack: boolean
     wasFocused: boolean
   } | null>(null)
   const bypassRef = useRef(false)
@@ -161,13 +159,6 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
     let active = true
     const entries = entriesRef.current!
     const isFocused = () => typeof navigation?.isFocused !== 'function' || navigation.isFocused()
-    const snapshotDirty = (dirty: FieldEntry[]) => {
-      const snap = new Map<FieldEntry, string>()
-      for (const entry of dirty) snap.set(entry, entry.draftSnapshot())
-      return snap
-    }
-    const subsetOfSnapshot = (saved: Map<FieldEntry, string>, dirty: FieldEntry[]) =>
-      dirty.every(entry => saved.get(entry) === entry.draftSnapshot())
     const dispatchLeave = (action: unknown, wasFocused: boolean) => {
       // Do not replay a stale leave action (GO_BACK, POP, or POP_TO) if this screen
       // lost focus while flushing (e.g. user pushed Settings or Folder), and never
@@ -181,16 +172,13 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
       if (dirty.length === 0) return
       if (flushingRef.current !== null) {
         event.preventDefault()
-        if (subsetOfSnapshot(flushingRef.current.snapshot, dirty)) {
-          flushingRef.current.retryBack = true
-          flushingRef.current.action = event.data.action
-          flushingRef.current.wasFocused = isFocused()
-        }
+        flushingRef.current.action = event.data.action
+        flushingRef.current.wasFocused = isFocused()
         return
       }
       if (dirty.every(entry => entry.hasFailed())) return
       event.preventDefault()
-      const state = { snapshot: snapshotDirty(dirty), action: event.data.action, retryBack: false, wasFocused: isFocused() }
+      const state = { action: event.data.action, wasFocused: isFocused() }
       flushingRef.current = state
       syncPreventRemove()
       void Promise.all(dirty.map(entry => entry.flush())).then(results => {
@@ -199,10 +187,6 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
         syncPreventRemove()
         const remaining = [...entries].filter(entry => entry.isDirty())
         if (results.every(Boolean) && remaining.length === 0) {
-          dispatchLeave(state.action, state.wasFocused)
-          return
-        }
-        if (!results.every(Boolean) && state.retryBack && subsetOfSnapshot(state.snapshot, remaining)) {
           dispatchLeave(state.action, state.wasFocused)
         }
       })
@@ -224,12 +208,20 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean) {
   const inflight = useRef(false)
   const failGen = useRef(0)
   const writeGen = useRef(0)
-  const lastFail = useRef<{ gen: number; keys: string } | null>(null)
+  const lastFail = useRef<{ gen: number; keys: string; fromField: boolean } | null>(null)
   const here = useRef(true)
   useEffect(() => { here.current = true; return () => { here.current = false } }, [])
+  const reportError = (reason: string) => {
+    const visible = here.current && (typeof navigation?.isFocused !== 'function' || navigation.isFocused())
+    if (here.current) setError(reason)
+    if (!visible) {
+      if (Platform.OS === 'web') window.alert(`${t('Not saved')}\n\n${reason}`)
+      else Alert.alert(t('Not saved'), reason)
+    }
+  }
   // Answers whether it landed. A page that is gone has nowhere to say why it did not, and
   // nothing left to close: what `done` would leave is by then another page.
-  const run = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void): Promise<boolean> => {
+  const submit = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void, fromField = false): Promise<boolean | 'canceled'> => {
     const startFailGen = failGen.current
     const myGen = ++writeGen.current
     const keys = `${name}:${Object.keys(body).sort().join(',')}`
@@ -241,20 +233,19 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean) {
       return true
     } catch (failure) {
       const code = (failure as { code?: string })?.code
-      if (code === 'unlock/canceled') return false
+      if (code === 'unlock/canceled') return 'canceled'
       failGen.current += 1
-      lastFail.current = { gen: myGen, keys }
-      const reason = t((failure as Error)?.message ?? String(failure))
-      if (here.current) setError(reason)
-      else if (Platform.OS === 'web') window.alert(`${t('Not saved')}\n\n${reason}`)
-      else Alert.alert(t('Not saved'), reason)
+      lastFail.current = { gen: myGen, keys, fromField }
+      reportError(t((failure as Error)?.message ?? String(failure)))
       return false
     }
   }
-  const fail = (message: string) => {
+  const run = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void): Promise<boolean> =>
+    (await submit(name, body, done)) === true
+  const fail = (message: string, fromField = false) => {
     failGen.current += 1
-    lastFail.current = { gen: ++writeGen.current, keys: '' }
-    setError(message)
+    lastFail.current = { gen: ++writeGen.current, keys: '', fromField }
+    reportError(message)
   }
   // For a write that leaves the screen when it lands: a second tap while the first is
   // in flight would write twice and go back twice. A failure frees it to be tried again.
@@ -265,7 +256,10 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean) {
     try { return await run(...args) } finally { inflight.current = false; setBusy(false) }
   }
   const clear = () => setError(null)
-  return { run, once, error, clear, busy, fail }
+  const clearFieldError = () => {
+    if (lastFail.current?.fromField && !hasFailedFields?.()) setError(null)
+  }
+  return { run, submit, once, error, clear, clearFieldError, busy, fail }
 }
 
 // Like the desktop, a Bot or group the user just made (or duplicated) opens
@@ -505,7 +499,7 @@ export function BotEdit({ route, navigation }: any) {
   const { team } = useTeam()
   const bot = botOf(team, route.params?.botId ?? '')
   const { registry: fields, leave, hasFailedFields } = useFieldFlush(navigation, route, bot?.id ?? '')
-  const { run, once, error, busy, fail } = useWrite(navigation, hasFailedFields)
+  const { run, submit, once, error, clearFieldError, busy, fail } = useWrite(navigation, hasFailedFields)
   const [photoError, setPhotoError] = useState('')
   const [open, opening] = useOpenWhenListed(navigation, openChatNow => leave(openChatNow, false))
   // What is still being typed goes with the Bot, not after it.
@@ -526,6 +520,11 @@ export function BotEdit({ route, navigation }: any) {
     if (readOnlyNow.current) { fail(t('Opened in another window')); return false }
     if (deleting.current || gone.current) return false
     return await run('update-bot', { id: bot.id, ...patch })
+  }
+  const saveField = async (patch: Record<string, unknown>) => {
+    if (readOnlyNow.current) { fail(t('Opened in another window'), true); return false }
+    if (deleting.current || gone.current) return false
+    return await submit('update-bot', { id: bot.id, ...patch }, undefined, true)
   }
   const remove = () => {
     if (readOnlyNow.current || deleting.current || gone.current) return
@@ -552,9 +551,9 @@ export function BotEdit({ route, navigation }: any) {
           <Avatar bot={bot} dark={dark} size={72} ring={dark ? p.main : p.sidebar} live />
         </View>
         <Section label={t('Profile')}>
-          <Field label={t('Name')} value={bot.name} placeholder="Bob" required disabled={readOnly} registry={fields} onSave={name => save({ name })} />
-          <Field label={t('Label')} value={bot.role} placeholder={t('Research, admin…')} disabled={readOnly} registry={fields} onSave={role => save({ role })} />
-          <Field label={t('What this Bot does')} value={bot.instructions} multiline placeholder={t('What this Bot is for…')} disabled={readOnly} registry={fields} onSave={instructions => save({ instructions })} />
+          <Field label={t('Name')} value={bot.name} placeholder="Bob" required disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={name => saveField({ name })} />
+          <Field label={t('Label')} value={bot.role} placeholder={t('Research, admin…')} disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={role => saveField({ role })} />
+          <Field label={t('What this Bot does')} value={bot.instructions} multiline placeholder={t('What this Bot is for…')} disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={instructions => saveField({ instructions })} />
         </Section>
         <Section label={t('Model')}>
           <ModelMenu bot={bot} onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />
@@ -573,7 +572,7 @@ export function BotEdit({ route, navigation }: any) {
         </Section>
         <Section>
           <SwitchRow label={t('Finds its own work')} on={bot.duty?.on === true} disabled={readOnly} onChange={on => { dutyOn.current = on; void save({ duty: { on } }) }} />
-          {bot.duty?.on === true ? <Field label={t('What it takes care of')} value={bot.duty.text} multiline placeholder={t('What should it take care of? Leave this empty and it asks you.')} disabled={readOnly} registry={fields} onSave={text => save({ duty: { text, on: dutyOn.current } })} /> : null}
+          {bot.duty?.on === true ? <Field label={t('What it takes care of')} value={bot.duty.text} multiline placeholder={t('What should it take care of? Leave this empty and it asks you.')} disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={text => saveField({ duty: { text, on: dutyOn.current } })} /> : null}
         </Section>
         <Section>
           <SwitchRow label={t('Private')} hint={t('Other Bots cannot read its folder, memory or chats, and you approve what it shares with them.')}
@@ -728,7 +727,7 @@ export function GroupSettings({ route, navigation }: any) {
   const { team, hello } = useTeam()
   const room = roomOf(team, route.params?.roomId ?? '')
   const { registry: fields, leave, hasFailedFields } = useFieldFlush(navigation, route, room?.id ?? '')
-  const { run, once, error, busy, fail } = useWrite(navigation, hasFailedFields)
+  const { run, submit, once, error, clearFieldError, busy, fail } = useWrite(navigation, hasFailedFields)
   const [photoError, setPhotoError] = useState('')
   // The host can turn read-only while a photo picker or a delete confirm is open:
   // those check the latest state when they finish, not the one they opened with.
@@ -754,6 +753,11 @@ export function GroupSettings({ route, navigation }: any) {
     if (readOnlyNow.current) { fail(t('Opened in another window')); return false }
     if (deleting.current || gone.current) return false
     return await run('update-room', { id: room.id, ...patch })
+  }
+  const updateField = async (patch: Record<string, unknown>) => {
+    if (readOnlyNow.current) { fail(t('Opened in another window'), true); return false }
+    if (deleting.current || gone.current) return false
+    return await submit('update-room', { id: room.id, ...patch }, undefined, true)
   }
   const remove = () => {
     if (readOnlyNow.current || deleting.current || gone.current) return
@@ -786,10 +790,10 @@ export function GroupSettings({ route, navigation }: any) {
           </Pressable>
         </View>
         <Section label={t('Profile')}>
-          <Field label={t('Name')} value={room.named === true ? room.name : ''} placeholder={t('Name after members')} disabled={readOnly} registry={fields} onSave={name => update({ name })} />
+          <Field label={t('Name')} value={room.named === true ? room.name : ''} placeholder={t('Name after members')} disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={name => updateField({ name })} />
           {canSetAvatar ? <Row action label={t('Upload photo')} disabled={readOnly} onPress={() => { void upload() }} /> : null}
           {canSetAvatar && (room.avatar?.image || room.avatar?.imageRef) ? <Row danger label={t('Remove photo')} disabled={readOnly} onPress={() => update({ avatar: null })} /> : null}
-          <Field label={t('Notice')} value={room.notice} multiline placeholder={t('Shared instructions every member reads before speaking…')} disabled={readOnly} registry={fields} onSave={notice => update({ notice })} />
+          <Field label={t('Notice')} value={room.notice} multiline placeholder={t('Shared instructions every member reads before speaking…')} disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={notice => updateField({ notice })} />
         </Section>
         <Section label={t('Who answers')}>
           <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}>

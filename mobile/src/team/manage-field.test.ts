@@ -122,6 +122,7 @@ function createHarness(
     get preventedRoutes() { return preventedRoutes },
   }
 
+  const alerts: [string, string][] = []
   const jsx = (type: unknown, props: Record<string, any>) => ({ type, props })
   const modules: Record<string, unknown> = {
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
@@ -182,7 +183,7 @@ function createHarness(
     },
     'react-native': {
       ActivityIndicator: 'ActivityIndicator',
-      Alert: { alert: () => {} },
+      Alert: { alert: (title: string, message: string) => { alerts.push([title, message]) } },
       Image: 'Image',
       KeyboardAvoidingView: 'KeyboardAvoidingView',
       Modal: 'Modal',
@@ -288,6 +289,7 @@ function createHarness(
   return {
     render,
     unmount,
+    alerts,
     getTeam: () => currentTeam,
     setTeam: (next: Record<string, unknown>) => { currentTeam = next },
     isRemovePrevented: (routeKey: string) => preventedRoutes[routeKey]?.preventRemove === true,
@@ -751,7 +753,7 @@ test('user-initiated POP_TO (notification banner / deep link) flushes dirty draf
   harness.unmount()
 })
 
-test('second back while flush is in flight leaves on failure without requiring a third back', async () => {
+test('second back while flush is in flight keeps user on screen with ErrorNote on failure until next back', async () => {
   const saveGate = deferred<unknown>()
   const writes: unknown[] = []
   const nav = createNavigation()
@@ -760,7 +762,7 @@ test('second back while flush is in flight leaves on failure without requiring a
     return saveGate.promise
   })
   const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
-  const tree = harness.render('BotEdit', props)
+  let tree = harness.render('BotEdit', props)
 
   findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Slow edit')
   // First back starts the flush.
@@ -772,11 +774,20 @@ test('second back while flush is in flight leaves on failure without requiring a
   nav.navigation.hardwareBack()
   assert.equal(nav.isRemoved(), false)
 
-  // Flush fails: the in-flight second back is honored immediately without needing a third back.
+  // Flush fails: must stay on screen with ErrorNote visible and draft intact instead of silently discarding.
   saveGate.reject(new Error('Request timed out'))
   await flushMicrotasks()
-  assert.equal(nav.isRemoved(), true, 'in-flight second back leaves cleanly when flush fails')
-  assert.equal(nav.dispatched.length, 1)
+  tree = harness.render('BotEdit', props)
+  assert.equal(nav.isRemoved(), false, 'does not auto-leave and swallow error on in-flight double-back')
+  assert.equal(nav.dispatched.length, 0)
+  assert.ok(textContents(tree).includes('Request timed out'), 'shows inline ErrorNote on failure')
+  assert.equal(findInputByPlaceholder(tree, 'Research, admin…').props.value, 'Slow edit', 'retains draft')
+
+  // Subsequent back after seeing the error leaves directly without retrying.
+  const nextBack = nav.navigation.goBack()
+  assert.equal(nextBack.prevented, false)
+  assert.equal(nav.isRemoved(), true)
+  assert.equal(writes.length, 1)
   harness.unmount()
 })
 
@@ -1206,7 +1217,7 @@ test('useFieldFlush syncs PreventRemoveContext for iOS native-stack swipe-back',
   assert.equal(harness.isRemovePrevented(routeKey), false, 'unmount clears preventNativeDismiss')
 })
 
-test('in-flight second back leaves when one sibling field succeeds and another fails', async () => {
+test('in-flight second back keeps error and failed draft visible when one sibling succeeds and another fails', async () => {
   const nameGate = deferred<unknown>()
   const roleGate = deferred<unknown>()
   const nav = createNavigation()
@@ -1216,7 +1227,7 @@ test('in-flight second back leaves when one sibling field succeeds and another f
     return {}
   })
   const props = { route: { key: 'BotEdit-multi', params: { botId: 'b1' } }, navigation: nav.navigation }
-  const tree = harness.render('BotEdit', props)
+  let tree = harness.render('BotEdit', props)
 
   findInputByPlaceholder(tree, 'Bob').props.onChangeText('Taken')
   findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
@@ -1228,12 +1239,20 @@ test('in-flight second back leaves when one sibling field succeeds and another f
   const secondBack = nav.navigation.goBack()
   assert.equal(secondBack.prevented, true)
 
-  // Label succeeds (clearing its draft) while Name fails.
+  // Label succeeds (clearing its draft) while Name fails -> stays on screen showing ErrorNote.
   roleGate.resolve({})
   nameGate.reject(new Error('Name Taken is not available'))
   await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
 
-  assert.equal(nav.isRemoved(), true, 'honors in-flight second back even when sibling field succeeded')
+  assert.equal(nav.isRemoved(), false, 'stays on screen to show ErrorNote for failed sibling')
+  assert.ok(textContents(tree).includes('Name Taken is not available'))
+  assert.equal(findInputByPlaceholder(tree, 'Bob').props.value, 'Taken')
+
+  // Subsequent back after seeing the error leaves directly.
+  const thirdBack = nav.navigation.goBack()
+  assert.equal(thirdBack.prevented, false)
+  assert.equal(nav.isRemoved(), true)
   harness.unmount()
 })
 
@@ -1290,4 +1309,200 @@ test('changing entity id in place invalidates an in-flight flush from the previo
   assert.equal(nav.dispatched.length, 0, 'invalidated flush from b1 does not dispatch leave for b2')
   assert.equal(nav.isRemoved(), false, 'b2 stays open')
   harness.unmount()
+})
+
+test('failed beforeRemove flush on unfocused screen surfaces Alert.alert in addition to inline error', async () => {
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async () => {
+    throw new Error('Network unreachable')
+  })
+  const props = { route: { key: 'BotEdit-unfocused', params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
+  // User pushes a child screen (e.g. Settings/Folder) without blurring, so BotEdit stays mounted but unfocused.
+  nav.setFocused(false)
+  const pop = nav.navigation.popToChat()
+  assert.equal(pop.prevented, true)
+  await flushMicrotasks()
+
+  assert.equal(nav.isRemoved(), false)
+  assert.deepEqual(harness.alerts, [['Not saved', 'Network unreachable']], 'alerts immediately when error is hidden under child screen')
+  tree = harness.render('BotEdit', props)
+  assert.ok(textContents(tree).includes('Network unreachable'), 'also sets inline ErrorNote for when user backs out')
+  harness.unmount()
+})
+
+test('empty required Name field is treated as clean and does not force retrying an already-failed sibling field on back', async () => {
+  const writes: Record<string, unknown>[] = []
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async (_name, body) => {
+    writes.push(body)
+    if ('role' in body) throw new Error('Label rejected')
+    return {}
+  })
+  const routeKey = 'BotEdit-req-empty'
+  const props = { route: { key: routeKey, params: { botId: 'b1' } }, navigation: nav.navigation }
+  const tree = harness.render('BotEdit', props)
+
+  // Label fails on blur -> hasFailed() === true.
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('BadLabel')
+  findInputByPlaceholder(tree, 'Research, admin…').props.onBlur()
+  await flushMicrotasks()
+  assert.equal(writes.length, 1)
+  assert.equal(harness.isRemovePrevented(routeKey), false)
+
+  // User clears required Name field to whitespace -> must still report clean and not re-arm preventRemove.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('   ')
+  assert.equal(harness.isRemovePrevented(routeKey), false, 'empty required field does not re-enable preventNativeDismiss')
+
+  const back = nav.navigation.goBack()
+  assert.equal(back.prevented, false, 'back leaves directly without retrying already-failed Label')
+  assert.equal(nav.isRemoved(), true)
+  assert.equal(writes.length, 1)
+  harness.unmount()
+})
+
+test('unlock/canceled is not treated as a failed draft and second back retries saving instead of discarding', async () => {
+  let attempt = 0
+  const writes: Record<string, unknown>[] = []
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async (_name, body) => {
+    writes.push(body)
+    attempt += 1
+    if (attempt === 1) {
+      const err = new Error('Canceled') as Error & { code?: string }
+      err.code = 'unlock/canceled'
+      throw err
+    }
+    return {}
+  })
+  const routeKey = 'BotEdit-unlock-cancel'
+  const props = { route: { key: routeKey, params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('NewName')
+  assert.equal(harness.isRemovePrevented(routeKey), true)
+
+  // First back triggers unlock, user cancels unlock prompt.
+  const firstBack = nav.navigation.goBack()
+  assert.equal(firstBack.prevented, true)
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+
+  assert.equal(nav.isRemoved(), false, 'stays on screen after canceling unlock')
+  assert.equal(findInputByPlaceholder(tree, 'Bob').props.value, 'NewName', 'keeps draft intact')
+  assert.equal(harness.isRemovePrevented(routeKey), true, 'keeps preventNativeDismiss armed since draft did not fail')
+
+  // Second back retries saving (and succeeds once user unlocks) instead of silently discarding.
+  const secondBack = nav.navigation.goBack()
+  assert.equal(secondBack.prevented, true, 'second back intercepts to retry save rather than dropping draft')
+  await flushMicrotasks()
+
+  assert.equal(writes.length, 2, 'retried update-bot on second back')
+  assert.equal(nav.isRemoved(), true, 'leaves once unlocked save succeeds')
+  harness.unmount()
+})
+
+test('reverting a refused field clears ErrorNote unless another field failed or a non-field error is active', async () => {
+  // 1. Single refused field reverted to saved value clears ErrorNote without sending a write.
+  {
+    const writes: Record<string, unknown>[] = []
+    const nav = createNavigation()
+    const harness = createHarness(botTeam(), async (_name, body) => {
+      writes.push(body)
+      if (body.name === 'BadName') throw new Error('Bad name')
+      return {}
+    })
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    let tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Bob').props.onChangeText('BadName')
+    findInputByPlaceholder(tree, 'Bob').props.onBlur()
+    await flushMicrotasks()
+    tree = harness.render('BotEdit', props)
+    assert.ok(textContents(tree).includes('Bad name'))
+    assert.equal(writes.length, 1)
+
+    // Revert Name back to saved value 'Chief' and blur.
+    findInputByPlaceholder(tree, 'Bob').props.onChangeText('Chief')
+    findInputByPlaceholder(tree, 'Bob').props.onBlur()
+    await flushMicrotasks()
+    tree = harness.render('BotEdit', props)
+    assert.equal(writes.length, 1, 'reverting to saved value sends no write')
+    assert.equal(textContents(tree).includes('Bad name'), false, 'ErrorNote clears when refused field reverts to saved value')
+    harness.unmount()
+  }
+
+  // 2. Reverting one refused field does NOT clear ErrorNote while another sibling field is still refused.
+  {
+    const writes: Record<string, unknown>[] = []
+    const nav = createNavigation()
+    const harness = createHarness(botTeam(), async (_name, body) => {
+      writes.push(body)
+      if (body.name === 'BadName') throw new Error('Bad name')
+      if (body.role === 'BadRole') throw new Error('Bad role')
+      return {}
+    })
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    let tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Bob').props.onChangeText('BadName')
+    findInputByPlaceholder(tree, 'Bob').props.onBlur()
+    findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('BadRole')
+    findInputByPlaceholder(tree, 'Research, admin…').props.onBlur()
+    await flushMicrotasks()
+    tree = harness.render('BotEdit', props)
+    assert.ok(textContents(tree).includes('Bad role'))
+    assert.equal(writes.length, 2)
+
+    findInputByPlaceholder(tree, 'Bob').props.onChangeText('Chief')
+    findInputByPlaceholder(tree, 'Bob').props.onBlur()
+    await flushMicrotasks()
+    tree = harness.render('BotEdit', props)
+    assert.equal(writes.length, 2)
+    assert.ok(textContents(tree).includes('Bad role'), 'ErrorNote stays while sibling field is still refused')
+
+    // Reverting the remaining refused sibling clears ErrorNote.
+    findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Research lead')
+    findInputByPlaceholder(tree, 'Research, admin…').props.onBlur()
+    await flushMicrotasks()
+    tree = harness.render('BotEdit', props)
+    assert.equal(writes.length, 2)
+    assert.equal(textContents(tree).includes('Bad role'), false, 'ErrorNote clears once last refused field reverts')
+    harness.unmount()
+  }
+
+  // 3. Reverting a refused field does NOT clear a non-field error (e.g. switch failure).
+  {
+    const writes: Record<string, unknown>[] = []
+    const nav = createNavigation()
+    const harness = createHarness(botTeam(), async (name, body) => {
+      writes.push({ name, ...body })
+      if (body.name === 'BadName') throw new Error('Bad name')
+      if (name === 'set-main') throw new Error('Cannot change main bot')
+      return {}
+    })
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    let tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Bob').props.onChangeText('BadName')
+    findInputByPlaceholder(tree, 'Bob').props.onBlur()
+    await flushMicrotasks()
+    const mainSwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && n.props.accessibilityLabel === 'Main Bot')
+    assert.ok(mainSwitch)
+    mainSwitch.props.onPress()
+    await flushMicrotasks()
+    tree = harness.render('BotEdit', props)
+    assert.ok(textContents(tree).includes('Cannot change main bot'))
+    assert.equal(writes.length, 2)
+
+    findInputByPlaceholder(tree, 'Bob').props.onChangeText('Chief')
+    findInputByPlaceholder(tree, 'Bob').props.onBlur()
+    await flushMicrotasks()
+    tree = harness.render('BotEdit', props)
+    assert.equal(writes.length, 2, 'reverting to Chief sends no write')
+    assert.ok(textContents(tree).includes('Cannot change main bot'), 'non-field error is preserved when field reverts')
+    harness.unmount()
+  }
 })
