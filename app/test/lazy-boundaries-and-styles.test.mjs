@@ -812,6 +812,7 @@ test('a Settings page that fails to load leaves the window, its input and the ot
               export const SecretsPage = ok('secrets')
               export const ShortcutsPage = ok('shortcuts')
               export const UsagePage = ok('usage')
+              export const VoiceSettingsPage = ok('voice')
             `,
             loader: 'js',
             resolveDir: appDir,
@@ -1998,9 +1999,11 @@ test('P2-1: classic-adapter-lazy cancels stale Classic surface switch and openAg
 
 test('P2-2: main.js engine-settings plugin shares retryable loadEngineSettingsBridgeChunk and forwards runtime attempt', async () => {
   const mainSrc = readFileSync(new URL('../ui/src/main.js', import.meta.url), 'utf8')
+  const loaderSrc = readFileSync(new URL('../ui/src/engine-settings-loader.js', import.meta.url), 'utf8')
   const entrySrc = readFileSync(new URL('../ui/src/settings-entry-lazy.js', import.meta.url), 'utf8')
-  assert.match(entrySrc, /export function loadEngineSettingsBridgeChunk/, 'settings-entry-lazy must export shared loadEngineSettingsBridgeChunk')
-  assert.match(mainSrc, /import\s*\{\s*loadEngineSettingsBridgeChunk\s*\}\s*from\s*['"]\.\/settings-entry-lazy\.js['"]/)
+  assert.match(loaderSrc, /export function loadEngineSettingsBridgeChunk/, 'engine-settings-loader must export shared loadEngineSettingsBridgeChunk')
+  assert.match(entrySrc, /export\s*\{\s*loadEngineSettingsBridgeChunk\s*\}/, 'settings-entry-lazy must re-export shared loadEngineSettingsBridgeChunk')
+  assert.match(mainSrc, /import\s*\{\s*loadEngineSettingsBridgeChunk\s*\}\s*from\s*['"]\.\/engine-settings-loader\.js['"]/)
   assert.match(mainSrc, /id:\s*['"]ds-bot\.engine-settings['"][\s\S]*load:\s*async\s*\(\{\s*attempt\s*=\s*0\s*\}\s*=\s*\{\}\)\s*=>[\s\S]*loadEngineSettingsBridgeChunk\(attempt\)/)
 
   // Runtime verification: attempt 0 fails with unbusted URL, runtime.retry passes attempt=1 and busts URL to recover.
@@ -2487,15 +2490,20 @@ async function buildSettingsEntryBundle() {
         bundler.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export default null', loader: 'js' }))
         bundler.onLoad({ filter: /settings-entry-lazy\.js$/ }, (args) => {
           const src = readFileSync(args.path, 'utf8')
-          let patched = src.replace(
+          const patched = src.replace(
             "() => import('../../../ds-bot/src/client/settings-home.js')",
             '() => globalThis.__TEST_LOAD_SETTINGS_CHUNK__()',
           )
-          patched = patched.replace(
+          assert.notEqual(patched, src, 'expected settings-home dynamic import in settings-entry-lazy.js')
+          return { contents: patched, loader: 'js' }
+        })
+        bundler.onLoad({ filter: /engine-settings-loader\.js$/ }, (args) => {
+          const src = readFileSync(args.path, 'utf8')
+          const patched = src.replace(
             "() => import('./engine-settings-bridge.js')",
             '() => globalThis.__TEST_LOAD_BRIDGE_CHUNK__()',
           )
-          assert.notEqual(patched, src, 'expected dynamic imports in settings-entry-lazy.js')
+          assert.notEqual(patched, src, 'expected engine-settings-bridge dynamic import in engine-settings-loader.js')
           return { contents: patched, loader: 'js' }
         })
       },
