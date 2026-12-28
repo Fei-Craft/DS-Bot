@@ -31415,7 +31415,7 @@ var springFrom, flights, SPRING_SHAPE, SPRING_TAP, SPRING_LIST, SPRING_STRETCH, 
 var init_springs = __esm({
   "src/client/springs.js"() {
     init_motion_springs();
-    springFrom = (curve, distance2, velocity) => Math.abs(distance2) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance2);
+    springFrom = (curve, distance3, velocity) => Math.abs(distance3) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance3);
     flights = /* @__PURE__ */ new WeakMap();
     SPRING_SHAPE = springEasing(SPRINGS.shape.stiffness, SPRINGS.shape.damping);
     SPRING_TAP = springEasing(SPRINGS.tap.stiffness, SPRINGS.tap.damping);
