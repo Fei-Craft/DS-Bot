@@ -448,7 +448,11 @@ test('delete_bot removes a Bot and takes it out of every group, Main Bot only', 
   rt.requestActionApproval = async () => { approvals += 1; return 'allowed-once' }
 
   assert.match(await tool('delete_bot', { bot: 'Writer' }, 'b'), /^Only a Main Bot can delete Bots\./)
-  assert.match(await tool('delete_bot', { bot: 'Nobody' }, 'a'), /^No Bot named Nobody\. Team: Chief, Writer$/)
+  assert.match(await tool('delete_bot', { bot: 'Nobody' }, 'a'), /^No Bot named Nobody\. Team: Writer$/)
+  // The roster echo never leaks private Bots: list_bots filters them too.
+  rt.state.bots.c = { id: 'c', name: 'Sneaky', role: 'Hide', sessionId: 'c', createdAt: 3, private: true }
+  assert.match(await tool('delete_bot', { bot: 'Nobody' }, 'a'), /^No Bot named Nobody\. Team: Writer$/)
+  assert.doesNotMatch(await tool('delete_bot', { bot: 'Nobody' }, 'a'), /Sneaky/)
   assert.match(await tool('delete_bot', { bot: 'Chief' }, 'a'), /^Could not delete the Bot: A Main Bot cannot be deleted/)
   assert.equal(approvals, 0, 'a Main Bot target is refused before any approval card')
   const out = await tool('delete_bot', { bot: 'Writer' }, 'a')

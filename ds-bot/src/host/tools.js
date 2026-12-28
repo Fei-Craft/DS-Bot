@@ -1698,7 +1698,12 @@ export function install(rt) {
       const self = rt.selfOf(exec.agent?.id)
       if (!rt.isMain(self)) return 'Only a Main Bot can delete Bots. Ask the Main Bot instead.'
       const target = rt.findBot(args.bot)
-      if (target === undefined) return `No Bot named ${args.bot}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`
+      // The roster echo must not leak private Bots: list_bots filters them, so the
+      // correction suggests only names the caller could have meant.
+      if (target === undefined) {
+        const visible = Object.values(state.bots).filter(bot => bot.private !== true && !rt.isMain(bot.id)).map(bot => bot.name)
+        return `No Bot named ${args.bot}.${visible.length > 0 ? ` Team: ${visible.join(', ')}` : ''}`
+      }
       if (target.private === true) return `${target.name} is a private Bot, and other Bots cannot delete it.`
       // Same pre-card refusal as the private check: a Main Bot target (the caller's own
       // name included) can never be deleted, so asking the user to confirm it first would
