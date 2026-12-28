@@ -130,6 +130,7 @@ test('isReleaseNotesShellReady and runReleaseNotesCheck gate release-notes displ
   assert.equal(isReleaseNotesShellReady({ ...ready, lang: undefined }), false)
 
   const opened: { mode: 'auto'; current: string | null }[] = []
+  let settledCount = 0
   assert.equal(
     await runReleaseNotesCheck(
       { currentVersion: '1.2.0', hadExistingIdentity: true },
@@ -137,13 +138,30 @@ test('isReleaseNotesShellReady and runReleaseNotesCheck gate release-notes displ
         checkMobileReleaseNotes: async () => ({ show: true, current: '1.2.0' }),
         openMobileReleaseNotes: params => opened.push(params),
         isActive: () => true,
+        onSettled: () => { settledCount += 1 },
       },
     ),
     true,
   )
   assert.deepEqual(opened, [{ mode: 'auto', current: '1.2.0' }])
+  assert.equal(settledCount, 1)
 
-  // Unmounted check does not open modal.
+  // Rejecting check still settles while active.
+  assert.equal(
+    await runReleaseNotesCheck(
+      { currentVersion: '1.2.0', hadExistingIdentity: true },
+      {
+        checkMobileReleaseNotes: async () => { throw new Error('disk') },
+        openMobileReleaseNotes: params => opened.push(params),
+        isActive: () => true,
+        onSettled: () => { settledCount += 1 },
+      },
+    ),
+    false,
+  )
+  assert.equal(settledCount, 2)
+
+  // Unmounted check does not open modal or settle.
   assert.equal(
     await runReleaseNotesCheck(
       { currentVersion: '1.2.0', hadExistingIdentity: true },
@@ -151,11 +169,13 @@ test('isReleaseNotesShellReady and runReleaseNotesCheck gate release-notes displ
         checkMobileReleaseNotes: async () => ({ show: true, current: '1.2.0' }),
         openMobileReleaseNotes: params => opened.push(params),
         isActive: () => false,
+        onSettled: () => { settledCount += 1 },
       },
     ),
     false,
   )
   assert.equal(opened.length, 1)
+  assert.equal(settledCount, 2)
 })
 
 test('shouldApplyAndroidBackgroundDelivery gates on Android and loaded computer or demo mode', () => {

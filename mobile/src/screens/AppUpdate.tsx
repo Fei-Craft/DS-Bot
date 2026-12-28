@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Linking, StyleSheet, Text, View } from 'react-native'
 import { readPrefs, writePrefs } from '../store.ts'
-import { defaultUpdateChannel, LATEST_RELEASE_URL, normalizeUpdateChannel, type UpdateChannel } from '../team/app-update.ts'
+import { LATEST_RELEASE_URL, type UpdateChannel } from '../team/app-update.ts'
 import { saveUpdateChannel, saveUpdateMirror, useAppUpdate } from '../team/app-update-store.ts'
 import { clearUpdateMirror, commitUpdateMirror, deriveAppUpdateView, selectUpdateChannel } from './app-update-controller.ts'
 import { t } from '../ui/i18n.ts'
@@ -13,7 +13,10 @@ export function AppUpdate({ navigation }: any) {
   const { p } = useTheme()
   const update = useAppUpdate()
   const [autoCheck, setAutoCheck] = useState(true)
-  const [channel, setChannel] = useState<UpdateChannel>(update.channel)
+  const channel = update.channel
+  const [savingChannel, setSavingChannel] = useState(false)
+  const saving = useRef(false)
+  const [channelError, setChannelError] = useState('')
   const [mirror, setMirror] = useState('')
   const [editingMirror, setEditingMirror] = useState(false)
   const [mirrorDraft, setMirrorDraft] = useState('')
@@ -22,7 +25,6 @@ export function AppUpdate({ navigation }: any) {
   useEffect(() => {
     void readPrefs().then(prefs => {
       setAutoCheck(prefs.autoUpdate !== 'off')
-      setChannel(normalizeUpdateChannel(prefs.updateChannel) ?? defaultUpdateChannel(update.currentVersion))
       const saved = prefs.updateMirror ?? ''
       setMirror(saved)
       setMirrorDraft(saved)
@@ -35,10 +37,12 @@ export function AppUpdate({ navigation }: any) {
   }
 
   const pickChannel = (next: UpdateChannel) => selectUpdateChannel(channel, next, {
-    setChannel,
+    savingRef: saving,
+    setSavingChannel,
+    setChannelError,
     saveUpdateChannel,
     check: update.check,
-  })
+  }, t)
 
   const commitMirror = () => commitUpdateMirror(mirrorDraft, {
     setMirrorError,
@@ -142,8 +146,9 @@ export function AppUpdate({ navigation }: any) {
 
         <Section label={t('Preferences')}>
           <SwitchRow label={t('Auto-check for updates')} on={autoCheck} onChange={toggleAutoCheck} />
-          <ChoiceRow label={t('Update channel')} value={channel} onPick={id => void pickChannel(id)}
+          <ChoiceRow label={t('Update channel')} value={channel} disabled={savingChannel} onPick={id => void pickChannel(id)}
             options={[{ id: 'stable', label: t('Stable') }, { id: 'alpha', label: t('Alpha') }]} />
+          {channelError ? <Text accessibilityRole="alert" style={[typeScale.caption, { color: p.danger }]}>{channelError}</Text> : null}
           <Row
             label={t('Download mirror')}
             value={mirror || t('Default')}

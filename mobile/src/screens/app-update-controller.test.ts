@@ -107,28 +107,58 @@ test('deriveAppUpdateView computes status labels, tones, SHA display, and primar
   assert.equal(errored.primaryAction.kind, 'check')
 })
 
-test('selectUpdateChannel ignores same channel and persists + rechecks on switch', async () => {
-  const noopEvents: string[] = []
+test('selectUpdateChannel guards concurrent saves, handles errors, and rechecks on success', async () => {
+  const events: string[] = []
+  const savingRef = { current: false }
+  const makeDeps = (saveUpdateChannel: (ch: 'stable' | 'alpha') => Promise<{ ok: boolean }>) => ({
+    savingRef,
+    setSavingChannel: (saving: boolean) => { events.push(`saving:${saving}`) },
+    setChannelError: (err: string) => { events.push(`error:${err}`) },
+    saveUpdateChannel,
+    check: () => { events.push('check') },
+  })
+
+  // Same channel is a no-op.
   assert.equal(
-    await selectUpdateChannel('stable', 'stable', {
-      setChannel: ch => noopEvents.push(`set:${ch}`),
-      saveUpdateChannel: async ch => { noopEvents.push(`save:${ch}`) },
-      check: () => { noopEvents.push('check') },
-    }),
+    await selectUpdateChannel('stable', 'stable', makeDeps(async ch => { events.push(`save:${ch}`); return { ok: true } }), translate),
     false,
   )
-  assert.deepEqual(noopEvents, [])
+  assert.deepEqual(events, [] as string[])
 
-  const switchEvents: string[] = []
+  // Concurrent save while already saving is a no-op.
+  savingRef.current = true
   assert.equal(
-    await selectUpdateChannel('stable', 'alpha', {
-      setChannel: ch => switchEvents.push(`set:${ch}`),
-      saveUpdateChannel: async ch => { switchEvents.push(`save:${ch}`) },
-      check: () => { switchEvents.push('check') },
-    }),
+    await selectUpdateChannel('stable', 'alpha', makeDeps(async ch => { events.push(`save:${ch}`); return { ok: true } }), translate),
+    false,
+  )
+  assert.deepEqual(events, [] as string[])
+  savingRef.current = false
+
+  // Successful save triggers recheck and clears saving flag.
+  assert.equal(
+    await selectUpdateChannel('stable', 'alpha', makeDeps(async ch => { events.push(`save:${ch}`); return { ok: true } }), translate),
     true,
   )
-  assert.deepEqual(switchEvents, ['set:alpha', 'save:alpha', 'check'])
+  assert.equal(savingRef.current, false)
+  assert.deepEqual(events, ['saving:true', 'error:', 'save:alpha', 'check', 'saving:false'])
+
+  // { ok: false } reports error without rechecking.
+  events.length = 0
+  assert.equal(
+    await selectUpdateChannel('stable', 'alpha', makeDeps(async () => ({ ok: false })), translate),
+    false,
+  )
+  assert.equal(savingRef.current, false)
+  assert.deepEqual(events, ['saving:true', 'error:', 'error:Could not save. Try again.', 'saving:false'])
+
+  // Thrown error reports error and resets saving state.
+  events.length = 0
+  assert.equal(
+    await selectUpdateChannel('stable', 'alpha', makeDeps(async () => { throw new Error('disk full') }), translate),
+    false,
+  )
+  assert.equal(savingRef.current, false)
+  assert.deepEqual(events, ['saving:true', 'error:', 'error:Could not save. Try again.', 'saving:false'])
 })
 
 test('commitUpdateMirror validates HTTPS mirrors and clearUpdateMirror resets state', async () => {

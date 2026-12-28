@@ -20,7 +20,7 @@ import { deliverCodeModeNotice } from '../src/host/bot-code-mode.js'
 import { install as installChatIndex } from '../src/host/chat-index.js'
 import { SessionCatalogLock } from '../src/host/code-mode/catalog-lock.js'
 import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
-import { capResultText, CodeModeExecutor } from '../src/host/code-mode.js'
+import { capResultText, CodeModeRegistry } from '../src/host/code-mode.js'
 import { CONSECUTIVE_TOOL_ERROR_PAUSE, REPLY_KIND, SOURCE_KIND } from '../src/host/constants.js'
 import { isContextOnlyMessage, isContextOnlySource } from '../src/host/context-messages.js'
 import { buildReplayPack, extractToolTrail } from '../src/host/context-pack.js'
@@ -181,7 +181,7 @@ test('B3 P0: background run_code after turn/end and across turn 2 never appends 
     inject: codeModePlugin.inject,
     apply(child) {
       const scope = createScope(child, scopeOf(agent.ctx))
-      executor = codeModePlugin.apply(scope.ctx, { mode: 'layered', dryRunPreflight: false }, {
+      executor = codeModePlugin.apply(scope.ctx, { mode: 'script', dryRunPreflight: false }, {
         logDir: join(home, 'logs'),
         onBackgroundComplete: () => bgDone.resolve(),
       })
@@ -682,7 +682,7 @@ test('B3 P1: CodeModeExecutor attaches CODE_RUN_FAILED and turns.js keeps v0.5.0
     executor?.disposeSync?.()
     await fiber.dispose()
   })
-  const failedExec = await executor.execute({
+  const failedExec = await cmCtx.tools.execute({
     calls: [{
       type: 'tool-call',
       id: 'rc-deny-1',
@@ -1439,10 +1439,10 @@ test('B4 P2: SessionCatalogLock.forgetSession and CodeModeExecutor agent/dispose
   assert.deepEqual(lock.unlockedTools('s1'), [])
   assert.equal(lock.forgetSession('s1'), false)
 
-  // Wired through CodeModeExecutor on agent/disposed (preserving shared 'section' lock).
+  // Wired through CodeModeRegistry on agent/disposed (preserving shared 'section' lock).
   const ctx = fakeContext()
-  ctx.tools = { setExecutor: () => () => {} }
-  const executor = new CodeModeExecutor(ctx, { mode: 'layered' })
+  ctx.tools = { setRoot: () => () => {} }
+  const executor = new CodeModeRegistry(ctx, { mode: 'layered' })
   t.after(async () => {
     executor.dispose()
     await ctx.dispose()
@@ -2260,11 +2260,11 @@ test('PR #4709 P2-1: turns.js ds-bot/ptc-dispatch isolates late Turn 1 dispatche
   )
 })
 
-test('PR #4709 P2-2: CodeModeExecutor agent/disposed ignores stale superseded agents and only forgets when the owning agent disposes', async (t) => {
+test('PR #4709 P2-2: CodeModeRegistry agent/disposed ignores stale superseded agents and only forgets when the owning agent disposes', async (t) => {
   const agentsMap = new Map()
   const ctx = fakeContext({ services: { agents: agentsMap } })
-  ctx.tools = { setExecutor: () => () => {} }
-  const executor = new CodeModeExecutor(ctx, { mode: 'layered' })
+  ctx.tools = { setRoot: () => () => {} }
+  const executor = new CodeModeRegistry(ctx, { mode: 'layered' })
   t.after(async () => {
     executor.dispose()
     await ctx.dispose()

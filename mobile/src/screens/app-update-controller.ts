@@ -109,16 +109,33 @@ export async function selectUpdateChannel(
   current: UpdateChannel,
   next: UpdateChannel,
   deps: {
-    setChannel: (channel: UpdateChannel) => void
-    saveUpdateChannel: (channel: UpdateChannel) => Promise<unknown>
+    savingRef: { current: boolean }
+    setSavingChannel: (saving: boolean) => void
+    setChannelError: (error: string) => void
+    saveUpdateChannel: (channel: UpdateChannel) => Promise<{ ok: boolean }>
     check: () => void | Promise<unknown>
   },
+  translate: TranslateFn,
 ): Promise<boolean> {
-  if (next === current) return false
-  deps.setChannel(next)
-  await deps.saveUpdateChannel(next)
-  void deps.check()
-  return true
+  if (deps.savingRef.current || next === current) return false
+  deps.savingRef.current = true
+  deps.setSavingChannel(true)
+  deps.setChannelError('')
+  try {
+    const res = await deps.saveUpdateChannel(next)
+    if (res.ok) {
+      void deps.check()
+      return true
+    }
+    deps.setChannelError(translate('Could not save. Try again.'))
+    return false
+  } catch {
+    deps.setChannelError(translate('Could not save. Try again.'))
+    return false
+  } finally {
+    deps.savingRef.current = false
+    deps.setSavingChannel(false)
+  }
 }
 
 export async function commitUpdateMirror(

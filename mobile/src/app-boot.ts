@@ -95,6 +95,7 @@ export interface ReleaseNotesCheckDeps {
   checkMobileReleaseNotes: (params: { currentVersion: string; hadExistingIdentity: boolean }) => Promise<{ show: boolean; current: string | null }>
   openMobileReleaseNotes: (params: { mode: 'auto'; current: string | null }) => void
   isActive: () => boolean
+  onSettled?: () => void
 }
 
 export async function runReleaseNotesCheck(
@@ -110,6 +111,8 @@ export async function runReleaseNotesCheck(
     return false
   } catch {
     return false
+  } finally {
+    if (deps.isActive()) deps.onSettled?.()
   }
 }
 
