@@ -44,7 +44,14 @@ export const SOURCE_KIND = 'bot'
 // for the first budget, then hard-cancels initialization after the second.
 export const DISPATCH_ACTIVATION_TIMEOUT_MS = 30_000
 export const DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS = 120_000
+export const DISPATCH_FLUSH_TIMEOUT_MS = 10_000
+export const DELIVERY_SLOW_LOG_MS = 1_000
 export const VAULT_SHELL_TOOL = 'vault_shell'
+export const SECRET_FILE_ENV_PREFIX = 'DSH_SECRET_FILE_'
+export const GROUP_SECRET_REF_PREFIXES = Object.freeze({
+  env: Object.freeze(['DSH_SECRET_0REF_', 'BOT_VAULT_REF_']),
+  file: Object.freeze(['DSH_SECRET_0REF_FILE_', 'BOT_VAULT_FILE_REF_']),
+})
 // The fixed reply that opens a fresh conversation part; it is never shown or sent on.
 export const HANDOFF_ACK = 'Noted. I have my handoff note and carry on from here.'
 // A result that arrives after the user gave up waiting for it: it settled once
@@ -79,14 +86,18 @@ export const AGENT_SESSION_TITLE_MAX = 80
 // each Bot session's own scope. `read_browser` only exists in the Desktop
 // profile, and `read_document` only while DeepSeek OCR is on, so the list
 // served to one session can be shorter.
+export const WORKER_TOOLS = ['worker_start', 'worker_batch', 'worker_send', 'worker_list', 'worker_stop', 'worker_inspect', 'worker_report', 'worker_ask_router']
 export const TEAM_TOOLS = [
+  ...WORKER_TOOLS,
   'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
-  'create_group', 'update_group', 'delete_group', 'group_todo', 'post_to_group', 'group_schedule_create', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
+  'create_group', 'update_group', 'delete_group', 'delete_section', 'group_todo', 'post_to_group', 'group_schedule_create', 'schedule_script', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
   'request_secret', 'list_secrets', VAULT_SHELL_TOOL, 'group_relay', 'read_own_chat',
-  'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'read_document',
+  'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'open_browser', 'read_document',
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector', 'retry_connector',
-  'open_canvas', 'open_reader',
+  'mcp_search', 'mcp_call',
+  'open_canvas', 'open_reader', 'come_back',
+  'watch', 'unwatch', 'list_watches', 'read_event',
 ]
 // Team-meta, memory, and status-inspection tools do not count as external work progress
 // when checking Bot-to-Bot or group ping-pong loops.
@@ -94,22 +105,23 @@ export const NON_WORK_TOOLS = new Set([
   'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'message_bot', 'stop_bot',
   'list_bots', 'list_bot_models', 'post_to_group', 'group_relay',
   'bot_remember', 'bot_forget', 'bot_recall', 'remember', 'forget', 'recall',
-  'read_own_chat', 'read_group_chat',
-  'list_secrets', 'list_capabilities', 'list_connectors',
+  'read_own_chat', 'read_group_chat', 'come_back',
+  'list_secrets', 'list_capabilities', 'list_connectors', 'mcp_search',
+  'list_watches', 'read_event', 'tool_search',
 ])
 export const isWorkTool = name => typeof name === 'string' && name !== '' && !NON_WORK_TOOLS.has(name)
 
 // Team-meta mutations that count as substantive work (clearing idle streaks and
 // waking batch callers) but finish instantaneously so they skip the 15s grace timer.
-// Slow team work tools such as read_browser and read_document stay out
+// Slow team work tools such as read_browser/open_browser and read_document stay out
 // of this set so they still yield to the 15s grace timer like any other work tool.
 export const INSTANT_WORK_TOOLS = new Set([
-  'create_bot', 'update_bot', 'create_group', 'update_group', 'delete_group',
+  'create_bot', 'update_bot', 'create_group', 'update_group', 'delete_group', 'delete_section',
   'group_todo', 'group_goal', 'group_task', 'ask_user', 'show_view',
   'prepare_ds_bot_issue', 'request_secret', 'request_connector',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
   'use_pack', 'drop_pack',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'open_browser',
 ])
 
 // Pure silent/pass/stage-direction text produced on a Bot-triggered own-chat turn when
@@ -120,12 +132,30 @@ export const isSilentTurnText = text => {
   return trimmed === '' || SILENT_TURN_TEXT.test(trimmed)
 }
 
+// The bracket spelling of the internal silent protocol (`[PASS]` / `【PASS】`). In a
+// Bot's own (non-Classic) chat this token is never user-facing prose on any turn —
+// human, mixed, multi-step or retry — so renderers drop it unconditionally there.
+// The bare word `pass` stays context-sensitive via `isSilentTurnText`: a human asking
+// "测试过了吗？" may legitimately be answered "pass".
+const PASS_SENTINEL_TEXT = /^\s*[[【]\s*pass\s*[\]】]\s*$/i
+export const isPassSentinelText = text => PASS_SENTINEL_TEXT.test(String(text ?? '').trim())
+
+// What a Bot found in its own time and closed with `[PASS]` is not for the user: the word takes
+// back what stands above it. Elsewhere that text can be an answer somebody waits for.
+const PASS_LAST = /\n\s*[[【]\s*pass\s*[\]】]\s*$/i
+export const isTakenBack = (text, role) => role === 'own-time' && PASS_LAST.test(String(text ?? ''))
+
+// Hide the bracket sentinel on every own-chat Bot turn, and the wider silent vocabulary
+// only on Bot-triggered turns. `botTriggered` must already exclude human turns.
+export const shouldHideSilentText = (text, botTriggered) => isPassSentinelText(text)
+  || (botTriggered === true && isSilentTurnText(text))
+
 // Tools that render visible user-facing UI cards, interactive views, handoffs, or files.
 // A turn that invokes any of these must never be auto-hidden as a silent turn.
 export const USER_UI_TOOLS = new Set([
   'show_view', 'ask_user', 'request_secret', 'request_connector',
-  'mail_send', 'browser_handoff', 'computer_handoff', 'present_file',
-  'open_canvas', 'open_reader',
+  'mail_send', 'browser_handoff', 'computer_handoff', 'present', 'present_file',
+  'open_canvas', 'open_reader', 'open_browser',
 ])
 
 // Short wrap-up / acknowledgement / standby texts used to detect ACK-of-ACK ping-pong
@@ -169,12 +199,15 @@ export const GROUP_ONLY_TOOLS = [
 // Catalog feature-pack tools: hidden when a Bot has no catalog packs attached and no
 // packs currently loaded in the session.
 export const CATALOG_PACK_TOOLS = ['use_pack', 'drop_pack']
+export const LAZY_MCP_TOOLS = ['mcp_search', 'mcp_call']
+export const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
+export const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'computer_handoff', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 
 // Team tools unconditionally refused inside legacy background task sessions.
 export const TASK_HIDDEN_TEAM_TOOLS = [
   'browser_handoff',
   'ask_user', 'show_view', 'request_secret', 'prepare_ds_bot_issue',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'come_back',
 ]
 // A member still at work this long after its first tool call lets the round go on; it
 // posts its reply when the work is done.
@@ -216,8 +249,38 @@ export const ASIDE_LIMIT = 'Answer cut off at the output limit.'
 
 export const STEER_CUT = 'ds-bot/steer'
 
+// How long a send waits for proof that its message is saved while the Bot is still
+// moving it: a step that claimed it but has not logged it yet (compaction, a part
+// switch deciding), or a part switch handing it to the next part. Past this the send
+// answers bot/unavailable with its requestId, so the same message can be retried.
+export const SEND_CONFIRM_WAIT_MS = 45_000
+// The same wait for a send from the phone. It stays below the phone link's 30 s call
+// timeout, so the phone gets the bot/unavailable answer with its requestId instead
+// of a timeout that keeps the call open on the computer.
+export const SEND_CONFIRM_REMOTE_WAIT_MS = 22_000
+// The same wait for IM redeliveries, which retry on their own and must not hold
+// up the rest of their chat.
+export const SEND_CONFIRM_CLAIM_WAIT_MS = 5_000
+
+// Fixed allowlist for diagnostic error labels emitted by send durability checks.
+// Unknown error codes or names from dependencies collapse to 'Error' so arbitrary
+// runtime strings are never written into diagnostics.
+const SAFE_SEND_CONFIRM_ERROR_CODES = new Set([
+  'EIO', 'ENOSPC', 'EACCES', 'EPERM', 'EBUSY', 'ENOENT', 'ENOTDIR', 'EISDIR',
+  'EMFILE', 'ENFILE', 'EROFS', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ERR_FS_FILE_TOO_LARGE',
+  'AbortError', 'TimeoutError', 'TypeError', 'RangeError', 'SyntaxError', 'Error', 'INACTIVE_EFFECT',
+  'bot/unavailable', 'bot/stale', 'bot/invalid', 'bot/refused',
+])
+export const safeSendConfirmErrorCode = (errorOrCode) => {
+  const raw = typeof errorOrCode === 'string'
+    ? errorOrCode
+    : (typeof errorOrCode?.code === 'string' && errorOrCode.code !== ''
+      ? errorOrCode.code
+      : typeof errorOrCode?.name === 'string' && errorOrCode.name !== '' ? errorOrCode.name : '')
+  return SAFE_SEND_CONFIRM_ERROR_CODES.has(raw) ? raw : 'Error'
+}
+
 // Inactive Bot, group, task, and DSH Agent Sessions unload from V8 memory after
 // this idle grace period and resume transparently from disk on next use.
 export const SESSION_IDLE_UNLOAD_MS = 5 * 60_000
 export const SESSION_IDLE_SWEEP_MS = 60_000
-

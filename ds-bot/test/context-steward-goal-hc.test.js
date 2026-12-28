@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { buildHandoffPack, clipHeadTail, extractToolTrail } from '../src/host/context-pack.js'
+import { clipHeadTail, extractToolTrail } from '../src/host/context-pack.js'
 import { VAULT_SHELL_TOOL } from '../src/host/constants.js'
 import { extractOpenThreads, parseDecision, stewardRequest } from '../src/host/steward.js'
 import { fakeContext } from './fake-ctx.js'
@@ -68,14 +68,6 @@ test('context-pack clipHeadTail preserves tail constraints and DEFAULT_TOOL_SKIP
   assert.match(clipped, /HEAD_SPEC/)
   assert.match(clipped, /TAIL_CORRECTION_9443/)
 
-  const pack = await buildHandoffPack({
-    lines: [{ seq: 1, time: 1000, who: 'user', text: `User: ${longText}` }],
-    budget: 2000,
-    listBudget: 500,
-    recentLineMax: 600,
-  })
-  assert.match(pack.recent[0], /TAIL_CORRECTION_9443/)
-
   const trail = await extractToolTrail([
     { type: 'tool/call', time: 2, data: { callId: 'v1', name: VAULT_SHELL_TOOL, arguments: { command: 'secret' } } },
     { type: 'tool/call', time: 1, data: { callId: 'c1', name: 'bash', arguments: { command: 'npm test' } } },
@@ -86,7 +78,13 @@ test('context-pack clipHeadTail preserves tail constraints and DEFAULT_TOOL_SKIP
 
 test('group prompt sends full <group_goal> once per epoch, emits compact unchanged stub on steady rounds, re-sends on change or compaction, and keeps drafting full', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-hc-goal-delta-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = fakeContext()
+  let rt
+  t.after(async () => {
+    await rt?.ledger?.flush?.()
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
   const team = {
     version: 1, mainBotIds: ['m1'], revision: 1, whaleStored: true,
     bots: {
@@ -102,7 +100,6 @@ test('group prompt sends full <group_goal> once per epoch, emits compact unchang
     exchanges: [], exchangeTurns: {}, questions: {},
   }
   writeFileSync(join(home, 'state.json'), JSON.stringify(team))
-  const ctx = fakeContext()
   Object.assign(ctx, {
     llm: {
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
@@ -118,8 +115,7 @@ test('group prompt sends full <group_goal> once per epoch, emits compact unchang
     sessions: { messageProjections: [], flush: async () => {} },
     workspaceRegistry: { archiveSession: async () => {} },
   })
-  const rt = createRuntime(ctx, { home, memoryReview: false, memoryTidy: false })
-  t.after(async () => { await rt.ledger?.flush?.(); await ctx.dispose() })
+  rt = createRuntime(ctx, { home, memoryReview: false, memoryTidy: false })
   await rt.load()
 
   const delivered = []

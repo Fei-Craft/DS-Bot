@@ -4,12 +4,15 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { cleanEnv, findEngineExecutableForLaunch, spawnAgent, terminateChild } from './discover.js'
+import { cleanEnv, findEngineExecutableForLaunch, spawnAgent, terminateChild, withLoopbackNoProxy } from './discover.js'
 import { isMetaToolCall } from './engines.js'
 import { lineSplitter } from './lines.js'
 
 // Claude Code tools that only read; the rest may change files or run something.
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch', 'TodoWrite', 'NotebookRead'])
+// Built-in file-edit tools write to explicit paths and never mutate the CLI's
+// working directory, unlike shells, subagents, or custom tools (#4402).
+const CWD_PRESERVING_TOOLS = new Set([...READ_TOOLS, 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 // Stop reasons that end an assistant message without expecting a tool result
 // or automatic continuation (note: `max_tokens` triggers Claude Code's
 // `max_output_tokens_recovery` continuation in the same turn).
@@ -20,9 +23,44 @@ const TERMINAL_STOP_REASONS = new Set(['end_turn', 'stop_sequence', 'refusal', '
 const DEFAULT_RESULT_GRACE_MS = 30_000
 // Fallback quiet window when neither `stream_event` nor `stop_reason` is available.
 const DEFAULT_RESULT_FALLBACK_MS = 60_000
+// Upper bound on waiting for the CLI's `control_response` to an `mcp_reconnect`
+// request (#3347): an older CLI that cannot answer control requests never
+// responds, and without a deadline team tools would look "reconnecting" for the
+// rest of the session.
+const DEFAULT_MCP_RECONNECT_TIMEOUT_MS = 10_000
+const DEFAULT_CANCEL_ACK_TIMEOUT_MS = 3_000
 // On Windows, CreateProcessW caps total command-line length at 32K chars (and .cmd shims at 8K);
 // pass long appended system prompts via `--append-system-prompt-file` to stay well below OS limits.
 const DEFAULT_SYSTEM_FILE_THRESHOLD = process.platform === 'win32' ? 4_000 : 64_000
+const DEFAULT_FORCE_KILL_AFTER_MS = 5_000
+const POST_KILL_CLOSE_MS = 250
+
+function closeClaudeChild(child) {
+  if (child === undefined || child === null) return undefined
+  if (child.exitCode != null || child.signalCode != null) return undefined
+  terminateChild(child)
+  if (child.exitCode != null || child.signalCode != null) return undefined
+  if (typeof child.once !== 'function' || !Number.isSafeInteger(child.pid) || child.pid <= 0) return undefined
+  return new Promise((resolve) => {
+    let settled = false
+    let timer
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      child.off?.('exit', finish)
+      child.off?.('close', finish)
+      child.off?.('error', finish)
+      resolve()
+    }
+    child.once('exit', finish)
+    child.once('close', finish)
+    child.once('error', finish)
+    timer = setTimeout(finish, DEFAULT_FORCE_KILL_AFTER_MS + POST_KILL_CLOSE_MS)
+    timer.unref?.()
+    if (child.exitCode != null || child.signalCode != null) finish()
+  })
+}
 
 export class ClaudeEngine {
   constructor(route, engine, {
@@ -31,6 +69,8 @@ export class ClaudeEngine {
     systemFileThreshold = DEFAULT_SYSTEM_FILE_THRESHOLD,
     resultGraceMs = DEFAULT_RESULT_GRACE_MS,
     resultFallbackMs = DEFAULT_RESULT_FALLBACK_MS,
+    mcpReconnectTimeoutMs = DEFAULT_MCP_RECONNECT_TIMEOUT_MS,
+    cancelAckTimeoutMs = DEFAULT_CANCEL_ACK_TIMEOUT_MS,
   } = {}) {
     this.route = route
     this.engine = engine
@@ -39,6 +79,8 @@ export class ClaudeEngine {
     this.systemFileThreshold = systemFileThreshold
     this.resultGraceMs = resultGraceMs
     this.resultFallbackMs = resultFallbackMs
+    this.mcpReconnectTimeoutMs = mcpReconnectTimeoutMs
+    this.cancelAckTimeoutMs = cancelAckTimeoutMs
     this.noPromptFile = false
     this.noPartialMessages = false
     this.noHookEvents = false
@@ -46,21 +88,32 @@ export class ClaudeEngine {
     this.noDisallowedTools = false
     this.forkSupported = undefined
     this.sessions = new Map()
+    this.closingChildren = new Set()
+  }
+
+  trackClosing(promise) {
+    if (promise === undefined || promise === null) return undefined
+    const tracked = Promise.resolve(promise).catch(() => {})
+    this.closingChildren.add(tracked)
+    tracked.finally(() => { this.closingChildren.delete(tracked) })
+    return tracked
   }
 
   // A live process holds its own event queue; the adapter drains it.
-  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs }) {
+  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs, env, customProvider }) {
     let session = this.sessions.get(dshSessionId)
     if (session !== undefined && session.dead) session = undefined
     if (session === undefined) {
       session = new ClaudeSession(this, dshSessionId)
       this.sessions.set(dshSessionId, session)
     }
-    return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model, extraDirs })
+    if (customProvider !== undefined) session.customProvider = customProvider
+    if (typeof cwd === 'string' && cwd !== '') session.quotaCwd = cwd
+    return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model, extraDirs, env })
   }
 
-  prompt(session, blocks) {
-    return session.prompt(blocks)
+  prompt(session, blocks, options) {
+    return session.prompt(blocks, options)
   }
 
   canSteer(session) {
@@ -76,23 +129,46 @@ export class ClaudeEngine {
       && (session.pendingToolUses.size > 0 || session.awaitingToolResult || session.retryingApi === true)
   }
 
-  steer(session, input) {
-    return session.steer(input)
+  // While a tool_use waits for its tool_result the CLI never reads stdin: the
+  // loopback MCP response it blocks on is the only way out, so anything written
+  // there in that window is silently lost (#1170: an ask_user answer rides the
+  // same step as the conclusion tool result and always reaches stdin before the
+  // HTTP response unblocks the CLI). Permission and hook waits are excepted:
+  // the control protocol answers them over stdin, so the CLI must keep reading.
+  steerDropsInput(session) {
+    return session?.running === true
+      && !session.dead
+      && !session.retired
+      && (session.pendingToolUses.size > 0 || session.awaitingToolResult)
+      && session.pendingPermissions.size === 0
+      && session.pendingHooks.size === 0
+  }
+
+  steer(session, input, opts) {
+    return session.steer(input, opts)
   }
 
   cancel(session) {
     session.cancel()
   }
 
-  compact(session) {
-    return session.compact()
+  hasPendingCancel(session) {
+    return session !== undefined && (session.pendingCancel !== undefined || (session.cancelledPrompts ?? 0) > 0)
+  }
+
+  compact(session, opts) {
+    return session.compact(opts)
   }
 
   // The adapter stopped reading this session. A process takes its model and tool
   // server when it starts, so it leaves too; a later open resumes the CLI session.
-  forget(dshSessionId) {
-    this.sessions.get(dshSessionId)?.kill()
+  forget(dshSessionId, { expectedSession } = {}) {
+    const current = this.sessions.get(dshSessionId)
+    if (expectedSession !== undefined && current !== expectedSession) {
+      return expectedSession.kill?.()
+    }
     this.sessions.delete(dshSessionId)
+    return current?.kill()
   }
 
   async listModels() {
@@ -102,6 +178,11 @@ export class ClaudeEngine {
   async close() {
     for (const session of this.sessions.values()) session.kill()
     this.sessions.clear()
+    while (this.closingChildren.size > 0) {
+      const batch = [...this.closingChildren]
+      await Promise.allSettled(batch)
+      if (batch.every(entry => this.closingChildren.has(entry))) break
+    }
   }
 }
 
@@ -112,8 +193,11 @@ class ClaudeSession {
     this.events = []
     this.waiters = []
     this.dead = false
+    this.deadDuringCancel = false
     this.retired = false
     this.pendingPrompts = 0
+    this.cancelledPrompts = 0
+    this.pendingCancel = undefined
     this.settledTurn = false
     this.idWaiters = []
     this.turnCalls = new Set()
@@ -131,6 +215,9 @@ class ClaudeSession {
     this.turnSawStreamEvent = false
     this.turnHasAssistantOutput = false
     this.turnUsage = undefined
+    this.streamMessageId = null
+    this.streamBlocks = []
+    this.streamBlockByIndex = new Map()
     this.resultTimer = undefined
   }
 
@@ -145,10 +232,13 @@ class ClaudeSession {
   }
 
   write(message) {
-    try { this.child?.stdin.write(`${JSON.stringify(message)}\n`) } catch { this.dead = true }
+    try { this.child?.stdin.write(`${JSON.stringify(message)}\n`) } catch {
+      if (this.cancelledPrompts > 0) this.deadDuringCancel = true
+      this.dead = true
+    }
   }
 
-  async start({ cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs }) {
+  async start({ cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs, env }) {
     if (this.child !== undefined) return this
     let bin = findEngineExecutableForLaunch(this.engine.engine, this.engine.findExecutable)
     if (bin instanceof Promise) {
@@ -244,8 +334,14 @@ class ClaudeSession {
     this.cwd = resumeId === undefined ? cwd : undefined
     let child
     try {
+      const baseEnv = this.engine.engine.env ?? this.engine.env ?? {}
+      const specEnv = cleanEnv(env !== undefined && env !== null ? { ...baseEnv, ...env } : baseEnv)
       child = this.child = spawnAgent(bin, args, {
-        env: cleanEnv(this.engine.engine.env ?? this.engine.env ?? {}),
+        // Team tools ride a loopback HTTP MCP server. Bun-backed claude.exe
+        // routes even 127.0.0.1 through HTTP_PROXY/HTTPS_PROXY unless loopback
+        // is excluded, so the dsbot server looks unreachable (ECONNREFUSED) and
+        // the tools stay dead for the process's life (#3347).
+        env: mcp !== undefined ? withLoopbackNoProxy(specEnv) : specEnv,
         cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -307,8 +403,12 @@ class ClaudeSession {
       if (this.retired) return
       detectStderrFlags()
       this.cancelResultTimer()
+      this.clearMcpReconnect()
+      if (this.cancelledPrompts > 0) this.deadDuringCancel = true
       this.dead = true
+      this.settleCancel({ reset: true })
       const failure = fail(`${this.engine.engine.name} stopped reading input: ${error.message}`)
+      if (this.deadDuringCancel) failure.cancelRecovery = true
       this.rejectStart?.(failure)
       this.rejectStart = undefined
       this.emit({ type: 'error', error: failure })
@@ -316,9 +416,13 @@ class ClaudeSession {
     child.on('error', (error) => {
       if (this.retired) return
       this.cancelResultTimer()
+      this.clearMcpReconnect()
+      if (this.cancelledPrompts > 0) this.deadDuringCancel = true
       this.dead = true
+      this.settleCancel({ reset: true })
       this.cleanupSystemFile()
       const failure = fail(`${this.engine.engine.name} could not start: ${error.message}`)
+      if (this.deadDuringCancel) failure.cancelRecovery = true
       this.rejectStart?.(failure)
       this.rejectStart = undefined
       this.emit({ type: 'error', error: failure })
@@ -326,14 +430,20 @@ class ClaudeSession {
     child.on('exit', () => {
       detectStderrFlags()
       this.cancelResultTimer()
+      this.clearMcpReconnect()
+      if (this.cancelledPrompts > 0) this.deadDuringCancel = true
       this.dead = true
+      this.settleCancel({ reset: true })
     })
     // Wait for `close` (after stdout/stderr drain) before deciding whether to
     // synthesize completion or fail, so a buffered `result` line is never raced.
     child.on('close', (code, signal) => {
       detectStderrFlags()
       this.cancelResultTimer()
+      this.clearMcpReconnect()
+      if (this.cancelledPrompts > 0) this.deadDuringCancel = true
       this.dead = true
+      this.settleCancel({ reset: true })
       this.cleanupSystemFile()
       if (this.retired || (this.pendingPrompts === 0 && this.settledTurn)) {
         for (const resolve of this.idWaiters.splice(0)) resolve(this.cliSessionId)
@@ -347,7 +457,9 @@ class ClaudeSession {
       for (const resolve of this.idWaiters.splice(0)) resolve(undefined)
       this.pendingPrompts = 0
       this.running = false
-      this.emit({ type: 'error', error: fail(`${this.engine.engine.name} exited ${signal === null ? `with code ${code}` : `on ${signal}`}`) })
+      const failure = fail(`${this.engine.engine.name} exited ${signal === null ? `with code ${code}` : `on ${signal}`}`)
+      if (this.deadDuringCancel) failure.cancelRecovery = true
+      this.emit({ type: 'error', error: failure })
     })
     // The CLI sends `system/init` only once the first message arrives on stdin,
     // and this engine writes that message after start resolves: waiting for init
@@ -373,6 +485,7 @@ class ClaudeSession {
           this.cliSessionId = event.session_id
           if (typeof event.cwd === 'string' && isAbsolute(event.cwd)) this.cwd = event.cwd
           this.model = event.model
+          this.checkTeamMcp(event)
           for (const resolve of this.idWaiters.splice(0)) resolve(this.cliSessionId)
         } else if (event.subtype === 'compact_boundary') {
           this.compacting = false
@@ -395,32 +508,56 @@ class ClaudeSession {
         }
         break
       case 'stream_event': {
-        if (event.parent_tool_use_id != null) break
+        if (event.parent_tool_use_id != null || this.cancelledPrompts > 0) break
         const wasRetrying = this.retryingApi
         this.retryingApi = false
         if (wasRetrying && !this.engine.toolRunning(this)) this.emit({ type: 'idle' })
         this.turnSawStreamEvent = true
         const inner = event.event
+        const blockIndex = Number.isSafeInteger(inner?.index) ? inner.index : null
         switch (inner?.type) {
-          case 'message_start':
+          case 'message_start': {
             this.cancelResultTimer()
+            const msgId = typeof inner.message?.id === 'string' && inner.message.id !== '' ? inner.message.id : null
             this.inMessage = true
+            if (msgId !== null) this.lastMessageId = msgId
             this.messageHasToolUse = false
             this.messageStopReason = null
             this.messageStopped = false
+            this.resetStreamState(msgId)
             this.recordTurnUsage(inner.message?.usage)
             break
-          case 'content_block_start':
+          }
+          case 'content_block_start': {
             this.cancelResultTimer()
-            if (inner.content_block?.type === 'tool_use') {
+            const blockType = inner.content_block?.type
+            if (blockType === 'tool_use') {
               this.messageHasToolUse = true
               this.turnHasAssistantOutput = false
+            } else if (blockType === 'text' || blockType === 'thinking') {
+              const initial = blockType === 'text' ? inner.content_block?.text : inner.content_block?.thinking
+              this.recordStreamBlockStart(blockIndex, blockType, typeof initial === 'string' ? initial : '')
             }
             break
-          case 'content_block_delta':
-          case 'content_block_stop':
+          }
+          case 'content_block_delta': {
             this.cancelResultTimer()
+            const delta = inner.delta
+            if (delta?.type === 'text_delta' && typeof delta.text === 'string' && delta.text !== '') {
+              this.recordStreamDelta(blockIndex, 'text', delta.text)
+            } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking !== '') {
+              this.recordStreamDelta(blockIndex, 'thinking', delta.thinking)
+            }
             break
+          }
+          case 'content_block_stop': {
+            this.cancelResultTimer()
+            const entry = blockIndex !== null
+              ? this.streamBlockByIndex.get(blockIndex)
+              : this.streamBlocks.findLast(item => item.index === null && !item.closed)
+            if (entry !== undefined) entry.closed = true
+            break
+          }
           case 'message_delta':
             this.cancelResultTimer()
             if (typeof inner.delta?.stop_reason === 'string') this.messageStopReason = inner.delta.stop_reason
@@ -442,10 +579,10 @@ class ClaudeSession {
         // what the context holds now. A subagent's (parent_tool_use_id) is its own.
         const usage = event.message?.usage
         const wasRetrying = topLevel && this.retryingApi
+        const msgId = topLevel && typeof event.message?.id === 'string' && event.message.id !== '' ? event.message.id : null
         if (topLevel) {
           this.retryingApi = false
           this.cancelResultTimer()
-          const msgId = typeof event.message?.id === 'string' && event.message.id !== '' ? event.message.id : null
           if (msgId !== null && msgId !== this.lastMessageId) {
             this.lastMessageId = msgId
             if (!this.inMessage) {
@@ -455,18 +592,62 @@ class ClaudeSession {
           }
           if (typeof event.message?.stop_reason === 'string') this.messageStopReason = event.message.stop_reason
         }
+        if (this.cancelledPrompts > 0) break
         if (usage !== undefined && topLevel) {
-          if (typeof event.message?.id === 'string' && event.message.id !== '') this.turnCalls.add(event.message.id)
+          if (msgId !== null) this.turnCalls.add(msgId)
           this.recordTurnUsage(usage)
           const used = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens'].reduce((sum, key) => sum + (usage[key] ?? 0), 0)
           if (used > 0) this.emit({ type: 'context', used })
         }
-        for (const block of event.message?.content ?? []) {
-          if (block.type === 'text') this.emit({ type: 'text', text: block.text ?? '' })
-          else if (block.type === 'thinking') this.emit({ type: 'thought', text: block.thinking ?? '' })
-          else if (block.type === 'tool_use') {
+        // Finalized assistant frames replay text/thinking already streamed via
+        // top-level stream_event deltas for the same message; deduplicate only
+        // matching top-level blocks so subagents and unstreamed blocks emit intact.
+        // Live deltas are emitted append-only as they arrive for low latency, so if
+        // a non-standard multi-block finalized frame appends a retroactive suffix to
+        // an earlier block after a later block already streamed, that suffix emits
+        // upon arrival; standard Claude Code streams finalize each block in order.
+        const blocks = Array.isArray(event.message?.content) ? event.message.content : []
+        const canDedup = topLevel
+          && this.streamBlocks.length > 0
+          && (msgId !== null
+            ? msgId === this.streamMessageId
+            : this.streamMessageId === null && (this.inMessage || this.messageStopped))
+        const indexAligned = canDedup
+          && blocks.length > 1
+          && this.streamBlockByIndex.size === this.streamBlocks.length
+          && blocks.every((block, idx) => {
+            const entry = this.streamBlockByIndex.get(idx)
+            return entry === undefined || entry.type === block?.type
+          })
+        const frameStopReason = typeof event.message?.stop_reason === 'string' && event.message.stop_reason !== ''
+          ? event.message.stop_reason
+          : null
+        const usedInFrame = new Set()
+        for (let blockIdx = 0; blockIdx < blocks.length; blockIdx += 1) {
+          const block = blocks[blockIdx]
+          if (block?.type === 'text') {
+            const raw = typeof block.text === 'string' ? block.text : ''
+            const text = canDedup
+              ? this.unstreamedBlockText('text', raw, {
+                  alignedIndex: indexAligned ? blockIdx : null,
+                  usedInFrame,
+                  isIntermediateSnapshot: frameStopReason === null,
+                })
+              : raw
+            if (text !== '') this.emit({ type: 'text', text })
+          } else if (block?.type === 'thinking') {
+            const raw = typeof block.thinking === 'string' ? block.thinking : ''
+            const text = canDedup
+              ? this.unstreamedBlockText('thinking', raw, {
+                  alignedIndex: indexAligned ? blockIdx : null,
+                  usedInFrame,
+                  isIntermediateSnapshot: frameStopReason === null,
+                })
+              : raw
+            if (text !== '') this.emit({ type: 'thought', text })
+          } else if (block?.type === 'tool_use') {
             // Shells, subagents and custom tools may change cwd without reporting it.
-            if (!READ_TOOLS.has(block.name)) this.cwd = undefined
+            if (!CWD_PRESERVING_TOOLS.has(block.name)) this.cwd = undefined
             const team = String(block.name ?? '').startsWith('mcp__dsbot__')
             // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
             // noise in the user's chat: a transient status, not an activity line.
@@ -496,9 +677,10 @@ class ClaudeSession {
             this.messageStopReason = null
           }
         }
+        if (sawToolResult && !this.inMessage && this.streamBlocks.every(entry => entry.consumed)) this.resetStreamState()
         // Once the last open tool completes, restore the normal idle window and
         // clear any stale tool indicator (same as AcpEngine on terminal tool_call_update).
-        if (sawToolResult && hadOpenTool && !this.engine.toolRunning(this)) {
+        if (sawToolResult && hadOpenTool && this.cancelledPrompts === 0 && !this.engine.toolRunning(this)) {
           this.emit({ type: 'idle' })
         }
         break
@@ -528,12 +710,23 @@ class ClaudeSession {
             })
             break
           }
+          if (this.cancelledPrompts > 0) {
+            this.write({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: requestId,
+                response: { behavior: 'deny', message: 'The turn was interrupted.' },
+              },
+            })
+            break
+          }
           if (requestId !== undefined) this.pendingPermissions.add(requestId)
           this.emit({
             type: 'permission', id: requestId, cwd: this.cwd,
             reply: (optionId) => {
               if (requestId !== undefined) this.pendingPermissions.delete(requestId)
-              if (optionId === 'allow' && !READ_TOOLS.has(tool)) this.cwd = undefined
+              if (optionId === 'allow' && !CWD_PRESERVING_TOOLS.has(tool)) this.cwd = undefined
               this.write({
                 type: 'control_response',
                 response: { subtype: 'success', request_id: requestId, response: optionId === 'allow' ? { behavior: 'allow', updatedInput: request.input ?? {} } : { behavior: 'deny', message: 'The user denied this action.' } },
@@ -547,13 +740,31 @@ class ClaudeSession {
         }
         break
       }
+      case 'control_response':
+        this.checkMcpReconnectResponse(event)
+        break
       case 'rate_limit_event': {
-        this.engine.onQuotaUpdate?.(this.engine.route, event.rate_limit_info ?? event)
+        this.engine.onQuotaUpdate?.(this.engine.route, event.rate_limit_info ?? event, {
+          customProvider: this.customProvider,
+          ...(this.quotaCwd === undefined ? {} : { cwd: this.quotaCwd }),
+        })
         break
       }
       case 'result':
         this.cancelResultTimer()
         if (this.pendingPrompts === 0) break
+        if (this.cancelledPrompts > 0) {
+          this.resetTurnState()
+          this.pendingPrompts = Math.max(0, this.pendingPrompts - 1)
+          this.cancelledPrompts = Math.min(this.pendingPrompts, this.cancelledPrompts - 1)
+          this.running = this.pendingPrompts > 0
+          if (this.pendingPrompts === 0) {
+            this.settledTurn = true
+            this.pendingPermissions.clear()
+          }
+          if (this.cancelledPrompts === 0) this.settleCancel()
+          break
+        }
         // A resume of a conversation the CLI no longer has ends at once, before
         // init and with no turn.
         if (this.resumeId !== undefined && this.cliSessionId === undefined && event.is_error === true && (event.num_turns ?? 0) === 0) {
@@ -594,6 +805,105 @@ class ClaudeSession {
     }
   }
 
+  // The init event says what became of the dsbot MCP server the CLI was
+  // launched with: `mcp_servers` is a list of `{ name, status }` with no error
+  // text. `connected` and `pending` (a cached tool list connects lazily on
+  // first use) are healthy; `failed` means the session would run its whole
+  // life without team tools, because the CLI never retries a startup failure
+  // on its own (#3347). So a `failed` dsbot server gets one `mcp_reconnect`
+  // control request — a server the CLI could not reach during the startup
+  // window is often reachable the moment init arrives — and the verdict waits
+  // for the matching `control_response` instead of warning before the outcome
+  // is known. Old CLIs that report no mcp_servers list give nothing to act on.
+  checkTeamMcp(event) {
+    if (this.hasMcp !== true) return
+    const servers = Array.isArray(event.mcp_servers) ? event.mcp_servers : undefined
+    if (servers === undefined) return
+    const dsbot = servers.find(server => server?.name === 'dsbot')
+    if (dsbot !== undefined && (dsbot.status === 'connected' || dsbot.status === 'pending')) return
+    if (dsbot?.status === 'failed') {
+      // One reconnect attempt per process: repeated init frames with `failed`
+      // (a CLI can re-report init) neither resend nor repeat their statuses.
+      if (this.mcpReconnectSent !== true) {
+        this.mcpReconnectSent = true
+        this.pendingMcpReconnectId = `dsb-mcp-reconnect-${this.dshSessionId}`
+        this.write({
+          type: 'control_request',
+          request_id: this.pendingMcpReconnectId,
+          request: { subtype: 'mcp_reconnect', serverName: 'dsbot' },
+        })
+        // Old CLIs never answer control requests at all: bound the wait so
+        // "reconnecting" cannot hang forever, and unref the timer so a pending
+        // verdict alone never keeps the host process alive.
+        const timeout = this.engine.mcpReconnectTimeoutMs
+        if (Number.isFinite(timeout) && timeout > 0) {
+          this.mcpReconnectTimer = setTimeout(() => {
+            this.mcpReconnectTimer = undefined
+            if (this.pendingMcpReconnectId === undefined) return
+            this.pendingMcpReconnectId = undefined
+            this.warnMcpUnavailable('the CLI never answered the reconnect request')
+          }, timeout)
+          this.mcpReconnectTimer.unref?.()
+        }
+        this.emit({ type: 'status', text: '… Team tools reconnecting: Claude Code is being asked to reconnect its dsbot MCP server' })
+      }
+      return
+    }
+    // While a reconnect control_request is still in flight, do not let an
+    // intermediate init frame without `dsbot` preemptively declare failure.
+    if (this.pendingMcpReconnectId !== undefined) return
+    // A dsbot entry absent from the list never loaded at all (a skipped or
+    // invalid config): a reconnect has nothing to reconnect, so this is the
+    // only kind of failure that warns before any reconnect attempt finishes.
+    if (this.mcpUnavailableWarned !== true) {
+      this.mcpUnavailableWarned = true
+      this.emit({ type: 'status', text: '⚠ Team tools unavailable: Claude Code did not connect its dsbot MCP server' })
+    }
+  }
+
+  // The CLI answers our `mcp_reconnect` control request with a
+  // `control_response` carrying the same request_id and a `success`/`error`
+  // subtype. Only then is the verdict in: success closes the loop quietly (the
+  // reconnecting status already showed), error produces the single visible
+  // diagnostic with the CLI's real error text (#3347). A response for any
+  // other request (a permission answer, another control flow) must not consume
+  // the pending reconnect.
+  checkMcpReconnectResponse(event) {
+    const response = event.response
+    if (response === null || typeof response !== 'object') return
+    if (response.request_id === undefined || response.request_id !== this.pendingMcpReconnectId) return
+    this.clearMcpReconnect()
+    if (response.subtype === 'success') {
+      this.emit({ type: 'status', text: '✓ Team tools reconnected: Claude Code connected its dsbot MCP server' })
+      return
+    }
+    // Any non-success answer (documented: `error`) means the team tools stay dead.
+    const error = typeof response.error === 'string' && response.error.trim() !== ''
+      ? response.error.trim().split('\n')[0].slice(0, 120)
+      : undefined
+    this.warnMcpUnavailable(error)
+  }
+
+  // One visible diagnostic per process, whichever way the failure was learned:
+  // the CLI's own error text goes in parentheses when there is one.
+  warnMcpUnavailable(reason) {
+    if (this.mcpUnavailableWarned === true) return
+    this.mcpUnavailableWarned = true
+    const detail = typeof reason === 'string' && reason !== '' ? ` (${reason})` : ''
+    this.emit({ type: 'status', text: `⚠ Team tools unavailable: Claude Code did not connect its dsbot MCP server${detail}` })
+  }
+
+  // The reconnect wait ends on its verdict, its timeout, or the end of the
+  // process (exit/close/error/kill/retire): whichever comes first clears both
+  // the correlation id and the deadline timer.
+  clearMcpReconnect() {
+    this.pendingMcpReconnectId = undefined
+    if (this.mcpReconnectTimer !== undefined) {
+      clearTimeout(this.mcpReconnectTimer)
+      this.mcpReconnectTimer = undefined
+    }
+  }
+
   recordTurnUsage(usage) {
     if (usage === undefined || usage === null || typeof usage !== 'object') return
     const prev = this.turnUsage ?? {}
@@ -605,6 +915,112 @@ class ClaudeSession {
       ...(cacheRead ? { cache_read_input_tokens: cacheRead } : {}),
       ...(cacheWrite ? { cache_creation_input_tokens: cacheWrite } : {}),
     }
+  }
+
+  resetStreamState(msgId = null) {
+    this.streamMessageId = msgId
+    this.streamBlocks = []
+    this.streamBlockByIndex.clear()
+  }
+
+  emitStreamBlock(type, text) {
+    if (type === 'text') {
+      if (!this.messageHasToolUse) this.turnHasAssistantOutput = true
+      this.emit({ type: 'text', text })
+    } else if (type === 'thinking') {
+      this.emit({ type: 'thought', text })
+    }
+  }
+
+  recordStreamBlockStart(index, type, initialText) {
+    let entry = index !== null ? this.streamBlockByIndex.get(index) : undefined
+    if (entry === undefined || entry.type !== type || entry.closed || entry.consumed) {
+      entry = { index, type, text: '', closed: false, consumed: false, snapshotOnly: false }
+      this.streamBlocks.push(entry)
+      if (index !== null) this.streamBlockByIndex.set(index, entry)
+    }
+    if (initialText !== '') {
+      entry.text += initialText
+      this.emitStreamBlock(type, initialText)
+    }
+  }
+
+  recordStreamDelta(index, type, text) {
+    let entry = index !== null
+      ? this.streamBlockByIndex.get(index)
+      : this.streamBlocks.findLast(item => item.index === null && item.type === type && !item.closed)
+    if (entry === undefined || entry.type !== type || entry.closed) {
+      entry = { index, type, text: '', closed: false, consumed: false, snapshotOnly: false }
+      this.streamBlocks.push(entry)
+      if (index !== null) this.streamBlockByIndex.set(index, entry)
+    } else if (entry.consumed) {
+      // An intermediate assistant snapshot arrived before content_block_stop and
+      // matched the streamed prefix so far; keep accumulating on this same open
+      // entry so the finalized assistant frame matches the full cumulative text.
+      entry.consumed = false
+      entry.snapshotOnly = false
+    }
+    entry.text += text
+    this.emitStreamBlock(type, text)
+  }
+
+  unstreamedBlockText(type, finalText, { alignedIndex = null, usedInFrame = null, isIntermediateSnapshot = false } = {}) {
+    const isAvailable = entry => entry !== undefined
+      && entry.type === type
+      && !usedInFrame?.has(entry)
+      && (!entry.consumed || entry.snapshotOnly)
+    const consume = (entry, suffix) => {
+      usedInFrame?.add(entry)
+      entry.consumed = true
+      entry.snapshotOnly = !entry.closed && isIntermediateSnapshot
+      if (entry.snapshotOnly && suffix !== '') entry.text = finalText
+      return suffix
+    }
+    if (alignedIndex !== null) {
+      const indexed = this.streamBlockByIndex.get(alignedIndex)
+      if (isAvailable(indexed)) {
+        if (indexed.text === '') return consume(indexed, finalText)
+        const suffix = suffixAfterStreamed(indexed.text, finalText)
+        if (suffix !== null) return consume(indexed, suffix)
+      }
+    }
+    if (finalText === '') {
+      const empty = this.streamBlocks.find(entry => isAvailable(entry) && entry.text === '')
+      if (empty !== undefined) consume(empty, '')
+      return ''
+    }
+    const exact = this.streamBlocks.find(entry => isAvailable(entry) && entry.text === finalText)
+    if (exact !== undefined) return consume(exact, '')
+    let bestPrefix
+    for (const entry of this.streamBlocks) {
+      if (!isAvailable(entry) || entry.text === '') continue
+      if (!(finalText.startsWith(entry.text) || entry.text.startsWith(finalText))) continue
+      if (isCloserCandidate(entry.text, bestPrefix?.text, finalText)) bestPrefix = entry
+    }
+    if (bestPrefix !== undefined) {
+      return consume(bestPrefix, finalText.length > bestPrefix.text.length ? finalText.slice(bestPrefix.text.length) : '')
+    }
+    // Some Claude Code / proxy streams emit leading or trailing whitespace in
+    // deltas that the finalized assistant block strips; match after trimming
+    // only when the streamed block actually carried edge whitespace.
+    let bestTrimmed
+    let bestTrimmedText
+    for (const entry of this.streamBlocks) {
+      if (!isAvailable(entry) || entry.text === '') continue
+      const trimmed = entry.text.trim()
+      if (trimmed === '' || trimmed === entry.text) continue
+      if (!(finalText === trimmed || finalText.startsWith(trimmed) || trimmed.startsWith(finalText))) continue
+      if (isCloserCandidate(trimmed, bestTrimmedText, finalText)) {
+        bestTrimmed = entry
+        bestTrimmedText = trimmed
+      }
+    }
+    if (bestTrimmed !== undefined) {
+      return consume(bestTrimmed, finalText.length > bestTrimmedText.length ? finalText.slice(bestTrimmedText.length) : '')
+    }
+    const empty = this.streamBlocks.find(entry => isAvailable(entry) && entry.text === '')
+    if (empty !== undefined) return consume(empty, finalText)
+    return finalText
   }
 
   resetTurnState() {
@@ -622,6 +1038,7 @@ class ClaudeSession {
     this.turnSawStreamEvent = false
     this.turnHasAssistantOutput = false
     this.turnUsage = undefined
+    this.resetStreamState()
   }
 
   noteAssistantBlocks(blocks) {
@@ -681,6 +1098,7 @@ class ClaudeSession {
   // streamed and retire the wedged child so the next turn resumes cleanly.
   finishWithoutResult({ retireChild }) {
     if (this.pendingPrompts === 0) return
+    if (retireChild) this.clearMcpReconnect()
     this.pendingPrompts = 0
     this.settledTurn = true
     const observedCalls = this.turnCalls.size
@@ -689,6 +1107,7 @@ class ClaudeSession {
     this.resetTurnState()
     this.pendingPermissions.clear()
     this.running = false
+    let closing
     if (retireChild) {
       this.retired = true
       this.dead = true
@@ -696,9 +1115,10 @@ class ClaudeSession {
       for (const resolve of this.idWaiters.splice(0)) resolve(this.cliSessionId)
       const child = this.child
       this.child = undefined
-      terminateChild(child)
+      closing = this.engine.trackClosing(closeClaudeChild(child))
     }
     this.emit({ type: 'done', reason: 'stop', usage })
+    return closing
   }
 
   // The CLI reports its session id with `system/init`, which arrives after
@@ -709,7 +1129,71 @@ class ClaudeSession {
     return new Promise(resolve => { this.idWaiters.push(resolve) })
   }
 
-  prompt(blocks) {
+  settleCancel({ reset = false } = {}) {
+    if (reset) {
+      if (this.cancelledPrompts > 0) {
+        this.pendingPrompts = Math.max(0, this.pendingPrompts - this.cancelledPrompts)
+        this.cancelledPrompts = 0
+        this.running = this.pendingPrompts > 0
+      }
+    }
+    const pending = this.pendingCancel
+    if (pending !== undefined) {
+      this.pendingCancel = undefined
+      pending.resolve()
+    }
+  }
+
+  async waitForCancel(signal) {
+    signal?.throwIfAborted()
+    const pending = this.pendingCancel
+    if (pending === undefined || this.cancelledPrompts === 0) return
+    let timer
+    let onAbort
+    let timedOut = false
+    try {
+      await Promise.race([
+        pending.promise,
+        new Promise((resolve, reject) => {
+          onAbort = () => reject(signal.reason ?? new Error('aborted'))
+          signal?.addEventListener('abort', onAbort, { once: true })
+          timer = setTimeout(() => {
+            timedOut = true
+            resolve()
+          }, this.engine.cancelAckTimeoutMs)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    if (timedOut && this.cancelledPrompts > 0) {
+      // stream-json carries no per-turn correlation ID on `result` lines;
+      // multiplexing a new prompt onto a wedged child whose interrupted result
+      // may still arrive later would permanently desync turn framing. Retire
+      // the child so the adapter resumes cleanly via `cliSessionId`.
+      this.retired = true
+      this.kill()
+      throw Object.assign(new Error(`${this.engine.engine.name} did not acknowledge cancel in time`), { code: 'LOCAL_AGENT_EXIT', cancelRecovery: true })
+    }
+    if (this.dead) {
+      throw Object.assign(new Error(`${this.engine.engine.name} exited while cancelling`), { code: 'LOCAL_AGENT_EXIT', cancelRecovery: true })
+    }
+    signal?.throwIfAborted()
+  }
+
+  async prompt(blocks, { signal, onBeforeSend, onDispatch, beforeDispatch } = {}) {
+    signal?.throwIfAborted()
+    beforeDispatch?.()
+    await this.waitForCancel(signal)
+    if (this.dead || this.retired) {
+      throw Object.assign(
+        new Error(`${this.engine.engine.name} exited`),
+        { code: 'LOCAL_AGENT_EXIT', ...(this.deadDuringCancel ? { cancelRecovery: true } : {}) },
+      )
+    }
+    signal?.throwIfAborted()
+    beforeDispatch?.(true)
     if (this.pendingPrompts === 0) {
       this.resetTurnState()
     } else {
@@ -723,22 +1207,31 @@ class ClaudeSession {
     this.pendingPrompts += 1
     this.settledTurn = false
     this.running = true
+    onBeforeSend?.()
     this.write({ type: 'user', message: { role: 'user', content: claudeContent(blocks) } })
-    return Promise.resolve()
+    if (!this.dead && !signal?.aborted) onDispatch?.()
   }
 
-  steer(input) {
-    return this.prompt(Array.isArray(input) ? input : [{ type: 'text', text: input }])
+  steer(input, opts) {
+    return this.prompt(Array.isArray(input) ? input : [{ type: 'text', text: input }], opts)
   }
 
   // `/compact` in stream-json runs the CLI's own compaction and ends with a result.
-  compact() {
-    this.prompt([{ type: 'text', text: '/compact' }])
+  compact({ signal, beforeDispatch, onDispatch } = {}) {
+    void this.prompt([{ type: 'text', text: '/compact' }], { signal, beforeDispatch, onDispatch }).catch((error) => {
+      this.emit({ type: 'error', error })
+    })
     return true
   }
 
   cancel() {
     this.cancelResultTimer()
+    if (this.pendingPrompts <= this.cancelledPrompts) return
+    this.cancelledPrompts = this.pendingPrompts
+    this.pendingCancel ??= Promise.withResolvers()
+    for (const event of this.events.splice(0)) {
+      if (event?.type === 'permission') event.reply?.(null)
+    }
     // The documented interrupt asks the turn to stop cleanly.
     this.write({ type: 'control_request', request: { subtype: 'interrupt' } })
   }
@@ -756,11 +1249,13 @@ class ClaudeSession {
 
   kill() {
     this.cancelResultTimer()
+    this.clearMcpReconnect()
     this.dead = true
+    this.settleCancel({ reset: true })
     this.cleanupSystemFile()
     const child = this.child
     this.child = undefined
-    terminateChild(child)
+    return this.engine.trackClosing(closeClaudeChild(child))
   }
 }
 
@@ -798,6 +1293,28 @@ function claudeContent(blocks) {
     }
   }
   return out.length > 0 ? out : [{ type: 'text', text: '' }]
+}
+
+function isCloserCandidate(candidateText, bestText, finalText) {
+  if (bestText === undefined) return true
+  const candDiff = Math.abs(candidateText.length - finalText.length)
+  const bestDiff = Math.abs(bestText.length - finalText.length)
+  if (candDiff !== bestDiff) return candDiff < bestDiff
+  const candIsPrefixOfFinal = finalText.startsWith(candidateText)
+  const bestIsPrefixOfFinal = finalText.startsWith(bestText)
+  return candIsPrefixOfFinal && !bestIsPrefixOfFinal
+}
+
+function suffixAfterStreamed(streamedText, finalText) {
+  if (finalText === '' || streamedText === finalText) return ''
+  if (finalText.startsWith(streamedText)) return finalText.slice(streamedText.length)
+  if (streamedText.startsWith(finalText)) return ''
+  const trimmed = streamedText.trim()
+  if (trimmed !== '' && trimmed !== streamedText) {
+    if (finalText === trimmed || trimmed.startsWith(finalText)) return ''
+    if (finalText.startsWith(trimmed)) return finalText.slice(trimmed.length)
+  }
+  return null
 }
 
 const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)

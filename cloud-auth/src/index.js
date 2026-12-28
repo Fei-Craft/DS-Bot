@@ -10,7 +10,22 @@ import {
   verifyAccessToken,
   verifyPkceS256,
 } from './crypto.js'
-import { htmlResponse, renderErrorPage, renderMobileHandoffPage } from './oauth-pages.js'
+import {
+  DSBOT_FAVICON_SVG,
+  htmlResponse,
+  preferredLang,
+  renderErrorPage,
+  renderMobileHandoffPage,
+} from './oauth-pages.js'
+import {
+  DEVICE_GRANT_TYPE,
+  handleDeviceOAuthCallback,
+  handleDeviceStart,
+  handleDeviceTokenExchange,
+  handleDeviceVerifyGet,
+  handleDeviceVerifyPost,
+  revokeUserDeviceSessions,
+} from './device-auth.js'
 import {
   handleOAuth2AuthorizeGet,
   handleOAuth2AuthorizePost,
@@ -26,7 +41,7 @@ import { getProvider, listConfiguredProviders } from './providers.js'
 const MAX_BODY_BYTES = 16 * 1024
 const AUTH_REQUEST_TTL_MS = 10 * 60_000
 const AUTH_CODE_TTL_MS = 2 * 60_000
-const ACCESS_TOKEN_TTL_SEC = 15 * 60
+const ACCESS_TOKEN_TTL_SEC = 60 * 60
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const DEFAULT_AUDIENCE = 'dsbot-cloud'
 const DEFAULT_MOBILE_REDIRECTS = ['dsbot://auth/callback']
@@ -455,37 +470,6 @@ function wantsHtml(request) {
   return (request.headers.get('accept') ?? '').toLowerCase().includes('text/html')
 }
 
-function preferredLang(request) {
-  const header = request.headers.get('accept-language') ?? ''
-  let bestLang = 'en'
-  let bestQ = -1
-  let bestIndex = Number.POSITIVE_INFINITY
-  const parts = header.split(',')
-  for (let i = 0; i < parts.length; i += 1) {
-    const raw = parts[i].trim()
-    if (!raw) continue
-    const [tagPart, ...params] = raw.split(';')
-    const tag = tagPart.trim().toLowerCase()
-    if (!tag) continue
-    let q = 1
-    for (const param of params) {
-      const m = /^q\s*=\s*([0-9.]+)$/i.exec(param.trim())
-      if (m) {
-        const parsed = Number(m[1])
-        q = Number.isFinite(parsed) ? parsed : 0
-      }
-    }
-    if (q <= 0) continue
-    const candidate = tag === 'zh' || tag.startsWith('zh-') ? 'zh' : tag === 'en' || tag.startsWith('en-') ? 'en' : null
-    if (candidate && (q > bestQ || (q === bestQ && i < bestIndex))) {
-      bestLang = candidate
-      bestQ = q
-      bestIndex = i
-    }
-  }
-  return bestLang
-}
-
 async function handleOAuthCallback(request, env, providerId, nowMs, fetchFn) {
   const provider = getProvider(providerId)
   if (!provider || !provider.isConfigured(env)) {
@@ -530,6 +514,19 @@ async function handleOAuthCallback(request, env, providerId, nowMs, fetchFn) {
 
   if (authReq.client_type === 'oauth_idp') {
     return handleOAuth2IdpCallback(request, env, {
+      authReq,
+      provider,
+      upstreamError,
+      upstreamCode,
+      issuer: resolveIssuer(request, env),
+      nowMs,
+      fetchFn,
+      upsertIdentity,
+    })
+  }
+
+  if (authReq.client_type === 'device') {
+    return handleDeviceOAuthCallback(request, env, {
       authReq,
       provider,
       upstreamError,
@@ -750,6 +747,19 @@ async function handleToken(request, env, nowMs) {
     return jsonResponse(tokens, { status: 200, request, env })
   }
 
+  if (grantType === DEVICE_GRANT_TYPE) {
+    return handleDeviceTokenExchange(body, env, {
+      request,
+      issuer,
+      audience,
+      signing,
+      nowMs,
+      jsonResponse,
+      loadUserSummary,
+      issueSessionTokens,
+    })
+  }
+
   return jsonResponse({ error: 'unsupported_grant_type' }, { status: 400, request, env })
 }
 
@@ -809,6 +819,7 @@ async function handleLogout(request, env, nowMs) {
       'UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL',
     ).bind(nowIso, verified.claims.sub).run()
     await revokeUserBrowserSessions(env.DB, verified.claims.sub, nowIso)
+    await revokeUserDeviceSessions(env.DB, verified.claims.sub, nowIso)
     return jsonResponse({ ok: true }, { status: 200, request, env })
   }
 
@@ -823,8 +834,41 @@ async function handleLogout(request, env, nowMs) {
   return jsonResponse({ ok: true }, { status: 200, request, env })
 }
 
-export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn = fetch } = {}) {
-  const url = new URL(request.url)
+function isBrowserRoute(pathname) {
+  return pathname === '/oauth2/authorize'
+    || pathname === '/v1/device/verify'
+    || /^\/v1\/oauth\/[a-z0-9_-]+\/start$/.test(pathname)
+    || /^\/oauth\/[a-z0-9_-]+\/callback$/.test(pathname)
+    || /^\/oauth2\/login\/[a-z0-9_-]+$/.test(pathname)
+}
+
+function serviceUnavailableResponse(request, env, pathname) {
+  if (isBrowserRoute(pathname) && wantsHtml(request)) {
+    const lang = preferredLang(request)
+    return htmlResponse(renderErrorPage({
+      title: lang === 'zh' ? '登录服务暂时不可用' : 'Sign-in temporarily unavailable',
+      message: lang === 'zh'
+        ? '账号服务当前繁忙或正在维护，请稍后返回 DS Bot 重试。'
+        : 'The account service is temporarily unavailable. Please wait a moment and try again from DS Bot.',
+      code: 'temporarily_unavailable',
+      lang,
+    }), {
+      status: 503,
+      extraHeaders: {
+        'referrer-policy': 'no-referrer',
+        'retry-after': '60',
+      },
+    })
+  }
+  return jsonResponse({ error: 'temporarily_unavailable' }, {
+    status: 503,
+    request,
+    env,
+    extraHeaders: { 'retry-after': '60' },
+  })
+}
+
+async function routeRequest(request, env, url, { nowMs, fetchFn }) {
 
   if (request.method === 'OPTIONS') {
     const cors = corsHeaders(request, env)
@@ -835,6 +879,17 @@ export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn 
     return new Response('ok\n', {
       status: 200,
       headers: { ...BASE_SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+    })
+  }
+
+  if (request.method === 'GET' && url.pathname === '/dsbot-icon.svg') {
+    return new Response(DSBOT_FAVICON_SVG, {
+      status: 200,
+      headers: {
+        ...BASE_SECURITY_HEADERS,
+        'content-type': 'image/svg+xml; charset=utf-8',
+        'cache-control': 'public, max-age=86400',
+      },
     })
   }
 
@@ -881,6 +936,32 @@ export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn 
   const startMatch = url.pathname.match(/^\/v1\/oauth\/([a-z0-9_-]+)\/start$/)
   if (request.method === 'GET' && startMatch) {
     return enforceWriteQuota('oauth-start') ?? handleOAuthStart(request, env, startMatch[1], nowMs)
+  }
+
+  if (url.pathname === '/v1/device/start') {
+    if (request.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'POST' } })
+    return enforceWriteQuota('device-start') ?? handleDeviceStart(request, env, {
+      issuer: resolveIssuer(request, env),
+      nowMs,
+      readBoundedJson,
+      jsonResponse,
+    })
+  }
+
+  if (url.pathname === '/v1/device/verify') {
+    if (request.method === 'GET') {
+      return handleDeviceVerifyGet(request, env, {
+        issuer: resolveIssuer(request, env),
+        nowMs,
+      })
+    }
+    if (request.method === 'POST') {
+      return enforceWriteQuota('device-verify') ?? handleDeviceVerifyPost(request, env, {
+        issuer: resolveIssuer(request, env),
+        nowMs,
+      })
+    }
+    return new Response(null, { status: 405, headers: { allow: 'GET, POST' } })
   }
 
   const cbMatch = url.pathname.match(/^\/oauth\/([a-z0-9_-]+)\/callback$/)
@@ -951,6 +1032,27 @@ export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn 
   }
 
   return jsonResponse({ error: 'not_found' }, { status: 404, request, env })
+}
+
+export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn = fetch } = {}) {
+  let url
+  try {
+    url = new URL(request.url)
+  } catch {
+    return jsonResponse({ error: 'invalid_request' }, { status: 400, request, env })
+  }
+  try {
+    return await routeRequest(request, env, url, { nowMs, fetchFn })
+  } catch (err) {
+    console.error('cloud-auth unhandled error:', JSON.stringify({
+      method: request.method,
+      pathname: url.pathname.slice(0, 128),
+      errorName: err?.name ?? 'Error',
+      message: err?.message ?? String(err),
+      stack: typeof err?.stack === 'string' ? err.stack : undefined,
+    }))
+    return serviceUnavailableResponse(request, env, url.pathname)
+  }
 }
 
 export default {

@@ -1,8 +1,8 @@
-import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { createElement as h, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import * as ui from './dsh-primitives.js'
+import { createSource } from './sources.js'
 import { fileChunks } from '../shared/file-chunks.js'
-import { presentedFileName } from '../shared/group-replies.js'
+import { presentedFileName } from '../shared/presented-files.js'
 import { imPlatform } from '../shared/im-platforms.js'
 import { resolvedMentionSpans, sliceMentionRefs } from '../shared/mentions.js'
 import { useSessionMentions } from './session-mentions.js'
@@ -10,14 +10,16 @@ import { detectSecrets, maskSecrets, projectSecretsToSlice } from '../shared/sec
 import { call } from './api.js'
 import { BotMark } from './mark.js'
 import { CheckIcon, CloseIcon, CopyIcon, EyeIcon, FileIcon, HideIcon, ImageIcon } from './icons.js'
+import { DeepViewFileRows } from './ui/file-rows.js'
 import { t } from './i18n.js'
 import { lruGet, lruSet } from './memo.js'
 import { noHover } from './motion.js'
-import { ESCAPE_PRIORITY, useCloseLayer, useEscape, useModalFocusTrap } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
 import { messagePopupRoot } from './popup-ownership.js'
-import { clockLabel, clockTime, messageClock } from './text.js'
-import { messageAnchor } from './message-jump.js'
+import { clockLabel, stripLiveVoiceHeader } from './text.js'
+import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { useFold } from './fold.js'
+import { HoverTip } from './ui/hover.js'
 
 const EMPTY_REVEALED_SECRETS = new Set()
 
@@ -46,9 +48,15 @@ export const canDrawUserMessages = (drawsUserContent = false) => projects || dra
 // DSH (the marks show, long messages do not fold); otherwise it draws them. Marks can
 // register after DS Bot, so the choice follows the slot.
 export const USER_SOURCE_SLOT = 'conversation.chat.user.before'
+export const USER_TEXT_NODE_SLOT = 'conversation.user.text.node'
+const hostQuotesSource = createSource(false)
+let hostQuotesOwner = null
 
 export function installUserBubble(slots, drawRows) {
   let dispose
+  let active = true
+  const owner = Symbol('user-bubble')
+  hostQuotesOwner = owner
   const refresh = () => {
     const marked = slots.entries(USER_SOURCE_SLOT).length > 0
     if (marked && dispose !== undefined) {
@@ -58,9 +66,39 @@ export function installUserBubble(slots, drawRows) {
       dispose = drawRows()
     }
   }
-  const unsubscribe = slots.subscribe(USER_SOURCE_SLOT, refresh)
-  try { refresh() } catch (error) { unsubscribe(); throw error }
-  return () => { unsubscribe(); dispose?.() }
+  const refreshQuotes = () => {
+    if (hostQuotesOwner === owner) {
+      hostQuotesSource.set(slots.entries(USER_TEXT_NODE_SLOT).some(entry => entry.options?.key === 'quote'))
+    }
+  }
+  let unsubscribe
+  let unsubscribeQuotes
+  const cleanup = () => {
+    if (!active) return
+    active = false
+    const oldDispose = dispose
+    dispose = undefined
+    try { oldDispose?.() } finally {
+      try { unsubscribeQuotes?.() } finally {
+        try { unsubscribe?.() } finally {
+          if (hostQuotesOwner === owner) {
+            hostQuotesOwner = null
+            hostQuotesSource.set(false)
+          }
+        }
+      }
+    }
+  }
+  try {
+    unsubscribe = slots.subscribe(USER_SOURCE_SLOT, refresh)
+    unsubscribeQuotes = slots.subscribe(USER_TEXT_NODE_SLOT, refreshQuotes)
+    refreshQuotes()
+    refresh()
+  } catch (error) {
+    cleanup()
+    throw error
+  }
+  return cleanup
 }
 
 export function contentParts(content) {
@@ -73,7 +111,7 @@ export function contentParts(content) {
     else rest.push(block)
   }
   // Joined as the group host joins them, so a mention never spans two blocks here only.
-  return { text: texts.join('\n'), attachments, rest }
+  return { text: stripLiveVoiceHeader(texts.join('\n')), attachments, rest }
 }
 
 // The contents as DSH's own user row prepares them for its content factory: its text
@@ -89,7 +127,7 @@ export function hostContent(content, { referenceLabels, skillNames, time, mentio
     else extraBlocks.push(block)
   }
   return {
-    text: texts.join(''),
+    text: stripLiveVoiceHeader(texts.join('')),
     attachments,
     extraBlocks,
     facts: {
@@ -209,9 +247,6 @@ function EarlierImageLightbox({ popupRoot, previewSrc, sessionId, attachmentId, 
   const open = popupRoot !== null
   const dialog = useRef(null)
   const closeButton = useRef(null)
-  useModalFocusTrap(dialog, open && popupRoot !== popupRoot.ownerDocument.body, { initialFocusRef: closeButton })
-  useEscape(onClose, open, { priority: ESCAPE_PRIORITY.LIGHTBOX })
-  useCloseLayer(onClose, open, { priority: ESCAPE_PRIORITY.LIGHTBOX })
   useEffect(() => {
     if (!open || !sessionId || !attachmentId) {
       setFullSrc(null)
@@ -225,13 +260,15 @@ function EarlierImageLightbox({ popupRoot, previewSrc, sessionId, attachmentId, 
   }, [open, sessionId, attachmentId])
   if (!open || !popupRoot) return null
   const shown = fullSrc || previewSrc
-  return createPortal(h('div', {
-    ref: dialog,
+  return h(Dialog, {
+    variant: 'lightbox',
+    portalTarget: popupRoot,
+    dialogRef: dialog,
+    label: alt,
+    onClose,
+    focusTrap: popupRoot !== popupRoot.ownerDocument.body,
+    initialFocusRef: closeButton,
     className: 'bt-lightbox',
-    role: 'dialog',
-    'aria-modal': true,
-    'aria-label': alt,
-    onClick: (event) => { if (event.target === event.currentTarget) onClose() },
   },
   h('button', {
     ref: closeButton,
@@ -243,7 +280,7 @@ function EarlierImageLightbox({ popupRoot, previewSrc, sessionId, attachmentId, 
   }, h(CloseIcon)),
   h('figure', { className: 'bt-lightbox-fig' },
     h('img', { className: 'bt-lightbox-img', src: shown, alt }),
-    alt ? h('figcaption', { className: 'bt-lightbox-cap' }, alt) : null)), popupRoot)
+    alt ? h('figcaption', { className: 'bt-lightbox-cap' }, alt) : null))
 }
 
 function EarlierUserImage({ sessionId, attachment }) {
@@ -332,43 +369,51 @@ async function savePresentedFile(target) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
-// The files a Bot presented in a group, as cards like the files the user sends (#975).
-// A card opens its file in the side panel when an opener is available; on web or when
-// opening fails and a presented locator exists, it falls back to downloading the bytes.
+// The files a Bot presented in a group, rendered via the unified DeepViewFileRows
+// block so DM and group deliverables share layout, collapse, open, and save behavior (#975).
 export function PresentedFiles({ files, openFile, actions }) {
   if (!files?.length) return null
-  return h('div', { className: 'bt-pfiles' }, files.map((file) => {
+  const canOpen = typeof openFile === 'function' || typeof actions?.openFile === 'function'
+  const items = files.map((file, index) => {
     const name = file.name || presentedFileName(file.path)
     const meta = file.description ?? ui.fileExtension?.(name)?.toUpperCase().slice(0, 8)
     const icon = ui.FileTypeIcon
-      ? h(ui.FileTypeIcon, { key: 'icon', path: name, className: 'bt-ufile-icon' })
-      : h('span', { key: 'icon', className: 'bt-ufile-icon bt-pfile-ico', 'aria-hidden': true }, h(FileIcon))
-    const body = [
-      icon,
-      h('span', { key: 'text', className: 'bt-ufile-text' },
-        h('span', { className: 'bt-ufile-name' }, name),
-        meta ? h('span', { className: 'bt-ufile-meta' }, meta) : null),
-    ]
+      ? h(ui.FileTypeIcon, { path: name, className: 'dsb-deliverable-icon' })
+      : null
     const target = typeof file.sessionId === 'string' && file.sessionId !== '' && Number.isInteger(file.seq) && Number.isInteger(file.index)
       ? { sessionId: file.sessionId, seq: file.seq, index: file.index }
       : null
-    const canOpen = typeof openFile === 'function' || typeof actions?.openFile === 'function'
-    if (!canOpen && target === null) return h('span', { key: file.path, className: 'bt-ufile', title: file.path }, body)
-    const open = () => {
-      const fallback = target !== null ? () => savePresentedFile(target) : undefined
-      const attempt = typeof openFile === 'function'
-        ? Promise.resolve().then(() => openFile(file.path))
-        : typeof actions?.openFile === 'function'
-          ? Promise.resolve().then(() => actions.openFile(file.sessionId
-            ? { path: file.path, sessionId: file.sessionId, ...(fallback ? { onUnavailable: fallback } : {}) }
-            : (fallback ? { path: file.path, onUnavailable: fallback } : file.path)))
-          : savePresentedFile(target)
-      void attempt
-        .catch(() => (canOpen && target !== null ? savePresentedFile(target) : Promise.reject(new Error())))
-        .catch(() => { actions?.notice?.(t('Could not save this file')) })
+    return {
+      key: `${file.path}:${index}`,
+      name,
+      path: file.path,
+      description: meta || '',
+      icon,
+      canOpen: canOpen || target !== null,
+      raw: file,
+      target,
     }
-    return h('button', { key: file.path, type: 'button', className: 'bt-ufile bt-pfile', title: file.path, 'aria-label': t('Open {name}', { name }), onClick: open }, body)
-  }))
+  })
+  const open = (item) => {
+    const { raw: file, target } = item
+    const fallback = target !== null ? () => savePresentedFile(target) : undefined
+    const attempt = typeof openFile === 'function'
+      ? Promise.resolve().then(() => openFile(file.path))
+      : typeof actions?.openFile === 'function'
+        ? Promise.resolve().then(() => actions.openFile(file.sessionId
+          ? { path: file.path, sessionId: file.sessionId, ...(fallback ? { onUnavailable: fallback } : {}) }
+          : (fallback ? { path: file.path, onUnavailable: fallback } : file.path)))
+        : savePresentedFile(target)
+    void attempt
+      .catch(() => (canOpen && target !== null ? savePresentedFile(target) : Promise.reject(new Error())))
+      .catch(() => { actions?.notice?.(t('Could not save this file')) })
+  }
+  return h(DeepViewFileRows, {
+    className: 'bt-pfiles',
+    files: items,
+    collapseAt: 0,
+    onOpen: open,
+  })
 }
 
 function CopyButton({ text }) {
@@ -376,10 +421,10 @@ function CopyButton({ text }) {
   const copy = () => {
     void navigator.clipboard?.writeText(text)?.then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) })
   }
-  return h('button', { type: 'button', className: 'bt-tool', 'aria-label': copied ? t('Copied') : t('Copy'), title: copied ? t('Copied') : t('Copy'), onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon))
+  const label = copied ? t('Copied') : t('Copy')
+  return h(HoverTip, { label },
+    h('button', { type: 'button', className: 'bt-tool', 'aria-label': label, onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon)))
 }
-
-const clock = time => (typeof time === 'number' ? clockTime(time) : undefined)
 
 // A message that came in over IM or the local API names its source: "via Telegram" or "via API · <Token>".
 export const viaOf = (source, roster) => {
@@ -402,7 +447,11 @@ export const ViaTag = ({ via }) => {
 }
 
 // Before DSH 0.2.1-alpha.3: DS Bot draws the attachments, the text and the other blocks.
-function ProjectedContent({ data, text, shown, folded, control, fullSecrets, revealedSecrets, onToggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, onClick, mentionRefs }) {
+export function userMessageBody(body, tools) {
+  return tools ? h('div', { className: 'bt-ubody-line' }, body, tools) : body
+}
+
+function ProjectedContent({ data, text, shown, folded, control, fullSecrets, revealedSecrets, onToggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, onClick, mentionRefs, tools }) {
   const { attachments, rest } = contentParts(data.content)
   const referenceLabels = data.referenceLabels ?? []
   const references = openFile && openSkill ? { openFile, openSkill } : undefined
@@ -420,12 +469,15 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
     references,
     actions,
   })
+  const bubble = text !== '' || rest.length > 0
+    ? h('div', { className: 'bt-ubody', 'data-folded': folded || undefined, 'data-text-interaction-source': text !== '' ? '' : undefined, onClick },
+      control ? h('div', { className: 'bt-fold-body' }, body) : body,
+      rest.map((block, index) => (ui.JsonBlock ? h(ui.JsonBlock, { key: index, label: t('Content'), payload: block }) : null)))
+    : null
+  const bubbleLine = userMessageBody(bubble, tools)
   return h(Fragment, null,
     attachments.length > 0 ? h(Attachments, { attachments, renderMessageImages }) : null,
-    text !== '' || rest.length > 0 ? h('div', { className: 'bt-ubody', title: clock(data.time), 'data-folded': folded || undefined, 'data-text-interaction-source': text !== '' ? '' : undefined, onClick },
-      control ? h('div', { className: 'bt-fold-body' }, body) : body,
-      control,
-      rest.map((block, index) => (ui.JsonBlock ? h(ui.JsonBlock, { key: index, label: t('Content'), payload: block }) : null))) : null,
+    control ? h('div', { className: 'bt-uhost' }, bubbleLine, control) : bubbleLine,
     referenceLabels.length > 0 ? h('div', { className: 'bt-urefs' }, t('Referenced {labels}', { labels: referenceLabels.join(t(', ')) })) : null)
 }
 
@@ -434,17 +486,22 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
 // mentions) and the other blocks, in its own bubble. The fold control sits under it.
 // The reference line is DS Bot's, so the fold's fade lands on the text, the last thing
 // the factory draws.
-function HostContent({ data, prepared, shown, folded, control, loadImage, renderFactorySlot, onClick, mentionRefs }) {
+function HostContent({ data, prepared, shown, folded, control, loadImage, renderFactorySlot, onClick, mentionRefs, tools }) {
   const referenceLabels = data.referenceLabels ?? []
-  const content = renderFactorySlot('conversation.chat.user.content', {
-    content: { text: shown, attachments: prepared.attachments, extraBlocks: prepared.extraBlocks },
+  const renderContent = (text, attachments, extraBlocks) => renderFactorySlot('conversation.chat.user.content', {
+    content: { text, attachments, extraBlocks },
     loadImage,
     facts: mentionRefs === undefined ? prepared.facts : { ...prepared.facts, botMentionRefs: mentionRefs },
     interactive: true,
   })
+  // Keep the whole attachment list in one factory call so DSH still lays out image sets together.
+  const separateAttachments = tools !== null && prepared.attachments.length > 0
+  const attachments = separateAttachments ? renderContent('', prepared.attachments, []) : null
+  const content = renderContent(shown, separateAttachments ? [] : prepared.attachments, prepared.extraBlocks)
   return h(Fragment, null,
-    h('div', { className: 'bt-uhost', title: clock(data.time), 'data-folded': folded || undefined, onClick },
-      control ? h('div', { className: 'bt-fold-body' }, content) : content,
+    attachments ? h('div', { className: 'bt-uhost' }, attachments) : null,
+    h('div', { className: 'bt-uhost', 'data-folded': folded || undefined, onClick },
+      userMessageBody(control ? h('div', { className: 'bt-fold-body' }, content) : content, tools),
       control),
     referenceLabels.length > 0 ? h('div', { className: 'bt-urefs' }, t('Referenced {labels}', { labels: referenceLabels.join(t(', ')) })) : null)
 }
@@ -455,6 +512,7 @@ const USER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'imVia', 'apiVia', 'api
 export function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage, renderFactorySlot }) {
   const data = node.data ?? {}
   const prev = useRef(null)
+  const hostQuotes = useSyncExternalStore(hostQuotesSource.subscribe, hostQuotesSource.getSnapshot, hostQuotesSource.getSnapshot)
   const picked = useRoster((value) => {
     if (!projects) {
       const apiName = value.apiVia?.[sessionId]?.[data.seq]
@@ -471,11 +529,15 @@ export function UserMessageCell({ node, sessionId, useRoster, actions, renderMes
   const text = prepared?.text ?? contentParts(data.content).text
   const mentionRefs = useSessionMentions(sessionId, text.includes('@') ? data.seq : undefined)
   const steering = node.kind === 'steering'
-  const sentAt = Number.isFinite(data.time) ? messageClock(data.time) : undefined
+  const timeTitle = Number.isFinite(data.time) ? clockLabel(data.time) : undefined
   const via = projects
     ? ((apiName ? `api:${apiName}` : undefined) ?? viaOf(data.source, roster) ?? roster.imVia?.[sessionId]?.[data.seq])
     : picked
-  const { shown, folded, control, shownMentionRefs } = useFold(text, { markdown: false, mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined })
+  const { shown, folded, control, shownMentionRefs } = useFold(text, {
+    markdown: false,
+    mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined,
+    compactQuotes: !projects && hostQuotes,
+  })
   const fullSecrets = useMemo(() => detectSecrets(text), [text])
   const [revealedSecrets, setRevealedSecrets] = useState(EMPTY_REVEALED_SECRETS)
   useEffect(() => {
@@ -507,19 +569,22 @@ export function UserMessageCell({ node, sessionId, useRoster, actions, renderMes
     if (!noHover() || event.target instanceof Element && event.target.closest('a,button,input,textarea,select,pre,code,[role=button],[role=link]')) return
     setToolsOpen(value => !value)
   }
-  const fold = { data, text, shown, folded, control, onClick: tapTools }
-  return h('div', { ref: row, className: 'bt-umsg', 'data-steering': steering || undefined, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, 'prompt') },
-    h('div', { className: 'bt-ustack' },
+  const tools = text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyButton, { text: copyText }))
+  const fold = { data, text, shown, folded, control, onClick: tapTools, tools }
+  return h('div', { ref: row, className: 'bt-umsg', 'data-steering': steering || undefined, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, 'prompt', sessionEventMessageId(data.seq)) },
+    h('div', { className: 'bt-ustack', title: timeTitle },
       prepared === undefined
         ? h(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs })
         : h(HostContent, { ...fold, prepared, loadImage, renderFactorySlot, mentionRefs: shownMentionRefs }),
-      (sentAt || via) ? h('div', { className: 'bt-utime', title: clockLabel(data.time) }, ...(via ? [h(ViaTag, { key: 'via', via })] : []), sentAt) : null),
-    text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyButton, { text: copyText })))
+      via ? h('div', { className: 'bt-utime' }, h(ViaTag, { via })) : null))
 }
 
 export const USER_MESSAGE_CSS = `
-.bt-umsg{display:flex;flex-direction:row-reverse;align-items:center;justify-content:flex-start;gap:4px}
-.bt-ustack{min-width:0;max-width:calc(var(--bt-msg-w) * 100%);display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.bt-umsg{display:flex;justify-content:flex-end}
+.bt-umsg:has(.bt-utools){--bt-user-tool-space:28px}
+@media (hover:none){.bt-umsg:has(.bt-utools){--bt-user-tool-space:48px}}
+.bt-ustack{min-width:0;max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - var(--bt-user-tool-space,0px)));display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.bt-ubody-line{position:relative;min-width:0;max-width:100%}
 .bt-ubody{max-width:100%;box-sizing:border-box;background:var(--bt-user);color:var(--bt-user-ink);border-radius:12px;padding:7px 12px;font-size:var(--bt-content-fs,14px);line-height:calc(var(--bt-content-fs,14px) + 10px);white-space:pre-wrap;word-break:break-word;text-wrap:pretty;text-autospace:normal}
 .bt-ubody a{color:inherit}
 /* The host's content stack sits in DS Bot's: the width follows --bt-msg-w (the user's
@@ -533,15 +598,15 @@ export const USER_MESSAGE_CSS = `
 .bt-umention[data-static]:hover{text-decoration:none}
 .bt-umention>:first-child{flex:none}
 .bt-uattach{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;max-width:100%}
-.bt-ufile{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:240px;min-height:64px;padding:8px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card)}
+.bt-ufile{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:240px;max-width:100%;min-height:64px;padding:8px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card)}
 .bt-ufile-icon{flex:none;width:28px;height:28px}
 .bt-ufile-text{display:flex;flex-direction:column;min-width:0}
 .bt-ufile-name{font-size:14px;line-height:22px;font-weight:500;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-ufile-meta{font-size:12px;line-height:15px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-uimg-btn{padding:0;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-card);cursor:zoom-in;display:block;max-width:240px;max-height:220px;line-height:0}
+.bt-uimg-btn{box-sizing:border-box;padding:0;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-card);cursor:zoom-in;display:block;max-width:min(240px,100%);max-height:220px;line-height:0}
 .bt-uimg-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-uimg{display:block;max-width:240px;max-height:220px;width:auto;height:auto;object-fit:cover}
-.bt-lightbox{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:24px;background:rgba(0,0,0,.72)}
+.bt-uimg{display:block;max-width:min(240px,100%);max-height:220px;width:auto;height:auto;object-fit:cover}
+.bt-lightbox{display:grid;place-items:center}
 .bt-lightbox-close{position:fixed;top:16px;right:16px;width:36px;height:36px;padding:0;border:0;border-radius:50%;display:inline-grid;place-items:center;background:var(--bt-card);color:var(--bt-ink);cursor:pointer;box-shadow:var(--bt-glass-shadow)}
 .bt-lightbox-close:hover{background:var(--bt-hover)}
 .bt-lightbox-close:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
@@ -559,8 +624,8 @@ body:not([data-bt-layout=flat]) .bt-group-msg>.bt-pfiles{margin-left:30px}
 .bt-pfile-ico svg{width:15px;height:15px}
 .bt-urefs{font-size:13px;line-height:18px;color:var(--bt-ink-3)}
 .bt-uvia{display:inline-block;margin-right:6px;padding:0 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-3);font-size:11px;line-height:16px;vertical-align:1px}
-.bt-utools{display:flex;flex:none;gap:2px;opacity:0;visibility:hidden;transition:opacity .12s ease,visibility .12s}
-.bt-umsg:hover .bt-utools,.bt-umsg:focus-within .bt-utools{opacity:1;visibility:visible}
+.bt-utools{position:absolute;inset-inline-end:100%;margin-inline-end:4px;top:50%;transform:translateY(-50%);display:flex;opacity:0;pointer-events:none;transition:opacity .12s ease}
+.bt-umsg:hover .bt-utools,.bt-umsg:focus-within .bt-utools{opacity:1;pointer-events:auto}
 .dsb-secret{display:inline;border-radius:4px;padding:1px 4px;background:color-mix(in srgb,currentColor 10%,transparent);box-decoration-break:clone;-webkit-box-decoration-break:clone}
 .dsb-secret.is-revealed{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .dsb-secret-val{font-family:var(--bt-mono,ui-monospace,"SF Mono",Menlo,Consolas,monospace);font-size:.92em;overflow-wrap:anywhere;word-break:break-word}

@@ -41,9 +41,11 @@ byte-identical when typing is off or fails.
   or a lost socket stop typing for that chat at once — the next `send()`
   re-opens the window — and the reply takes the ordinary loop, which is
   exactly the pre-typing behavior. Typing never makes a reply less reliable.
-- Config: `streamTypingEnabled` (default on), `streamThrottleMs`,
-  `streamPlaceholderText` (v2), watchdog unchanged and not reset by typing
-  frames.
+- Config: `streamTypingEnabled` (default on) and `streamThrottleMs` (default
+  2000 ms; a later frame also needs at least 30 new characters). There is no
+  configurable placeholder copy and no stream watchdog: the placeholder is the
+  hardcoded `STREAM_PLACEHOLDER` and is sent only when a card submission opens
+  a stream; ordinary replies start with their first accumulated typing frame.
 
 ## Hard acceptance line (user requirement)
 

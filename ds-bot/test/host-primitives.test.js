@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
 
 // The client reads DSH's UI primitives at run time. A name DSH drops does not fail
 // the build: the call site sees undefined, and a feature gated on it switches off
@@ -21,9 +22,21 @@ const harness = process.env.DSH_HARNESS
 const frontend = harness === undefined ? undefined
   : [join(harness, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets'), join(harness, 'packages/web/frontend/dist/assets')].find(existsSync)
 
-// The browser bundle hands plugins the primitives module as a frozen namespace object:
-// `"@deepseek-ai/dsh-client-ui-primitives":X`, with `X=Object.freeze(...{__proto__:null,A:a,...})`.
+// The browser bundle hands plugins the primitives module as a frozen namespace object
+// (0.2.2: `"@deepseek-ai/dsh-client-ui-primitives":X` in `index-*.js`) or publishes a
+// standalone `/client` package bundle (0.3.0: `@deepseek-ai/dsh-client-ui-primitives/lib/client.js`).
 function hostExports() {
+  const id = '@deepseek-ai/dsh-client-ui-primitives'
+  const bundle = new URL(import.meta.resolve(`${id}/client`))
+  const source = readFileSync(bundle, 'utf8')
+  let entry
+  runInNewContext(source, { window: { __ModuleLoader__: { load(registration) {
+    if (registration.id === id && registration.chunk === undefined) entry = registration
+  } } } })
+  return new Set([...String(entry?.factory).matchAll(/\bexports\.([\w$]+)\s*=/g)].map(match => match[1]))
+}
+
+function legacyHostExports() {
   for (const file of readdirSync(frontend).filter(name => /^index-.*\.js$/.test(name))) {
     const source = readFileSync(join(frontend, file), 'utf8')
     const binding = /"@deepseek-ai\/dsh-client-ui-primitives":([\w$]+)/.exec(source)?.[1]
@@ -31,6 +44,24 @@ function hostExports() {
     const start = source.indexOf(`${binding}=Object.freeze(`)
     const body = source.slice(start, source.indexOf('},Symbol.toStringTag', start))
     return new Set([...body.matchAll(/(?:\{__proto__:null,|,)([A-Za-z_$][\w$]*):/g)].map(match => match[1]))
+  }
+  const clientPkg = [
+    join(harness, 'node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js'),
+    join(harness, 'packages/client/ui-primitives/lib/client.js'),
+  ].find(existsSync)
+  if (clientPkg !== undefined) {
+    const source = readFileSync(clientPkg, 'utf8')
+    const exportsSet = new Set()
+    for (const match of source.matchAll(/__export\([^,]+,\s*\{([\s\S]*?)\}\)/g)) {
+      for (const key of match[1].matchAll(/(?:^|,)([A-Za-z_$][\w$]*):/g)) exportsSet.add(key[1])
+    }
+    for (const match of source.matchAll(/export\s*\{([^}]+)\}/g)) {
+      for (const part of match[1].split(',')) {
+        const name = (part.trim().split(/\s+as\s+/).pop() ?? '').trim()
+        if (name && name !== 'default') exportsSet.add(name)
+      }
+    }
+    if (exportsSet.size > 0) return exportsSet
   }
   return undefined
 }
@@ -57,7 +88,8 @@ function clientReads() {
 }
 
 test('every UI primitive the client reads is one the DSH under test exports, or a listed fallback', { skip: frontend === undefined && 'no DSH web frontend in the harness' }, () => {
-  const exported = hostExports()
+  const current = hostExports()
+  const exported = current.size > 0 ? current : legacyHostExports()
   assert.ok(exported?.size > 100, 'the primitives namespace was not found in the DSH web bundle')
   const reads = clientReads()
   assert.ok(reads.size > 0)

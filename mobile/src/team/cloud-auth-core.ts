@@ -143,12 +143,14 @@ export function isRelayTrustedForIssuer(
 
 const DEFAULT_AUTH_INFO_TIMEOUT_MS = 5_000
 const DEFAULT_TOKEN_TIMEOUT_MS = 15_000
+export const AUTH_INFO_CACHE_MS = 5 * 60_000
 
 async function fetchJsonWithTimeout<T>(
   fetchFn: typeof fetch,
   url: string,
   init: RequestInit,
   timeoutMs: number,
+  options?: { unref?: boolean },
 ): Promise<{ ok: boolean; status: number; json: T | null }> {
   const controller = typeof AbortController === 'function' && timeoutMs > 0 ? new AbortController() : null
   const upstream = init.signal
@@ -157,14 +159,14 @@ async function fetchJsonWithTimeout<T>(
     if (upstream.aborted) controller.abort()
     else upstream.addEventListener('abort', onUpstreamAbort, { once: true })
   }
-  let timer: (ReturnType<typeof setTimeout> & { unref?: () => void }) | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   const timeoutPromise = timeoutMs > 0
     ? new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         controller?.abort()
         reject(new Error('Request timed out'))
-      }, timeoutMs) as ReturnType<typeof setTimeout> & { unref?: () => void }
-      timer.unref?.()
+      }, timeoutMs)
+      if (options?.unref) (timer as { unref?: () => void }).unref?.()
     })
     : null
   const work = (async () => {
@@ -332,20 +334,20 @@ export function createCloudAuthClient(deps: {
 
   const probeRelayAuthInfo = async (
     relayWsUrl: string,
-    options: { bypassCache?: boolean; fetchFn?: typeof fetch } = {},
+    options: { bypassCache?: boolean; fetchFn?: typeof fetch; signal?: AbortSignal } = {},
   ): Promise<{ ok: boolean; info: RelayAuthInfo }> => {
     const fetchFn = options.fetchFn ?? defaultFetch
     const url = relayAuthInfoUrl(relayWsUrl)
     if (!url) return { ok: false, info: { authMode: 'off' } }
     if (!options.bypassCache) {
       const cached = authInfoCache.get(url)
-      if (cached && now() - cached.at < 30_000) return { ok: cached.ok, info: cached.info }
+      if (cached && now() - cached.at < AUTH_INFO_CACHE_MS) return { ok: cached.ok, info: cached.info }
     }
     try {
       const res = await fetchJsonWithTimeout<Partial<RelayAuthInfo>>(
         fetchFn,
         url,
-        { headers: { accept: 'application/json' } },
+        { headers: { accept: 'application/json' }, ...(options.signal ? { signal: options.signal } : {}) },
         authInfoTimeoutMs,
       )
       if (!res.ok || !res.json) {
@@ -370,18 +372,18 @@ export function createCloudAuthClient(deps: {
 
   const fetchIssuerTrustedRelays = async (
     authIssuer: string,
-    options: { bypassCache?: boolean; fetchFn?: typeof fetch } = {},
+    options: { bypassCache?: boolean; fetchFn?: typeof fetch; signal?: AbortSignal } = {},
   ): Promise<string[]> => {
     const fetchFn = options.fetchFn ?? defaultFetch
     if (!options.bypassCache) {
       const cached = trustedRelaysCache.get(authIssuer)
-      if (cached && now() - cached.at < 30_000) return cached.relays
+      if (cached && now() - cached.at < AUTH_INFO_CACHE_MS) return cached.relays
     }
     try {
       const res = await fetchJsonWithTimeout<{ trustedRelays?: unknown }>(
         fetchFn,
         `${authIssuer}/v1/providers`,
-        { headers: { accept: 'application/json' } },
+        { headers: { accept: 'application/json' }, ...(options.signal ? { signal: options.signal } : {}) },
         authInfoTimeoutMs,
       )
       if (!res.ok) return []
@@ -405,7 +407,7 @@ export function createCloudAuthClient(deps: {
 
   const resolveRelayTokenIssuer = async (
     relayWsUrl: string,
-    options: { bypassCache?: boolean; fetchFn?: typeof fetch; sessionIssuer?: string } = {},
+    options: { bypassCache?: boolean; fetchFn?: typeof fetch; sessionIssuer?: string; signal?: AbortSignal } = {},
   ): Promise<string | null> => {
     if (!canSendCloudTokenToRelay(relayWsUrl)) return null
     const normalizedSession = options.sessionIssuer !== undefined ? normalizeCloudAuthIssuer(options.sessionIssuer) : null
@@ -599,7 +601,7 @@ export function createCloudAuthClient(deps: {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ refresh_token: refreshToken }),
-    }, tokenTimeoutMs).catch(() => {})
+    }, tokenTimeoutMs, { unref: true }).catch(() => {})
   }
 
   const completeCloudSignIn = async (

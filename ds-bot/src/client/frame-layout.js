@@ -5,7 +5,7 @@
 // the chat. These rules are pure so tests can drive them; the DOM side lives in
 // frame-watch.js.
 import { STORAGE } from './storage.js'
-import { PANEL_MINIMUMS, panelMinWidthOf } from './side-apps.js'
+import { PANEL_MINIMUMS, panelMinWidthOf } from './side-apps-core.js'
 
 export const MIN_CHAT = 420
 export const RAIL_WIDTH = 88
@@ -22,6 +22,12 @@ export const SIDEBAR_MIN = 264
 export const SIDEBAR_MAX = 420
 export const FALLBACK_SIDEBAR_WIDTH = 280
 export const RAIL_SNAP = (RAIL_WIDTH + SIDEBAR_MIN) / 2
+
+// Add the overlap still visible between the panel and the conversation to the inset
+// already applied. Measured after layout settles, so a host that folds its own
+// sidebar track later still leaves the conversation flush (#936).
+export const measuredLeftInset = (panelRight, columnLeft, currentInset = 0) =>
+  currentInset + Math.max(0, panelRight - columnLeft)
 
 /**
  * The width the collapsed shell sidebar still takes, from what the frame shows.

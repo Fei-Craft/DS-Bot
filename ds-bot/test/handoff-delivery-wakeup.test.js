@@ -8,13 +8,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as jsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService from '@deepseek-ai/dsh-tools'
-import * as nativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as nativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { install as installCoordDb } from '../src/host/coordination-db.js'
@@ -307,14 +308,14 @@ describe('Bot-to-Bot handoff delivery and wakeup regressions (#2694, #2695)', ()
     assert.ok(delegateTool)
 
     // First delegation lands immediately on idle Worker -> marked delivered right away.
-    await delegateTool.execute({ to: 'Worker', goal: 'Task one' }, { agent: { id: 'sess-a' } })
+    await delegateTool.execute({ to: 'Worker', goal: 'Task one', deliver_to: 'me' }, { agent: { id: 'sess-a' } })
     assert.equal(agentB.followups.length, 1)
     assert.equal(rt.exchangesOf('a', 'b').length, 1)
     assert.equal(rt.exchangesOf('a', 'b')[0].text, 'Task one')
 
     // Second delegation while Worker's sess-b already holds an active claim -> deferred (`delivery_attempt === 0`),
     // MUST NOT appear as delivered in pair-*.jsonl yet!
-    await delegateTool.execute({ to: 'Worker', goal: 'Task two while busy' }, { agent: { id: 'sess-a' } })
+    await delegateTool.execute({ to: 'Worker', goal: 'Task two while busy', deliver_to: 'me' }, { agent: { id: 'sess-a' } })
     assert.equal(agentB.followups.length, 1)
     const deliveredBefore = rt.exchangesOf('a', 'b')
     assert.equal(deliveredBefore.length, 1, 'deferred second delegation must not be falsely recorded as delivered before dispatch')
@@ -418,6 +419,7 @@ describe('Bot-to-Bot handoff delivery and wakeup regressions (#2694, #2695)', ()
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(jsonlPersistence, { root: join(home, 'sessions'), compression: 'none' })
     await ctx.plugin(RealSessionQuery)
@@ -1259,6 +1261,58 @@ describe('Bot-to-Bot handoff delivery and wakeup regressions (#2694, #2695)', ()
     await waitUntil(() => delivered.length >= 2 && !rt.roomActive(room.id))
     assert.equal(delivered[1].toId, 'lead')
     assert.equal(delivered[1].resumedUpstream, true)
+    await rt.ledger.flush()
+    ctx.dispose()
+  })
+
+  it('recordPairExchange persists displayLength to pair ledger and surfaces it via exchangesOf', async () => {
+    const home = makeHome('pair-exchange-display-length')
+    const ctx = makeFakeCtx(new Map())
+    const rt = {
+      ctx,
+      home,
+      state: {
+        bots: {
+          a: { id: 'a', name: 'Chief', sessionId: 'sess-a', main: true },
+          b: { id: 'b', name: 'Worker', sessionId: 'sess-b' },
+        },
+        rooms: {},
+        exchanges: [],
+        works: {},
+      },
+      readOnly: () => undefined,
+      warn: () => {},
+      load: async () => {},
+      save: async () => {},
+      botOf: id => rt.state.bots[id],
+      bots: () => Object.values(rt.state.bots),
+      chatOf: id => rt.state.bots[id]?.sessionId,
+      resolveAgent: async id => ctx.get('agents').get(id),
+    }
+    installLedger(rt)
+    installDelivery(rt)
+    installHandoffs(rt)
+
+    await rt.recordPairExchange({
+      id: 'ex-display-len',
+      from: 'a',
+      to: 'b',
+      role: 'request',
+      text: 'Preview…',
+      sessionId: 'sess-b',
+      length: 4144,
+      displayLength: 3758,
+      files: [{ name: 'Post.txt', path: 'Post.txt' }],
+      delivered: true,
+    })
+
+    const raw = rt.ledger.records('pair-a-b').find(r => r.id === 'ex-display-len' && r.event === undefined)
+    assert.equal(raw?.length, 4144)
+    assert.equal(raw?.displayLength, 3758)
+    const exchanges = rt.exchangesOf('a', 'b')
+    const hit = exchanges.find(e => e.id === 'ex-display-len')
+    assert.equal(hit?.length, 4144)
+    assert.equal(hit?.displayLength, 3758)
     await rt.ledger.flush()
     ctx.dispose()
   })

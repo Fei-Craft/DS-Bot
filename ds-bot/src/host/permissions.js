@@ -4,7 +4,7 @@ import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 // Session it speaks from, so a fresh part or a new group Session keeps it. A group may
 // set one preset for all its members there, in place of each member's own, as it may
 // set one working folder.
-import { activeTasksOf } from './threads.js'
+import { activeTasksOf, executionRoomId } from './threads.js'
 
 // DSH offers Auto review for the current Session only, so neither a Bot nor a group keeps it.
 const SESSION_ONLY = 'auto'
@@ -25,7 +25,12 @@ export function install(rt) {
     return { options: choices, defaultPreset }
   }
 
-  const roomOfSession = sessionId => rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
+  const roomOfSession = sessionId => rt.roomOf(executionRoomId(rt, sessionId))
+  // Update resident Workers now. Cold Workers reapply the effective preset
+  // before followup, without paging every historical session into memory.
+  const workersOf = bot => Array.from(rt.workerOwners?.values() ?? []).filter(w => w.botId === bot.id && w.sessionId
+    && w.status !== 'retired' && (['starting', 'running', 'stopping'].includes(w.status)
+      || ctx.get?.('agents')?.get?.(w.sessionId) || rt.hasWarmLocalAgentSession?.(w.sessionId)))
   const stagedSessions = new WeakMap()
 
   // `name` may be a function: it is read once the agent resolves, so a change asked
@@ -58,7 +63,10 @@ export function install(rt) {
   // Returns the preset it set, or undefined when it set none.
   async function applyPermission(bot, sessionId, room = roomOfSession(sessionId)) {
     stagedSessions.get(bot)?.sessions.set(sessionId, room)
+    // An unset override on a reused Worker must undo its persisted preset,
+    // not leave a former group's full-access sandbox on the next run.
     const name = () => room?.permission ?? bot.permission
+      ?? (rt.workerOwners?.has(sessionId) ? presets()?.catalog().defaultPreset : undefined)
     if (presets() !== undefined && name()) return setPreset(sessionId, name)
     if (rt.state?.approvalPolicies?.[sessionId] !== undefined) await applyReviewPolicy(await rt.resolveAgent(sessionId))
   }
@@ -89,10 +97,12 @@ export function install(rt) {
     // The Bot's own chat may have background parts opened while it was busy: a stricter
     // preset must reach those live Sessions too, or the user would think it applied.
     // Group tasks follow their group's permission below (inheriting bot.permission if unset).
-    const own = () => [rt.chatOf(bot.id), ...activeTasksOf(bot).filter(task => task.roomId === undefined).map(task => task.sessionId)]
+    const own = () => [rt.chatOf(bot.id), ...activeTasksOf(bot).filter(task => task.roomId === undefined).map(task => task.sessionId),
+      ...workersOf(bot).filter(w => !w.roomId).map(w => w.sessionId)]
       .filter((sessionId, index, list) => sessionId !== undefined && list.indexOf(sessionId) === index)
     const groupSessions = () => [
       ...rt.groupSessionsOf(bot.id),
+      ...workersOf(bot).filter(w => w.roomId).map(w => w.sessionId),
       ...activeTasksOf(bot).filter(task => task.roomId !== undefined).map(task => task.sessionId),
     ].filter((sessionId, index, list) => sessionId !== undefined && list.indexOf(sessionId) === index)
     const cancelReviews = () => {
@@ -272,7 +282,7 @@ export function install(rt) {
       const bot = rt.botOf(botId)
       if (bot === undefined) continue
       const seq = requests.get(botId)?.seq
-      for (const task of activeTasksOf(bot)) {
+      for (const task of [...activeTasksOf(bot), ...workersOf(bot)]) {
         if (roomRequests.get(room) !== request) break
         if (task.roomId !== room.id) continue
         const requested = wanted ?? bot.permission ?? service.catalog().defaultPreset
@@ -301,7 +311,7 @@ export function install(rt) {
     while (id !== undefined && seen.size < 16) {
       if (seen.has(id)) break
       seen.add(id)
-      const group = rt.groupOwners.get(id)
+      const group = rt.groupOwners.get(id) ?? rt.workerOwners?.get(id)
       const task = rt.taskOwners?.get(id)
       const bot = rt.botOf(group?.botId ?? task?.botId ?? rt.chatOwners?.get(id))
       if (bot) {
@@ -341,8 +351,152 @@ export function install(rt) {
     return next()
   }, { prepend: true })
 
+  function hasOpenTurn(session) {
+    const agents = ctx.get?.('agents')
+    if (typeof agents?.turnBoundaryOf === 'function') {
+      try {
+        const seq = agents.turnBoundaryOf(session)?.openTurnStartSeq
+        const floor = typeof session?.firstLiveSeq === 'number' ? session.firstLiveSeq : 0
+        return typeof seq === 'number'
+          && seq >= floor
+          && (typeof session?.isOwnSeq !== 'function' || session.isOwnSeq(seq))
+      } catch {
+        return false
+      }
+    }
+    // Real DSH Sessions without AgentRegistry (e.g. unloaded or partial runtime) fail
+    // closed instead of falling back to deprecated synchronous `session.eventAt()`.
+    if (typeof session?.isOwnSeq === 'function') return false
+    // Lightweight unit-test stubs without AgentRegistry or a Session event log pass.
+    return true
+  }
+
+  function configuredPermissionOf(room, bot) {
+    const explicit = room?.permission ?? bot?.permission
+    if (explicit !== undefined) return explicit
+    const service = presets()
+    if (service !== undefined) {
+      try {
+        return service.catalog?.()?.defaultPreset ?? null
+      } catch {
+        return null
+      }
+    }
+    return undefined
+  }
+
+  function directOwnerOf(id) {
+    if (id === undefined) return undefined
+    const group = rt.groupOwners?.get(id) ?? rt.workerOwners?.get(id)
+    const task = rt.taskOwners?.get(id)
+    const past = rt.pastOwners?.get(id)
+    const switching = rt.state?.switching?.[id]
+    const roomId = group?.roomId ?? task?.roomId ?? past?.roomId ?? switching?.roomId
+    const botId = group?.botId ?? task?.botId ?? rt.chatOwners?.get(id) ?? past?.botId ?? switching?.botId
+    const room = roomId === undefined ? undefined : rt.roomOf?.(roomId)
+    const bot = botId === undefined ? undefined : rt.botOf?.(botId)
+    if (room !== undefined || bot !== undefined) return { room, bot }
+    return undefined
+  }
+
+  function isDelegatedSubagent(agent, session) {
+    return session?.header?.origin === 'subagent'
+      || (session?.header?.delegationDepth ?? 0) > 0
+      || (agent?.options?.subagentDepth ?? 0) > 0
+  }
+
+  function sessionHasFullAccessKnobs(session) {
+    const policy = ctx.get?.('sandboxPolicy')
+    if (policy !== undefined) {
+      try {
+        if (policy.resolve?.({ session })?.mode !== 'danger-full-access') return false
+      } catch {
+        return false
+      }
+    }
+    const service = presets()
+    if (service !== undefined) {
+      try {
+        if (service.current?.(session) !== 'danger-full-access') return false
+        if (typeof service.resolve !== 'function') return false
+        const spec = service.resolve('danger-full-access')
+        if (spec?.sandbox !== 'danger-full-access' || spec?.approval !== 'never') return false
+      } catch {
+        return false
+      }
+      return true
+    }
+    if (policy === undefined) return false
+    const approval = ctx.get?.('approval')
+    if (approval === undefined) return false
+    try {
+      const override = typeof approval.overrideOf === 'function' ? approval.overrideOf(session) : undefined
+      const effective = override ?? approval.config?.policy
+      return effective === 'never'
+    } catch {
+      return false
+    }
+  }
+
+  // True only when this Session runs under Full access (`danger-full-access` +
+  // `approval: 'never'`) inside an active turn, never during read-only scheduled check
+  // scripts. Non-subagent sessions (including user forks) have live user-controlled
+  // knobs; delegated subagents carry creation-time pinned knobs (`approval: 'never'`),
+  // so they must resolve back to a live Full-access owner/root and fail closed if the
+  // parent chain is unresolvable or offline.
+  function isFullAccessSession(agent) {
+    if (rt.inScheduledCheck?.()) return false
+    const session = agent?.session
+    if (session === undefined) return false
+    if (!hasOpenTurn(session)) return false
+    if (!sessionHasFullAccessKnobs(session)) return false
+
+    const sid = session.id ?? agent?.id
+    if (!isDelegatedSubagent(agent, session)) {
+      const owner = directOwnerOf(sid)
+      if (owner !== undefined) {
+        const configured = configuredPermissionOf(owner.room, owner.bot)
+        if (configured !== undefined && configured !== 'danger-full-access') return false
+      }
+      return true
+    }
+
+    // Delegated subagent: walk parentSession through active/past/switching Bot or Room
+    // owners, or live Classic/user root sessions. Any unresolved or offline link fails closed.
+    let id = session.header?.parentSession
+    const agents = ctx.get?.('agents')
+    const seen = new Set(sid === undefined ? [] : [sid])
+    while (id !== undefined && seen.size < 16) {
+      if (seen.has(id)) return false
+      seen.add(id)
+      const owner = directOwnerOf(id)
+      if (owner !== undefined) {
+        const configured = configuredPermissionOf(owner.room, owner.bot)
+        if (configured !== undefined && configured !== 'danger-full-access') return false
+        // A Worker has its own live knobs, independent of the Router's chat.
+        if (rt.workerOwners?.has(id)) {
+          const worker = agents?.get?.(id)?.session
+          return worker !== undefined && sessionHasFullAccessKnobs(worker)
+        }
+        const ownerSid = owner.room?.sessions?.[owner.bot?.id] ?? owner.bot?.sessionId ?? id
+        const ownerAgent = agents?.get?.(ownerSid) ?? agents?.get?.(id)
+        if (ownerAgent?.session !== undefined) {
+          return sessionHasFullAccessKnobs(ownerAgent.session)
+        }
+        return configured === 'danger-full-access'
+      }
+      const parentAgent = agents?.get?.(id)
+      if (parentAgent?.session === undefined) return false
+      if (!isDelegatedSubagent(parentAgent, parentAgent.session)) {
+        return sessionHasFullAccessKnobs(parentAgent.session)
+      }
+      id = parentAgent.session.header?.parentSession
+    }
+    return false
+  }
+
   const forgetBotPermissions = botId => requests.delete(botId)
 
   const prepareBotPermission = (bot, name) => setPermission(bot, name, true)
-  Object.assign(rt, { permissionCatalog, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy })
+  Object.assign(rt, { permissionCatalog, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy, isFullAccessSession })
 }

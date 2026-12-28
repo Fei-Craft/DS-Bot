@@ -8,6 +8,7 @@ import { stdioBridgePath } from './mcp-bridge.js'
 
 // The name the loopback MCP server is registered under in each thread's config.
 const MCP_SERVER = 'dsbot'
+const CANCEL_ACK_TIMEOUT_MS = 3_000
 const DEFAULT_FORCE_KILL_AFTER_MS = 5_000
 const POST_KILL_CLOSE_MS = 250
 
@@ -30,11 +31,12 @@ function teamMcpConfig(mcp) {
 }
 
 export class CodexEngine {
-  constructor(route, engine, { findExecutable, onQuotaUpdate }) {
+  constructor(route, engine, { findExecutable, onQuotaUpdate, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
     this.onQuotaUpdate = onQuotaUpdate
+    this.cancelAckTimeoutMs = cancelAckTimeoutMs
     this.child = undefined
     this.peer = undefined
     this.starting = undefined
@@ -72,9 +74,15 @@ export class CodexEngine {
         lastTotal: undefined,
         awaitingFirstPrompt: false,
         activeTools: new Map(),
+        completedMessages: new Set(),
         anonymousTools: 0,
+        cancelledTurns: new Set(),
+        pendingInterrupt: undefined,
+        interruptFailed: false,
+        pendingStart: undefined,
         push: event => queue.push(event),
         next: () => queue.next(),
+        drainQueue: () => queue.drain(),
       }
       this.threads.set(dshSessionId, thread)
     }
@@ -194,6 +202,16 @@ export class CodexEngine {
       for (const thread of this.threads.values()) {
         this.releaseCompaction(thread)
         this.clearActiveTools(thread)
+        thread.turnId = undefined
+        thread.pendingInterrupt?.settle?.('failed')
+        thread.pendingInterrupt = undefined
+        thread.interruptFailed = false
+        if (thread.pendingStart !== undefined) {
+          thread.pendingStart.aborted = true
+          thread.pendingStart.release?.()
+        }
+        thread.pendingStart = undefined
+        thread.cancelledTurns?.clear()
         thread.dead = true
         thread.push({ type: 'error', error })
       }
@@ -229,7 +247,9 @@ export class CodexEngine {
   }
 
   onNotice(method, params) {
-    const thread = [...this.threads.values()].find(entry => entry.threadId === params?.threadId)
+    const thread = params?.threadId === undefined
+      ? undefined
+      : [...this.threads.values()].find(entry => entry.threadId === params.threadId)
     switch (method) {
       case 'turn/started':
         if (thread !== undefined) this.activateTurn(thread, params?.turn?.id)
@@ -238,17 +258,30 @@ export class CodexEngine {
       case 'item/completed': {
         const item = params?.item ?? {}
         if (thread === undefined) break
-        // Codex 0.166 condenses as an item of its own, in a turn of its own or mid-turn.
-        if (item.type === 'contextCompaction' || item.type === 'context_compaction') {
-          if (method === 'item/started') this.activateTurn(thread, params?.turnId)
-          thread.push({ type: 'compaction', status: method === 'item/started' ? 'started' : 'completed' })
-          break
-        }
         // Every event names its turn, so the adapter can tell a finished turn's
         // leftovers from the turn it reads now (#1513).
         const turnId = params?.turnId
+        if (turnId !== undefined && thread.cancelledTurns?.has(turnId)) break
+        // Codex 0.166 condenses as an item of its own, in a turn of its own or mid-turn.
+        if (item.type === 'contextCompaction' || item.type === 'context_compaction') {
+          if (method === 'item/started') this.activateTurn(thread, turnId)
+          thread.push({ type: 'compaction', status: method === 'item/started' ? 'started' : 'completed', ...(turnId === undefined ? {} : { turnId }) })
+          break
+        }
         if (item.type === 'agentMessage' || item.type === 'agent_message') {
-          if ((item.text ?? '') !== '') thread.push({ type: 'text', text: item.text, turnId })
+          // The start snapshot can contain partial or even complete text.
+          // Only the completion is authoritative. Deduplicate replays by
+          // identity, never by content, across a bounded window of late notices.
+          if (method !== 'item/completed' || !item.text) break
+          const owner = turnId ?? thread.turnId
+          if (owner !== undefined && typeof item.id === 'string' && item.id !== '') {
+            const key = JSON.stringify([owner, item.id])
+            const seen = thread.completedMessages
+            if (seen.has(key)) break
+            seen.add(key)
+            if (seen.size > 256) seen.delete(seen.values().next().value)
+          }
+          thread.push({ type: 'text', text: item.text, turnId })
         } else if (item.type === 'reasoning') {
           const thought = (item.content ?? []).join('') || item.text || ''
           if (thought !== '') thread.push({ type: 'thought', text: thought, turnId })
@@ -276,6 +309,13 @@ export class CodexEngine {
         thread.completedTurnId = turnId
         this.clearActiveTools(thread, turnId)
         if (turnId === undefined || thread.turnId === turnId) thread.turnId = undefined
+        if (turnId !== undefined && thread.cancelledTurns?.delete(turnId)) {
+          if (thread.pendingInterrupt?.turnId === turnId) {
+            thread.pendingInterrupt.settle('completed')
+            thread.pendingInterrupt = undefined
+          }
+          break
+        }
         if (turn.status === 'failed') {
           const error = new Error(turn.error?.message ?? 'the turn failed')
           if (turn.error !== null && typeof turn.error === 'object') error.data = turn.error
@@ -289,6 +329,13 @@ export class CodexEngine {
         const turnId = params?.turn?.id ?? params?.turnId
         const becameIdle = this.clearActiveTools(thread, turnId)
         if (turnId === undefined || thread.turnId === turnId) thread.turnId = undefined
+        if (turnId !== undefined && thread.cancelledTurns?.delete(turnId)) {
+          if (thread.pendingInterrupt?.turnId === turnId) {
+            thread.pendingInterrupt.settle('completed')
+            thread.pendingInterrupt = undefined
+          }
+          break
+        }
         if (becameIdle) thread.push({ type: 'idle', ...(turnId === undefined ? {} : { turnId }) })
         break
       }
@@ -304,7 +351,40 @@ export class CodexEngine {
         break
       }
       case 'account/rateLimits/updated': {
-        this.onQuotaUpdate?.(this.route, params)
+        let customProvider
+        let cwd
+        if (thread !== undefined) {
+          customProvider = thread.customProvider ?? this.lastCustomProvider
+          cwd = thread.quotaCwd ?? thread.cwd ?? this.lastQuotaCwd
+        } else {
+          const active = [...this.threads.values()].filter(entry => !entry.dead)
+          if (active.length === 1) {
+            customProvider = active[0].customProvider ?? this.lastCustomProvider
+            cwd = active[0].quotaCwd ?? active[0].cwd ?? this.lastQuotaCwd
+          } else if (active.length > 1) {
+            if (active.some(entry => entry.customProvider === true)) {
+              // Mixed or custom concurrent threads on one shared app-server cannot
+              // disambiguate a threadless rate-limit push: fail closed so third-party
+              // telemetry never enters (or clears) the official quota pool.
+              customProvider = true
+            } else if (active.every(entry => entry.customProvider === false)) {
+              customProvider = false
+              const officialThread = active.findLast(entry => (entry.quotaCwd ?? entry.cwd) === this.lastQuotaCwd)
+                ?? active.findLast(entry => (entry.quotaCwd ?? entry.cwd) !== undefined)
+              cwd = officialThread?.quotaCwd ?? officialThread?.cwd
+            } else {
+              customProvider = this.lastCustomProvider
+              cwd = this.lastQuotaCwd
+            }
+          } else {
+            customProvider = this.lastCustomProvider
+            cwd = this.lastQuotaCwd
+          }
+        }
+        const meta = customProvider === undefined && cwd === undefined
+          ? undefined
+          : { ...(customProvider === undefined ? {} : { customProvider }), ...(cwd === undefined ? {} : { cwd }) }
+        this.onQuotaUpdate?.(this.route, params, meta)
         break
       }
       case 'thread/tokenUsage/updated': {
@@ -314,6 +394,7 @@ export class CodexEngine {
         // repeated or catch-up notifications so billed tokens are never double-counted.
         const last = params?.tokenUsage?.last
         if (thread === undefined || last === undefined) break
+        if (params?.turnId !== undefined && thread.cancelledTurns?.has(params.turnId)) break
         const size = params.tokenUsage.modelContextWindow
         if (typeof last.totalTokens === 'number') thread.push({ type: 'context', used: last.totalTokens, ...(typeof size === 'number' ? { size } : {}), turnId: params?.turnId })
         const total = codexTotals(params?.tokenUsage?.total)
@@ -369,10 +450,16 @@ export class CodexEngine {
   // Server-initiated approval requests bridge to the approval tool.
   onRequest(method, params) {
     if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval' || method === 'execCommandApproval' || method === 'patchApproval') {
-      const thread = [...this.threads.values()].find(entry => entry.threadId === params?.threadId)
+      const thread = params?.threadId === undefined
+        ? undefined
+        : [...this.threads.values()].find(entry => entry.threadId === params.threadId)
       if (thread === undefined) return Promise.reject({ code: -32603, message: 'unknown thread' })
       // Only decline and cancel refuse: any other decision (an exec policy amendment, say) grants.
-      const options = (params?.availableDecisions ?? params?.decisions ?? ['accept', 'decline']).map(decision => ({ optionId: decision, kind: decision === 'accept' ? 'allow_once' : decision === 'acceptForSession' ? 'allow_always' : decision === 'decline' || decision === 'cancel' ? 'reject_once' : 'other', name: decision }))
+      const decisions = params?.availableDecisions ?? params?.decisions ?? ['accept', 'decline']
+      if (params?.turnId !== undefined && thread.cancelledTurns?.has(params.turnId)) {
+        return Promise.resolve({ decision: decisions.includes('cancel') ? 'cancel' : 'decline' })
+      }
+      const options = decisions.map(decision => ({ optionId: decision, kind: decision === 'accept' ? 'allow_once' : decision === 'acceptForSession' ? 'allow_always' : decision === 'decline' || decision === 'cancel' ? 'reject_once' : 'other', name: decision }))
       return new Promise((resolve) => {
         const reply = (decision) => resolve({ decision: decision ?? 'decline' })
         thread.push({
@@ -396,19 +483,31 @@ export class CodexEngine {
     return Promise.reject({ code: -32601, message: `method not found: ${method}` })
   }
 
-  async open(dshSessionId, { cwd, mcp, resumeId, resumeOnly = false, mode, instructions, model, review, ephemeral }) {
+  async open(dshSessionId, { cwd, mcp, resumeId, resumeOnly = false, mode, instructions, model, review, ephemeral, customProvider }) {
     const peer = await this.ensure()
     const prior = this.threads.get(dshSessionId)
     const created = prior === undefined || prior.dead
     const thread = this.threadFor(dshSessionId)
+    if (customProvider !== undefined) {
+      thread.customProvider = customProvider
+      this.lastCustomProvider = customProvider
+    }
+    if (typeof cwd === 'string' && cwd !== '') {
+      thread.quotaCwd = cwd
+      this.lastQuotaCwd = cwd
+    }
     if (resumeId !== undefined) thread.threadId = resumeId
     // Codex 0.166 reads `ThreadStartParams` from the top level and takes the MCP
     // servers from `config`; it drops unknown keys without a word. So the fields keep
-    // their documented names: `sandbox`, `approvalPolicy`, and `config.mcp_servers`.
+    // their documented names: `sandbox`, `approvalPolicy`, `approvalsReviewer`, and
+    // `config.mcp_servers`. Pin `approvalsReviewer: 'user'` per thread so a user's
+    // `approvals_reviewer = "auto_review"` setting cannot let Codex's native guardian
+    // intercept approvals ahead of DS Bot without editing `~/.codex/config.toml` (#4402).
     // The team instructions belong to a new thread: a resumed one keeps the
     // instructions it was started with, and instruct() updates them later.
     const params = {
       cwd,
+      approvalsReviewer: 'user',
       ...(model && model !== 'default' ? { model } : {}),
       ...(mode ? { sandbox: mode, approvalPolicy: mode === 'danger-full-access' && !review ? 'never' : 'on-request' } : {}),
       ...teamMcpConfig(mcp),
@@ -420,6 +519,7 @@ export class CodexEngine {
         // thread/resume takes the same params, plus the thread id. The instructions it
         // was started with stay: they are not sent again here.
         await peer.request('thread/resume', { threadId: thread.threadId, ...params }, { timeout: 30_000 })
+        thread.peer = peer
         thread.cwd = cwd
         thread.resumed = true
         return thread
@@ -437,6 +537,7 @@ export class CodexEngine {
     const resolvedInstructions = typeof instructions === 'function' ? instructions() : instructions
     const reply = await peer.request('thread/start', { ...params, ...(resolvedInstructions ? { developerInstructions: resolvedInstructions } : {}), ...(ephemeral ? { ephemeral: true } : {}) }, { timeout: 120_000 })
     thread.threadId = reply?.thread?.id ?? reply?.threadId
+    thread.peer = peer
     thread.cwd = cwd
     thread.resumed = false
     thread.awaitingFirstPrompt = false
@@ -447,11 +548,12 @@ export class CodexEngine {
   // Forks an existing Codex thread via `thread/fork` (Codex app-server v2) so a
   // background task can inherit the parent thread's working context natively.
   // Caches `forkSupported = false` if an older Codex returns JSON-RPC -32601.
-  async fork(sourceThreadId, newDshSessionId, { cwd, mcp, mode, instructions, model, review, ephemeral } = {}) {
+  async fork(sourceThreadId, newDshSessionId, { cwd, mcp, mode, instructions, model, review, ephemeral, signal } = {}) {
     if (this.forkSupported === false || typeof sourceThreadId !== 'string' || sourceThreadId === '') return undefined
-    const peer = await this.ensure()
+    if (signal?.aborted) return undefined
     const params = {
       threadId: sourceThreadId,
+      approvalsReviewer: 'user',
       ...(cwd ? { cwd } : {}),
       ...(model && model !== 'default' ? { model } : {}),
       ...(mode ? { sandbox: mode, approvalPolicy: mode === 'danger-full-access' && !review ? 'never' : 'on-request' } : {}),
@@ -460,13 +562,32 @@ export class CodexEngine {
       ...(ephemeral ? { ephemeral: true } : {}),
     }
     try {
-      const reply = await peer.request('thread/fork', params, { timeout: 60_000 })
+      let peer
+      if (signal === undefined) {
+        peer = await this.ensure()
+      } else {
+        let onAbort
+        const ensurePromise = this.ensure()
+        try {
+          peer = await new Promise((resolve, reject) => {
+            if (signal.aborted) { reject(signal.reason ?? new Error('aborted')); return }
+            onAbort = () => reject(signal.reason ?? new Error('aborted'))
+            signal.addEventListener('abort', onAbort, { once: true })
+            ensurePromise.then(resolve, reject)
+          })
+        } finally {
+          if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
+        }
+      }
+      if (signal?.aborted || this.peer !== peer) return undefined
+      const reply = await peer.request('thread/fork', params, { timeout: 60_000, ...(signal === undefined ? {} : { signal }) })
+      if (signal?.aborted) return undefined
       const forkedId = reply?.thread?.id ?? reply?.threadId
       if (typeof forkedId !== 'string' || forkedId === '') return undefined
       this.forkSupported = true
       return { cliSessionId: forkedId }
     } catch (error) {
-      if (error?.code === -32601) this.forkSupported = false
+      if (!signal?.aborted && error?.code === -32601) this.forkSupported = false
       return undefined
     }
   }
@@ -475,7 +596,7 @@ export class CodexEngine {
   // Returns `{ ok, unsupported }` so callers only advance promptHash once delivered.
   async instruct(thread, text) {
     if (text === '') return { ok: true }
-    if (this.peer === undefined || thread?.threadId === undefined) return { ok: false, unsupported: false }
+    if (this.peer === undefined || this.threadDetached(thread) || thread?.threadId === undefined) return { ok: false, unsupported: false }
     try {
       await this.peer.request('thread/inject_items', { threadId: thread.threadId, items: [{ type: 'developerMessage', text }] }, { timeout: 15_000 })
       return { ok: true }
@@ -484,30 +605,159 @@ export class CodexEngine {
     }
   }
 
-  async prompt(thread, blocks, { signal, effort }) {
+  async waitForInterrupt(thread, signal) {
+    signal?.throwIfAborted()
+    const awaitBounded = async (promise) => {
+      let timer
+      let onAbort
+      let timedOut = false
+      try {
+        await Promise.race([
+          promise,
+          new Promise((resolve, reject) => {
+            onAbort = () => reject(signal.reason ?? new Error('aborted'))
+            signal?.addEventListener('abort', onAbort, { once: true })
+            timer = setTimeout(() => {
+              timedOut = true
+              resolve()
+            }, this.cancelAckTimeoutMs)
+          }),
+        ])
+      } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+      }
+      signal?.throwIfAborted()
+      return timedOut
+    }
+    const starting = thread?.pendingStart
+    if (starting !== undefined) {
+      const startTimedOut = await awaitBounded(starting.waitPromise ?? starting.promise.catch(() => {}))
+      if (startTimedOut && thread.pendingStart === starting) {
+        // Never overlap a second `turn/start` onto a thread whose prior
+        // `turn/start` RPC never replied: retire the thread so the adapter
+        // recovers cleanly without state corruption.
+        starting.aborted = true
+        thread.pendingStart = undefined
+        thread.dead = true
+        throw Object.assign(new Error(`${this.engine.name} previous turn start timed out`), { code: 'LOCAL_AGENT_EXIT', cancelRecovery: true })
+      }
+    }
+    const pending = thread?.pendingInterrupt
+    if (pending !== undefined) {
+      const timedOut = await awaitBounded(pending.promise)
+      if (timedOut && thread.pendingInterrupt === pending) {
+        pending.settle('timeout')
+        thread.pendingInterrupt = undefined
+      }
+    }
+    if (thread?.interruptFailed === true) {
+      thread.interruptFailed = false
+      thread.dead = true
+      throw Object.assign(new Error(`${this.engine.name} did not acknowledge interrupt in time`), { code: 'LOCAL_AGENT_EXIT', cancelRecovery: true })
+    }
+  }
+
+  threadDetached(thread) {
+    return thread?.dead === true
+      || thread?.forgotten === true
+      || (thread?.peer !== undefined && this.peer !== thread.peer)
+  }
+
+  async prompt(thread, blocks, { signal, effort, onBeforeSend, onDispatch, beforeDispatch } = {}) {
+    signal?.throwIfAborted()
+    if (this.threadDetached(thread)) {
+      throw Object.assign(new Error(`${this.engine.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
+    }
+    beforeDispatch?.()
+    await this.waitForInterrupt(thread, signal)
+    signal?.throwIfAborted()
+    if (this.threadDetached(thread)) {
+      throw Object.assign(new Error(`${this.engine.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
+    }
     const peer = await this.ensure()
+    signal?.throwIfAborted()
+    if (this.threadDetached(thread) || (thread.peer !== undefined && peer !== thread.peer)) {
+      throw Object.assign(new Error(`${this.engine.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
+    }
+    beforeDispatch?.(true)
     thread.awaitingFirstPrompt = false
-    const reply = await peer.request('turn/start', {
+    const startReleased = Promise.withResolvers()
+    const start = { aborted: false, promise: undefined, waitPromise: undefined, release: () => startReleased.resolve() }
+    // Keep the `turn/start` RPC pending even if `signal` aborts while it is on
+    // the wire so we still learn `turnId` and send `turn/interrupt` instead of
+    // orphaning an active turn on Codex. All start/abort state is scoped to
+    // `start` so a late reply can never clobber a newer turn.
+    const req = peer.request('turn/start', {
       threadId: thread.threadId,
       input: codexInput(blocks),
       // The app-server takes the level per turn and keeps it for the next ones.
       ...(effort === undefined ? {} : { effort }),
-    }, { signal, timeout: 0 })
-    const turnId = reply?.turn?.id ?? reply?.id
-    // Notifications in the response's stdout batch run before this continuation.
-    thread.turnId = thread.completedTurnId === turnId ? undefined : turnId
-    return turnId
+    }, {
+      timeout: 0,
+      onBeforeSend,
+      onSent: onDispatch === undefined ? undefined : () => {
+        if (start.aborted || signal?.aborted || thread.dead === true || thread.forgotten === true) return
+        onDispatch()
+      },
+    })
+    const handled = req.then((reply) => {
+      const isCurrent = thread.pendingStart === start
+      if (isCurrent) thread.pendingStart = undefined
+      const turnId = reply?.turn?.id ?? reply?.id
+      const wasAborted = start.aborted || signal?.aborted === true
+      if (wasAborted || !isCurrent) {
+        if (turnId !== undefined && thread.completedTurnId !== turnId && !thread.cancelledTurns?.has(turnId)) {
+          if (thread.forgotten === true || thread.dead === true) {
+            void this.peer?.request('turn/interrupt', { threadId: thread.threadId, turnId }, { timeout: 15_000 })?.catch(() => {})
+          } else {
+            void this.cancelTurnId(thread, turnId)
+          }
+        }
+        return turnId
+      }
+      // Notifications in the response's stdout batch run before this continuation.
+      thread.turnId = thread.completedTurnId === turnId || thread.cancelledTurns?.has(turnId) ? undefined : turnId
+      return turnId
+    }, (error) => {
+      if (thread.pendingStart === start) thread.pendingStart = undefined
+      throw error
+    })
+    start.promise = handled
+    start.waitPromise = Promise.race([handled.catch(() => {}), startReleased.promise])
+    thread.pendingStart = start
+    handled.catch(() => {})
+    if (signal === undefined) return await handled
+    if (signal.aborted) {
+      start.aborted = true
+      throw signal.reason ?? new Error('aborted')
+    }
+    return await new Promise((resolve, reject) => {
+      const onAbort = () => {
+        start.aborted = true
+        reject(signal.reason ?? new Error('aborted'))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      handled.then(
+        (value) => { signal.removeEventListener('abort', onAbort); resolve(value) },
+        (error) => { signal.removeEventListener('abort', onAbort); reject(error) },
+      )
+    })
   }
 
   // Codex's app-server refuses a steer that does not name the turn it steers, and
   // a refused steer must reach the adapter: it starts a turn of its own instead of
   // dropping the user's answer. A thread with no live turn cannot be steered at all.
   canSteer(thread) {
-    return thread?.turnId !== undefined
+    return thread?.turnId !== undefined && !this.threadDetached(thread) && this.peer !== undefined
   }
 
   activateTurn(thread, turnId) {
-    if (turnId === undefined) return
+    if (turnId === undefined || thread.cancelledTurns?.has(turnId)) return
+    if (thread.pendingStart?.aborted === true) {
+      void this.cancelTurnId(thread, turnId)
+      return
+    }
     if (thread.turnId !== turnId) {
       for (const [id, itemTurnId] of thread.activeTools) {
         if (itemTurnId !== turnId) thread.activeTools.delete(id)
@@ -529,24 +779,106 @@ export class CodexEngine {
   }
 
   // The thread's own compaction: a turn of its own, which ends with turn/completed.
-  compact(thread) {
-    if (this.peer === undefined) return false
-    thread.awaitingFirstPrompt = false
-    thread.turnId = undefined
-    thread.pendingCompaction = true
-    this.peer.request('thread/compact/start', { threadId: thread.threadId }, { timeout: 30_000 })
-      .catch(error => {
-        this.releaseCompaction(thread)
-        thread.push({ type: 'error', error })
-      })
+  compact(thread, { signal, beforeDispatch, onDispatch } = {}) {
+    if (this.peer === undefined || this.threadDetached(thread)) return false
+    const startCompact = () => {
+      signal?.throwIfAborted()
+      if (this.peer === undefined || this.threadDetached(thread)) return Promise.reject(Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' }))
+      beforeDispatch?.(true)
+      thread.awaitingFirstPrompt = false
+      thread.turnId = undefined
+      thread.pendingCompaction = true
+      const req = this.peer.request('thread/compact/start', { threadId: thread.threadId }, { timeout: 30_000 })
+      onDispatch?.()
+      return req
+    }
+    const needsWait = thread.pendingStart !== undefined || thread.pendingInterrupt !== undefined || thread.interruptFailed === true
+    let pending
+    try {
+      signal?.throwIfAborted()
+      beforeDispatch?.()
+      if (needsWait) {
+        thread.awaitingFirstPrompt = false
+        thread.turnId = undefined
+        thread.pendingCompaction = true
+        pending = this.waitForInterrupt(thread, signal).then(() => {
+          signal?.throwIfAborted()
+          if (thread.compactionCancel !== undefined) {
+            this.releaseCompaction(thread)
+            return
+          }
+          return startCompact()
+        })
+      } else {
+        pending = startCompact()
+      }
+    } catch (error) {
+      this.releaseCompaction(thread)
+      thread.push({ type: 'error', error })
+      return true
+    }
+    void pending.catch(error => {
+      this.releaseCompaction(thread)
+      thread.push({ type: 'error', error })
+    })
     return true
   }
 
-  async steer(thread, input) {
+  async steer(thread, input, { signal, beforeDispatch } = {}) {
+    signal?.throwIfAborted()
+    beforeDispatch?.()
+    if (this.peer === undefined || this.threadDetached(thread)) {
+      throw Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' })
+    }
     const expectedTurnId = thread?.turnId
     if (expectedTurnId === undefined) throw new Error('the turn this input steers has already ended')
     const blocks = Array.isArray(input) ? input : [{ type: 'text', text: input }]
-    await this.peer?.request('turn/steer', { threadId: thread.threadId, expectedTurnId, input: codexInput(blocks) }, { timeout: 15_000 })
+    signal?.throwIfAborted()
+    const peer = this.peer
+    if (peer === undefined || this.threadDetached(thread)) {
+      throw Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' })
+    }
+    beforeDispatch?.(true)
+    if (this.peer !== peer || this.threadDetached(thread)) {
+      throw Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' })
+    }
+    await peer.request('turn/steer', { threadId: thread.threadId, expectedTurnId, input: codexInput(blocks) }, { timeout: 15_000 })
+  }
+
+  cancelTurnId(thread, turnId) {
+    if (turnId === undefined) return thread.pendingInterrupt?.promise
+    if (thread.cancelledTurns?.has(turnId)) return thread.pendingInterrupt?.promise
+    thread.cancelledTurns ??= new Set()
+    thread.cancelledTurns.add(turnId)
+    if (thread.turnId === turnId) thread.turnId = undefined
+    for (const event of thread.drainQueue?.() ?? []) {
+      if (event?.turnId === turnId || event?.type === 'permission') {
+        if (event?.type === 'permission') event.reply?.(null)
+      } else {
+        thread.push(event)
+      }
+    }
+    thread.pendingInterrupt?.settle?.('completed')
+    const barrier = Promise.withResolvers()
+    let settled = false
+    let timer
+    const settle = (outcome = 'completed') => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (outcome !== 'completed') thread.interruptFailed = true
+      if (thread.pendingInterrupt?.turnId === turnId) thread.pendingInterrupt = undefined
+      barrier.resolve(outcome)
+    }
+    const rpc = this.peer?.request('turn/interrupt', { threadId: thread.threadId, turnId }, { timeout: 15_000 })
+      ?.catch(() => { settle('failed') })
+    if (rpc === undefined) {
+      settle('failed')
+      return
+    }
+    timer = setTimeout(() => settle('timeout'), this.cancelAckTimeoutMs)
+    thread.pendingInterrupt = { turnId, promise: barrier.promise, settle }
+    return barrier.promise
   }
 
   cancel(thread) {
@@ -555,8 +887,21 @@ export class CodexEngine {
       thread.compactionCancel ??= Promise.withResolvers()
       return thread.compactionCancel.promise
     }
-    if (thread.turnId === undefined) return
-    return this.peer?.request('turn/interrupt', { threadId: thread.threadId, turnId: thread.turnId }, { timeout: 15_000 }).catch(() => {})
+    const turnId = thread.turnId
+    if (turnId === undefined) {
+      if (thread.pendingStart !== undefined) thread.pendingStart.aborted = true
+      return thread.pendingInterrupt?.promise
+    }
+    return this.cancelTurnId(thread, turnId)
+  }
+
+  hasPendingCancel(thread) {
+    return thread !== undefined && (
+      thread.pendingInterrupt !== undefined
+      || thread.interruptFailed === true
+      || thread.pendingStart?.aborted === true
+      || thread.compactionCancel !== undefined
+    )
   }
 
   // The adapter stopped reading this thread: a later open starts a new queue, or
@@ -566,6 +911,16 @@ export class CodexEngine {
     if (thread !== undefined) {
       this.releaseCompaction(thread)
       this.clearActiveTools(thread)
+      thread.pendingInterrupt?.settle?.('failed')
+      thread.pendingInterrupt = undefined
+      thread.interruptFailed = false
+      thread.forgotten = true
+      if (thread.pendingStart !== undefined) {
+        thread.pendingStart.aborted = true
+        thread.pendingStart.release?.()
+      }
+      thread.pendingStart = undefined
+      thread.cancelledTurns?.clear()
     }
     this.threads.delete(dshSessionId)
   }
@@ -625,6 +980,13 @@ export class CodexEngine {
     for (const thread of this.threads.values()) {
       this.releaseCompaction(thread)
       this.clearActiveTools(thread)
+      thread.turnId = undefined
+      thread.pendingInterrupt?.settle?.('failed')
+      thread.pendingInterrupt = undefined
+      thread.interruptFailed = false
+      if (thread.pendingStart !== undefined) thread.pendingStart.aborted = true
+      thread.pendingStart = undefined
+      thread.cancelledTurns?.clear()
       thread.dead = true
     }
     this.threads.clear()

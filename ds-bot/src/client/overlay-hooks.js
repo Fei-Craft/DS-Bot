@@ -79,6 +79,47 @@ function activeModalsIn(doc) {
     .filter(modal => !(typeof modal.closest === 'function' && modal.closest('[data-leaving]')))
 }
 
+// Desktop-loaded shared modules use DS Bot's explicit `data-bt-*` contract; in DSH plugin
+// mode `adapter-dsh.js` mirrors DSH's chat flow, scroll, and composer containers onto them.
+// Popups registered via `registerPopupOwner()` portal onto `document.body` (or outside
+// stream containers), so their mount/unmount already triggers sync via `target === doc?.body`
+// or `!insideStream`.
+const STREAM_MUTATION_CONTAINERS = '[data-bt-flow], [data-bt-scroll], [data-bt-composer]'
+const MODAL_OR_POPUP_SELECTOR = '[aria-modal], [role="alertdialog"], [role="dialog"]'
+
+function nodeTouchesModal(node) {
+  if (!node || node.nodeType !== 1) return false
+  if (typeof node.matches === 'function' && node.matches(MODAL_OR_POPUP_SELECTOR)) return true
+  return node.firstElementChild !== null
+    && typeof node.querySelector === 'function'
+    && node.querySelector(MODAL_OR_POPUP_SELECTOR) !== null
+}
+
+// Skip high-frequency chat transcript / composer childList mutations unless an added or
+// removed element carries a modal or dialog (`[aria-modal]`, `[role="alertdialog"]`,
+// `[role="dialog"]`), preventing full-document
+// querySelectorAll('[aria-modal="true"], [role="alertdialog"]') scans on every streamed token.
+export function hasRelevantModalMutation(records, doc) {
+  if (!Array.isArray(records) || records.length === 0) return true
+  for (const record of records) {
+    if (record.type === 'attributes') return true
+    if (record.type !== 'childList') continue
+    const target = record.target
+    if (target === doc?.body) return true
+    const insideStream = target?.nodeType === 1
+      && typeof target.closest === 'function'
+      && target.closest(STREAM_MUTATION_CONTAINERS) !== null
+    if (!insideStream) return true
+    for (const node of record.addedNodes ?? []) {
+      if (nodeTouchesModal(node)) return true
+    }
+    for (const node of record.removedNodes ?? []) {
+      if (nodeTouchesModal(node)) return true
+    }
+  }
+  return false
+}
+
 function hasHigherModalThan(container, doc) {
   const modals = activeModalsIn(doc)
   if (modals.length === 0) return false
@@ -101,28 +142,54 @@ function hasHigherModalThan(container, doc) {
 // Traps Tab / Shift+Tab and isolates background siblings with ref-counted `inert`
 // while a foreground modal (such as ShortcutsDialog or PresetConfigModal) is open.
 export function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef } = {}) {
+  const trapActiveRef = useRef(false)
   useSafeLayoutEffect(() => {
     if (!active) return undefined
     const container = containerRef?.current ?? null
     const doc = container?.ownerDocument ?? (typeof document === 'undefined' ? null : document)
     if (!doc) return undefined
 
+    trapActiveRef.current = true
     const returnFocus = doc.activeElement
     const restorePreviousFocus = () => {
       const activeEl = doc.activeElement
       const insideClosing = Boolean(container && typeof container.contains === 'function' && container.contains(activeEl))
       const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || insideClosing
-      if (!shouldRestore || !returnFocus || returnFocus.isConnected === false || typeof returnFocus.focus !== 'function') return
-      if (returnFocus.closest?.('[inert]')) return
+      if (!shouldRestore) return
       const remainingModals = activeModalsIn(doc).filter(m => m !== container && !(container && typeof container.contains === 'function' && container.contains(m)))
-      if (remainingModals.length === 0 || remainingModals.some(m => typeof m.contains === 'function' && m.contains(returnFocus))) {
-        returnFocus.focus({ preventScroll: true })
+      if (returnFocus && returnFocus.isConnected !== false && typeof returnFocus.focus === 'function' && !returnFocus.closest?.('[inert]')) {
+        if (remainingModals.length === 0 || remainingModals.some(m => typeof m.contains === 'function' && m.contains(returnFocus))) {
+          returnFocus.focus({ preventScroll: true })
+          return
+        }
+      }
+      const fallbackModal = remainingModals.at(-1)
+      if (fallbackModal && !fallbackModal.closest?.('[inert]')) {
+        const controls = collectFocusableControls([fallbackModal], doc)
+        ;(controls[0] ?? fallbackModal).focus?.({ preventScroll: true })
+      }
+    }
+    const restoreAfterCommit = () => {
+      restorePreviousFocus()
+      // React runs useLayoutEffect cleanups inside flushMutationEffects before
+      // resetAfterCommit restores the pre-commit activeElement. While a closing
+      // modal lingers in the DOM (e.g. exit animation), React can pull focus back
+      // onto the still-connected leaving node right after cleanup; re-apply once
+      // commit finishes so focus does not drop to document.body on unmount.
+      if (container?.isConnected) {
+        queueMicrotask(() => {
+          if (trapActiveRef.current || doc.defaultView === null) return
+          restorePreviousFocus()
+        })
       }
     }
 
     if (!container || !doc.body || typeof doc.addEventListener !== 'function') {
       initialFocusRef?.current?.focus?.({ preventScroll: true })
-      return restorePreviousFocus
+      return () => {
+        trapActiveRef.current = false
+        restoreAfterCommit()
+      }
     }
 
     const held = new Set()
@@ -188,8 +255,18 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       if (!isAllowed(doc.activeElement)) focusInside()
     }
 
+    let syncQueued = false
+    const scheduleSync = () => {
+      if (disposed || syncQueued) return
+      syncQueued = true
+      queueMicrotask(() => {
+        syncQueued = false
+        if (!disposed) sync()
+      })
+    }
+
     const onFocusIn = () => {
-      queueMicrotask(() => { if (!disposed) sync() })
+      scheduleSync()
     }
 
     const onKeyDown = (event) => {
@@ -211,9 +288,13 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     }
 
     sync()
+    const onMutate = (records) => {
+      if (disposed || !hasRelevantModalMutation(records, doc)) return
+      scheduleSync()
+    }
     let observer = null
     if (typeof MutationObserver === 'function') {
-      observer = new MutationObserver(sync)
+      observer = new MutationObserver(onMutate)
       observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-leaving', 'aria-modal', 'role'] })
     }
     const win = doc.defaultView && doc.defaultView !== doc && typeof doc.defaultView.addEventListener === 'function' ? doc.defaultView : null
@@ -226,12 +307,13 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
 
     return () => {
       disposed = true
+      trapActiveRef.current = false
       observer?.disconnect()
       doc.removeEventListener('focusin', onFocusIn, true)
       doc.removeEventListener('keydown', onKeyDown, true)
       win?.removeEventListener('keydown', onWinKeyDown, true)
       releaseAll()
-      restorePreviousFocus()
+      restoreAfterCommit()
     }
   }, [active, containerRef, initialFocusRef, isolateRootRef])
 }
@@ -254,6 +336,7 @@ export const ESCAPE_PRIORITY = {
   MODAL_CHILD: 30,
   SELECT_MENU: 35,
   LIGHTBOX: 40,
+  ALERT: 40,
   RECORDING: 100,
 }
 
@@ -272,6 +355,8 @@ export function settingsOwnsKeyboard(dialog, doc = typeof document === 'undefine
   for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
     if (modal === dialog) continue
     if (dialog && typeof dialog.contains === 'function' && dialog.contains(modal)) continue
+    // `dialog` may be a box inside its own modal, like the Settings window's pages.
+    if (dialog && typeof modal.contains === 'function' && modal.contains(dialog)) continue
     if (typeof modal.closest === 'function' && modal.closest('[data-leaving]')) continue
     return false
   }

@@ -3,7 +3,8 @@
 // and "Ask or update", one model call that answers from the entries or changes them.
 // Modeled on ChatGPT's memory summary.
 import { createElement as h, Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { ESCAPE_PRIORITY, useCloseLayer, useEscape } from './overlay-hooks.js'
+import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
 import { ArrowUpIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DotsIcon, MemoryIcon, MoveIcon, PinIcon, TrashIcon } from './icons.js'
 import { dateLocale, hostText, t } from './i18n.js'
 import { summaryBlocks } from './text.js'
@@ -249,23 +250,48 @@ export function History({ owner, actions, undo, now }) {
   const [more, setMore] = useState(null)
   const [paging, setPaging] = useState(false)
   const [loadError, setLoadError] = useState('')
+  const latest = useRef(0)
+  const alive = useRef(true)
   const load = useCallback(async (before) => {
+    const ticket = ++latest.current
     try {
       setLoadError('')
       const page = await actions.memoryHistory(owner.id, before)
+      if (!alive.current || ticket !== latest.current) return ticket
       setRows(prev => (before === undefined ? page.rows : [...(prev ?? []), ...page.rows]))
       setMore(page.more)
     } catch (failure) {
+      if (!alive.current || ticket !== latest.current) return ticket
       setLoadError(failure?.message ?? String(failure))
       setRows(prev => prev ?? [])
     }
+    return ticket
   }, [owner.id])
-  useEffect(() => { void load() }, [owner.id])
-  const reload = async () => { setRows(null); setMore(null); await load() }
+  useEffect(() => {
+    alive.current = true
+    setRows(null)
+    setMore(null)
+    setPaging(false)
+    void load()
+    return () => { alive.current = false; latest.current += 1 }
+  }, [owner.id])
+  const reload = async () => {
+    if (!alive.current) return
+    latest.current += 1
+    setPaging(false)
+    setRows(null)
+    setMore(null)
+    await load()
+  }
   const undoRow = async row => (await undo(row) ? reload() : false)
   const moreClick = async () => {
     setPaging(true)
-    try { await load(more) } finally { setPaging(false) }
+    let ticket
+    try {
+      ticket = await load(more)
+    } finally {
+      if (alive.current && ticket === latest.current) setPaging(false)
+    }
   }
   if (rows === null) return h(Skeleton)
   if (loadError) return h('div', { className: 'bt-error', role: 'alert' }, hostText(loadError))
@@ -349,8 +375,6 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
   const inputRef = useRef(null)
   const now = useNow(30_000)
   const close = useCallback(() => actions.closeMemory(), [])
-  useEscape(close, !leaving)
-  useCloseLayer(close, !leaving)
   useMenuDismiss(menu, menuRef, dotsRef, () => setMenu(false))
   useMenuDismiss(moveOpen, moveRef, moveAnchor, () => setMoveOpen(false))
   useEffect(() => {
@@ -450,9 +474,16 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
         : view.summary && view.fresh ? (when ? t('Updated {time}', { time: when }) : t('Updated just now'))
           : ''
   const busy = answer?.pending === true
-  return h('div', { className: 'bt-mem-layer', 'data-leaving': leaving || undefined },
-    h('div', { className: 'bt-scrim bt-mem-scrim', onMouseDown: close }),
-    h('div', { className: 'bt-mem', role: 'dialog', 'aria-modal': true, 'aria-label': t("{name}'s memory", { name: owner.name }) },
+  return h(Fragment, null,
+    h(Dialog, {
+      variant: 'console',
+      layer: 'CONSOLE_CHILD',
+      size: 'lg',
+      leaving,
+      label: t("{name}'s memory", { name: owner.name }),
+      onClose: close,
+      className: 'bt-mem',
+    },
       h('div', { className: 'bt-mem-head' },
         page === 'summary' ? null : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back to the summary'), onClick: backToSummary }, h(ChevronLeftIcon)),
         h('h2', null, page === 'entries' ? t('All entries') : page === 'history' ? t('Change history') : t('Memory summary')),

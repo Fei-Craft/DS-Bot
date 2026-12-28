@@ -2,8 +2,9 @@
 // Preserves live interactive handoff (`HandoffCall`, `ComputerHandoffCall`) and
 // per-app consent (`AppAccessCall`) cards while giving every action a clear card
 // with action, target, screenshot thumbnail (click to enlarge), status, and panel link.
-import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useMemo, useRef } from 'react'
 import { classify } from '../../../ds-bot/src/host/computer/catalog.js'
+import { callMarks, holdIdOf, isRequestOf } from '../../../ds-bot/src/shared/closed-cards.js'
 import { AppAccessCall, ComputerHandoffCall } from '../../../ds-bot/src/client/computer.js'
 import { HandoffCall } from '../../../ds-bot/src/client/handoff-card.js'
 import { GlobeIcon, MonitorIcon } from '../../../ds-bot/src/client/icons.js'
@@ -15,6 +16,7 @@ import { ToolCardShell, compact, errorLineOf, readArgText, readArgValue, safeWeb
 
 export const BROWSER_TOOL_NAMES = [
   'read_browser',
+  'open_browser',
   'browser_open',
   'browser_snapshot',
   'browser_click',
@@ -33,6 +35,7 @@ export const BROWSER_TOOL_NAMES = [
 
 const BROWSER_LABELS = {
   read_browser: 'Read page',
+  open_browser: 'Open in browser panel',
   browser_open: 'Open page',
   browser_snapshot: 'Page snapshot',
   browser_click: 'Click',
@@ -76,6 +79,7 @@ const COMPUTER_ACTIONS = {
   getScreenSize: 'Screen size',
   get_screen_size: 'Screen size',
   getCapabilities: 'Capabilities',
+  getActionSchema: 'Action schema',
   listApps: 'List apps',
   list_apps: 'List apps',
   findApps: 'Find apps',
@@ -83,6 +87,11 @@ const COMPUTER_ACTIONS = {
   listWindows: 'List windows',
   list_windows: 'List windows',
   getState: 'Read state',
+  listActions: 'List actions',
+  permissionStatus: 'Permission status',
+  applicationIcons: 'App icons',
+  requestPermission: 'Request permission',
+  openPermissionSettings: 'Open permission settings',
   getWindowState: 'Window state',
   get_window_state: 'Window state',
   getAccessibilityTree: 'Accessibility tree',
@@ -97,6 +106,7 @@ const COMPUTER_ACTIONS = {
   activate: 'Focus app',
   hover: 'Hover',
   mouseMove: 'Move pointer',
+  toggleMouse: 'Mouse button',
   invokeMenu: 'Invoke menu',
   invoke_menu: 'Invoke menu',
   invoke: 'Invoke',
@@ -110,6 +120,9 @@ const COMPUTER_ACTIONS = {
   clipboard_write: 'Write clipboard',
   get_desktop_state: 'Desktop state',
   get_cursor_position: 'Cursor position',
+  zoom: 'Zoom',
+  cua_run_code: 'Run computer script',
+  runCode: 'Run computer script',
 }
 
 const ACCESS_LABELS = {
@@ -212,14 +225,6 @@ function browserTargetOf(toolName, block, rawResult, cwd) {
   }
 }
 
-function useNoteInlineCard(actions, sessionId, callId, active) {
-  useLayoutEffect(() => {
-    if (!active || !sessionId || !callId || typeof actions?.noteCards !== 'function') return undefined
-    actions.noteCards(sessionId, [callId], 1)
-    return () => actions.noteCards(sessionId, [callId], -1)
-  }, [actions, sessionId, callId, active])
-}
-
 /**
  * Tool card for all DS Bot browser tools (`read_browser`, `browser_*`).
  */
@@ -239,13 +244,13 @@ export function BrowserToolView({
   hooks,
 }) {
   const heldCards = hooks?.useHeldCards?.(state => state[sessionId]) ?? heldCardsProp
+  const marks = { ...callMarks(block ?? {}), callId }
   const liveHold = hooks?.useBrowserHolds?.(map => (botId ? map[botId] : undefined))
   const isLiveHandoff = toolName === 'browser_handoff'
     && Boolean(botId)
     && Boolean(callId)
-    && liveHold?.callId === callId
+    && isRequestOf(liveHold, sessionId, marks)
     && typeof actions?.browserGiveBack === 'function'
-  useNoteInlineCard(actions, sessionId, callId, isLiveHandoff)
 
   const imageBlocks = useMemo(
     () => (Array.isArray(block?.content) ? block.content.filter(item => item?.type === 'image' && item.attachment) : []),
@@ -260,8 +265,8 @@ export function BrowserToolView({
     }
   }, [imageBlocks.length, disclosure])
 
-  if (isLiveHandoff && roster && !(heldCards?.[heldCardKey('handoff', callId)] > 0)) {
-    return h(HandoffCall, { sessionId, callId, roster, actions, heldCards, hooks })
+  if (isLiveHandoff && roster && !(heldCards?.[heldCardKey('handoff', holdIdOf(liveHold))] > 0)) {
+    return h(HandoffCall, { sessionId, ...marks, roster, actions, heldCards, hooks })
   }
 
   const isError = phase === 'result' && block?.isError === true
@@ -326,6 +331,7 @@ export function BrowserToolView({
       key: item.attachment.attachmentId ?? index,
       attachment: item.attachment,
       loadImage,
+      sessionId,
       alt: `${t(BROWSER_LABELS[toolName] ?? 'Browser')}${target.summary ? ` · ${target.summary}` : ''}`,
     }))) : null,
   scriptArg !== '' ? h(CodeSection, { label: t('Script'), text: scriptArg }) : null,
@@ -344,10 +350,11 @@ export function BrowserToolView({
 
 function computerActionLabel(toolName, method) {
   if (toolName === 'computer_handoff') return t('Computer handoff')
-  const known = COMPUTER_ACTIONS[method]
-  if (known) return t(known)
-  const words = String(method ?? '').replace(/^cua_driver_native__/, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').trim()
-  return words === '' ? t('Computer use') : words[0].toUpperCase() + words.slice(1)
+  const raw = String(method ?? '').replace(/^cua_driver_native__/, '').trim()
+  if (raw === '' || raw === 'cua') return t('Computer action')
+  if (Object.hasOwn(COMPUTER_ACTIONS, raw)) return t(COMPUTER_ACTIONS[raw])
+  const words = raw.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').trim()
+  return words === '' ? t('Computer action') : words[0].toUpperCase() + words.slice(1)
 }
 
 function computerTargetDetail(toolName, method, args) {
@@ -355,6 +362,13 @@ function computerTargetDetail(toolName, method, args) {
     const reason = typeof args?.reason === 'string' && HANDOFF_REASONS[args.reason] ? t(HANDOFF_REASONS[args.reason]) : ''
     const note = typeof args?.note === 'string' ? args.note : ''
     return compact([reason, note].filter(Boolean).join(' · '))
+  }
+  if (toolName === 'cua_run_code') {
+    const desc = typeof args?.description === 'string' ? args.description.trim() : ''
+    if (desc !== '') return compact(desc, 48)
+    const script = typeof args?.code === 'string' ? args.code : (typeof args?.script === 'string' ? args.script : '')
+    const firstLine = script.split(/\r?\n/).map(line => line.trim()).find(line => line !== '' && !line.startsWith('//')) ?? ''
+    return firstLine ? compact(firstLine, 48) : ''
   }
   const params = args?.params && typeof args.params === 'object' ? args.params : args ?? {}
   if (typeof params.text === 'string' && params.text !== '') return compact(`"${params.text}"`, 48)
@@ -370,7 +384,7 @@ function computerTargetDetail(toolName, method, args) {
   return ''
 }
 
-export const isComputerToolName = name => name === 'cua' || name === 'computer_handoff' || String(name ?? '').startsWith('cua_driver_native__')
+export const isComputerToolName = name => name === 'cua' || name === 'cua_run_code' || name === 'computer_handoff' || String(name ?? '').startsWith('cua_driver_native__')
 
 /**
  * Tool card for Computer Use tools (`cua`, `cua_driver_native__*`, `computer_handoff`).
@@ -390,17 +404,17 @@ export function ComputerToolView({
   hooks,
 }) {
   const heldCards = hooks?.useHeldCards?.(state => state[sessionId]) ?? heldCardsProp
+  const marks = { ...callMarks(block ?? {}), callId }
   const liveHold = hooks?.useComputer?.(map => (botId ? map.holds?.[botId] : undefined))
-  const liveAsk = hooks?.useComputer?.(map => Object.values(map.asks ?? {}).find(item => item.callId === callId))
+  const liveAsk = hooks?.useComputer?.(map => Object.values(map.asks ?? {}).find(item => isRequestOf(item, sessionId, marks)))
   const stepApp = hooks?.useComputer?.(map => (botId ? (map.bots?.[botId]?.steps ?? []).find(step => step.callId === callId)?.app : undefined))
 
   const isLiveHandoff = toolName === 'computer_handoff'
     && Boolean(botId)
     && Boolean(callId)
-    && liveHold?.callId === callId
+    && isRequestOf(liveHold, sessionId, marks)
     && typeof actions?.computerHoldAnswer === 'function'
   const isLiveAsk = Boolean(liveAsk && botId && callId && typeof actions?.computerAppAnswer === 'function')
-  useNoteInlineCard(actions, sessionId, callId, isLiveHandoff || isLiveAsk)
 
   const parsedArgs = useMemo(() => parseRawArgsObject(block), [block])
   const info = useMemo(() => classify(toolName, parsedArgs), [toolName, parsedArgs])
@@ -434,8 +448,8 @@ export function ComputerToolView({
     return value?.dataUrl ?? null
   }, [actions])
 
-  if (isLiveHandoff && roster && !(heldCards?.[heldCardKey('handoff', callId)] > 0)) {
-    return h(ComputerHandoffCall, { sessionId, callId, roster, actions, heldCards, hooks })
+  if (isLiveHandoff && roster && !(heldCards?.[heldCardKey('handoff', holdIdOf(liveHold))] > 0)) {
+    return h(ComputerHandoffCall, { sessionId, ...marks, roster, actions, heldCards, hooks })
   }
 
   const isError = phase === 'result' && block?.isError === true
@@ -446,7 +460,7 @@ export function ComputerToolView({
   const summary = [appName, targetDetail].filter(Boolean).join(' · ')
 
   const badges = []
-  if (info?.kind && ACCESS_LABELS[info.kind]) {
+  if (toolName !== 'cua_run_code' && info?.kind && ACCESS_LABELS[info.kind]) {
     badges.push(h('span', {
       key: 'kind',
       className: 'dsb-tool-pill',
@@ -466,7 +480,10 @@ export function ComputerToolView({
     }, t('Computer'))
     : null
 
-  const hasBody = shotBlocks.length > 0 || argsText !== '' || rawResult !== '' || errLine !== ''
+  const scriptText = toolName === 'cua_run_code'
+    ? (typeof parsedArgs?.code === 'string' ? parsedArgs.code : (typeof parsedArgs?.script === 'string' ? parsedArgs.script : ''))
+    : ''
+  const hasBody = shotBlocks.length > 0 || scriptText !== '' || argsText !== '' || rawResult !== '' || errLine !== ''
 
   const card = h(ToolCardShell, {
     icon: MonitorIcon,
@@ -488,16 +505,19 @@ export function ComputerToolView({
       key: item.attachment.attachmentId ?? index,
       attachment: item.attachment,
       loadImage,
+      sessionId,
       fallbackLoader: fallbackShotLoader,
       alt: [appName, actionLabel].filter(Boolean).join(' · '),
     }))) : null,
-  argsText !== '' ? h(CodeSection, { label: t('Arguments'), text: argsText }) : null,
+  scriptText !== ''
+    ? h(CodeSection, { label: t('Script'), text: scriptText })
+    : (argsText !== '' ? h(CodeSection, { label: t('Arguments'), text: argsText }) : null),
   rawResult !== '' ? h(CodeSection, { label: isError ? t('Error') : t('Output'), text: rawResult, error: isError }) : null)
 
   if (isLiveAsk && roster) {
     return h(Fragment, null,
       card,
-      h(AppAccessCall, { sessionId, callId, roster, actions, heldCards, hooks }))
+      h(AppAccessCall, { sessionId, ...marks, roster, actions, heldCards, hooks }))
   }
   return card
 }

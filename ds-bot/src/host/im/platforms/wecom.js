@@ -9,16 +9,18 @@
 // matches Connection / Upgrade case-sensitively, so the socket comes from `ws`:
 // Node's built-in WebSocket sends those header names in lowercase.
 import { createDecipheriv, randomBytes } from 'node:crypto'
-import { appendFileSync as _appendDiag } from 'node:fs'
 import { chunkMarkdown } from '../format.js'
-import { createChatQueue, discardBody, FILE_LIMIT, IMAGE_LIMIT, mediaSignal, readCappedBytes } from './media.js'
+import {
+  createChatQueue, detectImageMediaType, discardBody, FILE_LIMIT, IMAGE_LIMIT,
+  isHttpUrl, mediaSignal, readCappedBytes,
+} from './media.js'
 import { retryDelay } from './retry.js'
 // `ws` is unconditional here even in tests: the gateway matches Connection /
 // Upgrade case-sensitively and Node's built-in WebSocket lowercases them, so
 // there is no injected-socket path to preserve. `ws` also carries terminate(),
 // without which a blackholed gateway's close frame never finishes and every
 // reconnect would leave one more TCP socket open forever.
-import { loadWs, terminateSocket } from './socket.js'
+import { boundPeerClose, loadWs, terminateSocket } from './socket.js'
 
 const WSS = 'wss://openws.work.weixin.qq.com'
 const TEXT_LIMIT = 4000
@@ -41,18 +43,6 @@ const CARD_REGISTRY_MAX = 200
 // S5 (W34): the placeholder copy for streams opened by a card submission.
 const STREAM_PLACEHOLDER = '正在处理您的选择，请稍候...'
 const QUEUE_REFUSAL_COOLDOWN_MS = 30_000
-// Wire diagnostics (W30): every onReplyStream decision lands in the wire log
-// so a missing typing frame can be traced to the exact early-return reason.
-// The path comes from the deployment (`im.wireLog`, handed over by the core at
-// connect) and is OFF by default: an always-on hot-path append to a fixed
-// absolute path has no place upstream.
-let wireDiagLog = null
-const diag = (tag, extra = {}) => {
-  if (wireDiagLog === null) return
-  try {
-    _appendDiag(wireDiagLog, JSON.stringify({ t: new Date().toISOString(), tag, ...extra }) + '\n')
-  } catch { /* diagnostics never break the stream */ }
-}
 // Real-time typing: a stream frame no sooner than this many ms per chat, and
 // only after this many new characters — a trade-off between liveliness and the
 // gateway's rate budgets. The final content always goes out whole in the
@@ -160,7 +150,10 @@ export default {
         else finish(new Error(String(packet.errmsg ?? `WeCom answered ${packet.errcode}`)))
       })
       socket.on('error', error => finish(new Error(`WeCom could not connect: ${socketError(error)}`)))
-      socket.on('close', () => {})
+      socket.on('close', (code, reason) => {
+        const detail = Buffer.isBuffer(reason) ? reason.toString('utf8') : String(reason ?? '')
+        finish(new Error(`WeCom closed before answering the subscription (${code}${detail ? `: ${detail}` : ''})`))
+      })
     })
   },
 
@@ -176,8 +169,12 @@ export default {
     let fatalAuth = false
     let pingTimer
     let subscribeTimer
-    const subscribeTimeoutMs = Number(env.config?.subscribeTimeoutMs) > 0 ? Number(env.config.subscribeTimeoutMs) : SUBSCRIBE_TIMEOUT_MS
-    const sendTimeoutMs = Number(env.config?.sendTimeoutMs) > 0 ? Number(env.config.sendTimeoutMs) : SEND_TIMEOUT_MS
+    const parseBoundedTimeout = (raw, fallback) => {
+      const value = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '') ? Number(raw) : NaN
+      return Number.isFinite(value) && value > 0 && value <= MAX_TIMER_MS ? value : fallback
+    }
+    const subscribeTimeoutMs = parseBoundedTimeout(env.config?.subscribeTimeoutMs, SUBSCRIBE_TIMEOUT_MS)
+    const sendTimeoutMs = parseBoundedTimeout(env.config?.sendTimeoutMs, SEND_TIMEOUT_MS)
     const rawHeartbeatInterval = env.config?.heartbeatIntervalMs
     const parsedHeartbeatInterval = typeof rawHeartbeatInterval === 'number' || (typeof rawHeartbeatInterval === 'string' && rawHeartbeatInterval.trim() !== '')
       ? Number(rawHeartbeatInterval)
@@ -352,12 +349,14 @@ export default {
         if (lost === undefined) return
         stopHeartbeat()
         // Sends from here on reject as not connected — retryable — instead of
-        // going into the dead socket and timing out as unknown delivery. Reject
-        // any in-flight sends synchronously too so a sendTimeoutMs expiring in
-        // the same timers tick cannot turn a dead socket into an unknown drop.
+        // going into the dead socket. Any frame ALREADY written to the socket
+        // before heartbeat loss may have reached the gateway on an asymmetric
+        // drop (only receipts/pongs lost), so reject pending sends with
+        // unknown: true (consistent with timeout, peer close, disconnected_event
+        // and stop) rather than risking duplicate replies or approval cards.
         subscribed = false
         clearSessionReqIds()
-        rejectPending(new Error('WeCom socket closed before send was acknowledged'))
+        rejectPending(Object.assign(new Error('WeCom socket closed before send was acknowledged'), { unknown: true }))
         env.log?.warn?.('ds-bot im: wecom %s, reconnecting', lost)
         terminateSocket(target, 4000, 'heartbeat lost')
       }, heartbeatIntervalMs)
@@ -409,6 +408,13 @@ export default {
 
     const onCallback = async (headers, body, session = {}) => {
       if (stopped) return
+      // Only the two documented chat types are dispatched. A callback with a
+      // missing or unknown chattype would otherwise fall through as a "group"
+      // with mentioned=true — a channel/ai-assistant compat frame or a future
+      // chat type would ring the group binding flow for a message nobody
+      // @-ed. Undispatched frames must not be remembered either: nothing of
+      // theirs is ever answered through the passive req_id.
+      if (body.chattype !== 'single' && body.chattype !== 'group') return
       const key = chatKeyOf(body)
       // Review #3586: ask the core whether this chat is busy BEFORE touching
       // any adapter state — the running turn's stream, its passive req_id and
@@ -416,7 +422,13 @@ export default {
       // The refusal rides the active channel only: the callback's req_id has
       // not been remembered, and a passive frame here would land on the
       // running turn's bubble.
-      if (handlers.busy?.({ key, kind: body.chattype === 'single' ? 'direct' : 'group' }) === true) {
+      if (handlers.busy?.({
+        key,
+        kind: body.chattype === 'single' ? 'direct' : 'group',
+        senderId: String(body.from?.userid ?? ''),
+        text: String(body.text?.content ?? body.voice?.content ?? '').trim(),
+        msgtype: body.msgtype,
+      }) === true) {
         if (noticeAllowed(queueNoticeAt, key, QUEUE_REFUSAL_COOLDOWN_MS)) {
           void sendActiveNotice(key, copyQueueBusy)
         }
@@ -434,7 +446,6 @@ export default {
         rememberReqId(key, headers?.req_id === undefined || headers.req_id === null ? undefined : String(headers.req_id), session.receivedAt)
       }
       const direct = body.chattype === 'single'
-      // Groups only count when the bot was @-ed: the text keeps the mention.
       // A voice message carries its own transcription, which is all of the text
       // there is to send on. A mixed message carries its words as items, so those
       // are gathered here rather than dropped: a caption is the whole instruction.
@@ -442,14 +453,21 @@ export default {
       const images = []
       const files = []
       if (body.msgtype === 'image' && body.image?.url !== undefined) {
-        const got = await downloadMedium(body.image, env, IMAGE_LIMIT, stopping.signal).catch(() => undefined)
-        if (got !== undefined) images.push({ mediaType: imageTypeOf(got.bytes, got.name), data: got.bytes.toString('base64') })
+        const got = await downloadMedium(body.image, env, IMAGE_LIMIT, stopping.signal).catch(error => error)
+        if (got?.overLimit === true) env.log?.warn?.('ds-bot im: wecom image is over the %d byte cap, skipped', IMAGE_LIMIT)
+        else if (got instanceof Error) { if (!stopped) env.log?.warn?.('ds-bot im: wecom image download failed: %s', got.message) }
+        else if (got?.bytes !== undefined) {
+          const mediaType = detectImageMediaType(got.bytes)
+          if (mediaType !== undefined) images.push({ mediaType, data: got.bytes.toString('base64') })
+          else files.push({ name: got.name || `wecom-${body.msgid ?? 'image'}`, data: got.bytes })
+        }
       }
       if (body.msgtype === 'file' || body.msgtype === 'video') {
         const media = body[body.msgtype]
         if (media?.url !== undefined) {
           const got = await downloadMedium(media, env, FILE_LIMIT, stopping.signal).catch(error => error)
           if (got?.overLimit === true) env.log?.warn?.('ds-bot im: wecom %s is over the %d byte cap, skipped', body.msgtype, FILE_LIMIT)
+          else if (got instanceof Error) { if (!stopped) env.log?.warn?.('ds-bot im: wecom %s download failed: %s', body.msgtype, got.message) }
           else if (got?.bytes !== undefined) files.push({ name: got.name || `wecom-${body.msgid ?? 'file'}`, data: got.bytes })
         }
       }
@@ -467,7 +485,12 @@ export default {
           if (item?.msgtype !== 'image' || item.image?.url === undefined) continue
           const got = await downloadMedium(item.image, env, IMAGE_LIMIT, stopping.signal).catch(error => error)
           if (got?.overLimit === true) env.log?.warn?.('ds-bot im: wecom mixed image is over the %d byte cap, skipped', IMAGE_LIMIT)
-          else if (got?.bytes !== undefined) images.push({ mediaType: imageTypeOf(got.bytes, got.name), data: got.bytes.toString('base64') })
+          else if (got instanceof Error) { if (!stopped) env.log?.warn?.('ds-bot im: wecom mixed image download failed: %s', got.message) }
+          else if (got?.bytes !== undefined) {
+            const mediaType = detectImageMediaType(got.bytes)
+            if (mediaType !== undefined) images.push({ mediaType, data: got.bytes.toString('base64') })
+            else files.push({ name: got.name || `wecom-${body.msgid ?? 'image'}`, data: got.bytes })
+          }
         }
       }
       // The core places one text part before every image, so splitting a mixed
@@ -491,14 +514,17 @@ export default {
         chat: { key, kind: direct ? 'direct' : 'group', title: '' },
         sender: { id: String(body.from?.userid ?? ''), name: String(body.from?.name ?? body.from?.userid ?? '') },
         text: words, images, files,
-        // Groups only count when the bot was @-ed — and WeCom pushes ONLY the
-        // group messages that @-ed the bot, with no reliable mention flag on
-        // the wire (the official SDK types define none; lobehub's protocol
-        // spec §3.4 and Tencent's WeKnora longconn.go both treat every pushed
-        // group message as mentioned). mention_robot was a guessed field that
-        // never exists, and it silently dropped every group mention in the core.
-        mentioned: body.chattype !== 'single',
+        // WeCom pushes ONLY the group messages that @-ed the bot (the official
+        // contract: 用户在群聊中@机器人或向机器人发送单聊消息时推送回调), and the
+        // wire carries no mention flag at all — mention_robot was a guessed field
+        // that never exists, so requiring it dropped every group mention in the
+        // core before pairing, registration or routing ever ran. The leading
+        // "@BotName" is NOT stripped here: nothing on the wire or in the config
+        // names the bot's display name (botId is the id, not the mention text),
+        // so guessing a cut would eat what the user wrote.
+        mentioned: body.chattype === 'group',
         messageId: String(body.msgid ?? ''),
+        quote: quotedOf(body.quote),
       })
     }
 
@@ -520,11 +546,16 @@ export default {
       if (!isCardEvent) return
       const card = evt.template_card_event ?? evt
       const eventMsgId = String(body.msgid ?? '')
-      if (eventMsgId !== '') {
+      const rememberEvent = eventMsgId !== ''
+      // In-flight dedupe: remember the msgid while the action runs, but release
+      // it on any failure/rejection so a gateway replay can retry instead of
+      // being swallowed as a duplicate.
+      if (rememberEvent) {
         if (seenEventIds.has(eventMsgId)) return
         seenEventIds.set(eventMsgId, Date.now())
         while (seenEventIds.size >= LAST_EVENT_ID_MAX) seenEventIds.delete(seenEventIds.keys().next().value)
       }
+      const releaseEvent = () => { if (rememberEvent) seenEventIds.delete(eventMsgId) }
       const key = chatKeyOf(body, card)
       // Checkbox votes answer with selected_items, whose option ids are this
       // adapter's button data payloads; button taps answer with event_key.
@@ -560,18 +591,32 @@ export default {
       // carries no userids in groups) and locked in a stranger's pick even
       // when the core then rejected the action. The core's answer path is
       // in-memory work, well inside WeCom's 5-second update window.
-      const accepted = await handlers.onAction({
-        chat: { key, kind: body.chattype === 'single' ? 'direct' : 'group', title: '' },
-        sender: { id: String(body.from?.userid ?? card.userid ?? ''), name: '' },
-        data: actionData,
-        messageId: eventMsgId,
-      }) === true
-      if (!accepted || headers?.req_id === undefined || ids.length === 0) return
-      // S5 (W34): the accepted action opens a typing stream on the event's
-      // req_id — the answer for this submission grows in the chat.
-      openEventStream(key, headers.req_id)
+      let accepted = false
+      try {
+        accepted = await handlers.onAction({
+          chat: { key, kind: body.chattype === 'single' ? 'direct' : 'group', title: '' },
+          sender: { id: String(body.from?.userid ?? card.userid ?? ''), name: '' },
+          data: actionData,
+          id: eventMsgId,
+          messageId: eventMsgId,
+        }) === true
+      } catch (error) {
+        releaseEvent()
+        throw error
+      }
+      if (!accepted || headers?.req_id === undefined || ids.length === 0) {
+        if (!accepted) releaseEvent()
+        return
+      }
+      const eventReqId = headers.req_id
       const greyTaskId = card.task_id ?? evt.task_id
       const reg = greyTaskId !== undefined ? cardRegistry.get(greyTaskId) : undefined
+      // The grey-out and the placeholder stream both ride the event's req_id.
+      // Send them one at a time through the per-req_id queue: two unacked
+      // frames on one req_id would let the FIFO receipt match settle the wrong
+      // waiter (a rate-limited grey-out would reject the stream's OPEN frame,
+      // and a rejected grey-out would leave the OPEN receipt unclaimed).
+      let greyBody
       if (reg === undefined) {
         // The registry entry is gone (restart, the 30-minute budget, an unknown
         // task_id): the core accepted the action, so grey the card out with
@@ -579,38 +624,28 @@ export default {
         // else unticked — instead of leaving an answered card clickable. The
         // option texts are best-effort reconstructions from the payload ids.
         env.log?.warn?.('ds-bot im: wecom card %s has no registry entry, greying out from the event', String(greyTaskId ?? '<none>'))
-        sendFrame({
-          cmd: 'aibot_respond_update_msg',
-          headers: { req_id: headers.req_id },
-          body: {
-            response_type: 'update_template_card',
-            ...(body.chattype === 'single' && body.from?.userid ? { userids: [String(body.from.userid)] } : {}),
-            template_card: {
-              card_type: 'vote_interaction',
-              ...(greyTaskId !== undefined ? { task_id: greyTaskId } : {}),
-              main_title: { title: '已提交' },
-              card_action: { type: 1, url: 'https://work.weixin.qq.com' },
-              checkbox: {
-                question_key: 'choice',
-                disable: true,
-                mode: 0,
-                option_list: ids.map(id => ({ id, text: id.slice(id.lastIndexOf(':') + 1), is_checked: true })),
-              },
-              submit_button: { text: '已提交', key: 'submit' },
+        greyBody = {
+          response_type: 'update_template_card',
+          ...(body.chattype === 'single' && body.from?.userid ? { userids: [String(body.from.userid)] } : {}),
+          template_card: {
+            card_type: 'vote_interaction',
+            ...(greyTaskId !== undefined ? { task_id: greyTaskId } : {}),
+            main_title: { title: '已提交' },
+            card_action: { type: 1, url: 'https://work.weixin.qq.com' },
+            checkbox: {
+              question_key: 'choice',
+              disable: true,
+              mode: 0,
+              option_list: ids.map(id => ({ id, text: id.slice(id.lastIndexOf(':') + 1), is_checked: true })),
             },
+            submit_button: { text: '已提交', key: 'submit' },
           },
-        })
-        if (greyTaskId !== undefined) cardRegistry.delete(greyTaskId)
-        return
-      }
-      // Accepted: grey the card out — update_template_card rides the event
-      // frame's req_id and must land inside WeCom's 5-second window, with the
-      // pick kept visible on the answered card.
-      const selSet = new Set(ids)
-      const greyed = sendFrame({
-        cmd: 'aibot_respond_update_msg',
-        headers: { req_id: headers.req_id },
-        body: {
+        }
+      } else {
+        // Accepted: grey the card out — update_template_card must land inside
+        // WeCom's 5-second window, with the pick kept visible on the card.
+        const selSet = new Set(ids)
+        greyBody = {
           response_type: 'update_template_card',
           ...(body.chattype === 'single' && body.from?.userid ? { userids: [String(body.from.userid)] } : {}),
           template_card: {
@@ -626,13 +661,29 @@ export default {
             },
             submit_button: { text: '已提交', key: 'submit' },
           },
-        },
-      })
-      // Dropping the entry before the frame left would waste the replay: if
-      // the grey-out never reached the wire, a later replay of this event can
+        }
+      }
+      let greyed = false
+      try {
+        await serializePassive(eventReqId, () => {
+          if (stopped || stopping.signal.aborted) return Promise.reject(new Error('stopped'))
+          return request('aibot_respond_update_msg', greyBody, eventReqId, { retireOnAmbiguous: true })
+        })
+        greyed = true
+      } catch (error) {
+        env.log?.warn?.('ds-bot im: wecom grey-out for card %s was not acknowledged: %s', String(greyTaskId ?? '<none>'), String(error?.message ?? error))
+      }
+      // Dropping the entry before the frame was acknowledged would waste the
+      // replay: if the grey-out never landed, a later replay of this event can
       // still grey the card out through the surviving registry entry.
-      if (greyed) cardRegistry.delete(greyTaskId)
-      else env.log?.warn?.('ds-bot im: wecom grey-out for card %s did not leave the socket, keeping the registry entry', String(greyTaskId))
+      if (greyed && greyTaskId !== undefined) cardRegistry.delete(greyTaskId)
+      // Let a replay retry the grey-out/stream when the accepted action could
+      // not complete its follow-up frames.
+      if (!greyed) releaseEvent()
+      // S5 (W34): the accepted action opens a typing stream on the event's
+      // req_id — the answer for this submission grows in the chat. Only once
+      // the grey-out is settled, so one req_id carries one unacked frame.
+      if (greyed) openEventStream(key, eventReqId)
     }
 
     const open = async () => {
@@ -647,7 +698,9 @@ export default {
       // The session behind the old socket is gone: its callback req_ids no longer
       // answer, and a send waiting on it is retried rather than stalled 15s.
       clearSessionReqIds()
-      rejectPending(new Error('WeCom socket closed before send was acknowledged'))
+      // Any frame already transmitted on the replaced socket may have reached
+      // the gateway before teardown; mark unknown rather than risking duplicates.
+      rejectPending(Object.assign(new Error('WeCom socket closed before send was acknowledged'), { unknown: true }))
       terminateSocket(previous, 4001, 'reconnect')
       let next
       try {
@@ -655,6 +708,7 @@ export default {
         if (stopped || generation !== gen) return
         next = new WebSocket(socketUrl(env))
         socket = next
+        boundPeerClose(next)
       } catch (error) {
         if (stopped || generation !== gen) return
         fail(`WeCom could not open a socket: ${socketError(error)}`)
@@ -706,11 +760,14 @@ export default {
           if (packet.errcode !== 0) {
             const held = shiftPending(packet.headers?.req_id)
             if (held !== undefined) {
-              const refusal = new Error(String(packet.errmsg ?? 'WeCom refused'))
+              const code = Number(packet.errcode)
+              const baseMsg = String(packet.errmsg ?? `WeCom refused (${packet.errcode})`)
+              const refusal = new Error(baseMsg.includes(String(packet.errcode)) ? baseMsg : `${baseMsg} (errcode ${packet.errcode})`)
+              refusal.errcode = code
               // A busy gateway or a rate limit heals on its own, so only those
               // receipts stay retryable; anything else names a message or a
               // configuration the gateway cannot ever accept.
-              if (!TRANSIENT_SEND_ERRCODES.has(Number(packet.errcode))) refusal.permanent = true
+              if (!TRANSIENT_SEND_ERRCODES.has(code)) refusal.permanent = true
               held.reject(refusal)
             }
             // A refused send is a failed job, not a broken connection: only a
@@ -733,17 +790,12 @@ export default {
             clearTimeout(subscribeTimer)
             subscribeTimer = undefined
             subscribed = true
+            reconnectAttempt = 0
+            lastError = undefined
             // The heartbeat belongs to the subscribed session: it starts here,
             // not at socket creation, so every ping has a full interval to come
             // back and none is judged before the session exists.
             startHeartbeat(gen, next)
-          }
-          // Never report ready before the current socket's aibot_subscribe receipt
-          // succeeds — otherwise heartbeats/unrelated errcode:0 frames mask a dead
-          // subscription while transmit() rejects every outbound reply.
-          if (subscribed) {
-            reconnectAttempt = 0
-            lastError = undefined
             handlers.onStatus({ state: 'ready', account: { id: botId, name: botId } })
           }
           return
@@ -766,6 +818,26 @@ export default {
             .catch(error => env.log?.warn?.('ds-bot im: wecom message failed: %s', error?.message ?? error))
         } else if (packet.cmd === 'aibot_event_callback') {
           const body = packet.body ?? {}
+          const eventType = body.event?.event_type ?? body.event_type
+          if (eventType === 'disconnected_event') {
+            const reason = String(
+              body.event?.disconnected_event?.reason
+              ?? body.disconnected_event?.reason
+              ?? 'WeCom disconnected this session (another client may have connected)',
+            )
+            env.log?.warn?.('ds-bot im: wecom disconnected_event: %s', reason)
+            subscribed = false
+            stopHeartbeat()
+            clearSessionReqIds()
+            // The gateway actively sent disconnected_event over a live socket,
+            // so any in-flight send may already have been processed before the
+            // disconnect kicked in — mark unknown rather than risking duplicates.
+            rejectPending(Object.assign(new Error('WeCom disconnected before send was acknowledged'), { unknown: true }))
+            reconnectAttempt = Math.max(reconnectAttempt, 3)
+            fail(reason)
+            terminateSocket(next, 4000, 'disconnected_event')
+            return
+          }
           const key = chatKeyOf(body, body.event?.template_card_event ?? body.template_card_event ?? {})
           const task = () => onEvent(packet.headers, body)
           void (key === '' ? task() : inboundOrder(key, task))
@@ -780,7 +852,12 @@ export default {
           clearTimeout(subscribeTimer)
           subscribeTimer = undefined
           clearSessionReqIds()
-          rejectPending(new Error('WeCom socket closed before send was acknowledged'))
+          // Heartbeat-proven dead/half-open links already rejected their
+          // pending sends synchronously as retryable in startHeartbeat(). Any
+          // send still pending on an ordinary peer/server close was transmitted
+          // over a live socket and may already have been processed, so mark it
+          // unknown (consistent with disconnected_event and send timeouts).
+          rejectPending(Object.assign(new Error('WeCom socket closed before send was acknowledged'), { unknown: true }))
         }
         if (stopped || generation !== gen || fatalAuth) return
         // A refusal stays on screen until a socket subscribes again.
@@ -887,6 +964,34 @@ export default {
       if (held?.timer !== undefined) clearTimeout(held.timer)
       typing.delete(chatKey)
     }
+    // P1-2: turn/end / abort / session-release closure — the core asks the
+    // adapter to finish the bubble with whatever was generated. Bound to the
+    // reqId the stream was opened on: if onCallback has rotated the req_id
+    // (a newer turn started), the stale state is dropped instead of written
+    // over the newer bubble.
+    const onReplyStreamEnd = (chatKey, text) => {
+      const held = typing.get(chatKey)
+      if (held === undefined || held.closed) return
+      held.closed = true
+      if (held.timer !== undefined) clearTimeout(held.timer)
+      typing.delete(chatKey)
+      // Resolve the channel once: the stream was opened on this req_id (a
+      // message callback's or a card event's). Re-reading passiveReqId later
+      // could pick up the next turn's message req_id.
+      const reqId = held.reqId ?? passiveReqId(chatKey)
+      if (reqId === undefined) return
+      void (async () => {
+        try {
+          const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: byteTruncate(String(text ?? ''), STREAM_CONTENT_MAX) } }
+          if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+          await serializePassive(reqId, () => {
+            if (stopped || stopping.signal.aborted) return Promise.resolve()
+            if ((held.reqId ?? passiveReqId(chatKey)) !== reqId) return Promise.resolve()
+            return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
+          })
+        } catch { /* best effort: the bubble just stays partial */ }
+      })()
+    }
     // S5 (W34): a card submission also opens a typing stream — the answer the
     // core generates for the accepted action grows in the chat like any other
     // reply. The placeholder rides the event's req_id (serialized behind the
@@ -913,63 +1018,80 @@ export default {
       })()
     }
     const onReplyStream = (chatKey, text, phase) => {
+      const nextText = String(text ?? '')
       const reason = (!typingConfig.enabled ? 'disabled' : stopped || stopping.signal.aborted ? 'stopped' : typingThrottled.has(chatKey) ? 'throttled' : (typing.get(chatKey)?.reqId ?? passiveReqId(chatKey)) === undefined ? 'no-reqid' : undefined)
-      diag('ors-enter', { chatKey, textLen: String(text ?? '').length, phase, reason })
       if (reason) return
       let held = typing.get(chatKey)
-      if (held?.closed === true) { diag('ors-skip', { chatKey, why: 'closed' }); return }
+      if (held?.closed === true) return
       if (held === undefined) {
-        if (phase === 'end') { diag('ors-skip', { chatKey, why: 'end-no-session' }); return }
-        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
+        if (phase === 'end') return
+        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId: passiveReqId(chatKey), state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false, inFlight: false }
         typing.set(chatKey, held)
       }
-      // Attempt reset after a tool call: the accumulator restarts from zero,
-      // so the throttle bookkeeping must restart with it — otherwise the
-      // stream stalls until the new text outgrows the old attempt's length.
-      if (held.text.length > String(text ?? '').length) held.lastLen = Math.min(held.lastLen, String(text ?? '').length)
-      held.text = String(text ?? '')
+      // A new attempt after a tool call restarts the accumulator from zero:
+      // reset the throttle bookkeeping with it, or the new attempt stays
+      // silent until it grows past the previous attempt's length.
+      if (nextText.length < held.text.length) { held.lastLen = 0; held.lastAt = 0 }
+      held.text = nextText
       const flush = async () => {
         held.timer = undefined
-        if (held.closed || stopped || stopping.signal.aborted) { diag('flush-skip', { chatKey, why: 'closed/stopped' }); return }
-        if (held.text === '' && held.lastLen === 0) { diag('flush-skip', { chatKey, why: 'empty' }); return }
-        const reqId = passiveReqId(chatKey)
-        if (reqId === undefined) { diag('flush-skip', { chatKey, why: 'no-reqid' }); stopTyping(chatKey); return }
+        if (held.closed || stopped || stopping.signal.aborted || held.inFlight) return
+        if (held.text === '' && held.lastLen === 0) return
+        const reqId = held.reqId ?? passiveReqId(chatKey)
+        if (reqId === undefined) { stopTyping(chatKey); return }
         // The first frame goes out whatever its size (the chat should see the
         // stream start right away); later frames wait for a worthwhile delta
         // inside an open throttle window.
         const first = held.lastAt === 0
-        if (!first && held.text.length - held.lastLen < STREAM_MIN_DELTA) { diag('flush-skip', { chatKey, why: 'min-delta' }); return }
-        // Past the protocol content cap the gateway would refuse the frame:
-        // stop typing here, the reply's finish path decides how to close.
+        if (!first && held.text.length - held.lastLen < STREAM_MIN_DELTA) return
+        // Past the protocol content cap the gateway would refuse the frame: stop
+        // sending typing frames, but keep the entry so the reply's send() can
+        // finish the open bubble (deleting it here would orphan the bubble).
         if (Buffer.byteLength(held.text, 'utf8') > STREAM_CONTENT_MAX) {
           typingThrottled.add(chatKey)
-          stopTyping(chatKey)
           return
         }
+        held.inFlight = true
+        let sent = false
         try {
           // The typing frame joins the same per-req_id serialization as the
-          // reply chunks, so a finish frame can never overtake a queued
-          // typing frame on the wire. The frame content is re-read under the
-          // lock: a burst of deltas during the first RTT queues several
-          // evaluations, and each transmits the LATEST accumulated text —
-          // frames are ordered and content-monotonic, never stale.
-          const body = { msgtype: 'stream', stream: { id: held.id, state: 'TYPING', finish: false, content: held.text } }
-          if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+          // reply chunks, so a finish frame can never overtake a queued typing
+          // frame. The content is read under the lock so deltas that arrived
+          // during the previous round trip are coalesced into one latest frame.
           await serializePassive(reqId, () => {
             if (held.closed || stopped || stopping.signal.aborted) return Promise.resolve()
-            return request('aibot_respond_msg', body, reqId)
+            if ((held.reqId ?? passiveReqId(chatKey)) !== reqId) return Promise.resolve()
+            const content = held.text
+            const body = { msgtype: 'stream', stream: { id: held.id, state: 'TYPING', finish: false, content } }
+            if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+            return request('aibot_respond_msg', body, reqId).then((result) => {
+              sent = true
+              held.lastAt = Date.now()
+              // Bookkeeping reflect what actually went on the wire, not text
+              // that arrived while the frame was unacknowledged.
+              held.lastLen = content.length
+              return result
+            })
           })
-          held.lastAt = Date.now()
-          held.lastLen = held.text.length
         } catch {
           // Rate limit, retired req_id, lost socket: stop typing for this chat
-          // at once — the reply itself still goes out through the ordinary
-          // loop, which is exactly the pre-typing behavior.
+          // at once — the reply itself still goes out through the ordinary loop.
           typingThrottled.add(chatKey)
           stopTyping(chatKey)
+          held.inFlight = false
+          return
+        }
+        held.inFlight = false
+        if (!sent || held.closed) return
+        // Text that arrived while the frame was in flight still needs a frame:
+        // wait out the rest of the throttle window, then send the latest text.
+        if (held.text.length > held.lastLen && held.timer === undefined) {
+          held.timer = setTimeout(() => { void flush() }, Math.max(0, typingConfig.throttleMs - (Date.now() - held.lastAt)))
+          held.timer.unref?.()
         }
       }
       // First frame immediately, later frames inside the throttle window.
+      if (held.inFlight) return
       if (held.lastAt !== 0 && Date.now() - held.lastAt < typingConfig.throttleMs) {
         if (held.timer === undefined) {
           held.timer = setTimeout(() => { void flush() }, typingConfig.throttleMs - (Date.now() - held.lastAt))
@@ -989,6 +1111,25 @@ export default {
     const buildCardFrame = async (chatKey, chunk, buttons, withDetail) => {
       const body = { msgtype: 'markdown', markdown: { content: chunk } }
       body.msgtype = 'template_card'
+      // Generic (non-vote) buttons keep the upstream text_notice shape with
+      // code-point-safe truncation (100/30 code points). Vote cards — question
+      // and approval payloads use the q:/a: data prefixes — take the
+      // vote_interaction checkbox path below.
+      if (!buttons.every(b => /^[qa]:/.test(String(b.data ?? '')))) {
+        body.template_card = {
+          card_type: 'text_notice',
+          main_title: { title: Array.from(chunk).slice(0, 100).join('') },
+          card_action: { type: 2, url: 'https://work.weixin.qq.com' },
+          button_selection: {
+            question_key: 'choice',
+            option_list: buttons.slice(0, 10).map(b => ({
+              id: b.data,
+              text: Array.from(String(b.label ?? '')).slice(0, 30).join(''),
+            })),
+          },
+        }
+        return body
+      }
       // vote_interaction + checkbox + submit_button is the shape verified
       // end-to-end against WeCom smart robots: text_notice renders NO
       // interactive fields (button_selection is silently dropped there),
@@ -1056,12 +1197,18 @@ export default {
       // facts were truncated: a destructive command must be readable
       // before it is approved. Best effort: a retried card chunk can
       // duplicate the detail message.
+      // The first non-empty line is the "<header>: <question>" skeleton the
+      // title and desc are built from; only the lines after it are body the
+      // card would lose (the header itself is not evidence of a long question).
+      const chunkLines = chunk.split('\n')
+      const firstLineAt = chunkLines.findIndex(l => l.trim() !== '')
+      const bodyLines = firstLineAt === -1 ? [] : chunkLines.slice(firstLineAt + 1)
       const needDetail = withDetail && (!isApproval
         ? (buttons.some(b => String(b.label ?? '').length > CARD_DETAIL_OPTION_CHARS)
           || cardDesc.length > CARD_DETAIL_DESC_CHARS
           || buttons.length > 20
           || descTruncated
-          || chunk.split('\n').some(l => l.trim().length > CARD_DETAIL_LINE_CHARS))
+          || bodyLines.some(l => l.trim().length > CARD_DETAIL_LINE_CHARS))
         : (descTruncated || plain.length > 120))
       if (needDetail) {
         try { await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chatKey }) } catch { /* best effort */ }
@@ -1094,11 +1241,12 @@ export default {
     }
 
     const sendChunk = async (chatKey, body, previousMessageId) => {
+      let fellBackFromPassive = false
       for (;;) {
         if (stopped || stopping.signal.aborted) {
           throw new Error('WeCom connection stopped before the send was acknowledged')
         }
-        const reqId = passiveReqId(chatKey)
+        const reqId = fellBackFromPassive ? undefined : passiveReqId(chatKey)
         if (reqId === undefined) {
           // aibot_send_msg takes the conversation id in `chatid` for group and
           // direct chats alike: a direct chat is addressed by the user's id
@@ -1108,20 +1256,31 @@ export default {
         }
         // Serialize passive sends per req_id so at most one aibot_respond_msg
         // awaits a receipt on a given callback req_id at a time. If an earlier
-        // send on that req_id times out or disconnects before ack, the req_id
-        // is retired and later sends fall back cleanly to aibot_send_msg with a
-        // fresh unique req_id instead of sharing the poisoned id with a late ack.
+        // send on that req_id times out or disconnects before ack, or receives a
+        // non-transient refusal, the req_id is retired and the send falls back
+        // once to aibot_send_msg with a fresh unique req_id instead of poisoning
+        // lastReqId for the rest of the passive window.
         const outcome = await serializePassive(reqId, async () => {
           if (stopped || stopping.signal.aborted) {
             throw new Error('WeCom connection stopped before the send was acknowledged')
           }
           if (retiredReqIds.has(reqId) || passiveReqId(chatKey) !== reqId) {
-            return { retry: true }
+            return { retry: true, fallback: false }
           }
-          const result = await request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
-          return { retry: false, messageId: result?.msgid !== undefined ? String(result.msgid) : undefined }
+          try {
+            const result = await request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
+            return { retry: false, messageId: result?.msgid !== undefined ? String(result.msgid) : previousMessageId }
+          } catch (error) {
+            if (error?.permanent === true) {
+              retireReqId(reqId)
+              env.log?.warn?.('ds-bot im: wecom passive reply refused (%s), falling back to aibot_send_msg', error.message)
+              return { retry: true, fallback: true }
+            }
+            throw error
+          }
         })
         if (!outcome.retry) return outcome.messageId
+        if (outcome.fallback) fellBackFromPassive = true
       }
     }
 
@@ -1172,6 +1331,7 @@ export default {
     return {
       setCopy,
       onReplyStream,
+      onReplyStreamEnd,
       onQueueLimitReached,
       onTokenBudgetExceeded,
       send: async (chat, message) => {
@@ -1188,7 +1348,8 @@ export default {
         const chunks = chunkMarkdown(fullText, TEXT_LIMIT)
         // The core retries the same message object when a chunk fails, so the
         // chunks already out must not go again — the chat would read them twice.
-        const done = delivered.get(message)?.text === fullText ? delivered.get(message) : undefined
+        const prev = typeof message === 'object' && message !== null ? delivered.get(message) : undefined
+        const done = prev?.text === String(text ?? '') && prev?.chatKey === chat.key ? prev : undefined
         if (done !== undefined && done.count >= chunks.length) return { messageId: done.messageId }
         let count = done?.count ?? 0
         let messageId = done?.messageId
@@ -1212,7 +1373,22 @@ export default {
             // otherwise duplicate the whole reply on top of the possibly
             // delivered stream. The ledger below makes that retry a no-op.
             if (error?.unknown === true) {
-              delivered.set(message, { text: fullText, count: chunks.length, messageId })
+              typing.delete(chat.key)
+              // The finish frame may have landed, but the interactive card is a
+              // separate frame and has NOT been sent yet. Send it now; if it
+              // also fails transiently, leave it unaccounted in the ledger so
+              // the core's retry delivers it.
+              delivered.set(message, { chatKey: chat.key, text: fullText, count: chunks.length, messageId })
+              if (buttons?.length > 0) {
+                try {
+                  const body = await buildCardFrame(chat.key, chunks[chunks.length - 1], buttons, false)
+                  messageId = await sendChunk(chat.key, body, messageId)
+                } catch {
+                  // Retrying only needs the card: the stream already carried
+                  // the full text, so the retry must not prepend a detail copy.
+                  delivered.set(message, { chatKey: chat.key, text: fullText, count: chunks.length - 1, messageId, streamed: true })
+                }
+              }
               return { messageId }
             }
             finished = false
@@ -1223,7 +1399,7 @@ export default {
             // interactive card is NOT yet (P2-4): a transient card failure
             // must let the retry re-send the card instead of short-circuiting
             // and dropping it.
-            delivered.set(message, { text: fullText, count: chunks.length - (buttons?.length > 0 ? 1 : 0), messageId })
+            delivered.set(message, { chatKey: chat.key, text: fullText, count: chunks.length - (buttons?.length > 0 ? 1 : 0), messageId, streamed: true })
             // The stream carried the full text, so the detail markdown that
             // guards long cards would only repeat it: the card is built with
             // detail suppressed, exactly like the chunk loop's own last chunk.
@@ -1233,7 +1409,7 @@ export default {
             }
             // The ledger stays: a core retry of this message object must be a
             // no-op (the finish frame and the card are already on the wire).
-            delivered.set(message, { text: fullText, count: chunks.length, messageId })
+            delivered.set(message, { chatKey: chat.key, text: fullText, count: chunks.length, messageId })
             return { messageId }
           }
         }
@@ -1243,7 +1419,8 @@ export default {
           let body = { msgtype: 'markdown', markdown: { content: chunk } }
           // Buttons ride a template card on the last chunk.
           if (index === chunks.length - 1 && buttons?.length > 0) {
-            body = await buildCardFrame(chat.key, chunk, buttons, true)
+            // A retry after a streamed finish only needs the card itself.
+            body = await buildCardFrame(chat.key, chunk, buttons, done?.streamed !== true)
           }
           // One callback req_id answers the whole turn: the protocol streams a
           // reply across several frames on the same req_id, so the id is reused
@@ -1251,9 +1428,11 @@ export default {
           // inside the socket session that issued it, and never after a timeout.
           messageId = await sendChunk(chat.key, body, messageId)
           count += 1
-          delivered.set(message, { text: fullText, count, messageId })
+          if (typeof message === 'object' && message !== null) {
+            delivered.set(message, { chatKey: chat.key, text: String(text ?? ''), count, messageId })
+          }
         }
-        delivered.delete(message)
+        if (typeof message === 'object' && message !== null) delivered.delete(message)
         return { messageId }
       },
       stop: () => {
@@ -1276,8 +1455,10 @@ export default {
         // may or may not have left. The rejection stays retryable — without the
         // stopped marker the core hands it to the replacement runner on a
         // settings save or keeps it for Try again — and the delivered-chunk
-        // ledger means only the one unacknowledged chunk can ever repeat.
-        rejectPending(new Error('WeCom connection stopped before the send was acknowledged'))
+        // Any frame already written to the live socket before stop() may have
+        // been processed by the gateway before the close arrived; mark unknown
+        // rather than replaying a duplicate message or card.
+        rejectPending(Object.assign(new Error('WeCom connection stopped before the send was acknowledged'), { unknown: true }))
         subscribed = false
         const previous = socket
         socket = undefined
@@ -1295,17 +1476,35 @@ export default {
 // oversized attachment costs neither the buffer nor the decrypt. Checking the size
 // after buffering would have guarded nothing: the memory is already spent by then.
 async function downloadMedium(medium, env, limit, signal) {
-  const response = await env.fetch(String(medium.url), { signal: mediaSignal(signal) })
+  const url = String(medium?.url ?? '').trim()
+  if (!isHttpUrl(url)) {
+    env.log?.warn?.('ds-bot im: wecom media has invalid URL, skipped')
+    return undefined
+  }
+  const response = await env.fetch(url, { signal: mediaSignal(signal) })
   if (!response.ok) {
     await discardBody(response)
+    env.log?.warn?.('ds-bot im: wecom media download answered %s', response.status)
     return undefined
   }
   const got = await readCappedBytes(response, limit)
   if (got.overLimit) throw Object.assign(new Error('over the media cap'), { overLimit: true })
-  if (got.bytes === undefined) return undefined
+  if (got.bytes === undefined || got.bytes.length === 0) return undefined
   const key = Buffer.from(String(medium.aeskey ?? ''), 'base64')
-  if (key.length !== 32) return undefined
-  return { bytes: decryptMedia(got.bytes, key), name: filenameOf(response.headers?.get?.('content-disposition')) }
+  if (key.length !== 32) {
+    env.log?.warn?.('ds-bot im: wecom media missing valid AES-256 key, skipped')
+    return undefined
+  }
+  if (got.bytes.length % 16 !== 0) {
+    env.log?.warn?.('ds-bot im: wecom media ciphertext length %d is not a multiple of 16, skipped', got.bytes.length)
+    return undefined
+  }
+  try {
+    return { bytes: decryptMedia(got.bytes, key), name: filenameOf(response.headers?.get?.('content-disposition')) }
+  } catch (error) {
+    env.log?.warn?.('ds-bot im: wecom media decrypt failed: %s', error?.message ?? error)
+    return undefined
+  }
 }
 
 // WeCom pads to a 32-byte block, not the 16 that `setAutoPadding` assumes, so the
@@ -1335,20 +1534,20 @@ function filenameOf(contentDisposition) {
   try { return decodeURIComponent(name) } catch { return name }
 }
 
-// WeCom does not say what an image is: declare what the bytes actually are, since a
-// decrypted PNG labelled image/jpeg fails admission later on. The name is only a
-// fallback for a format the signatures do not cover.
-function imageTypeOf(bytes, name) {
-  const at = (offset, ...signature) => signature.every((byte, index) => bytes[offset + index] === byte)
-  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png'
-  if (at(0, 0xff, 0xd8, 0xff)) return 'image/jpeg'
-  if (at(0, 0x47, 0x49, 0x46, 0x38)) return 'image/gif'
-  if (at(0, 0x42, 0x4d)) return 'image/bmp'
-  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return 'image/webp'
-  const ext = String(name ?? '').toLowerCase().match(/\.([a-z0-9]+)$/)?.[1]
-  if (ext === 'png') return 'image/png'
-  if (ext === 'gif') return 'image/gif'
-  if (ext === 'webp') return 'image/webp'
-  if (ext === 'bmp') return 'image/bmp'
-  return 'image/jpeg'
+function quotedOf(quote) {
+  if (quote === null || typeof quote !== 'object') return undefined
+  const parts = []
+  if (quote.msgtype === 'mixed' || Array.isArray(quote.mixed?.msg_item)) {
+    for (const item of Array.isArray(quote.mixed?.msg_item) ? quote.mixed.msg_item : []) {
+      if (item?.msgtype === 'text' || item?.text?.content !== undefined) {
+        const text = String(item?.text?.content ?? '').trim()
+        if (text !== '') parts.push(text)
+      }
+    }
+  }
+  const directText = String(quote.text?.content ?? quote.voice?.content ?? '').trim()
+  if (directText !== '' && !parts.includes(directText)) parts.unshift(directText)
+  const text = parts.join('\n').trim()
+  if (text === '') return undefined
+  return { ids: [], text }
 }

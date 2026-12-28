@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { ACCENT_INKS, INKS, luminance } from '../src/client/inks.js'
+import { ACCENT_INKS, INKS, luminance } from '../src/shared/inks.js'
 import { allThemes, shellTokens, themeCss } from '../src/client/themes.js'
 
 // The browser bundle holds every style sheet ds-bot installs; the bundle test
@@ -190,4 +190,13 @@ test('a skin that repaints only the bubble background-color leaves the user surf
       assert.equal(parse(vars['--bt-user']).alpha, 1, `${id} ${dark ? 'dark' : 'light'}: the user surface must be opaque`)
     }
   }
+})
+
+test('folded user bodies and DSH quote previews bound their intrinsic width and clamp short fade masks', () => {
+  const { body: bubbleBody } = ruleFor('[class*="_userRow"] [class*="_bubble"]')
+  assert.equal(declared(bubbleBody, 'box-sizing'), 'border-box')
+  assert.match(bundle, /\.bt-fold-body\{[^}]*max-width:100%[^}]*min-width:0/)
+  assert.match(bundle, /\[data-folded\] \.bt-fold-body\{[^}]*calc\(100% - min\(40px,35%\)\)/)
+  assert.match(bundle, /\.bt-uhost \[data-quote-preview\],\[class\*="_userRow"\] \[data-quote-preview\]\{max-width:min\(100%,300px\);color:color-mix\(in srgb,currentColor 82%,transparent\)\}/)
+  assert.match(bundle, /\.bt-uhost \[data-quote-preview-text\],\[class\*="_userRow"\] \[data-quote-preview-text\]\{max-width:280px\}/)
 })
