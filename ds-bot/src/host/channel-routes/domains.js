@@ -210,14 +210,35 @@ export function updateRoutes(rt, ch) {
   return {
     'update-check': {
       readOnly: true,
-      handler: async ({ body }) => {
+      handler: async ({ body, remote }) => {
         const fresh = body.fresh === true
-        return { ...(await rt.updateCheck({ fresh })), dsh: (await rt.dshUpdateCheck?.({ fresh })) ?? null }
+        const checked = await rt.updateCheck({ fresh })
+        return {
+          ...checked,
+          ...(remote ? { rollbackSupported: false } : {}),
+          dsh: (await rt.dshUpdateCheck?.({ fresh })) ?? null,
+        }
       },
     },
     'update-install': {
       readOnly: true,
       handler: () => rt.updateStart(),
+    },
+    'update-versions': {
+      readOnly: true,
+      handler: async ({ body, remote }) => {
+        if (remote) throw ch.fail('Version rollback is only available on this computer', 'bot/refused')
+        return await rt.updateVersions({ fresh: body.fresh === true })
+      },
+    },
+    'update-rollback': {
+      handler: async ({ body, remote }) => {
+        if (remote) throw ch.fail('Version rollback is only available on this computer', 'bot/refused')
+        if (typeof body.version !== 'string' || body.version.trim() === '') {
+          throw ch.fail('Version is required', 'bot/invalid')
+        }
+        return await rt.updateRollback(body.version)
+      },
     },
     'release-notes-claim': {
       handler: async ({ body, remote }) => {
