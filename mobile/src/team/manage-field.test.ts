@@ -109,18 +109,20 @@ function createHarness(
   const navRouteCtx = { _ctx: 'NavigationRouteContext' }
   const preventedMap = new Map<string, string>()
   let preventedRoutes: Record<string, { preventRemove: boolean }> = {}
-  const preventRemoveValue = {
-    setPreventRemove: (id: string, routeKey: string, prevent: boolean) => {
-      if (prevent) preventedMap.set(id, routeKey)
-      else preventedMap.delete(id)
-    },
-    notifyPreventRemove: () => {
-      const next: Record<string, { preventRemove: boolean }> = {}
-      for (const routeKey of preventedMap.values()) next[routeKey] = { preventRemove: true }
-      preventedRoutes = next
-    },
-    get preventedRoutes() { return preventedRoutes },
+  let preventRemoveNotifyCount = 0
+  const setPreventRemove = (id: string, routeKey: string, prevent: boolean) => {
+    if (prevent) preventedMap.set(id, routeKey)
+    else preventedMap.delete(id)
   }
+  const notifyPreventRemove = () => {
+    preventRemoveNotifyCount += 1
+    const next: Record<string, { preventRemove: boolean }> = {}
+    for (const routeKey of preventedMap.values()) next[routeKey] = { preventRemove: true }
+    preventedRoutes = next
+    // Match @react-navigation/core PreventRemoveProvider emitting a new context object reference.
+    preventRemoveValue = { setPreventRemove, notifyPreventRemove, preventedRoutes }
+  }
+  let preventRemoveValue = { setPreventRemove, notifyPreventRemove, preventedRoutes }
 
   const alerts: [string, string][] = []
   const jsx = (type: unknown, props: Record<string, any>) => ({ type, props })
@@ -243,6 +245,7 @@ function createHarness(
   const exports: Record<string, any> = {}
   runInNewContext(source, { exports, require: (name: string) => modules[name] ?? {} })
 
+  let visitedSlots: Set<string> | null = null
   const expand = (node: unknown, path: string): unknown => {
     if (Array.isArray(node)) return node.map((child, i) => expand(child, `${path}.${i}`))
     if (!node || typeof node !== 'object' || !('type' in node)) return node
@@ -251,7 +254,9 @@ function createHarness(
       const prevSlot = activeSlot
       const prevHook = hookCursor
       const prevEffect = effectCursor
-      activeSlot = getSlot(`${path}:${element.type.name || 'anon'}`)
+      const slotKey = `${path}:${element.type.name || 'anon'}`
+      visitedSlots?.add(slotKey)
+      activeSlot = getSlot(slotKey)
       hookCursor = 0
       effectCursor = 0
       let rendered: unknown
@@ -274,7 +279,16 @@ function createHarness(
   }
 
   const render = (name: string, props: unknown): RenderedNode => {
+    visitedSlots = new Set()
     const tree = expand({ type: exports[name], props }, name) as RenderedNode
+    const visited = visitedSlots
+    visitedSlots = null
+    for (const [key, slot] of [...slots.entries()]) {
+      if (!visited.has(key)) {
+        for (const eff of slot.effects) eff?.cleanup?.()
+        slots.delete(key)
+      }
+    }
     for (const effect of pendingEffects.splice(0)) effect()
     return tree
   }
@@ -293,6 +307,7 @@ function createHarness(
     getTeam: () => currentTeam,
     setTeam: (next: Record<string, unknown>) => { currentTeam = next },
     isRemovePrevented: (routeKey: string) => preventedRoutes[routeKey]?.preventRemove === true,
+    preventRemoveNotifyCount: () => preventRemoveNotifyCount,
   }
 }
 
@@ -1107,17 +1122,13 @@ test('new edit in another field during a failed beforeRemove flush is still flus
   await flushMicrotasks()
   assert.equal(nav.isRemoved(), false)
 
-  // Second back must still intercept and flush Label ('Ops') instead of bypassing via failedRef.
+  // Second back must still intercept and flush Label ('Ops') without retrying the already-failed Name.
   const secondBack = nav.navigation.goBack()
   assert.equal(secondBack.prevented, true)
   await flushMicrotasks()
   assert.equal(writes.some(w => w.role === 'Ops'), true, 'unattempted Label draft is flushed on second back')
-  assert.equal(nav.isRemoved(), false, 'stays on screen because Name failed again')
-
-  // Third back with only the unchanged failed Name draft leaves via escape hatch.
-  const thirdBack = nav.navigation.goBack()
-  assert.equal(thirdBack.prevented, false)
-  assert.equal(nav.isRemoved(), true)
+  assert.equal(nameAttempts, 1, 'already-failed Name draft is not retried when flushing Label')
+  assert.equal(nav.isRemoved(), true, 'leaves cleanly once the new Label edit saves and only already-failed Name remains')
   harness.unmount()
 })
 
@@ -1743,4 +1754,194 @@ test('unfocused BotEdit and GroupSettings do not raise read-only alert when enti
     harness.unmount()
   }
 })
+
+test('useFieldFlush does not loop PreventRemoveContext effect when context object identity changes on notifyPreventRemove', async () => {
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async () => ({}))
+  const routeKey = 'BotEdit-prevent-identity'
+  const props = { route: { key: routeKey, params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+  const afterMount = harness.preventRemoveNotifyCount()
+  assert.equal(afterMount, 1, 'initial mount notifies PreventRemoveContext once')
+
+  // Re-rendering after notifyPreventRemove published a new context object must NOT re-run effect cleanup/setup.
+  tree = harness.render('BotEdit', props)
+  assert.equal(harness.preventRemoveNotifyCount(), afterMount, 're-render with new context object identity does not re-trigger effect')
+
+  // Typing a draft calls notifyPreventRemove once (publishing a new context object); subsequent re-renders stay stable.
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
+  assert.equal(harness.isRemovePrevented(routeKey), true)
+  const afterDirty = harness.preventRemoveNotifyCount()
+  assert.equal(afterDirty, afterMount + 1)
+
+  tree = harness.render('BotEdit', props)
+  tree = harness.render('BotEdit', props)
+  assert.equal(harness.preventRemoveNotifyCount(), afterDirty, 're-renders after dirty notifyPreventRemove do not loop')
+  assert.equal(harness.isRemovePrevented(routeKey), true)
+
+  harness.unmount()
+  assert.equal(harness.isRemovePrevented(routeKey), false)
+})
+
+test('stale required-field pending callback does not clear draft or bypass isDirty while a newer save is in flight', async () => {
+  const write1 = deferred<unknown>()
+  const write2 = deferred<unknown>()
+  const writes: Record<string, unknown>[] = []
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), (_name, body) => {
+    writes.push(body)
+    if (body.name === 'Bob') return write1.promise
+    if (body.name === 'Charlie') return write2.promise
+    return Promise.resolve({})
+  })
+  const routeKey = 'BotEdit-required-stale-pending'
+  const props = { route: { key: routeKey, params: { botId: 'b1' } }, navigation: nav.navigation }
+  const tree = harness.render('BotEdit', props)
+
+  // 1. Type 'Bob' and blur -> write1 starts.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Bob')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+  assert.equal(writes.length, 1)
+
+  // 2. While write1 is in flight, clear Name to '' and blur -> attaches write1.promise.then(...).
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+
+  // 3. Before write1 settles, type 'Charlie' and blur -> write2 starts; then clear Name to ''.
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Charlie')
+  findInputByPlaceholder(tree, 'Bob').props.onBlur()
+  assert.equal(writes.length, 2)
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('')
+
+  // 4. write1 settles while write2 is still in flight -> must NOT clear draft or disarm beforeRemove.
+  write1.resolve({})
+  await flushMicrotasks()
+  assert.equal(harness.isRemovePrevented(routeKey), true, 'preventRemove stays armed while write2 is in flight')
+
+  // 5. User taps Back -> must wait for write2 instead of leaving immediately.
+  const back = nav.navigation.goBack()
+  assert.equal(back.prevented, true, 'beforeRemove waits for write2')
+  await flushMicrotasks()
+  assert.equal(nav.isRemoved(), false, 'stays on screen while write2 is pending')
+
+  // 6. write2 settles -> leaves cleanly.
+  write2.resolve({})
+  await flushMicrotasks()
+  assert.equal(nav.isRemoved(), true, 'leaves once write2 resolves')
+  harness.unmount()
+})
+
+test('duty text Field unmount save after duty switch-on failure rollback does not clear switch ErrorNote', async () => {
+  const switchGate = deferred<unknown>()
+  const writes: Record<string, unknown>[] = []
+  const nav = createNavigation()
+  const baseTeam = botTeam()
+  let harness!: ReturnType<typeof createHarness>
+  harness = createHarness(baseTeam, async (name, body) => {
+    writes.push(body)
+    const duty = body.duty as { on?: boolean; text?: string } | undefined
+    if (duty && duty.on === true && !('text' in duty)) {
+      // Optimistically enable duty so the text Field mounts immediately.
+      harness.setTeam(optimistic(harness.getTeam() as any, name, body) as unknown as Record<string, unknown>)
+      return switchGate.promise
+    }
+    return {}
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // 1. Toggle "Finds its own work" ON -> optimistic update mounts text Field.
+  const dutySwitch = collectNodes(tree).find(n => n.type === 'Pressable' && n.props.accessibilityRole === 'switch' && textContents(n).includes('Finds its own work'))
+  assert.ok(dutySwitch)
+  dutySwitch.props.onPress()
+  tree = harness.render('BotEdit', props)
+
+  // 2. While switch-on write is in flight, type into "What it takes care of".
+  const dutyInput = findInputByPlaceholder(tree, 'What should it take care of? Leave this empty and it asks you.')
+  dutyInput.props.onChangeText('Check CI')
+
+  // 3. Switch-on write fails and optimistic state rolls back (bot.duty = undefined).
+  switchGate.reject(new Error('Duty switch failed'))
+  harness.setTeam(baseTeam)
+  await flushMicrotasks()
+
+  // 4. Re-render unmounts the text Field, triggering unmount saveField({ duty: { text: 'Check CI', on: false } }).
+  tree = harness.render('BotEdit', props)
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+
+  assert.equal(writes.length, 2, 'switch write + unmount text write both ran')
+  assert.deepEqual(JSON.parse(JSON.stringify(writes[1])), { id: 'b1', duty: { text: 'Check CI', on: false } })
+  assert.ok(textContents(tree).includes('Duty switch failed'), 'unmount save with on:false must not clear switch failure ErrorNote')
+  harness.unmount()
+})
+
+test('back with a new dirty field flushes only new dirty fields and does not retry already-failed or flush-canceled sibling fields', async () => {
+  // 1. Sibling field already failed on blur -> editing another field and pressing Back only flushes the new field.
+  {
+    const writes: Record<string, unknown>[] = []
+    const nav = createNavigation()
+    const harness = createHarness(botTeam(), async (_name, body) => {
+      writes.push(body)
+      if (body.name === 'Taken') throw new Error('Name Taken is not available')
+      return {}
+    })
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    let tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Bob').props.onChangeText('Taken')
+    findInputByPlaceholder(tree, 'Bob').props.onBlur()
+    await flushMicrotasks()
+    tree = harness.render('BotEdit', props)
+    assert.equal(writes.length, 1)
+    assert.ok(textContents(tree).includes('Name Taken is not available'))
+
+    // Edit Label (without touching failed Name) and press Back.
+    findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('NewRole')
+    const back = nav.navigation.goBack()
+    assert.equal(back.prevented, true)
+    await flushMicrotasks()
+
+    assert.equal(writes.length, 2, 'only Label is flushed; already-failed Name is not retried')
+    assert.deepEqual({ ...writes[1] }, { id: 'b1', role: 'NewRole' })
+    assert.equal(nav.isRemoved(), true, 'leaves cleanly after Label saves')
+    harness.unmount()
+  }
+
+  // 2. Sibling field had unlock/canceled on a previous flush -> editing another field and pressing Back does not re-prompt unlock for it.
+  {
+    const writes: Record<string, unknown>[] = []
+    const nav = createNavigation()
+    const harness = createHarness(botTeam(), async (_name, body) => {
+      writes.push(body)
+      if ('name' in body) {
+        const err = new Error('Canceled') as Error & { code: string }
+        err.code = 'unlock/canceled'
+        throw err
+      }
+      return {}
+    })
+    const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+    const tree = harness.render('BotEdit', props)
+
+    findInputByPlaceholder(tree, 'Bob').props.onChangeText('Alice2')
+    const firstBack = nav.navigation.goBack()
+    assert.equal(firstBack.prevented, true)
+    await flushMicrotasks()
+    assert.equal(nav.isRemoved(), false)
+    assert.equal(writes.length, 1)
+
+    // Edit Label and press Back -> should flush Label only, not re-trigger unlock for Name.
+    findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops2')
+    const secondBack = nav.navigation.goBack()
+    assert.equal(secondBack.prevented, true)
+    await flushMicrotasks()
+
+    assert.equal(writes.length, 2, 'only Label is flushed; flush-canceled Name is not retried')
+    assert.deepEqual({ ...writes[1] }, { id: 'b1', role: 'Ops2' })
+    assert.equal(nav.isRemoved(), true, 'leaves cleanly after Label saves')
+    harness.unmount()
+  }
+})
+
 

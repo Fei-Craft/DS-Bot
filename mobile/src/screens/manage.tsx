@@ -69,15 +69,14 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
   hasFailedFields: () => boolean
 } {
   const rawPreventRemove = useContext(PreventRemoveContext)
-  const preventRemove = typeof rawPreventRemove?.setPreventRemove === 'function' && typeof rawPreventRemove?.notifyPreventRemove === 'function'
-    ? rawPreventRemove
-    : undefined
+  const setPreventRemove = typeof rawPreventRemove?.setPreventRemove === 'function' ? rawPreventRemove.setPreventRemove : undefined
+  const notifyPreventRemove = typeof rawPreventRemove?.notifyPreventRemove === 'function' ? rawPreventRemove.notifyPreventRemove : undefined
   const contextRoute = useContext(NavigationRouteContext)
   const routeKey = route?.key ?? (typeof contextRoute?.key === 'string' ? contextRoute.key : undefined)
   const preventIdRef = useRef<string | null>(null)
   if (preventIdRef.current === null) preventIdRef.current = `field-flush-${++nextPreventRemoveId}`
-  const preventCtxRef = useRef({ preventRemove, routeKey })
-  preventCtxRef.current = { preventRemove, routeKey }
+  const preventCtxRef = useRef({ setPreventRemove, notifyPreventRemove, routeKey })
+  preventCtxRef.current = { setPreventRemove, notifyPreventRemove, routeKey }
   const preventedRef = useRef(false)
   const entriesRef = useRef<Set<FieldEntry> | null>(null)
   if (entriesRef.current === null) entriesRef.current = new Set()
@@ -96,13 +95,13 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
   }
 
   const syncPreventRemove = () => {
-    const { preventRemove: ctx, routeKey: key } = preventCtxRef.current
-    if (ctx === undefined || key === undefined) return
+    const { setPreventRemove: setPrevent, notifyPreventRemove: notifyPrevent, routeKey: key } = preventCtxRef.current
+    if (setPrevent === undefined || notifyPrevent === undefined || key === undefined) return
     const next = shouldPreventRemove()
     if (preventedRef.current === next) return
     preventedRef.current = next
-    ctx.setPreventRemove(preventIdRef.current!, key, next)
-    ctx.notifyPreventRemove()
+    setPrevent(preventIdRef.current!, key, next)
+    notifyPrevent()
   }
 
   const registryRef = useRef<FieldRegistry | null>(null)
@@ -136,18 +135,18 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
   }
 
   useEffect(() => {
-    if (preventRemove === undefined || routeKey === undefined) return
+    if (setPreventRemove === undefined || notifyPreventRemove === undefined || routeKey === undefined) return
     const id = preventIdRef.current!
     const next = shouldPreventRemove()
     preventedRef.current = next
-    preventRemove.setPreventRemove(id, routeKey, next)
-    preventRemove.notifyPreventRemove()
+    setPreventRemove(id, routeKey, next)
+    notifyPreventRemove()
     return () => {
       preventedRef.current = false
-      preventRemove.setPreventRemove(id, routeKey, false)
-      preventRemove.notifyPreventRemove()
+      setPreventRemove(id, routeKey, false)
+      notifyPreventRemove()
     }
-  }, [preventRemove, routeKey, entityKey])
+  }, [setPreventRemove, notifyPreventRemove, routeKey, entityKey])
 
   useEffect(() => {
     syncPreventRemove()
@@ -176,17 +175,18 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
         flushingRef.current.wasFocused = isFocused()
         return
       }
-      if (dirty.every(entry => entry.canLeave())) return
+      const toFlush = dirty.filter(entry => !entry.canLeave())
+      if (toFlush.length === 0) return
       event.preventDefault()
       const state = { action: event.data.action, wasFocused: isFocused() }
       flushingRef.current = state
       syncPreventRemove()
-      void Promise.all(dirty.map(entry => entry.flush())).then(results => {
+      void Promise.all(toFlush.map(entry => entry.flush())).then(results => {
         if (flushingRef.current === state) flushingRef.current = null
         if (!active) return
         syncPreventRemove()
         const remaining = [...entries].filter(entry => entry.isDirty())
-        if (results.every(Boolean) && remaining.length === 0) {
+        if (results.every(Boolean) && remaining.every(entry => entry.canLeave())) {
           dispatchLeave(state.action, state.wasFocused)
         }
       })
@@ -221,14 +221,14 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean) {
   }
   // Answers whether it landed. A page that is gone has nowhere to say why it did not, and
   // nothing left to close: what `done` would leave is by then another page.
-  const submit = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void, fromField = false): Promise<boolean | 'canceled'> => {
+  const submit = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void, fromField = false, keepError = false): Promise<boolean | 'canceled'> => {
     const startFailGen = failGen.current
     const myGen = ++writeGen.current
     const keys = `${name}:${Object.keys(body).sort().join(',')}`
     try {
       const value = await call(name, body)
-      const supersededSameWrite = lastFail.current !== null && myGen > lastFail.current.gen && lastFail.current.keys === keys
-      if ((failGen.current === startFailGen || supersededSameWrite) && !hasFailedFields?.()) setError(null)
+      const supersededSameWrite = lastFail.current !== null && myGen > lastFail.current.gen && lastFail.current.keys === keys && lastFail.current.fromField === fromField
+      if (!keepError && (failGen.current === startFailGen || supersededSameWrite) && !hasFailedFields?.()) setError(null)
       if (here.current) done?.(value)
       return true
     } catch (failure) {
@@ -521,10 +521,10 @@ export function BotEdit({ route, navigation }: any) {
     if (readOnlyNow.current) { fail(t('Opened in another window')); return false }
     return await run('update-bot', { id: bot.id, ...patch })
   }
-  const saveField = async (patch: Record<string, unknown>) => {
+  const saveField = async (patch: Record<string, unknown>, keepError = false) => {
     if (deleting.current || gone.current) return 'skipped' as const
     if (readOnlyNow.current) { fail(t('Opened in another window'), true); return false }
-    return await submit('update-bot', { id: bot.id, ...patch }, undefined, true)
+    return await submit('update-bot', { id: bot.id, ...patch }, undefined, true, keepError)
   }
   const remove = () => {
     if (readOnlyNow.current || deleting.current || gone.current) return
@@ -572,7 +572,7 @@ export function BotEdit({ route, navigation }: any) {
         </Section>
         <Section>
           <SwitchRow label={t('Finds its own work')} on={bot.duty?.on === true} disabled={readOnly} onChange={on => { dutyOn.current = on; void save({ duty: { on } }) }} />
-          {bot.duty?.on === true ? <Field label={t('What it takes care of')} value={bot.duty.text} multiline placeholder={t('What should it take care of? Leave this empty and it asks you.')} disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={text => saveField({ duty: { text, on: dutyOn.current } })} /> : null}
+          {bot.duty?.on === true ? <Field label={t('What it takes care of')} value={bot.duty.text} multiline placeholder={t('What should it take care of? Leave this empty and it asks you.')} disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={text => saveField({ duty: { text, on: dutyOn.current } }, !dutyOn.current)} /> : null}
         </Section>
         <Section>
           <SwitchRow label={t('Private')} hint={t('Other Bots cannot read its folder, memory or chats, and you approve what it shares with them.')}

@@ -249,6 +249,7 @@ export function Field({ label, value, placeholder, multiline, disabled, required
       if (pending === null) { clearDraft(); return Promise.resolve(true) }
       if (mode === 'flush') pending.fromFlush = true
       return pending.promise.then(ok => {
+        if (sending.current !== null) return ok
         if (latest.current.draft !== null && latest.current.draft.trim() === '') {
           if (ok) clearDraft()
           else {
@@ -313,8 +314,9 @@ export function Field({ label, value, placeholder, multiline, disabled, required
     entryRef.current = {
       isDirty: () => {
         const { draft: typed, value: saved, disabled: off, required: needed } = latest.current
-        if (off === true || typed === null) return false
+        if (off === true) return false
         if (sending.current !== null) return true
+        if (typed === null) return false
         const next = typed.trim()
         if (needed && next === '') return false
         return next !== (saved ?? '')
