@@ -8020,9 +8020,16 @@ export function install(rt) {
     const ready = stoppedImages.length ? await rt.readyGroupImages(stoppedImages, member) : undefined
     // Only the member missing an image needs a note. Leave the shared history intact.
     const readLine = memberText(room)
-    const promptLine = line => line.imageReadingStopped === true && line.images?.some(image => image != null && !ready.has(image))
-      ? `${readLine(line)}\n[Image attached but not read.]`
-      : readLine(line)
+    const promptLine = line => {
+      const text = readLine(line)
+      if (line.imageReadingStopped !== true || !line.images?.length) return text
+      const images = line.images.filter(image => image != null)
+      const missing = images.flatMap((image, i) => ready.has(image) ? [] : [i + 1])
+      if (missing.length === 0) return text
+      if (images.length === 1) return `${text}\n[Image attached but not read.]`
+      const label = missing.length === 1 ? 'Image' : 'Images'
+      return `${text}\n[${label} ${missing.join(', ')} of ${images.length} attached but not read.]`
+    }
     const text = [
       ...headerBlocks,
       goal,
@@ -10040,18 +10047,19 @@ export function install(rt) {
     return deduped.duplicates.length > 0 ? { ok: true, duplicates: deduped.duplicates } : true
   }
 
+  // A report may already be tracking a real invite. Only cancel the queued obligation.
+  const retireQueuedPost = (post, dropReport = true) => {
+    if (dropReport && post.reportId !== undefined) dropRoomReport(post.reportId, { queuedOnly: true })
+    if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
+  }
+  const discardStoppedPost = (room, post) => {
+    if (!isPostStoppedByRoomGen(room, post)) return false
+    retireQueuedPost(post)
+    return true
+  }
+
   async function joinRound(room, running, posts, agent) {
-    const filterJoinPosts = (list) => {
-      const kept = []
-      for (const post of list) {
-        if (isPostStoppedByRoomGen(room, post)) {
-          if (post?.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
-        } else {
-          kept.push(post)
-        }
-      }
-      return kept
-    }
+    const filterJoinPosts = list => list.filter(post => !discardStoppedPost(room, post))
     posts = filterJoinPosts(posts)
     if (posts.length === 0) return
     // The posts left every scanned queue the moment `group_relay` dequeued them, but the
@@ -10139,7 +10147,11 @@ export function install(rt) {
     try {
     const members = room.members.map(rt.botOf).filter(Boolean)
     for (const post of posts) {
-      if (post.logged !== undefined || isPostStoppedByRoomGen(room, post)) continue
+      if (discardStoppedPost(room, post)) {
+        clearDequeuedPost(round, room.id, post)
+        continue
+      }
+      if (post.logged !== undefined) continue
       const resumedIds = post.resumedWorkIds ?? takePendingResumedWorks(post.exchangeId)
       if (post.resumedPause === true || resumedIds !== undefined) {
         for (const wId of resumedIds ?? []) {
@@ -10177,7 +10189,7 @@ export function install(rt) {
         const postWithSeq = typeof loggedSeq === 'number' ? { ...post, logged: loggedSeq } : post
         if (namedExternalPost(postWithSeq) && Number.isInteger(loggedSeq)) {
           await lineWrites.get(lineWriteKey(room, loggedSeq))?.catch(() => {})
-          if (isPostStoppedByRoomGen(room, post)) {
+          if (discardStoppedPost(room, post)) {
             clearDequeuedPost(round, room.id, post)
             continue
           }
@@ -10428,6 +10440,12 @@ export function install(rt) {
     const run = runRoundFrom(room, batch, agent, key, controller.signal, holder, () => { recoveredFinalized = true })
       .catch((error) => {
         openingFailed = true
+        // Opening can fail before the first save or while admitting the batch.
+        // Stop owns aborted reports, and admitted children own their own waits.
+        if (holder.round === undefined) {
+          const dropReports = !controller.signal.aborted && !disposed && rt.roomOf(room.id) === room && !rt.deletingRooms?.has(room.id)
+          for (const post of batch) retireQueuedPost(post, dropReports)
+        }
         rt.warn('ds-bot: group round in %s failed: %s', room.name, error)
       })
       .finally(() => {
@@ -10535,7 +10553,7 @@ export function install(rt) {
       ? dispatchedStateOf(rt.ledger?.records?.(bookOf(room.id)) ?? [])
       : undefined
     const filtered = queued.filter((post) => {
-      if (isPostStoppedByRoomGen(room, post)) return false
+      if (discardStoppedPost(room, post)) return false
       if (post.botId === undefined && post.kickoff !== true) {
         const rpcId = typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? post.rpcId.trim() : undefined
         const inboxId = typeof post.messageId === 'string' && post.messageId.trim() !== '' ? post.messageId.trim() : undefined
@@ -10589,9 +10607,7 @@ export function install(rt) {
         clearOpeningPendingChildRelays()
         return
       }
-      if (isBotPendingPost(post) && isPostStoppedByRoomGen(room, post)) {
-        // A partial Stop withdraws this relay without aborting the other openers.
-        if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
+      if (isBotPendingPost(post) && discardStoppedPost(room, post)) {
         posts.splice(posts.indexOf(post), 1)
         if (posts.length === 0) return
         continue
@@ -10717,18 +10733,7 @@ export function install(rt) {
         room.log[currentLogIndex] = cut
       }
     }
-    try {
-      await rt.save()
-    } catch (error) {
-      clearOpeningPendingChildRelays()
-      // A failed opening will never admit its queued reports. Stop owns aborted ones.
-      if (!signal.aborted && !disposed && rt.roomOf(room.id) === room && !rt.deletingRooms?.has(room.id)) {
-        for (const post of posts) {
-          if (post.reportId !== undefined) dropRoomReport(post.reportId, { queuedOnly: true })
-        }
-      }
-      throw error
-    }
+    await rt.save()
     if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
       clearOpeningPendingChildRelays()
       return
@@ -10837,7 +10842,7 @@ export function install(rt) {
       }
       // Stop must still be able to find the post while its external invite is being written.
       clearDequeuedPost(holder, room.id, post)
-      if (isBotPendingPost(post) && isPostStoppedByRoomGen(room, post)) continue
+      if (isBotPendingPost(post) && discardStoppedPost(room, post)) continue
       // A post deduped at admission carries its final speaker outcome: its deduped members
       // are never woken, however long the post queued, and nothing is scanned or merged
       // a second time (the admission-time merge is the single one).
@@ -11201,11 +11206,7 @@ export function install(rt) {
         schedulePendingRoomLedgerRetry(room.id)
       } else {
         const combined = [...(laterPosts.get(room.id) ?? []), ...queued]
-        const pending = combined.filter(post => {
-          if (!isPostStoppedByRoomGen(room, post)) return true
-          if (post?.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
-          return false
-        })
+        const pending = combined.filter(post => !discardStoppedPost(room, post))
         laterPosts.delete(room.id)
         // A cancelled or empty replay cannot wake older posts. A fresh post in either
         // queue can release the batch, even when the last arrival predates Stop.
@@ -12797,20 +12798,17 @@ export function install(rt) {
       && Number.isInteger(post?.stopGen)
       && post.stopGen >= stopGenLimit
     )
-    const cancelPending = (list) => {
-      const kept = []
-      for (const post of list) {
-        if (isBotPendingPost(post) && !isFreshPostStopBotPost(post)) {
-          rememberStoppedRelay(post.exchangeId)
-          rememberStoppedRelay(post.reportId)
-          stoppedDequeuedPosts.add(post)
-          if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
-        } else {
-          kept.push(post)
-        }
-      }
-      return kept
+    const cancelPost = post => {
+      rememberStoppedRelay(post.exchangeId)
+      rememberStoppedRelay(post.reportId)
+      stoppedDequeuedPosts.add(post)
+      retireQueuedPost(post)
     }
+    const cancelPending = list => list.filter(post => {
+      if (!isBotPendingPost(post) || isFreshPostStopBotPost(post)) return true
+      cancelPost(post)
+      return false
+    })
     const keptLater = cancelPending(laterPosts.get(room.id) ?? [])
     if (keptLater.length > 0) laterPosts.set(room.id, keptLater)
     else laterPosts.delete(room.id)
@@ -12821,14 +12819,7 @@ export function install(rt) {
       const list = byRoom.get(room.id)
       if (!Array.isArray(list) || list.length === 0) continue
       for (const post of list) {
-        if (isBotPendingPost(post) && !isFreshPostStopBotPost(post)) {
-          rememberStoppedRelay(post.exchangeId)
-          rememberStoppedRelay(post.reportId)
-          stoppedDequeuedPosts.add(post)
-          // Partial Stop skips stopRoomReports, but a withdrawn invite still owns its queued report.
-          if (post.reportId !== undefined) dropRoomReport(post.reportId, { queuedOnly: true })
-          if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
-        }
+        if (isBotPendingPost(post) && !isFreshPostStopBotPost(post)) cancelPost(post)
       }
     }
     let roomAgent
@@ -12847,9 +12838,8 @@ export function install(rt) {
           const cancelable = src?.kind === SOURCE_KIND
             && ((src.role === 'post' && src.stopped !== true) || (src.role === 'goal' && src.goal !== 'draft'))
           if (!cancelable) continue
-          rememberStoppedRelay(src.exchangeId)
-          rememberStoppedRelay(src.reportId)
-          if (src.exchangeId !== undefined) clearPendingChildRelay(src.parentWorkId ?? src.parentBatchKey, src.exchangeId)
+          roomRelayTaken(room.id, src.exchangeId)
+          cancelPost(src)
           if (roomAgent.inbox.remove(message.id) !== false) roomInboxChanged = true
         }
       }
@@ -14202,7 +14192,7 @@ export function install(rt) {
           ? (hasUnpersistedRoomSupersedes(room.id) || failedRoomLedgerHandovers.has(room.id) || pendingColdRoomReconstructions.has(room.id))
           : hasPendingRoomLedgerWork(room))
       ) return 0
-      const liveLater = idleLater.filter(post => !isPostStoppedByRoomGen(room, post))
+      const liveLater = idleLater.filter(post => !discardStoppedPost(room, post))
       laterPosts.delete(room.id)
       if (liveLater.length === 0) return 0
       // As in group_relay, one fresh post releases the entire queue in arrival order.

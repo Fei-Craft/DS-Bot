@@ -6686,6 +6686,117 @@ async function queueCrossGroupChild(t) {
   return { host, caller, relay, origin }
 }
 
+for (const lane of ['native', 'room', 'append']) test(`#3612 R7: a withdrawn ${lane} request frees the report and its caller`, async t => {
+  const { host, caller, relay, origin } = await queueCrossGroupChild(t)
+  const append = rt.ledger.append
+  const inbox = host.agentOf('r1').inbox.nextTurn
+  try {
+    host.finish('gb2', '[PASS]')
+    await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'waiting')
+    if (lane !== 'native') {
+      inbox.length = 0
+      host.emit('r1', 'user/message', relay)
+      assert.equal(rt.roomInbox.get('r1').length, 1)
+    }
+    if (lane === 'append') {
+      let failed = false
+      rt.ledger.append = (book, record) => {
+        if (book === 'group-r1' && record.exchangeId === relay.source.exchangeId) {
+          failed = true
+          throw new Error('EIO: invite append')
+        }
+        return append(book, record)
+      }
+      await relayOpening(host, 'failed-append')
+      await Promise.all(rt.roomRounds('r1'))
+      assert.ok(failed)
+    } else {
+      await rt.stopOtherRoomWork('r1', 'a')
+    }
+    assert.equal(inbox.length, 0)
+    assert.equal(rt.coordDb.getWork(`room-report:${relay.source.reportId}`).status, 'stopped')
+    assert.equal(rt.hasPendingRoomChildWork(caller.workId), false)
+    await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'stopped')
+    assert.equal(rt.roomHasPendingWork('r1'), false)
+    assert.equal(host.agentOf('gc').calls.length, 0)
+  } finally {
+    rt.ledger.append = append
+    origin.cancel()
+    await Promise.allSettled(rt.roomRounds('r2'))
+  }
+})
+
+for (const warm of [false, true]) test(`#3612 R7: an invite stale at write completion releases its caller (warm=${warm})`, async t => {
+  const { host, caller, relay, origin } = await queueCrossGroupChild(t)
+  const hold = Promise.withResolvers()
+  const written = rt.ledger.written
+  try {
+    host.agentOf('r1').inbox.nextTurn.length = 0
+    host.finish('gb2', '[PASS]')
+    await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'waiting')
+    if (warm) {
+      host.round('warm', host.say('@Chief Stay active'))
+      await settle(() => host.agentOf('ga').calls.length === 1)
+      host.begin('ga')
+    }
+    let waiting = false
+    hold.promise.catch = handler => {
+      waiting = true
+      return Promise.prototype.catch.call(hold.promise, handler)
+    }
+    rt.ledger.written = book => {
+      if (book !== 'group-r1') return written(book)
+      rt.ledger.written = written
+      return hold.promise
+    }
+    host.emit('r1', 'user/message', relay)
+    const [post] = rt.roomInbox.get('r1')
+    const joining = relayOpening(host, 'stale-write')
+    await settle(() => waiting)
+    if (warm) {
+      // A second join can finish and sweep the shared lane while the first awaits its write.
+      host.emit('r1', 'user/message', host.say('@Chief Keep working'))
+      await relayOpening(host, 'second-join')
+      await rt.stopOtherRoomWork('r1', 'a')
+    } else {
+      // Isolate the generation guard from Stop's eager scan of the in-flight lane.
+      post.stopGen = rt.roomStopGenOf('r1') - 1
+      rt.dropRoomReport(relay.source.reportId)
+    }
+    assert.equal(rt.hasPendingRoomChildWork(caller.workId), true)
+    hold.resolve()
+    await joining
+    if (warm) host.finish('ga', '[PASS]')
+    else await settle(() => !rt.roomActive('r1') || host.agentOf('gc').calls.length > 0)
+    assert.equal(host.agentOf('gc').calls.length, 0)
+    assert.equal(rt.hasPendingRoomChildWork(caller.workId), false)
+    await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'stopped')
+  } finally {
+    rt.ledger.written = written
+    hold.resolve()
+    rt.stopRoomRound('r1')
+    origin.cancel()
+    await Promise.allSettled([...rt.roomRounds('r1'), ...rt.roomRounds('r2')])
+  }
+})
+
+test('#3612 R7: only the unread image is identified in a partly cached message', async t => {
+  const second = { ...openingImage, attachmentId: 'sha256:second' }
+  const host = await start(t, {
+    seq: 1, log: [{ seq: 1, who: 'User', text: 'Two shots', images: [openingImage, second], imageReadingStopped: true }],
+  }, undefined, {}, { c: { model: 'text/mock' } }, undefined, {}, {
+    'ocr.json': { [openingImage.attachmentId]: 'First image' },
+  })
+  const next = host.round('partial-cache', host.say('@Tester Compare'))
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  const wake = host.begin('gc')
+  host.finish('gc', '[PASS]')
+  await waitRound(next)
+  assert.deepEqual(wake.content.filter(block => block.type === 'image').map(block => block.attachment), [openingImage])
+  assert.match(text(wake), /\[Image 2 of 2 attached but not read\.\]/)
+  assert.doesNotMatch(text(wake), /\[Image attached but not read\.\]/)
+})
+
 for (const mode of ['admitted', 'duplicate', 'collision']) test(`#3612 R5: a warm external call releases its queued obligation (${mode})`, async t => {
   const { host, caller, relay, origin } = await queueCrossGroupChild(t)
   const running = host.round('warm', host.say('@Chief Stay here'))
