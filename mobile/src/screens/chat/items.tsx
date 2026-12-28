@@ -13,12 +13,12 @@ import { inBubble, inkColor, radius, type as typeScale, useTheme, type Palette }
 import { DeepViewBadge, DeepViewCard } from '../../ui/DeepViewCard.tsx'
 import { Markdown, Selecting, hasBlockContent } from './markdown.tsx'
 import { useTeam } from '../../team/context.tsx'
-import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
+import { fetchChatImageEntry, getImageCacheGeneration, isImageCacheInvalidatedError, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, subscribeImageCacheGeneration, type CachedImage } from '../../team/image-cache.ts'
 import { formatBytes } from '../../team/upload.ts'
 import { ViewBlueprintBody, ViewCard } from './view.tsx'
 import { viewDraftIdentity } from './draft-state.ts'
 import { viewHasControls } from './inline-views.ts'
-import { handoffTitleOf, relayReplyText, roundEventText, settledAnswerText, settledQuestionPicks, settledViewReplies, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
+import { cleanItemText, handoffTitleOf, relayReplyText, roundEventText, settledAnswerText, settledQuestionPicks, settledViewReplies, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import type { FileRef } from '../../team/file-preview.ts'
 import { PhotoActions } from './photo-actions.tsx'
 
@@ -121,9 +121,10 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
       <Text style={[type.small, { color: p.accent, fontWeight: '500' }]}>{t('Read full message')}</Text>
     </Pressable>
   ) : null
+  const itemText = cleanItemText(item.kind, item.text, wholeFile !== undefined)
   const bodyTexts = item.texts !== undefined && item.texts.length > 0
     ? item.texts.filter(entry => entry.trim() !== '')
-    : (item.text ?? '') !== '' ? [wholeFile !== undefined ? stripLongNote(item.text ?? '') : (item.text ?? '')] : []
+    : itemText !== '' ? [itemText] : []
   const bodyJoined = bodyTexts.join('\n\n')
   const source = item.answers !== undefined
     ? settledAnswerText(item)
@@ -264,15 +265,16 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     )
   }
   if (item.kind === 'user') {
+    const userText = itemText
     // File chips and horizontally scrolling blocks need a width to lay out their contents.
-    const wide = chips.length > 0 || hasBlockContent(item.text ?? '')
+    const wide = chips.length > 0 || hasBlockContent(userText)
     // Photos with no text show as photos, without a bubble around them.
-    const photosOnly = (item.text ?? '') === '' && chips.length === 0 && ((item.imageRefs?.length ?? 0) > 0 || (item.localImages?.length ?? 0) > 0)
+    const photosOnly = userText === '' && chips.length === 0 && ((item.imageRefs?.length ?? 0) > 0 || (item.localImages?.length ?? 0) > 0)
     const bubble = (
       <Pressable onLongPress={longPress} onPress={item.local === 'failed' && item.localId !== undefined ? () => onRetry?.(item.localId!) : undefined}
         style={[styles.bubble, styles.userBubble, { backgroundColor: p.user, maxWidth, width: wide ? maxWidth : undefined, opacity: item.local === 'sending' ? 0.7 : 1 },
           photosOnly ? { backgroundColor: 'transparent', paddingHorizontal: 0, paddingVertical: 0 } : null]}>
-        {item.text ? <Markdown text={item.text} p={bubbleP} textColor={p.userInk} bg={p.user} selectable={false} sessionId={rowSessionId} botId={authorBotId} /> : null}
+        {userText ? <Markdown text={userText} p={bubbleP} textColor={p.userInk} bg={p.user} selectable={false} sessionId={rowSessionId} botId={authorBotId} /> : null}
         {chips}
         {item.localImages !== undefined && item.localImages.length > 0
           ? <LocalImages uris={item.localImages} />
@@ -469,11 +471,17 @@ function useImages(sessionId: string, refs: ImageRef[]): ImageState[] {
   const { call, callBinary } = useTeam()
   const [uris, setUris] = useState<Record<string, string>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const [cacheGen, setCacheGen] = useState(getImageCacheGeneration)
+  useEffect(() => {
+    setCacheGen(getImageCacheGeneration())
+    return subscribeImageCacheGeneration(setCacheGen)
+  }, [])
   const key = `${sessionId}:${refs.map(ref => ref.attachmentId).join(',')}`
   useEffect(() => {
     let live = true
     const releases: (() => void)[] = []
     const initial: Record<string, string> = {}
+    setErrors({})
     for (const ref of refs) {
       const cacheKey = `${sessionId}:${ref.attachmentId}`
       const hit = previewImageCache.get(cacheKey)
@@ -489,8 +497,9 @@ function useImages(sessionId: string, refs: ImageRef[]): ImageState[] {
           setUris(prev => (prev[cacheKey] === entry.uri ? prev : { ...prev, [cacheKey]: entry.uri! }))
         })
         .catch(error => {
+          if (!live || isImageCacheInvalidatedError(error)) return
           const reason = String((error as { code?: string })?.code ?? (error as Error)?.message ?? 'Failed')
-          if (live) setErrors(prev => ({ ...prev, [cacheKey]: reason }))
+          setErrors(prev => ({ ...prev, [cacheKey]: reason }))
         })
     }
     setUris(initial)
@@ -498,10 +507,11 @@ function useImages(sessionId: string, refs: ImageRef[]): ImageState[] {
       live = false
       for (const release of releases) release()
     }
-  }, [key, call, callBinary])
+  }, [key, call, callBinary, cacheGen])
   return refs.map(ref => {
     const cacheKey = `${sessionId}:${ref.attachmentId}`
-    const uri = uris[cacheKey] ?? previewImageCache.get(cacheKey)?.uri
+    const hit = previewImageCache.get(cacheKey)
+    const uri = uris[cacheKey] ?? (hit && !hit.objectUrl ? hit.uri : undefined)
     return uri !== undefined ? { uri } : errors[cacheKey] !== undefined ? { error: errors[cacheKey] } : {}
   })
 }
@@ -514,6 +524,11 @@ function useOriginal(sessionId: string, ref: ImageRef | undefined): CachedImage 
   const { call, callBinary } = useTeam()
   const key = ref === undefined ? undefined : `${sessionId}:${ref.attachmentId}`
   const [held, setHeld] = useState<{ key: string; entry: CachedImage } | undefined>(undefined)
+  const [cacheGen, setCacheGen] = useState(getImageCacheGeneration)
+  useEffect(() => {
+    setCacheGen(getImageCacheGeneration())
+    return subscribeImageCacheGeneration(setCacheGen)
+  }, [])
   useEffect(() => {
     if (key === undefined || ref === undefined) { setHeld(undefined); return }
     let live = true
@@ -536,10 +551,10 @@ function useOriginal(sessionId: string, ref: ImageRef | undefined): CachedImage 
       live = false
       release?.()
     }
-  }, [key, call, callBinary])
+  }, [key, call, callBinary, cacheGen])
   if (key === undefined) return undefined
   const cached = originalImageCache.get(key)
-  if (cached?.uri !== undefined) return cached
+  if (cached?.uri !== undefined && !cached.objectUrl) return cached
   return held?.key === key ? held.entry : undefined
 }
 
