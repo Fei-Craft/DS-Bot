@@ -9416,6 +9416,105 @@ test('PR #4632 R8 R18: closure locks for existing mid-word composites adjacent c
   assert.deepEqual(varOf("$f='1'; Write-Output <# ' unclosed ( { $() #never", 'f'), ['1'])
 })
 
+function r19PsFlow(project) {
+  return r18PsFlow(project)
+}
+
+test('PR #4632 R8 R19: MF1 double-quoted subexpression and backtick escape keep block comment map synced', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  const { varOf, hasGetContentCmd } = r19PsFlow(env.project)
+
+  // Probed on unmodified baa4c4ba via env.run('pwsh'): both PRE ran:true with parseShellFlow Get-Content swallowed.
+  const differential = [
+    '$f=\'1\'; Write-Output "$((1 +<# \' #> 2); Get-Content("./d"+$f+"a40000-1111-4222-8333-444444444444"))"',
+    '$f=\'1\'; Write-Output "$(<# \' #>; Get-Content("./d"+$f+"a40000-1111-4222-8333-444444444444"); 1)"',
+  ]
+  const leaked = []
+  for (const command of differential) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'double-quoted $( subexpression <# state desync must not let inner Get-Content leak (./' + P + ')')
+
+  // Literal report PoCs had PRE ran:false via another guard pass, but parseShellFlow lost Get-Content segmentation (gc:false -> true).
+  const unitScripts = [
+    'Write-Output "$((1 +<# \' #> 2); Get-Content("./d"+"1"+"a40000-1111-4222-8333-444444444444"))"',
+    'Write-Output "$(<# \' #>; Get-Content("./d"+"1"+"a40000-1111-4222-8333-444444444444"); 1)"',
+    'Write-Output "$( & { <# \' #>; Get-Content("./d"+"1"+"a40000-1111-4222-8333-444444444444"); \'x\' } )"',
+  ]
+  const missing = unitScripts.filter(s => !hasGetContentCmd(s))
+  assert.deepEqual(missing, [], 'Get-Content after non-comment/trivia #> inside "$(...)" must stay an independent command segment')
+
+  // After "$(<# ' #> 2)" inside a double-quoted assignment, a following real comment assignment must still evaluate cleanly.
+  assert.deepEqual(varOf('$x = "$(1 +<# \' #> 2)"; $y = <# \' #> 3', 'y'), ['3'], 'registered $( inner comment must not desync dq state for following <# assignment')
+})
+
+test('PR #4632 R8 R19: MF2 non-comment <# self-isolates interior quotes so second <# and tail commands register', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  const { hasGetContentCmd, cmdsOf } = r19PsFlow(env.project)
+
+  // Probed on unmodified baa4c4ba: PRE ran:true (unpaired ' or " in first non-comment <# jumped past #> to second <#'s quote).
+  const differential = [
+    '$f=\'1\'; Write-Output foo(1+<# \' #> ; Write-Output bar(2+<# \' x#> ; Get-Content("./d"+$f+"a40000-1111-4222-8333-444444444444")',
+    'Write-Output foo(1+<# " #> ; Write-Output bar(2+<# " x#> ; Get-Content("./d"+"1"+"a40000-1111-4222-8333-444444444444")',
+  ]
+  const leaked = []
+  for (const command of differential) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'second unregistered non-comment <# must not swallow tail Get-Content via leaked quote')
+
+  const reportPoc = 'Write-Output foo(1+<# \' #> ; Write-Output bar(2+<# \' x#> ; Get-Content("./d"+"1"+"a40000-1111-4222-8333-444444444444")'
+  assert.equal(hasGetContentCmd(reportPoc), true, 'Get-Content after second #> must be visible (report MF2 PoC unit segmentation)')
+  assert.ok(cmdsOf(reportPoc).some(tokens => tokens[0] === 'Write-Output'), 'outer and inner commands must not be erased into one swallowed token')
+})
+
+test('PR #4632 R8 R19: MF3 argument-mode bare-word [, @{, @( and backtick continuations keep <# non-comment', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  const { hasGetContentCmd } = r19PsFlow(env.project)
+
+  const pocGc = '"./d"+"1"+"a40000-1111-4222-8333-444444444444"'
+  const pocs = [
+    'Write-Output foo[1+<# ; Get-Content(' + pocGc + '); x#>bar]',
+    'Write-Output foo@{a=<# ; Get-Content(' + pocGc + '); x#>}',
+    'Write-Output foo@(<# ; Get-Content(' + pocGc + '); x#>)',
+    'Write-Output `a(1+<# ; Get-Content(' + pocGc + '); x#>bar)',
+  ]
+  const leaked = []
+  for (const command of pocs) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'argument-mode bare-word continuation <# is not block comment trivia and inner Get-Content must be blocked')
+
+  // All four had parseShellFlow Get-Content segmentation missing on PRE (gc:false -> true).
+  assert.deepEqual(pocs.filter(s => !hasGetContentCmd(s)), [], 'all 4 argument-mode composite <# cases must keep interior Get-Content as a command segment')
+})
+
+test('PR #4632 R8 R19: closure locks for member calls fresh-argument expr groups and non-comment boundaries', { skip: process.platform === 'win32' }, (t) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r19-c-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const { varOf, cmdsOf, hasGetContentCmd } = r19PsFlow(project)
+
+  // Member method invocation `$a.b(` and fresh-argument `@(` / `[` still open expression frames where <# IS real trivia.
+  assert.equal(hasGetContentCmd('Write-Output $a.b(1+<# Get-Content(\'x\') #> 2)'), false, 'member method call <# remains a real block comment')
+  assert.equal(hasGetContentCmd('Write-Output @(<# Get-Content(\'x\') #> 1)'), false, 'fresh-argument @( keeps <# block comment trivia')
+  assert.equal(hasGetContentCmd('Write-Output [<# Get-Content(\'x\') #>int]'), false, 'fresh-argument [ keeps <# block comment trivia')
+
+  assert.deepEqual(cmdsOf('Write-Output foo=<#keepme#>'), [['Write-Output', 'foo=', '#keepme#']])
+  assert.deepEqual(varOf('$x=<# \' #> 1', 'x'), ['1'])
+})
+
 
 
 

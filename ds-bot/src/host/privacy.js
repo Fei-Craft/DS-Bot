@@ -3334,16 +3334,16 @@ function psResetStmtFrame(f) {
   f.argBareWord = false
 }
 
-function psSkipSq(text, start) {
+function psSkipSq(text, start, limit = text.length) {
   let i = start + 1
-  while (i < text.length) {
+  while (i < limit) {
     if (text[i] === "'") {
-      if (text[i + 1] === "'") { i += 2; continue }
+      if (i + 1 < limit && text[i + 1] === "'") { i += 2; continue }
       return i + 1
     }
     i += 1
   }
-  return text.length
+  return limit
 }
 
 function psSkipVar(text, start) {
@@ -3361,20 +3361,31 @@ function computePowerShellBlockComments(text) {
   const nonCommentCloseByStart = new Map()
   const stack = [psNewFrame('root')]
   let i = 0
+  let isolateEnd = -1
+  let isolateSavedStack = null
 
   while (i < text.length) {
+    if (isolateEnd !== -1 && i >= isolateEnd) {
+      stack.length = 0
+      for (const saved of isolateSavedStack) stack.push({ ...saved })
+      isolateEnd = -1
+      isolateSavedStack = null
+      // Skip `#>` itself as literal non-comment text so its `#` never opens a line comment.
+      i = Math.min(i + 2, text.length)
+      continue
+    }
     let top = stack[stack.length - 1]
     const ch = text[i]
     const next = text[i + 1]
 
     if (top.kind === 'dq') {
       if (ch === '`') {
-        if (next === '(') {
-          stack.push(psNewFrame('subexpr'))
-          i += 2
-          continue
-        }
         i += i + 1 < text.length ? 2 : 1
+        continue
+      }
+      if (ch === '$' && next === '(') {
+        stack.push(psNewFrame('subexpr'))
+        i += 2
         continue
       }
       if (ch === '"') {
@@ -3432,22 +3443,30 @@ function computePowerShellBlockComments(text) {
     if (ch === '<' && next === '#') {
       if (top.mode === 'expr' || top.atArgTokenStart) {
         const close = text.indexOf('#>', i + 2)
-        const endExcl = close === -1 ? text.length : close + 2
+        let endExcl = close === -1 ? text.length : close + 2
+        if (isolateEnd !== -1 && endExcl > isolateEnd) endExcl = isolateEnd
         commentEndByStart.set(i, endExcl)
         // Whitespace trivia: do not change mode, operand expectation, or arg-token boundary.
         i = endExcl
         continue
       }
       const close = text.indexOf('#>', i + 2)
-      nonCommentCloseByStart.set(i, close === -1 ? text.length : close)
+      const end = close === -1 ? text.length : close
+      if (isolateEnd === -1) {
+        nonCommentCloseByStart.set(i, end)
+        // Self-isolate interior scanning to [i, end) and restore outer frame stack at first `#>`
+        // so an unpaired interior quote cannot jump across `#>` and skip later `<#` tokens.
+        isolateEnd = end
+        isolateSavedStack = stack.map(f => ({ ...f }))
+      }
       // Non-comment mid-word: process interior normally (so real `;` inside stays a separator).
-      i += 1
+      i += 2
       continue
     }
 
     // Single-quoted literal
     if (ch === "'") {
-      const after = psSkipSq(text, i)
+      const after = psSkipSq(text, i, isolateEnd !== -1 ? isolateEnd : text.length)
       if (top.mode === 'cmd') {
         top.atArgTokenStart = false
         top.cmdToken = false
@@ -3493,13 +3512,21 @@ function computePowerShellBlockComments(text) {
         if (top.mode === 'cmd') { top.atArgTokenStart = false; top.cmdToken = false; top.argBareWord = true }
         else { top.expectOperand = false }
         top.atStmtStart = false
-        i = after
+        i = isolateEnd !== -1 && after > isolateEnd ? isolateEnd : after
         continue
       }
     }
 
-    // Subexpression $( and array @( open statement-list contexts
+    // Subexpression $( and array @( open statement-list contexts (except mid-argument `@(` literal text)
     if ((ch === '$' || ch === '@') && next === '(') {
+      if (ch === '@' && top.mode === 'cmd' && !top.atArgTokenStart) {
+        top.atStmtStart = false
+        top.atArgTokenStart = false
+        top.cmdToken = false
+        top.argBareWord = true
+        i += 2
+        continue
+      }
       top.atStmtStart = false
       if (top.mode === 'cmd') { top.atArgTokenStart = false; top.cmdToken = false }
       stack.push(psNewFrame(ch === '$' ? 'subexpr' : 'arrayexpr'))
@@ -3507,6 +3534,14 @@ function computePowerShellBlockComments(text) {
       continue
     }
     if (ch === '@' && next === '{') {
+      if (top.mode === 'cmd' && !top.atArgTokenStart) {
+        top.atStmtStart = false
+        top.atArgTokenStart = false
+        top.cmdToken = false
+        top.argBareWord = true
+        i += 2
+        continue
+      }
       top.atStmtStart = false
       stack.push(psNewFrame('hash'))
       i += 2
@@ -3516,7 +3551,7 @@ function computePowerShellBlockComments(text) {
       // Splat variable @name in argument/expression position
       let j = i + 2
       while (j < text.length && /[A-Za-z0-9_]/.test(text[j])) j += 1
-      if (top.mode === 'cmd') { top.atArgTokenStart = false; top.cmdToken = false }
+      if (top.mode === 'cmd') { top.atArgTokenStart = false; top.cmdToken = false; top.argBareWord = true }
       else { top.expectOperand = false }
       top.atStmtStart = false
       i = j
@@ -3526,14 +3561,23 @@ function computePowerShellBlockComments(text) {
     // Backtick escape outside strings: literalizes next char
     if (ch === '`') {
       i += i + 1 < text.length ? 2 : 1
-      if (top.mode === 'cmd') { top.atArgTokenStart = false; top.cmdToken = false }
+      if (top.mode === 'cmd') { top.atArgTokenStart = false; top.cmdToken = false; top.argBareWord = true }
       else { top.expectOperand = false }
       top.atStmtStart = false
       continue
     }
 
-    // Bracketed group `[...]` (type literals / index): <# after `[` is comment trivia
+    // Bracketed group `[...]` (type literals / index): <# after `[` is comment trivia;
+    // mid-argument bare-word `[` (e.g. `foo[1+`) stays literal argument text.
     if (ch === '[') {
+      if (top.mode === 'cmd' && !top.atArgTokenStart) {
+        top.atStmtStart = false
+        top.atArgTokenStart = false
+        top.cmdToken = false
+        top.argBareWord = true
+        i += 1
+        continue
+      }
       stack.push(psNewFrame('bracket'))
       top.atStmtStart = false
       i += 1
@@ -3611,7 +3655,7 @@ function computePowerShellBlockComments(text) {
       } else {
         top.expectOperand = false
       }
-      i = afterVar
+      i = isolateEnd !== -1 && afterVar > isolateEnd ? isolateEnd : afterVar
       continue
     }
 
@@ -3728,6 +3772,13 @@ function computePowerShellBlockComments(text) {
   }
 
   return { commentEndByStart, nonCommentCloseByStart }
+}
+
+function psNonCommentCloseIndex(text, start, nonCommentCloseByStart) {
+  const mapped = nonCommentCloseByStart?.get(start)
+  if (typeof mapped === 'number' && Number.isFinite(mapped) && mapped >= start) return mapped
+  const close = text.indexOf('#>', start + 2)
+  return close === -1 ? text.length : close
 }
 
 function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpansion, powerShell = false } = {}) {
@@ -4270,7 +4321,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       if (psIsolateCloseIdx === -1) {
         // Non-comment `<#` (argument-mode bare word like `Foo<#` / `foo=<#` / `foo(1+<#`, or command parameter
         // `-eq<#`): do NOT skip interior command separators. Record close position for state isolation only.
-        psIsolateCloseIdx = psBlockSpans.nonCommentCloseByStart.get(i)
+        psIsolateCloseIdx = psNonCommentCloseIndex(text, i, psBlockSpans.nonCommentCloseByStart)
         psIsolateSaved = { quote, framesLen: frames.length, subshellDepth, braceStackLen: braceStack.length, paramDepth }
       }
     }
@@ -5299,7 +5350,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
   // scalar `$name`/`${name}` or modeled `$env:NAME` references, and (e) integer literals are `ok:true`.
   // Everything else (member access `.ToString()`, `::` static calls, `[...]` indexing, commas/arrays,
   // unmodeled env vars, unclosed/trailed quotes, bare text with `/` `\` `.` etc.) is `ok:false`.
-  const evalPsDoubleQuoted = (inner, depth) => {
+  const evalPsDoubleQuoted = (inner) => {
     let combos = ['']
     const appendVals = (vals) => {
       const next = []
@@ -5401,7 +5452,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
         if (op[i] === '"') { close = i; break }
       }
       if (close !== op.length - 1) return { values: [], ok: false }
-      return evalPsDoubleQuoted(op.slice(1, -1), depth + 1)
+      return evalPsDoubleQuoted(op.slice(1, -1))
     }
     if (op[0] === '(') {
       const close = scanPsParenClose(op, 0)
@@ -5758,6 +5809,7 @@ function extractPowerShellScriptBlocks(rawText) {
     if (psIsolateCloseIdx !== -1 && i >= psIsolateCloseIdx) {
       quote = psIsolateSaved.quote
       hereQuote = psIsolateSaved.hereQuote
+      lineComment = psIsolateSaved.lineComment
       subExprStack.length = psIsolateSaved.subExprLen
       psIsolateCloseIdx = -1
       psIsolateSaved = null
@@ -5837,8 +5889,8 @@ function extractPowerShellScriptBlocks(rawText) {
       const blockEndExclusive = psBlockSpans.commentEndByStart.get(i)
       if (blockEndExclusive !== undefined) { i = blockEndExclusive - 1; continue }
       if (psIsolateCloseIdx === -1) {
-        psIsolateCloseIdx = psBlockSpans.nonCommentCloseByStart.get(i)
-        psIsolateSaved = { quote, hereQuote, subExprLen: subExprStack.length }
+        psIsolateCloseIdx = psNonCommentCloseIndex(rawText, i, psBlockSpans.nonCommentCloseByStart)
+        psIsolateSaved = { quote, hereQuote, lineComment, subExprLen: subExprStack.length }
       }
     }
     if (psSkipHashLineComment) { psSkipHashLineComment = false }
