@@ -211,6 +211,8 @@ export function createBotBrowsers(options) {
     void ensureReal().catch(() => {})
   }
 
+  const onReal = (fn, fallback) => ensureReal().then(inst => (inst ? fn(inst) : fallback))
+
   return {
     tabs,
     pages,
@@ -231,18 +233,19 @@ export function createBotBrowsers(options) {
       runVoid(inst => inst.openTab(botId))
       return null
     },
-    closeTab: (botId, tabId) => ensureReal().then(inst => inst?.closeTab(botId, tabId)),
+    closeTab: (...args) => onReal(inst => inst.closeTab(...args)),
     activate: (botId, tabId) => { runVoid(inst => inst.activate(botId, tabId)) },
     show: (tabId, box) => { runVoid(inst => inst.show(tabId, box)) },
-    navigate: (tabId, input, downloadFallback, onAccepted) => ensureReal().then(inst => (inst ? inst.navigate(tabId, input, downloadFallback, onAccepted) : false)),
-    command: (tabId, name) => ensureReal().then(inst => inst?.command(tabId, name)),
-    focus: tabId => ensureReal().then(inst => inst?.focus(tabId)),
-    execute: (tabId, script, opts) => ensureReal().then(inst => inst?.execute(tabId, script, opts)),
-    setPreview: (tabId, opts) => ensureReal().then(inst => inst?.setPreview(tabId, opts)),
+    navigate: (...args) => onReal(inst => inst.navigate(...args), false),
+    command: (...args) => onReal(inst => inst.command(...args)),
+    focus: tabId => onReal(inst => inst.focus(tabId)),
+    execute: (...args) => onReal(inst => inst.execute(...args)),
+    setPreview: (...args) => onReal(inst => inst.setPreview(...args)),
     clearConsoleErrors: (tabId) => { runVoid(inst => inst.clearConsoleErrors(tabId)) },
+    openUrlResult: (opts) => onReal(inst => inst.openUrlResult(opts), { ok: false, error: 'This Bot has no browser panel here.' }),
     openPages: () => (real !== null ? real.openPages() : {}),
-    read: (...args) => ensureReal().then(inst => inst?.read(...args)),
-    list: (...args) => ensureReal().then(inst => inst?.list(...args)),
+    read: (...args) => onReal(inst => inst.read(...args)),
+    list: (...args) => onReal(inst => inst.list(...args)),
     setHolds: (next) => {
       pendingHolds = next
       hasPendingHolds = true

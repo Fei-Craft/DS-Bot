@@ -1,6 +1,6 @@
 import { isMetadataHost } from './browser-url-policy.js'
 
-const LOOPBACK = new Set(['localhost', '0.0.0.0', '[::1]', '[::]', '[::ffff:7f00:1]'])
+const LOOPBACK = new Set(['localhost', '0.0.0.0', '[::1]', '[::]', '[::ffff:7f00:1]', '[::ffff:0:0]'])
 const MENTION_HOSTS = new Set(['bots.local', 'bot.mention.invalid'])
 const hostName = url => url.hostname.replace(/\.$/u, '').toLowerCase()
 
@@ -9,7 +9,11 @@ export function isAppHost(url, origin) {
   const base = new URL(origin)
   if (url.port !== base.port) return false
   const name = hostName(url)
-  return name === hostName(base) || LOOPBACK.has(name) || name.endsWith('.localhost') || name.startsWith('127.')
+  return name === hostName(base)
+    || LOOPBACK.has(name)
+    || name.endsWith('.localhost')
+    || name.startsWith('127.')
+    || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/u.test(name)
 }
 
 export const credentialFree = url => url.username === '' && url.password === ''

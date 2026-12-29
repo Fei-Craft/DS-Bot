@@ -50,6 +50,20 @@ async function openSidebarLink(actions, botId, url, allowFallback) {
   }
 }
 
+/** Open an already-prevented click externally when sidebar context changed while the chunk loaded. */
+export function openSafeExternalLink(href, { actions, origin = globalThis.location?.origin } = {}) {
+  const url = sidebarLinkUrl(href, origin)
+  if (url) {
+    void actions?.openExternalUrl?.(url)
+    return true
+  }
+  if (typeof href === 'string' && /^https?:\/\//iu.test(href.trim()) && URL.canParse(href) && isBlockedSidebarAddress(new URL(href), origin)) {
+    actions?.reportError?.(new Error('This address is not allowed.'), 'sidebar-link')
+    return true
+  }
+  return false
+}
+
 /** Route a plain unmodified left click on a chat Markdown/inline-code link. */
 export function interceptChatLinkClick(event, { botId, actions, origin, preference = readChatLinkOpening() } = {}) {
   if (preference !== 'sidebar' || !botId || typeof actions?.browserOpenUrlResult !== 'function') return false
@@ -67,11 +81,12 @@ export function interceptChatLinkClick(event, { botId, actions, origin, preferen
 }
 
 export function onClassicPreviewClick(event, { sessionId, actions } = {}) {
-  if (!sessionId || typeof actions?.browserOpenUrlResult !== 'function') return
+  if (!sessionId || typeof actions?.browserOpenUrlResult !== 'function') return false
   const url = sidebarLinkUrl(clickedMarkdownHref(event), globalThis.location?.origin)
-  if (!url || !isLocalPreviewUrl(url)) return
+  if (!url || !isLocalPreviewUrl(url)) return false
   event.preventDefault()
   openSidebarLink(actions, sessionId, url, false)
+  return true
 }
 
 function linkContext(snapshots, actions, bridge = globalThis.dsBotApp) {

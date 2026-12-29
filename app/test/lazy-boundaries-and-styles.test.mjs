@@ -250,7 +250,8 @@ test('sidebar link loading retries and notifies the native menu watcher after re
   assert.deepEqual(attempts, [0, 1, 2])
 })
 
-test('handleChatLinkClick prevents native navigation while sidebar-links chunk is still loading and handles load failure safely', async () => {
+test('handleChatLinkClick prevents native navigation while sidebar-links chunk is still loading and fails closed on load failure', async () => {
+  const { openSafeExternalLink } = await import('../ui/src/sidebar-links.js')
   const source = readFileSync(new URL('../ui/src/sidebar-link-ui.js', import.meta.url), 'utf8')
     .replace(/^import .*$/gm, '')
     .replaceAll('export function ', 'function ')
@@ -302,7 +303,14 @@ test('handleChatLinkClick prevents native navigation while sidebar-links chunk i
   // Case 1: Chunk resolves asynchronously after click -> preventDefault runs synchronously and click dispatches once ready.
   let resolveChunk
   const dispatched = []
-  const loadedMod = { onChatLinkClick: (ev, ctx) => dispatched.push([ev.target.getAttribute('href'), ctx.sessionId]) }
+  let onChatReturn = true
+  const loadedMod = {
+    onChatLinkClick: (ev, ctx) => {
+      dispatched.push([ev.target.getAttribute('href'), ctx.sessionId])
+      return onChatReturn
+    },
+    openSafeExternalLink: (href, ctx) => openSafeExternalLink(href, { ...ctx, origin: 'http://127.0.0.1:4123' }),
+  }
   const { handleChatLinkClick } = runInNewContext(
     `${source}\n;({ handleChatLinkClick })`,
     {
@@ -322,9 +330,46 @@ test('handleChatLinkClick prevents native navigation while sidebar-links chunk i
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(dispatched, [['https://example.com/early', 'b1']])
 
-  // Case 2: Chunk fails after retry -> safe URL falls back to openExternalUrl, unsafe URL is blocked.
-  const { handleChatLinkClick: handleFailed } = runInNewContext(
+  // Case 1b: If context changes while chunk loads (onChatLinkClick returns false), safe URLs open
+  // externally via canonical openSafeExternalLink while blocked URLs report error and never open externally.
+  let resolveChanged
+  onChatReturn = false
+  const { handleChatLinkClick: handleChanged } = runInNewContext(
     `${source}\n;({ handleChatLinkClick })`,
+    {
+      URL,
+      Promise,
+      globalThis: { dsBotApp: { setSidebarLinkContext() {} }, location: { origin: 'http://127.0.0.1:4123' } },
+      createChunkLoader: () => () => new Promise(resolve => { resolveChanged = () => resolve(loadedMod) }),
+      noteClientError: () => {},
+    },
+  )
+  const changedRun = makeCtx()
+  assert.equal(handleChanged(makeEvent('https://example.com/after-switch'), changedRun.ctx), true)
+  const blockedUrls = [
+    'http://user:pass@example.com/secret',
+    'http://[::ffff:100.100.100.200]/latest/meta-data',
+    'http://[fe81::1]/',
+    'http://[64:ff9b::169.254.169.254]/',
+    'http://0.0.0.0:4123/api/state',
+    'http://localhost.:4123/',
+    'http://foo.localhost:4123/',
+    'https://127.0.0.1:4123/',
+    'http://[::ffff:7f00:1]:4123/',
+    'http://[::ffff:7f00:2]:4123/',
+  ]
+  for (const href of blockedUrls) {
+    assert.equal(handleChanged(makeEvent(href), changedRun.ctx), true, href)
+  }
+  resolveChanged()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(changedRun.external, ['https://example.com/after-switch'])
+  assert.equal(changedRun.reported.length, blockedUrls.length)
+  assert.ok(changedRun.reported.every(([msg, where]) => msg === 'This address is not allowed.' && where === 'sidebar-link'))
+
+  // Case 2: Chunk fails after retry -> fails closed without calling openExternalUrl for any URL.
+  const { handleChatLinkClick: handleFailed, handleClassicPreviewClick: handleClassicFailed } = runInNewContext(
+    `${source}\n;({ handleChatLinkClick, handleClassicPreviewClick })`,
     {
       URL,
       Promise,
@@ -333,19 +378,18 @@ test('handleChatLinkClick prevents native navigation while sidebar-links chunk i
       noteClientError: () => {},
     },
   )
-  const safeRun = makeCtx()
-  const safeEv = makeEvent('https://example.com/fallback')
-  assert.equal(handleFailed(safeEv, safeRun.ctx), true)
-  assert.equal(safeEv.defaultPrevented, true)
-  const unsafeRun = makeCtx()
-  const unsafeEv = makeEvent('http://user:pass@example.com/secret')
-  assert.equal(handleFailed(unsafeEv, unsafeRun.ctx), true)
-  assert.equal(unsafeEv.defaultPrevented, true)
+  const failedRun = makeCtx()
+  assert.equal(handleFailed(makeEvent('https://example.com/fallback'), failedRun.ctx), true)
+  assert.equal(handleFailed(makeEvent('http://[::ffff:100.100.100.200]/latest/meta-data'), failedRun.ctx), true)
+  handleClassicFailed(makeEvent('http://localhost:5173/demo'), failedRun.ctx)
   await new Promise(resolve => setImmediate(resolve))
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(safeRun.external, ['https://example.com/fallback'])
-  assert.deepEqual(unsafeRun.external, [])
-  assert.deepEqual(unsafeRun.reported, [['This address is not allowed.', 'sidebar-link']])
+  assert.deepEqual(failedRun.external, [], 'chunk failure fails closed and never opens external URLs')
+  assert.deepEqual(failedRun.reported, [
+    ['Could not open that page.', 'sidebar-link'],
+    ['Could not open that page.', 'sidebar-link'],
+    ['Could not open that page.', 'sidebar-link'],
+  ])
 })
 
 test('lazy Bot browser preflight uses the same metadata policy as the full controller', async () => {

@@ -533,17 +533,21 @@ export class BotViews {
     }
   }
 
-  async #loadUrl(entry, url, downloadFallback) {
+  #cancelDownloadNavigation(entry) {
+    entry.downloadNavGen += 1
     const previous = entry.downloadNavigation
     if (previous) {
       entry.downloadNavigation = undefined
       previous.settle('navigation-canceled')
     }
+    return entry.downloadNavGen
+  }
+
+  async #loadUrl(entry, url, downloadFallback, reservedToken) {
+    const token = reservedToken ?? this.#cancelDownloadNavigation(entry)
     if (!downloadFallback) {
-      entry.downloadNavGen += 1
       return entry.view.webContents.loadURL(url)
     }
-    const token = ++entry.downloadNavGen
     let resolveOutcome
     const outcome = new Promise(resolve => { resolveOutcome = resolve })
     const initialUrl = new URL(url).href.split('#')[0]
@@ -692,16 +696,34 @@ export class BotViews {
         case 'navigate': {
           const url = String(payload.url)
           if (!allowedNavigation(url, this.#origin())) throw new Error('This address is not allowed')
+          const downloadFallback = payload.downloadFallback === true
+          // Reserve a generation token before awaiting bootstrapLoad so Stop, close,
+          // or a newer navigate invalidates this await instead of running stale loadURL.
+          const navToken = this.#cancelDownloadNavigation(entry)
+          if (downloadFallback) {
+            // The blank bootstrap can otherwise settle Electron's next-load promise.
+            await entry.bootstrapLoad
+            if (this.#views.get(entry.tabId) !== entry || this.#liveContents(entry) !== contents || entry.downloadNavGen !== navToken) {
+              return 'navigation-canceled'
+            }
+          }
           entry.lastNavigatedUrl = url
-          // The blank bootstrap can otherwise settle Electron's next-load promise.
-          if (payload.downloadFallback === true) await entry.bootstrapLoad
-          return await this.#loadUrl(entry, url, payload.downloadFallback === true)
+          return await this.#loadUrl(entry, url, downloadFallback, navToken)
         }
         case 'command':
-          if (payload.command === 'back' && contents.canGoBack()) contents.goBack()
-          else if (payload.command === 'forward' && contents.canGoForward()) contents.goForward()
-          else if (payload.command === 'reload') contents.reload()
-          else if (payload.command === 'stop') contents.stop()
+          if (payload.command === 'back' && contents.canGoBack()) {
+            this.#cancelDownloadNavigation(entry)
+            contents.goBack()
+          } else if (payload.command === 'forward' && contents.canGoForward()) {
+            this.#cancelDownloadNavigation(entry)
+            contents.goForward()
+          } else if (payload.command === 'reload') {
+            this.#cancelDownloadNavigation(entry)
+            contents.reload()
+          } else if (payload.command === 'stop') {
+            this.#cancelDownloadNavigation(entry)
+            contents.stop()
+          }
           return true
         case 'focus':
           if (this.#isVisible(entry)) contents.focus()
@@ -758,6 +780,7 @@ export class BotViews {
       return true
     }
     const entry = this.#owned(botId, tabId)
+    this.#cancelDownloadNavigation(entry)
     for (const [socket, sessionId] of entry.sessions) {
       this.#send(socket, { method: 'Target.detachedFromTarget', params: { sessionId, targetId: tabId } })
       if ([...(this.#clients.get(botId) ?? [])].some(client => client.socket === socket && client.discover)) {
@@ -1004,6 +1027,7 @@ export class BotViews {
     if (this.#persistTimer !== null) { clearTimeout(this.#persistTimer); this.#persistTimer = null }
     this.#persistSync()
     for (const entry of this.#views.values()) {
+      this.#cancelDownloadNavigation(entry)
       for (const { item } of entry.downloads.values()) { try { item.cancel?.() } catch {} }
       entry.downloads.clear()
       if (entry.consolePublishTimer !== null) {
@@ -1137,6 +1161,7 @@ export class BotViews {
       clearTimeout(entry.consolePublishTimer)
       entry.consolePublishTimer = null
     }
+    this.#cancelDownloadNavigation(entry)
     this.#views.delete(entry.tabId)
     this.#waiting.delete(entry.tabId)
     this.#window()?.contentView.removeChildView(entry.view)

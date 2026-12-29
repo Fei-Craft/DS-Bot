@@ -47,53 +47,34 @@ function pendingMarkdownHref(event) {
   return /^https?:\/\//iu.test(trimmed) ? trimmed : null
 }
 
-function cloneClickEvent(event) {
-  return {
-    button: 0,
-    defaultPrevented: false,
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false,
-    altKey: false,
-    target: event.target,
-    preventDefault() { this.defaultPrevented = true },
-  }
-}
+const cloneClickEvent = event => ({
+  button: 0,
+  defaultPrevented: false,
+  target: event.target,
+  preventDefault() { this.defaultPrevented = true },
+})
 
-function blockedByUi(ui) {
-  if (!ui) return false
-  return Boolean(
-    ui.settings || ui.newChat || ui.inbox === true || ui.chatCovered === true || ui.overlayModal === true
-    || ui.palette || ui.groupSearch || ui.exchange || ui.groupActivity || ui.voice
-    || ui.memory || ui.shortcuts === true || ui.releaseNotes || ui.signIn
-    || ui.pendingOpen || ui.leftDrawer === true,
-  )
-}
+const UI_BLOCK = 'settings,newChat,palette,groupSearch,exchange,groupActivity,voice,memory,releaseNotes,signIn,pendingOpen'.split(',')
+const UI_TRUE = 'inbox,chatCovered,overlayModal,shortcuts,leftDrawer'.split(',')
+const blockedByUi = ui => Boolean(ui && (UI_BLOCK.some(k => ui[k]) || UI_TRUE.some(k => ui[k] === true)))
 
-function isSafeExternalFallback(href) {
-  try {
-    const parsed = new URL(href)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
-    if (parsed.username !== '' || parsed.password !== '') return false
-    const origin = globalThis.location?.origin
-    if (origin) {
-      const app = new URL(origin)
-      if (parsed.origin === app.origin) return false
-      const loopback = host => host === '127.0.0.1' || host === 'localhost' || host === '[::1]'
-      if (parsed.port === app.port && parsed.protocol === app.protocol && loopback(parsed.hostname) && loopback(app.hostname)) return false
+const LOCAL_HOST_RE = /^(?:localhost|.+\.localhost|::1|0\.0\.0\.0|127(?:\.\d{1,3}){3})$/
+const LAN_HOST_RE = /^(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})$/
+const bareHost = parsed => parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/u, '').toLowerCase()
+
+function deferClick(event, loading, href, ctx, key) {
+  event.preventDefault()
+  const deferred = cloneClickEvent(event)
+  void Promise.resolve(loading).then(mod => {
+    if (mod) {
+      // If context or preference changed while loading, validate via the canonical URL policy
+      // before opening externally rather than silently swallowing the prevented click.
+      if (mod[key](deferred, ctx) === false) mod.openSafeExternalLink?.(href, ctx)
+    } else {
+      // Fail closed if the policy chunk cannot load: never guess safety with a second parser.
+      ctx?.actions?.reportError?.(new Error('Could not open that page.'), 'sidebar-link')
     }
-    const host = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/u, '').toLowerCase()
-    if (
-      host === '169.254.169.254' || host === '169.254.170.2' || host === '100.100.100.200' || host === '168.63.129.16'
-      || host === 'metadata.google.internal' || host === 'metadata.goog' || host === 'fd00:ec2::254'
-      || host.startsWith('::ffff:169.254.') || host.startsWith('::ffff:a9fe:')
-      || host.startsWith('::ffff:100.100.100.200') || host.startsWith('::ffff:a83f:')
-      || host.startsWith('fe80:') || host.startsWith('febf:')
-    ) return false
-    return true
-  } catch {
-    return false
-  }
+  })
 }
 
 export function handleChatLinkClick(event, ctx) {
@@ -102,60 +83,39 @@ export function handleChatLinkClick(event, ctx) {
   const href = pendingMarkdownHref(event)
   if (!href) return false
   let pref = 'sidebar'
-  try {
-    pref = globalThis.localStorage?.getItem?.('ds-bot:chat-link-opening') === 'system' ? 'system' : 'sidebar'
-  } catch {}
+  try { pref = globalThis.localStorage?.getItem?.('ds-bot:chat-link-opening') === 'system' ? 'system' : 'sidebar' } catch {}
   if (pref !== 'sidebar') return false
-  const roster = ctx?.snapshots?.roster?.()
-  const surface = ctx?.snapshots?.surface?.()
-  const ui = ctx?.snapshots?.ui?.()
-  const shown = ctx?.snapshots?.shown?.()
-  if (surface?.mode !== 'bot' || roster?.browser !== true || typeof globalThis.dsBotApp?.setSidebarLinkContext !== 'function') return false
-  if (blockedByUi(ui)) return false
+  const s = ctx?.snapshots
+  const roster = s?.roster?.()
+  const shown = s?.shown?.()
+  if (s?.surface?.()?.mode !== 'bot' || roster?.browser !== true || typeof globalThis.dsBotApp?.setSidebarLinkContext !== 'function') return false
+  if (blockedByUi(s?.ui?.())) return false
   if (shown !== ctx?.sessionId || typeof shown !== 'string' || !roster?.byId?.[shown] || roster?.roomsById?.[shown]) return false
   if (typeof ctx?.actions?.browserOpenUrlResult !== 'function') return false
   try {
-    const parsed = new URL(href)
-    const host = parsed.hostname.replace(/\.$/u, '').toLowerCase()
+    const host = bareHost(new URL(href))
     if (host === 'bots.local' || host === 'bot.mention.invalid') return false
   } catch {
     return false
   }
-  event.preventDefault()
-  const deferredEvent = cloneClickEvent(event)
-  void Promise.resolve(loading).then(mod => {
-    if (mod) mod.onChatLinkClick(deferredEvent, ctx)
-    else if (isSafeExternalFallback(href)) ctx?.actions?.openExternalUrl?.(href)
-    else ctx?.actions?.reportError?.(new Error('This address is not allowed.'), 'sidebar-link')
-  })
+  deferClick(event, loading, href, ctx, 'onChatLinkClick')
   return true
 }
 
 export function handleClassicPreviewClick(event, ctx) {
-  if (links) {
-    links.onClassicPreviewClick(event, ctx)
-    return
-  }
+  if (links) { links.onClassicPreviewClick(event, ctx); return }
   const loading = loadSidebarLinks()
   if (!ctx?.sessionId || typeof ctx?.actions?.browserOpenUrlResult !== 'function') return
   const href = pendingMarkdownHref(event)
   if (!href) return
   try {
     const parsed = new URL(href)
-    const host = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/u, '').toLowerCase()
-    const isLocal = host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '0.0.0.0' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
-      || ((/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) || /^192\.168\.\d{1,3}\.\d{1,3}$/.test(host) || /^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)) && parsed.port !== '' && parsed.port !== '80' && parsed.port !== '443')
-    if (!isLocal) return
+    const host = bareHost(parsed)
+    if (!LOCAL_HOST_RE.test(host) && !(LAN_HOST_RE.test(host) && parsed.port !== '' && parsed.port !== '80' && parsed.port !== '443')) return
   } catch {
     return
   }
-  event.preventDefault()
-  const deferredEvent = cloneClickEvent(event)
-  void Promise.resolve(loading).then(mod => {
-    if (mod) mod.onClassicPreviewClick(deferredEvent, ctx)
-    else if (isSafeExternalFallback(href)) ctx?.actions?.openExternalUrl?.(href)
-    else ctx?.actions?.reportError?.(new Error('This address is not allowed.'), 'sidebar-link')
-  })
+  deferClick(event, loading, href, ctx, 'onClassicPreviewClick')
 }
 
 loadSidebarLinks()

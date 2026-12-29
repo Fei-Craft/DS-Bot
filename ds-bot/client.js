@@ -46123,11 +46123,85 @@ function createFeedController({
 }
 
 // src/shared/browser-url-policy.js
+function isMetadataIpv4(a, b2, c, d) {
+  return a === 169 && b2 === 254 || a === 168 && b2 === 63 && c === 129 && d === 16 || a === 100 && b2 === 100 && c === 100 && d === 200;
+}
+function parseIpv4Parts(host) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return null;
+  const parts = match.slice(1).map(Number);
+  return parts.every((n) => n >= 0 && n <= 255) ? parts : null;
+}
+function parseIpv6Bytes(address) {
+  if (!address || !address.includes(":")) return null;
+  const halves = address.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const expandPart = (list) => {
+    const out = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const part = list[i];
+      if (part === "") return null;
+      if (part.includes(".")) {
+        if (i !== list.length - 1) return null;
+        const octets = parseIpv4Parts(part);
+        if (!octets) return null;
+        out.push(octets[0] << 8 | octets[1], octets[2] << 8 | octets[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+        out.push(Number.parseInt(part, 16));
+      }
+    }
+    return out;
+  };
+  const head = expandPart(left);
+  const tail = expandPart(right);
+  if (!head || !tail) return null;
+  const missing = 8 - head.length - tail.length;
+  if (missing < 0 || halves.length === 1 && missing !== 0) return null;
+  const words = [...head, ...Array(missing).fill(0), ...tail];
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 8; i += 1) {
+    bytes[i * 2] = words[i] >> 8 & 255;
+    bytes[i * 2 + 1] = words[i] & 255;
+  }
+  return bytes;
+}
+function canonicalizeHost(hostname) {
+  const bare3 = String(hostname ?? "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/u, "").replace(/\.$/u, "");
+  if (!bare3) return "";
+  try {
+    const parsed = new URL(`http://${bare3.includes(":") ? `[${bare3}]` : bare3}`);
+    return parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/u, "");
+  } catch {
+    return bare3;
+  }
+}
 function isMetadataHost(hostname) {
-  const host = String(hostname ?? "").toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/, "").replace(/\.$/, "");
-  const mapped = host.match(/^(?:(?:0+:){5}|::)ffff:(?:(\d+)\.(\d+)\.(\d+)\.(\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/);
-  const ipv4Host = mapped && mapped[1] !== void 0 ? `${mapped[1]}.${mapped[2]}.${mapped[3]}.${mapped[4]}` : mapped ? [parseInt(mapped[5], 16) >> 8, parseInt(mapped[5], 16) & 255, parseInt(mapped[6], 16) >> 8, parseInt(mapped[6], 16) & 255].join(".") : host;
-  return /^169\.254\.\d+\.\d+$/.test(ipv4Host) || ipv4Host === "168.63.129.16" || ipv4Host === "100.100.100.200" || /^fe[89ab][0-9a-f]:/.test(host) || host === "fd00:ec2::254" || host === "metadata.google.internal" || host === "metadata.goog";
+  const host = canonicalizeHost(hostname);
+  if (!host) return false;
+  if (host === "metadata.google.internal" || host === "metadata.goog") return true;
+  const v4 = parseIpv4Parts(host);
+  if (v4) return isMetadataIpv4(v4[0], v4[1], v4[2], v4[3]);
+  const v6 = parseIpv6Bytes(host);
+  if (!v6) return false;
+  if (v6[0] === 254 && (v6[1] & 192) === 128) return true;
+  if (v6[0] === 253 && v6[1] === 0 && v6[2] === 14 && v6[3] === 194 && v6[4] === 0 && v6[5] === 0 && v6[6] === 0 && v6[7] === 0 && v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0 && v6[12] === 0 && v6[13] === 0 && v6[14] === 2 && v6[15] === 84) return true;
+  if (v6[0] === 0 && v6[1] === 100 && v6[2] === 255 && v6[3] === 155 && v6[4] === 0 && v6[5] === 0 && v6[6] === 0 && v6[7] === 0 && v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0) return isMetadataIpv4(v6[12], v6[13], v6[14], v6[15]);
+  if (v6[0] === 0 && v6[1] === 100 && v6[2] === 255 && v6[3] === 155 && v6[4] === 0 && v6[5] === 1) {
+    if (v6[8] === 0) {
+      if (isMetadataIpv4(v6[6], v6[7], v6[9], v6[10])) return true;
+      if (isMetadataIpv4(v6[7], v6[9], v6[10], v6[11])) return true;
+      if (isMetadataIpv4(v6[9], v6[10], v6[11], v6[12])) return true;
+    }
+    return isMetadataIpv4(v6[12], v6[13], v6[14], v6[15]);
+  }
+  for (let i = 0; i < 8; i += 1) if (v6[i] !== 0) return false;
+  const isV4Mapped = v6[8] === 0 && v6[9] === 0 && v6[10] === 255 && v6[11] === 255;
+  const isV4Compat = v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0;
+  const isV4Translated = v6[8] === 255 && v6[9] === 255 && v6[10] === 0 && v6[11] === 0;
+  return (isV4Mapped || isV4Compat || isV4Translated) && isMetadataIpv4(v6[12], v6[13], v6[14], v6[15]);
 }
 var blockedAddress = (url) => URL.canParse(url) && isMetadataHost(new URL(url).hostname);
 var SEARCH_URL = "https://www.bing.com/search?q=";
@@ -46869,6 +46943,93 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       const entry = views.get(tabId);
       if (entry?.appView) void Promise.resolve(entry.element.setPreview?.({ clearErrors: true })).catch(() => {
       });
+    },
+    /** Open a URL in a fresh tab for a Bot/Classic owner with provisional panel reveal and safe downloadFallback rollback. */
+    async openUrlResult({ target, url, downloadFallback, targetHolds, panelIntentHolds, ui, clearPendingOpen, yieldBrowser, onTabsEmptied }) {
+      const resolved = browserAddress(url);
+      if (resolved === null || blockedAddress(resolved)) {
+        return { ok: false, error: resolved === null ? "Only http and https addresses open here." : "Cloud metadata addresses do not open here." };
+      }
+      if (!targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
+      ensureTabs(target.ownerId);
+      const prevActive = tabs.getSnapshot()[target.ownerId]?.active ?? null;
+      const tabId = openTab(target.ownerId);
+      if (!tabId) return { ok: false, error: "Could not open a browser tab." };
+      let panelShown = false;
+      let priorUi = null;
+      let shownUi = null;
+      let shownTabs = null;
+      const tabsSnapshotOf = () => {
+        const strip = tabs.getSnapshot()[target.ownerId];
+        return strip ? { ids: [...strip.ids], active: strip.active ?? null } : null;
+      };
+      const sameTabsSnapshot = (a, b2) => Boolean(
+        a && b2 && a.active === b2.active && a.ids.length === b2.ids.length && a.ids.every((id, index) => id === b2.ids[index])
+      );
+      const showPanel = (provisional = false) => {
+        if (panelShown || !targetHolds() || !panelIntentHolds()) return;
+        if (provisional && tabs.getSnapshot()[target.ownerId]?.active !== tabId) return;
+        panelShown = true;
+        if (provisional) priorUi = ui.getSnapshot();
+        clearPendingOpen();
+        ui.set((state) => ({
+          ...state,
+          inbox: false,
+          details: target.detailsId,
+          view: "browser",
+          renaming: false,
+          tab: null,
+          panelYield: yieldBrowser(state)
+        }));
+        if (provisional) {
+          shownUi = ui.getSnapshot();
+          shownTabs = tabsSnapshotOf();
+        }
+      };
+      let opened;
+      let navError;
+      try {
+        opened = await navigate(tabId, resolved, downloadFallback, downloadFallback ? () => showPanel(true) : void 0);
+        if (opened === "navigation-canceled") return { ok: true };
+        if (opened !== true) navError = pages.getSnapshot()[tabId]?.error;
+      } catch (error) {
+        navError = error instanceof Error ? error.message : String(error);
+      }
+      if (opened !== true) {
+        const tabsBeforeClose = tabsSnapshotOf();
+        const wasActive = tabsBeforeClose?.active === tabId;
+        await closeTab(target.ownerId, tabId).catch(() => {
+        });
+        if (wasActive && prevActive && tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
+          activate(target.ownerId, prevActive);
+        }
+        const tabsUnchanged = shownTabs !== null && sameTabsSnapshot(tabsBeforeClose, shownTabs);
+        const currentUi = ui.getSnapshot();
+        const uiUnchanged = shownUi !== null && currentUi.details === shownUi.details && currentUi.view === shownUi.view && currentUi.inbox === shownUi.inbox && currentUi.settings === shownUi.settings && currentUi.rightPanel === shownUi.rightPanel && currentUi.side === shownUi.side && currentUi.task === shownUi.task && currentUi.fileTab === shownUi.fileTab && currentUi.tab === shownUi.tab && currentUi.memory === shownUi.memory;
+        const restored = wasActive && tabsUnchanged && uiUnchanged;
+        if (restored) {
+          ui.set((state) => state === shownUi ? priorUi : {
+            ...state,
+            inbox: priorUi.inbox,
+            details: priorUi.details,
+            view: priorUi.view,
+            renaming: priorUi.renaming,
+            tab: priorUi.tab,
+            panelYield: priorUi.panelYield
+          });
+        }
+        const remainingIds = tabs.getSnapshot()[target.ownerId]?.ids;
+        const afterUi = ui.getSnapshot();
+        if (!remainingIds?.length && (!restored || afterUi.details === target.detailsId && afterUi.view === "browser")) {
+          onTabsEmptied?.(target.ownerId);
+        }
+        if (downloadFallback && opened === "download-canceled") return { ok: false, fallback: true };
+        return { ok: false, error: navError || "Could not open that page." };
+      }
+      if (!targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
+      if (!panelIntentHolds()) return { ok: true };
+      showPanel();
+      return { ok: true };
     },
     /** Pages a read can reach: each Bot's active tab, live and showing a document. */
     openPages() {
@@ -48405,15 +48566,12 @@ function createBrowserController({
     });
   }
   async function openBrowserUrlResult(botId, url, downloadFallback) {
+    const noPanel = { ok: false, error: "This Bot has no browser panel here." };
     const inst = ensureBrowsers();
-    if (!inst || typeof botId !== "string" || botId === "") return { ok: false, error: "This Bot has no browser panel here." };
+    if (!inst || typeof botId !== "string" || botId === "") return noPanel;
     const resolveTarget = () => ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
     const target = resolveTarget();
-    if (!target) return { ok: false, error: "This Bot has no browser panel here." };
-    const resolved = browserAddress(url);
-    if (resolved === null || blockedAddress(resolved)) {
-      return { ok: false, error: resolved === null ? "Only http and https addresses open here." : "Cloud metadata addresses do not open here." };
-    }
+    if (!target) return noPanel;
     const surfaceAtRequest = surface?.getSnapshot?.()?.mode;
     const shownChat = (snap, id) => chatOfSession(snap, id)?.id ?? id ?? null;
     const shownAtRequest = shown ? shownChat(roster.getSnapshot(), shown.getSnapshot?.()) : null;
@@ -48431,66 +48589,18 @@ function createBrowserController({
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
       }
     }
-    if (!browsers || !targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
-    browsers.ensureTabs(target.ownerId);
-    const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null;
-    const tabId = browsers.openTab(target.ownerId);
-    if (!tabId) return { ok: false, error: "Could not open a browser tab." };
-    let panelShown = false;
-    let priorUi = null;
-    let shownUi = null;
-    const showPanel = (provisional = false) => {
-      if (panelShown || !targetHolds() || !panelIntentHolds()) return;
-      panelShown = true;
-      if (provisional) priorUi = ui.getSnapshot();
-      clearPendingOpen();
-      ui.set((state) => ({
-        ...state,
-        inbox: false,
-        details: target.detailsId,
-        view: "browser",
-        renaming: false,
-        tab: null,
-        panelYield: yieldBrowser(state)
-      }));
-      if (provisional) shownUi = ui.getSnapshot();
-    };
-    let opened;
-    let navError;
-    try {
-      opened = await browsers.navigate(tabId, resolved, downloadFallback, downloadFallback ? () => showPanel(true) : void 0);
-      if (opened === "navigation-canceled") return { ok: true };
-      if (opened !== true) navError = browsers.pages.getSnapshot()[tabId]?.error;
-    } catch (error) {
-      navError = error instanceof Error ? error.message : String(error);
-    }
-    if (opened !== true) {
-      await browsers.closeTab(target.ownerId, tabId).catch(() => {
-      });
-      if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
-        browsers.activate(target.ownerId, prevActive);
-      }
-      const currentUi = ui.getSnapshot();
-      const restored = shownUi !== null && currentUi.details === shownUi.details && currentUi.view === shownUi.view && currentUi.inbox === shownUi.inbox && currentUi.settings === shownUi.settings && currentUi.rightPanel === shownUi.rightPanel && currentUi.side === shownUi.side && currentUi.task === shownUi.task && currentUi.fileTab === shownUi.fileTab && currentUi.tab === shownUi.tab && currentUi.memory === shownUi.memory;
-      if (restored) {
-        ui.set((state) => state === shownUi ? priorUi : {
-          ...state,
-          inbox: priorUi.inbox,
-          details: priorUi.details,
-          view: priorUi.view,
-          renaming: priorUi.renaming,
-          tab: priorUi.tab,
-          panelYield: priorUi.panelYield
-        });
-      }
-      if (!restored && !browsers.tabs.getSnapshot()[target.ownerId]?.ids?.length) onTabsEmptied?.(target.ownerId);
-      if (downloadFallback && opened === "download-canceled") return { ok: false, fallback: true };
-      return { ok: false, error: navError || "Could not open that page." };
-    }
-    if (!targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
-    if (!panelIntentHolds()) return { ok: true };
-    showPanel();
-    return { ok: true };
+    if (!browsers || !targetHolds()) return noPanel;
+    return browsers.openUrlResult({
+      target,
+      url,
+      downloadFallback,
+      targetHolds,
+      panelIntentHolds,
+      ui,
+      clearPendingOpen,
+      yieldBrowser,
+      onTabsEmptied
+    });
   }
   const start = () => {
     if (!hasBrowser) return () => {
@@ -112945,8 +113055,8 @@ function dispatchShortcutMouseRecord(binding) {
   return activeMouseRecorder(binding) === true;
 }
 function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
-  const resolveStorage = () => storage !== void 0 ? storage : typeof localStorage === "undefined" ? null : localStorage;
-  let explicit = loadShortcutOverrides(resolveStorage(), mac);
+  const resolveStorage2 = () => storage !== void 0 ? storage : typeof localStorage === "undefined" ? null : localStorage;
+  let explicit = loadShortcutOverrides(resolveStorage2(), mac);
   let effective = resolveEffectiveOverrides(explicit, mac, "desktop");
   const listeners7 = /* @__PURE__ */ new Set();
   const notify3 = () => {
@@ -112955,7 +113065,7 @@ function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
   const commit = (nextExplicit) => {
     explicit = nextExplicit;
     effective = resolveEffectiveOverrides(explicit, mac, "desktop");
-    saveShortcutOverrides(explicit, resolveStorage(), mac);
+    saveShortcutOverrides(explicit, resolveStorage2(), mac);
     notify3();
   };
   return {
@@ -116997,9 +117107,22 @@ var CHAT_LINK_OPENING = "ds-bot:chat-link-opening";
 function desktopChatLinkOpeningAvailable(roster, bridge3 = globalThis.dsBotApp) {
   return roster?.browser === true && typeof bridge3?.setSidebarLinkContext === "function";
 }
-function readChatLinkOpening(storage) {
+var NO_STORAGE = {};
+var fallbackStorage = null;
+var fallbackValue = null;
+function resolveStorage(storage) {
+  if (storage !== void 0) return storage ?? NO_STORAGE;
   try {
-    return (storage ?? globalThis.localStorage)?.getItem?.(CHAT_LINK_OPENING) === "system" ? "system" : "sidebar";
+    return globalThis.localStorage ?? NO_STORAGE;
+  } catch {
+    return NO_STORAGE;
+  }
+}
+function readChatLinkOpening(storage) {
+  const store = resolveStorage(storage);
+  if (store === fallbackStorage && fallbackValue !== null) return fallbackValue;
+  try {
+    return store?.getItem?.(CHAT_LINK_OPENING) === "system" ? "system" : "sidebar";
   } catch {
     return "sidebar";
   }
@@ -117010,7 +117133,11 @@ function subscribeChatLinkOpening(listener) {
   };
   listeners5.add(listener);
   const onStorage = (event) => {
-    if (event?.key === null || event?.key === void 0 || event.key === CHAT_LINK_OPENING) listener();
+    if (event?.key === null || event?.key === void 0 || event.key === CHAT_LINK_OPENING) {
+      fallbackStorage = null;
+      fallbackValue = null;
+      listener();
+    }
   };
   const win = globalThis.window;
   win?.addEventListener?.("storage", onStorage);
@@ -117021,9 +117148,17 @@ function subscribeChatLinkOpening(listener) {
 }
 function writeChatLinkOpening(value, storage) {
   const next = value === "system" ? "system" : "sidebar";
+  const store = resolveStorage(storage);
   try {
-    (storage ?? globalThis.localStorage)?.setItem?.(CHAT_LINK_OPENING, next);
+    if (typeof store?.setItem !== "function") throw new Error("storage unavailable");
+    store.setItem(CHAT_LINK_OPENING, next);
+    if (store === fallbackStorage) {
+      fallbackStorage = null;
+      fallbackValue = null;
+    }
   } catch {
+    fallbackStorage = store;
+    fallbackValue = next;
   }
   for (const listener of [...listeners5]) {
     try {
@@ -141016,7 +141151,7 @@ function rectsOverlap(a, b2) {
 }
 
 // src/shared/sidebar-link-url.js
-var LOOPBACK2 = /* @__PURE__ */ new Set(["localhost", "0.0.0.0", "[::1]", "[::]", "[::ffff:7f00:1]"]);
+var LOOPBACK2 = /* @__PURE__ */ new Set(["localhost", "0.0.0.0", "[::1]", "[::]", "[::ffff:7f00:1]", "[::ffff:0:0]"]);
 var MENTION_HOSTS = /* @__PURE__ */ new Set(["bots.local", "bot.mention.invalid"]);
 var hostName = (url) => url.hostname.replace(/\.$/u, "").toLowerCase();
 function isAppHost(url, origin) {
@@ -141024,7 +141159,7 @@ function isAppHost(url, origin) {
   const base = new URL(origin);
   if (url.port !== base.port) return false;
   const name = hostName(url);
-  return name === hostName(base) || LOOPBACK2.has(name) || name.endsWith(".localhost") || name.startsWith("127.");
+  return name === hostName(base) || LOOPBACK2.has(name) || name.endsWith(".localhost") || name.startsWith("127.") || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/u.test(name);
 }
 var credentialFree = (url) => url.username === "" && url.password === "";
 function isBlockedSidebarAddress(url, origin) {

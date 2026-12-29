@@ -2468,3 +2468,50 @@ test('session-scoped Target.attachToTarget passes through to native debugger and
   const foreignAttach = await request(socket, 4, 'Target.attachToTarget', { targetId: 'sw-target-1', flatten: true })
   assert.equal(foreignAttach.error?.message, 'Browser tab does not belong to this Bot')
 })
+
+test('downloadFallback navigate suspended on bootstrapLoad cancels cleanly on Stop, newer non-fallback navigate, and close', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+
+  const setupDeferredBlank = (tabId) => {
+    const entry = manager.create('a', { tabId, url: 'about:blank' })
+    const wc = views.at(-1).webContents
+    const loadedUrls = []
+    let stopped = 0
+    let releaseBlank
+    entry.bootstrapLoad = new Promise(resolve => { releaseBlank = resolve })
+    wc.stop = () => { stopped += 1 }
+    const origLoad = wc.loadURL.bind(wc)
+    wc.loadURL = (target) => {
+      loadedUrls.push(target)
+      return origLoad(target)
+    }
+    return { entry, wc, loadedUrls, releaseBlank, stopCount: () => stopped }
+  }
+
+  // 1. Stop during pending bootstrapLoad cancels stale downloadFallback without calling loadURL.
+  const s1 = setupDeferredBlank('RACE-STOP')
+  const navStop = manager.operate('a', 'navigate', { tabId: 'RACE-STOP', url: 'https://example.com/stopped', downloadFallback: true })
+  await manager.operate('a', 'command', { tabId: 'RACE-STOP', command: 'stop' })
+  s1.releaseBlank()
+  assert.equal(await navStop, 'navigation-canceled')
+  assert.equal(s1.stopCount(), 1)
+  assert.deepEqual(s1.loadedUrls, [])
+
+  // 2. Concurrent non-fallback navigate during pending bootstrapLoad wins; stale urlA cancels without clobbering urlB.
+  const s2 = setupDeferredBlank('RACE-NAV')
+  const navStale = manager.operate('a', 'navigate', { tabId: 'RACE-NAV', url: 'https://example.com/stale-a', downloadFallback: true })
+  await manager.operate('a', 'navigate', { tabId: 'RACE-NAV', url: 'https://example.com/newer-b', downloadFallback: false })
+  s2.releaseBlank()
+  assert.equal(await navStale, 'navigation-canceled')
+  assert.deepEqual(s2.loadedUrls, ['https://example.com/newer-b'])
+  assert.equal(s2.entry.lastNavigatedUrl, 'https://example.com/newer-b')
+
+  // 3. Close during pending bootstrapLoad cancels cleanly without touching closed webContents.
+  const s3 = setupDeferredBlank('RACE-CLOSE')
+  const navClose = manager.operate('a', 'navigate', { tabId: 'RACE-CLOSE', url: 'https://example.com/closed', downloadFallback: true })
+  await manager.close('a', 'RACE-CLOSE')
+  s3.releaseBlank()
+  assert.equal(await navClose, 'navigation-canceled')
+  assert.deepEqual(s3.loadedUrls, [])
+})

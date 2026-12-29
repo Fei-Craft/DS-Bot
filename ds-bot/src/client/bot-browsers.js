@@ -757,6 +757,105 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       const entry = views.get(tabId)
       if (entry?.appView) void Promise.resolve(entry.element.setPreview?.({ clearErrors: true })).catch(() => {})
     },
+    /** Open a URL in a fresh tab for a Bot/Classic owner with provisional panel reveal and safe downloadFallback rollback. */
+    async openUrlResult({ target, url, downloadFallback, targetHolds, panelIntentHolds, ui, clearPendingOpen, yieldBrowser, onTabsEmptied }) {
+      const resolved = browserAddress(url)
+      if (resolved === null || blockedAddress(resolved)) {
+        return { ok: false, error: resolved === null ? 'Only http and https addresses open here.' : 'Cloud metadata addresses do not open here.' }
+      }
+      if (!targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }
+      ensureTabs(target.ownerId)
+      const prevActive = tabs.getSnapshot()[target.ownerId]?.active ?? null
+      const tabId = openTab(target.ownerId)
+      if (!tabId) return { ok: false, error: 'Could not open a browser tab.' }
+      let panelShown = false
+      let priorUi = null
+      let shownUi = null
+      let shownTabs = null
+      const tabsSnapshotOf = () => {
+        const strip = tabs.getSnapshot()[target.ownerId]
+        return strip ? { ids: [...strip.ids], active: strip.active ?? null } : null
+      }
+      const sameTabsSnapshot = (a, b) => Boolean(
+        a && b && a.active === b.active
+        && a.ids.length === b.ids.length
+        && a.ids.every((id, index) => id === b.ids[index]),
+      )
+      const showPanel = (provisional = false) => {
+        if (panelShown || !targetHolds() || !panelIntentHolds()) return
+        // A slow background tab must not steal the panel once the user moved to another tab.
+        if (provisional && tabs.getSnapshot()[target.ownerId]?.active !== tabId) return
+        panelShown = true
+        if (provisional) priorUi = ui.getSnapshot()
+        clearPendingOpen()
+        ui.set(state => ({
+          ...state,
+          inbox: false,
+          details: target.detailsId,
+          view: 'browser',
+          renaming: false,
+          tab: null,
+          panelYield: yieldBrowser(state),
+        }))
+        if (provisional) {
+          shownUi = ui.getSnapshot()
+          shownTabs = tabsSnapshotOf()
+        }
+      }
+      let opened
+      let navError
+      try {
+        opened = await navigate(tabId, resolved, downloadFallback, downloadFallback ? () => showPanel(true) : undefined)
+        if (opened === 'navigation-canceled') return { ok: true }
+        if (opened !== true) navError = pages.getSnapshot()[tabId]?.error
+      } catch (error) {
+        navError = error instanceof Error ? error.message : String(error)
+      }
+      if (opened !== true) {
+        const tabsBeforeClose = tabsSnapshotOf()
+        const wasActive = tabsBeforeClose?.active === tabId
+        await closeTab(target.ownerId, tabId).catch(() => {})
+        if (wasActive && prevActive && tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
+          activate(target.ownerId, prevActive)
+        }
+        const tabsUnchanged = shownTabs !== null && sameTabsSnapshot(tabsBeforeClose, shownTabs)
+        const currentUi = ui.getSnapshot()
+        const uiUnchanged = shownUi !== null
+          && currentUi.details === shownUi.details
+          && currentUi.view === shownUi.view
+          && currentUi.inbox === shownUi.inbox
+          && currentUi.settings === shownUi.settings
+          && currentUi.rightPanel === shownUi.rightPanel
+          && currentUi.side === shownUi.side
+          && currentUi.task === shownUi.task
+          && currentUi.fileTab === shownUi.fileTab
+          && currentUi.tab === shownUi.tab
+          && currentUi.memory === shownUi.memory
+        const restored = wasActive && tabsUnchanged && uiUnchanged
+        if (restored) {
+          ui.set(state => (state === shownUi ? priorUi : {
+            ...state,
+            inbox: priorUi.inbox,
+            details: priorUi.details,
+            view: priorUi.view,
+            renaming: priorUi.renaming,
+            tab: priorUi.tab,
+            panelYield: priorUi.panelYield,
+          }))
+        }
+        const remainingIds = tabs.getSnapshot()[target.ownerId]?.ids
+        const afterUi = ui.getSnapshot()
+        if (!remainingIds?.length && (!restored || (afterUi.details === target.detailsId && afterUi.view === 'browser'))) {
+          onTabsEmptied?.(target.ownerId)
+        }
+        if (downloadFallback && opened === 'download-canceled') return { ok: false, fallback: true }
+        return { ok: false, error: navError || 'Could not open that page.' }
+      }
+      if (!targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }
+      if (!panelIntentHolds()) return { ok: true }
+      showPanel()
+      return { ok: true }
+    },
     /** Pages a read can reach: each Bot's active tab, live and showing a document. */
     openPages() {
       const open = {}

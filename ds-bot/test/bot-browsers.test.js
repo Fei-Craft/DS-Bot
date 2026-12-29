@@ -793,6 +793,46 @@ test('a download canceled after the navigation bound still opens the panel then 
     await tick(); await tick()
     assert.deepEqual(await second, { ok: false, fallback: true })
     assert.equal(ui.getSnapshot(), changed, 'intervening panel changes are not overwritten')
+
+    // Concurrent newer tab (or user clicking New Tab inside the provisional panel):
+    // Link 1 settling as a download must NOT steal focus back to prevActive or close the panel.
+    ui.set(closedSidebar)
+    const existingTab = ctl.browsers.openTab('a')
+    assert.equal(ctl.browsers.tabs.getSnapshot().a.active, existingTab)
+    const link1 = ctl.actions.browserOpenUrlResult('a', 'https://example.com/slow-dl.zip', true)
+    await tick()
+    t.mock.timers.tick(8_000)
+    await tick()
+    const link1Tab = tabId
+    const newerTab = ctl.browsers.openTab('a')
+    assert.equal(ctl.browsers.tabs.getSnapshot().a.active, newerTab)
+    release('download-canceled')
+    await tick(); await tick()
+    assert.deepEqual(await link1, { ok: false, fallback: true })
+    assert.equal(ctl.browsers.tabs.getSnapshot().a.active, newerTab, 'must not yank active tab back to prevActive')
+    assert.deepEqual(ctl.browsers.tabs.getSnapshot().a.ids, [existingTab, newerTab])
+    assert.equal(ui.getSnapshot().view, 'browser', 'must not collapse panel when user opened another tab')
+    await ctl.browsers.closeTab('a', newerTab)
+    await ctl.browsers.closeTab('a', existingTab)
+
+    // Prior browser view with T0 open -> Link 1 opens T1 provisionally -> user closes T0 ->
+    // T1 settles as download -> strip is now empty, so onTabsEmptied MUST run (never leave 0-tab browser view).
+    emptied = 0
+    const t0 = ctl.browsers.openTab('a')
+    ui.set({ ...closedSidebar, details: 'a', view: 'browser' })
+    const linkEmpty = ctl.actions.browserOpenUrlResult('a', 'https://example.com/empty-strip.zip', true)
+    await tick()
+    t.mock.timers.tick(8_000)
+    await tick()
+    assert.notEqual(tabId, t0)
+    await ctl.browsers.closeTab('a', t0)
+    release('download-canceled')
+    await tick(); await tick()
+    assert.deepEqual(await linkEmpty, { ok: false, fallback: true })
+    assert.equal(ctl.browsers.tabs.getSnapshot().a, undefined)
+    assert.equal(emptied, 1, 'emptied browser view must invoke onTabsEmptied instead of stranding view: browser')
+    assert.equal(ui.getSnapshot().view, 'details')
+    void link1Tab
   } finally {
     stop()
   }

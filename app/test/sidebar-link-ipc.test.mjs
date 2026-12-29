@@ -4,9 +4,9 @@
 // DSH, no data of the user.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { before, test } from 'node:test'
+import { after, before, test } from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { state } from './helpers/fake-electron.mjs'
+import { app, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
 import { handOff, startApp, teamWindows, trayMenu, waitFor, window } from './helpers/app-harness.mjs'
 import { installHooks } from './helpers/register.mjs'
@@ -23,6 +23,8 @@ before(async () => {
   await handOff()
   win = window()
 })
+
+after(() => app.quit())
 
 const fromPage = (frame = win.webContents.mainFrame) => ({ sender: win.webContents, senderFrame: frame })
 

@@ -337,6 +337,8 @@ test('unsafe URLs are never routed to the sidebar or its external fallback', asy
     'http://[::ffff:a9fe:a9fe]/',
     'http://[0:0:0:0:0:ffff:169.254.169.254]/',
     'http://[::ffff:100.100.100.200]/x',
+    'http://[64:ff9b::169.254.169.254]/x',
+    'http://[::ffff:127.0.0.2]:4123/',
     'https://bots.local/b1',
     'https://bot.mention.invalid/b1',
     'javascript:alert(1)',
@@ -442,6 +444,15 @@ test('chat link opening preference persists device-locally and falls back to sid
   const broken = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') } }
   assert.equal(readChatLinkOpening(broken), 'sidebar')
   assert.equal(writeChatLinkOpening('system', broken), 'system', 'storage failures do not throw')
+  assert.equal(readChatLinkOpening(broken), 'system', 'in-memory fallback keeps read consistent after setItem failure')
+  // Read-only quota-exhausted storage where getItem still returns old value stays consistent with written preference.
+  const quotaExceeded = {
+    getItem: () => 'sidebar',
+    setItem() { throw new Error('QuotaExceededError') },
+  }
+  assert.equal(readChatLinkOpening(quotaExceeded), 'sidebar')
+  assert.equal(writeChatLinkOpening('system', quotaExceeded), 'system')
+  assert.equal(readChatLinkOpening(quotaExceeded), 'system', 'settings switch and click handler agree when setItem fails')
 })
 
 test('chat link clicks read the stored preference at click time when none is passed', async () => {
