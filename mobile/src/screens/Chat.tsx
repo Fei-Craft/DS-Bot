@@ -41,7 +41,7 @@ import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/compose
 import { abortStagedAttachment, uploadAttachment } from '../team/upload.ts'
 import { queueStagedSend } from './chat/staged-send.ts'
 import { createOutboxHistory, keepSame, keysOf, reconcileOutbox, sendBaseline, type Outgoing } from './chat/rows.ts'
-import { cleanupSettledOutbox, computeRefreshedChatPageState, historyHead, openChatAttachment, pageWindow, reconcileVisibleOutbox, type ChatKind, type ChatPage, type ChatPageState } from './chat-controller.ts'
+import { appendFeedChatItem, cleanupSettledOutbox, computeRefreshedChatPageState, historyHead, openChatAttachment, pageWindow, reconcileVisibleOutbox, type ChatKind, type ChatPage, type ChatPageState } from './chat-controller.ts'
 import { startChainedPoll } from './chat/polling.ts'
 import { useAppActive } from './use-foreground-active.ts'
 import { DocumentView } from './chat/document-view'
@@ -549,9 +549,9 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           // Feed rows have no page read number. While a send is pending, publish
           // its echo with the refresh so it is ordered against the send baseline.
           if (item.kind !== 'user' || outboxOf(chatKey).length === 0) {
-            setPageState(prev => prev.key !== chatKey || prev.page === null || prev.page.items.some(it => it.seq !== undefined && it.seq === item.seq)
-              ? prev
-              : { ...prev, page: { ...prev.page, items: [...prev.page.items, item] } })
+            const nextFeed = (prev: ChatPageState) => appendFeedChatItem(prev, chatKey, item, room !== undefined)
+            pageStateRef.current = nextFeed(pageStateRef.current)
+            setPageState(nextFeed)
           }
           if (focusedRef.current && hostId !== '' && id !== '' && typeof item.time === 'number' && Number.isFinite(item.time) && item.time > 0) {
             void markSeen(hostId, id, item.time)

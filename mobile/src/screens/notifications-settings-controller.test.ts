@@ -49,6 +49,18 @@ test('requestOrOpenNotificationPermission handles Android SDK 33+ GRANTED, NEVER
   )
   assert.deepEqual(neverAskEvents, ['request-android', 'channel:root'])
 
+  const neverAskFallbackEvents: string[] = []
+  const neverAskFallbackDeps = makePermissionDeps(neverAskFallbackEvents, 'never_ask_again')
+  neverAskFallbackDeps.openNotificationChannelSettings = async () => { throw new Error('channel settings unavailable') }
+  assert.equal(
+    await requestOrOpenNotificationPermission(
+      { isAndroid: true, isIos: false, androidSdk: 33, granted: false, iosPerm: null, computerName: 'Mac' },
+      neverAskFallbackDeps,
+    ),
+    'android-never-ask-again',
+  )
+  assert.deepEqual(neverAskFallbackEvents, ['request-android', 'system-settings'])
+
   const deniedEvents: string[] = []
   assert.equal(
     await requestOrOpenNotificationPermission(

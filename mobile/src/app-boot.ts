@@ -70,6 +70,10 @@ export async function resolveBootDeepLink<TAuthCb>(
   return { handled: true, kind: 'open-chat', target, switchedHost: false }
 }
 
+export function didBootDeepLinkSelectComputer(result: BootDeepLinkResult): boolean {
+  return result.handled && result.kind === 'open-chat' && result.switchedHost
+}
+
 export interface ReleaseNotesGateInput {
   demo: boolean
   hasIdentity: boolean

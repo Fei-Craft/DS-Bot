@@ -194,9 +194,31 @@ test('commitUpdateMirror validates HTTPS mirrors and clearUpdateMirror resets st
   assert.equal(checks, 1)
 
   editingMirror = true
-  await clearUpdateMirror(deps)
+  assert.equal(await clearUpdateMirror(deps, translate), true)
   assert.equal(mirror, '')
   assert.equal(mirrorDraft, '')
   assert.equal(editingMirror, false)
+  assert.equal(checks, 2)
+
+  // Storage write rejections surface an inline error and keep the editor open.
+  const failingDeps = {
+    ...deps,
+    saveUpdateMirror: async () => { throw new Error('secure store unavailable') },
+  }
+  mirror = 'https://mirror.example/ds-bot'
+  mirrorDraft = 'https://mirror.example/new'
+  editingMirror = true
+  mirrorError = null
+  assert.equal(await commitUpdateMirror(mirrorDraft, failingDeps, translate), false)
+  assert.equal(mirrorError, 'Could not save. Try again.')
+  assert.equal(editingMirror, true)
+  assert.equal(mirror, 'https://mirror.example/ds-bot')
+  assert.equal(checks, 2)
+
+  mirrorError = null
+  assert.equal(await clearUpdateMirror(failingDeps, translate), false)
+  assert.equal(mirrorError, 'Could not save. Try again.')
+  assert.equal(editingMirror, true)
+  assert.equal(mirror, 'https://mirror.example/ds-bot')
   assert.equal(checks, 2)
 })

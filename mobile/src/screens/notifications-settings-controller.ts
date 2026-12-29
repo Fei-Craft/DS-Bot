@@ -39,7 +39,7 @@ export async function requestOrOpenNotificationPermission(
         return 'android-granted'
       }
       if (result === deps.neverAskAgainResult) {
-        await deps.openNotificationChannelSettings(null)
+        await deps.openNotificationChannelSettings(null).catch(() => deps.openSystemSettings())
         return 'android-never-ask-again'
       }
       deps.refreshStatus(false, true)

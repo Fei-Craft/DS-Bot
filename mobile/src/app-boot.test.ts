@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  didBootDeepLinkSelectComputer,
   isForegroundAppState,
   isReleaseNotesShellReady,
   resolveBootDeepLink,
@@ -85,6 +86,7 @@ test('resolveBootDeepLink routes pairing, cloud auth callbacks, and open-chat li
 
   const matchedChat = await resolveBootDeepLink('dsbot://open?kind=bot&id=b-1&host=host-1', baseDeps())
   assert.equal(matchedChat.handled, true)
+  assert.equal(didBootDeepLinkSelectComputer(matchedChat), true)
   if (matchedChat.handled && matchedChat.kind === 'open-chat') {
     assert.equal(matchedChat.switchedHost, true)
     assert.deepEqual(matchedChat.computer, savedComputer)
@@ -92,15 +94,18 @@ test('resolveBootDeepLink routes pairing, cloud auth callbacks, and open-chat li
   }
   assert.deepEqual(activated, ['host-1'])
 
-  // Missing host ignores bot/room deep links, but falls back to generic needs screen for needs links.
+  // Missing host ignores bot/room deep links, but falls back to generic needs screen for needs links
+  // without claiming to have selected a computer (so cold boot still calls loadComputer()).
+  const missingBot = await resolveBootDeepLink('dsbot://open?kind=bot&id=b-1&host=missing-host', baseDeps())
+  assert.deepEqual(missingBot, { handled: false })
+  assert.equal(didBootDeepLinkSelectComputer(missingBot), false)
+
+  const missingNeeds = await resolveBootDeepLink('dsbot://open?kind=needs&host=missing-host', baseDeps())
   assert.deepEqual(
-    await resolveBootDeepLink('dsbot://open?kind=bot&id=b-1&host=missing-host', baseDeps()),
-    { handled: false },
-  )
-  assert.deepEqual(
-    await resolveBootDeepLink('dsbot://open?kind=needs&host=missing-host', baseDeps()),
+    missingNeeds,
     { handled: true, kind: 'open-chat', target: { kind: 'needs' }, switchedHost: false },
   )
+  assert.equal(didBootDeepLinkSelectComputer(missingNeeds), false)
 
   // Demo mode skips computer lookup.
   const demoChat = await resolveBootDeepLink('dsbot://open?kind=bot&id=b-1&host=any-host', baseDeps({ demo: true }))
@@ -110,6 +115,7 @@ test('resolveBootDeepLink routes pairing, cloud auth callbacks, and open-chat li
     target: { kind: 'bot', id: 'b-1', hostId: 'any-host' },
     switchedHost: false,
   })
+  assert.equal(didBootDeepLinkSelectComputer(demoChat), false)
 })
 
 test('isReleaseNotesShellReady and runReleaseNotesCheck gate release-notes display cleanly', async () => {

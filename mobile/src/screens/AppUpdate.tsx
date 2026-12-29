@@ -60,7 +60,7 @@ export function AppUpdate({ navigation }: any) {
     setMirrorDraft,
     setEditingMirror,
     check: update.check,
-  })
+  }, t)
 
   const view = deriveAppUpdateView(update, t)
   const { pct, statusLabel, writtenLabel, totalLabel, shortSha, showSha } = view

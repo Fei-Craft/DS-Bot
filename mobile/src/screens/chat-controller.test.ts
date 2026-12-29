@@ -4,6 +4,7 @@ import { PreviewError, type FilePreview, type FileRef } from '../team/file-previ
 import type { ChatItem } from './chat/items.tsx'
 import type { Outgoing } from './chat/rows.ts'
 import {
+  appendFeedChatItem,
   cleanupSettledOutbox,
   computeRefreshedChatPageState,
   keepSameItems,
@@ -61,6 +62,35 @@ test('keepSameItems and computeRefreshedChatPageState preserve item identity and
   })
   assert.deepEqual(reset.older, [])
   assert.deepEqual(reset.cursor, nextPage.cursor)
+
+  // Live feed messages must not be appended onto an archived room backfill page,
+  // and carryBackfill also trims any trailing overlap with next.items.
+  assert.equal(appendFeedChatItem(prevState, 'host:room:r-1', secondItem, true), prevState)
+
+  const liveRoomState: ChatPageState = {
+    key: 'host:room:r-1',
+    page: nextPage,
+    older: [],
+    cursor: nextPage.cursor,
+  }
+  const thirdItem: ChatItem = { kind: 'bot', seq: 3, text: 'live' }
+  const appendedLive = appendFeedChatItem(liveRoomState, 'host:room:r-1', thirdItem, true)
+  assert.equal(appendedLive.page?.items.length, 2)
+  assert.equal(appendedLive.page?.items[1], thirdItem)
+  assert.equal(appendFeedChatItem(appendedLive, 'host:room:r-1', thirdItem, true), appendedLive)
+
+  const overlappedPrev: ChatPageState = {
+    ...prevState,
+    page: { ...prevPage, items: [firstItem, { ...secondItem }] },
+  }
+  const dedupedCarry = computeRefreshedChatPageState(overlappedPrev, nextPage, {
+    chatKey: 'host:room:r-1',
+    carryBackfill: true,
+    resetHistory: false,
+    cursor: nextPage.cursor,
+  })
+  assert.deepEqual(dedupedCarry.older, [prevState.older[0], firstItem])
+  assert.equal(dedupedCarry.page, nextPage)
 })
 
 test('reconcileVisibleOutbox settles echoed messages and cleanupSettledOutbox cleans attachment resources', () => {

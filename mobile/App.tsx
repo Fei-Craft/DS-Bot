@@ -10,7 +10,7 @@ import { setLang } from './src/ui/i18n.ts'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { listComputers, loadComputer, loadIdentityWithMeta, onPrefsChange, readPrefs, setActiveComputer, type PhoneIdentity, type SavedComputer } from './src/store.ts'
 import { ComputersCtx, type ComputerActions } from './src/nav/computers.ts'
-import { isReleaseNotesShellReady, resolveBootDeepLink, runReleaseNotesCheck, shouldApplyAndroidBackgroundDelivery, syncAndroidAppState } from './src/app-boot.ts'
+import { didBootDeepLinkSelectComputer, isReleaseNotesShellReady, resolveBootDeepLink, runReleaseNotesCheck, shouldApplyAndroidBackgroundDelivery, syncAndroidAppState } from './src/app-boot.ts'
 import { startAppUpdateMonitor } from './src/team/app-update-store.ts'
 import { currentAppVersion } from './src/team/app-version.ts'
 import { checkMobileReleaseNotes, openMobileReleaseNotes, seedFreshInstallReleaseNotes } from './src/team/release-notes.ts'
@@ -207,7 +207,7 @@ function Boot({ lang }: { lang?: string }) {
           setOpenLink(result.target)
         }
       }
-      return true
+      return didBootDeepLinkSelectComputer(result)
     }
 
     if (Platform.OS === 'web') {
@@ -240,9 +240,9 @@ function Boot({ lang }: { lang?: string }) {
           if (!identityMeta.existed) {
             void seedFreshInstallReleaseNotes({ currentVersion: currentAppVersion() })
           }
-          const handledHost = initialUrl ? await applyDeepLink(initialUrl) : false
+          const selectedComputer = initialUrl ? await applyDeepLink(initialUrl) : false
           if (!active) return
-          if (!handledHost || !parseOpenChatUrl(initialUrl)?.hostId) {
+          if (!selectedComputer) {
             const saved = await loadComputer()
             if (active) setComputer(saved ?? null)
           }

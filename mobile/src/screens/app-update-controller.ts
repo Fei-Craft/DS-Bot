@@ -151,7 +151,13 @@ export async function commitUpdateMirror(
   translate: TranslateFn,
 ): Promise<boolean> {
   deps.setMirrorError(null)
-  const res = await deps.saveUpdateMirror(draft)
+  let res: { ok: boolean; value?: string | null }
+  try {
+    res = await deps.saveUpdateMirror(draft)
+  } catch {
+    deps.setMirrorError(translate('Could not save. Try again.'))
+    return false
+  }
   if (!res.ok) {
     deps.setMirrorError(translate('Mirror address must start with https://'))
     return false
@@ -164,18 +170,27 @@ export async function commitUpdateMirror(
   return true
 }
 
-export async function clearUpdateMirror(deps: {
-  setMirrorError: (error: string | null) => void
-  saveUpdateMirror: (mirror: string) => Promise<unknown>
-  setMirror: (mirror: string) => void
-  setMirrorDraft: (draft: string) => void
-  setEditingMirror: (editing: boolean) => void
-  check: () => void | Promise<unknown>
-}): Promise<void> {
+export async function clearUpdateMirror(
+  deps: {
+    setMirrorError: (error: string | null) => void
+    saveUpdateMirror: (mirror: string) => Promise<unknown>
+    setMirror: (mirror: string) => void
+    setMirrorDraft: (draft: string) => void
+    setEditingMirror: (editing: boolean) => void
+    check: () => void | Promise<unknown>
+  },
+  translate: TranslateFn,
+): Promise<boolean> {
   deps.setMirrorError(null)
-  await deps.saveUpdateMirror('')
+  try {
+    await deps.saveUpdateMirror('')
+  } catch {
+    deps.setMirrorError(translate('Could not save. Try again.'))
+    return false
+  }
   deps.setMirror('')
   deps.setMirrorDraft('')
   deps.setEditingMirror(false)
   void deps.check()
+  return true
 }

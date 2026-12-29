@@ -1,6 +1,6 @@
 import { canCarryBackfilledRoomHistory, roomHeadPart } from '../team/chat-cache.ts'
 import { PreviewError, attachmentOpenMode, type FilePreview, type FileRef } from '../team/file-preview.ts'
-import { keepSame, outboxWindow, reconcileOutbox, type Outgoing } from './chat/rows.ts'
+import { deepEqual, keepSame, outboxWindow, reconcileOutbox, type Outgoing } from './chat/rows.ts'
 import type { ChatItem } from './chat/items.tsx'
 
 export type ChatKind = 'bot' | 'room' | 'agent'
@@ -33,6 +33,29 @@ export function keepSameItems(prev: ChatItem[], next: ChatItem[]): ChatItem[] {
   return keepSame(prev, next)
 }
 
+export function appendFeedChatItem(
+  prev: ChatPageState,
+  chatKey: string,
+  item: ChatItem,
+  isRoom = false,
+): ChatPageState {
+  if (prev.key !== chatKey || prev.page === null) return prev
+  if (isRoom && prev.page.tip?.part !== undefined) {
+    const headPart = roomHeadPart(prev.page.cursor)
+    if (headPart !== undefined && headPart < prev.page.tip.part) return prev
+  }
+  if (prev.page.items.some(it => it.seq !== undefined && it.seq === item.seq)) return prev
+  return { ...prev, page: { ...prev.page, items: [...prev.page.items, item] } }
+}
+
+function trimCarriedTailOverlap(prevItems: ChatItem[], nextItems: ChatItem[]): ChatItem[] {
+  let end = prevItems.length
+  while (end > 0 && nextItems.some(nextItem => deepEqual(prevItems[end - 1], nextItem))) {
+    end -= 1
+  }
+  return end === prevItems.length ? prevItems : prevItems.slice(0, end)
+}
+
 export function computeRefreshedChatPageState(
   prev: ChatPageState,
   next: ChatPage,
@@ -45,9 +68,10 @@ export function computeRefreshedChatPageState(
   },
 ): ChatPageState {
   if (opts.carryBackfill && prev.key === opts.chatKey && prev.page !== null && canCarryBackfilledRoomHistory(prev.page, next)) {
+    const carried = trimCarriedTailOverlap(prev.page.items, next.items)
     return {
       key: opts.chatKey,
-      older: [...prev.older, ...prev.page.items],
+      older: [...prev.older, ...carried],
       cursor: prev.cursor,
       page: next,
     }
