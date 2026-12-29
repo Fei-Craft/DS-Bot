@@ -545,10 +545,6 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const [deviceSaves, setDeviceSaves] = useState(0)
   const onDeviceSaved = useCallback(() => setDeviceSaves(count => count + 1), [])
   const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => { mounted.current = false }
-  }, [])
   const [entry] = useState(paged ? 'pages' : 'input')
   // idle · preview (found while typing) · thinking · plan · saving · done
   const [phase, setPhase] = useState('idle')
@@ -580,6 +576,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const saving = phase === 'saving' || inFlight > 0
   const isSaving = useCallback(() => latest.current.phase === 'saving' || inFlightRef.current > 0, [])
   const trackSave = useCallback((promise) => {
+    if (!mounted.current || latest.current.leaving) return Promise.resolve(promise)
     inFlightRef.current += 1
     if (inFlightRef.current === 1) actionsRef.current?.setSettingsSaving?.(true)
     setInFlight(count => count + 1)
@@ -595,9 +592,13 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   useLayoutEffect(() => {
     actions.setSettingsSaving?.(saving)
   }, [saving, actions])
-  useLayoutEffect(() => () => {
-    inFlightRef.current = 0
-    actionsRef.current?.setSettingsSaving?.(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      inFlightRef.current = 0
+      actionsRef.current?.setSettingsSaving?.(false)
+    }
   }, [])
   const closeIfIdle = useCallback(() => {
     if (!isSaving()) onClose()

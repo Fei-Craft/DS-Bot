@@ -20,7 +20,7 @@ const { outputFiles } = await build({
       export { SettingsPages } from './src/client/settings.js'
       export { settingsRoute, settingsRoutePage } from './src/client/settings-part.js'
       export { searchHits } from './src/client/settings-palette.js'
-      export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'
+      export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsIntent, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'
       export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, valueText } from './src/client/settings-intent-model.js'
       export { acceptValue, cleanSpecs } from './src/shared/settings-intent.js'
       export { LiveSettings, liveBlocks, settingSelector } from './src/client/settings-live.js'
@@ -71,7 +71,7 @@ const trackedReact = {
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
   id === 'react' ? trackedReact : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, LiveSettings, SettingsDialog, SettingsPages, TOUR_SEEN_KEY, acceptValue, cleanSpecs, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingSelector, settingsRoute, settingsRoutePage, valueText } = loaded.exports
+const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, LiveSettings, SettingsDialog, SettingsIntent, SettingsPages, TOUR_SEEN_KEY, acceptValue, cleanSpecs, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingSelector, settingsRoute, settingsRoutePage, valueText } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -2165,4 +2165,73 @@ test('re-rendering SettingsDialog with a new actions identity mid-save does not 
   assert.equal(settingsSaving, true, 'settingsSaving stays true while second concurrent save is still in flight')
   await act(async () => resolveSecond())
   assert.equal(settingsSaving, false, 'settingsSaving clears once all concurrent saves settle')
+})
+
+test('calling trackSave while SettingsIntent is leaving or after unmount does not latch settingsSaving', async (t) => {
+  t.after(() => { onStateUpdate = null })
+  let settingsSaving = false
+  const savingCalls = []
+  let capturedTrackSave = null
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  const roster = makeRoster()
+  const actions = {
+    openSettings() {},
+    closeSettings() {},
+    setSettingsSaving(value) {
+      settingsSaving = Boolean(value)
+      savingCalls.push(settingsSaving)
+    },
+    isSettingsSaving() { return settingsSaving },
+    folders: async () => ({ team: '/work' }),
+  }
+  const frameRef = { current: null }
+  const pagesRef = { current: null }
+  const context = { roster, actions, dsh: undefined, extra: [], pageAvailable: () => true, hasSurface: true }
+  const renderIntent = leaving => act(async () => root.render(React.createElement(SettingsIntent, {
+    context,
+    leaving,
+    onOpen() {},
+    onClose() {},
+    frameRef,
+    pagesRef,
+    pages: ({ trackSave }) => {
+      capturedTrackSave = trackSave
+      return React.createElement('div', { className: 'bt-test-pages' })
+    },
+  })))
+
+  await renderIntent(false)
+  assert.equal(typeof capturedTrackSave, 'function')
+  assert.equal(settingsSaving, false)
+
+  // 1. Calling trackSave during exit linger (leaving === true) must not acquire settingsSaving.
+  await renderIntent(true)
+  savingCalls.length = 0
+  let resolveLeaving
+  const leavingPromise = capturedTrackSave(new Promise((done) => { resolveLeaving = () => done('leaving-ok') }))
+  assert.equal(settingsSaving, false, 'trackSave while leaving does not latch settingsSaving')
+  assert.deepEqual(savingCalls, [], 'setSettingsSaving is not called while leaving')
+  resolveLeaving()
+  assert.equal(await leavingPromise, 'leaving-ok')
+
+  // 2. Unmounting SettingsIntent and then calling trackSave from a late async continuation must not
+  //    acquire settingsSaving or schedule post-unmount state updates.
+  await act(async () => root.unmount())
+  savingCalls.length = 0
+  let postUnmountSetStates = 0
+  onStateUpdate = () => { postUnmountSetStates += 1 }
+
+  let resolveUnmounted
+  const unmountedPromise = capturedTrackSave(new Promise((done) => { resolveUnmounted = () => done('unmounted-ok') }))
+  assert.equal(settingsSaving, false, 'unmounted trackSave does not latch settingsSaving')
+  assert.deepEqual(savingCalls, [], 'setSettingsSaving is not called after unmount')
+  resolveUnmounted()
+  assert.equal(await unmountedPromise, 'unmounted-ok')
+  await new Promise(done => setTimeout(done, 10))
+  assert.equal(settingsSaving, false, 'settingsSaving stays false after late promise settles')
+  assert.equal(postUnmountSetStates, 0, 'unmounted trackSave schedules zero React state updates')
 })

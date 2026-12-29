@@ -120669,12 +120669,6 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const [deviceSaves, setDeviceSaves] = (0, import_react123.useState)(0);
   const onDeviceSaved = (0, import_react123.useCallback)(() => setDeviceSaves((count) => count + 1), []);
   const mounted2 = (0, import_react123.useRef)(true);
-  (0, import_react123.useEffect)(() => {
-    mounted2.current = true;
-    return () => {
-      mounted2.current = false;
-    };
-  }, []);
   const [entry] = (0, import_react123.useState)(paged ? "pages" : "input");
   const [phase, setPhase] = (0, import_react123.useState)("idle");
   const [rows2, setRows] = (0, import_react123.useState)([]);
@@ -120706,6 +120700,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const saving = phase === "saving" || inFlight > 0;
   const isSaving = (0, import_react123.useCallback)(() => latest.current.phase === "saving" || inFlightRef.current > 0, []);
   const trackSave = (0, import_react123.useCallback)((promise) => {
+    if (!mounted2.current || latest.current.leaving) return Promise.resolve(promise);
     inFlightRef.current += 1;
     if (inFlightRef.current === 1) actionsRef.current?.setSettingsSaving?.(true);
     setInFlight((count) => count + 1);
@@ -120719,9 +120714,13 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   (0, import_react123.useLayoutEffect)(() => {
     actions.setSettingsSaving?.(saving);
   }, [saving, actions]);
-  (0, import_react123.useLayoutEffect)(() => () => {
-    inFlightRef.current = 0;
-    actionsRef.current?.setSettingsSaving?.(false);
+  (0, import_react123.useLayoutEffect)(() => {
+    mounted2.current = true;
+    return () => {
+      mounted2.current = false;
+      inFlightRef.current = 0;
+      actionsRef.current?.setSettingsSaving?.(false);
+    };
   }, []);
   const closeIfIdle = (0, import_react123.useCallback)(() => {
     if (!isSaving()) onClose();
