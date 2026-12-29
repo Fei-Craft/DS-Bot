@@ -165,6 +165,9 @@ export function createRoomReports(rt, deps) {
       || work.meta?.migratedFrom === 'state.roomReports'
       || (typeof work.workId === 'string' && work.workId.startsWith(REPORT_WORK_PREFIX)))
 
+  const isChainWork = work => work !== undefined && work !== null
+    && work.meta?.kind === 'room_chain'
+
   const projectReport = (work) => {
     if (!isReportWork(work)) return undefined
     const meta = work.meta ?? {}
@@ -238,7 +241,7 @@ export function createRoomReports(rt, deps) {
   const resolveCallerParentWork = (handle, senderId, { parentWorkId, fromTaskId, fromRoomId } = {}) => {
     if (typeof parentWorkId === 'string' && parentWorkId !== '') {
       const explicit = handle.getWork(parentWorkId)
-      if (explicit && !['done', 'failed', 'stopped'].includes(explicit.status)) return explicit
+      if (explicit && !['done', 'failed', 'stopped'].includes(explicit.status) && !isChainWork(explicit)) return explicit
     }
     if (typeof fromTaskId === 'string' && fromTaskId !== '') {
       const taskWork = handle.getWork(`task:${fromTaskId}`) ?? handle.getWorkByLogicalAddress(`task:${fromTaskId}`)
@@ -246,7 +249,8 @@ export function createRoomReports(rt, deps) {
     }
     if (typeof fromRoomId === 'string' && fromRoomId !== '') {
       const roomWorks = handle.listWorks({ botId: senderId, kind: 'room_work', roomId: fromRoomId, activeOnly: true, limit: 20 })
-      const callerRoomWork = roomWorks.find(w => !isReportWork(w))
+        .filter(w => !isReportWork(w) && !isChainWork(w))
+      const callerRoomWork = roomWorks.find(w => w.meta?.kind === 'room_call') ?? roomWorks[0]
       if (callerRoomWork) return callerRoomWork
     }
     const bot = rt.botOf(senderId)
