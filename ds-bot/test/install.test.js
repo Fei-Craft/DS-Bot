@@ -202,6 +202,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/request-finish (prepend)',
     'on agent/request-error (prepend)',
     'on agent/request-finish (prepend)',
+    'effect ds-bot: notes written ahead',
     'effect ds-bot: hand on input kept in earlier parts',
     'on workspace/session-stop',
     'on workspace/session-activity',
