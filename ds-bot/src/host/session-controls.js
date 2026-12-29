@@ -1416,6 +1416,7 @@ export function install(rt) {
     // background tasks, and retired past parts never bypass room stop-guards or ledger drains.
     const sendQueuedIdle = async (ids, kinds) => {
       if (Array.isArray(ids) && ids.length === 0) return { accepted: false, sent: 0 }
+      if (serviceOf(ctx, 'agents')?.get?.(sessionId)?.status === 'running') return null
       if (!isOwnedClassic(sessionId) && !isForegroundBotSession(sessionId)) {
         return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
       }

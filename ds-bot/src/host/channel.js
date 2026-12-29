@@ -910,10 +910,31 @@ export function install(rt) {
     return value
   }
 
+  const isRemoteQueueSession = (sid) => {
+    if (sid === '') return false
+    if (rt.groupOwners?.has?.(sid) || rt.taskOwners?.has?.(sid) || rt.pastOwners?.has?.(sid)) return false
+    if (rt.agentOf?.(sid) !== undefined) return true
+    const botId = rt.chatOwners?.get?.(sid)
+    if (botId !== undefined && (typeof rt.chatOf !== 'function' || rt.chatOf(botId) === sid)) return true
+    const roomId = rt.roomOwners?.get?.(sid)
+    if (roomId !== undefined) {
+      const room = rt.roomOf?.(roomId)
+      if (room !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(room) === sid)) return true
+    }
+    const directRoom = rt.roomOf?.(sid)
+    if (directRoom !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(directRoom) === sid)) return true
+    return false
+  }
+
   const redactDomainValue = (domain, value, remote) => {
     if (!remote) return value
     if (domain === 'sessionQueues') {
-      return sanitizeSessionQueues(value)
+      const sanitized = sanitizeSessionQueues(value)
+      const out = {}
+      for (const [sid, rows] of Object.entries(sanitized)) {
+        if (isRemoteQueueSession(sid)) out[sid] = rows
+      }
+      return out
     }
     if (domain === 'work' && Array.isArray(value?.approvals)) {
       return {
@@ -1085,21 +1106,6 @@ export function install(rt) {
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
   const REMOTE_QUEUE_ACTIONS = new Set(['remove', 'edit', 'steer', 'send'])
-  const isRemoteQueueSession = (sid) => {
-    if (sid === '') return false
-    if (rt.groupOwners?.has?.(sid) || rt.taskOwners?.has?.(sid) || rt.pastOwners?.has?.(sid)) return false
-    if (rt.agentOf?.(sid) !== undefined) return true
-    const botId = rt.chatOwners?.get?.(sid)
-    if (botId !== undefined && (typeof rt.chatOf !== 'function' || rt.chatOf(botId) === sid)) return true
-    const roomId = rt.roomOwners?.get?.(sid)
-    if (roomId !== undefined) {
-      const room = rt.roomOf?.(roomId)
-      if (room !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(room) === sid)) return true
-    }
-    const directRoom = rt.roomOf?.(sid)
-    if (directRoom !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(directRoom) === sid)) return true
-    return false
-  }
   registerChannelRoutes('bot-queue', {
     'bot-queue-update': {
       handler: async ({ body, signal }) => {

@@ -1794,8 +1794,51 @@ test('bot-queue-update channel route restricts remote calls to single-item actio
     assert.equal(hidden.body.error.code, 'bot/refused')
   }
 
+  // Remote state `sessionQueues` matches `isRemoteQueueSession` write scope (omits groupOwners, taskOwners, pastOwners).
+  const remoteState = (await h.rt.channelCall('state', {}, undefined, true)).value
+  assert.deepEqual(Object.keys(remoteState.sessionQueues), ['m1'])
+
   // Active foreground Bot DM single-item action succeeds.
   const okRes = await h.call('bot-queue-update', { sessionId: 'm1', itemId: 'q1', action: { kind: 'remove' } })
   assert.equal(okRes.body.ok, true)
   assert.equal(okRes.body.value.accepted, true)
+})
+
+test('running group room action.kind send falls through to steerOne while idle room returns steer-unavailable', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  const roomAgent = {
+    id: 'r1',
+    session: { id: 'r1' },
+    status: 'running',
+    inbox: {
+      nextTurn: [
+        { id: 'rq-1', content: [{ type: 'text', text: 'steer room' }], source: { kind: 'user', rpcId: 'rpc-1' } },
+      ],
+    },
+  }
+  h.liveAgents.set('r1', roomAgent)
+  h.rt.state.rooms.r1 = { id: 'r1', name: 'Room', sessionId: 'r1', members: ['m1'], sessions: { m1: 'r1-m1' } }
+  h.rt.roomOwners.set('r1', 'r1')
+  h.rt.roomOf = id => (id === 'r1' ? h.rt.state.rooms.r1 : undefined)
+
+  // While running, `action.kind: 'send'` falls through to `steerOne`.
+  const runningRes = await h.call('bot-queue-update', {
+    sessionId: 'r1',
+    itemId: 'rq-1',
+    action: { kind: 'send' },
+  })
+  assert.equal(runningRes.body.ok, true)
+  assert.deepEqual(runningRes.body.value, { accepted: true })
+  assert.equal(h.updateQueueCalls.at(-1)?.action?.kind, 'steer')
+
+  // While idle, `action.kind: 'send'` is still rejected with `session/steer-unavailable`.
+  roomAgent.status = 'idle'
+  const idleRes = await h.call('bot-queue-update', {
+    sessionId: 'r1',
+    itemId: 'rq-1',
+    action: { kind: 'send' },
+  })
+  assert.equal(idleRes.body.ok, true)
+  assert.deepEqual(idleRes.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
 })

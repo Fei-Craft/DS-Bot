@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import type { QueuedMessage } from '../../connection.ts'
 import { t } from '../../ui/i18n.ts'
@@ -68,6 +68,7 @@ export function QueuedMessagesBody({
   const [collapsed, setCollapsed] = useState(true)
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const busyRef = useRef(false)
 
   useEffect(() => {
     if (rowCount === 0 && !collapsed) setCollapsed(true)
@@ -83,6 +84,8 @@ export function QueuedMessagesBody({
   const listVisible = isQueueListVisible(rowCount, collapsed, interactionActive)
 
   const applyAction = async (itemId: string, action: QueueUpdateAction, failureMessage: string) => {
+    if (busyRef.current) return { settled: false, accepted: false }
+    busyRef.current = true
     setBusyId(itemId)
     try {
       const result = await onUpdate(itemId, action)
@@ -99,6 +102,7 @@ export function QueuedMessagesBody({
       if (!silent) onError?.(resolveQueueErrorMessage(failure, failureMessage))
       return { settled: silent, accepted: false }
     } finally {
+      busyRef.current = false
       setBusyId(current => (current === itemId ? null : current))
     }
   }

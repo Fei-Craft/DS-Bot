@@ -875,17 +875,21 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       itemId,
       action,
     }) as QueueUpdateOutcome | undefined
+    const removeRacingNotFound = action.kind === 'remove' && result?.code === 'session/queue-item-not-found'
+    const retireLocalOutbox = () => {
+      if (typeof targetRpcId !== 'string' || targetRpcId === '') return
+      setOutbox(chatKey, list => {
+        const next = list.filter(entry => entry.item.localId !== targetRpcId)
+        if (next.length === list.length) return list
+        cleanupSettled(list, next)
+        return next
+      })
+    }
     if (typeof targetRpcId === 'string' && targetRpcId !== '') {
-      if (action.kind === 'remove' && (result?.accepted !== false || result?.code === 'session/queue-item-not-found')) {
+      if (action.kind === 'remove' && result?.accepted !== false) {
         // Retire the local outbox entry when the user deletes or withdraws the queued row
-        // (including racing deletes that return `session/queue-item-not-found`) so it does
-        // not resurface as a ghost local bubble after leaving `sessionQueues`.
-        setOutbox(chatKey, list => {
-          const next = list.filter(entry => entry.item.localId !== targetRpcId)
-          if (next.length === list.length) return list
-          cleanupSettled(list, next)
-          return next
-        })
+        // so it does not resurface as a ghost local bubble after leaving `sessionQueues`.
+        retireLocalOutbox()
       } else if (action.kind === 'edit' && result?.accepted !== false) {
         setOutbox(chatKey, list => {
           let changed = false
@@ -898,12 +902,14 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         })
       }
     }
-    if ((action.kind === 'steer' || action.kind === 'send') && result?.accepted !== false) {
-      // Refresh the chat transcript before team state so a steered/sent message
-      // appears in the transcript before its row disappears from the queued card.
+    if (((action.kind === 'steer' || action.kind === 'send') && result?.accepted !== false) || removeRacingNotFound) {
+      // Refresh the chat transcript before team state (and before retiring a racing
+      // `remove` not-found outbox entry) so an already-claimed or steered/sent message
+      // appears in the transcript before its local bubble / queued row disappears.
       try {
         await latest.current(gen)
       } finally {
+        if (removeRacingNotFound) retireLocalOutbox()
         refreshTeam?.()
       }
     } else {
