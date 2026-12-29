@@ -1,32 +1,46 @@
 // Bot lifecycle, work/turn control, appearance, and avatar library channel routes.
+import { confirmBotTemplate } from '../bot-templates.js'
 
 export function botRoutes(rt, ch) {
   return {
     'create-bot': {
-      handler: async ({ body }) => {
+      handler: async ({ body, signal, remote }) => {
         await rt.bootstrap()
-        return await rt.createBot({
-          name: body.name,
+        if (remote && body.templateChoice != null) throw ch.fail('Bot templates require the local window', 'bot/refused')
+        const form = {
           role: body.role,
-          color: body.color,
           instructions: body.instructions,
+          model: body.model,
+          agentPreset: body.agentPreset,
+          workDir: body.workDir,
+          ...(body.private === undefined ? {} : { private: body.private }),
+        }
+        const choice = remote ? null : body.templateChoice
+        if (choice === undefined && rt.state.prefs?.defaultBotTemplate) {
+          throw ch.fail('Review the default Bot template or continue without it.', 'bot/refused')
+        }
+        const template = choice == null ? {} : await confirmBotTemplate(rt, choice, { form, signal })
+        return await rt.createBot({
+          ...form,
+          name: body.name,
+          color: body.color,
           duty: body.duty,
           brief: body.brief,
           avatar: body.avatar,
-          model: body.model,
           effort: body.effort,
           workDir: body.workDir,
           extraDirs: body.extraDirs,
-          agentPreset: body.agentPreset,
           workMode: body.workMode,
           workerModel: body.workerModel,
           section: body.section,
           sectionId: body.sectionId,
+          ...template,
         })
       },
     },
     'update-bot': {
-      handler: async ({ body }) => {
+      handler: async ({ body, remote }) => {
+        if (remote && body.templateChoice !== undefined) throw ch.fail('Bot templates require the local window', 'bot/refused')
         await rt.load()
         return await rt.updateBot(body.id, body)
       },

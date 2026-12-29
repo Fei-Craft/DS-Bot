@@ -1393,7 +1393,7 @@ export function install(rt) {
     if (service === undefined) throw new Error('DS Bot is shutting down')
     const scoped = workspaceModels(ref, scope)
     const known = scoped === undefined ? await service.listModels(provider).catch(() => []) : await scoped
-    const probed = scoped === undefined && !known.some(entry => entry.id === model)
+    const probed = scope?.allowProbe !== false && scoped === undefined && !known.some(entry => entry.id === model)
     const served = probed ? await rt.localAgentModels(provider) : known
     if (served.some(entry => entry.id === model)) {
       if (probed) dropCatalog()
@@ -1408,9 +1408,14 @@ export function install(rt) {
   async function resolveModel(text, scope) {
     const wanted = String(text ?? '').trim()
     if (isLocal(wanted)) return resolveLocalModel(wanted, scope)
-    const entries = (await catalog({ fresh: true })).filter(entry => !isLocal(entry.ref))
+    const { entries: allEntries, failed } = await listedCatalog({ fresh: scope?.fresh !== false })
+    const entries = allEntries.filter(entry => !isLocal(entry.ref))
     const exact = entries.find(entry => entry.ref === wanted)
     if (exact) return exact.ref
+    if (scope?.allowFailedProvider === true) {
+      const provider = splitRef(wanted)?.provider
+      if (provider !== undefined && failed.has(provider) && !refused.has(wanted)) return wanted
+    }
     const key = normalize(wanted)
     const named = entries.filter(entry => normalize(entry.id) === key || normalize(entry.name) === key)
     if (named.length === 1) return named[0].ref
@@ -1428,6 +1433,7 @@ export function install(rt) {
   // what the provider serves.
   async function desiredModel(bot) {
     if (!bot.model) return undefined
+    if (bot.botTemplate?.model !== undefined) return bot.model
     if (isLocal(bot.model)) return bot.model
     const { entries, failed } = await listedCatalog()
     if (entries.some(entry => entry.ref === bot.model)) return bot.model
@@ -2619,7 +2625,7 @@ export function install(rt) {
       const entries = await catalog()
       const pinned = Object.values(state.bots).filter(other => other.model === ref || other.appliedModel === ref)
       for (const other of pinned) {
-        if (other.model === ref) other.model = pickDefault(entries)
+        if (other.model === ref && other.botTemplate?.model === undefined) other.model = pickDefault(entries)
         if (other.appliedModel === ref) delete other.appliedModel
       }
       await rt.save()

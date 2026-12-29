@@ -32,6 +32,7 @@ import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
+import { botTemplateRoutes } from './bot-templates.js'
 import { normalizeWorkerConfig } from './worker-routing.js'
 import { resolvedViewsRoutes } from './resolved-views.js'
 import { LIVE_DOMAINS, REMOTE_EXCLUDED_LIVE_DOMAINS, install as installLiveVersions } from './live-versions.js'
@@ -111,7 +112,10 @@ export const PREFIX_CHANNEL_ROUTES = Object.freeze([
     domain: 'plugins',
     prefix: 'plugins-',
     names: Object.freeze([
-      'list', 'catalog-refresh', 'install', 'toggle', 'remove', 'update',
+      'list', 'catalog-refresh', 'preview', 'install-managed',
+      'describe-managed', 'grant-managed', 'revoke-managed', 'disable-managed',
+      'preview-change-managed', 'update-managed', 'uninstall-managed', 'restore-managed', 'retry-cleanup-managed',
+      'install', 'toggle', 'remove', 'update',
       'slot-set', 'bot-toggle', 'consent', 'custom-save', 'custom-remove',
       'source-save', 'source-remove', 'retry', 'versions', 'detail', 'surface',
     ]),
@@ -1080,6 +1084,7 @@ export function install(rt) {
   registerChannelRoutes('initiative', initiativeRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
+  registerChannelRoutes('bot-templates', botTemplateRoutes(rt))
   const liveVoiceLifetime = new AbortController()
   const liveVoiceRelay = createLiveRealtimeWsRelay(rt, { signal: liveVoiceLifetime.signal })
   liveVoiceRelay.register()
@@ -1394,6 +1399,12 @@ export function install(rt) {
       if (endpoint === 'set-prefs') {
         for (const key of Object.keys(modelRequests)) if (body[key] !== undefined) requests[key] = ++modelRequests[key]
       }
+      // A live grant must stop before the first asynchronous channel refresh.
+      if (['plugins-revoke-managed', 'plugins-disable-managed', 'plugins-update-managed',
+        'plugins-uninstall-managed', 'plugins-restore-managed', 'plugins-retry-cleanup-managed'].includes(endpoint)) {
+        if (remote) return fail('Plugin changes require the local window', 'bot/refused')
+        return ok(await rt.pluginEndpoint(endpoint.slice('plugins-'.length), body, signal))
+      }
       await rt.refresh()
       const registered = registry.get(endpoint)
       const readOnly = rt.readOnly()
@@ -1547,6 +1558,8 @@ export function install(rt) {
             return ok(await rt.computerEndpoint(endpoint.slice('computer-'.length), body, signal))
           }
           if (endpoint.startsWith('plugins-')) {
+            if (remote && endpoint.endsWith('-managed')) return fail('Plugin changes require the local window', 'bot/refused')
+            if (remote && endpoint === 'plugins-preview') return fail('Preview requires a local directory', 'bot/refused')
             if (remote && endpoint === 'plugins-surface') return fail('Plugin surface is controlled by the local window', 'bot/refused')
             return ok(await rt.pluginEndpoint(endpoint.slice('plugins-'.length), body, signal))
           }

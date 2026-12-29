@@ -28,6 +28,7 @@ const entryCode = `
   export { createRoot } from 'react-dom/client'
   export { flushSync } from 'react-dom'
   export { MarkdownText } from './ui/src/primitives.js'
+  export { FastMarkdown as LazyMarkdown } from './ui/src/lazy-client/markdown-renderer-lazy.js'
   export { MathExpression, ensureKatex, normalizeMathDelimiters } from './ui/src/math-render.js'
   export { ensureLanguage } from './ui/src/code-highlight.js'
 `
@@ -80,6 +81,7 @@ const {
   createRoot,
   flushSync,
   MarkdownText,
+  LazyMarkdown,
   MathExpression,
   ensureKatex,
   normalizeMathDelimiters,
@@ -104,6 +106,25 @@ function mounted() {
     },
   }
 }
+
+test('desktop Markdown keeps source readable until the renderer is loaded', async () => {
+  const view = mounted()
+  try {
+    const props = { urlTransform: url => url }
+    view.render(h(LazyMarkdown, props, '**answer**'))
+    assert.equal(view.container.textContent, '**answer**')
+    assert.equal(view.container.querySelector('strong'), null)
+    const deadline = Date.now() + 3000
+    while (!view.container.querySelector('strong') && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.equal(view.container.querySelector('strong')?.textContent, 'answer')
+    view.render(h(LazyMarkdown, props, ''))
+    assert.equal(view.container.textContent, '')
+  } finally {
+    view.unmount()
+  }
+})
 
 const reply = [
   'Here is the plan, laid out in detail with enough prose to pass the split threshold.',

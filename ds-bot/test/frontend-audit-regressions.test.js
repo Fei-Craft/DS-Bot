@@ -96,7 +96,8 @@ test('renderer-only drafts and retries use bounded LRU maps and cancel their rep
 
 test('zh-tw dictionary translates Revoke as 撤銷, Undo as 復原, and 划 as 劃', async () => {
   const { convertDict, toTraditional } = await import('../src/client/locales/zh-tw.js')
-  const dict = convertDict({ Revoke: '撤销', Undo: '撤销', Plan: '计划' })
+  const dict = convertDict({ 'Permissions to revoke': '将撤销的授权', Revoke: '撤销', Undo: '撤销', Plan: '计划' })
+  assert.equal(dict['Permissions to revoke'], '將撤銷的授權')
   assert.equal(dict.Revoke, '撤銷')
   assert.equal(dict.Undo, '復原')
   assert.equal(dict.Plan, '計劃')
