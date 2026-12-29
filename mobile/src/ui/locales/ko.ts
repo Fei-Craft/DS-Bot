@@ -55,7 +55,6 @@ export const MOBILE_KO: Record<string, string> = {
   'Pairing link': '페어링 링크',
   'Forget this computer': '이 컴퓨터 잊기',
   'Tap again to forget': '한 번 더 탭하여 잊기',
-  'Needs you': '확인 필요',
   'Nothing needs you': '확인이 필요한 항목이 없습니다',
   'Version': '버전',
   '1 new': '새 메시지 1개',

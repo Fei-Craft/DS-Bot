@@ -55,7 +55,6 @@ export const MOBILE_ES: Record<string, string> = {
   'Pairing link': 'Enlace de vinculación',
   'Forget this computer': 'Olvidar este ordenador',
   'Tap again to forget': 'Toca de nuevo para olvidar',
-  'Needs you': 'Te necesita',
   'Nothing needs you': 'Nada requiere tu atención',
   'Version': 'Versión',
   '1 new': '1 nuevo',

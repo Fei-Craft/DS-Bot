@@ -60,7 +60,6 @@ export const MOBILE_ZH_TW: Record<string, string> = {
   "Pairing link": "配對連結",
   "Forget this computer": "忘記這台電腦",
   "Tap again to forget": "再點一次確認忘記",
-  "Needs you": "等你處理",
   "Nothing needs you": "沒有要等你的事",
   "Version": "版本",
   "1 new": "1 條新訊息",

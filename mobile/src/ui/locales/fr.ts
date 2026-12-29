@@ -55,7 +55,6 @@ export const MOBILE_FR: Record<string, string> = {
   'Pairing link': 'Lien d’association',
   'Forget this computer': 'Oublier cet ordinateur',
   'Tap again to forget': 'Touchez encore pour oublier',
-  'Needs you': 'Vous attend',
   'Nothing needs you': 'Rien ne vous attend',
   'Version': 'Version',
   '1 new': '1 nouveau',

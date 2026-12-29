@@ -55,7 +55,6 @@ export const MOBILE_JA: Record<string, string> = {
   'Pairing link': 'ペアリングリンク',
   'Forget this computer': 'この PC を忘れる',
   'Tap again to forget': 'もう一度タップして忘れる',
-  'Needs you': '対応待ち',
   'Nothing needs you': '対応が必要な項目はありません',
   'Version': 'バージョン',
   '1 new': '1 件の新着',
