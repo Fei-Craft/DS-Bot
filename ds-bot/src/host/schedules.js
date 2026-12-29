@@ -191,17 +191,6 @@ function selectorOf(when) {
   }
 }
 
-export function scheduleRoutes(rt) {
-  return {
-    'schedule-edit': {
-      async handler({ body, remote }) {
-        await rt.load()
-        return await rt.scheduleEndpoint('schedule-edit', body, { remote })
-      },
-    },
-  }
-}
-
 export function install(rt) {
   const { ctx, state } = rt
   const SCHEDULE_ATTACH_GRACE_MS = rt.config?.scheduleAttachWaitMs ?? 10_000
@@ -751,7 +740,7 @@ export function install(rt) {
           if (typeof entryId !== 'string' || entryId === '' || typeof pm.setPluginEnabled !== 'function' || typeof rt.plugins?.enableDshPluginGated !== 'function') {
             throw refused('Scheduled tasks cannot be turned on from here.')
           }
-          outcome = await rt.plugins.enableDshPluginGated(entryId, { row })
+          outcome = await rt.plugins.enableDshPluginGated(entryId, { row, allowHostSystemEntry: true, allowBuiltinScheduleEntry: true })
         } else {
           const { bundle } = target
           if (bundle.readOnlyReason !== undefined) throw refused('Scheduled tasks cannot be changed here.')
