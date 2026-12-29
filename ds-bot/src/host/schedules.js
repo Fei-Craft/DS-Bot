@@ -270,8 +270,13 @@ export function install(rt) {
     void rt.retireTasks?.()
     void rt.heldBack?.()?.catch?.(error => rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error))
   }
+  const offPartRetirement = rt.registerPartRetirementHook?.({
+    isPending: () => rt.schedulesPending?.() === true,
+    prepare: (fromId, toId, opts) => rt.moveSchedules(fromId, toId, opts),
+  })
   ctx.effect?.(() => () => {
     disposed = true
+    offPartRetirement?.()
     clearGraceTimer()
     settleAttachWaiters(false)
   }, 'ds-bot: schedule attach grace')
@@ -703,7 +708,7 @@ export function install(rt) {
           if (typeof entryId !== 'string' || entryId === '' || typeof pm.setPluginEnabled !== 'function' || typeof rt.plugins?.enableDshPluginGated !== 'function') {
             throw refused('Scheduled tasks cannot be turned on from here.')
           }
-          outcome = await rt.plugins.enableDshPluginGated(entryId, { row })
+          outcome = await rt.plugins.enableDshPluginGated(entryId, { row, allowHostSystemEntry: true, allowBuiltinScheduleEntry: true })
         } else {
           const { bundle } = target
           if (bundle.readOnlyReason !== undefined) throw refused('Scheduled tasks cannot be changed here.')

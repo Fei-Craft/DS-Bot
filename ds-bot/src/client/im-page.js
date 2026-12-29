@@ -473,7 +473,7 @@ export function ImPage({ roster, actions, only = null }) {
             }),
             prefs.imReplyModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ imReplyModel: null })) }, t('Follow team default')) : null)))) : null,
     h('section', { className: 'bt-app-section', 'data-tour': 'im-platforms' },
-      only !== null ? null : h('div', { className: 'bt-app-section-head' }, h('h3', null, list.length > 0 ? t('Add an IM bot') : t('Choose a platform'))),
+      only !== null || list.length === 0 ? null : h('div', { className: 'bt-app-section-head' }, h('h3', null, t('Add an IM bot'))),
       h('div', { className: 'bt-app-grid' }, platforms.map(platform => h(PlatformTile, {
         key: platform.id, platform, count: list.filter(conn => conn.platform === platform.id).length, disabled: readOnly, hint: only !== null ? t('IM') : null, onOpen: () => { if (!readOnly) setView({ add: platform.id }) },
       })))))

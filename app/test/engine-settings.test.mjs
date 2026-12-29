@@ -43,6 +43,8 @@ const entryCode = `
   export {
     SETTINGS_SECTION_ICON_SLOT,
     OpenDocumentAction,
+    applyEngineSettingsPlugin,
+    preloadEngineSettingsChunk,
     registerEngineSettingsPlugin,
     useDshSettingsBridge,
   } from './ui/src/engine-settings-bridge.js'
@@ -555,7 +557,7 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
   const diagItems = findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'])
   assert.deepEqual(Array.from(diagItems, b => b.props['data-builtin-config']), ['shell', 'agent-loop'])
 
-  // WebSearchSettingsPage renders Search & Web fetch sections directly without duplicating namespace names.
+  // WebSearchSettingsPage renders its rows without headings that only repeat the row labels.
   const webHarness = createHarness(mod.WebSearchSettingsPage, { readOnly: false })
   webHarness.render()
   await new Promise(resolve => setTimeout(resolve, 15))
@@ -564,7 +566,7 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
   assert.ok(textOf(webTree).includes('Search provider'))
   assert.equal(textOf(webTree).includes('Max searches per request'), false, 'auto search provider hides unrelated legacy fields')
   const sectionHeadings = findAll(webTree, n => n.type === 'h3').map(textOf)
-  assert.deepEqual(sectionHeadings, ['Search', 'Web fetch'], 'WebSearchSettingsPage uses Search and Web fetch sections')
+  assert.deepEqual(Array.from(sectionHeadings), [], 'WebSearchSettingsPage adds no section headings of its own')
 
   // Reopening PluginsSettingsPage renders cached data immediately (zero blank Loading… flash) while revalidating.
   const reopenHarness = createHarness(mod.PluginsSettingsPage, { readOnly: false })
@@ -2918,17 +2920,17 @@ test('PluginsSettingsPage onlyWindowPlugins mode skips RPCs, hides when empty, r
   const fullTree = fullHarness.render()
   assert.equal(findAll(fullTree, n => n.props?.['data-ui-plugin'] === 'local:demo-badge').length, 1, 'Window plugins render immediately before engine-plugins-list resolves')
 
-  // 4) EngineDiagnosticsSection keeps summary hint rendered across toggle and expands items independently.
+  // 4) EngineDiagnosticsSection is a title-only toggle and expands items independently.
   const diagHarness = createHarness(mod.EngineDiagnosticsSection, { readOnly: false })
   let diagTree = diagHarness.render({ readOnly: false })
   const toggleBtn = findAll(diagTree, n => n.type === 'button' && n.props?.['data-engine-diagnostics-toggle'] !== undefined)[0]
-  assert.equal(findAll(toggleBtn, n => n.props?.className === 'bt-set-hint').length, 1, 'collapsed toggle renders summary hint')
+  assert.equal(findAll(toggleBtn, n => n.props?.className === 'bt-set-hint').length, 0, 'collapsed toggle is title only')
   toggleBtn.props.onClick()
   diagHarness.render({ readOnly: false })
   await new Promise(resolve => setTimeout(resolve, 25))
   diagTree = diagHarness.render({ readOnly: false })
   const openToggleBtn = findAll(diagTree, n => n.type === 'button' && n.props?.['data-engine-diagnostics-toggle'] !== undefined)[0]
-  assert.equal(findAll(openToggleBtn, n => n.props?.className === 'bt-set-hint').length, 1, 'expanded toggle keeps summary hint for stable header height')
+  assert.equal(findAll(openToggleBtn, n => n.props?.className === 'bt-set-hint').length, 0, 'expanded toggle keeps the same header height')
 
   const shellBtn = findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'shell')[0]
   const loopBtn = findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'agent-loop')[0]
@@ -3164,4 +3166,26 @@ test('PluginsSettingsPage shares engine settings handlers with cache sync, combi
   await locked.openConfigFile()
   assert.deepEqual(structuredClone(batchRes), { ok: false, saved: [] })
   assert.equal(calls.length, callsBeforeBusy, 'non-empty busyKey blocks mutateField, saveNamespaces, and openConfigFile RPCs')
+})
+
+test('applyEngineSettingsPlugin returns a disposer that clears registeredEngineLazies on unload', async () => {
+  const { mod } = loadMod()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const stop = mod.registerEngineSettingsPlugin(runtime)
+  const entries = slots.list(mod.SETTINGS_SECTION_SLOT)
+  assert.ok(entries.length > 0)
+  let preloadCalls = 0
+  for (const entry of entries) {
+    entry.component.preload = () => { preloadCalls += 1; return Promise.resolve(null) }
+  }
+  // Positive control: before dispose, preloadEngineSettingsChunk invokes registered lazy preloads.
+  await mod.preloadEngineSettingsChunk()
+  assert.equal(preloadCalls, entries.length, 'active registered lazy wrappers are invoked before dispose')
+  preloadCalls = 0
+  // Disposing the plugin unregisters slots and clears preloadable lazy references cleanly.
+  stop()
+  assert.equal(slots.list(mod.SETTINGS_SECTION_SLOT).length, 0)
+  await mod.preloadEngineSettingsChunk()
+  assert.equal(preloadCalls, 0, 'disposed lazy wrappers are cleared and not invoked on subsequent preload')
 })

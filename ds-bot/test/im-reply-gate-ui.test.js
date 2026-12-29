@@ -79,10 +79,12 @@ function createHarness() {
     clearTimeout,
   })
 
+  const capturedModelMenus = []
   const expand = (node, path = 'root') => {
     if (Array.isArray(node)) return node.flatMap((child, idx) => expand(child, `${path}.${idx}`))
     if (node === null || typeof node !== 'object') return node
     if (typeof node.type === 'function') {
+      if (node.type.name === 'ModelMenu') capturedModelMenus.push(node.props)
       const compPath = `${path}:${node.type.name || 'fn'}:${node.props?.key ?? ''}`
       let compState = current.tree.get(compPath)
       if (!compState) {
@@ -118,7 +120,7 @@ function createHarness() {
     return instance
   }
 
-  return { ImPage: mod.exports.ImPage, mount }
+  return { ImPage: mod.exports.ImPage, mount, capturedModelMenus }
 }
 
 const allNodes = (node, check) => {
@@ -136,7 +138,7 @@ const textOf = (node) => {
 }
 
 test('ImPage renders Reply filtering model picker and per-chat AI reply filter controls', async () => {
-  const { ImPage, mount } = createHarness()
+  const { ImPage, mount, capturedModelMenus } = createHarness()
   const calls = []
   const baseRoster = {
     bots: [{ id: 'a', name: 'Chief', color: 'deepseek' }],
@@ -144,7 +146,7 @@ test('ImPage renders Reply filtering model picker and per-chat AI reply filter c
     models: [
       { ref: 'mock/default', provider: 'mock', providerName: 'Mock', id: 'default', name: 'Mock Default' },
       { ref: 'mock/fast', provider: 'mock', providerName: 'Mock', id: 'fast', name: 'Mock Fast' },
-      { ref: 'local-claude-cli/default', provider: 'local-claude-cli', providerName: 'Claude', id: 'default', name: 'Claude CLI' },
+      { ref: 'local-claude-code/default', provider: 'local-claude-code', providerName: 'Claude Code', id: 'default', name: 'Claude Code CLI' },
     ],
     defaultModel: 'mock/default',
     prefs: { imReplyModel: 'mock/fast' },
@@ -175,6 +177,10 @@ test('ImPage renders Reply filtering model picker and per-chat AI reply filter c
   const rootTree = inst.render()
   assert.ok(textOf(rootTree).includes('Reply filtering'))
   assert.ok(textOf(rootTree).includes('Reply filter model'))
+
+  // Reply filter ModelMenu receives only API models and filters out local CLI routes.
+  assert.equal(capturedModelMenus.length, 1)
+  assert.deepEqual(capturedModelMenus[0].roster.models.map(m => m.ref), ['mock/default', 'mock/fast'])
 
   // Reset button clears imReplyModel back to team default.
   const resetBtn = allNodes(rootTree, n => n.type === 'button' && textOf(n) === 'Follow team default')[0]

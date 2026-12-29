@@ -49,9 +49,25 @@ function effectiveMode(phone) {
   return phone.server && phone.server !== OFFICIAL_RELAY ? 'custom-relay' : 'official'
 }
 
+const CAPACITY_ERROR_COPY = {
+  RATE_LIMITED: 'The relay server is busy right now due to high traffic. Please try again later.',
+  SERVER_FULL: 'The relay server is currently at capacity. Please try again later.',
+  HOST_BUSY: 'The computer has too many remote connections right now. Please try again shortly.',
+  SLOW_CONSUMER: 'The relay connection was interrupted by heavy traffic. Please try again shortly.',
+}
+
+function phoneErrorText(phone) {
+  const raw = typeof phone.error === 'string' ? phone.error : ''
+  const code = typeof phone.errorCode === 'string' && phone.errorCode !== ''
+    ? phone.errorCode
+    : raw.trim()
+  if (Object.hasOwn(CAPACITY_ERROR_COPY, code)) return t(CAPACITY_ERROR_COPY[code])
+  return hostText(raw)
+}
+
 function statusText(phone, mode) {
-  if (phone.error) return hostText(phone.error)
-  if (!phone.on) return t('Off')
+  if (phone.error) return phoneErrorText(phone)
+  if (!phone.on) return null
   if (phone.status === 'online') {
     return (phone.phones ?? []).some(entry => entry.connected) ? t('Phone online') : t('Ready')
   }
@@ -345,7 +361,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
       : null
 
   return h('div', { className: 'bt-phone' },
-    h(Section, { title: t('Connection') },
+    h(Section, {},
       h(Row, { label: t('Phone access'), settingId: 'phone-access', hint: statusText(phone, mode), className: phone.error || phone.status === 'offline' ? 'bt-phone-warn' : '' },
         h(Switch, {
           on: phone.on,

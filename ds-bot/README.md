@@ -2,7 +2,7 @@
 
 The core [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) plugin that powers DS Bot—turning DSH into a team of long-lived Bots with group chats, memory, tools, local agents, connectors, IM/mobile bridges, and a local API/MCP gateway. For product overview, install steps, and screenshots, see the [root README](../README.md).
 
-Tested with DSH `0.2.2-rc.5` (Desktop app, DSH Desktop, and DSH Web).
+Tested with DSH `0.4.0-rc.1` (Desktop app, DSH Desktop, and DSH Web).
 
 - **Operations, diagnostics & recovery**: [Self-Maintenance & Operations Reference](../docs/self-maintenance.md) · bundled [`ds-bot-maintenance`](src/host/skills/ds-bot-maintenance/SKILL.md) skill
 - **Extensions, plugins, connectors & MCP**: [Plugin & Extension Development Reference](../docs/plugin-development.md) · bundled [`ds-bot-plugin-dev`](src/host/skills/ds-bot-plugin-dev/SKILL.md) skill
@@ -44,7 +44,9 @@ npx ds-bot doctor        # list pinned DSH packages incompatible with running DS
 npx ds-bot doctor --fix  # remove incompatible DSH pins and run pnpm install
 ```
 
-If another plugin brings an incompatible transitive DSH dependency, the report prints `pnpm why @deepseek-ai/<package>` instead of removing it.
+Doctor also checks the DSH peers DS Bot actually loads, including pnpm virtual-store copies. For a missing export such as `createSystemMessage`, check the reported package path and versions. If necessary, update DSH or reinstall DS Bot through the DSH plugin manager, then run doctor again.
+
+Doctor leaves plugin dependencies in place. For incompatible transitive dependencies, it suggests `pnpm why @deepseek-ai/<package>`.
 
 **Upgrading from legacy `dsh-bot`**: remove the legacy `dsh-bot` package from the profile before adding `ds-bot` (both use plugin id `bot`). Team data in `bot/` stays in place; browser settings, theme, and Bot colors migrate on first start.
 
@@ -72,6 +74,8 @@ All options are optional and live under the `bot` entry in the profile's `cordis
       mode: layered                   # layered (default) | hybrid | script | code-only
     memory: true                      # false disables memory tools, sections, and panel
     memoryReview: true                # false disables post-turn automatic memory review
+    # initiativeTimes:                # pace of the work Bots do by themselves, in ms (defaults shown)
+    #   { quietMs: 300000, minWaitMs: 60000, waitShare: 0.1, restMs: 3600000, longestRestMs: 86400000 }
     diagnosticsFile: false            # keep diagnostics in memory only (default <home>/logs/diagnostics.jsonl)
     updateCheck: true                 # check npm/GitHub for newer ds-bot on window open
     # updateRegistry: https://...     # restrict npm update checks to one registry
