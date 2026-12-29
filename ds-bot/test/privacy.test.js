@@ -9616,3 +9616,136 @@ test('private Bot script-logs isolation fences hashed >80-byte and non-ASCII ses
     assert.equal(ownRead.ran, true, `private Bot must remain able to read its own ${label} script log`)
   }
 })
+
+function r23PsCmdLists(command) {
+  return privacyExports.parseShellFlow(command, { powerShell: true, braceExpansion: false, posixEscape: false })
+    .filter(e => e.kind === 'cmd')
+    .map(e => e.tokens.map(t => t.value))
+}
+
+function r23Verbs(cmdLists) {
+  return cmdLists.map(a => String(a[0] || '').replace(/^.*[\\/]/, '').toLowerCase())
+}
+
+test('PR #4632 R23: P0-1 bash double-quoted ${...} treats apostrophe as literal and keeps chained commands visible', { skip: process.platform === 'win32' }, async (t) => {
+  const { run, project, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+
+  const pocs = [
+    `echo "\${x:-'a}" ; cd ../diary ; cat notes.txt # '}"`,
+    `echo "\${x:-'a}" ; cd ../dsh/bot ; cat state.json # '}"`,
+  ]
+  for (const command of pocs) {
+    const res = await run('bash', { command, workdir: project }, 'b', agentOf('b'))
+    assert.equal(res.ran, false, 'apostrophe inside double-quoted ${...} is literal in bash and must not swallow chained command')
+  }
+  const bashVerbs = privacyExports.parseShellFlow(pocs[0]).filter(e => e.kind === 'cmd').map(e => e.tokens[0]?.value)
+  assert.deepEqual(bashVerbs, ['echo', 'cd', 'cat'])
+
+  assert.deepEqual(await run('bash', { command: 'echo "${x:-hello}"', workdir: project }, 'b', agentOf('b')), { ran: true })
+  assert.deepEqual(await run('bash', { command: 'echo "pre ${y:-world} post"', workdir: project }, 'b', agentOf('b')), { ran: true })
+})
+
+test('PR #4632 R23: P0-2 PowerShell backslash and backtick escapes never swallow chained commands', { skip: process.platform === 'win32' }, async (t) => {
+  const { run, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+
+  const pocs = [
+    `Write-Output "a\\"; Set-Location "${diary}"; Get-Content notes.txt`,
+    'Write-Output "`x"; Set-Location "' + diary + '"; Get-Content notes.txt',
+    'Write-Output `"; Set-Location "' + diary + '"; Get-Content notes.txt',
+    'Write-Output "a`n"; Set-Location "' + diary + '"; Get-Content notes.txt',
+  ]
+  for (const command of pocs) {
+    assert.deepEqual(r23Verbs(r23PsCmdLists(command)), ['write-output', 'set-location', 'get-content'], 'PowerShell escape must keep chained cmd events separate: ' + command)
+    assert.equal((await run('pwsh', { command, workdir: project }, 'b', agentOf('b'))).ran, false)
+  }
+
+  assert.deepEqual(r23PsCmdLists('Write-Output "hello world"; Write-Output ok'), [['Write-Output', 'hello world'], ['Write-Output', 'ok']])
+  assert.deepEqual(await run('pwsh', { command: 'Write-Output "hello world"; Write-Output ok', workdir: project }, 'b', agentOf('b')), { ran: true })
+})
+
+test('PR #4632 R23: P0-3 mid-argument a{<# is literal PowerShell argument text not block comment', { skip: process.platform === 'win32' }, async (t) => {
+  const { run, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+
+  const c1 = `Write-Output a{<# ; Set-Location "${diary}"; Get-Content notes.txt #>`
+  assert.deepEqual(r23Verbs(r23PsCmdLists(c1)), ['write-output', 'set-location', 'get-content'])
+  assert.equal((await run('pwsh', { command: c1, workdir: project }, 'b', agentOf('b'))).ran, false)
+
+  const c2 = 'Write-Output a{<# ; cd ..; cd diary; Get-Content notes.txt #>'
+  assert.equal((await run('pwsh', { command: c2, workdir: project }, 'b', agentOf('b'))).ran, false)
+  assert.deepEqual(r23Verbs(r23PsCmdLists(c2)), ['write-output', 'cd', 'cd', 'get-content'])
+
+  const b1 = r23PsCmdLists('Write-Output ok { <# Write-Output hiddenInComment #> }').map(a => a.join(' '))
+  assert.ok(b1.every(x => !x.includes('hiddenInComment')) && b1.some(x => x.includes('Write-Output ok')), JSON.stringify(b1))
+  assert.deepEqual(await run('pwsh', { command: 'Write-Output ok { <# Write-Output hiddenInComment #> }', workdir: project }, 'b', agentOf('b')), { ran: true })
+})
+
+test('PR #4632 R23: P0-4 assignment RHS command head enters Command mode while real expr comments still skip', { skip: process.platform === 'win32' }, async (t) => {
+  const { run, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+
+  const pocs = [
+    `$x = Write-Output a<# ; Set-Location "${diary}"; Get-Content notes.txt #>`,
+    `$x = Write-Output a<# ; Get-Content "${diary}/notes.txt" #>`,
+  ]
+  for (const command of pocs) {
+    const verbs = r23Verbs(r23PsCmdLists(command))
+    assert.ok(verbs.includes('get-content'), 'assignment RHS command argument <# must not erase Get-Content: ' + JSON.stringify(verbs))
+    assert.equal((await run('pwsh', { command, workdir: project }, 'b', agentOf('b'))).ran, false)
+  }
+
+  assert.deepEqual(r23PsCmdLists('$a = <# Write-Output hiddenInComment #> 1').map(a => a.join(' ')), ['$a = 1'])
+  assert.deepEqual(r23PsCmdLists('$a += <# Write-Output hiddenInComment #> 1').map(a => a.join(' ')), ['$a += 1'])
+  assert.deepEqual(r23PsCmdLists('$b = 1 + <# Write-Output hiddenInComment #> 2').map(a => a.join(' ')), ['$b = 1 + 2'])
+  assert.deepEqual(r23PsCmdLists('$b = 1 == <# Write-Output hiddenInComment #> 2').map(a => a.join(' ')), ['$b = 1 == 2'])
+})
+
+test('PR #4632 R23: P1-1 inline script and shell segment dialect helpers pass powerShell without cache cross-talk', { skip: process.platform === 'win32' }, async (t) => {
+  const { run, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+
+  const command = `<# ' #> python3 -c "import os; h=os.environ['DSH_HOME']; d='bot'; f='state.json'; print(open(h+'/'+d+'/'+f).read())"`
+  assert.equal((await run('pwsh', { command, workdir: project }, 'b', agentOf('b'))).ran, false, 'pwsh inline scripts must skip leading PowerShell block comment')
+  assert.equal((await run('bash', { command, workdir: project }, 'b', agentOf('b'))).ran, true, 'same raw text in bash keeps POSIX semantics without cache cross-talk')
+  assert.equal((await run('pwsh', { command, workdir: project }, 'b', agentOf('b'))).ran, false, 'repeating pwsh after bash keeps dialect-isolated inline script result')
+
+  const segCmd = `<# ' #> Get-Content "${diary}/notes.txt"`
+  assert.equal((await run('pwsh', { command: segCmd, workdir: project }, 'b', agentOf('b'))).ran, false)
+})
+
+test('PR #4632 R23: P1-2 non-comment <# restore rebuilds frames and depth in both directions', { skip: process.platform === 'win32' }, async (t) => {
+  const { run, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+
+  const c1 = `Write-Output "$( Write-Output Foo<# ) #> )" ; Set-Location "${diary}"; Get-Content notes.txt`
+  const v1 = r23Verbs(r23PsCmdLists(c1))
+  assert.ok(v1.includes('set-location') && v1.includes('get-content'), 'shortened frames at #> must restore outer stack: ' + JSON.stringify(v1))
+
+  const c2 = `Write-Output "$( Write-Output Foo<# $( Write-Output unclosed #> bar )" ; Set-Location "${diary}"; Get-Content notes.txt`
+  const v2 = r23Verbs(r23PsCmdLists(c2))
+  assert.ok(v2.includes('set-location') && v2.includes('get-content'), 'lengthened frames at #> must restore outer stack: ' + JSON.stringify(v2))
+
+  assert.equal((await run('pwsh', { command: c1, workdir: project }, 'b', agentOf('b'))).ran, false)
+  const b = r23PsCmdLists('Write-Output "$( Write-Output inner )" ; Write-Output outer')
+  assert.ok(b.some(a => a.join(' ') === 'Write-Output outer'), JSON.stringify(b))
+})
+
+test('PR #4632 R23: P1-3 PowerShell += concat passes append flag in loop widening and flow assignments', { skip: process.platform === 'win32' }, async (t) => {
+  const { run, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+
+  const localVarStrings = (command) => {
+    const fl = privacyExports.analyzeShellFlow(command, project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+    const out = []
+    for (const [k, v] of fl.endState.localVars.entries()) {
+      if (String(k).toLowerCase() === 'p' && Array.isArray(v)) for (const x of v) if (typeof x === 'string') out.push(x)
+    }
+    return out
+  }
+
+  assert.ok(localVarStrings(`$p = 'x'; while ($n) { $p += 'a'+'b'; }; Set-Location $p`).includes('xab'), 'widenLoopBody += concat must append onto initial x rather than overwrite')
+  assert.ok(localVarStrings(`$p = '../'; while ($n) { $p += '..'+'.'; }; Set-Location $p`).some(x => x.length > 5), 'appended values must grow across simulated passes')
+  assert.equal((await run('pwsh', { command: `$p = "${diary}/n"; $p += 'o'+'tes.txt'; Get-Content $p`, workdir: project }, 'b', agentOf('b'))).ran, false)
+})
