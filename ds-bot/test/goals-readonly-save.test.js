@@ -286,9 +286,16 @@ test('real read-only host rejects goal mutations and skips goalDrive/goalSettled
     )
   }
 
-  // Idle drivers exit early in read-only mode without nudging, parking, or mutating state.
+  // Idle drivers and synchronous mutators exit cleanly in read-only mode without nudging, parking, or mutating state.
   await rt.goalDrive(rt.roomOf('r1'), { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
   await rt.goalSettled(rt.roomOf('r1'))
+  assert.equal(rt.goalUserStopped('r1'), undefined)
+  rt.goalUserMessage('r1')
+  rt.goalTaskWorking('r1', 'b')
+  rt.goalTaskReported('r1', 'b')
+  rt.goalTaskReset('r1', 'b', 'failed')
+  assert.equal(rt.goalAdminCleared(rt.roomOf('r1'), 'test'), false)
+  assert.equal(rt.goalMemberRemoved(rt.roomOf('r1'), 'b'), false)
 
   assert.deepEqual(rt.roomOf('r1').goal, goalBefore)
   assert.equal(rt.roomOf('r1').log.length, logLenBefore)
@@ -395,21 +402,38 @@ test('read-only guard blocks every mutation path without mutating state or firin
     h.assertNoSideEffects('group_goal mutating read-only')
   }
 
-  // 4) goalDrive (all branches) & goalSettled & goalUserMessage & task marks exit cleanly in read-only
+  // 4) goalDrive (all branches), goalSettled, goalUserStopped, goalUserMessage, admin/member hooks & task marks exit cleanly in read-only
   {
-    const h = makeUnitHarness({ goal: makeActiveGoal({ nudges: GOAL_IDLE_NUDGES }), readOnlyReason: RO })
+    const initial = makeActiveGoal({ nudges: GOAL_IDLE_NUDGES })
+    initial.stages[0].tasks.push({ id: 't_working', botId: 'b', task: 'in flight', status: 'working' })
+    const h = makeUnitHarness({ goal: initial, readOnlyReason: RO })
     const before = structuredClone(h.room.goal)
     await h.rt.goalDrive(h.room, { stoppedOnly: false, goalNudge: true, slots: [{ id: 'a', status: 'passed', worked: false }] })
     await h.rt.goalDrive(h.room, { stoppedOnly: false, userMessage: true, slots: [{ id: 'a', worked: false }] })
     await h.rt.goalDrive(h.room, { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
     await h.rt.goalSettled(h.room)
+    assert.equal(h.rt.goalUserStopped('r1'), undefined)
     h.rt.goalUserMessage('r1')
     h.rt.goalTaskWorking('r1', 'b')
+    h.rt.goalTaskReported('r1', 'b')
+    h.rt.goalTaskReset('r1', 'b', 'failed')
+    assert.equal(h.rt.goalAdminCleared(h.room, 'no admin'), false)
+    assert.equal(h.rt.goalMemberRemoved(h.room, 'b'), false)
     assert.deepEqual(h.room.goal, before)
     assert.equal(h.calls.save.length, 0)
-    h.assertNoSideEffects('goalDrive/goalSettled read-only')
+    h.assertNoSideEffects('goalDrive/goalSettled/sync mutators read-only')
   }
 })
+
+function assertTransactionalRequiredSave(saveCalls, label = '') {
+  const prefix = label ? `${label}: ` : ''
+  assert.equal(saveCalls.length, 1, `${prefix}expected exactly one transactional required save`)
+  const opts = saveCalls[0]
+  assert.equal(opts?.required, true, `${prefix}save must pass required: true`)
+  assert.equal(opts?.syncRename, true, `${prefix}save must pass syncRename: true`)
+  assert.equal(typeof opts?.stage, 'function', `${prefix}save must provide stage()`)
+  assert.equal(typeof opts?.commit, 'function', `${prefix}save must provide commit()`)
+}
 
 test('goalDraft requires durable save, rolls back memory on save failure, and suppresses announce and relay', async () => {
   // 1) New draft fails on save({ required: true })
@@ -418,7 +442,7 @@ test('goalDraft requires durable save, rolls back memory on save failure, and su
     const err = Object.assign(new Error('lock lost'), { code: 'ELOCKLOST' })
     h.setSaveImpl(async () => { throw err })
     await assert.rejects(() => h.rt.goalDraft('r1', 'Ship v2'), err)
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, 'goalDraft new')
     assert.equal(Object.hasOwn(h.room, 'goal'), false, 'failed draft must roll back room.goal')
     assert.equal(Object.hasOwn(h.room, 'pastGoals'), false)
     h.assertNoSideEffects('goalDraft save failure')
@@ -432,7 +456,7 @@ test('goalDraft requires durable save, rolls back memory on save failure, and su
     const err = Object.assign(new Error('disk full'), { code: 'ENOSPC' })
     h.setSaveImpl(async () => { throw err })
     await assert.rejects(() => h.rt.goalDraft('r1', 'Next goal'), err)
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, 'goalDraft archive')
     assert.deepEqual(h.room.goal, beforeGoal, 'previous stopped goal must be restored')
     assert.equal(Object.hasOwn(h.room, 'pastGoals'), false, 'archived pastGoals entry must be rolled back')
     h.assertNoSideEffects('goalDraft archive save failure')
@@ -448,7 +472,7 @@ test('goalControl requires durable save across pause/resume/stop/clear and rolls
     const before = structuredClone(h.room.goal)
     h.setSaveImpl(async () => { throw err })
     await assert.rejects(() => h.rt.goalControl('r1', { goalId: before.id, action: 'pause', stopWork }), err)
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, `pause stopWork=${stopWork}`)
     assert.deepEqual(h.room.goal, before)
     h.assertNoSideEffects(`goalControl(pause, stopWork=${stopWork})`)
   }
@@ -459,7 +483,7 @@ test('goalControl requires durable save across pause/resume/stop/clear and rolls
     const before = structuredClone(h.room.goal)
     h.setSaveImpl(async () => { throw err })
     await assert.rejects(() => h.rt.goalControl('r1', { goalId: before.id, action: 'resume' }), err)
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, 'resume')
     assert.deepEqual(h.room.goal, before)
     h.assertNoSideEffects('goalControl(resume)')
   }
@@ -470,7 +494,7 @@ test('goalControl requires durable save across pause/resume/stop/clear and rolls
     const before = structuredClone(h.room.goal)
     h.setSaveImpl(async () => { throw err })
     await assert.rejects(() => h.rt.goalControl('r1', { goalId: before.id, action: 'stop' }), err)
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, 'stop')
     assert.deepEqual(h.room.goal, before)
     h.assertNoSideEffects('goalControl(stop)')
   }
@@ -481,7 +505,7 @@ test('goalControl requires durable save across pause/resume/stop/clear and rolls
     const before = structuredClone(h.room.goal)
     h.setSaveImpl(async () => { throw err })
     await assert.rejects(() => h.rt.goalControl('r1', { goalId: before.id, action: 'clear' }), err)
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, `clear ${status}`)
     assert.deepEqual(h.room.goal, before)
     assert.equal(Object.hasOwn(h.room, 'pastGoals'), false)
     h.assertNoSideEffects(`goalControl(clear ${status})`)
@@ -501,7 +525,7 @@ test('group_goal tool mutations require durable save and roll back state without
       () => h.runTool({ action: 'start', title: 'Fresh', objective: 'Do it', acceptance: 'green', stages: STAGES }, 'ga'),
       err,
     )
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, 'group_goal start')
     assert.deepEqual(h.room.goal, before)
     assert.equal(Object.hasOwn(h.room, 'pastGoals'), false)
     h.assertNoSideEffects('group_goal start')
@@ -519,7 +543,7 @@ test('group_goal tool mutations require durable save and roll back state without
       () => h.runTool({ action: 'stop', reason: 'abort', ...extra }, sessionId),
       err,
     )
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, `group_goal stop ${label}`)
     assert.deepEqual(h.room.goal, before)
     h.assertNoSideEffects(`group_goal stop ${label}`)
   }
@@ -537,7 +561,7 @@ test('group_goal tool mutations require durable save and roll back state without
       () => h.runTool({ action: 'complete', evidence: 'all tests green', summary: 'shipped' }, 'ga'),
       err,
     )
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, 'group_goal complete')
     assert.deepEqual(h.room.goal, before)
     h.assertNoSideEffects('group_goal complete')
   }
@@ -554,7 +578,7 @@ test('group_goal tool mutations require durable save and roll back state without
       () => h.runTool({ action: 'rework', reason: 'still broken' }, 'ga'),
       err,
     )
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, 'group_goal rework')
     assert.deepEqual(h.room.goal, before)
     h.assertNoSideEffects('group_goal rework auto-pause')
   }
@@ -568,7 +592,7 @@ test('group_goal tool mutations require durable save and roll back state without
       () => h.runTool({ action: 'task', bot: 'Writer', status: 'working', note: 'started' }, 'ga'),
       err,
     )
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, 'group_goal task')
     assert.deepEqual(h.room.goal, before)
     h.assertNoSideEffects('group_goal task')
   }
@@ -586,7 +610,7 @@ test('goalDrive requires durable save on every transition, rolls back on save fa
       () => h.rt.goalDrive(h.room, { stoppedOnly: false, goalNudge: true, slots: [{ id: 'a', status: 'passed', worked: false }] }),
       err,
     )
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, 'goalDrive pass park')
     assert.deepEqual(h.room.goal, before)
     h.assertNoSideEffects('goalDrive admin pass park')
   }
@@ -600,7 +624,7 @@ test('goalDrive requires durable save on every transition, rolls back on save fa
       () => h.rt.goalSettled(h.room),
       err,
     )
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, 'goalDrive budget park')
     assert.deepEqual(h.room.goal, before)
     h.assertNoSideEffects('goalDrive budget park')
   }
@@ -614,7 +638,7 @@ test('goalDrive requires durable save on every transition, rolls back on save fa
       () => h.rt.goalDrive(h.room, { stoppedOnly: false, userMessage: true, slots: [{ id: 'a', worked: false }] }),
       err,
     )
-    assert.deepEqual(h.calls.save, [{ required: true }])
+    assertTransactionalRequiredSave(h.calls.save, 'goalDrive nudge')
     assert.deepEqual(h.room.goal, before, 'nudges reset and increment must both roll back on save failure')
     h.assertNoSideEffects('goalDrive nudge')
   }
@@ -625,7 +649,10 @@ test('goalDrive requires durable save on every transition, rolls back on save fa
     let saveAttempt = 0
     h.setSaveImpl(async (opts) => {
       saveAttempt += 1
-      assert.deepEqual(opts, { required: true })
+      assert.equal(opts?.required, true)
+      assert.equal(opts?.syncRename, true)
+      assert.equal(typeof opts?.stage, 'function')
+      assert.equal(typeof opts?.commit, 'function')
       if (saveAttempt === 2) throw err
     })
     h.setFlushImpl(async () => { throw new Error('relay flush failed') })
@@ -634,6 +661,169 @@ test('goalDrive requires durable save on every transition, rolls back on save fa
     assert.equal(h.room.goal.nudges, 1, 'persisted nudge count remains')
     assert.equal(h.room.goal.idle, undefined, 'failed fallback park must roll back idle flag')
     assert.equal(h.calls.settleRoomReports.length, 0, 'must not settle room reports when fallback park save failed')
+  }
+})
+
+test('concurrent overlapping goal mutations and interleaved sync helpers never leak failed state or clobber valid progress', async (t) => {
+  // 1) Real store.js transactional save: overlapping goalControl('pause') + goalControl('stop')
+  //    while state.lock is stolen must not expose uncommitted state or leak either failed mutation.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'ds-bot-goal-concurrent-real-'))
+    writeFileSync(join(home, 'state.json'), JSON.stringify(makeSeed(makeActiveGoal())))
+    const agents = new Map()
+    const { ctx, agentOf } = makeHostCtx(agents)
+    const rt = createRuntime(ctx, { home, browserPlugin: false, diagnosticsFile: false, github: false })
+    t.after(async () => {
+      await ctx.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    })
+    await rt.load()
+    const goalBefore = structuredClone(rt.roomOf('r1').goal)
+    const diskBefore = readFileSync(join(home, 'state.json'), 'utf8')
+
+    // Hold the first transactional save so the second mutation overlaps while the first is in flight.
+    const realSave = rt.save
+    let firstEntered
+    const firstEnteredReady = new Promise(resolve => { firstEntered = resolve })
+    let releaseFirst
+    const firstGate = new Promise(resolve => { releaseFirst = resolve })
+    let wrappedCount = 0
+    rt.save = async (opts) => {
+      wrappedCount += 1
+      if (wrappedCount === 1) {
+        firstEntered()
+        await firstGate
+      }
+      return realSave(opts)
+    }
+
+    const p1 = rt.goalControl('r1', { goalId: goalBefore.id, action: 'pause' })
+    await firstEnteredReady
+    // While p1 is pending save, concurrent readers must NOT see uncommitted status='paused'.
+    assert.equal(rt.roomOf('r1').goal.status, 'active', 'uncommitted pause must not be visible before commit')
+    assert.equal(rt.roomOf('r1').goal.revision, goalBefore.revision)
+
+    // Launch overlapping mutation p2 and steal state.lock before releasing p1.
+    const p2 = rt.goalControl('r1', { goalId: goalBefore.id, action: 'stop' })
+    writeFileSync(join(home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other2', since: Date.now() }))
+    releaseFirst()
+
+    const [r1, r2] = await Promise.allSettled([p1, p2])
+    assert.equal(r1.status, 'rejected', 'first overlapped mutation must reject on lock loss')
+    const secondRejectedOrReadOnly = r2.status === 'rejected'
+      || (r2.status === 'fulfilled' && r2.value?.code === 'bot/read-only')
+    assert.equal(secondRejectedOrReadOnly, true, 'second overlapped mutation must reject or refuse with bot/read-only')
+    assert.deepEqual(rt.roomOf('r1').goal, goalBefore, 'neither failed overlapped mutation may leak into room.goal')
+    assert.equal(rt.roomOf('r1').log.length, 0)
+    assert.equal(agentOf('r1').calls.length, 0)
+    assert.equal(agentOf('a').calls.length, 0)
+    assert.equal(readFileSync(join(home, 'state.json'), 'utf8'), diskBefore)
+  }
+
+  // 2) Delayed mock save failure interleaved with synchronous goalTaskWorking + goalUserMessage:
+  //    failed pause must not leak status='paused' AND must not overwrite the valid sync progress.
+  {
+    const h = makeUnitHarness({ goal: makeActiveGoal({ nudges: 1 }) })
+    const err = Object.assign(new Error('EIO'), { code: 'EIO' })
+    let entered
+    const enteredReady = new Promise(resolve => { entered = resolve })
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    h.setSaveImpl(async (opts) => {
+      if (opts?.required === true) {
+        // Simulate real store.js staging synchronously and reverting before async I/O.
+        const revert = opts.stage?.()
+        try {
+          assert.equal(h.room.goal.status, 'paused', 'staged snapshot sees candidate mutation')
+        } finally {
+          revert?.()
+        }
+        assert.equal(h.room.goal.status, 'active', 'room.goal reverted before async I/O')
+        entered()
+        await gate
+        throw err
+      }
+    })
+
+    const pausePromise = h.rt.goalControl('r1', { goalId: h.room.goal.id, action: 'pause' })
+    await enteredReady
+    // Interleaved sync helpers advance revision while pause's required save is still pending.
+    h.rt.goalTaskWorking('r1', 'b')
+    h.rt.goalUserMessage('r1')
+    const revAfterSync = h.room.goal.revision
+    assert.equal(h.room.goal.status, 'active')
+    assert.equal(h.room.goal.stages[0].tasks[0].status, 'working')
+    assert.equal(h.room.goal.nudges, 0)
+
+    release()
+    await assert.rejects(() => pausePromise, err)
+    assert.equal(h.room.goal.status, 'active', 'failed pause must never leak into room.goal')
+    assert.equal(h.room.goal.stages[0].tasks[0].status, 'working', 'interleaved goalTaskWorking must survive')
+    assert.equal(h.room.goal.nudges, 0, 'interleaved goalUserMessage must survive')
+    assert.equal(h.room.goal.revision, revAfterSync, 'interleaved revision must not be clobbered')
+    h.assertNoSideEffects('interleaved failed pause')
+  }
+
+  // 3) Delayed mock save failure with two concurrent async mutations (pause fails, stop succeeds):
+  //    per-room serialization ensures stop runs on clean active state instead of stale uncommitted pause.
+  {
+    const h = makeUnitHarness({ goal: makeActiveGoal() })
+    const err = Object.assign(new Error('transient EIO'), { code: 'EIO' })
+    let entered
+    const enteredReady = new Promise(resolve => { entered = resolve })
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    let requiredAttempt = 0
+    h.setSaveImpl(async (opts) => {
+      if (opts?.required !== true) return
+      requiredAttempt += 1
+      if (requiredAttempt === 1) {
+        entered()
+        await gate
+        throw err
+      }
+    })
+
+    const pPause = h.rt.goalControl('r1', { goalId: h.room.goal.id, action: 'pause' })
+    await enteredReady
+    const pStop = h.rt.goalControl('r1', { goalId: h.room.goal.id, action: 'stop' })
+    release()
+
+    await assert.rejects(() => pPause, err)
+    assert.deepEqual(await pStop, {})
+    assert.equal(h.room.goal.status, 'stopped')
+    assert.equal(h.room.goal.pausedBy, undefined, 'failed pause metadata must not leak into subsequent stop')
+    assert.equal(h.calls.logRoom.length, 1)
+    assert.equal(h.calls.logRoom[0].line.event, 'stop')
+    assert.equal(h.calls.stopRoomWork.length, 1)
+  }
+
+  // 4) goalDrive park superseded by goalUserMessage during in-flight save must not clobber woken state or notify Main Bot.
+  {
+    const h = makeUnitHarness({ goal: makeActiveGoal({ nudges: GOAL_IDLE_NUDGES }) })
+    let entered
+    const enteredReady = new Promise(resolve => { entered = resolve })
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    h.setSaveImpl(async (opts) => {
+      if (opts?.required !== true) return
+      entered()
+      await gate
+      const revert = opts.stage?.()
+      revert?.()
+      opts.commit?.()
+    })
+
+    const drive = h.rt.goalDrive(h.room, { stoppedOnly: false, slots: [{ id: 'a', worked: false }] })
+    await enteredReady
+    h.rt.goalUserMessage('r1')
+    assert.equal(h.room.goal.nudges, 0)
+    assert.equal(h.room.goal.idle, undefined)
+    release()
+    await drive
+    assert.equal(h.room.goal.idle, undefined, 'superseded park must not re-park woken goal')
+    assert.equal(h.room.goal.nudges, 0)
+    assert.equal(h.calls.deliver.length, 0, 'superseded park must not notify Main Bot')
   }
 })
 
