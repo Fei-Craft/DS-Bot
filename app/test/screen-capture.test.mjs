@@ -1490,19 +1490,6 @@ test('overlayHtml reports overlay-preview-timeout if backdrop decode hangs', asy
 test('macOS fresh install TCC probe grants capture when user approves consent during 1x1 getSources probe', async () => {
   let status = 'denied'
   const probeCalls = []
-  const env = makeFakeEnv({
-    platform: 'darwin',
-    displays: [{ id: 1, bounds: { x: 0, y: 0, width: 1280, height: 800 }, scaleFactor: 2 }],
-    getSources: async (opts) => {
-      probeCalls.push(opts.thumbnailSize)
-      if (opts.thumbnailSize.width === 1 && opts.thumbnailSize.height === 1) {
-        // User grants Screen Recording in macOS TCC prompt
-        status = 'granted'
-        return []
-      }
-      return [{ id: 'screen:1:0', display_id: '1', thumbnail: makeFakeImage(2560, 1600) }]
-    },
-  })
   // Use a controller whose systemPreferences reads the dynamic `status`
   const windows = []
   const ipcListeners = new Map()
@@ -1528,6 +1515,7 @@ test('macOS fresh install TCC probe grants capture when user approves consent du
       getSources: async (opts) => {
         probeCalls.push(opts.thumbnailSize)
         if (opts.thumbnailSize.width === 1 && opts.thumbnailSize.height === 1) {
+          // User grants Screen Recording in macOS TCC prompt
           status = 'granted'
           return []
         }
@@ -1551,9 +1539,10 @@ test('macOS fresh install TCC probe grants capture when user approves consent du
   assert.deepEqual(probeCalls, [{ width: 1, height: 1 }, { width: 2560, height: 1600 }])
   assert.deepEqual(openedUrls, [])
   assert.equal(windows.length, 1, 'overlay must open after user approves macOS TCC prompt')
+  assert.equal(controller.isActive(), true)
   controller.cancelActive()
   assert.deepEqual(await promise, { ok: false, canceled: true })
-  assert.equal(env.controller.isActive(), false)
+  assert.equal(controller.isActive(), false)
 })
 
 test('Linux X11 multi-monitor combined single screen source crops each display from virtual desktop union', async () => {
@@ -2001,3 +1990,46 @@ test('macOS permission-denied holds active capture lock while openExternal is pe
   // No duplicate restore after openExternal settles
   assert.deepEqual(events2, ['hide', 'show', 'focus', `openExternal:${MACOS_SCREEN_RECORDING_URL}`])
 })
+
+test('Wayland empty display_id infers and resizes when multiple same-aspect displays share identical physical resolution', async () => {
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 },     // 2880x1800 (16:10, cursor here)
+    { id: 2, bounds: { x: 1440, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },  // 1920x1080 (16:9)
+    { id: 3, bounds: { x: 3360, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },  // 1920x1080 (16:9)
+  ]
+  const resizedCalls = []
+  const rawImg = makeFakeImage(2880, 1620, 'portal-16-9')
+  const origResize = rawImg.resize.bind(rawImg)
+  rawImg.resize = (opts) => {
+    resizedCalls.push(opts)
+    return origResize(opts)
+  }
+
+  const env = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'wayland' },
+    displays,
+    cursorPoint: { x: 100, y: 100 }, // activeDisplayInfo is 16:10 (id 1)
+    getSources: async () => [{ id: 'screen:wayland:0', display_id: '', thumbnail: rawImg }],
+  })
+
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(env.windows.length, 1)
+  assert.equal(resizedCalls.length, 1, 'should normalize stretched 16:9 thumbnail to shared 1920x1080 physical size')
+  assert.deepEqual(resizedCalls[0], { width: 1920, height: 1080, quality: 'best' })
+
+  const win = env.windows[0]
+  env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  const initPayload = win.sent[0][1]
+  assert.equal(initPayload.displayId, '2')
+  assert.equal(initPayload.imageWidth, 1920)
+  assert.equal(initPayload.imageHeight, 1080)
+
+  env.controller.cancelActive()
+  assert.deepEqual(await capturePromise, { ok: false, canceled: true })
+})
+

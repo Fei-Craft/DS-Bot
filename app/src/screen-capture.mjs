@@ -571,13 +571,19 @@ export function createScreenCapture({
           if (!inferredInfo && typeof source.thumbnail?.getSize === 'function') {
             const imgSize = source.thumbnail.getSize()
             if (imgSize?.width > 0 && imgSize?.height > 0) {
+              const pickPreferred = matches => matches.find(d => d.displayId === activeDisplayInfo.displayId) ?? matches[0]
               const exactMatches = displayInfos.filter(d => d.physicalSize.width === imgSize.width && d.physicalSize.height === imgSize.height)
-              if (exactMatches.length === 1) {
-                inferredInfo = exactMatches[0]
-              } else if (exactMatches.length === 0) {
+              if (exactMatches.length > 0) {
+                inferredInfo = pickPreferred(exactMatches)
+              } else {
                 const imgAspect = imgSize.width / imgSize.height
                 const aspectMatches = displayInfos.filter(d => Math.abs((d.physicalSize.width / d.physicalSize.height) - imgAspect) < 0.02)
-                if (aspectMatches.length === 1) inferredInfo = aspectMatches[0]
+                if (
+                  aspectMatches.length > 0
+                  && aspectMatches.every(d => d.physicalSize.width === aspectMatches[0].physicalSize.width && d.physicalSize.height === aspectMatches[0].physicalSize.height)
+                ) {
+                  inferredInfo = pickPreferred(aspectMatches)
+                }
               }
             }
           }
