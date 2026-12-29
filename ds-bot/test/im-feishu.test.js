@@ -360,6 +360,12 @@ test('send drops blank lines at the start and end of the text', async (t) => {
   assert.equal(posts[0].params.msg_type, 'interactive')
   const card = JSON.parse(posts[0].params.content)
   assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: 'first\n\nsecond' }])
+  assert.equal(posts[0].params.uuid, undefined)
+  for (let i = 0; i < 2; i++) {
+    await handle.send({ key: 'oc_1', kind: 'group' }, { text: 'Check result', deliveryKey: 'worker-run' })
+  }
+  const retries = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?')).slice(1)
+  assert.deepEqual(retries.map(call => call.params.uuid), ['worker-run-0', 'worker-run-0'])
 })
 
 test('a Feishu card rewrites unsupported images and escapes raw component tags on send and edit', async (t) => {
@@ -372,6 +378,9 @@ test('a Feishu card rewrites unsupported images and escapes raw component tags o
     '![remote](https://example.com/a.png)',
     '![](https://example.com/no-alt.png)',
     '![cdn](//cdn.example.com/b.png)',
+    "![quoted](https://example.com/q.png 'cap')",
+    '![`code-alt`](https://example.com/c.png)',
+    '![secret](file:///etc/passwd)',
     '![diagram](./diagram.svg)',
     '![](/static/c.png)',
     '![chart](data:image/png;base64,AAAA)',
@@ -389,6 +398,9 @@ test('a Feishu card rewrites unsupported images and escapes raw component tags o
     '[remote](https://example.com/a.png)',
     '[https://example.com/no-alt.png](https://example.com/no-alt.png)',
     '[cdn](//cdn.example.com/b.png)',
+    "[quoted](https://example.com/q.png 'cap')",
+    '[`code-alt`](https://example.com/c.png)',
+    'secret',
     'diagram',
     '/static/c.png',
     'chart',
@@ -522,10 +534,10 @@ test('Feishu cards carry a plain-text notification summary', async (t) => {
   t.after(() => { handle.stop(); fake.close() })
   await until(() => fake.sockets[0])
   await until(() => fake.calls.some(call => call.path === '/open-apis/bot/v3/info'))
-  await handle.send({ key: 'oc_1', kind: 'direct' }, { text: '**Hello** `world` <at id="u">hi</at>\nSecond line' })
+  await handle.send({ key: 'oc_1', kind: 'direct' }, { text: '**Hello** `world` <at id="u">hi</at> and literal &lt;at id="v">keep&lt;/at>\nSecond line' })
   const post = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?')).at(-1)
   const card = JSON.parse(post.params.content)
-  assert.equal(card.config.summary.content, 'Hello world <at id="u">hi</at> Second line')
+  assert.equal(card.config.summary.content, 'Hello world <at id="u">hi</at> and literal &lt;at id="v">keep&lt;/at> Second line')
 })
 
 test('Feishu cards close and reopen backtick and tilde code fences across chunks with their info string', async (t) => {
@@ -535,7 +547,7 @@ test('Feishu cards close and reopen backtick and tilde code fences across chunks
   await until(() => fake.sockets[0])
   await until(() => fake.calls.some(call => call.path === '/open-apis/bot/v3/info'))
   const fence = '```'
-  const text = `before\n${fence}js\n${'a'.repeat(3980)}\n${fence}\nafter`
+  const text = `before\n${fence}js\n${'a'.repeat(4100)}\n${fence}\nafter`
   await handle.send({ key: 'oc_1', kind: 'direct' }, { text })
   const posts = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?'))
   assert.ok(posts.length > 1)
@@ -547,7 +559,7 @@ test('Feishu cards close and reopen backtick and tilde code fences across chunks
   assert.ok(second.includes(`\n${fence}\nafter`), 'the second chunk closes the fence again and keeps prose after it')
 
   const beforeTilde = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?')).length
-  const tildeText = `intro\n~~~md \`demo\`\n${'b'.repeat(3990)}\n~~~\noutro`
+  const tildeText = `intro\n~~~md \`demo\`\n${'b'.repeat(4100)}\n~~~\noutro`
   await handle.send({ key: 'oc_1', kind: 'direct' }, { text: tildeText })
   const tildePosts = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?')).slice(beforeTilde)
   assert.ok(tildePosts.length > 1)
@@ -567,6 +579,17 @@ test('Feishu cards close and reopen backtick and tilde code fences across chunks
   for (const post of longFencePosts) {
     const content = JSON.parse(post.params.content).body.elements[0].content
     assert.ok(Array.from(content).length <= 4000, `card stayed within TEXT_LIMIT (got ${Array.from(content).length})`)
+  }
+
+  // A long tilde separator inside an open backtick fence must not shrink chunk budgets into tiny fragments.
+  const beforeSep = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?')).length
+  const sepInFence = `${fence}txt\n${'~'.repeat(1980)}\n${'d'.repeat(2500)}\n${fence}`
+  await handle.send({ key: 'oc_1', kind: 'direct' }, { text: sepInFence })
+  const sepPosts = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?')).slice(beforeSep)
+  assert.ok(sepPosts.length <= 3, `expected at most 3 cards, got ${sepPosts.length}`)
+  for (const post of sepPosts) {
+    const content = JSON.parse(post.params.content).body.elements[0].content
+    assert.ok(Array.from(content).length <= 4000)
   }
 })
 

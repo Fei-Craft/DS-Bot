@@ -387,6 +387,11 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
           exec.signal?.throwIfAborted()
           if (disposed) throw new Error('The browser plugin is closed.')
           if (getHold?.(botId)?.by === 'user') throw new Error('The user has taken over this browser. Wait for them to give it back.')
+          const complete = spec.needsComplete ? completeFor?.(exec) : undefined
+          if (spec.needsComplete) {
+            if (typeof complete !== 'function') throw new Error('browser_task needs a Bot session model')
+            complete.validate?.()
+          }
           inFlight.set(botId, (inFlight.get(botId) ?? 0) + 1)
           clearIdle(botId)
           lastUsed.set(botId, ++useSeq)
@@ -508,7 +513,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
                 botId,
                 profileDir: join(profileRoot, botId),
                 session,
-                complete: completeFor?.(exec),
+                complete: complete ?? completeFor?.(exec),
                 origin: {
                   ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
                   ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),

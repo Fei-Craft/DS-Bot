@@ -45,6 +45,12 @@ export interface Bot {
   main?: boolean
   private?: boolean
   instructions?: string
+  // What it takes care of by itself, and where it is with that (host/initiative.js).
+  duty?: { text: string; on: boolean }
+  nextLook?: { at?: number; for?: string; held?: boolean }
+  ownToday?: { done: number; tokens: number }
+  // The return it set for something the user asked for.
+  comeBack?: { at: number; for: string }
   sessionId?: string
   parts?: string[]
   tasks?: BotTask[]
@@ -107,7 +113,7 @@ export interface InboxItem {
   tool?: string
   note?: string
   taskTitle?: string
-  need?: 'fill' | 'allow'
+  need?: 'fill' | 'allow' | 'replace'
   connectorId?: string
   to?: string
   surface?: 'browser' | 'computer'
@@ -137,8 +143,8 @@ export interface SecretRequest {
   id: string
   name?: string
   // fill: the vault has no value and the user types one; allow: a value exists and
-  // the user only approves the Bot's use of it (host secrets.js).
-  kind?: 'fill' | 'allow'
+  // the user only approves the Bot's use of it; replace: rotate an authorized secret (host secrets.js).
+  kind?: 'fill' | 'allow' | 'replace'
   purpose?: string
   roomId?: string
   sessionId?: string
