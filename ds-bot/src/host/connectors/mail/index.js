@@ -1773,11 +1773,10 @@ export function install(rt, host) {
     const client = googleClient()
     const tokens = await exchange(pending.discovery, { client_id: client.id, client_secret: client.secret }, { code, codeVerifier: pending.codeVerifier, redirectUri: pending.redirectUri, iss: url?.searchParams.get('iss') ?? undefined }, { fetch: rt.config.mail?.fetch })
     if (disposed) throw new Error('Mail connector is closed')
-    // Prefer the email Google actually authorized; fall back to the form address only if userinfo is unavailable.
-    const email = await googleEmail(tokens.access_token).catch((error) => {
-      if (pending.address) return pending.address
-      throw error
-    })
+    // Fail closed: require Google userinfo to verify which mailbox was actually authorized.
+    // Falling back to the unverified form address would let tokens for account B overwrite
+    // account A's credentials and active session whenever userinfo fails or omits email.
+    const email = await googleEmail(tokens.access_token)
     if (disposed) throw new Error('Mail connector is closed')
     await updateCredentials(credentialKeyOf(email), async () => {
       // Read the existing row and pick the id inside the serialization: a concurrent
@@ -1803,17 +1802,24 @@ export function install(rt, host) {
     await tellBots()
   }
   async function googleEmail(token) {
+    if (typeof token !== 'string' || token.trim() === '') {
+      throw new Error('Google did not say which account this is')
+    }
     const response = await (rt.config.mail?.fetch ?? fetch)('https://openidconnect.googleapis.com/v1/userinfo', {
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.any([AbortSignal.timeout(20_000), disposeController.signal]),
     })
     if (!response.ok) {
       await response.body?.cancel?.().catch(() => {})
       throw new Error(`Google userinfo answered ${response.status}`)
     }
-    const body = await response.json().catch(() => ({}))
-    if (typeof body.email !== 'string' || body.email.trim() === '') throw new Error('Google did not say which account this is')
-    return body.email.trim().toLowerCase()
+    const body = await response.json().catch(() => null)
+    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : ''
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Google did not say which account this is')
+    if (body.email_verified === false || body.verified_email === false) {
+      throw new Error('Google did not say which account this is')
+    }
+    return email
   }
 
   const mailView = () => ({
