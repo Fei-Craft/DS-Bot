@@ -2149,11 +2149,13 @@ function pickInnerAnchor(row, scrollerTop, scrollerBottom, canAnchorProcessStep)
   return best
 }
 
-function anchorIdentityOf(el) {
-  if (!el) return {}
+export function anchorMessageOf(el) {
+  return el.hasAttribute?.('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
+}
+
+function anchorIdentityOf(el, msgEl) {
   const rowKey = el.getAttribute?.('data-bt-vrow') || el.getAttribute?.('data-bt-row-key') || el.dataset?.btClassicRow
   const rowSession = rowSessionOf(el)
-  const msgEl = el.hasAttribute?.('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
   const msgKey = msgEl?.getAttribute?.('data-bt-message-id') || undefined
   const msgSession = msgEl?.getAttribute?.('data-bt-message-session') || undefined
   return {
@@ -2198,6 +2200,7 @@ function resolveAnchorTarget(anchor, scroller) {
     if (preferExact) el = findRow('data-bt-row-key', anchor.rowKey)
     el ??= findRow('data-bt-vrow', baseKey)
     if (!el && !preferExact) el = findRow('data-bt-row-key', anchor.rowKey)
+    el ??= findRow('data-bt-classic-row', baseKey)
   }
   const usedMsgFallback = !el && anchor.msgKey && !anchor.anchoredToMsg
   if (usedMsgFallback) el = findMessage()
@@ -2252,7 +2255,7 @@ export function captureViewportAnchor(scroller, flow, canAnchorProcessStep) {
       const inner = rect.top < scrollerTop - 1 ? pickInnerAnchor(child, scrollerTop, scrollerBottom, canAnchorProcessStep) : null
       const el = inner ? inner.el : child
       const viewportTop = inner ? (inner.rect.top - scrollerTop) : rowViewportTop
-      const msgEl = child.hasAttribute?.('data-bt-message-id') ? child : child.querySelector?.('[data-bt-message-id]')
+      const msgEl = anchorMessageOf(child)
       let msgViewportTop
       let msgDocTop
       if (msgEl && msgEl !== child && typeof msgEl.getBoundingClientRect === 'function') {
@@ -2269,7 +2272,7 @@ export function captureViewportAnchor(scroller, flow, canAnchorProcessStep) {
         rowViewportBottom: rect.bottom - scrollerTop,
         scrollTop,
         scrollHeight: scroller.scrollHeight || 0,
-        ...anchorIdentityOf(child),
+        ...anchorIdentityOf(child, msgEl),
         ...(Number.isFinite(msgViewportTop) ? { msgViewportTop, msgDocTop } : {}),
         ...(inner ? { rowEl: child, rowDocTop: scrollTop + rowViewportTop, rowViewportTop } : {}),
       }
@@ -2284,7 +2287,7 @@ export function captureViewportAnchor(scroller, flow, canAnchorProcessStep) {
       const rect = el.getBoundingClientRect()
       if (rect.height > 0 && rect.bottom > scrollerTop && rect.top < scrollerBottom) {
         const viewportTop = rect.top - scrollerTop
-        const identity = anchorIdentityOf(el)
+        const identity = anchorIdentityOf(el, anchorMessageOf(el))
         const anchoredToMsg = Boolean(el.hasAttribute?.('data-bt-message-id') && identity.msgKey)
         const anchoredToRowKey = !anchoredToMsg && Boolean(el.hasAttribute?.('data-bt-row-key') && identity.rowKey)
         return {

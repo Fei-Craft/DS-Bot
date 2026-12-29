@@ -11,7 +11,7 @@ import { noteScrollTop, reducedMotion } from '../../../ds-bot/src/client/motion.
 import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
-import { EMPTY_AUTO_FILL_PAGE_SIZE, SessionTranscript, UserAttachments, baseTurnTailKey, rowSessionOf, useSessionFollow } from './session-chat.js'
+import { EMPTY_AUTO_FILL_PAGE_SIZE, SessionTranscript, UserAttachments, anchorMessageOf, baseTurnTailKey, rowSessionOf, useSessionFollow } from './session-chat.js'
 import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
@@ -140,9 +140,7 @@ export function captureScrollAnchor(node) {
     : (hasMessageId ? picked.el.getAttribute('data-bt-message-id') : picked.el.getAttribute('data-bt-row-key'))
   if (!key) return null
   if (virtual || hasRowKey) {
-    const msgEl = picked.el.hasAttribute('data-bt-message-id')
-      ? picked.el
-      : picked.el.querySelector?.('[data-bt-message-id]')
+    const msgEl = anchorMessageOf(picked.el)
     const msgKey = msgEl?.getAttribute?.('data-bt-message-id') || undefined
     const msgSession = msgEl?.getAttribute?.('data-bt-message-session') || undefined
     const rowSession = rowSessionWithDescendant(picked.el) || msgSession
@@ -171,13 +169,10 @@ export function findAnchorElement(root, anchor) {
     if (anchor.rowSession) {
       const curRowSession = rowSessionWithDescendant(el)
       if (curRowSession) return curRowSession === anchor.rowSession
-      const msgEl = el.hasAttribute('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
-      const curMsgSession = msgEl?.getAttribute?.('data-bt-message-session')
-      return curMsgSession === anchor.rowSession
+      return anchorMessageOf(el)?.getAttribute?.('data-bt-message-session') === anchor.rowSession
     }
     if (anchor.msgSession) {
-      const msgEl = el.hasAttribute('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
-      const curSession = msgEl?.getAttribute?.('data-bt-message-session')
+      const curSession = anchorMessageOf(el)?.getAttribute?.('data-bt-message-session')
       if (curSession && curSession !== anchor.msgSession) return false
     }
     return true
@@ -231,14 +226,7 @@ export function findAnchorElement(root, anchor) {
       if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
     }
     if (elements.length === 0 && anchor.msgKey) {
-      const expectedMsgSession = anchor.msgSession || anchor.rowSession
-      const msgElements = root.querySelectorAll('[data-bt-message-id]')
-      for (let i = 0; i < msgElements.length; i += 1) {
-        const el = msgElements[i]
-        if (el.getAttribute('data-bt-message-id') !== anchor.msgKey) continue
-        if (expectedMsgSession && el.getAttribute('data-bt-message-session') !== expectedMsgSession) continue
-        if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
-      }
+      return findAnchorElement(root, { kind: 'msg', key: anchor.msgKey, session: anchor.msgSession || anchor.rowSession })
     }
   }
   return null

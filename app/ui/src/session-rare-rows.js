@@ -543,6 +543,12 @@ function findClassicRow(flow, key) {
   return Array.from(flow?.children ?? []).find(el => (el.dataset.btVrow ?? el.dataset.btClassicRow) === key)
 }
 
+function pageRowTop(key, anchor) {
+  const top = anchor.rowViewportTop ?? anchor.viewportTop
+  // A step's internal offset has no counterpart in the folded process header.
+  return top < 0 && key.startsWith('turn-process:') && anchor.rowKey && !anchor.rowKey.startsWith('turn-process:') ? 0 : top
+}
+
 // Only committed transitions need a layout read. React takes the snapshot
 // while the old process steps and their neighbours are still mounted.
 class ClassicPageSnapshot extends Component {
@@ -603,7 +609,7 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
       const prepended = headSeq !== null && headSeq < previous.headSeq
       if (previous.virtualActive && !prepended && previous.showThinking === showThinking) return null
       let index = anchor?.rowKey ? locate(anchor.rowKey, previous.rows) : -1
-      let rowViewportTop = anchor?.rowViewportTop ?? anchor?.viewportTop
+      const rowViewportTop = index >= 0 ? pageRowTop(rows[index].key, anchor) : 0
       const useSuccessor = index < 0 && anchor?.rowKey
       if (useSuccessor) {
         // A thinking-only row can disappear. Keep its successor in the window
@@ -615,7 +621,6 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
           if (index >= 0 && isVisible(rows[index])) break
           index = -1
         }
-        rowViewportTop = 0
       }
       // On chunk recovery this component mounts for the first time. Its
       // ungrouped fallback already recorded the last scroll position.
@@ -677,7 +682,7 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
       return this.pageAnchor(rows[index].key, anchor, processBody)
     },
     pageAnchor(anchorKey, anchor, processBody) {
-      const rowViewportTop = anchor.rowViewportTop ?? anchor.viewportTop
+      const rowViewportTop = pageRowTop(anchorKey, anchor)
       return {
         restore(node, nextFlow, applyScrollDrift, schedule) {
           const row = findClassicRow(nextFlow, anchorKey)
@@ -696,7 +701,9 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
           const align = remaining => {
             const rect = target.getBoundingClientRect()
             if (rect.height <= 0) return false
-            const drift = rect.top - node.getBoundingClientRect().top - viewportTop
+            // A process can also shrink in place while keeping its key.
+            const pastProcess = target === row && anchorKey.startsWith('turn-process:') && -viewportTop >= rect.height
+            const drift = rect.top - node.getBoundingClientRect().top - (pastProcess ? 0 : viewportTop)
             if (Math.abs(drift) > 0.5) {
               applyScrollDrift(node, drift)
               stableFrames = 0
