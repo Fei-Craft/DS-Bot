@@ -23,12 +23,14 @@ import {
   DEFAULT_SHARED_TEXT_BUDGET,
   DEFAULT_TOOL_ECHO_BUDGET,
   ECHO_MIN_BYTES,
+  MAX_LOG_SEGMENT_BYTES,
   MAX_OUTPUT_BYTES,
   MAX_OUTPUT_ITEMS,
   MAX_SESSION_LOG_BYTES,
   ScriptOutputLedger,
   cutHeadTailUtf8,
   formatExecuteValue,
+  sanitizeLogSegment,
 } from '../src/host/code-mode/output.js'
 import {
   DEFAULT_FOREGROUND_WAIT_MS,
@@ -900,6 +902,52 @@ test('output: closed ScriptOutputLedger ignores late writeLogSection calls and n
     ledger.recordNestedResult({ handle: 'r2', toolName: 'bash', label: 'late', value: 'late result' })
     ledger.recordOverflowError('E'.repeat(40_000))
     assert.equal(existsSync(ledger.sessionLogDir), false, 'closed ledger must not recreate deleted sessionLogDir')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('output: sanitizeLogSegment and ScriptOutputLedger bound long and non-ASCII IDs without collisions (#4884)', () => {
+  const dir = makeTempDir('ds-bot-long-callid-')
+  try {
+    assert.equal(sanitizeLogSegment('', 'call'), 'call')
+    assert.equal(sanitizeLogSegment('...', 'session'), 'session')
+    assert.equal(sanitizeLogSegment('.'.repeat(300), 'call'), 'call')
+    assert.equal(sanitizeLogSegment('a/b', 'call'), 'a_b')
+
+    const boundary = 'x'.repeat(MAX_LOG_SEGMENT_BYTES)
+    assert.equal(new ScriptOutputLedger({ logDir: dir, sessionId: 's', callId: boundary }).logPath, join(dir, 's', `${boundary}.log`))
+
+    const longSession = `session-${'s'.repeat(300)}`
+    const longPrefix = `call_${'x'.repeat(512)}_`
+    const ids = [
+      `${longPrefix}1`,
+      `${longPrefix}2`,
+      '甲',
+      '乙',
+      '甲'.repeat(26),
+      '乙'.repeat(26),
+      '甲'.repeat(120),
+      '乙'.repeat(120),
+      `${'.'.repeat(100)}a`,
+      `${'.'.repeat(100)}b`,
+    ]
+    const paths = new Set()
+    for (const [i, callId] of ids.entries()) {
+      const ledger = new ScriptOutputLedger({ logDir: dir, sessionId: longSession, callId })
+      const sessionSeg = sanitizeLogSegment(longSession, 'session')
+      const callSeg = sanitizeLogSegment(callId, 'call')
+      assert.ok(Buffer.byteLength(sessionSeg, 'utf8') <= MAX_LOG_SEGMENT_BYTES)
+      assert.ok(Buffer.byteLength(`${callSeg}.log`, 'utf8') <= MAX_LOG_SEGMENT_BYTES + 4)
+      assert.equal(callSeg.startsWith('.'), false, `hashed segment must not start with dot: ${callSeg}`)
+      assert.equal(ledger.logPath, join(dir, sessionSeg, `${callSeg}.log`))
+      assert.equal(new ScriptOutputLedger({ logDir: dir, sessionId: longSession, callId }).logPath, ledger.logPath)
+      paths.add(ledger.logPath)
+
+      ledger.writeLogSection('result', `entry-${i}`)
+      assert.equal(readFileSync(ledger.logPath, 'utf8'), `## result\nentry-${i}\n\n`)
+    }
+    assert.equal(paths.size, ids.length, 'distinct long or non-ASCII callIds must map to distinct log files')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
