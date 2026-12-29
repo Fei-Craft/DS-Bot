@@ -371,6 +371,22 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
     }
     return list
   }
+
+  // The note a part that is still in use keeps ready for the day it moves on. It lives
+  // beside the segment notes under a name of its own, so that no reader takes it for the
+  // note that closed a part. `seq` is where the part stood when it was written.
+  const restNoteId = sessionId => `${sessionId}~rest`
+  const readRestNote = async (sessionId) => {
+    if (sessionIdOf(sessionId) === undefined) return undefined
+    const text = await readSegmentNoteAsync(restNoteId(sessionId))
+    const found = /^seq (\d+)\n([\s\S]+)$/.exec(text ?? '')
+    return found === null ? undefined : { seq: Number(found[1]), note: found[2] }
+  }
+  const writeRestNote = (sessionId, { seq, note }) => (sessionIdOf(sessionId) === undefined
+    ? Promise.resolve(false)
+    : writeSegmentNote(restNoteId(sessionId), `seq ${seq}\n${note}`))
+  const deleteRestNote = sessionIds => deleteSegmentNotes([sessionIds].flat().map(sessionIdOf).filter(Boolean).map(restNoteId))
+
   // Migrates inline `segment.note` bodies out of `state.json` into `<home>/segment-notes/`.
   // Fail-closed: if a disk write fails, the inline note stays intact on the segment.
   async function migrateSegmentNotes() {
@@ -1044,6 +1060,10 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
         state.prefs.defaultBotPreset = clean
         migrated = true
       }
+    }
+    if (state.prefs.defaultWorkMode !== undefined && state.prefs.defaultWorkMode !== 'router') {
+      delete state.prefs.defaultWorkMode
+      migrated = true
     }
     if (state.works === null || typeof state.works !== 'object' || Array.isArray(state.works)) state.works = {}
     if (state.closedWorks === null || typeof state.closedWorks !== 'object' || Array.isArray(state.closedWorks)) state.closedWorks = {}
@@ -2164,7 +2184,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       sessionForgottenRegistry.emit(segId, { roomId: room.id, botId, segment: true })
       void ctx.workspaceRegistry.archiveSession(segId, { stopActivity: true }).catch(() => {})
     }
-    const notesDeleted = segIds.length > 0 ? deleteSegmentNotes(segIds) : Promise.resolve()
+    const notesDeleted = Promise.all([deleteSegmentNotes(segIds), deleteRestNote(sessionIds)]).then(() => {})
     if (room.segments !== undefined) delete room.segments[botId]
     if (room.cleanFloor !== undefined) delete room.cleanFloor[botId]
     if (room.cleanFloorGaps !== undefined) {
@@ -2212,6 +2232,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
     }
     const bot = botOf(botId)
     if (bot?.blocked?.roomId === room.id && bot.blocked.sessionId === sessionId) delete bot.blocked
+    void deleteRestNote(sessionId)
     groupOwners.delete(sessionId)
     bumpOwnershipRevision()
     roomMemberAfterDropRegistry.emit(event)
@@ -2255,7 +2276,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
     onLoad, onRefresh, onSaved, onAdopted, onStoreSync, onStoreLoaded, onSessionsIndexed, onSessionForgotten, onRoomMemberDropped, onCardClosed, onBeforeLockRelease, onLockTakeover,
     registerAdoptMigration, registerStorageMigration, registerPartRetirementHook, registerShutdownDrain,
     closeCard,
-    readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
+    readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes, readRestNote, writeRestNote, deleteRestNote,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
     ownershipRevision, bumpOwnershipRevision,

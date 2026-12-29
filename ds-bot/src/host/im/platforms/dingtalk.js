@@ -8,8 +8,9 @@
 import * as zlib from 'node:zlib'
 import { chunkMarkdown, toPlain } from '../format.js'
 import {
-  createChatQueue, detectImageMediaType, discardBody, fetchTimeoutOf, fetchWithDeadline,
-  fileExtension, FILE_LIMIT, IMAGE_LIMIT, isHttpUrl, mediaSignal, readCappedBytes, readJson,
+  createChatQueue, detectImageMediaType, discardBody, fetchTimeoutOf, fetchTrustedMedia,
+  fetchWithDeadline, fileExtension, FILE_LIMIT, IMAGE_LIMIT, isTrustedUrl, mediaSignal,
+  readCappedBytes, readJson,
 } from './media.js'
 import { parseRetryAfter, retryDelay, retryWait } from './retry.js'
 import { boundPeerClose, closeOrTerminate, socketClass } from './socket.js'
@@ -126,6 +127,21 @@ const wrapStoredZip = (rawName, data) => {
 
 const gatewayBase = env => String(env.config?.gateway ?? env.config?.api ?? GATEWAY).replace(/\/+$/, '')
 const oapiBase = env => String(env.config?.oapi ?? env.config?.api ?? OAPI).replace(/\/+$/, '')
+const TRUSTED_WEBHOOK_HOSTS = /(^|\.)dingtalk\.com$/i
+const TRUSTED_MEDIA_HOSTS = /(^|\.)(dingtalk\.com|dingtalkapps\.com|aliyuncs\.com|alicdn\.com)$/i
+
+// Session webhooks receive the bot's full reply JSON, so only official HTTPS
+// DingTalk hosts (default port, no userinfo) or explicitly configured custom
+// API/gateway/OAPI origins are trusted.
+const isTrustedDingTalkWebhookUrl = (raw, env) => isTrustedUrl(raw, {
+  hosts: TRUSTED_WEBHOOK_HOSTS,
+  customBases: [env?.config?.oapi, env?.config?.api, env?.config?.gateway],
+})
+
+const isTrustedDingTalkMediaUrl = (raw, env) => isTrustedUrl(raw, {
+  hosts: TRUSTED_MEDIA_HOSTS,
+  customBases: [env?.config?.cdn, env?.config?.oapi, env?.config?.api, env?.config?.gateway],
+})
 
 const markdownTitle = (chunk) => {
   const plain = toPlain(chunk).replace(/\s+/g, ' ').trim()
@@ -246,19 +262,31 @@ export default {
             sessionWebhooks.delete(chat.key)
             hook = undefined
           }
+          const trustedHook = hook !== undefined ? isTrustedDingTalkWebhookUrl(hook.url, env) : undefined
+          if (hook !== undefined && trustedHook === undefined) {
+            if (sessionWebhooks.get(chat.key) === hook) sessionWebhooks.delete(chat.key)
+            env.log?.warn?.('ds-bot im: dingtalk session webhook failed trust check, falling back to the robot API')
+            hook = undefined
+          }
           if (hook !== undefined) {
             // fetchWithDeadline keeps the timeout armed across headers and body
             // while still honoring stopping.signal immediately on stop().
             let webhookResult
             let webhookHeadersReceived = false
             try {
-              webhookResult = await fetchWithDeadline(env.fetch, hook.url, {
+              webhookResult = await fetchWithDeadline(env.fetch, trustedHook.href, {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({ msgtype: 'markdown', markdown: { title, text: chunk } }),
+                redirect: 'error',
                 signal: stopping.signal,
               }, async (response, signal) => {
                 webhookHeadersReceived = true
+                if (response.status >= 300 && response.status < 400) {
+                  await discardBody(response)
+                  if (sessionWebhooks.get(chat.key) === hook) sessionWebhooks.delete(chat.key)
+                  throw Object.assign(new Error(`DingTalk session webhook returned an unexpected redirect (${response.status})`), { status: response.status, permanent: true })
+                }
                 if (response.status === 404 || response.status === 410) {
                   await discardBody(response)
                   return { response, parsed: { ok: false, value: {} } }
@@ -283,6 +311,10 @@ export default {
                 return { response, parsed }
               }, fetchTimeoutOf(env))
             } catch (error) {
+              if (!webhookHeadersReceived && /redirect/i.test(String(error?.cause?.message ?? error?.message ?? ''))) {
+                if (sessionWebhooks.get(chat.key) === hook) sessionWebhooks.delete(chat.key)
+                throw Object.assign(new Error('DingTalk session webhook returned an unexpected redirect'), { permanent: true, cause: error })
+              }
               if (error?.unknown !== true && error?.permanent !== true && !webhookHeadersReceived) {
                 if (stopping.signal.aborted) {
                   throw Object.assign(new Error('DingTalk connection stopped while delivery was in flight'), { unknown: true, cause: error })
@@ -386,20 +418,29 @@ export default {
     }
 
     const downloadCodeBytes = async (downloadCode, limit, robotCode = clientId) => {
-      const signal = mediaSignal(stopping.signal)
+      const sig = mediaSignal(stopping.signal)
       const answer = await authedRobot('/v1.0/robot/messageFiles/download', {
         downloadCode: String(downloadCode),
         robotCode: String(robotCode || clientId),
-      }, { signal })
+      }, { signal: sig })
       const url = String(answer?.downloadUrl ?? '').trim()
-      if (!isHttpUrl(url)) return undefined
-      const response = await env.fetch(url, { signal })
+      if (url === '') return undefined
+      const fetched = await fetchTrustedMedia(url, {
+        fetch: env.fetch,
+        signal: sig,
+        isTrusted: candidate => isTrustedDingTalkMediaUrl(candidate, env),
+      })
+      if (fetched.rejected !== undefined) {
+        env.log?.warn?.('ds-bot im: dingtalk attachment from untrusted URL (%s), skipped', fetched.rejected)
+        return undefined
+      }
+      const { response } = fetched
       if (!response.ok) {
         await discardBody(response)
         env.log?.warn?.('ds-bot im: dingtalk attachment download answered %s', response.status)
         return undefined
       }
-      const got = await readCappedBytes(response, limit)
+      const got = await readCappedBytes(response, limit, sig)
       if (got.overLimit) {
         env.log?.warn?.('ds-bot im: dingtalk attachment over %d byte cap, skipped', limit)
         return undefined
@@ -430,17 +471,22 @@ export default {
       ack(headers, { ok: true })
       const task = async () => {
         if (stopped) return
-        if (key !== '' && data.sessionWebhook !== undefined && isHttpUrl(data.sessionWebhook)) {
-          const now = Date.now()
-          for (const [k, entry] of sessionWebhooks) {
-            if (entry.until <= now) sessionWebhooks.delete(k)
+        if (key !== '' && data.sessionWebhook !== undefined && String(data.sessionWebhook).trim() !== '') {
+          const trustedWebhook = isTrustedDingTalkWebhookUrl(data.sessionWebhook, env)
+          if (trustedWebhook === undefined) {
+            env.log?.warn?.('ds-bot im: dingtalk callback carried untrusted sessionWebhook, ignored')
+          } else {
+            const now = Date.now()
+            for (const [k, entry] of sessionWebhooks) {
+              if (entry.until <= now) sessionWebhooks.delete(k)
+            }
+            sessionWebhooks.delete(key)
+            sessionWebhooks.set(key, {
+              url: trustedWebhook.href,
+              until: sessionWebhookExpiry(data.sessionWebhookExpiredTime) ?? now + SESSION_WEBHOOK_FALLBACK_MS,
+            })
+            while (sessionWebhooks.size > SESSION_WEBHOOKS_MAX) sessionWebhooks.delete(sessionWebhooks.keys().next().value)
           }
-          sessionWebhooks.delete(key)
-          sessionWebhooks.set(key, {
-            url: String(data.sessionWebhook),
-            until: sessionWebhookExpiry(data.sessionWebhookExpiredTime) ?? now + SESSION_WEBHOOK_FALLBACK_MS,
-          })
-          while (sessionWebhooks.size > SESSION_WEBHOOKS_MAX) sessionWebhooks.delete(sessionWebhooks.keys().next().value)
         }
         const texts = []
         if (typeof data.text?.content === 'string' && data.text.content.trim() !== '') texts.push(data.text.content.trim())
