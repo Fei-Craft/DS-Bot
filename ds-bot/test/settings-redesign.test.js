@@ -1136,17 +1136,63 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
       phoneRemove: () => Promise.resolve(),
       phoneProbe: () => { calls.push(['probe']); return Promise.resolve() },
       phoneTest: url => { calls.push(['test', url]); return Promise.resolve({ ok: true, latencyMs: 24, authMode: 'off' }) },
+      phoneAuthStart: () => { calls.push(['auth-start']); return Promise.resolve({ dshAuth: { signedIn: false, pending: { scanUrl: 'https://dsh.r2049.cn/api/v1/auth/q/test' } } }) },
+      phoneAuthCancel: () => { calls.push(['auth-cancel']); return Promise.resolve() },
+      phoneAuthSignOut: () => { calls.push(['auth-signout']); return Promise.resolve() },
     }
 
-    let phone = { mode: 'official', on: false, status: 'off', server: 'wss://relay.dsbot.app/v1/link', customServer: '', phones: [], pairing: null }
+    let phone = {
+      mode: 'official',
+      on: false,
+      status: 'off',
+      server: 'https://dsh.r2049.cn',
+      customServer: '',
+      webSupported: false,
+      dshAuth: { server: 'https://dsh.r2049.cn', signedIn: false, account: null, pending: null },
+      phones: [],
+      pairing: null,
+    }
     const draw = () => harness.render(harness.React.createElement(PhonePage, {
       roster: { phone }, actions, Section, Row,
     }))
 
     let tree = draw()
     assert.equal(findAll(tree, n => n.type === 'a' && textOf(n) === 'Download').length, 1)
-    // Official mode keeps custom relay input hidden.
+    // Official mode keeps custom relay input hidden and renders dsh.r2049.cn + Sign in action.
     assert.equal(findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === 'Server').length, 0)
+    assert.match(textOf(tree), /dsh\.r2049\.cn/)
+    const signInBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Sign in')[0]
+    assert.ok(signInBtn)
+
+    // Pending DSH sign-in shows Open browser, Copy link, and Cancel.
+    phone = {
+      ...phone,
+      dshAuth: { server: 'https://dsh.r2049.cn', signedIn: false, account: null, pending: { scanUrl: 'https://dsh.r2049.cn/api/v1/auth/q/test', expiresAt: Date.now() + 60_000, startedAt: Date.now() } },
+    }
+    tree = draw()
+    assert.match(textOf(tree), /Complete sign-in in your browser/)
+    assert.equal(findAll(tree, n => n.type === 'a' && textOf(n) === 'Open browser').length, 1)
+    const cancelAuthBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Cancel')[0]
+    assert.ok(cancelAuthBtn)
+    cancelAuthBtn.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(calls, [['auth-cancel']])
+    calls.length = 0
+
+    // Signed-in official relay shows account and Sign out.
+    phone = {
+      ...phone,
+      dshAuth: { server: 'https://dsh.r2049.cn', signedIn: true, account: 'alice@dsbot.app', pending: null },
+    }
+    tree = draw()
+    assert.match(textOf(tree), /alice@dsbot\.app/)
+    const signOutBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Sign out')[0]
+    assert.ok(signOutBtn)
+    signOutBtn.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = draw()
+    assert.deepEqual(calls, [['auth-signout']])
+    calls.length = 0
 
     // Switch to Custom relay via Segmented mode picker.
     const customBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Custom relay')[0]
