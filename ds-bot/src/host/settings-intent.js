@@ -3,6 +3,7 @@
 // comes back as a plan of changes. The host saves nothing here: the window shows the plan
 // and saves it through the same endpoints as every other control, once the user agrees.
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { ACCENT_INKS } from '../shared/inks.js'
 import { detectSecrets } from '../shared/secret-mask.js'
 import { cleanSpecs, INTENT_TEXT_MAX, readPlan } from '../shared/settings-intent.js'
 import { BUILT_IN_THEMES } from '../shared/theme-palette.js'
@@ -27,7 +28,7 @@ Items:
 - A request about every Bot takes one item per Bot.
 - Do not repeat a value that is already current, and do not add settings the user did not ask for.
 
-Values by kind: switch true or false; choice one of the option ids; number within min and max on the step; color "#rrggbb"; text a short string; model a ref from "models". null resets a setting marked "nullable" to its default.
+Values by kind: switch true or false; choice one of the option ids; number within min and max on the step; color "#rrggbb" or one of the ids in "presets" when the setting lists them; text a short string; model a ref from "models". null resets a setting marked "nullable" to its default.
 
 "note" is empty unless part of the request cannot be done with these settings or needs an answer from the user. Then it is one short sentence in the language of the request.
 
@@ -41,6 +42,9 @@ const cleanModels = list => (Array.isArray(list) ? list : [])
   .map(model => ({ ref: model.ref, name: String(model.name ?? model.ref).slice(0, 120) }))
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i
+const ACCENT_PRESET_IDS = new Set(ACCENT_INKS)
+
+const isKnownColorPreset = (specId, presetId) => specId === 'accent' && ACCENT_PRESET_IDS.has(presetId)
 
 const BUILT_IN_CHOICE_OPTIONS = {
   'color-mode': new Set(['light', 'dark', 'system']),
@@ -66,7 +70,7 @@ const userValueOf = (spec, models) => {
   if (typeof spec.value !== 'string' || spec.value === '') return undefined
   if (spec.kind === 'choice' && spec.options?.some(([id]) => id === spec.value) && isKnownChoiceOption(spec.id, spec.value)) return undefined
   if (spec.kind === 'model' && models.some(model => model.ref === spec.value)) return undefined
-  if (spec.kind === 'color' && HEX_COLOR.test(spec.value)) return undefined
+  if (spec.kind === 'color' && (HEX_COLOR.test(spec.value) || isKnownColorPreset(spec.id, spec.value))) return undefined
   return spec.value
 }
 
@@ -126,6 +130,11 @@ const dynamicEntityTextsOf = (spec) => {
         out.push(id)
         if (label && label !== id) out.push(label)
       }
+    }
+  }
+  if (spec.kind === 'color' && Array.isArray(spec.presets)) {
+    for (const preset of spec.presets) {
+      if (!isKnownColorPreset(spec.id, preset)) out.push(preset)
     }
   }
   return out
