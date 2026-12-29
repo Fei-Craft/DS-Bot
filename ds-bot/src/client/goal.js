@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, useEffect, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BotAvatar, BotMark } from './mark.js'
 import { CheckIcon, ChevronDownIcon } from './icons.js'
 import { SPRING_SHAPE, SPRING_TAP, spring } from './motion.js'
@@ -187,6 +187,36 @@ export function GoalIslandPod({ room, goal, view, open, composing, roomWork, ros
     panelSlot)
 }
 
+// The most of a status the capsule shows when it stretches, and what it leaves for the header's buttons.
+const STRETCH_MAX = 240
+const HEAD_EDGE = 56
+
+// A lone `inline` pod rests as a live mark beside the pill's name. Pointed at, the capsule
+// stretches to say the status the way the pill has always stretched to show its arrow. The
+// spring needs a real width, so this keeps the text's, cut to the room beside the capsule.
+// While the panel's own morph runs (`data-morph`) the stretch waits: both drive the width.
+function useIslandStretch(id) {
+  const ref = useRef(null)
+  useLayoutEffect(() => {
+    const island = ref.current?.closest('.bt-island')
+    const text = island?.querySelector('.bt-island-fit')
+    if (!text || typeof ResizeObserver === 'undefined') return undefined
+    const head = island.parentElement
+    const label = text.parentElement
+    const fit = () => {
+      const rest = island.querySelector('.bt-island-top').offsetWidth + label.parentElement.offsetWidth - label.offsetWidth
+      const room = Math.min(STRETCH_MAX, (head.clientWidth - rest) / 2 - HEAD_EDGE)
+      island.style.setProperty('--bt-fit-w', `${Math.max(0, Math.min(text.offsetWidth, room))}px`)
+      island.toggleAttribute('data-fit-cut', text.offsetWidth > room)
+    }
+    const observer = new ResizeObserver(fit)
+    observer.observe(text)
+    observer.observe(head)
+    return () => observer.disconnect()
+  }, [id])
+  return ref
+}
+
 // Backward-compatible wrapper delegating to the single canonical `DynamicIsland` carrier.
 export function GoalIsland({ room, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill }) {
   const hasApprovals = approvalPod !== null
@@ -197,12 +227,12 @@ export function GoalIsland({ room, goal, view, open, composing, approvalPod = nu
   const hasGoalRow = composing || view !== null
   const pods = [
     ...extraPods.filter(p => p && p.placement !== 'after'),
-    hasApprovals ? { id: 'approvals', node: approvalPod, open: apvExpanded } : null,
+    hasApprovals ? { id: 'approvals', node: approvalPod, open: apvExpanded, inline: true } : null,
     hasTasks ? { id: 'tasks', node: taskPod, open: taskExpanded } : null,
     hasGoalRow ? { id: 'goal', node: h(GoalIslandPod, { room, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null,
     ...extraPods.filter(p => p && p.placement === 'after'),
   ].filter(Boolean)
-  const extraKey = extraPods.map(p => `${p.id}:${p.open ? `1:${p.count ?? ''}` : '0'}`).join(',')
+  const extraKey = extraPods.map(p => `${p.id}:${p.open ? `1:${p.count ?? ''}` : '0'}:${p.fit ?? ''}`).join(',')
   const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? 'goal' : composing ? 'compose' : `closed:${extraKey}`
   const close = () => {
     if (composing) actions.closeGoalCompose?.()
@@ -211,16 +241,21 @@ export function GoalIsland({ room, goal, view, open, composing, approvalPod = nu
     if (taskOpen) actions.closeTaskDeck?.()
     onCloseExtra?.()
   }
+  const expanded = goalExpanded || apvExpanded || taskExpanded || extraOpen
+  const inline = Boolean(pill) && pods.length === 1 && pods[0].inline === true
+  const mark = useIslandStretch(inline ? pods[0].id : null)
   return h(DynamicIsland, {
-    pill,
-    pods,
+    pill: inline ? h(Fragment, null, pill, h('span', { ref: mark, hidden: true })) : pill,
+    // Such a pod's `node` is a function: it draws the mark or a row.
+    pods: pods.map(pod => (typeof pod.node === 'function' ? { ...pod, node: pod.node({ inline }) } : pod)),
     compactBadge: taskBadge,
     hoverReveal: taskHoverReveal && hasTasks && !hasGoalRow && !hasApprovals && extraPods.length === 0,
-    expanded: goalExpanded || apvExpanded || taskExpanded || extraOpen,
+    expanded,
     dismissible: composing,
     morphKey,
     onClose: close,
     dataAttrs: {
+      'data-inline': inline || undefined,
       'data-goal': view?.status ?? (composing ? 'compose' : undefined),
       'data-idle': view?.idle || undefined,
       'data-approval': hasApprovals || undefined,
@@ -244,17 +279,42 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-island[data-compact]{width:auto;max-width:min(380px,calc(100% - 120px));border-radius:20px}
 .bt-island-top{flex:none;display:flex;align-items:center;min-width:0;height:40px;white-space:nowrap}
 .bt-island[data-morph]{overflow:hidden}
-.bt-island .bt-pill{width:100%;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px 20px 0 0}
-.bt-island[data-compact] .bt-pill{width:auto;border-radius:20px;padding-right:10px}
+.bt-island .bt-pill{width:100%;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px}
+.bt-island[data-compact] .bt-pill{width:auto;padding-right:10px}
 .bt-island[data-compact] .bt-pill-go{display:none}
+.bt-island[data-inline]{--bt-fit-w:0px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto) auto minmax(0,1fr);transition:${spring(SPRING_SHAPE, 'border-radius', 'margin-right')}}
+.bt-island[data-inline] .bt-island-top{grid-area:1/2}
+.bt-island[data-inline]:not([data-open]){width:auto;max-width:calc(100% - 96px)}
+.bt-island[data-inline][data-open]{width:min(440px,calc(100% - 48px))}
+.bt-island[data-inline] .bt-pill-go{display:none}
+.bt-island[data-inline] .bt-goal-pod{display:contents}
+.bt-island[data-inline] :is(.bt-island-pod-bar,.bt-apv-bar){grid-area:1/3;width:auto;height:32px;margin:4px 4px 4px 0;padding:0 10px 0 8px;gap:6px}
+.bt-island[data-inline] .bt-pill{padding-right:14px}
+.bt-island[data-inline] :is(.bt-island-pod-bar,.bt-apv-bar)::before{inset:0}
+.bt-island[data-inline] :is(.bt-island-pod-label,.bt-apv-label){flex:none;width:0;max-width:none;margin-left:-6px;overflow:hidden;text-overflow:clip;white-space:nowrap;transition:${spring(SPRING_SHAPE, 'width', 'margin-left')}}
+.bt-island[data-inline] .bt-island-fit{display:inline-block;opacity:0;filter:blur(6px);transform:translateX(-6px);transition:opacity .18s ease,filter .18s ease,${spring(SPRING_SHAPE, 'transform')}}
+.bt-island[data-inline][data-fit-cut] :is(.bt-island-pod-label,.bt-apv-label){mask-image:linear-gradient(to right,#000 calc(100% - 20px),transparent)}
+.bt-island[data-inline]:not([data-open],[data-morph]):is(:hover,:has(:focus-visible)){margin-right:calc(-1 * var(--bt-fit-w) - 6px)}
+.bt-island[data-inline]:not([data-open],[data-morph]):is(:hover,:has(:focus-visible)) :is(.bt-island-pod-label,.bt-apv-label){width:var(--bt-fit-w);margin-left:0}
+.bt-island[data-inline]:not([data-open],[data-morph]):is(:hover,:has(:focus-visible)) .bt-island-fit{opacity:1;filter:none;transform:none}
+@media (prefers-reduced-motion:reduce){.bt-island[data-inline],.bt-island[data-inline] :is(.bt-island-pod-label,.bt-apv-label,.bt-island-fit){transition:none}.bt-island[data-inline] .bt-island-fit{filter:none;transform:none}}
+.bt-island[data-inline] :is(.bt-goal-chev,.bt-goal-faces){display:none}
+.bt-island[data-inline] :is(.bt-island-pod-dot,.bt-apv-dot){position:relative;width:8px;height:8px;margin:0}
+/* The mark sends out a ring that slows as it spreads, the way a ripple loses speed. */
+.bt-island[data-inline] :is(.bt-island-pod-dot:not([data-tone=idle]),.bt-apv-dot)::after{content:"";position:absolute;inset:0;border-radius:50%;corner-shape:round;background:inherit;animation:bt-island-ripple 2.2s ease-out infinite}
+@keyframes bt-island-ripple{0%{transform:scale(1);opacity:.5}80%,100%{transform:scale(2.2);opacity:0}}
+.bt-island[data-inline] .bt-goal-pod>.bt-island-slot{grid-area:2/1/auto/-1}
+.bt-island[data-inline] .bt-goal-pod>.bt-island-slot:not([data-closing]){margin-top:0}
+.bt-island[data-inline] .bt-island-panel{border-top:0}
+.bt-island[data-inline] .bt-mw-island-panel .bt-island-panel-body{padding-top:0}
+body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island[data-inline] :is(.bt-island-pod-dot,.bt-apv-dot)::after{display:none}
+@media (prefers-reduced-motion:reduce){.bt-island[data-inline] :is(.bt-island-pod-dot,.bt-apv-dot)::after{display:none}}
 .bt-island-chip{flex:none;display:inline-flex;align-items:center;gap:5px;height:24px;margin-right:8px;padding:0 9px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, 'scale')}}
 .bt-island-chip:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-island-chip:active{scale:.94}
 .bt-island-chip[data-approval]{background:color-mix(in srgb,var(--bt-star) 16%,transparent);color:var(--bt-warn)}
 .bt-island-chip[data-approval]:hover{background:color-mix(in srgb,var(--bt-star) 25%,transparent)}
 .bt-island-chip-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
-.bt-island[data-open] .bt-pill{border-radius:22px 22px 0 0}
-.bt-island .bt-pill:hover{background:var(--bt-hover)}
 .bt-island .bt-pill:active{transform:none}
 /* The swap area holds the goal title and the group name in one cell, so hover
    only swaps the text and never resizes the pill. */
@@ -267,24 +327,28 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-pill-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
 .bt-pill-count{flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 .bt-goal-pod{display:flex;flex-direction:column;min-width:0}
-.bt-goal-pod::before{content:"";flex:none;height:.5px;margin:0 12px;background:var(--bt-line)}
-.bt-island[data-no-pill] .bt-goal-pod::before{display:none}
-.bt-island[data-no-pill] .bt-goal-pod>*:first-child{border-radius:20px 20px 0 0}
-.bt-island[data-no-pill] .bt-goal-pod>*:only-child{border-radius:20px}
+/* Every row lights up as one capsule: 32px high, 4px in from the rim, on the rim's own
+   center (20 - 4 = 16). So no row meets the rim's curve or a line between rows. */
+.bt-goal-pod:not(:has(>.bt-island-slot:last-child:not([data-closing]))){padding-bottom:4px}
+.bt-island[data-no-pill] .bt-goal-pod{padding-top:4px}
+.bt-goal-pod>*+:not(.bt-island-slot){margin-top:2px}
+.bt-goal-pod>.bt-island-slot:not([data-closing]){margin-top:4px}
+.bt-island .bt-pill{position:relative;z-index:0}
+:is(.bt-island .bt-pill,.bt-goal-bar,.bt-apv-bar,button.bt-island-pod-bar)::before{content:"";position:absolute;z-index:-1;inset:0 4px;border-radius:16px;pointer-events:none;transition:background-color .12s ease}
+.bt-island .bt-pill::before{inset:4px}
+:is(.bt-island .bt-pill,.bt-goal-bar,.bt-apv-bar,button.bt-island-pod-bar):hover::before{background:var(--bt-hover)}
+:is(.bt-island .bt-pill,.bt-goal-bar,.bt-apv-bar,button.bt-island-pod-bar):focus-visible{outline:none}
+:is(.bt-island .bt-pill,.bt-goal-bar,.bt-apv-bar,button.bt-island-pod-bar):focus-visible::before{box-shadow:inset 0 0 0 2px var(--bt-accent)}
 /* Every row under the pill is one row: same height, same type, and a 16px lead
    centered under the pill's avatar, so all the text starts on the title's edge.
    Color marks a state that needs the user; the rest stays in ink. */
-.bt-goal-bar,.bt-apv-bar{position:relative;z-index:1;display:flex;align-items:center;gap:12px;height:32px;padding:0 12px 0 11.5px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;text-align:left;transition:background-color .12s ease}
-.bt-goal-bar:hover,.bt-apv-bar:hover{background:var(--bt-hover)}
-.bt-goal-bar:focus-visible,.bt-apv-bar:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-goal-bar,.bt-apv-bar{position:relative;z-index:1;display:flex;align-items:center;gap:12px;height:32px;padding:0 12px 0 11.5px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;text-align:left}
 .bt-apv-bar,.bt-island[data-idle] .bt-goal-label{color:var(--bt-ink);font-weight:500}
 .bt-apv-dot{flex:none;width:7px;height:7px;margin:0 4.5px;border-radius:50%;corner-shape:round;background:var(--bt-star)}
 .bt-apv-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-apv-count{flex:none;font-size:12px;line-height:16px;font-weight:400;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-apv-bar[aria-expanded=true] .bt-goal-chev svg{transform:rotate(180deg)}
 .bt-apv-panel{display:flex;flex-direction:column;gap:8px;padding:8px 10px 10px;max-height:min(62vh,520px);overflow-y:auto;overflow-x:hidden;border-radius:0 0 18px 18px;animation:bt-veil-in .22s ease-out backwards}
-.bt-island-sep{flex:none;height:.5px;margin:0 12px;background:var(--bt-line)}
-.bt-island:not([data-open]):not([data-morph]) .bt-goal-pod>*:last-child{border-radius:0 0 20px 20px}
 .bt-island[data-open] .bt-goal-pod>*:last-child{border-radius:0 0 18px 18px}
 .bt-goal-ring{flex:none;display:inline-flex;width:16px;height:16px;color:var(--bt-accent)}
 .bt-goal-ring svg{width:16px;height:16px}
