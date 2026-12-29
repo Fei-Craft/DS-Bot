@@ -122,11 +122,24 @@ export function install(rt) {
     } else {
       await rt.resolveAgent(sessionId)
     }
-    const owned = rt.selfOf(sessionId) !== undefined || rt.botOf(sessionId) !== undefined
-      || rt.roomOf(sessionId) !== undefined || agentOf(sessionId) !== undefined
-    if (owned) throw new Error('Session already belongs to the team')
-    agent.sessions.push(sessionId)
-    await rt.save()
+    // A failed save must not leave a phantom owner that prevents re-archiving the Session.
+    const checkOwner = () => {
+      if (record(agentId) !== agent || rt.selfOf(sessionId) !== undefined || rt.botOf(sessionId) !== undefined
+        || rt.roomOf(sessionId) !== undefined || agentOf(sessionId) !== undefined) {
+        throw new Error('Session already belongs to the team')
+      }
+    }
+    await rt.save({
+      required: true,
+      stage: () => {
+        checkOwner()
+        const previous = agent.sessions
+        agent.sessions = [...previous, sessionId]
+        return () => { agent.sessions = previous }
+      },
+      beforeCommit: checkOwner,
+      commit: () => { agent.sessions.push(sessionId) },
+    })
     return sessionId
   }
 

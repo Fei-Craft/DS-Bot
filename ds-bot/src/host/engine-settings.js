@@ -385,6 +385,22 @@ export function install(rt) {
     ? ctx.workspaceRegistry.archivedSessionIds
     : []
 
+  async function rollbackClassicRestore(sessionId, cause) {
+    // Retry a transient registry write only if nobody claimed the session meanwhile.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (archivedIds().includes(sessionId) || rt.agentOf?.(sessionId) || ownedByTeam(sessionId)) return
+      try {
+        await ctx.workspaceRegistry.archiveSession(sessionId)
+        return
+      } catch (rollbackError) {
+        if (attempt === 1 && !archivedIds().includes(sessionId)) {
+          throw new AggregateError([cause, rollbackError],
+            `Could not restore the session or return it to the archive: ${cause?.message ?? String(cause)}`, { cause })
+        }
+      }
+    }
+  }
+
   function hasBlockedWork(id) {
     const agent = safeService('agents')?.get?.(id)
     if (agent?.status === 'running'
@@ -1488,7 +1504,7 @@ export function install(rt) {
             adoptedAgentId = agent.id
           } catch (error) {
             if (body.requireAgent) {
-              if (!rt.agentOf?.(sessionId)) await ctx.workspaceRegistry.archiveSession(sessionId)
+              await rollbackClassicRestore(sessionId, error)
               throw error
             }
           }

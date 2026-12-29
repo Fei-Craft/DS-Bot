@@ -48,7 +48,7 @@ export function ClassicList({ sessions, ready, rosterKey, view, change, actions,
   }, [view.manual])
   const needsArchive = view.archived || (ready && (view.manual.length > 0 || view.collapsed.length > 0))
   useEffect(() => {
-    if (!needsArchive) return
+    if (!needsArchive || restoreInFlight.current) return
     const request = ++archiveRequest.current
     setFailure('')
     call('engine-archived-list').then(result => {
@@ -58,7 +58,7 @@ export function ClassicList({ sessions, ready, rosterKey, view, change, actions,
   }, [needsArchive, rosterKey, revision])
 
   useEffect(() => {
-    if (!ready || !archive || snapshot.rosterKey !== rosterKey || failure) return
+    if (restoreInFlight.current || !ready || !archive || snapshot.rosterKey !== rosterKey || failure) return
     const patch = pruneListPreferences(view, sessions, archive)
     if (patch) change(patch)
   }, [view, sessions, archive, failure, ready, change, rosterKey, snapshot])
@@ -66,19 +66,19 @@ export function ClassicList({ sessions, ready, rosterKey, view, change, actions,
   const restore = async id => {
     if (readOnly || restoreInFlight.current) return
     restoreInFlight.current = true
+    // A concurrent read could see the gap between unarchiving and a failed adoption's rollback.
+    archiveRequest.current++
     setRestoring(id)
     try {
       await call('engine-archived-unarchive', { sessionId: id, requireAgent: true })
-      // An older read can still resolve while the roster refresh is pending.
-      const invalidated = ++archiveRequest.current
       setArchive(current => current && { rosterKey: null, rows: current.rows.filter(row => row.id !== id) })
-      try {
-        await actions.refreshClassicSessions()
-      } finally {
-        if (archiveRequest.current === invalidated) setRevision(value => value + 1)
-      }
+      await actions.refreshClassicSessions()
     } catch (error) { actions.reportError?.(error, 'agent-restore') }
-    finally { restoreInFlight.current = false; setRestoring(null) }
+    finally {
+      restoreInFlight.current = false
+      setRestoring(null)
+      setRevision(value => value + 1)
+    }
   }
   if (view.archived && failure) return h('div', { role: 'alert', className: 'bt-hint' }, failure,
     h('button', { type: 'button', className: 'bt-soft', onClick: () => setRevision(value => value + 1) }, t('Retry')))
@@ -91,7 +91,8 @@ export function ClassicList({ sessions, ready, rosterKey, view, change, actions,
     const content = view.archived
       ? h('div', { className: 'dsb-classic-row', role },
         h('span', { className: 'dsb-classic-title', title: row.title }, row.title || t('New session')),
-        h('button', { type: 'button', className: 'bt-soft', disabled: readOnly || Boolean(restoring), onClick: () => restore(row.id) }, t('Restore')))
+        h('button', { type: 'button', className: 'bt-soft', disabled: readOnly || Boolean(restoring),
+          'aria-label': t('Restore') + ' · ' + (row.title || t('New session')), onClick: () => restore(row.id) }, t('Restore')))
       : renderSession(row, role)
     if (view.sort !== 'manual') return h(Fragment, { key: row.id }, content)
     const move = (delta, label, Icon) => h('button', {

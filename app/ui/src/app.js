@@ -26,7 +26,7 @@ import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { paintMode } from './mode.js'
 import { Chat } from './chat.js'
 import { ClassicGoalIslandPod } from './classic-goal-island.js'
-import { classicShortcutRows } from './classic-list-model.js'
+import { navigateClassicShortcut } from './classic-list-model.js'
 import { AgentEmptyHero, ClassicHeader, ClassicSidebar } from './classic-sidebar.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { useOverlaysChunkFailed } from './overlays-shell.js'
@@ -789,19 +789,7 @@ export function App({ initialTeam } = {}) {
       const delta = hit === 'prev-chat' ? -1 : hit === 'next-chat' ? 1 : 0
       const slot = hit.startsWith('switch-bot-') ? Number(hit.slice('switch-bot-'.length)) - 1 : -1
       if (mode === 'agent') {
-        const list = classicShortcutRows(rosterSnap, sessionsSnap.byId, statusMap, uiSnap.classicListView)
-        if (list.length === 0) return
-        let target = null
-        if (slot >= 0) target = list[slot] ?? null
-        else {
-          const currentIndex = list.findIndex(item => item.id === shownId)
-          const nextIndex = currentIndex < 0 ? 0 : (currentIndex + delta + list.length) % list.length
-          target = list[nextIndex]
-        }
-        if (target) {
-          actions.openAgentSession?.(target.id)
-          focusComposerSoon()
-        }
+        navigateClassicShortcut(team, shownId, slot, delta, focusComposerSoon)
         return
       }
       const targets = visibleSidebarTargets(rosterSnap, sessionsSnap.byId, shownId, uiSnap.sectionFolds)

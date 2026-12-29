@@ -4,14 +4,14 @@ import { activityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 export const groupModes = { none: 'No grouping', folder: 'Working folder', month: 'Month updated', status: 'Session status' }
 export const sortModes = { updated: 'Last updated', prompt: 'Last prompt', manual: 'Manual order' }
 const storageKey = STORAGE.classicListView
-const strings = value => Array.isArray(value) ? value.filter(id => typeof id === 'string') : []
+const strings = value => Array.isArray(value) ? [...new Set(value.filter(id => typeof id === 'string'))] : []
 
 export function readListView(defaultGroup = 'none', collapsed = []) {
   let saved
   try { saved = JSON.parse(globalThis.localStorage.getItem(storageKey)) } catch { /* storage unavailable */ }
   return {
-    group: Object.hasOwn(groupModes, saved?.group) ? saved.group : defaultGroup,
-    sort: Object.hasOwn(sortModes, saved?.sort) ? saved.sort : 'updated',
+    group: typeof saved?.group === 'string' && Object.hasOwn(groupModes, saved.group) ? saved.group : defaultGroup,
+    sort: typeof saved?.sort === 'string' && Object.hasOwn(sortModes, saved.sort) ? saved.sort : 'updated',
     archived: saved?.archived === true,
     manual: strings(saved?.manual),
     collapsed: saved ? strings(saved.collapsed) : collapsed,
@@ -105,6 +105,18 @@ export function classicShortcutRows(roster, byId, status, view = readListView())
     classicListRow(id, byId?.[id], index, status?.get(id)?.running))
   return classicListGroups(orderClassicRows(rows, view), view)
     .filter(group => !view.collapsed.includes(group.key)).flatMap(group => group.rows)
+}
+
+export function navigateClassicShortcut({ snapshots, actions }, shownId, slot, delta, focusComposer) {
+  // Read fresh rows after lazy loading, and don't steal a newer navigation.
+  if (snapshots.surface?.()?.mode !== 'agent' || (snapshots.shown?.() ?? null) !== shownId) return
+  const rows = classicShortcutRows(snapshots.roster?.(), snapshots.sessions?.()?.byId, snapshots.status?.(), snapshots.ui?.()?.classicListView)
+  if (!rows.length) return
+  const current = rows.findIndex(row => row.id === shownId)
+  const index = slot >= 0 ? slot : current < 0 ? 0 : (current + delta + rows.length) % rows.length
+  if (!rows[index]) return
+  actions.openAgentSession?.(rows[index].id)
+  focusComposer()
 }
 
 // Both lists must be known before discarding preferences shared by active and archived sessions.

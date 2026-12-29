@@ -34,8 +34,11 @@ function loadClassicAdapterModule() {
   return inflightModule
 }
 
-// The roster hydrates this module before Classic navigation becomes available.
-export const classicShortcutRows = (...args) => cachedModule?.classicShortcutRows(...args) ?? []
+export function navigateClassicShortcut(team, ...args) {
+  if (cachedModule) return cachedModule.navigateClassicShortcut(team, ...args)
+  void loadClassicAdapterModule().then(mod => mod.navigateClassicShortcut(team, ...args))
+    .catch(error => team.actions.reportError?.(error, 'agent-session'))
+}
 
 const AGENT_METHODS = [
   'addAgent',
