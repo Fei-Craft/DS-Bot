@@ -35,7 +35,7 @@ const ALLOWED_MOBILE_CLIENT_IMPORTS = new Set([
 ])
 
 const FORBIDDEN_SHARED_PACKAGES = ['react', 'react-dom', 'electron']
-const FORBIDDEN_SHARED_DSBOT_EXPORTS = new Set(['ds-bot/client', 'ds-bot/plugin-sdk', 'ds-bot/browser-provider'])
+const FORBIDDEN_SHARED_DSBOT_EXPORTS = new Set(['ds-bot/client', 'ds-bot/plugin-sdk', 'ds-bot/browser-provider', 'ds-bot/link-channel'])
 
 let cachedAcorn = null
 

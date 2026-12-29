@@ -101,7 +101,7 @@ import * as mentions from './src/host/mentions.js'
 import * as workerSessions from './src/host/worker-sessions.js'
 
 export { COLORS } from './src/host/constants.js'
-export { defineBotPlugin, defineBrowserProvider } from './src/host/plugins/sdk.js'
+export { defineBotPlugin, defineBrowserProvider, defineLinkChannelPlugin, defineChannelPreset } from './src/host/plugins/sdk.js'
 
 export { name, inject } from './src/host/entry.js'
 

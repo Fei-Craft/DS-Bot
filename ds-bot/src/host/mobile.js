@@ -66,6 +66,7 @@ export const CAPABILITIES = [
   'file-download-chunks',
   'write-state',
   'push-register',
+  'link-channels',
 ]
 const RAW_BYTES = Symbol.for('dsbot.host.rawBytes')
 export const NOTICE_KINDS = ['message', 'group', 'done', 'question', 'view', 'approval', 'secret', 'connector', 'handoff', 'learning', 'mail', 'computer', 'goal', 'blocked', 'paused', 'alert']

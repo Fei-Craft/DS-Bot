@@ -23,6 +23,7 @@ const DISCOVER_PAGE_SIZE = 24
 const CATEGORIES = [
   ['all', 'All'],
   ['browser', 'Browser'],
+  ['connect', 'Connect'],
   ['tools', 'Tools'],
   ['productivity', 'Productivity'],
   ['dev', 'Developer'],
@@ -118,8 +119,21 @@ function pluginMatchesQuery(plugin, needle) {
 function pluginKindLabel(kind) {
   if (kind === 'builtin') return t('Built-in')
   if (kind === 'mcp') return 'MCP'
+  if (kind === 'channel-preset') return t('Channel preset')
   if (kind === 'provider') return t('Native')
   return 'DSH'
+}
+
+function isConnectChannelPlugin(plugin) {
+  return Boolean(plugin && !plugin.slot && plugin.category === 'connect')
+}
+
+function executionTierLabel(execution) {
+  if (execution === 'data') return t('Data preset')
+  if (execution === 'trusted-worker') return t('Trusted worker')
+  if (execution === 'declarative') return t('Declarative')
+  if (execution === 'sandboxed-worker') return t('Sandboxed worker')
+  return execution ? String(execution) : ''
 }
 
 function parseKeyValueLines(text) {
@@ -293,7 +307,7 @@ function Subview({ title = null, backLabel = null, onBack, end = null, children 
     children)
 }
 
-function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent, onConfigureConnect = null }) {
   const name = localizedField(plugin, 'name') || plugin.name || plugin.id
   const isBusy = busyId === plugin.id
   const disabled = readOnly || busyId !== null
@@ -376,7 +390,7 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
     }, isBusy ? t('Installing…') : t('Install'))
   }
 
-  if (!plugin.installed && plugin.kind === 'mcp') {
+  if (!plugin.installed && (plugin.kind === 'mcp' || plugin.kind === 'channel-preset')) {
     return h('button', {
       type: 'button',
       className: 'bt-plg-btn',
@@ -385,19 +399,34 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
     }, isBusy ? t('Enabling…') : t('Add'))
   }
 
-  return h(Switch, {
-    on: plugin.kind === 'mcp' ? (plugin.desired ?? plugin.enabled) : plugin.enabled,
+  const isOn = plugin.kind === 'mcp' || plugin.kind === 'channel-preset'
+    ? Boolean(plugin.desired ?? plugin.enabled)
+    : Boolean(plugin.enabled)
+  const showConfigure = isConnectChannelPlugin(plugin) && plugin.enabled && typeof onConfigureConnect === 'function'
+  const toggleSwitch = h(Switch, {
+    on: isOn,
     label: name,
     disabled,
     onChange: next => onToggle(plugin.id, next),
   })
+  if (!showConfigure) return toggleSwitch
+  return h('div', { className: 'bt-plg-actions' },
+    h('button', {
+      type: 'button',
+      className: 'bt-soft bt-soft-sm',
+      disabled: busyId !== null,
+      onClick: onConfigureConnect,
+    }, t('Configure')),
+    toggleSwitch)
 }
 
-function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, compact = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, compact = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent, onConfigureConnect = null }) {
   const name = localizedField(plugin, 'name') || plugin.name || plugin.id
   const desc = localizedField(plugin, 'description') || plugin.description || ''
   const isActive = Boolean(plugin.slot ? (plugin.active && plugin.desired !== false) : (plugin.installed && plugin.enabled))
   const externalBrowser = isExternalBrowserPlugin(plugin)
+  const connectChannel = isConnectChannelPlugin(plugin)
+  const tierLabel = connectChannel && plugin.execution ? executionTierLabel(plugin.execution) : ''
   const unsupportedPlatform = isUnsupportedPlatform(plugin)
   const unsupportedBlocked = unsupportedPlatform && !plugin.enabled && !plugin.active
   const reservedCua = isReservedCuaPlugin(plugin)
@@ -439,6 +468,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, com
   h('span', { className: 'bt-plg-text' },
     h('span', { className: 'bt-plg-name' },
       h('span', { className: 'bt-plg-label' }, name),
+      tierLabel ? h('span', { className: 'bt-tag', title: plugin.execution }, tierLabel) : null,
       externalBrowser && !blockedTag
         ? h('span', { className: 'bt-tag' }, t('External window')) : null,
       plugin.custom && !blockedTag
@@ -449,7 +479,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, com
       !plugin.killed && !showConsentNeeded && plugin.status !== 'unverifiable' && unsupportedPlatform
         ? h('span', { className: 'bt-tag', 'data-tone': 'error' }, t('Not supported')) : null),
     subtitle ? h('span', { className: 'bt-plg-sub' }, subtitle) : null))
-  const action = h(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
+  const action = h(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent, onConfigureConnect })
 
   if (compact) {
     return h('div', {
@@ -472,7 +502,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, com
   cardDesc ? h('p', { className: 'bt-plg-desc' }, cardDesc) : null)
 }
 
-function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section, Row }) {
+function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, onConfigureConnect = null, Section, Row }) {
   const [confirmRemove, setConfirmRemove] = useState(false)
   const name = localizedField(plugin, 'name') || plugin.name || plugin.id
   const desc = localizedField(plugin, 'description') || plugin.description || ''
@@ -501,7 +531,9 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroErr
     || (plugin.installSpec && plugin.installSpec !== plugin.packageName)
     || plugin.mcp?.url
     || plugin.mcp?.command
+    || plugin.preset?.type
     || plugin.toolPrefixes?.length
+    || plugin.execution
     || homepageUrl
     || repoUrl
     || (plugin.updatable && plugin.installed)
@@ -529,7 +561,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroErr
           metaParts ? h('span', { className: 'bt-plg-detail-meta' }, metaParts) : null),
         showConsentBanner
           ? null
-          : h(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })),
+          : h(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent, onConfigureConnect })),
       detailErrText && !showConsentBanner && !suppressHeroError ? h('div', { className: 'bt-plg-detail-err', role: 'alert' }, detailErrText) : null),
     showConsentBanner ? h('div', { className: 'bt-plg-banner', 'data-tone': 'warn', role: 'alert' },
       h('span', null, plugin.error
@@ -569,6 +601,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroErr
         plugin.installSpec && plugin.installSpec !== plugin.packageName ? h(Row, { label: t('Source') }, h('code', { className: 'bt-plg-code' }, plugin.installSpec)) : null,
         plugin.mcp?.url ? h(Row, { label: t('URL') }, h('code', { className: 'bt-plg-code' }, plugin.mcp.url)) : null,
         plugin.mcp?.command ? h(Row, { label: t('Command') }, h('code', { className: 'bt-plg-code' }, [plugin.mcp.command, ...(plugin.mcp.args ?? [])].join(' '))) : null,
+        plugin.preset?.type ? h(Row, { label: t('Channel type') }, h('code', { className: 'bt-plg-code' }, plugin.preset.type)) : null,
         plugin.toolPrefixes?.length ? h(Row, { label: t('Tools') }, h('code', { className: 'bt-plg-code' }, plugin.toolPrefixes.join(', '))) : null,
         plugin.execution ? h(Row, { label: t('Execution tier') }, h('span', { className: 'bt-chip' }, plugin.execution)) : null,
         homepageUrl ? h(Row, { label: t('Homepage') }, h('a', { className: 'bt-plg-link', href: homepageUrl, target: '_blank', rel: 'noopener noreferrer' }, homepageUrl)) : null,
@@ -829,7 +862,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const [error, setError] = useState('')
   const [pendingApproval, setPendingApproval] = useState(null)
   const [subview, setSubview] = useState(null) // null | 'add' | 'installed' | { plugin: id }
-  const [category, setCategory] = useState(initialFilter === 'browser' ? 'browser' : 'all')
+  const [category, setCategory] = useState(initialFilter === 'browser' || initialFilter === 'connect' ? initialFilter : 'all')
   const [sourceFilter, setSourceFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [discoverLimit, setDiscoverLimit] = useState(DISCOVER_PAGE_SIZE)
@@ -856,8 +889,8 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   }, [])
 
   useEffect(() => {
-    if (initialFilter === 'browser') {
-      setCategory('browser')
+    if (initialFilter === 'browser' || initialFilter === 'connect') {
+      setCategory(initialFilter)
       setSubview(null)
     }
   }, [initialFilter])
@@ -1001,16 +1034,21 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   )
   const catalogErrors = (view?.catalog?.errors ?? []).filter(e => e.sourceId !== 'official' || !view?.catalog?.offline)
 
+  const handleConfigureConnect = typeof actions.openSettings === 'function'
+    ? () => actions.openSettings('phone')
+    : null
+
   // Only show categories that actually have plugins (plus All and Browser).
   const availableCategories = useMemo(() => {
     const present = new Set(['all', 'browser'])
+    if (initialFilter === 'connect') present.add('connect')
     for (const p of plugins) {
       if (p.id === 'builtin:readonly') continue
       if (p.slot) present.add(p.slot)
       if (p.category) present.add(p.category)
     }
     return CATEGORIES.filter(([id]) => present.has(id))
-  }, [plugins])
+  }, [plugins, initialFilter])
 
   useEffect(() => {
     if (!view || loading) return
@@ -1209,6 +1247,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         onBotToggle: handleBotToggle,
         onCopy: handleCopy,
         onConsent: handleConsent,
+        onConfigureConnect: handleConfigureConnect,
         Section,
         Row,
       }))
@@ -1276,6 +1315,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               onToggle: handleToggle,
               onCopy: handleCopy,
               onConsent: handleConsent,
+              onConfigureConnect: handleConfigureConnect,
             })))) : null))
   }
 
@@ -1297,6 +1337,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         onToggle: handleToggle,
         onCopy: handleCopy,
         onConsent: handleConsent,
+        onConfigureConnect: handleConfigureConnect,
       })) : null)
   }
 
@@ -1429,6 +1470,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               onToggle: handleToggle,
               onCopy: handleCopy,
               onConsent: handleConsent,
+              onConfigureConnect: handleConfigureConnect,
             })))) : null,
         recommendedDiscover.length > 0 ? h('section', { key: 'recommended', className: 'bt-plg-section', 'data-section': 'recommended' },
           h('div', { className: 'bt-plg-sec-head' },
@@ -1446,6 +1488,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               onToggle: handleToggle,
               onCopy: handleCopy,
               onConsent: handleConsent,
+              onConfigureConnect: handleConfigureConnect,
             })))) : null,
         visibleCommunity.length > 0 ? h('section', { key: 'community', className: 'bt-plg-section', 'data-section': 'community' },
           h('div', { className: 'bt-plg-sec-head' },
@@ -1464,6 +1507,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               onToggle: handleToggle,
               onCopy: handleCopy,
               onConsent: handleConsent,
+              onConfigureConnect: handleConfigureConnect,
             }))),
           remainingCommunity > 0 ? h('div', { className: 'bt-plg-more' },
             h('button', {

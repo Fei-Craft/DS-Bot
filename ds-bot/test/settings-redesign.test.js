@@ -1115,18 +1115,56 @@ test('SettingsTour scrolls off-screen targets into view before clipping, tracks 
   })
 })
 
-test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay/Tailscale/SSH controls', async () => {
+test('PhonePage supports ordered channels, one-click Turn on & pair, and relay/Tailscale/SSH controls', async () => {
   const code = await loadBundle("export { PhonePage } from './src/client/phone-page.js'")
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
     new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
-      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : harness.React
+      id === '@deepseek-ai/dsh-client-ui-primitives'
+        ? primitivesStub
+        : id === 'react-dom'
+          ? { createPortal: el => el }
+          : harness.React
     ))
     const { PhonePage } = mod.exports
 
     const Section = ({ title, children }) => harness.React.createElement('section', null, harness.React.createElement('h3', null, title), children)
     const Row = ({ label, hint, children }) => harness.React.createElement('div', null, harness.React.createElement('span', null, label), hint ? harness.React.createElement('span', null, hint) : null, children)
+
+    const availableProviders = [
+      { type: 'builtin:official-relay', name: 'Official relay', defaultScope: 'wan', supportsWebRemote: true, usesCloudAuth: true, multiInstance: false, builtin: true, fields: [] },
+      { type: 'builtin:custom-relay', name: 'Custom relay', defaultScope: 'wan', supportsWebRemote: true, usesCloudAuth: false, multiInstance: true, builtin: true, fields: [{ key: 'server', label: 'Relay Server URL', type: 'url', required: true, default: '' }] },
+      {
+        type: 'builtin:tailscale',
+        name: 'Tailscale',
+        defaultScope: 'vpn',
+        supportsWebRemote: false,
+        usesCloudAuth: false,
+        multiInstance: false,
+        builtin: true,
+        fields: [
+          { key: 'useServe', label: 'Tailscale HTTPS (Serve)', type: 'boolean', default: true },
+          { key: 'servePort', label: 'HTTPS port', type: 'number', default: 8443 },
+          { key: 'localPort', label: 'Local port', type: 'number', default: 0, advanced: true },
+          { key: 'publicUrl', label: 'Public address override', type: 'url', default: '', advanced: true },
+        ],
+      },
+      {
+        type: 'builtin:ssh',
+        name: 'SSH tunnel',
+        defaultScope: 'loopback',
+        supportsWebRemote: false,
+        usesCloudAuth: false,
+        multiInstance: false,
+        builtin: true,
+        fields: [
+          { key: 'managed', label: 'Managed reverse tunnel', type: 'boolean', default: false },
+          { key: 'target', label: 'SSH target', type: 'text', default: '' },
+          { key: 'publicUrl', label: 'Public address', type: 'url', default: '' },
+        ],
+      },
+    ]
 
     const calls = []
     const actions = {
@@ -1135,38 +1173,48 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
       phonePairCancel: () => Promise.resolve(),
       phoneRemove: () => Promise.resolve(),
       phoneProbe: () => { calls.push(['probe']); return Promise.resolve() },
-      phoneTest: url => { calls.push(['test', url]); return Promise.resolve({ ok: true, latencyMs: 24, authMode: 'off' }) },
+      phoneChannelUpdate: (id, patch) => { calls.push(['channel-update', id, patch]); return Promise.resolve() },
+      phoneChannelTest: id => { calls.push(['channel-test', id]); return Promise.resolve({ ok: true, latencyMs: 24 }) },
     }
 
-    let phone = { mode: 'official', on: false, status: 'off', server: 'wss://relay.dsbot.app/v1/link', customServer: '', phones: [], pairing: null }
+    let phone = {
+      mode: 'custom-relay',
+      on: false,
+      status: 'off',
+      server: 'wss://my-relay.example/v1/link',
+      availableProviders,
+      channels: [
+        {
+          id: 'custom-relay',
+          type: 'builtin:custom-relay',
+          label: 'Custom relay',
+          enabled: true,
+          priority: 10,
+          config: { server: 'wss://my-relay.example/v1/link' },
+          status: 'off',
+          endpoints: [],
+          supportsWebRemote: true,
+        },
+      ],
+      phones: [],
+      pairing: null,
+    }
     const draw = () => harness.render(harness.React.createElement(PhonePage, {
       roster: { phone }, actions, Section, Row,
     }))
 
     let tree = draw()
     assert.equal(findAll(tree, n => n.type === 'a' && textOf(n) === 'Download').length, 1)
-    // Official mode keeps custom relay input hidden.
-    assert.equal(findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === 'Server').length, 0)
 
-    // Switch to Custom relay via Segmented mode picker.
-    const customBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Custom relay')[0]
-    assert.ok(customBtn)
-    customBtn.props.onClick()
-    assert.deepEqual(calls, [['set', { mode: 'custom-relay' }]])
-    calls.length = 0
-
-    phone = { ...phone, mode: 'custom-relay' }
-    tree = draw()
-    const serverInput = findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === 'Server')[0]
-    assert.ok(serverInput)
-    serverInput.props.onChange({ target: { value: 'wss://my-relay.example/v1/link' } })
+    // Expand Custom relay channel and run per-channel Test.
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-phone-ch-main')[0].props.onClick()
     tree = draw()
     const testBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Test')[0]
     assert.ok(testBtn)
     testBtn.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     tree = draw()
-    assert.deepEqual(calls, [['test', 'wss://my-relay.example/v1/link']])
+    assert.deepEqual(calls, [['channel-test', 'custom-relay']])
     assert.match(textOf(tree), /Reachable \(24 ms\)/)
     calls.length = 0
 
@@ -1178,7 +1226,12 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
     assert.deepEqual(calls, [['set', { on: true }]])
 
     // Once phone comes online, pairing starts automatically.
-    phone = { ...phone, on: true, status: 'online' }
+    phone = {
+      ...phone,
+      on: true,
+      status: 'online',
+      channels: [{ ...phone.channels[0], status: 'online', endpoints: [{ id: 'custom-relay', scope: 'wan', driver: 'ws-link', dial: { driver: 'ws-link', url: 'wss://my-relay.example/v1/link' } }] }],
+    }
     tree = draw()
     assert.deepEqual(calls, [['set', { on: true }], ['pair']])
     // Relay online with 0 connected phones reads Ready, not Phone online.
@@ -1186,16 +1239,28 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
     assert.doesNotMatch(textOf(tree), /Phone online/)
     calls.length = 0
 
-    // Tailscale mode triggers probe automatically when probe is missing and renders HTTPS toggle.
+    // Enabled Tailscale channel triggers probe automatically when probe is missing and renders HTTPS toggle.
     phone = {
       ...phone,
       mode: 'tailscale',
-      tailscale: { useServe: true, servePort: 8443, localPort: 8789, publicUrl: '' },
       server: 'wss://mac.tail123.ts.net:8443/v1/link',
       webSupported: false,
+      channels: [{
+        id: 'tailscale',
+        type: 'builtin:tailscale',
+        label: 'Tailscale',
+        enabled: true,
+        priority: 20,
+        config: { useServe: true, servePort: 8443, localPort: 0, publicUrl: '' },
+        status: 'online',
+        endpoints: [{ id: 'tailscale', scope: 'wan', driver: 'ws-link', dial: { driver: 'ws-link', url: 'wss://mac.tail123.ts.net:8443/v1/link' } }],
+        supportsWebRemote: false,
+      }],
     }
     tree = draw()
     assert.deepEqual(calls, [['probe']])
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-phone-ch-main')[0].props.onClick()
+    tree = draw()
     assert.match(textOf(tree), /Tailscale HTTPS/)
     assert.match(textOf(tree), /wss:\/\/mac\.tail123\.ts\.net:8443\/v1\/link/)
 
@@ -1203,11 +1268,10 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
     // surface actionable guidance next to the HTTPS switch and the disabled QR row.
     phone = {
       ...phone,
-      mode: 'tailscale',
       on: true,
       status: 'offline',
       error: 'Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS',
-      tailscale: { useServe: true, servePort: 8443, localPort: 8789, publicUrl: '' },
+      channels: [{ ...phone.channels[0], status: 'offline', endpoints: [] }],
       probe: { tailscale: { running: true, ip: '100.64.0.1', dnsName: 'mac.tail123.ts.net', httpsEnabled: false } },
     }
     tree = draw()
@@ -1234,55 +1298,83 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
       ...phone,
       status: 'online',
       error: undefined,
-      tailscale: { useServe: false, servePort: 8443, localPort: 8789, publicUrl: '' },
+      channels: [{ ...phone.channels[0], status: 'online', config: { useServe: false, servePort: 8443, localPort: 8789, publicUrl: '' } }],
     }
+    draw()
     tree = draw()
     assert.doesNotMatch(textOf(tree), /HTTPS Certificates not enabled in Tailscale DNS/)
     assert.match(textOf(tree), /Direct IP/)
 
-    // SSH mode displays copyable ssh command and reverse tunnel toggle.
+    // SSH channel displays copyable ssh command and reverse tunnel toggle.
     phone = {
       ...phone,
       mode: 'ssh',
       ssh: {
-        managed: true,
-        target: 'alice@vps.example',
-        sshPort: 22,
-        identityFile: '',
-        remoteBind: '127.0.0.1',
-        remotePort: 8787,
-        localPort: 8789,
-        publicUrl: 'wss://bot.example/v1/link',
         commands: {
           localForward: 'ssh -N -L 8789:127.0.0.1:8789 desk',
           reverseForward: 'ssh -N -R 127.0.0.1:8787:127.0.0.1:8789 alice@vps.example',
         },
       },
+      channels: [{
+        id: 'ssh',
+        type: 'builtin:ssh',
+        label: 'SSH tunnel',
+        enabled: true,
+        priority: 30,
+        config: { managed: true, target: 'alice@vps.example', publicUrl: 'wss://bot.example/v1/link' },
+        status: 'online',
+        endpoints: [{ id: 'ssh', scope: 'wan', driver: 'ws-link', dial: { driver: 'ws-link', url: 'wss://bot.example/v1/link' } }],
+        supportsWebRemote: false,
+      }],
       probe: { tailscale: { running: false }, ssh: { available: true } },
     }
     tree = draw()
-    assert.match(textOf(tree), /Reverse tunnel/)
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-phone-ch-main')[0].props.onClick()
+    tree = draw()
+    assert.match(textOf(tree), /Managed reverse tunnel/)
     assert.match(textOf(tree), /ssh -N -R 127\.0\.0\.1:8787:127\.0\.0\.1:8789 alice@vps\.example/)
 
-    // Failed phoneSet clears wantPair and keeps error visible.
+    // Failed channel save keeps form open with error visible, and failed phoneSet clears wantPair.
     harness.unmount()
     const failingActions = {
       phoneSet: () => Promise.reject(new Error('host locked')),
       phonePair: () => Promise.resolve(),
       phonePairCancel: () => Promise.resolve(),
       phoneRemove: () => Promise.resolve(),
+      phoneChannelUpdate: () => Promise.reject(new Error('host locked')),
     }
-    phone = { mode: 'custom-relay', on: false, status: 'off', server: '', customServer: '', phones: [], pairing: null }
+    phone = {
+      mode: 'custom-relay',
+      on: false,
+      status: 'off',
+      server: '',
+      availableProviders,
+      channels: [{
+        id: 'custom-relay',
+        type: 'builtin:custom-relay',
+        label: 'Custom relay',
+        enabled: true,
+        priority: 40,
+        config: { server: '' },
+        status: 'off',
+        endpoints: [],
+        supportsWebRemote: true,
+      }],
+      phones: [],
+      pairing: null,
+    }
     const drawFail = () => harness.render(harness.React.createElement(PhonePage, {
       roster: { phone }, actions: failingActions, Section, Row,
     }))
     let failTree = drawFail()
-    findAll(failTree, n => n.type === 'input' && n.props?.['aria-label'] === 'Server')[0].props.onChange({ target: { value: 'wss://bad.example' } })
+    findAll(failTree, n => n.type === 'button' && n.props?.className === 'bt-phone-ch-main')[0].props.onClick()
+    failTree = drawFail()
+    findAll(failTree, n => n.type === 'input' && n.props?.['aria-label'] === 'Relay Server URL')[0].props.onChange({ target: { value: 'wss://bad.example' } })
     failTree = drawFail()
     findAll(failTree, n => n.type === 'button' && textOf(n) === 'Save')[0].props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     failTree = drawFail()
-    assert.equal(findAll(failTree, n => n.type === 'input' && n.props?.['aria-label'] === 'Server').length, 1, 'failed save must keep server input visible')
+    assert.equal(findAll(failTree, n => n.type === 'input' && n.props?.['aria-label'] === 'Relay Server URL').length, 1, 'failed save must keep server input visible')
     assert.match(textOf(failTree), /host locked/)
 
     findAll(failTree, n => n.type === 'button' && textOf(n) === 'Turn on & pair')[0].props.onClick()
@@ -1297,10 +1389,25 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
       on: true,
       status: 'online',
       server: 'wss://relay.example/v1/link',
-      customServer: 'wss://relay.example/v1/link',
+      availableProviders,
+      channels: [{
+        id: 'custom-relay',
+        type: 'builtin:custom-relay',
+        label: 'Custom relay',
+        enabled: true,
+        priority: 40,
+        config: { server: 'wss://relay.example/v1/link' },
+        status: 'online',
+        endpoints: [{ id: 'custom-relay', scope: 'wan', driver: 'ws-link', dial: { driver: 'ws-link', url: 'wss://relay.example/v1/link' } }],
+        supportsWebRemote: true,
+      }],
       webSupported: true,
-      phones: [{ id: 'p1', name: 'Pixel', connected: true, pairedAt: Date.now() }],
-      pairing: { uri: 'dsbot://pair?t=1', browserUri: '#pair=1', expiresAt: Date.now() + 60_000 },
+      phones: [{ id: 'p1', name: 'Pixel', connected: true, channelId: 'custom-relay', pairedAt: Date.now() }],
+      pairing: {
+        uri: 'dsbot://pair?v=1&server=wss%3A%2F%2Frelay.example%2Fv1%2Flink&host=h1&key=k1&code=1',
+        browserUri: 'dsbot://pair?v=1&server=wss%3A%2F%2Frelay.example%2Fv1%2Flink&host=h1&key=k1&code=2&device=browser',
+        expiresAt: Date.now() + 60_000,
+      },
     }
     const pairTree = draw()
     assert.match(textOf(pairTree), /Phone online/)

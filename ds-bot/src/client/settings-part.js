@@ -544,7 +544,7 @@ export function settingsPage(page, id, env) {
     case 'connectors': return h(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef })
     case 'plugins': return h(PluginsPage, {
       roster, actions, viewCache: env.pluginsView, only: env.only, ...parts,
-      initialFilter: id === 'browser' ? 'browser' : null,
+      initialFilter: id === 'browser' || id === 'connect' ? id : null,
       ownWindow: dsh?.ownWindow,
       openEnginePlugins: enginePlugins,
       windowPlugins: dsh?.ownWindow === true && hasSection(dsh, 'plugins') ? dsh.renderSlot('settings.section', { close, onlyWindowPlugins: true }, { only: 'plugins' }) : null,
