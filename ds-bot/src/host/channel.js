@@ -2650,10 +2650,15 @@ export function install(rt) {
     if (flushed === false) {
       throw Object.assign(
         new Error(`Session flush for ${sessionId} returned false`),
-        { code: 'session/flush-failed', delivered: true, sessionId },
+        { code: 'session/flush-failed', delivered: true, durable: false, sessionId },
       )
     }
   }
+
+  // IM card answers carry deterministic receipts and are redelivered by the IM
+  // adapter until their flush confirms. Keep the old consumed-card behavior for
+  // them on flush failure instead of restoring a card the receipt will settle.
+  const isImCardAction = requestId => typeof requestId === 'string' && requestId.startsWith('im:')
 
   // The user's answer to an ask_user card, from the web or an IM chat. A Bot id or an
   // earlier part of its own chat means the current one.
@@ -2664,6 +2669,14 @@ export function install(rt) {
     const reply = questionReply(question, answer)
     if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
     const coordinationSource = userQuestionReplySource({ sessionId, kind: 'question', cardId: questionId, callId: question.callId })
+    const settleQuestionWait = () => resolveUserQuestionWait({
+      sessionId,
+      kind: 'question',
+      cardId: questionId,
+      callId: question.callId,
+      status: 'resolved',
+      resolution: { answer },
+    })
     // Claim the question before queueing so a second answer is refused.
     delete state.questions[sessionId]
     try {
@@ -2686,17 +2699,15 @@ export function install(rt) {
         await flushReplySession(sessionId, agent)
       }
     } catch (error) {
-      state.questions[sessionId] ??= question
+      if (isImCardAction(requestId) && error?.code === 'session/flush-failed') {
+        settleQuestionWait()
+        await rt.save()
+      } else {
+        state.questions[sessionId] ??= question
+      }
       throw error
     }
-    resolveUserQuestionWait({
-      sessionId,
-      kind: 'question',
-      cardId: questionId,
-      callId: question.callId,
-      status: 'resolved',
-      resolution: { answer },
-    })
+    settleQuestionWait()
     await rt.save()
     return true
   }
@@ -2710,6 +2721,14 @@ export function install(rt) {
     const reply = viewReply(pending, action, values)
     if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
     const coordinationSource = userQuestionReplySource({ sessionId, kind: 'view', cardId: viewId, callId: pending.callId })
+    const settleViewWait = () => resolveUserQuestionWait({
+      sessionId,
+      kind: 'view',
+      cardId: viewId,
+      callId: pending.callId,
+      status: 'resolved',
+      resolution: { action, ...(values !== undefined ? { values } : {}) },
+    })
     // Claim the view before queueing so a second answer is refused.
     delete state.views[sessionId]
     let consumed = false
@@ -2741,17 +2760,17 @@ export function install(rt) {
         await flushReplySession(sessionId, agent)
       }
     } catch (error) {
-      if (!consumed) state.views[sessionId] ??= pending
+      if (consumed) {
+        settleViewWait()
+      } else if (isImCardAction(requestId) && error?.code === 'session/flush-failed') {
+        settleViewWait()
+        await rt.save()
+      } else {
+        state.views[sessionId] ??= pending
+      }
       throw error
     }
-    resolveUserQuestionWait({
-      sessionId,
-      kind: 'view',
-      cardId: viewId,
-      callId: pending.callId,
-      status: 'resolved',
-      resolution: { action, ...(values !== undefined ? { values } : {}) },
-    })
+    settleViewWait()
     await rt.save()
     return issueReportResult === undefined ? true : { issueReportResult }
   }

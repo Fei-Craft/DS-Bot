@@ -1553,6 +1553,11 @@ test('host R2 P1-6: a flush-failed card answer rejects retryably; the redelivery
   await assert.rejects(s.fake.handlers.onAction(action), error => error?.durable === false,
     'the action rejects retryably while the answer cannot be proven durable')
   const answerCount = () => s.agentOf('a').followups.filter(message => String(message?.source?.rpcId ?? '').includes(':cq-flush')).length
+  const answer = s.agentOf('a').followups.find(message => String(message?.source?.rpcId ?? '').includes(':cq-flush'))
+  assert.ok(answer, 'the answer was enqueued before the flush failed')
+  s.emitEvent('a', 'user/message', { source: answer.source, content: answer.content })
+  assert.equal(s.rt.captureImOrigin('a')?.chatKey, 'dm-u1',
+    'the failed flush must keep the IM reply route so the enqueued answer still reaches the chat')
   failFlush = false
   await s.fake.handlers.onAction({ ...action })
   assert.equal(answerCount(), 1, 'the redelivery confirmed the existing admission — no duplicate answer was appended')
@@ -1795,6 +1800,11 @@ test('host R3 P1-1: a flush-failed view answer is never acked as stale on redeli
   await assert.rejects(s.fake.handlers.onAction(action), error => error?.durable === false,
     'the first view answer rejects retryably while its flush cannot be proven')
   assert.equal(s.rt.state.views.a, undefined, 'the answer admission claimed the view')
+  const viewAnswer = s.agentOf('a').followups.find(message => String(message?.source?.rpcId ?? '').includes(':cq-r3v'))
+  assert.ok(viewAnswer, 'the view answer was enqueued before the flush failed')
+  s.emitEvent('a', 'user/message', { source: viewAnswer.source, content: viewAnswer.content })
+  assert.equal(s.rt.captureImOrigin('a')?.chatKey, 'dm-u1',
+    'the failed view flush must keep the IM reply route so the enqueued answer still reaches the chat')
   // Redelivery with the flush still failing: the missing view must not be
   // treated as a consumed stale card.
   await assert.rejects(s.fake.handlers.onAction({ ...action }), error => error?.durable === false,

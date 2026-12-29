@@ -848,6 +848,29 @@ test('view-reply restores the card when sessions.flush() returns false, and a co
   const draft = await prepareIssue()
   assert.equal((await show('writer-now', draft)).concluded, true)
   const issuePending = (await team()).views['writer-now']
+  const resolvedWaits = []
+  const issueWait = {
+    waitId: 'wt-view-issue',
+    workId: 'fg-writer-now',
+    kind: 'user_question',
+    status: 'open',
+    targetId: `view:${issuePending.id}`,
+    required: true,
+  }
+  const previousExistingCoordDb = rt.existingCoordDb
+  rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => (cardId === issuePending.id && issueWait.status === 'open' ? [issueWait] : []),
+    getWork: workId => (workId === issueWait.workId ? { workId: issueWait.workId, kind: 'foreground', status: 'waiting' } : undefined),
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      issueWait.status = status
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
   const issueReply = {
     sessionId: 'writer-now',
     viewId: issuePending.id,
@@ -855,11 +878,18 @@ test('view-reply restores the card when sessions.flush() returns false, and a co
     values: { confirmed: true },
   }
   ctx.sessions.flush = async () => false
-  const issueFailed = await call('view-reply', issueReply)
+  let issueFailed
+  try {
+    issueFailed = await call('view-reply', issueReply)
+  } finally {
+    rt.existingCoordDb = previousExistingCoordDb
+  }
   assert.equal(issueFailed.ok, false)
   assert.match(issueFailed.error.message, /flush/i)
   assert.equal(writes, 1, 'PUBLISH_ISSUE already ran before the failed flush')
   assert.equal((await team()).views['writer-now'], undefined, 'a consumed PUBLISH_ISSUE view must not be restored')
+  assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-view-issue'], 'a consumed PUBLISH_ISSUE still resolves its coord wait when flush fails')
+  assert.equal(issueWait.status, 'resolved')
   const retry = await call('view-reply', issueReply)
   assert.equal(retry.ok, false)
   assert.equal(retry.error.code, 'bot/stale')
