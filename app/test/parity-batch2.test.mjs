@@ -424,6 +424,17 @@ test('user-text tokenizes and renders @[label](dsh-session:...) chips and /skill
   assert.equal(decodeSessionRefPayload('not-valid-base64!!!'), null)
 })
 
+test('user-text does not turn trailing segments of API routes or URLs into /skill chips', () => {
+  const text = '检查这些接口 GET /api/v1/users , /v1/models/gpt-4.1 , /v1beta/models/list , /login/callback?file=a.json , /v1.0/robot/oToMessages/batchSend , /api/v1.0 , https://example.com/docs ，以及真实文件 /tmp/users.md 和 /api/tools/README'
+  const segments = tokenizeUserText(text, { detectFiles: true, skillNames: ['users', 'list', 'callback', 'batchSend'] })
+  assert.deepEqual(plain(segments.filter(s => s.kind === 'skill')), [], 'multi-segment paths and URLs never produce skill chips')
+  assert.deepEqual(plain(segments.filter(s => s.kind === 'file').map(s => s.target.display)), ['/tmp/users.md', '/api/tools/README'])
+
+  const withSkills = '执行（/review-pr）和 /users'
+  const skillSegs = tokenizeUserText(withSkills, { detectFiles: true, skillNames: ['users'] }).filter(s => s.kind === 'skill')
+  assert.deepEqual(plain(skillSegs.map(s => s.name)), ['review-pr', 'users'])
+})
+
 test('session-transcript attaches referenceLabels and skillNames onto UserRow and QueueDock renders clean session chips', () => {
   const token = sessionMention('sess-99', 'Design Doc')
   const log = {

@@ -74,3 +74,5 @@ export function ClassicGroupedRows({ fallback, onGroupingReady, ...props }) {
   return mod === null ? fallback?.() : h(mod.ClassicGroupedRows, props)
 }
 ClassicGroupedRows.isReady = () => cachedRareRows !== null
+// null until the chunk is in: the caller then counts the ungrouped fallback rows itself.
+ClassicGroupedRows.countVisible = (...args) => cachedRareRows?.ClassicGroupedRows.countVisible(...args) ?? null

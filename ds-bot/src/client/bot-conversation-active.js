@@ -26,7 +26,7 @@ const isTeamSession = (snap, sessionId) => Boolean(
   && (snap?.byId?.[sessionId] !== undefined || snap?.roomsById?.[sessionId] !== undefined),
 )
 
-export function installBotConversationActive({ uiConversation, sessions, roster }) {
+export function installBotConversationActive({ uiConversation, sessions, uiSession, roster }) {
   if (
     typeof uiConversation?.views?.register !== 'function'
     || typeof uiConversation?.binding !== 'function'
@@ -38,6 +38,7 @@ export function installBotConversationActive({ uiConversation, sessions, roster 
   let disposed = false
   const activated = new WeakSet()
   const sessionUnsubs = new Map()
+  const retainUnsubs = new Map()
 
   const disposeView = uiConversation.views.register({
     target: BOT_ACTIVE_VIEW_TARGET,
@@ -54,6 +55,14 @@ export function installBotConversationActive({ uiConversation, sessions, roster 
     if (entry !== undefined) {
       sessionUnsubs.delete(sessionId)
       entry.off()
+    }
+  }
+
+  const stopWatchingRetain = (sessionId) => {
+    const off = retainUnsubs.get(sessionId)
+    if (off !== undefined) {
+      retainUnsubs.delete(sessionId)
+      off()
     }
   }
 
@@ -118,18 +127,29 @@ export function installBotConversationActive({ uiConversation, sessions, roster 
     if (!rosterSnap?.ready) return
     const byId = sessions.list?.getSnapshot?.()?.byId ?? {}
     const candidateIds = new Set()
+    const retainCandidateIds = new Set()
     for (const row of Object.values(byId)) {
-      if (isTeamSession(rosterSnap, row?.id)) candidateIds.add(row.id)
+      if (isTeamSession(rosterSnap, row?.id)) {
+        candidateIds.add(row.id)
+        if (row.blank === true) retainCandidateIds.add(row.id)
+      }
     }
     for (const bot of rosterSnap.bots ?? []) {
       const id = currentPart(bot)
-      if (id) candidateIds.add(id)
+      if (id) {
+        candidateIds.add(id)
+        retainCandidateIds.add(id)
+      }
     }
     for (const room of rosterSnap.rooms ?? []) {
       const id = room?.sessionId ?? room?.id
-      if (id) candidateIds.add(id)
+      if (id) {
+        candidateIds.add(id)
+        retainCandidateIds.add(id)
+      }
     }
     const activeIds = new Set()
+    const wantedRetainIds = new Set()
     for (const id of candidateIds) {
       let binding
       try {
@@ -137,9 +157,27 @@ export function installBotConversationActive({ uiConversation, sessions, roster 
       } catch {
         continue
       }
-      if (binding === undefined) continue
+      if (binding === undefined) {
+        // Watch retention directly only for current Bot/group parts and blank team rows so
+        // late bindings (e.g. retainAgentScope or pre-list-flush retain) activate without
+        // allocating root-lifetime retain observers for non-blank historical sessions.
+        if (retainCandidateIds.has(id) && typeof sessions.retainInfo === 'function') {
+          wantedRetainIds.add(id)
+          if (!retainUnsubs.has(id)) {
+            try {
+              const off = sessions.retainInfo(id)?.subscribe?.(sync)
+              if (typeof off === 'function') retainUnsubs.set(id, off)
+            } catch { /* ignore unavailable retainInfo observer */ }
+          }
+        }
+        continue
+      }
+      stopWatchingRetain(id)
       activeIds.add(id)
       activateIfBlank(id, byId[id])
+    }
+    for (const id of Array.from(retainUnsubs.keys())) {
+      if (!wantedRetainIds.has(id)) stopWatchingRetain(id)
     }
     for (const id of Array.from(sessionUnsubs.keys())) {
       if (!activeIds.has(id)) stopWatchingSession(id)
@@ -148,6 +186,8 @@ export function installBotConversationActive({ uiConversation, sessions, roster 
 
   const offList = sessions.list?.subscribe?.(sync) ?? NOOP
   const offRoster = roster?.subscribe?.(sync) ?? NOOP
+  // Also follow main-view selection changes in case a binding arrives without re-emitting list/roster.
+  const offCurrent = uiSession?.adapter?.current?.subscribe?.(sync) ?? NOOP
   sync()
 
   return () => {
@@ -155,6 +195,8 @@ export function installBotConversationActive({ uiConversation, sessions, roster 
     disposed = true
     offList()
     offRoster()
+    offCurrent()
+    for (const id of Array.from(retainUnsubs.keys())) stopWatchingRetain(id)
     for (const id of Array.from(sessionUnsubs.keys())) stopWatchingSession(id)
     disposeView()
   }

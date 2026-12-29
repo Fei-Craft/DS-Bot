@@ -26,7 +26,8 @@ import {
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { within } from '../folders.js'
-import { writeJsonAtomic } from './router.js'
+import { getsThrough } from './only.js'
+import { foldHostPath, pathsOverlap, realOrResolve, redactUrlForBot, sameHostPath, writeJsonAtomic } from './router.js'
 import { assertSafeProbeUrl, fetchSafeProbe, readBoundedText } from './ssrf.js'
 
 export const EXTERNAL_WATCH_KINDS = new Set(['github', 'http', 'folder', 'mail'])
@@ -50,7 +51,11 @@ const MAX_ALLOWED_BODY_BYTES = 2 * 1024 * 1024
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000
 const MAX_CONSECUTIVE_ERRORS = 5
 const SEEN_CAP = 2_000
+const ISSUES_PAGE = 30
+// How often issues set aside are asked for again. Without a token GitHub answers 60 times an hour.
+const ISSUES_AGAIN_MS = 10 * 60_000
 const TRACKED_PRS_CAP = 200
+const DEFAULT_MAX_PR_STATE_OVERFLOW_CHECKS = 10
 const DEFAULT_FOLDER_MAX_DEPTH = 6
 const MAX_FOLDER_DEPTH = 12
 const DEFAULT_FOLDER_MAX_FILES = 2_000
@@ -81,19 +86,6 @@ function valuesOf(collection) {
   return []
 }
 
-function realOrResolve(p) {
-  const abs = resolve(String(p))
-  try { return realpathSync(abs) } catch { return abs }
-}
-
-function pathsOverlap(a, b) {
-  const ra = realOrResolve(a)
-  const rb = realOrResolve(b)
-  const aa = resolve(String(a))
-  const ab = resolve(String(b))
-  return within(ra, rb) || within(rb, ra) || within(aa, ab) || within(ab, aa)
-}
-
 function defaultRuntimeState() {
   return {
     baselined: false,
@@ -117,6 +109,7 @@ function defaultRuntimeState() {
     lastHash: null,
     seenRssIds: [],
     folderSnapshot: null,
+    folderAt: 0,
     seenMailUids: [],
     selfActor: null,
   }
@@ -221,7 +214,7 @@ export function parseFeedItems(xml) {
     const published = extractXmlTag(block, 'pubDate') || extractXmlTag(block, 'dc:date')
     const id = guid || link || sha256(`${title}|${published}`).slice(0, 24)
     if (!id && !title) continue
-    items.push({ id, title: title || link || 'RSS item', link, summary: summary.slice(0, 1000), published })
+    items.push({ id, title: title || (link ? redactUrlForBot(link) : 'RSS item'), link, summary: summary.slice(0, 1000), published })
   }
   if (items.length > 0) return items
 
@@ -235,7 +228,7 @@ export function parseFeedItems(xml) {
     const published = extractXmlTag(block, 'published') || extractXmlTag(block, 'updated')
     const id = idTag || link || sha256(`${title}|${published}`).slice(0, 24)
     if (!id && !title) continue
-    items.push({ id, title: title || link || 'Atom entry', link, summary: summary.slice(0, 1000), published })
+    items.push({ id, title: title || (link ? redactUrlForBot(link) : 'Atom entry'), link, summary: summary.slice(0, 1000), published })
   }
   return items
 }
@@ -262,9 +255,18 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
   let disposed = false
 
   const eventsCfg = () => rt.config?.events ?? {}
+  // Object-identity (device/inode) comparison for folder-watch root pinning. When either
+  // side reports a real inode both fields must match exactly; zero-inode filesystems fall
+  // back to the path-string fences that guard every resolution step.
+  const identityMatches = (a, b) => {
+    if (!a || !b) return false
+    if (a.ino || b.ino) return a.dev === b.dev && a.ino === b.ino
+    return true
+  }
   const fetchImpl = () => eventsCfg().fetch
   const requestImpl = () => eventsCfg().request
   const lookupImpl = () => eventsCfg().lookup
+  const proxyEnv = () => (requestImpl() !== undefined ? null : eventsCfg().env)
   const allowLoopbackHttp = () => eventsCfg().allowLoopbackHttp === true
   const fetchTimeoutMs = () => {
     const raw = Number(eventsCfg().fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS)
@@ -507,6 +509,14 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     return { allowed: true }
   }
 
+  // Why a Mail Watch that is on sees no mail. A poll skips it then and calls that no error.
+  function mailBlocked({ target, createdBy }) {
+    const access = checkMailOffForAccess({ target, createdBy })
+    if (!access.allowed) return access.reason
+    if (typeof eventsCfg().mailSearch === 'function' || rt.mailView === undefined) return undefined
+    return rt.mailView().accounts.length === 0 ? 'no mailbox is connected' : undefined
+  }
+
   function verifyWatchEnable(watchObj, { isUser = true, callerBotId } = {}) {
     if (!watchObj) return
     if (watchObj.kind === 'mail') {
@@ -563,11 +573,12 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
   }
 
   function isGuardedDataPath(realPath) {
+    const candidate = realOrResolve(realPath)
     const team = teamWorkspaceReal()
     for (const root of dataRoots()) {
       const data = realOrResolve(root)
-      if (within(data, realPath)) return true
-      if (within(realPath, data) && !(team !== undefined && within(realPath, team) && team !== data && within(team, data))) {
+      if (within(data, candidate)) return true
+      if (within(candidate, data) && !(team !== undefined && within(candidate, team) && !sameHostPath(team, data) && within(team, data))) {
         return true
       }
     }
@@ -586,7 +597,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     return undefined
   }
 
-  async function assertSafeFolderPath(rawPath, { isUser = true, callerBotId, target } = {}) {
+  async function assertSafeFolderPath(rawPath, { isUser = true, callerBotId, target, withIdentity = false } = {}) {
     if (typeof rawPath !== 'string' || rawPath.trim() === '' || rawPath.includes('\0')) {
       throw invalid('Folder watch requires a valid directory path')
     }
@@ -610,7 +621,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (isGuardedDataPath(candidatePath)) {
         throw forbidden('Folder watch cannot access DS Bot or DeepSeek Harness internal data directories')
       }
-      if (typeof rt.guarded === 'function' && (await rt.guarded(candidatePath))) {
+      if (typeof rt.guarded === 'function' && (await rt.guarded(realOrResolve(candidatePath)))) {
         throw forbidden('Folder watch cannot access DS Bot or DeepSeek Harness internal data directories')
       }
 
@@ -645,7 +656,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           rt.workDirOf?.({ botId: callerBotId }) ?? teamWorkspaceReal(),
           ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : []),
         ].filter(Boolean)
-        const allowed = rawAllowed.map(realOrResolve)
+        const allowed = rawAllowed.map(dir => realOrResolve(dir))
         const candidateReal = realOrResolve(candidatePath)
         const ok = allowed.some(root => within(candidateReal, root))
           || (preStat && rawAllowed.some(root => within(candidatePath, resolve(root))))
@@ -672,10 +683,54 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       throw invalid(`Folder watch path cannot be resolved: ${trimmed}`)
     }
 
+    // Capture the candidate directory's filesystem object identity (device/inode) BEFORE
+    // running async policy checks, and verify it matches the initial stat target.
+    let prePolicyLst
+    try { prePolicyLst = await lstatAsync(realPath) } catch { prePolicyLst = null }
+    if (!prePolicyLst || prePolicyLst.isSymbolicLink() || !prePolicyLst.isDirectory()) {
+      throw invalid(`Folder watch root cannot be verified: ${trimmed}`)
+    }
+    const prePolicyIdentity = { dev: prePolicyLst.dev, ino: prePolicyLst.ino }
+    if (!identityMatches(prePolicyIdentity, { dev: st.dev, ino: st.ino })) {
+      throw invalid(`Folder watch root changed during validation: ${trimmed}`)
+    }
+
     // Re-check policy strictly on the resolved realpath to defeat symlinks pointing outside allowed roots.
     await checkFolderPolicy(realPath, { preStat: false })
 
+    // Re-verify the approved root's filesystem object identity AFTER async policy checks
+    // complete: if a real-directory rename swap landed during policy evaluation, the post-policy
+    // dev/ino (or canonical path) diverges from prePolicyIdentity and validation MUST fail
+    // closed instead of blessing the newly swapped directory object as approved.
+    let postPolicyLst
+    try { postPolicyLst = await lstatAsync(realPath) } catch { postPolicyLst = null }
+    if (!postPolicyLst || postPolicyLst.isSymbolicLink() || !postPolicyLst.isDirectory()) {
+      throw invalid(`Folder watch root cannot be verified: ${trimmed}`)
+    }
+    const postPolicyIdentity = { dev: postPolicyLst.dev, ino: postPolicyLst.ino }
+    if (!identityMatches(postPolicyIdentity, prePolicyIdentity)) {
+      throw invalid(`Folder watch root changed during validation: ${trimmed}`)
+    }
+    let postRealPath
+    try { postRealPath = await realpathAsync(realPath) } catch { postRealPath = null }
+    if (!postRealPath || !sameHostPath(postRealPath, realPath)) {
+      throw invalid(`Folder watch root changed during validation: ${trimmed}`)
+    }
+    const rootIdentity = postPolicyIdentity
+
+    if (withIdentity === true) return { realPath, rootIdentity }
     return realPath
+  }
+
+  // resolveSafeFolderRoot applies the exact assertSafeFolderPath validation and additionally
+  // returns the approved root's object identity verified both before and after policy checks.
+  // Security boundary: Node.js `node:fs` exposes no cross-platform `openat`/`fdopendir`
+  // fd-relative traversal (and Windows lacks POSIX `openat`), so folder watches enforce
+  // best-effort object-identity pinning across validation and traversal checkpoints. A same-UID
+  // local process capable of racing bidirectional renames against a private directory already
+  // holds direct read access to that directory outside folder watches.
+  async function resolveSafeFolderRoot(rawPath, options = {}) {
+    return await assertSafeFolderPath(rawPath, { ...options, withIdentity: true })
   }
 
   async function validateConfig(kind, rawConfig, ctx = {}) {
@@ -709,13 +764,23 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       const maxPrs = Math.max(1, Math.min(MAX_PRS_CAP, Number.isFinite(rawMaxPrs) ? Math.round(rawMaxPrs) : DEFAULT_MAX_PRS))
       const parsedBase = parseGithubApiBase(cfg.apiBase)
       const rawBase = parsedBase.normalized
+      // Save-time DNS validation is bounded so offline or slow resolvers never stall watch
+      // creation; only definitive SSRF rejections (`bot/invalid`) fail saving while poll-time
+      // `fetchSafeProbe` enforces full SSRF validation on every live connection.
+      const githubValidateCtrl = new AbortController()
+      const githubValidateTimer = setTimeout(() => githubValidateCtrl.abort(new Error('Validation DNS lookup timed out')), 5_000)
+      githubValidateTimer.unref?.()
       try {
         await assertSafeProbeUrl(rawBase, {
           lookup: lookupImpl(),
           allowLoopbackHttp: allowLoopbackHttp(),
+          env: proxyEnv(),
+          signal: githubValidateCtrl.signal,
         })
       } catch (error) {
         if (error?.code === 'bot/invalid') throw error
+      } finally {
+        clearTimeout(githubValidateTimer)
       }
       // Never default tokenSecret to 'GITHUB_TOKEN': public repos poll unauthenticated
       // unless a secret is explicitly requested and authorized for the caller + origin.
@@ -758,13 +823,23 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     if (kind === 'http') {
       const url = String(cfg.url ?? '').trim()
       if (url === '') throw invalid('HTTP watch requires a url')
+      // Save-time DNS validation is bounded so offline or slow resolvers never stall watch
+      // creation; only definitive SSRF rejections (`bot/invalid`) fail saving while poll-time
+      // `fetchSafeProbe` enforces full SSRF validation on every live connection.
+      const httpValidateCtrl = new AbortController()
+      const httpValidateTimer = setTimeout(() => httpValidateCtrl.abort(new Error('Validation DNS lookup timed out')), 5_000)
+      httpValidateTimer.unref?.()
       try {
         await assertSafeProbeUrl(url, {
           lookup: lookupImpl(),
           allowLoopbackHttp: allowLoopbackHttp(),
+          env: proxyEnv(),
+          signal: httpValidateCtrl.signal,
         })
       } catch (error) {
         if (error?.code === 'bot/invalid') throw error
+      } finally {
+        clearTimeout(httpValidateTimer)
       }
       const method = String(cfg.method ?? 'GET').trim().toUpperCase()
       if (!HTTP_METHODS.has(method)) throw invalid(`Unsupported HTTP watch method: ${method}`)
@@ -850,6 +925,10 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (!mailAccess.allowed) {
         throw forbidden(mailAccess.reason)
       }
+      // A Bot would count on it. The user may set one up before they connect the mailbox.
+      if (ctx.isUser === false && !ctx.existing && mailBlocked({ target: ctx.target, createdBy: creator }) !== undefined) {
+        throw invalid('No mailbox is connected, so this would never wake you. When you cannot do without mail, ask the user for it with request_connector (id "mail"); otherwise watch where else it shows, or come_back.')
+      }
       const folder = String(cfg.folder ?? 'INBOX').trim().slice(0, 80) || 'INBOX'
       const account = typeof cfg.account === 'string' && cfg.account.trim() !== '' ? cfg.account.trim().slice(0, 120) : ''
       const from = typeof cfg.from === 'string' && cfg.from.trim() !== '' ? cfg.from.trim().slice(0, 120) : ''
@@ -894,6 +973,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       lookup: lookupImpl(),
       allowLoopbackHttp: allowLoopbackHttp(),
       timeoutMs: fetchTimeoutMs(),
+      env: proxyEnv(),
     })
     if (res.status === 304) {
       await res.body?.cancel?.().catch(() => {})
@@ -999,6 +1079,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const prCi = { ...(rtState.prCi && typeof rtState.prCi === 'object' ? rtState.prCi : {}) }
     const seenReviews = new Set(Array.isArray(rtState.seenReviewIds) ? rtState.seenReviewIds : [])
     const seenIssues = new Set(Array.isArray(rtState.seenIssueIds) ? rtState.seenIssueIds : [])
+    // Issues without a word of `only` so far.
+    const issuesAside = new Set(Array.isArray(rtState.issuesAside) ? rtState.issuesAside : [])
     const seenEvents = new Set(Array.isArray(rtState.seenEventIds) ? rtState.seenEventIds : [])
     const ignoreActors = new Set(cfg.ignoreActors ?? [])
 
@@ -1064,10 +1146,11 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           etag: etags.pulls,
           nowMs,
         })
-        if (res.etag) etags.pulls = res.etag
+        if (res.etag && (res.notModified === true || Array.isArray(res.data))) etags.pulls = res.etag
+        const nextTracked = {}
+        const openPagePrs = []
         if (!res.notModified && Array.isArray(res.data)) {
-          const nextTracked = {}
-          const openPagePrs = []
+          rtState.openPageTracked = true
           for (const item of res.data.slice(0, cfg.maxPrs)) {
             const num = Number(item?.number)
             if (!Number.isSafeInteger(num) || num <= 0) continue
@@ -1082,6 +1165,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
               author: String(item.user?.login ?? ''),
               actor: String(item.user?.login ?? ''),
               trackedAt: nowMs,
+              onOpenPage: true,
             }
             nextTracked[String(num)] = currPr
             if (currPr.state === 'open') openPagePrs.push(currPr)
@@ -1090,60 +1174,204 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
               if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
             }
           }
-          // Check previously tracked open PRs that left page 1 when `pr_state` is enabled,
-          // retaining still-open overflow PRs AND closed/merged baselines (bounded by TRACKED_PRS_CAP)
-          // so neither late merges nor closed->open reopens are silently dropped.
-          if (signals.has('pr_state')) {
-            for (const [numKey, prevPr] of Object.entries(prevTracked)) {
-              if (nextTracked[numKey] || !prevPr) continue
-              if (isBaselined && prevPr.state === 'open') {
-                try {
-                  const detail = await githubGetJson(`${apiBase}/repos/${cfg.repo}/pulls/${numKey}`, { headers, nowMs })
-                  if (!detail.notModified && detail.data) {
-                    const currPr = {
-                      number: Number(detail.data.number ?? numKey),
-                      title: String(detail.data.title ?? prevPr.title ?? ''),
-                      state: String(detail.data.state ?? 'closed'),
-                      merged: detail.data.merged === true || Boolean(detail.data.merged_at),
-                      draft: detail.data.draft === true,
-                      headSha: String(detail.data.head?.sha ?? prevPr.headSha ?? ''),
-                      url: String(detail.data.html_url ?? prevPr.url),
-                      author: String(detail.data.user?.login ?? prevPr.author ?? ''),
-                      actor: String(detail.data.merged_by?.login ?? detail.data.user?.login ?? ''),
-                      trackedAt: nowMs,
-                    }
-                    nextTracked[numKey] = currPr
-                    const ev = prStateEvent(watchObj, cfg, prevPr, currPr, rtState)
-                    if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
-                    continue
-                  }
-                } catch { /* best-effort disappeared PR check; retain prevPr for next poll */ }
-              }
-              nextTracked[numKey] = prevPr
+        } else if (res.notModified === true) {
+          // On HTTP 304 Not Modified, keep page-1 open PRs intact while STILL reconciling
+          // previously tracked overflow open PRs off page 1 and preserving overflow ETags.
+          const pageEntries = rtState.openPageTracked === true
+            ? Object.entries(prevTracked).filter(([, pr]) => pr && pr.state === 'open' && pr.onOpenPage === true)
+            : Object.entries(prevTracked)
+                .filter(([, pr]) => pr && pr.state === 'open')
+                .sort(([, a], [, b]) => {
+                  const aOn = a?.onOpenPage === false ? 0 : 1
+                  const bOn = b?.onOpenPage === false ? 0 : 1
+                  if (aOn !== bOn) return bOn - aOn
+                  return (b.trackedAt ?? 0) - (a.trackedAt ?? 0)
+                })
+                .slice(0, cfg.maxPrs)
+          for (const [numKey, pr] of pageEntries) {
+            nextTracked[numKey] = pr
+            openPagePrs.push(pr)
+          }
+        } else {
+          // Unexpected non-array 200 payload: keep previously tracked PRs untouched rather
+          // than treating it as a 304 or running false-closed overflow reconciliation.
+          for (const [numKey, pr] of Object.entries(prevTracked)) {
+            if (!pr) continue
+            nextTracked[numKey] = pr
+            if (pr.state === 'open' && (rtState.openPageTracked !== true || pr.onOpenPage === true)) {
+              openPagePrs.push(pr)
             }
           }
-          const entries = Object.entries(nextTracked)
-          if (entries.length > TRACKED_PRS_CAP) {
-            entries.sort(([, a], [, b]) => {
-              const aOpen = a?.state === 'open' ? 1 : 0
-              const bOpen = b?.state === 'open' ? 1 : 0
-              if (aOpen !== bOpen) return bOpen - aOpen
-              return (b?.trackedAt ?? 0) - (a?.trackedAt ?? 0)
-            })
-            const kept = Object.fromEntries(entries.slice(0, TRACKED_PRS_CAP))
-            for (const key of Object.keys(trackedPrs)) delete trackedPrs[key]
-            Object.assign(trackedPrs, kept)
-          } else {
-            for (const key of Object.keys(trackedPrs)) delete trackedPrs[key]
-            Object.assign(trackedPrs, nextTracked)
-          }
-          activePrs = openPagePrs.slice(0, cfg.maxPrs)
-        } else {
-          activePrs = Object.values(trackedPrs)
-            .filter(pr => pr && pr.state === 'open')
-            .sort((a, b) => (b.trackedAt ?? 0) - (a.trackedAt ?? 0))
-            .slice(0, cfg.maxPrs)
         }
+
+        // Check previously tracked open PRs that are NOT on page 1 whenever `pr_state` is enabled
+        // (on BOTH 200 and 304 open-list responses), retaining still-open overflow PRs AND
+        // closed/merged baselines (bounded by TRACKED_PRS_CAP) so neither late merges nor
+        // closed->open reopens are silently dropped.
+        if (signals.has('pr_state')) {
+          const overflowOpen = []
+          for (const [numKey, prevPr] of Object.entries(prevTracked)) {
+            if (nextTracked[numKey] || !prevPr) continue
+            if (isBaselined && prevPr.state === 'open') {
+              overflowOpen.push([numKey, prevPr])
+            } else {
+              nextTracked[numKey] = { ...prevPr, onOpenPage: false }
+            }
+          }
+          if (overflowOpen.length > 0) {
+            const rawCap = Number(eventsCfg().maxGithubOverflowChecksPerPoll)
+            const overflowCap = Number.isFinite(rawCap) && rawCap >= 1
+              ? Math.min(TRACKED_PRS_CAP, Math.floor(rawCap))
+              : DEFAULT_MAX_PR_STATE_OVERFLOW_CHECKS
+            const resolvedViaClosedBatch = new Set()
+            const needsMergedByDetail = new Set()
+            // When overflow exceeds the per-poll detail cap, run a single ETag-cached batch query
+            // for recently updated closed PRs so closed/merged tracked PRs are detected in O(1).
+            if (overflowOpen.length > overflowCap) {
+              activeEtagKeys.add('pullsClosed')
+              try {
+                const closedRes = await githubGetJson(
+                  `${apiBase}/repos/${cfg.repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100`,
+                  { headers, etag: etags.pullsClosed, nowMs },
+                )
+                if (closedRes.etag && (closedRes.notModified === true || Array.isArray(closedRes.data))) etags.pullsClosed = closedRes.etag
+                if (!closedRes.notModified && Array.isArray(closedRes.data)) {
+                  const closedByNum = new Map()
+                  for (const item of closedRes.data) {
+                    const num = Number(item?.number)
+                    if (Number.isSafeInteger(num) && num > 0) closedByNum.set(String(num), item)
+                  }
+                  for (const [numKey, prevPr] of overflowOpen) {
+                    const closedItem = closedByNum.get(numKey)
+                    if (!closedItem) continue
+                    const isMerged = closedItem.merged === true || Boolean(closedItem.merged_at)
+                    // GitHub's list-pulls endpoint omits `merged_by`; when any actor-filtering
+                    // rules are active (`ignoreSelf` with resolved `selfActor` or custom
+                    // `ignoreActors`), defer every merged overflow PR lacking `merged_by` to
+                    // the single-PR `/pulls/{num}` detail fetch so both `source.actor` and
+                    // `ignoreActors` filtering evaluate the real merger instead of PR author.
+                    if (isMerged && !closedItem.merged_by?.login && ignoreActors.size > 0) {
+                      needsMergedByDetail.add(numKey)
+                      continue
+                    }
+                    const currPr = {
+                      number: Number(closedItem.number ?? numKey),
+                      title: String(closedItem.title ?? prevPr.title ?? ''),
+                      state: String(closedItem.state ?? 'closed'),
+                      merged: isMerged,
+                      draft: closedItem.draft === true,
+                      headSha: String(closedItem.head?.sha ?? prevPr.headSha ?? ''),
+                      url: String(closedItem.html_url ?? prevPr.url),
+                      author: String(closedItem.user?.login ?? prevPr.author ?? ''),
+                      actor: String(closedItem.merged_by?.login ?? closedItem.user?.login ?? ''),
+                      trackedAt: nowMs,
+                      overflowCheckedAt: nowMs,
+                      onOpenPage: false,
+                    }
+                    nextTracked[numKey] = currPr
+                    resolvedViaClosedBatch.add(numKey)
+                    const ev = prStateEvent(watchObj, cfg, prevPr, currPr, rtState)
+                    if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
+                  }
+                }
+              } catch (err) {
+                if (err?.rateLimited === true || err?.authFailed === true) throw err
+              }
+            }
+
+            // Round-robin check remaining still-open overflow PRs oldest-checked-first
+            // (prioritizing merged PRs needing `merged_by` resolution), passing & retaining
+            // per-PR ETags and strictly capping per-poll requests.
+            const remainingOverflow = overflowOpen
+              .filter(([numKey]) => !resolvedViaClosedBatch.has(numKey))
+              .sort(([kA, a], [kB, b]) => {
+                const prioA = needsMergedByDetail.has(kA) ? 0 : 1
+                const prioB = needsMergedByDetail.has(kB) ? 0 : 1
+                if (prioA !== prioB) return prioA - prioB
+                return (Number(a?.overflowCheckedAt ?? a?.trackedAt ?? 0)) - (Number(b?.overflowCheckedAt ?? b?.trackedAt ?? 0))
+              })
+
+            let checkedCount = 0
+            for (const [numKey, prevPr] of remainingOverflow) {
+              if (checkedCount >= overflowCap) {
+                nextTracked[numKey] = { ...prevPr, onOpenPage: false }
+                continue
+              }
+              checkedCount += 1
+              const prKey = `pr:${numKey}`
+              try {
+                const detail = await githubGetJson(`${apiBase}/repos/${cfg.repo}/pulls/${numKey}`, {
+                  headers,
+                  etag: etags[prKey],
+                  nowMs,
+                })
+                if (detail.etag) etags[prKey] = detail.etag
+                if (detail.notModified) {
+                  nextTracked[numKey] = { ...prevPr, overflowCheckedAt: nowMs, onOpenPage: false }
+                  continue
+                }
+                if (detail.data) {
+                  const currPr = {
+                    number: Number(detail.data.number ?? numKey),
+                    title: String(detail.data.title ?? prevPr.title ?? ''),
+                    state: String(detail.data.state ?? 'closed'),
+                    merged: detail.data.merged === true || Boolean(detail.data.merged_at),
+                    draft: detail.data.draft === true,
+                    headSha: String(detail.data.head?.sha ?? prevPr.headSha ?? ''),
+                    url: String(detail.data.html_url ?? prevPr.url),
+                    author: String(detail.data.user?.login ?? prevPr.author ?? ''),
+                    actor: String(detail.data.merged_by?.login ?? detail.data.user?.login ?? ''),
+                    trackedAt: Number.isFinite(Number(prevPr.trackedAt)) ? prevPr.trackedAt : 0,
+                    overflowCheckedAt: nowMs,
+                    onOpenPage: false,
+                  }
+                  nextTracked[numKey] = currPr
+                  const ev = prStateEvent(watchObj, cfg, prevPr, currPr, rtState)
+                  if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
+                  continue
+                }
+              } catch (err) {
+                if (err?.rateLimited === true || err?.authFailed === true) throw err
+                /* best-effort disappeared PR check; retain prevPr and rotate to back of queue */
+              }
+              nextTracked[numKey] = { ...prevPr, overflowCheckedAt: nowMs, onOpenPage: false }
+            }
+          }
+        } else if (res.notModified) {
+          for (const [numKey, prevPr] of Object.entries(prevTracked)) {
+            if (!nextTracked[numKey] && prevPr) nextTracked[numKey] = prevPr
+          }
+        }
+
+        const entries = Object.entries(nextTracked)
+        if (entries.length > TRACKED_PRS_CAP) {
+          entries.sort(([, a], [, b]) => {
+            const aOpen = a?.state === 'open' ? 1 : 0
+            const bOpen = b?.state === 'open' ? 1 : 0
+            if (aOpen !== bOpen) return bOpen - aOpen
+            return (b?.trackedAt ?? 0) - (a?.trackedAt ?? 0)
+          })
+          const kept = Object.fromEntries(entries.slice(0, TRACKED_PRS_CAP))
+          for (const key of Object.keys(trackedPrs)) delete trackedPrs[key]
+          Object.assign(trackedPrs, kept)
+        } else {
+          for (const key of Object.keys(trackedPrs)) delete trackedPrs[key]
+          Object.assign(trackedPrs, nextTracked)
+        }
+        // Preserve overflow ETags (`pullsClosed` and per-PR `pr:<num>`) across BOTH 200 and 304 responses.
+        if (signals.has('pr_state')) {
+          if (typeof etags.pullsClosed === 'string' && etags.pullsClosed !== '') {
+            activeEtagKeys.add('pullsClosed')
+          }
+          for (const [numKey, pr] of Object.entries(trackedPrs)) {
+            if (pr?.state === 'open' && typeof etags[`pr:${numKey}`] === 'string' && etags[`pr:${numKey}`] !== '') {
+              activeEtagKeys.add(`pr:${numKey}`)
+            }
+          }
+        }
+        activePrs = openPagePrs
+          .sort((a, b) => (b.trackedAt ?? 0) - (a.trackedAt ?? 0))
+          .slice(0, cfg.maxPrs)
       }
     }
 
@@ -1242,7 +1470,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           etag: etags[revKey],
           nowMs,
         })
-        if (revRes.etag) etags[revKey] = revRes.etag
+        if (revRes.etag && (revRes.notModified === true || Array.isArray(revRes.data))) etags[revKey] = revRes.etag
         if (revRes.notModified || !Array.isArray(revRes.data)) continue
         for (const rev of revRes.data) {
           const revId = String(rev?.id ?? '')
@@ -1284,44 +1512,78 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     }
 
     // 4. New Issues
+    const issueId = issue => (issue && issue.pull_request === undefined ? String(issue.id ?? issue.number ?? '') : '')
+    const issueEvent = (issue, dedupe = '') => {
+      const actor = String(issue.user?.login ?? '')
+      return {
+        watchId: watchObj.id,
+        source: { kind: 'github', id: watchObj.id, name: watchObj.name, actor, actorTrusted: false },
+        trust: 'external_untrusted',
+        threadKey: `github:${cfg.repo}#${issue.number}`,
+        entityKey: `github:${cfg.repo}#${issue.number}`,
+        eventType: 'github.issue.opened',
+        dedupeKey: `github:${watchObj.id}:issue:${issueId(issue)}${dedupe}`,
+        title: `Issue #${issue.number}: ${issue.title ?? ''}`,
+        summary: `${actor || 'someone'} opened Issue #${issue.number}: ${issue.title ?? ''}`,
+        body: String(issue.body ?? ''),
+        meta: {
+          repo: cfg.repo,
+          issueNumber: issue.number,
+          labels: Array.isArray(issue.labels)
+            ? issue.labels.map(l => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
+            : [],
+          url: String(issue.html_url ?? `https://github.com/${cfg.repo}/issues/${issue.number}`),
+        },
+      }
+    }
+    // One set aside can get through later: whoever sorts the issues adds a label, or it says more.
+    // Asked for by when they changed, oldest first, so what came while the app was closed is
+    // caught up on, however much it was. A page can hold a single second, when many were labelled
+    // at once: then the next page of it follows. Closed ones come too, and are no longer waited for.
+    if (signals.has('issues') && watchObj.only !== undefined && issuesAside.size > 0 && rtState.issuesTo && nowMs >= (rtState.issuesNextAt ?? 0)) {
+      const { data } = await githubGetJson(`${apiBase}/repos/${cfg.repo}/issues?state=all&sort=updated&direction=asc&since=${encodeURIComponent(rtState.issuesTo)}&per_page=${ISSUES_PAGE}&page=${rtState.issuesPage ?? 1}`, { headers, nowMs })
+      const changed = Array.isArray(data) ? data : []
+      for (const issue of changed) {
+        if (!issuesAside.has(issueId(issue))) continue
+        const event = issueEvent(issue, ':through')
+        const through = issue.state !== 'closed' && getsThrough(watchObj.only, event)
+        if (through || issue.state === 'closed') issuesAside.delete(issueId(issue))
+        if (through) emitted.push(event)
+      }
+      const full = changed.length >= ISSUES_PAGE
+      const to = changed.at(-1)?.updated_at ?? rtState.issuesTo
+      rtState.issuesPage = full && to === rtState.issuesTo ? (rtState.issuesPage ?? 1) + 1 : 1
+      // A second that is over and was read to its end is not read again.
+      const over = !full && changed.length > 0 && Date.parse(to) < nowMs - 60_000
+      rtState.issuesTo = over ? new Date(Date.parse(to) + 1000).toISOString().replace('.000Z', 'Z') : to
+      rtState.issuesNextAt = full ? 0 : nowMs + ISSUES_AGAIN_MS
+    }
     if (signals.has('issues')) {
       activeEtagKeys.add('issues')
-      const issRes = await githubGetJson(`${apiBase}/repos/${cfg.repo}/issues?state=open&sort=created&direction=desc&per_page=30`, {
+      const issRes = await githubGetJson(`${apiBase}/repos/${cfg.repo}/issues?state=open&sort=created&direction=desc&per_page=${ISSUES_PAGE}`, {
         headers,
         etag: etags.issues,
         nowMs,
       })
-      if (issRes.etag) etags.issues = issRes.etag
+      if (issRes.etag && (issRes.notModified === true || Array.isArray(issRes.data))) etags.issues = issRes.etag
       if (!issRes.notModified && Array.isArray(issRes.data)) {
         for (const issue of [...issRes.data].reverse()) {
-          if (!issue || issue.pull_request !== undefined) continue
-          const issueId = String(issue.id ?? issue.number ?? '')
-          if (!issueId || seenIssues.has(issueId)) continue
-          seenIssues.add(issueId)
+          const id = issueId(issue)
+          if (id === '') continue
+          if (seenIssues.has(id)) {
+            seenIssues.delete(id)
+            seenIssues.add(id)
+            continue
+          }
+          seenIssues.add(id)
           if (!isBaselined) continue
-          const actor = String(issue.user?.login ?? '')
-          if (actor && ignoreActors.has(actor.toLowerCase())) continue
-          const labels = Array.isArray(issue.labels)
-            ? issue.labels.map(l => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
-            : []
-          emitted.push({
-            watchId: watchObj.id,
-            source: { kind: 'github', id: watchObj.id, name: watchObj.name, actor, actorTrusted: false },
-            trust: 'external_untrusted',
-            threadKey: `github:${cfg.repo}#${issue.number}`,
-            entityKey: `github:${cfg.repo}#${issue.number}`,
-            eventType: 'github.issue.opened',
-            dedupeKey: `github:${watchObj.id}:issue:${issueId}`,
-            title: `Issue #${issue.number}: ${issue.title ?? ''}`,
-            summary: `${actor || 'someone'} opened Issue #${issue.number}: ${issue.title ?? ''}`,
-            body: String(issue.body ?? ''),
-            meta: {
-              repo: cfg.repo,
-              issueNumber: issue.number,
-              labels,
-              url: String(issue.html_url ?? `https://github.com/${cfg.repo}/issues/${issue.number}`),
-            },
-          })
+          const event = issueEvent(issue)
+          if (event.source.actor && ignoreActors.has(event.source.actor.toLowerCase())) continue
+          if (!getsThrough(watchObj.only, event)) {
+            if (issuesAside.size === 0) Object.assign(rtState, { issuesTo: issue.created_at, issuesPage: 1 })
+            issuesAside.add(id)
+          }
+          emitted.push(event)
         }
       }
     }
@@ -1334,11 +1596,16 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         etag: etags.events,
         nowMs,
       })
-      if (evRes.etag) etags.events = evRes.etag
+      if (evRes.etag && (evRes.notModified === true || Array.isArray(evRes.data))) etags.events = evRes.etag
       if (!evRes.notModified && Array.isArray(evRes.data)) {
         for (const item of [...evRes.data].reverse()) {
           const id = String(item?.id ?? '')
-          if (!id || seenEvents.has(id)) continue
+          if (!id) continue
+          if (seenEvents.has(id)) {
+            seenEvents.delete(id)
+            seenEvents.add(id)
+            continue
+          }
           seenEvents.add(id)
           if (!isBaselined) continue
           const actor = String(item.actor?.login ?? '')
@@ -1381,6 +1648,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     rtState.prCi = nextPrCi
     rtState.seenReviewIds = [...seenReviews].slice(-reviewCap)
     rtState.seenIssueIds = [...seenIssues].slice(-SEEN_CAP)
+    rtState.issuesAside = [...issuesAside].slice(-SEEN_CAP)
     rtState.seenEventIds = [...seenEvents].slice(-SEEN_CAP)
     rtState.baselined = true
     return { events: emitted, changed: emitted.length > 0 }
@@ -1412,6 +1680,14 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const tracksHealth = cfg.mode === 'health' || cfg.mode === 'both'
     const tracksChange = cfg.method !== 'HEAD' && (cfg.mode === 'change' || cfg.mode === 'both')
     const tracksRss = cfg.mode === 'rss'
+    const safeUrl = redactUrlForBot(cfg.url)
+    const sanitizeHttpError = (rawMessage) => {
+      let msg = String(rawMessage ?? '')
+      if (cfg.url && safeUrl && cfg.url !== safeUrl && msg.includes(cfg.url)) {
+        msg = msg.split(cfg.url).join(safeUrl)
+      }
+      return msg.replace(/https?:\/\/[^\s"'<>]+/gi, m => redactUrlForBot(m))
+    }
 
     let res
     try {
@@ -1423,9 +1699,11 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         lookup: lookupImpl(),
         allowLoopbackHttp: allowLoopbackHttp(),
         timeoutMs: fetchTimeoutMs(),
+        env: proxyEnv(),
       })
       res = fetched.response
     } catch (error) {
+      const safeErrMsg = sanitizeHttpError(error?.message ?? String(error))
       if (tracksHealth && error?.code !== 'bot/invalid') {
         const wasHealthy = rtState.lastHealthy
         rtState.lastHealthy = false
@@ -1442,15 +1720,23 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
               eventType: 'http.health_down',
               dedupeKey: `http:${watchObj.id}:down:seq${rtState.changeSeq}`,
               title: `${watchObj.name} unreachable`,
-              summary: `${watchObj.name} is unreachable (${error.message})`,
-              body: `URL: ${cfg.url}\nError: ${error.message}`,
-              meta: { url: cfg.url, status: 0, healthy: false },
+              summary: `${watchObj.name} is unreachable (${safeErrMsg})`,
+              body: `URL: ${safeUrl}\nError: ${safeErrMsg}`,
+              meta: { url: safeUrl, status: 0, healthy: false },
             }],
             changed: true,
           }
         }
         rtState.baselined = true
         return { events: [], changed: false }
+      }
+      if (safeErrMsg !== String(error?.message ?? '')) {
+        throw Object.assign(new Error(safeErrMsg), {
+          ...(error?.code ? { code: error.code } : {}),
+          ...(error?.authFailed ? { authFailed: true } : {}),
+          ...(error?.rateLimited ? { rateLimited: true, backoffMs: error.backoffMs } : {}),
+          ...(error?.authRevoked ? { authRevoked: true } : {}),
+        })
       }
       throw error
     }
@@ -1470,8 +1756,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           dedupeKey: `http:${watchObj.id}:recovered:seq${rtState.changeSeq}`,
           title: `${watchObj.name} recovered`,
           summary: `${watchObj.name} recovered (HTTP 304 Not Modified)`,
-          body: `URL: ${cfg.url}\nStatus: 304`,
-          meta: { url: cfg.url, status: 304, healthy: true },
+          body: `URL: ${safeUrl}\nStatus: 304`,
+          meta: { url: safeUrl, status: 304, healthy: true },
         })
       }
       rtState.lastHealthy = true
@@ -1523,8 +1809,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         summary: healthy
           ? `${watchObj.name} recovered (HTTP ${res.status})`
           : `${watchObj.name} unhealthy (HTTP ${res.status})`,
-        body: `URL: ${cfg.url}\nStatus: ${res.status}${text ? `\n\n${text.slice(0, 1500)}` : ''}`,
-        meta: { url: cfg.url, status: res.status, healthy },
+        body: `URL: ${safeUrl}\nStatus: ${res.status}${text ? `\n\n${text.slice(0, 1500)}` : ''}`,
+        meta: { url: safeUrl, status: res.status, healthy },
       })
     }
 
@@ -1542,8 +1828,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           dedupeKey: `http:${watchObj.id}:hash:${hash.slice(0, 16)}:seq${rtState.changeSeq}`,
           title: `${watchObj.name} changed`,
           summary: `${watchObj.name} content changed (HTTP ${res.status}, sha256 ${hash.slice(0, 10)})`,
-          body: `URL: ${cfg.url}\nStatus: ${res.status}\nPrevious hash: ${prevHash.slice(0, 12)}\nNew hash: ${hash.slice(0, 12)}\n\n${text.slice(0, 2000)}`,
-          meta: { url: cfg.url, status: res.status, previousHash: prevHash, hash },
+          body: `URL: ${safeUrl}\nStatus: ${res.status}\nPrevious hash: ${prevHash.slice(0, 12)}\nNew hash: ${hash.slice(0, 12)}\n\n${text.slice(0, 2000)}`,
+          meta: { url: safeUrl, status: res.status, previousHash: prevHash, hash },
         })
       }
       rtState.lastHash = hash
@@ -1553,7 +1839,11 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       const seenRss = new Set(Array.isArray(rtState.seenRssIds) ? rtState.seenRssIds : [])
       const feedItems = parseFeedItems(text)
       for (const item of [...feedItems].reverse()) {
-        if (seenRss.has(item.id)) continue
+        if (seenRss.has(item.id)) {
+          seenRss.delete(item.id)
+          seenRss.add(item.id)
+          continue
+        }
         seenRss.add(item.id)
         if (!rtState.baselined) continue
         emitted.push({
@@ -1571,7 +1861,11 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
             ...(item.published ? [`Published: ${item.published}`] : []),
             ...(item.summary ? ['', item.summary] : []),
           ].join('\n'),
-          meta: { url: item.link || cfg.url, feedUrl: cfg.url, itemId: item.id },
+          meta: {
+            url: item.link ? redactUrlForBot(item.link) : safeUrl,
+            feedUrl: safeUrl,
+            itemId: /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(item.id) ? redactUrlForBot(item.id) : item.id,
+          },
         })
       }
       rtState.seenRssIds = [...seenRss].slice(-SEEN_CAP)
@@ -1603,13 +1897,108 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     let visitedEntries = 0
     let truncated = false
     let truncatedReason = null
+    let rootWalked = false
 
-    const canNoFollowDir = fsConstants.O_NOFOLLOW !== undefined && fsConstants.O_DIRECTORY !== undefined
+    const canNoFollowDir = process.platform !== 'win32'
+      && fsConstants.O_NOFOLLOW !== undefined
+      && fsConstants.O_DIRECTORY !== undefined
     const yieldToEventLoop = () => new Promise(resolveYield => setImmediate(resolveYield))
 
-    async function verifyRealDir(dirPath, expectedParentReal, entryName) {
+    const reject = () => ({
+      snapshot,
+      truncated,
+      truncatedReason,
+      visitedEntries,
+      elapsedMs: Date.now() - startedAt,
+      canonicalRoot: null,
+      rootIdentity: null,
+      rootErrorCode: rootError?.code ?? null,
+      rootErrorMessage: rootError?.message ?? null,
+    })
+
+    // Permission/IO failures on the ROOT directory (EACCES/EPERM/EIO) are NOT the same as a
+    // transient root swap: the watch path is broken and the operator must find out through
+    // consecutive-error circuit breaking instead of a silent healthy-looking no-op. Only the
+    // first root-level failure is recorded; swap rejections (symlink, identity mismatch,
+    // ENOENT/ENOTDIR disappearance) never set it.
+    const ROOT_IO_CODES = new Set(['EACCES', 'EPERM', 'EIO'])
+    let rootError = null
+    const recordRootIoError = (error) => {
+      if (rootError === null && error && ROOT_IO_CODES.has(error.code)) {
+        rootError = { code: error.code, message: String(error.message ?? error.code) }
+      }
+    }
+
+    const rootAbs = resolve(String(rootReal))
+    let rootLst
+    try { rootLst = await lstatAsync(rootAbs) } catch (error) { recordRootIoError(error); rootLst = null }
+    if (!rootLst || rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
+      return reject()
+    }
+    const rootIdentity = { dev: rootLst.dev, ino: rootLst.ino }
+    // When the caller pins the root identity approved during policy validation (probeFolder),
+    // the object observed at walk start must BE that very object — otherwise the path was
+    // re-pointed at a different real directory between validation and traversal.
+    if (cfg.expectedRootIdentity && !identityMatches(rootIdentity, cfg.expectedRootIdentity)) {
+      return reject()
+    }
+    // Open the root itself with O_NOFOLLOW and confirm the opened directory is the same
+    // filesystem object lstat just saw. lstat, realpathSync and realpathAsync are separate
+    // lookups; without this an attacker racing a rename/symlink swap between them could
+    // redirect the canonical resolution into another Bot's private tree while every string
+    // check still passes for the pre-swap path. Same discipline verifyRealDir applies below.
+    if (canNoFollowDir) {
+      let rootHandle = null
+      try {
+        rootHandle = await openAsync(rootAbs, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+        const fst = await rootHandle.stat()
+        if (!fst.isDirectory() || fst.dev !== rootLst.dev || fst.ino !== rootLst.ino) return reject()
+      } catch (error) {
+        recordRootIoError(error)
+        return reject()
+      } finally {
+        if (rootHandle !== null) {
+          try { await rootHandle.close() } catch { /* ignore */ }
+        }
+      }
+    }
+    // Reject any symlink or NTFS junction in ancestor segments (JS realpathSync resolves
+    // symlinks/junctions while preserving Windows 8.3 short names, so mismatch proves a link).
+    let jsRealRoot
+    try { jsRealRoot = realpathSync(rootAbs) } catch (error) { recordRootIoError(error); jsRealRoot = null }
+    if (!jsRealRoot || !sameHostPath(jsRealRoot, rootAbs)) {
+      return reject()
+    }
+    let canonicalRoot
+    try { canonicalRoot = await realpathAsync(rootAbs) } catch (error) { recordRootIoError(error); canonicalRoot = null }
+    if (!canonicalRoot || isGuardedDataPath(canonicalRoot)) {
+      return reject()
+    }
+    // Re-verify the RESOLVED root's own identity: lstat the canonical path, require a real
+    // directory (never a symlink), and when either side reports an inode demand both paths
+    // resolve to the same filesystem object. Re-resolving the canonical path must be a
+    // fixpoint and it must stay outside guarded data roots — otherwise the two independent
+    // resolutions disagreed mid-flight (a swap) and nothing about this root is trustworthy.
+    let canonLst
+    try { canonLst = await lstatAsync(canonicalRoot) } catch (error) { recordRootIoError(error); canonLst = null }
+    if (!canonLst || canonLst.isSymbolicLink() || !canonLst.isDirectory()) {
+      return reject()
+    }
+    if ((rootLst.ino || canonLst.ino) && (canonLst.dev !== rootLst.dev || canonLst.ino !== rootLst.ino)) {
+      return reject()
+    }
+    let canonFixpoint
+    try { canonFixpoint = await realpathAsync(canonicalRoot) } catch (error) { recordRootIoError(error); canonFixpoint = null }
+    if (!canonFixpoint || !sameHostPath(canonFixpoint, canonicalRoot) || isGuardedDataPath(canonicalRoot)) {
+      return reject()
+    }
+    if (cfg.strictRootReal === true && !sameHostPath(canonicalRoot, rootAbs)) {
+      return reject()
+    }
+
+    async function verifyRealDir(dirPath, expectedParentReal, entryName, errSink = null) {
       let lst
-      try { lst = await lstatAsync(dirPath) } catch { return null }
+      try { lst = await lstatAsync(dirPath) } catch (error) { errSink?.(error); return null }
       if (lst.isSymbolicLink() || !lst.isDirectory()) return null
       if (canNoFollowDir) {
         let handle = null
@@ -1617,7 +2006,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           handle = await openAsync(dirPath, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
           const fst = await handle.stat()
           if (!fst.isDirectory() || fst.dev !== lst.dev || fst.ino !== lst.ino) return null
-        } catch {
+        } catch (error) {
+          errSink?.(error)
           return null
         } finally {
           if (handle !== null) {
@@ -1626,13 +2016,56 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         }
       }
       let real
-      try { real = await realpathAsync(dirPath) } catch { return null }
-      if (!within(real, rootReal) || isGuardedDataPath(real)) return null
-      if (expectedParentReal !== null && real !== resolve(expectedParentReal, entryName)) return null
-      return { real, key: `${lst.dev}:${lst.ino}` }
+      try { real = await realpathAsync(dirPath) } catch (error) { errSink?.(error); return null }
+      if (!within(real, canonicalRoot) || isGuardedDataPath(real)) return null
+      if (expectedParentReal !== null && !sameHostPath(real, resolve(expectedParentReal, entryName))) return null
+      const key = lst.ino ? `${lst.dev}:${lst.ino}` : foldHostPath(real)
+      return { real, key, dev: lst.dev, ino: lst.ino }
     }
 
-    async function visit(dirReal, depth) {
+    // Re-observe the ROOT directory object at any point during the walk: lstat the canonical
+    // path, require a real directory (never a symlink), and demand the device/inode identity
+    // observed at walk start. On non-Windows the O_NOFOLLOW fd cross-check closes the
+    // lstat-then-open window. A mid-walk real-directory rename swap never involves a symlink
+    // and leaves every path string unchanged, so only this object re-verification can catch
+    // it; a compromised or unreadable root yields ok:false and the entire snapshot must be
+    // discarded rather than committed partially.
+    async function verifyRootObject() {
+      let obs
+      try { obs = await lstatAsync(canonicalRoot) } catch (error) {
+        recordRootIoError(error)
+        return { ok: false, identity: null }
+      }
+      if (!obs || obs.isSymbolicLink() || !obs.isDirectory()) return { ok: false, identity: null }
+      if (canNoFollowDir) {
+        let handle = null
+        try {
+          handle = await openAsync(canonicalRoot, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+          const fst = await handle.stat()
+          if (!fst.isDirectory() || fst.dev !== obs.dev || fst.ino !== obs.ino) return { ok: false, identity: null }
+        } catch (error) {
+          recordRootIoError(error)
+          return { ok: false, identity: null }
+        } finally {
+          if (handle !== null) {
+            try { await handle.close() } catch { /* ignore */ }
+          }
+        }
+      }
+      if (!identityMatches({ dev: obs.dev, ino: obs.ino }, rootIdentity)) return { ok: false, identity: null }
+      return { ok: true, identity: { dev: obs.dev, ino: obs.ino } }
+    }
+
+    // Control-flow signal for a compromised/unreadable root or swapped child directory
+    // detected mid-walk: the outer driver catches it, discards the whole snapshot, and fails closed.
+    const rootCompromised = () => Object.assign(new Error('folder watch directory object changed or became unreadable mid-walk'), { code: 'dsbot/root-compromised' })
+
+    // Start the traversal time budget AFTER initial root verification succeeds so slow root
+    // pre-flight syscalls cannot exhaust maxWalkMs before depth-0 is walked and misclassify a
+    // budget timeout as a root-verification security failure.
+    const walkStartedAt = now()
+
+    async function visit(dirReal, depth, expectedDirIdentity = null) {
       if (depth > maxDepth) return
       if (count >= maxFiles) {
         truncated = true
@@ -1644,29 +2077,115 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         truncatedReason ??= 'max_visited'
         return
       }
-      if (now() - startedAt >= maxWalkMs) {
+      if (depth > 0 && now() - walkStartedAt >= maxWalkMs) {
         truncated = true
         truncatedReason ??= 'max_walk_ms'
         return
       }
 
-      const dirInfo = await verifyRealDir(dirReal, null, null)
-      if (!dirInfo || dirInfo.real !== dirReal) return
+      const dirInfo = await verifyRealDir(dirReal, null, null, depth === 0 ? recordRootIoError : null)
+      if (!dirInfo || !sameHostPath(dirInfo.real, dirReal)) return
+      // Pin EVERY visited directory (depth-0 root AND every descended child directory) to the
+      // filesystem object identity verified before entering visit(). A real-directory rename
+      // swap on either the root or a child directory leaves path strings unchanged and never
+      // involves a symlink, so only device/inode comparison catches it.
+      const pinnedIdentity = depth === 0 ? rootIdentity : expectedDirIdentity
+      if (pinnedIdentity && !identityMatches({ dev: dirInfo.dev, ino: dirInfo.ino }, pinnedIdentity)) {
+        if (depth === 0) return
+        throw rootCompromised()
+      }
       if (visitedDirs.has(dirInfo.key)) return
       visitedDirs.add(dirInfo.key)
+
+      // Internal seam (never part of the public watch config surface — validateConfig strips
+      // unknown keys and probeFolder pins it through rt.config.events): lets regression tests
+      // inject a deterministic root swap exactly between root validation and readdir.
+      if (depth === 0) {
+        const rootHook = cfg._onBeforeRootReaddir ?? eventsCfg()._onBeforeRootReaddir
+        if (typeof rootHook === 'function') await rootHook(dirReal)
+        // Deterministic root IO fault injection: containers running as root (Colab, most CI)
+        // bypass chmod-based permission enforcement entirely, so EACCES on the root listing
+        // cannot be reproduced with real permissions there. This seam reproduces the exact
+        // state transition a failed listing produces; every downstream behavior — error
+        // surfacing, circuit breaking, snapshot preservation — is real production code.
+        const ioFault = cfg._rootIoFault ?? eventsCfg()._rootIoFault
+        if (typeof ioFault === 'function') {
+          const injected = await ioFault(dirReal)
+          if (injected) {
+            const injectedError = injected instanceof Error
+              ? injected
+              : Object.assign(new Error(`simulated root IO failure: ${injected}`), { code: String(injected) })
+            recordRootIoError(injectedError)
+            return
+          }
+        }
+      }
 
       let entries
       try {
         entries = await readdirAsync(dirReal, { withFileTypes: true })
-      } catch {
+      } catch (error) {
+        if (depth === 0) recordRootIoError(error)
         return
       }
-      // Post-readdir realpath check closes symlink-swap TOCTOU windows.
+      // Post-readdir checks close swap windows: the path must still resolve to the same
+      // real location, and the directory object itself must still match its pinned dev/ino
+      // identity (both for the depth-0 root and for every descended child directory).
       try {
         const afterReal = await realpathAsync(dirReal)
-        if (afterReal !== dirReal || !within(afterReal, rootReal) || isGuardedDataPath(afterReal)) return
-      } catch {
+        if (!sameHostPath(afterReal, dirReal) || !within(afterReal, canonicalRoot) || isGuardedDataPath(afterReal)) {
+          if (depth === 0) return
+          throw rootCompromised()
+        }
+      } catch (error) {
+        if (error?.code === 'dsbot/root-compromised') throw error
+        if (depth === 0) recordRootIoError(error)
         return
+      }
+      if (pinnedIdentity) {
+        let afterLst
+        let afterLstErr = null
+        try { afterLst = await lstatAsync(dirReal) } catch (error) {
+          afterLstErr = error
+          if (depth === 0) recordRootIoError(error)
+          afterLst = null
+        }
+        if (!afterLst) {
+          if (depth === 0 || afterLstErr?.code === 'ENOENT') return
+          throw rootCompromised()
+        }
+        if (afterLst.isSymbolicLink() || !afterLst.isDirectory()) {
+          if (depth === 0) return
+          throw rootCompromised()
+        }
+        if (canNoFollowDir) {
+          let afterHandle = null
+          try {
+            afterHandle = await openAsync(dirReal, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+            const fst = await afterHandle.stat()
+            if (!fst.isDirectory() || fst.dev !== afterLst.dev || fst.ino !== afterLst.ino) {
+              if (depth === 0) return
+              throw rootCompromised()
+            }
+          } catch (error) {
+            if (error?.code === 'dsbot/root-compromised') throw error
+            if (depth === 0) {
+              recordRootIoError(error)
+              return
+            }
+            if (error?.code === 'ELOOP' || error?.code === 'ENOTDIR') throw rootCompromised()
+            return
+          } finally {
+            if (afterHandle !== null) {
+              try { await afterHandle.close() } catch { /* ignore */ }
+            }
+          }
+        }
+        if (!identityMatches({ dev: afterLst.dev, ino: afterLst.ino }, pinnedIdentity)) {
+          if (depth === 0) return
+          throw rootCompromised()
+        }
+        if (depth === 0) rootWalked = true
       }
 
       for (const entry of entries) {
@@ -1679,7 +2198,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           truncatedReason ??= 'max_visited'
           break
         }
-        if ((typeof cfg.now === 'function' || (visitedEntries & 63) === 0) && now() - startedAt >= maxWalkMs) {
+        if ((typeof cfg.now === 'function' || (visitedEntries & 63) === 0) && now() - walkStartedAt >= maxWalkMs) {
           truncated = true
           truncatedReason ??= 'max_walk_ms'
           break
@@ -1705,7 +2224,20 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         if (lst.isDirectory()) {
           const child = await verifyRealDir(full, dirReal, entry.name)
           if (!child) continue
-          await visit(child.real, depth + 1)
+          if (!identityMatches({ dev: child.dev, ino: child.ino }, { dev: lst.dev, ino: lst.ino })) {
+            throw rootCompromised()
+          }
+          // Internal seam (same discipline as _onBeforeRootReaddir): regression tests inject a
+          // deterministic swap (root OR child directory) exactly before descending.
+          const descendHook = cfg._onBeforeChildDescend ?? eventsCfg()._onBeforeChildDescend
+          if (typeof descendHook === 'function') await descendHook({ childReal: child.real, parentReal: dirReal, depth })
+          // Re-verify the ROOT object before every descent, and pass the verified child's
+          // dev/ino into visit() so swapping either the root OR the child directory is caught
+          // within Node.js's path-based `node:fs` API (no cross-platform `openat`/`fdopendir`
+          // primitive exists in `node:fs` or on Windows).
+          const rootCheck = await verifyRootObject()
+          if (!rootCheck.ok) throw rootCompromised()
+          await visit(child.real, depth + 1, { dev: child.dev, ino: child.ino })
           continue
         }
         if (!lst.isFile()) continue
@@ -1713,22 +2245,47 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
         let fileReal
         try { fileReal = await realpathAsync(full) } catch { continue }
-        if (fileReal !== resolve(dirReal, entry.name) || !within(fileReal, rootReal) || isGuardedDataPath(fileReal)) {
+        if (!sameHostPath(fileReal, resolve(dirReal, entry.name)) || !within(fileReal, canonicalRoot) || isGuardedDataPath(fileReal)) {
           continue
         }
-        const rel = relative(rootReal, fileReal).replace(/\\/g, '/')
+        const rel = relative(canonicalRoot, fileReal).replace(/\\/g, '/')
         snapshot[rel] = { size: lst.size, mtimeMs: Math.round(lst.mtimeMs) }
         count += 1
       }
     }
 
-    await visit(rootReal, 0)
+    try {
+      await visit(canonicalRoot, 0, rootIdentity)
+    } catch (error) {
+      if (error?.code !== 'dsbot/root-compromised') throw error
+      // The root object changed or became unreadable mid-walk: every byte already collected
+      // may belong to a foreign tree, so the entire snapshot is discarded and the walk fails
+      // closed. Permission/IO failures surface through rootErrorCode for circuit breaking.
+      for (const key of Object.keys(snapshot)) delete snapshot[key]
+      return reject()
+    }
+    // Final post-walk verification: the object identity is re-read NOW (never the stale
+    // walk-start copy), so a swap landing inside the iteration window but stable at walk end
+    // is still caught, and probeFolder's approval-time comparison binds to a fresh identity.
+    const finalRoot = await verifyRootObject()
+    if (!finalRoot.ok) {
+      for (const key of Object.keys(snapshot)) delete snapshot[key]
+      return reject()
+    }
+    // canonicalRoot is exposed ONLY when the root itself was verified, read, and re-verified
+    // as the approved filesystem object. When depth-0 verification or reading fails (swap,
+    // deletion, permission loss) the walk may hold a partial or empty snapshot but callers
+    // must fail closed instead of committing it — hence canonicalRoot/rootIdentity null.
     return {
       snapshot,
       truncated,
       truncatedReason,
       visitedEntries,
       elapsedMs: Date.now() - startedAt,
+      canonicalRoot: rootWalked ? canonicalRoot : null,
+      rootIdentity: rootWalked ? finalRoot.identity : null,
+      rootErrorCode: rootError?.code ?? null,
+      rootErrorMessage: rootError?.message ?? null,
     }
   }
 
@@ -1741,23 +2298,75 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const cfg = watchObj.config
     const isUser = watchObj.createdBy === 'user'
     const callerBotId = isUser ? undefined : watchObj.createdBy
-    // Re-validate path on EVERY poll against symlink swaps or deleted/moved roots.
-    const realRoot = await assertSafeFolderPath(cfg.path, { isUser, callerBotId, target: watchObj.target })
+    // Re-validate path on EVERY poll against symlink swaps or deleted/moved roots, and capture
+    // the approved root's filesystem object identity at validation time.
+    const approvedRoot = await resolveSafeFolderRoot(cfg.path, { isUser, callerBotId, target: watchObj.target })
+    const realRoot = approvedRoot.realPath
     const privateOwnerBotId = findPrivateOwnerBotIdForFolder(realRoot)
-    const walk = await walkFolderSafe(realRoot, cfg)
+    const walkedAt = Date.now()
+    const walk = await walkFolderSafe(realRoot, { ...cfg, strictRootReal: true, expectedRootIdentity: approvedRoot.rootIdentity })
+    // A permission/IO failure on the root directory is NOT a transient swap: the watch path
+    // is broken and must surface through consecutive-error circuit breaking instead of a
+    // silent healthy-looking no-op. The previous folderSnapshot is preserved untouched by
+    // throwing before any commit — pollWatch increments errorCount and eventually pauses the
+    // watch with an operator-visible alert.
+    if (walk.rootErrorCode) {
+      throw Object.assign(
+        new Error(`Folder watch root unreadable (${walk.rootErrorCode}): ${walk.rootErrorMessage ?? realRoot}`),
+        { code: 'bot/folder-root-unreadable' },
+      )
+    }
+    // Fail closed — never commit a snapshot — unless the walk re-verified the root it actually
+    // traversed is the very same directory object resolveSafeFolderRoot approved. Throwing
+    // `bot/folder-root-unverified` preserves the prior snapshot untouched and surfaces the
+    // failure to pollWatch (incrementing errorCount/lastError) instead of treating repeated
+    // root-swap rejections as healthy polls that silently reset errorCount to zero.
+    if (!walk.canonicalRoot
+      || !sameHostPath(walk.canonicalRoot, realRoot)
+      || !identityMatches(walk.rootIdentity, approvedRoot.rootIdentity)
+      || findPrivateOwnerBotIdForFolder(walk.canonicalRoot) !== privateOwnerBotId) {
+      throw Object.assign(
+        new Error(`Folder watch root verification failed during walk: ${realRoot}`),
+        { code: 'bot/folder-root-unverified' },
+      )
+    }
     const current = walk.snapshot
     const prev = rtState.folderSnapshot
+    // A Bot that looks after a folder also works in it. Its own changes must not wake it: what
+    // it runs may write there each time, and it would never come to rest. What somebody else
+    // changed in the meantime it sees in that turn, or in its next look.
+    const own = watchObj.duty !== undefined && rt.workedSince?.(watchObj.duty, rtState.folderAt ?? 0) === true
+    rtState.folderAt = walkedAt
 
-    rtState.folderSnapshot = walk.truncated && prev && typeof prev === 'object'
-      ? { ...prev, ...current }
-      : current
+    let nextSnapshot
+    if (walk.truncated && prev && typeof prev === 'object') {
+      const maxFiles = cfg.maxFiles ?? DEFAULT_FOLDER_MAX_FILES
+      const snapshotCap = Math.max(Object.keys(current).length, maxFiles * 2)
+      const merged = { ...prev, ...current }
+      if (Object.keys(merged).length > snapshotCap) {
+        const currentKeys = new Set(Object.keys(current))
+        const unseenPrev = Object.entries(prev)
+          .filter(([rel]) => !currentKeys.has(rel))
+          .sort(([, a], [, b]) => (Number(b?.mtimeMs) || 0) - (Number(a?.mtimeMs) || 0))
+        const keepUnseenCount = Math.max(0, snapshotCap - currentKeys.size)
+        nextSnapshot = { ...current }
+        for (const [rel, meta] of unseenPrev.slice(0, keepUnseenCount)) {
+          nextSnapshot[rel] = meta
+        }
+      } else {
+        nextSnapshot = merged
+      }
+    } else {
+      nextSnapshot = current
+    }
+    rtState.folderSnapshot = nextSnapshot
     rtState.lastWalkStats = {
       visitedEntries: walk.visitedEntries,
       elapsedMs: walk.elapsedMs,
       truncated: walk.truncated,
       truncatedReason: walk.truncatedReason,
     }
-    if (!rtState.baselined || !prev || typeof prev !== 'object') {
+    if (!rtState.baselined || !prev || typeof prev !== 'object' || own) {
       rtState.baselined = true
       return { events: [], changed: false }
     }
@@ -1952,6 +2561,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         if (!uid) continue
         const msgAccount = String(cfg.account || msg?.accountId || msg?.accountEmail || '')
         const key = `${msgAccount}:${folderName}:${uid}`
+        seenUids.delete(key)
         seenUids.add(key)
       }
       rtState.seenMailUids = [...seenUids].slice(-SEEN_CAP)
@@ -1970,7 +2580,12 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (!uid) continue
       const msgAccount = String(cfg.account || msg?.accountId || msg?.accountEmail || '')
       const key = `${msgAccount}:${folderName}:${uid}`
-      if (seenUids.has(key) || seenInBatch.has(key)) continue
+      if (seenUids.has(key)) {
+        seenUids.delete(key)
+        seenUids.add(key)
+        continue
+      }
+      if (seenInBatch.has(key)) continue
       seenInBatch.add(key)
       let bucket = unseenByAccount.get(msgAccount)
       if (!bucket) {
@@ -2152,6 +2767,10 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     // Work on a deep clone during probing so any mid-poll API failure NEVER persists
     // mutated cursors/seen-sets/trackedPrs for events that were never delivered.
     const workingRtState = structuredClone(rtState)
+    let deliveredCount = 0
+    let pollPauseReason = null
+    let pollPauseDetail = null
+    let trailingDeadLettered = 0
 
     try {
       let result
@@ -2170,10 +2789,6 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       }
 
       // Commit-after-intake: deliver every emitted event BEFORE persisting cursor/runtime state.
-      let deliveredCount = 0
-      let pollPauseReason = null
-      let pollPauseDetail = null
-      let trailingDeadLettered = 0
       for (let i = 0; i < result.events.length; i += 1) {
         const ev = result.events[i]
         if (!isTokenValid(token)) {
@@ -2196,6 +2811,21 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
               || d?.outcome === 'paused_context_queue_full'),
         )
         if (pauseDecision) {
+          const liveAfterPause = router.getWatch(id)
+          const pauseCommitted = Boolean(
+            pauseDecision.bookkeepingComplete !== false
+            && liveAfterPause
+            && liveAfterPause.status === 'paused'
+            && liveAfterPause.version === startVersion + 1,
+          )
+          if (!pauseCommitted) {
+            return {
+              ok: false,
+              emitted: deliveredCount,
+              error: pauseDecision.reason || 'Watch pause failed to persist',
+              watch: liveAfterPause,
+            }
+          }
           pollPauseReason = pauseDecision.pauseReason ?? (
             pauseDecision.outcome === 'paused_rate_limit'
               ? 'rate_limit'
@@ -2208,14 +2838,23 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
             if (!isTokenValid(token)) {
               return { ok: false, skipped: 'stale_lease', emitted: deliveredCount }
             }
+            const liveTrailing = router.getWatch(id)
+            if (
+              !liveTrailing
+              || liveTrailing.status !== 'paused'
+              || liveTrailing.pauseReason !== pollPauseReason
+              || liveTrailing.version !== startVersion + 1
+            ) {
+              break
+            }
             if (typeof onPausedTrailingEvent === 'function') {
-              await onPausedTrailingEvent(result.events[j], watchObj, {
+              const trailingRes = await onPausedTrailingEvent(result.events[j], watchObj, {
                 nowMs: effectiveNowMs,
                 pauseReason: pollPauseReason,
                 reason: pollPauseDetail,
                 token,
               })
-              trailingDeadLettered += 1
+              if (trailingRes?.dlqEntry != null) trailingDeadLettered += 1
             }
           }
           break
@@ -2267,10 +2906,21 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         return { ok: false, skipped: 'stale_lease', emitted: 0 }
       }
       const liveWatch = router.getWatch(id)
+      const msg = String(rt.redactSecrets?.(error?.message ?? String(error)) ?? error?.message ?? error).slice(0, 300)
+      const pausedByThisPoll = Boolean(
+        liveWatch
+        && pollPauseReason
+        && liveWatch.status === 'paused'
+        && liveWatch.pauseReason === pollPauseReason
+        && liveWatch.version === startVersion + 1,
+      )
+      if (pausedByThisPoll) {
+        if (!manual) rt.warn?.('ds-bot: external watch %s (%s) paused trailing-event preservation error: %s', watchObj.name, watchObj.id, msg)
+        return { ok: false, error: msg, paused: true, pauseReason: pollPauseReason, emitted: deliveredCount, watch: liveWatch }
+      }
       if (!liveWatch || liveWatch.version !== startVersion) {
         return { ok: true, skipped: 'stale_watch', emitted: 0, watch: liveWatch }
       }
-      const msg = String(rt.redactSecrets?.(error?.message ?? String(error)) ?? error?.message ?? error).slice(0, 300)
       rtState.lastError = msg
       if (error?.authRevoked === true) {
         rtState.pausedReason = `Authorization revoked: ${msg}`
@@ -2413,9 +3063,11 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
   return {
     validateConfig,
+    mailBlocked,
     verifyWatchEnable,
     verifyWatchSecretAtRuntime,
     assertSafeFolderPath,
+    resolveSafeFolderRoot,
     walkFolderSafe,
     readRuntime,
     clearRuntime,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -1873,6 +1873,34 @@ describe('Windows test shard runner', () => {
     assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries'], {}), /retries/i)
     assert.throws(() => parseCliArgs(['--shard', '1/6', '--timeout', '0'], {}), /timeout/i)
     assert.throws(() => parseCliArgs(['--shard', '1/6', '--timeout='], {}), /timeout/i)
+  })
+
+  it('matches a failure reported from the real directory of an aliased shard cwd', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsb-shard-alias-'))
+    try {
+      const actual = join(root, 'actual')
+      const alias = join(root, 'alias')
+      mkdirSync(actual)
+      symlinkSync(actual, alias, process.platform === 'win32' ? 'junction' : 'dir')
+      writeFileSync(join(actual, 'retry.test.js'), [
+        "import { existsSync, writeFileSync } from 'node:fs'",
+        "import test from 'node:test'",
+        "test('transient failure', () => {",
+        "  if (!existsSync('attempt')) { writeFileSync('attempt', '1'); throw new Error('retry me') }",
+        '})',
+      ].join('\n'))
+      const { NODE_TEST_CONTEXT: _ignored, ...env } = process.env
+      const logs = []
+      const result = runShardFiles({
+        files: ['retry.test.js'], cwd: alias, retries: 1, env, importModule: null,
+        log: line => logs.push(line),
+      })
+      assert.equal(result.status, 0, logs.join('\n'))
+      assert.deepEqual(result.flaked, ['retry.test.js'])
+      assert.deepEqual(result.failed, [])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('retries only failing files sequentially, logs a flake warning on recovery, and still fails on persistent errors', () => {
