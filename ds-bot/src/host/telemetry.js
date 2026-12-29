@@ -476,6 +476,10 @@ export function install(rt) {
       if (isPathWithin(cwd, bot.workDir)) return true
       if (isPathWithin(cwd, join(home, 'memory', 'bots', bot.id))) return true
       if (isPathWithin(cwd, join(home, 'browser-profiles', bot.id))) return true
+      if (isPathWithin(cwd, bot.archivePath)) return true
+      for (const path of bot.archivePaths ?? []) {
+        if (isPathWithin(cwd, path)) return true
+      }
     }
     for (const archive of rt.state?.privateArchives ?? []) {
       if (isPathWithin(cwd, archive?.archivePath)) return true
@@ -962,8 +966,8 @@ export function install(rt) {
         if (typeof term !== 'string' || term === '') continue
         if (where === term || where.includes(`"${term}"`)) return true
       }
-      if (typeof archive?.archivePath === 'string' && archive.archivePath !== '' && where.includes(archive.archivePath)) {
-        return true
+      for (const archivePath of [archive?.archivePath, ...(archive?.archivePaths ?? [])]) {
+        if (typeof archivePath === 'string' && archivePath !== '' && where.includes(archivePath)) return true
       }
     }
     for (const bot of Object.values(rt.state?.bots ?? {})) {
@@ -971,6 +975,9 @@ export function install(rt) {
       for (const term of [bot?.id, bot?.name]) {
         if (typeof term !== 'string' || term === '') continue
         if (where === term || where.includes(`"${term}"`)) return true
+      }
+      for (const archivePath of [bot?.archivePath, ...(bot?.archivePaths ?? [])]) {
+        if (typeof archivePath === 'string' && archivePath !== '' && where.includes(archivePath)) return true
       }
     }
     return false

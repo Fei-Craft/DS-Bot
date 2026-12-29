@@ -562,7 +562,7 @@ export function install(rt) {
     // `sessionId` is the Bot's current own-chat part; `parts` its earlier ones.
     // `waiting`: the Bot holds its greeting until the user picks its model or fixes
     // what failed it. `blocked`: the facts of a failure only the user can fix (turns.js).
-    bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, pace: _pace, retiredChatSessions: _retiredChats, memoryClearGeneration: _memoryClearGeneration, ...bot }) => {
+    bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, pace: _pace, retiredChatSessions: _retiredChats, memoryClearGeneration: _memoryClearGeneration, archivePath: _archivePath, archivePaths: _archivePaths, archiving: _archiving, ...bot }) => {
       const partId = rt.chatOf(bot.id)
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
       const workers = rt.publicWorkersOf?.(bot.id)

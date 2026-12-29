@@ -1712,6 +1712,7 @@ export function install(rt) {
     forgetBotReview?.(sessions)
     forgetTidyScope?.(scopeKey(ownScope(botId)))
     const dir = dirOf(ownScope(botId))
+    const privateBot = bot?.private === true || rt.isPrivate(botId)
     summaries.delete(botId)
     summaryFailures.delete(botId)
     if (news.delete(botId)) rt.bumpLive?.('memoryNews')
@@ -1744,7 +1745,11 @@ export function install(rt) {
       await pruneSnapshotsAsync()
       // The memory is in the archive from here: a log row that cannot be written must not
       // hide where it went, which the privacy guard needs to keep a private archive closed.
-      await journalRow({ id: randomUUID(), time: nextRowTime(), op: 'archive', scope: scopeKey(ownScope(botId)), actor: 'user', actorName: 'user', botName: bot?.name, to: `archive/${name}` }, lease)
+      // A private Bot's row keeps only its scope: the shared log never names it or its folder.
+      await journalRow({
+        id: randomUUID(), time: nextRowTime(), op: 'archive', scope: scopeKey(ownScope(botId)), actor: 'user', actorName: 'user',
+        ...(privateBot ? {} : { botName: bot?.name, to: `archive/${name}` }),
+      }, lease)
         .catch(error => rt.warn('ds-bot: archive of the memory of %s not logged: %s', bot?.name ?? botId, error))
       return join(root, 'archive', name)
     }).catch(error => rt.warn('ds-bot: memory of %s not archived: %s', bot?.name ?? botId, error))

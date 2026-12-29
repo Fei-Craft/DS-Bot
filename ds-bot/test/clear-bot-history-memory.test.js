@@ -39,6 +39,7 @@ test('clearing with memory archives the Bot own memory and leaves team and other
   const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
   assert.equal(reply.ok, true, JSON.stringify(reply))
   assert.equal(reply.value.memoryCleared, true)
+  assert.equal(rt.state.bots.b1.memoryClearGeneration, 1, 'clearing memory invalidates in-flight memory reviews')
   const freshId = reply.value.sessionId
 
   assert.equal(existsSync(join(home, 'memory', 'bots', 'b1')), false)
@@ -106,6 +107,7 @@ test('keeping memory leaves it usable, while cleared snapshots and other Bots st
   const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
   assert.equal(reply.ok, true, JSON.stringify(reply))
   assert.equal(reply.value.memoryCleared, false)
+  assert.equal(rt.state.bots.b1.memoryClearGeneration, undefined, 'keeping memory leaves in-flight memory reviews alone')
   assert.equal(existsSync(join(home, 'memory', 'bots', 'b1', 'MEMORY.md')), true)
   assert.equal(existsSync(join(home, 'memory', 'archive')), false)
   assert.equal(journalRows(home).some(entry => entry.op === 'archive'), false)
@@ -175,6 +177,34 @@ test('a second clear keeps the first private memory archive registered', async (
   assert.deepEqual(rt.state.bots.b1.archivePaths, [firstPath, secondPath], 'both archives stay registered')
   assert.equal(existsSync(firstPath), true)
   assert.equal(existsSync(secondPath), true)
+
+  const state = await rt.channelCall('state', {})
+  assert.equal(state.ok, true, JSON.stringify(state).slice(0, 300))
+  const viewBot = state.value.bots.find(entry => entry.id === 'b1')
+  assert.equal('archivePath' in viewBot, false)
+  assert.equal('archivePaths' in viewBot, false)
+  assert.equal('archiving' in viewBot, false)
+})
+
+test('a private Bot archive row in the shared change log names neither the Bot nor its archive folder', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home } = h
+  await rt.load()
+  rt.state.bots.b1.private = true
+  assert.equal((await rt.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_MEM_OWN_B1 Hidden fact' })).ok, true)
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, true)
+  assert.ok(rt.state.bots.b1.archivePath?.startsWith(join(home, 'memory', 'archive')))
+  const archiveRows = journalRows(home).filter(row => row.op === 'archive' && row.scope === 'bot:b1')
+  assert.equal(archiveRows.length, 1, 'the shared log keeps the archive cutoff for this memory history')
+  assert.equal('botName' in archiveRows[0], false, 'the shared log must not name a private Bot')
+  assert.equal('to' in archiveRows[0], false, 'the shared log must not name the private archive folder')
+  assert.equal(JSON.stringify(archiveRows[0]).includes('Chief'), false)
+  assert.equal(JSON.stringify(archiveRows[0]).includes('archive/b1-'), false)
+  const history = await rt.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(history.ok, true, JSON.stringify(history).slice(0, 300))
+  assert.equal(history.value.rows.some(row => String(row.text ?? '').includes('CANARY_MEM_OWN_B1')), false, 'archived changes still leave the history')
 })
 
 test('archived memory stays gone after a restart', async (t) => {
@@ -252,6 +282,12 @@ test('a private Bot whose cleared memory registration cannot be saved reports me
   assert.equal(rt.state.bots.b1.archiving, true, 'the archive stays closed in memory')
   assert.ok(rt.state.bots.b1.archivePath?.startsWith(join(home, 'memory', 'archive')))
   assert.ok(warnings.some(line => line.includes('cleared memory registration of') && line.includes('not saved: lock lost')))
+  const state = await rt.channelCall('state', {})
+  assert.equal(state.ok, true, JSON.stringify(state).slice(0, 300))
+  const viewBot = state.value.bots.find(entry => entry.id === 'b1')
+  assert.equal('archivePath' in viewBot, false)
+  assert.equal('archivePaths' in viewBot, false)
+  assert.equal('archiving' in viewBot, false, 'the transient archive guard stays host-only')
   rt.save = origSave
 })
 
@@ -305,6 +341,7 @@ test('a delete of a Bot whose memory clear is running is refused as busy, and su
   assert.equal(rt.state.bots.b1, undefined)
   const archived = rt.state.privateArchives.find(entry => entry.id === 'b1')
   assert.ok(archived, 'the deleted private Bot keeps its archive record')
+  assert.equal(archived.archivePath, archivePath, 'the latest cleared archive stays the record archivePath')
   assert.ok(archived.archivePaths.includes(archivePath), 'the archive path registered by the clear rides onto the deleted Bot record')
   assert.equal(archived.archiving, undefined, 'the archive root stays open only through the registered path')
 })

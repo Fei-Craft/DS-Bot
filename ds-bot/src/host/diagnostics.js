@@ -1829,6 +1829,12 @@ export function install(rt) {
         if (typeof archivePath === 'string' && archivePath !== '' && value.includes(archivePath)) return true
       }
     }
+    for (const bot of Object.values(rt.state?.bots ?? {})) {
+      if (bot?.private !== true && rt.isPrivate?.(bot.id) !== true) continue
+      for (const archivePath of [bot?.archivePath, ...(bot?.archivePaths ?? [])]) {
+        if (typeof archivePath === 'string' && archivePath !== '' && value.includes(archivePath)) return true
+      }
+    }
     for (const term of [...info.botIds, ...info.botNames]) {
       if (typeof term !== 'string' || term === '') continue
       if (value === term || value.includes(`"${term}"`)) return true

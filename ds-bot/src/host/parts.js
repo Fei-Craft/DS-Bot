@@ -11450,7 +11450,7 @@ export function install(rt) {
           else task.inheritedSegments = kept
         }
         bot.retiredChatSessions = [...new Set([...(Array.isArray(bot.retiredChatSessions) ? bot.retiredChatSessions : []), ...oldSids])]
-        bot.memoryClearGeneration = (bot.memoryClearGeneration ?? 0) + 1
+        if (clearMemory === true) bot.memoryClearGeneration = (bot.memoryClearGeneration ?? 0) + 1
         for (const sid of oldSids) {
           state.switching[sid] = { botId: bot.id, archiveOnly: true, since }
           for (const key of ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs', 'exchangeTurns']) {
