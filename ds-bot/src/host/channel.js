@@ -837,6 +837,7 @@ export function install(rt) {
     bots: rt.workView(),
     agents: rt.agentWorkView?.() ?? {},
     rooms: rt.roomWorkView(),
+    workers: rt.workerWorkView?.() ?? {},
     delegations: rt.roomDelegationsView?.() ?? {},
     activeRooms: Object.values(state.rooms ?? {}).filter(room => rt.roomActive?.(room.id) === true).map(room => room.id),
     approvals,
@@ -1027,6 +1028,7 @@ export function install(rt) {
       handler: async ({ body }) => {
         await rt.load()
         if (body.roomId ? !rt.roomOf(body.roomId) || body.botId : !rt.botOf(body.botId)) throw invalid('Unknown conversation')
+        if (body.workerId) return [rt.publicWorkerOf(body.botId, body.roomId, body.workerId)]
         return rt.publicWorkersOf(body.botId, body.roomId, body.before)
       },
     },
@@ -1035,6 +1037,13 @@ export function install(rt) {
       handler: async ({ body }) => {
         await rt.load()
         return rt.inspectWorker(body.botId, body.workerId, body.roomId)
+      },
+    },
+    'worker-start': {
+      handler: async ({ body }) => {
+        await rt.load()
+        const key = body.requestId && JSON.stringify(['user-start', body.botId, body.requestId])
+        return rt.startUserWorker(body.botId, body, key)
       },
     },
     'worker-send': {
@@ -1259,14 +1268,19 @@ export function install(rt) {
       else if (body.runningEnter === 'queue' || body.runningEnter === null) delete state.prefs.runningEnter
     }
     if (body.settingsExpanded !== undefined) {
-      if (body.settingsExpanded === true) state.prefs.settingsExpanded = true
-      else if (body.settingsExpanded === false || body.settingsExpanded === null) delete state.prefs.settingsExpanded
+      if (body.settingsExpanded === false) state.prefs.settingsExpanded = false
+      else if (body.settingsExpanded === true || body.settingsExpanded === null) delete state.prefs.settingsExpanded
     }
     if (body.backgroundAfterSec !== undefined) {
       const seconds = body.backgroundAfterSec
       if (seconds === null) delete state.prefs.backgroundAfterSec
       else if (Number.isInteger(seconds) && seconds >= 0 && seconds <= BACKGROUND_AFTER_MAX_SEC) state.prefs.backgroundAfterSec = seconds
       else throw invalid(`The background wait is 0 to ${BACKGROUND_AFTER_MAX_SEC} seconds`)
+    }
+    if (body.restHours !== undefined) {
+      if (body.restHours === null) delete state.prefs.restHours
+      else if (Number.isFinite(body.restHours) && body.restHours >= 0) state.prefs.restHours = body.restHours
+      else throw invalid('The break before a new part is a number of hours, or 0 for never')
     }
     if (body.memoryAutoRecall !== undefined) {
       if (body.memoryAutoRecall === false) state.prefs.memoryAutoRecall = false
