@@ -45,6 +45,10 @@ export function createCompactLazy({
     )
   }
   CompactLazy.reset = reset
-  CompactLazy.preload = LazyComponent.preload
+  CompactLazy.preload = () => {
+    // Drop React.lazy's rejected payload before a successful preload clears loadFailed.
+    if (loadFailed) reset()
+    return LazyComponent.preload()
+  }
   return CompactLazy
 }

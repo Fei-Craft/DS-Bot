@@ -31342,7 +31342,7 @@ var init_transcript_compaction = __esm({
     isVisibleWorkerReceipt = (w) => Boolean(w?.report) && !isWorkerWaiting(w) && (!w.delivery || w.delivery === "direct" || ["failed", "needs_verification", "stopped"].includes(w.status) || w.status === "partial" && (w.delivery !== "synthesize" && !(w.delivery === "aggregate" && w.batchClosed) || w.report.errors > 0));
     groupFailureSignature = (r) => !r || typeof r !== "object" ? "" : `${r.botId ?? ""}\0${turnErrorSignature({ code: r.code, status: r.status, message: r.text })}`;
     isFoldableRelay = (r) => Boolean(r && typeof r === "object" && FOLD_RELAYS.has(r.kind) && !(r.kind === "done" && r.changes !== void 0) && !(r.kind === "schedule" && isScheduleChangeText(r.text)));
-    isFoldableChatEventRow = (r) => Boolean(r && typeof r === "object" && !r.transcriptProgress && (r.kind === "event" && FOLD_EVENTS.has(r.role) && !(r.role === "schedule" && (typeof r.text === "string" && r.text.trim() !== "" || typeof r.fullText === "string" && r.fullText.trim() !== "")) || r.kind === "relay" && isFoldableRelay(r.reply)));
+    isFoldableChatEventRow = (r) => Boolean(r && typeof r === "object" && (r.kind === "event" && FOLD_EVENTS.has(r.role) && !(r.role === "schedule" && (typeof r.text === "string" && r.text.trim() !== "" || typeof r.fullText === "string" && r.fullText.trim() !== "")) || r.kind === "relay" && isFoldableRelay(r.reply)));
     compactChatRows = (rows2, { visit = null, separatorGapMs = GAP_MS } = {}) => compactRelayList(rows2, {
       visit,
       gap: separatorGapMs,
@@ -87111,14 +87111,18 @@ function roomProgressKey(row) {
 function foldRoomProgress(rows2, rowKey, isUnread = () => false) {
   const complete = /* @__PURE__ */ new Set();
   const eligible = /* @__PURE__ */ new WeakMap();
-  for (let i = rows2.length - 1; i >= 0; i -= 1) {
-    const row = rows2[i];
+  const collect = (row) => {
     const key = roomProgressKey(row);
-    if (key === null) continue;
+    if (key === null) return;
     if (row.transcriptProgress.phase === "complete") complete.add(key);
     if (row.kind === "post" && row.transcriptProgress.phase === "step" && complete.has(key) && typeof row.text === "string" && row.text.trim() && !row.presented?.length && !hasLink(row.text) && !row.files?.length && !row.images?.length && !row.file && !row.changes && !row.claims) {
       eligible.set(row, key);
     }
+  };
+  for (let i = rows2.length - 1; i >= 0; i -= 1) {
+    const row = rows2[i];
+    if (row.kind === "event-group") row.items.forEach(collect);
+    else collect(row);
   }
   return foldProgress(rows2, (row) => eligible.get(row) ?? null, rowKey, isUnread);
 }

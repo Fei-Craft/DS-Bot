@@ -95,11 +95,9 @@ function roomProgressKey(row) {
 export function foldRoomProgress(rows, rowKey, isUnread = () => false) {
   const complete = new Set()
   const eligible = new WeakMap()
-  // Look backward so a completion only folds progress published before it.
-  for (let i = rows.length - 1; i >= 0; i -= 1) {
-    const row = rows[i]
+  const collect = row => {
     const key = roomProgressKey(row)
-    if (key === null) continue
+    if (key === null) return
     if (row.transcriptProgress.phase === 'complete') complete.add(key)
     if (row.kind === 'post' && row.transcriptProgress.phase === 'step' && complete.has(key)
       && typeof row.text === 'string' && row.text.trim() && !row.presented?.length
@@ -107,6 +105,13 @@ export function foldRoomProgress(rows, rowKey, isUnread = () => false) {
       && !row.files?.length && !row.images?.length && !row.file && !row.changes && !row.claims) {
       eligible.set(row, key)
     }
+  }
+  // Only earlier posts can fold. Quiet completion notices may already be
+  // grouped with other events, each carrying its own Bot and exchange.
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const row = rows[i]
+    if (row.kind === 'event-group') row.items.forEach(collect)
+    else collect(row)
   }
   return foldProgress(rows, row => eligible.get(row) ?? null, rowKey, isUnread)
 }
