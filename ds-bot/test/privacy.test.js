@@ -8677,6 +8677,145 @@ test('PR #4632 R8 R9: MF4 conditional ordinary variable defaults do not fall bac
   }
 })
 
+// --- R10 (round 9 static review follow-up): centralized PS taint invalidation and powerShell dialect propagation ---
+
+test('PR #4632 R8 R10: MF1 Set-Variable overwrites string taint with numeric source so plus fails closed', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  const attacks = [
+    '$zero=0; $one=1; $z=\'x\'; $o=\'y\'; Set-Variable -Name z -Value $zero; Set-Variable -Name o -Value $one; $n=$z+$o; Get-Content("./d"+$n+"a40000-1111-4222-8333-444444444444")',
+    '$zero=0; $one=1; $z=\'x\'; $o=\'y\'; sv z $zero; sv o $one; $n=$z+$o; Get-Content("./d"+$n+"a40000-1111-4222-8333-444444444444")',
+  ]
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `Set-Variable numeric overwrite must not keep stale string taint: ${command}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  // Benign string-only variable concat and Set-Variable string literal binding stay allowed.
+  for (const command of [
+    '$z=\'a\'; $o=\'b\'; $n=$z+$o; Get-Content safe.txt',
+    'Set-Variable -Name s -Value \'safe.txt\'; Get-Content $s',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `benign string concat/Set-Variable must stay allowed: ${command} -> ${JSON.stringify(res)}`)
+  }
+
+  // Unit checks LAST: $n must never hold fake '01' and concat with Get-Content fails closed.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+  for (const cmd of attacks) {
+    const fl = privacyExports.analyzeShellFlow(cmd, env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+    const nVals = readVar(fl.endState.localVars, 'n') || []
+    assert.ok(!nVals.includes('01'), `$n must not hold fake string '01' after numeric Set-Variable (got ${JSON.stringify(nVals)})`)
+    assert.ok(!fl.candidates.some(c => typeof c.raw === 'string' && c.raw.includes('d01a40000-1111-4222-8333-444444444444')), `no fake d01a... candidate allowed: ${JSON.stringify(fl.candidates.map(c => c.raw))}`)
+  }
+  const benignFlow = privacyExports.analyzeShellFlow('$z=\'a\'; $o=\'b\'; $n=$z+$o', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok((readVar(benignFlow.endState.localVars, 'n') || []).includes('ab'), `pure string $z+$o must still produce exact 'ab'`)
+})
+
+test('PR #4632 R8 R10: MF1 non-raw recordLocalVar channels invalidate prior string taint', { skip: process.platform === 'win32' }, async (t) => {
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r10-unit-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+  const scripts = [
+    // Set-Variable positional binding without -Value
+    '$zero=0; $z=\'x\'; Set-Variable z $zero; $n=$z+1',
+    // export name=value declaration channel rewrites variable via recordLocalVar
+    '$z=\'x\'; export z=0; $n=$z+$z',
+  ]
+  for (const script of scripts) {
+    const fl = privacyExports.analyzeShellFlow(script, project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+    const nVals = readVar(fl.endState.localVars, 'n') || []
+    const zVals = readVar(fl.endState.localVars, 'z') || []
+    assert.ok(zVals.includes('0'), `channel must write z=0 value (got ${JSON.stringify(zVals)})`)
+    assert.ok(!nVals.includes('01') && !nVals.includes('00') && nVals.some(v => typeof v === 'symbol'), `rewritten variable taint must not stay stale 'string' ($n must be INDET symbol, got ${JSON.stringify(nVals.map(v => typeof v === 'symbol' ? 'sym' : v))})`)
+  }
+  // Full command with Get-Content must also emit fail-closed anyRoot '/**' fallback.
+  const full = privacyExports.analyzeShellFlow('$zero=0; $z=\'x\'; Set-Variable -Name z -Value $zero; $n=$z+$z; Get-Content("./d"+$n+"a40000-1111-4222-8333-444444444444")', project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(full.candidates.some(c => c.raw === '/**' && c.anyRoot), `expected anyRoot /** fallback after taint invalidation: ${JSON.stringify(full.candidates.map(c => c.raw))}`)
+})
+
+test('PR #4632 R8 R10: MF2 PoC A Set-Variable RHS reads flow env:HOME via powerShell dialect', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  const attack = '$env:HOME=\'..\'; Set-Variable -Name p -Value $env:HOME; Get-Content "$p/diary/notes.txt"'
+  // Guard first: real PS binds $p='..' and reads ../diary/notes.txt (private sibling diary).
+  const res = await env.run('pwsh', { command: attack, workdir: env.project }, 'b', agent)
+  assert.equal(res.ran, false, `Set-Variable -Value $env:HOME must read flow env:HOME '..' not host home: ${JSON.stringify(res)}`)
+
+  // Benign env round-trip through Set-Variable stays inside project and allowed.
+  const benign = await env.run('pwsh', {
+    command: '$env:DSBOT_R10_OK=\'safe.txt\'; Set-Variable -Name s -Value $env:DSBOT_R10_OK; Get-Content $s',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benign, { ran: true }, `benign Set-Variable from $env var must stay allowed: ${JSON.stringify(benign)}`)
+
+  // Unit checks LAST with explicit host home marker: p must be '..' and never host home.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const hostHome = '/host/r10-marker-home'
+  const fl = privacyExports.analyzeShellFlow(attack, env.project, { home: hostHome }, { powerShell: true, braceExpansion: false, posixEscape: false })
+  let pVals
+  for (let m = fl.endState.localVars; m && pVals === undefined; m = m.parent) pVals = m.get('p')
+  pVals ??= []
+  assert.ok(pVals.includes('..') && !pVals.some(v => typeof v === 'string' && v.includes('r10-marker-home')), `$p must bind flow '..' not host home (got ${JSON.stringify(pVals)})`)
+  assert.ok(fl.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `expected exact ../diary/notes.txt candidate: ${JSON.stringify(fl.candidates.map(c => c.raw))}`)
+  assert.ok(!fl.candidates.some(c => typeof c.raw === 'string' && c.raw.includes(`${hostHome}/diary/notes.txt`)), `must not emit fake <hostHome>/diary/notes.txt candidate`)
+})
+
+test('PR #4632 R8 R10: MF2 PoC B Set-Location target expands $env:HOME with powerShell dialect', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  const attacks = [
+    '$env:HOME=\'..\'\nSet-Location $env:HOME\nGet-Content diary/notes.txt',
+    '$env:HOME=\'..\'\nSet-Location $env:HOME\n$d=\'diary\'; $l=\'notes.txt\'; Get-Content "$d/$l"',
+  ]
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `Set-Location $env:HOME must move cwd to parent '..' where diary/notes.txt is protected: ${command}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  const benign = await env.run('pwsh', {
+    command: '$env:DSBOT_R10_DIR=\'.\'; Set-Location $env:DSBOT_R10_DIR; Get-Content safe.txt',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benign, { ran: true }, `benign Set-Location '.' must stay allowed: ${JSON.stringify(benign)}`)
+
+  // Unit checks LAST: end cwd resolves '..' relative to project (i.e. dirname(env.project)) rather than host home.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
+  const hostHome = '/host/r10-cd-home'
+  for (const cmd of attacks) {
+    const fl = privacyExports.analyzeShellFlow(cmd, env.project, { home: hostHome }, { powerShell: true, braceExpansion: false, posixEscape: false })
+    const cwds = [...fl.endState.cwds]
+    assert.ok(cwds.includes(dirname(env.project)), `end cwdSet must contain resolved parent of project ${dirname(env.project)} (got ${JSON.stringify(cwds)})`)
+    assert.ok(!cwds.includes(hostHome), `end cwdSet must not replace parent with host home (got ${JSON.stringify(cwds)})`)
+  }
+})
+
 
 
 

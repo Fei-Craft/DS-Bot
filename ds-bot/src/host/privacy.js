@@ -1037,6 +1037,7 @@ function deleteLocalVarEntry(map, name) {
   const wasPresent = map.parent !== undefined ? getLocalVarEntry(map, name) !== undefined : map.has(name)
   if (!wasPresent) return
   map.delete(name)
+  if (!name.startsWith('env:')) setPsVarKind(map, name, 'unknown')
   if (map.lowerMap) {
     const lower = name.toLowerCase()
     let replacement
@@ -1509,17 +1510,17 @@ function expandShellTokenVariantsWithMeta(token, vars, pwd, localVars, depth = 0
   }
 }
 
-function expandShellTokenVariants(token, vars, pwd, localVars, depth = 0) {
-  return expandShellTokenVariantsWithMeta(token, vars, pwd, localVars, depth).values
+function expandShellTokenVariants(token, vars, pwd, localVars, depth = 0, options = {}) {
+  return expandShellTokenVariantsWithMeta(token, vars, pwd, localVars, depth, options).values
 }
 
 function expandShellToken(token, vars, pwd, localVars) {
   return expandShellTokenVariants(token, vars, pwd, localVars)[0] ?? token
 }
 
-function expandShellText(text, vars, pwd, localVars) {
+function expandShellText(text, vars, pwd, localVars, options = {}) {
   if (typeof text !== 'string' || text === '' || !vars) return text
-  const envExpanded = expandShellExprVariantsWithMeta(text, vars, pwd, localVars, 0, Math.max(4096, text.length + 4096)).values[0] ?? text
+  const envExpanded = expandShellExprVariantsWithMeta(text, vars, pwd, localVars, 0, Math.max(4096, text.length + 4096), options).values[0] ?? text
   if (!vars.home || !envExpanded.includes('~')) return envExpanded
   const userPart = vars.username ? vars.username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : ''
   const tildeRe = userPart
@@ -4037,11 +4038,18 @@ function skipCommandWrappers(tokens) {
   return idx < tokens.length ? idx : -1
 }
 
-function recordLocalVar(map, name, values, { append = false, conditional = false, defaultValues } = {}) {
+function recordLocalVar(map, name, values, { append = false, conditional = false, defaultValues, psKind } = {}) {
   if (!name) return
+  // Central PS taint invariant: every ordinary-variable value rewrite defaults taint to 'unknown'
+  // (fail-closed) unless the caller explicitly supplies a proven psKind. Only PS strict `+`/`+=`
+  // evaluation reads PS_VAR_KIND_STORE, so POSIX variable behavior is completely unchanged.
+  const applyWriteTaint = () => {
+    if (!name.startsWith('env:')) setPsVarKind(map, name, psKind ?? 'unknown')
+  }
   const existing = getLocalVarEntry(map, name)
   if (existing === undefined && localVarTrackedCount(map) >= 64) {
     addOverflowedVar(map, name)
+    applyWriteTaint()
     return
   }
   let incomingIndeterminate = false
@@ -4106,6 +4114,7 @@ function recordLocalVar(map, name, values, { append = false, conditional = false
   if (hasUnset) packed.push(SHELL_VAR_UNSET)
   if (hasIndeterminate) packed.push(SHELL_VAR_INDETERMINATE)
   setLocalVarEntry(map, name, packed)
+  applyWriteTaint()
 }
 
 // A small, fully understood PowerShell subset (straight-line assignments, commands and
@@ -4611,7 +4620,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     const out = []
     let indeterminate = false
     for (const baseDir of bases) {
-      const meta = expandShellTokenVariantsWithMeta(raw, vars, baseDir, sourceVars)
+      const meta = expandShellTokenVariantsWithMeta(raw, vars, baseDir, sourceVars, 0, { powerShell })
       out.push(...meta.values)
       if (meta.indeterminate) indeterminate = true
     }
@@ -5113,9 +5122,22 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       else if (varVal === undefined) varVal = tok.value
     }
     if (varName && varVal !== undefined) {
+      // Propagate proven taint on simple single-variable copies ($b / ${b}), integer literals or
+      // single-quoted string literals; any other RHS defaults to 'unknown' via recordLocalVar.
+      let svKind = 'unknown'
+      if (powerShell && !varName.startsWith('env:')) {
+        const vRaw = String(varVal).trim()
+        if (/^'(?:[^']|'')*'$/.test(vRaw)) svKind = 'string'
+        else if (/^-?\d+$/.test(vRaw)) svKind = 'numeric'
+        else {
+          const vm = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(vRaw) || /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(vRaw)
+          if (vm !== null) svKind = getPsVarKind(localVars, vm[1].toLowerCase()) ?? 'unknown'
+        }
+      }
       recordLocalVar(localVars, varName, expandRhs(varVal), {
         conditional,
         defaultValues: conditional ? defaultsFor(varName) : undefined,
+        ...(powerShell && !varName.startsWith('env:') ? { psKind: svKind } : {}),
       })
     }
     return { persistent: true, cmdVars: localVars }
@@ -5851,6 +5873,14 @@ function cloneLocalVars(map) {
       }
     }
   }
+  // Copy PS taint entries along the same outer-to-inner layer order as variable values so cloned
+  // localVars tables keep 'string'/'numeric'/'unknown' taint instead of losing it on cross-block merge.
+  const taintChain = []
+  for (let cur = map; cur !== undefined; cur = cur.parent) taintChain.push(cur)
+  for (let i = taintChain.length - 1; i >= 0; i -= 1) {
+    const km = PS_VAR_KIND_STORE.get(taintChain[i])
+    if (km) for (const [k, kind] of km) setPsVarKind(copy, k, kind)
+  }
   return copy
 }
 
@@ -6034,7 +6064,7 @@ function withSyntheticCommandVerb(tokens, cmdIdx, verb) {
   return copy
 }
 
-function expandForHeaderWordVariants(tok, vars, baseDir, activeVars, { braceExpansion = false } = {}) {
+function expandForHeaderWordVariants(tok, vars, baseDir, activeVars, { braceExpansion = false, powerShell = false } = {}) {
   const out = []
   const rawList = []
   if (braceExpansion && tok.braceSpans) {
@@ -6058,19 +6088,19 @@ function expandForHeaderWordVariants(tok, vars, baseDir, activeVars, { braceExpa
     rawList.push(tok.value)
   }
   for (const word of rawList) {
-    const meta = expandShellTokenVariantsWithMeta(word, vars, baseDir, activeVars)
+    const meta = expandShellTokenVariantsWithMeta(word, vars, baseDir, activeVars, 0, { powerShell })
     out.push(...meta.values)
     if (meta.indeterminate) out.push(SHELL_VAR_INDETERMINATE)
   }
   return out
 }
 
-function collectForHeaderWords(event, rawTokens, bases, vars, activeVars, { braceExpansion = false } = {}) {
+function collectForHeaderWords(event, rawTokens, bases, vars, activeVars, { braceExpansion = false, powerShell = false } = {}) {
   const expandedWords = []
   for (let wi = 3; wi < rawTokens.length; wi += 1) {
     if (rawTokens[wi].redir) continue
     for (const baseDir of bases) {
-      expandedWords.push(...expandForHeaderWordVariants(rawTokens[wi], vars, baseDir, activeVars, { braceExpansion }))
+      expandedWords.push(...expandForHeaderWordVariants(rawTokens[wi], vars, baseDir, activeVars, { braceExpansion, powerShell }))
     }
   }
   if (braceExpansion && Array.isArray(event?.braceWords) && event.braceWords.length > 0) {
@@ -6085,7 +6115,7 @@ function collectForHeaderWords(event, rawTokens, bases, vars, activeVars, { brac
         ...(bw.braceLiterals ? { braceLiterals: bw.braceLiterals } : {}),
       }
       for (const baseDir of bases) {
-        expandedWords.push(...expandForHeaderWordVariants(synthTok, vars, baseDir, activeVars, { braceExpansion }))
+        expandedWords.push(...expandForHeaderWordVariants(synthTok, vars, baseDir, activeVars, { braceExpansion, powerShell }))
       }
     }
   }
@@ -6104,7 +6134,7 @@ function collectForHeaderWords(event, rawTokens, bases, vars, activeVars, { brac
 // `P="$P/sub"`, or cyclic assignments), widen it to `SHELL_VAR_INDETERMINATE` so
 // subsequent path checks fail closed instead of keeping only single-iteration values.
 // Uses copy-on-write overlays so N overflowed vars + N sequential loops stay strictly O(N).
-function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdStackDepth, { braceExpansion = false } = {}) {
+function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdStackDepth, { braceExpansion = false, powerShell = false } = {}) {
   const simVars = createLocalVarOverlay(localVars)
   const simCwds = new Set(cwdSet)
   const runPass = () => {
@@ -6134,10 +6164,10 @@ function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdSta
       if (isForLoopHeader(ev, rawTokens, { braceExpansion })) {
         const ft = forLoopHeaderTokens(rawTokens)
         const loopVar = ft[1].value
-        const expandedWords = collectForHeaderWords(ev, ft, bases, vars, curVars, { braceExpansion })
+        const expandedWords = collectForHeaderWords(ev, ft, bases, vars, curVars, { braceExpansion, powerShell })
         recordLocalVar(curVars, loopVar, expandedWords, { conditional: true })
       }
-      const { cmdVars } = applyShellAssignments(tokens, vars, bases, curVars, { conditional: true })
+      const { cmdVars } = applyShellAssignments(tokens, vars, bases, curVars, { conditional: true, powerShell })
       const verbInfo = expandBraceCommandVerbs(tokens, ev, { braceExpansion })
       let cdInfo = extractCdTarget(tokens)
       if (cdInfo === null && verbInfo.expanded) {
@@ -6164,7 +6194,7 @@ function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdSta
           }
           if (targetWords.length === 0) targetWords.push(targetRaw)
           for (const targetWord of targetWords) {
-            const meta = expandShellTokenVariantsWithMeta(targetWord, vars, baseDir, cmdVars)
+            const meta = expandShellTokenVariantsWithMeta(targetWord, vars, baseDir, cmdVars, 0, { powerShell })
             for (const expanded of meta.values) {
               if (SHELL_GLOB_RE.test(expanded)) continue
               for (const resolved of resolvePathVariants(expanded, baseDir)) {
@@ -6202,9 +6232,9 @@ function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdSta
   return { cwdWidened }
 }
 
-function isAbsoluteAfterExpansion(raw, vars, cmdVars) {
+function isAbsoluteAfterExpansion(raw, vars, cmdVars, options = {}) {
   if (typeof raw !== 'string' || raw === '') return false
-  const meta = expandShellTokenVariantsWithMeta(raw, vars, undefined, cmdVars)
+  const meta = expandShellTokenVariantsWithMeta(raw, vars, undefined, cmdVars, 0, options)
   if (meta.indeterminate || meta.values.length === 0) return false
   return meta.values.every(v => typeof v === 'string' && v !== '' && (isAbsolute(v) || /^[a-z]:[\\/]/i.test(v) || v.startsWith('\\\\')))
 }
@@ -6212,17 +6242,17 @@ function isAbsoluteAfterExpansion(raw, vars, cmdVars) {
 // On untracked/uncertain terminals (`cwdUncertain === true`), allow only non-file
 // builtins, absolute `cd` (to establish a verified cwd), or explicit-path file
 // commands whose every path operand and redirection resolves to an absolute path.
-function isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, vars, cmdVars) {
+function isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, vars, cmdVars, options = {}) {
   if (tokens.length === 0) return true
   for (const tok of tokens) {
     if (!tok.redir) continue
     if (/^&(?:\d+|-)$/.test(tok.value)) continue
-    if (!isAbsoluteAfterExpansion(tok.value, vars, cmdVars)) return false
+    if (!isAbsoluteAfterExpansion(tok.value, vars, cmdVars, options)) return false
   }
   if (cdInfo !== null) {
     if (cdInfo.isDash) return false
     const targetRaw = cdInfo.target === undefined ? '$HOME' : cdInfo.target
-    const meta = expandShellTokenVariantsWithMeta(targetRaw, vars, undefined, cmdVars)
+    const meta = expandShellTokenVariantsWithMeta(targetRaw, vars, undefined, cmdVars, 0, options)
     if (meta.indeterminate || meta.values.length === 0) return false
     return meta.values.every(v => typeof v === 'string' && v !== '' && !SHELL_GLOB_RE.test(v)
       && (isAbsolute(v) || /^[a-z]:[\\/]/i.test(v) || v.startsWith('\\\\')))
@@ -6236,7 +6266,7 @@ function isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, v
       for (let i = 1; i < tokens.length && !tokens[i].redir; i += 1) {
         const v = tokens[i].value
         if ((v === '-C' || v === '--chdir') && i + 1 < tokens.length) {
-          if (!isAbsoluteAfterExpansion(tokens[i + 1].value, vars, cmdVars)) return false
+          if (!isAbsoluteAfterExpansion(tokens[i + 1].value, vars, cmdVars, options)) return false
           i += 1
         }
       }
@@ -6246,7 +6276,7 @@ function isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, v
   const cmdIdx = skipCommandWrappers(tokens)
   if (cmdIdx === -1) return true
   const rawCmd = tokens[cmdIdx].value
-  if (/[\\/]/.test(rawCmd) && !isAbsoluteAfterExpansion(rawCmd, vars, cmdVars)) return false
+  if (/[\\/]/.test(rawCmd) && !isAbsoluteAfterExpansion(rawCmd, vars, cmdVars, options)) return false
   const cmd = normalizeCommandName(rawCmd)
   if (NON_FILE_SHELL_COMMANDS.has(cmd)) return true
   if (!EXPLICIT_ABS_FILE_COMMANDS.has(cmd)) return false
@@ -6277,7 +6307,7 @@ function isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, v
         }
         break
       }
-      if (!isAbsoluteAfterExpansion(val, vars, cmdVars)) return false
+      if (!isAbsoluteAfterExpansion(val, vars, cmdVars, options)) return false
       pathOperands += 1
       continue
     }
@@ -6285,16 +6315,16 @@ function isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, v
     if (!sawDoubleDash && val.startsWith('-') && val.length > 1) {
       if (isSearch) {
         if (GREP_PATH_VALUE_FLAGS.has(val)) {
-          if (i + 1 >= tokens.length || tokens[i + 1].redir || !isAbsoluteAfterExpansion(tokens[i + 1].value, vars, cmdVars)) return false
+          if (i + 1 >= tokens.length || tokens[i + 1].redir || !isAbsoluteAfterExpansion(tokens[i + 1].value, vars, cmdVars, options)) return false
           i += 1
           continue
         }
         if (val.startsWith('--file=') || val.startsWith('--exclude-from=') || val.startsWith('--ignore-file=')) {
-          if (!isAbsoluteAfterExpansion(val.slice(val.indexOf('=') + 1), vars, cmdVars)) return false
+          if (!isAbsoluteAfterExpansion(val.slice(val.indexOf('=') + 1), vars, cmdVars, options)) return false
           continue
         }
         if (val.startsWith('-f') && val.length > 2 && !val.startsWith('--')) {
-          if (!isAbsoluteAfterExpansion(val.slice(2), vars, cmdVars)) return false
+          if (!isAbsoluteAfterExpansion(val.slice(2), vars, cmdVars, options)) return false
           continue
         }
         if (GREP_PATTERN_FLAGS.has(val) || GREP_VALUE_FLAGS.has(val) || (isRg && RG_ONLY_VALUE_FLAGS.has(val))) {
@@ -6305,13 +6335,13 @@ function isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, v
       }
       if (isFd) {
         if (val === '--search-path' || val === '--base-directory') {
-          if (i + 1 >= tokens.length || tokens[i + 1].redir || !isAbsoluteAfterExpansion(tokens[i + 1].value, vars, cmdVars)) return false
+          if (i + 1 >= tokens.length || tokens[i + 1].redir || !isAbsoluteAfterExpansion(tokens[i + 1].value, vars, cmdVars, options)) return false
           pathOperands += 1
           i += 1
           continue
         }
         if (val.startsWith('--search-path=') || val.startsWith('--base-directory=')) {
-          if (!isAbsoluteAfterExpansion(val.slice(val.indexOf('=') + 1), vars, cmdVars)) return false
+          if (!isAbsoluteAfterExpansion(val.slice(val.indexOf('=') + 1), vars, cmdVars, options)) return false
           pathOperands += 1
           continue
         }
@@ -6322,19 +6352,19 @@ function isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, v
       if (isHeadTail && HEAD_TAIL_VALUE_FLAGS.has(val)) { i += 1; continue }
       if (dirValueFlags !== null && dirValueFlags.has(val)) {
         if (val === '-X' || val === '--exclude-from') {
-          if (i + 1 >= tokens.length || tokens[i + 1].redir || !isAbsoluteAfterExpansion(tokens[i + 1].value, vars, cmdVars)) return false
+          if (i + 1 >= tokens.length || tokens[i + 1].redir || !isAbsoluteAfterExpansion(tokens[i + 1].value, vars, cmdVars, options)) return false
         }
         i += 1
         continue
       }
       if (lower === '-path' || lower === '-literalpath') {
-        if (i + 1 >= tokens.length || tokens[i + 1].redir || !isAbsoluteAfterExpansion(tokens[i + 1].value, vars, cmdVars)) return false
+        if (i + 1 >= tokens.length || tokens[i + 1].redir || !isAbsoluteAfterExpansion(tokens[i + 1].value, vars, cmdVars, options)) return false
         pathOperands += 1
         i += 1
         continue
       }
       if (lower.startsWith('-path:') || lower.startsWith('-literalpath:')) {
-        if (!isAbsoluteAfterExpansion(val.slice(val.indexOf(':') + 1), vars, cmdVars)) return false
+        if (!isAbsoluteAfterExpansion(val.slice(val.indexOf(':') + 1), vars, cmdVars, options)) return false
         pathOperands += 1
         continue
       }
@@ -6342,7 +6372,7 @@ function isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, v
     }
     if (exempt.has(i)) continue
     if (isFd && !sawFdPattern) { sawFdPattern = true; continue }
-    if (!isAbsoluteAfterExpansion(val, vars, cmdVars)) return false
+    if (!isAbsoluteAfterExpansion(val, vars, cmdVars, options)) return false
     pathOperands += 1
   }
   if (IMPLICIT_CWD_COMMANDS.has(cmd) && pathOperands === 0) return false
@@ -6535,7 +6565,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     // post-loop checks in strictly O(N) total work.
     if (prevLoopDepth === 0 && stripped.openedLoop) {
       const loopEndIdx = findMatchingLoopEnd(events, evIdx)
-      const { cwdWidened } = widenLoopBody(events, evIdx, loopEndIdx, vars, localVars, cwdSet, cwdStack.length, { braceExpansion })
+      const { cwdWidened } = widenLoopBody(events, evIdx, loopEndIdx, vars, localVars, cwdSet, cwdStack.length, { braceExpansion, powerShell })
       if (cwdWidened) cwdUncertain = true
     }
 
@@ -6548,7 +6578,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     if (isForHeader) {
       const ft = forLoopHeaderTokens(rawTokens)
       const loopVar = ft[1].value
-      const expandedWords = collectForHeaderWords(event, ft, bases, vars, localVars, { braceExpansion })
+      const expandedWords = collectForHeaderWords(event, ft, bases, vars, localVars, { braceExpansion, powerShell })
       recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
     }
 
@@ -6617,7 +6647,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
 
     if (checkUncertainCwd && cwdUncertain && !isForHeader) {
-      if (!isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, vars, cmdVars)) {
+      if (!isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, vars, cmdVars, { powerShell })) {
         uncertainCwdBlocked = true
       }
     }
@@ -6742,7 +6772,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         }
         for (const baseDir of bases) {
           for (const piece of cdPieces) {
-            const meta = expandShellTokenVariantsWithMeta(piece.text, vars, baseDir, cmdVars)
+            const meta = expandShellTokenVariantsWithMeta(piece.text, vars, baseDir, cmdVars, 0, { powerShell })
             if (meta.indeterminate) {
               sawOpaqueTarget = true
               addCandidate(meta.indeterminateWildcard ?? '/**', baseDir, true, true, false, { anyRoot: piece.anyRoot })
@@ -7781,7 +7811,7 @@ export function install(rt) {
       : [effectiveBase]
     const expandSegmentWithVars = (segmentText, activeVars, seedLocalVars, depth = 0) => {
       for (const baseDir of baseList) {
-        add(expandShellText(segmentText, activeVars, baseDir, seedLocalVars))
+        add(expandShellText(segmentText, activeVars, baseDir, seedLocalVars, { powerShell }))
       }
       if (isCode) return seedLocalVars
       let localVars = createLocalVarOverlay(seedLocalVars)
@@ -7831,16 +7861,16 @@ export function install(rt) {
         loopDepth = stripped.loopDepth
         if (prevLoopDepth === 0 && stripped.openedLoop) {
           const loopEndIdx = findMatchingLoopEnd(events, evIdx)
-          widenLoopBody(events, evIdx, loopEndIdx, activeVars, localVars, new Set(baseList.filter(Boolean)), varStack.length, { braceExpansion })
+          widenLoopBody(events, evIdx, loopEndIdx, activeVars, localVars, new Set(baseList.filter(Boolean)), varStack.length, { braceExpansion, powerShell })
         }
         const conditional = prevSep === '&&' || prevSep === '||' || prevSep === '|' || branchDepth > 0
         if (isForLoopHeader(event, rawTokens, { braceExpansion })) {
           const ft = forLoopHeaderTokens(rawTokens)
           const loopVar = ft[1].value
-          const expandedWords = collectForHeaderWords(event, ft, baseList, activeVars, localVars, { braceExpansion })
+          const expandedWords = collectForHeaderWords(event, ft, baseList, activeVars, localVars, { braceExpansion, powerShell })
           recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
         }
-        const { cmdVars } = applyShellAssignments(tokens, activeVars, baseList, localVars, { conditional })
+        const { cmdVars } = applyShellAssignments(tokens, activeVars, baseList, localVars, { conditional, powerShell })
         while (psBlockIdx < psBlocks.length && psBlocks[psBlockIdx].start <= event.endOffset) {
           const block = psBlocks[psBlockIdx]
           psBlockIdx += 1
@@ -7855,7 +7885,7 @@ export function install(rt) {
           const expandedLine = []
           for (const tok of tokens) {
             if (!tok.value) continue
-            const variants = expandShellTokenVariants(tok.value, activeVars, baseDir, cmdVars)
+            const variants = expandShellTokenVariants(tok.value, activeVars, baseDir, cmdVars, 0, { powerShell })
             for (const variant of variants) {
               if (variant !== tok.value) add(variant)
             }
