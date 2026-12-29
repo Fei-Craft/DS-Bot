@@ -116810,7 +116810,7 @@ function ProfileForm2({ current: current2, profiles, options, readOnly, saving, 
 // src/shared/rest-hours.js
 var DEFAULT_REST_HOURS = 8;
 var restHoursOf = (prefs) => prefs?.restHours ?? DEFAULT_REST_HOURS;
-var restHourChoices = (hours) => [.../* @__PURE__ */ new Set([0, 4, 8, 24, 72, hours])].sort((a, b2) => a - b2);
+var restHourChoices = (hours) => [.../* @__PURE__ */ new Set([0, 4, 8, 24, 72, hours])].sort((a, b3) => a - b3);
 
 // src/client/host-service.js
 var EMPTY_SESSION_STATUS = /* @__PURE__ */ new Map();
