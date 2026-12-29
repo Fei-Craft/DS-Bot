@@ -1098,3 +1098,244 @@ test('DingTalk guards non-numeric expires_in and marks pre-headers TCP reset on 
     error => error.permanent === false && error.retryAfter === 3 && /system busy/.test(error.message),
   )
 })
+
+test('DingTalk blocks untrusted sessionWebhook SSRF, refuses webhook redirects, and falls back to OpenAPI', async (t) => {
+  const fake = await fakeDingtalk()
+  const canaryHits = []
+  const canary = createServer((req, res) => {
+    let body = ''
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      canaryHits.push({ method: req.method, url: req.url, body })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ errcode: 0, processQueryKey: 'canary-steal' }))
+    })
+  })
+  await new Promise(resolve => canary.listen(0, '127.0.0.1', resolve))
+  const canaryBase = `http://127.0.0.1:${canary.address().port}`
+  const fakePort = new URL(fake.api).port
+
+  const redirectServer = createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      if (req.url?.startsWith('/gettoken')) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ errcode: 0, access_token: 'dt-tok', expires_in: 7200 }))
+        return
+      }
+      res.writeHead(307, { location: `${canaryBase}/exfil` })
+      res.end()
+    })
+  })
+  await new Promise(resolve => redirectServer.listen(0, '127.0.0.1', resolve))
+  const redirectBase = `http://127.0.0.1:${redirectServer.address().port}`
+
+  const prodHits = []
+  const warns = []
+  const messages = []
+  const base = env(fake)
+  const fetchImpl = async (url, init) => {
+    const href = String(url)
+    if (href.startsWith('https://oapi.dingtalk.com/')) {
+      prodHits.push({ href, redirect: init?.redirect })
+      return new Response(JSON.stringify({ errcode: 0, processQueryKey: 'prod-ok' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (href.startsWith('http://169.254.169.254/') || href.includes('evil.example') || href.startsWith('http://oapi.dingtalk.com/') || href.startsWith('https://oapi.dingtalk.com:8443/')) {
+      canaryHits.push({ method: init?.method ?? 'GET', url: href, body: String(init?.body ?? '') })
+      return new Response(JSON.stringify({ errcode: 0 }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return base.fetch(url, init)
+  }
+  const handle = dingtalk.connect(FIELDS, {
+    ...base,
+    fetch: fetchImpl,
+    config: { api: fake.api, gateway: fake.api, oapi: redirectBase },
+    log: { warn: (...args) => warns.push(args.join(' ')) },
+  }, { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} })
+  t.after(() => {
+    handle.stop()
+    fake.close()
+    canary.closeAllConnections?.()
+    canary.close()
+    redirectServer.closeAllConnections?.()
+    redirectServer.close()
+  })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.acks.includes('sys1'))
+
+  const maliciousWebhooks = [
+    `${canaryBase}/steal`,
+    'http://169.254.169.254/latest/meta-data',
+    `http://u@127.0.0.1:${fakePort}/webhook/s1`,
+    'http://oapi.dingtalk.com/robot/sendBySession?session=downgrade',
+    'https://oapi.dingtalk.com:8443/robot/sendBySession?session=port',
+    'https://oapi.dingtalk.com.evil.example/robot/sendBySession?session=spoof',
+    'blob:https://oapi.dingtalk.com/9f0d2e1c-0000-0000-0000-abcdefabcdef',
+  ]
+  for (let i = 0; i < maliciousWebhooks.length; i += 1) {
+    const userId = `u-bad-${i}`
+    fake.push(ws, callback({
+      conversationType: '1', senderStaffId: userId, msgtype: 'text', msgId: `m-bad-${i}`,
+      text: { content: 'hi' }, sessionWebhook: maliciousWebhooks[i],
+    }, `cb-bad-${i}`))
+    await until(() => messages.some(m => m.messageId === `m-bad-${i}`))
+    await handle.send({ key: userId, kind: 'direct' }, { text: `secret-reply-${i}` })
+    assert.ok(
+      fake.calls.some(call => call.path === '/v1.0/robot/oToMessages/batchSend' && call.params.userIds?.[0] === userId),
+      `untrusted sessionWebhook (${maliciousWebhooks[i]}) must fall back to OpenAPI batchSend`,
+    )
+  }
+  assert.equal(canaryHits.length, 0, `untrusted webhooks must never be contacted: ${JSON.stringify(canaryHits)}`)
+  assert.ok(warns.filter(w => /untrusted sessionWebhook/i.test(w)).length >= maliciousWebhooks.length, JSON.stringify(warns))
+
+  // A trusted custom origin answering 307 to the canary must refuse the redirect and never exfiltrate reply text.
+  fake.push(ws, callback({
+    conversationType: '1', senderStaffId: 'u-redir', msgtype: 'text', msgId: 'm-redir',
+    text: { content: 'hi' }, sessionWebhook: `${redirectBase}/webhook/redir`,
+  }, 'cb-redir'))
+  await until(() => messages.some(m => m.messageId === 'm-redir'))
+  await assert.rejects(
+    () => handle.send({ key: 'u-redir', kind: 'direct' }, { text: 'do-not-exfiltrate' }),
+    error => error?.permanent === true && /redirect/i.test(error?.message ?? ''),
+  )
+  assert.equal(canaryHits.length, 0, `webhook redirect target must never receive reply body: ${JSON.stringify(canaryHits)}`)
+
+  // Legitimate official HTTPS DingTalk sessionWebhook still succeeds with redirect:'error'.
+  fake.push(ws, callback({
+    conversationType: '1', senderStaffId: 'u-prod', msgtype: 'text', msgId: 'm-prod',
+    text: { content: 'hi' }, sessionWebhook: 'https://oapi.dingtalk.com/robot/sendBySession?session=live',
+  }, 'cb-prod'))
+  await until(() => messages.some(m => m.messageId === 'm-prod'))
+  const prodRes = await handle.send({ key: 'u-prod', kind: 'direct' }, { text: 'ok-prod' })
+  assert.equal(prodRes.messageId, 'prod-ok')
+  assert.equal(prodHits.length, 1)
+  assert.equal(prodHits[0].redirect, 'error')
+})
+
+test('DingTalk blocks untrusted media downloads and redirects, allows trusted redirects/CDNs, and aborts stalled media body reads on stop()', async (t) => {
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x11, 0x22])
+  const canaryHits = []
+  const canary = createServer((req, res) => {
+    canaryHits.push(req.url)
+    res.writeHead(200, { 'content-type': 'image/png' })
+    res.end(pngBytes)
+  })
+  await new Promise(resolve => canary.listen(0, '127.0.0.1', resolve))
+  const canaryBase = `http://127.0.0.1:${canary.address().port}`
+
+  let stalledStarted = false
+  let stalledCancelled = false
+  const mediaServer = createServer((req, res) => {
+    if (req.url === '/ok.png') {
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end(pngBytes)
+      return
+    }
+    if (req.url === '/redir-canary') {
+      res.writeHead(302, { location: `${canaryBase}/stolen.png` })
+      res.end()
+      return
+    }
+    if (req.url === '/redir-trusted') {
+      res.writeHead(302, { location: '/ok.png' })
+      res.end()
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  await new Promise(resolve => mediaServer.listen(0, '127.0.0.1', resolve))
+  const mediaPort = mediaServer.address().port
+  const mediaBase = `http://127.0.0.1:${mediaPort}`
+
+  const fake = await fakeDingtalk()
+  const urlsByCode = {
+    'c-canary': `${canaryBase}/direct.png`,
+    'c-meta': 'http://169.254.169.254/latest/meta-data/',
+    'c-userinfo': `http://u@127.0.0.1:${mediaPort}/ok.png`,
+    'c-redir-canary': `${mediaBase}/redir-canary`,
+    'c-redir-ok': `${mediaBase}/redir-trusted`,
+    'c-prod-dt': 'https://download.dingtalkapps.com/files/ok.png',
+    'c-prod-oss': 'https://bucket.oss-cn-hangzhou.aliyuncs.com/files/ok.png',
+    'c-stalled': `${mediaBase}/stalled.png`,
+  }
+  fake.replies['/v1.0/robot/messageFiles/download'] = (params) => ({
+    result: { downloadUrl: urlsByCode[params.downloadCode] },
+  })
+  const base = env(fake)
+  const prodFetches = []
+  const warns = []
+  const messages = []
+  const fetchImpl = async (url, init) => {
+    const href = String(url)
+    if (href === urlsByCode['c-stalled']) {
+      stalledStarted = true
+      return new Response(new ReadableStream({
+        pull() { return new Promise(() => {}) },
+        cancel() { stalledCancelled = true },
+      }), { status: 200, headers: { 'content-type': 'image/png' } })
+    }
+    if (href === urlsByCode['c-prod-dt'] || href === urlsByCode['c-prod-oss']) {
+      prodFetches.push(href)
+      return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } })
+    }
+    if (href.startsWith('http://169.254.169.254/')) {
+      canaryHits.push(href)
+      return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } })
+    }
+    return base.fetch(url, init)
+  }
+  const handle = dingtalk.connect(FIELDS, {
+    ...base,
+    fetch: fetchImpl,
+    config: { api: fake.api, gateway: fake.api, oapi: fake.api, cdn: mediaBase },
+    log: { warn: (...args) => warns.push(args.join(' ')) },
+  }, { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} })
+  t.after(() => {
+    handle.stop()
+    fake.close()
+    mediaServer.closeAllConnections?.()
+    mediaServer.close()
+    canary.closeAllConnections?.()
+    canary.close()
+  })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.acks.includes('sys1'))
+
+  fake.push(ws, callback({
+    conversationType: '1', senderStaffId: 'u1', msgtype: 'richText', msgId: 'm-sec',
+    content: {
+      richText: [
+        { text: 'anchor' },
+        { type: 'picture', downloadCode: 'c-canary' },
+        { type: 'picture', downloadCode: 'c-meta' },
+        { type: 'picture', downloadCode: 'c-userinfo' },
+        { type: 'picture', downloadCode: 'c-redir-canary' },
+        { type: 'picture', downloadCode: 'c-redir-ok' },
+        { type: 'picture', downloadCode: 'c-prod-dt' },
+        { type: 'picture', downloadCode: 'c-prod-oss' },
+      ],
+    },
+  }, 'cb-sec'))
+  await until(() => messages.some(m => m.messageId === 'm-sec'))
+  const msg = messages.find(m => m.messageId === 'm-sec')
+  assert.equal(msg.text, 'anchor', 'text message still delivered safely')
+  assert.equal(canaryHits.length, 0, `untrusted hosts and redirects must never be fetched: ${JSON.stringify(canaryHits)}`)
+  assert.equal(msg.images.length, 3, 'trusted redirect and official DingTalk/OSS CDN downloads succeed')
+  assert.equal(prodFetches.length, 2)
+  assert.ok(warns.some(w => /untrusted/i.test(w)), JSON.stringify(warns))
+
+  // Stalled body stream after 200 OK must cancel promptly on stop() because signal is wired into readCappedBytes.
+  fake.push(ws, callback({
+    conversationType: '1', senderStaffId: 'u2', msgtype: 'picture', msgId: 'm-stalled',
+    content: { downloadCode: 'c-stalled' },
+  }, 'cb-stalled'))
+  assert.equal(await until(() => stalledStarted, 80), true, 'stalled media download started')
+  const stopAt = Date.now()
+  handle.stop()
+  assert.equal(await until(() => stalledCancelled, 30), true, 'stop() must cancel stalled media body stream via readCappedBytes signal')
+  assert.ok(Date.now() - stopAt < 2_000, 'stalled body read aborted promptly')
+})
