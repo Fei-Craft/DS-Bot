@@ -147067,13 +147067,15 @@ ${rules.join("\n")}` : rules.join("\n");
   });
   ctx.effect(() => {
     const reader = async (sessionId, src, _opts, signal) => {
+      if (!sessionId || !src || signal?.aborted) return { ok: false };
       try {
-        const url = await ctx.uiConversation.imageUrl(sessionId, { path: src });
-        if (!url) return { ok: false };
-        const res = await fetch(url, signal ? { signal } : void 0);
-        if (!res.ok) return { ok: false };
-        const buf = await res.arrayBuffer();
-        return { ok: true, value: { data: new Uint8Array(buf) } };
+        const result = await call("markdown-image", { sessionId, path: src }, signal);
+        const bytes = result?.bytes;
+        if (signal?.aborted || typeof bytes !== "string" || !bytes) return { ok: false };
+        const binary2 = atob(bytes);
+        const data = new Uint8Array(binary2.length);
+        for (let i = 0; i < binary2.length; i += 1) data[i] = binary2.charCodeAt(i);
+        return { ok: true, value: { data } };
       } catch {
         return { ok: false };
       }

@@ -2908,6 +2908,17 @@ export function install(rt) {
   // them before asking the steward avoids an LLM call when the answer is already
   // known, and `hasLiveActivity` prevents an idle switch from stopping running
   // shell jobs or subagents via archiveSession({ stopActivity: true }).
+  const isWedgedWaitingWork = (work, existingDb) => {
+    if (work.status !== 'waiting') return false
+    if (work.kind !== 'room_work' && work.kind !== 'foreground') return false
+    if (typeof existingDb.listWaits !== 'function') return false
+    const hasOpenWaits = existingDb.listWaits({ workId: work.workId, status: 'open', limit: 1 }).length > 0
+    const hasPendingChildren = work.kind === 'room_work' && rt.hasPendingRoomChildWork?.(work.workId) === true
+    const hasDispatched = Array.isArray(work.meta?.dispatchedSessions) && work.meta.dispatchedSessions.length > 0
+    const hasUnread = typeof existingDb.listInbox === 'function'
+      && existingDb.listInbox(work.workId, { unreadOnly: true, includeNotes: false, limit: 1 }).length > 0
+    return !hasOpenWaits && !hasPendingChildren && !hasDispatched && !hasUnread
+  }
   function activeWorkSignals(agent) {
     const id = agent.id
     const reasons = []
@@ -2971,15 +2982,10 @@ export function install(rt) {
         }
         if (!reasons.includes('waiting-work') && works.some((work) => {
           if (work.status !== 'waiting') return false
-          // A `room_work` parked in `waiting` with zero open waits, zero pending child relays,
-          // and zero unread inbox rows is wedged rather than live and must not block part rollover/recovery.
-          if (work.kind === 'room_work' && typeof existingDb.listWaits === 'function') {
-            const hasOpenWaits = existingDb.listWaits({ workId: work.workId, status: 'open', limit: 1 }).length > 0
-            const hasPendingChildren = rt.hasPendingRoomChildWork?.(work.workId) === true
-            const hasUnread = typeof existingDb.listInbox === 'function'
-              && existingDb.listInbox(work.workId, { unreadOnly: true, includeNotes: false, limit: 1 }).length > 0
-            if (!hasOpenWaits && !hasPendingChildren && !hasUnread) return false
-          }
+          // A work parked in `waiting` with zero open waits, zero pending child relays,
+          // zero dispatched sessions, and zero unread inbox rows is wedged rather than
+          // live and must not block part rollover/recovery.
+          if (isWedgedWaitingWork(work, existingDb)) return false
           return true
         })) {
           reasons.push('waiting-work')
@@ -11042,10 +11048,32 @@ export function install(rt) {
     }
     if (place.roomId !== undefined) {
       await rt.reconcileWedgedRoomWorks?.(place.roomId, bot.id)?.catch?.(() => {})
+    } else {
+      await reconcileWedgedForegroundWork(bot.id).catch(error => rt.warn('ds-bot: reconciling wedged foreground work for %s after a part switch failed: %s', bot.id, error?.message ?? error))
     }
     if (hadStalledSwitch) rt.reconcileScheduler?.({ reason: 'part_switched' })
     const nextId = place.roomId === undefined ? (threadCurrentOfPart(bot, targetId) ?? rt.chatOf(bot.id)) : rt.roomOf(place.roomId)?.sessions?.[bot.id]
     return { sessionId: nextId }
+  }
+
+  // A 1:1 foreground work left in `waiting` with no open waits, dispatched sessions,
+  // or unread inbox rows is wedged; yield it back to idle after a part switch so it
+  // never blocks later turns or manual `/new-part`.
+  async function reconcileWedgedForegroundWork(botId) {
+    const existingDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (!existingDb || existingDb.readonly || existingDb.isClosed?.() || typeof existingDb.getForegroundWork !== 'function') return 0
+    const work = existingDb.getForegroundWork(botId)
+    if (work === undefined || !isWedgedWaitingWork(work, existingDb)) return 0
+    const cardSessions = [work.sessionId, rt.chatOf?.(botId)].filter(sessionId => typeof sessionId === 'string' && sessionId !== '')
+    const hasPendingCard = table => cardSessions.some(sessionId => (typeof rt.own === 'function' ? rt.own(table, sessionId) : table?.[sessionId]) !== undefined)
+    const hasLiveActivity = cardSessions.some(sessionId => (rt.runningJobs?.(sessionId)?.length ?? 0) > 0
+      || rt.hasSubagents?.(sessionId) === true
+      || rt.waitsForApproval?.(sessionId) === true)
+    if (hasPendingCard(state.questions) || hasPendingCard(state.views) || hasLiveActivity
+      || rt.hasDispatchedSessions?.(work.sessionId, work.workId) === true) return 0
+    if (typeof existingDb.unstarveWaitingWork !== 'function') return 0
+    existingDb.unstarveWaitingWork(work.workId, { reason: 'wedged_foreground_recovered' })
+    return 1
   }
 
   // Starts clean parts for idle members in a group chat (`/new-part` or `/new-part @Bot`),

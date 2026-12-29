@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm'
 const PRELOAD_SOURCE = readFileSync(new URL('../src/preload.cjs', import.meta.url), 'utf8')
 
 function mountCaptionColors({
+  platform = 'win32',
   mica = true,
   columnBg = 'rgb(250, 250, 250)',
   columnFg = 'rgb(20, 20, 20)',
@@ -132,7 +133,7 @@ function mountCaptionColors({
   }
 
   const fakeProcess = {
-    platform: 'win32',
+    platform,
     argv: [
       'electron',
       '--ds-bot-origin=http://127.0.0.1:43117',
@@ -217,6 +218,14 @@ function mountCaptionColors({
     flushRafs,
   }
 }
+
+test('the Windows transcript guard does not follow the shared frameless titlebar onto macOS', () => {
+  const windows = mountCaptionColors().root.dataset
+  const mac = mountCaptionColors({ platform: 'darwin' }).root.dataset
+  assert.equal(windows.dsbWindows, '')
+  assert.equal(mac.windowsTitlebar, '')
+  assert.equal(mac.dsbWindows, undefined)
+})
 
 test('captionColors parses rgb/rgba and composites dialog overlays in pure JS without creating a canvas', () => {
   const layer = {
