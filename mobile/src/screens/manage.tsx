@@ -67,6 +67,7 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
   registry: FieldRegistry
   leave: (action: () => void, discard?: boolean) => void
   hasFailedFields: () => boolean
+  failedFieldError: () => string | null
 } {
   const rawPreventRemove = useContext(PreventRemoveContext)
   const setPreventRemove = typeof rawPreventRemove?.setPreventRemove === 'function' ? rawPreventRemove.setPreventRemove : undefined
@@ -134,6 +135,17 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
     return false
   }
 
+  const failedFieldError = () => {
+    const entries = entriesRef.current
+    if (entries === null) return null
+    let best: { text: string; seq: number } | null = null
+    for (const entry of entries) {
+      const err = entry.failedError()
+      if (err !== null && (best === null || err.seq > best.seq)) best = err
+    }
+    return best?.text ?? null
+  }
+
   useEffect(() => {
     if (setPreventRemove === undefined || notifyPreventRemove === undefined || routeKey === undefined) return
     const id = preventIdRef.current!
@@ -198,10 +210,10 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
     }
   }, [navigation, entityKey])
 
-  return { registry: registryRef.current, leave, hasFailedFields }
+  return { registry: registryRef.current, leave, hasFailedFields, failedFieldError }
 }
 
-function useWrite(navigation: any, hasFailedFields?: () => boolean) {
+function useWrite(navigation: any, hasFailedFields?: () => boolean, failedFieldError?: () => string | null) {
   const { call } = useTeam()
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -221,23 +233,30 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean) {
   }
   // Answers whether it landed. A page that is gone has nowhere to say why it did not, and
   // nothing left to close: what `done` would leave is by then another page.
-  const submit = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void, fromField = false, keepError = false): Promise<boolean | 'canceled'> => {
+  const submit = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void, fromField = false, keepError = false): Promise<true | 'canceled' | { error: string }> => {
     const startFailGen = failGen.current
     const myGen = ++writeGen.current
     const keys = `${name}:${Object.keys(body).sort().join(',')}`
     try {
       const value = await call(name, body)
       const supersededSameWrite = lastFail.current !== null && myGen > lastFail.current.gen && lastFail.current.keys === keys && lastFail.current.fromField === fromField
-      if (!keepError && (failGen.current === startFailGen || supersededSameWrite) && !hasFailedFields?.()) setError(null)
+      if (!keepError && (failGen.current === startFailGen || supersededSameWrite)) {
+        if (!hasFailedFields?.()) setError(null)
+        else if (fromField && lastFail.current?.fromField) {
+          const remaining = failedFieldError?.()
+          if (remaining !== null && remaining !== undefined) setError(remaining)
+        }
+      }
       if (here.current) done?.(value)
       return true
     } catch (failure) {
       const code = (failure as { code?: string })?.code
       if (code === 'unlock/canceled') return 'canceled'
+      const reason = t((failure as Error)?.message ?? String(failure))
       failGen.current += 1
       lastFail.current = { gen: myGen, keys, fromField }
-      reportError(t((failure as Error)?.message ?? String(failure)))
-      return false
+      reportError(reason)
+      return { error: reason }
     }
   }
   const run = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void): Promise<boolean> =>
@@ -257,7 +276,12 @@ function useWrite(navigation: any, hasFailedFields?: () => boolean) {
   }
   const clear = () => setError(null)
   const clearFieldError = () => {
-    if (lastFail.current?.fromField && !hasFailedFields?.()) setError(null)
+    if (!lastFail.current?.fromField) return
+    if (!hasFailedFields?.()) setError(null)
+    else {
+      const remaining = failedFieldError?.()
+      if (remaining !== null && remaining !== undefined) setError(remaining)
+    }
   }
   return { run, submit, once, error, clear, clearFieldError, busy, fail }
 }
@@ -498,14 +522,16 @@ export function BotEdit({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
   const bot = botOf(team, route.params?.botId ?? '')
-  const { registry: fields, leave, hasFailedFields } = useFieldFlush(navigation, route, bot?.id ?? '')
-  const { run, submit, once, error, clearFieldError, busy, fail } = useWrite(navigation, hasFailedFields)
+  const { registry: fields, leave, hasFailedFields, failedFieldError } = useFieldFlush(navigation, route, bot?.id ?? '')
+  const { run, submit, once, error, clearFieldError, busy, fail } = useWrite(navigation, hasFailedFields, failedFieldError)
   const [photoError, setPhotoError] = useState('')
   const [open, opening] = useOpenWhenListed(navigation, openChatNow => leave(openChatNow, false))
   // What is still being typed goes with the Bot, not after it.
   const deleting = useRef(false)
   // A text sent alone switches the duty on; one still being typed when it is switched off must not.
   const dutyOn = useRef(false)
+  const latestDutyOn = useRef(false)
+  const dutyToggleGen = useRef(0)
   // Deleted elsewhere, or the phone turned to another computer: the fields leave with it
   // and have nothing left to save to.
   const gone = useRef(false)
@@ -515,7 +541,8 @@ export function BotEdit({ route, navigation }: any) {
   readOnlyNow.current = readOnly
   if (bot === undefined) return <Page><TopBar title="" onBack={() => navigation.goBack()} /></Page>
   // The switch shows its new state at once (optimistic.ts), so this follows it with no wait for the computer.
-  dutyOn.current = bot.duty?.on === true
+  latestDutyOn.current = bot.duty?.on === true
+  dutyOn.current = latestDutyOn.current
   const save = async (patch: Record<string, unknown>) => {
     if (deleting.current || gone.current) return false
     if (readOnlyNow.current) { fail(t('Opened in another window')); return false }
@@ -523,7 +550,11 @@ export function BotEdit({ route, navigation }: any) {
   }
   const saveField = async (patch: Record<string, unknown>, keepError = false) => {
     if (deleting.current || gone.current) return 'skipped' as const
-    if (readOnlyNow.current) { fail(t('Opened in another window'), true); return false }
+    if (readOnlyNow.current) {
+      const reason = t('Opened in another window')
+      fail(reason, true)
+      return { error: reason }
+    }
     return await submit('update-bot', { id: bot.id, ...patch }, undefined, true, keepError)
   }
   const remove = () => {
@@ -571,7 +602,13 @@ export function BotEdit({ route, navigation }: any) {
           {bot.avatar?.image ? <Row danger label={t('Remove photo')} disabled={readOnly} onPress={() => save({ avatar: { shape: bot.avatar?.shape } })} /> : null}
         </Section>
         <Section>
-          <SwitchRow label={t('Finds its own work')} on={bot.duty?.on === true} disabled={readOnly} onChange={on => { dutyOn.current = on; void save({ duty: { on } }) }} />
+          <SwitchRow label={t('Finds its own work')} on={bot.duty?.on === true} disabled={readOnly} onChange={on => {
+            const gen = ++dutyToggleGen.current
+            dutyOn.current = on
+            void save({ duty: { on } }).then(ok => {
+              if (!ok && dutyToggleGen.current === gen) dutyOn.current = latestDutyOn.current
+            })
+          }} />
           {bot.duty?.on === true ? <Field label={t('What it takes care of')} value={bot.duty.text} multiline placeholder={t('What should it take care of? Leave this empty and it asks you.')} disabled={readOnly} registry={fields} onRevert={clearFieldError} onSave={text => saveField({ duty: { text, on: dutyOn.current } }, !dutyOn.current)} /> : null}
         </Section>
         <Section>
@@ -726,8 +763,8 @@ export function GroupSettings({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, hello } = useTeam()
   const room = roomOf(team, route.params?.roomId ?? '')
-  const { registry: fields, leave, hasFailedFields } = useFieldFlush(navigation, route, room?.id ?? '')
-  const { run, submit, once, error, clearFieldError, busy, fail } = useWrite(navigation, hasFailedFields)
+  const { registry: fields, leave, hasFailedFields, failedFieldError } = useFieldFlush(navigation, route, room?.id ?? '')
+  const { run, submit, once, error, clearFieldError, busy, fail } = useWrite(navigation, hasFailedFields, failedFieldError)
   const [photoError, setPhotoError] = useState('')
   // The host can turn read-only while a photo picker or a delete confirm is open:
   // those check the latest state when they finish, not the one they opened with.
@@ -756,7 +793,11 @@ export function GroupSettings({ route, navigation }: any) {
   }
   const updateField = async (patch: Record<string, unknown>) => {
     if (deleting.current || gone.current) return 'skipped' as const
-    if (readOnlyNow.current) { fail(t('Opened in another window'), true); return false }
+    if (readOnlyNow.current) {
+      const reason = t('Opened in another window')
+      fail(reason, true)
+      return { error: reason }
+    }
     return await submit('update-room', { id: room.id, ...patch }, undefined, true)
   }
   const remove = () => {
