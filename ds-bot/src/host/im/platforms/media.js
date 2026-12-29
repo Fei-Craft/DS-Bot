@@ -149,6 +149,108 @@ export function isHttpUrl(raw) {
   }
 }
 
+// Enforces a single SSRF boundary for server-supplied webhook and media URLs:
+// rejects non-HTTP(S) schemes before origin comparison (so `blob:https://...`
+// cannot inherit inner origin trust), rejects embedded URL userinfo, allows
+// exact origin matches against explicitly configured custom bases, and
+// otherwise requires default-port HTTPS on a known official host suffix.
+export function isTrustedUrl(raw, { hosts, customBases = [] } = {}) {
+  let parsed
+  try {
+    parsed = raw instanceof URL ? raw : new URL(String(raw ?? '').trim())
+  } catch {
+    return undefined
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
+  if (parsed.username !== '' || parsed.password !== '') return undefined
+  for (const base of customBases) {
+    if (base === undefined || base === null || base === '') continue
+    try {
+      const candidate = base instanceof URL ? base : new URL(String(base).trim())
+      if ((candidate.protocol === 'http:' || candidate.protocol === 'https:')
+        && candidate.username === '' && candidate.password === ''
+        && candidate.origin === parsed.origin) {
+        return parsed
+      }
+    } catch { /* ignore malformed configured base */ }
+  }
+  if (parsed.protocol === 'https:'
+    && (parsed.port === '' || parsed.port === '443')
+    && hosts?.test(parsed.hostname) === true) {
+    return parsed
+  }
+  return undefined
+}
+
+const SENSITIVE_REDIRECT_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization'])
+
+function stripSensitiveHeaders(headers) {
+  if (headers === undefined || headers === null) return undefined
+  const cleaned = {}
+  const entries = headers instanceof Headers
+    ? headers.entries()
+    : Array.isArray(headers)
+      ? headers
+      : Object.entries(headers)
+  for (const [key, value] of entries) {
+    if (!SENSITIVE_REDIRECT_HEADERS.has(String(key).toLowerCase())) cleaned[key] = value
+  }
+  return cleaned
+}
+
+function resolveTrustedCandidate(candidate, isTrusted) {
+  const result = isTrusted?.(candidate)
+  if (result instanceof URL) return result
+  if (result === true) {
+    try { return candidate instanceof URL ? candidate : new URL(String(candidate)) } catch { return undefined }
+  }
+  return undefined
+}
+
+// Fetches server-supplied media URLs with manual hop-by-hop redirect validation
+// so a trusted host cannot 3xx-redirect the download onto loopback, LAN, cloud
+// metadata, userinfo-smuggled, or downgraded URLs. Strips sensitive headers once
+// a redirect leaves the initial origin.
+export async function fetchTrustedMedia(rawUrl, {
+  fetch: fetchImpl = (...args) => globalThis.fetch(...args),
+  signal,
+  isTrusted,
+  maxRedirects = 3,
+  headers,
+} = {}) {
+  let currentUrl = resolveTrustedCandidate(rawUrl, isTrusted)
+  if (currentUrl === undefined) return { rejected: 'untrusted' }
+  let sameOrigin = true
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    if (signal?.aborted) throw signal.reason
+    const reqHeaders = sameOrigin ? headers : stripSensitiveHeaders(headers)
+    const response = await fetchImpl(currentUrl.href, {
+      redirect: 'manual',
+      ...(reqHeaders !== undefined ? { headers: reqHeaders } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    })
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers?.get?.('location')
+      await discardBody(response)
+      if (!location) return { rejected: 'redirect', status: response.status }
+      if (hop === maxRedirects) return { rejected: 'too-many-redirects', status: response.status }
+      let nextUrl
+      try {
+        nextUrl = new URL(location, currentUrl)
+      } catch {
+        return { rejected: 'untrusted-redirect', status: response.status }
+      }
+      const trusted = resolveTrustedCandidate(nextUrl, isTrusted)
+      if (trusted === undefined) return { rejected: 'untrusted-redirect', status: response.status, url: nextUrl.href }
+      if (trusted.origin !== currentUrl.origin) sameOrigin = false
+      currentUrl = trusted
+      continue
+    }
+    return { response, url: currentUrl }
+  }
+  return { rejected: 'too-many-redirects' }
+}
+
 export function fileExtension(name) {
   const match = /\.([a-z0-9]+)$/i.exec(String(name ?? '').trim())
   return match ? match[1].toLowerCase() : ''
