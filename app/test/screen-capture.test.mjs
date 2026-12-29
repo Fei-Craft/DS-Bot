@@ -2012,7 +2012,7 @@ test('Wayland empty display_id infers and resizes when multiple same-aspect disp
     { id: 3, bounds: { x: 3360, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },  // 1920x1080 (16:9)
   ]
   const resizedCalls = []
-  const rawImg = makeFakeImage(2880, 1620, 'portal-16-9')
+  const rawImg = makeFakeImage(2880, 1620, Buffer.from('portal-16-9'))
   const origResize = rawImg.resize.bind(rawImg)
   rawImg.resize = (opts) => {
     resizedCalls.push(opts)
