@@ -76,6 +76,7 @@ export const callKeepalive = (endpoint, payload) => {
 
 const entryCode = `
   export { parseDelimitedTable, computeCodeWindow, FilePreview, HtmlPreviewFrame, HtmlPreviewNotice, resolveRelativePreviewPath, convertImageBlobToPng } from './ui/src/file-preview.js'
+  export { parseJsonlTable, tryParseJsonPreview } from './ui/src/file-preview-renderers.js'
   export { parseFileTarget } from './ui/src/file-references.js'
   export { createLocalLineEditor, createTerminalKeyHandler, estimateTerminalDimensions, parseAnsiSpans, readXtermTheme, WorkspaceTerminal } from './ui/src/workspace-terminal.js'
   export { ChangesReview } from './ui/src/changes-review.js'
@@ -252,6 +253,8 @@ const {
   HtmlPreviewNotice,
   resolveRelativePreviewPath,
   convertImageBlobToPng,
+  parseJsonlTable,
+  tryParseJsonPreview,
   parseFileTarget,
   createLocalLineEditor,
   createTerminalKeyHandler,
@@ -5248,6 +5251,459 @@ test('RIGHT_PANE_TAB_SLOT respects optional teamOnly filter and passes visible/a
   }
 })
 
+test('FilePreview renders rich multi-format views (document, presentation, notebook, email, archive drill-down, font, JSON tree, JSONL table)', async () => {
+  // 1. DocumentPreview (.docx / .epub / .rtf) + RTF Preview/Source toggle
+  const docView = mount(FilePreview, {
+    file: {
+      kind: 'document',
+      format: 'rtf',
+      previewMode: 'native',
+      name: 'memo.rtf',
+      path: 'docs/memo.rtf',
+      size: 512,
+      title: 'Quarterly Memo',
+      author: 'Ada',
+      text: '{\\rtf1 Hello}',
+      blocks: [
+        { type: 'heading', level: 1, runs: [{ text: 'Overview' }] },
+        { type: 'paragraph', runs: [{ text: 'Important ', bold: true }, { text: 'link', href: 'https://example.com' }] },
+        { type: 'list-item', ordered: true, level: 0, runs: [{ text: 'Step 1' }] },
+        { type: 'table', rows: [[{ text: 'Key' }, { text: 'Val' }], [{ text: 'A' }, { text: '1' }]] },
+        { type: 'image', src: 'data:image/png;base64,AAAA', alt: 'Chart' },
+      ],
+      notes: [{ id: '1', text: 'Footnote one' }],
+      comments: [{ id: 'c1', author: 'Bob', text: 'Nice' }],
+    },
+  })
+  try {
+    let tree = docView.render()
+    const docText = textOf(tree)
+    assert.match(docText, /Quarterly Memo/)
+    assert.match(docText, /Overview/)
+    assert.match(docText, /Footnote one/)
+    assert.match(docText, /Bob:/)
+    assert.ok(all(tree, n => n.type === 'a' && n.props?.href === 'https://example.com').length === 1)
+    assert.ok(all(tree, n => n.type === 'img' && n.props?.src === 'data:image/png;base64,AAAA').length === 1)
+    const srcBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Source')[0]
+    assert.ok(srcBtn, 'RTF document with source text exposes Preview/Source toggle')
+    srcBtn.props.onClick()
+    tree = docView.render()
+    assert.match(textOf(tree), /\\rtf1 Hello/)
+  } finally {
+    docView.unmount()
+  }
+
+  // 2. PresentationPreview (.pptx / .odp) slide navigation + hidden badge + notes
+  const presView = mount(FilePreview, {
+    file: {
+      kind: 'presentation',
+      format: 'pptx',
+      name: 'deck.pptx',
+      path: 'deck.pptx',
+      size: 2048,
+      totalSlides: 2,
+      slides: [
+        { index: 1, title: 'Intro', items: [{ type: 'text', runs: [{ text: 'Bullet A' }] }], notes: 'Speak slowly' },
+        { index: 2, title: 'Appendix', hidden: true, items: [{ type: 'text', runs: [{ text: 'Backup' }] }] },
+      ],
+    },
+  })
+  try {
+    let tree = presView.render()
+    assert.match(textOf(tree), /Slide 1 of 2/)
+    assert.match(textOf(tree), /Speak slowly/)
+    assert.match(textOf(tree), /Hidden/)
+    const nextBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Next slide')[0]
+    assert.ok(nextBtn)
+    nextBtn.props.onClick()
+    tree = presView.render()
+    assert.match(textOf(tree), /Slide 2 of 2/)
+  } finally {
+    presView.unmount()
+  }
+
+  // 3. NotebookPreview (.ipynb) + Source toggle
+  const nbView = mount(FilePreview, {
+    file: {
+      kind: 'notebook',
+      name: 'demo.ipynb',
+      path: 'demo.ipynb',
+      size: 1024,
+      language: 'python',
+      kernelName: 'Python 3',
+      totalCells: 2,
+      text: '{"cells":[]}',
+      cells: [
+        { type: 'markdown', source: '# Report' },
+        {
+          type: 'code',
+          executionCount: 3,
+          source: 'print(1)',
+          outputs: [
+            { type: 'stream', name: 'stdout', text: '1\n' },
+            { type: 'image', src: 'data:image/png;base64,BBBB' },
+            { type: 'error', ename: 'ValueError', evalue: 'bad', traceback: 'ValueError: bad' },
+          ],
+        },
+      ],
+    },
+  })
+  try {
+    let tree = nbView.render()
+    const nbText = textOf(tree)
+    assert.match(nbText, /Python 3/)
+    assert.match(nbText, /\[3\]/)
+    assert.match(nbText, /ValueError: bad/)
+    assert.ok(all(tree, n => n.type === 'img' && n.props?.src === 'data:image/png;base64,BBBB').length === 1)
+    const srcBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Source')[0]
+    assert.ok(srcBtn)
+    srcBtn.props.onClick()
+    tree = nbView.render()
+    assert.match(textOf(tree), /"cells":\[\]/)
+  } finally {
+    nbView.unmount()
+  }
+
+  // 4. EmailPreview (.eml): falls back to plain text when DOMParser is absent, and renders strict sandbox="" iframe when DOMParser is available
+  const emlProps = {
+    file: {
+      kind: 'email',
+      name: 'notice.eml',
+      path: 'notice.eml',
+      size: 900,
+      subject: 'Hello Team',
+      from: 'alice@example.com',
+      to: 'bob@example.com',
+      date: '2026-12-14T09:00:00.000Z',
+      html: '<p>HTML body</p><script>alert(1)</script>',
+      bodyText: 'Plain body',
+      text: 'Subject: Hello Team',
+      attachments: [{ name: 'report.pdf', mime: 'application/pdf', size: 4096 }],
+    },
+  }
+  const emlPlainView = mount(FilePreview, emlProps)
+  try {
+    const tree = emlPlainView.render()
+    assert.match(textOf(tree), /Hello Team/)
+    assert.match(textOf(tree), /alice@example\.com/)
+    assert.match(textOf(tree), /report\.pdf/)
+    assert.match(textOf(tree), /Plain body/)
+  } finally {
+    emlPlainView.unmount()
+  }
+  const origDomParser = sandbox.DOMParser
+  sandbox.DOMParser = class FakeDOMParser {
+    parseFromString() {
+      const el = {
+        tagName: 'HTML',
+        attributes: [],
+        children: [],
+        firstChild: null,
+        insertBefore() {},
+        appendChild() {},
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        getAttribute: () => null,
+        removeAttribute() {},
+        setAttribute() {},
+        outerHTML: '<html><head></head><body><p>HTML body</p></body></html>',
+      }
+      return { documentElement: el, head: el, body: el, createElement: () => ({ ...el }), querySelectorAll: () => [] }
+    }
+  }
+  const emlHtmlView = mount(FilePreview, emlProps)
+  try {
+    const tree = emlHtmlView.render()
+    const iframe = all(tree, n => n.type === 'iframe')[0]
+    assert.ok(iframe, 'HTML email renders inside an iframe when DOMParser is available')
+    assert.equal(iframe.props.sandbox, '', 'email HTML iframe must use empty strict sandbox')
+  } finally {
+    emlHtmlView.unmount()
+    sandbox.DOMParser = origDomParser
+  }
+
+  // 5. ArchivePreview with filter, inner entry click -> embedded preview, and Back to archive
+  const archiveReads = []
+  const archiveEntries = Array.from({ length: 10 }, (_, idx) => ({
+    path: idx === 0 ? 'src/main.js' : `docs/file-${idx}.txt`,
+    kind: 'file',
+    size: 120 + idx,
+    previewable: true,
+  }))
+  const arcView = mount(FilePreview, {
+    file: {
+      kind: 'archive',
+      format: 'ZIP',
+      name: 'release.zip',
+      path: 'release.zip',
+      size: 2048,
+      fileCount: 10,
+      totalUncompressedSize: 1250,
+      entries: archiveEntries,
+    },
+    onReadArchiveEntry: async (entryPath) => {
+      archiveReads.push(entryPath)
+      return { kind: 'code', language: 'javascript', name: 'main.js', path: entryPath, size: 120, text: 'console.log("inside zip")' }
+    },
+  })
+  try {
+    let tree = arcView.render()
+    const filterInput = all(tree, n => n.type === 'input' && n.props?.type === 'search')[0]
+    assert.ok(filterInput, 'archive with >8 entries renders filter input')
+    filterInput.props.onChange({ target: { value: 'main.js' } })
+    tree = arcView.render()
+    const rows = all(tree, n => n.props?.role === 'listitem')
+    assert.equal(rows.length, 1)
+    await rows[0].props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = arcView.render()
+    assert.deepEqual(plain(archiveReads), ['src/main.js'])
+    assert.match(textOf(tree), /Back to archive/)
+    assert.match(textOf(tree), /inside zip/)
+    const backBtn = all(tree, n => n.type === 'button' && textOf(n).includes('Back to archive'))[0]
+    backBtn.props.onClick()
+    tree = arcView.render()
+    assert.equal(all(tree, n => n.props?.role === 'listitem').length, 1, 'returning from inner preview preserves archive filter')
+    all(tree, n => n.type === 'input' && n.props?.type === 'search')[0].props.onChange({ target: { value: '' } })
+    tree = arcView.render()
+    assert.equal(all(tree, n => n.props?.role === 'listitem').length, 10)
+  } finally {
+    arcView.unmount()
+  }
+
+  // 6. FontPreview graceful fallback when FontFace API is unavailable and ready specimen when available
+  const origFontFace = sandbox.FontFace
+  const origFonts = sandbox.document.fonts
+  const addedFaces = []
+  sandbox.FontFace = class FakeFontFace {
+    constructor(family, src) { this.family = family; this.src = src }
+    async load() { return this }
+  }
+  sandbox.document.fonts = {
+    add(f) { addedFaces.push(f) },
+    delete() {},
+  }
+  const fontView = mount(FilePreview, {
+    file: { kind: 'font', name: 'Inter.woff2', path: 'fonts/Inter.woff2', size: 1024, mime: 'font/woff2', base64: 'd09GMg==' },
+  })
+  try {
+    fontView.render()
+    await Promise.resolve()
+    await Promise.resolve()
+    const tree = fontView.render()
+    assert.equal(addedFaces.length, 1)
+    assert.match(textOf(tree), /ABCDEFGHIJKLMNOPQRSTUVWXYZ/)
+    assert.ok(all(tree, n => n.type === 'input' && n.props?.type === 'text').length === 1)
+  } finally {
+    fontView.unmount()
+    sandbox.FontFace = origFontFace
+    sandbox.document.fonts = origFonts
+  }
+
+  // 7. JSON Tree + JSONL Table structured previews + Source toggle
+  assert.ok(tryParseJsonPreview('{"a":{"b":1}}'))
+  assert.equal(tryParseJsonPreview('not-json'), null)
+  const jsonlParsed = parseJsonlTable('{"id":1,"name":"Ada"}\n{"id":2,"name":"Grace"}')
+  assert.deepEqual(plain(jsonlParsed.headers), ['id', 'name'])
+  assert.equal(jsonlParsed.rows.length, 2)
+
+  const jsonView = mount(FilePreview, {
+    file: { kind: 'code', language: 'json', ext: '.json', name: 'pkg.json', path: 'pkg.json', size: 40, text: '{"name":"ds-bot","nested":{"ok":true}}' },
+  })
+  try {
+    let tree = jsonView.render()
+    assert.match(textOf(tree), /Expand all/)
+    assert.match(textOf(tree), /Collapse all/)
+    const srcBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Source')[0]
+    srcBtn.props.onClick()
+    tree = jsonView.render()
+    assert.equal(all(tree, n => n.type === 'button' && textOf(n) === 'Expand all').length, 0)
+  } finally {
+    jsonView.unmount()
+  }
+
+  const jsonlView = mount(FilePreview, {
+    file: { kind: 'code', language: 'json', ext: '.jsonl', name: 'events.jsonl', path: 'events.jsonl', size: 60, text: '{"ev":"start","ms":12}\n{"ev":"done","ms":44}' },
+  })
+  try {
+    const tree = jsonlView.render()
+    const headers = all(tree, n => n.type === 'th').map(textOf)
+    assert.ok(headers.includes('ev') && headers.includes('ms'))
+  } finally {
+    jsonlView.unmount()
+  }
+})
+
+test('FilePreview renders BinaryInspectorPreview hex dump, streamed mediaUrl PDF/image, encoding & decompressedFrom banners, and downloadUrl in More menu', async () => {
+  // 1. BinaryInspectorPreview with detectedType + hexPreview preserves Open in app & Show in folder
+  let opened = 0
+  let revealed = 0
+  const binView = mount(FilePreview, {
+    file: {
+      kind: 'binary',
+      name: 'mod.wasm',
+      path: 'mod.wasm',
+      size: 4096,
+      detectedType: 'WebAssembly binary',
+      downloadUrl: 'api/bot/workspace-media?token=dl1&download=1',
+      hexPreview: {
+        shownBytes: 16,
+        rows: [{ offset: '00000000', hex: '00 61 73 6d 01 00 00 00  01 02 03 04 05 06 07 08', ascii: '.asm............' }],
+      },
+    },
+    onOpenInDefaultApp: () => { opened += 1 },
+    onRevealInFolder: () => { revealed += 1 },
+  })
+  try {
+    let tree = binView.render()
+    assert.match(textOf(tree), /WebAssembly binary/)
+    assert.match(textOf(tree), /00000000/)
+    assert.match(textOf(tree), /\.asm/)
+    const openBtn = all(tree, n => n.type === 'button' && textOf(n).includes('Open in app'))[0]
+    const revealBtn = all(tree, n => n.type === 'button' && textOf(n).includes('Show in folder'))[0]
+    openBtn.props.onClick()
+    revealBtn.props.onClick()
+    assert.equal(opened, 1)
+    assert.equal(revealed, 1)
+    // Verify More menu exposes streaming downloadUrl anchor
+    tree = openPreviewMore(binView, tree)
+    const dlLink = all(tree, n => n.type === 'a' && n.props?.href === 'api/bot/workspace-media?token=dl1&download=1')[0]
+    assert.ok(dlLink, 'More menu must use streaming downloadUrl when present')
+  } finally {
+    binView.unmount()
+  }
+
+  // 2. Streamed large PDF (mediaUrl without base64) fetches into a same-origin blob: URL and revokes on unmount
+  const origFetch = sandbox.fetch
+  const beforeCreated = createdUrls.length
+  const beforeRevoked = revokedUrls.length
+  sandbox.fetch = async (url) => ({
+    ok: true,
+    blob: async () => new Blob(['%PDF-1.7'], { type: 'application/pdf' }),
+    url,
+  })
+  const pdfView = mount(FilePreview, {
+    file: { kind: 'pdf', name: 'huge.pdf', path: 'huge.pdf', size: 25 * 1024 * 1024, mime: 'application/pdf', mediaUrl: 'api/bot/workspace-media?token=pdf1' },
+  })
+  try {
+    pdfView.render()
+    await new Promise(resolve => setImmediate(resolve))
+    const tree = pdfView.render()
+    const iframe = all(tree, n => n.type === 'iframe')[0]
+    assert.ok(iframe, 'streamed PDF renders inside iframe once fetched to blob URL')
+    assert.ok(iframe.props.src.startsWith('blob:test/'), 'streamed PDF iframe must use blob: URL for Electron frame guard')
+    assert.equal(createdUrls.length, beforeCreated + 1)
+  } finally {
+    pdfView.unmount()
+    sandbox.fetch = origFetch
+  }
+  assert.equal(revokedUrls.length, beforeRevoked + 1, 'streamed PDF blob URL must be revoked on unmount')
+
+  // 3. Streamed large image (mediaUrl without base64) renders img with mediaUrl
+  const imgView = mount(FilePreview, {
+    file: { kind: 'image', name: 'pano.png', path: 'pano.png', size: 22 * 1024 * 1024, mime: 'image/png', mediaUrl: 'api/bot/workspace-media?token=img1' },
+  })
+  try {
+    const tree = imgView.render()
+    const img = all(tree, n => n.type === 'img')[0]
+    assert.ok(img)
+    assert.equal(img.props.src, 'api/bot/workspace-media?token=img1')
+  } finally {
+    imgView.unmount()
+  }
+
+  // 4. Encoding badge & decompressedFrom banner render on decoded/decompressed files; truncated with hasMore:false hides Load more button
+  const encView = mount(FilePreview, {
+    file: { kind: 'text', name: 'notes.log.gz', path: 'notes.log.gz', size: 128, text: 'hello', encoding: 'gb18030', decompressedFrom: '.gz', truncated: true, hasMore: false },
+    onLoadMore: () => { throw new Error('must not trigger Load more when hasMore is false') },
+  })
+  try {
+    const tree = encView.render()
+    const txt = textOf(tree)
+    assert.match(txt, /GB18030/)
+    assert.match(txt, /Decompressed from GZ/)
+    assert.match(txt, /File truncated for preview/)
+    assert.equal(all(tree, n => n.type === 'button' && textOf(n).includes('Load more')).length, 0, 'truncated file with hasMore:false must not show Load more')
+  } finally {
+    encView.unmount()
+  }
+
+  // 5. JsonTreePreview surfaces 2000-node cap notice via pure useMemo and avoids path collision between "a.b" and { a: { b: ... } }
+  const bigJson = {}
+  for (let i = 0; i < 2050; i += 1) bigJson[`k${i}`] = i
+  const bigJsonView = mount(FilePreview, {
+    file: { kind: 'code', language: 'json', ext: '.json', name: 'big.json', path: 'big.json', size: 30_000, text: JSON.stringify(bigJson) },
+  })
+  try {
+    const tree = bigJsonView.render()
+    assert.match(textOf(tree), /Showing first 2000 nodes/, 'JsonTreePreview must report node cap accurately')
+  } finally {
+    bigJsonView.unmount()
+  }
+
+  const collisionJson = { 'a.b': { flat: 1 }, a: { b: { nested: 2 } } }
+  const colView = mount(FilePreview, {
+    file: { kind: 'code', language: 'json', ext: '.json', name: 'col.json', path: 'col.json', size: 64, text: JSON.stringify(collisionJson) },
+  })
+  try {
+    let tree = colView.render()
+    // Expand all first so both "a.b" and "a" -> "b" are open
+    all(tree, n => n.type === 'button' && textOf(n) === 'Expand all')[0].props.onClick()
+    tree = colView.render()
+    assert.match(textOf(tree), /flat/)
+    assert.match(textOf(tree), /nested/)
+    // Collapse only the flat key "a.b"
+    const abBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-pv-json-toggle' && textOf(n).trim().startsWith('a.b:'))[0]
+    assert.ok(abBtn)
+    abBtn.props.onClick()
+    tree = colView.render()
+    assert.doesNotMatch(textOf(tree), /flat/)
+    assert.match(textOf(tree), /nested/, 'collapsing key "a.b" must not collapse nested a -> b')
+  } finally {
+    colView.unmount()
+  }
+
+  // 6. Round 2 hardening: NotebookCodeCell caps rendered lines before DOM creation, and streamed PDF does not re-fetch on fresh onReload callback
+  const bigNbView = mount(FilePreview, {
+    file: {
+      kind: 'notebook',
+      name: 'many-lines.ipynb',
+      path: 'many-lines.ipynb',
+      size: 2000,
+      language: 'python',
+      totalCells: 1,
+      cells: [{ type: 'code', executionCount: 1, source: Array.from({ length: 1000 }, (_, i) => `x = ${i}`).join('\n') }],
+    },
+  })
+  try {
+    const tree = bigNbView.render()
+    const lineDivs = all(tree, n => n.type === 'div' && n.props?.className === 'dsb-pv-nb-code-line')
+    assert.equal(lineDivs.length, 400, 'NotebookCodeCell must cap rendered line divs at MAX_NOTEBOOK_CELL_LINES')
+    assert.match(textOf(tree), /Showing first 400 of 1000/)
+  } finally {
+    bigNbView.unmount()
+  }
+
+  let fetchCalls = 0
+  const savedFetch = sandbox.fetch
+  sandbox.fetch = async () => {
+    fetchCalls += 1
+    return { ok: true, blob: async () => new Blob(['%PDF-1.7'], { type: 'application/pdf' }) }
+  }
+  const stablePdfFile = { kind: 'pdf', name: 'stable.pdf', path: 'stable.pdf', size: 25 * 1024 * 1024, mime: 'application/pdf', mediaUrl: 'api/bot/workspace-media?token=stable-pdf' }
+  const stablePdfView = mount(FilePreview, { file: stablePdfFile, onReload: () => {} })
+  try {
+    stablePdfView.render()
+    await new Promise(resolve => setImmediate(resolve))
+    stablePdfView.render({ file: stablePdfFile, onReload: () => {} })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(fetchCalls, 1, 'parent re-render with a fresh onReload callback must not re-fetch streamed PDF')
+  } finally {
+    stablePdfView.unmount()
+    sandbox.fetch = savedFetch
+  }
+})
+
 test('Outside-workspace file preview shows Outside workspace badge, skips watch/Open-in-App, supports reveal & relative links, and renders failed path on protected-data refusal', async () => {
   // 1. resolveRelativePreviewPath preserves POSIX, Windows, and ~/ roots, and confines outside ../ traversal.
   assert.equal(resolveRelativePreviewPath('./sibling.md', '/var/demo/notes'), '/var/demo/notes/sibling.md')
@@ -5527,5 +5983,153 @@ test('Open absolute file preview re-evaluates outsideWorkspace badge, watch regi
     uiProbe.unmount()
     if (prevDesktopApi === undefined) delete sandbox.window.dsBotDesktop
     else sandbox.window.dsBotDesktop = prevDesktopApi
+  }
+})
+
+test('R4 P1: string-form openFile stamps active Bot sessionId/botId and WorkspacePaneBody never forges data-bt-session on unowned preview entries', async () => {
+  const prevCall = sandbox.__testCall
+  const rosterSnap = {
+    bots: [
+      { id: 'bot-priv', sessionId: 'bot-priv', name: 'Private', private: true, workDir: '/work/private' },
+      { id: 'bot-pub', sessionId: 'bot-pub', name: 'Public', private: false, workDir: '/work/public' },
+    ],
+    byId: {
+      'bot-priv': { id: 'bot-priv', sessionId: 'bot-priv', name: 'Private', private: true, workDir: '/work/private' },
+      'bot-pub': { id: 'bot-pub', sessionId: 'bot-pub', name: 'Public', private: false, workDir: '/work/public' },
+    },
+    rooms: [],
+    roomsById: {},
+  }
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint === 'state') {
+      return {
+        revision: 1,
+        mainBotId: 'bot-pub',
+        bots: rosterSnap.bots,
+        rooms: [],
+      }
+    }
+    if (endpoint === 'workspace-read') {
+      return { kind: 'text', name: 'notes.md', path: '/outside/notes.md', size: 12, text: 'hello world' }
+    }
+    return {}
+  }
+  const baseTeam = createTeam()
+  const uiProbe = mount(() => ({ type: 'probe', props: baseTeam.hooks.useUi(s => s.rightPanel) }), {})
+  let body = null
+  try {
+    await baseTeam.actions.refreshLocale()
+    baseTeam.actions.openSession('bot-priv')
+    // String-form openFile must stamp the currently active chat's sessionId and owning botId.
+    baseTeam.actions.openFile('/outside/notes.md')
+    const rp = uiProbe.render().props
+    const entry = rp.previews[rp.tab]
+    assert.equal(entry.sessionId, 'bot-priv')
+    assert.equal(entry.botId, 'bot-priv')
+    assert.equal(rp.fileSessionId, 'bot-priv')
+    assert.equal(rp.fileBotId, 'bot-priv')
+
+    // Legacy unowned preview entry (sessionId: null, botId: null) rendered under bot-pub's WorkspacePaneBody
+    // MUST NOT have data-bt-session forged from WorkspacePaneBody's sessionId prop!
+    const legacyPanel = {
+      tabs: ['preview:/outside/legacy.md', 'preview:/outside/owned.md'],
+      tab: 'preview:/outside/legacy.md',
+      previews: {
+        'preview:/outside/legacy.md': { id: 'preview:/outside/legacy.md', path: '/outside/legacy.md', sessionId: null, botId: null },
+        'preview:/outside/owned.md': { id: 'preview:/outside/owned.md', path: '/outside/owned.md', sessionId: 'bot-pub', botId: 'bot-pub' },
+      },
+    }
+    const team = { ...baseTeam, useRoster: (selector = s => s) => selector(rosterSnap) }
+    body = mount(WorkspacePaneBody, { sessionId: 'bot-pub', panel: legacyPanel, team, visible: true })
+    const tree = body.render()
+    const panes = all(tree, n => typeof n.props?.['data-preview-tab'] === 'string')
+    const legacyPane = panes.find(n => n.props['data-preview-tab'] === 'preview:/outside/legacy.md')
+    const ownedPane = panes.find(n => n.props['data-preview-tab'] === 'preview:/outside/owned.md')
+    assert.ok(legacyPane, 'legacy preview pane rendered')
+    assert.equal(legacyPane.props['data-bt-session'], undefined, 'unowned preview pane must NOT forge current sessionId')
+    assert.equal(legacyPane.props['data-bt-bot'], undefined, 'unowned preview pane must NOT forge current botId')
+    assert.ok(ownedPane, 'owned preview pane rendered')
+    assert.equal(ownedPane.props['data-bt-session'], 'bot-pub')
+    assert.equal(ownedPane.props['data-bt-bot'], 'bot-pub')
+
+    // Relative openFile stores resolvedRoot (while keeping root: null for primary host resolution),
+    // and switching to bot-pub + opening a same-path preview scopes matchedExisting by (sessionId, botId)
+    // and never carries over bot-priv's botId, root, or fallback onto bot-pub's entry.
+    baseTeam.actions.openSession('bot-priv')
+    const privFallback = () => {}
+    baseTeam.actions.openFile({ path: 'notes.md', onUnavailable: privFallback })
+    const rpPrivRel = uiProbe.render().props
+    const privRelEntry = rpPrivRel.previews[rpPrivRel.tab]
+    assert.equal(privRelEntry.root, null, 'relative openFile keeps root null for primary workspace resolution')
+    assert.equal(privRelEntry.resolvedRoot, '/work/private', 'relative openFile records effectiveRoot in resolvedRoot')
+    assert.equal(rpPrivRel.fileRoot, null)
+    assert.equal(rpPrivRel.fileResolvedRoot, '/work/private', 'syncActivePreviewFields must mirror resolvedRoot into fileResolvedRoot')
+    assert.equal(privRelEntry.sessionId, 'bot-priv')
+    assert.equal(privRelEntry.botId, 'bot-priv')
+    assert.equal(privRelEntry.fallback, privFallback)
+
+    baseTeam.actions.openFile({ path: '/shared/common.md', root: '/work/private', onUnavailable: privFallback })
+    const rpPrivAbs = uiProbe.render().props
+    const sharedTabId = rpPrivAbs.tab
+    assert.equal(rpPrivAbs.previews[sharedTabId].sessionId, 'bot-priv')
+    assert.equal(rpPrivAbs.previews[sharedTabId].root, '/work/private')
+
+    // Opening the same canonical absolute path for a different explicit owner while bot-priv's
+    // entry still occupies `preview:/shared/common.md` MUST allocate a distinct owner-scoped tabId
+    // instead of clobbering bot-priv's preview entry, and subsequent calls reuse it.
+    baseTeam.actions.openFile({ path: '/shared/common.md', sessionId: 'bot-pub', botId: 'bot-pub' })
+    const rpCollision = uiProbe.render().props
+    const pubScopedTabId = rpCollision.tab
+    assert.notEqual(pubScopedTabId, sharedTabId, 'occupiedByOther must allocate a distinct owner-scoped tabId for absolute canonical paths')
+    assert.equal(rpCollision.previews[sharedTabId]?.sessionId, 'bot-priv', 'existing bot-priv absolute preview entry must remain intact')
+    assert.equal(rpCollision.previews[sharedTabId]?.root, '/work/private')
+    assert.equal(rpCollision.previews[pubScopedTabId]?.sessionId, 'bot-pub')
+    assert.equal(rpCollision.previews[pubScopedTabId]?.botId, 'bot-pub')
+    assert.equal(rpCollision.previews[pubScopedTabId]?.root, null)
+    baseTeam.actions.openFile({ path: '/shared/common.md', sessionId: 'bot-pub', botId: 'bot-pub', line: 12 })
+    const rpCollisionReuse = uiProbe.render().props
+    assert.equal(rpCollisionReuse.tab, pubScopedTabId, 'matchedExisting must reuse the owner-scoped absolute tabId')
+    assert.equal(rpCollisionReuse.previews[pubScopedTabId]?.line, 12)
+
+    baseTeam.actions.openSession('bot-pub')
+    baseTeam.actions.openFile('/shared/common.md')
+    const rpPubAbs = uiProbe.render().props
+    const pubAbsEntry = rpPubAbs.previews[rpPubAbs.tab]
+    assert.equal(pubAbsEntry.sessionId, 'bot-pub')
+    assert.equal(pubAbsEntry.botId, 'bot-pub')
+    assert.equal(pubAbsEntry.root, null, 'must not inherit bot-priv root across session owners')
+    assert.equal(pubAbsEntry.fallback, null, 'must not inherit bot-priv fallback across session owners')
+
+    // saveSessionWorkspace & loadSavedWorkspaceMap must persist and restore resolvedRoot across
+    // session switches and full app reloads (recreating createTeam from localStorage).
+    baseTeam.actions.openSession('bot-priv')
+    const rpPrivAfterSwitch = uiProbe.render().props
+    const switchedRelEntry = Object.values(rpPrivAfterSwitch.previews).find(p => p.path === 'notes.md')
+    assert.equal(switchedRelEntry?.resolvedRoot, '/work/private', 'resolvedRoot must survive switching sessions via saveSessionWorkspace')
+
+    const persistedRaw = storageMap.get('dsb.workspace.tabs.v1')
+    assert.ok(persistedRaw, 'workspace tabs should be persisted to localStorage')
+    const persisted = JSON.parse(persistedRaw)
+    const savedPrivRel = Object.values(persisted['bot-priv']?.previews ?? {}).find(p => p.path === 'notes.md')
+    assert.equal(savedPrivRel?.root, null)
+    assert.equal(savedPrivRel?.resolvedRoot, '/work/private', 'saveSessionWorkspace must persist resolvedRoot')
+
+    const reloadedTeam = createTeam()
+    const reloadedProbe = mount(() => ({ type: 'probe', props: reloadedTeam.hooks.useUi(s => s.rightPanel) }), {})
+    try {
+      await reloadedTeam.actions.refreshLocale()
+      reloadedTeam.actions.openFiles()
+      reloadedTeam.actions.openSession('bot-priv')
+      const rpReloaded = reloadedProbe.render().props
+      const reloadedRelEntry = Object.values(rpReloaded.previews).find(p => p.path === 'notes.md')
+      assert.equal(reloadedRelEntry?.root, null)
+      assert.equal(reloadedRelEntry?.resolvedRoot, '/work/private', 'resolvedRoot must survive reload via loadSavedWorkspaceMap')
+    } finally {
+      reloadedProbe.unmount()
+    }
+  } finally {
+    body?.unmount()
+    uiProbe.unmount()
+    sandbox.__testCall = prevCall
   }
 })

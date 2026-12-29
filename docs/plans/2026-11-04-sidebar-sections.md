@@ -31,6 +31,7 @@
   - 在任意非主卡片的 Bot、群聊或 DSH Agent 行上右键：已有分组时收拢为「移动到分组」二级弹窗（内含已有分组与勾选态、移出分组和「移至新分组…」），尚无分组时直接显示「移至新分组…」；宽栏下也支持直接拖拽行到目标分组或顶部未分组区。
   - 复制 Bot（`duplicate-bot`）时，新副本继承原 Bot 的 `sectionId`。
   - Main Bot 的 `create_bot`、`update_bot`、`create_group`、`update_group` 工具支持可选 `section` 参数（按名称匹配已有分组或自动新建分组，传空字符串移出分组），`list_bots` 输出包含所属分组名。
+  - Main Bot 在无过滤的 `list_bots` 结果末尾可见 `Sidebar sections:` 清单（名称、稳定 id 与总条目数；隐藏、隐私与 DSH Agent 条目都计入，和界面只统计可见行的数字不同）。空分组是合法持久状态，不做自动清理；Main Bot 可用 `delete_section { section_id }` 显式解散一个仍为空的分组，非空分组拒绝并提示继续用界面「解散分组」。
 - **持久化**：
   - 分组保存在 `state.json` 的 `sections: [{ id, name, collapsed?, color? }]`，条目保存在各自的 `sectionId` 与置顶顺序 `pinOrder` 字段；加载 `state.json` 时自动清理指向不存在分组的孤儿 `sectionId` 以及失效的 `pinOrder`（未置顶、非有限数值或属于第一主 Bot）。
 

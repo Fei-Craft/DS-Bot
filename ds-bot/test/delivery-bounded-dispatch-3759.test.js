@@ -1,9 +1,11 @@
 // Falsifiable regression tests for #3759:
-// `delivery.js` must bound pre-injection stages (`ensureCapabilities`, `resolveAgent`,
-// `flush`) using the shared `boundedDispatchStage` primitive, gracefully degrade when
-// `ensureCapabilities` exceeds its budget (letting background capability preparation
-// finish without blocking message injection), release session leases cleanly with zero
-// unhandledRejections, and emit redacted per-stage timing diagnostics on timeout or slow sends.
+// `delivery.js` must bound activation and flush stages using the shared `boundedDispatchStage`
+// primitive, NEVER silently skip slow MCP capability preparation before message injection
+// (delegating single-flight coalescing, config/secret keying, and per-MCP timeout isolation
+// to `capabilities.js` as the single source of truth), expose visible `Preparing tools`
+// status via `turns.js` while waiting, release session leases cleanly with zero
+// unhandledRejections, keep `dsh-adapter.js` note identity scanning incremental, and emit
+// redacted per-stage timing diagnostics on timeout or slow sends.
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -22,6 +24,7 @@ import { roomResult } from '../src/host/room-message.js'
 import { install as installSessionLifecycle } from '../src/host/session-lifecycle.js'
 import { install as installSessionPool } from '../src/host/session-pool.js'
 import { install as installStore } from '../src/host/store.js'
+import { install as installTurns } from '../src/host/turns.js'
 import { fakeContext } from './fake-ctx.js'
 import { afterRound } from './relay-rows.js'
 
@@ -149,6 +152,10 @@ function makeHarness(tag, overrides = {}) {
     botOf: id => state.bots[id],
     roomOf: id => state.rooms[id],
     chatOf: id => state.bots[id]?.sessionId,
+    chatOwners: new Map([['dm-a', 'a'], ['dm-b', 'b']]),
+    groupOwners: new Map([['ga', { roomId: 'r1', botId: 'a' }], ['gb', { roomId: 'r1', botId: 'b' }]]),
+    selfOf: sid => (sid === 'dm-a' || sid === 'ga' ? 'a' : sid === 'dm-b' || sid === 'gb' ? 'b' : undefined),
+    isBotSession: sid => ['dm-a', 'dm-b', 'ga', 'gb'].includes(sid),
     withSessionLease,
     ensureCapabilities: overrides.ensureCapabilities ?? (async () => {}),
     resolveAgent: overrides.resolveAgent ?? (async (id) => {
@@ -159,6 +166,7 @@ function makeHarness(tag, overrides = {}) {
     ...overrides.rt,
   }
   if (overrides.withSessionLifecycle) installSessionLifecycle(rt)
+  if (overrides.withTurns) installTurns(rt)
   installLedger(rt)
   installDelivery(rt)
   cleanups.push(async () => { await rt.ledger?.flush?.() })
@@ -187,60 +195,115 @@ async function waitWithin(promise, maxMs, label) {
   }
 }
 
+async function waitUntil(check, maxMs, label) {
+  const deadline = performance.now() + maxMs
+  while (!check()) {
+    if (performance.now() >= deadline) {
+      throw new Error(`Timed out after ${maxMs}ms: ${label}`)
+    }
+    await delay(5)
+  }
+}
+
 // Windows CI runners amplify filesystem durability costs far beyond Linux/macOS: every
 // `fsync`/`rename`/`unlink` a ledger append or SQLite transaction performs is scanned by
-// Defender, so a cold ledger book plus SQLite first-open costs hundreds of milliseconds
-// on a loaded shard. `waitWithin` budgets must stay falsifiable upper bounds on the
-// DISPATCH contract (a broken bound hangs forever), never tight fits around platform I/O
-// noise, so Windows budgets carry explicit slack on top of the logic-cost headroom.
+// Defender, so a cold ledger book plus SQLite transaction costs hundreds of milliseconds
+// to >1s on a loaded shard (and short timers can slip >400ms). `waitWithin` budgets must
+// stay falsifiable upper bounds on the DISPATCH contract (a broken bound hangs forever or
+// hits the 30s production default), never tight fits around platform I/O noise, so Windows
+// budgets carry explicit slack on top of the logic-cost headroom.
 const IS_WINDOWS_CI = process.platform === 'win32'
-const WINDOWS_IO_SLACK_MS = IS_WINDOWS_CI ? 1000 : 0
+const WINDOWS_IO_SLACK_MS = IS_WINDOWS_CI ? 4000 : 0
 const withIoSlack = (budgetMs) => budgetMs + WINDOWS_IO_SLACK_MS
 
-test('Issue #3759 (wake: true): hanging ensureCapabilities degrades within budget, injects message, releases lease, and logs redacted stage timings', async () => {
+test('Issue #3759 (no silent MCP degrade + visible status): delivery waits for MCP preparation, exposes tool=capabilities without hardcoded English note, notifies live feed, clears cleanly, and logs redacted stage timings', async () => {
   const unhandled = trackUnhandledRejections()
+  const capEntered = Promise.withResolvers()
+  const capRelease = Promise.withResolvers()
+  let toolsReady = false
+  let toolsReadyAtInjection = false
   let ensureCalls = 0
-  const { rt, agents, warns, flushes, leaseState } = makeHarness('wake-hang', {
-    ensureCapabilities: () => {
+  let liveNotifications = 0
+  let receivedSilentOpt
+  let rtRef
+  const { rt, agents, warns, flushes, leaseState } = makeHarness('wake-wait-visible', {
+    withTurns: true,
+    ensureCapabilities: async (sid, opts) => {
       ensureCalls += 1
-      return new Promise(() => {})
+      receivedSilentOpt = opts?.silent
+      const end = opts?.silent === true ? undefined : rtRef.beginPreparing?.(sid)
+      try {
+        capEntered.resolve()
+        await capRelease.promise
+        toolsReady = true
+      } finally {
+        end?.()
+      }
     },
     rt: {
-      deliveryCapabilityTimeoutMs: 50,
+      deliverySlowLogMs: 25,
+      notifyLive: () => { liveNotifications += 1 },
     },
   })
+  rtRef = rt
+  const origFollowup = agents.get('gb').followup.bind(agents.get('gb'))
+  agents.get('gb').followup = (msg, opts) => {
+    toolsReadyAtInjection = toolsReady
+    return origFollowup(msg, opts)
+  }
 
   const secretBody = 'PRIVATE_USER_BODY_DO_NOT_LOG sk-testplaceholder123456'
-  const startedAt = performance.now()
-  const exchangeId = await waitWithin(
-    rt.deliver({
-      fromId: 'a',
-      toId: 'b',
-      sessionId: 'gb',
-      roomId: 'r1',
-      role: 'room',
-      exchangeId: 'ex-hang-wake',
-      text: secretBody,
-    }),
-    600,
-    'wake:true deliver must degrade out of hanging ensureCapabilities',
-  )
-  const elapsedMs = performance.now() - startedAt
+  let settled = false
+  const pending = rt.deliver({
+    fromId: 'a',
+    toId: 'b',
+    sessionId: 'gb',
+    roomId: 'r1',
+    role: 'room',
+    exchangeId: 'ex-wait-wake',
+    text: secretBody,
+  }).then((id) => {
+    settled = true
+    return id
+  })
 
-  assert.equal(exchangeId, 'ex-hang-wake')
+  await waitWithin(capEntered.promise, 500, 'ensureCapabilities must start')
+  // Wait long enough that an old short degrade timer would have fired; delivery must NOT skip MCP.
+  await delay(60)
+  assert.equal(settled, false, 'delivery must NOT silently skip MCP preparation before tools are ready')
+  assert.equal(agents.get('gb').followups.length, 0, 'message must not be injected while MCP tools are still mounting')
+
+  // Existing work/activity views must show visible preparation status without hardcoded English note,
+  // and live feed must have been notified immediately on entry.
+  assert.equal(receivedSilentOpt, undefined)
+  assert.equal(liveNotifications, 1, 'beginPreparing must push a live feed update on start')
+  assert.equal(rt.activityView().b, 'working')
+  assert.equal(rt.workView().b?.tool, 'capabilities')
+  assert.equal(rt.workView().b?.note, undefined, 'host must not hardcode English note on capabilities work entry')
+  assert.equal(rt.workView().b?.roomId, 'r1')
+  assert.equal(rt.roomWorkView().r1?.[0]?.botId, 'b')
+  assert.equal(rt.roomWorkView().r1?.[0]?.tool, 'capabilities')
+  assert.equal(rt.roomWorkView().r1?.[0]?.note, undefined)
+
+  capRelease.resolve()
+  const exchangeId = await waitWithin(pending, withIoSlack(500), 'delivery must finish once MCP tools are ready')
+
+  assert.equal(exchangeId, 'ex-wait-wake')
   assert.equal(ensureCalls, 1)
-  assert.ok(elapsedMs < 500, `expected bounded degradation well under 500ms, got ${Math.round(elapsedMs)}ms`)
-  assert.equal(agents.get('gb').followups.length, 1, 'message must still be injected into inbox')
-  assert.equal(agents.get('gb').followups[0].msg.source.exchangeId, 'ex-hang-wake')
-  assert.deepEqual(flushes, ['gb'], 'session must be flushed after injection')
+  assert.equal(toolsReadyAtInjection, true, 'MCP tools must be ready BEFORE message injection')
+  assert.equal(agents.get('gb').followups.length, 1)
+  assert.equal(agents.get('gb').followups[0].msg.source.exchangeId, 'ex-wait-wake')
+  assert.deepEqual(flushes, ['gb'])
   assert.equal(leaseState.acquired, 1)
-  assert.equal(leaseState.released, 1, 'session lease must be released cleanly')
-  assert.equal(leaseState.active.size, 0, 'no leaked session lease may remain')
+  assert.equal(leaseState.released, 1)
+  assert.equal(leaseState.active.size, 0)
 
-  assert.ok(
-    warns.some(line => line.includes('stage=capabilities') && line.includes('sessionId=gb') && line.includes('messageId=ex-hang-wake')),
-    `expected structured capabilities degradation warning, got:\n${warns.join('\n')}`,
-  )
+  // Preparation status must be cleared immediately once preparation finishes, notifying live feed.
+  assert.equal(liveNotifications, 2, 'endPreparing must push a live feed update on clear')
+  assert.equal(rt.activityView().b, undefined)
+  assert.equal(rt.workView().b, undefined)
+  assert.equal(rt.roomWorkView().r1, undefined)
+
   const stageLog = warns.find(line =>
     line.includes('leaseMs=')
     && line.includes('capabilitiesMs=')
@@ -248,181 +311,312 @@ test('Issue #3759 (wake: true): hanging ensureCapabilities degrades within budge
     && line.includes('injectMs=')
     && line.includes('flushMs='))
   assert.ok(stageLog, `expected per-stage timing breakdown log, got:\n${warns.join('\n')}`)
-  assert.ok(stageLog.includes('sessionId=gb') && stageLog.includes('messageId=ex-hang-wake') && stageLog.includes('timedOut=capabilities'))
+  assert.ok(stageLog.includes('sessionId=gb') && stageLog.includes('messageId=ex-wait-wake'))
+  assert.equal(stageLog.includes('timedOut='), false, 'healthy wait must not report a stage timeout')
   for (const line of warns) {
-    assert.equal(line.includes('PRIVATE_USER_BODY_DO_NOT_LOG'), false, 'warning logs must never include message body')
-    assert.equal(line.includes('sk-testplaceholder123456'), false, 'warning logs must never include secrets')
+    assert.equal(line.includes('PRIVATE_USER_BODY_DO_NOT_LOG'), false)
+    assert.equal(line.includes('sk-testplaceholder123456'), false)
   }
-  assert.deepEqual(unhandled, [], 'no unhandledRejection may occur')
-})
 
-test('Issue #3759 (wake: true): slow ensureCapabilities continues in background, avoids repeated stalls while in flight, and resumes normal path once settled', async () => {
-  const unhandled = trackUnhandledRejections()
-  const bgGate = Promise.withResolvers()
-  let bgFinished = false
-  let ensureCalls = 0
-  const { rt, agents, warns, leaseState } = makeHarness('wake-slow-bg', {
-    ensureCapabilities: async () => {
-      ensureCalls += 1
-      if (ensureCalls === 1) {
-        await bgGate.promise
-        bgFinished = true
+  // Zero-wake silent note fallback must pass silent: true and NOT flash Preparing tools in work/activity views.
+  const silentEntered = Promise.withResolvers()
+  const silentRelease = Promise.withResolvers()
+  let silentOptSeen
+  let silentLiveNotifies = 0
+  let silentRtRef
+  const hSilent = makeHarness('wake-false-no-flash', {
+    withTurns: true,
+    ensureCapabilities: async (sid, opts) => {
+      silentOptSeen = opts?.visible
+      const end = opts?.visible === true ? silentRtRef.beginPreparing?.(sid) : undefined
+      try {
+        silentEntered.resolve()
+        await silentRelease.promise
+      } finally {
+        end?.()
       }
     },
     rt: {
-      deliveryCapabilityTimeoutMs: 40,
+      notifyLive: () => { silentLiveNotifies += 1 },
     },
   })
-
-  // First delivery degrades after ~40ms while background ensureCapabilities remains active.
-  await waitWithin(
-    rt.deliver({
-      fromId: 'a',
-      toId: 'b',
-      sessionId: 'gb',
-      role: 'room',
-      roomId: 'r1',
-      exchangeId: 'ex-bg-1',
-      steer: true,
-      text: 'First message while MCP starts',
-    }),
-    500,
-    'first slow delivery must degrade within budget',
-  )
-  assert.equal(bgFinished, false, 'background capability preparation must still be running, not cancelled')
-  assert.equal(agents.get('gb').steers.length, 1)
-  assert.equal(leaseState.active.size, 0)
-
-  // Second delivery while the first background ensureCapabilities is still running must not stall another 40ms.
-  const t2 = performance.now()
-  await waitWithin(
-    rt.deliver({
-      fromId: 'a',
-      toId: 'b',
-      sessionId: 'gb',
-      role: 'room',
-      roomId: 'r1',
-      exchangeId: 'ex-bg-2',
-      text: 'Second message during background mount',
-    }),
-    200,
-    'second delivery while background mount is in flight must proceed promptly',
-  )
-  const secondElapsed = performance.now() - t2
-  assert.ok(secondElapsed < 35, `second delivery should skip waiting on already-stalled background capabilities, got ${Math.round(secondElapsed)}ms`)
-  assert.equal(ensureCalls, 1, 'should not stack duplicate ensureCapabilities calls while one is already stalled in background')
-  assert.equal(agents.get('gb').followups.length, 1)
-  assert.equal(leaseState.active.size, 0)
-
-  // Let background preparation finish, then verify a third delivery takes the normal fast path.
-  bgGate.resolve()
-  await delay(20)
-  assert.equal(bgFinished, true, 'background capability preparation must finish cleanly')
-  const warnsBeforeThird = warns.length
-  await rt.deliver({
+  silentRtRef = hSilent.rt
+  const silentPending = hSilent.rt.deliver({
     fromId: 'a',
     toId: 'b',
-    sessionId: 'gb',
-    role: 'room',
-    roomId: 'r1',
-    exchangeId: 'ex-bg-3',
-    text: 'Third message after background mount settled',
+    sessionId: 'dm-b',
+    role: 'note',
+    wake: false,
+    exchangeId: 'ex-silent-no-flash',
+    text: 'Silent context note',
   })
-  assert.equal(ensureCalls, 2, 'after background mount settles, subsequent deliveries run ensureCapabilities normally again')
-  assert.equal(agents.get('gb').followups.length, 2)
-  assert.equal(warns.length, warnsBeforeThird, 'fast post-recovery delivery must not emit warnings')
+  await waitWithin(silentEntered.promise, withIoSlack(500), 'silent fallback ensureCapabilities started')
+  assert.notEqual(silentOptSeen, true, 'wake:false fallback must NOT opt into visible preparing status')
+  assert.equal(silentLiveNotifies, 0, 'wake:false must not notify live feed for preparing')
+  assert.equal(hSilent.rt.activityView().b, undefined, 'wake:false must not mark Bot working')
+  assert.equal(hSilent.rt.workView().b, undefined, 'wake:false must not show Preparing tools')
+  silentRelease.resolve()
+  await waitWithin(silentPending, withIoSlack(500), 'silent fallback finished')
+  assert.equal(hSilent.agents.get('dm-b').notes.length, 1)
   assert.deepEqual(unhandled, [])
 })
 
-test('Issue #3759 (wake: true): late rejection from timed-out ensureCapabilities logs structured errorCode without unhandledRejection or secret/body leakage', async () => {
-  const unhandled = trackUnhandledRejections()
-  const lateGate = Promise.withResolvers()
-  const { rt, agents, warns, leaseState } = makeHarness('wake-late-reject', {
-    ensureCapabilities: async () => {
-      await lateGate.promise
-      throw Object.assign(
-        new Error('stdio MCP crashed with token sk-testleaked987654 and PRIVATE_LATE_ERROR_BODY'),
-        { code: 'ECONNRESET' },
-      )
-    },
+test('Issue #3759 (turns.beginPreparing live notifications): notifies live feed on entry, release, releaseBot, and forgetSessionTurn with ref-counting', async () => {
+  let liveNotifies = 0
+  const { rt } = makeHarness('turns-begin-preparing-notify', {
+    withTurns: true,
     rt: {
-      deliveryCapabilityTimeoutMs: 30,
+      notifyLive: () => { liveNotifies += 1 },
     },
   })
 
+  // First caller adds preparing entry -> notifies once; second overlapping caller keeps entry -> no extra notify.
+  const end1 = rt.beginPreparing('dm-b')
+  assert.equal(liveNotifies, 1)
+  assert.equal(rt.workView().b?.tool, 'capabilities')
+  assert.equal(rt.workView().b?.note, undefined)
+  assert.equal(rt.activityView().b, 'working')
+
+  const end2 = rt.beginPreparing('dm-b')
+  assert.equal(liveNotifies, 1, 'overlapping caller without note change must not spam notifyLive')
+
+  // First release decrements refcount from 2 to 1 -> entry stays active, no clear notify yet.
+  end1()
+  assert.equal(liveNotifies, 1)
+  assert.equal(rt.workView().b?.tool, 'capabilities')
+
+  // Duplicate release is a no-op.
+  end1()
+  assert.equal(liveNotifies, 1)
+
+  // Final release removes entry -> notifies once and clears views.
+  end2()
+  assert.equal(liveNotifies, 2)
+  assert.equal(rt.workView().b, undefined)
+  assert.equal(rt.activityView().b, undefined)
+
+  // forgetSessionTurn notifies only when an active preparing entry was actually deleted.
+  rt.forgetSessionTurn('dm-b')
+  assert.equal(liveNotifies, 2, 'forgetSessionTurn without preparing entry must not notify')
+  const endForgotten = rt.beginPreparing('dm-b')
+  assert.equal(liveNotifies, 3)
+  rt.forgetSessionTurn('dm-b')
+  assert.equal(liveNotifies, 4, 'forgetSessionTurn deleting active preparing entry must notifyLive')
+  assert.equal(rt.workView().b, undefined)
+  endForgotten()
+  assert.equal(liveNotifies, 4, 'stale release after forgetSessionTurn must not double-notify')
+
+  // releaseBot notifies only when an active preparing entry was actually deleted.
+  await rt.releaseBot('b', ['dm-b'])
+  assert.equal(liveNotifies, 4, 'releaseBot without preparing entry must not notify')
+  const endReleased = rt.beginPreparing('dm-b')
+  assert.equal(liveNotifies, 5)
+  await rt.releaseBot('b', ['dm-b'])
+  assert.equal(liveNotifies, 6, 'releaseBot deleting active preparing entry must notifyLive')
+  assert.equal(rt.workView().b, undefined)
+  endReleased()
+  assert.equal(liveNotifies, 6, 'stale release after releaseBot must not double-notify')
+
+  // P2-A: DM preparation takes priority over a concurrent group room preparation on the same Bot.
+  const endGroupPrep = rt.beginPreparing('gb')
+  assert.equal(rt.workView().b?.roomId, 'r1')
+  assert.equal(rt.workView().b?.tool, 'capabilities')
+  const endDmPrep = rt.beginPreparing('dm-b')
+  assert.equal(rt.workView().b?.roomId, undefined, 'DM preparation must override group entry in workView')
+  assert.equal(rt.workView().b?.tool, 'capabilities')
+  endDmPrep()
+  assert.equal(rt.workView().b?.roomId, 'r1', 'releasing DM preparation restores remaining group entry')
+  endGroupPrep()
+  assert.equal(rt.workView().b, undefined)
+})
+
+test('Issue #3759 (single capabilities source of truth): real capabilities.js coalesces concurrent deliveries, isolates hung MCPs on their own timeout without skipping healthy MCPs, and clears Preparing tools', async () => {
+  const unhandled = trackUnhandledRejections()
+  const home = makeHome('real-cap-single-source')
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['a'],
+    revision: 1,
+    bots: {
+      a: { id: 'a', sessionId: 'dm-a', name: 'Chief', role: 'Main', instructions: '', capabilities: [], createdAt: 1 },
+      b: { id: 'b', sessionId: 'dm-b', name: 'Writer', role: '', instructions: '', capabilities: ['mcp-healthy', 'mcp-hung'], createdAt: 1 },
+    },
+    rooms: {
+      r1: { id: 'r1', name: 'Ops', members: ['a', 'b'], sessions: { a: 'ga', b: 'gb' }, admin: 'a', mode: 'everyone' },
+    },
+    capabilities: {
+      items: {
+        'mcp-healthy': {
+          name: 'mcp-healthy',
+          kind: 'mcp',
+          transport: 'streamable-http',
+          url: 'https://healthy.invalid/mcp',
+          headers: { Authorization: 'Bearer ok', 'X-Trace': '1' },
+          approved: true,
+          createdBy: 'a',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        'mcp-hung': {
+          name: 'mcp-hung',
+          kind: 'mcp',
+          transport: 'streamable-http',
+          url: 'https://hung.invalid/mcp',
+          headers: {},
+          approved: true,
+          createdBy: 'a',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+    },
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  const healthyStarted = Promise.withResolvers()
+  const releaseHealthy = Promise.withResolvers()
+  const releaseHung = Promise.withResolvers()
+  let healthyMountStarts = 0
+  let hungMountStarts = 0
+  const mcpPlugin = { name: 'mcp-client', apply() {} }
+  const ctx = fakeContext({ services: { loader: { import: async () => mcpPlugin } } })
+  const agent = makeFakeAgent('gb')
+  agent.ctx = {
+    tools: { register: () => () => {} },
+    extend(meta) { return Object.assign(Object.create(this), meta) },
+    effect: () => () => {},
+    plugin(_plugin, config) {
+      if (config?.serverName === 'mcp-hung') {
+        hungMountStarts += 1
+        return { await: () => releaseHung.promise, dispose: () => {} }
+      }
+      healthyMountStarts += 1
+      healthyStarted.resolve()
+      return { await: () => releaseHealthy.promise, dispose: () => {} }
+    },
+  }
+  const origGet = ctx.get?.bind(ctx)
+  ctx.agents = new Map()
+  ctx.get = name => (name === 'agents' ? ctx.agents : (name === 'loader' ? { import: async () => mcpPlugin } : origGet?.(name)))
+  ctx.sessions = { ...ctx.sessions, flush: async () => true }
+
+  const warns = []
+  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  cleanups.push(async () => {
+    releaseHealthy.resolve()
+    releaseHung.resolve()
+    await ctx.dispose()
+  })
+  rt.warn = (...args) => { warns.push(format(...args)) }
+  rt.capabilityEnsureTimeoutMs = 120
+  let liveNotifies = 0
+  let firstLiveNotify = Promise.withResolvers()
+  const origNotifyLive = rt.notifyLive
+  rt.notifyLive = () => {
+    liveNotifies += 1
+    firstLiveNotify.resolve()
+    origNotifyLive?.()
+  }
+  const zeroCapEntered = Promise.withResolvers()
+  const zeroCapRelease = Promise.withResolvers()
+  const zeroCapAgent = makeFakeAgent('dm-a')
+  rt.resolveAgent = async (sid) => {
+    if (sid === 'gb') {
+      ctx.agents.set('gb', agent)
+      return agent
+    }
+    if (sid === 'dm-a') {
+      zeroCapEntered.resolve()
+      await zeroCapRelease.promise
+      return zeroCapAgent
+    }
+    return makeFakeAgent(sid)
+  }
+  await rt.load()
+  await rt.loadSecrets()
+
+  // Cold-activating a zero-capability Bot (`a`) must NEVER flash preparing status or notifyLive.
+  const zeroDelivery = rt.deliver({ fromId: 'b', toId: 'a', sessionId: 'dm-a', role: 'request', exchangeId: 'ex-zero-cap', text: 'hello zero-cap' })
+  await waitWithin(zeroCapEntered.promise, withIoSlack(1000), 'zero-cap cold activation started')
+  assert.equal(rt.workView().a, undefined, 'zero-capability Bot cold activation must not expose capabilities work')
+  assert.equal(rt.activityView().a, undefined, 'zero-capability Bot cold activation must not mark working')
+  assert.equal(liveNotifies, 0, 'zero-capability Bot cold activation must not trigger preparing notifyLive')
+  zeroCapRelease.resolve()
+  await waitWithin(zeroDelivery, withIoSlack(500), 'zero-cap delivery settled')
+  assert.equal(zeroCapAgent.followups.length, 1)
+  assert.equal(liveNotifies, 0)
+
+  // Two concurrent deliveries to cold `gb` coalesce onto ONE capabilities.js preparation.
+  const d1 = rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-ssot-1', text: 'first' })
+  const d2 = rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-ssot-2', text: 'second' })
+  await waitWithin(Promise.all([healthyStarted.promise, firstLiveNotify.promise]), 1000, 'healthy MCP mount and foreground preparing status start')
+
+  assert.equal(rt.roomWorkView().r1?.[0]?.botId, 'b')
+  assert.equal(rt.roomWorkView().r1?.[0]?.tool, 'capabilities')
+  assert.equal(rt.roomWorkView().r1?.[0]?.note, undefined, 'capabilities preparation must omit hardcoded English note')
+  assert.ok(liveNotifies >= 1, 'real capabilities.js preparation must trigger notifyLive on entry')
+
+  // Let healthy MCP finish well within capabilityEnsureTimeoutMs; hung MCP hits 120ms and is isolated.
+  releaseHealthy.resolve()
+  await waitWithin(Promise.all([d1, d2]), withIoSlack(1500), 'concurrent deliveries settle after per-MCP timeout isolation')
+
+  assert.equal(healthyMountStarts, 1, 'concurrent deliveries must coalesce single-flight inside capabilities.js')
+  assert.equal(hungMountStarts, 1)
+  assert.equal(rt.capabilityStatusesView().b['mcp-healthy']?.state, 'ready', 'healthy MCP must be ready before delivery completes')
+  assert.equal(rt.capabilityStatusesView().b['mcp-hung']?.state, 'connecting', 'hung sibling stays isolated')
+  assert.equal(agent.followups.length, 2)
+  assert.equal(rt.workView().b, undefined, 'Preparing tools clears after settlement')
+  assert.equal(rt.roomWorkView().r1, undefined)
+  assert.ok(liveNotifies >= 2, 'real capabilities.js preparation must trigger notifyLive on settlement')
+  assert.ok(warns.some(line => line.includes('capability mount for gb did not finish within 120ms')), `expected capabilities.js timeout warning, got:\n${warns.join('\n')}`)
+
+  // Reordering distinct HTTP headers does not spuriously invalidate capabilities.js's canonical key
+  // or re-stall behind the already-timed-out hung sibling.
+  rt.state.capabilities.items['mcp-healthy'] = {
+    ...rt.state.capabilities.items['mcp-healthy'],
+    headers: { 'X-Trace': '1', Authorization: 'Bearer ok' },
+  }
+  const t3 = performance.now()
   await waitWithin(
-    rt.deliver({
+    rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-ssot-3', text: 'third' }),
+    withIoSlack(500),
+    'follow-up delivery reuses retained capabilities.js preparation without re-waiting',
+  )
+  assert.ok(performance.now() - t3 < 100, 'retained capabilities.js preparation must not re-wait for already timed-out hung MCP')
+  assert.equal(healthyMountStarts, 1, 'reordered distinct HTTP headers must not trigger duplicate mount')
+  assert.equal(hungMountStarts, 1)
+  assert.deepEqual(unhandled, [])
+})
+
+test('Issue #3759 (ensureCapabilities failure): error propagates with delivered=false, clears Preparing tools, releases lease, and leaks no secrets', async () => {
+  const unhandled = trackUnhandledRejections()
+  const { rt, agents, leaseState } = makeHarness('cap-error', {
+    withTurns: true,
+    ensureCapabilities: async () => {
+      await delay(15)
+      throw Object.assign(new Error('capability boom sk-testleaked987654'), { code: 'ECONNRESET' })
+    },
+  })
+
+  await assert.rejects(
+    () => rt.deliver({
       fromId: 'a',
       toId: 'b',
       sessionId: 'dm-b',
       role: 'request',
-      exchangeId: 'ex-late-err',
-      text: 'Deliver before late MCP failure',
+      exchangeId: 'ex-cap-err',
+      text: 'Do not inject after capability error',
     }),
-    withIoSlack(500),
-    'delivery must proceed on capability timeout before late rejection',
+    err => err?.code === 'ECONNRESET' && err?.delivered === false,
   )
-  assert.equal(agents.get('dm-b').followups.length, 1)
-  assert.equal(leaseState.active.size, 0)
-
-  lateGate.resolve()
-  await delay(40)
-
-  assert.deepEqual(unhandled, [], 'late rejection after timeout must never surface as unhandledRejection')
-  const lateWarn = warns.find(line =>
-    line.includes('background')
-    && line.includes('capabilities')
-    && line.includes('ex-late-err')
-    && line.includes('errorCode=ECONNRESET'))
-  assert.ok(lateWarn, `expected structured errorCode=ECONNRESET late rejection warning, got:\n${warns.join('\n')}`)
-  for (const line of warns) {
-    assert.equal(line.includes('sk-testleaked987654'), false, 'late error log must never leak secrets')
-    assert.equal(line.includes('PRIVATE_LATE_ERROR_BODY'), false, 'late error log must never leak raw message text')
-    assert.equal(line.includes('stdio MCP crashed'), false, 'late error log must not emit arbitrary error.message text')
-  }
-})
-
-test('Issue #3759 (wake: false): leased fallback path degrades identically on hanging ensureCapabilities and appends note without leaking lease', async () => {
-  const unhandled = trackUnhandledRejections()
-  const { rt, agents, warns, flushes, leaseState } = makeHarness('wake-false-hang', {
-    ensureCapabilities: () => new Promise(() => {}),
-    rt: {
-      deliveryCapabilityTimeoutMs: 40,
-    },
-  })
-
-  const exchangeId = await waitWithin(
-    rt.deliver({
-      fromId: 'a',
-      toId: 'b',
-      sessionId: 'dm-b',
-      role: 'note',
-      wake: false,
-      exchangeId: 'ex-hang-silent',
-      text: 'SILENT_BODY_DO_NOT_LOG',
-    }),
-    withIoSlack(500),
-    'wake:false fallback delivery must degrade out of hanging ensureCapabilities',
-  )
-
-  assert.equal(exchangeId, 'ex-hang-silent')
-  assert.equal(agents.get('dm-b').notes.length, 1, 'silent note must be appended via appendNote')
   assert.equal(agents.get('dm-b').followups.length, 0)
-  assert.deepEqual(flushes, ['dm-b'])
   assert.equal(leaseState.acquired, 1)
   assert.equal(leaseState.released, 1)
   assert.equal(leaseState.active.size, 0)
-  assert.ok(
-    warns.some(line => line.includes('stage=capabilities') && line.includes('wake=false') && line.includes('messageId=ex-hang-silent')),
-    `expected wake=false degradation warning, got:\n${warns.join('\n')}`,
-  )
-  assert.ok(
-    warns.some(line => line.includes('leaseMs=') && line.includes('capabilitiesMs=') && line.includes('resolveAgentMs=') && line.includes('injectMs=') && line.includes('flushMs=')),
-    `expected stage timing log on wake:false, got:\n${warns.join('\n')}`,
-  )
-  for (const line of warns) {
-    assert.equal(line.includes('SILENT_BODY_DO_NOT_LOG'), false)
-  }
+  assert.equal(rt.activityView().b, undefined, 'Preparing tools must clear on error')
+  assert.equal(rt.workView().b, undefined, 'workView Preparing tools must clear on error')
   assert.deepEqual(unhandled, [])
 })
 
@@ -435,7 +629,6 @@ test('Issue #3759 (fast path): healthy ensureCapabilities adds zero regression d
   const { rt, agents, warns, leaseState } = makeHarness('fast-path', {
     ensureCapabilities: async () => { calls += 1 },
     rt: {
-      deliveryCapabilityTimeoutMs: 500,
       deliverySlowLogMs: 500,
     },
   })
@@ -466,30 +659,11 @@ test('Issue #3759 (fast path): healthy ensureCapabilities adds zero regression d
   assert.equal(leaseState.active.size, 0)
   assert.deepEqual(warns, [], `fast path must emit zero warnings, got:\n${warns.join('\n')}`)
 
-  // Phase 2 — deterministic ordering proof: a healthy fast path must complete the
-  // capabilities stage BEFORE its wait-budget timer can ever fire, for both real exchange
-  // roles. Node drains the microtask queue before entering the timers phase of every
-  // event-loop iteration, so in a correct implementation the work-settlement continuation
-  // of `boundedDispatchStage` (microtask) ALWAYS executes `clearTimeout` strictly before
-  // the budget timer callback (macrotask) can run — this ordering is a structural property
-  // of the event loop, not a duration measurement. It cannot invert under runner load,
-  // OS scheduling stalls, timer coarseness, or slow disk: even if an earlier macrotask
-  // stalls past the timer deadline, the continuation still runs first and clears the timer.
-  // Therefore the degradation surface (`delivery stage degraded` / `timedOut=capabilities`
-  // / `capabilities=background`) is LOGICALLY IMPOSSIBLE on a healthy fast path whose
-  // capability work resolves in microtasks — no wall-clock magnitude is asserted anywhere.
-  // Falsifiability: a regression that couples the stage wait to the budget timer (awaiting
-  // the timeout instead of racing, missing clearTimeout, chaining the work settlement
-  // behind a timer, ...) lets the budget timer fire deterministically regardless of platform
-  // or load, emitting the degradation marker — and this phase fails. The small 60ms budget
-  // keeps such a regression decisive without affecting the correct implementation, for
-  // which the invariant holds at any budget magnitude. Stage timing lines are diagnostic
-  // only: their emission and magnitudes are never asserted.
+  // Phase 2 — fast path never hits any dispatch stage timeout.
   let timingCapCalls = 0
   const timing = makeHarness('fast-path-timing', {
     ensureCapabilities: async () => { timingCapCalls += 1 },
     rt: {
-      deliveryCapabilityTimeoutMs: 60,
       deliverySlowLogMs: 1,
     },
   })
@@ -506,30 +680,17 @@ test('Issue #3759 (fast path): healthy ensureCapabilities adds zero regression d
   assert.equal(timing.leaseState.released, 2)
   assert.equal(timing.leaseState.active.size, 0)
   assert.equal(
-    timing.warns.some(line => line.includes('delivery stage degraded') && line.includes('stage=capabilities')),
-    false,
-    `healthy fast path must never hit the capabilities wait budget (degradation is impossible by event-loop ordering), got:\n${timing.warns.join('\n')}`,
-  )
-  assert.equal(
     timing.warns.some(line => line.includes('delivery dispatch stages') && line.includes('timedOut=')),
     false,
     `no dispatch stage may time out on the fast path, got:\n${timing.warns.join('\n')}`,
   )
-  assert.equal(
-    timing.warns.some(line => line.includes('capabilities=background')),
-    false,
-    `capabilities must never fall back to background completion on the fast path, got:\n${timing.warns.join('\n')}`,
-  )
 
   // Phase 3 — wall-clock regression proof WITHOUT filesystem noise: the `update` role is not
   // an exchange role, so these deliveries skip the ledger entirely and measure pure in-memory
-  // dispatch. A healthy delivery is a few microtask hops; the median over 25 iterations is
-  // immune to one-off scheduling outliers yet still falsifiable, because a regression coupling
-  // the wait to the 500ms capability timeout pushes every iteration to ~500ms.
+  // dispatch.
   const perf = makeHarness('fast-path-perf', {
     ensureCapabilities: async () => {},
     rt: {
-      deliveryCapabilityTimeoutMs: 500,
       deliverySlowLogMs: 500,
     },
   })
@@ -557,7 +718,6 @@ test('Issue #3759 (slow non-timeout path): emits per-stage timing breakdown incl
     leaseDelayMs: 20,
     ensureCapabilities: async () => { await delay(35) },
     rt: {
-      deliveryCapabilityTimeoutMs: 500,
       deliverySlowLogMs: 40,
     },
   })
@@ -595,13 +755,13 @@ test('Issue #3759 (strict stage timeouts): resolveAgent and flush timeouts relea
   // 1. resolveAgent hangs -> rejects with coordination/dispatch-timeout, delivered=false, lease released.
   const resolveLate = Promise.withResolvers()
   const h1 = makeHarness('resolve-timeout', {
+    withTurns: true,
     resolveAgent: async () => {
       await resolveLate.promise
       throw new TypeError('late resolve rejection PRIVATE_RESOLVE_TEXT')
     },
     rt: {
       dispatchActivationTimeoutMs: 40,
-      deliveryCapabilityTimeoutMs: 100,
     },
   })
   await assert.rejects(
@@ -627,6 +787,8 @@ test('Issue #3759 (strict stage timeouts): resolveAgent and flush timeouts relea
   assert.equal(h1.leaseState.acquired, 1)
   assert.equal(h1.leaseState.released, 1)
   assert.equal(h1.leaseState.active.size, 0)
+  assert.equal(h1.rt.workView().b, undefined, 'Preparing tools must clear on resolveAgent timeout')
+  assert.equal(h1.rt.activityView().b, undefined)
   assert.ok(h1.warns.some(line => line.includes('resolveAgentMs=') && line.includes('timedOut=session activation')))
   resolveLate.resolve()
   await delay(30)
@@ -645,7 +807,6 @@ test('Issue #3759 (strict stage timeouts): resolveAgent and flush timeouts relea
     },
     rt: {
       dispatchFlushTimeoutMs: 40,
-      deliveryCapabilityTimeoutMs: 100,
     },
   })
   await assert.rejects(
@@ -684,13 +845,11 @@ test('Issue #3759 (strict stage timeouts): resolveAgent and flush timeouts relea
   assert.deepEqual(unhandled, [], 'late rejections from timed-out resolveAgent/flush must never be unhandled')
 })
 
-test('Issue #3759 (shouldEnqueue guard): cancelled delivery after capabilities degradation still skips enqueue and releases lease', async () => {
+test('Issue #3759 (shouldEnqueue guard): cancelled delivery after capabilities preparation still skips enqueue, clears Preparing tools, and releases lease', async () => {
   const unhandled = trackUnhandledRejections()
   const { rt, agents, flushes, leaseState } = makeHarness('should-enqueue-false', {
-    ensureCapabilities: () => new Promise(() => {}),
-    rt: {
-      deliveryCapabilityTimeoutMs: 35,
-    },
+    withTurns: true,
+    ensureCapabilities: async () => { await delay(25) },
   })
 
   const id = await waitWithin(
@@ -700,24 +859,91 @@ test('Issue #3759 (shouldEnqueue guard): cancelled delivery after capabilities d
       sessionId: 'gb',
       roomId: 'r1',
       role: 'room',
-      exchangeId: 'ex-skip-after-degrade',
-      text: 'Cancelled while capabilities stalled',
+      exchangeId: 'ex-skip-after-prep',
+      text: 'Cancelled while capabilities prepared',
       shouldEnqueue: () => false,
     }),
     500,
-    'cancelled delivery after capability timeout must finish cleanly',
+    'cancelled delivery after capability wait must finish cleanly',
   )
 
-  assert.equal(id, 'ex-skip-after-degrade')
+  assert.equal(id, 'ex-skip-after-prep')
   assert.equal(agents.get('gb').followups.length, 0)
   assert.equal(flushes.length, 0)
   assert.equal(leaseState.acquired, 1)
   assert.equal(leaseState.released, 1)
   assert.equal(leaseState.active.size, 0)
+  assert.equal(rt.workView().b, undefined)
   assert.deepEqual(unhandled, [])
 })
 
-test('Issue #3759 (real session-pool lease): real withSessionLease releases activeLeases cleanly after capability degradation and strict timeouts', async () => {
+test('Issue #3759 (delivery visible registration): wake:true registers beginVisibleCapabilities before resolveAgent, wake:false skips it, and activation timeout releases it', async () => {
+  const unhandled = trackUnhandledRejections()
+  const events = []
+  const h1 = makeHarness('visible-ordering', {
+    resolveAgent: async (sid) => {
+      events.push(`resolveAgent:${sid}`)
+      return makeFakeAgent(sid)
+    },
+    ensureCapabilities: async (sid, opts) => {
+      events.push(`ensureCapabilities:${sid}:visible=${Boolean(opts?.visible)}`)
+    },
+    rt: {
+      beginVisibleCapabilities: (sid) => {
+        events.push(`beginVisible:${sid}`)
+        return () => { events.push(`endVisible:${sid}`) }
+      },
+    },
+  })
+
+  await h1.rt.deliver({
+    fromId: 'a', toId: 'b', sessionId: 'dm-b', role: 'request', exchangeId: 'ex-vis-wake', text: 'wake',
+  })
+  assert.deepEqual(events, [
+    'beginVisible:dm-b',
+    'resolveAgent:dm-b',
+    'ensureCapabilities:dm-b:visible=true',
+    'endVisible:dm-b',
+  ])
+
+  events.length = 0
+  await h1.rt.deliver({
+    fromId: 'a', toId: 'b', sessionId: 'dm-b', role: 'note', wake: false, exchangeId: 'ex-vis-silent', text: 'silent',
+  })
+  assert.deepEqual(events, [
+    'resolveAgent:dm-b',
+    'ensureCapabilities:dm-b:visible=false',
+  ])
+
+  const timeoutEvents = []
+  const late = Promise.withResolvers()
+  const h2 = makeHarness('visible-timeout-release', {
+    resolveAgent: async (sid) => {
+      timeoutEvents.push(`resolveAgent:${sid}`)
+      await late.promise
+      return makeFakeAgent(sid)
+    },
+    rt: {
+      dispatchActivationTimeoutMs: 35,
+      beginVisibleCapabilities: (sid) => {
+        timeoutEvents.push(`beginVisible:${sid}`)
+        return () => { timeoutEvents.push(`endVisible:${sid}`) }
+      },
+    },
+  })
+  await assert.rejects(
+    () => h2.rt.deliver({
+      fromId: 'a', toId: 'b', sessionId: 'dm-b', role: 'request', exchangeId: 'ex-vis-to', text: 'timeout',
+    }),
+    err => err?.code === 'coordination/dispatch-timeout' && err?.stage === 'session activation',
+  )
+  assert.deepEqual(timeoutEvents, ['beginVisible:dm-b', 'resolveAgent:dm-b', 'endVisible:dm-b'])
+  late.resolve()
+  await delay(20)
+  assert.deepEqual(unhandled, [])
+})
+
+test('Issue #3759 (real session-pool lease): real withSessionLease releases activeLeases cleanly after slow capabilities and strict timeouts', async () => {
   const unhandled = trackUnhandledRejections()
   const home = makeHome('real-session-pool')
   const dmAgent = makeFakeAgent('dm-b')
@@ -761,8 +987,7 @@ test('Issue #3759 (real session-pool lease): real withSessionLease releases acti
     botOf: id => state.bots[id],
     roomOf: id => state.rooms[id],
     chatOf: id => state.bots[id]?.sessionId,
-    ensureCapabilities: () => new Promise(() => {}),
-    deliveryCapabilityTimeoutMs: 40,
+    ensureCapabilities: async () => { await delay(30) },
     dispatchFlushTimeoutMs: 40,
   }
   installSessionPool(rt)
@@ -770,14 +995,14 @@ test('Issue #3759 (real session-pool lease): real withSessionLease releases acti
   installDelivery(rt)
   cleanups.push(async () => { await rt.ledger?.flush?.() })
 
-  // 1. Degraded capability wait still injects and releases the real session-pool lease.
+  // 1. Slow capability wait injects and releases the real session-pool lease cleanly.
   await waitWithin(
     rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'dm-b', role: 'request', exchangeId: 'ex-pool-1', text: 'hello' }),
     withIoSlack(500),
-    'delivery with real session-pool must degrade within budget',
+    'delivery with real session-pool must complete cleanly',
   )
   assert.equal(dmAgent.followups.length, 1)
-  assert.equal(rt.sessionPoolStats().activeLeases, 0, 'real session-pool lease must be released after capability degradation')
+  assert.equal(rt.sessionPoolStats().activeLeases, 0, 'real session-pool lease must be released after capability wait')
   assert.deepEqual(rt.sessionPoolStats().activeLeaseIds, [])
 
   // 2. Strict flush timeout inside real session-pool lease also releases the lease.
@@ -963,445 +1188,207 @@ test('Issue #3759 (wake: false with real dsh-adapter dispatchNote): falsifiably 
   }
 })
 
-test('Issue #3759 (P1-1 single-flight): two concurrent deliver() calls share one ensureCapabilities without 2x wait stacking and clean up on settle', async () => {
+test('Issue #3759 (incremental note identity cache): dsh-adapter scans only delta events on pre-step and invalidates cleanly on reset, release, archive, and part rollover', async () => {
   const unhandled = trackUnhandledRejections()
-  const hangGate = Promise.withResolvers()
-  let ensureCalls = 0
-  const { rt, agents, leaseState } = makeHarness('single-flight-concurrent', {
-    ensureCapabilities: async () => {
-      ensureCalls += 1
-      if (ensureCalls === 1) await hangGate.promise
+  const home = makeHome('incremental-note-cache')
+  const effects = []
+  const listeners = new Map()
+  const agentsMap = new Map()
+  const ctx = {
+    get: name => (name === 'agents' ? agentsMap : undefined),
+    sessionController: { capabilities: { zeroWakeNote: false, idempotency: false } },
+    sessions: { flush: async () => true },
+    on: (name, fn) => {
+      let list = listeners.get(name)
+      if (!list) listeners.set(name, list = [])
+      list.push(fn)
+      return () => {
+        const idx = list.indexOf(fn)
+        if (idx !== -1) list.splice(idx, 1)
+      }
     },
-    rt: {
-      deliveryCapabilityTimeoutMs: 60,
+    effect: (fn) => {
+      const dispose = fn()
+      if (typeof dispose === 'function') effects.push(dispose)
+      return () => {}
     },
-  })
-
-  // Start call 1 at t=0, call 2 at t=15ms (while call 1 is still awaiting capabilities before timeout).
-  const startedAt = performance.now()
-  const p1 = rt.deliver({
-    fromId: 'a',
-    toId: 'b',
-    sessionId: 'gb',
-    roomId: 'r1',
-    role: 'room',
-    exchangeId: 'ex-sf-1',
-    text: 'Concurrent 1',
-  })
-  await delay(15)
-  const p2 = rt.deliver({
-    fromId: 'a',
-    toId: 'b',
-    sessionId: 'gb',
-    roomId: 'r1',
-    role: 'room',
-    exchangeId: 'ex-sf-2',
-    text: 'Concurrent 2',
-  })
-
-  const [id1, id2] = await waitWithin(Promise.all([p1, p2]), 500, 'concurrent deliveries must share single-flight and degrade together')
-  const totalElapsed = performance.now() - startedAt
-  assert.equal(id1, 'ex-sf-1')
-  assert.equal(id2, 'ex-sf-2')
-  assert.equal(ensureCalls, 1, 'concurrent deliveries on the same session must coalesce into ONE ensureCapabilities call')
-  assert.ok(totalElapsed < 110, `concurrent deliveries must share remaining budget (~60ms), not stack 2x waits, got ${Math.round(totalElapsed)}ms`)
-  assert.equal(agents.get('gb').followups.length, 2)
-  assert.equal(leaseState.active.size, 0)
-
-  // Third delivery while still degraded skips immediately without invoking ensureCapabilities.
-  const t3 = performance.now()
-  await rt.deliver({
-    fromId: 'a',
-    toId: 'b',
-    sessionId: 'gb',
-    roomId: 'r1',
-    role: 'room',
-    exchangeId: 'ex-sf-3',
-    text: 'Concurrent 3 degraded skip',
-  })
-  assert.ok(performance.now() - t3 < 35, 'degraded single-flight entry must skip immediately')
-  assert.equal(ensureCalls, 1)
-
-  // Once the hung single-flight settles, the token is removed and subsequent delivery calls ensureCapabilities fresh.
-  hangGate.resolve()
-  await delay(25)
-  await rt.deliver({
-    fromId: 'a',
-    toId: 'b',
-    sessionId: 'gb',
-    roomId: 'r1',
-    role: 'room',
-    exchangeId: 'ex-sf-4',
-    text: 'Post-settle fresh call',
-  })
-  assert.equal(ensureCalls, 2, 'settling single-flight must clean up token so next delivery runs fresh')
-
-  // Happy-path concurrent coalescing: two simultaneous calls share one fast in-flight promise with zero warnings.
-  const happyGate = Promise.withResolvers()
-  let happyCalls = 0
-  const hHappy = makeHarness('single-flight-happy', {
-    ensureCapabilities: async () => {
-      happyCalls += 1
-      await happyGate.promise
-    },
-    rt: {
-      deliveryCapabilityTimeoutMs: 400,
-      deliverySlowLogMs: 400,
-    },
-  })
-  const hp1 = hHappy.rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-sf-h1', text: 'H1' })
-  const hp2 = hHappy.rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-sf-h2', text: 'H2' })
-  await delay(20)
-  happyGate.resolve()
-  await waitWithin(Promise.all([hp1, hp2]), 400, 'happy-path coalesced deliveries must finish cleanly')
-  assert.equal(happyCalls, 1, 'happy-path concurrent deliveries must coalesce onto one ensureCapabilities call')
-  assert.deepEqual(hHappy.warns, [])
-  assert.deepEqual(unhandled, [])
-})
-
-test('Issue #3759 (P1-1 lifecycle invalidation): session release, archive, effect dispose, TTL expiry, config change, and map cap all invalidate stale hung entries', async () => {
-  const unhandled = trackUnhandledRejections()
-
-  // 1. Session release (`rt.onSessionReleased`) invalidates hung entry.
-  {
-    let calls = 0
-    const { rt } = makeHarness('inv-release', {
-      withSessionLifecycle: true,
-      ensureCapabilities: () => {
-        calls += 1
-        return new Promise(() => {})
-      },
-      rt: { deliveryCapabilityTimeoutMs: 25 },
-    })
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-rel-1', text: '1' })
-    assert.equal(calls, 1)
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-rel-2', text: '2' })
-    assert.equal(calls, 1, 'still cached before release')
-    rt.releaseSession('gb', { force: true })
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-rel-3', text: '3' })
-    assert.equal(calls, 2, 'session release must invalidate hung capability entry')
+  }
+  cleanups.push(() => { while (effects.length > 0) effects.pop()() })
+  const emitCtx = (name, payload) => {
+    const fns = listeners.get(name)
+    if (!fns) return
+    for (const fn of fns.slice()) fn(payload)
+  }
+  const runPreStep = async (agent, messages = [{ source: { kind: 'user' } }]) => {
+    const hook = listeners.get('agent/pre-step')?.[0]
+    assert.ok(hook, 'dsh-adapter must register agent/pre-step hook')
+    return hook({ agent, step: 1, messages }, async () => ({ kind: 'enter', messages }))
   }
 
-  // 2. `workspace/session-archived` invalidates hung entry.
-  {
-    let calls = 0
-    const { rt, emitCtx } = makeHarness('inv-archive', {
-      ensureCapabilities: () => {
-        calls += 1
-        return new Promise(() => {})
-      },
-      rt: { deliveryCapabilityTimeoutMs: 25 },
-    })
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-arc-1', text: '1' })
-    assert.equal(calls, 1)
-    emitCtx('workspace/session-archived', { sessionId: 'gb' })
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-arc-2', text: '2' })
-    assert.equal(calls, 2, 'workspace/session-archived must invalidate hung capability entry')
+  const state = {
+    bots: {
+      a: { id: 'a', name: 'Chief', sessionId: 'dm-a', main: true, tasks: [] },
+      b: { id: 'b', name: 'Writer', sessionId: 'dm-b', tasks: [] },
+    },
+    rooms: {},
+    exchanges: [],
+    works: {},
+    questions: {},
+    views: {},
+    switching: {},
   }
-
-  // 3. `ctx.effect` dispose clears `inFlightCapabilities`.
-  {
-    let calls = 0
-    const { rt, disposeEffects } = makeHarness('inv-dispose', {
-      ensureCapabilities: () => {
-        calls += 1
-        return new Promise(() => {})
-      },
-      rt: { deliveryCapabilityTimeoutMs: 25 },
-    })
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-disp-1', text: '1' })
-    assert.equal(calls, 1)
-    disposeEffects()
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-disp-2', text: '2' })
-    assert.equal(calls, 2, 'effect disposal must clear hung capability entries')
+  const rt = {
+    ctx,
+    home,
+    state,
+    live: new Map(),
+    roomInbox: new Map(),
+    readOnly: () => undefined,
+    warn: () => {},
+    botOf: id => state.bots[id],
+    roomOf: id => state.rooms[id],
+    chatOf: id => state.bots[id]?.sessionId,
+    chatOwners: new Map([['dm-a', 'a'], ['dm-b', 'b']]),
+    selfOf: sid => (sid === 'dm-a' ? 'a' : sid === 'dm-b' ? 'b' : undefined),
+    resolveAgent: async id => agentsMap.get(id),
   }
+  installSessionLifecycle(rt)
+  installCoordDb(rt)
+  installAdapter(rt)
+  cleanups.push(() => { rt.coordDb?.close?.() })
 
-  // 4. TTL expiry invalidates hung entry, and late rejection from the expired promise neither leaks unhandledRejection nor evicts the fresh entry.
-  {
-    let calls = 0
-    const firstGate = Promise.withResolvers()
-    const { rt } = makeHarness('inv-ttl', {
-      ensureCapabilities: async () => {
-        calls += 1
-        if (calls === 1) {
-          await firstGate.promise
-          throw Object.assign(new Error('expired hung promise rejected later'), { code: 'ETIMEDOUT' })
-        }
-        return new Promise(() => {})
-      },
-      rt: {
-        deliveryCapabilityTimeoutMs: 20,
-        // The in-flight TTL is max(activationCancelTimeoutMs, capabilityEnsureTimeoutMs,
-        // capTimeoutMs). The replacement entry created by ex-ttl-2 must still be inside its
-        // TTL when ex-ttl-3 looks it up — with only tens of milliseconds of headroom the
-        // ~15.6ms Windows timer granularity plus a loaded CI event loop lets the lookup slip
-        // PAST the TTL, recreating an entry and falsely "proving" eviction. A few hundred
-        // milliseconds of TTL keeps the exact same expiry/late-settlement semantics while
-        // staying far inside every shard's scheduling noise floor.
-        dispatchActivationCancelTimeoutMs: 350,
-        capabilityEnsureTimeoutMs: 350,
-      },
-    })
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-ttl-1', text: '1' })
-    assert.equal(calls, 1)
-    // Wait past the first entry's TTL (350ms) before replacing it: expiry itself must be
-    // what invalidates the hung entry, not release/archive/config machinery.
-    await delay(390)
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-ttl-2', text: '2' })
-    assert.equal(calls, 2, 'TTL expiry must invalidate hung capability entry')
-    // Settle the OLD expired promise with a rejection; the new (2nd) entry must remain tracked and zero unhandledRejection may fire.
-    // The rejection handler runs in a microtask once `firstGate` resolves — a short settle
-    // wait is deterministic; what must NOT race is the replacement entry's 350ms TTL.
-    firstGate.resolve()
-    await delay(50)
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-ttl-3', text: '3' })
-    assert.equal(calls, 2, 'late settlement of expired entry must not evict replacement entry')
-  }
-
-  // 5. Capability / pack / MCP config mutation invalidates hung entry.
-  {
-    let calls = 0
-    const { rt, state } = makeHarness('inv-config', {
-      ensureCapabilities: () => {
-        calls += 1
-        return new Promise(() => {})
-      },
-      rt: { deliveryCapabilityTimeoutMs: 25 },
-    })
-    state.bots.b.capabilities = ['slow-mcp']
-    state.bots.b.packs = []
-    state.capabilities = {
-      items: {
-        'slow-mcp': {
-          name: 'slow-mcp',
-          kind: 'mcp',
-          transport: 'stdio',
-          command: 'node',
-          args: ['v1.js'],
-          approved: true,
-          updatedAt: 1,
-        },
-      },
+  // Prototype-backed Session matching real DSH `Session` (`seq` + `eventAt` + prototype `snapshotEvents`).
+  class FastSeqSession {
+    constructor(id, log) {
+      this.id = id
+      this._log = log
+      this.eventAtReads = 0
+      this.snapshotCalls = 0
     }
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-cfg-1', text: '1' })
-    assert.equal(calls, 1)
-    // Unchanged config skips.
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-cfg-2', text: '2' })
-    assert.equal(calls, 1)
-    // Mutating MCP server config invalidates hung entry.
-    state.capabilities.items['slow-mcp'].args = ['v2.js']
-    state.capabilities.items['slow-mcp'].updatedAt = 2
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-cfg-3', text: '3' })
-    assert.equal(calls, 2, 'MCP item config change must invalidate hung capability entry')
-    // Mutating attached bot.capabilities also invalidates hung entry.
-    state.bots.b.capabilities = ['slow-mcp', 'extra-skill']
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', exchangeId: 'ex-cfg-4', text: '4' })
-    assert.equal(calls, 3, 'bot.capabilities change must invalidate hung capability entry')
-  }
-
-  // 6. Map size cap (512 entries) evicts oldest hung entry when exceeded.
-  {
-    const callsBySession = new Map()
-    const { rt, agents } = makeHarness('inv-cap', {
-      ensureCapabilities: (sid) => {
-        callsBySession.set(sid, (callsBySession.get(sid) ?? 0) + 1)
-        return new Promise(() => {})
-      },
-      rt: { deliveryCapabilityTimeoutMs: 5 },
-    })
-    for (let i = 0; i < 513; i += 1) {
-      agents.set(`cap-s-${i}`, makeFakeAgent(`cap-s-${i}`))
+    get seq() { return this._log.length }
+    eventAt(index) {
+      this.eventAtReads += 1
+      return this._log[index]
     }
-    // Insert 512 entries concurrently, then insert the 513th so `cap-s-0` is strictly oldest.
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'cap-s-0', role: 'update', exchangeId: 'ex-cap-0', text: '0' })
-    await Promise.all(
-      Array.from({ length: 511 }, (_, idx) => {
-        const i = idx + 1
-        return rt.deliver({ fromId: 'a', toId: 'b', sessionId: `cap-s-${i}`, role: 'update', exchangeId: `ex-cap-${i}`, text: String(i) })
-      }),
-    )
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'cap-s-512', role: 'update', exchangeId: 'ex-cap-512', text: '512' })
-    assert.equal(callsBySession.get('cap-s-0'), 1)
-    assert.equal(callsBySession.get('cap-s-512'), 1)
-    // Newest entry (cap-s-512) stays cached; oldest entry (cap-s-0) was evicted by the 512 cap.
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'cap-s-512', role: 'update', exchangeId: 'ex-cap-512-b', text: '512b' })
-    assert.equal(callsBySession.get('cap-s-512'), 1, 'newest entry must remain cached within cap')
-    await rt.deliver({ fromId: 'a', toId: 'b', sessionId: 'cap-s-0', role: 'update', exchangeId: 'ex-cap-0-b', text: '0b' })
-    assert.equal(callsBySession.get('cap-s-0'), 2, 'oldest entry must be evicted once map exceeds 512 cap')
+    snapshotEvents() {
+      this.snapshotCalls += 1
+      return [...this._log]
+    }
   }
 
-  assert.deepEqual(unhandled, [])
-})
-
-test('Issue #3759: filling or rotating an MCP secret invalidates a degraded capability entry and earns a fresh mount budget', async () => {
-  const unhandled = trackUnhandledRejections()
-  let calls = 0
-  const secretValues = new Map([['URL_TOKEN', 'static-url-secret']])
-  const allowedSecrets = new Set()
-  const { rt, state, warns } = makeHarness('inv-mcp-secret', {
-    ensureCapabilities: () => {
-      calls += 1
-      return new Promise(() => {})
-    },
-    rt: {
-      deliveryCapabilityTimeoutMs: 25,
-      canUseSecret: (name, botId) => botId === 'b' && allowedSecrets.has(name),
-      secretValue: name => secretValues.get(name),
-    },
-  })
-  state.bots.b.capabilities = ['secret-mcp']
-  state.capabilities = {
-    items: {
-      'secret-mcp': {
-        name: 'secret-mcp',
-        kind: 'mcp',
-        transport: 'streamable-http',
-        url: 'https://mcp.invalid/$DSH_SECRET_URL_TOKEN',
-        headers: { Authorization: 'Bearer ${DSH_SECRET_HEADER_TOKEN}' },
-        args: ['--token', '$DSH_SECRET_ARG_TOKEN'],
-        env: { MCP_ENV_TOKEN: '${DSH_SECRET_ENV_TOKEN}' },
-        ownedSecrets: ['ARG_TOKEN'],
-        approved: true,
-        updatedAt: 1,
-      },
-    },
+  const log = Array.from({ length: 1000 }, (_, i) => ({ seq: i, type: 'assistant/message', data: { message: { content: [] } } }))
+  const session = new FastSeqSession('dm-b', log)
+  const agent = {
+    id: 'dm-b',
+    status: 'running',
+    session,
+    inbox: { nextStep: [], nextTurn: [] },
   }
-  const deliver = exchangeId => rt.deliver({
-    fromId: 'a',
-    toId: 'b',
-    sessionId: 'gb',
-    roomId: 'r1',
-    role: 'room',
-    exchangeId,
-    text: exchangeId,
-  })
-  const capabilityDegradations = () => warns.filter(line => line.includes('stage=capabilities')).length
+  agentsMap.set('dm-b', agent)
 
-  await deliver('ex-secret-cfg-1')
-  assert.equal(calls, 1)
-  assert.equal(capabilityDegradations(), 1)
-  await deliver('ex-secret-cfg-2')
-  assert.equal(calls, 1, 'unchanged secret state must keep using the degraded single-flight entry')
-  assert.equal(capabilityDegradations(), 1)
-
-  secretValues.set('ARG_TOKEN', 'first-arg-secret')
-  await deliver('ex-secret-cfg-3')
-  assert.equal(calls, 2, 'filling a referenced secret must invalidate the degraded entry')
-  assert.equal(capabilityDegradations(), 2, 'the invalidated entry must receive a fresh bounded mount budget')
-
-  secretValues.set('ARG_TOKEN', 'rotated-arg-secret')
-  await deliver('ex-secret-cfg-4')
-  assert.equal(calls, 3, 'rotating a referenced secret must invalidate the degraded entry')
-  assert.equal(capabilityDegradations(), 3)
-
-  allowedSecrets.add('URL_TOKEN')
-  await deliver('ex-secret-cfg-5')
-  assert.equal(calls, 4, 'changing secret authorization must invalidate the degraded entry')
-  assert.equal(capabilityDegradations(), 4)
-
-  secretValues.set('HEADER_TOKEN', 'unusable-header-secret')
-  await deliver('ex-secret-cfg-6')
-  assert.equal(calls, 4, 'an unauthorized non-owned secret is invisible to MCP mounting and must not cause pointless invalidation')
-  assert.equal(capabilityDegradations(), 4)
-  assert.deepEqual(unhandled, [])
-})
-
-test('Issue #3759: updating an external MCP secret ref, status, or provider config invalidates a degraded capability entry while secretValue stays undefined', async () => {
-  const unhandled = trackUnhandledRejections()
-  let calls = 0
-  const allowedSecrets = new Set(['EXT_TOKEN'])
-  const views = new Map([
-    ['EXT_TOKEN', {
-      name: 'EXT_TOKEN',
-      kind: 'external',
-      providerId: 'onepassword',
-      reference: 'op://vault/broken/token',
-      updatedAt: 10,
-      lastUsedAt: 1,
-      externalStatus: 'error',
-      externalError: 'item not found',
-    }],
-    ['UNAUTH_EXT', {
-      name: 'UNAUTH_EXT',
-      kind: 'external',
-      providerId: 'onepassword',
-      reference: 'op://vault/private/old',
-      updatedAt: 10,
-      externalStatus: 'error',
-    }],
-  ])
-  const { rt, state, warns } = makeHarness('inv-mcp-ext-secret', {
-    ensureCapabilities: () => {
-      calls += 1
-      return new Promise(() => {})
-    },
-    rt: {
-      deliveryCapabilityTimeoutMs: 25,
-      canUseSecret: (name, botId) => botId === 'b' && allowedSecrets.has(name),
-      secretValue: () => undefined,
-      secretsView: () => [...views.values()],
-    },
-  })
-  state.prefs = { secretProviders: { onepassword: { account: 'team-a' } } }
-  state.bots.b.capabilities = ['ext-secret-mcp']
-  state.capabilities = {
-    items: {
-      'ext-secret-mcp': {
-        name: 'ext-secret-mcp',
-        kind: 'mcp',
-        transport: 'streamable-http',
-        url: 'https://mcp.invalid/v1',
-        headers: {
-          Authorization: 'Bearer ${DSH_SECRET_EXT_TOKEN}',
-          'X-Other': '${DSH_SECRET_UNAUTH_EXT}',
-        },
-        approved: true,
-        updatedAt: 1,
-      },
-    },
-  }
-  const deliver = exchangeId => rt.deliver({
-    fromId: 'a',
-    toId: 'b',
-    sessionId: 'gb',
-    roomId: 'r1',
-    role: 'room',
-    exchangeId,
-    text: exchangeId,
+  const { work: fgWork } = rt.coordDb.ensureForegroundWork({ botId: 'b', sessionId: 'dm-b' })
+  rt.coordDb.receiveMessage({
+    workId: fgWork.workId,
+    kind: 'note',
+    dedupKey: 'note-inc-1',
+    dshIdempotencyKey: 'note-inc-1',
+    bodyPreview: 'Pending incremental note',
+    payload: { renderedText: 'Pending incremental note' },
+    wake: false,
   })
 
-  await deliver('ex-ext-1')
-  assert.equal(calls, 1)
-  await deliver('ex-ext-2')
-  assert.equal(calls, 1, 'unchanged external secret metadata keeps degraded single-flight entry')
+  // 1. First pre-step scans the initial 1000 events once via `eventAt` without calling `snapshotEvents()`.
+  const d1 = await runPreStep(agent)
+  assert.equal(d1.messages.length, 2, 'unread note must be prepended on step 1')
+  assert.equal(session.snapshotCalls, 0, 'fast seq/eventAt path must avoid O(N) snapshotEvents() copies')
+  assert.ok(session.eventAtReads >= 1000 && session.eventAtReads <= 1010, `initial scan reads ~1000 events, got ${session.eventAtReads}`)
 
-  views.set('EXT_TOKEN', { ...views.get('EXT_TOKEN'), lastUsedAt: 999 })
-  await deliver('ex-ext-3')
-  assert.equal(calls, 1, 'lastUsedAt-only change must not spuriously invalidate degraded entry')
+  // 2. Second pre-step with NO new events must do O(1) prefix validation (<= 10 reads), never O(N).
+  session.eventAtReads = 0
+  const d2 = await runPreStep(agent)
+  assert.equal(d2.messages.length, 2)
+  assert.equal(session.snapshotCalls, 0)
+  assert.ok(session.eventAtReads <= 10, `unchanged session must do O(1) prefix check, got ${session.eventAtReads} eventAt reads`)
 
-  views.set('EXT_TOKEN', { ...views.get('EXT_TOKEN'), reference: 'op://vault/fixed/token' })
-  await deliver('ex-ext-4')
-  assert.equal(calls, 2, 'fixing an external secret reference must invalidate even before value resolves')
+  // 3. Appending 1 committed note event scans ONLY that 1 delta event and recognizes + acks the note.
+  session.eventAtReads = 0
+  log.push({
+    seq: log.length,
+    type: 'user/message',
+    data: { source: { kind: 'bot', form: 'relay', role: 'note', silent: true, idempotencyKey: 'note-inc-1' } },
+  })
+  const d3 = await runPreStep(agent)
+  assert.equal(d3.messages.length, 1, 'committed note discovered incrementally must not be prepended again')
+  assert.ok(session.eventAtReads <= 15, `delta scan must visit only the 1 appended event (+ boundary checks), got ${session.eventAtReads}`)
+  assert.equal(rt.coordDb.listInbox(fgWork.workId, { unreadOnly: true, kind: 'note' }).length, 0, 'committed note must be acked')
 
-  views.set('EXT_TOKEN', { ...views.get('EXT_TOKEN'), externalStatus: 'pending', externalError: undefined })
-  await deliver('ex-ext-5')
-  assert.equal(calls, 3, 'refreshing external secret status must invalidate degraded entry')
+  // 4. Truncation / reset invalidates the cursor and rescans cleanly.
+  rt.coordDb.receiveMessage({
+    workId: fgWork.workId,
+    kind: 'note',
+    dedupKey: 'note-inc-2',
+    dshIdempotencyKey: 'note-inc-2',
+    bodyPreview: 'Post-reset note',
+    payload: { renderedText: 'Post-reset note' },
+    wake: false,
+  })
+  log.length = 2
+  log[0] = { seq: 0, type: 'user/message', data: { source: { kind: 'bot', form: 'relay', role: 'note', silent: true, idempotencyKey: 'note-inc-2' } } }
+  const d4 = await runPreStep(agent)
+  assert.equal(d4.messages.length, 1, 'truncation/reset must invalidate cached cursor and see reset log')
+  assert.equal(rt.coordDb.listInbox(fgWork.workId, { unreadOnly: true, kind: 'note' }).length, 0)
 
-  views.set('EXT_TOKEN', { ...views.get('EXT_TOKEN'), updatedAt: 20 })
-  await deliver('ex-ext-6')
-  assert.equal(calls, 4, 'bumping external secret updatedAt must invalidate degraded entry')
+  // 5. Explicit invalidation via onSessionReleased and workspace/session-archived forces fresh rescan.
+  rt.coordDb.receiveMessage({
+    workId: fgWork.workId,
+    kind: 'note',
+    dedupKey: 'note-inc-3',
+    dshIdempotencyKey: 'note-inc-3',
+    bodyPreview: 'Post-release note',
+    payload: { renderedText: 'Post-release note' },
+    wake: false,
+  })
+  // Mutate a middle entry that prefix checks alone wouldn't see unless invalidated by release/archive.
+  log.push({ seq: 2, type: 'assistant/message', data: {} })
+  await runPreStep(agent)
+  log[1] = { seq: 1, type: 'user/message', data: { source: { kind: 'bot', form: 'relay', role: 'note', silent: true, idempotencyKey: 'note-inc-3' } } }
+  rt.releaseSession('dm-b', { force: true })
+  const d5 = await runPreStep(agent)
+  assert.equal(d5.messages.length, 1, 'onSessionReleased must invalidate cached note identities')
 
-  state.prefs.secretProviders.onepassword = { account: 'team-b' }
-  await deliver('ex-ext-7')
-  assert.equal(calls, 5, 'changing external secret provider config must invalidate degraded entry')
+  rt.coordDb.receiveMessage({
+    workId: fgWork.workId,
+    kind: 'note',
+    dedupKey: 'note-inc-4',
+    dshIdempotencyKey: 'note-inc-4',
+    bodyPreview: 'Post-archive note',
+    payload: { renderedText: 'Post-archive note' },
+    wake: false,
+  })
+  log[1] = { seq: 1, type: 'user/message', data: { source: { kind: 'bot', form: 'relay', role: 'note', silent: true, idempotencyKey: 'note-inc-4' } } }
+  emitCtx('workspace/session-archived', { sessionId: 'dm-b' })
+  const d6 = await runPreStep(agent)
+  assert.equal(d6.messages.length, 1, 'workspace/session-archived must invalidate cached note identities')
 
-  views.set('UNAUTH_EXT', { ...views.get('UNAUTH_EXT'), reference: 'op://vault/private/new', updatedAt: 99 })
-  await deliver('ex-ext-8')
-  assert.equal(calls, 5, 'unauthorized non-owned external secret changes must not invalidate degraded entry')
-
-  for (const line of warns) {
-    assert.equal(line.includes('op://vault/fixed/token'), false)
-  }
+  // 6. Part rollover (new Session object) starts with a clean cursor.
+  const rolledLog = [{ seq: 0, type: 'assistant/message', data: {} }]
+  const rolledSession = new FastSeqSession('dm-b-part2', rolledLog)
+  state.bots.b.sessionId = 'dm-b-part2'
+  rt.chatOwners.set('dm-b-part2', 'b')
+  rt.coordDb.rebindSession(fgWork.workId, 'dm-b-part2')
+  const rolledAgent = { id: 'dm-b-part2', status: 'running', session: rolledSession, inbox: { nextStep: [], nextTurn: [] } }
+  agentsMap.set('dm-b-part2', rolledAgent)
+  rt.coordDb.receiveMessage({
+    workId: fgWork.workId,
+    kind: 'note',
+    dedupKey: 'note-inc-rolled',
+    dshIdempotencyKey: 'note-inc-rolled',
+    bodyPreview: 'Rolled-over note',
+    payload: { renderedText: 'Rolled-over note' },
+    wake: false,
+  })
+  const d7 = await runPreStep(rolledAgent)
+  assert.equal(d7.messages.length, 2, 'fresh part rollover Session must scan cleanly and deliver unread note')
   assert.deepEqual(unhandled, [])
 })
 
@@ -1536,8 +1523,7 @@ process.exit(2)
       await ctx.dispose()
     })
     rt.warn = (...args) => { warns.push(format(...args)) }
-    rt.deliveryCapabilityTimeoutMs = 40
-    rt.capabilityEnsureTimeoutMs = 800
+    rt.capabilityEnsureTimeoutMs = 150
     rt.resolveAgent = async sid => (sid === 'gb' ? agent : makeFakeAgent(sid))
     await rt.load()
     await rt.loadSecrets()
@@ -1714,7 +1700,6 @@ test('Issue #3759 (P2-3 stage attribution): slow resolveAgent runs before ensure
       await delay(2)
     },
     rt: {
-      deliveryCapabilityTimeoutMs: 25,
       dispatchActivationTimeoutMs: 300,
       deliverySlowLogMs: 40,
     },
@@ -1756,7 +1741,7 @@ test('Issue #3759 (P2-3 stage attribution): slow resolveAgent runs before ensure
   assert.deepEqual(unhandled, [])
 })
 
-test('shared dispatch-stage primitive handles fast path, sync throws, strict/degrade timeouts, late settle/rejection, and formatting', async () => {
+test('shared dispatch-stage primitive handles fast path, sync throws, strict timeouts, late settle/rejection, and formatting', async () => {
   const unhandled = trackUnhandledRejections()
 
   assert.equal(positiveTimeoutMs(50, 3000), 50)
@@ -1803,18 +1788,6 @@ test('shared dispatch-stage primitive handles fast path, sync throws, strict/deg
     /sync fail/,
   )
   assert.equal(syncMeta.timedOut, false)
-
-  // Degrade on timeout with late resolution
-  const lateOk = Promise.withResolvers()
-  let lateSettledMeta
-  const degraded = await boundedDispatchStage(() => lateOk.promise, 'capabilities', 's1', 25, {
-    degradeOnTimeout: true,
-    onLateSettle: (meta) => { lateSettledMeta = meta },
-  })
-  assert.equal(degraded, undefined)
-  lateOk.resolve('done later')
-  await delay(20)
-  assert.equal(lateSettledMeta?.rejected, false)
 
   // Strict timeout with late rejection caught cleanly
   const lateErr = Promise.withResolvers()
@@ -2336,6 +2309,9 @@ test('Issue #3759 (P1-2 silent notes after late cold activation): pending SQLite
       await ctx.dispose()
     })
     await rt.load()
+    // Pre-open coordination.sqlite during host setup so one-time lazy SQLite DDL/WAL creation
+    // under Windows Defender does not eat into dispatch-timeout test windows.
+    void rt.coordDb
     const tool = (name, args, sessionId) =>
       rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
     return {
@@ -2355,7 +2331,9 @@ test('Issue #3759 (P1-2 silent notes after late cold activation): pending SQLite
   {
     const h = await makeDirectChatHost('p1-2-late-resolve')
     const lateGate = Promise.withResolvers()
+    let resolveCalls = 0
     h.setResolveWriter(async () => {
+      resolveCalls += 1
       await lateGate.promise
       h.agentsMap.set('dm-b', h.writerAgent)
       return h.writerAgent
@@ -2366,13 +2344,18 @@ test('Issue #3759 (P1-2 silent notes after late cold activation): pending SQLite
       withIoSlack(500),
       'note_bot must return promptly when cold activation crosses dispatchNote budget',
     )
+    assert.equal(resolveCalls, 1, 'dispatchNote must invoke cold resolveAgent')
     assert.match(noteOut, /Left a silent note for Writer/)
     assert.equal(h.writerAgent.notes.length, 0, 'note must not be appended yet while activation is timed out')
     assert.equal(h.rt.coordDb.listInbox('fg:b', { unreadOnly: true }).length, 1, 'note must be durably queued in SQLite')
 
     // Cold activation finishes late -> note is replayed onto native appendNote.
     lateGate.resolve()
-    await delay(40)
+    await waitUntil(
+      () => h.writerAgent.notes.length === 1,
+      withIoSlack(500),
+      'late cold activation must replay pending SQLite note onto native appendNote',
+    )
     assert.equal(h.writerAgent.notes.length, 1, 'late cold activation must replay pending SQLite note onto native appendNote')
 
     // User sends direct chat prompt #1 via channel.js sendUser.

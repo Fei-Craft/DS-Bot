@@ -2,15 +2,19 @@ import { t } from '../../../ds-bot/src/client/i18n.js'
 import { DELIVERY_PHASE } from '../../../ds-bot/src/client/rpc-error.js'
 
 const GATEWAY_TRANSPORT_CODES = new Set(['gateway/internal', 'gateway/timeout', 'gateway/unavailable'])
+const DEFAULT_STALL_TIMEOUT_MS = 30_000
+// After the request body is completely transmitted, allow the host's 120s file staging budget plus margin.
+const DEFAULT_RESPONSE_TIMEOUT_MS = 125_000
 
 /**
- * Uploads one raw binary attachment to `POST api/bot/upload` with real XHR upload progress
- * and AbortSignal support, avoiding base64-in-JSON memory expansion for large files.
+ * Uploads one raw binary attachment to `POST api/bot/upload` with real XHR upload progress,
+ * stall-timeout protection, and AbortSignal support, avoiding base64-in-JSON memory expansion
+ * for large files.
  * @param {Blob|File} file
- * @param {{ isImage?: boolean, mediaType?: string, name?: string, sessionId?: string, onProgress?: (pct: number) => void, signal?: AbortSignal }} [options]
+ * @param {{ isImage?: boolean, mediaType?: string, name?: string, sessionId?: string, idempotencyKey?: string, onProgress?: (pct: number) => void, signal?: AbortSignal, stallTimeoutMs?: number, responseTimeoutMs?: number }} [options]
  * @returns {Promise<{ id: string }>}
  */
-export function uploadAttachment(file, { isImage = false, mediaType = '', name = '', sessionId = '', onProgress, signal } = {}) {
+export function uploadAttachment(file, { isImage = false, mediaType = '', name = '', sessionId = '', idempotencyKey = '', onProgress, signal, stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS, responseTimeoutMs = DEFAULT_RESPONSE_TIMEOUT_MS } = {}) {
   const makeAbort = () => {
     const err = new Error('Upload aborted')
     err.name = 'AbortError'
@@ -20,18 +24,50 @@ export function uploadAttachment(file, { isImage = false, mediaType = '', name =
   if (typeof globalThis.XMLHttpRequest !== 'function') {
     return Promise.reject(Object.assign(new Error('Binary upload unavailable'), { code: 'bot/upload-unavailable' }))
   }
+  const effectiveStallMs = Number.isFinite(stallTimeoutMs) && stallTimeoutMs > 0 ? stallTimeoutMs : DEFAULT_STALL_TIMEOUT_MS
+  const effectiveResponseMs = Number.isFinite(responseTimeoutMs) && responseTimeoutMs > 0
+    ? Math.max(responseTimeoutMs, effectiveStallMs)
+    : Math.max(DEFAULT_RESPONSE_TIMEOUT_MS, effectiveStallMs)
   return new Promise((resolve, reject) => {
     const xhr = new globalThis.XMLHttpRequest()
     let settled = false
+    let stallTimer = null
+    let lastLoaded = -1
+    let bodySent = false
+    const clearStallTimer = () => {
+      if (stallTimer !== null) {
+        clearTimeout(stallTimer)
+        stallTimer = null
+      }
+    }
     const finish = (fn) => {
       if (settled) return
       settled = true
+      clearStallTimer()
       signal?.removeEventListener?.('abort', onAbort)
       fn()
     }
+    const rejectTimeout = () => {
+      finish(() => {
+        try { xhr.abort() } catch { /* ignore */ }
+        reject(Object.assign(new Error(t('Lost connection while waiting for a response.')), {
+          code: 'bot/network',
+          transport: true,
+          timeout: true,
+          phase: DELIVERY_PHASE.NOT_DELIVERED,
+        }))
+      })
+    }
+    const armStallTimer = (ms = effectiveStallMs) => {
+      clearStallTimer()
+      stallTimer = setTimeout(rejectTimeout, ms)
+      stallTimer?.unref?.()
+    }
     const onAbort = () => {
-      try { xhr.abort() } catch { /* ignore */ }
-      finish(() => reject(makeAbort()))
+      finish(() => {
+        try { xhr.abort() } catch { /* ignore */ }
+        reject(makeAbort())
+      })
     }
     signal?.addEventListener?.('abort', onAbort, { once: true })
     xhr.open('POST', 'api/bot/upload', true)
@@ -40,13 +76,23 @@ export function uploadAttachment(file, { isImage = false, mediaType = '', name =
     const contentType = mediaType || file?.type || 'application/octet-stream'
     xhr.setRequestHeader('X-Media-Type', contentType)
     if (sessionId) xhr.setRequestHeader('X-Session-Id', sessionId)
+    if (idempotencyKey) xhr.setRequestHeader('X-Upload-Idempotency-Key', idempotencyKey)
     if (xhr.upload) {
       xhr.upload.onprogress = (event) => {
         if (settled) return
+        if (Number.isFinite(event.loaded) && event.loaded > lastLoaded) {
+          lastLoaded = event.loaded
+          if (!bodySent) armStallTimer(effectiveStallMs)
+        }
         if (event.lengthComputable && event.total > 0) {
           const pct = Math.max(5, Math.min(95, Math.round((event.loaded / event.total) * 95)))
           onProgress?.(pct)
         }
+      }
+      xhr.upload.onload = () => {
+        if (settled || bodySent) return
+        bodySent = true
+        armStallTimer(effectiveResponseMs)
       }
     }
     xhr.onload = () => {
@@ -116,10 +162,17 @@ export function uploadAttachment(file, { isImage = false, mediaType = '', name =
       })))
     }
     xhr.onerror = rejectNetwork
-    xhr.ontimeout = rejectNetwork
+    xhr.ontimeout = rejectTimeout
     xhr.onabort = () => {
-      finish(() => reject(makeAbort()))
+      // Only treat as intentional AbortError when the caller's signal was aborted; an unsolicited
+      // browser/OS XHR abort (e.g. sleep/wake or dropped connection) is a retryable transport error.
+      if (signal?.aborted) {
+        finish(() => reject(makeAbort()))
+      } else {
+        rejectNetwork()
+      }
     }
+    armStallTimer()
     try {
       xhr.send(file)
     } catch (err) {

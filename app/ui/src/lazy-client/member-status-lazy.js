@@ -9,7 +9,7 @@ export { memberWorkCount, roomApprovals }
 
 const loadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/member-status.js'),
-  /\/member-status(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'member-status',
 )
 
 const LazyApprovalIslandPod = createRetryableLazy(loadMod, m => m.ApprovalIslandPod)

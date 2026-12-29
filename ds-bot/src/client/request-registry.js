@@ -7,6 +7,7 @@
 import { currentPart } from './text.js'
 import { heldCardKey } from './sources.js'
 import { foregroundApprovalsOf } from './approval-match.js'
+import { failedLearningProposalsForBot } from '../shared/learning-answer.js'
 
 const VALID_SCOPES = new Set(['any', 'dm', 'room'])
 
@@ -23,6 +24,7 @@ const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
 const NO_SESSIONS_HOOK = selector => selector(EMPTY_SESSIONS)
 const NO_MAP_HOOK = selector => selector(EMPTY_MAP)
 const NO_CONN_HOOK = selector => selector(CONNECTED_STATE)
+const NO_NULL_HOOK = selector => selector(null)
 
 /**
  * Validates and freezes an ordered list of request-kind descriptors.
@@ -148,6 +150,7 @@ export function makeTailContext({
     sessionStatus: hBag.useSessionStatus ?? NO_MAP_HOOK,
     pendingInteractions: hBag.usePendingInteractions ?? NO_MAP_HOOK,
     sessions: hBag.useSessions ?? NO_SESSIONS_HOOK,
+    session: hBag.useSession ?? NO_NULL_HOOK,
     userQuestions: NO_LIST_HOOK,
   }
   for (const [name, fn] of Object.entries(hBag)) {
@@ -190,10 +193,12 @@ export function makeTailContext({
 const isLocalRoute = route => typeof route === 'string' && route.startsWith('local-')
 
 export const TAIL_ORDER = Object.freeze({
+  SESSION_RECOVERY: 5,
   MODEL_CHOICE: 10,
   INTERACTION: 20,
   ASK_USER: 30,
   SHOW_VIEW: 40,
+  WORKER_QUESTION: 41,
   REQUEST_SECRET: 50,
   REQUEST_CONNECTOR: 60,
   MAIL_SEND: 61,
@@ -206,6 +211,10 @@ export const TAIL_ORDER = Object.freeze({
   BTW: 90,
   LEARNING: 91,
 })
+
+export function probeSessionRecovery(roster, sessionId) {
+  return Boolean(sessionId && roster?.corruptSessions?.[sessionId])
+}
 
 export function probeModelChoiceState(roster, sessionId) {
   const bot = roster?.byId?.[sessionId]
@@ -280,6 +289,7 @@ export function probeLearning(roster, sessionId, includeSettled = true) {
   if (!bot || currentPart(bot) !== sessionId) return false
   if ((roster.learning?.[bot.id]?.length ?? 0) > 0) return true
   if (includeSettled && (roster.learningSettled?.[bot.id]?.length ?? 0) > 0) return true
+  if (includeSettled && failedLearningProposalsForBot(bot.id).length > 0) return true
   return false
 }
 

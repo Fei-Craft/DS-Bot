@@ -22,7 +22,7 @@ export function hasActiveTodos(todos) {
 export const TodoIslandPod = createCompactLazy({
   name: 'todo-island',
   load: () => import('../../../../ds-bot/src/client/todo-island.js'),
-  chunkPattern: /\/todo-island(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  chunkPattern: 'todo-island',
   pick: m => m.TodoIslandPod,
   shouldRender: props => hasActiveTodos(props?.todos),
 })

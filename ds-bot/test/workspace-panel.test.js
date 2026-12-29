@@ -12,7 +12,7 @@ import { deflateRawSync } from 'node:zlib'
 import { install as installFeed } from '../src/host/feed.js'
 import { install as installFolders } from '../src/host/folders.js'
 import { install as installPrivacy } from '../src/host/privacy.js'
-import { assertNoUnsafeWindowsReparse, buildOpenOsCommand, classifyOfficeError, createDarwinFdPathProbe, createWinFdPathProbe, createWinNoReparseOpener, detectAvailableShells, install as installWorkspacePanel, isPseudoFilesystemPath, isUncPath, isWindowsDeviceNamespace, LINUX_PSEUDO_FS_MAGICS, openOsPath, parseByteRange, parseWindowsMappedDriveTarget, parseWindowsReparseBuffer } from '../src/host/workspace-panel.js'
+import { assertNoUnsafeWindowsReparse, buildOpenOsCommand, classifyOfficeError, createDarwinFdPathProbe, createWinFdPathProbe, createWinNoReparseOpener, detectAvailableShells, install as installWorkspacePanel, isPseudoFilesystemPath, isUncPath, isWindowsDeviceNamespace, LINUX_PSEUDO_FS_MAGICS, openOsPath, parseByteRange, parseWindowsMappedDriveTarget, parseWindowsReparseBuffer, spawnFallbackTerminal } from '../src/host/workspace-panel.js'
 import { isGitignored, parseGitignore } from '../src/host/workspace-search.js'
 import { parseXlsxBuffer } from '../src/host/xlsx-preview.js'
 
@@ -2820,6 +2820,150 @@ test('outside-workspace read, media streaming, and reveal work while fencing pro
     () => rt.workspaceEndpoint('read', { sessionId: 'b1', path: mdFile, expectedRoot: workDir }),
     { code: 'bot/not-found' },
   )
+
+  // 9. Refused primary workspace inside protected data (#4085) still permits outside-workspace
+  // absolute read/reveal for non-protected files (e.g. presented attachments on Desktop), while
+  // keeping protected data, relative paths, explicit roots, action:open, list, and non-desktop refused.
+  const protectedBotWs = join(dshHome, 'bot', 'workspace', 'sess-protected')
+  mkdirSync(protectedBotWs, { recursive: true })
+  const insideProtectedWsFile = join(protectedBotWs, 'internal.md')
+  writeFileSync(insideProtectedWsFile, 'inside protected workspace')
+  const protectedOpened = []
+  const { rt: protectedPrimaryRt } = createRuntime(join(base, 'separate-team'), {
+    dshHome,
+    config: { ownWindow: true },
+    bots: {
+      bProt: { id: 'bProt', name: 'ProtectedWsBot', sessionId: 'bProt', workDir: protectedBotWs },
+    },
+    extraRt: {
+      openWorkspacePath: async (args) => { protectedOpened.push(args) },
+    },
+  })
+  t.after(() => protectedPrimaryRt.terminalDispose())
+  const readWithProtectedPrimary = await protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile })
+  assert.equal(readWithProtectedPrimary.outsideWorkspace, true)
+  assert.equal(readWithProtectedPrimary.root, null)
+  assert.equal(readWithProtectedPrimary.path, realMd)
+  assert.match(readWithProtectedPrimary.text, /External Notes/)
+  const revealWithProtectedPrimary = await protectedPrimaryRt.workspaceEndpoint('open', { sessionId: 'bProt', action: 'reveal', path: mdFile })
+  assert.deepEqual(revealWithProtectedPrimary, { ok: true, action: 'reveal', path: realMd, outsideWorkspace: true })
+  assert.equal(protectedOpened.length, 1)
+  assert.equal(protectedOpened[0].target, realMd)
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: insideProtectedWsFile }),
+    err => err?.code === 'bot/refused' && /protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: secretFile }),
+    err => err?.code === 'bot/refused' && /protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: 'relative.md' }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile, expectedRoot: protectedBotWs }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile, root: protectedBotWs }),
+    { code: 'bot/refused' },
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('open', { sessionId: 'bProt', action: 'open', path: mdFile }),
+    { code: 'bot/refused' },
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('list', { sessionId: 'bProt', path: '' }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile }, undefined, { remote: true }),
+    { code: 'bot/refused' },
+  )
+  // Same protection when live session cwd points into protected data (line 1762 path), while non-desktop stays refused.
+  const liveProtectedSessions = new Map([['bLiveProt', { id: 'bLiveProt', header: { cwd: protectedBotWs } }]])
+  const { rt: liveProtectedRt } = createRuntime(join(base, 'separate-team'), {
+    dshHome,
+    config: { ownWindow: true },
+    bots: {
+      bLiveProt: { id: 'bLiveProt', name: 'LiveProt', sessionId: 'bLiveProt' },
+    },
+    liveSessions: liveProtectedSessions,
+  })
+  t.after(() => liveProtectedRt.terminalDispose())
+  const readWithLiveProtected = await liveProtectedRt.workspaceEndpoint('read', { sessionId: 'bLiveProt', path: mdFile })
+  assert.equal(readWithLiveProtected.outsideWorkspace, true)
+  assert.equal(readWithLiveProtected.root, null)
+  assert.equal(readWithLiveProtected.path, realMd)
+  await assert.rejects(
+    () => liveProtectedRt.workspaceEndpoint('list', { sessionId: 'bLiveProt', path: '' }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+  const { rt: protectedPluginRt } = createRuntime(join(base, 'separate-team'), {
+    dshHome,
+    config: {},
+    bots: {
+      bProt: { id: 'bProt', name: 'ProtectedWsBot', sessionId: 'bProt', workDir: protectedBotWs },
+    },
+  })
+  t.after(() => protectedPluginRt.terminalDispose())
+  await assert.rejects(
+    () => protectedPluginRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+
+  // 9b. Refused primary workspace + valid extraDirs: streaming media and resolveWorkspaceTarget
+  // with expectedRoot pointing at the authorized extraDir must work via resolveWorkspaceRoots
+  // while keeping the protected primary workspace excluded from authorized roots.
+  const extraDir = join(base, 'protected-primary-extra')
+  mkdirSync(extraDir, { recursive: true })
+  const extraClip = join(extraDir, 'clip.mp4')
+  writeFileSync(extraClip, mp4Bytes)
+  const realExtraDir = realpathSync.native(extraDir)
+  const realExtraClip = realpathSync.native(extraClip)
+  const { rt: protectedWithExtraRt } = createRuntime(join(base, 'separate-team'), {
+    dshHome,
+    config: { ownWindow: true },
+    bots: {
+      bProtExtra: {
+        id: 'bProtExtra',
+        name: 'ProtectedWithExtra',
+        sessionId: 'bProtExtra',
+        workDir: protectedBotWs,
+        extraDirs: [extraDir],
+      },
+    },
+    extraRt: {
+      extraDirsOf: () => [extraDir],
+    },
+  })
+  t.after(() => protectedWithExtraRt.terminalDispose())
+  const extraClipRead = await protectedWithExtraRt.workspaceEndpoint('read', { sessionId: 'bProtExtra', path: extraClip })
+  assert.equal(extraClipRead.outsideWorkspace, undefined)
+  assert.equal(extraClipRead.root, realExtraDir)
+  assert.ok(typeof extraClipRead.mediaUrl === 'string' && extraClipRead.mediaUrl.length > 0)
+  const extraMediaRes = await protectedWithExtraRt.workspaceMediaRequest(
+    new Request(`http://127.0.0.1:4321/${extraClipRead.mediaUrl}`, { method: 'GET' }),
+  )
+  assert.equal(extraMediaRes.status, 200, 'media streaming from authorized extraDir must succeed when primary root is protected')
+  assert.deepEqual(Buffer.from(await extraMediaRes.arrayBuffer()), mp4Bytes)
+  const resolvedExtraTarget = await protectedWithExtraRt.resolveWorkspaceTarget({
+    sessionId: 'bProtExtra',
+    path: 'clip.mp4',
+    expectedRoot: extraDir,
+  })
+  assert.equal(resolvedExtraTarget.root, realExtraDir)
+  assert.equal(resolvedExtraTarget.target, realExtraClip)
+  await assert.rejects(
+    () => protectedWithExtraRt.resolveWorkspaceTarget({
+      sessionId: 'bProtExtra',
+      path: 'internal.md',
+      expectedRoot: protectedBotWs,
+    }),
+    { code: 'bot/stale' },
+    'protected primary root must stay excluded from resolveWorkspaceRoots',
+  )
 })
 
 test('outside-workspace preview enforces Private Bot isolation (active, deleted archive, and media re-check)', async (t) => {
@@ -3758,4 +3902,71 @@ test('outside-workspace preview blocks Linux pseudo-filesystems, parent-dir swap
   nestedWatchCb('change', 'dsh/bot/workspace/app.js')
   await waitUntil(() => nestedEvents.some(e => e.event === 'workspace-changed'), { label: 'nested workspace subtree event' })
   assert.deepEqual(nestedEvents.filter(e => e.event === 'workspace-changed')[0].data.paths, ['dsh/bot/workspace/app.js'])
+})
+
+test('spawnFallbackTerminal hides console windows on Windows and terminates the full child tree via taskkill', () => {
+  // 1. Windows happy path: windowsHide: true, detached: false, taskkill /PID <pid> /T /F kills tree without double child.kill().
+  const calls = []
+  let taskkillEmitter = null
+  const fakeChild = Object.assign(new EventEmitter(), {
+    pid: 43210,
+    exitCode: null,
+    signalCode: null,
+    killed: 0,
+    kill() { this.killed += 1 },
+  })
+  const spawnWin = (file, args, opts) => {
+    calls.push({ file, args, opts })
+    if (file === 'taskkill') {
+      taskkillEmitter = Object.assign(new EventEmitter(), { unrefCalled: false, unref() { this.unrefCalled = true } })
+      return taskkillEmitter
+    }
+    return fakeChild
+  }
+  const winTerm = spawnFallbackTerminal(['cmd.exe', '/Q'], {
+    cwd: 'C:\\work',
+    env: { PATH: 'C:\\Windows\\System32' },
+    platform: 'win32',
+    spawnImpl: spawnWin,
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].file, 'cmd.exe')
+  assert.deepEqual(calls[0].args, ['/Q'])
+  assert.equal(calls[0].opts.windowsHide, true)
+  assert.equal(calls[0].opts.detached, false)
+
+  assert.equal(winTerm.signalGroup('SIGTERM'), true)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].file, 'taskkill')
+  assert.deepEqual(calls[1].args, ['/PID', '43210', '/T', '/F'])
+  assert.equal(calls[1].opts.windowsHide, true)
+  assert.equal(calls[1].opts.stdio, 'ignore')
+  assert.equal(taskkillEmitter.unrefCalled, true)
+  taskkillEmitter.emit('close', 0)
+  assert.equal(fakeChild.killed, 0, 'successful taskkill must not redundantly call child.kill()')
+
+  // 2. Windows fallback: if taskkill errors or exits non-zero while child still lives, fall back to child.kill().
+  assert.equal(winTerm.signalGroup('SIGKILL'), true)
+  taskkillEmitter.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
+  assert.equal(fakeChild.killed, 1, 'failed taskkill falls back to child.kill()')
+
+  // 3. Already-exited Windows child does not spawn taskkill.
+  fakeChild.exitCode = 0
+  const callsBefore = calls.length
+  assert.equal(winTerm.signalGroup('SIGTERM'), false)
+  assert.equal(calls.length, callsBefore)
+
+  // 4. POSIX fallback still detaches a process group and keeps windowsHide: true.
+  const posixCalls = []
+  spawnFallbackTerminal(['/bin/sh'], {
+    cwd: '/tmp',
+    env: { PATH: '/usr/bin' },
+    platform: 'linux',
+    spawnImpl: (file, args, opts) => {
+      posixCalls.push({ file, args, opts })
+      return Object.assign(new EventEmitter(), { pid: 99999, exitCode: null, signalCode: null, kill() {} })
+    },
+  })
+  assert.equal(posixCalls[0].opts.detached, true)
+  assert.equal(posixCalls[0].opts.windowsHide, true)
 })

@@ -17,6 +17,9 @@ class SilentRelay {
   readyState = 0
   readonly sent: string[] = []
   readonly url: string
+  // A real relay socket holds a native network handle while it is open. The mock needs the
+  // same event-loop reference because RelayTransport deliberately unrefs its watchdog timers.
+  private readonly keepAlive = setInterval(() => {}, 60_000)
   private readonly answers: (frame: { type: string }, relay: SilentRelay) => void
 
   constructor(url: string, answers: (frame: { type: string }, relay: SilentRelay) => void = () => {}) {
@@ -39,6 +42,7 @@ class SilentRelay {
   }
 
   close(): void {
+    clearInterval(this.keepAlive)
     if (this.readyState === 3) return
     this.readyState = 3
     this.onclose?.()
@@ -83,6 +87,7 @@ before(async () => {
 })
 
 after(() => {
+  for (const relay of relays) relay.close()
   hooks?.deregister()
   globalThis.WebSocket = realWebSocket
   relays.length = 0
@@ -109,6 +114,26 @@ test('openLink gives up on a silent Server after the handshake budget, not the 1
   )
   const elapsed = Date.now() - started
   assert.ok(elapsed < 1_500, `gave up after ${elapsed}ms`)
+})
+
+test('Android opens cleartext relay sockets for local addresses', async () => {
+  withSilentRelay(relayFrame => assert.equal(relayFrame.type, 'hello'))
+  for (const host of ['10.0.2.2', '172.16.1.2', '192.168.1.2', '100.64.1.2', '169.254.1.2', 'localhost', '[::1]', '[fd00::2]']) {
+    const server = `ws://${host}:8787/v1/link`
+    const count = relays.length
+    await assert.rejects(openLinkFn({ ...computer, server }, identity, undefined, { handshakeTimeoutMs: 30 }), { code: 'SERVER_UNREACHABLE' })
+    assert.equal(relays.length, count + 1)
+    assert.equal(relays.at(-1)?.url, server)
+  }
+})
+
+test('Android requires TLS for nonlocal relay addresses without opening a socket', async () => {
+  withSilentRelay()
+  const count = relays.length
+  for (const address of ['192.168.1.2.example', '172.32.0.2', '100.128.0.2', '169.253.1.2', '[2001:db8::1]', '[fe80::2]', '[febf::2]', 'user@10.0.2.2']) {
+    await assert.rejects(openLinkFn({ ...computer, server: `ws://${address}/v1/link` }, identity), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+  }
+  assert.equal(relays.length, count)
 })
 
 test('openLink bounds the encrypted handshake too', async () => {

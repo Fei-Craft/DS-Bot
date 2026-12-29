@@ -1,8 +1,9 @@
+import { STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { activityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 
-export const groupModes = { none: 'No grouping', folder: 'Working folder', month: 'Month updated', status: 'Status' }
+export const groupModes = { none: 'No grouping', folder: 'Working folder', month: 'Month updated', status: 'Session status' }
 export const sortModes = { updated: 'Last updated', prompt: 'Last prompt', manual: 'Manual order' }
-const storageKey = 'ds-bot:classic-list-view'
+const storageKey = STORAGE.classicListView
 const strings = value => Array.isArray(value) ? value.filter(id => typeof id === 'string') : []
 
 export function readListView(defaultGroup = 'none', collapsed = []) {
@@ -50,7 +51,7 @@ function groupFor(row, view) {
   if (view.group === 'month') {
     const date = new Date(row.at)
     const month = row.at ? date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') : ''
-    return { key: 'month:' + month, name: month, label: 'Unknown' }
+    return { key: 'month:' + month, name: month, label: 'Unknown month' }
   }
   return { key: '' }
 }
@@ -109,14 +110,22 @@ export function classicShortcutRows(roster, byId, status, view = readListView())
 // Both lists must be known before discarding preferences shared by active and archived sessions.
 export function pruneListPreferences(view, active, archived) {
   const ids = new Set()
+  // Status categories are temporary. A missing timestamp or folder is not evidence
+  // that the user's saved month or folder has disappeared.
   const keys = new Set()
-  for (const [rows, isArchived] of [[active, false], [archived, true]]) {
+  let missingMonth = false
+  let missingFolder = false
+  for (const rows of [active, archived]) {
     for (const row of rows) {
       ids.add(row.id)
-      for (const group of ['folder', 'month', 'status']) keys.add(groupFor(row, { group, archived: isArchived }).key)
+      if (!row.at) missingMonth = true
+      if (!row.cwd) missingFolder = true
+      keys.add(folderGroupKey(row.cwd))
+      keys.add(groupFor(row, { group: 'month' }).key)
     }
   }
   const manual = view.manual.filter(id => ids.has(id))
-  const collapsed = view.collapsed.filter(key => keys.has(key))
+  const collapsed = view.collapsed.filter(key => keys.has(key) || key.startsWith('status:')
+    || (missingMonth && key.startsWith('month:')) || (missingFolder && key.startsWith('folder:')))
   return manual.length !== view.manual.length || collapsed.length !== view.collapsed.length ? { manual, collapsed } : null
 }

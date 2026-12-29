@@ -12,7 +12,7 @@ const loadMod = createChunkLoader(
     impl.ensureDeepViewWorkspaceImageReader()
     return mod
   },
-  /\/deep-view-blueprint(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'deep-view-blueprint',
 )
 
 const LazyBlueprintCard = createRetryableLazy(loadMod, m => m.BlueprintCard)

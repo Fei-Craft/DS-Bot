@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
 import { build } from 'esbuild'
+import { createRuntime } from '../index.js'
+import { fakeContext } from './fake-ctx.js'
 
 const { outputFiles } = await build({
   stdin: {
@@ -100,8 +105,8 @@ test('a private Bot can always turn privacy off, and cannot become Main or be du
   assert.equal(tree.some(node => node.props?.onClick && node.props.className === 'bt-set-row bt-bs-row' && JSON.stringify(node).includes('Duplicate')), false)
 })
 
-test('RunModeCard keeps Built-in engine row in global Settings while omitting redundant engine label in the right drawer', () => {
-  // Global Settings modal (default drawer=false): preserves origin/dev Built-in engine / CLI label and row structure.
+test('RunModeCard keeps Model API row in global Settings while omitting redundant engine label in the right drawer', () => {
+  // Global Settings modal (default drawer=false): preserves Model API / CLI label and row structure.
   const globalTree = settings(bot)
   const globalCard = globalTree.find(node => typeof node.type === 'function' && node.type.name === 'RunModeCard')
   assert.ok(globalCard, 'BotSettingsForm mounts RunModeCard')
@@ -109,14 +114,14 @@ test('RunModeCard keeps Built-in engine row in global Settings while omitting re
   const globalRendered = walk(globalCard.type(globalCard.props))
   const globalText = JSON.stringify(globalRendered)
   assert.match(globalText, /"title":"Model"/)
-  assert.match(globalText, /Built-in engine/)
+  assert.match(globalText, /Model API/)
   assert.equal(globalRendered.some(node => node.props?.className === 'bt-bs-label'), true, 'global RunModeCard keeps original row label')
   assert.equal(globalRendered.some(node => typeof node.props?.className === 'string' && node.props.className.includes('bt-runmode-drawer')), false, 'global RunModeCard stays free of drawer-only classes')
   assert.match(globalText, /"allowEngineSwitch":true/)
   assert.doesNotMatch(globalText, /Answers with a model served by DS Bot/)
   assert.doesNotMatch(globalText, /Answers through this CLI/)
 
-  // Bot right details drawer (drawer=true): omits redundant Built-in engine / duplicate CLI row label.
+  // Bot right details drawer (drawer=true): omits redundant Model API / duplicate CLI row label.
   const drawerTree = walk(BotSettingsForm({
     bot,
     roster: { mainBotIds: [], mainBotId: null, rooms: [], models: [], memory: false },
@@ -130,7 +135,7 @@ test('RunModeCard keeps Built-in engine row in global Settings while omitting re
   const drawerRendered = walk(drawerCard.type(drawerCard.props))
   const drawerText = JSON.stringify(drawerRendered)
   assert.match(drawerText, /"title":"Model"/)
-  assert.doesNotMatch(drawerText, /Built-in engine/)
+  assert.doesNotMatch(drawerText, /Model API/)
   assert.equal(drawerRendered.some(node => node.props?.className === 'bt-bs-label'), false, 'drawer RunModeCard omits redundant row label')
   assert.equal(drawerRendered.some(node => typeof node.props?.className === 'string' && node.props.className.includes('bt-runmode-drawer-row')), true, 'drawer RunModeCard uses drawer-scoped full-width row')
 
@@ -503,4 +508,56 @@ test('BotSettingsForm omits redundant default hints on Label, Instructions, Pin,
   ]) {
     assert.equal(hints.includes(removed), false, `should omit redundant hint: ${removed}`)
   }
+})
+
+test('BotSettingsForm hides Code mode card when roster.codeModeAvailable is false while keeping default/true visible', () => {
+  const hasCodeModeCard = (rosterPatch = {}, botPatch = {}) => {
+    const roster = { mainBotIds: [], mainBotId: null, rooms: [], models: [], memory: false, ...rosterPatch }
+    const tree = walk(BotSettingsForm({ bot: { ...bot, ...botPatch }, roster, actions: { updateBot: () => {} }, run: fn => fn }))
+    return tree.some(node => node.props?.title === 'Code mode')
+  }
+  assert.equal(hasCodeModeCard(), true, 'omitted codeModeAvailable defaults to visible for backward compatibility')
+  assert.equal(hasCodeModeCard({ codeModeAvailable: true }), true, 'codeModeAvailable: true shows Code mode card')
+  assert.equal(hasCodeModeCard({ codeModeAvailable: false }), false, 'codeModeAvailable: false hides Code mode card in DSH plugin mode')
+  assert.equal(hasCodeModeCard({ codeModeAvailable: true }, { engine: 'local-codex-cli' }), false, 'local CLI Bots still hide Code mode card')
+})
+
+test('host state view exposes codeModeAvailable based on whether rt.codeModeFor is installed', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-cm-avail-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief of Staff', lab: 'deepseek', instructions: '', createdAt: 1 } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+  const ctx = fakeContext()
+  let route
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (options) => {
+    if (options.path === '/api/bot') route = options
+    return register(options)
+  }
+  const rt = createRuntime(ctx, { home })
+  t.after(() => ctx.dispose())
+  assert.ok(route, '/api/bot route must be registered')
+  const fetchState = async () => (await route.fetch(new Request('http://localhost/api/bot', {
+    method: 'POST',
+    body: JSON.stringify({ endpoint: 'state', payload: {} }),
+  }))).json()
+
+  // Without installBotCodeMode (e.g. DSH 0.3/0.4 plugin mode lacking executor API), codeModeAvailable is false.
+  const withoutCodeMode = await fetchState()
+  assert.equal(withoutCodeMode.ok, true, JSON.stringify(withoutCodeMode))
+  assert.equal(withoutCodeMode.value.codeModeAvailable, false)
+
+  // Once Code Mode installs rt.codeModeFor, state view reports codeModeAvailable: true.
+  rt.codeModeFor = () => 'layered'
+  const withCodeMode = await fetchState()
+  assert.equal(withCodeMode.ok, true, JSON.stringify(withCodeMode))
+  assert.equal(withCodeMode.value.codeModeAvailable, true)
 })

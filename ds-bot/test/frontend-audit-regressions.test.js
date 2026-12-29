@@ -113,8 +113,9 @@ test('every --bt-* CSS variable referenced in client styles is defined or an all
     '--bt-leftcol-fill', '--bt-fx-blur-2', '--bt-fx-blur-3', '--bt-fx-blur-4',
     '--bt-fx-blur-5', '--bt-fx-blur-6', '--bt-browser-bar', '--bt-col-w',
     '--bt-tint', '--bt-bg', '--bt-fg', '--bt-ink-mix', '--bt-ring',
-    '--bt-hue', '--bt-im-', '--bt-effort-p', '--bt-dot-p',
+    '--bt-hue', '--bt-im-', '--bt-preset-', '--bt-effort-p', '--bt-dot-p',
     '--bt-skin-sidebar', '--bt-skin-main', '--bt-skin-card',
+    '--bt-bot-light-pale', '--bt-bot-light-deep', '--bt-bot-dark-pale', '--bt-bot-dark-deep',
   ])
   const used = new Map()
   for (const file of files) {
@@ -476,7 +477,7 @@ test('BrowserView detects inline [role="menu"] added/removed inside [data-chat-f
 })
 
 test('AppearancePage preset and default accent swatches cancel pending debounced custom accent', async () => {
-  const code = await loadClientBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadClientBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
   const harness = makeStatefulReact()
   const mod = { exports: {} }
   const icon = () => null
@@ -520,7 +521,7 @@ test('AppearancePage preset and default accent swatches cancel pending debounced
         setPrefs: patch => { saved.push(patch); return Promise.resolve() },
         folders: () => Promise.resolve({ team: '/tmp/work' }),
       }
-      const tree = harness.render(harness.React.createElement(SettingsDialog, {
+      const tree = harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
         page: 'appearance', id: null, roster, actions, useUpdate: sel => sel({}),
       }))
       const colorInput = findAll(tree, n => n.type === 'input' && n.props?.type === 'color')[0]
@@ -547,7 +548,7 @@ test('AppearancePage preset and default accent swatches cancel pending debounced
     const presetSaved = runScenario(tree => findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-swatch')[0])
     assert.equal(presetSaved.length, 1, 'preset accent must not be overwritten by cancelled custom accent')
     assert.notEqual(presetSaved[0].accent, '#ff00aa')
-    assert.ok(typeof presetSaved[0].accent === 'string' && presetSaved[0].accent.startsWith('#'))
+    assert.equal(presetSaved[0].accent, 'deepseek', 'preset accents save their identity, not a literal color')
   } finally {
     harness.unmount()
     globalThis.window = origWin

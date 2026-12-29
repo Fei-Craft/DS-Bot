@@ -1,18 +1,22 @@
 import { createHash } from 'node:crypto'
-import { BUILTIN_CAPABILITIES } from './catalog-skills.js'
+import { BUILTIN_CAPABILITIES, mergeCapabilityLibrary } from './catalog-skills.js'
+export { mergeCapabilityLibrary }
+import { FEATURE_PACKS_UPDATE_SOURCE_KIND } from './context-messages.js'
 import { encodeUrlComponent, externalSecretMetaDigest } from './secrets.js'
 import { matchSecretRefs } from './secret-refs.js'
 import { serviceOf } from './services.js'
+import { createMcpClientLoader } from './mcp-client-loader.js'
 import { own } from './store.js'
+import { estimateTokens } from './text.js'
 import { activeTasksOf, isMissingSessionError } from './threads.js'
 
-const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 const SECRET_REFERENCE = /\$\{DSH_SECRET_([A-Z][A-Z0-9_]*)\}|\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g
 const ENSURE_TIMEOUT_MS = 15_000
 const STARTUP_BOT_CONCURRENCY = 4
 const PREPARE_CONCURRENCY = 4
 const MOUNT_CONCURRENCY = 4
+const DEFAULT_CATALOG_BUDGET_TOKENS = 3_000
 
 const replaceSecretReferences = (raw, resolveName) =>
   String(raw).replace(SECRET_REFERENCE, (_match, braced, bare) => resolveName(braced ?? bare))
@@ -44,9 +48,9 @@ function referencedSecretNames(item) {
 // Connector ids are reserved: a capability named like one would collide with
 // its mcp__<id>__* tool prefix. The connectors module registers its ids here.
 export const CONNECTOR_IDS = new Set(['github', 'mail', 'x'])
-export function validateCapabilityName(value, reserved = CONNECTOR_IDS) {
+export function validateCapabilityName(value, reserved = CONNECTOR_IDS, { allowExisting = false } = {}) {
   const name = String(value ?? '').trim()
-  if (name.length > 32 || !NAME.test(name) || name === 'github' || reserved.has(name)) {
+  if (name.length > 32 || !NAME.test(name) || (!allowExisting && (name === 'github' || reserved.has(name)))) {
     throw new Error('Use a capability name with lowercase letters, digits, and single hyphens; connector names are reserved.')
   }
   return name
@@ -70,18 +74,6 @@ export function expandCapabilityNames(capabilities, library) {
     }
   }
   return expanded
-}
-
-// Saved items shadow a built-in of the same name, so an older saved capability keeps working;
-// a built-in pack then leaves that name out instead of loading the saved item in its place.
-export function mergeCapabilityLibrary(savedItems) {
-  const saved = savedItems ?? {}
-  const merged = { ...BUILTIN_CAPABILITIES, ...saved }
-  for (const item of Object.values(BUILTIN_CAPABILITIES)) {
-    if (item.kind !== 'pack' || Object.hasOwn(saved, item.name) || !item.items.some(child => Object.hasOwn(saved, child))) continue
-    merged[item.name] = { ...item, items: item.items.filter(child => !Object.hasOwn(saved, child)) }
-  }
-  return merged
 }
 
 // The edit-permission rules as pure functions so `editCheck` inside `install` and the
@@ -207,13 +199,16 @@ export function install(rt) {
   const loaded = new Map()
   const pendingDrops = new Map()
   const frozenCatalogs = new Map()
+  const pendingCompactionRefresh = new Set()
+  const priorDeliveredBySession = new Map()
   let statusesCache
   let statusesKey
-  let pluginPromise
   let scheduled = null
   let syncLoadingSecrets = 0
   let secretRevision = 0
   let stopped = false
+  let startupTelemetry = null
+  let activeStartupMetrics = null
   const stopWaiters = new Set()
   const preparations = new WeakMap()
   const mountAttempts = new WeakMap()
@@ -323,6 +318,19 @@ export function install(rt) {
     clearSettledTimedOutState(agent)
   }
   const startupSessions = new Map()
+  const visibleSessions = new Map()
+  const beginVisibleCapabilities = (sessionId) => {
+    if (stopped || !sessionId) return () => {}
+    visibleSessions.set(sessionId, (visibleSessions.get(sessionId) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = (visibleSessions.get(sessionId) ?? 0) - 1
+      if (next > 0) visibleSessions.set(sessionId, next)
+      else visibleSessions.delete(sessionId)
+    }
+  }
   const inflightResolutions = new Map()
 
   const redact = value => (typeof rt.redactSecrets === 'function' ? rt.redactSecrets(String(value)) : String(value))
@@ -559,12 +567,15 @@ export function install(rt) {
     if (blocker === 'shared') throw new Error(`Another Bot uses ${item.name}, so only a Main Bot can ${verb} it.`)
   }
   const buildItemInput = (body, { botId, ui }) => {
-    const name = validateCapabilityName(body.name)
+    const rawName = String(body.name ?? '').trim()
+    const items = ensureLibrary()
+    const previous = own(items, rawName)
+    // Allow updating a pre-existing saved capability even if a later catalog
+    // expansion reserved its name; brand-new capabilities still reject reserved IDs.
+    const name = validateCapabilityName(rawName, CONNECTOR_IDS, { allowExisting: previous !== undefined })
     const kind = body.kind
     if (!['mcp', 'skill', 'pack'].includes(kind)) throw new Error('Choose an MCP server, skill, or pack.')
     if (builtinOnly(name)) throw new Error(`${name} is a built-in DS Bot capability and cannot be changed. Save a copy under another name.`)
-    const items = ensureLibrary()
-    const previous = own(items, name)
     if (previous && !ui) editCheck(previous, botId, 'change')
     if (previous && previous.kind !== kind) throw new Error('A capability cannot change its kind. Delete it and save a new one.')
     const now = Date.now()
@@ -754,54 +765,159 @@ export function install(rt) {
     }
     return item
   })
-  const capabilityDelete = async (name, { botId, ui } = {}) => serializeMutation(async () => {
+  const capabilityDeleteHooks = new Set()
+  const onCapabilityDelete = (hook) => {
+    if (typeof hook !== 'function') return () => {}
+    capabilityDeleteHooks.add(hook)
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      capabilityDeleteHooks.delete(hook)
+    }
+  }
+  const capabilityDelete = async (name, { botId, ui } = {}) => {
+    const deletedName = await serializeMutation(async () => {
+      await rt.load()
+      writeCheck()
+      if (builtinOnly(String(name ?? ''))) throw new Error(`${name} is a built-in DS Bot capability and cannot be deleted. Detach it from a Bot instead.`)
+      const items = ensureLibrary()
+      const item = own(items, String(name ?? ''))
+      if (!item) throw new Error(`No capability named ${name}.`)
+      if (!ui) editCheck(item, botId, 'delete')
+      let snapshot
+      await commitMutation({
+        apply: () => {
+          const lib = ensureLibrary()
+          const packBefore = new Map()
+          const packAfter = new Map()
+          const botBefore = new Map()
+          const botAfter = new Map()
+          delete lib[item.name]
+          for (const pack of Object.values(lib)) if (pack.kind === 'pack') {
+            packBefore.set(pack, pack.items)
+            pack.items = (pack.items ?? []).filter(child => child !== item.name)
+            packAfter.set(pack, pack.items)
+          }
+          for (const bot of Object.values(state.bots)) {
+            botBefore.set(bot, [bot.capabilities, bot.packs])
+            bot.capabilities = (bot.capabilities ?? []).filter(attached => attached !== item.name)
+            bot.packs = (bot.packs ?? []).filter(attached => attached !== item.name)
+            botAfter.set(bot, [bot.capabilities, bot.packs])
+          }
+          snapshot = { lib, packBefore, packAfter, botBefore, botAfter }
+        },
+        rollback: () => {
+          if (!snapshot) return
+          const { lib, packBefore, packAfter, botBefore, botAfter } = snapshot
+          if (own(lib, item.name) === undefined) lib[item.name] = item
+          for (const [pack, before] of packBefore) {
+            if (pack.items === packAfter.get(pack)) pack.items = before
+          }
+          for (const [bot, [capabilities, packs]] of botBefore) {
+            const after = botAfter.get(bot)
+            if (bot.capabilities === after?.[0]) bot.capabilities = capabilities
+            if (bot.packs === after?.[1]) bot.packs = packs
+          }
+        },
+      })
+      for (const owned of item.ownedSecrets ?? []) {
+        await rt.secretEndpoint('secret-delete', { name: owned }).catch(() => {})
+      }
+      return item.name
+    })
+    for (const hook of [...capabilityDeleteHooks]) await hook(deletedName)
+    return true
+  }
+  // Atomically verifies the proposed skill's instance identity and content hash,
+  // confirms it is still directly attached (never escalating a no-op into delete),
+  // checks pack inheritance, detaches from `botId`, and deletes when unused and permitted.
+  const capabilityRetire = async (name, { botId, expectedHash, expectedCreatedAt, expectedUpdatedAt } = {}) => serializeMutation(async () => {
     await rt.load()
     writeCheck()
-    if (builtinOnly(String(name ?? ''))) throw new Error(`${name} is a built-in DS Bot capability and cannot be deleted. Detach it from a Bot instead.`)
+    const bot = rt.botOf(String(botId ?? ''))
+    if (!bot) throw new Error('The Bot that learned this skill is gone')
+    const key = String(name ?? '')
     const items = ensureLibrary()
-    const item = own(items, String(name ?? ''))
-    if (!item) throw new Error(`No capability named ${name}.`)
-    if (!ui) editCheck(item, botId, 'delete')
-    let snapshot
+    const lib = mergeCapabilityLibrary(items)
+    const item = own(lib, key)
+    if (!item || item.kind !== 'skill') throw new Error(`${key} changed since this was proposed`)
+    const currentHash = createHash('sha256').update(`${item.description ?? ''}\n${item.content ?? ''}`).digest('hex').slice(0, 16)
+    if (expectedHash !== undefined && currentHash !== expectedHash) {
+      throw new Error(`${item.name} changed since this was proposed`)
+    }
+    if (expectedCreatedAt !== undefined && (item.createdAt ?? null) !== expectedCreatedAt) {
+      throw new Error(`${item.name} changed since this was proposed`)
+    }
+    if (expectedUpdatedAt !== undefined && (item.updatedAt ?? null) !== expectedUpdatedAt) {
+      throw new Error(`${item.name} changed since this was proposed`)
+    }
+    const isInherited = entry => {
+      if (entry === item.name) return false
+      const pack = own(lib, entry)
+      return pack?.kind === 'pack' && (pack.items ?? []).includes(item.name)
+    }
+    const inheritedVia = [...new Set(bot.capabilities ?? [])].filter(isInherited)
+    const inheritedViaCatalog = [...new Set(bot.packs ?? [])].filter(isInherited)
+    if (inheritedVia.length > 0 || inheritedViaCatalog.length > 0) {
+      const via = [...new Set([...inheritedVia, ...inheritedViaCatalog])]
+      throw new Error(`${item.name} is still inherited by ${bot.name} through ${via.join(', ')}; detach ${via.length === 1 ? `${via[0]} itself` : 'those packs'} to retire it.`)
+    }
+    const hadCapabilities = Object.hasOwn(bot, 'capabilities')
+    const hadPacks = Object.hasOwn(bot, 'packs')
+    const prevCapabilities = bot.capabilities
+    const prevPacks = bot.packs
+    const nextCapabilities = (prevCapabilities ?? []).filter(entry => entry !== item.name)
+    const nextPacks = (prevPacks ?? []).filter(entry => entry !== item.name)
+    const detachChanged = JSON.stringify(prevCapabilities ?? []) !== JSON.stringify(nextCapabilities)
+      || JSON.stringify(prevPacks ?? []) !== JSON.stringify(nextPacks)
+    if (!detachChanged) {
+      throw new Error(`${item.name} is no longer attached to ${bot.name}`)
+    }
+    const customItem = own(items, item.name)
+    const isBuiltin = customItem === undefined || builtinOnly(item.name)
+    const blocker = isBuiltin ? 'builtin' : capabilityEditBlocker({ isMain: id => rt.isMain(id), bots: state.bots, library: lib }, customItem, bot.id)
+    const usedByOtherBot = Object.values(state.bots).some(other =>
+      other.id !== bot.id && ((other.capabilities ?? []).includes(item.name) || (other.packs ?? []).includes(item.name)),
+    )
+    const usedByPack = Object.values(items).some(entry =>
+      entry?.kind === 'pack' && (entry.items ?? []).includes(item.name),
+    )
+    const shouldDelete = !isBuiltin && blocker === undefined && !usedByOtherBot && !usedByPack
+
+    let deletedItem
     await commitMutation({
       apply: () => {
-        const lib = ensureLibrary()
-        const packBefore = new Map()
-        const packAfter = new Map()
-        const botBefore = new Map()
-        const botAfter = new Map()
-        delete lib[item.name]
-        for (const pack of Object.values(lib)) if (pack.kind === 'pack') {
-          packBefore.set(pack, pack.items)
-          pack.items = (pack.items ?? []).filter(child => child !== item.name)
-          packAfter.set(pack, pack.items)
+        bot.capabilities = nextCapabilities
+        bot.packs = nextPacks
+        if (shouldDelete) {
+          const curLib = ensureLibrary()
+          deletedItem = own(curLib, item.name)
+          delete curLib[item.name]
         }
-        for (const bot of Object.values(state.bots)) {
-          botBefore.set(bot, [bot.capabilities, bot.packs])
-          bot.capabilities = (bot.capabilities ?? []).filter(attached => attached !== item.name)
-          bot.packs = (bot.packs ?? []).filter(attached => attached !== item.name)
-          botAfter.set(bot, [bot.capabilities, bot.packs])
-        }
-        snapshot = { lib, packBefore, packAfter, botBefore, botAfter }
       },
       rollback: () => {
-        if (!snapshot) return
-        const { lib, packBefore, packAfter, botBefore, botAfter } = snapshot
-        if (own(lib, item.name) === undefined) lib[item.name] = item
-        for (const [pack, before] of packBefore) {
-          if (pack.items === packAfter.get(pack)) pack.items = before
+        if (shouldDelete && deletedItem !== undefined) {
+          const curLib = ensureLibrary()
+          if (own(curLib, item.name) === undefined) curLib[item.name] = deletedItem
         }
-        for (const [bot, [capabilities, packs]] of botBefore) {
-          const after = botAfter.get(bot)
-          if (bot.capabilities === after?.[0]) bot.capabilities = capabilities
-          if (bot.packs === after?.[1]) bot.packs = packs
+        if (bot.capabilities === nextCapabilities) {
+          if (hadCapabilities) bot.capabilities = prevCapabilities
+          else delete bot.capabilities
+        }
+        if (bot.packs === nextPacks) {
+          if (hadPacks) bot.packs = prevPacks
+          else delete bot.packs
         }
       },
     })
-    for (const owned of item.ownedSecrets ?? []) {
-      await rt.secretEndpoint('secret-delete', { name: owned }).catch(() => {})
+    if (shouldDelete) {
+      for (const owned of customItem?.ownedSecrets ?? []) {
+        await rt.secretEndpoint('secret-delete', { name: owned }).catch(() => {})
+      }
+      return { status: 'deleted', name: item.name }
     }
-    return true
+    return { status: 'detached', name: item.name }
   })
   // Called with the Bot being deleted, after it left the team. The shared list belongs to
   // the user, so only a local MCP this Bot added, nobody approved and no other Bot or pack
@@ -914,6 +1030,7 @@ export function install(rt) {
 
   const statusSet = (botId, itemName, sessionId, status) => {
     statusesCache = undefined
+    rt.bumpLive?.('capabilityStatuses')
     let byItem = sessionStatuses.get(botId)
     if (!byItem) sessionStatuses.set(botId, byItem = new Map())
     let bySession = byItem.get(itemName)
@@ -922,6 +1039,7 @@ export function install(rt) {
   }
   const clearStatus = (botId, itemName, sessionId) => {
     statusesCache = undefined
+    rt.bumpLive?.('capabilityStatuses')
     const byItem = sessionStatuses.get(botId)
     const bySession = byItem?.get(itemName)
     bySession?.delete(sessionId)
@@ -930,6 +1048,7 @@ export function install(rt) {
   }
   const clearSession = sessionId => {
     statusesCache = undefined
+    rt.bumpLive?.('capabilityStatuses')
     for (const [botId, byItem] of sessionStatuses) {
       for (const [name, bySession] of byItem) {
         bySession.delete(sessionId)
@@ -938,18 +1057,61 @@ export function install(rt) {
       if (byItem.size === 0) sessionStatuses.delete(botId)
     }
   }
-  const statusFor = (botId, name) => {
-    const values = [...(sessionStatuses.get(botId)?.get(name)?.values() ?? [])]
+  const aggregateStatusValues = (values) => {
     if (values.some(status => status.state === 'error')) return values.find(status => status.state === 'error')
     if (values.some(status => status.state === 'needs-approval')) return { state: 'needs-approval' }
     if (values.some(status => status.state === 'connecting')) return { state: 'connecting' }
     return values.length > 0 ? { state: 'ready' } : undefined
   }
-  const capabilityStatusesView = () => {
-    // The returned view is shared and cached; callers must not mutate it.
-    // Store adoption and in-place attachment/pack edits need no separate notification.
+  const statusFor = (botId, name, allowedSessions) => {
+    const bySession = sessionStatuses.get(botId)?.get(name)
+    if (!bySession || bySession.size === 0) return undefined
+    if (allowedSessions === undefined) return aggregateStatusValues([...bySession.values()])
+    const values = []
+    for (const [sessionId, status] of bySession) {
+      if (allowedSessions.has(sessionId)) values.push(status)
+    }
+    return aggregateStatusValues(values)
+  }
+  const statusesForBot = (bot, lib, allowedSessions) => {
+    const statuses = {}
+    const caps = bot.capabilities
+    if (Array.isArray(caps)) {
+      for (let j = 0; j < caps.length; j += 1) {
+        const name = caps[j]
+        const item = own(lib, name)
+        if (!item) continue
+        if (item.kind !== 'pack') {
+          const status = statusFor(bot.id, name, allowedSessions)
+          if (status) statuses[name] = status
+          continue
+        }
+        const children = (item.items ?? []).map(child => statusFor(bot.id, child, allowedSessions)).filter(Boolean)
+        const status = children.find(status => status.state === 'error')
+          ?? children.find(status => status.state === 'needs-approval')
+          ?? children.find(status => status.state === 'connecting')
+          ?? children[0]
+        if (status) statuses[name] = status
+      }
+    }
+    return statuses
+  }
+  const capabilityStatusesView = (allowedSessionsByBot) => {
+    // The unfiltered view is shared and cached for the user UI; callers must not mutate it.
+    // Peer tool views pass a Map<botId, Set<sessionId>> so hidden room/task sessions never
+    // leak into another Bot's status aggregation.
     const lib = library()
     const bots = Object.values(state.bots)
+    if (allowedSessionsByBot instanceof Map) {
+      const result = {}
+      for (let i = 0; i < bots.length; i += 1) {
+        const bot = bots[i]
+        if (!allowedSessionsByBot.has(bot.id)) continue
+        const allowed = allowedSessionsByBot.get(bot.id)
+        result[bot.id] = statusesForBot(bot, lib, allowed instanceof Set ? allowed : new Set(allowed ?? []))
+      }
+      return result
+    }
     let key = `${bots.length}`
     for (let i = 0; i < bots.length; i += 1) {
       const bot = bots[i]
@@ -971,27 +1133,7 @@ export function install(rt) {
     const result = {}
     for (let i = 0; i < bots.length; i += 1) {
       const bot = bots[i]
-      const statuses = {}
-      const caps = bot.capabilities
-      if (Array.isArray(caps)) {
-        for (let j = 0; j < caps.length; j += 1) {
-          const name = caps[j]
-          const item = own(lib, name)
-          if (!item) continue
-          if (item.kind !== 'pack') {
-            const status = statusFor(bot.id, name)
-            if (status) statuses[name] = status
-            continue
-          }
-          const children = (item.items ?? []).map(child => statusFor(bot.id, child)).filter(Boolean)
-          const status = children.find(status => status.state === 'error')
-            ?? children.find(status => status.state === 'needs-approval')
-            ?? children.find(status => status.state === 'connecting')
-            ?? children[0]
-          if (status) statuses[name] = status
-        }
-      }
-      result[bot.id] = statuses
+      result[bot.id] = statusesForBot(bot, lib)
     }
     statusesKey = key
     statusesCache = result
@@ -1005,17 +1147,7 @@ export function install(rt) {
     ...(item.ownedSecrets ? { ownedSecrets: [...item.ownedSecrets] } : {}),
   }))
 
-  async function loadMcpPlugin() {
-    if (!pluginPromise) {
-      pluginPromise = (async () => {
-        const loader = ctx.get?.('loader')
-        if (typeof loader?.import !== 'function') throw new Error('This DSH cannot load MCP servers.')
-        const exports = await loader.import(MCP_CLIENT)
-        return loader.unwrapExports?.(exports) ?? exports?.default ?? exports
-      })()
-    }
-    return pluginPromise
-  }
+  const loadMcpPlugin = createMcpClientLoader(ctx, { unavailableError: 'This DSH cannot load MCP servers.' })
   function secretFor(name, botId, item) {
     const owned = Array.isArray(item?.ownedSecrets) && item.ownedSecrets.includes(name)
     const value = (rt.canUseSecret(name, botId) || owned) ? rt.secretValue(name) : undefined
@@ -1362,41 +1494,50 @@ export function install(rt) {
         if (isLive()) rt.warn('ds-bot: capability %s mount for %s failed: %s', name, sessionId, redact(error))
       }
     }
-    // Mount in-memory skills before bounded MCP handshakes so slow servers never delay skills.
-    await Promise.all(skills.map(runMount))
-    if (!isLive()) return 'completed'
-    // Skip MCPs whose unchanged in-flight mount already timed out so newly added or healthy
-    // sibling MCPs do not re-wait behind them or invalidate an almost-finished attempt.
-    const pendingMcps = []
-    for (const name of mcps) {
-      const item = own(lib, name)
-      const reusable = reusableInflightMount(agent, bot, name, item)
-      if (reusable?.timedOut) {
-        refreshInflightSnapshot(reusable, item, bot?.id)
-        continue
+    const mountStartedAt = performance.now()
+    const trackStartupMount = activeStartupMetrics !== null && startupSessions.has(sessionId)
+    if (trackStartupMount) activeStartupMetrics.onMountStart(sessionId, mountStartedAt)
+    try {
+      // Mount in-memory skills before bounded MCP handshakes so slow servers never delay skills.
+      await Promise.all(skills.map(runMount))
+      if (!isLive()) return 'completed'
+      // Skip MCPs whose unchanged in-flight mount already timed out so newly added or healthy
+      // sibling MCPs do not re-wait behind them or invalidate an almost-finished attempt.
+      const pendingMcps = []
+      for (const name of mcps) {
+        const item = own(lib, name)
+        const reusable = reusableInflightMount(agent, bot, name, item)
+        if (reusable?.timedOut) {
+          refreshInflightSnapshot(reusable, item, bot?.id)
+          continue
+        }
+        pendingMcps.push(name)
       }
-      pendingMcps.push(name)
+      await runBounded(pendingMcps, mountConcurrency(), async name => {
+        if (!isLive()) return
+        const item = own(library(), name)
+        const reusable = reusableInflightMount(agent, bot, name, item)
+        if (reusable?.timedOut) {
+          refreshInflightSnapshot(reusable, item, bot?.id)
+          return
+        }
+        const mountPromise = runMount(name).catch(() => {})
+        if (!isLive()) return
+        const activeEntry = inflightMounts.get(agent)?.get(name)
+        if (activeEntry?.timedOut) return
+        const outcome = await raceWithTimeout(mountPromise, ensureTimeoutMs(), { agent })
+        if (outcome === 'timeout' && isLive() && activeEntry && inflightMounts.get(agent)?.get(name) === activeEntry) {
+          activeEntry.timedOut = true
+        }
+      }, () => !isLive())
+      const anyTimedOut = isLive() && hasTimedOutInflightMounts(agent)
+      if (!anyTimedOut && agentMounts.size === 0 && mounts.get(agent) === agentMounts) mounts.delete(agent)
+      return anyTimedOut ? 'timeout' : 'completed'
+    } finally {
+      if (trackStartupMount && activeStartupMetrics !== null) {
+        activeStartupMetrics.onMountEnd(performance.now())
+      }
     }
-    await runBounded(pendingMcps, mountConcurrency(), async name => {
-      if (!isLive()) return
-      const item = own(library(), name)
-      const reusable = reusableInflightMount(agent, bot, name, item)
-      if (reusable?.timedOut) {
-        refreshInflightSnapshot(reusable, item, bot?.id)
-        return
-      }
-      const mountPromise = runMount(name).catch(() => {})
-      if (!isLive()) return
-      const activeEntry = inflightMounts.get(agent)?.get(name)
-      if (activeEntry?.timedOut) return
-      const outcome = await raceWithTimeout(mountPromise, ensureTimeoutMs(), { agent })
-      if (outcome === 'timeout' && isLive() && activeEntry && inflightMounts.get(agent)?.get(name) === activeEntry) {
-        activeEntry.timedOut = true
-      }
-    }, () => !isLive())
-    const anyTimedOut = isLive() && hasTimedOutInflightMounts(agent)
-    if (!anyTimedOut && agentMounts.size === 0 && mounts.get(agent) === agentMounts) mounts.delete(agent)
-    return anyTimedOut ? 'timeout' : 'completed'
   }
   const botOfSession = sessionId => (rt.isBotSession(sessionId) ? rt.botOf(rt.selfOf(sessionId)) : undefined)
   // At most one run waits behind the running one; it reads the latest state when it starts.
@@ -1469,6 +1610,8 @@ export function install(rt) {
         loaded.delete(sessionId)
         pendingDrops.delete(sessionId)
         frozenCatalogs.delete(sessionId)
+        pendingCompactionRefresh.delete(sessionId)
+        priorDeliveredBySession.delete(sessionId)
       }
     }
     for (const agent of activeStalledAgents) {
@@ -1822,17 +1965,46 @@ export function install(rt) {
     preparation.run = execute()
     return preparation
   }
+  const hasPendingCapabilityWork = (agent, sessionId) => {
+    const bot = botOfSession(sessionId)
+    if (!bot) return false
+    let desired
+    try {
+      desired = desiredFor(agent, bot)
+    } catch {
+      return false
+    }
+    if (desired.size === 0) return false
+    const lib = library()
+    const agentMounts = mounts.get(agent)
+    for (const name of desired) {
+      const item = own(lib, name)
+      if (!item) continue
+      if (isUnapprovedStdio(item)) {
+        const status = sessionStatuses.get(bot.id)?.get(name)?.get(sessionId)
+        if (status?.state === 'needs-approval' && !agentMounts?.has(name)) continue
+      }
+      const reusable = reusableInflightMount(agent, bot, name, item)
+      if (reusable?.timedOut) continue
+      const mounted = agentMounts?.get(name)
+      if (mounted && mounted.active && mounted.settled && mounted.connectionKey === connectionKeyFor(item, bot.id)) {
+        continue
+      }
+      return true
+    }
+    return false
+  }
   // A run that outlasts the limit goes on in the background, and later requests for the
   // same Agent and settings do not wait for it again. Concurrent callers for the same
   // Agent coalesce single-flight; startup work stays off the foreground concurrency pool.
-  const prepare = async (agent, sessionId, { signal, background = false } = {}) => {
+  const prepare = async (agent, sessionId, { signal, background = false, foreground = false, visible = false } = {}) => {
     if (stopped || agents.get(sessionId)?.deref() !== agent) return
     signal?.throwIfAborted?.()
     safePruneAgent(agent)
     if (stopped || agents.get(sessionId)?.deref() !== agent) return
     const totalTimeoutMs = ensureTimeoutMs()
     const deadline = Date.now() + totalTimeoutMs
-    const isStartup = background || startupSessions.has(sessionId)
+    const isStartup = background || (!foreground && startupSessions.has(sessionId))
     let firstPass = true
     while (true) {
       if (!firstPass) {
@@ -1844,6 +2016,8 @@ export function install(rt) {
       const remainingMs = firstPass ? totalTimeoutMs : Math.max(0, deadline - Date.now())
       firstPass = false
       const key = preparationKeyFor(agent, sessionId)
+      const isVisible = visible === true || visibleSessions.has(sessionId)
+      const needsPreparing = isVisible && !isStartup && hasPendingCapabilityWork(agent, sessionId)
       let preparation = preparations.get(agent)
       const shouldPromoteQueued = !isStartup && preparation?.timedOut && !preparation.started && !preparation.retained
       // A request after a settings, secret, or pack change — or when any non-timed-out sibling
@@ -1854,6 +2028,7 @@ export function install(rt) {
       }
       if (preparation.timedOut) return
       preparation.waiters += 1
+      const endPreparing = needsPreparing ? rt.beginPreparing?.(sessionId) : undefined
       let outcome
       let failed = false
       let firstTimeout = false
@@ -1863,6 +2038,7 @@ export function install(rt) {
         failed = true
         throw error
       } finally {
+        endPreparing?.()
         preparation.waiters -= 1
         if (outcome === 'timeout') {
           preparation.timedOut = true
@@ -1919,6 +2095,31 @@ export function install(rt) {
       return undefined
     }
   }
+  const capabilitiesReady = (sessionId) => {
+    if (stopped) return false
+    const bot = botOfSession(sessionId)
+    if (!bot) return true
+    const agent = agents.get(sessionId)?.deref()
+    const agentMounts = mounts.get(agent)
+    if ((bot.capabilities ?? []).length === 0 && !loaded.get(sessionId)?.size && !agentMounts?.size) return true
+    if (!agent) return false
+    if (preparations.get(agent) !== undefined || activeReconciles.has(agent)) return false
+    if (hasTimedOutInflightMounts(agent)) return false
+    if ((inflightMounts.get(agent)?.size ?? 0) > 0) return false
+    let desired
+    try {
+      desired = desiredFor(agent, bot)
+    } catch {
+      return false
+    }
+    if (agentMounts !== undefined) {
+      for (const name of agentMounts.keys()) {
+        if (!desired.has(name)) return false
+      }
+    }
+    if (hasPendingCapabilityWork(agent, sessionId)) return false
+    return true
+  }
   async function ensureCapabilities(sessionId, options = {}) {
     if (stopped) return
     await rt.load()
@@ -1926,9 +2127,15 @@ export function install(rt) {
     const bot = botOfSession(sessionId)
     if (!bot) return
     if ((bot.capabilities ?? []).length === 0 && !loaded.get(sessionId)?.size && !mounts.get(agents.get(sessionId)?.deref())?.size) return
-    const agent = await resolveCapabilityAgent(sessionId, { options, rethrowTimeouts: true })
-    if (stopped || !agent) return
-    await prepare(agent, sessionId)
+    const { visible, ...resolveOpts } = options ?? {}
+    const endVisible = visible === true ? beginVisibleCapabilities(sessionId) : undefined
+    try {
+      const agent = await resolveCapabilityAgent(sessionId, { options: resolveOpts, rethrowTimeouts: true })
+      if (stopped || !agent) return
+      await prepare(agent, sessionId, { foreground: true, visible: visible === true })
+    } finally {
+      endVisible?.()
+    }
   }
   const effectRegistered = new WeakSet()
   const releaseTrackedSession = (sessionId, agent) => {
@@ -1941,6 +2148,8 @@ export function install(rt) {
         loaded.delete(sessionId)
         pendingDrops.delete(sessionId)
         frozenCatalogs.delete(sessionId)
+        pendingCompactionRefresh.delete(sessionId)
+        priorDeliveredBySession.delete(sessionId)
       }
     }
     if (target === undefined) return undefined
@@ -1989,15 +2198,18 @@ export function install(rt) {
       agent.ctx.effect(() => () => releaseTrackedSession(sessionId, agent), `ds-bot: capabilities ${sessionId}`)
     }
   }
-  const offReleased = rt.onSessionReleased?.((sessionId, { agent } = {}) => releaseTrackedSession(sessionId, agent))
+  const offReleased = rt.onSessionReleased?.((sessionId, { agent } = {}) => releaseTrackedSession(sessionId, agent), { includeActiveOwnerOnArchive: true })
   const offArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
     if (typeof sessionId !== 'string') return
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
     const tracked = agents.get(sessionId)?.deref()
     agents.delete(sessionId)
     clearSession(sessionId)
     loaded.delete(sessionId)
     pendingDrops.delete(sessionId)
     frozenCatalogs.delete(sessionId)
+    pendingCompactionRefresh.delete(sessionId)
+    priorDeliveredBySession.delete(sessionId)
     if (tracked) {
       bumpAgentGeneration(tracked)
       const preparation = preparations.get(tracked)
@@ -2058,33 +2270,128 @@ export function install(rt) {
       await resolveStartupAgent(sessionId, { liveOnly })
     })
   }
+  const formatStartupTelemetry = m => Object.entries(m).map(([k, v]) => `${k}=${v}`).join(' ')
   const prewarmCapabilities = async () => {
+    const totalStartedAt = performance.now()
+    const loadStartedAt = performance.now()
     await rt.load()
+    const loadMs = Math.max(0, Math.round(performance.now() - loadStartedAt))
     if (stopped) return
-    const bots = Object.values(state.bots ?? {}).filter(bot => (bot.capabilities ?? []).length > 0)
-    if (bots.length === 0) return
-    const startVersion = `${state.revision}:${secretRevision}`
-    // Bound startup prewarming by Bot so a slow or hung MCP server occupies at
-    // most one background worker while other Bots and foreground requests proceed.
-    await runBounded(bots, startupConcurrency(), async bot => {
-      for (const sessionId of botSessionIds(bot)) {
-        if (stopped) return
-        if ((botOfSession(sessionId)?.capabilities ?? []).length === 0) continue
-        enterStartupSession(sessionId)
-        try {
-          const agent = await resolveStartupAgent(sessionId, { liveOnly: true })
-          if (stopped || !agent) continue
-          await prepare(agent, sessionId, { background: true })
-        } catch (error) {
-          if (!stopped) rt.warn('ds-bot: capability startup for %s failed: %s', sessionId, redact(error))
-        } finally {
-          leaveStartupSession(sessionId)
+    const allBots = Object.values(state.bots ?? {})
+    const bots = allBots.filter(bot => (bot.capabilities ?? []).length > 0)
+    const metrics = {
+      bots: allBots.length,
+      capBots: bots.length,
+      warmSessions: 0,
+      coldSessions: 0,
+      installMs: Number.isFinite(rt.installMs) ? Math.max(0, Math.round(rt.installMs)) : 0,
+      loadMs,
+      prepareMs: 0,
+      mountMs: 0,
+      totalMs: 0,
+      timedOut: 0,
+      failed: 0,
+      needsApproval: 0,
+      degraded: 0,
+    }
+    const recordStartupSummary = () => {
+      if (stopped) return
+      metrics.totalMs = Math.max(0, Math.round(performance.now() - totalStartedAt))
+      metrics.degraded = metrics.timedOut + metrics.failed
+      startupTelemetry = { ...metrics }
+      if (metrics.bots === 0) return
+      const summary = formatStartupTelemetry(metrics)
+      ctx.logger?.info?.('ds-bot: startup capabilities %s', summary)
+      if (metrics.degraded > 0) {
+        rt.noteFailure?.({
+          level: 'warn',
+          source: 'startup',
+          text: `startup capabilities ${summary}`,
+        })
+      }
+    }
+    if (bots.length === 0) {
+      const agentsSvc = liveAgentsService()
+      if (agentsSvc !== undefined) {
+        for (const bot of allBots) {
+          for (const sessionId of botSessionIds(bot)) {
+            if (agentsSvc.get(sessionId) !== undefined) metrics.warmSessions += 1
+            else metrics.coldSessions += 1
+          }
         }
       }
-    })
-    if (!stopped && `${state.revision}:${secretRevision}` === startVersion) {
+      recordStartupSummary()
+      return
+    }
+    const startVersion = `${state.revision}:${secretRevision}`
+    const prepareStartedAt = performance.now()
+    let mountFirstStart = Infinity
+    let mountLastEnd = 0
+    const startedMountSessions = new Set()
+    const mountTracker = {
+      onMountStart(sessionId, ts) {
+        if (ts < mountFirstStart) mountFirstStart = ts
+        startedMountSessions.add(sessionId)
+      },
+      onMountEnd(ts) {
+        if (ts > mountLastEnd) mountLastEnd = ts
+      },
+    }
+    activeStartupMetrics = mountTracker
+    try {
+      // Bound startup prewarming by Bot so a slow or hung MCP server occupies at
+      // most one background worker while other Bots and foreground requests proceed.
+      await runBounded(bots, startupConcurrency(), async bot => {
+        for (const sessionId of botSessionIds(bot)) {
+          if (stopped) return
+          if ((botOfSession(sessionId)?.capabilities ?? []).length === 0) continue
+          enterStartupSession(sessionId)
+          try {
+            const agent = await resolveStartupAgent(sessionId, { liveOnly: true })
+            if (stopped) return
+            if (!agent) {
+              metrics.coldSessions += 1
+              continue
+            }
+            metrics.warmSessions += 1
+            await prepare(agent, sessionId, { background: true })
+            if (!stopped) {
+              if (startedMountSessions.has(sessionId)) mountTracker.onMountEnd(performance.now())
+              let sessionTimedOut = 0
+              for (const entry of inflightMounts.get(agent)?.values() ?? []) {
+                if (entry.timedOut) sessionTimedOut += 1
+              }
+              if (sessionTimedOut === 0 && preparations.get(agent)?.timedOut === true) sessionTimedOut = 1
+              metrics.timedOut += sessionTimedOut
+              const byItem = sessionStatuses.get(bot.id)
+              if (byItem !== undefined) {
+                for (const bySession of byItem.values()) {
+                  const st = bySession.get(sessionId)
+                  if (st?.state === 'error') metrics.failed += 1
+                  else if (st?.state === 'needs-approval') metrics.needsApproval += 1
+                }
+              }
+            }
+          } catch (error) {
+            metrics.failed += 1
+            if (!stopped) rt.warn('ds-bot: capability startup for %s failed: %s', sessionId, redact(error))
+          } finally {
+            leaveStartupSession(sessionId)
+          }
+        }
+      })
+    } finally {
+      if (activeStartupMetrics === mountTracker) activeStartupMetrics = null
+    }
+    if (stopped) return
+    metrics.prepareMs = Math.max(0, Math.round(performance.now() - prepareStartedAt))
+    metrics.mountMs = mountFirstStart < Infinity && mountLastEnd >= mountFirstStart
+      ? Math.max(0, Math.round(mountLastEnd - mountFirstStart))
+      : 0
+    if (`${state.revision}:${secretRevision}` === startVersion) {
       lastReconcileFingerprint = capabilityFingerprint()
     }
+    recordStartupSummary()
   }
 
   async function capabilityEndpoint(endpoint, body = {}) {
@@ -2138,41 +2445,419 @@ export function install(rt) {
     ]),
     Object.values(state.rooms ?? {}).map(room => [room.id, room.sessions]),
   ])
-  const secretsChanged = rt.secretsChanged
-  rt.secretsChanged = () => {
+  const offSecretsChanged = rt.onSecretsChanged?.(() => {
     secretsRev += 1
-    secretsChanged?.()
     if (syncLoadingSecrets === 0) {
       secretRevision += 1
       void scheduleReconcile()
     }
-  }
-  rt.capabilitiesStateSaved = () => {
+  })
+  const offSaved = rt.onSaved?.(() => {
     const fingerprint = capabilityFingerprint()
     if (fingerprint === lastReconcileFingerprint) return
     void scheduleReconcile()
+  })
+  const catalogBudgetTokens = () => {
+    const raw = rt.config?.featurePacksCatalogBudgetTokens
+    return Number.isInteger(raw) && raw >= 120 ? raw : DEFAULT_CATALOG_BUDGET_TOKENS
   }
-  const renderCatalog = sessionId => {
+  const sessionTargetOf = (sessionId, session) => session ?? agents.get(sessionId)?.deref()?.session
+  const hasCommittedSystemHead = (sessionId, session) => {
+    const target = sessionTargetOf(sessionId, session)
+    const nodes = target?.surface?.nodes
+    if (!Array.isArray(nodes) || nodes.length === 0 || typeof target?.eventAt !== 'function') return false
+    try {
+      return target.eventAt(nodes[0])?.type === 'system/message'
+    } catch {
+      return false
+    }
+  }
+  const textOfSessionEvent = (event) => {
+    const content = event?.data?.message?.content ?? event?.data?.content
+    if (typeof content === 'string') return content
+    if (!Array.isArray(content)) return ''
+    return content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
+  }
+  const FEATURE_PACKS_HEADER = '# Feature packs'
+  const FEATURE_PACKS_FOOTER = 'Call use_pack when a task needs one of these packs.'
+  const FEATURE_PACKS_OVERFLOW_FOOTER = 'Call use_pack when a task needs one of these packs, or list_capabilities for full descriptions.'
+  const FEATURE_PACK_LINE_RE = /^- ([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?::\s*(.*))?$/
+  const FEATURE_PACK_MORE_RE = /^- \.\.\. \(\+\d+ more packs; call list_capabilities to see all\)$/
+  const parseFeaturePackBlock = (raw) => {
+    const entries = new Map()
+    if (typeof raw !== 'string' || raw === '') return { text: '', entries, truncated: false }
+    const lines = raw.split('\n')
+    // Scan from the end for a well-formed `# Feature packs` block (strictly pack
+    // bullet lines plus optional trailing overflow marker, terminated by one of the
+    // exact `Call use_pack ...` footers) so an earlier user-authored heading in
+    // identity/notes cannot shadow the section.
+    let startIdx = -1
+    let endIdx = -1
+    let truncated = false
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      if (lines[i].trim() !== FEATURE_PACKS_HEADER) continue
+      let itemCount = 0
+      let matchedEnd = -1
+      let sawMore = false
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const line = lines[j]
+        if (line === FEATURE_PACKS_FOOTER || line === FEATURE_PACKS_OVERFLOW_FOOTER) {
+          if (itemCount > 0 || sawMore) matchedEnd = j
+          break
+        }
+        if (sawMore) break
+        if (FEATURE_PACK_MORE_RE.test(line)) {
+          sawMore = true
+          continue
+        }
+        if (!FEATURE_PACK_LINE_RE.test(line)) break
+        itemCount += 1
+      }
+      if (matchedEnd >= 0) {
+        startIdx = i
+        endIdx = matchedEnd
+        truncated = sawMore
+        break
+      }
+    }
+    if (startIdx < 0) return { text: '', entries, truncated: false }
+    const block = lines.slice(startIdx, endIdx + 1)
+    for (let i = startIdx + 1; i < endIdx; i += 1) {
+      const match = FEATURE_PACK_LINE_RE.exec(lines[i])
+      if (match) entries.set(match[1], match[2] === undefined ? null : match[2])
+    }
+    return { text: block.join('\n'), entries, truncated }
+  }
+  const parseCommittedFeaturePacks = (target) => {
+    const nodes = target?.surface?.nodes
+    if (!Array.isArray(nodes) || nodes.length === 0 || typeof target?.eventAt !== 'function') {
+      return { text: '', headEntries: new Map(), deliveredEntries: new Map(), hasDelta: false, truncated: false }
+    }
+    try {
+      let hasSystem = false
+      let activeBlockText = ''
+      let lastFeaturePacksChangeIdx = -1
+      for (let i = 0; i < nodes.length; i += 1) {
+        const ev = target.eventAt(nodes[i])
+        if (ev?.type !== 'system/message') continue
+        hasSystem = true
+        const msg = ev?.data?.message ?? ev?.data
+        const sections = msg?.source?.sections
+        let nextBlockText = activeBlockText
+        let explicitFeaturePacksPatch = false
+        if (Array.isArray(sections)) {
+          // Named-section patch (e.g. DSH 0.3.0): sections omitted here stay active;
+          // an entry for `feature-packs` without contentIndex/text retires it.
+          for (const sec of sections) {
+            if (sec?.name !== 'feature-packs') continue
+            explicitFeaturePacksPatch = true
+            if (typeof sec.contentIndex === 'number' && Array.isArray(msg?.content)) {
+              const block = msg.content[sec.contentIndex]
+              nextBlockText = parseFeaturePackBlock(typeof block?.text === 'string' ? block.text : '').text
+            } else if (typeof sec.text === 'string') {
+              nextBlockText = parseFeaturePackBlock(sec.text).text
+            } else {
+              // Explicit DSH 0.3.0 section retirement (omitting both contentIndex and text).
+              nextBlockText = ''
+            }
+          }
+        } else {
+          // Flattened full prompt snapshot (DSH 0.2.2 createSystemMessage).
+          nextBlockText = parseFeaturePackBlock(textOfSessionEvent(ev)).text
+        }
+        if (explicitFeaturePacksPatch || nextBlockText !== activeBlockText) {
+          activeBlockText = nextBlockText
+          lastFeaturePacksChangeIdx = i
+        }
+      }
+      if (!hasSystem) return { text: '', headEntries: new Map(), deliveredEntries: new Map(), hasDelta: false, truncated: false }
+      const parsed = parseFeaturePackBlock(activeBlockText)
+      const headText = parsed.text
+      // Scan backward for the latest committed feature-pack delta in this compaction
+      // window. Stop at compaction/summary (which condenses prior user/message deltas)
+      // or at a later system/message that actually changed # Feature packs itself;
+      // unrelated in-history system/message snapshots or named-section patches keep
+      // the frozen catalog intact and must not mask committed source.entries deltas.
+      const stopIdx = lastFeaturePacksChangeIdx > 0 ? lastFeaturePacksChangeIdx : 0
+      for (let i = nodes.length - 1; i > stopIdx; i -= 1) {
+        const ev = target.eventAt(nodes[i])
+        if (ev?.type === 'compaction/summary') break
+        const src = ev?.data?.source ?? ev?.data?.message?.source
+        if (ev?.type === 'user/message' && src?.kind === FEATURE_PACKS_UPDATE_SOURCE_KIND && src.entries && typeof src.entries === 'object' && !Array.isArray(src.entries)) {
+          const delivered = new Map()
+          for (const [k, v] of Object.entries(src.entries)) {
+            if (typeof k === 'string' && typeof v === 'string') delivered.set(k, v)
+          }
+          return { text: headText, headEntries: parsed.entries, deliveredEntries: delivered, hasDelta: true, truncated: parsed.truncated }
+        }
+      }
+      return { text: headText, headEntries: parsed.entries, deliveredEntries: new Map(parsed.entries), hasDelta: false, truncated: parsed.truncated }
+    } catch {
+      return { text: '', headEntries: new Map(), deliveredEntries: new Map(), hasDelta: false, truncated: false }
+    }
+  }
+  const formatPackDeltaNotice = (prevEntries, nextEntries) => {
+    const added = []
+    const removed = []
+    const updated = []
+    for (const [name, summary] of nextEntries) {
+      if (!prevEntries.has(name)) added.push({ name, full: `${name}: ${summary}` })
+      else if (prevEntries.get(name) !== summary) updated.push({ name, full: `${name}: ${summary}` })
+    }
+    for (const name of prevEntries.keys()) {
+      if (!nextEntries.has(name)) removed.push(name)
+    }
+    if (added.length === 0 && removed.length === 0 && updated.length === 0) return null
+    const header = '[Feature packs updated in this session — prefix catalog stays frozen until next compaction]'
+    const buildLines = (withSummaries) => {
+      const lines = [header]
+      if (added.length > 0) lines.push(`- Added (callable via use_pack): ${added.map(e => (withSummaries ? e.full : e.name)).join(withSummaries ? '; ' : ', ')}`)
+      if (updated.length > 0) lines.push(`- Updated: ${updated.map(e => (withSummaries ? e.full : e.name)).join(withSummaries ? '; ' : ', ')}`)
+      if (removed.length > 0) lines.push(`- Removed: ${removed.join(', ')}`)
+      if (!withSummaries && (added.length > 0 || updated.length > 0)) {
+        lines.push('Call list_capabilities for full descriptions.')
+      }
+      return lines.join('\n')
+    }
+    const budget = catalogBudgetTokens()
+    const fullText = buildLines(true)
+    if (estimateTokens(fullText) <= budget) return fullText
+    const compactText = buildLines(false)
+    if (estimateTokens(compactText) <= budget) return compactText
+    // Extreme bulk change exceeding budget even with names only: trim the largest
+    // buckets iteratively until the rendered notice strictly fits within `budget`.
+    const buckets = [
+      { label: 'Added (callable via use_pack)', names: added.map(e => e.name) },
+      { label: 'Updated', names: updated.map(e => e.name) },
+      { label: 'Removed', names: removed },
+    ].filter(bucket => bucket.names.length > 0)
+    const limits = buckets.map(bucket => bucket.names.length)
+    const noticeFooter = 'Call list_capabilities for the complete updated catalog and descriptions.'
+    const renderCapped = () => [
+      header,
+      ...buckets.map((bucket, idx) => {
+        const cap = limits[idx]
+        if (cap <= 0) return `- ${bucket.label}: (+${bucket.names.length} items)`
+        if (bucket.names.length <= cap) return `- ${bucket.label}: ${bucket.names.join(', ')}`
+        return `- ${bucket.label}: ${bucket.names.slice(0, cap).join(', ')} (+${bucket.names.length - cap} more)`
+      }),
+      noticeFooter,
+    ].join('\n')
+    let capped = renderCapped()
+    while (estimateTokens(capped) > budget) {
+      let bestIdx = -1
+      let bestCap = 0
+      for (let i = 0; i < limits.length; i += 1) {
+        if (limits[i] > bestCap) {
+          bestCap = limits[i]
+          bestIdx = i
+        }
+      }
+      if (bestIdx < 0) break
+      limits[bestIdx] -= 1
+      capped = renderCapped()
+    }
+    return capped
+  }
+  const renderCatalogData = sessionId => {
     const bot = botOfSession(sessionId)
-    if (!bot) return ''
-    const lines = [...(bot.packs ?? [])].sort().flatMap(name => {
+    if (!bot) return { text: '', entries: new Map(), collapsedNames: new Set() }
+    const entries = new Map()
+    const rows = [...(bot.packs ?? [])].sort().flatMap(name => {
       const item = own(library(), name)
       if (!item) return []
-      const summary = String(item.description || (item.kind === 'mcp' ? 'MCP server' : item.kind === 'skill' ? 'Skill instructions' : `Includes ${(item.items ?? []).join(', ') || 'no items'}`)).replace(/\s+/g, ' ').trim().slice(0, 120)
-      return [`- ${name}: ${summary}`]
+      const rawDesc = typeof item.description === 'string' ? item.description.replace(/\s+/g, ' ').trim() : ''
+      const fallbackDesc = item.kind === 'mcp'
+        ? 'MCP server'
+        : item.kind === 'skill'
+          ? 'Skill instructions'
+          : `Includes ${(item.items ?? []).join(', ') || 'no items'}`
+      const summary = (rawDesc || fallbackDesc).replace(/\s+/g, ' ').trim().slice(0, 120)
+      entries.set(name, summary)
+      const fullLine = `- ${name}: ${summary}`
+      const shortLine = `- ${name}`
+      return [{
+        name,
+        fullLine,
+        shortLine,
+        fullTokens: estimateTokens(fullLine),
+        shortTokens: estimateTokens(shortLine),
+        collapsed: false,
+      }]
     })
-    return lines.length ? ['# Feature packs', ...lines, 'Call use_pack when a task needs one of these packs.'].join('\n') : ''
+    if (rows.length === 0) return { text: '', entries, collapsedNames: new Set() }
+    const header = FEATURE_PACKS_HEADER
+    const footer = FEATURE_PACKS_FOOTER
+    const overflowFooter = FEATURE_PACKS_OVERFLOW_FOOTER
+    const budget = catalogBudgetTokens()
+    const footerDelta = Math.max(0, estimateTokens(overflowFooter) - estimateTokens(footer))
+    let totalTokens = estimateTokens(header) + estimateTokens(footer) + rows.reduce((sum, row) => sum + row.fullTokens, 0)
+    let anyCollapsed = false
+    while (totalTokens > budget) {
+      let victim = null
+      let bestSaving = 0
+      for (const row of rows) {
+        if (row.collapsed) continue
+        const saving = row.fullTokens - row.shortTokens
+        if (saving > bestSaving) {
+          bestSaving = saving
+          victim = row
+        }
+      }
+      if (victim === null) break
+      if (!anyCollapsed) {
+        anyCollapsed = true
+        totalTokens += footerDelta
+      }
+      victim.collapsed = true
+      totalTokens -= bestSaving
+    }
+    let visibleCount = rows.length
+    let text = [
+      header,
+      ...rows.map(row => (row.collapsed ? row.shortLine : row.fullLine)),
+      anyCollapsed ? overflowFooter : footer,
+    ].join('\n')
+    // If even name-only lines still exceed the budget, keep a sorted prefix that
+    // strictly fits within `budget` and append an explicit `+N more` marker while
+    // retaining all entries in `entries` / `collapsedNames` for accurate delta diffing.
+    if (estimateTokens(text) > budget) {
+      anyCollapsed = true
+      for (const row of rows) row.collapsed = true
+      while (visibleCount > 0) {
+        const omitted = rows.length - visibleCount
+        const candidate = [
+          header,
+          ...rows.slice(0, visibleCount).map(row => row.shortLine),
+          ...(omitted > 0 ? [`- ... (+${omitted} more packs; call list_capabilities to see all)`] : []),
+          overflowFooter,
+        ].join('\n')
+        text = candidate
+        if (estimateTokens(candidate) <= budget) break
+        visibleCount -= 1
+      }
+      if (visibleCount === 0) {
+        text = [
+          header,
+          `- ... (+${rows.length} more packs; call list_capabilities to see all)`,
+          overflowFooter,
+        ].join('\n')
+      }
+    }
+    const collapsedNames = new Set(rows.filter((row, idx) => row.collapsed || idx >= visibleCount).map(row => row.name))
+    return { text, entries, collapsedNames }
   }
-  const catalogFor = sessionId => {
+  const ensureFrozenCatalog = (sessionId, session, { allowEpochRefresh = false } = {}) => {
+    const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
+    const persistedEpoch = rt.contextRuntime?.featurePacksEpochOf?.(sessionId)
+    const cached = frozenCatalogs.get(sessionId)
+    const persistedRefresh = cached === undefined && persistedEpoch !== undefined && persistedEpoch !== epoch
+    const refreshPending = allowEpochRefresh && (pendingCompactionRefresh.delete(sessionId) || persistedRefresh)
+    if (!refreshPending && cached !== undefined && cached.epoch === epoch) return cached
+    const isEpochAdvance = allowEpochRefresh && (refreshPending || (cached !== undefined && cached.epoch !== epoch))
+    const target = sessionTargetOf(sessionId, session)
+    if (!isEpochAdvance && hasCommittedSystemHead(sessionId, target)) {
+      if (cached !== undefined && cached.epoch !== epoch) {
+        // Non-summary epoch advance (e.g. dsh-checkpoint / cli-compact / compact-range)
+        // observed inside agent/pre-step before system-prompt/assemble: preserve the
+        // node-0 head baseline for collapsed rows and keep a refresh queued for the
+        // next system-prompt/assemble.
+        priorDeliveredBySession.set(sessionId, cached.headEntries ?? cached.deliveredEntries)
+        pendingCompactionRefresh.add(sessionId)
+      } else if (persistedRefresh) {
+        // Compaction + restart observed inside consumeFeaturePackDelta before
+        // system-prompt/assemble: queue refresh for the next system-prompt/assemble.
+        pendingCompactionRefresh.add(sessionId)
+      }
+      // Cold restart, reload, or mid-turn in-place compaction where system/message was NOT
+      // rewritten by system-prompt/assemble: reconstruct frozen text and last
+      // delivered entries from committed history instead of snapping live packs
+      // into `deliveredEntries`. Keep `pendingCompactionRefresh` intact so the NEXT
+      // system-prompt/assemble still refreshes to the live catalog for the new window.
+      const restored = parseCommittedFeaturePacks(target)
+      const prior = priorDeliveredBySession.get(sessionId)
+      priorDeliveredBySession.delete(sessionId)
+      let liveEntries
+      if (restored.truncated && !restored.hasDelta) {
+        // When node 0 had to truncate tail pack names under a tight budget, hydrate
+        // omitted tail entries from `prior` (if present) or live catalog so cold
+        // restart does not emit spurious Added notices for already-present tail packs.
+        const visibleNames = [...restored.headEntries.keys()]
+        const lastVisible = visibleNames.length > 0 ? visibleNames[visibleNames.length - 1] : ''
+        const source = prior ?? (liveEntries ??= renderCatalogData(sessionId).entries)
+        for (const [name, summary] of source) {
+          if (restored.headEntries.has(name)) continue
+          if (lastVisible === '' || name > lastVisible) {
+            restored.headEntries.set(name, summary)
+            restored.deliveredEntries.set(name, summary)
+          }
+        }
+      }
+      for (const [name, summary] of restored.headEntries) {
+        if (summary !== null) continue
+        if (prior?.has(name)) {
+          restored.headEntries.set(name, prior.get(name))
+        } else if (!restored.hasDelta) {
+          liveEntries ??= renderCatalogData(sessionId).entries
+          restored.headEntries.set(name, liveEntries.get(name) ?? '')
+        }
+        // When restored.hasDelta is true and prior is absent (cold restart after a
+        // committed delta on a collapsed pack), keep null in headEntries so a later
+        // compaction wiping that delta still re-emits Updated against node 0.
+      }
+      for (const [name, summary] of restored.deliveredEntries) {
+        if (summary !== null) continue
+        if (prior?.has(name)) {
+          restored.deliveredEntries.set(name, prior.get(name))
+        } else {
+          liveEntries ??= renderCatalogData(sessionId).entries
+          restored.deliveredEntries.set(name, liveEntries.get(name) ?? '')
+        }
+      }
+      const entry = {
+        epoch,
+        text: restored.text,
+        headEntries: restored.headEntries,
+        deliveredEntries: restored.deliveredEntries,
+        needsEpochPersist: allowEpochRefresh && persistedEpoch !== epoch,
+      }
+      frozenCatalogs.set(sessionId, entry)
+      return entry
+    }
+    const data = renderCatalogData(sessionId)
+    const headEntries = new Map(data.entries)
+    const deliveredEntries = new Map(data.entries)
+    const priorHead = cached?.headEntries ?? priorDeliveredBySession.get(sessionId)
+    const priorDelivered = (cached !== undefined && cached.epoch === epoch)
+      ? cached.deliveredEntries
+      : priorHead
+    priorDeliveredBySession.delete(sessionId)
+    if (isEpochAdvance) {
+      // A pack that remains name-only (collapsed) in the refreshed catalog did not
+      // display its new description in the system prompt; preserve its prior baseline
+      // so any description edit made before refresh still emits an Updated delta.
+      for (const name of data.collapsedNames) {
+        if (priorHead?.has(name)) headEntries.set(name, priorHead.get(name))
+        if (priorDelivered?.has(name)) deliveredEntries.set(name, priorDelivered.get(name))
+      }
+    }
+    const entry = {
+      epoch,
+      text: data.text,
+      headEntries,
+      deliveredEntries,
+      needsEpochPersist: allowEpochRefresh && persistedEpoch !== epoch,
+    }
+    frozenCatalogs.set(sessionId, entry)
+    return entry
+  }
+  const catalogFor = (sessionId, session) => {
     if (!botOfSession(sessionId)) return ''
-    if (frozenCatalogs.has(sessionId)) return frozenCatalogs.get(sessionId)
-    const text = renderCatalog(sessionId)
-    frozenCatalogs.set(sessionId, text)
-    return text
+    return ensureFrozenCatalog(sessionId, session, { allowEpochRefresh: true }).text
   }
-  ctx.systemPrompt.section({ name: 'feature-packs', order: 10310, text: ({ agent }) => {
+  ctx.systemPrompt.section({ name: 'feature-packs', order: 10310, interpolate: false, text: ({ agent }) => {
     if (agent?.ctx) trackAgent(agent)
-    return catalogFor(agent?.id)
+    return catalogFor(agent?.id, agent?.session)
   } })
   const usePack = async (sessionId, name) => {
     if (stopped) return ''
@@ -2223,9 +2908,51 @@ export function install(rt) {
   }
   ctx.on('session/event', async function finishFeaturePacks(session, event) {
     if (stopped) return
-    if (event.type !== 'turn/start' && event.type !== 'turn/end') return
     const sessionId = session?.id
-    if (frozenCatalogs.has(sessionId) && frozenCatalogs.get(sessionId) !== renderCatalog(sessionId)) frozenCatalogs.delete(sessionId)
+    if (event.type === 'user/message') {
+      const src = event.data?.source ?? event.data?.message?.source
+      if (src?.kind === FEATURE_PACKS_UPDATE_SOURCE_KIND && src.entries && typeof src.entries === 'object' && !Array.isArray(src.entries)) {
+        const cached = frozenCatalogs.get(sessionId)
+        if (cached !== undefined) {
+          const delivered = new Map()
+          for (const [k, v] of Object.entries(src.entries)) {
+            if (typeof k === 'string' && typeof v === 'string') delivered.set(k, v)
+          }
+          cached.deliveredEntries = delivered
+        }
+      }
+      return
+    }
+    if (event.type === 'system/message' || event.type === 'assistant/message') {
+      const cached = frozenCatalogs.get(sessionId)
+      if (cached?.needsEpochPersist && (rt.contextRuntime?.epochOf?.(sessionId) ?? 0) === cached.epoch) {
+        rt.contextRuntime?.setFeaturePacksEpoch?.(sessionId, cached.epoch)
+        cached.needsEpochPersist = false
+      }
+      return
+    }
+    if (event.type === 'compaction/summary') {
+      const prev = frozenCatalogs.get(sessionId)
+      if (prev !== undefined) priorDeliveredBySession.set(sessionId, prev.headEntries ?? prev.deliveredEntries)
+      frozenCatalogs.delete(sessionId)
+      pendingCompactionRefresh.add(sessionId)
+      return
+    }
+    if (event.type !== 'turn/start' && event.type !== 'turn/end') return
+    const cached = frozenCatalogs.get(sessionId)
+    if (cached !== undefined) {
+      const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
+      if (cached.epoch !== epoch) {
+        priorDeliveredBySession.set(sessionId, cached.headEntries ?? cached.deliveredEntries)
+        frozenCatalogs.delete(sessionId)
+        pendingCompactionRefresh.add(sessionId)
+      } else if (!hasCommittedSystemHead(sessionId, session)) {
+        frozenCatalogs.delete(sessionId)
+      } else if (event.type === 'turn/end' && cached.needsEpochPersist) {
+        rt.contextRuntime?.setFeaturePacksEpoch?.(sessionId, cached.epoch)
+        cached.needsEpochPersist = false
+      }
+    }
     if (event.type !== 'turn/end') return
     const entries = loaded.get(sessionId)
     if (!entries) return
@@ -2247,6 +2974,20 @@ export function install(rt) {
       })
     }
   })
+  // Computes the pack delta lazily at delivery time against the last entries actually
+  // committed to the session log in this compaction window. Never mutates
+  // `deliveredEntries` speculatively — `finishFeaturePacks` advances it only when DSH
+  // commits the `FEATURE_PACKS_UPDATE_SOURCE_KIND` `user/message` event, so outer
+  // pre-step rejections or post-return aborts never drop undelivered pack updates.
+  rt.consumeFeaturePackDelta = (sessionId, session) => {
+    if (stopped || typeof sessionId !== 'string' || sessionId === '') return undefined
+    if (!hasCommittedSystemHead(sessionId, session)) return undefined
+    const cached = ensureFrozenCatalog(sessionId, session, { allowEpochRefresh: false })
+    const current = renderCatalogData(sessionId)
+    const delta = formatPackDeltaNotice(cached.deliveredEntries, current.entries)
+    if (delta === null) return undefined
+    return { text: delta, entries: Object.fromEntries(current.entries) }
+  }
   // Creation waits for these listeners, so a new Agent's first request already has its
   // tools and skill catalog. agent/pre-step is too late: a step assembles its tools first.
   ctx.on('agent/created', async function prepareCapabilities({ agent, signal }) {
@@ -2260,7 +3001,8 @@ export function install(rt) {
       const bot = botOfSession(agent.session.id)
       const sessionId = agent.session.id
       if ((bot?.capabilities ?? []).length > 0 || (loaded.get(sessionId)?.size ?? 0) > 0) {
-        await prepare(agent, sessionId, { signal })
+        const isVisible = visibleSessions.has(sessionId)
+        await prepare(agent, sessionId, { signal, foreground: isVisible, visible: isVisible })
       }
     } catch (error) {
       if (!stopped && !signal?.aborted) rt.warn('ds-bot: capability load failed: %s', redact(error))
@@ -2272,6 +3014,7 @@ export function install(rt) {
     })
     return async () => {
       stopped = true
+      activeStartupMetrics = null
       offReleased?.()
       offArchived?.()
       const waiters = [...stopWaiters]
@@ -2281,6 +3024,7 @@ export function install(rt) {
       backgroundLimiter.cancelAll()
       inflightResolutions.clear()
       startupSessions.clear()
+      visibleSessions.clear()
       const live = [...mounts.values()]
       const trackedAgents = new Set(mounts.keys())
       for (const reference of agents.values()) {
@@ -2304,31 +3048,86 @@ export function install(rt) {
         queued.delete(agent)
         notifyAgentReleased(agent)
       }
+      offSaved?.()
+      offSecretsChanged?.()
+      capabilityDeleteHooks.clear()
       mounts.clear()
       agents.clear()
       sessionStatuses.clear()
       loaded.clear()
       pendingDrops.clear()
       frozenCatalogs.clear()
+      pendingCompactionRefresh.clear()
+      priorDeliveredBySession.clear()
       statusesCache = undefined
       await Promise.all(live.flatMap(agentMounts => [...agentMounts.values()].map(disposeMount)))
     }
   }, 'ds-bot: capabilities')
+  const loadedPackStatusesOf = (sessionId) => {
+    const result = new Map()
+    const entries = loaded.get(sessionId)
+    if (!entries || entries.size === 0) return result
+    const bot = botOfSession(sessionId)
+    const byItem = bot ? sessionStatuses.get(bot.id) : undefined
+    for (const [packName, leaves] of entries) {
+      if (!leaves || leaves.size === 0) {
+        result.set(packName, { state: 'ready', readyLeaves: [] })
+        continue
+      }
+      const readyLeaves = []
+      let errorStatus
+      let needsApproval = false
+      for (const leaf of leaves) {
+        const st = byItem?.get(leaf)?.get(sessionId)
+        if (st?.state === 'ready') readyLeaves.push(leaf)
+        else if (st?.state === 'error' && !errorStatus) errorStatus = st
+        else if (st?.state === 'needs-approval') needsApproval = true
+      }
+      if (readyLeaves.length === leaves.size) {
+        result.set(packName, { state: 'ready', readyLeaves })
+      } else if (readyLeaves.length > 0) {
+        const blocker = errorStatus ? 'error' : needsApproval ? 'needs-approval' : 'connecting'
+        result.set(packName, {
+          state: 'partial',
+          blocker,
+          ...(errorStatus?.error ? { error: errorStatus.error } : {}),
+          readyLeaves,
+        })
+      } else if (errorStatus) {
+        result.set(packName, {
+          state: 'error',
+          ...(errorStatus.error ? { error: errorStatus.error } : {}),
+          readyLeaves: [],
+        })
+      } else if (needsApproval) {
+        result.set(packName, { state: 'needs-approval', readyLeaves: [] })
+      } else {
+        result.set(packName, { state: 'connecting', readyLeaves: [] })
+      }
+    }
+    return result
+  }
   Object.assign(rt, {
     capabilitySave,
     capabilityDelete,
+    capabilityRetire,
+    onCapabilityDelete,
     dropOrphanCapabilities,
     capabilityEndpoint,
     capabilityLibraryView: libraryView,
     capabilityStatusesView,
+    capabilityStartupTelemetry: () => (startupTelemetry ? { ...startupTelemetry } : null),
     reconcileCapabilities: reconcile,
     scheduleCapabilitiesReconcile: scheduleReconcile,
+    capabilitiesReady,
     ensureCapabilities,
+    beginVisibleCapabilities,
     expandCapabilities: names => expandCapabilityNames(names, library()),
     changeCapabilityAttachment: changeAttachment,
     usePack,
     dropPack,
     hasLoadedPacks: sessionId => (loaded.get(sessionId)?.size ?? 0) > 0,
     loadedPacksOf: sessionId => new Set(loaded.get(sessionId)?.keys() ?? []),
+    loadedPackStatusesOf,
   })
 }

@@ -4,7 +4,7 @@ Use this reference when building or attaching live team extensions (`kind: 'mcp'
 
 ## Team Capability Tools
 
-- `list_capabilities` — Inspect existing team capabilities, types, approval status, runtime statuses (`ready`, `connecting`, `needs-approval`, `error`), and attachments.
+- `list_capabilities` — Inspect existing team capabilities, types, approval status, runtime statuses (`ready`, `connecting`, `needs-approval`, `error`), and attachments across visible Bots; pass `bot` to inspect one Bot's capabilities and session skills, or `name` to view details and skill instructions.
 - `save_capability` — Create or update a capability entry (`itemInput`). Capability `name` must pass `validateCapabilityName`:
   - Regex: `/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/` (lowercase kebab-case, max 32 chars).
   - Reserved names rejected: any identifier in `CONNECTOR_IDS` (e.g. `'github'`, `'mail'`, catalog and custom connector IDs).
@@ -39,7 +39,7 @@ Mounted via `@deepseek-ai/dsh-mcp-client` with `failOnStartupError: true` and `E
 Never hardcode API tokens or passwords into capability files, scripts, or `save_capability` payloads:
 
 1. Use `list_secrets` to check whether the needed secret name already exists.
-2. In your own chat (or guide the user in Settings), call `request_secret` (`fill` or `allow` mode). Secret names must match `/^[A-Z][A-Z0-9_]{0,63}$/` (values 4–16,384 characters).
+2. In your own chat (or guide the user in Settings), call `request_secret` (`fill`, `allow`, or `rotate: true` → `replace` mode). Secret names must match `/^[A-Z][A-Z0-9_]{0,63}$/` (values 4–16,384 characters).
 3. Reference secrets in capability fields using `$DSH_SECRET_<NAME>` (`SECRET_REFERENCE = /\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g`):
    - **Preferred:** put `$DSH_SECRET_<NAME>` in `headers` (for `streamable-http`) or `env` (for `stdio`) — injected as the raw secret value into the process/request.
    - **Avoid if avoidable:** inside `url`, `$DSH_SECRET_<NAME>` is automatically `encodeURIComponent`-encoded.

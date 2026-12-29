@@ -513,7 +513,7 @@ export function validateBinding(binding, mac = isMacPlatform()) {
 export function effectiveBinding(id, overrides = {}) {
   const def = SHORTCUT_BY_ID[id]
   if (!def) return null
-  if (Object.prototype.hasOwnProperty.call(overrides, id)) {
+  if (Object.hasOwn(overrides, id)) {
     return overrides[id] ?? null
   }
   return def.defaultBinding ?? null
@@ -558,7 +558,7 @@ export function resolveEffectiveOverrides(explicit = {}, mac = isMacPlatform(), 
     if (key) usedByExplicit.add(key)
   }
   for (const def of shortcutsForHost(host)) {
-    if (Object.prototype.hasOwnProperty.call(explicit, def.id)) continue
+    if (Object.hasOwn(explicit, def.id)) continue
     if (!def.defaultBinding) continue
     const key = bindingKey(def.defaultBinding, mac)
     if (key && usedByExplicit.has(key)) effective[def.id] = null
@@ -668,7 +668,7 @@ export function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
       return () => listeners.delete(listener)
     },
     bindingOf: (id) => effectiveBinding(id, effective),
-    isCustomized: (id) => Object.prototype.hasOwnProperty.call(explicit, id),
+    isCustomized: (id) => Object.hasOwn(explicit, id),
     hasCustomizations: () => Object.keys(explicit).length > 0,
     setBinding(id, binding, { replaceConflict = false } = {}) {
       const def = SHORTCUT_BY_ID[id]
@@ -699,7 +699,7 @@ export function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
     resetBinding(id, { replaceConflict = false } = {}) {
       const def = SHORTCUT_BY_ID[id]
       if (!isDesktopDef(def)) return { ok: true }
-      if (!Object.prototype.hasOwnProperty.call(effective, id) && !Object.prototype.hasOwnProperty.call(explicit, id)) {
+      if (!Object.hasOwn(effective, id) && !Object.hasOwn(explicit, id)) {
         return { ok: true }
       }
       const nextExplicit = { ...explicit }

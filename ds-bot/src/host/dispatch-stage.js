@@ -35,8 +35,7 @@ export function formatDispatchTimings(timings = {}) {
 }
 
 /**
- * Bound an async dispatch stage by `timeoutMs` without leaking unhandled rejections
- * or cancelling background work when `degradeOnTimeout` is enabled.
+ * Bound an async dispatch stage by `timeoutMs` without leaking unhandled rejections.
  *
  * `work` may be either a zero-argument thunk or an existing Promise/value.
  */
@@ -44,7 +43,6 @@ export function boundedDispatchStage(work, stage, sessionId, timeoutMs, options 
   const startedAt = performance.now()
   const elapsed = () => Math.max(0, Math.round(performance.now() - startedAt))
   const {
-    degradeOnTimeout = false,
     onTimeout,
     onLateRejection,
     onLateSettle,
@@ -87,11 +85,7 @@ export function boundedDispatchStage(work, stage, sessionId, timeoutMs, options 
       const elapsedMs = elapsed()
       try { onTimeout?.({ stage, sessionId, timeoutMs, elapsedMs }) } catch {}
       try { onComplete?.({ stage, sessionId, elapsedMs, timedOut: true }) } catch {}
-      if (degradeOnTimeout) {
-        resolve(undefined)
-      } else {
-        reject(dispatchStageTimeout(stage, sessionId, timeoutMs))
-      }
+      reject(dispatchStageTimeout(stage, sessionId, timeoutMs))
     }, timeoutMs)
 
     workPromise.then(

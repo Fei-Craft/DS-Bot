@@ -12,17 +12,21 @@ import { ModelChoiceTail } from '../../../ds-bot/src/client/model-menu.js'
 import { QuestionTail } from '../../../ds-bot/src/client/questions.js'
 import { TAIL_ORDER, defineRequestKinds, makeTailContext } from '../../../ds-bot/src/client/request-registry.js'
 import { SecretTail } from '../../../ds-bot/src/client/secret-card.js'
+import { SessionRecoveryTail } from '../../../ds-bot/src/client/session-recovery-card.js'
 import { RequestTail } from '../../../ds-bot/src/client/transcript-tail.js'
 import { ViewTail } from '../../../ds-bot/src/client/widget-cell.js'
 import { ApprovalTail } from './approval-tail.js'
 import { ClassicPlanReviewTail, ClassicQuestionTail } from './classic-questions.js'
+import { WorkerQuestionTail } from './lazy-client/worker-lazy.js'
 
 const entry = (kind, order, scope, Comp) => ({ kind, order, scope, render: ctx => h(Comp, { ctx }) })
 
 export const DESKTOP_REQUEST_KINDS = defineRequestKinds([
+  entry('session-recovery', TAIL_ORDER.SESSION_RECOVERY, 'any', SessionRecoveryTail),
   entry('model-choice', TAIL_ORDER.MODEL_CHOICE, 'any', ModelChoiceTail),
   entry('ask_user', TAIL_ORDER.ASK_USER, 'any', QuestionTail),
   entry('show_view', TAIL_ORDER.SHOW_VIEW, 'dm', ViewTail),
+  entry('worker-question', TAIL_ORDER.WORKER_QUESTION, 'any', WorkerQuestionTail),
   entry('request_secret', TAIL_ORDER.REQUEST_SECRET, 'dm', SecretTail),
   entry('request_connector', TAIL_ORDER.REQUEST_CONNECTOR, 'dm', ConnectorTail),
   entry('mail_send', TAIL_ORDER.MAIL_SEND, 'dm', MailTail),

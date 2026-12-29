@@ -79,8 +79,8 @@ const tick = async (times = 10) => {
   for (let i = 0; i < times; i += 1) await new Promise(resolve => { setImmediate(resolve) })
 }
 
-const waitFor = async (check, what) => {
-  const until = Date.now() + 10_000
+const waitFor = async (check, what, timeoutMs = 10_000) => {
+  const until = Date.now() + timeoutMs
   for (;;) {
     if (check()) return
     if (Date.now() > until) throw new Error(`the Host did not ${what}`)
@@ -1255,12 +1255,14 @@ describe('the real Host end to end', () => {
     const home = mkdtempSync(join(root, 'end-to-end-'))
     t.after(() => { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) })
     const list = join(home, 'check.json')
-    writeFileSync(list, listContent)
-    const cwd = join(home, 'profiles', 'import-check')
+    if (listContent !== undefined) writeFileSync(list, listContent)
+    const cwd = join(home, 'profiles', listContent === undefined ? 'ds-bot' : 'import-check')
     mkdirSync(cwd, { recursive: true })
     const child = spawn(process.execPath, ['--expose-internals', join(appDir, 'src', 'host.mjs'), join(appDir, 'node_modules', 'pnpm', 'bin', 'pnpm.mjs')], {
       cwd,
-      env: { ...process.env, DSH_HOME: home, DS_BOT_CHECK: list, DS_BOT_PORT: '0' },
+      env: {
+        ...process.env, DSH_HOME: home, DS_BOT_CHECK: listContent === undefined ? '' : list, DS_BOT_PORT: '0',
+      },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     })
     t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
@@ -1269,16 +1271,35 @@ describe('the real Host end to end', () => {
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4096) })
     child.stdout.on('data', () => {})
     const messages = []
-    child.on('message', message => { messages.push(message) })
+    const checked = Promise.withResolvers()
+    child.on('message', message => {
+      messages.push(message)
+      if (message?.type === 'checked') checked.resolve(true)
+    })
     const exited = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         child.kill('SIGKILL')
-        reject(new Error(`the Host child did not exit within 30s; stderr: ${stderr}`))
-      }, 30_000)
-      child.on('exit', (code, signal) => { clearTimeout(timer); resolve([code, signal]) })
+        reject(new Error(`the Host child did not exit within 90s; stderr: ${stderr}`))
+      }, 90_000)
+      child.once('close', (code, signal) => { clearTimeout(timer); resolve([code, signal]) })
+      child.once('error', (error) => { clearTimeout(timer); reject(error) })
     })
-    return { child, messages, exited, stderrRef: () => stderr }
+    return { child, messages, checked: checked.promise, exited, stderrRef: () => stderr }
   }
+
+  test('the desktop Host reports a login URL for the loopback engine', async (t) => {
+    const { child, messages, exited, stderrRef } = await bootHost(t, {})
+    await waitFor(() => messages.some(message => ['ready', 'fatal'].includes(message?.type)), 'report desktop startup', 30_000)
+    const ready = messages.find(message => message?.type === 'ready')
+    assert.ok(ready, stderrRef())
+    const url = new URL(ready.url)
+    assert.equal(url.hostname, '127.0.0.1')
+    const exchange = await fetch(url, { redirect: 'manual' })
+    assert.equal(exchange.status, 303)
+    assert.match(exchange.headers.get('set-cookie') ?? '', /HttpOnly/iu)
+    child.send({ type: 'shutdown' })
+    assert.equal((await exited)[0], 0, stderrRef())
+  }, { timeout: 120_000 })
 
   test('a post-boot fatal error in the real Host exits 1, not the clobbered 0', async (t) => {
     // The malformed JSON list throws in JSON.parse after runProfile() succeeded — the exact
@@ -1293,8 +1314,12 @@ describe('the real Host end to end', () => {
   }, { timeout: 120_000 })
 
   test('the first-run check Host exits 0 on a graceful shutdown after reporting', async (t) => {
-    const { child, messages, exited, stderrRef } = await bootHost(t, { listContent: '[]' })
-    await waitFor(() => messages.some(message => message?.type === 'checked'), 'report the check')
+    const { child, checked, exited, stderrRef } = await bootHost(t, { listContent: '[]' })
+    const result = await Promise.race([checked, exited])
+    if (result !== true) {
+      const [code, signal] = result
+      assert.fail(`the Host exited before reporting the check (code: ${code}, signal: ${signal}); stderr: ${stderrRef()}`)
+    }
     child.send({ type: 'shutdown' })
     const [code] = await exited
     assert.equal(code, 0, `a gracefully stopped Host must exit 0 (stderr: ${stderrRef().slice(-500)})`)

@@ -15,7 +15,7 @@ const isRowHidden = (row, ids) => Boolean(
 
 const loadMod = createChunkLoader(
   () => import('../queue-dock.js'),
-  /\/queue-dock(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'queue-dock',
 )
 const LazyDesktopQueueDock = createRetryableLazy(loadMod, m => m.DesktopQueueDock)
 

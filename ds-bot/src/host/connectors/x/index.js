@@ -463,7 +463,7 @@ export function install(rt, host) {
       if (!disposed && !signal.aborted && myLifecycle === lifecycleEpoch && myProbe === probeEpoch) {
         lastProbe = { ...applyRevokedAuthGuard(next), command: myCommand, checkedAt: Date.now() }
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
       }
       return lastProbe
     })().finally(() => {
@@ -579,7 +579,7 @@ export function install(rt, host) {
         oauthTokenFailed = true
         oauthAuthError = 'X sign-in session expired. Sign in again.'
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
       }
       throw Object.assign(new Error('X sign-in session expired. Sign in again.'), { code: 'x/needs-sign-in' })
     }
@@ -624,14 +624,14 @@ export function install(rt, host) {
         oauthTokenFailed = false
         oauthAuthError = null
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
         return refreshed.accessToken
       } catch (error) {
         if (error?.code === 'x/needs-sign-in' && !disposed && myLifecycle === lifecycleEpoch && isEnabled() && modeOf() === 'oauth') {
           oauthTokenFailed = true
           oauthAuthError = error.message
           syncTools()
-          rt.notifyLive?.()
+          rt.notifyLive?.('connectors')
         }
         throw error
       }
@@ -677,7 +677,7 @@ export function install(rt, host) {
         oauthTokenFailed = true
         oauthAuthError = error.message
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
       }
       throw error
     }
@@ -725,7 +725,7 @@ export function install(rt, host) {
       const token = readApiToken()
       if (!token) {
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
         return 'X Platform API Bearer Token is missing. Ask the user to reconnect X in Settings → Connectors.'
       }
       await acquireSlot(combined)
@@ -743,7 +743,7 @@ export function install(rt, host) {
           apiAuthError = error.message
           failedApiTokenValue = token
           syncTools()
-          rt.notifyLive?.()
+          rt.notifyLive?.('connectors')
         }
         throw new Error(host.reason(error))
       } finally {
@@ -791,11 +791,11 @@ export function install(rt, host) {
         if (probe.authMtimeMs !== undefined) revokedAuthMtime = probe.authMtimeMs
         lastProbe = { ...probe, signedIn: false, error: error.message, checkedAt: Date.now() }
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
       } else if (/ENOENT/i.test(String(error?.message ?? '')) && !disposed && isEnabled() && lastProbe === probe) {
         lastProbe = null
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
       }
       throw new Error(host.reason(error))
     } finally {
@@ -1335,7 +1335,16 @@ export function install(rt, host) {
     if (body.readOnly !== undefined) {
       patch.readOnly = body.readOnly === true
     }
-    if (Array.isArray(body.offFor)) {
+    if (typeof body.botId === 'string' && typeof body.enabled === 'boolean') {
+      const current = Array.isArray(saved()?.offFor) ? saved().offFor : []
+      const valid = current.filter(id => rt.botOf(id) !== undefined)
+      const knownBot = rt.botOf(body.botId) !== undefined
+      patch.offFor = !knownBot
+        ? [...new Set(valid)]
+        : body.enabled
+          ? [...new Set(valid.filter(id => id !== body.botId))]
+          : [...new Set([...valid, body.botId])]
+    } else if (Array.isArray(body.offFor)) {
       patch.offFor = [...new Set(body.offFor.filter(id => rt.botOf(id) !== undefined))]
     }
     return patch
@@ -1363,7 +1372,7 @@ export function install(rt, host) {
     if (disposed || myLifecycle !== lifecycleEpoch) return
     lastProbe = { ...probe, command: nextCommand, checkedAt: Date.now() }
     syncTools()
-    rt.notifyLive?.()
+    rt.notifyLive?.('connectors')
     if (!disposed && isReady() && rt.readOnly?.() === undefined) {
       await host.settleRequests?.('x')
     }
@@ -1445,7 +1454,7 @@ export function install(rt, host) {
       })
       if (disposed || myLifecycle !== lifecycleEpoch) return
       syncTools()
-      rt.notifyLive?.()
+      rt.notifyLive?.('connectors')
       if (!disposed && isReady() && rt.readOnly?.() === undefined) {
         await host.settleRequests?.('x')
       }
@@ -1457,11 +1466,12 @@ export function install(rt, host) {
 
   async function startOAuthBrowserFlow({ clientId, clientSecret, clearClientSecret = false, includeDms = false, settings, myLifecycle }) {
     abortSetup({ force: true })
+    const setupId = ++setupEpoch
     await drainClosingServers({ force: true })
+    if (setupEpoch !== setupId) throw Object.assign(new Error('X connector connect was canceled.'), { code: 'x/aborted' })
     setupError = null
     probeEpoch += 1
     probeInFlight = null
-    const setupId = ++setupEpoch
     const stateParam = randomBytes(24).toString('base64url')
     const { verifier, challenge } = createPkcePair()
 
@@ -1503,7 +1513,7 @@ export function install(rt, host) {
         const desc = parsed.searchParams.get('error_description') || returnedError
         abortSetup({ force: false })
         setupError = `X sign-in failed: ${desc}`
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
         reply(400, zh ? '已取消 X 登录' : 'X sign-in canceled', desc, false)
         return
       }
@@ -1531,7 +1541,7 @@ export function install(rt, host) {
           if (activeSetup?.id === setupId) {
             abortSetup({ force: false })
             setupError = error?.message || 'Could not finish X OAuth sign-in.'
-            rt.notifyLive?.()
+            rt.notifyLive?.('connectors')
           }
           reply(500, zh ? 'X 登录失败' : 'X sign-in failed', error?.message || (zh ? '无法完成登录，请返回 DS Bot 重试。' : 'Could not complete sign-in. Return to DS Bot and try again.'), false)
         },
@@ -1554,7 +1564,7 @@ export function install(rt, host) {
       server.listen(callbackPortConfig, '127.0.0.1')
     })
 
-    if (disposed || myLifecycle !== lifecycleEpoch) {
+    if (disposed || myLifecycle !== lifecycleEpoch || setupEpoch !== setupId) {
       await closeServerSafe(server, { force: true })
       throw Object.assign(new Error('X connector connect was canceled.'), { code: 'x/aborted' })
     }
@@ -1573,7 +1583,7 @@ export function install(rt, host) {
       if (activeSetup?.id === setupId) {
         abortSetup({ force: true })
         setupError = 'X sign-in timed out. Try again.'
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
       }
     }, OAUTH_PENDING_TIMEOUT_MS)
     timer.unref?.()
@@ -1595,7 +1605,7 @@ export function install(rt, host) {
       exchanging: false,
       pending: { kind: 'browser', url },
     }
-    rt.notifyLive?.()
+    rt.notifyLive?.('connectors')
   }
 
   async function completeOAuthCode(rawInput) {
@@ -1615,7 +1625,7 @@ export function install(rt, host) {
         const desc = parsed.searchParams.get('error_description') || returnedError
         abortSetup({ force: true })
         setupError = `X sign-in failed: ${desc}`
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
         throw new Error(setupError)
       }
       const stateParam = parsed.searchParams.get('state') ?? ''
@@ -1642,14 +1652,14 @@ export function install(rt, host) {
       cancelLogin: null,
       pending: null,
     }
-    rt.notifyLive?.()
+    rt.notifyLive?.('connectors')
 
     let login
     try {
       login = await track(loginFn({ executable, version, grokHome, signal: combined }))
     } catch (error) {
       if (activeSetup?.id === setupId) activeSetup = null
-      rt.notifyLive?.()
+      rt.notifyLive?.('connectors')
       throw error
     }
 
@@ -1672,7 +1682,7 @@ export function install(rt, host) {
           ? socketIsolationErrorMessage(fresh.version)
           : (fresh.error || 'Grok CLI sign-in did not complete. Try again.')
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
       }
       return
     }
@@ -1694,21 +1704,21 @@ export function install(rt, host) {
         verificationUriComplete: login.verificationUriComplete,
       },
     }
-    rt.notifyLive?.()
+    rt.notifyLive?.('connectors')
 
     void track((async () => {
       const outcome = await login.done
       if (disposed || myLifecycle !== lifecycleEpoch || activeSetup?.id !== setupId) return
       if (outcome?.canceled) {
         activeSetup = null
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
         return
       }
       if (!outcome?.ok) {
         activeSetup = null
         const detail = String(outcome?.stderr ?? '').trim().split('\n').filter(Boolean).pop()
         setupError = detail || 'Grok CLI sign-in failed. Try again.'
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
         return
       }
       revokedAuthMtime = null
@@ -1719,7 +1729,7 @@ export function install(rt, host) {
         if (activeSetup?.id === setupId) activeSetup = null
         if (!disposed && myLifecycle === lifecycleEpoch) {
           setupError = error?.message || 'Grok CLI sign-in verification failed.'
-          rt.notifyLive?.()
+          rt.notifyLive?.('connectors')
         }
         return
       }
@@ -1735,13 +1745,13 @@ export function install(rt, host) {
           ? socketIsolationErrorMessage(postProbe.version)
           : (postProbe.error || 'Grok CLI sign-in did not complete. Try again.')
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
       }
     })().catch((error) => {
       if (activeSetup?.id === setupId) activeSetup = null
       if (!disposed && myLifecycle === lifecycleEpoch) {
         setupError = error?.message || 'Grok CLI sign-in failed.'
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
       }
     }))
   }
@@ -1755,8 +1765,12 @@ export function install(rt, host) {
         : 'cli'
     const settings = validateSettings(body)
 
+    // A cancel counts from now on, also while nothing is set up yet.
+    let begun = setupEpoch
+    const canceled = () => setupEpoch !== begun
     if (requestedMode === 'oauth') {
       await host.secrets?.load?.()
+      if (canceled()) throw Object.assign(new Error('X connector connect was canceled.'), { code: 'x/aborted' })
       const clientId = validateClientId(body.clientId ?? clientIdOf())
       const hasSecretInput = body.clientSecret !== undefined
       const providedSecret = validateClientSecret(body.clientSecret)
@@ -1818,7 +1832,7 @@ export function install(rt, host) {
       })
       if (disposed || myLifecycle !== lifecycleEpoch) return
       syncTools()
-      rt.notifyLive?.()
+      rt.notifyLive?.('connectors')
       if (!disposed && isReady() && rt.readOnly?.() === undefined) {
         await host.settleRequests?.('x')
       }
@@ -1829,6 +1843,7 @@ export function install(rt, host) {
     if (wantsManagedInstall) settings.command = undefined
     if (activeSetup !== null && activeSetup.kind !== 'oauth') return
     if (activeSetup?.kind === 'oauth') abortSetup({ force: true })
+    begun = setupEpoch
     setupError = null
     probeEpoch += 1
     probeInFlight = null
@@ -1838,7 +1853,7 @@ export function install(rt, host) {
     const myLifecycle = lifecycleEpoch
     const signal = disposeController.signal
     const rawProbe = await track(probeFn({ command: nextCommand, grokHome, signal }))
-    if (disposed || signal.aborted || myLifecycle !== lifecycleEpoch) {
+    if (disposed || signal.aborted || myLifecycle !== lifecycleEpoch || canceled()) {
       throw Object.assign(new Error('X connector connect was canceled.'), { code: 'x/aborted' })
     }
     const probe = applyRevokedAuthGuard(rawProbe)
@@ -1852,7 +1867,7 @@ export function install(rt, host) {
       if (shouldWriteProbeOnFailure) {
         lastProbe = { ...probe, command: nextCommand, checkedAt: Date.now() }
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
       }
       throw new Error(socketIsolationErrorMessage(probe.version))
     }
@@ -1885,15 +1900,17 @@ export function install(rt, host) {
       if (shouldWriteProbeOnFailure) {
         lastProbe = { ...probe, command: nextCommand, checkedAt: Date.now() }
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
       }
       throw new Error(probe.error || `Grok CLI (${nextCommand}) was not found.`)
     }
 
     if (wantsManagedInstall && prevCommand !== undefined) {
       await savePatch({ command: undefined })
+      // Canceled before the installer started: the user's own path is still theirs.
+      if (canceled() && !disposed && myLifecycle === lifecycleEpoch && commandOf() === undefined) await savePatch({ command: prevCommand })
     }
-    if (disposed || signal.aborted || myLifecycle !== lifecycleEpoch) {
+    if (disposed || signal.aborted || myLifecycle !== lifecycleEpoch || canceled()) {
       throw Object.assign(new Error('X connector connect was canceled.'), { code: 'x/aborted' })
     }
 
@@ -1912,7 +1929,7 @@ export function install(rt, host) {
       cancelLogin: null,
       pending: null,
     }
-    rt.notifyLive?.()
+    rt.notifyLive?.('connectors')
 
     void track((async () => {
       try {
@@ -1928,7 +1945,7 @@ export function install(rt, host) {
               downloadedBytes: info?.downloadedBytes ?? activeSetup.downloadedBytes,
               totalBytes: info?.totalBytes ?? activeSetup.totalBytes,
             }
-            rt.notifyLive?.()
+            rt.notifyLive?.('connectors')
           },
         })
         if (disposed || combined.aborted || myLifecycle !== lifecycleEpoch || activeSetup?.id !== setupId) return
@@ -1946,7 +1963,7 @@ export function install(rt, host) {
           activeSetup = null
           setupError = postProbe.error || 'Grok CLI installed, but could not be verified.'
           syncTools()
-          rt.notifyLive?.()
+          rt.notifyLive?.('connectors')
           return
         }
         // Fail closed when the freshly installed or discovered CLI cannot
@@ -1956,7 +1973,7 @@ export function install(rt, host) {
           activeSetup = null
           setupError = socketIsolationErrorMessage(postProbe.version ?? installed?.version)
           syncTools()
-          rt.notifyLive?.()
+          rt.notifyLive?.('connectors')
           return
         }
         if (postProbe.signedIn) {
@@ -1977,7 +1994,7 @@ export function install(rt, host) {
         if (activeSetup?.id === setupId) activeSetup = null
         if (!disposed && !combined.aborted && error?.code !== 'x/aborted' && myLifecycle === lifecycleEpoch) {
           setupError = error?.message || 'Could not install Grok CLI.'
-          rt.notifyLive?.()
+          rt.notifyLive?.('connectors')
         }
       }
     })())
@@ -1986,7 +2003,7 @@ export function install(rt, host) {
   async function cancel() {
     abortSetup({ force: true })
     setupError = null
-    rt.notifyLive?.()
+    rt.notifyLive?.('connectors')
   }
 
   async function disconnect() {
@@ -2038,7 +2055,7 @@ export function install(rt, host) {
       await rt.save()
     }
     syncTools()
-    rt.notifyLive?.()
+    rt.notifyLive?.('connectors')
 
     if (priorClientId && (priorRefresh || priorAccess)) {
       void Promise.allSettled([
@@ -2065,7 +2082,7 @@ export function install(rt, host) {
           await savePatch({ account: verified.account, ...(verified.userId ? { userId: verified.userId } : {}) })
         }
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
         if (!disposed && isReady() && rt.readOnly?.() === undefined) {
           await host.settleRequests?.('x')
         }
@@ -2076,7 +2093,7 @@ export function install(rt, host) {
           oauthAuthError = error.message
         }
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
       }
       return
     }
@@ -2085,7 +2102,7 @@ export function install(rt, host) {
       const token = readApiToken()
       if (!token) {
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
         return
       }
       const myLifecycle = lifecycleEpoch
@@ -2100,7 +2117,7 @@ export function install(rt, host) {
         }
         if (disposed || myLifecycle !== lifecycleEpoch) return
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
         if (!disposed && isReady() && rt.readOnly?.() === undefined) {
           await host.settleRequests?.('x')
         }
@@ -2112,7 +2129,7 @@ export function install(rt, host) {
           failedApiTokenValue = token
         }
         syncTools()
-        rt.notifyLive?.()
+        rt.notifyLive?.('connectors')
       }
       return
     }
@@ -2139,7 +2156,7 @@ export function install(rt, host) {
     await savePatch(patch)
     if (Object.hasOwn(patch, 'readOnly')) {
       syncTools()
-      rt.notifyLive?.()
+      rt.notifyLive?.('connectors')
     }
     if (commandChanged && isEnabled() && modeOf() === 'cli' && !disposed) {
       await refreshProbe({ force: true })
@@ -2161,7 +2178,7 @@ export function install(rt, host) {
       await host.secrets?.load?.()
       const prevCount = mountedTools.size
       syncTools()
-      if (prevCount !== mountedTools.size) rt.notifyLive?.()
+      if (prevCount !== mountedTools.size) rt.notifyLive?.('connectors')
       if (!disposed && isReady() && rt.readOnly?.() === undefined) {
         await host.settleRequests?.('x')
       }

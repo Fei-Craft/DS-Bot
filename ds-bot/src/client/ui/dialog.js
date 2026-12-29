@@ -30,6 +30,7 @@ const bare = (layer, escapePriority, dismiss, extra = {}) => ({ layer, scrim: 'n
 
 export const DIALOG_VARIANTS = Object.freeze({
   modal: mask('MODAL', 'dim', ESCAPE_PRIORITY.DIALOG),
+  confirm: { ...mask('ALERT', 'dim', ESCAPE_PRIORITY.MODAL_CHILD), role: 'alertdialog', trap: true, size: 'sm' },
   console: mask('CONSOLE', 'blur', ESCAPE_PRIORITY.DIALOG),
   palette: mask('PALETTE', 'dim', ESCAPE_PRIORITY.PALETTE),
   sheet: bare(null, ESCAPE_PRIORITY.DIALOG, 'none'),
@@ -65,8 +66,9 @@ export function Dialog({
   as = 'div',
   label = undefined,
   ariaLabelledBy = undefined,
+  ariaDescribedBy = undefined,
   title = null,
-  size = 'md',
+  size = undefined,
   onClose = null,
   onSubmit = undefined,
   closeOnBackdrop = true,
@@ -87,7 +89,7 @@ export function Dialog({
   footer = null,
   dataAttrs = null,
   variant = 'modal',
-  role = 'dialog',
+  role = undefined,
   layer = undefined,
   local = false,
   anchor = null,
@@ -105,6 +107,8 @@ export function Dialog({
   children = null,
 }) {
   const cfg = DIALOG_VARIANTS[variant] ?? DIALOG_VARIANTS.modal
+  const effectiveRole = role ?? cfg.role ?? 'dialog'
+  const effectiveSize = size ?? cfg.size ?? 'md'
   const effectiveLayer = layer === undefined ? cfg.layer : layer
   const effectiveScrim = scrim ?? cfg.scrim
   const effectiveFrame = frame ?? cfg.frame
@@ -179,7 +183,7 @@ export function Dialog({
 
   if (!open && !leaving) return null
 
-  const sizeClass = size === 'sm' ? 'bt-ui-dialog-sm' : size === 'lg' ? 'bt-ui-dialog-lg' : size === 'xl' ? 'bt-ui-dialog-xl' : ''
+  const sizeClass = effectiveSize === 'sm' ? 'bt-ui-dialog-sm' : effectiveSize === 'lg' ? 'bt-ui-dialog-lg' : effectiveSize === 'xl' ? 'bt-ui-dialog-xl' : ''
   const dialogClasses = ['bt-ui-dialog', sizeClass, className].filter(Boolean).join(' ')
   const maskClasses = ['bt-ui-dialog-mask', maskClassName].filter(Boolean).join(' ')
   const handleBackdrop = () => {
@@ -197,7 +201,7 @@ export function Dialog({
     ref: layerRef ? setBareRef : ref,
     tabIndex: -1,
     className: dialogClasses,
-    role,
+    role: effectiveRole,
     'aria-modal': ariaModalEffective ? true : undefined,
     'aria-label': label,
     'aria-labelledby': ariaLabelledBy,
@@ -208,6 +212,7 @@ export function Dialog({
     'aria-busy': busy || undefined,
     'data-busy': busy ? '' : undefined,
     ...dataAttrs,
+    'aria-describedby': ariaDescribedBy ?? dataAttrs?.['aria-describedby'],
     onSubmit,
     onMouseDown: (event) => {
       downInside.current = true

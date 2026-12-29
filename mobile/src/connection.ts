@@ -32,11 +32,12 @@ export interface Bot {
   // A credential or balance failure that stops the Bot until the user fixes it (turns.js).
   blocked?: { code: string; status?: number; provider?: string; at?: number; roomId?: string; sessionId?: string }
   // The newest turn failure per part, cleared once a later turn succeeds (turns.js).
-  failures?: Record<string, { turn?: number; code?: string; message?: string; provider?: string; at?: number }>
+  failures?: Record<string, { turn?: number; code?: string; message?: string; status?: number; provider?: string; at?: number }>
   color?: string
   avatar?: { shape?: string; image?: string; imageRef?: string }
   model?: string
   appliedModel?: string
+  engine?: string
   capabilities?: string[]
   browser?: boolean
   effort?: string
@@ -44,6 +45,12 @@ export interface Bot {
   main?: boolean
   private?: boolean
   instructions?: string
+  // What it takes care of by itself, and where it is with that (host/initiative.js).
+  duty?: { text: string; on: boolean }
+  nextLook?: { at?: number; for?: string; held?: boolean }
+  ownToday?: { done: number; tokens: number }
+  // The return it set for something the user asked for.
+  comeBack?: { at: number; for: string }
   sessionId?: string
   parts?: string[]
   tasks?: BotTask[]
@@ -70,6 +77,7 @@ export interface Room {
   admin?: string
   mode?: string
   notice?: string
+  permission?: string
   named?: boolean
   sessionId?: string
   pinned?: boolean
@@ -105,7 +113,7 @@ export interface InboxItem {
   tool?: string
   note?: string
   taskTitle?: string
-  need?: 'fill' | 'allow'
+  need?: 'fill' | 'allow' | 'replace'
   connectorId?: string
   to?: string
   surface?: 'browser' | 'computer'
@@ -135,8 +143,8 @@ export interface SecretRequest {
   id: string
   name?: string
   // fill: the vault has no value and the user types one; allow: a value exists and
-  // the user only approves the Bot's use of it (host secrets.js).
-  kind?: 'fill' | 'allow'
+  // the user only approves the Bot's use of it; replace: rotate an authorized secret (host secrets.js).
+  kind?: 'fill' | 'allow' | 'replace'
   purpose?: string
   roomId?: string
   sessionId?: string
@@ -170,13 +178,16 @@ export interface TeamState {
   revision: number
   unchanged?: boolean
   liveKey?: string
+  modelsKey?: string
   bots: Bot[]
   rooms?: Room[]
   agents?: Agent[]
   mainBotId?: string | null
   mainBotIds?: string[]
-  models?: { ref: string; name: string; provider?: string; providerName?: string }[]
+  models?: { ref: string; id?: string; name: string; provider?: string; providerName?: string; needsKey?: boolean; reasoning?: { efforts?: { id: string; name: string }[]; defaultEffort?: string } }[]
   defaultModel?: string
+  permissions?: { options?: { value: string; name: string }[]; defaultPreset?: string } | null
+  readOnly?: string | null
   memory?: boolean
   questions?: Record<string, Question>
   views?: Record<string, ShownView>
@@ -193,7 +204,7 @@ export interface TeamState {
   }
   inbox?: { count: number; counts: Record<'decide' | 'fix' | 'suggest', number>; items: InboxItem[] } | null
   btwCards?: Record<string, { id: string; partId?: string; question?: string; answer?: string; failure?: string; status?: string }[]>
-  sideChats?: Record<string, { chatId: string; entries?: { id: string; question?: string; answer?: string; status?: string; failure?: string }[] }[]>
+  sideChats?: Record<string, { chatId: string; id?: string; updatedAt?: number; entries?: { id: string; question?: string; answer?: string; status?: string; failure?: string }[] }[]>
   capabilityStatuses?: Record<string, Record<string, CapabilityStatus> | CapabilityStatus>
   workspace?: string
   dataPath?: string
@@ -256,6 +267,15 @@ function openAndroidRelaySocket(url: string): WebSocket {
   return new NativeWebSocket(url, undefined, { headers: { Origin: '' } })
 }
 
+function isLocalRelayHost(hostname: string): boolean {
+  if (hostname === 'localhost' || hostname === '[::1]' || /^\[f[cd][0-9a-f]{2}:/.test(hostname)) return true
+  if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostname)) return false
+  const [a, b] = hostname.split('.').map(Number)
+  // Include the shared address range used by the host's Tailscale direct-IP mode.
+  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)
+    || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)
+}
+
 /** Opens the encrypted link to the computer. The pairing code goes only with the first connection. */
 export async function openLink(
   computer: SavedComputer,
@@ -268,16 +288,19 @@ export async function openLink(
     if (signal?.aborted) throw Object.assign(new Error('Link dial aborted'), { code: 'LINK_ABORTED' })
   }
   throwIfAborted()
-  let validServer = false
+  let parsed: URL | undefined
   try {
-    const parsed = new URL(computer.server)
-    validServer = (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') && parsed.host.length > 0
-  } catch {
-    validServer = false
-  }
-  if (!validServer) {
+    parsed = new URL(computer.server)
+  } catch {}
+  if (!parsed || (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') || parsed.host === '') {
     throw Object.assign(new Error('Invalid relay server address'), { code: 'SERVER_UNREACHABLE' })
   }
+  const androidCleartext = Platform.OS === 'android' && parsed.protocol === 'ws:'
+  // Android's network security config cannot express IP ranges; enforce them before dialing.
+  if (androidCleartext && (parsed.username || parsed.password || !isLocalRelayHost(parsed.hostname))) {
+    throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+  }
+  const socketUrl = androidCleartext ? parsed.href : computer.server
   const allowCloudToken = canSendCloudTokenToRelay(computer.server)
   const connectWith = async (forceRefresh: boolean): Promise<RpcClient> => {
     throwIfAborted()
@@ -287,7 +310,7 @@ export async function openLink(
       ? await resolveRelayTokenIssuer(computer.server, { bypassCache: forceRefresh, sessionIssuer: session.issuer, signal })
       : null
     throwIfAborted()
-    const relay = new RelayTransport(computer.server, {
+    const relay = new RelayTransport(socketUrl, {
       deviceId: identity.deviceId,
       identityKey: identity.publicKey,
       accessToken: identity.accessToken,

@@ -65,7 +65,8 @@ function start(config = {}) {
       archiveSession: async () => {},
     },
     sessionController: {
-      create: async () => ({ sessionId: `s${++sessions}` }),
+      // The privacy guard also matches private session IDs inside paths (#4448).
+      create: async () => ({ sessionId: `mobile-fixture-session-${++sessions}` }),
       resolveAgent: async sessionId => ({ agent: { session: { id: sessionId, seq: (history[sessionId]?.at(-1)?.seq ?? 0) + 1 }, followup: message => sent.push({ sessionId, message }) } }),
       selectModel: async () => {},
       prompt: async (request) => {
@@ -639,6 +640,66 @@ test('usage-summary adds up a Bot\'s tokens for the last day, week and month, an
   assert.deepEqual(summary.month, summary.week)
   assert.deepEqual(summary.models.map(model => [model.key, model.input]), [['deepseek/v4', 100], ['deepseek/v4-flash', 200]])
   assert.equal((await call('usage-summary', { botId: 'nobody' })).error.code, 'bot/not-found')
+})
+
+test('usage-summary passes bounded 30-day sinceMs and ownerKey and matches unfiltered totals', async (t) => {
+  const { call, rt, stop } = start()
+  t.after(stop)
+  const { chief, writer } = await team(call)
+  const now = Date.now()
+  const seen = []
+  const origUsageView = rt.usageView
+  rt.usageView = async (args) => {
+    seen.push(args)
+    return origUsageView(args)
+  }
+  const { DatabaseSync } = await import('node:sqlite')
+  // Seed usage via recordUsage + direct sqlite ledger entries spanning 24h, 7d, 30d, and >30d across two bots.
+  await origUsageView({ timeZone: 'UTC' })
+  const db = new DatabaseSync(join(rt.home, 'usage.sqlite'))
+  try {
+    const put = db.prepare('INSERT INTO calls (key, session, time, provider, model, kind, live, input, cache_read, cache_write, output, calls) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)')
+    const writerSession = rt.chatOf(writer.id)
+    const chiefSession = rt.chatOf(chief)
+    put.run('k1', writerSession, now - 45 * 86_400_000, 'deepseek', 'v4', 'chat', 9000, 0, 0, 900, 5)
+    put.run('k2', writerSession, now - 20 * 86_400_000, 'deepseek', 'v4', 'chat', 500, 40, 10, 50, 2)
+    put.run('k3', writerSession, now - 3 * 86_400_000, 'deepseek', 'v4-flash', 'chat', 200, 30, 5, 20, 1)
+    put.run('k4', writerSession, now - 2 * 3_600_000, 'deepseek', 'v4', 'chat', 100, 10, 0, 15, 1)
+    put.run('k5', chiefSession, now - 3_600_000, 'deepseek', 'v4', 'chat', 777, 0, 0, 77, 1)
+  } finally {
+    db.close()
+  }
+
+  const summary = (await call('usage-summary', { botId: writer.id, timeZone: 'America/New_York' })).value
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].timeZone, 'America/New_York')
+  assert.equal(seen[0].ownerKey, writer.id)
+  assert.equal(typeof seen[0].sinceMs, 'number')
+  assert.ok(Math.abs((now - seen[0].sinceMs) - 30 * 86_400_000) < 10_000)
+
+  // Compare against unfiltered usageView for exact numerical parity.
+  const full = await origUsageView({ timeZone: 'America/New_York' })
+  const ownerIdx = full.owners.findIndex(entry => entry.kind === 'bot' && entry.id === writer.id)
+  const writerRows = full.rows.filter(row => row[1] === ownerIdx)
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' })
+  const hourKey = (ms) => {
+    const p = Object.fromEntries(fmt.formatToParts(new Date(ms)).map(({ type, value }) => [type, value]))
+    return `${p.year}-${p.month}-${p.day} ${p.hour}`
+  }
+  const sumRows = (rows) => rows.reduce((acc, r) => ({
+    input: acc.input + r[4],
+    cacheRead: acc.cacheRead + r[5],
+    cacheWrite: acc.cacheWrite + r[6],
+    output: acc.output + r[7],
+    calls: acc.calls + r[8],
+  }), { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 })
+  assert.deepEqual(summary.day, sumRows(writerRows.filter(r => r[0] >= hourKey(now - 23 * 3_600_000))))
+  assert.deepEqual(summary.week, sumRows(writerRows.filter(r => r[0] >= hourKey(now - (24 * 7 - 1) * 3_600_000))))
+  assert.deepEqual(summary.month, sumRows(writerRows.filter(r => r[0] >= hourKey(now - (24 * 30 - 1) * 3_600_000))))
+  assert.deepEqual(summary.models.map(m => [m.key, m.input, m.output, m.calls]), [
+    ['deepseek/v4', 600, 65, 3],
+    ['deepseek/v4-flash', 200, 20, 1],
+  ])
 })
 
 test('a member\'s approval in a group is a notice that names the group', async (t) => {
@@ -1498,7 +1559,8 @@ test('markdown-image blocks images nested in a private Bot folder inside a share
   const { call, rt, stop } = start()
   t.after(stop)
   const { chief, writer, room } = await team(call)
-  const shared = await rt.real(mkdtempSync(join(tmpdir(), 'ds-bot-md-shared-')))
+  // Keep the old s2 marker to verify it no longer hides a shared image.
+  const shared = await rt.real(mkdtempSync(join(tmpdir(), 'ds-bot-md-shared-s2-')))
   t.after(() => rmSync(shared, { recursive: true, force: true }))
   const nestedPrivate = join(shared, 'writer-notes')
   mkdirSync(join(nestedPrivate, 'charts'), { recursive: true })
@@ -1627,8 +1689,8 @@ test('markdown-image verifies group replies returned by the PTC relay wrapper', 
   t.after(() => rmSync(root, { recursive: true, force: true }))
   rt.state.bots[writer.id].extraDirs = [root]
   const sessionId = rt.sessionOfRoom(rt.state.rooms[room.id])
-  const [legacy, current, spoofed] = ['legacy.png', 'current.png', 'spoofed.png'].map(name => join(root, name))
-  for (const path of [legacy, current, spoofed]) writeFileSync(path, path)
+  const [legacy, current, replExpr, replIife, fnDual, spoofed] = ['legacy.png', 'current.png', 'repl-expr.png', 'repl-iife.png', 'fn-dual.png', 'spoofed.png'].map(name => join(root, name))
+  for (const path of [legacy, current, replExpr, replIife, fnDual, spoofed]) writeFileSync(path, path)
   const ptc = (seq, callId, code) => ({
     seq, type: 'tool/call', data: { callId, name: 'run_code', arguments: JSON.stringify({ code }) },
   })
@@ -1640,13 +1702,89 @@ test('markdown-image verifies group replies returned by the PTC relay wrapper', 
     relayResult(2, 'legacy', [reply(legacy)]),
     ptc(3, 'current', 'return await tools.group_relay({ roundId: "1-abcdef" })'),
     relayResult(4, 'current', JSON.stringify({ from: 1, anchor: 'anchor' })),
-    ptc(5, 'spoofed', 'return []; // group_relay'),
-    relayResult(6, 'spoofed', [reply(spoofed)]),
+    ptc(5, 'repl-expr', 'await tools.group_relay({ roundId: "2-abcdef" })'),
+    relayResult(6, 'repl-expr', [reply(replExpr)]),
+    ptc(7, 'repl-iife', 'await (async () => { const r = await tools.group_relay({ roundId: "3-abcdef" }); if (typeof inspect === \'function\') { inspect(r); return } return r })()'),
+    relayResult(8, 'repl-iife', [reply(replIife)]),
+    ptc(9, 'fn-dual', 'const r = await tools.group_relay({ roundId: "4-abcdef" }); if (typeof inspect === \'function\') { inspect(r); return } return r'),
+    relayResult(10, 'fn-dual', [reply(fnDual)]),
+    ptc(11, 'spoofed', 'return []; // group_relay'),
+    relayResult(12, 'spoofed', [reply(spoofed)]),
   ]
   const read = path => call('markdown-image', { sessionId, path, botId: writer.id })
   assert.equal((await read(legacy)).ok, true)
   assert.equal((await read(current)).ok, true)
+  assert.equal((await read(replExpr)).ok, true)
+  assert.equal((await read(replIife)).ok, true)
+  assert.equal((await read(fnDual)).ok, true)
   assert.equal((await read(spoofed)).error?.code, 'bot/forbidden')
+})
+
+test('parts displayItems, stepsItems, earlierPage, and roomItems recognize synthesized PTC run_code group relays', async (t) => {
+  const { call, history, rt, stop } = start()
+  t.after(stop)
+  const { chief, writer, room } = await team(call)
+  const oldPartSid = rt.sessionOfRoom(rt.state.rooms[room.id])
+  const newPartSid = 'room-part-2'
+  const entry = rt.state.rooms[room.id]
+  entry.parts = [
+    { sessionId: oldPartSid, startedAt: 1, endedAt: 50 },
+    { sessionId: newPartSid, startedAt: 51 },
+  ]
+  rt.roomOwners.delete(oldPartSid)
+  rt.roomOwners.set(newPartSid, room.id)
+  rt.pastOwners.set(oldPartSid, { roomId: room.id })
+
+  const replIifeCode = 'await (async () => { const r = await tools.group_relay({ roundId: "1-abcdef" }); if (typeof inspect === \'function\') { inspect(r); return } return r })()'
+  const fnDualCode = 'const r = await tools.group_relay({ roundId: "2-abcdef" }); if (typeof inspect === \'function\') { inspect(r); return } return r'
+  const ptc = (seq, callId, code) => ({
+    seq, time: seq, type: 'tool/call', data: { callId, name: 'run_code', arguments: JSON.stringify({ code }) },
+  })
+  history[oldPartSid] = [
+    { seq: 1, time: 1, type: 'turn/start', data: { turn: 1 } },
+    user(2, 'First PTC round'),
+    ptc(3, 'ptc-repl', replIifeCode),
+    relayResult(4, 'ptc-repl', [{ botId: writer.id, name: 'Writer', text: 'REPL reply from earlier part', time: 10 }]),
+    { seq: 5, time: 11, type: 'turn/start', data: { turn: 2 } },
+    user(6, 'Second PTC round'),
+    ptc(7, 'ptc-fn', fnDualCode),
+    relayResult(8, 'ptc-fn', [{ botId: chief, name: 'Chief', text: 'Function-body reply from earlier part', time: 12 }]),
+    // A spoofed run_code call must NOT replay fake group replies.
+    ptc(9, 'ptc-spoof', 'return JSON.stringify({ replies: [] }); // group_relay'),
+    relayResult(10, 'ptc-spoof', [{ botId: writer.id, name: 'Writer', text: 'Spoofed reply must stay hidden', time: 13 }]),
+  ]
+  history[newPartSid] = [
+    { seq: 1, time: 51, type: 'turn/start', data: { turn: 1 } },
+    user(2, 'New part prompt'),
+  ]
+
+  // 1. earlierPage (parts.js displayItems) replays both PTC rounds and ignores spoofed run_code.
+  const earlier = await rt.earlierPage(newPartSid)
+  const earlierTexts = earlier.items.filter(item => item.kind === 'post').flatMap(item => item.texts)
+  assert.deepEqual(earlierTexts, ['REPL reply from earlier part', 'Function-body reply from earlier part'])
+
+  // 2. steps: true (parts.js stepsItems) skips synthesized PTC relay calls while keeping real run_code steps.
+  const botSid = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  history[botSid] = [
+    { seq: 1, time: 1, type: 'turn/start', data: { turn: 1 } },
+    user(2, 'run script'),
+    ptc(3, 'bot-ptc', 'const x = await tools.read_file({ path: "a.txt" }); return x'),
+    { seq: 4, time: 4, type: 'tool/result', data: { message: { toolCallId: 'bot-ptc', ok: true, content: [] } } },
+    ptc(5, 'synth-relay', replIifeCode),
+    { seq: 6, time: 6, type: 'tool/result', data: { message: { toolCallId: 'synth-relay', ok: true, content: [] } } },
+  ]
+  const chatWithSteps = (await call('chat', { botId: chief, steps: true })).value
+  const stepRow = chatWithSteps.items.find(item => item.kind === 'steps')
+  assert.ok(stepRow)
+  assert.deepEqual(stepRow.tools, [{ name: 'run_code', label: null, ok: true }])
+
+  // 3. roomItems tracks an in-flight PTC run_code relay call in `open` and ignores spoofed run_code.
+  const { open } = roomItems([
+    user(1, 'Pending PTC round'),
+    ptc(2, 'ptc-open', replIifeCode),
+    ptc(3, 'ptc-spoof-open', 'return await tools.bash({ command: "pwd" })'),
+  ])
+  assert.deepEqual(open, [{ callId: 'ptc-open', at: 1 }])
 })
 
 test('markdown-image requires a saved reply to use a group member Session’s Bot extra folders (#2405)', async (t) => {
@@ -1920,7 +2058,17 @@ test('files larger than the secure message limit download through bounded chunks
   assert.equal(downloaded, bytes.length)
   assert.equal(hash.digest('hex'), createHash('sha256').update(bytes).digest('hex'))
   const first = await call('file-download', { sessionId, seq: 9, index: 0, offset: 0 })
+  const unchanged = await call('file-download', { sessionId, seq: 9, index: 0, offset: 0, knownVersion: first.value.version })
+  assert.equal(unchanged.ok, true)
+  assert.equal(unchanged.value.unchanged, true)
+  assert.equal(unchanged.value.version, first.value.version)
+  assert.equal(unchanged.value.bytes, undefined)
   writeFileSync(path, 'changed')
+  const refreshed = await call('file-download', { sessionId, seq: 9, index: 0, offset: 0, knownVersion: first.value.version })
+  assert.equal(refreshed.ok, true)
+  assert.notEqual(refreshed.value.unchanged, true)
+  assert.notEqual(refreshed.value.version, first.value.version)
+  assert.equal(Buffer.from(refreshed.value.bytes, 'base64').toString('utf8'), 'changed')
   const changed = await call('file-download', { sessionId, seq: 9, index: 0, offset: first.value.nextOffset, version: first.value.version })
   assert.equal(changed.error.code, 'bot/not-found')
   assert.equal((await call('file-download', { sessionId, seq: 9, offset: -1 })).error.code, 'bot/invalid')

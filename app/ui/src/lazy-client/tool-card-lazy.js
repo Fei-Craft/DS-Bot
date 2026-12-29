@@ -5,11 +5,12 @@ import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadMod = createChunkLoader(
   () => import('../tool-card.js'),
-  /\/tool-card(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'tool-card',
 )
 
 const LazyGenericToolCard = createRetryableLazy(loadMod, m => m.GenericToolCard)
 const LazyToolCallCard = createRetryableLazy(loadMod, m => m.ToolCallCard)
+const LazyClassicToolRow = createRetryableLazy(loadMod, m => m.ClassicToolRow)
 
 export function GenericToolCard(props) {
   return h(Suspense, { fallback: null }, h(LazyGenericToolCard, props))
@@ -17,4 +18,8 @@ export function GenericToolCard(props) {
 
 export function ToolCallCard(props) {
   return h(Suspense, { fallback: null }, h(LazyToolCallCard, props))
+}
+
+export function ClassicToolRow(props) {
+  return h(Suspense, { fallback: null }, h(LazyClassicToolRow, props))
 }

@@ -24,6 +24,15 @@ test('manual order keeps new sessions first and swaps just the visible neighbour
     { manual, collapsed:['folder:/a'] })
 })
 
+test('pruning removes deleted sessions without losing temporary or incomplete groups', () => {
+  const view = { ...readListView(), manual: ['a', 'gone'], collapsed: ['status:Running', 'folder:/work', 'month:2026-01'] }
+  const active = [row('a', '', 0)]
+  assert.deepEqual(pruneListPreferences(view, active, []), { manual: ['a'], collapsed: view.collapsed })
+  assert.deepEqual(pruneListPreferences(view, [row('a', '/other', 10000)], []), {
+    manual: ['a'], collapsed: ['status:Running'],
+  })
+})
+
 test('shortcuts follow visible rows, tolerate missing snapshots and ignore archived views', () => {
   const roster = {agents:[{ sessions:['a','b','c'] }]}
   assert.deepEqual(ids(classicShortcutRows(roster)), ['c','b','a'])

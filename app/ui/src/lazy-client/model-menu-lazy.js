@@ -5,7 +5,7 @@ import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/model-menu.js'),
-  /\/model-menu(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'model-menu',
 )
 
 const LazyModelChoiceTail = createRetryableLazy(loadMod, m => m.ModelChoiceTail)

@@ -19,7 +19,7 @@ export function ClassicListOptions({ view, change }) {
       'aria-checked': view[field] === value, onClick: () => choose({ [field]: value }),
     }, h('span', { className: 'bt-menu-label' }, t(key)), view[field] === value && h(CheckIcon))))
   return h('div', { className: 'dsb-classic-head bt-set-hint' },
-    h('span', null, t(view.archived ? 'Archived sessions' : 'Sessions')),
+    h('span', null, view.archived ? t('Archived sessions') : t('Sessions')),
     h('button', {
       ref: menu.button, type: 'button', className: 'bt-icon-btn', title: t('List options'),
       'aria-label': t('List options'), 'aria-haspopup': 'menu', 'aria-expanded': menu.isOpen,
@@ -40,6 +40,7 @@ export function ClassicList({ sessions, ready, rosterKey, view, change, actions,
   const [restoring, setRestoring] = useState(null)
   const focusAfterMove = useRef(null)
   const restoreInFlight = useRef(false)
+  const archiveRequest = useRef(0)
   useLayoutEffect(() => {
     const row = focusAfterMove.current
     if (row && (!row.contains(document.activeElement) || document.activeElement.disabled)) row.querySelector('[data-move]:not(:disabled)')?.focus()
@@ -48,12 +49,12 @@ export function ClassicList({ sessions, ready, rosterKey, view, change, actions,
   const needsArchive = view.archived || (ready && (view.manual.length > 0 || view.collapsed.length > 0))
   useEffect(() => {
     if (!needsArchive) return
-    let current = true
+    const request = ++archiveRequest.current
     setFailure('')
     call('engine-archived-list').then(result => {
-      if (current) setArchive({ rosterKey, rows: (result.sessions ?? []).map((row, index) => classicListRow(row.id, row, -index)) })
-    }).catch(error => { if (current) setFailure(hostText(error?.message ?? String(error))) })
-    return () => { current = false }
+      if (request === archiveRequest.current) setArchive({ rosterKey, rows: (result.sessions ?? []).map((row, index) => classicListRow(row.id, row, -index)) })
+    }).catch(error => { if (request === archiveRequest.current) setFailure(hostText(error?.message ?? String(error))) })
+    return () => { archiveRequest.current++ }
   }, [needsArchive, rosterKey, revision])
 
   useEffect(() => {
@@ -67,9 +68,15 @@ export function ClassicList({ sessions, ready, rosterKey, view, change, actions,
     restoreInFlight.current = true
     setRestoring(id)
     try {
-      await call('engine-archived-unarchive', { sessionId: id })
+      await call('engine-archived-unarchive', { sessionId: id, requireAgent: true })
+      // An older read can still resolve while the roster refresh is pending.
+      const invalidated = ++archiveRequest.current
       setArchive(current => current && { rosterKey: null, rows: current.rows.filter(row => row.id !== id) })
-      await actions.refreshClassicSessions()
+      try {
+        await actions.refreshClassicSessions()
+      } finally {
+        if (archiveRequest.current === invalidated) setRevision(value => value + 1)
+      }
     } catch (error) { actions.reportError?.(error, 'agent-restore') }
     finally { restoreInFlight.current = false; setRestoring(null) }
   }

@@ -8,6 +8,7 @@ export const STORAGE = Object.freeze({
   prefs: 'ds-bot:prefs',
   surface: 'ds-bot:surface',
   agentSessions: 'ds-bot:agent-sessions',
+  classicListView: 'ds-bot:classic-list-view',
   agentForks: 'ds-bot:pending-agent-forks',
   browserWidth: 'ds-bot:browser-width',
   sideApps: 'ds-bot:side-apps',

@@ -3,6 +3,8 @@
 // calls behind a dedicated interface that W8 (#2515) can extend cleanly.
 import { agentSessionToReuse, singleFlight } from '../../../ds-bot/src/client/agent-new.js'
 import { writeMode } from '../../../ds-bot/src/client/surface.js'
+import { readListView, saveListView } from './classic-list-model.js'
+export { classicShortcutRows } from './classic-list-model.js'
 import { pruneRemovedChatDrafts } from '../../../ds-bot/src/client/team-core/index.js'
 import { activityTime, mergeActivityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 
@@ -190,6 +192,7 @@ export function createClassicAdapter({
       groupActivity: null,
       settings: null,
       releaseNotes: null,
+      announcements: null,
       shortcuts: false,
     }))
     writeMode(nextMode)
@@ -204,13 +207,9 @@ export function createClassicAdapter({
       if (agent) {
         const latest = latestAgentSession(agent.id)
         if (latest) { actions.openAgentSession(latest); return }
-        if (!snap.readOnly) {
-          try { await actions.newAgentSession(agent.id) } catch (error) { actions.reportError?.(error, 'agent-session') }
-        }
-        return
       }
       if (!snap.readOnly) {
-        try { await actions.addAgent() } catch (error) { actions.reportError?.(error, 'agent-session') }
+        try { await actions.createClassicSession() } catch (error) { actions.reportError?.(error, 'agent-session') }
       }
       return
     }
@@ -372,7 +371,7 @@ export function createClassicAdapter({
     const actions = getActions()
     const snap = roster.getSnapshot()
     if (snap.readOnly) return undefined
-    if (ui.getSnapshot().classicListView?.archived) actions.setClassicListView({ archived: false })
+    if ((ui.getSnapshot().classicListView ?? readListView()).archived) actions.setClassicListView({ archived: false })
     const agent = (snap.agents ?? [])[0]
     return agent ? actions.newAgentSession(agent.id, options) : actions.addAgent(options)
   }
@@ -397,6 +396,11 @@ export function createClassicAdapter({
   }
 
   const sessionControlActions = {
+    setClassicListView: patch => {
+      const view = { ...(ui.getSnapshot().classicListView ?? readListView()), ...patch }
+      ui.set(state => ({ ...state, classicListView: view }))
+      saveListView(view)
+    },
     stopAgent,
     stopSubagent,
     setClassicWorkDir,

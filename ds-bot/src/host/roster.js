@@ -6,6 +6,7 @@ import { mkdir } from 'node:fs/promises'
 import { agentAvatar } from '../shared/agent-routes.js'
 import { cleanAvatarImage } from './avatar.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
+import { serviceOf } from './services.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
@@ -65,7 +66,7 @@ export function install(rt) {
   // Atomically stops all active coordination-db works/calls/waits for a deleted Bot,
   // deleted group, or removed group member, notifies/wakes upstream callers, and aborts
   // any live DSH execution BEFORE sessions are archived.
-  async function stopCoordWorks({ botId, botIds, roomId, reason, by } = {}) {
+  async function stopCoordWorks({ botId, botIds, roomId, reason, by, deletingBotId } = {}) {
     const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!db || db.readonly || db.isClosed?.()) return { stoppedWorkIds: [], wokenWorkIds: [] }
     const targetBots = botIds !== undefined ? new Set(botIds) : (botId !== undefined ? new Set([botId]) : undefined)
@@ -122,6 +123,7 @@ export function install(rt) {
             by,
             cascadeChildren: true,
             captureExecution: true,
+            ...(deletingBotId !== undefined ? { deletingBotId } : {}),
             summary: summaryText,
             resultMeta: {
               role: 'reply',
@@ -193,6 +195,19 @@ export function install(rt) {
     if (typeof value !== 'string') throw new Error('An agent preset must be named by its id')
     const id = value.trim()
     return id === '' ? null : id
+  }
+  // What a Bot takes care of by itself (initiative.js), from `value` over what it had. Text
+  // alone switches it on. Without text it is over, except where the switch is on, as with a
+  // field the user cleared: then the Bot asks them what it should be.
+  const dutyFrom = (value, before) => {
+    if (value === undefined) return before
+    const given = typeof value === 'string' ? { text: value } : value
+    if (given === null || typeof given !== 'object' || !['string', 'undefined'].includes(typeof given.text) || !['boolean', 'undefined'].includes(typeof given.on)) {
+      throw new Error('What a Bot takes care of is a text that is on or off')
+    }
+    const text = (given.text ?? before?.text ?? '').trim()
+    const on = given.on ?? ((given.text !== undefined && text !== '') || (typeof value !== 'string' && before?.on === true))
+    return text === '' && !on ? undefined : { text, on }
   }
   const standardPreset = { id: 'standard', name: 'Standard' }
   async function agentPresetRows({ fit = false } = {}) {
@@ -517,8 +532,11 @@ export function install(rt) {
     const { sessionId } = await (rt.createManagedSession ?? ctx.sessionController.create.bind(ctx.sessionController))({ ...place, ...preset })
     try {
       await (rt.withSessionLease ?? ((_id, fn) => fn()))(sessionId, async () => {
+        if (typeof serviceOf(ctx, 'sessionTitle')?.rename !== 'function') return
         const agent = await rt.resolveAgent(sessionId)
-        await ctx.sessionTitle.rename(agent.session, title)
+        const sessionTitle = serviceOf(ctx, 'sessionTitle')
+        if (typeof sessionTitle?.rename !== 'function') return
+        await sessionTitle.rename(agent.session, title)
       })
     } catch (error) {
       // The Session is already on disk, but this create never returns its id, so the
@@ -561,9 +579,18 @@ export function install(rt) {
   // the room record leaves the state, and a concurrent save() — which re-indexes the
   // still-present room — would otherwise resurrect them mid-deletion. The post-delete
   // re-archive pass below finishes the job once restoreCurrent() can no longer fire.
-  const deletingRooms = new Set()
+  const deletingRooms = rt.deletingRooms instanceof Set ? rt.deletingRooms : new Set()
   const botDeleteHooks = []
+  const botAfterDeleteHooks = []
+  const botUpdateHooks = []
   const roomDeleteHooks = []
+  const notifyBotUpdate = async (bot, prev) => {
+    await Promise.allSettled([...botUpdateHooks].map(entry => (
+      Promise.resolve()
+        .then(() => entry.hook({ bot, prev }))
+        .catch(error => rt.warn('ds-bot: onBotUpdate hook failed for %s: %s', bot?.name ?? bot?.id, error?.message ?? error))
+    )))
+  }
   const liveBot = id => (deleting.has(id) ? undefined : rt.botOf(id))
   const isHeld = (kind, name) => held[kind].has(normalize(name))
   async function holdName(kind, name, work) {
@@ -627,6 +654,9 @@ export function install(rt) {
   // greeting waits until a model is chosen. So does a Bot made when no model it can
   // run on is served.
   async function createBot(options, actorId) {
+    if (actorId !== undefined && (options.workMode !== undefined || options.workerModel !== undefined)) {
+      throw new Error('Only the user can configure Worker execution')
+    }
     if (actorId === API_ACTOR) options = { ...options, createdBy: 'api:external', main: false }
     const cleanName = String(options.name ?? '').trim().slice(0, 40)
     const problem = nameProblem(cleanName)
@@ -635,11 +665,13 @@ export function install(rt) {
     return holdName('bot', cleanName, () => buildBot(cleanName, options))
   }
 
-  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId, fallbackModels }) {
+  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, workMode, workerModel, extraDirs, copyOf, duty, forDuty, pickModel = false, section, sectionId, fallbackModels }) {
+    if (workMode !== undefined && !['direct', 'router'].includes(workMode)) throw new Error('Unknown Bot work mode')
     // A chosen preset is checked before the Session is made, so an unknown or broken
     // one leaves no half-made Bot behind. A create that names none (not even the
     // default, null) takes the user's preset for new Bots.
     const inherited = agentPreset === undefined
+    const givenDuty = dutyFrom(duty)
     let presetId = inherited ? await newBotPreset() : cleanPreset(agentPreset) ?? undefined
     async function cleanFolders() {
       const dir = workDir === undefined || workDir === null ? undefined : await rt.cleanWorkDir(workDir)
@@ -667,6 +699,8 @@ export function install(rt) {
       const modelScope = { cwd: dir, prepareListingCheck: prepareFolderRecheck }
       // The model is fixed at creation, so a later change of the DSH default leaves it alone.
       const modelRef = model ? await rt.resolveModel(model, modelScope) : pickModel ? undefined : await rt.defaultBotModel()
+      if (workMode === 'router' && rt.isLocalAgentRef?.(modelRef)) throw new Error('Choose a model for the Router and use the local agent as its Worker')
+      const executor = workerModel ? await rt.resolveModel(workerModel, modelScope) : undefined
       const cleanAvatarValue = cleanAvatar(avatar, { engine: model ? rt.localAgentBadge?.(modelRef) : undefined })
       // A thinking level needs a model to resolve against; with none it would be dropped
       // silently, so the create fails before a Session is made.
@@ -696,16 +730,20 @@ export function install(rt) {
         ...(cleanAvatarValue ? { avatar: cleanAvatarValue } : {}),
         ...(presetId !== undefined ? { agentPreset: presetId } : {}),
         ...(modelRef ? { model: modelRef } : {}),
+        ...(workMode === 'router' ? { workMode } : {}),
+        ...(executor ? { workerModel: executor } : {}),
         ...(effortId ? { effort: effortId } : {}),
         ...(dir ? { workDir: dir } : {}),
         ...(extras.length > 0 ? { extraDirs: extras } : {}),
         ...(resolvedSecId ? { sectionId: resolvedSecId } : {}),
+        ...(givenDuty ? { duty: givenDuty } : {}),
         instructions: String(instructions).trim(),
         createdAt: Date.now(),
         createdBy: createdBy ?? null,
         capabilities: [],
         packs: [],
       }
+      if (givenDuty) rt.dutyChanged?.(state.bots[id], { resumed: givenDuty.on })
       if (main) state.mainBotIds.push(id)
       const creator = createdBy === 'api:external' ? { name: 'The external API' } : rt.botOf(createdBy)
       const original = rt.botOf(copyOf)
@@ -724,7 +762,7 @@ export function install(rt) {
       const opener = `${kickoff}\n${OWN_RULES}`
       const text = !main && language ? `${opener}\nWrite in ${language}.` : opener
       const bot = state.bots[id]
-      const greeting = { text, from: createdBy ?? null, ...(main ? { main: true } : {}) }
+      const greeting = { text, from: createdBy ?? null, ...(main ? { main: true } : {}), ...(forDuty === true ? { forDuty: true } : {}) }
       // The Bot is saved by now; a failure here must not archive it in the catch below.
       const scopeTools = () => (rt.resolveLiveAgent !== undefined
         ? rt.resolveLiveAgent(id).then(agent => { if (agent !== undefined) rt.hideBotUnusedTools?.(agent) })
@@ -737,6 +775,7 @@ export function install(rt) {
         await scopeTools()
         return bot
       }
+      releasing.add(id)
       await rt.save()
       await scopeTools()
       // The greeting runs on the Bot's own model, once its provider is registered.
@@ -750,6 +789,7 @@ export function install(rt) {
         )
         .then(() => sendKickoff(bot, greeting))
         .catch(error => rt.warn('ds-bot: greeting for %s not sent: %s', cleanName, error))
+        .finally(() => releasing.delete(id))
       return bot
     } catch (error) {
       if (id === undefined) {
@@ -758,6 +798,7 @@ export function install(rt) {
         throw error
       }
       // The Bot's Session was already made: archive it instead of leaving an orphan.
+      releasing.delete(id)
       delete state.bots[id]
       state.mainBotIds = state.mainBotIds.filter(other => other !== id)
       rt.chatOwners.delete(id)
@@ -783,7 +824,7 @@ export function install(rt) {
     }
     sentKickoffs.set(bot.id, greeting)
     const text = greeting.afterUser ? `${AFTER_USER} ${writeIn(rt.uiLanguage?.())}\n${OWN_RULES}` : greeting.text
-    void rt.deliver({ fromId: greeting.from ?? undefined, ...(greeting.from === 'api:external' ? { fromName: 'External API' } : {}), toId: bot.id, text, role: 'kickoff' })
+    void rt.deliver({ fromId: greeting.from ?? undefined, ...(greeting.from === 'api:external' ? { fromName: 'External API' } : {}), toId: bot.id, text, role: 'kickoff', ...(greeting.forDuty === true ? { forDuty: true } : {}) })
       .catch((error) => {
         if (isMissingSessionError(error)) {
           const missingId = rt.chatOf(bot.id)
@@ -884,6 +925,10 @@ export function install(rt) {
       // rather than starting the copy on some other composition. A copy of a Bot on
       // the default stays on it, not on the preset for new Bots.
       agentPreset: bot.agentPreset ?? null,
+      workMode: bot.workMode,
+      workerModel: bot.workerModel,
+      // Two Bots would do the same work, so the copy starts with it switched off.
+      duty: bot.duty?.text ? { text: bot.duty.text, on: false } : undefined,
       workDir,
       extraDirs,
       sectionId: bot.sectionId,
@@ -891,7 +936,30 @@ export function install(rt) {
     })
   }
 
+  const switchingModes = new Map()
+  rt.isSwitchingWorkMode = id => switchingModes.has(id)
+  rt.workModeTransition = id => switchingModes.get(id)
+
   async function updateBot(id, patch, actorId, fromSessionId, assertApiAccess) {
+    // Keep new Worker orders out between the all-session idle check and the
+    // mode commit, including concurrent follow-ups from another window.
+    if (switchingModes.has(id)) throw new Error('Work mode change already in progress')
+    if (patch.workMode === undefined || patch.workMode === (rt.botOf(id)?.workMode ?? 'direct')) {
+      return applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess)
+    }
+    // Part moves publish independently. Hold incoming messages until all
+    // conversations agree on the mode and the installed tool scopes.
+    const { promise, resolve } = Promise.withResolvers()
+    switchingModes.set(id, promise)
+    try {
+      return await applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess)
+    } finally {
+      switchingModes.delete(id)
+      resolve()
+    }
+  }
+
+  async function applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess) {
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     const checkAccess = () => {
@@ -899,6 +967,16 @@ export function install(rt) {
       else rt.checkBotSettingsAccess?.(bot, actorId)
     }
     if (patch.permission !== undefined && actorId !== undefined) throw new Error('Only the user can change approval and sandbox settings')
+    if ((patch.workMode !== undefined || patch.workerModel !== undefined) && actorId !== undefined) throw new Error('Only the user can configure Worker execution')
+    if (patch.workMode !== undefined && !['direct', 'router'].includes(patch.workMode)) throw new Error('Unknown Bot work mode')
+    const changeMode = patch.workMode !== undefined && patch.workMode !== (bot.workMode ?? 'direct')
+    if (changeMode && patch.changeWorkMode !== true) throw new Error('Confirm the work mode change in Bot settings')
+    // A part rotation cannot be rolled back if a separate rename, permission
+    // or privacy update fails. Only the prevalidated Worker route may travel with it.
+    if (changeMode && Object.keys(patch).some(key => patch[key] !== undefined
+      && !['id', 'workMode', 'changeWorkMode', 'workerModel'].includes(key))) {
+      throw new Error('Save other Bot settings separately before changing work mode')
+    }
     if (patch.autoApprove !== undefined) throw new Error('Choose the review permission mode instead of autoApprove')
     if (patch.browserGrants !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can set what ${bot.name} may do in the browser`)
@@ -914,10 +992,11 @@ export function install(rt) {
     if (patch.codeMode !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can change code mode for ${bot.name}`)
     }
+    dutyFrom(patch.duty, bot.duty)
     const codeModePick = patch.codeMode === undefined ? undefined
       : patch.codeMode === null || patch.codeMode === '' ? null
-      : ['off', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
-      : (() => { throw new Error('Choose codeMode "off", "hybrid", "script", or "code-only"') })()
+      : ['off', 'layered', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
+      : (() => { throw new Error('Choose codeMode "off", "layered", "hybrid", "script", or "code-only"') })()
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
@@ -960,6 +1039,14 @@ export function install(rt) {
     const modelRef = patch.model === undefined ? undefined
       : patch.model === null || patch.model === '' ? null
       : await checkLookup(() => rt.resolveModel(patch.model, lookupScope))
+    const workerModel = patch.workerModel ? await checkLookup(() => rt.resolveModel(patch.workerModel, lookupScope)) : undefined
+    const checkRouterModel = () => {
+      const nextModel = modelRef === undefined ? bot.model ?? bot.appliedModel : modelRef ?? bot.appliedModel
+      if ((patch.workMode ?? bot.workMode) === 'router' && rt.isLocalAgentRef?.(nextModel)) {
+        throw new Error('Choose a model for the Router and use the local agent as its Worker')
+      }
+    }
+    checkRouterModel()
     // What a Bot runs on changes only from its settings, after the user confirmed: every
     // conversation of the Bot starts a new part for it. A Bot without a model runs on the
     // one it last ran on, and one that never ran runs on DS Bot's models.
@@ -996,14 +1083,23 @@ export function install(rt) {
       if (problem !== undefined) throw new Error(problem)
     }
     checkName()
+    if (changeMode) {
+      await rt.switchWorkModeParts(bot)
+      if (liveBot(id) !== bot) throw new Error('Bot changed during work mode switch')
+      checkAccess()
+      checkName()
+    }
     let renamedSession
     let permission
     let permissionRestarts
     try {
-      if (nextName !== undefined) {
+      if (nextName !== undefined && typeof serviceOf(ctx, 'sessionTitle')?.rename === 'function') {
         const agent = await rt.resolveAgent(rt.chatOf(id))
-        await ctx.sessionTitle.rename(agent.session, nextName)
-        renamedSession = agent.session
+        const sessionTitle = serviceOf(ctx, 'sessionTitle')
+        if (typeof sessionTitle?.rename === 'function') {
+          await sessionTitle.rename(agent.session, nextName)
+          renamedSession = agent.session
+        }
       }
       permission = patch.permission === undefined ? undefined : await rt.prepareBotPermission(bot, patch.permission)
       do {
@@ -1012,6 +1108,9 @@ export function install(rt) {
         if (liveBot(id) !== bot) throw new Error('Unknown Bot')
         checkAccess()
         checkName()
+        // A model lookup can start before a concurrent mode switch and
+        // return after it. Recheck before applying any prepared changes.
+        checkRouterModel()
         if ((patch.section !== undefined || patch.sectionId !== undefined) && id !== state.mainBotIds[0]) {
           resolveSectionInput({ section: patch.section, sectionId: patch.sectionId }, { allowCreate: false })
         }
@@ -1021,7 +1120,10 @@ export function install(rt) {
     } catch (error) {
       if (renamedSession !== undefined && liveBot(id)) {
         try {
-          await ctx.sessionTitle.rename(renamedSession, bot.name)
+          const sessionTitle = serviceOf(ctx, 'sessionTitle')
+          if (typeof sessionTitle?.rename === 'function') {
+            await sessionTitle.rename(renamedSession, bot.name)
+          }
         } catch (restoreError) {
           rt.warn('ds-bot: title for %s not restored: %s', bot.name, restoreError)
         }
@@ -1030,15 +1132,18 @@ export function install(rt) {
     } finally {
       permission?.dispose()
     }
+    const nameBefore = bot.name
+    const workDirBefore = bot.workDir
+    const roleBefore = bot.role
+    const instructionsBefore = bot.instructions
     if (nextName !== undefined) {
       if (nextName !== bot.name) bot.mentionNames = [...(bot.mentionNames ?? []), { name: bot.name, until: Date.now() }]
       bot.name = nextName
     }
-    const roleBefore = bot.role
-    const instructionsBefore = bot.instructions
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
     let modelChanged = false
+    let modelRouteChanged = false
     if (patch.color !== undefined) {
       if (patch.color === null) delete bot.color
       else if (isColor(currentColor(patch.color))) bot.color = currentColor(patch.color)
@@ -1048,8 +1153,12 @@ export function install(rt) {
       else delete bot.avatar
     }
     if (patch.model !== undefined) {
+      const prevModel = bot.model
       // A failure that blocked the Bot was its old model's (turns.js).
-      if ((modelRef ?? undefined) !== bot.model) delete bot.blocked
+      if ((modelRef ?? undefined) !== prevModel) {
+        delete bot.blocked
+        modelRouteChanged = true
+      }
       if (modelRef === null) delete bot.model
       else bot.model = modelRef
       modelChanged = true
@@ -1058,6 +1167,11 @@ export function install(rt) {
       if (effortId === null) delete bot.effort
       else bot.effort = effortId
       modelChanged = true
+      // A thinking level the user just picked by hand owns the route again: the durable
+      // refusal record that suppressed `off` for it retires, and the level — even the
+      // very `off` it once refused — earns one fresh attempt. A later genuine refusal
+      // re-records itself on the next failure (#4057).
+      if (effortRef !== undefined) rt.noteUserEffortEdit?.(effortRef)
     }
     if (browserGrants !== undefined) {
       if (browserGrants === null) delete bot.browserGrants
@@ -1103,9 +1217,41 @@ export function install(rt) {
       if (codeModePick === null) delete bot.codeMode
       else bot.codeMode = codeModePick
     }
+    if (patch.workMode === 'router') bot.workMode = 'router'
+    if (patch.workMode === 'direct') delete bot.workMode
+    if (patch.workerModel !== undefined) {
+      if (workerModel) bot.workerModel = workerModel
+      else delete bot.workerModel
+    }
+    if (changeMode) {
+      const sessions = [rt.chatOf(id), ...rt.groupSessionsOf(id)]
+      await Promise.all(sessions.map(sid => rt.refreshToolScopeForSession?.(sid)))
+    }
+    if (patch.duty !== undefined) {
+      // Over what it is by now, not what it was before the waits above.
+      const duty = dutyFrom(patch.duty, bot.duty)
+      const resumed = duty?.on === true && (bot.duty?.on !== true || typeof patch.duty === 'string' || patch.duty.on === true || duty.text !== bot.duty?.text)
+      if (duty === undefined) delete bot.duty
+      else bot.duty = duty
+      rt.dutyChanged?.(bot, { resumed, sessionId: fromSessionId })
+    }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
+    // Synchronously arm session-scoped retryModel() barriers and drop stale failover
+    // bindings before awaiting save/permission/notification hooks so concurrent group
+    // wakes or user retries never slip past applyModel() on the old model/route.
+    if (modelChanged) {
+      for (const sessionId of [...ownChatSessions(bot), ...(rt.groupSessionsOf?.(bot.id) ?? [])]) {
+        if (modelRouteChanged && typeof rt.clearSessionQuotaFailover === 'function') {
+          rt.clearSessionQuotaFailover(sessionId)
+        }
+        rt.noteSessionModelRetry?.(bot.id, sessionId, true)
+      }
+    }
     await rt.save()
     if (permissionRestarts !== undefined) await permissionRestarts
+    if (bot.name !== nameBefore || bot.role !== roleBefore || bot.instructions !== instructionsBefore || bot.workDir !== workDirBefore) {
+      await notifyBotUpdate(bot, { name: nameBefore, role: roleBefore, instructions: instructionsBefore, workDir: workDirBefore, hidden: bot.hidden === true })
+    }
     for (const room of renamedRooms) await retitleRoom(room)
     // The system prompt reads the live profile every turn, but a Session with
     // several rounds behind it follows the old kickoff's pull until a message
@@ -1123,7 +1269,14 @@ export function install(rt) {
     }
     // A workspace-only model belongs on the new part, not on a Session that
     // cannot run it in its old workspace.
-    if (modelChanged) await rt.applyModel(bot, { force: true, modelScope, movingFolder: moved })
+    if (modelChanged) {
+      if (modelRouteChanged && typeof rt.clearSessionQuotaFailover === 'function') {
+        for (const sessionId of [...ownChatSessions(bot), ...(rt.groupSessionsOf?.(bot.id) ?? [])]) {
+          rt.clearSessionQuotaFailover(sessionId)
+        }
+      }
+      await rt.applyModel(bot, { force: true, modelScope, movingFolder: moved })
+    }
     if (engineChanged) void rt.followEngine(bot.id)
     if (moved) void rt.followFolder({ botId: bot.id })
     // A new model lifted what blocked the Bot; a new thinking level alone fixes nothing.
@@ -1161,6 +1314,21 @@ export function install(rt) {
     ...Object.values(state.agents),
   ]
 
+  // Sections stay occupied by every stored entry that still references them, whether or
+  // not the sidebar shows it: hidden and private entries count, and a room record counts
+  // until deletion finishes because the archive can still fail and leave it live.
+  const sectionEntryCounts = () => {
+    const counts = new Map()
+    const add = (entry) => {
+      if (entry?.sectionId === undefined || entry.id === state.mainBotIds[0]) return
+      counts.set(entry.sectionId, (counts.get(entry.sectionId) ?? 0) + 1)
+    }
+    for (const entry of Object.values(state.bots)) add(entry)
+    for (const entry of Object.values(state.rooms)) add(entry)
+    for (const entry of Object.values(state.agents)) add(entry)
+    return counts
+  }
+
   function placePinnedInSection(entry, targetSec, { at = 'top' } = {}) {
     if (entry.pinned !== true || entry.id === state.mainBotIds[0]) {
       delete entry.pinOrder
@@ -1186,6 +1354,7 @@ export function install(rt) {
       else if (typeof sectionId === 'string' && (state.sections ?? []).some(sec => sec.id === sectionId)) nextSec = sectionId
       else throw new Error('Unknown section')
     }
+    const wasHidden = entry.hidden === true
     const wasPinned = entry.pinned === true
     const prevSec = entry.sectionId ?? null
     if (typeof pinned === 'boolean') entry.pinned = pinned
@@ -1201,6 +1370,9 @@ export function install(rt) {
       placePinnedInSection(entry, currentSec)
     }
     await rt.save()
+    if (typeof hidden === 'boolean' && entry === rt.botOf(id) && wasHidden !== (entry.hidden === true)) {
+      notifyBotUpdate(entry, { name: entry.name, role: entry.role, instructions: entry.instructions, workDir: entry.workDir, hidden: wasHidden })
+    }
     return entry
   })
 
@@ -1447,12 +1619,101 @@ export function install(rt) {
     await rt.save()
   })
 
+  const deleteEmptySection = (id, options = {}) => withSidebarLock(async () => {
+    // An explicitly passed actorId, even undefined from an unmapped session, must be
+    // authorized. Only omitting the key marks an internal host caller.
+    const assertAuthorized = () => {
+      if (Object.hasOwn(options, 'actorId') && !rt.isMain(options.actorId)) {
+        const error = new Error('Only a Main Bot can delete sidebar sections.')
+        error.code = 'SECTION_FORBIDDEN'
+        throw error
+      }
+    }
+    assertAuthorized()
+    const initial = (state.sections ?? []).find(sec => sec.id === id)
+    if (initial === undefined) {
+      const error = new Error('Unknown section id. Call list_bots again for the current sidebar sections.')
+      error.code = 'SECTION_UNKNOWN'
+      throw error
+    }
+    const notEmpty = () => {
+      const count = sectionEntryCounts().get(id) ?? 0
+      const error = new Error('Section is not empty')
+      error.code = 'SECTION_NOT_EMPTY'
+      error.count = count
+      return error
+    }
+    if ((sectionEntryCounts().get(id) ?? 0) !== 0) throw notEmpty()
+    const targetName = initial.name
+    // Authorization is re-checked at every transaction step: Main Bot status can be
+    // revoked while the write waits in the save queue, and a stale grant must not
+    // carry the delete through. It also stays ahead of the state checks so an
+    // unauthorized caller never learns whether an id exists or how full it is.
+    const ensureStillEmpty = () => {
+      assertAuthorized()
+      const current = (state.sections ?? []).find(sec => sec.id === id)
+      if (current === undefined) {
+        const error = new Error('Unknown section id. Call list_bots again for the current sidebar sections.')
+        error.code = 'SECTION_UNKNOWN'
+        throw error
+      }
+      if ((sectionEntryCounts().get(id) ?? 0) !== 0) throw notEmpty()
+    }
+    let applied = false
+    let committed = false
+    let undo
+    const revert = () => {
+      if (!applied) return
+      applied = false
+      const rollback = undo
+      undo = undefined
+      rollback?.()
+    }
+    const applyNow = () => {
+      if (applied) return
+      applied = true
+      const prev = state.sections ?? []
+      state.sections = prev.filter(sec => sec.id !== id)
+      undo = () => { state.sections = prev }
+    }
+    const stage = () => {
+      ensureStillEmpty()
+      applyNow()
+      return revert
+    }
+    const commit = () => {
+      committed = true
+      applyNow()
+    }
+    try {
+      await rt.save({
+        required: true,
+        syncRename: true,
+        stage,
+        beforeCommit: ensureStillEmpty,
+        commit,
+      })
+    } catch (error) {
+      if (!committed) revert()
+      throw error
+    }
+    if (!committed) {
+      revert()
+      throw Object.assign(new Error('The sidebar section save did not run its transaction commit'), { code: 'SECTION_NO_COMMIT' })
+    }
+    return { id, name: targetName }
+  })
+
   // ---------------------------------------------------------------------------
   // Group chat settings. The user and every Main Bot may change any group; a group's
   // admin may change its own group but not delete it. Only a member can be admin.
 
   const roomBusy = id => [...rt.roomProgress.values()].some(round => round.roomId === id)
-  const autoRoomName = members => ['You', ...members.map(id => rt.botOf(id)?.name).filter(Boolean)].join(', ')
+  const autoRoomName = members => (
+    typeof rt.autoRoomName === 'function'
+      ? rt.autoRoomName(members)
+      : ['You', ...(Array.isArray(members) ? members : []).map(id => rt.botOf(id)?.name).filter(Boolean)].join(', ')
+  )
   // A notice past the limit is refused rather than silently cut (#710).
   const cleanNotice = (text) => {
     const notice = String(text ?? '').trim()
@@ -1468,8 +1729,12 @@ export function install(rt) {
 
   async function retitleRoom(room) {
     try {
+      if (typeof serviceOf(ctx, 'sessionTitle')?.rename !== 'function') return
       const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
-      await ctx.sessionTitle.rename(agent.session, room.name)
+      if (!agent?.session) return
+      const sessionTitle = serviceOf(ctx, 'sessionTitle')
+      if (typeof sessionTitle?.rename !== 'function') return
+      await sessionTitle.rename(agent.session, room.name)
     } catch (error) {
       rt.warn('ds-bot: group title for %s not updated: %s', room.name, error)
     }
@@ -1541,7 +1806,7 @@ export function install(rt) {
       state.rooms[id] = room
       await rt.save()
       // A new Session starts on DSH's default, which may be a model no longer served.
-      await rt.selectRoomSession(id)
+      await rt.selectRoomSession(id, room)
       // The Session was resolved before the group owned it, so its relay tool lands now.
       const roomAgent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(id)
       if (roomAgent !== undefined) rt.hideBotUnusedTools?.(roomAgent)
@@ -1639,9 +1904,14 @@ export function install(rt) {
     // A member who leaves and comes back starts from a fresh look at the log.
     const noteCleanups = []
     for (const member of removed) {
+      if (rt.retireWorkers) noteCleanups.push(rt.retireWorkers(member, room.id))
       const bot = rt.botOf(member)
       if (bot?.blocked?.roomId === room.id) delete bot.blocked
       if (room.seen) delete room.seen[member]
+      if (room.seenGaps !== undefined) {
+        delete room.seenGaps[member]
+        if (Object.keys(room.seenGaps).length === 0) delete room.seenGaps
+      }
       rt.forgetSessionChanges?.(room.sessions?.[member])
       for (const segment of room.segments?.[member] ?? []) rt.forgetSessionChanges?.(segment.sessionId)
       noteCleanups.push(rt.dropGroupSession(room, member))
@@ -1794,6 +2064,7 @@ export function install(rt) {
     await rt.forgetRoomReports?.(room).catch(error => rt.warn('ds-bot: settling reports of deleted group %s failed: %s', room.name, error))
     // Atomically stop all coordination works/calls/waits tied to this group and notify upstream.
     await stopCoordWorks({ roomId: room.id, reason: `Group "${room.name}" was deleted before it finished.`, by: 'roster:deleteRoom' })
+    for (const member of room.members) await rt.retireWorkers?.(member, room.id)
     await rt.stopRoomTasks?.(room.id, 'group deleted')
       .catch(error => rt.warn('ds-bot: stopping tasks of deleted group %s failed: %s', room.name, error))
     // Archive every Session of the group BEFORE anything is deleted from the state,
@@ -1952,6 +2223,7 @@ export function install(rt) {
       noteCleanups.push(rt.dropGroupSession(room, botId))
     }
     if (partIds.length > 0) noteCleanups.push(rt.deleteSegmentNotes?.(partIds))
+    if (allSessionIds.size > 0) noteCleanups.push(rt.deleteResolvedViews?.([...allSessionIds]))
     const releaseRetains = [...roomSessions].map(sid => rt.retainLocalAgentSession?.(sid))
     try {
       for (const sid of roomSessions) {
@@ -2102,14 +2374,19 @@ export function install(rt) {
       for (const entry of [...botDeleteHooks]) await entry.hook(id)
       // Atomically stop all coordination works/calls/waits for this Bot and notify upstream
       // BEFORE releasing turns, dropping state, or archiving Sessions.
-      await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot' })
+      // #3975-R3/P1-1: pass the deleted Bot's id down the whole cascade so the zombie
+      // re-anchor in `settleWork` skips exactly THIS Bot's works (its foreground would
+      // belong to a dead roster entry) while cascade-stopped children of other, living
+      // bots still re-anchor their reports normally.
+      await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot', deletingBotId: id })
+      const workerParts = await rt.retireWorkers?.(id) ?? []
       rt.forgetBotTasks?.(bot)
       rt.forgetBotPermissions?.(id)
       // Before the Bot and its group Sessions leave the state, which the archive reads.
       const archived = rt.archiveBotMemory(id)
       const current = rt.chatOf(id)
       // Questions and exchange turns are kept per Session, so every part of the chat is cleared.
-      const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot)])
+      const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot), ...workerParts])
       // `archiving` stands until the archive's path is known: the memory may already be
       // there, and no region of its own closes it yet.
       const closedArchive = bot.private === true ? {
@@ -2128,7 +2405,7 @@ export function install(rt) {
         delete state.bots[id]
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
-        const noteCleanups = [rt.deleteSegmentNotes?.([...parts])]
+        const noteCleanups = [rt.deleteSegmentNotes?.([...parts]), rt.deleteResolvedViews?.([...parts])]
         // The shared capability list is the user's and keeps its items; only a
         // still-unapproved local MCP this Bot alone asked for leaves with it.
         const orphanCleanup = rt.dropOrphanCapabilities?.(bot)
@@ -2207,6 +2484,7 @@ export function install(rt) {
           rt.releaseSession?.(part, { reason: 'bot-deleted' })
         }
         if (failed !== undefined) throw failed
+        for (const entry of [...botAfterDeleteHooks]) await entry.hook(id)
       } finally {
         for (const release of releaseRetains) release?.()
       }
@@ -2250,15 +2528,29 @@ export function install(rt) {
     agentPresetCatalog,
     checkedPreset,
     // Reverse install order (side before BTW) matches the old delete wrappers.
-    onBotDelete: (hook) => {
+    onBotDelete: (hook, { after = false } = {}) => {
+      if (typeof hook !== 'function') return () => {}
+      const list = after ? botAfterDeleteHooks : botDeleteHooks
       const entry = { hook }
-      botDeleteHooks.unshift(entry)
+      if (after) list.push(entry)
+      else list.unshift(entry)
       let active = true
       return () => {
         if (!active) return
         active = false
-        const idx = botDeleteHooks.indexOf(entry)
-        if (idx >= 0) botDeleteHooks.splice(idx, 1)
+        const idx = list.indexOf(entry)
+        if (idx >= 0) list.splice(idx, 1)
+      }
+    },
+    onBotUpdate: (hook) => {
+      const entry = { hook }
+      botUpdateHooks.push(entry)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        const idx = botUpdateHooks.indexOf(entry)
+        if (idx >= 0) botUpdateHooks.splice(idx, 1)
       }
     },
     onRoomDelete: (hook) => {
@@ -2274,9 +2566,15 @@ export function install(rt) {
     },
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
-    saveSection, reorderSections, reorderPinned, deleteSection,
-    roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, deletingRooms,
+    saveSection, reorderSections, reorderPinned, deleteSection, deleteEmptySection, sectionEntryCounts,
+    roomBusy, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
     setMain, deleteBot, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
+  })
+
+  // Not awaited: renaming a session must not hold up the first roster read.
+  rt.onStoreLoaded?.(({ readOnly = false, staleRooms = [] } = {}) => {
+    if (readOnly) return
+    for (const room of staleRooms) void retitleRoom(room)
   })
 }

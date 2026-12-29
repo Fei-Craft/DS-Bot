@@ -2,22 +2,33 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { LlmRuntime, createUserMessage } from '@deepseek-ai/dsh-llm'
 import * as PiAiPlugin from '@deepseek-ai/dsh-llm-pi-ai'
 import { Config as PiAiConfig } from '@deepseek-ai/dsh-llm-pi-ai'
+import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
+import { stableCacheKey } from '../src/host/cache-key.js'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { install as installModels } from '../src/host/models.js'
+import { probeStreamModel } from '../src/host/provider-probe.js'
 import { builtinPresets } from '../src/host/provider-presets.js'
+import * as providersHost from '../src/host/providers.js'
 import { checkKey, install, keyRefFor } from '../src/host/providers.js'
+import { fakePiAiImageRequestTarget } from './fake-ctx.js'
 
 // A DSH with the official DeepSeek route, an account route, and the pi-ai adapter: its
 // directory offers catalog providers, and its settings take path writes the way DSH's
 // do, under a revision. Routes come and go with the pi-ai section.
-function dsh({ keys = {}, readOnly = [], user = {}, base = {}, catalog = { anthropic: ['claude-a', 'claude-b'], moonshotai: ['kimi-k3'] }, resolveModelInfo } = {}) {
+function dsh({ keys = {}, readOnly = [], user = {}, base = {}, deepseekUser = {}, deepseekBase = { apiKeyEnv: 'DEEPSEEK_API_KEY' }, catalog = { anthropic: ['claude-a', 'claude-b'], moonshotai: ['kimi-k3'] }, resolveModelInfo, contextRuntime } = {}) {
   const store = { ...keys }
   const writes = []
   const listeners = new Map()
   let revision = 0
+  let dsRevision = 0
   let pi = { user: structuredClone(user), base: structuredClone(base) }
+  let ds = { user: structuredClone(deepseekUser), base: structuredClone(deepseekBase) }
   // DSH settings merge at the leaf level: a base-layer field the user layer
   // does not restate stays effective, and a user-layer field overrides it.
   const piValue = () => {
@@ -27,15 +38,29 @@ function dsh({ keys = {}, readOnly = [], user = {}, base = {}, catalog = { anthr
     }
     return { providers }
   }
+  const dsValue = () => ({ ...ds.base, ...ds.user })
   const routes = () => Object.keys(piValue().providers)
   const services = {
     settings: {
       describe: () => [
-        { ns: 'llm-deepseek', revision: 0, value: { apiKeyEnv: 'DEEPSEEK_API_KEY' }, user: {}, base: { apiKeyEnv: 'DEEPSEEK_API_KEY' } },
+        { ns: 'llm-deepseek', revision: dsRevision, value: dsValue(), user: structuredClone(ds.user), base: structuredClone(ds.base) },
         { ns: 'llm-deepseek-account', revision: 0, value: {}, user: {}, base: {} },
         { ns: 'llm-pi-ai', revision, value: piValue(), user: structuredClone(pi.user), base: structuredClone(pi.base) },
       ],
       mutate: async (ns, ops, expected) => {
+        if (ns === 'llm-deepseek') {
+          if (expected !== dsRevision) throw new Error(`settings namespace "${ns}" changed since it was read`)
+          const next = structuredClone(ds.user)
+          for (const op of ops) {
+            const parent = op.path.slice(0, -1).reduce((value, key) => (value[key] ??= {}), next)
+            if (op.op === 'set') parent[op.path.at(-1)] = op.value
+            else delete parent[op.path.at(-1)]
+          }
+          writes.push([ns, ops])
+          ds = { ...ds, user: next }
+          dsRevision += 1
+          return
+        }
         if (expected !== revision) throw new Error(`settings namespace "${ns}" changed since it was read`)
         const next = structuredClone(pi.user)
         for (const op of ops) {
@@ -76,11 +101,12 @@ function dsh({ keys = {}, readOnly = [], user = {}, base = {}, catalog = { anthr
         ...Object.keys(catalog).map(id => ({ provider: id, displayName: id, settingsNs: 'llm-pi-ai', settingsPath: ['providers', id], declared: false })),
         ...routes().filter(id => !(id in catalog)).map(id => ({ provider: id, displayName: piValue().providers[id].displayName ?? id, settingsNs: 'llm-pi-ai', settingsPath: ['providers', id], declared: true })),
       ],
+      imageRequestTarget: fakePiAiImageRequestTarget(() => routes()),
       discoverModels: async (ns, request) => { discovered.push([ns, request]); return request?.provider && catalog[request.provider] ? catalog[request.provider].map(id => ({ id, name: id, contextWindow: 200000, inputModalities: ['text', 'image'] })) : [{ id: 'relay-1', name: 'Relay One', contextWindow: 128000, inputModalities: ['text'] }, { id: 'relay-2' }] },
       ...(resolveModelInfo ? { resolveModelInfo } : {}),
     },
   }
-  const rt = { ctx, state: { bots: {} } }
+  const rt = { ctx, state: { bots: {} }, ...(contextRuntime ? { contextRuntime } : {}) }
   installModels(rt)
   install(rt)
   return { rt, store, writes, listeners, discovered }
@@ -278,7 +304,9 @@ test('local OpenAI-compatible routes keep images inline in PNG/JPEG instead of W
   const validated = PiAiConfig(section.value).providers.get()
   assert.equal(validated['mini-local'].requestImageMaxBytes, 4 * 1024 * 1024)
   assert.equal(validated['lan-box'].requestImageMaxBytes, 2 * 1024 * 1024)
-  assert.equal(validated['relay'].requestImageMaxBytes, 1024 * 1024)
+  // DSH 0.3's schema no longer injects the historical 1 MiB field default; the
+  // pi-ai runtime keeps the same 1 MiB inline default when the field is unset.
+  assert.equal(validated['relay'].requestImageMaxBytes, undefined)
 })
 
 test('a local custom route saved without a protocol still keeps images inline (#3964)', async () => {
@@ -562,7 +590,16 @@ test('schema-expanded inherited defaults never masquerade as explicit image budg
       models: [{ id: 'qwen-vl' }],
     },
   }
-  const expandedBase = PiAiConfig({ providers: structuredClone(rawInheritedProviders) }).providers.get()
+  const parsedBase = PiAiConfig({ providers: structuredClone(rawInheritedProviders) }).providers.get()
+  // DSH 0.2's schema expanded the 1 MiB default into `base`; DSH 0.3 leaves the
+  // field unset. Model the historical expanded shape so provenance stays covered.
+  const expandedBase = {
+    ...parsedBase,
+    'mini-local': {
+      ...parsedBase['mini-local'],
+      ...(parsedBase['mini-local']?.requestImageMaxBytes === undefined ? { requestImageMaxBytes: 1024 * 1024 } : {}),
+    },
+  }
   assert.equal(expandedBase['mini-local'].requestImageMaxBytes, 1024 * 1024)
   const build = () => {
     const stack = dsh({
@@ -1922,4 +1959,927 @@ test('built-in preset routes satisfy real dsh-llm-pi-ai resolution and emit expe
   assert.equal(afterReset.compat?.thinkingFormat, 'zai')
   assert.equal(afterReset.compat?.supportsReasoningEffort, true)
   assert.deepEqual(afterReset.models.find(m => m.id === 'glm-4.7')?.compat, { supportsReasoningEffort: false })
+})
+
+test('testProvider passes synthetic sessionId on OpenCode stream probes (#3732)', async () => {
+  const user = {
+    providers: {
+      'opencode-go': { apiKeyEnv: 'OPENCODE_API_KEY' },
+      opencode: { apiKeyEnv: 'OPENCODE_API_KEY' },
+    },
+  }
+  const { rt } = dsh({
+    user,
+    keys: { OPENCODE_API_KEY: 'sk-oc-saved-test' },
+    catalog: { 'opencode-go': ['claude-haiku-5-5'], opencode: ['claude-sonnet-4-5'] },
+  })
+  rt.ctx.get('credentials').resolve = async ref => (ref === 'OPENCODE_API_KEY' ? { value: 'sk-oc-saved-test', source: 'file' } : undefined)
+  const calls = []
+  rt.ctx.llm.stream = async function* openCodeStream(opts) {
+    calls.push(opts)
+    if (typeof opts.sessionId !== 'string' || opts.sessionId.trim() === '') {
+      yield {
+        type: 'finish',
+        reason: {
+          kind: 'error',
+          failure: {
+            status: 400,
+            message: '400: {"type":"MissingSessionID","message":"Request is missing x-opencode-session"}',
+          },
+        },
+      }
+      return
+    }
+    yield { type: 'text-delta', text: 'OK' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+
+  for (const [provider, model] of [['opencode-go', 'claude-haiku-5-5'], ['opencode', 'claude-sonnet-4-5']]) {
+    const res = await rt.testProvider({ provider, model })
+    assert.equal(res.ok, true, `${provider}/${model} stream probe should succeed instead of failing with ${res.error}`)
+    const seen = calls.at(-1)
+    assert.equal(seen.purpose, 'provider-test')
+    assert.equal(typeof seen.sessionId, 'string')
+    assert.ok(seen.sessionId.length > 0, `${provider} stream probe must pass a non-empty synthetic sessionId`)
+    assert.ok(seen.sessionId.startsWith('h:provider-test:'), `${provider} synthetic sessionId must be a one-way digest from stableCacheKey`)
+    assert.equal(seen.sessionId.includes('sk-oc-saved-test'), false)
+  }
+})
+
+test('testProvider sends x-opencode-session on OpenCode HTTP probes while respecting custom headers and non-OpenCode routes (#3732)', async () => {
+  const user = {
+    providers: {
+      'opencode-go': {
+        api: 'anthropic-messages',
+        baseURL: 'https://opencode.ai/zen/go/v1',
+        apiKeyEnv: 'OPENCODE_API_KEY',
+      },
+      opencode: {
+        api: 'openai-completions',
+        baseURL: 'https://opencode.ai/zen/v1',
+        apiKeyEnv: 'OPENCODE_API_KEY',
+      },
+      'opencode-custom-header': {
+        api: 'anthropic-messages',
+        baseURL: 'https://opencode.ai/zen/go/v1',
+        apiKeyEnv: 'OPENCODE_API_KEY',
+        headers: { 'X-OpenCode-Session': 'mine' },
+        models: [{ id: 'claude-haiku-5-5' }],
+      },
+      relay: {
+        api: 'openai-completions',
+        baseURL: 'https://gw.example/v1',
+        apiKeyEnv: 'RELAY_API_KEY',
+        models: [{ id: 'saved-m' }],
+      },
+    },
+  }
+  const { rt } = dsh({
+    user,
+    keys: { OPENCODE_API_KEY: 'sk-oc-saved-test', RELAY_API_KEY: 'sk-relay-test' },
+    catalog: { 'opencode-go': ['claude-haiku-5-5'], opencode: ['claude-sonnet-4-5'] },
+  })
+  rt.ctx.get('credentials').resolve = async ref => (ref === 'OPENCODE_API_KEY' ? { value: 'sk-oc-saved-test', source: 'file' } : (ref === 'RELAY_API_KEY' ? { value: 'sk-relay-test', source: 'file' } : undefined))
+
+  const seenHeaders = []
+  const openCodeGatewayFetch = async (url, init) => {
+    const headerValue = init.headers.get('x-opencode-session')
+    seenHeaders.push([url, headerValue])
+    if (!headerValue) {
+      return new Response(JSON.stringify({
+        type: 'MissingSessionID',
+        message: 'Request is missing x-opencode-session and cannot be routed efficiently.',
+      }), { status: 400, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response(JSON.stringify({ id: 'msg_1', content: [{ type: 'text', text: 'hi' }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+
+  // 1) Draft key on opencode-go and opencode official endpoints sends non-empty x-opencode-session.
+  const goRes = await rt.testProvider(
+    { provider: 'opencode-go', key: 'sk-oc-draft', model: 'claude-haiku-5-5' },
+    { fetchImpl: openCodeGatewayFetch },
+  )
+  assert.equal(goRes.ok, true, `opencode-go HTTP probe should succeed instead of failing with ${goRes.error}`)
+  assert.ok(typeof seenHeaders.at(-1)[1] === 'string' && seenHeaders.at(-1)[1].length > 0)
+
+  const ocRes = await rt.testProvider(
+    { provider: 'opencode', key: 'sk-oc-draft', model: 'claude-sonnet-4-5' },
+    { fetchImpl: openCodeGatewayFetch },
+  )
+  assert.equal(ocRes.ok, true, `opencode HTTP probe should succeed instead of failing with ${ocRes.error}`)
+  assert.ok(typeof seenHeaders.at(-1)[1] === 'string' && seenHeaders.at(-1)[1].length > 0)
+
+  // 2) Provider id 'opencode-go' pointing at a custom proxy URL still receives x-opencode-session.
+  const proxyRes = await rt.testProvider(
+    { provider: 'opencode-go', baseURL: 'https://proxy.example/v1', api: 'openai-completions', key: 'sk-oc-draft', model: 'claude-haiku-5-5' },
+    { fetchImpl: openCodeGatewayFetch },
+  )
+  assert.equal(proxyRes.ok, true, `opencode-go proxy HTTP probe should succeed instead of failing with ${proxyRes.error}`)
+  assert.ok(typeof seenHeaders.at(-1)[1] === 'string' && seenHeaders.at(-1)[1].length > 0)
+
+  // 3) Custom/unnamed provider targeting opencode.ai host also receives x-opencode-session (aligned with pi-ai isOpenCode).
+  const hostRes = await rt.testProvider(
+    { baseURL: 'https://opencode.ai/zen/go/v1', api: 'anthropic-messages', key: 'sk-oc-draft', model: 'claude-haiku-5-5' },
+    { fetchImpl: openCodeGatewayFetch },
+  )
+  assert.equal(hostRes.ok, true, `opencode.ai host HTTP probe should succeed instead of failing with ${hostRes.error}`)
+  assert.ok(typeof seenHeaders.at(-1)[1] === 'string' && seenHeaders.at(-1)[1].length > 0)
+
+  // 4) Explicit user header (any casing, e.g. X-OpenCode-Session: 'mine') is preserved and never overwritten.
+  const customRes = await rt.testProvider(
+    { provider: 'opencode-custom-header', model: 'unsaved-haiku' },
+    { fetchImpl: openCodeGatewayFetch },
+  )
+  assert.equal(customRes.ok, true, `custom header HTTP probe should succeed instead of failing with ${customRes.error}`)
+  assert.equal(seenHeaders.at(-1)[1], 'mine')
+
+  // 5) Non-OpenCode routes must NOT receive an unexpected x-opencode-session header.
+  let nonOpenCodeHeader = 'UNSET'
+  const normalRes = await rt.testProvider(
+    { provider: 'relay', key: 'sk-relay-draft', model: 'saved-m' },
+    {
+      fetchImpl: async (_url, init) => {
+        nonOpenCodeHeader = init.headers.get('x-opencode-session')
+        return new Response(JSON.stringify({ id: 'c1', choices: [{ message: { content: 'hi' } }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    },
+  )
+  assert.equal(normalRes.ok, true)
+  assert.equal(nonOpenCodeHeader, null)
+})
+
+test('#4057: enableAdaptiveCompat writes the flag only onto the one model entry, leaf-faithful per shape', async () => {
+  // Writes that carry the adaptive switch, whether as a leaf path or inside a rewritten models array.
+  const touchesAdaptive = ([, ops]) => ops.some(op => op.path?.includes('forceAdaptiveThinking') || JSON.stringify(op.value ?? {}).includes('forceAdaptiveThinking'))
+  // A hand-declared anthropic-messages route whose models list lacks the switch: the
+  // write rewrites the effective models array wholesale (DSH merges arrays whole)
+  // with the flag on exactly the one model the endpoint proved adaptive-only — the
+  // sibling entry keeps every byte it had.
+  const route = {
+    api: 'anthropic-messages', baseURL: 'https://relay.example', apiKeyEnv: 'RELAY_API_KEY',
+    models: [
+      { id: 'opus55', reasoningEfforts: { off: null, low: 'low', high: 'high' } },
+      { id: 'sonnet5', reasoningEfforts: { off: null, low: 'low' }, contextWindow: 200000 },
+    ],
+  }
+  const { rt, writes } = dsh({ user: { providers: { relay: route } } })
+  assert.equal(await rt.enableAdaptiveCompat('relay', 'opus55'), true)
+  const adaptiveWrites = writes.filter(touchesAdaptive)
+  assert.equal(adaptiveWrites.length, 1)
+  const [ns, ops] = adaptiveWrites[0]
+  assert.equal(ns, 'llm-pi-ai')
+  assert.deepEqual(ops, [{ op: 'set', path: ['providers', 'relay', 'models'], value: [
+    { id: 'opus55', reasoningEfforts: { off: null, low: 'low', high: 'high' }, compat: { forceAdaptiveThinking: true } },
+    { id: 'sonnet5', reasoningEfforts: { off: null, low: 'low' }, contextWindow: 200000 },
+  ] }])
+
+  // The flag already standing — on the entry, or as the route default — writes nothing.
+  const flagged = dsh({ user: { providers: { relay: { ...route, models: [{ id: 'opus55', compat: { forceAdaptiveThinking: true } }] } } } })
+  assert.equal(await flagged.rt.enableAdaptiveCompat('relay', 'opus55'), true)
+  assert.equal(flagged.writes.filter(touchesAdaptive).length, 0)
+  const routeDefault = dsh({ user: { providers: { relay: { ...route, compat: { forceAdaptiveThinking: true }, models: [{ id: 'opus55' }] } } } })
+  assert.equal(await routeDefault.rt.enableAdaptiveCompat('relay', 'opus55'), true)
+  assert.equal(routeDefault.writes.filter(touchesAdaptive).length, 0)
+
+  // A modelOverrides-backed model takes the leaf write instead: overrides merge key
+  // by key, so nothing else needs restating.
+  const overridden = dsh({ user: { providers: { moonshotai: { apiKeyEnv: 'MOONSHOTAI_API_KEY', modelOverrides: { 'kimi-k3': { reasoningEfforts: { off: null, low: 'low' } } } } } } })
+  // moonshotai is a completions catalog route: the anthropic-only switch does not apply.
+  assert.equal(await overridden.rt.enableAdaptiveCompat('moonshotai', 'kimi-k3'), true)
+  assert.equal(overridden.writes.filter(touchesAdaptive).length, 0)
+  const anthropicOverride = dsh({ user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY', modelOverrides: { 'claude-a': { reasoningEfforts: { off: null, low: 'low' } } } } } } })
+  assert.equal(await anthropicOverride.rt.enableAdaptiveCompat('anthropic', 'claude-a'), true)
+  assert.deepEqual(anthropicOverride.writes.filter(touchesAdaptive), [['llm-pi-ai', [{ op: 'set', path: ['providers', 'anthropic', 'modelOverrides', 'claude-a', 'compat', 'forceAdaptiveThinking'], value: true }]]])
+
+  // A catalog model served unchanged writes nothing and lets the step-up proceed on
+  // the catalog's own word.
+  const catalogServed = dsh({ user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } } })
+  assert.equal(await catalogServed.rt.enableAdaptiveCompat('anthropic', 'claude-a'), true)
+  assert.equal(catalogServed.writes.filter(touchesAdaptive).length, 0)
+
+  // A non-anthropic route never takes the write — the switch does not exist there.
+  const completions = dsh({ user: { providers: { relay: { ...route, api: 'openai-completions' } } } })
+  assert.equal(await completions.rt.enableAdaptiveCompat('relay', 'opus55'), true)
+  assert.equal(completions.writes.filter(touchesAdaptive).length, 0)
+
+  // No settings plane at all is inapplicable, not a refusal.
+  const bare = dsh()
+  bare.rt.ctx.get = () => undefined
+  assert.equal(await bare.rt.enableAdaptiveCompat('relay', 'opus55'), true)
+})
+
+test('every built-in preset model satisfies real dsh-compaction-basic budget on model switch', async (t) => {
+  const builtProfiles = {}
+  for (const preset of builtinPresets()) {
+    if (!Array.isArray(preset.models) || preset.models.length === 0) continue
+    const f = dsh()
+    f.rt.ctx.llm.discoverModels = async () => []
+    await f.rt.addProvider({ provider: preset.id, key: `key-${preset.id}` })
+    builtProfiles[preset.id] = f.writes[0][1][0].value
+  }
+  const root = new Context()
+  root.provide('tokenMeter', {
+    measure: () => ({ totalTokens: 100, nodes: [] }),
+    estimateMessage: message => TokenMeter.prototype.estimateMessage(message),
+  })
+  await root.plugin(LlmRuntime)
+  await root.plugin(SessionStore)
+  await root.plugin(PersistedSessionDataService)
+  await root.plugin(SessionProjectionRegistry)
+  await root.plugin(PiAiPlugin, { providers: builtProfiles })
+  await root.plugin(BasicCompactionEngine)
+  await new Promise(resolve => root.inject(['llm', 'compaction'], resolve))
+  t.after(() => root.fiber.dispose())
+
+  const agent = {
+    options: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    session: {
+      id: 'preset-compaction-check',
+      seq: 0,
+      surface: { nodes: [], replaceGeneration: 0 },
+      requestHeader: () => ({ config: { provider: 'deepseek-official', model: 'deepseek-flash' } }),
+    },
+  }
+  const signal = new AbortController().signal
+  const failures = []
+  for (const [provider, profile] of Object.entries(builtProfiles)) {
+    for (const model of profile.models) {
+      try {
+        await root.waterfall('agent/pre-step', { agent, signal, modelSelection: { provider, model: model.id } }, () => ({ provider, model: model.id }))
+      } catch (error) {
+        failures.push(`${provider}/${model.id} (W=${model.contextWindow}, maxTokens=${model.maxTokens}): ${error?.code ?? ''} ${error?.message ?? error}`)
+      }
+    }
+  }
+  assert.deepEqual(failures, [])
+})
+
+test('maxTokensFitsWindow and sanitizeMaxTokens match compaction-basic budget boundaries', () => {
+  const { maxTokensFitsWindow, sanitizeMaxTokens } = providersHost
+  assert.equal(typeof maxTokensFitsWindow, 'function')
+  assert.equal(typeof sanitizeMaxTokens, 'function')
+  const invalidPairs = [
+    [1_048_576, 1_048_576],
+    [500_000, 500_000],
+    [256_000, 256_000],
+    [1_000_000, 1_048_576],
+    [undefined, 1_048_576],
+    [204_800, 131_072],
+    [128_000, 64_000],
+    [78_020, 1],
+    [32_000, 32_000],
+    [128_000, 0],
+    [128_000, -1],
+    [128_000, 1.5],
+    [128_000, undefined],
+  ]
+  for (const [w, m] of invalidPairs) {
+    assert.equal(maxTokensFitsWindow(w, m), false, `expected invalid: ${w}/${m}`)
+    assert.equal(sanitizeMaxTokens(w, m), undefined, `expected sanitized undefined: ${w}/${m}`)
+  }
+  const validPairs = [
+    [1_000_000, 393_216],
+    [128_000, 16_384],
+    [32_000, 4_096],
+    [64_000, 8_192],
+    [204_800, 65_536],
+    [undefined, 131_072],
+    [78_021, 1],
+    [78_019, 1_000],
+  ]
+  for (const [w, m] of validPairs) {
+    assert.equal(maxTokensFitsWindow(w, m), true, `expected valid: ${w}/${m}`)
+    assert.equal(sanitizeMaxTokens(w, m), m, `expected preserved: ${w}/${m}`)
+  }
+})
+
+test('discoverModels strips oversized maxTokens across pi-ai and deepseek listings while preserving valid entries', async () => {
+  const { rt } = dsh({ keys: { DEEPSEEK_API_KEY: 'sk-ds-test-1234' } })
+  rt.ctx.get('credentials').resolve = async ref => (ref === 'DEEPSEEK_API_KEY' ? { value: 'sk-ds-test-1234', source: 'file' } : undefined)
+  rt.ctx.llm.discoverModels = async () => [
+    { id: 'd-1m', contextWindow: 1_048_576, maxTokens: 1_048_576 },
+    { id: 'd-500k', contextWindow: 500_000, maxTokens: 500_000 },
+    { id: 'd-256k', contextWindow: 256_000, maxTokens: 256_000 },
+    { id: 'd-default-1m', maxTokens: 1_048_576 },
+    { id: 'd-204k', contextWindow: 204_800, maxTokens: 131_072 },
+    { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+    { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+  ]
+  const found = await rt.discoverModels({ baseURL: 'https://gw.example/v1', api: 'openai-completions', key: 'sk-gw' })
+  const byId = Object.fromEntries(found.map(m => [m.id, m]))
+  for (const bad of ['d-1m', 'd-500k', 'd-256k', 'd-default-1m', 'd-204k']) {
+    assert.equal(byId[bad].maxTokens, undefined, `${bad} must drop oversized maxTokens`)
+  }
+  assert.equal(byId['ok-1m'].maxTokens, 393_216)
+  assert.equal(byId['ok-128k'].maxTokens, 16_384)
+  assert.equal(byId['ok-32k'].maxTokens, 4_096)
+
+  const dsFound = await rt.discoverModels(
+    { provider: 'deepseek-official', source: 'remote' },
+    {
+      fetchImpl: async () => new Response(JSON.stringify({
+        data: [
+          { id: 'ds-dirty', capabilities: { context_window: 204_800, max_output_tokens: 131_072 } },
+          { id: 'ds-default-dirty', capabilities: { max_output_tokens: 1_048_576 } },
+          { id: 'ds-ok', capabilities: { context_window: 128_000, max_output_tokens: 16_384 } },
+        ],
+      }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    },
+  )
+  assert.deepEqual(dsFound, [
+    { id: 'ds-dirty', contextWindow: 204_800 },
+    { id: 'ds-default-dirty' },
+    { id: 'ds-ok', contextWindow: 128_000, maxTokens: 16_384 },
+  ])
+})
+
+test('addProvider sanitizes custom and discovered models and rejects explicit invalid maxTokens on manual edits', async () => {
+  const dirtyAndValid = [
+    { id: 'd-1m', contextWindow: 1_048_576, maxTokens: 1_048_576 },
+    { id: 'd-500k', contextWindow: 500_000, maxTokens: 500_000 },
+    { id: 'd-256k', contextWindow: 256_000, maxTokens: 256_000 },
+    { id: 'd-default-1m', maxTokens: 1_048_576 },
+    { id: 'd-204k', contextWindow: 204_800, maxTokens: 131_072 },
+    { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+    { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+  ]
+  const custom = dsh()
+  await custom.rt.addProvider({
+    custom: true,
+    provider: 'gw',
+    api: 'openai-completions',
+    baseURL: 'https://gw.example/v1',
+    models: dirtyAndValid,
+  })
+  const savedCustom = Object.fromEntries(custom.writes[0][1][0].value.models.map(m => [m.id, m]))
+  for (const bad of ['d-1m', 'd-500k', 'd-256k', 'd-default-1m', 'd-204k']) {
+    assert.equal(savedCustom[bad].maxTokens, undefined, `custom ${bad} must strip oversized maxTokens`)
+  }
+  assert.equal(savedCustom['ok-1m'].maxTokens, 393_216)
+  assert.equal(savedCustom['ok-128k'].maxTokens, 16_384)
+  assert.equal(savedCustom['ok-32k'].maxTokens, 4_096)
+
+  const presetAuto = dsh()
+  presetAuto.rt.ctx.llm.discoverModels = async () => dirtyAndValid
+  await presetAuto.rt.addProvider({ provider: 'modelgo', key: 'mgk_clean' })
+  const savedPreset = Object.fromEntries(presetAuto.writes[0][1][0].value.models.map(m => [m.id, m]))
+  for (const bad of ['d-1m', 'd-500k', 'd-256k', 'd-default-1m', 'd-204k']) {
+    assert.equal(savedPreset[bad].maxTokens, undefined, `preset ${bad} must strip oversized maxTokens`)
+  }
+  assert.equal(savedPreset['ok-1m'].maxTokens, 393_216)
+  assert.equal(savedPreset['ok-128k'].maxTokens, 16_384)
+  assert.equal(savedPreset['ok-32k'].maxTokens, 4_096)
+
+  const cat = dsh({ catalog: { minimax: ['MiniMax-M2.7'] } })
+  cat.rt.ctx.llm.discoverModels = async () => [{ id: 'MiniMax-M2.7', contextWindow: 204_800, maxTokens: 131_072 }]
+  await assert.rejects(
+    cat.rt.addProvider({ provider: 'minimax', config: { modelOverrides: { 'MiniMax-M2.7': { maxTokens: 131_072 } } } }),
+    err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+  )
+  assert.equal(cat.writes.length, 0)
+
+  const presetManual = dsh()
+  await assert.rejects(
+    presetManual.rt.addProvider({ provider: 'modelgo', key: 'mgk_bad', config: { models: [{ id: 'm', contextWindow: 204_800, maxTokens: 131_072 }] } }),
+    err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+  )
+  assert.equal(presetManual.writes.length, 0)
+})
+
+test('saveProvider rejects explicit invalid maxTokens on models and modelOverrides while keeping valid entries', async () => {
+  const user = {
+    providers: {
+      relay: { api: 'openai-completions', baseURL: 'https://relay.example/v1', models: [{ id: 'a' }] },
+      minimax: { apiKeyEnv: 'MINIMAX_API_KEY' },
+      narrow: { api: 'openai-completions', baseURL: 'https://narrow.example/v1', defaultContextWindow: 204_800, models: [{ id: 'n' }] },
+    },
+  }
+  const { rt, writes } = dsh({ user, catalog: { minimax: ['MiniMax-M2.7'] } })
+  rt.ctx.llm.discoverModels = async (_ns, req) => (req?.provider === 'minimax'
+    ? [{ id: 'MiniMax-M2.7', contextWindow: 204_800, maxTokens: 131_072 }]
+    : [])
+  const relayDetail = await rt.providerDetail('relay')
+  writes.length = 0
+
+  for (const bad of [
+    { id: 'a', contextWindow: 1_048_576, maxTokens: 1_048_576 },
+    { id: 'a', contextWindow: 500_000, maxTokens: 500_000 },
+    { id: 'a', contextWindow: 256_000, maxTokens: 256_000 },
+    { id: 'a', maxTokens: 1_048_576 },
+    { id: 'a', contextWindow: 204_800, maxTokens: 131_072 },
+  ]) {
+    await assert.rejects(
+      rt.saveProvider({ provider: 'relay', revision: relayDetail.revision, patch: { models: [bad] } }),
+      err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+      `expected rejection for ${JSON.stringify(bad)}`,
+    )
+  }
+  assert.equal(writes.length, 0)
+
+  const mmDetail = await rt.providerDetail('minimax')
+  await assert.rejects(
+    rt.saveProvider({ provider: 'minimax', revision: mmDetail.revision, patch: { modelOverrides: { 'MiniMax-M2.7': { maxTokens: 131_072 } } } }),
+    err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+  )
+  const narrowDetail = await rt.providerDetail('narrow')
+  await assert.rejects(
+    rt.saveProvider({ provider: 'narrow', revision: narrowDetail.revision, patch: { models: [{ id: 'n', maxTokens: 131_072 }] } }),
+    err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+  )
+  assert.equal(writes.length, 0)
+
+  await rt.saveProvider({
+    provider: 'relay',
+    revision: relayDetail.revision,
+    patch: {
+      models: [
+        { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+        { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+        { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+      ],
+    },
+  })
+  assert.deepEqual(writes.at(-1)[1][0].value, [
+    { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+    { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+  ])
+})
+
+test('saveProviderModels never resurrects stale dirty maxTokens and cleans incoming oversized values', async () => {
+  const user = {
+    providers: {
+      relay: {
+        api: 'openai-completions',
+        baseURL: 'https://relay.example/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        models: [
+          { id: 'm-shrink', contextWindow: 1_000_000, maxTokens: 131_072 },
+          { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+        ],
+      },
+    },
+  }
+  const { rt, writes } = dsh({ user })
+  await rt.providersView()
+  const rev = rt.ctx.get('settings').describe().find(s => s.ns === 'llm-pi-ai').revision
+  await rt.ctx.get('settings').mutate('llm-pi-ai', [{
+    op: 'set',
+    path: ['providers', 'relay', 'models'],
+    value: [
+      { id: 'm-shrink', contextWindow: 1_000_000, maxTokens: 131_072 },
+      { id: 'm-dirty-saved', contextWindow: 1_048_576, maxTokens: 1_048_576, compat: { supportsStore: false } },
+      { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    ],
+  }], rev)
+  writes.length = 0
+
+  await rt.saveProviderModels({
+    provider: 'relay',
+    models: [
+      { id: 'm-shrink', contextWindow: 204_800 },
+      { id: 'm-dirty-saved', contextWindow: 1_048_576 },
+      { id: 'd-500k', contextWindow: 500_000, maxTokens: 500_000 },
+      { id: 'd-256k', contextWindow: 256_000, maxTokens: 256_000 },
+      { id: 'd-default-1m', maxTokens: 1_048_576 },
+      { id: 'ok-1m' },
+      { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+      { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+    ],
+  })
+  const saved = Object.fromEntries(writes.at(-1)[1][0].value.map(m => [m.id, m]))
+  assert.equal(saved['m-shrink'].maxTokens, undefined)
+  assert.equal(saved['m-dirty-saved'].maxTokens, undefined)
+  assert.deepEqual(saved['m-dirty-saved'].compat, { supportsStore: false })
+  assert.equal(saved['d-500k'].maxTokens, undefined)
+  assert.equal(saved['d-256k'].maxTokens, undefined)
+  assert.equal(saved['d-default-1m'].maxTokens, undefined)
+  assert.equal(saved['ok-1m'].maxTokens, 393_216)
+  assert.equal(saved['ok-128k'].maxTokens, 16_384)
+  assert.equal(saved['ok-32k'].maxTokens, 4_096)
+})
+
+test('boot-time repairRoutes self-heals oversized maxTokens idempotently across models, modelOverrides, and llm-deepseek', async () => {
+  let clearedWindows = 0
+  const user = {
+    providers: {
+      relay: {
+        api: 'openai-completions',
+        baseURL: 'https://relay.example/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        models: [
+          { id: 'd-1m', contextWindow: 1_048_576, maxTokens: 1_048_576, input: ['text', 'image'] },
+          { id: 'd-500k', contextWindow: 500_000, maxTokens: 500_000 },
+          { id: 'd-256k', contextWindow: 256_000, maxTokens: 256_000 },
+          { id: 'd-default-1m', maxTokens: 1_048_576 },
+          { id: 'd-204k', contextWindow: 204_800, maxTokens: 131_072 },
+          { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+          { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+          { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+        ],
+      },
+      minimax: {
+        apiKeyEnv: 'MINIMAX_API_KEY',
+        modelOverrides: {
+          'MiniMax-M2.7': { maxTokens: 131_072 },
+          'MiniMax-M2.7-highspeed': { contextWindow: 204_800, maxTokens: 131_072 },
+          'MiniMax-M3': { maxTokens: 393_216 },
+        },
+      },
+    },
+  }
+  const deepseekUser = {
+    models: [
+      { id: 'deepseek-dirty', contextWindow: 128_000, maxTokens: 128_000 },
+      { id: 'deepseek-ok', contextWindow: 128_000, maxTokens: 16_384 },
+    ],
+  }
+  const { rt, writes } = dsh({
+    user,
+    deepseekUser,
+    catalog: { minimax: ['MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'MiniMax-M3'] },
+    contextRuntime: { clearWindowCache: () => { clearedWindows += 1 } },
+  })
+  rt.ctx.llm.discoverModels = async (_ns, req) => (req?.provider === 'minimax'
+    ? [
+        { id: 'MiniMax-M2.7', contextWindow: 204_800 },
+        { id: 'MiniMax-M2.7-highspeed', contextWindow: 204_800 },
+        { id: 'MiniMax-M3', contextWindow: 1_000_000 },
+      ]
+    : [])
+
+  await rt.providersView()
+  assert.ok(clearedWindows >= 1, 'boot repair clears cached context windows')
+  const sections = rt.ctx.get('settings').describe()
+  const piUser = sections.find(s => s.ns === 'llm-pi-ai').user.providers
+  assert.deepEqual(piUser.relay.models, [
+    { id: 'd-1m', contextWindow: 1_048_576, input: ['text', 'image'] },
+    { id: 'd-500k', contextWindow: 500_000 },
+    { id: 'd-256k', contextWindow: 256_000 },
+    { id: 'd-default-1m' },
+    { id: 'd-204k', contextWindow: 204_800 },
+    { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+    { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+  ])
+  assert.deepEqual(piUser.minimax.modelOverrides, {
+    'MiniMax-M2.7-highspeed': { contextWindow: 204_800 },
+    'MiniMax-M3': { maxTokens: 393_216 },
+  })
+  assert.deepEqual(sections.find(s => s.ns === 'llm-deepseek').user.models, [
+    { id: 'deepseek-dirty', contextWindow: 128_000 },
+    { id: 'deepseek-ok', contextWindow: 128_000, maxTokens: 16_384 },
+  ])
+
+  writes.length = 0
+  const beforeSecond = clearedWindows
+  await rt.providersView()
+  assert.deepEqual(writes, [])
+  assert.equal(clearedWindows, beforeSecond)
+})
+
+test('#3876: custom-namespace adapter providers keep API keys writable, save without mutating settings, and test via their own discovery namespace', async () => {
+  const { rt, store, writes } = dsh()
+  const origDescribe = rt.ctx.get('settings').describe
+  rt.ctx.get('settings').describe = opts => [
+    ...origDescribe(opts),
+    {
+      ns: 'modelgo',
+      revision: 3,
+      value: { sites: { modelgo: { apiKeyEnv: 'MODELGO_API_KEY' } } },
+      base: { sites: { modelgo: { apiKeyEnv: 'MODELGO_API_KEY' } } },
+      user: {},
+    },
+  ]
+  const origList = rt.ctx.llm.listConfigurableProviders
+  rt.ctx.llm.listConfigurableProviders = () => [
+    ...origList(),
+    {
+      provider: 'modelgo',
+      displayName: 'ModelGo',
+      settingsNs: 'modelgo',
+      settingsPath: ['sites', 'modelgo'],
+      declared: false,
+      defaultBaseURL: 'https://api.modelgo.ai',
+    },
+  ]
+  const discoveryCalls = []
+  rt.ctx.llm.discoverModels = async (ns, req) => {
+    discoveryCalls.push([ns, req])
+    if (req?.apiKey === 'mgk_bad_secret') {
+      throw Object.assign(new Error('401 Unauthorized for key mgk_bad_secret'), { status: 401 })
+    }
+    return [
+      { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', contextWindow: 200000 },
+      { id: 'gpt-5', name: 'GPT-5', contextWindow: 128000 },
+    ]
+  }
+
+  const detail = await rt.providerDetail('modelgo')
+  assert.equal(detail.family, null)
+  assert.deepEqual(detail.fields, [])
+  assert.equal(detail.writable, false)
+  assert.deepEqual(detail.key, { ref: 'MODELGO_API_KEY', configured: false, writable: true })
+
+  // Testing with a typed key delegates to the adapter's own `settingsNs` instead of failing on missing baseURL.
+  const okProbe = await rt.testProvider({ provider: 'modelgo', key: 'mgk_probe_ok' })
+  assert.equal(okProbe.ok, true)
+  assert.equal(okProbe.mode, 'models')
+  assert.equal(okProbe.count, 2)
+  assert.deepEqual(discoveryCalls.at(-1), ['modelgo', { provider: 'modelgo', apiKey: 'mgk_probe_ok' }])
+
+  // Failed discovery sanitizes both typed and stored keys (even with custom prefixes) from errors.
+  const badProbe = await rt.testProvider({ provider: 'modelgo', key: 'mgk_bad_secret' })
+  assert.equal(badProbe.ok, false)
+  assert.equal(badProbe.status, 401)
+  assert.doesNotMatch(badProbe.error, /mgk_bad_secret/)
+
+  store.MODELGO_API_KEY = 'custom_prefix_stored_key_xyz'
+  rt.ctx.get('credentials').resolve = async ref => (ref in store ? { value: store[ref] } : undefined)
+  const prevDiscover = rt.ctx.llm.discoverModels
+  rt.ctx.llm.discoverModels = async () => {
+    throw Object.assign(new Error('401 Unauthorized for custom_prefix_stored_key_xyz'), { status: 401 })
+  }
+  const storedBadProbe = await rt.testProvider({ provider: 'modelgo' })
+  assert.equal(storedBadProbe.ok, false)
+  assert.equal(storedBadProbe.status, 401)
+  assert.doesNotMatch(storedBadProbe.error, /custom_prefix_stored_key_xyz/)
+  rt.ctx.llm.discoverModels = prevDiscover
+  delete rt.ctx.get('credentials').resolve
+  delete store.MODELGO_API_KEY
+
+  // Staging key removal must not fall back to the stored key during connection test.
+  const countBeforeRemoved = discoveryCalls.length
+  const removedProbe = await rt.testProvider({ provider: 'modelgo', key: null })
+  assert.equal(removedProbe.ok, false)
+  assert.equal(removedProbe.code, 'MISSING_CREDENTIAL')
+  assert.equal(discoveryCalls.length, countBeforeRemoved)
+
+  // Saving and removing the key writes directly to credentials without calling settings.mutate.
+  writes.length = 0
+  const afterSave = await rt.saveProvider({ provider: 'modelgo', revision: 3, patch: {}, key: 'mgk_saved_123' })
+  assert.equal(store.MODELGO_API_KEY, 'mgk_saved_123')
+  assert.deepEqual(writes, [['set', 'MODELGO_API_KEY']])
+  assert.equal(afterSave.key.configured, true)
+  assert.equal(afterSave.key.writable, true)
+
+  writes.length = 0
+  const afterRemove = await rt.saveProvider({ provider: 'modelgo', revision: 3, patch: {}, key: null })
+  assert.equal('MODELGO_API_KEY' in store, false)
+  assert.deepEqual(writes, [['unset', 'MODELGO_API_KEY']])
+  assert.equal(afterRemove.key.configured, false)
+
+  // A pi-ai provider without a named apiKeyEnv requires settings.mutate to attach one, so
+  // read-only settings must report its key as non-writable.
+  const ro = dsh({ catalog: { anthropic: ['claude-sonnet-4-5'] }, user: { providers: { anthropic: {} } } })
+  ro.rt.ctx.get('settings').writable = false
+  const roDetail = await ro.rt.providerDetail('anthropic')
+  assert.equal(roDetail.writable, false)
+  assert.equal(roDetail.key.writable, false)
+})
+
+test('#4683: read-only settings rejects removing a page-derived nativeAuth key before touching credentials, while preserving rotation and credential-only removal', async () => {
+  const withFileCreds = (env) => {
+    env.rt.ctx.get('credentials').describe = async ref => (ref in env.store
+      ? { configured: true, writable: true, source: 'file', masked: 'sk-a••••aved' }
+      : { configured: false, writable: true })
+    return env
+  }
+  const withNativeAuth = (env, id = 'anthropic') => {
+    const orig = env.rt.ctx.llm.listConfigurableProviders
+    env.rt.ctx.llm.listConfigurableProviders = () => orig().map(entry => (entry.provider === id
+      ? { ...entry, nativeAuth: { env: [keyRefFor(id)], oauth: false } }
+      : entry))
+    return env
+  }
+
+  // 1) Read-only settings on a catalog pi-ai provider with nativeAuth and a page-derived apiKeyEnv:
+  //    removing the key would require unsetting apiKeyEnv, so reject before touching credentials.
+  const derived = withNativeAuth(withFileCreds(dsh({
+    catalog: { anthropic: ['claude-sonnet-4-5'] },
+    user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } },
+    keys: { ANTHROPIC_API_KEY: 'sk-ant-saved' },
+  })))
+  derived.rt.ctx.get('settings').writable = false
+
+  const detail = await derived.rt.providerDetail('anthropic')
+  assert.equal(detail.writable, false)
+  assert.equal(detail.key.writable, true)
+  assert.equal(detail.key.removable, false)
+
+  derived.writes.length = 0
+  await assert.rejects(
+    derived.rt.saveProvider({ provider: 'anthropic', revision: detail.revision, patch: {}, key: null }),
+    err => err?.code === 'bot/invalid' && /cannot be removed while settings are read-only/.test(err.message),
+  )
+  assert.equal(derived.store.ANTHROPIC_API_KEY, 'sk-ant-saved')
+  assert.deepEqual(derived.writes, [])
+
+  // Rotating the key still writes directly to credentials without mutating settings.
+  const rotated = await derived.rt.saveProvider({ provider: 'anthropic', revision: detail.revision, patch: {}, key: 'sk-ant-rotated' })
+  assert.equal(derived.store.ANTHROPIC_API_KEY, 'sk-ant-rotated')
+  assert.deepEqual(derived.writes, [['set', 'ANTHROPIC_API_KEY']])
+  assert.equal(rotated.key.writable, true)
+  assert.equal(rotated.key.removable, false)
+
+  // 2) Even when settings reports writable, a failed settings.mutate must abort before credentials.unset.
+  const atomic = withNativeAuth(withFileCreds(dsh({
+    catalog: { anthropic: ['claude-sonnet-4-5'] },
+    user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } },
+    keys: { ANTHROPIC_API_KEY: 'sk-ant-saved' },
+  })))
+  atomic.rt.ctx.get('settings').mutate = async () => { throw new Error('settings file locked') }
+  atomic.writes.length = 0
+  await assert.rejects(
+    atomic.rt.saveProvider({ provider: 'anthropic', revision: 0, patch: {}, key: null }),
+    /settings file locked/,
+  )
+  assert.equal(atomic.store.ANTHROPIC_API_KEY, 'sk-ant-saved')
+  assert.deepEqual(atomic.writes, [])
+
+  // 3) Read-only settings still allows credential-only removal when no apiKeyEnv cleanup is needed:
+  //    (a) custom-namespace adapter (ModelGo)
+  const customNs = withFileCreds(dsh({ keys: { MODELGO_API_KEY: 'mgk_saved_ro' } }))
+  const origDescribe = customNs.rt.ctx.get('settings').describe
+  customNs.rt.ctx.get('settings').describe = opts => [
+    ...origDescribe(opts),
+    {
+      ns: 'modelgo',
+      revision: 3,
+      value: { sites: { modelgo: { apiKeyEnv: 'MODELGO_API_KEY' } } },
+      base: { sites: { modelgo: { apiKeyEnv: 'MODELGO_API_KEY' } } },
+      user: {},
+    },
+  ]
+  const origList = customNs.rt.ctx.llm.listConfigurableProviders
+  customNs.rt.ctx.llm.listConfigurableProviders = () => [
+    ...origList(),
+    { provider: 'modelgo', displayName: 'ModelGo', settingsNs: 'modelgo', settingsPath: ['sites', 'modelgo'], declared: false },
+  ]
+  customNs.rt.ctx.get('settings').writable = false
+  const modelgoDetail = await customNs.rt.providerDetail('modelgo')
+  assert.equal(modelgoDetail.key.writable, true)
+  assert.equal(modelgoDetail.key.removable, undefined)
+  customNs.writes.length = 0
+  const afterModelgoRemove = await customNs.rt.saveProvider({ provider: 'modelgo', revision: 3, patch: {}, key: null })
+  assert.equal('MODELGO_API_KEY' in customNs.store, false)
+  assert.deepEqual(customNs.writes, [['unset', 'MODELGO_API_KEY']])
+  assert.equal(afterModelgoRemove.key.configured, false)
+
+  //    (b) nativeAuth catalog provider whose apiKeyEnv comes from base (unsetting user layer would not drop it)
+  const baseNamed = withNativeAuth(withFileCreds(dsh({
+    catalog: { anthropic: ['claude-sonnet-4-5'] },
+    base: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } },
+    keys: { ANTHROPIC_API_KEY: 'sk-ant-base' },
+  })))
+  baseNamed.rt.ctx.get('settings').writable = false
+  const baseDetail = await baseNamed.rt.providerDetail('anthropic')
+  assert.equal(baseDetail.key.removable, undefined)
+  baseNamed.writes.length = 0
+  await baseNamed.rt.saveProvider({ provider: 'anthropic', revision: baseDetail.revision, patch: {}, key: null })
+  assert.equal('ANTHROPIC_API_KEY' in baseNamed.store, false)
+  assert.deepEqual(baseNamed.writes, [['unset', 'ANTHROPIC_API_KEY']])
+
+  // 4) Read-only settings also rejects attaching a new derived apiKeyEnv on a pi-ai route without one.
+  const unnamed = withNativeAuth(withFileCreds(dsh({
+    catalog: { anthropic: ['claude-sonnet-4-5'] },
+    user: { providers: { anthropic: {} } },
+  })))
+  unnamed.rt.ctx.get('settings').writable = false
+  unnamed.writes.length = 0
+  await assert.rejects(
+    unnamed.rt.saveProvider({ provider: 'anthropic', revision: 0, patch: {}, key: 'sk-ant-new' }),
+    err => err?.code === 'bot/invalid' && /cannot be set while settings are read-only/.test(err.message),
+  )
+  assert.equal('ANTHROPIC_API_KEY' in unnamed.store, false)
+  assert.deepEqual(unnamed.writes, [])
+})
+
+test('probeStreamModel attaches synthetic provider-test sessionId only when isPiAi is true', async () => {
+  const seen = []
+  const llm = {
+    stream: async function* (options) {
+      seen.push({ hasSessionId: Object.hasOwn(options, 'sessionId'), sessionId: options.sessionId, purpose: options.purpose })
+      yield { type: 'text-delta', text: 'OK' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  }
+
+  // Default (omitted isPiAi) fails closed and omits sessionId.
+  const defaultRes = await probeStreamModel({ llm, provider: 'neartoken', model: 'nt-1' })
+  assert.equal(defaultRes.ok, true)
+  assert.deepEqual(seen.at(-1), { hasSessionId: false, sessionId: undefined, purpose: 'provider-test' })
+
+  // Explicit isPiAi: false omits sessionId.
+  const nonPiAiRes = await probeStreamModel({ llm, provider: 'deepseek-official', model: 'deepseek-flash', isPiAi: false })
+  assert.equal(nonPiAiRes.ok, true)
+  assert.deepEqual(seen.at(-1), { hasSessionId: false, sessionId: undefined, purpose: 'provider-test' })
+
+  // Explicit isPiAi: true sends the deterministic one-way digest for cache/session affinity.
+  const piAiRes = await probeStreamModel({ llm, provider: 'opencode-go', model: 'claude-haiku-5-5', isPiAi: true })
+  assert.equal(piAiRes.ok, true)
+  assert.deepEqual(seen.at(-1), {
+    hasSessionId: true,
+    sessionId: stableCacheKey('provider-test', 'opencode-go', 'claude-haiku-5-5'),
+    purpose: 'provider-test',
+  })
+})
+
+test('testProvider scopes synthetic probe sessionId to active llm-pi-ai routes and omits it for DeepSeek and third-party adapters', async () => {
+  const { rt } = dsh({
+    keys: { DEEPSEEK_API_KEY: 'sk-ds-test', NEARTOKEN_API_KEY: 'sk-nt-test', ANTHROPIC_API_KEY: 'sk-ant-test' },
+    user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } },
+    catalog: { anthropic: ['claude-a'] },
+  })
+  const origDescribe = rt.ctx.get('settings').describe
+  rt.ctx.get('settings').describe = opts => [
+    ...origDescribe(opts),
+    {
+      ns: 'ui-neartoken-provider',
+      revision: 1,
+      value: { apiKeyEnv: 'NEARTOKEN_API_KEY' },
+      base: { apiKeyEnv: 'NEARTOKEN_API_KEY' },
+      user: {},
+    },
+  ]
+  const origListProviders = rt.ctx.llm.listProviders
+  rt.ctx.llm.listProviders = () => [...origListProviders(), { id: 'neartoken', name: 'NearToken' }]
+  const origListModels = rt.ctx.llm.listModels
+  rt.ctx.llm.listModels = async id => (id === 'neartoken' ? [{ id: 'nt-chat', name: 'NearToken Chat' }] : origListModels(id))
+  const origListConfigurable = rt.ctx.llm.listConfigurableProviders
+  rt.ctx.llm.listConfigurableProviders = () => [
+    ...origListConfigurable(),
+    { provider: 'neartoken', displayName: 'NearToken', settingsNs: 'ui-neartoken-provider', settingsPath: [] },
+  ]
+  rt.ctx.get('credentials').resolve = async ref => ({
+    DEEPSEEK_API_KEY: { value: 'sk-ds-test', source: 'file' },
+    NEARTOKEN_API_KEY: { value: 'sk-nt-test', source: 'file' },
+    ANTHROPIC_API_KEY: { value: 'sk-ant-test', source: 'file' },
+  }[ref])
+
+  const calls = []
+  rt.ctx.llm.stream = async function* (options) {
+    calls.push({
+      provider: options.provider,
+      model: options.model,
+      purpose: options.purpose,
+      hasSessionId: Object.hasOwn(options, 'sessionId'),
+      sessionId: options.sessionId,
+    })
+    yield { type: 'text-delta', text: 'OK' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+
+  // 1) Active llm-pi-ai route gets the synthetic provider-test cache key (both via fallback and rt.isPiAiProvider).
+  const piAiRes = await rt.testProvider({ provider: 'anthropic', model: 'claude-a' })
+  assert.equal(piAiRes.ok, true)
+  assert.deepEqual(calls.at(-1), {
+    provider: 'anthropic',
+    model: 'claude-a',
+    purpose: 'provider-test',
+    hasSessionId: true,
+    sessionId: stableCacheKey('provider-test', 'anthropic', 'claude-a'),
+  })
+
+  // 2) Saved native DeepSeek route omits sessionId.
+  const dsRes = await rt.testProvider({ provider: 'deepseek-official', model: 'deepseek-flash' })
+  assert.equal(dsRes.ok, true)
+  assert.deepEqual(calls.at(-1), {
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    purpose: 'provider-test',
+    hasSessionId: false,
+    sessionId: undefined,
+  })
+
+  // 3) Saved third-party custom-namespace adapter (dsh-neartoken) omits sessionId.
+  const ntRes = await rt.testProvider({ provider: 'neartoken', model: 'nt-chat' })
+  assert.equal(ntRes.ok, true)
+  assert.deepEqual(calls.at(-1), {
+    provider: 'neartoken',
+    model: 'nt-chat',
+    purpose: 'provider-test',
+    hasSessionId: false,
+    sessionId: undefined,
+  })
+
+  // 4) When rt.isPiAiProvider returns false (e.g. third-party adapter shadows a route), sessionId is omitted.
+  rt.isPiAiProvider = () => false
+  const shadowedRes = await rt.testProvider({ provider: 'anthropic', model: 'claude-a' })
+  assert.equal(shadowedRes.ok, true)
+  assert.deepEqual(calls.at(-1), {
+    provider: 'anthropic',
+    model: 'claude-a',
+    purpose: 'provider-test',
+    hasSessionId: false,
+    sessionId: undefined,
+  })
 })

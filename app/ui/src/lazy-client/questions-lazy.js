@@ -3,7 +3,7 @@ import { createChunkLoader, createLazyGate, createLazyPass } from '../retryable-
 
 const loadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/questions.js'),
-  /\/questions(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'questions',
 )
 
 export const AskUserCell = createLazyPass(loadMod, 'AskUserCell')

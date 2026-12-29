@@ -14,18 +14,28 @@ export function reloadWindowSafely(options) {
   return requestWindowReload(options)
 }
 
-function findChunkUrl(error, chunkPattern) {
+function toChunkRegExp(chunkPattern) {
   if (!chunkPattern) return null
+  if (typeof chunkPattern === 'string') {
+    const escaped = chunkPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return new RegExp(`/${escaped}(?:-[^/?#]+)?\\.js(?:$|[?#])`, 'i')
+  }
+  return chunkPattern
+}
+
+function findChunkUrl(error, chunkPattern) {
+  const pattern = toChunkRegExp(chunkPattern)
+  if (!pattern) return null
   const msg = String(error?.message ?? error ?? '')
   const urlMatches = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? []
   for (const candidate of urlMatches) {
-    if (chunkPattern.test(candidate)) return candidate
+    if (pattern.test(candidate)) return candidate
   }
   try {
     const entries = globalThis.performance?.getEntriesByType?.('resource') ?? []
     for (let i = entries.length - 1; i >= 0; i -= 1) {
       const name = String(entries[i]?.name ?? '')
-      if (chunkPattern.test(name)) return name
+      if (pattern.test(name)) return name
     }
   } catch {
     // Ignore restricted performance API environments.

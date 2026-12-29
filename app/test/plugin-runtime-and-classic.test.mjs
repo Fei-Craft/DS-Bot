@@ -51,7 +51,7 @@ const entryCode = `
   export { AppearancePage } from '../ds-bot/src/client/appearance-page.js'
   export { Switch } from '../ds-bot/src/client/bot-settings.js'
   export { allThemes } from '../ds-bot/src/client/themes.js'
-  export { SHAPES } from '../ds-bot/src/client/characters.js'
+  export { SHAPES } from '../ds-bot/src/shared/characters.js'
   export { CommandPalette } from '../ds-bot/src/client/palette.js'
   export { ContextMenu } from '../ds-bot/src/client/context-menu.js'
   export { FolderMenu } from '../ds-bot/src/client/folder-menu.js'
@@ -1773,7 +1773,7 @@ test('ClassicSidebar read-only banner, ClassicHeader panel/browser toggles, Agen
   assert.deepEqual(forkedIds, ['cs-1'])
 })
 
-test('Classic archive restore removes the row without a loading flash or duplicate list read', async () => {
+for (const rosterChanges of [true, false]) test('Classic archive restore refreshes once without a loading flash, roster changes: ' + rosterChanges, async () => {
   let reads = 0
   let restores = 0
   let release
@@ -1781,6 +1781,7 @@ test('Classic archive restore removes the row without a loading flash or duplica
   const { mod } = loadMod(async (method, body) => {
     if (method === 'engine-archived-unarchive') {
       assert.equal(body.sessionId, 'first')
+      assert.equal(body.requireAgent, true)
       restores++
       await gate
       return {}
@@ -1793,7 +1794,7 @@ test('Classic archive restore removes the row without a loading flash or duplica
   const props = {
     sessions: [], rosterKey: 'initial', ready: true, readOnly: true,
     view: { group: 'none', sort: 'updated', archived: true, manual: [], collapsed: [] },
-    actions: { refreshClassicSessions() { props.rosterKey = 'restored' } },
+    actions: { refreshClassicSessions() { if (rosterChanges) props.rosterKey = 'restored' } },
   }
   const mounted = new Map()
   const draw = () => renderTree(mod.ClassicList, props, mounted)

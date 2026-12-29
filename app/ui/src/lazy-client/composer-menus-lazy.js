@@ -14,7 +14,7 @@ export {
 
 const loadComposerMenusChunk = createChunkLoader(
   () => import('../composer-menus.js'),
-  /\/composer-menus(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'composer-menus',
 )
 
 let cachedMod = null

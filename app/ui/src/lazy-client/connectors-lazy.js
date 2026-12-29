@@ -3,7 +3,7 @@ import { createChunkLoader, createLazyGate, createLazyPass } from '../retryable-
 
 const loadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/connectors.js'),
-  /\/connectors(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'connectors',
 )
 
 export const ConnectorToolCell = createLazyPass(loadMod, 'ConnectorToolCell')
