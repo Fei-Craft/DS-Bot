@@ -820,3 +820,48 @@ test('displayItems emits a pending show_view inline for visible turns, and omits
   const afterLegacyAmbiguous = (await call('chat', { botId: 'writer' })).value
   assert.equal(afterLegacyAmbiguous.items.filter(item => item.kind === 'closed').length, 0)
 })
+
+test('view-reply restores the card when sessions.flush() returns false, and a consumed PUBLISH_ISSUE is not restored', async (t) => {
+  const { ctx, call, show, team, sent, stop } = await start()
+  t.after(stop)
+  await show('writer-now', { title: 'Pick', view: CHOICES }, 'call-view')
+  const pending = (await team()).views['writer-now']
+
+  ctx.sessions.flush = async () => false
+  const failed = await call('view-reply', { sessionId: 'writer-now', viewId: pending.id, action: 'pick', values: { selected: ['A'] } })
+  assert.equal(failed.ok, false)
+  assert.match(failed.error.message, /flush/i)
+  assert.equal(sent.length, 1, 'view reply was enqueued before flush returned false')
+  assert.equal((await team()).views['writer-now'].id, pending.id, 'failed flush must restore the pending view')
+
+  ctx.sessions.flush = async () => true
+  const answered = await call('view-reply', { sessionId: 'writer-now', viewId: pending.id, action: 'pick', values: { selected: ['A'] } })
+  assert.equal(answered.ok, true)
+  assert.equal((await team()).views['writer-now'], undefined)
+  sent.length = 0
+
+  let writes = 0
+  rt.publishDsBotIssue = async () => {
+    writes += 1
+    return 'https://github.com/Fei-Craft/DS-Bot/issues/42'
+  }
+  const draft = await prepareIssue()
+  assert.equal((await show('writer-now', draft)).concluded, true)
+  const issuePending = (await team()).views['writer-now']
+  const issueReply = {
+    sessionId: 'writer-now',
+    viewId: issuePending.id,
+    action: draft.view.children.at(-1).id,
+    values: { confirmed: true },
+  }
+  ctx.sessions.flush = async () => false
+  const issueFailed = await call('view-reply', issueReply)
+  assert.equal(issueFailed.ok, false)
+  assert.match(issueFailed.error.message, /flush/i)
+  assert.equal(writes, 1, 'PUBLISH_ISSUE already ran before the failed flush')
+  assert.equal((await team()).views['writer-now'], undefined, 'a consumed PUBLISH_ISSUE view must not be restored')
+  const retry = await call('view-reply', issueReply)
+  assert.equal(retry.ok, false)
+  assert.equal(retry.error.code, 'bot/stale')
+  assert.equal(writes, 1)
+})

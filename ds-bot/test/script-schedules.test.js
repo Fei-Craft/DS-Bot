@@ -83,7 +83,7 @@ function makeFakeAgent(id, sentMessages) {
   }
 }
 
-function setupHost(t, { ptcRuntime, tools = [], approvalDecision = 'allowed-once', team = TEAM, readOnly = false } = {}) {
+function setupHost(t, { ptcRuntime, tools = [], approvalDecision = 'allowed-once', team = TEAM, readOnly = false, sessions } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-script-sched-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(team))
   const sentMessages = []
@@ -101,6 +101,7 @@ function setupHost(t, { ptcRuntime, tools = [], approvalDecision = 'allowed-once
       list: () => [...agentsMap.values()],
     },
     ...(ptcRuntime ? { ptcRuntime } : {}),
+    ...(sessions === undefined ? {} : { sessions }),
     ...(approvalDecision === null ? {} : {
       approval: {
         async request(req) {
@@ -620,6 +621,64 @@ test('delivery failure does not commit dedup state and counts toward circuit bre
   assert.equal(run.value.view.tasks[0].triggerCount, 0)
   const persisted = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
   assert.deepEqual(persisted.tasks[0].state, {}, 'dedup state must NOT be persisted when delivery fails')
+})
+
+test('delivery flush returning false fails followup and inbox.enqueue wakes without committing dedup state', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  let flushResult = false
+  const enqueued = []
+  const inboxAgent = {
+    id: 'w1',
+    session: { id: 'w1', header: { delegationDepth: 0 } },
+    options: { subagentDepth: 0 },
+    inbox: { enqueue(message) { enqueued.push(message) } },
+  }
+  const { home, call, agentsMap, sentMessages } = setupHost(t, { ptcRuntime, sessions: { flush: async () => flushResult } })
+  agentsMap.set('w1', inboxAgent)
+  const script = 'await state.set({ key: "seen", value: "v1" }); return "Wake up";'
+
+  const followupTask = await call('schedule-create', {
+    mode: 'script',
+    target: 'm1',
+    title: 'Flush false followup',
+    script,
+    when: { kind: 'every', minutes: 5 },
+  })
+  const followupId = followupTask.value.tasks.find(task => task.title === 'Flush false followup').id
+  const followupRun = await call('schedule-run', { id: followupId, dryRun: false })
+  assert.equal(followupRun.value.result.outcome, 'error')
+  assert.match(followupRun.value.result.error, /Delivery failed: Session flush for m1 returned false/)
+  assert.equal(followupRun.value.view.tasks[0].checkCount, 1)
+  assert.equal(followupRun.value.view.tasks[0].consecutiveErrors, 1)
+  assert.equal(followupRun.value.view.tasks[0].triggerCount, 0)
+  assert.equal(sentMessages.length, 1, 'followup was enqueued before flush returned false')
+  let persisted = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+  assert.deepEqual(persisted.tasks.find(task => task.id === followupId).state, {}, 'dedup state must NOT be persisted when flush returns false')
+
+  const inboxTask = await call('schedule-create', {
+    mode: 'script',
+    target: 'w1',
+    title: 'Flush false inbox',
+    script,
+    when: { kind: 'every', minutes: 5 },
+  })
+  const inboxId = inboxTask.value.tasks.find(task => task.title === 'Flush false inbox').id
+  const inboxRun = await call('schedule-run', { id: inboxId, dryRun: false })
+  assert.equal(inboxRun.value.result.outcome, 'error')
+  assert.match(inboxRun.value.result.error, /Delivery failed: Session flush for w1 returned false/)
+  assert.equal(inboxRun.value.view.tasks[0].consecutiveErrors, 1)
+  assert.equal(inboxRun.value.view.tasks[0].triggerCount, 0)
+  assert.equal(enqueued.length, 1, 'inbox.enqueue was called before flush returned false')
+  persisted = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+  assert.deepEqual(persisted.tasks.find(task => task.id === inboxId).state, {}, 'inbox.enqueue flush false must NOT persist dedup state')
+
+  flushResult = undefined
+  const recovered = await call('schedule-run', { id: followupId, dryRun: false })
+  assert.equal(recovered.value.result.outcome, 'triggered')
+  assert.equal(recovered.value.view.tasks[0].triggerCount, 1)
+  assert.equal(recovered.value.view.tasks[0].consecutiveErrors, 0)
+  persisted = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+  assert.deepEqual(persisted.tasks.find(task => task.id === followupId).state, { seen: 'v1' })
 })
 
 test('locked vault preserves script task coordinates while redacting text fields', async (t) => {

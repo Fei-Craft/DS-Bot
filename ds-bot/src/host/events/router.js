@@ -4278,8 +4278,14 @@ export function createEventRouter(rt, eventLedger, {
       // can never invoke `agent.followup` after losing ownership during async awaits.
       assertLeaseCurrent(token, 'events:room-followup')
       agent.followup(message, { idempotencyKey: idemKey })
+      const flushed = await rt.ctx.sessions.flush(agent.session)
+      if (flushed === false) {
+        throw Object.assign(
+          new Error(`Session flush for ${sessionId} returned false`),
+          { code: 'session/flush-failed', delivered: true, sessionId },
+        )
+      }
       told()
-      await rt.ctx.sessions.flush(agent.session)
       return { outcome: 'delivered', sessionId, deduplicated: false }
     }
 

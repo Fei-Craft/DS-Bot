@@ -577,7 +577,8 @@ export function install(rt) {
     if (isStaleGoalRelay()) return
     if (goal !== 'draft') rt.noteRoomRelayQueued?.(room.id, exchangeId)
     try {
-      const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
+      const targetSessionId = rt.sessionOfRoom(room)
+      const agent = await rt.resolveAgent(targetSessionId)
       if (isStaleGoalRelay()) {
         rt.roomRelayTaken?.(room.id, exchangeId)
         return
@@ -586,7 +587,13 @@ export function install(rt) {
         content: [{ type: 'text', text }],
         source: { kind: SOURCE_KIND, form: 'relay', role: 'goal', goal, goalId, exchangeId, stopGen, senderName, roomId: room.id, ...(origin?.via === undefined ? {} : { via: origin.via }) },
       }))
-      await ctx.sessions.flush(agent.session)
+      const flushed = await ctx.sessions.flush(agent.session)
+      if (flushed === false) {
+        throw Object.assign(
+          new Error(`Session flush for ${targetSessionId} returned false`),
+          { code: 'session/flush-failed', delivered: true, sessionId: targetSessionId },
+        )
+      }
     } catch (error) {
       if (goal !== 'draft') rt.roomRelayTaken?.(room.id, exchangeId)
       throw error

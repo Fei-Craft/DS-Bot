@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -29,11 +29,12 @@ async function start() {
   writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
   const ctx = fakeContext()
   const followups = []
+  let flushResult
   Object.assign(ctx, {
     workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} },
     sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async sessionId => ({ agent: { session: { id: sessionId }, followup: message => followups.push(message) } }), selectModel: async () => {} },
     sessionTitle: { rename: async () => {} },
-    sessions: { flush: async () => {} },
+    sessions: { flush: async () => flushResult },
   })
   let route
   const register = ctx.connection.fetch.register
@@ -58,7 +59,11 @@ async function start() {
   const questions = async () => (await call('state', {})).value.questions
   // Loading once fills the Session-owner indexes turns.js filters events by.
   await rt.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: { id: 'chief' } })
-  return { emit, ask, call, questions, followups, stop: async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) } }
+  return {
+    home, emit, ask, call, questions, followups,
+    setFlushResult(value) { flushResult = value },
+    stop: async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) },
+  }
 }
 
 const text = value => [{ type: 'text', text: value }]
@@ -145,4 +150,28 @@ test('a card carried from an earlier segment closes as dismissed even when the n
   // Same-segment same-callId re-entry must NOT mark itself dismissed.
   await ask('writer', 'call-dup')
   assert.equal(rt.state.closedCards.writer, undefined)
+})
+
+test('answering a question with sessions.flush() === false restores the open card and skips resolution', async (t) => {
+  const { home, emit, ask, call, questions, followups, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
+  await ask('writer', 'call-1')
+  const asked = (await questions()).writer
+
+  setFlushResult(false)
+  const failed = await call('answer-question', { sessionId: 'writer', questionId: asked.id, answer: { selected: ['Lookout'] } })
+  assert.equal(failed.ok, false)
+  assert.match(failed.error.message, /flush/i)
+  assert.equal(followups.length, 1, 'answer reply was enqueued before flush returned false')
+  assert.equal((await questions()).writer.id, asked.id, 'failed flush must restore the open question card')
+  const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(saved.questions.writer.id, asked.id, 'failed flush must not save the question as resolved')
+
+  setFlushResult(undefined)
+  const answered = await call('answer-question', { sessionId: 'writer', questionId: asked.id, answer: { selected: ['Lookout'] } })
+  assert.equal(answered.ok, true)
+  assert.equal((await questions()).writer, undefined)
+  assert.equal(followups.length, 2)
 })

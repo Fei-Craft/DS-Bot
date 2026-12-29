@@ -2960,7 +2960,13 @@ export function createRunCoordinator(rt, auth, { maxMemRuns = MAX_MEM_RUNS } = {
         await rt.ensureCapabilities(action.sessionId, { visible: true })
         const agent = await rt.resolveAgent(action.sessionId)
         agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source: { ...reply.source, rpcId: `api:${principal.keyId}:${record.runId}:v` } }))
-        await ctx.sessions.flush(agent.session)
+        const flushed = await ctx.sessions.flush(agent.session)
+        if (flushed === false) {
+          throw Object.assign(
+            new Error(`Session flush for ${action.sessionId} returned false`),
+            { code: 'session/flush-failed', delivered: true, sessionId: action.sessionId },
+          )
+        }
       } catch (error) {
         state.views[action.sessionId] ??= pending
         throw error

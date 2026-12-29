@@ -8884,3 +8884,53 @@ test('R24-P2b: real Windows NTFS 8.3 short-path integration covers canonicalizat
   )
 })
 
+// =============================================================================
+// S36-G: Room-target wake must reject sessions.flush() === false
+// =============================================================================
+test('S36-G: room wake rejects sessions.flush() === false, keeps aside notes, and records failed_dlq instead of delivered', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { router, ledger, acceptEvent } = h.rt.events
+  const watch = router.saveWatch({
+    kind: 'push',
+    mode: 'wake',
+    target: { kind: 'room', roomId: 'r1' },
+    config: { match: { sourceId: 'flush-false-room' }, fastPath: { coalesceMs: 0 } },
+    only: ['urgent'],
+  }, { isUser: true })
+
+  await acceptEvent({
+    source: { kind: 'api', id: 'flush-false-room', name: 'FlushFalse' },
+    eventType: 'deploy.note',
+    summary: 'Quiet side note',
+    dedupeKey: 'flush-false-aside-1',
+  })
+  assert.equal(router.getWatch(watch.id).aside?.items?.[0]?.title, 'Quiet side note')
+
+  const origFlush = h.ctx.sessions.flush
+  h.ctx.sessions.flush = async (session) => (session?.id === 'r1' ? false : origFlush(session))
+  try {
+    const result = await acceptEvent({
+      source: { kind: 'api', id: 'flush-false-room', name: 'FlushFalse' },
+      eventType: 'deploy.alert',
+      summary: 'URGENT room wake',
+      dedupeKey: 'flush-false-wake-1',
+    })
+    const eventId = result.event?.id ?? result.eventId
+    const dKey = router.deliveryKeyOf(eventId, watch.id, 'room:r1')
+    const followups = h.followups.filter(item => item.sessionId === 'r1')
+    assert.equal(followups.length, 1, 'room wake was enqueued before flush returned false')
+    assert.match(followups[0].msg.content[0].text, /Quiet side note/, 'aside note must ride with the wake envelope')
+
+    assert.equal(router.getWatch(watch.id).aside?.items?.[0]?.title, 'Quiet side note', 'failed flush must not mark the aside note told')
+    assert.equal(router.getWatch(watch.id).hitCount, 0, 'failed flush must not record a watch hit')
+    const dead = router.listDeadLetters().find(item => item.watchId === watch.id && item.deliveryKey === dKey)
+    assert.ok(dead, 'failed flush must preserve the event in the DLQ')
+    assert.match(dead.reason ?? '', /flush/i)
+    const recorded = ledger.readEvent(eventId)
+    assert.equal(recorded.decisions.some(d => d.outcome === 'delivered'), false, 'failed flush must never record delivered')
+    assert.equal(recorded.decisions.some(d => d.outcome === 'failed_dlq'), true, 'failed flush must record failed_dlq')
+  } finally {
+    h.ctx.sessions.flush = origFlush
+  }
+})

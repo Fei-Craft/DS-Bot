@@ -2645,6 +2645,16 @@ export function install(rt) {
     return issuePrompt()
   }
 
+  const flushReplySession = async (sessionId, agent) => {
+    const flushed = await ctx.sessions.flush(agent.session)
+    if (flushed === false) {
+      throw Object.assign(
+        new Error(`Session flush for ${sessionId} returned false`),
+        { code: 'session/flush-failed', delivered: true, sessionId },
+      )
+    }
+  }
+
   // The user's answer to an ask_user card, from the web or an IM chat. A Bot id or an
   // earlier part of its own chat means the current one.
   async function answerQuestion(sessionRef, questionId, answer, requestId) {
@@ -2673,7 +2683,7 @@ export function install(rt) {
         const agent = await rt.resolveAgent(sessionId)
         await rt.drainPendingNotes?.(sessionId, { agent })
         agent.followup(createUserMessage({ content, source }))
-        await ctx.sessions.flush(agent.session)
+        await flushReplySession(sessionId, agent)
       }
     } catch (error) {
       state.questions[sessionId] ??= question
@@ -2728,7 +2738,7 @@ export function install(rt) {
       } else {
         await rt.drainPendingNotes?.(sessionId, { agent })
         agent.followup(createUserMessage({ content, source }))
-        await ctx.sessions.flush(agent.session)
+        await flushReplySession(sessionId, agent)
       }
     } catch (error) {
       if (!consumed) state.views[sessionId] ??= pending
