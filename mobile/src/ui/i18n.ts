@@ -100,7 +100,6 @@ export const MOBILE_ZH: Record<string, string> = {
   'Pairing link': '配对链接',
   'Forget this computer': '忘记这台电脑',
   'Tap again to forget': '再点一次确认忘记',
-  'Needs you': '等你处理',
   'Nothing needs you': '没有要等你的事',
   'Version': '版本',
   '{count} new': '{count} 条新消息',
