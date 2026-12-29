@@ -25,7 +25,7 @@ import { answerSender } from '../src/host/turns.js'
 // messages, actions and statuses. `fail` makes send throw once per call queued.
 // `quote` says the platform hands back quoted replies, so the host keeps what it
 // sent; it is off by default, like most platforms.
-const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
+const fakeAdapter = ({ buttons = true, quote = false, refusalHooks = true } = {}) => {
   const sent = []
   const sends = new EventEmitter()
   const edited = []
@@ -71,6 +71,20 @@ const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
         },
         edit: async (chat, messageId, body) => { edited.push({ chat, messageId, ...body }) },
         typing: async (chat) => { typed.push(chat) },
+        onReplyStream: (chatKey, text, phase, meta) => {
+          adapter.streams = [...(adapter.streams ?? []), { chatKey, text, phase, meta }]
+        },
+        onReplyStreamEnd: (chatKey, text) => {
+          adapter.streamEnds = [...(adapter.streamEnds ?? []), { chatKey, text }]
+        },
+        ...(refusalHooks ? {
+          onQueueLimitReached: (chatKey, message) => {
+            adapter.queueRefusals = [...(adapter.queueRefusals ?? []), { chatKey, message }]
+          },
+          onTokenBudgetExceeded: (chatKey, used, budget, message) => {
+            adapter.tokenRefusals = [...(adapter.tokenRefusals ?? []), { chatKey, used, budget, message }]
+          },
+        } : {}),
         stop: () => { adapter.stopped = (adapter.stopped ?? 0) + 1 },
       }
     },
@@ -960,6 +974,32 @@ test('question card: buttons answer it, a stranger press is ignored, settled els
   await s.rt.save()
   await s.rt.imWhenIdle()
   assert.equal(s.fake.edited.length, 2)
+})
+
+test('question card: a comma-separated multi-pick answers with every picked option', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which models?', options: [{ label: 'Qwen' }, { label: 'DeepSeek' }, { label: 'GLM' }], multiSelect: true }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  // The WeCom checkbox vote composes the picked option indices into one action.
+  // Empty or non-numeric parts must be dropped, not coerced: Number('') === 0
+  // would silently pick the first option.
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:,,x', messageId: 1 })
+  assert.ok(s.rt.state.questions.a !== undefined, 'a pick of only invalid parts answers nothing')
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0,2', messageId: 1 })
+  assert.ok(s.rt.state.questions.a === undefined, 'the multi-pick answers the card')
+  const answer = s.agentOf('a')?.lastFollowup
+  assert.ok(answer, 'the answer reached the Bot')
+  const payload = JSON.parse(String(answer.content?.[0]?.text ?? ''))
+  assert.deepEqual(payload.answers[0].selected, ['Qwen', 'GLM'], 'exactly the picked options answer')
 })
 
 test('a settled card leaves the runtime file once its source is gone; an open one stays', async (t) => {
@@ -7351,6 +7391,130 @@ test('#3337: Telegram bound group reply survives workspace instruction load/refr
   assert.equal(s.fake.sent.length, beforeRebind, 'rebound group must still not receive the old room reply')
 })
 
+
+// The live-typing bridge: feed stream events for a turn that started from an
+// IM chat must reach that chat's adapter through the origin lookup, with the
+// accumulated text; sessions without an IM origin never get there.
+test('feed stream events reach the IM adapter through the origin lookup', async t => {
+  const s = await start()
+  t.after(() => s.stop())
+  await add(s) // connect the fake adapter (its handlers attach on connect)
+  const conn = Object.values(s.rt.state.im.connections)[0]
+  conn.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await s.flush()
+  dm(s, 'u1', 'hi')
+  await waitFor(() => s.prompts.length > 0, { label: 'the turn session was created' })
+  const sessionId = s.prompts.at(-1).sessionId
+  s.imTurn(sessionId) // turn start + the origin claim rides the echoed prompt
+  s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text: 'plain reply' }] } })
+  await waitFor(() => s.fake.sent.some(item => item.replyOfSession !== undefined), { label: 'the plain-text reply carried replyOfSession' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', text: 'streamed reply' })
+  await waitFor(() => (s.fake.streams ?? []).length > 0, { label: 'the adapter saw the typing frame' })
+  assert.equal(s.fake.streams.at(-1).chatKey, 'dm-u1')
+  assert.equal(s.fake.streams.at(-1).text, 'streamed reply')
+  assert.equal(s.fake.streams.at(-1).meta?.attemptId, 'at1', 'the adapter receives the attempt identity for turn-boundary isolation')
+  // P1-1: the plain-text fast path of sendReply must carry the ownership mark
+  assert.equal(s.fake.sent.find(item => item.replyOfSession !== undefined).replyOfSession, sessionId)
+  // A session with no IM origin (desktop/API turn) never reaches the adapter.
+  s.rt.publishFeed('stream', { botId: 'a', sessionId: 'session-desktop', attemptId: 'at2', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId: 'session-desktop', attemptId: 'at2', text: 'desktop text' })
+  await new Promise(done => setTimeout(done, 60))
+  assert.ok(s.fake.streams.every(stream => stream.chatKey !== undefined && stream.text !== 'desktop text'), 'non-IM sessions are skipped')
+  // A turn that ends without a closing send (cancel, error, tool-only) closes
+  // the open bubble through the adapter's onReplyStreamEnd hook.
+  s.emitEvent(sessionId, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await waitFor(() => (s.fake.streamEnds ?? []).some(end => end.chatKey === 'dm-u1' && end.text === 'streamed reply'), { label: 'turn/end closed the typing bubble' })
+})
+
+// A reply that already took over the stream (sendReply hands the bubble to the
+// adapter's send) must not be closed again by turn/end with partial text.
+test('turn/end does not close a stream the reply already took over', async t => {
+  const s = await start()
+  t.after(() => s.stop())
+  await add(s)
+  const conn = Object.values(s.rt.state.im.connections)[0]
+  conn.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await s.flush()
+  dm(s, 'u1', 'hi')
+  await waitFor(() => s.prompts.length > 0, { label: 'the turn session was created' })
+  const sessionId = s.prompts.at(-1).sessionId
+  s.imTurn(sessionId)
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', text: 'streamed reply' })
+  await waitFor(() => (s.fake.streams ?? []).length > 0, { label: 'the streaming started' })
+  s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text: 'final answer' }] } })
+  await waitFor(() => s.fake.sent.some(item => item.text === 'final answer'), { label: 'the reply went out' })
+  s.emitEvent(sessionId, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await new Promise(done => setTimeout(done, 60))
+  assert.equal((s.fake.streamEnds ?? []).length, 0, 'turn/end did not close a stream the reply already took over')
+})
+
+test('an unpaired user goes through the requested flow', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired = []
+  await s.rt.save()
+  dm(s, 'uNew2', 'hello there')
+  await waitFor(() => (one.requests ?? []).some(r => r.id === 'uNew2'), { label: 'the pairing request was parked' })
+  assert.equal((one.paired ?? []).some(p => p.id === 'uNew2'), false, 'the user was not paired')
+  await waitFor(() => s.fake.sent.length > 0, { label: 'the requested notice went out' })
+  assert.ok(s.fake.sent.length > 0, 'the requested notice went out')
+})
+
+// W62 zero-queue admission (opt-in): the upstream default keeps the
+// queue-by-design behavior; with im.queueLimitPerChat the busy chat refuses the
+// next message on the active channel before any side effect, and admits again
+// once the turn ends.
+test('zero-queue admission is opt-in and recovers at turn end', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'User u1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'the first message is admitted')
+  assert.equal(typeof s.fake.handlers.busy, 'function', 'the core exposes the busy query to adapters')
+  s.imTurn('a')
+  assert.equal(s.fake.handlers.busy({ key: 'dm-u1', kind: 'direct' }), false, 'default off: the busy query never reports busy')
+  await dm(s, 'u1', 'the second message queues by design')
+  assert.equal(s.prompts.length, 2, 'default off: the busy chat still queues the message')
+  // Opt in while the second message's turn is being processed: the same
+  // situation now refuses the next message before a turn is created.
+  s.imTurn('a')
+  s.rt.config.im = { queueLimitPerChat: 1 }
+  await dm(s, 'u1', 'refused while the turn is live')
+  assert.equal(s.prompts.length, 2, 'opted in: the busy chat refuses the follow-up')
+  assert.deepEqual(s.fake.queueRefusals, [
+    { chatKey: 'dm-u1', message: 'A message is still being processed; please wait before sending another one.' },
+  ])
+  // The turn ends: admission re-opens at once.
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await dm(s, 'u1', 'admitted after the turn ends')
+  assert.equal(s.prompts.length, 3, 'turn end re-opens admission')
+})
+
+// W61 token budget: the estimate is charged at admission on a rolling 1h
+// window; a message whose estimate pushes the window over the budget creates
+// no turn and the localized refusal reaches the adapter hook. 0 = unlimited is
+// the upstream default every other test runs under.
+test('token budget refuses an over-budget message with a notice', async (t) => {
+  const s = await start({ config: { im: { userTokenBudgetPerHour: 8000 } } })
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'User u1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hello')
+  assert.equal(s.prompts.length, 1, 'within budget: the message is admitted')
+  await dm(s, 'u1', 'x')
+  assert.equal(s.prompts.length, 1, 'over budget: no turn is created')
+  assert.equal(s.fake.tokenRefusals.length, 1, 'the budget refusal reaches the adapter hook')
+  assert.match(s.fake.tokenRefusals[0].message, /Hourly token budget reached \(\d+\/8000\)/)
+})
+
 test('P1-05: zero-wake visible post_to_group never leaks to stale IM group origin and preserves same-IM / in-round progress delivery', async (t) => {
   const s = await start()
   t.after(s.stop)
@@ -12536,4 +12700,68 @@ test('R35: 2-hop proactive fan-out batches stay untainted when triggerKind match
   )
   s.rt.coordDb.settleWork({ workId: wC.workId, outcome: 'done', force: true, summary: 'done', notifyParents: false })
   s.rt.coordDb.settleWork({ workId: wP.workId, outcome: 'done', force: true, summary: 'done', notifyParents: false })
+})
+
+// P1-1: id-bearing actions expose (and cache) processAction's acceptance boolean.
+test('id-bearing card actions return and cache the core acceptance boolean', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const action = { id: 'evt-1', chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0', messageId: 1 }
+  assert.equal(await s.fake.handlers.onAction(action), true, 'an accepted id-bearing action resolves true')
+  assert.equal(await s.fake.handlers.onAction(action), true, 'a replay returns the cached acceptance')
+  assert.equal(s.agents.get('a')?.followed, 1, 'the replay did not answer twice')
+  const rejected = { ...action, id: 'evt-2', chat: { key: 'dm-u2', kind: 'direct', title: 'U2' }, sender: { id: 'stranger', name: 'Stranger' } }
+  assert.equal(await s.fake.handlers.onAction(rejected), false, 'a rejected id-bearing action resolves false')
+})
+
+// P1-2: platforms without the dedicated refusal hooks use the ordinary sendText
+// path; sendText is synchronous, so the refusal must not call .catch on undefined.
+test('a non-WeCom refusal notice falls back to sendText without a TypeError', async (t) => {
+  const s = await start({ adapter: fakeAdapter({ refusalHooks: false }), config: { im: { queueLimitPerChat: 1 } } })
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'User u1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'first message')
+  s.imTurn('a')
+  await assert.doesNotReject(() => dm(s, 'u1', 'second message'))
+  await waitFor(() => s.fake.sent.some(item => String(item.text ?? '').includes('still being processed')), { label: 'the busy notice went out through sendText' })
+  assert.equal(s.prompts.length, 1, 'the refused message created no turn')
+})
+
+test('a non-WeCom token-budget notice falls back to sendText without a TypeError', async (t) => {
+  const s = await start({ adapter: fakeAdapter({ refusalHooks: false }), config: { im: { userTokenBudgetPerHour: 1000 } } })
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'User u1', at: 1 })
+  await s.rt.save()
+  await assert.doesNotReject(() => dm(s, 'u1', 'hello'))
+  await waitFor(() => s.fake.sent.some(item => String(item.text ?? '').includes('Hourly token budget')), { label: 'the budget notice went out through sendText' })
+  assert.equal(s.prompts.length, 0, 'the over-budget message created no turn')
+})
+
+// P1-3: the token budget is charged synchronously at admission, before the
+// quoted/file awaits, so two concurrent messages cannot both pass the check.
+test('concurrent admissions pre-charge the token budget before any await', async (t) => {
+  const s = await start({ config: { im: { userTokenBudgetPerHour: 6000 } } })
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'User u1', at: 1 })
+  await s.rt.save()
+  const first = dm(s, 'u1', 'first message', { quote: { ids: ['quoted-x'], text: 'q' } })
+  const second = dm(s, 'u1', 'second message', { quote: { ids: ['quoted-y'], text: 'q' } })
+  await Promise.all([first, second])
+  await s.flush()
+  assert.equal(s.prompts.length, 1, 'only one concurrent message fits the budget')
+  assert.equal(s.fake.tokenRefusals.length, 1, 'the second concurrent message is refused')
 })

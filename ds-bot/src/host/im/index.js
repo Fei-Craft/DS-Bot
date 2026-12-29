@@ -21,6 +21,7 @@ import { extractLocalMarkdownFiles, extractLocalMarkdownImages, MAX_OUTBOUND_FIL
 import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
+import { approvalDetailPath } from './approval-path.js'
 import { imViewChoices } from './view-choices.js'
 import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './view-form.js'
 import { turnFailure } from '../turns.js'
@@ -196,6 +197,12 @@ export function install(rt) {
         quoteMissing: 'Replying to an earlier message (its text is not available).',
         allow: 'Allow once',
         reject: 'Reject',
+        queueBusy: 'A message is still being processed; please wait before sending another one.',
+        tokenBudget: `Hourly token budget reached (${values.used}/${values.budget}); please try again later.`,
+        streamEmpty: 'Done.',
+        streamPlaceholder: 'Processing your selection, please wait...',
+        emptyPickHint: 'Select at least one option before submitting.',
+        inputTruncated: `\n\n(Input truncated after ${values.chars} characters.)`,
       },
       zh: {
         requested: '已向 DS Bot 发出连接请求，请在电脑上的 DS Bot 设置 → IM 里允许。',
@@ -272,6 +279,12 @@ export function install(rt) {
         quoteMissing: '引用了一条更早的消息（内容不可见）。',
         allow: '允许一次',
         reject: '拒绝',
+        queueBusy: '当前有消息正在处理，请稍候后再发',
+        tokenBudget: `当前小时额度已用完（已用 ${values.used}/${values.budget} tokens），请稍后再试`,
+        streamEmpty: '处理完成。',
+        streamPlaceholder: '正在处理您的选择，请稍候...',
+        emptyPickHint: '未选择任何选项，请先勾选后再提交。',
+        inputTruncated: `\n\n（输入过长，已截取前 ${values.chars} 字。）`,
       },
       'zh-TW': {
         requested: '已向 DS Bot 發出連線請求，請在電腦上的 DS Bot 設定 → IM 裡允許。',
@@ -348,6 +361,12 @@ export function install(rt) {
         quoteMissing: '引用了更早的一則訊息（內容不可見）。',
         allow: '允許一次',
         reject: '拒絕',
+        queueBusy: '目前有訊息正在處理，請稍候再傳',
+        tokenBudget: `本小時額度已用完（已用 ${values.used}/${values.budget} tokens），請稍後再試`,
+        streamEmpty: '處理完成。',
+        streamPlaceholder: '正在處理您的選擇，請稍候...',
+        emptyPickHint: '未選擇任何選項，請先勾選後再提交。',
+        inputTruncated: `\n\n（輸入過長，已擷取前 ${values.chars} 字。）`,
       },
       ja: {
         requested: 'DS Bot に接続リクエストを送信しました。PC の DS Bot 設定 → IM で許可してください。',
@@ -424,6 +443,12 @@ export function install(rt) {
         quoteMissing: '以前のメッセージへの返信です（本文は取得できませんでした）。',
         allow: '1回許可',
         reject: '拒否',
+        queueBusy: '前のメッセージを処理しています。しばらく待ってから送信してください。',
+        tokenBudget: `1時間のトークン上限に達しました（${values.used}/${values.budget}）。しばらくしてからもう一度お試しください。`,
+        streamEmpty: '処理が完了しました。',
+        streamPlaceholder: '選択を処理しています。しばらくお待ちください...',
+        emptyPickHint: 'オプションを1つ以上選択してから送信してください。',
+        inputTruncated: `\n\n（入力が長すぎるため ${values.chars} 文字に切り詰めました。）`,
       },
       ko: {
         requested: 'DS Bot에 연결 요청을 보냈습니다. 컴퓨터의 DS Bot 설정 → IM에서 허용해 주세요.',
@@ -500,6 +525,12 @@ export function install(rt) {
         quoteMissing: '이전 메시지에 대한 답장입니다(본문을 가져올 수 없습니다).',
         allow: '한 번 허용',
         reject: '거부',
+        queueBusy: '이전 메시지를 처리하고 있습니다. 잠시 후 다시 보내 주세요.',
+        tokenBudget: `시간당 토큰 한도에 도달했습니다(${values.used}/${values.budget}). 잠시 후 다시 시도해 주세요.`,
+        streamEmpty: '처리가 완료되었습니다.',
+        streamPlaceholder: '선택을 처리하는 중입니다. 잠시 기다려 주세요...',
+        emptyPickHint: '제출하기 전에 옵션을 하나 이상 선택하세요.',
+        inputTruncated: `\n\n(입력이 길어 ${values.chars}자까지 잘렸습니다.)`,
       },
       es: {
         requested: 'Se envió una solicitud de conexión a DS Bot; permítela en Ajustes → IM en el ordenador.',
@@ -576,6 +607,12 @@ export function install(rt) {
         quoteMissing: 'Respondiendo a un mensaje anterior (su texto no está disponible).',
         allow: 'Permitir una vez',
         reject: 'Rechazar',
+        queueBusy: 'Todavía hay un mensaje en proceso; espera antes de enviar otro.',
+        tokenBudget: `Límite de tokens por hora alcanzado (${values.used}/${values.budget}); inténtalo de nuevo más tarde.`,
+        streamEmpty: 'Hecho.',
+        streamPlaceholder: 'Procesando tu selección, espera un momento...',
+        emptyPickHint: 'Selecciona al menos una opción antes de enviar.',
+        inputTruncated: `\n\n(Entrada truncada tras ${values.chars} caracteres.)`,
       },
       fr: {
         requested: 'Une demande de connexion a été envoyée à DS Bot ; autorisez-la dans Paramètres → IM sur l’ordinateur.',
@@ -652,6 +689,12 @@ export function install(rt) {
         quoteMissing: 'Réponse à un message précédent (son texte n’est pas disponible).',
         allow: 'Autoriser une fois',
         reject: 'Refuser',
+        queueBusy: 'Un message est encore en cours de traitement ; patientez avant d\'en envoyer un autre.',
+        tokenBudget: `Quota horaire de tokens atteint (${values.used}/${values.budget}) ; réessayez plus tard.`,
+        streamEmpty: 'Terminé.',
+        streamPlaceholder: 'Traitement de votre sélection, veuillez patienter...',
+        emptyPickHint: 'Sélectionnez au moins une option avant de valider.',
+        inputTruncated: `\n\n(Entrée tronquée après ${values.chars} caractères.)`,
       },
       de: {
         requested: 'Eine Verbindungsanfrage wurde an DS Bot gesendet; erlaube sie am Computer unter Einstellungen → IM.',
@@ -728,6 +771,12 @@ export function install(rt) {
         quoteMissing: 'Antwort auf eine frühere Nachricht (ihr Text ist nicht verfügbar).',
         allow: 'Einmal erlauben',
         reject: 'Ablehnen',
+        queueBusy: 'Eine Nachricht wird noch verarbeitet; bitte warten Sie, bevor Sie eine weitere senden.',
+        tokenBudget: `Stundenlimit für Tokens erreicht (${values.used}/${values.budget}); bitte später erneut versuchen.`,
+        streamEmpty: 'Erledigt.',
+        streamPlaceholder: 'Auswahl wird verarbeitet, bitte warten...',
+        emptyPickHint: 'Wähle mindestens eine Option aus, bevor du absendest.',
+        inputTruncated: `\n\n(Eingabe nach ${values.chars} Zeichen gekürzt.)`,
       },
     }
     return (table[lang] ?? table.en)[key] ?? key
@@ -2439,6 +2488,146 @@ export function install(rt) {
     if (entry.binding === undefined || bindingOf(conn, entry.chatKey) !== entry.binding) return undefined
     return { conn, chatKey: entry.chatKey, chat, senderId: entry.senderId, binding: entry.binding }
   }
+
+  // Real-time typing: the core streams text-delta through the feed as
+  // agent/assistant-stream events; a session that started from an IM chat (the
+  // origins table holds it) forwards the accumulated text to the platform
+  // adapter's onReplyStream, so the chat watches the reply grow instead of
+  // waiting in silence. Non-IM turns have no origin and are skipped; platforms
+  // without onReplyStream are skipped; every send/retry failure inside the
+  // adapter is the adapter's to degrade from — this tap only forwards. Purely
+  // additive: nothing here touches the reply path when the platform has no
+  // onReplyStream.
+  // W61/W62: per-user token budget — keyed by platform:senderId so a private
+  // chat and a group @ from the same user share one budget account. Defaults
+  // are 0 = disabled; deployments opt in via rt.config.im.userTokenBudgetPerHour,
+  // read dynamically so a config change needs no restart.
+  const tokenBudgetPerHour = () => {
+    const value = Number(rt.config?.im?.userTokenBudgetPerHour)
+    return Number.isFinite(value) && value > 0 ? value : 0
+  }
+  const tokenUsage = new Map() // senderKey → [{ ts, tokens }] (rolling 1h window)
+  const pruneTokenUsage = (now = Date.now()) => {
+    for (const key of tokenUsage.keys()) {
+      const entries = tokenUsage.get(key)
+      const live = entries.filter(entry => now - entry.ts <= 3_600_000)
+      if (live.length === 0) tokenUsage.delete(key)
+      else if (live.length !== entries.length) tokenUsage.set(key, live)
+    }
+  }
+  const tokenCharge = (senderKey, tokens) => {
+    if (tokenBudgetPerHour() <= 0 || !(tokens > 0)) return
+    const now = Date.now()
+    pruneTokenUsage(now)
+    const arr = tokenUsage.get(senderKey) ?? []
+    arr.push({ ts: now, tokens })
+    tokenUsage.set(senderKey, arr)
+  }
+  const tokenWindowSum = (senderKey) => {
+    pruneTokenUsage()
+    return (tokenUsage.get(senderKey) ?? []).reduce((s, e) => s + e.tokens, 0)
+  }
+  // Reverse a charge whose turn never reached the engine: subtract the amount
+  // from the sender's newest window entries so the window sum drops by exactly
+  // the refunded amount.
+  const tokenRefund = (senderKey, tokens) => {
+    const entries = tokenUsage.get(senderKey)
+    if (entries === undefined) return
+    let left = tokens
+    for (let i = entries.length - 1; i >= 0 && left > 0; i -= 1) {
+      const taken = Math.min(entries[i].tokens, left)
+      entries[i].tokens -= taken
+      left -= taken
+    }
+    const kept = entries.filter(entry => entry.tokens > 0)
+    if (kept.length === 0) tokenUsage.delete(senderKey)
+    else tokenUsage.set(senderKey, kept)
+  }
+  const streamTyping = new Map() // sessionId → { attemptId, text, connId?, chatKey? }
+  const STREAM_TYPING_MAX = 200
+  const finishPendingTyping = (held, sessionId) => {
+    if (held === undefined || held.connId === undefined || held.chatKey === undefined) return
+    // If a later attempt produced no text, close with the last non-empty text this
+    // turn actually streamed instead of blanking the bubble with an empty string.
+    const text = held.text !== '' ? held.text : (held.closedText ?? '')
+    const turn = sessionId === undefined ? undefined : { sessionId, attemptId: held.attemptId }
+    try { runners.get(held.connId)?.handle?.onReplyStreamEnd?.(held.chatKey, text, turn) } catch { /* isolate adapter faults */ }
+  }
+  const closeTypingStream = (sessionId) => {
+    const held = streamTyping.get(sessionId)
+    if (held === undefined) return
+    streamTyping.delete(sessionId)
+    finishPendingTyping(held, sessionId)
+  }
+  const replyStreamTap = (event, data) => {
+    if (event !== 'stream' || data === undefined) return
+    const { sessionId, attemptId, phase } = data
+    if (sessionId === undefined) return
+    // Accumulate only for sessions that actually started from an IM chat: a
+    // desktop/API turn with the same bot streams nothing, and capturing it
+    // would only fill the ledger.
+    const origin = originOf(sessionId)
+    if (origin === undefined) {
+      if (phase === 'start') streamTyping.delete(sessionId)
+      return
+    }
+    if (phase !== undefined) {
+      // attempt ends do not close the typing stream: tool calls produce
+      // several start/end pairs for one reply, and only send() finishes it.
+      if (phase === 'start') {
+        const previous = streamTyping.get(sessionId)
+        // Keep the last streamed text and origin snapshot across a tool-call
+        // attempt restart so a later cancelled/errored attempt can still close
+        // the bubble an earlier attempt opened.
+        streamTyping.set(sessionId, {
+          attemptId,
+          text: '',
+          closedText: previous?.text || previous?.closedText || '',
+          connId: origin.conn.id,
+          chatKey: origin.chatKey,
+        })
+        while (streamTyping.size >= STREAM_TYPING_MAX) streamTyping.delete(streamTyping.keys().next().value)
+        // Tell the adapter an attempt started even before its first text chunk,
+        // so a turn boundary can tombstone a first-chunk-less old turn too.
+        try {
+          runners.get(origin.conn.id)?.handle?.onReplyStreamStart?.(origin.chatKey, { sessionId, attemptId })
+        } catch { /* isolate adapter faults */ }
+      }
+      return
+    }
+    const held = streamTyping.get(sessionId)
+    if (held === undefined) return
+    if (attemptId !== undefined && held.attemptId !== attemptId) {
+      if (held.text !== '') held.closedText = held.text
+      held.attemptId = attemptId
+      held.text = ''
+    }
+    held.text += String(data.text ?? '')
+    // Snapshot the origin while it is valid: by turn/end the origins table may
+    // already be cleared, and the closure needs the chat to finish the bubble.
+    held.connId = origin.conn.id
+    held.chatKey = origin.chatKey
+    try {
+      runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk', { sessionId, attemptId: held.attemptId })
+    } catch { /* isolate adapter faults */ }
+  }
+  // The feed tap exists only while a running adapter can actually stream
+  // replies: feed.listening() stays false for deployments without such an IM
+  // runner, so ordinary sessions pay nothing for the hook.
+  let offReplyStream
+  const syncReplyStreamTap = () => {
+    const needed = [...runners.values()].some(runner => typeof runner.handle?.onReplyStream === 'function')
+    if (needed && offReplyStream === undefined) {
+      offReplyStream = rt.subscribeFeed?.(replyStreamTap)
+    } else if (!needed && offReplyStream !== undefined) {
+      offReplyStream()
+      offReplyStream = undefined
+    }
+  }
+  // A released session (turn cancelled, bot deleted, conversation reset) will
+  // never see its closing send(): close the bubble with what was generated and
+  // drop the accumulator so the entry does not linger until the LRU evicts it.
+  rt.onSessionReleased?.((id) => { closeTypingStream(id) })
   const untaintCoordReport = (workId) => {
     if (typeof workId === 'string' && workId !== '') taintedCoordWorks.delete(workId)
   }
@@ -3189,6 +3378,17 @@ export function install(rt) {
     const where = { key: chatKey, kind: chat.kind, title: chat.title }
     const stageKey = `${conn.id}:${chatKey}`
     const runner = runners.get(conn.id)
+    // The reply owns closing the live typing bubble: the adapter's send()
+    // finishes it when the reply goes out. Hand it over now so turn/end does
+    // not close with partial text while an async media stage is preparing it.
+    const pendingTyping = sessionId === undefined ? undefined : streamTyping.get(sessionId)
+    if (sessionId !== undefined) streamTyping.delete(sessionId)
+    // The reply carries the attempt that owned the bubble so a delayed reply from
+    // an older turn cannot close a newer turn's stream in the same chat.
+    const replyTurn = pendingTyping !== undefined && sessionId !== undefined
+      ? `${sessionId}\u0000${pendingTyping.attemptId ?? ''}`
+      : undefined
+    const replyTurnField = replyTurn === undefined ? {} : { replyOfTurn: replyTurn }
     const imageLinks = extractLocalMarkdownImages(body)
     const filesPossible = typeof runner?.handle?.sendFile === 'function' || runner?.handle === undefined
     const fileLinks = filesPossible ? extractLocalMarkdownFiles(body) : []
@@ -3197,7 +3397,7 @@ export function install(rt) {
       && imageLinks.length > 0
     const maybeFiles = filesPossible && fileLinks.length > 0
     if (!maybeImages && !maybeFiles && !outboundStages.has(stageKey)) {
-      enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}` })
+      enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}`, replyOfSession: sessionId, ...replyTurnField })
       return
     }
     afterStage(conn, chatKey, async () => {
@@ -3205,11 +3405,13 @@ export function install(rt) {
         await runner.ready
       }
       const before = originStillValid(conn.id, chatKey, runner, senderId, binding)
+      // Revoked (unpaired / rebound / stale lease): drop the pending typing text
+      // rather than finishing the bubble on a chat that no longer owns it.
       if (before === undefined) return
       const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
       const canFiles = maybeFiles && typeof runner?.handle?.sendFile === 'function'
       if (!canImages && !canFiles) {
-        enqueue(before, chatKey, { chat: where, text: `${prefix}${body}` })
+        enqueue(before, chatKey, { chat: where, text: `${prefix}${body}`, replyOfSession: sessionId, ...replyTurnField })
         return
       }
       const prepared = await prepareOutboundReply(body, {
@@ -3233,7 +3435,8 @@ export function install(rt) {
       if (liveConn === undefined) return
       const mediaCount = prepared.images.length + prepared.files.length
       const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
-      if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText })
+      if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText, replyOfSession: sessionId, ...replyTurnField })
+      else finishPendingTyping(pendingTyping, sessionId)
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
     })
@@ -4516,6 +4719,83 @@ export function install(rt) {
       }
       const sessionId = liveTarget.botId ?? liveTarget.roomId
       let requestId
+      // Busy-turn default for Bot targets is `steer` (#4090) ONLY when this exact
+      // connection, chat, and sender still own a clean live IM turn on that Bot's
+      // current foreground session. Idle turns, other IM users/chats, Desktop/Web
+      // turns, API turns, and group rooms default to `queue`.
+      const canDefaultSteerFor = (botId, expectedSid) => {
+        if (botId === undefined) return false
+        if (!isRunnerEpochLive(conn.id, inboundRunner) || runtimeEpoch !== inboundEpoch) return false
+        const currentConn = fresh(conn.id)
+        if (currentConn === undefined || currentConn !== conn || currentConn.enabled === false || !paired(currentConn, msg.sender.id)) return false
+        const currentBinding = bindingOf(currentConn, msg.chat.key)
+        if (currentBinding !== `bot:${botId}`) return false
+        const targetSid = rt.chatOf(botId)
+        if (targetSid === undefined) return false
+        if (expectedSid !== undefined && targetSid !== expectedSid) return false
+        const liveOrigin = origins.get(targetSid)
+        return liveOrigin !== undefined
+          && liveOrigin.binding === currentBinding
+          && !mixed.has(targetSid)
+          && !nonImTurn.has(targetSid)
+          && !nonImInput.has(targetSid)
+          && !apiOrigins.has(targetSid)
+          && liveOrigin.connId === currentConn.id
+          && liveOrigin.chatKey === msg.chat.key
+          && liveOrigin.senderId === msg.sender.id
+      }
+      // Only an explicit /steer prompt bypasses the queue limit. The #4090
+      // default steer for the same chat/sender is still an ordinary follow-up
+      // when the operator opted into zero-queue admission.
+      const explicitSteer = explicitPromptMode === 'steer' && liveTarget.botId !== undefined
+      // W62: zero-queue admission (opt-in) — when im.queueLimitPerChat > 0, a
+      // message aimed at a busy chat (a live turn on the bot chat, work in
+      // flight on a room) is refused on the active channel instead of queueing
+      // behind the running turn. A steer prompt always bypasses the limit.
+      // Upstream default 0 = off: messages queue by design unless the
+      // deployment opts in via env.config.im.*. The refusal runs before any
+      // side effect — no quote transcription, no file upload, no remembered
+      // request, no turn.
+      const userQueueLimit = Number(rt.config?.im?.queueLimitPerChat) > 0 ? Number(rt.config.im.queueLimitPerChat) : 0
+      if (userQueueLimit > 0 && !explicitSteer && busyOf(liveTarget)) {
+        const handle = runners.get(conn.id)?.handle
+        if (handle?.onQueueLimitReached !== undefined) {
+          try { handle.onQueueLimitReached(msg.chat.key, text('queueBusy')) } catch { /* isolate adapter faults */ }
+        } else {
+          // Platforms without a dedicated refusal hook still owe the user the
+          // notice: the ordinary send path reaches every adapter. sendText is
+          // synchronous (enqueueAfterStage returns undefined), so don't chain
+          // a promise catch on its result.
+          try { sendText(conn, msg.chat, text('queueBusy')) } catch { /* isolate refusal notice */ }
+        }
+        return
+      }
+      // W61 review: the token budget is checked before ANY side effect — no
+      // quote transcription, no upload, no remembered request — and pre-charged
+      // so concurrent admissions cannot overshoot; the charge is refunded when
+      // the turn never reaches the engine. The estimate reads the message body
+      // (a quoted transcription is not counted).
+      const senderKeyForTurn = `${conn.platform}:${msg.sender.id}`
+      const turnEstimate = Math.ceil(String(effectiveBody ?? '').length / 1.6) + 4000 + (msg.images?.length ?? 0) * 1000
+      const budgetPerHour = tokenBudgetPerHour()
+      if (budgetPerHour === 0) pruneTokenUsage()
+      const usedTokens = budgetPerHour > 0 ? tokenWindowSum(senderKeyForTurn) : 0
+      if (budgetPerHour > 0 && usedTokens + turnEstimate > budgetPerHour) {
+        const handle = runners.get(conn.id)?.handle
+        if (handle?.onTokenBudgetExceeded !== undefined) {
+          try { handle.onTokenBudgetExceeded(msg.chat.key, usedTokens, budgetPerHour, text('tokenBudget', { used: usedTokens, budget: budgetPerHour })) } catch { /* isolate adapter faults */ }
+        } else {
+          try { sendText(conn, msg.chat, text('tokenBudget', { used: usedTokens, budget: budgetPerHour })) } catch { /* isolate refusal notice */ }
+        }
+        return
+      }
+      // Pre-charge synchronously before any await so concurrent admissions
+      // cannot both pass the check and overshoot the budget.
+      let charged = false
+      if (budgetPerHour > 0) {
+        tokenCharge(senderKeyForTurn, turnEstimate)
+        charged = true
+      }
       try {
         const content = []
         // A quoted reply goes in as the quoted message, then what the user said:
@@ -4546,6 +4826,7 @@ export function install(rt) {
           }
         }
         if (content.length === 0) {
+          if (charged) { tokenRefund(senderKeyForTurn, turnEstimate); charged = false }
           releaseInboundSeen()
           return
         }
@@ -4564,27 +4845,6 @@ export function install(rt) {
         // other IM users/chats, Desktop/Web turns, API turns, and group rooms default to
         // `queue` so ordinary IM messages never trigger cross-user `mixed` reply drops or
         // hijack/leak concurrent turns from other channels.
-        const canDefaultSteerFor = (botId, expectedSid) => {
-          if (botId === undefined) return false
-          if (!isRunnerEpochLive(conn.id, inboundRunner) || runtimeEpoch !== inboundEpoch) return false
-          const currentConn = fresh(conn.id)
-          if (currentConn === undefined || currentConn !== conn || currentConn.enabled === false || !paired(currentConn, msg.sender.id)) return false
-          const currentBinding = bindingOf(currentConn, msg.chat.key)
-          if (currentBinding !== `bot:${botId}`) return false
-          const targetSid = rt.chatOf(botId)
-          if (targetSid === undefined) return false
-          if (expectedSid !== undefined && targetSid !== expectedSid) return false
-          const liveOrigin = origins.get(targetSid)
-          return liveOrigin !== undefined
-            && liveOrigin.binding === currentBinding
-            && !mixed.has(targetSid)
-            && !nonImTurn.has(targetSid)
-            && !nonImInput.has(targetSid)
-            && !apiOrigins.has(targetSid)
-            && liveOrigin.connId === currentConn.id
-            && liveOrigin.chatKey === msg.chat.key
-            && liveOrigin.senderId === msg.sender.id
-        }
         const promptMode = explicitPromptMode === 'queue'
           ? 'queue'
           : explicitPromptMode === 'steer'
@@ -4629,6 +4889,10 @@ export function install(rt) {
           }
         }
       } catch (error) {
+        // A turn the engine never admitted frees its budget charge; one that
+        // WAS admitted (`durable: false` — unconfirmed but inside DSH) keeps
+        // it, because the turn still runs.
+        if (charged && error?.durable !== false) tokenRefund(senderKeyForTurn, turnEstimate)
         // Only a failure that never reached DSH drops the route: when the
         // request WAS admitted but its durability could not be confirmed, the
         // redelivery must still find this exact chat's route entry, or the
@@ -4685,13 +4949,15 @@ export function install(rt) {
   // Actions answered through this connection, by their platform id: telegram
   // redelivers a callback_query when the batch retries, and the second delivery
   // must resolve as a no-op instead of appending the same card answer twice.
-  const seenActionIds = new Set()
+  // Remember the acceptance boolean too, so a redelivery with action.id gets the
+  // same answer an id-less adapter would receive from processAction.
+  const seenActionIds = new Map()
   const actionInFlight = new Map()
   const MAX_SEEN_ACTION_IDS = 1000
-  const markActionSeen = (key) => {
-    seenActionIds.add(key)
+  const markActionSeen = (key, accepted) => {
+    seenActionIds.set(key, accepted)
     while (seenActionIds.size > MAX_SEEN_ACTION_IDS) {
-      seenActionIds.delete(seenActionIds.values().next().value)
+      seenActionIds.delete(seenActionIds.keys().next().value)
     }
   }
 
@@ -4700,18 +4966,21 @@ export function install(rt) {
     if (actionId === '') return processAction(conn, action, actionId, accountPin, expectedRunner)
     const accountKey = accountKeyOf(conn, accountPin)
     const actionKey = `${conn.id}:${accountKey}:${actionId}`
-    if (seenActionIds.has(actionKey)) return Promise.resolve()
+    if (seenActionIds.has(actionKey)) return Promise.resolve(seenActionIds.get(actionKey) === true)
     const inFlight = actionInFlight.get(actionKey)
     if (inFlight !== undefined) return inFlight
     const delivery = (async () => {
+      let accepted = false
       try {
-        await processAction(conn, action, actionId, accountPin, expectedRunner)
-        // Only a completed handling earns the durable dedupe mark; a failure
-        // releases it so the redelivery is processed for real.
-        markActionSeen(actionKey)
+        accepted = await processAction(conn, action, actionId, accountPin, expectedRunner)
+        // Cache only an accepted action: a rejected attempt (unpaired, invalid or
+        // stale) must be re-evaluated on replay, matching adapters' releaseSeenEvent
+        // retry contract.
+        if (accepted === true) markActionSeen(actionKey, true)
       } finally {
         if (actionInFlight.get(actionKey) === delivery) actionInFlight.delete(actionKey)
       }
+      return accepted === true
     })()
     actionInFlight.set(actionKey, delivery)
     return delivery
@@ -4731,8 +5000,13 @@ export function install(rt) {
     const choice = data.slice(cut + 1)
     if (data.startsWith('q:') && cut > 2) {
       const found = questionById(cardKey.slice(2))
-      const label = found?.question.options?.[Number(choice)]?.label
-      if (label === undefined) {
+      // choice is one option index, or comma-separated indices for a
+      // multi-select vote pick (the WeCom checkbox card composes them). Parts
+      // are validated strictly: an empty or non-numeric part would coerce
+      // Number('') === 0 and silently pick the first option.
+      const labels = [...new Set(choice.split(',').filter(part => /^\d+$/.test(part)))]
+        .map(part => found?.question.options?.[Number(part)]?.label).filter(l => l !== undefined)
+      if (labels.length === 0) {
         // The question (or this button index) is gone. Never dismiss a
         // deterministic action as stale before its own receipt was checked:
         // the question can be gone because this very action answered it, and
@@ -4741,15 +5015,15 @@ export function install(rt) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
-        return
+        return consumed === 'answered'
       }
-      const answered = await answerQuestionCard(conn, chat, cardKey, [label], action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
+      const answered = await answerQuestionCard(conn, chat, cardKey, labels, action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
       if (answered === false) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
-      return
+      return answered !== false && answered !== 'stale'
     }
     if (data.startsWith('v:') && cut > 2) {
       const answered = /^\d+$/.test(choice) && await answerViewCard(conn, chat, cardKey, Number(choice), action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
@@ -4758,7 +5032,7 @@ export function install(rt) {
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
-      return
+      return answered !== false && answered !== 'stale'
     }
     if (data.startsWith('a:') && cut > 2) {
       if (choice === 'allow' || choice === 'reject') {
@@ -4766,17 +5040,24 @@ export function install(rt) {
         const answered = await answerApprovalCard(conn, chat, cardKey, choice, actionEpoch, actionRunner)
         if (answered === 'answered' && shouldClaimApprovalChat(conn, chat, entry)) claimChat(conn, chat, action.sender.id)
         else if (answered === false) await sendCardReply(conn, chat, text('stale'))
+        return answered === 'answered'
       }
-      return
+      return false
     }
     if (data.startsWith('p:') && cut > 2 && (choice === 'allow' || choice === 'reject')) {
       const id = cardKey.slice(2)
       if (isLocalOnlyApprovalId(id)) await sendCardReply(conn, chat, refusedApprovalText(id))
       else await sendCardReply(conn, chat, text('stale'))
     }
+    return false
   }
 
   // ------------------------------------------------------------------ cards
+  // Card text stays complete here: detail.text and detail.code ride the card
+  // body whole, because every platform panel can render them and shortening
+  // them here would leak beyond the WeCom card scope (its compact summary —
+  // short path in the card desc, full text as a readable plain detail — is the
+  // WeCom adapter's job, driven by the `approvalPath` field on the buttons).
   const cardText = {
     question: (bot, question) => {
       const options = (question.options ?? []).map((option, index) => `${index + 1}. ${option.label}${option.description ? ` — ${option.description}` : ''}`).join('\n')
@@ -4788,8 +5069,22 @@ export function install(rt) {
       : `${text('approval', { bot })}${entry.tool}${entry.reason ? ` — ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`),
   }
   const cardButtons = {
-    question: (question) => (question.multiSelect === true ? undefined : (question.options ?? []).map((option, index) => ({ data: `q:${question.id}:${index}`, label: option.label }))),
-    approval: (id) => [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }],
+    question: (question) => {
+      const buttons = (question.options ?? []).map((option, index) => ({ data: `q:${question.id}:${index}`, label: option.label }))
+      // Multi-select questions vote too: the WeCom adapter reads the flag off
+      // the array and renders a mode-1 checkbox card (multi-pick + submit);
+      // the number-reply path keeps working everywhere.
+      if (question.multiSelect === true) buttons.multiSelect = true
+      return buttons
+    },
+    approval: (id, detailPath) => {
+      const buttons = [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }]
+      // A shortened primary argument for card budgets (pure paths only — see
+      // approval-path.js); the WeCom adapter reads it off the array, every
+      // other platform ignores it.
+      if (typeof detailPath === 'string' && detailPath !== '') buttons.approvalPath = detailPath
+      return buttons
+    },
   }
 
   const sendCard = async (conn, cardKey, targets, body, buttons, numbered = false, tokenView) => {
@@ -4963,7 +5258,11 @@ export function install(rt) {
         if (origin === undefined || origin.conn.id !== conn.id) continue
         sentQuestions.add(question.id)
         withheldQuestions.delete(question.id)
-        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
+        // Multi-select questions vote only where the button card can carry a
+        // multi-pick + submit (WeCom's checkbox card); everywhere else they keep
+        // the number-reply path, whose in-range check already accepts several picks.
+        const questionPlatform = imPlatform(conn.platform)
+        const buttons = questionPlatform?.buttons === true && (question.multiSelect !== true || questionPlatform?.multiPickButtons === true) ? cardButtons.question(question) : undefined
         await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], cardText.question(bot.name, question), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
@@ -4981,7 +5280,7 @@ export function install(rt) {
           continue
         }
         const cardKey = `a:${entry.id}`
-        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id) : undefined
+        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id, approvalDetailPath(entry)) : undefined
         await sendCard(conn, cardKey, targets, cardText.approval(bot?.name ?? '?', entry), buttons, true)
       }
       // Secret requests: text only — the key is typed on the computer or phone.
@@ -5475,6 +5774,7 @@ export function install(rt) {
       if (runners.get(conn.id) !== runner || runner.stopped === true || canStartConnection(conn.id) !== conn || envEpoch === undefined || envEpoch !== runtimeEpoch || isHeldLeaseStale(conn.id, envHeld)) {
         runner.stopped = true
         if (runners.get(conn.id) === runner) runners.delete(conn.id)
+        syncReplyStreamTap()
         return
       }
       runner.epoch = envEpoch
@@ -5544,16 +5844,48 @@ export function install(rt) {
           }
           pinOnStatus(next)
         },
+        // Zero-queue admission (review #3586): the adapter asks the core
+        // whether the chat is busy BEFORE its own turn-boundary side effects —
+        // closing the running stream or replacing the passive req_id there
+        // would break the in-flight answer the refusal is meant to protect.
+        // The answer is policy-gated: with the queue limit off (0, the
+        // upstream default) the chat is never busy for admission purposes and
+        // messages queue exactly as before.
+        busy: (chat) => {
+          const limit = Number(rt.config?.im?.queueLimitPerChat) > 0 ? Number(rt.config.im.queueLimitPerChat) : 0
+          if (limit === 0) return false
+          const current = liveConn()
+          if (current === undefined || chat?.key === undefined) return false
+          // Only a paired sender's ordinary prompt is subject to the early
+          // adapter refusal. Unpaired users must reach the pairing/request flow,
+          // and slash commands plus card answers (!card / numeric picks) must
+          // reach their handlers even while the chat's turn is busy.
+          if (chat.senderId === undefined || chat.senderId === '' || !paired(current, chat.senderId)) return false
+          const kind = current.chats?.[chat.key]?.kind ?? chat.kind
+          const text = String(chat.text ?? '').trim()
+          if (matchImSlashCommand(text, { kind, accountName: current.account?.name }) !== null) return false
+          if (/^[!/]card\b/i.test(text)) return false
+          if (NUMBERS.test(text) && (newestOpenCard(current, chat.key) !== undefined || openLocalOnlyCardKind(current, chat.key) !== null)) return false
+          const target = current.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: current.botId } : undefined)
+          return target !== undefined && busyOf(target)
+        },
       })
       // A stop() or disable/swap during connect took the slot or eligibility back:
       // undo the just-started adapter instead of leaving it running unreachable.
       if (runners.get(conn.id) !== runner || runner.stopped === true || canStartConnection(conn.id) !== conn || runtimes.get(conn.id) !== envHeld || runtimes.get(conn.id)?.epoch !== envEpoch || envEpoch !== runtimeEpoch || isHeldLeaseStale(conn.id, envHeld)) {
         runner.stopped = true
         if (runners.get(conn.id) === runner) runners.delete(conn.id)
+        syncReplyStreamTap()
         void Promise.resolve(handle?.stop?.()).catch(() => {})
         return
       }
+      // Localized refusal/fallback copies render in the adapter on the active
+      // channel; the strings live in this file's text() table, so they are
+      // handed over once per surviving connection. Adapters without the hook
+      // keep their built-in copy.
+      try { handle?.setCopy?.({ streamEmpty: text('streamEmpty'), queueBusy: text('queueBusy'), inputTruncated: chars => text('inputTruncated', { chars }), streamPlaceholder: text('streamPlaceholder'), emptyPickHint: text('emptyPickHint') }) } catch { /* isolate adapter faults */ }
       runner.handle = handle
+      syncReplyStreamTap()
       runner.resolveReady()
       for (const chatKey of runner.queues.keys()) void drain(conn, chatKey)
       if (typeof runner.handle?.typing === 'function') {
@@ -5580,6 +5912,7 @@ export function install(rt) {
       runner.handle = undefined
       if (handle !== undefined) void Promise.resolve(handle.stop?.()).catch(() => {})
       if (runners.get(conn.id) === runner) runners.delete(conn.id)
+      syncReplyStreamTap()
       setStatus(conn.id, { state: 'error', error: String(error?.message ?? error).slice(0, 300), at: Date.now() })
     } finally {
       runner.resolveReady()
@@ -5589,6 +5922,7 @@ export function install(rt) {
     const forceDrop = opts?.forceDrop === true
     const runner = runners.get(id)
     runners.delete(id)
+    syncReplyStreamTap()
     for (const key of typingInFlight) if (key.startsWith(`${id}\0`)) typingInFlight.delete(key)
     if (runner === undefined) {
       sendStatuses.delete(id)
@@ -8068,6 +8402,9 @@ export function install(rt) {
       }
     }
     if (event.type === 'turn/end') {
+      // A turn that ends without a closing send (cancelled, errored, or a
+      // tool-only turn) still has to finish the bubble the chat is watching.
+      closeTypingStream(session.id)
       const sig = turnSignals.get(session.id)
       turnSignals.delete(session.id)
       const reason = event.data?.reason
@@ -8373,7 +8710,7 @@ export function install(rt) {
           await sendCard(origin.conn, `p:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], text('privacyApproval', { bot: bot?.name ?? '?' }))
           return
         }
-        const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id) : undefined
+        const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id, approvalDetailPath(data)) : undefined
         await sendCard(origin.conn, `a:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], cardText.approval(bot?.name ?? '?', data), buttons, true)
       })().catch(error => rt.warn('ds-bot: im approval card failed: %s', error)))
       return
@@ -8577,6 +8914,9 @@ export function install(rt) {
     proactiveTainted.clear()
     proactiveSentKeys.clear()
     typingInFlight.clear()
+    streamTyping.clear()
+    offReplyStream?.()
+    offReplyStream = undefined
     for (const store of platformLoginStores.values()) store.clear()
     platformLoginStores.clear()
     disposePromise = Promise.all([...runners.keys()].map(id => stop(id))).then(async () => {
