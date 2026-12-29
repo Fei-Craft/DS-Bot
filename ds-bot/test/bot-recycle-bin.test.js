@@ -5176,6 +5176,114 @@ test('purgeDeletedBot fails closed while a leftover .purging-* directory for tha
   assert.equal(host.rt.state.privateArchives.find(item => item.id === 'vault')?.archivePath, undefined)
 })
 
+test('parts.js offTailAdopted clears deletingBots tombstones after remote restore so chat-tail persistence resumes', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+      scout: { id: 'scout', name: 'Scout', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+  await host.rt.whenMemoryReady()
+
+  // Delete scout on Host A, leaving scout in parts.js's deletingBots tombstone set.
+  await host.rt.deleteBot('scout')
+  assert.equal(host.rt.botOf('scout'), undefined)
+
+  // Simulate Host B taking the lock, restoring scout in state.json, and Host A adopting disk state.
+  const disk = JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+  disk.bots.scout = { id: 'scout', name: 'Scout', role: '', instructions: '', capabilities: [], packs: [] }
+  disk.deletedBots = (disk.deletedBots ?? []).filter(entry => entry.id !== 'scout')
+  writeFileSync(join(host.home, 'state.json'), JSON.stringify(disk))
+  rmSync(join(host.home, 'state.lock'), { force: true })
+
+  await host.rt.refresh()
+  assert.ok(host.rt.botOf('scout'), 'Host A should adopt restored scout from state.json')
+
+  // Let initial cold fillTail settle on empty history, then emit a live assistant/message
+  // and verify chat-tail disk persistence works without restarting.
+  host.ctx.sessionController = { async page() { return { records: [], hasMore: false } } }
+  host.rt.chatTail('scout')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const now = Date.now()
+  for (const fn of host.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'scout' }, {
+      type: 'assistant/message',
+      seq: 1,
+      time: now,
+      data: { turn: 1, message: { content: [{ type: 'text', text: 'welcome back scout' }] } },
+    })
+  }
+  const tailPath = join(host.home, 'chat-tails', 'scout.json')
+  const deadline = Date.now() + 2000
+  let savedTail
+  while (Date.now() < deadline) {
+    if (existsSync(tailPath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(tailPath, 'utf8'))
+        savedTail = parsed
+        if (/welcome back scout/.test(String(parsed.preview ?? ''))) break
+      } catch {}
+    }
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.equal(existsSync(tailPath), true, 'offTailAdopted must clear deletingBots so adopted restored Bot persists chat tails to disk')
+  assert.equal(savedTail?.session, 'scout')
+  assert.match(String(savedTail?.preview ?? ''), /welcome back scout/)
+})
+
+test('pre-commit deleteBot abort preserves browser hold, initiative timing, and computer-use runtime state until commit', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] },
+      worker: { id: 'worker', name: 'Worker', role: '', instructions: '', capabilities: [], packs: [], sessionId: 'worker-part-2' },
+    },
+  }, { browser: true })
+  t.after(() => host.stop())
+  await host.rt.load()
+  await host.rt.whenMemoryReady()
+
+  // Populate runtime state across browser.js, initiative.js, and computer/index.js.
+  const hold = { by: 'user', reason: 'login', note: 'Signing in' }
+  host.rt.browserChannel.setHold('worker', hold)
+  assert.deepEqual(host.rt.browserChannel.holdOf('worker'), hold)
+
+  const beforeTurnEnded = Date.now() - 10
+  for (const fn of host.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'worker-part-2' }, { type: 'turn/end', data: { turn: 1 } })
+  }
+  assert.equal(host.rt.workedSince('worker', beforeTurnEnded), true)
+
+  await host.rt.computerEndpoint('set-enabled', { enabled: true })
+  await host.rt.computerEndpoint('takeover', { botId: 'worker' })
+  assert.equal(host.rt.isComputerBusy('worker'), true)
+
+  // Abort deleteBot in pre-commit phase via a throwing pre-commit delete hook.
+  const offBoom = host.rt.onBotDelete((id) => {
+    if (id === 'worker') throw new Error('abort pre-commit')
+  })
+  t.after(() => offBoom())
+
+  await assert.rejects(() => host.rt.deleteBot('worker'), /abort pre-commit/)
+  assert.ok(host.rt.botOf('worker'), 'worker must remain live after pre-commit abort')
+  assert.deepEqual(host.rt.browserChannel.holdOf('worker'), hold, 'browser hold must survive pre-commit deleteBot abort')
+  assert.equal(host.rt.workedSince('worker', beforeTurnEnded), true, 'initiative timing must survive pre-commit deleteBot abort')
+  assert.equal(host.rt.isComputerBusy('worker'), true, 'computer-use hold/runtime state must survive pre-commit deleteBot abort')
+
+  // Once deleteBot commits, all three post-commit hooks clean up runtime state.
+  offBoom()
+  await host.rt.deleteBot('worker')
+  assert.equal(host.rt.botOf('worker'), undefined)
+  assert.equal(host.rt.browserChannel.holdOf('worker'), null, 'browser hold must clear after deleteBot commits')
+  assert.equal(host.rt.workedSince('worker', beforeTurnEnded), false, 'initiative timing must clear after deleteBot commits')
+  assert.equal(host.rt.isComputerBusy('worker'), false, 'computer-use runtime state must clear after deleteBot commits')
+})
+
 
 
 

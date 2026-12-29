@@ -4181,7 +4181,7 @@ export function install(rt) {
       for (const key of appRevokeEpochs.keys()) {
         if (key.startsWith(appPrefix)) appRevokeEpochs.delete(key)
       }
-    })
+    }, { after: true })
     : undefined
 
   // Observe the built-in computer-use switch the way cordis actually resolves it:

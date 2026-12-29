@@ -10296,6 +10296,7 @@ export function install(rt) {
   const offBotAfterDelete = rt.onBotDelete?.(removeBotTailDisk, { after: true })
   const offBotRestore = rt.onBotRestore?.(restoreBotTail)
   const offTailAdopted = rt.onAdopted?.(() => {
+    deletingBots.clear()
     tails.clear()
     fillingTails.clear()
     staleLiveOverlays.clear()

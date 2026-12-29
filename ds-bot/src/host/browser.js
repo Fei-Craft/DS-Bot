@@ -322,7 +322,7 @@ export function install(rt) {
   ctx.effect(() => () => channel.dispose(), 'ds-bot: browser channel')
   rt.onBotDelete?.((botId) => {
     if (channel.holdOf(botId) !== null) channel.setHold(botId, null)
-  })
+  }, { after: true })
 
   rt.teamTools.push(defineTool({
     name: 'read_browser',
