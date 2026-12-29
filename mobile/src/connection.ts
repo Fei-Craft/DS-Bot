@@ -1,8 +1,24 @@
 import { Platform } from 'react-native'
 import { phoneName } from './phone-name.ts'
-import { RelayTransport, RpcClient, SecureTransport } from '../../link/src/index.ts'
+import {
+  dialWithFallback,
+  isWsLinkDial,
+  RpcClient,
+  type ClientChannelRegistry,
+  type ClientPlatformHooks,
+  type ClientPlatformOs,
+  type DialAttemptEvent,
+  type DialProfile,
+  type DialResult,
+  type NetworkSnapshot,
+  type PairingOffer,
+} from '../../link/src/index.ts'
 import type { PhoneIdentity, SavedComputer } from './store.ts'
-import { canSendCloudTokenToRelay, getCloudAccessToken, invalidateRelayAuthInfo, isAccountAuthError, loadCloudSession, resolveRelayTokenIssuer } from './team/cloud-auth.ts'
+import { invalidateRelayAuthInfo } from './team/cloud-auth.ts'
+import { getNetworkSnapshot } from './team/network-state'
+import { resolveDialChannels } from './channels/helpers.ts'
+import { clientChannelRegistry } from './channels/registry.ts'
+import { openAndroidRelaySocket } from './channels/ws-link.ts'
 import type { ConnectorsView } from './team/connectors.ts'
 import type { LearningProposal } from './screens/chat/learning.ts'
 
@@ -252,113 +268,89 @@ export interface MailRequest {
 }
 
 export interface OpenLinkOptions {
+  /** Dial profile governing total/per-scope budgets and relay capacity probing. */
+  profile?: DialProfile
   /** Aborting closes a dial in flight at once, because a newer one has taken over. */
   signal?: AbortSignal
   /**
-   * How long each handshake (the Server's control channel, then the encrypted one with the
-   * computer) may take. Omitted keeps the transports' 10 s default.
+   * Optional per-channel budget override (used by tests or explicit callers).
+   * When omitted, `dialWithFallback()` applies the profile's per-scope budgets.
    */
   handshakeTimeoutMs?: number
+  /** Optional total dial budget override. */
+  totalBudgetMs?: number
+  /** Optional pre-fetched network snapshot; omitted reads `getNetworkSnapshot()`. */
+  network?: NetworkSnapshot
+  /** Per-channel rate-limit cooldown map (`channelId -> cooldownUntilMs`). */
+  cooldowns?: ReadonlyMap<string, number>
+  /** Optional `periodic-sync`-only hint naming the last known-good channel ID. */
+  fastPathHintChannelId?: string
+  /** Progress callback for pairing and diagnostics UI. */
+  onAttempt?: (event: DialAttemptEvent) => void
+  /** Optional channel registry override (defaults to `clientChannelRegistry`). */
+  registry?: ClientChannelRegistry
 }
 
-function openAndroidRelaySocket(url: string): WebSocket {
-  // React Native extends the browser constructor with native request headers.
-  const NativeWebSocket = WebSocket as new (url: string, protocols: undefined, options: { headers: Record<string, string> }) => WebSocket
-  return new NativeWebSocket(url, undefined, { headers: { Origin: '' } })
+function currentPlatformOs(): ClientPlatformOs {
+  if (Platform.OS === 'android') return 'android'
+  if (Platform.OS === 'ios') return 'ios'
+  return 'web'
 }
 
-function isLocalRelayHost(hostname: string): boolean {
-  if (hostname === 'localhost' || hostname === '[::1]' || /^\[f[cd][0-9a-f]{2}:/.test(hostname)) return true
-  if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostname)) return false
-  const [a, b] = hostname.split('.').map(Number)
-  // Include the shared address range used by the host's Tailscale direct-IP mode.
-  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)
-    || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)
-}
-
-/** Opens the encrypted link to the computer. The pairing code goes only with the first connection. */
+/**
+ * Opens the encrypted link to the computer by dialing configured channels sequentially
+ * through `dialWithFallback()`. The pairing code goes only with the first connection.
+ */
 export async function openLink(
-  computer: SavedComputer,
+  computer: SavedComputer | PairingOffer,
   identity: PhoneIdentity,
   pairingCode?: string,
   options: OpenLinkOptions = {},
-): Promise<RpcClient> {
+): Promise<DialResult> {
   const { signal, handshakeTimeoutMs } = options
-  const throwIfAborted = () => {
-    if (signal?.aborted) throw Object.assign(new Error('Link dial aborted'), { code: 'LINK_ABORTED' })
+  if (signal?.aborted) {
+    throw Object.assign(new Error('Link dial aborted'), { code: 'LINK_ABORTED' })
   }
-  throwIfAborted()
-  let parsed: URL | undefined
-  try {
-    parsed = new URL(computer.server)
-  } catch {}
-  if (!parsed || (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') || parsed.host === '') {
-    throw Object.assign(new Error('Invalid relay server address'), { code: 'SERVER_UNREACHABLE' })
+  const os = currentPlatformOs()
+  const baseChannels = resolveDialChannels(computer, os)
+  const orderedChannels = handshakeTimeoutMs === undefined
+    ? baseChannels
+    : baseChannels.map(ch => ({ ...ch, timeoutMs: handshakeTimeoutMs }))
+
+  const network = options.network ?? await getNetworkSnapshot()
+  if (signal?.aborted) {
+    throw Object.assign(new Error('Link dial aborted'), { code: 'LINK_ABORTED' })
   }
-  const androidCleartext = Platform.OS === 'android' && parsed.protocol === 'ws:'
-  // Android's network security config cannot express IP ranges; enforce them before dialing.
-  if (androidCleartext && (parsed.username || parsed.password || !isLocalRelayHost(parsed.hostname))) {
-    throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+
+  const pageLocation = os === 'web' && typeof globalThis.location === 'object' && globalThis.location !== null
+    ? globalThis.location
+    : undefined
+  const platform: ClientPlatformHooks = {
+    os,
+    ...(pageLocation !== undefined ? { pageProtocol: pageLocation.protocol, pageHostname: pageLocation.hostname } : {}),
+    ...(os === 'android' ? { createSocket: openAndroidRelaySocket } : {}),
+    invalidateRelayAuthInfo: (ch) => {
+      if (isWsLinkDial(ch.dial)) invalidateRelayAuthInfo(ch.dial.url)
+    },
+    watchdogSilenceMs: 30_000,
+    probeTimeoutMs: 15_000,
   }
-  const socketUrl = androidCleartext ? parsed.href : computer.server
-  const allowCloudToken = canSendCloudTokenToRelay(computer.server)
-  const connectWith = async (forceRefresh: boolean): Promise<RpcClient> => {
-    throwIfAborted()
-    const session = allowCloudToken ? await loadCloudSession() : null
-    throwIfAborted()
-    const expectedIssuer = session
-      ? await resolveRelayTokenIssuer(computer.server, { bypassCache: forceRefresh, sessionIssuer: session.issuer, signal })
-      : null
-    throwIfAborted()
-    const relay = new RelayTransport(socketUrl, {
-      deviceId: identity.deviceId,
-      identityKey: identity.publicKey,
-      accessToken: identity.accessToken,
-      // Gateway and DirectHostLink emit heartbeats every 25s (75s timeout); keep client
-      // watchdog silence past one server beat so idle cellular/VPN links avoid unnecessary probes.
-      watchdogSilenceMs: 30_000,
-      probeTimeoutMs: 15_000,
-      ...(Platform.OS === 'android' ? { createSocket: openAndroidRelaySocket } : {}),
-      ...(expectedIssuer ? { getAccountToken: () => getCloudAccessToken({ issuer: expectedIssuer, forceRefresh }) } : {}),
-      targetDeviceId: computer.hostDeviceId,
-      ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
-    })
-    const secure = new SecureTransport(relay, identity, { deviceId: computer.hostDeviceId, identityKey: computer.hostKey }, {
-      hello: { name: phoneName(Platform.OS, Platform.constants as Parameters<typeof phoneName>[1]), ...(pairingCode === undefined ? {} : { pairingCode }) },
-      ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
-    })
-    const client = new RpcClient(secure)
-    const onAbort = () => { void client.close().catch(() => {}) }
-    if (signal !== undefined) {
-      if (signal.aborted) {
-        onAbort()
-        throwIfAborted()
-      }
-      signal.addEventListener('abort', onAbort, { once: true })
-    }
-    try {
-      await client.connect()
-      if (signal?.aborted) {
-        await client.close().catch(() => {})
-        throwIfAborted()
-      }
-      return client
-    } finally {
-      signal?.removeEventListener('abort', onAbort)
-    }
-  }
-  try {
-    return await connectWith(false)
-  } catch (failure) {
-    if (signal?.aborted) throw failure
-    if (isAccountAuthError(failure)) {
-      invalidateRelayAuthInfo(computer.server)
-    }
-    if ((failure as { code?: unknown })?.code === 'ACCOUNT_AUTH_EXPIRED') {
-      return connectWith(true)
-    }
-    throw failure
-  }
+
+  return await dialWithFallback(orderedChannels, options.registry ?? clientChannelRegistry, {
+    hostDeviceId: computer.hostDeviceId,
+    hostKey: computer.hostKey,
+    identity,
+    ...(pairingCode !== undefined ? { pairingCode } : {}),
+    clientName: phoneName(Platform.OS, Platform.constants as Parameters<typeof phoneName>[1]),
+    profile: options.profile ?? 'foreground',
+    network,
+    platform,
+    ...(options.cooldowns !== undefined ? { cooldowns: options.cooldowns } : {}),
+    ...(options.fastPathHintChannelId !== undefined ? { fastPathHintChannelId: options.fastPathHintChannelId } : {}),
+    ...(options.totalBudgetMs !== undefined ? { totalBudgetMs: options.totalBudgetMs } : {}),
+    ...(options.onAttempt !== undefined ? { onAttempt: options.onAttempt } : {}),
+    ...(signal !== undefined ? { signal } : {}),
+  })
 }
 
 /** Calls one DS Bot endpoint on the computer, the same one its window calls. */

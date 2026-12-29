@@ -1,5 +1,6 @@
 import {
   CipherError,
+  HandshakeError,
   NqHandshake,
   chachaPoly,
   noiseIk,
@@ -172,6 +173,7 @@ export interface NoiseIkSessionOptions {
  * key before any transport message can be read or written.
  */
 export class NoiseIkSession {
+  private readonly role: 'initiator' | 'responder'
   private readonly handshake: NqHandshake
   private readonly expectedRemoteStatic: Uint8Array
   private transport?: TransportState
@@ -180,6 +182,7 @@ export class NoiseIkSession {
   constructor(options: NoiseIkSessionOptions) {
     const localPrivate = requireKey(options.localPrivateKey, 'local private key')
     const localPublic = requireKey(options.localPublicKey, 'local public key')
+    this.role = options.role
     this.expectedRemoteStatic = requireKey(options.remotePublicKey, 'remote public key')
     const initiator = options.role === 'initiator'
     this.handshake = new NqHandshake(noiseIk(), {
@@ -209,7 +212,22 @@ export class NoiseIkSession {
   readHandshake(message: Uint8Array): Uint8Array {
     this.assertHandshake(true)
     const output = new Uint8Array(message.byteLength)
-    const length = this.handshake.readMessage(message, output)
+    let length: number
+    try {
+      length = this.handshake.readMessage(message, output)
+    } catch (error) {
+      // In Noise_IK, the initiator pins `rs` up front, so a responder that does not
+      // possess the paired static private key fails step-2 AEAD decryption before
+      // `verifyRemoteStatic()` runs. Normalize that failure so callers treat MITM
+      // deterministically as `PEER_IDENTITY_MISMATCH`.
+      const isAeadFailure = error instanceof CipherError
+        || (error instanceof HandshakeError && error.causeErr instanceof CipherError)
+      if (this.role === 'initiator' && isAeadFailure) {
+        this.destroy()
+        throw new NoiseSessionError('PEER_IDENTITY_MISMATCH', 'The peer failed static key authentication.')
+      }
+      throw error
+    }
     this.verifyRemoteStatic()
     this.finishIfReady()
     return output.slice(0, length)
