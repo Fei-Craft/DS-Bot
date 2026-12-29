@@ -73,6 +73,9 @@ export function createTeamStore({
     task: null,
     fileTabs: readFileTabs(storage),
     fileTab: null,
+    // The Worker Sessions open as panel tabs, by subject, and the one on show.
+    workerTabs: {},
+    worker: null,
     draft: null,
     taskDeck: null,
     newChat: null,
@@ -85,6 +88,7 @@ export function createTeamStore({
     pendingOpen: null,
     settings: null,
     releaseNotes: null,
+    announcements: null,
     memory: null,
     toast: null,
     signIn: null,

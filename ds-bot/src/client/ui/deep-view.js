@@ -406,10 +406,12 @@ body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,t
 .bt-dialog-log .bt-q-inline{margin:8px 0 4px}
 .bt-q-hold{width:100%;display:flex}
 /* A pending card the settled reply already claimed hides in the same frame so the fold-in never shows two copies. */
-.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed]{display:none}
+.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed],.bt-q-inline:has(>[data-bt-empty]:only-child){display:none}
 .bt-q-hold>.bt-q{margin:0;max-width:min(550px,86%)}
 .bt-q-hold>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
 .bt-q-settled{animation:none}
+.bt-q-inline:has(>.bt-q-ghost){position:relative}
+.bt-q-inline>.bt-q.bt-q-ghost{position:absolute;margin:0;max-width:none;overflow:hidden;background:none;box-shadow:none;animation:none;pointer-events:none}
 .bt-q-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
 .bt-q-head-row{display:flex;align-items:center;gap:4px;min-width:0}
 .bt-q-head-row>.bt-q-head{flex:1 1 auto}
@@ -417,6 +419,13 @@ body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,t
 .bt-q-text{flex:1 1 0;min-width:0;display:flex;flex-direction:column}
 .bt-q-title{margin:0;font-size:15px;line-height:22px;font-weight:600;overflow-wrap:anywhere}
 .bt-q-detail{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
+.bt-from{display:flex;align-items:center;gap:2px;max-width:100%;min-width:0;padding:0;border:0;background:none;color:var(--bt-ink-2);font:inherit;text-align:left}
+.bt-from-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-from>svg{flex:none;width:12px;height:12px;color:var(--bt-ink-3)}
+button.bt-from{position:relative;cursor:pointer;transition:color .12s ease}
+button.bt-from::after{content:"";position:absolute;inset:-5px 0}
+button.bt-from:hover,button.bt-from:hover>svg{color:var(--bt-ink)}
+button.bt-from:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:4px}
 :where(.bt-card-icon){flex:none;display:inline-flex;align-items:center;justify-content:center;min-height:22px}
 :where(.bt-card-dot){flex:none;width:8px;height:8px;margin-top:5px;border-radius:50%;corner-shape:round;background:var(--bt-accent)}
 :where(.bt-card-dot[data-tone=star]){background:var(--bt-star)}

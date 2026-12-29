@@ -433,6 +433,36 @@ for (const [label, records] of [['60 projected rows', chat], ['120 prompts', pro
   })
 }
 
+test('Windows keeps mounted offscreen transcript text laid out for accessibility (#4644)', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const styles = await page.evaluate(() => {
+    // Exercise both desktop rows and the shared DM/room bubble rules with the production cascade.
+    const classes = ['bt-ubody', 'dsb-dsh-user-bubble', 'bt-ububble', 'bt-bubble', 'dsb-dsh-asst-body', 'dsb-tool', 'dsb-deliverables']
+    const history = document.createElement('div')
+    history.className = 'dsb-scroll'
+    history.style.position = 'absolute'
+    history.style.top = '10000px'
+    document.body.append(history)
+    const rows = classes.map(name => {
+      const row = document.createElement('div')
+      row.className = name
+      row.textContent = 'Earlier message'
+      history.append(row)
+      return row
+    })
+    const read = () => rows.map(row => getComputedStyle(row).contentVisibility)
+    const normal = read()
+    document.documentElement.dataset.dsbWindows = ''
+    const windows = read()
+    return classes.map((name, i) => ({ name, normal: normal[i], windows: windows[i] }))
+  })
+  for (const { name, normal, windows } of styles) {
+    assert.equal(normal, 'auto', name)
+    assert.equal(windows, 'visible', name)
+  }
+})
+
 test('a new chat and a cached chat left at the end both follow the tail', async t => {
   const page = await fixture(t)
   if (!page) return
@@ -994,17 +1024,27 @@ test('PR #3859 R5: returning to recent tail of evicted >250-event DM matches vro
   assert.ok(full.length > 250)
   const lastUser = [...full].reverse().find(r => r.event?.type === 'user/message')
   const lastMsgId = `event:${lastUser.event.seq}`
-  const saved = await leaveChat(page, full, end => Math.max(0, end - 300), lastMsgId, 'A')
-  const savedAnchor = await page.evaluate(() => window.cached('A')?.anchor)
-  assert.ok(savedAnchor && savedAnchor.kind === 'vrow' && savedAnchor.msgKey, JSON.stringify({ saved, savedAnchor }))
+  // Steps shorter than a row, over more than a turn: the anchor is your message on some and
+  // the Bot's reply on others, whatever the fonts and paddings make of their heights.
+  const kinds = new Set()
+  for (const up of [300, 325, 350, 375, 400, 425]) {
+    const saved = await leaveChat(page, full, end => Math.max(0, end - up), lastMsgId, 'A')
+    const savedAnchor = await page.evaluate(() => window.cached('A')?.anchor)
+    assert.ok(savedAnchor && savedAnchor.kind === 'vrow' && savedAnchor.msgKey, JSON.stringify({ saved, savedAnchor }))
+    kinds.add(savedAnchor.key.split(':')[0])
 
-  await openChat(page, 'A')
-  await deliverPaged(page, full, { tail: 40, pageSize: 40, extra: { hasMore: false } })
-  await page.waitForTimeout(300)
-  assert.equal(await page.evaluate(() => window.pageCalls.length), 0, 'recent tail anchor must match via msgKey with 0 paging RPCs')
-  const restored = await position(page, savedAnchor.msgKey)
-  assert.ok(!restored.following && restored.top < restored.end - 100 && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
-    `expected msgKey fallback restore y=${saved.y} (unclamped), got ${JSON.stringify(restored)}`)
+    await page.evaluate(() => { window.pageCalls.length = 0 })
+    await openChat(page, 'A')
+    await deliverPaged(page, full, { tail: 40, pageSize: 40, extra: { hasMore: false } })
+    await page.waitForTimeout(300)
+    assert.equal(await page.evaluate(() => window.pageCalls.length), 0, 'recent tail anchor must match via msgKey with 0 paging RPCs')
+    // The message the reader saw is back where it was, measured on the page itself.
+    const restored = await position(page, saved.messageId)
+    assert.ok(!restored.following && restored.top < restored.end - 100 && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
+      `expected msgKey fallback restore y=${saved.y} (unclamped), got ${JSON.stringify({ up, savedAnchor, restored })}`)
+    await openChat(page, 'B')
+  }
+  assert.ok(kinds.has('user') && kinds.has('assistant'), `both kinds of anchor row are covered: ${[...kinds]}`)
 })
 
 test('PR #3859 R6: deep negative anchor.offset on an unmeasured tall row clamps seekOffset so the row mounts and restores', async t => {

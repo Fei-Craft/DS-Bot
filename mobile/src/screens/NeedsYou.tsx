@@ -287,7 +287,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
       return (
         <View style={styles.bodyStack}>
           <Text style={[styles.cardTitle, { color: p.ink }]}>{secretTitle(request, bot.name)}</Text>
-          <SecretBody secret={request} botName={bot.name} call={call} p={p} />
+          <SecretBody key={`${request.id}:${request.kind ?? ''}`} secret={request} botName={bot.name} call={call} p={p} />
         </View>
       )
     }

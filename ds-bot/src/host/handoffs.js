@@ -1446,6 +1446,9 @@ export function install(rt) {
     const callerBot = rt.botOf(callerBotId)
     const calleeBot = rt.botOf(calleeBotId)
     const cleanOrigin = normalizeImOrigin(imOrigin)
+    const incomingMergeOrigin = (imOrigin?.mixed === true || meta?.proactiveOrigin === true)
+      ? { mixed: true }
+      : cleanOrigin
     const privacyScoped = Boolean(callerBot?.private === true || calleeBot?.private === true)
     const effectiveScope = visibleScope ?? (privacyScoped ? 'private' : (roomId ? 'room' : 'direct'))
     const roster = Object.values(state.bots ?? {})
@@ -1488,6 +1491,7 @@ export function install(rt) {
               senderName: callerBot?.name ?? 'a teammate',
               extraPayload: {
                 source: initPayload.source ?? {},
+                imOrigin: incomingMergeOrigin ?? null,
                 ...(Array.isArray(initPayload.files) && initPayload.files.length > 0 ? { files: initPayload.files } : {}),
                 ...(initPayload.length !== undefined ? { length: initPayload.length } : {}),
                 ...(collisionWork !== undefined && callerBotId !== calleeBotId ? {
@@ -1620,6 +1624,9 @@ export function install(rt) {
       }
     })
     if (outcome?.duplicate !== undefined) {
+      if (outcome.duplicate.merged === true && outcome.duplicate.mergedWorkId !== undefined) {
+        mergeWorkImOrigin(outcome.duplicate.mergedWorkId, incomingMergeOrigin)
+      }
       if (outcome.duplicate.pairRecord !== undefined) {
         recordPairExchangeBestEffort({
           ...outcome.duplicate.pairRecord,
@@ -2292,9 +2299,28 @@ export function install(rt) {
   }
 
   const workImOrigin = (id) => {
+    if (typeof id === 'string' && id.startsWith('fg:')) return undefined
+    if (typeof id === 'string' && id !== '' && transientImOrigins.get(id)?.mixed === true) {
+      return { mixed: true }
+    }
     const work = findDbWork(id)
-    if (work === undefined) return undefined
-    if (work.meta?.imOriginMixed === true) return { mixed: true }
+    if (work === undefined || work.kind === 'foreground') return undefined
+    if (transientImOrigins.get(work.workId)?.mixed === true) return { mixed: true }
+    const apiMeta = work.apiMeta && typeof work.apiMeta === 'object' ? work.apiMeta : undefined
+    const meta = work.meta && typeof work.meta === 'object' ? work.meta : undefined
+    if (
+      apiMeta?.imOriginMixed === true
+      || apiMeta?.imOrigin?.mixed === true
+      || meta?.imOriginMixed === true
+      || meta?.imOrigin?.mixed === true
+      || work.imOrigin?.mixed === true
+    ) return { mixed: true }
+    if (apiMeta !== undefined && Object.hasOwn(apiMeta, 'imOrigin')) {
+      return apiMeta.imOrigin === null ? undefined : (apiMeta.imOrigin ?? undefined)
+    }
+    if (meta !== undefined && Object.hasOwn(meta, 'imOrigin')) {
+      return meta.imOrigin === null ? undefined : (meta.imOrigin ?? undefined)
+    }
     return work.imOrigin ?? undefined
   }
 
@@ -2302,6 +2328,9 @@ export function install(rt) {
     const isMixed = imOrigin?.mixed === true
     const cleanOrigin = isMixed ? undefined : normalizeImOrigin(imOrigin)
     if (typeof id !== 'string' || id === '' || (!isMixed && cleanOrigin === undefined)) return
+    // Never downgrade an already-tainted mixed origin back to a concrete IM chat.
+    if (!isMixed && (transientImOrigins.get(id)?.mixed === true || workImOrigin(id)?.mixed === true)) return
+    transientImOrigins.delete(id)
     transientImOrigins.set(id, isMixed ? { mixed: true, at: Date.now() } : { ...cleanOrigin, at: Date.now() })
     if (transientImOrigins.size > TRANSIENT_IM_MAX) {
       transientImOrigins.delete(transientImOrigins.keys().next().value)
@@ -2310,44 +2339,82 @@ export function install(rt) {
 
   function imReplyOrigin(id) {
     if (typeof id !== 'string' || id === '') return undefined
+    const transient = transientImOrigins.get(id)
+    if (transient?.mixed === true) return { mixed: true }
     const fromDb = workImOrigin(id)
     if (fromDb !== undefined) return fromDb
-    return transientImOrigins.get(id)
+    return transient
   }
 
   // Compatibility no-ops for removed heuristic pair-loop counters (replaced by hard-signal `recordWorkProgress`).
   const checkPairLoop = () => ({ ok: true })
   const noteWorkCompleted = () => {}
   const resetPairLoop = () => {}
-  // Release a held foreground work (`paused` / `needs_verification`) when the user writes
-  // directly in that Bot's chat so future delegated results still wake it after WorkPauseCard
-  // removal, without lazily creating `coordination.sqlite`, clearing `session_log_corrupt`,
-  // replaying unverified pre-crash deliveries under a fresh delivery key, or re-running
-  // interrupted child works (`resumeChain: false`).
+  // Release a held foreground work (`paused` / `needs_verification`, or stranded `running` /
+  // `stopping` without an active claim, in-flight stop, or unverified delivery key) when the
+  // user writes directly in that Bot's chat so future delegated results still wake it after
+  // WorkPauseCard removal, without lazily creating `coordination.sqlite`, clearing
+  // `session_log_corrupt`, replaying unverified pre-crash deliveries under a fresh delivery
+  // key, or re-running interrupted child works (`resumeChain: false`).
   const resetBotLoops = (botId) => {
     if (typeof botId !== 'string' || botId === '' || !writes()) return
     try {
       const db = existingCoordDb()
       if (db === null || db.isClosed?.() || db.readonly === true) return
-      let releasedSession
-      const res = db.transaction(() => {
-        const fg = db.getForegroundWork(botId)
-        if (fg === undefined || (fg.status !== 'paused' && fg.status !== 'needs_verification')) return null
-        if (fg.pauseReason === 'session_log_corrupt') return null
-        releasedSession = fg.sessionId
-        if (fg.status === 'needs_verification') {
-          const attemptedBound = Math.max(
-            Number.isInteger(fg.lastConsumedSeq) ? fg.lastConsumedSeq : 0,
-            Number.isInteger(fg.lastDeliveredSeq) ? fg.lastDeliveredSeq : 0,
-            Number.isInteger(fg.claimedInboxSeq) ? fg.claimedInboxSeq : 0,
-          )
-          if (attemptedBound > 0) db.ackInbox(fg.workId, attemptedBound)
-        }
-        return db.resumeWork(fg.workId, { resumeChain: false, resetProgress: true, reason: 'user_message' })
-      })
-      if (!res?.resumed || res.queuedWorkIds.length === 0) return
       const currentSession = rt.chatOf?.(botId)
       const hasLiveTurn = (sid) => typeof sid === 'string' && sid !== '' && rt.live?.get?.(sid)?.turn !== undefined
+      let releasedSession
+      let strandedForeground
+      let verifyAsyncForeground
+      const res = db.transaction(() => {
+        const fg = db.getForegroundWork(botId)
+        if (fg === undefined) return null
+        releasedSession = fg.sessionId
+        if (fg.status === 'paused' || fg.status === 'needs_verification') {
+          if (fg.pauseReason === 'session_log_corrupt') return null
+          if (fg.status === 'needs_verification') {
+            const attemptedBound = Math.max(
+              Number.isInteger(fg.lastConsumedSeq) ? fg.lastConsumedSeq : 0,
+              Number.isInteger(fg.lastDeliveredSeq) ? fg.lastDeliveredSeq : 0,
+              Number.isInteger(fg.claimedInboxSeq) ? fg.claimedInboxSeq : 0,
+            )
+            if (attemptedBound > 0) db.ackInbox(fg.workId, attemptedBound)
+          }
+          return db.resumeWork(fg.workId, { resumeChain: false, resetProgress: true, reason: 'user_message' })
+        }
+        if (fg.status === 'running' || fg.status === 'stopping') {
+          const hasActiveKey = typeof fg.activeDeliveryKey === 'string' && fg.activeDeliveryKey !== ''
+          const hasActiveTurn = Number.isInteger(fg.activeTurn)
+          if (hasActiveKey || hasActiveTurn) {
+            verifyAsyncForeground = { workId: fg.workId, allowStopping: fg.status === 'stopping' }
+            return null
+          }
+          strandedForeground = { workId: fg.workId, allowStopping: fg.status === 'stopping' }
+          return null
+        }
+        return null
+      })
+      if (strandedForeground !== undefined) {
+        if (hasLiveTurn(currentSession) || hasLiveTurn(releasedSession)) return
+        if (typeof rt.recoverStrandedForegroundWork !== 'function') return
+        const recovered = rt.recoverStrandedForegroundWork(strandedForeground.workId, {
+          reason: 'user_message',
+          allowStopping: strandedForeground.allowStopping,
+        })
+        if (recovered?.action === 'requeue') {
+          void rt.kickScheduler?.({ workId: strandedForeground.workId }).catch(() => {})
+        }
+        return
+      }
+      if (verifyAsyncForeground !== undefined && !hasLiveTurn(currentSession) && !hasLiveTurn(releasedSession)) {
+        void rt.recoverStrandedRunningWorkAsync?.(verifyAsyncForeground.workId, {
+          reason: 'user_message',
+          kick: true,
+          allowStopping: verifyAsyncForeground.allowStopping,
+        })?.catch?.(() => {})
+        return
+      }
+      if (!res?.resumed || res.queuedWorkIds.length === 0) return
       if (!hasLiveTurn(currentSession) && !hasLiveTurn(releasedSession)) {
         void rt.kickScheduler?.({ workId: res.work?.workId }).catch(() => {})
       }
@@ -2360,10 +2427,28 @@ export function install(rt) {
   const lateWork = () => {}
   const answerMissed = () => {}
   const mergeWorkImOrigin = (id, nextImOrigin) => {
+    if (typeof id === 'string' && id.startsWith('fg:')) return
+    const work = findDbWork(id)
+    if (work?.kind === 'foreground') return
     const existing = imReplyOrigin(id)
-    const cleanNext = normalizeImOrigin(nextImOrigin)
-    if (existing !== undefined && existing.mixed !== true && !sameImOrigin(existing, cleanNext)) {
+    const nextMixed = nextImOrigin?.mixed === true
+    const cleanNext = nextMixed ? undefined : normalizeImOrigin(nextImOrigin)
+    const proactiveMerge = work?.meta?.proactiveOrigin === true
+    const originConflict = existing !== undefined
+      && existing.mixed !== true
+      && (nextMixed || !sameImOrigin(existing, cleanNext))
+    const webReceivesImOrMixed = existing === undefined && (nextMixed || cleanNext !== undefined)
+    if (proactiveMerge || originConflict || webReceivesImOrMixed) {
       rememberImReplyOrigin(id, { mixed: true })
+      if (work !== undefined) {
+        if (work.workId !== id) rememberImReplyOrigin(work.workId, { mixed: true })
+        const db = existingCoordDb()
+        if (db !== null && !db.isClosed?.() && db.readonly !== true && writes() && typeof db.updateApiMeta === 'function') {
+          try {
+            db.updateApiMeta(work.workId, current => ({ ...current, imOrigin: null, imOriginMixed: true }))
+          } catch { /* fail-closed: transientImOrigins already retains { mixed: true } */ }
+        }
+      }
     }
   }
 
@@ -2552,6 +2637,18 @@ export function install(rt) {
             lines.push(`paused work ${work.workRef ?? work.workId} (${work.pauseReason ?? work.status}; use cancel_work to drop it if no longer needed)`)
           }
           continue
+        }
+        if (work.kind === 'foreground') {
+          if (work.status === 'stopping') {
+            lines.push('stopping its chat')
+            continue
+          }
+          if (work.status === 'running' && running.length === 0) {
+            lines.push(rt.hasActiveWorkClaim?.(work.workId, work.claimToken) === true
+              ? 'starting a turn in its own chat'
+              : 'foreground work held in running without an active turn')
+            continue
+          }
         }
         const openWaits = db.listWaits({ workId: work.workId, status: 'open', limit: 20 })
         const askWaits = openWaits.filter(w => w.kind === 'ask')
@@ -3022,6 +3119,7 @@ export function install(rt) {
             senderName,
             extraPayload: {
               source: payload?.source ?? {},
+              imOrigin: payload?.imOrigin ?? null,
               ...(Array.isArray(payload?.files) && payload.files.length > 0 ? { files: payload.files } : {}),
               ...(payload?.length !== undefined ? { length: payload.length } : {}),
               ...(callerBotId !== calleeBotId ? {
@@ -3080,6 +3178,9 @@ export function install(rt) {
         }
       })
       if (outcome?.duplicate !== undefined) {
+        if (outcome.duplicate.merged === true && outcome.duplicate.mergedWorkId !== undefined) {
+          mergeWorkImOrigin(outcome.duplicate.mergedWorkId, payload?.imOrigin)
+        }
         if (outcome.duplicate.pairRecord !== undefined) {
           recordPairExchangeBestEffort({
             ...outcome.duplicate.pairRecord,

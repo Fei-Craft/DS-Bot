@@ -4715,20 +4715,98 @@ test('catalog enforces official-only featured/verified trust boundary, case-inse
   assert.equal(mixedCaseFormat1.plugins[1].category, 'other', 'prototype key __proto__ must not leak from FORMAT1_CATEGORY_MAP')
   assert.equal(mixedCaseFormat1.plugins[1].install.spec, `github:acme/proto-plugin#${'b'.repeat(40)}`, 'trailing slash after .git must be stripped cleanly')
 
-  // 3. Offline BUNDLED_PLUGIN_CATALOG cleanly separates official featured plugins from the 5 community links.
+  // 3. Offline BUNDLED_PLUGIN_CATALOG contains only DS Bot ecosystem community plugins (no off-topic featured widgets).
   const featuredIds = BUNDLED_PLUGIN_CATALOG.filter(p => p.featured === true).map(p => p.id).sort()
   const communityIds = BUNDLED_PLUGIN_CATALOG.filter(p => p.featured !== true).map(p => p.id).sort()
-  assert.deepEqual(featuredIds, [
-    'dsh:ds-bot-plugin-pomodoro-timer',
-    'dsh:ds-bot-plugin-timezone-guard',
-  ])
+  assert.deepEqual(featuredIds, [])
   assert.deepEqual(communityIds, [
     'dsh:ds-headbot',
     'dsh:dsbot-channel',
     'dsh:dsbot-starboard',
     'dsh:dsh-enhance',
+    'dsh:dsh-mnemon',
     'dsh:dsh-reflex',
+    'dsh:everos-dsh-plugin',
+    'dsh:nowledge-mem-deepseek-harness',
   ])
+})
+
+test('uninstalled retired Ego Lite DSH bundles and off-topic legacy featured official plugins never resurface in Discover', async (t) => {
+  const bundles = [
+    {
+      name: 'dsh-ego-browser',
+      availability: 'none',
+      installed: false,
+      enabled: false,
+      listedByDefault: false,
+      meta: { title: { en: 'Ego Lite Browser', zh: 'Ego Lite 浏览器' } },
+    },
+    {
+      name: '@dshworks/dsh-ego-browser',
+      availability: 'none',
+      installed: false,
+      enabled: false,
+      listedByDefault: true,
+      meta: { title: { en: 'Ego Lite Browser', zh: 'Ego Lite 浏览器' } },
+    },
+  ]
+  const fakePm = {
+    async listBundles() { return bundles.map(b => ({ ...b })) },
+  }
+  const officialRegistry = JSON.stringify({
+    schemaVersion: 1,
+    plugins: [
+      {
+        id: 'dsh:ds-bot-plugin-pomodoro-timer',
+        name: 'Pomodoro Sit Timer',
+        description: 'Unrelated timer',
+        category: 'productivity',
+        slot: null,
+        kind: 'dsh',
+        featured: true,
+        install: { packageName: 'ds-bot-plugin-pomodoro-timer', spec: 'ds-bot-plugin-pomodoro-timer@0.1.0' },
+      },
+      {
+        id: 'dsh:ds-bot-plugin-timezone-guard',
+        name: 'Timezone Guard',
+        description: 'Unrelated clock',
+        category: 'productivity',
+        slot: null,
+        kind: 'dsh',
+        featured: true,
+        install: { packageName: 'ds-bot-plugin-timezone-guard', spec: 'ds-bot-plugin-timezone-guard@0.1.0' },
+      },
+      {
+        id: 'dsh:dsbot-starboard',
+        name: 'Starboard',
+        description: 'Collaboration board',
+        category: 'productivity',
+        slot: null,
+        kind: 'dsh',
+        featured: false,
+        install: { packageName: 'dsbot-starboard', spec: 'dsbot-starboard@0.2.4' },
+      },
+    ],
+  })
+  const { rt, call, stop } = startRuntime({
+    config: {
+      browserPaneEnv: { DS_BOT_APP: '1' },
+      browserPaneIpc: { send() {} },
+      pluginFetch: async () => ({ status: 200, text: officialRegistry }),
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.reconcilePlugins()
+  const listed = await call('plugins-list', { refresh: true })
+  assert.equal(listed.ok, true)
+  const ids = listed.value.plugins.map(p => p.id)
+  assert.equal(ids.some(id => id.includes('ego-browser')), false, 'uninstalled retired Ego Lite bundles in DSH list must stay hidden')
+  assert.equal(ids.includes('dsh:ds-bot-plugin-pomodoro-timer'), false, 'uninstalled off-topic Pomodoro plugin must stay hidden from Discover')
+  assert.equal(ids.includes('dsh:ds-bot-plugin-timezone-guard'), false, 'uninstalled off-topic Timezone Guard plugin must stay hidden from Discover')
+  assert.equal(ids.includes('dsh:dsbot-starboard'), true, 'DS Bot ecosystem plugins remain visible')
+  assert.equal(listed.value.slots.browser.active, 'builtin:bot-browser')
 })
 
 test('catalog httpsGetViaProxy completes end-to-end TLS secureConnect, redirects, hanging DNS timeout, and HTTPS proxy cert verification', async (t) => {

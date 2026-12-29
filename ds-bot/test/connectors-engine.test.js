@@ -1821,11 +1821,11 @@ test('an expired remote MCP session transparently re-initializes in the gateway 
   assert.equal(unregisterCount, 0, 'registered MCP tools must stay intact across upstream session expiry')
   // The very next call transparently re-initializes upstream to /target-2 and succeeds.
   assert.equal((await probe('target')).content[0].text, '/target-2')
-  assert.equal((await probe('other')).content[0].text, '/other-2')
+  assert.equal((await probe('other')).content[0].text, '/other-1', 'adding a server leaves the running one in its session')
   assert.equal(rt.connectorsInternals.mounts.get('other'), otherMount)
   assert.equal(unregisterCount, 0)
-  assert.deepEqual([...sessions], [['/other', 2], ['/target', 2]])
-  assert.deepEqual(calls, ['/target-1', '/target-1', '/target-1', '/target-2', '/other-2'])
+  assert.deepEqual([...sessions], [['/other', 1], ['/target', 2]])
+  assert.deepEqual(calls, ['/target-1', '/target-1', '/target-1', '/target-2', '/other-1'])
   // A stale client session id that does not match the active gateway session is forwarded as-is
   // and must not trigger a spurious re-init or remount.
   const gateway = rt.connectorsInternals.gateways.gw
@@ -1994,6 +1994,9 @@ test('a fresh Bot retry restarts a failed replacement instead of joining a stale
   const before = count()
   const refresh = rt.connectorEndpoint('connector-retry', { id: 'target' })
   await new Promise(resolve => setImmediate(resolve))
+  // Holds the queue between the failed replacement and the retry that is already waiting.
+  const tail = rt.connectorEndpoint('connector-retry', { id: 'tail' })
+  await new Promise(resolve => setImmediate(resolve))
   const stale = ask('target')
   await new Promise(resolve => setImmediate(resolve))
   gate.resolve()
@@ -2003,7 +2006,7 @@ test('a fresh Bot retry restarts a failed replacement instead of joining a stale
   const fresh = ask('target')
   await new Promise(resolve => setImmediate(resolve))
   tailGate.resolve()
-  await Promise.all([other, refresh, stale])
+  await Promise.all([other, refresh, tail, stale])
   assert.equal(await fresh, 'Target reconnected.')
   assert.equal(count(), before + 2)
 })
@@ -2541,7 +2544,9 @@ test('Google loopback catches a rejected sign-in callback instead of an unhandle
   })
   const home = teamHome()
   const ctx = fakeContext()
+  let google = null
   const rt = createRuntime(ctx, { home, github: false, mail: { fetch: async url => {
+    if (google) { google.asked.resolve(); await google.gate.promise }
     if (String(url).includes('oauth-authorization-server')) return json(AS)
     return notFound()
   } } })
@@ -2552,6 +2557,48 @@ test('Google loopback catches a rejected sign-in callback instead of an unhandle
   await fetch(callback) // No code: googleCode rejects.
   await new Promise(resolve => setImmediate(resolve))
   assert.ok((await rt.diagnostics.entries()).some(row => /mail Google sign-in failed/.test(row.text)))
+
+  // Denied at Google: the attempt is over at once, and so is one the user cancels here.
+  const again = async () => (await rt.connectorEndpoint('mail-account-add', { address: addressAt('gmail.com'), google: true })).pending[0].url
+  const pendingNow = async () => (await rt.connectorsView()).mail.pending
+  await fetch(`${callback}?error=access_denied&state=other`)
+  assert.equal((await pendingNow()).length, 1, 'only an answer to this attempt ends it')
+  await fetch(`${callback}?error=access_denied&state=${new URL(view.pending[0].url).searchParams.get('state')}`)
+  assert.equal(await pendingNow(), undefined)
+  const other = addressAt('googlemail.com')
+  await rt.connectorEndpoint('mail-account-add', { address: other, google: true })
+  await again()
+  await rt.connectorEndpoint('connector-cancel', { id: 'mail' })
+  assert.deepEqual((await pendingNow()).map(row => row.address), [other], 'the other sign-in goes on')
+  await rt.connectorEndpoint('connector-cancel', { id: 'mail' })
+  assert.equal(await pendingNow(), undefined)
+  // Canceled before Google has answered: nothing comes back later, and the one on screen stays.
+  const shown = (await rt.connectorEndpoint('mail-account-add', { address: other, google: true })).pending[0].url
+  google = { asked: Promise.withResolvers(), gate: Promise.withResolvers() }
+  const early = rt.connectorEndpoint('mail-account-add', { address: addressAt('gmail.com'), google: true })
+  await google.asked.promise
+  await rt.connectorEndpoint('connector-cancel', { id: 'mail', read: true })
+  await rt.connectorEndpoint('connector-cancel', { id: 'mail' })
+  google.gate.resolve()
+  await early
+  google = null
+  assert.deepEqual((await pendingNow()).map(row => row.url), [shown])
+  await again()
+  await rt.connectorEndpoint('connector-cancel', { id: 'mail', url: shown })
+  assert.deepEqual((await pendingNow()).map(row => row.address), [addressAt('gmail.com')], 'the one named is the one canceled')
+  // Google said yes, but the token request fails: the mailbox says so instead of going blank.
+  const url = new URL(await again())
+  await fetch(`${url.searchParams.get('redirect_uri')}?code=C&state=${url.searchParams.get('state')}`)
+  let mail
+  for (let i = 0; i < 200 && !mail?.error; i++) {
+    mail = (await rt.connectorsView()).mail
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  assert.equal(mail.error, 'Could not connect')
+  assert.equal(mail.pending, undefined)
+  // Turning to an app password leaves that failure behind.
+  await assert.rejects(rt.connectorEndpoint('mail-account-add', { address: addressAt('gmail.com') }), /app password/)
+  assert.equal((await rt.connectorsView()).mail.error, undefined)
 })
 
 test('Google sign-in retries get a fresh URL and a success clears the pending row', async (t) => {
@@ -2594,12 +2641,16 @@ test('Google sign-in retries get a fresh URL and a success clears the pending ro
     if (endpoint === 'secret-set' && body.name === mailSecretName(address, 'REFRESH')) storedRefresh.resolve(saved)
     return saved
   })
+  const request = { id: 'r1', connectorId: 'mail', status: 'pending' }
+  rt.state.connectorRequests = { m1: [request] }
   callback.search = `?code=C&state=${url.searchParams.get('state')}`
   const [ok] = await Promise.all([fetch(callback), storedRefresh.promise])
   assert.match(await ok.text(), /Signed in/)
   const view = await rt.connectorEndpoint('mail-rule-set', {})
   assert.ok(view.accounts.some(a => a.address === address), 'account never landed')
   assert.ok(!view.pending?.length, 'pending row must be gone after a successful sign-in: ' + JSON.stringify({ second: second.pending[0].url, leftover: view.pending }))
+  for (let i = 0; i < 200 && request.status === 'pending'; i++) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(request.status, 'connected', 'the Bot that asked for a mailbox hears about it')
 })
 
 test('Google mailbox refresh uses discovered/Google token endpoint, deduplicates, handles races, and persists error state', async (t) => {
