@@ -6,6 +6,7 @@ import { ACCENT_INKS, accentPreset, isAccent } from '../shared/inks.js'
 import { acceptValue } from '../shared/settings-intent.js'
 import { detectSecrets } from '../shared/secret-mask.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
+import { restHourChoices, restHoursOf } from '../shared/rest-hours.js'
 import { runningEnterMode } from './enter-key.js'
 import { t } from './i18n.js'
 import { ROOM_MODES, shownMode } from './room-modes.js'
@@ -143,6 +144,7 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
   for (const [scope, label, size] of [['group', 'Group memory size', 12_000], ['bot', 'Bot memory size', 8_000], ['team', 'Team memory size', 4_000]]) {
     pref(`memory-limit-${scope}`, label, 'Memory', { kind: 'number', value: prefs.memoryLimits?.[scope] ?? size, min: 1_000, max: 200_000, step: 1_000 }, value => ({ memoryLimits: { [scope]: value } }))
   }
+  pref('rest-hours', 'New part after a break (hours)', 'General', { kind: 'choice', value: String(restHoursOf(prefs)), options: restHourChoices(restHoursOf(prefs)).map(hours => [String(hours), hours === 0 ? t('Off') : String(hours)]) }, value => ({ restHours: Number(value) }))
   pref('background', 'Background commands after (seconds)', 'General', { kind: 'number', value: prefs.backgroundAfterSec ?? 5, min: 0, max: 600, step: 1 }, backgroundAfterSec => ({ backgroundAfterSec }))
 
   if (proxy) {

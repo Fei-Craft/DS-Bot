@@ -1108,6 +1108,7 @@ export const ZH = {
   'Could not update launch at login. Try again.': '无法更新开机自启动设置，请重试。',
   'Enter sends message': '回车发送消息',
   'Background work': '后台工作',
+  'New part after a break (hours)': '久未对话后换新的一段（小时）',
   'Background commands after (seconds)': '命令转后台（秒）',
   'Bring up related memory': '自动带上相关记忆',
   'Group memory size': '群记忆容量',
