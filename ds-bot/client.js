@@ -48351,22 +48351,24 @@ function createBrowserController({
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
       browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
       browserClearErrors: (tabId) => ensureBrowsers()?.clearConsoleErrors(tabId),
-      browserTakeover: bridge3.views ? async (botId) => {
+      // The handoff lives on the host; the bridge's view hold is optional because
+      // DSH Desktop's browser bridge has no `views` object.
+      browserTakeover: async (botId) => {
         const result = await call2("browser-takeover", { botId });
-        await bridge3.views.hold(botId, true);
+        await bridge3.views?.hold?.(botId, true);
         return result;
-      } : void 0,
-      browserStop: bridge3.views ? async (botId) => {
+      },
+      browserStop: async (botId) => {
         const result = await call2("browser-stop", { botId });
-        await bridge3.views.hold(botId, true);
+        await bridge3.views?.hold?.(botId, true);
         return result;
-      } : void 0,
+      },
       // `answer` is a handoff card's { callId, holdId, outcome }; the panel's Give back sends none.
-      browserGiveBack: bridge3.views ? async (botId, answer = {}) => {
+      browserGiveBack: async (botId, answer = {}) => {
         const result = await call2("browser-give-back", { botId, ...answer });
-        await bridge3.views.hold(botId, false);
+        await bridge3.views?.hold?.(botId, false);
         return result;
-      } : void 0,
+      },
       // Cookie imports, only where the bridge offers them (the desktop app): an installed
       // browser profile, a file, or pasted cookies/cURL is previewed, then applied into
       // the Bot's storage key.
@@ -137285,6 +137287,7 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
       if (item.surface === "computer") {
         return (0, import_react152.createElement)(PendingComputerHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold: payload, actions: guardedActions, inline: true });
       }
+      if (typeof actions.browserGiveBack !== "function" || typeof actions.browserTakeover !== "function") return openFallback();
       return (0, import_react152.createElement)(PendingHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold: payload, hooks: hooks.browser, actions: guardedActions, inline: true });
     case "room-paused":
       return compact2("Continue", () => {
