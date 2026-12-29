@@ -525,9 +525,13 @@ export function createTeamIdentity() {
               return { changed: [], revision: roster.revision }
             }
             // Idempotent confirmation of the same content; adopt the new representation
-            // fingerprint / live epoch (bare ↔ virtualized, or a fresh live epoch).
-            if (rosterLive !== undefined) team.liveRevision = rosterLive
-            if (rosterFp !== undefined) team.fingerprint = rosterFp
+            // fingerprint / live epoch (bare ↔ virtualized, or a fresh live epoch). Never
+            // mix a newer fingerprint with an older liveRevision: once the team has a live
+            // epoch, an answer without one cannot advance its representation.
+            if (rosterLive !== undefined || team.liveRevision === undefined) {
+              if (rosterLive !== undefined) team.liveRevision = rosterLive
+              if (rosterFp !== undefined) team.fingerprint = rosterFp
+            }
             return { changed: [], revision: roster.revision }
           }
           // Same persisted revision, different content. The host can change live fields
@@ -547,10 +551,16 @@ export function createTeamIdentity() {
         }
         // roster.revision > team.revision: a newer persisted snapshot — accept (and clear
         // any stale marker from a previous conflict/rewind), unless it still sits at or
-        // below the stale barrier's live floor.
-        if (team.stale && !allowRewind && rosterLive !== undefined
-          && Number.isInteger(team.staleFloorLiveRevision) && rosterLive <= team.staleFloorLiveRevision) {
+        // below the stale barrier's live floor (or carries no live epoch at all while the
+        // barrier has one), or is a delayed pre-reset poll that moved live backwards.
+        if (team.stale && !allowRewind && Number.isInteger(team.staleFloorLiveRevision)
+          && (rosterLive === undefined || rosterLive <= team.staleFloorLiveRevision)) {
           throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+        }
+        if (rosterLive !== undefined && Number.isInteger(team.liveRevision) && rosterLive < team.liveRevision) {
+          // A delayed snapshot from before an accepted reset (higher persisted revision
+          // but older live epoch) must not overwrite the reset cache.
+          return { changed: [], revision: team.revision }
         }
       }
       return accept(team, roster, next)
@@ -718,8 +728,11 @@ export function createBridgeHandler(rt, options = {}) {
     }
     const headers = req.headers ?? {}
     // A browser `Origin` header is refused in every mode — it is how a cross-site page
-    // reaches a same-machine API, with or without a token.
-    if (headers.origin !== undefined) {
+    // reaches a same-machine API, with or without a token. Simple cross-site GETs omit
+    // Origin but carry Sec-Fetch-Site; reject those before they can exhaust the auth
+    // failure rate limit for loopback callers.
+    const fetchSite = typeof headers['sec-fetch-site'] === 'string' ? headers['sec-fetch-site'].trim().toLowerCase() : ''
+    if (headers.origin !== undefined || fetchSite === 'cross-site' || fetchSite === 'same-site') {
       return { status: 403, body: { error: 'cross-origin', message: 'The bridge refuses browser cross-origin requests; call it from the same machine or a paired client.' } }
     }
     const remoteAddress = String(req.socket?.remoteAddress ?? '')
@@ -786,13 +799,16 @@ export function createBridgeHandler(rt, options = {}) {
         writeJson(res, 404, { error: 'not-found' })
         return
       }
-      if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
-        writeJson(res, 405, { error: 'read-only', message: 'the bridge serves GET discovery only; writes are refused by design' }, { allow: 'GET' })
-        return
-      }
+      // Run the fail-closed screen before the method check: disabled/misconfigured
+      // hosts, query credentials, cross-origin requests and rate limits must be
+      // refused identically for every HTTP method.
       const screened = screenRequest(req, url)
       if (screened !== undefined) {
         writeJson(res, screened.status, screened.body, screened.headers)
+        return
+      }
+      if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
+        writeJson(res, 405, { error: 'read-only', message: 'the bridge serves GET discovery only; writes are refused by design' }, { allow: 'GET' })
         return
       }
       const route = url.pathname.slice(BRIDGE_PATH.length).replace(/\/+$/, '')
@@ -908,6 +924,9 @@ export function install(rt) {
     sub.effect(() => webServer.register({
       kind: 'prefix',
       path: BRIDGE_PATH,
+      // The bridge enforces its own Bearer token + screenRequest on every call; DSH's
+      // default route auth would otherwise reject the Bearer contract before we see it.
+      auth: 'anonymous',
       handler,
     }), 'ds-bot: remote bridge route')
   }

@@ -335,6 +335,49 @@ test('a rewind STALE barrier is not cleared by a delayed pre-reset same-revision
   assert.equal(identity.resolveBot('38', 'dev').sessionId, 'part-new-10')
 })
 
+test('a higher revision without liveRevision cannot clear a stale floor', () => {
+  const identity = createTeamIdentity()
+  identity.follow('38', { revision: 9, liveRevision: 1000, bots: [{ id: 'dev', sessionId: 'part-old-9', name: 'Dev' }], rooms: [] })
+  assert.throws(
+    () => identity.follow('38', { revision: 2, liveRevision: 5000, bots: [{ id: 'dev', sessionId: 'part-new-2', name: 'Dev' }], rooms: [] }),
+    isCode('STALE'),
+  )
+  assert.throws(
+    () => identity.follow('38', { revision: 11, bots: [{ id: 'dev', sessionId: 'part-old-11', name: 'Dev' }], rooms: [] }),
+    isCode('STALE'),
+  )
+  assert.throws(() => identity.resolveBot('38', 'dev'), isCode('STALE'))
+})
+
+test('a delayed snapshot from before an accepted reset does not overwrite the reset cache', () => {
+  const identity = createTeamIdentity()
+  identity.follow('38', { revision: 9, liveRevision: 1000, bots: [{ id: 'dev', sessionId: 'p9', name: 'D' }], rooms: [] })
+  identity.follow('38', { revision: 2, liveRevision: 5000, bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }, { allowRewind: true })
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p2')
+  assert.deepEqual(
+    identity.follow('38', { revision: 9, liveRevision: 1000, bots: [{ id: 'dev', sessionId: 'p9', name: 'D' }], rooms: [] }),
+    { changed: [], revision: 2 },
+  )
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p2')
+  assert.deepEqual(
+    identity.follow('38', { revision: 3, liveRevision: 5001, bots: [{ id: 'dev', sessionId: 'p3', name: 'D' }], rooms: [] }),
+    { changed: ['dev'], revision: 3 },
+  )
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p3')
+})
+
+test('an identical snapshot without liveRevision does not mix representation state', () => {
+  const identity = createTeamIdentity()
+  const first = { revision: 7, liveRevision: 101, fingerprint: 'fp-101', bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [] }
+  identity.follow('38', first)
+  assert.deepEqual(
+    identity.follow('38', { revision: 7, fingerprint: 'fp-100', bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [] }),
+    { changed: [], revision: 7 },
+  )
+  assert.deepEqual(identity.follow('38', { unchanged: true, revision: 7, liveRevision: 101, fingerprint: 'fp-101' }), { changed: [], revision: 7 })
+  assert.throws(() => identity.follow('38', { unchanged: true, revision: 7, liveRevision: 101, fingerprint: 'fp-100' }), isCode('BAD_ROSTER'))
+})
+
 test('a delayed older poll from before a normal save is ignored instead of poisoning the cache', () => {
   const identity = createTeamIdentity()
   identity.follow('38', { revision: 7, liveRevision: 1000, bots: [{ id: 'dev', sessionId: 'p7', name: 'Dev' }], rooms: [] })
@@ -541,6 +584,10 @@ test('with opt-in + token every caller (loopback included) needs Bearer; writes,
   assert.equal((await call({ remoteAddress: '192.168.1.5', headers: AUTH_HEADERS })).status, 200)
   // Writes and unknown routes.
   assert.equal((await call({ method: 'POST', headers: AUTH_HEADERS })).status, 405)
+  // Screening runs before the method check: a cross-origin/disabled POST is refused
+  // with the screen's status, not a 405 that bypassed the guards.
+  assert.equal((await call({ method: 'POST', headers: { ...AUTH_HEADERS, origin: 'https://evil.test' } })).status, 403)
+  assert.equal((await call({ method: 'POST', headers: { 'sec-fetch-site': 'cross-site' } })).status, 403)
   assert.equal((await call({ url: '/dsbot-bridge/secret', headers: AUTH_HEADERS })).status, 404)
   // Only the two declared discovery routes exist: the bare prefix is 404 too.
   assert.equal((await call({ url: '/dsbot-bridge', headers: AUTH_HEADERS })).status, 404)
@@ -581,6 +628,10 @@ test('loopback relays, proxy headers and cross-origin are refused even with a va
   const { rt } = fakeRt(SAMPLE_STATE())
   const call = makeCaller(rt)
   assert.equal((await call({ headers: { ...AUTH_HEADERS, origin: 'https://evil.test' } })).status, 403)
+  // Simple cross-site GETs omit Origin but carry Sec-Fetch-Site; rejected before rate limiting.
+  assert.equal((await call({ headers: { ...AUTH_HEADERS, 'sec-fetch-site': 'cross-site' } })).status, 403)
+  assert.equal((await call({ headers: { ...AUTH_HEADERS, 'sec-fetch-site': 'same-site' } })).status, 403)
+  assert.equal((await call({ headers: { ...AUTH_HEADERS, 'sec-fetch-site': 'same-origin' } })).status, 200)
   for (const markers of [
     { 'x-forwarded-for': '1.2.3.4' },
     { forwarded: 'for=1.2.3.4' },
@@ -636,6 +687,12 @@ test('failed token attempts are rate-limited per source address (429 + Retry-Aft
   assert.equal((await call({ remoteAddress: other, headers: AUTH_HEADERS })).status, 429)
   // Sliding window expiry clears the limit.
   now += 60_001
+  assert.equal((await call({ headers: AUTH_HEADERS })).status, 200)
+  // Cross-site simple GETs (no Origin, Sec-Fetch-Site: cross-site) are refused by the
+  // screen and never consume the loopback auth-failure budget.
+  for (let i = 0; i < 12; i += 1) {
+    assert.equal((await call({ headers: { 'sec-fetch-site': 'cross-site' } })).status, 403)
+  }
   assert.equal((await call({ headers: AUTH_HEADERS })).status, 200)
 })
 
@@ -867,6 +924,7 @@ test('install registers route + declaration only when explicitly enabled with a 
   assert.equal(on.registered.webServer.length, 1)
   assert.equal(on.registered.webServer[0].kind, 'prefix')
   assert.equal(on.registered.webServer[0].path, '/dsbot-bridge')
+  assert.equal(on.registered.webServer[0].auth, 'anonymous', 'the bridge handles its own Bearer auth behind DSH web auth')
   assert.equal(on.registered.zenRemote.length, 1)
 
   // Nit 回归（round 2 / CX67X）：正常注入路径——bridge(declaration) 恰好调用一次，
