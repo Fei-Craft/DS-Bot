@@ -3,6 +3,7 @@
 // lookup and tab persistence, leaving registration, width clamping, menu filtering,
 // and label disambiguation in `side-apps.js` for on-demand panel chunks.
 export const FILE_TABS_MAX = 8
+export const NEW_WORKER = 'new'
 
 const builtin = (id, order, min, initial, max, extra) => [id, { id, order, width: { min, initial, max }, files: false, source: 'builtin', ...extra }]
 
