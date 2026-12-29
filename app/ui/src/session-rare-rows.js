@@ -555,13 +555,13 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
     },
     capturePageAnchor(scroller, flow, previousRows, captureViewportAnchor) {
       let processBody
-      const anchor = captureViewportAnchor(scroller, flow ?? scroller?.querySelector?.('[data-bt-flow]'), body => {
+      let anchor = captureViewportAnchor(scroller, flow ?? scroller?.querySelector?.('[data-bt-flow]'), body => {
         if (!processFits(body)) return false
         processBody = body
         return true
       })
-      const attrs = (anchor?.rowEl ?? anchor?.el)?.dataset
-      const key = attrs?.btVrow ?? attrs?.btClassicRow
+      const rowEl = anchor?.rowEl ?? anchor?.el
+      const key = rowEl?.dataset?.btVrow ?? rowEl?.dataset?.btClassicRow
       if (!key) return null
       let index = rows.findIndex(row => row.key === key)
       if (index < 0) {
@@ -569,6 +569,21 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
         const before = previousRows.find(row => row.key === key)
         const keys = new Set(before?.rows?.map(row => row.key) ?? [key])
         index = rows.findIndex(row => keys.has(row.key) || row.rows?.some(step => keys.has(step.key)))
+      }
+      if (index < 0) {
+        // Hiding thinking can remove the entire process. Keep the next visible row at its own offset.
+        const viewport = scroller.getBoundingClientRect()
+        for (let el = rowEl.nextElementSibling; el; el = el.nextElementSibling) {
+          const rect = el.getBoundingClientRect()
+          if (rect.top >= viewport.bottom) break
+          if (rect.height <= 0 || rect.bottom <= viewport.top) continue
+          const nextKey = el.dataset.btVrow ?? el.dataset.btClassicRow
+          if (!nextKey) continue
+          index = rows.findIndex(row => row.key === nextKey)
+          if (index < 0) continue
+          anchor = { el, viewportTop: rect.top - viewport.top }
+          break
+        }
         if (index < 0) return null
       }
       const rowViewportTop = anchor.rowViewportTop ?? anchor.viewportTop
