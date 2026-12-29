@@ -4,13 +4,14 @@
 // - `uiSession.pendingInteractions`, dotted `uiSession.*`, and `uiResponsive` in third-party DSH plugin bridge
 // - `session/not-found` feedback error code
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
+import { parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import { build } from 'esbuild'
 import { createOwnPrimitivesPlugin, resolveDshClientEntry, tryResolveDshClientEntry, tryResolveDshClientSubpath } from '../vite.config.js'
 import { createUiPluginsResource } from '../engine/ui-plugins.js'
@@ -805,4 +806,26 @@ test('createDshClientLoader resolves primitives require.async split chunks, KaTe
     if (prevDoc === undefined) delete vmGlobals.document
     else vmGlobals.document = prevDoc
   }
+})
+
+test('engine/preset-ptc.patch.yml configures and resolves customSkillDirs matching preset-standard.patch.yml', () => {
+  const ptcPath = join(appDir, 'engine', 'preset-ptc.patch.yml')
+  const stdPath = join(appDir, 'engine', 'preset-standard.patch.yml')
+  const extractCustomSkillDirs = (patchPath, presetId) => {
+    const patches = parseEntryYaml(readFileSync(patchPath, 'utf8'))
+    const preset = patches.flatMap(patch => patch.insert ?? [patch]).find(row => row?.id === presetId)
+    assert.ok(preset, `${presetId} must exist in ${patchPath}`)
+    const skillFs = (preset.config?.plugins ?? []).find(plugin => plugin?.id === 'skill-filesystem')
+    assert.ok(skillFs, `${presetId} must mount skill-filesystem`)
+    return skillFs.config?.customSkillDirs
+  }
+  const ptcDirs = extractCustomSkillDirs(ptcPath, 'preset-ptc')
+  const stdDirs = extractCustomSkillDirs(stdPath, 'preset-standard')
+  assert.ok(Array.isArray(ptcDirs) && ptcDirs.length > 0, 'preset-ptc customSkillDirs must be a non-empty list')
+  assert.deepEqual(ptcDirs, stdDirs, 'preset-ptc customSkillDirs must match preset-standard')
+  const baseUrl = pathToFileURL(ptcPath).href
+  const resolved = ptcDirs.map(entry => (typeof entry === 'string'
+    ? entry
+    : new Function('baseUrl', `return (${entry.__jsExpr})`)(baseUrl)))
+  assert.ok(resolved.some(dir => existsSync(dir) && existsSync(join(dir, 'dsh-doc', 'SKILL.md'))), `expected dsh-doc/SKILL.md in ${resolved.join(', ')}`)
 })
