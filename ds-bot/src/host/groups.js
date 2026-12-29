@@ -14555,7 +14555,7 @@ export function install(rt) {
         if (latest.completed && latest.rescan) notePendingColdRoomReconstruction(room.id, currentGen)
         // An earlier deferral can still cover a new row outside both successful stops.
         const hasDeferredPostStopRetry = latest.completed && (
-          latest.rescan || deferredGen === currentGen
+          latest.rescan || latest.agentCreated || deferredGen === currentGen
           || (deferredGen !== undefined && pendingRoomLedgerDispatches(room).length > 0)
           || (latest.postStopKeys.size > 0 && pendingRoomLedgerDispatches(room).some(item => {
             const keys = roomIdentityKeysOf({ inboxId: item.record?.messageId, rpcId: item.record?.rpcId })
@@ -15904,8 +15904,8 @@ export function install(rt) {
               else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
             } else if (roomGone() || isStoppingRoom(room.id)) {
               clearPendingRoomLedgerRetry(room.id)
-            } else if (hasPendingRoomLedgerWork(room)) {
-              schedulePendingRoomLedgerRetry(room.id, { stopGen: roomStopGen.get(room.id) ?? 0 })
+            } else {
+              retryInterruptedRoomScan(room, entryStopGen)
             }
           })
         } else {
@@ -15916,8 +15916,8 @@ export function install(rt) {
             else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
           } else if (roomGone() || isStoppingRoom(room.id)) {
             clearPendingRoomLedgerRetry(room.id)
-          } else if (hasPendingRoomLedgerWork(room)) {
-            schedulePendingRoomLedgerRetry(room.id, { stopGen: roomStopGen.get(room.id) ?? 0 })
+          } else {
+            retryInterruptedRoomScan(room, entryStopGen)
           }
         }
         return batch.length
@@ -15949,7 +15949,7 @@ export function install(rt) {
         if (!recoveryStale() && pendingRoomLedgerDispatches(room).length > 0) {
           schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
         } else if (recoveryStale() && !roomGone() && !isStoppingRoom(room.id) && pendingRoomLedgerDispatches(room).length > 0) {
-          schedulePendingRoomLedgerRetry(room.id, { stopGen: roomStopGen.get(room.id) ?? 0 })
+          retryInterruptedRoomScan(room, entryStopGen)
         }
       }
     }
@@ -16237,8 +16237,8 @@ export function install(rt) {
           return
         }
         if (stale()) {
-          if (!isStoppingRoom(room.id) && !disposed && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room && rt.readOnly?.() === undefined && hasPendingRoomLedgerWork(room)) {
-            schedulePendingRoomLedgerRetry(room.id, { stopGen: roomStopGen.get(room.id) ?? 0 })
+          if (!isStoppingRoom(room.id) && !disposed && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room && rt.readOnly?.() === undefined) {
+            retryInterruptedRoomScan(room, entryStopGen)
           }
           return
         }
@@ -16445,9 +16445,16 @@ export function install(rt) {
       initialRoom !== undefined && rt.roomOf(roomId) === initialRoom
       && !disposed && !rt.deletingRooms?.has(roomId) && rt.readOnly?.() === undefined
     ) {
-      const currentGen = roomStopGen.get(roomId) ?? 0
-      if (pendingStoppedClaims.length > 0) notePendingColdRoomReconstruction(roomId, currentGen)
-      retryInterruptedRoomScan(initialRoom, entryStopGen)
+      const latest = latestRoomStop.get(initialRoom)
+      if (wasStopping) {
+        // Creation belongs to the ongoing Stop, not to a new recovery request.
+        // Only a successful Stop may release surviving work.
+        if (latest?.gen !== entryStopGen || latest.parked) return
+        if (isStoppingRoom(roomId)) latest.agentCreated = true
+        else retryInterruptedRoomScan(initialRoom, entryStopGen)
+      } else if (!isStoppingRoom(roomId)) {
+        retryInterruptedRoomScan(initialRoom, entryStopGen)
+      }
     }
     if (restoredAborted > 0 && agent.status === 'idle' && !createdStale()) {
       wakePendingRoomAgentInbox(rt.roomOf(roomId), agent)

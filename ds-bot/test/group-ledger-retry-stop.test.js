@@ -1938,3 +1938,106 @@ test('R6: an inbox drain write that fails after stop cannot restart recovery', a
   await tick(2)
   assert.equal(getRoomSnapshotCalls(), before, 'a stopped drain must not revive its old recovery')
 })
+
+test('R7: a recovered post joining a live round cannot restart a failed Stop', async t => {
+  const { rt, append, recover, tick, delivered } = await retryRoom(t)
+  const hold = suspendOnce(t, rt, 'deliver')
+  await append(1)
+  await recover()
+  await hold.started
+  await append(2)
+  assert.equal(await recover(), 1, 'the second pending post joins the live round')
+  await append(3)
+  await rejectRoomCancellation(t)
+  await assert.rejects(rt.stopRoomWork('r1'), /cancel write failed/)
+  hold.resume()
+  await Promise.allSettled(rt.roomRounds('r1'))
+  await loopTurn(5)
+  const before = delivered.length
+  await tick(2)
+  assert.equal(delivered.length, before, 'retiring the joined round must leave failed cancellations parked')
+})
+
+for (const failed of [false, true]) {
+  test('R7: a restored claim cannot leave a new cold scan after ' + (failed ? 'failed Stop' : 'successful Stop'), async t => {
+    const message = { id: 'owed', source: { kind: 'user', rpcId: 'owed' }, content: [{ type: 'text', text: 'owed' }] }
+    const roomSessionEvents = [
+      { seq: 1, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [message] } },
+      { seq: 2, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+      { seq: 3, type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot/stopped' } } } },
+    ]
+    const { rt, ctx, agents, emit, tick } = await retryRoom(t, { roomSessionEvents })
+    const { agent } = await ctx.sessionController.resolveAgent('r1')
+    agent.inbox.prepend = (_, item) => agent.inbox.nextTurn.unshift(item)
+    const hold = suspendOnce(t, ctx.sessions, 'flush')
+    const creation = emit('agent/created', { agent })
+    await hold.started
+    if (failed) {
+      const stop = t.mock.method(rt, 'stopRoomWorkers', () => { throw new Error('worker stop failed') })
+      await assert.rejects(rt.stopRoomWork('r1'), /worker stop failed/)
+      stop.mock.restore()
+    } else {
+      await rt.stopRoomWork('r1')
+    }
+    hold.resume()
+    await creation
+    agents.delete('r1')
+    const reads = t.mock.method(rt, 'readSessionEvidence', async () => unreadableRoom)
+    await tick(2)
+    assert.equal(reads.mock.callCount(), 0, 'a restored claim must not force a cold rescan')
+    await assert.doesNotReject(rt.stopRoomWork('r1'))
+  })
+}
+
+test('R7: an agent created as Stop finishes cannot revive a failed cancellation', async t => {
+  const { rt, ctx, append, tick, delivered } = await retryRoom(t)
+  const { agent } = await ctx.sessionController.resolveAgent('r1')
+  await append(1)
+  await rejectRoomCancellation(t)
+  // Resolve the last save and start creation in the same turn. Reconciliation
+  // yields while Stop records the cancellation failure and parks the room.
+  let created
+  rt.goalUserStopped = () => ({
+    then(resolve) {
+      resolve()
+      created = Promise.all(ctx.listeners.get('agent/created').map(listener => listener({ agent })))
+    },
+  })
+  await assert.rejects(rt.stopRoomWork('r1'), /cancel write failed/)
+  assert.ok(created)
+  await created
+  await tick(2)
+  assert.deepEqual(delivered, [], 'creation during Stop must not count as a new request')
+})
+
+test('R7: a late reconstructed inbox write cannot retry a parked row', async t => {
+  const { rt, ctx, recover, append, tick, delivered, warnings } = await retryRoom(t)
+  const { agent } = await ctx.sessionController.resolveAgent('r1')
+  const { installLedgerAppendHook } = await import('./web-dm-send-durability-helpers.js')
+  const hook = installLedgerAppendHook(async (path, data, proceed) => {
+    if (data.includes('"rpcId":"drain"') && data.includes('"dispatch":"pending"')) throw new Error('failed drain')
+    return proceed()
+  })
+  t.after(() => hook.restore())
+  rt.roomInbox.set('r1', [{ text: 'opener', messageId: 'open', rpcId: 'open' }])
+  agent.inbox.nextTurn.push({ id: 'later', content: [{ type: 'text', text: 'follow up' }], source: { kind: 'user', rpcId: 'drain' } })
+  await rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent, callId: 'open', concludeTurn() {} })
+  await Promise.all(rt.roomRounds('r1'))
+  assert.ok(warnings.some(line => line.includes('failed drain')))
+  hook.restore()
+  // The native inbox still owns the failed write when recovery begins.
+  rt.roomInbox.set('r1', [{ messageId: 'later', rpcId: 'drain', text: 'follow up' }])
+  const hold = suspendOnce(t, rt.ledger, 'written', book => book === 'group-r1'
+    && rt.ledger.records(book).some(row => row.rpcId === 'drain' && row.dispatch === 'pending'))
+  const recovery = recover()
+  await Promise.race([hold.started, recovery.then(() => assert.fail('expected a reconstruction write'))])
+  await append(20)
+  await rejectRoomCancellation(t)
+  await assert.rejects(rt.stopRoomWork('r1'), /cancel write failed/)
+  hold.resume()
+  await recovery
+  const reads = t.mock.method(rt, 'readSessionEvidence')
+  await tick(2)
+  assert.equal(reads.mock.callCount(), 0, 'a late inbox write must respect the failed Stop')
+  assert.ok(!delivered.some(text => text.includes('pending 20')))
+})
