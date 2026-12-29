@@ -2467,7 +2467,8 @@ export function install(rt) {
   // Capture ownership before turn/end clears the live turn. A later turn can reuse
   // the same session, and a subagent can outlive its parent's current work.
   const approvalWorkId = sessionId => {
-    if (rt.pastOwners?.has(sessionId) || state.switching?.[sessionId] !== undefined) return undefined
+    const sw = state.switching?.[sessionId]
+    if (rt.pastOwners?.has(sessionId) || (sw && sw.archiveOnly !== true && sw.orphanOnly !== true && sw.stalled !== true)) return undefined
     const subWorkId = rt.subagentOwnerWorkId?.(sessionId)
     if (subWorkId !== undefined) return subWorkId ?? undefined
     return rt.live?.get(sessionId)?.info?.coordWorkId

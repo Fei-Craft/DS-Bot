@@ -5460,7 +5460,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
       assert.equal(rig.childAgent.cancelled.length, 0, 'user-turn resumed child-c must never be cancelled by abortWorkExecution(A)')
 
       // Defense-in-depth: direct stopSubagents with explicit childIds still skips work B / user-owned info.workId.
-      rig.rt.stopSubagents && await rig.rt.stopSubagents(rig.callee.id, { workId: workA.workId, childIds: ['child-c'] })
+      await rig.rt.stopSubagents(rig.callee.id, { workId: workA.workId, childIds: ['child-c'] })
       assert.equal(rig.childAgent.cancelled.length, 0, 'stopSubagents({ workId, childIds }) must skip childId owned by user turn (info.workId === null)')
     }
 
@@ -6164,6 +6164,100 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     }
     return { ...rig, workId, requestAccess }
   }
+
+  for (const kind of [undefined, 'result', 'answer', 'request', 'revise']) {
+    const interrupt = kind === 'request' || kind === 'revise'
+    it(`#3532 R9: resume with ${kind ?? 'no message'} respects a preserved job wait`, async (t) => {
+      const jobs = []
+      const { rt, start, begin, end, registerJob } = delegationWaitRig(t, { jobs })
+      const { workId } = await start()
+      begin(1)
+      jobs.push({ id: 'owned', status: 'running' })
+      registerJob('owned')
+      end(1, 'Waiting')
+      const db = rt.coordDb
+      const snapshot = db.getWork(workId).meta.externalWaits
+      assert.deepEqual(snapshot.jobIds, ['owned'])
+      assert.equal(db.pauseWork(workId).work.meta.pausedWithFreshWaits, true)
+      if (kind) db.receiveMessage({ workId, kind, bodyPreview: kind, wake: true })
+      const { queuedWorkIds, work } = db.resumeWork(workId)
+      assert.deepEqual(queuedWorkIds, interrupt ? [workId] : [])
+      assert.equal(work.status, interrupt ? 'queued' : 'waiting')
+      assert.equal(work.meta.pausedWithFreshWaits, undefined)
+      assert.deepEqual(work.meta.externalWaits, snapshot)
+      assert.equal(work.meta.externalWaitsStale === true, interrupt)
+      jobs.pop()
+      rt.reconcileScheduler({ kick: false })
+      assert.equal(db.getWork(workId).status, 'queued')
+    })
+
+    if (!kind) continue
+    it(`#3532 R9: ${kind} arriving before yield ${interrupt ? 'interrupts' : 'preserves'} an owned job wait`, async (t) => {
+      const jobs = []
+      const { rt, start, begin, end, registerJob } = delegationWaitRig(t, { jobs })
+      const { workId } = await start()
+      begin(1)
+      jobs.push({ id: 'owned', status: 'running' })
+      registerJob('owned')
+      rt.coordDb.receiveMessage({ workId, kind, bodyPreview: kind, wake: true })
+      end(1, 'Waiting')
+      const work = rt.coordDb.getWork(workId)
+      assert.equal(work.status, interrupt ? 'queued' : 'waiting')
+      assert.deepEqual(work.meta.externalWaits.jobIds, ['owned'])
+      assert.equal(work.meta.externalWaitsStale === true, interrupt)
+    })
+  }
+
+  it('#3532 R9: a sibling job cannot block resuming a turn paused while running', async (t) => {
+    const { rt, start, begin } = delegationWaitRig(t, { jobs: [{ id: 'sibling', status: 'running' }] })
+    const { workId } = await start()
+    begin(1)
+    assert.equal(rt.coordDb.getWork(workId).status, 'running')
+    rt.coordDb.pauseWork(workId)
+    assert.deepEqual(rt.coordDb.resumeWork(workId).queuedWorkIds, [workId])
+  })
+
+  it('#3532 R9: a yielded turn waits for its computer prompt until answered', async (t) => {
+    const { rt, callee, workId, requestAccess } = await computerApprovalRig(t)
+    const close = await requestAccess()
+    rt.live.delete(callee.id)
+    rt.notifyTurnLifecycle({ type: 'turn/yielded', sessionId: callee.id, turn: 1 })
+    const waiting = rt.coordDb.getWork(workId)
+    await close()
+    assert.equal(waiting.status, 'waiting')
+    assert.deepEqual(waiting.meta.externalWaits, { sessionId: callee.id, jobIds: [], subagentIds: [] })
+    rt.reconcileScheduler({ kick: false })
+    assert.equal(rt.coordDb.getWork(workId).status, 'queued')
+  })
+
+  for (const flag of ['archiveOnly', 'orphanOnly', 'stalled', undefined]) {
+    it(`#3532 R9: computer prompt ownership during ${flag ?? 'an active switch'}`, async (t) => {
+      const { rt, callee, workId, requestAccess } = await computerApprovalRig(t)
+      rt.state.switching = { [callee.id]: flag ? { [flag]: true } : {} }
+      const close = await requestAccess()
+      const owned = rt.hasPendingApproval(callee.id, { workId })
+      await close()
+      assert.equal(owned, Boolean(flag))
+    })
+  }
+
+  it('#3532 R9: a read-only database retains subagent approval ownership without a wait row', async (t) => {
+    const { rt, callee, childAgent, start, begin, emitCatalog, ask } = approvalRig(t)
+    const { workId } = await start()
+    begin(1)
+    emitCatalog(childAgent.id)
+    rt.liveOf(callee.id).info = { coordWorkId: 'sibling' }
+    assert.equal(rt.subagentOwnerWorkId(childAgent.id), workId)
+    const db = rt.coordDb
+    rt.coordDb = { ...db, readonly: true }
+    try {
+      assert.deepEqual(await ask(childAgent), [])
+      assert.equal(rt.hasPendingApproval(callee.id, { workId }), true)
+      assert.equal(rt.hasPendingApproval(callee.id, { workId: 'sibling' }), false)
+    } finally {
+      rt.coordDb = db
+    }
+  })
 
   it('#3532 R8: a subagent computer card belongs to its original work even as the parent switches', async (t) => {
     const { rt, callee, childAgent, emitCatalog, workId, requestAccess } = await computerApprovalRig(t)

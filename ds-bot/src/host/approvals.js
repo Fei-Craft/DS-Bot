@@ -220,21 +220,22 @@ export function install(rt) {
     || (owner.botId !== undefined && owner.roomId === undefined && owner.taskId === undefined
       && live?.adopted !== true && (live?.opened === true || live?.hadUserMessage === true))
 
+  const subagentWorkId = owner => {
+    const lineage = [owner.sessionId, ...(owner.lineageSessionIds ?? []).filter(id => id && id !== owner.sessionId && id !== owner.ownerSessionId)]
+    for (const sid of lineage) {
+      const resolved = rt.subagentOwnerWorkId?.(sid)
+      if (resolved !== undefined) return resolved // null identifies a foreground turn
+    }
+    return undefined
+  }
+
   // Resolve the active coordination-db work that owns this approval request.
   const coordWorkOf = (db, owner, live) => {
     try {
       // Attribute subagent approvals to the subagent's own owning work rather than
       // whichever unrelated work happens to be running on the parent session.
       if (owner.sessionId !== undefined && owner.sessionId !== owner.ownerSessionId && typeof rt.subagentOwnerWorkId === 'function') {
-        const subLineage = [owner.sessionId, ...(owner.lineageSessionIds ?? []).filter(id => id && id !== owner.sessionId && id !== owner.ownerSessionId)]
-        let subWorkId
-        for (const sid of subLineage) {
-          const resolved = rt.subagentOwnerWorkId(sid)
-          if (resolved !== undefined) {
-            subWorkId = resolved
-            break
-          }
-        }
+        const subWorkId = subagentWorkId(owner)
         if (subWorkId === null) return foregroundWork(db, owner)
         if (typeof subWorkId === 'string' && subWorkId !== '') {
           const bySub = db.getWork(subWorkId)
@@ -291,7 +292,15 @@ export function install(rt) {
       ? rt.live?.get(owner.sessionId) : undefined
     const liveWorkId = live?.info?.coordWorkId
     const work = db && coordWorkOf(db, owner, live)
-    if (!work) return liveWorkId ? { workId: liveWorkId } : undefined
+    if (!work) {
+      // Without a writable DB the prompt still belongs to the originating turn.
+      // A writable DB may already have rejected a terminal owner above.
+      let workId = liveWorkId
+      if (!db && !workId && owner.sessionId !== undefined && owner.sessionId !== owner.ownerSessionId) {
+        try { workId = subagentWorkId(owner) } catch { /* best-effort */ }
+      }
+      return typeof workId === 'string' && workId !== '' ? { workId } : undefined
+    }
     const waitId = `wt_appr_${entry.id}`
     try {
       db.addWait({

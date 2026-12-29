@@ -3672,9 +3672,11 @@ export function openCoordinationDb({
       const checkRevision = expectedRevision ?? (hasRequeuedClaim ? requeuedClaim.claimedRevision : undefined) ?? work.claimed_revision
       const checkSeq = expectedInboxSeq ?? (hasRequeuedClaim ? requeuedClaim.claimedInboxSeq : undefined) ?? work.claimed_inbox_seq ?? 0
       const revisionChanged = checkRevision !== null && checkRevision !== undefined && work.revision !== checkRevision
-      // When live required waits or active dispatched sessions remain open, non-foreground works
-      // hold partial `result`/`answer` messages until all live waits resolve (#2695, #2707, #4620).
-      const unreadWaking = (blockingReqWaits > 0 || hasDispatched)
+      const recordIds = hasRecordedExternalWaitIds(externalWaits)
+      const waitingExternal = nextStatus === 'waiting' && work.kind !== 'foreground' && recordIds
+      // Hold partial results and answers until the remaining waits resolve, including
+      // job and subagent IDs first recorded on this yield.
+      const unreadWaking = (blockingReqWaits > 0 || hasDispatched || waitingExternal)
         ? (work.kind === 'foreground'
             ? stmt.hasUnreadForegroundInterruptingAfter.get(workId, checkSeq)
             : stmt.hasUnreadInterruptingAfter.get(workId, checkSeq))
@@ -3682,7 +3684,6 @@ export function openCoordinationDb({
 
       // A requeued turn loses its live ownership maps. Keep any IDs it just discovered
       // as provenance for the retry, without treating the snapshot as authoritative.
-      const recordIds = hasRecordedExternalWaitIds(externalWaits)
       const onConflict = () => {
         const latestWakingSeq = stmt.maxWakingInboxSeq.get(workId).max_seq
         const metaJson = recordIds
@@ -4604,28 +4605,34 @@ export function openCoordinationDb({
         WHERE work_id = ?
       `)
       const markQueued = prepareCached("UPDATE works SET status = 'queued', meta_json = ?, updated_at = ? WHERE work_id = ?")
+      const preservedFreshWaits = new Set()
       // Pass 1: move all resumed targets out of paused/needs_verification first so
       // `blockingRequiredWaitsFor` sees concurrently resumed children as live again.
       for (const target of targets) {
         const json = withoutRequeuedClaimMeta(target.meta_json)
         const meta = fromJson(json)
         const preserve = meta?.pausedWithFreshWaits === true
-        if (preserve) delete meta.pausedWithFreshWaits
+        if (preserve) {
+          delete meta.pausedWithFreshWaits
+          preservedFreshWaits.add(target.work_id)
+        }
         const nextMetaJson = preserve ? toJson(meta) : invalidateExternalWaits(json)
         clearPause.run(resetProgress ? 1 : 0, resetProgress ? 1 : 0, resetProgress ? 1 : 0, nextMetaJson, ts, target.work_id)
         resumedWorkIds.push(target.work_id)
       }
-      // Pass 2: queue targets with no open required waits, or non-group targets that have
-      // unread waking inbox items and zero live blocking required waits remaining.
+      // Pass 2: only recheck preserved waits. Without a snapshot, session-wide
+      // fallback could mistake a sibling's job for a wait on a paused running turn.
       for (const target of targets) {
         stmt.cancelStaleRequiredCallWaits.run(ts, ts, target.work_id)
+        const current = stmt.getWork.get(target.work_id)
         const openReqWaits = stmt.countOpenRequiredWaits.get(target.work_id).n
-        const hasDispatched = hasActiveDispatchedSessions(target)
-        const shouldQueue = (openReqWaits === 0 && !hasDispatched)
-          || ((target.kind === 'foreground' || blockingRequiredWaitsFor(target) === 0)
-            && stmt.hasUnreadWakingAfter.get(target.work_id, 0) !== undefined)
+        const waitingExternal = preservedFreshWaits.has(target.work_id) && waitingOnExternalActivity(current)
+        const unread = waitingExternal ? stmt.hasUnreadInterruptingAfter : stmt.hasUnreadWakingAfter
+        const shouldQueue = (openReqWaits === 0 && !hasActiveDispatchedSessions(current) && !waitingExternal)
+          || ((current.kind === 'foreground' || blockingRequiredWaitsFor(current) === 0)
+            && unread.get(target.work_id, 0) !== undefined)
         if (shouldQueue) {
-          markQueued.run(invalidateExternalWaits(stmt.getWork.get(target.work_id).meta_json), ts, target.work_id)
+          markQueued.run(invalidateExternalWaits(current.meta_json), ts, target.work_id)
           const refreshed = stmt.getWork.get(target.work_id)
           enqueueReadyInternal(refreshed, refreshed.kind === 'foreground' ? 'foreground' : refreshed.priority, reason, ts)
           queuedWorkIds.push(target.work_id)

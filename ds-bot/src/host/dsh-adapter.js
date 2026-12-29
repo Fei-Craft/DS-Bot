@@ -10625,11 +10625,12 @@ export function install(rt) {
         } else if (activeAuth) {
           const externalWaits = work.kind === 'foreground' ? undefined : snapshotExternalWaits(work, sessionId, event.turn)
           if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
-          const yieldHasDispatched = work.kind !== 'foreground' && rt.hasDispatchedSessions?.(sessionId, active.workId) === true
+          const yieldHasDispatched = work.kind !== 'foreground' && rt.hasDispatchedSessions?.(undefined, active.workId) === true
+          const pendingApproval = work.kind !== 'foreground' && rt.hasPendingApproval?.(sessionId, { workId: active.workId }) === true
           coordDb.yieldWork({
             workId: active.workId,
             ...activeAuth,
-            ...(externalWaits?.active.length > 0 || yieldHasDispatched ? { nextStatus: 'waiting' } : {}),
+            ...(externalWaits?.active.length > 0 || yieldHasDispatched || pendingApproval ? { nextStatus: 'waiting' } : {}),
             expectedRevision: active.claimedRevision,
             expectedInboxSeq: deliveryCommitted ? active.claimedInboxSeq : (work.lastConsumedSeq ?? 0),
             ...(deliveryCommitted && deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
