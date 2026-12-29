@@ -41,7 +41,8 @@ export function ErrorToast({ useUi, actions }) {
   const [leaving, setLeaving] = useState(false)
   const [paused, setPaused] = useState(false)
   useEffect(() => {
-    if (toast) { setLeaving(false); setPaused(false) }
+    setLeaving(false)
+    setPaused(false)
   }, [toast?.token])
 
   const tone = toast?.tone ?? 'error'

@@ -28,8 +28,8 @@ export function reportDesktopActionError(failure, { actions, where = 'action', f
       ...(typeof action?.run === 'function' || action === false ? { action } : {}),
     }
     const hasOpts = Object.keys(opts).length > 0
-    const toastError = failure instanceof Error && failure.message === text
-      ? (note === false ? markNoted(failure) : failure)
+    const toastError = note !== false && failure instanceof Error && failure.message === text
+      ? failure
       : markNoted(new Error(text))
     if (typeof actions?.reportError === 'function') actions.reportError(toastError, where, hasOpts ? opts : undefined)
     else reportGlobalToastError(toastError, where, hasOpts ? opts : undefined)

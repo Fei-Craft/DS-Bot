@@ -615,3 +615,50 @@ test('ImageLightbox and ImageContextMenu preserve native bridge.copyImage error 
   }
 })
 
+test('ImageLightbox handleCopy settling after close/reopen does not flash stale Copied state', async () => {
+  const prevBridge = window.dsBotApp
+  let resolveCopy
+  window.dsBotApp = {
+    copyImage: () => new Promise((resolve) => { resolveCopy = resolve }),
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    const renderLightbox = (open) => React.createElement(ToastHarness, null,
+      React.createElement(ImageLightbox, {
+        open,
+        src: 'data:image/png;base64,iVBORw0KGgo=',
+        alt: 'sample.png',
+        onClose: () => {},
+      }),
+    )
+
+    await React.act(async () => { root.render(renderLightbox(true)) })
+    const copyBtn = document.body.querySelector('.dsb-lightbox-copy')
+    assert.ok(copyBtn, 'lightbox copy button should render')
+
+    // Start async copy, then close and reopen before it settles.
+    await React.act(async () => { clickEl(copyBtn) })
+    await React.act(async () => { root.render(renderLightbox(false)) })
+    await React.act(async () => { root.render(renderLightbox(true)) })
+
+    // Settle the stale copy from the previous open session.
+    await React.act(async () => {
+      resolveCopy({ ok: true })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    const reopenedCopyBtn = document.body.querySelector('.dsb-lightbox-copy')
+    assert.ok(reopenedCopyBtn)
+    assert.equal(reopenedCopyBtn.textContent, 'Copy image', 'stale copy settlement after close/reopen must not flash Copied')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+    window.dsBotApp = prevBridge
+    clearClientErrors()
+  }
+})
+
+

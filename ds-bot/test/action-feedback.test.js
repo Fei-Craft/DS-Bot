@@ -8,7 +8,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "export * from './src/client/action-feedback.js'",
-      "export { clientErrors, clearClientErrors, markNoted } from './src/client/diagnostics.js'",
+      "export { clientErrors, clearClientErrors, markNoted, noteClientError } from './src/client/diagnostics.js'",
       "export { ErrorToast, reportGlobalToastError } from './src/client/error-toast.js'",
       "export { SideChatView } from './src/client/side-chat.js'",
       "export { TechnicalDetails, GroupFailureEvent } from './src/client/turn-error.js'",
@@ -106,6 +106,7 @@ const {
   clientErrors,
   clearClientErrors,
   markNoted,
+  noteClientError,
   ErrorToast,
   reportGlobalToastError,
   SideChatView,
@@ -948,5 +949,61 @@ test('UpdateButton openUpdates uses tailored fallback message when openAppUpdate
   assert.equal(textOf(errorAlert), 'Could not open updates')
   unmountRender()
 })
+
+test('ErrorToast resets leaving state when toast becomes null so the next toast does not flash data-leaving', () => {
+  resetRender()
+  let currentToast = { text: 'First error', tone: 'error', token: 101 }
+  const useUi = sel => sel({ toast: currentToast })
+  const actions = {
+    dismissToast(token) {
+      if (currentToast?.token === token) currentToast = null
+    },
+    reportError() {},
+  }
+
+  // Mount first toast and click Dismiss -> sets leaving = true.
+  const firstTree = expand(react.createElement(ErrorToast, { useUi, actions }))
+  flushEffects()
+  const closeBtn = walk(firstTree, n => n.type === 'button' && n.props?.className?.includes('bt-toast-close'))[0]
+  assert.ok(closeBtn)
+  closeBtn.props.onClick()
+
+  // Render leaving state -> toast is dismissed to null.
+  expand(react.createElement(ErrorToast, { useUi, actions }))
+  flushEffects()
+  currentToast = null
+  expand(react.createElement(ErrorToast, { useUi, actions }))
+  flushEffects()
+
+  // Next toast arrives with a new token -> its very first render frame must NOT have data-leaving.
+  currentToast = { text: 'Second error', tone: 'error', token: 102 }
+  const secondFrame = expand(react.createElement(ErrorToast, { useUi, actions }))
+  assert.equal(secondFrame.props['data-leaving'], undefined, 'new toast must not mount with data-leaving on its first frame')
+  unmountRender()
+})
+
+test('reportDesktopActionError with note: false does not mark caller Error instance as noted', () => {
+  clearClientErrors()
+  const rawErr = new Error('Exact message')
+  const reported = []
+  const actions = {
+    reportError(err, where) {
+      reported.push({ err, where })
+      noteClientError(where, err)
+    },
+  }
+
+  reportDesktopActionError(rawErr, { actions, where: 'test-no-note', note: false })
+  assert.equal(reported.length, 1)
+  assert.notEqual(reported[0].err, rawErr, 'note: false should pass a synthetic noted Error instead of mutating caller Error')
+  assert.equal(clientErrors().length, 0, 'note: false should not log diagnostics entry')
+
+  // Later passing the original caller Error to noteClientError must still record it.
+  noteClientError('later-caller', rawErr)
+  assert.equal(clientErrors().length, 1, 'original caller Error must remain unpolluted for subsequent noteClientError calls')
+  assert.match(clientErrors()[0].text, /later-caller: Exact message/)
+  clearClientErrors()
+})
+
 
 

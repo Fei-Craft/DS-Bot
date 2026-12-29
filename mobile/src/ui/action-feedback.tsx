@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { AccessibilityInfo, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { createFeedbackStore, type FeedbackNotice, type FeedbackStore, type FeedbackTone } from './async-action-core.ts'
 import { t } from './i18n.ts'
@@ -29,7 +29,9 @@ export function ActionFeedbackProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (notice === null) return undefined
-    AccessibilityInfo.announceForAccessibility?.(notice.message)
+    if (Platform.OS !== 'android') {
+      AccessibilityInfo.announceForAccessibility?.(notice.message)
+    }
     if (notice.tone === 'error') return undefined
     const timer = setTimeout(() => store.dismiss(notice.id), NOTICE_AUTO_DISMISS_MS)
     return () => clearTimeout(timer)
@@ -109,7 +111,7 @@ export function ActionFeedbackToast({ inModal = false, active: hostActive = true
     >
       <View
         accessibilityRole={isError ? 'alert' : 'summary'}
-        accessibilityLiveRegion={isError ? 'assertive' : 'polite'}
+        accessibilityLiveRegion={Platform.OS === 'android' ? (isError ? 'assertive' : 'polite') : undefined}
         style={[
           styles.card,
           shadow(3),

@@ -143,7 +143,7 @@ const transpileCached = (rel: string) => {
 function loadMobileUiHarness(
   callImpl: (name: string, body?: Record<string, unknown>) => Promise<unknown>,
   teamOverride?: Record<string, unknown>,
-  options?: { translate?: (s: string, params?: Record<string, unknown>) => string },
+  options?: { translate?: (s: string, params?: Record<string, unknown>) => string; platform?: 'ios' | 'android' | 'web' },
 ) {
   // Real React DOM primitives mimicking React Native host components.
   // Crucially, Modal keeps children mounted even when visible={false} to catch any
@@ -160,7 +160,7 @@ function loadMobileUiHarness(
       'data-rn': 'Modal',
       'data-visible': props.visible ? 'true' : 'false',
     }, props.children),
-    Platform: { OS: 'ios' },
+    Platform: { OS: options?.platform ?? 'ios' },
     Pressable: (props: any) => React.createElement('button', {
       type: 'button',
       disabled: Boolean(props.disabled),
@@ -2468,4 +2468,47 @@ test('Updates background poll success clears stale manual checkAction error toas
     globalThis.clearInterval = origClearInterval
   }
 })
+
+test('ActionFeedbackProvider avoids double TalkBack announcement on Android while announcing on iOS', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  const runCase = async (platform: 'ios' | 'android') => {
+    const { ActionFeedbackProvider, ActionFeedbackToast, useActionFeedback, announcements } = loadMobileUiHarness(
+      async () => ({ ok: true }),
+      undefined,
+      { platform },
+    )
+    let api: ReturnType<typeof useActionFeedback> = null
+    function Capture() {
+      api = useActionFeedback()
+      return null
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      await React.act(async () => {
+        root.render(React.createElement(ActionFeedbackProvider, null,
+          React.createElement(Capture),
+          React.createElement(ActionFeedbackToast, { inModal: false }),
+        ))
+      })
+      await React.act(async () => {
+        api?.showError('Network down')
+      })
+      return { announcements: [...announcements] }
+    } finally {
+      await React.act(async () => { root.unmount() })
+      container.remove()
+    }
+  }
+
+  const androidRes = await runCase('android')
+  assert.deepEqual(androidRes.announcements, [], 'Android relies on accessibilityLiveRegion instead of manual announceForAccessibility')
+
+  const iosRes = await runCase('ios')
+  assert.deepEqual(iosRes.announcements, ['Network down'], 'iOS uses AccessibilityInfo.announceForAccessibility')
+})
+
 

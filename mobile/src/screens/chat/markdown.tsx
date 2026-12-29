@@ -18,6 +18,7 @@ import {
   subscribeImageCacheGeneration,
   type CachedImage,
 } from '../../team/image-cache.ts'
+import { ActionFeedbackToast } from '../../ui/action-feedback.tsx'
 import { t } from '../../ui/i18n.ts'
 import { MONO, radius, type as typeScale, useTheme, type Palette } from '../../ui/tokens.ts'
 import { photoFromDataUri, photoUri, type PhotoUnavailable } from '../../team/photo-bytes.ts'
@@ -336,6 +337,7 @@ function MarkdownTable({ table, p, ink, textColor, fs, lh, top, bottom }: {
               </View>
             </GHScrollView>
           </ScrollView>
+          <ActionFeedbackToast inModal active={expanded} />
         </GestureHandlerRootView>
       </Modal>
     </View>
@@ -570,6 +572,7 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
               bottom={insets.bottom + 18}
             />
           ) : null}
+          <ActionFeedbackToast inModal active={open && viewerUri !== undefined} />
         </View>
       </Modal>
     </View>

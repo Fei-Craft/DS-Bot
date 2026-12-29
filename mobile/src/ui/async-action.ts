@@ -33,7 +33,6 @@ export function useAsyncAction(defaultOptions?: AsyncActionRunOptions) {
   defaultsRef.current = defaultOptions
 
   if (controllerRef.current === null || storeRef.current !== feedbackStore) {
-    controllerRef.current?.dispose()
     storeRef.current = feedbackStore
     controllerRef.current = createAsyncActionController({
       ownerId,

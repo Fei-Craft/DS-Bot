@@ -372,6 +372,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
   const [ctxMenu, setCtxMenu] = useState(null)
   const ownedFullUrlRef = useRef(null)
   const copyTimerRef = useRef(0)
+  const openGenRef = useRef(0)
   const closeBtn = useRef(null)
   const returnFocus = useRef(null)
 
@@ -401,6 +402,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
       closeBtn.current?.focus?.()
       return undefined
     }
+    openGenRef.current += 1
     releaseOwnedFullUrl()
     setFullSrc(null)
     setCopyState('idle')
@@ -420,8 +422,12 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
   }, [open, releaseOwnedFullUrl])
 
   useEffect(() => () => {
+    openGenRef.current += 1
     releaseOwnedFullUrl()
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = 0
+    }
   }, [releaseOwnedFullUrl])
 
   const loadFullRef = useRef(loadFull)
@@ -460,6 +466,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
       : t('Copy image')
 
   const handleCopy = async () => {
+    const gen = openGenRef.current
     let alreadyNoted = false
     const result = await runImageAction(async () => {
       const copied = await copyImageSourceInternal(shown)
@@ -471,6 +478,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
       forceNoAction: true,
       note: () => !alreadyNoted,
     })
+    if (gen !== openGenRef.current) return
     setCopyState(result.ok ? 'copied' : 'error')
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     copyTimerRef.current = setTimeout(() => { copyTimerRef.current = 0; setCopyState('idle') }, result.ok ? 1200 : 1800)

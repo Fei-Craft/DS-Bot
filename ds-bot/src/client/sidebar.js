@@ -1782,8 +1782,8 @@ function UpdateButton({ useUpdate, actions }) {
     // dynamic import specifier hits the browser's cached rejected module record;
     // reload the window safely (preserving drafts / confirming unsent files).
     if (!resolveUpdateChunkRetryUrl(loadAttempt + 1) && typeof globalThis.location?.reload === 'function') {
-      const outcome = requestWindowReload()
-      if (outcome === 'reloaded' || outcome === 'confirming') return
+      requestWindowReload()
+      return
     }
     setLoadFailed(false)
     setLoadAttempt(n => n + 1)

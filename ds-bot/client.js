@@ -33069,10 +33069,8 @@ function ErrorToast({ useUi, actions }) {
   const [leaving, setLeaving] = (0, import_react22.useState)(false);
   const [paused, setPaused] = (0, import_react22.useState)(false);
   (0, import_react22.useEffect)(() => {
-    if (toast) {
-      setLeaving(false);
-      setPaused(false);
-    }
+    setLeaving(false);
+    setPaused(false);
   }, [toast?.token]);
   const tone = toast?.tone ?? "error";
   const isError = tone === "error";
@@ -33137,7 +33135,7 @@ function reportDesktopActionError(failure, { actions, where = "action", fallback
       ...typeof action?.run === "function" || action === false ? { action } : {}
     };
     const hasOpts = Object.keys(opts).length > 0;
-    const toastError = failure instanceof Error && failure.message === text ? note === false ? markNoted(failure) : failure : markNoted(new Error(text));
+    const toastError = note !== false && failure instanceof Error && failure.message === text ? failure : markNoted(new Error(text));
     if (typeof actions?.reportError === "function") actions.reportError(toastError, where, hasOpts ? opts : void 0);
     else reportGlobalToastError(toastError, where, hasOpts ? opts : void 0);
   }
@@ -93805,8 +93803,8 @@ function UpdateButton2({ useUpdate, actions }) {
       return;
     }
     if (!resolveUpdateChunkRetryUrl(loadAttempt + 1) && typeof globalThis.location?.reload === "function") {
-      const outcome = requestWindowReload();
-      if (outcome === "reloaded" || outcome === "confirming") return;
+      requestWindowReload();
+      return;
     }
     setLoadFailed(false);
     setLoadAttempt((n) => n + 1);
