@@ -1036,10 +1036,11 @@ test('IM view flush failure keeps the claim without saving or settling until use
     }
   }
   try {
+    ctx.sessions.flush = async () => true
     emit('writer-now', 'user/message', { content: text('A'), source: { kind: 'user', rpcId: requestId } })
+    await confirmedSaved
     assert.equal(viewWait.status, 'resolved', 'the observed user/message settles the pending wait')
     assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-im-view'])
-    await confirmedSaved
   } finally {
     rt.save = savedBeforeConfirm
     restoreCoordDb()

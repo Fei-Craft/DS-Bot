@@ -69,6 +69,29 @@ async function start() {
 
 const text = value => [{ type: 'text', text: value }]
 
+function fakeQuestionWait(cardId, waitId, workId = 'fg-writer') {
+  const resolvedWaits = []
+  const wait = { waitId, workId, kind: 'user_question', status: 'open', targetId: `question:${cardId}`, required: true }
+  return {
+    wait,
+    resolvedWaits,
+    db: () => ({
+      readonly: false,
+      isClosed: () => false,
+      findUserQuestionWaitsByCard: ({ cardId: id }) => (id === cardId && wait.status === 'open' ? [wait] : []),
+      getWork: id => (id === workId ? { workId, kind: 'foreground', status: 'waiting' } : undefined),
+      getForegroundWork: () => undefined,
+      transaction: fn => fn(),
+      resolveWait: ({ waitId: id, status, resolution }) => {
+        resolvedWaits.push({ waitId: id, status, resolution })
+        wait.status = status
+      },
+      listWaits: () => [],
+      listInbox: () => [],
+    }),
+  }
+}
+
 test('a card asked in a hidden Bot-to-Bot turn keeps its call id, and closing it records at that call', async (t) => {
   const { emit, ask, questions, stop } = await start()
   t.after(stop)
@@ -254,10 +277,108 @@ test('IM question flush failure keeps the claim without saving or settling until
     }
   }
   t.after(() => { rt.save = savedBeforeConfirm })
+  setFlushResult(true)
   emit('writer', 'user/message', { content: text('Lookout'), source: { kind: 'user', rpcId: requestId } })
+  await confirmedSaved
   assert.equal(questionWait.status, 'resolved', 'the observed user/message settles the pending wait')
   assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-im-question'])
-  await confirmedSaved
   const savedAfterConfirm = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   assert.equal(savedAfterConfirm.questions.writer, undefined, 'the confirmed IM answer persists the card deletion')
+})
+
+test('IM question confirmation waits for sessions.flush recovery before settling or saving', async (t) => {
+  const { home, emit, ask, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
+  await ask('writer', 'call-1')
+  const asked = rt.state.questions.writer
+  const requestId = `im:telegram:c1:action:bot1:act-q-recover-${asked.id}`
+  const { wait, resolvedWaits, db } = fakeQuestionWait(asked.id, 'wt-im-recover')
+  const previousExistingCoordDb = rt.existingCoordDb
+  rt.existingCoordDb = db
+  t.after(() => { rt.existingCoordDb = previousExistingCoordDb })
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, requestId),
+    error => error?.code === 'session/flush-failed',
+  )
+
+  const originalSave = rt.save
+  let saveCalls = 0
+  let allowSave = false
+  let resolveSaved
+  const saved = new Promise(resolve => { resolveSaved = resolve })
+  rt.save = async (...args) => {
+    saveCalls += 1
+    if (!allowSave) throw new Error('save must not run before flush recovers')
+    const result = await originalSave.apply(rt, args)
+    resolveSaved(result)
+    return result
+  }
+  t.after(() => { rt.save = originalSave })
+
+  emit('writer', 'user/message', { content: text('Lookout'), source: { kind: 'user', rpcId: requestId } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(saveCalls, 0, 'a still-failing flush must not save the card deletion')
+  assert.equal(wait.status, 'open', 'the wait stays open while flush still returns false')
+  assert.equal(resolvedWaits.length, 0)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer.id, asked.id)
+
+  setFlushResult(true)
+  allowSave = true
+  emit('writer', 'user/message', { content: text('Lookout'), source: { kind: 'user', rpcId: requestId } })
+  await saved
+  assert.equal(wait.status, 'resolved', 'a later confirmed flush settles the wait')
+  assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-im-recover'])
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
+})
+
+test('IM card confirmation matches a successor part session of the same Bot', async (t) => {
+  const { home, emit, ask, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
+  await ask('writer', 'call-1')
+  const asked = rt.state.questions.writer
+  const requestId = `im:telegram:c1:action:bot1:act-q-part-${asked.id}`
+  const { wait, resolvedWaits, db } = fakeQuestionWait(asked.id, 'wt-im-part')
+  const previousExistingCoordDb = rt.existingCoordDb
+  rt.existingCoordDb = db
+  t.after(() => { rt.existingCoordDb = previousExistingCoordDb })
+  setFlushResult(false)
+  await assert.rejects(
+    () => rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, requestId),
+    error => error?.code === 'session/flush-failed',
+  )
+
+  const previousOwner = rt.chatOwners.get('writer')
+  rt.chatOwners.delete('writer')
+  rt.pastOwners.set('writer', { botId: 'writer' })
+  rt.chatOwners.set('writer-next', 'writer')
+  t.after(() => {
+    rt.chatOwners.delete('writer-next')
+    rt.pastOwners.delete('writer')
+    if (previousOwner !== undefined) rt.chatOwners.set('writer', previousOwner)
+  })
+
+  emit('chief', 'user/message', { content: text('other'), source: { kind: 'user', rpcId: requestId } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(wait.status, 'open', 'another Bot session must not settle the claim')
+
+  const originalSave = rt.save
+  let resolveSaved
+  const saved = new Promise(resolve => { resolveSaved = resolve })
+  rt.save = async (...args) => {
+    const result = await originalSave.apply(rt, args)
+    resolveSaved(result)
+    return result
+  }
+  t.after(() => { rt.save = originalSave })
+  setFlushResult(true)
+  emit('writer-next', 'user/message', { content: text('Lookout'), source: { kind: 'user', rpcId: requestId } })
+  await saved
+  assert.equal(wait.status, 'resolved', 'the successor part session settles the pending claim')
+  assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-im-part'])
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).questions.writer, undefined)
 })

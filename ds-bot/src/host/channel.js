@@ -2662,15 +2662,22 @@ export function install(rt) {
   const isImCardAction = requestId => typeof requestId === 'string' && requestId.startsWith('im:')
   const IM_CARD_PENDING_MAX = 100
   const pendingImCardClaims = new Map()
+  const pendingImCardFlushes = new Set()
+  const botIdOfSession = sessionId => rt.selfOf?.(sessionId) ?? rt.chatOwners?.get?.(sessionId) ?? rt.pastOwners?.get?.(sessionId)?.botId
   const rememberImCardClaim = (requestId, claim) => {
     pendingImCardClaims.delete(requestId)
-    pendingImCardClaims.set(requestId, claim)
+    pendingImCardClaims.set(requestId, { ...claim, botId: claim.botId ?? botIdOfSession(claim.sessionId) })
     while (pendingImCardClaims.size > IM_CARD_PENDING_MAX) {
       pendingImCardClaims.delete(pendingImCardClaims.keys().next().value)
     }
   }
   const forgetImCardClaim = requestId => {
     if (typeof requestId === 'string') pendingImCardClaims.delete(requestId)
+  }
+  const saveAfterImCardClaim = claim => {
+    void Promise.resolve().then(() => rt.save()).catch(error => {
+      rt.warn?.('ds-bot: saving a confirmed IM card answer (%s) failed: %s', claim.cardId ?? claim.sessionId, error?.message ?? error)
+    })
   }
   const settleImCardClaim = claim => {
     resolveUserQuestionWait({
@@ -2681,9 +2688,26 @@ export function install(rt) {
       status: 'resolved',
       resolution: claim.resolution,
     })
-    void Promise.resolve().then(() => rt.save()).catch(error => {
-      rt.warn?.('ds-bot: saving a confirmed IM card answer (%s) failed: %s', claim.cardId ?? claim.sessionId, error?.message ?? error)
-    })
+    saveAfterImCardClaim(claim)
+  }
+  const confirmImCardClaim = async (rpcId, claim, evSession, evSessionId) => {
+    if (pendingImCardFlushes.has(rpcId)) return
+    pendingImCardFlushes.add(rpcId)
+    try {
+      // DSH flushes a live Session object, not its id; fall back to the id only for minimal stubs.
+      const flushSession = evSession !== null && typeof evSession === 'object'
+        ? evSession
+        : (ctx.sessions?.get?.(evSessionId) ?? evSessionId)
+      const flushed = await ctx.sessions?.flush?.(flushSession)
+      if (flushed === false) return
+      if (pendingImCardClaims.get(rpcId) !== claim) return
+      pendingImCardClaims.delete(rpcId)
+      settleImCardClaim(claim)
+    } catch {
+      // Leave the claim pending so a later flush confirmation or redelivery can still settle it.
+    } finally {
+      pendingImCardFlushes.delete(rpcId)
+    }
   }
   const offImCardConfirmed = typeof ctx.on === 'function'
     ? ctx.on('session/event', (session, event) => {
@@ -2692,10 +2716,9 @@ export function install(rt) {
       if (typeof rpcId !== 'string' || rpcId === '') return
       const claim = pendingImCardClaims.get(rpcId)
       if (claim === undefined) return
-      const sessionId = typeof session === 'string' ? session : (session?.id ?? event.sessionId)
-      if (sessionId !== claim.sessionId) return
-      pendingImCardClaims.delete(rpcId)
-      settleImCardClaim(claim)
+      const evSessionId = typeof session === 'string' ? session : (session?.id ?? event.sessionId)
+      if (evSessionId !== claim.sessionId && !(claim.botId !== undefined && botIdOfSession(evSessionId) === claim.botId)) return
+      void confirmImCardClaim(rpcId, claim, session, evSessionId).catch(() => {})
     })
     : undefined
 
@@ -3045,13 +3068,19 @@ export function install(rt) {
   }
 
   const offCardClosed = rt.onCardClosed?.(({ sessionId, card, outcome }) => {
+    const kind = card?.view !== undefined ? 'view' : 'question'
     resolveUserQuestionWait({
       sessionId,
-      kind: card?.view !== undefined ? 'view' : 'question',
+      kind,
       cardId: card?.id,
       status: outcome === 'replied' ? 'resolved' : 'cancelled',
       resolution: { outcome },
     })
+    for (const [rpcId, claim] of pendingImCardClaims) {
+      if (claim.kind !== kind || claim.cardId !== card?.id) continue
+      pendingImCardClaims.delete(rpcId)
+      if (outcome === 'replied') saveAfterImCardClaim(claim)
+    }
   })
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => {
@@ -3098,6 +3127,7 @@ export function install(rt) {
       offCardClosed?.()
       offImCardConfirmed?.()
       pendingImCardClaims.clear()
+      pendingImCardFlushes.clear()
       clearInterval(timer)
       void stagedUploads.dispose()
       staged.clear()
