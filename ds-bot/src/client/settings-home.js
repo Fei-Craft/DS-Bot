@@ -1,6 +1,7 @@
-// The way into Settings: one window (settings-intent.js) that opens as its input alone, or on
-// a settings page when a direct route asks for one. Once the pages are open they stay until
-// Settings closes.
+// The way into Settings: one window (settings-intent.js) that opens directly into the
+// full settings pages by default (or on the requested direct route), and opens as its
+// compact input alone when the user opts out via `prefs.settingsExpanded === false`.
+// Once the pages are open they stay until Settings closes.
 import { createElement as h, memo, useCallback, useMemo, useRef, useState } from 'react'
 import { dshPages, settingsPageAvailable, SettingsPages } from './settings.js'
 import { SettingsIntent } from './settings-intent.js'
@@ -15,7 +16,7 @@ export const isFrontPage = (page, id) => (page === undefined || page === null ||
 /** The Settings window. */
 export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh }) {
   const direct = !isFrontPage(page, id)
-  const [opened, setOpened] = useState(() => direct || roster?.prefs?.settingsExpanded === true)
+  const [opened, setOpened] = useState(() => direct || roster?.prefs?.settingsExpanded !== false)
   if (direct && !opened) setOpened(true)
   // The hit the input sent the pages to; a new object each time, so the same one works twice.
   const [arrival, setArrival] = useState(null)

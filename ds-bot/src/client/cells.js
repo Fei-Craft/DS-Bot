@@ -2,6 +2,7 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from '../shared/inks.js'
+import { stripLiveVoiceHeader } from '../shared/live-voice-header.js'
 import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunFromIndex, commRunIndex, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, SELF_START_ROLES, selfStartLabel } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
@@ -28,6 +29,7 @@ import { call } from './api.js'
 import { turnReasoning, turnActivity, thinkingStep, opensReply, stepLiveActivity } from './turn-reasoning.js'
 import { presentedFiles } from '../shared/presented-files.js'
 import { metaToolTextName } from '../shared/meta-tools.js'
+import { isWorkerResultSource } from '../shared/worker-source.js'
 import { callOf, sameIdKey } from './repeated-calls.js'
 import { FOLD_AT, FOLD_HUGE, stripLongNote, useFold } from './fold.js'
 import { useSessionMentions } from './session-mentions.js'
@@ -864,7 +866,9 @@ function MaskedUserInline({ text, spans, revealed: controlledRevealed = null, on
 }
 
 function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, renderUserText }) {
-  const fullText = row.text ?? ''
+  const rawText = row.text ?? ''
+  const fullText = stripLiveVoiceHeader(rawText)
+  const rowMentionRefs = fullText === rawText ? row.mentionRefs : undefined
   const customRender = typeof renderUserText === 'function'
     ? renderUserText
     : (typeof actions?.renderUserText === 'function' ? actions.renderUserText : null)
@@ -873,7 +877,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   // user renderer handles the bubble, so folded fenced code can never bypass masking.
   const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
     markdown: customRender === null && fullSecrets.length === 0,
-    mentionRefs: row.mentionRefs,
+    mentionRefs: rowMentionRefs,
     // Desktop's UserMessageText only recognizes column-0 blockquotes (`^>`).
     compactQuotes: customRender !== null ? 'column0' : false,
   })
@@ -1749,7 +1753,7 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       if (source.role === 'secret' || deferred) return null
       // A non-waking profile notice still appears as a chat event.
       if (source.role === 'update') return h(ProfileUpdateCell, { node })
-      if (source.role === 'note' || source.role === 'cancelled' || source.silent === true) return null
+      if (source.role === 'note' || source.role === 'cancelled' || source.silent === true || isWorkerResultSource(source)) return null
       if (source.role === 'post') {
         // A post logged into a running round already shows there, not again as a trigger.
         if (source.logged !== undefined) return null

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { changedFileTargets } from '../src/client/changes-open.js'
 import {
   assembleTeamActions,
   batchSources,
@@ -503,6 +504,89 @@ test('team-core browser and computer controllers manage tabs, retains, cursor ab
   assert.equal(cursorAborted, true)
 })
 
+test('browser handoff actions call the host and resolve without a views bridge', async () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const calls = []
+  // DSH Desktop 0.4.0-rc.1 exposes acquire, release and onOpenRequested only.
+  const bridge = {
+    acquire: async key => ({ partition: `persist:${key}` }),
+    release: async () => {},
+    onOpenRequested: () => () => {},
+  }
+  const ctrl = createBrowserController({
+    call: async (endpoint, body) => {
+      calls.push([endpoint, body])
+      return { endpoint }
+    },
+    store,
+    bridge,
+  })
+  for (const name of ['browserTakeover', 'browserStop', 'browserGiveBack']) {
+    assert.equal(typeof ctrl.actions[name], 'function', `${name} must be callable without bridge.views`)
+  }
+  assert.deepEqual(await ctrl.actions.browserTakeover('bot-a'), { endpoint: 'browser-takeover' })
+  assert.deepEqual(await ctrl.actions.browserStop('bot-a'), { endpoint: 'browser-stop' })
+  assert.deepEqual(
+    await ctrl.actions.browserGiveBack('bot-a', { callId: 'call-1', holdId: 'hold-1', outcome: 'done' }),
+    { endpoint: 'browser-give-back' },
+  )
+  assert.deepEqual(calls, [
+    ['browser-takeover', { botId: 'bot-a' }],
+    ['browser-stop', { botId: 'bot-a' }],
+    ['browser-give-back', { botId: 'bot-a', callId: 'call-1', holdId: 'hold-1', outcome: 'done' }],
+  ])
+})
+
+test('browser handoff actions hold the desktop view after a successful host call', async () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const events = []
+  const bridge = {
+    acquire: async key => ({ partition: `persist:${key}` }),
+    release: async () => {},
+    onOpenRequested: () => () => {},
+    views: {
+      hold: async (botId, held) => { events.push(`hold:${botId}:${held}`) },
+      subscribe: () => () => {},
+    },
+  }
+  const ctrl = createBrowserController({
+    call: async (endpoint, body) => {
+      events.push(`call:${endpoint}:${JSON.stringify(body)}`)
+      return true
+    },
+    store,
+    bridge,
+  })
+  assert.equal(await ctrl.actions.browserTakeover('bot-a'), true)
+  assert.equal(await ctrl.actions.browserStop('bot-a'), true)
+  assert.equal(await ctrl.actions.browserGiveBack('bot-a', { callId: 'call-1', holdId: 'hold-1', outcome: 'skip' }), true)
+  assert.deepEqual(events, [
+    'call:browser-takeover:{"botId":"bot-a"}',
+    'hold:bot-a:true',
+    'call:browser-stop:{"botId":"bot-a"}',
+    'hold:bot-a:true',
+    'call:browser-give-back:{"botId":"bot-a","callId":"call-1","holdId":"hold-1","outcome":"skip"}',
+    'hold:bot-a:false',
+  ])
+})
+
+test('browser handoff actions are absent when no browser bridge is present', async () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const calls = []
+  const ctrl = createBrowserController({
+    call: async (endpoint, body) => {
+      calls.push([endpoint, body])
+      return true
+    },
+    store,
+    bridge: null,
+  })
+  for (const name of ['browserTakeover', 'browserStop', 'browserGiveBack']) {
+    assert.equal(ctrl.actions[name], undefined, `${name} must stay hidden without a browser bridge`)
+  }
+  assert.deepEqual(calls, [])
+})
+
 test('team-core assembleTeamActions orchestrates openChanges, steerQueued, openSession, and host hooks uniformly', async () => {
   const storage = makeStorage()
   const store = createTeamStore({ storage })
@@ -577,6 +661,124 @@ test('team-core assembleTeamActions orchestrates openChanges, steerQueued, openS
   assert.equal(closedPanelCount, 1)
   assert.equal(typeof actions.holdSettingsLook(), 'function')
   assert.equal(SETTINGS_PANEL_IDS.has('models'), true)
+})
+
+// #3640: the diff goes with the Session that made it, but the files are still on disk.
+function goneChanges({ missing = {}, host = {}, extra } = {}) {
+  const store = createTeamStore({ storage: makeStorage() })
+  store.roster.set(indexRoster({ revision: 1, bots: [{ id: 'bot-a', sessionId: 'bot-a-p2', parts: ['bot-a', 'bot-a-p2'] }], rooms: [], agents: [] }))
+  const log = { opened: [], read: [], notices: [], filesTab: 0, cancelled: 0 }
+  const nav = createNavigationActions({ call: async () => ({}), after: p => p, pull: async () => false, store, onRetry: () => {}, onRecovered: () => {}, onLand: () => {} })
+  const actions = assembleTeamActions({
+    call: async (endpoint, body) => {
+      if (endpoint === 'changes-check') return false
+      if (endpoint !== 'workspace-read') return {}
+      assert.equal(body.check, true, 'looking for a file must not parse or convert it')
+      log.read.push(body.path)
+      const answer = missing[body.path]
+      if (typeof answer === 'function') return answer()
+      if (typeof answer === 'string') throw Object.assign(new Error(answer), { code: answer })
+      return { kind: 'code', path: body.path }
+    },
+    after: p => p,
+    store,
+    foldWrites: sectionFoldWrites(),
+    panelFolded: () => false,
+    nav,
+    updateCtrl: createUpdateController({ call: async () => ({}), update: store.update, getAppUpdates: () => null, getOwnAppUpdates: () => null }),
+    browserCtrl: createBrowserController({ call: async () => ({}), store, bridge: null }),
+    host: {
+      cancelChanges: () => { log.cancelled += 1 },
+      openChanges: () => { throw new Error('the review must not open when the diff is gone') },
+      canOpenFiles: () => true,
+      openFiles: () => { log.filesTab += 1 },
+      ...host,
+    },
+    // The app passes `openFile` in `extra`; the plugin host has no per-file open.
+    extra: extra ?? { openFile: file => log.opened.push(file) },
+  })
+  actions.notice = text => log.notices.push(text)
+  return { actions, log, nav }
+}
+const file = (path, added = 1, deleted = 0) => ({ path, added, deleted })
+
+test('a change row whose diff is gone opens its own file (#3640)', async () => {
+  const { actions, log } = goneChanges({ missing: { 'gone.js': 'bot/not-found' } })
+  await actions.openChanges({ sessionId: 'bot-a', seq: 1, initialPath: 'cut.js', files: [file('first.js'), file('cut.js', 0, 6)] })
+  assert.deepEqual(log.opened, [{ path: 'cut.js', sessionId: 'bot-a' }], 'a file that only lost lines still opens')
+
+  await actions.openChanges({ sessionId: 'bot-a', seq: 1, initialPath: 'gone.js', files: [file('gone.js'), file('alive.js')] })
+  assert.equal(log.opened.length, 1, 'a clicked row never opens another file, and no error tab opens')
+  assert.match(log.notices.at(-1), /Could not open this file/)
+})
+
+test('the change card header opens the first file that is still there', async () => {
+  const { actions, log } = goneChanges({ missing: { 'gone.js': 'bot/not-found', '../out.js': 'bot/refused', dir: () => ({ kind: 'dir' }) } })
+  await actions.openChanges({ sessionId: 'bot-a', seq: 1, files: [file('gone.js'), file('../out.js'), file('dir'), file('live.js'), file('later.js')] })
+  assert.deepEqual(log.opened.map(item => item.path), ['live.js'])
+  assert.deepEqual(log.read, ['gone.js', '../out.js', 'dir', 'live.js'])
+  assert.equal(log.notices.length, 0)
+
+  await actions.openChanges({ sessionId: 'bot-a', seq: 1, files: [file('gone.js')] })
+  assert.match(log.notices.at(-1), /Could not open this file/)
+  await actions.openChanges({ sessionId: 'bot-a', seq: 1, files: [] })
+  assert.match(log.notices.at(-1), /no longer available/)
+})
+
+test('a failure that says nothing about the file opens nothing on a guess', async () => {
+  const { actions, log } = goneChanges({ missing: { 'a.js': 'timeout' } })
+  await actions.openChanges({ sessionId: 'bot-a', seq: 1, files: [file('a.js'), file('b.js')] })
+  assert.deepEqual([log.opened, log.read], [[], ['a.js']])
+  assert.match(log.notices.at(-1), /Could not open this file/)
+})
+
+test('a change card opens the file where the Host found it', async () => {
+  const { actions, log } = goneChanges({ missing: { 'a.js': () => ({ kind: 'file', path: '/old/folder/a.js' }) } })
+  await actions.openChanges({ sessionId: 'bot-a', seq: 1, files: [file('a.js')] })
+  assert.deepEqual(log.opened, [{ path: '/old/folder/a.js', sessionId: 'bot-a' }], 'the chat has moved to another folder since')
+})
+
+test('a later change click wins over one still looking for its file', async () => {
+  let fail
+  const { actions, log } = goneChanges({ missing: { 'slow.js': () => new Promise((_, reject) => { fail = () => reject(Object.assign(new Error('x'), { code: 'bot/not-found' })) }) } })
+  const first = actions.openChanges({ sessionId: 'bot-a', seq: 1, files: [file('slow.js'), file('stale.js')] })
+  while (fail === undefined) await new Promise(resolve => setImmediate(resolve))
+  await actions.openChanges({ sessionId: 'bot-a', seq: 2, files: [file('wanted.js')] })
+  fail()
+  await first
+  assert.deepEqual(log.opened.map(item => item.path), ['wanted.js'])
+  assert.equal(log.cancelled, 2, 'each click ends a review the host is still opening')
+})
+
+test('moving to another chat ends a change click that is still looking', async () => {
+  for (const [code, leave] of [[undefined, 'chat'], ['bot/not-found', 'chat'], [undefined, 'surface']]) {
+    let settle
+    const { actions, log, nav } = goneChanges({ missing: { 'slow.js': () => new Promise((resolve, reject) => { settle = () => (code ? reject(Object.assign(new Error(code), { code })) : resolve({ kind: 'file' })) }) } })
+    const click = actions.openChanges({ sessionId: 'bot-a', seq: 1, files: [file('slow.js')] })
+    while (settle === undefined) await new Promise(resolve => setImmediate(resolve))
+    if (leave === 'chat') nav.bumpNavSeq()
+    else actions.setSurface('agent')
+    settle()
+    await click
+    assert.deepEqual([log.opened, log.notices], [[], []], 'nothing opens and nothing is said over the other chat')
+  }
+})
+
+test('without a per-file preview the Files tab opens only for the chat that owns the files', async () => {
+  const own = goneChanges({ extra: {}, host: { requireChangesTurn: true, showsFilesOf: id => id === 'bot-a' } })
+  await own.actions.openChanges({ sessionId: 'bot-a', seq: 1, files: [file('x.js')] })
+  assert.equal(own.log.filesTab, 1)
+  await own.actions.openChanges({ sessionId: 'room-member', seq: 1, files: [file('x.js')] })
+  assert.equal(own.log.filesTab, 1, 'a group does not open its own Files tab for a member')
+  assert.match(own.log.notices.at(-1), /no longer available/)
+})
+
+test('changedFileTargets opens the workspace path behind a shown path', () => {
+  const row = { path: 'shown.js', rawPath: 'src/real.js' }
+  assert.deepEqual(changedFileTargets({ files: [row, { path: '' }, { path: 'b.js', rawPath: '' }, null, row] }), ['src/real.js', 'b.js'])
+  assert.deepEqual(changedFileTargets({ initialPath: 'shown.js', files: [row] }), ['src/real.js'])
+  assert.deepEqual(changedFileTargets({ initialPath: 'src/real.js', files: [row] }), ['src/real.js'])
+  assert.deepEqual(changedFileTargets({ initialPath: 'own.js' }), ['own.js'])
 })
 
 test('team-core pull preserves question drafts for rescue when session recovery replaces a surviving Bot part', async () => {
