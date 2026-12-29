@@ -2266,6 +2266,7 @@ export function captureViewportAnchor(scroller, flow, canAnchorProcessStep) {
         el,
         docTop: scrollTop + viewportTop,
         viewportTop,
+        rowViewportBottom: rect.bottom - scrollerTop,
         scrollTop,
         scrollHeight: scroller.scrollHeight || 0,
         ...anchorIdentityOf(child),
@@ -3036,8 +3037,7 @@ export function SessionTranscript({
     if (!anchor || (!virtualActive && !classicSplit)) return null
     const index = findCommittedIndexByAnchor(displayCommitted, anchor, sessionId)
     if (index < 0) {
-      if (anchor.kind !== 'msg' || (anchor.session && anchor.session !== sessionId)) return null
-      return classicSplit?.resolveFoldedStep(anchor.key, matchesMessage, scrollerRef?.current, virtualLayout, computeVirtualOriginTop, rowGapPx)
+      return classicSplit?.resolveMissingAnchor(anchor, sessionId, matchesMessage, scrollerRef?.current, virtualLayout, computeVirtualOriginTop, rowGapPx) ?? null
     }
     if (!virtualActive) return null
     // Zero-height rows (e.g. thinking-only rows hidden when showThinking toggles off) are skipped
@@ -3315,11 +3315,17 @@ export function SessionTranscript({
       pendingPrependShiftRef.current = emptyShift()
       if (!preparing && !hidden && scroller && flow && !isFollowingTail(scroller)) {
         anchorRef.current = captureViewportAnchor(scroller, flow)
-      } else {
+      } else if (!hidden || !classicAnchor) {
         anchorRef.current = null
       }
     }
     prevHeadRef.current = { sessionId, firstKey: displayCommitted[0]?.key ?? null, len: totalCommitted }
+    if (hidden && classicAnchor && typeof ResizeObserver === 'function') {
+      return classicPage.onReveal(scroller, flow, applyScrollDrift, () => {
+        previousClassicRef.current = classicView
+        scheduleSyncRef.current?.()
+      })
+    }
     if (classic && (virtualActive || !canVirtualize)) {
       previousClassicRef.current = classicView
     }

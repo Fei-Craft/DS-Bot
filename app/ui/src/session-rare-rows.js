@@ -504,13 +504,18 @@ function projectClassicRows(source, isVisible, initialTime) {
   let prevTime = initialTime
   let visibleCount = 0
   const rows = []
+  const hidden = []
   const clocks = new Map()
   for (const segment of groupClassicTurnRows(source)) {
     const grouped = segment.kind === 'turn-process'
     const row = grouped ? segment : segment.row
     const visible = grouped ? row.rows.some(isVisible) : isVisible(row)
     if (visible) visibleCount += 1
-    if (!visible && (grouped || row.kind === 'assistant')) continue
+    if (!visible && (grouped || row.kind === 'assistant')) {
+      // A saved anchor can still refer to a loaded row that has no height in this view.
+      hidden.push(row)
+      continue
+    }
 
     let firstTime
     let endTime = prevTime
@@ -528,7 +533,7 @@ function projectClassicRows(source, isVisible, initialTime) {
     rows.push(row)
     prevTime = endTime
   }
-  return { rows, clocks, visibleCount, endTime: prevTime }
+  return { rows, hidden, clocks, visibleCount, endTime: prevTime }
 }
 
 // Prepending steps inside a clipped process can move them without moving the transcript.
@@ -576,11 +581,17 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
     settled: rows,
     clocks: timeline.clocks,
     projectLive: live => projectClassicRows([...trailing, ...live], isVisible, timeline.endTime),
-    resolveFoldedStep(key, matches, scroller, layout, originTop, gap) {
+    resolveMissingAnchor(anchor, sessionId, matches, scroller, layout, originTop, gap) {
+      const virtual = anchor.kind === 'vrow'
+      const session = virtual ? anchor.rowSession || anchor.msgSession : anchor.session
+      if ((!virtual && anchor.kind !== 'msg') || (session && session !== sessionId)) return null
+      const msgKey = virtual && (!anchor.msgSession || anchor.msgSession === sessionId) && anchor.msgKey
+      const match = row => matches(row, anchor.key) || (msgKey && matches(row, msgKey))
+      if (timeline.hidden.some(row => match(row) || row.rows?.some(match))) return { found: false, collapsed: true }
+      const index = rows.findIndex(row => row.kind === 'turn-process' && row.rows.some(match))
+      if (index < 0) return null
       const flow = scroller?.querySelector?.('[data-bt-flow]')
       if (!flow) return null
-      const index = rows.findIndex(row => row.kind === 'turn-process' && row.rows.some(step => matches(step, key)))
-      if (index < 0) return null
       // The exact message is absent. Restore the group's header, including
       // when a shorter reloaded history has no virtual spacers.
       const el = findClassicRow(flow, rows[index].key)
@@ -591,16 +602,18 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
       if (previous?.sessionId !== sessionId || !(virtualActive || previous.virtualActive)) return null
       const prepended = headSeq !== null && headSeq < previous.headSeq
       if (previous.virtualActive && !prepended && previous.showThinking === showThinking) return null
-      let index = virtualActive && anchor?.rowKey ? locate(anchor.rowKey, previous.rows) : -1
+      let index = anchor?.rowKey ? locate(anchor.rowKey, previous.rows) : -1
       let rowViewportTop = anchor?.rowViewportTop ?? anchor?.viewportTop
-      if (virtualActive && index < 0 && anchor?.rowKey) {
+      const useSuccessor = index < 0 && anchor?.rowKey
+      if (useSuccessor) {
         // A thinking-only row can disappear. Keep its successor in the window
         // so the pre-commit snapshot can restore its exact screen position.
         const start = previous.rows.findIndex(row => row.key === anchor.rowKey)
         const remaining = new Map(rows.map((row, i) => [row.key, i]))
         for (let i = start + 1; start >= 0 && i < previous.rows.length; i += 1) {
           index = remaining.get(previous.rows[i].key) ?? -1
-          if (index >= 0) break
+          if (index >= 0 && isVisible(rows[index])) break
+          index = -1
         }
         rowViewportTop = 0
       }
@@ -614,6 +627,22 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
         setSnapshot(value, requestFrame) {
           snapshot = value
           schedule = requestFrame
+        },
+        // A hidden seat has no pre-commit geometry. Keep the last visible
+        // row in the window and measure it as soon as the seat has a box.
+        onReveal: (node, flow, applyScrollDrift, finish) => {
+          const observer = new ResizeObserver(() => {
+            if (!node.clientHeight || !node.clientWidth) return
+            observer.disconnect()
+            const top = useSuccessor && Number.isFinite(anchor.rowViewportBottom)
+              ? anchor.rowViewportBottom + (Number.parseFloat(getComputedStyle(flow).rowGap) || 0)
+              : rowViewportTop
+            this.pageAnchor(rows[index].key, { ...anchor, rowViewportTop: top })
+              .restore(node, flow, applyScrollDrift, schedule)
+            finish()
+          })
+          observer.observe(node)
+          return () => observer.disconnect()
         },
         restore: (...args) => snapshot?.restore(...args, schedule),
       }
@@ -653,10 +682,15 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
         restore(node, nextFlow, applyScrollDrift, schedule) {
           const row = findClassicRow(nextFlow, anchorKey)
           if (!row) return false
+          // A prepend can remove the old first row's time separator. Keep the
+          // message itself in place without tracking a scrollable process step.
+          const message = !anchor.rowEl && anchorKey === anchor.rowKey && !anchorKey.startsWith('turn-process:')
+            && anchor.msgViewportTop < node.clientHeight && row.querySelector('[data-bt-message-id]')
+          const keepMessage = message && message.dataset.btMessageId === anchor.msgKey
           // The new page can turn a previously fitting process into a separate scroll area.
           const keepInner = row.contains(anchor.el) && (!processBody || processFits(processBody))
-          const target = keepInner ? anchor.el : row
-          const viewportTop = keepInner ? anchor.viewportTop : rowViewportTop
+          const target = keepMessage ? message : (keepInner ? anchor.el : row)
+          const viewportTop = keepMessage ? anchor.msgViewportTop : (keepInner ? anchor.viewportTop : rowViewportTop)
           const session = row.dataset.btRowSession
           let stableFrames = 0
           const align = remaining => {
