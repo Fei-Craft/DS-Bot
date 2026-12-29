@@ -727,9 +727,16 @@ export async function main(argv) {
           return 2
         }
         const { home, dshHome } = resolveBotHome()
+        const rawMode = typeof flags.mode === 'string' ? flags.mode.trim().toLowerCase() : ''
+        if (flags.merge === true && rawMode !== '' && rawMode !== 'merge') {
+          const message = `conflicting options: --merge cannot be combined with --mode ${rawMode}`
+          if (asJson) console.log(JSON.stringify({ ok: false, error: message }, null, 2))
+          else console.error(`ds-bot restore: ${message}`)
+          return 2
+        }
         const mode = flags.merge === true
           ? 'merge'
-          : (typeof flags.mode === 'string' ? flags.mode.trim().toLowerCase() : 'merge')
+          : (rawMode || 'merge')
         const passphrase = typeof flags.passphrase === 'string' ? flags.passphrase : (process.env.DS_BOT_BACKUP_PASSPHRASE ?? '')
         const restored = await restoreBackupArchive({
           archivePath: resolve(expandHomePath(archivePath)),
@@ -1430,7 +1437,7 @@ export async function main(argv) {
           if (errors.length > 0) {
             zipEntries.push({
               name: '_export-errors.json',
-              data: Buffer.from(`${JSON.stringify(errors, null, 2)}\n`, 'utf8'),
+              data: Buffer.from(`${JSON.stringify({ errors }, null, 2)}\n`, 'utf8'),
             })
           }
           outFilename = `ds-bot-conversations-${new Date().toISOString().slice(0, 10)}.zip`

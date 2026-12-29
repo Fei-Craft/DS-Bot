@@ -252,8 +252,8 @@ export async function createZipFile(outputPath, entries, { strictWindows = proce
         const uncompSize = st.size
         const wantCompress = entry.compress !== false && uncompSize > 32
         const method = wantCompress ? METHOD_DEFLATE : METHOD_STORE
-        const useZip64 = uncompSize >= UINT32_MAX || offset >= UINT32_MAX
-        const versionNeeded = useZip64 ? 45 : 20
+        const useLocalZip64 = uncompSize >= UINT32_MAX
+        const versionNeeded = useLocalZip64 ? 45 : 20
         const flags = UTF8_FLAG | DATA_DESCRIPTOR_FLAG
 
         const localHeader = Buffer.alloc(30)
@@ -360,7 +360,7 @@ export async function createZipFile(outputPath, entries, { strictWindows = proce
         }
         offset += compSize
 
-        const needZ64Descriptor = useZip64 || compSize >= UINT32_MAX || actualUncomp >= UINT32_MAX
+        const needZ64Descriptor = compSize >= UINT32_MAX || actualUncomp >= UINT32_MAX
         let descriptor
         if (needZ64Descriptor) {
           descriptor = Buffer.alloc(24)

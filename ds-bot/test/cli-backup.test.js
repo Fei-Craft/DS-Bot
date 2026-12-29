@@ -150,6 +150,11 @@ test('ds-bot CLI export reads real DSH session logs and group ledgers for md, js
     const allEntries = readZipBuffer(readFileSync(allPath))
     assert.equal(allEntries.size, 4, '3 exported conversations + _export-errors.json')
     assert.ok(allEntries.has('_export-errors.json'))
+    const errReport = JSON.parse(allEntries.get('_export-errors.json').toString('utf8'))
+    assert.ok(errReport && typeof errReport === 'object' && !Array.isArray(errReport), '_export-errors.json must be an object matching host schema')
+    assert.equal(Array.isArray(errReport.errors), true)
+    assert.equal(errReport.errors.length, 1)
+    assert.equal(errReport.errors[0].id, 'bot-cli-2')
   } finally {
     rmSync(dshRoot, { recursive: true, force: true })
     rmSync(outDir, { recursive: true, force: true })
@@ -771,6 +776,25 @@ test('CLI export --bot resolves session directories encoded with encodeDshSegmen
   } finally {
     rmSync(dshRoot, { recursive: true, force: true })
     rmSync(outDir, { recursive: true, force: true })
+  }
+})
+
+test('CLI restore rejects conflicting --merge and --mode replace flags', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-conflict-'))
+  try {
+    const fakeZip = join(dir, 'backup.zip')
+    writeFileSync(fakeZip, 'not-even-read')
+    const proc = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'restore', fakeZip, '--home', join(dir, 'bot'), '--merge', '--mode', 'replace', '--json'],
+      { encoding: 'utf8' },
+    )
+    assert.equal(proc.status, 2, 'conflicting --merge and --mode replace must exit with usage code 2')
+    const parsed = JSON.parse(proc.stdout)
+    assert.equal(parsed.ok, false)
+    assert.match(parsed.error, /conflicting options.*--merge.*--mode replace/i)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 

@@ -2,6 +2,7 @@
 // secrets.json (mode 600) and in this process; Bots use it as $DSH_SECRET_<NAME> in
 // their shell, tool results lose it before they are saved, and every model request
 // has it replaced by [secret:<NAME>] before it leaves.
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { chmodSync, copyFileSync, readFileSync, statSync } from 'node:fs'
 import { chmod, mkdir, unlink } from 'node:fs/promises'
@@ -643,15 +644,10 @@ export function install(rt) {
     readSecretsSync({ declare: true })
     await ensureRestoredSecretFiles()
   }
-  let inSecretsLock = false
+  const secretsLockContext = new AsyncLocalStorage()
   const withSecretsWriteLock = (run) => mutate(async () => {
     await writing.catch(() => {})
-    inSecretsLock = true
-    try {
-      return await run()
-    } finally {
-      inSecretsLock = false
-    }
+    return await secretsLockContext.run(true, run)
   })
   const reloadSecretsFromDisk = async ({ passphrase = '' } = {}) => {
     const doReload = async () => {
@@ -678,7 +674,7 @@ export function install(rt) {
       loaded = Promise.resolve()
       return secretStoreStatus()
     }
-    return inSecretsLock ? await doReload() : await mutate(doReload)
+    return secretsLockContext.getStore() === true ? await doReload() : await mutate(doReload)
   }
 
   // Resolves once secrets.json holds the current map; rejects when the write failed.

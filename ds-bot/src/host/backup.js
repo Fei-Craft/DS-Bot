@@ -732,6 +732,7 @@ function assertNoPrivacyOverlaps(state) {
       addProtected('bot', bot.id, bot.name, [
         bot.workDir,
         bot.archivePath,
+        ...(Array.isArray(bot.extraDirs) ? bot.extraDirs : []),
         ...collectTaskDirs(bot.tasks),
       ])
     }
@@ -1594,6 +1595,9 @@ async function restoreBackupArchiveUnlocked({
     const mergeOverwriteFiles = new Set(['state.json'])
     const runSecretsAndCommit = async () => {
       if (restoredSecretsBuf) {
+        if (manifest.includesSecrets !== true) {
+          throw new Error('Invalid backup archive: bot-home/secrets.json is present while manifest.includesSecrets is not true')
+        }
         let parsedSecrets
         try {
           parsedSecrets = JSON.parse(restoredSecretsBuf.toString('utf8'))
@@ -1602,6 +1606,9 @@ async function restoreBackupArchiveUnlocked({
         }
         let archiveSecretsPayload
         const archiveEncrypted = isEncryptedSecretsFile(parsedSecrets)
+        if (manifest.encryptionScope === 'secrets-only' && !archiveEncrypted) {
+          throw new Error('Invalid backup archive: bot-home/secrets.json is plaintext while manifest.encryptionScope is "secrets-only"')
+        }
         if (archiveEncrypted) {
           if (typeof passphrase !== 'string' || passphrase.trim().length === 0) {
             throw new Error('This backup archive contains encrypted secrets.json. Provide the archive passphrase to verify and restore it.')
@@ -1652,6 +1659,16 @@ async function restoreBackupArchiveUnlocked({
           await writeFileFlushed(secretsDest, `${JSON.stringify(serializedSecrets, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
           mergeOverwriteFiles.add('secrets.json')
         } else {
+          if (mode === 'replace' && !archiveEncrypted && existsSync(existingSecretsPath)) {
+            let existingEncrypted = false
+            try {
+              const existingSecretsParsed = JSON.parse(await readFile(existingSecretsPath, 'utf8'))
+              existingEncrypted = isEncryptedSecretsFile(existingSecretsParsed)
+            } catch {}
+            if (existingEncrypted) {
+              report.warnings.push('Plaintext secrets.json from the backup archive replaced an encrypted local secrets.json vault. Enable secrets encryption if you want secrets encrypted at rest.')
+            }
+          }
           await writeFileFlushed(secretsDest, restoredSecretsBuf, { mode: 0o600 })
         }
         report.restoredFiles += 1
@@ -1716,6 +1733,9 @@ async function restoreBackupArchiveUnlocked({
       // Commit staged files into target directories.
       let backupOldDir = null
       let backupOldSessionsDir = null
+      let hadExistingSessionsDir = false
+      let attemptedReplaceSessionsMove = false
+      let movedSessionsIntoTarget = false
       let movedBackupsByRename = false
       const rollbackLog = []
       const rollbackBackupDir = join(stageDir, 'merge-rollback')
@@ -1869,9 +1889,12 @@ async function restoreBackupArchiveUnlocked({
                   if (!lstatSync(targetSessionsDir).isDirectory()) {
                     throw new Error(`Cannot restore dsh-home/sessions: ${targetSessionsDir} exists and is not a directory`)
                   }
+                  hadExistingSessionsDir = true
                   await rename(targetSessionsDir, backupOldSessionsDir)
                 }
+                attemptedReplaceSessionsMove = true
                 await moveDirWithExdevFallback(stageSessionsDir, targetSessionsDir)
+                movedSessionsIntoTarget = true
               } else {
                 const adoptFullArchiveState = existingState === null
                 await commitMergedSessions(stageSessionsDir, targetSessionsDir, {
@@ -1904,7 +1927,7 @@ async function restoreBackupArchiveUnlocked({
         await handleRollbackResult(rb, dshError)
         if (mode === 'replace') {
           const replaceRollbackFailures = []
-          if (backupOldSessionsDir && existsSync(backupOldSessionsDir)) {
+          if (hadExistingSessionsDir && backupOldSessionsDir && existsSync(backupOldSessionsDir)) {
             const targetSessionsDir = join(resolvedDshHome, 'sessions')
             const failedSessionsDir = join(resolvedDshHome, `.sessions.failed-restore-${stageId}`)
             try {
@@ -1919,6 +1942,19 @@ async function restoreBackupArchiveUnlocked({
                 backupCopy: backupOldSessionsDir,
                 message: rbErr?.message ?? String(rbErr),
               })
+            }
+          } else if ((movedSessionsIntoTarget || attemptedReplaceSessionsMove) && !hadExistingSessionsDir) {
+            const targetSessionsDir = join(resolvedDshHome, 'sessions')
+            if (existsSync(targetSessionsDir)) {
+              try {
+                await rm(targetSessionsDir, { recursive: true, force: true, maxRetries: 5 })
+              } catch (rbErr) {
+                replaceRollbackFailures.push({
+                  dstPath: targetSessionsDir,
+                  backupCopy: null,
+                  message: rbErr?.message ?? String(rbErr),
+                })
+              }
             }
           }
           if (hadExistingHome && backupOldDir && existsSync(backupOldDir)) {
@@ -1948,8 +1984,9 @@ async function restoreBackupArchiveUnlocked({
           if (replaceRollbackFailures.length > 0) {
             const summary = replaceRollbackFailures.map(f => `${f.dstPath}: ${f.message}`).join('; ')
             const preservedPaths = replaceRollbackFailures.map(f => f.backupCopy).filter(Boolean)
+            const preservedDetail = preservedPaths.length > 0 ? ` Original data is preserved at ${preservedPaths.join(', ')}.` : ''
             throw Object.assign(
-              new Error(`Restore failed (${dshError?.message ?? dshError}) and rollback encountered ${replaceRollbackFailures.length} error(s) (${summary}). Original data is preserved at ${preservedPaths.join(', ')}.`),
+              new Error(`Restore failed (${dshError?.message ?? dshError}) and rollback encountered ${replaceRollbackFailures.length} error(s) (${summary}).${preservedDetail}`),
               {
                 cause: dshError,
                 rollbackFailures: replaceRollbackFailures,

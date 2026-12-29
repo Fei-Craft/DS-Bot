@@ -11,6 +11,7 @@ import { createZipBuffer, createZipFile, normalizeZipPath, readZipBuffer, readZi
 import { decryptSecrets, encryptSecrets, isEncryptedSecretsFile } from '../src/host/secrets-crypto.js'
 import { createRuntime } from '../index.js'
 import { install as installStore } from '../src/host/store.js'
+import { install as installSecrets } from '../src/host/secrets.js'
 import { fakeContext } from './fake-ctx.js'
 import { STORAGE_MANIFEST } from '../src/host/storage-manifest.js'
 import {
@@ -3953,6 +3954,285 @@ test('createLocalTarget upload and uploadFile clean up temporary .tmp files on f
     rmSync(dir, { recursive: true, force: true })
     rmSync(srcDir, { recursive: true, force: true })
   }
+})
+
+test('assertNoPrivacyOverlaps protects private Bot extraDirs against non-private Bots, rooms, and other private Bots', async () => {
+  const localState = {
+    version: 1,
+    bots: {
+      'priv-a': {
+        id: 'priv-a',
+        name: 'Private A',
+        private: true,
+        workDir: '/safe/a',
+        extraDirs: ['/shared/private-extra'],
+      },
+    },
+    rooms: {},
+  }
+
+  // 1. Non-private Bot overlapping private Bot extraDirs (merge)
+  assert.throws(
+    () => mergeStates(localState, {
+      version: 1,
+      bots: {
+        'pub-b': { id: 'pub-b', name: 'Public B', workDir: '/shared/private-extra/sub' },
+      },
+      rooms: {},
+    }),
+    /Privacy conflict/i,
+  )
+
+  // 2. Group room overlapping private Bot extraDirs (merge)
+  assert.throws(
+    () => mergeStates(localState, {
+      version: 1,
+      bots: {},
+      rooms: {
+        'room-r': { id: 'room-r', name: 'Room R', workDir: '/safe/room', extraDirs: ['/shared/private-extra/nested'] },
+      },
+    }),
+    /Privacy conflict/i,
+  )
+
+  // 3. Another private Bot whose extraDirs overlap private Bot A's extraDirs (replace restore)
+  const dstRoot = mkdtempSync(join(tmpdir(), 'ds-bot-priv-extradirs-'))
+  const dstHome = join(dstRoot, 'bot')
+  try {
+    mkdirSync(dstHome, { recursive: true })
+    const badArchive = createZipBuffer([
+      {
+        name: 'manifest.json',
+        data: JSON.stringify({
+          version: 1,
+          format: 'ds-bot-backup-v1',
+          includesSessions: false,
+          includesSecrets: false,
+          encryptionScope: 'none',
+          entries: [],
+        }),
+      },
+      {
+        name: 'bot-home/state.json',
+        data: JSON.stringify({
+          version: 1,
+          bots: {
+            'priv-a': { id: 'priv-a', name: 'Private A', private: true, workDir: '/safe/a', extraDirs: ['/shared/private-extra'] },
+            'priv-c': { id: 'priv-c', name: 'Private C', private: true, workDir: '/safe/c', extraDirs: ['/shared/private-extra/sub'] },
+          },
+          rooms: {},
+        }),
+      },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ archiveBuffer: badArchive, home: dstHome, dshHome: dstRoot, mode: 'replace' }),
+      /Privacy conflict/i,
+    )
+  } finally {
+    rmSync(dstRoot, { recursive: true, force: true })
+  }
+})
+
+test('replace restore rollback removes newly moved dsh-home/sessions when no prior sessions dir existed', async () => {
+  const srcRoot = mkdtempSync(join(tmpdir(), 'ds-bot-rb-nosess-src-'))
+  const dstRoot = mkdtempSync(join(tmpdir(), 'ds-bot-rb-nosess-dst-'))
+  const srcHome = join(srcRoot, 'bot')
+  const dstHome = join(dstRoot, 'bot')
+  try {
+    mkdirSync(srcHome, { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-new': { id: 'bot-new', name: 'New Bot' } },
+      rooms: {},
+    }))
+    const sessDir = join(srcRoot, 'sessions', '_no-cwd', 'sess-new-1')
+    mkdirSync(sessDir, { recursive: true })
+    writeFileSync(
+      join(sessDir, 'session.v4.jsonl'),
+      `${JSON.stringify({ type: 'session', version: 4, id: 'sess-new-1', createdAt: 1736931600000 })}\n`,
+    )
+    mkdirSync(join(srcRoot, 'attachments'), { recursive: true })
+    writeFileSync(join(srcRoot, 'attachments', 'doc.txt'), 'hello attachment')
+
+    const backup = await createBackupArchive({
+      home: srcHome,
+      dshHome: srcRoot,
+      includeSessions: true,
+      skipDeferralCheck: true,
+    })
+
+    // Destination has an existing bot-home, NO sessions/ directory, and a regular file at
+    // dshHome/attachments so committing dsh-home/attachments/ fails after sessions/ is moved.
+    mkdirSync(dstHome, { recursive: true })
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-orig': { id: 'bot-orig', name: 'Original Bot' } },
+      rooms: {},
+    }))
+    writeFileSync(join(dstRoot, 'attachments'), 'blocker-file-not-a-dir')
+
+    await assert.rejects(
+      () => restoreBackupArchive({ archiveBuffer: backup.buffer, home: dstHome, dshHome: dstRoot, mode: 'replace' }),
+    )
+
+    assert.equal(existsSync(join(dstRoot, 'sessions')), false, 'newly moved dsh-home/sessions must be removed on rollback')
+    const restoredState = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+    assert.ok(restoredState.bots['bot-orig'], 'pre-restore bot-home/state.json must be rolled back')
+    assert.equal(restoredState.bots['bot-new'], undefined)
+  } finally {
+    rmSync(srcRoot, { recursive: true, force: true })
+    rmSync(dstRoot, { recursive: true, force: true })
+  }
+})
+
+test('secrets withSecretsWriteLock uses AsyncLocalStorage so concurrent reloadSecretsFromDisk serializes behind mutate()', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-als-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {}, revision: 1 }))
+  writeFileSync(join(home, 'secrets.json'), JSON.stringify({
+    version: 1,
+    secrets: [{ name: 'INITIAL_KEY', value: 'initial-val-123' }],
+  }))
+
+  const ctx = fakeContext()
+  t.after(async () => { await ctx.dispose() })
+  t.after(() => { rmSync(home, { recursive: true, force: true }) })
+  const rt = createRuntime(ctx, { home })
+  installStore(rt)
+  installSecrets(rt)
+  await rt.ready
+
+  const events = []
+  let releaseBarrier
+  const barrier = new Promise((resolve) => { releaseBarrier = resolve })
+  let enteredLock
+  const lockEntered = new Promise((resolve) => { enteredLock = resolve })
+
+  const lockPromise = rt.withSecretsWriteLock(async () => {
+    events.push('lock:start')
+    enteredLock()
+    await barrier
+    // Nested reload inside the same async context must NOT deadlock.
+    await rt.reloadSecretsFromDisk()
+    events.push('lock:nested-reload-done')
+    events.push('lock:end')
+  })
+
+  await lockEntered
+  // Unrelated concurrent caller must wait for withSecretsWriteLock to complete.
+  const concurrentReload = rt.reloadSecretsFromDisk().then(() => {
+    events.push('concurrent-reload:done')
+  })
+
+  await new Promise(r => setTimeout(r, 30))
+  assert.deepEqual(events, ['lock:start'], 'concurrent reloadSecretsFromDisk must not bypass mutate() while withSecretsWriteLock is active')
+
+  releaseBarrier()
+  await Promise.all([lockPromise, concurrentReload])
+  assert.deepEqual(events, ['lock:start', 'lock:nested-reload-done', 'lock:end', 'concurrent-reload:done'])
+})
+
+test('restoreBackupArchive validates manifest secrets metadata and warns on replace plaintext downgrade', async () => {
+  const dstRoot = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-manifest-'))
+  const dstHome = join(dstRoot, 'bot')
+  try {
+    mkdirSync(dstHome, { recursive: true })
+    const encryptedLocal = encryptSecrets({ version: 1, secrets: [{ name: 'LOCAL_KEY', value: 'local-secret-123' }] }, 'local-vault-passphrase')
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    writeFileSync(join(dstHome, 'secrets.json'), JSON.stringify(encryptedLocal, null, 2))
+
+    const plainSecrets = JSON.stringify({ version: 1, secrets: [{ name: 'PLAIN_KEY', value: 'plain-val-123' }] })
+    const minimalState = JSON.stringify({ version: 1, bots: { 'b1': { id: 'b1', name: 'B1' } }, rooms: {} })
+
+    // 1. Archive with includesSecrets: false but containing bot-home/secrets.json -> rejected
+    const spoofedExcluded = createZipBuffer([
+      {
+        name: 'manifest.json',
+        data: JSON.stringify({ version: 1, format: 'ds-bot-backup-v1', includesSecrets: false, encryptionScope: 'none', entries: [] }),
+      },
+      { name: 'bot-home/state.json', data: minimalState },
+      { name: 'bot-home/secrets.json', data: plainSecrets },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ archiveBuffer: spoofedExcluded, home: dstHome, dshHome: dstRoot, mode: 'replace' }),
+      /includesSecrets is not true/i,
+    )
+
+    // 2. Archive with encryptionScope: 'secrets-only' but plaintext secrets.json -> rejected
+    const spoofedScope = createZipBuffer([
+      {
+        name: 'manifest.json',
+        data: JSON.stringify({ version: 1, format: 'ds-bot-backup-v1', includesSecrets: true, encryptionScope: 'secrets-only', entries: [] }),
+      },
+      { name: 'bot-home/state.json', data: minimalState },
+      { name: 'bot-home/secrets.json', data: plainSecrets },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ archiveBuffer: spoofedScope, home: dstHome, dshHome: dstRoot, mode: 'replace' }),
+      /plaintext while manifest\.encryptionScope is "secrets-only"/i,
+    )
+
+    // 3. Archive with includesSecrets: true, encryptionScope: 'none', plaintext secrets.json on replace over encrypted local vault -> warns
+    const plainReplaceArchive = createZipBuffer([
+      {
+        name: 'manifest.json',
+        data: JSON.stringify({ version: 1, format: 'ds-bot-backup-v1', includesSecrets: true, encryptionScope: 'none', entries: [] }),
+      },
+      { name: 'bot-home/state.json', data: minimalState },
+      { name: 'bot-home/secrets.json', data: plainSecrets },
+    ])
+    const res = await restoreBackupArchive({ archiveBuffer: plainReplaceArchive, home: dstHome, dshHome: dstRoot, mode: 'replace' })
+    assert.equal(res.ok, true)
+    assert.ok(
+      res.report.warnings.some(w => /Plaintext secrets\.json.*replaced an encrypted local secrets\.json/i.test(w)),
+      `expected plaintext downgrade warning, got: ${JSON.stringify(res.report.warnings)}`,
+    )
+  } finally {
+    rmSync(dstRoot, { recursive: true, force: true })
+  }
+})
+
+test('WebDAV and S3 XML entity decoding avoids double-unescaping and out-of-range RangeError', async () => {
+  const davXml = `<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response>
+    <d:href>/backups/ds-bot-2026-01-15-000000-&#x26;lt;-&#x110000;.zip</d:href>
+    <d:propstat><d:prop>
+      <d:getcontentlength>123</d:getcontentlength>
+      <d:getlastmodified>Thu, 15 Jan 2026 00:00:00 GMT</d:getlastmodified>
+    </d:prop></d:propstat>
+  </d:response>
+</d:multistatus>`
+  const dav = createWebdavTarget({
+    url: 'https://dav.example.test/backups',
+    username: 'u',
+    password: 'p',
+    fetchImpl: async () => new Response(davXml, { status: 207 }),
+  })
+  const davList = await dav.list()
+  assert.equal(davList.length, 1)
+  assert.equal(davList[0].name, 'ds-bot-2026-01-15-000000-&lt;-&#x110000;.zip')
+
+  const s3Xml = `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <IsTruncated>false</IsTruncated>
+  <Contents>
+    <Key>backups/ds-bot-2026-01-15-000000-&#x26;lt;-&#x110000;.zip</Key>
+    <Size>456</Size>
+    <LastModified>2026-01-15T00:00:00.000Z</LastModified>
+  </Contents>
+</ListBucketResult>`
+  const s3 = createS3Target({
+    endpoint: 'https://s3.example.test',
+    bucket: 'my-bucket',
+    prefix: 'backups',
+    region: 'us-east-1',
+    accessKeyId: 'ak',
+    secretAccessKey: 'sk',
+    fetchImpl: async () => new Response(s3Xml, { status: 200 }),
+  })
+  const s3List = await s3.list()
+  assert.equal(s3List.length, 1)
+  assert.equal(s3List[0].name, 'ds-bot-2026-01-15-000000-&lt;-&#x110000;.zip')
 })
 
 

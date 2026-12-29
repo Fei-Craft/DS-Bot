@@ -71,15 +71,34 @@ function encodeUriPath(pathStr) {
     .join('/')
 }
 
+const XML_NAMED_ENTITIES = {
+  quot: '"',
+  apos: '\'',
+  lt: '<',
+  gt: '>',
+  amp: '&',
+}
+
+function isValidXmlCodePoint(cp) {
+  return cp === 0x9
+    || cp === 0xa
+    || cp === 0xd
+    || (cp >= 0x20 && cp <= 0xd7ff)
+    || (cp >= 0xe000 && cp <= 0xfffd)
+    || (cp >= 0x10000 && cp <= 0x10ffff)
+}
+
 function decodeXmlEntities(text) {
-  return String(text ?? '')
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number.parseInt(dec, 10)))
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, '\'')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
+  return String(text ?? '').replace(/&(?:(quot|apos|lt|gt|amp)|#x([0-9a-f]+)|#(\d+));/gi, (match, named, hex, dec) => {
+    if (named) {
+      return XML_NAMED_ENTITIES[named.toLowerCase()] ?? match
+    }
+    const cp = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10)
+    if (!Number.isInteger(cp) || !isValidXmlCodePoint(cp)) {
+      return match
+    }
+    return String.fromCodePoint(cp)
+  })
 }
 
 async function fetchWithTimeout(fetchImpl, url, init, timeoutMs = DEFAULT_CONTROL_TIMEOUT_MS) {
