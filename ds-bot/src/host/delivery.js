@@ -83,6 +83,8 @@ export function install(rt) {
     if (role === 'group-note') return `[Group chat "${roomName}" · body @Name woke nobody · no reply needed]`
     if (role === 'report') return `[Group chat "${roomName}" · ${reportLabel}${goesOn}]`
     if (role === 'kickoff') return '[Bot team setup]'
+    if (role === 'own-time') return '[Your own time · what you take care of]'
+    if (role === 'come-back') return '[You are back, as you set]'
     if (role === 'continue') return '[Retry after a failed turn]'
     if (role === 'update') return '[Your profile was updated — follow the latest version]'
     if (role === 'secret') return '[Secret card]'
@@ -444,6 +446,9 @@ export function install(rt) {
     askWork,
     taskId,
     imOrigin,
+    via,
+    trust,
+    schedule = false,
     failureRequestId,
     coordWorkId,
     coordThroughSeq,
@@ -454,8 +459,14 @@ export function install(rt) {
     roomMessageIdentities,
     shouldEnqueue,
     eventMeta,
+    duty,
+    forDuty,
+    onBehalf,
+    byUser,
     onFlushSettled,
   }) {
+    const transition = rt.workModeTransition?.(toId)
+    if (transition) await transition
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
@@ -526,11 +537,19 @@ export function install(rt) {
       ...(askWork ? { askWork } : {}),
       ...(taskId ? { taskId } : {}),
       ...(imOrigin ? { imOrigin } : {}),
+      ...(via !== undefined ? { via } : {}),
+      ...(trust ? { trust } : {}),
+      ...(schedule === true ? { schedule: true } : {}),
       ...(fromId ? { senderSessionId: fromId } : {}),
       ...(fromPart ? { senderPart: fromPart } : {}),
       ...(replyTo ? { replyTo } : {}),
       ...(roomId ? { roomId } : {}),
+      ...((role === 'come-back' || role === 'own-time') && note && !retried ? { note } : {}),
       ...(audience === 'user' ? { audience } : {}),
+      ...(duty ? { duty: true } : {}),
+      ...(forDuty ? { forDuty: true } : {}),
+      ...(onBehalf ? { onBehalf } : {}),
+      ...(byUser ? { byUser: true } : {}),
       ...(deferred ? { deferred: true } : {}),
       ...(resumed ? { resumed: true } : {}),
       ...(retried ? { retried: true } : {}),
@@ -808,7 +827,7 @@ export function install(rt) {
             timings.injectMs = elapsedSince(injectStartedAt)
 
             if (enqueued && typeof ctx.sessions?.flush === 'function') {
-              await boundedDispatchStage(
+              const flushed = await boundedDispatchStage(
                 () => ctx.sessions.flush(agent.session),
                 'session flush',
                 targetSessionId,
@@ -854,6 +873,12 @@ export function install(rt) {
                   },
                 },
               )
+              if (flushed === false) {
+                throw Object.assign(
+                  new Error(`Session flush for ${targetSessionId} returned false`),
+                  { code: 'session/flush-failed', delivered: true, sessionId: targetSessionId },
+                )
+              }
             } else {
               timings.flushMs = 0
             }

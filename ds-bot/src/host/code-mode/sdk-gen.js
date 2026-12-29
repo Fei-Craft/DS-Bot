@@ -51,6 +51,7 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
   'schedule_create',
   'schedule_edit',
   'watch',
+  'come_back',
   'todo_write',
   'create_goal',
   'update_goal',
@@ -200,6 +201,10 @@ export function dotPathForToolName(toolName) {
   return rawPathForTool(String(toolName ?? '')).join('.')
 }
 
+export function bindingAccessForToolName(toolName) {
+  return formatBindingAccess({ path: rawPathForTool(String(toolName ?? '')) })
+}
+
 const NAMESPACE_TEAM_TOOLS = new Set([
   'delegate_work',
   'ask_back',
@@ -346,6 +351,10 @@ export function buildBindings(tools, mode = 'script') {
 
   bindings.sort((a, b) => cmpCodeUnit(a.dotPath, b.dotPath))
   return bindings
+}
+
+export function formatBindingAccess({ path }) {
+  return 'tools' + path.map(key => VALID_IDENT_RE.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`).join('')
 }
 
 function formatPropKey(key) {
