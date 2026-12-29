@@ -17,6 +17,7 @@ export interface PairAttemptDeps {
   setLastOffer: (uri: string | null) => void
   setNeedsSignIn: (value: boolean) => void
   setAuthIssuer: (issuer: string) => void
+  isStale?: () => boolean
   setError: (error: string | null) => void
   onPaired: (computer: SavedComputer) => void
 }
@@ -40,8 +41,9 @@ export async function executePairAttempt(uri: string, deps: PairAttemptDeps): Pr
       deps.setNeedsSignIn(true)
       if (parsedServer) {
         void deps.fetchRelayAuthInfo(parsedServer).then(info => {
+          if (deps.isStale?.()) return
           if (info.authIssuer) deps.setAuthIssuer(info.authIssuer)
-        })
+        }).catch(() => {})
       }
       deps.setError(deps.errorText(failure))
       return 'needs-sign-in'

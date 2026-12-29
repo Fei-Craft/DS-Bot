@@ -84,6 +84,27 @@ test('requestOrOpenNotificationPermission handles Android SDK 33+ GRANTED, NEVER
   )
   assert.deepEqual(fallbackEvents, ['system-settings'])
 
+  // Both channel settings and system settings rejecting must still resolve cleanly on Android.
+  const doubleRejectEvents: string[] = []
+  const doubleRejectDeps = makePermissionDeps(doubleRejectEvents, 'never_ask_again')
+  doubleRejectDeps.openNotificationChannelSettings = async () => { throw new Error('channel unavailable') }
+  doubleRejectDeps.openSystemSettings = async () => { doubleRejectEvents.push('system-settings-fail'); throw new Error('settings unavailable') }
+  assert.equal(
+    await requestOrOpenNotificationPermission(
+      { isAndroid: true, isIos: false, androidSdk: 33, granted: false, iosPerm: null, computerName: 'Mac' },
+      doubleRejectDeps,
+    ),
+    'android-never-ask-again',
+  )
+  assert.equal(
+    await requestOrOpenNotificationPermission(
+      { isAndroid: true, isIos: false, androidSdk: 31, granted: true, iosPerm: null, computerName: 'Mac' },
+      doubleRejectDeps,
+    ),
+    'android-channel-settings',
+  )
+  assert.deepEqual(doubleRejectEvents, ['request-android', 'system-settings-fail', 'system-settings-fail'])
+
   // iOS undetermined requests permission; denied opens system settings.
   const iosAskEvents: string[] = []
   assert.equal(
@@ -213,4 +234,24 @@ test('deriveUnifiedPushView derives all UnifiedPush status states and host suppo
   }, translate)
   assert.equal(failedHost.statusText, 'Failed')
   assert.equal(failedHost.statusTone, 'danger')
+
+  // Stale unifiedPushError while an endpoint exists and hostSyncState is not failed must not show danger tone.
+  const pendingWithStaleError = deriveUnifiedPushView({
+    bgStatus: { ...baseBg, unifiedPushEndpoint: 'https://ntfy.sh/topic', unifiedPushError: 'transient error' },
+    online: true,
+    hostCapabilities: ['push-register'],
+    hostSyncState: 'idle',
+  }, translate)
+  assert.equal(pendingWithStaleError.statusText, 'Pending sync')
+  assert.equal(pendingWithStaleError.statusTone, 'muted')
+
+  // Missing endpoint with unifiedPushError resolves to Failed with danger tone.
+  const distributorError = deriveUnifiedPushView({
+    bgStatus: { ...baseBg, unifiedPushError: 'registration failed' },
+    online: true,
+    hostCapabilities: ['push-register'],
+    hostSyncState: 'idle',
+  }, translate)
+  assert.equal(distributorError.statusText, 'Failed')
+  assert.equal(distributorError.statusTone, 'danger')
 })

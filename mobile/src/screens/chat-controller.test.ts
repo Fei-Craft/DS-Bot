@@ -91,6 +91,24 @@ test('keepSameItems and computeRefreshedChatPageState preserve item identity and
   })
   assert.deepEqual(dedupedCarry.older, [prevState.older[0], firstItem])
   assert.equal(dedupedCarry.page, nextPage)
+
+  // Non-prefix match in next.items must NOT drop a trailing archived item.
+  const duplicateShapeItem: ChatItem = { kind: 'bot', text: 'ok' }
+  const nonPrefixPrev: ChatPageState = {
+    ...prevState,
+    page: { ...prevPage, items: [firstItem, duplicateShapeItem] },
+  }
+  const nonPrefixNext: ChatPage = {
+    ...nextPage,
+    items: [secondItem, { ...duplicateShapeItem }],
+  }
+  const preservedCarry = computeRefreshedChatPageState(nonPrefixPrev, nonPrefixNext, {
+    chatKey: 'host:room:r-1',
+    carryBackfill: true,
+    resetHistory: false,
+    cursor: nonPrefixNext.cursor,
+  })
+  assert.deepEqual(preservedCarry.older, [prevState.older[0], firstItem, duplicateShapeItem])
 })
 
 test('reconcileVisibleOutbox settles echoed messages and cleanupSettledOutbox cleans attachment resources', () => {

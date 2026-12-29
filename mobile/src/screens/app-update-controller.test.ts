@@ -161,14 +161,18 @@ test('selectUpdateChannel guards concurrent saves, handles errors, and rechecks 
   assert.deepEqual(events, ['saving:true', 'error:', 'error:Could not save. Try again.', 'saving:false'])
 })
 
-test('commitUpdateMirror validates HTTPS mirrors and clearUpdateMirror resets state', async () => {
+test('commitUpdateMirror validates HTTPS mirrors, guards concurrent saves, and clearUpdateMirror resets state', async () => {
   let mirror = ''
   let mirrorDraft = 'http://insecure.example'
   let editingMirror = true
   let mirrorError: string | null = null
   let checks = 0
+  const savingRef = { current: false }
+  const savingStates: boolean[] = []
 
   const deps = {
+    savingRef,
+    setSavingMirror: (saving: boolean) => { savingStates.push(saving) },
     setMirrorError: (err: string | null) => { mirrorError = err },
     saveUpdateMirror: async (value: string) => {
       if (value === '') return { ok: true, value: '' }
@@ -185,6 +189,14 @@ test('commitUpdateMirror validates HTTPS mirrors and clearUpdateMirror resets st
   assert.equal(mirrorError, 'Mirror address must start with https://')
   assert.equal(editingMirror, true)
   assert.equal(checks, 0)
+  assert.equal(savingRef.current, false)
+
+  // Concurrent calls while a save is already in flight are ignored.
+  savingRef.current = true
+  assert.equal(await commitUpdateMirror('https://mirror.example/ds-bot/', deps, translate), false)
+  assert.equal(await clearUpdateMirror(deps, translate), false)
+  assert.equal(checks, 0)
+  savingRef.current = false
 
   assert.equal(await commitUpdateMirror('https://mirror.example/ds-bot/', deps, translate), true)
   assert.equal(mirrorError, null)
@@ -192,6 +204,7 @@ test('commitUpdateMirror validates HTTPS mirrors and clearUpdateMirror resets st
   assert.equal(mirrorDraft, 'https://mirror.example/ds-bot')
   assert.equal(editingMirror, false)
   assert.equal(checks, 1)
+  assert.equal(savingRef.current, false)
 
   editingMirror = true
   assert.equal(await clearUpdateMirror(deps, translate), true)
@@ -199,6 +212,7 @@ test('commitUpdateMirror validates HTTPS mirrors and clearUpdateMirror resets st
   assert.equal(mirrorDraft, '')
   assert.equal(editingMirror, false)
   assert.equal(checks, 2)
+  assert.equal(savingRef.current, false)
 
   // Storage write rejections surface an inline error and keep the editor open.
   const failingDeps = {
@@ -214,6 +228,7 @@ test('commitUpdateMirror validates HTTPS mirrors and clearUpdateMirror resets st
   assert.equal(editingMirror, true)
   assert.equal(mirror, 'https://mirror.example/ds-bot')
   assert.equal(checks, 2)
+  assert.equal(savingRef.current, false)
 
   mirrorError = null
   assert.equal(await clearUpdateMirror(failingDeps, translate), false)
@@ -221,4 +236,6 @@ test('commitUpdateMirror validates HTTPS mirrors and clearUpdateMirror resets st
   assert.equal(editingMirror, true)
   assert.equal(mirror, 'https://mirror.example/ds-bot')
   assert.equal(checks, 2)
+  assert.equal(savingRef.current, false)
+  assert.deepEqual(savingStates, [true, false, true, false, true, false, true, false, true, false])
 })

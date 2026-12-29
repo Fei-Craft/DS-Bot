@@ -338,6 +338,30 @@ test('openLink aborts cleanly before connecting, during auth resolution, and dur
   assert.equal(sockets.length, 1)
   assert.equal(sockets[0].closed, true)
   assert.deepEqual(harness.invalidatedServers, [])
+
+  // 4. Aborted during ACCOUNT_AUTH_EXPIRED retry normalizes to LINK_ABORTED and closes the retry socket.
+  harness.reset()
+  harness.canSendCloudToken = true
+  harness.session = { issuer: 'https://auth.example' }
+  harness.nextTokens = ['expired-token', 'fresh-token']
+  const duringRetryConnect = new AbortController()
+  installMockWebSocket((frame, sock, index) => {
+    if (frame.type === 'hello') {
+      if (index === 0) {
+        sock.reply('error', { code: 'ACCOUNT_AUTH_EXPIRED', message: 'Token expired' })
+      } else {
+        duringRetryConnect.abort()
+      }
+    }
+  })
+  await assert.rejects(
+    connection.openLink(computer, identity, undefined, { signal: duringRetryConnect.signal }),
+    { code: 'LINK_ABORTED' },
+  )
+  assert.equal(duringRetryConnect.signal.aborted, true)
+  assert.equal(sockets.length, 2)
+  assert.equal(sockets[1].closed, true)
+  assert.deepEqual(harness.invalidatedServers, [computer.server])
 })
 
 test('callBot, callBotBinary, and callBotState unwrap payloads, forward signals, and throw structured errors', async () => {

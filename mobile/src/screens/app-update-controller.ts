@@ -141,6 +141,8 @@ export async function selectUpdateChannel(
 export async function commitUpdateMirror(
   draft: string,
   deps: {
+    savingRef: { current: boolean }
+    setSavingMirror?: (saving: boolean) => void
     setMirrorError: (error: string | null) => void
     saveUpdateMirror: (mirror: string) => Promise<{ ok: boolean; value?: string | null }>
     setMirror: (mirror: string) => void
@@ -150,28 +152,38 @@ export async function commitUpdateMirror(
   },
   translate: TranslateFn,
 ): Promise<boolean> {
+  if (deps.savingRef.current) return false
+  deps.savingRef.current = true
+  deps.setSavingMirror?.(true)
   deps.setMirrorError(null)
-  let res: { ok: boolean; value?: string | null }
   try {
-    res = await deps.saveUpdateMirror(draft)
-  } catch {
-    deps.setMirrorError(translate('Could not save. Try again.'))
-    return false
+    let res: { ok: boolean; value?: string | null }
+    try {
+      res = await deps.saveUpdateMirror(draft)
+    } catch {
+      deps.setMirrorError(translate('Could not save. Try again.'))
+      return false
+    }
+    if (!res.ok) {
+      deps.setMirrorError(translate('Mirror address must start with https://'))
+      return false
+    }
+    const normalized = res.value ?? ''
+    deps.setMirror(normalized)
+    deps.setMirrorDraft(normalized)
+    deps.setEditingMirror(false)
+    void deps.check()
+    return true
+  } finally {
+    deps.savingRef.current = false
+    deps.setSavingMirror?.(false)
   }
-  if (!res.ok) {
-    deps.setMirrorError(translate('Mirror address must start with https://'))
-    return false
-  }
-  const normalized = res.value ?? ''
-  deps.setMirror(normalized)
-  deps.setMirrorDraft(normalized)
-  deps.setEditingMirror(false)
-  void deps.check()
-  return true
 }
 
 export async function clearUpdateMirror(
   deps: {
+    savingRef: { current: boolean }
+    setSavingMirror?: (saving: boolean) => void
     setMirrorError: (error: string | null) => void
     saveUpdateMirror: (mirror: string) => Promise<unknown>
     setMirror: (mirror: string) => void
@@ -181,16 +193,24 @@ export async function clearUpdateMirror(
   },
   translate: TranslateFn,
 ): Promise<boolean> {
+  if (deps.savingRef.current) return false
+  deps.savingRef.current = true
+  deps.setSavingMirror?.(true)
   deps.setMirrorError(null)
   try {
-    await deps.saveUpdateMirror('')
-  } catch {
-    deps.setMirrorError(translate('Could not save. Try again.'))
-    return false
+    try {
+      await deps.saveUpdateMirror('')
+    } catch {
+      deps.setMirrorError(translate('Could not save. Try again.'))
+      return false
+    }
+    deps.setMirror('')
+    deps.setMirrorDraft('')
+    deps.setEditingMirror(false)
+    void deps.check()
+    return true
+  } finally {
+    deps.savingRef.current = false
+    deps.setSavingMirror?.(false)
   }
-  deps.setMirror('')
-  deps.setMirrorDraft('')
-  deps.setEditingMirror(false)
-  void deps.check()
-  return true
 }

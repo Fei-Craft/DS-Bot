@@ -52,15 +52,23 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
   const startingRef = useRef(false)
   const needsSignInRef = useRef(false)
   const reloadSeqRef = useRef(0)
+  const pairAttemptSeqRef = useRef(0)
+  const mountedRef = useRef(true)
   const linkRef = useRef(link)
   const lastOfferRef = useRef<string | null>(null)
   const isWeb = Platform.OS === 'web'
   needsSignInRef.current = needsSignIn
   linkRef.current = link
 
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
   const pair = useCallback(async (uri: string) => {
     if (busyRef.current) return
     busyRef.current = true; setBusy(true)
+    const attemptSeq = ++pairAttemptSeqRef.current
     try {
       await executePairAttempt(uri, {
         isWeb: Platform.OS === 'web',
@@ -80,6 +88,7 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
           setNeedsSignIn(value)
         },
         setAuthIssuer,
+        isStale: () => !mountedRef.current || attemptSeq !== pairAttemptSeqRef.current,
         setError,
         onPaired,
       })

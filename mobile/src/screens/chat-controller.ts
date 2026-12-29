@@ -49,11 +49,18 @@ export function appendFeedChatItem(
 }
 
 function trimCarriedTailOverlap(prevItems: ChatItem[], nextItems: ChatItem[]): ChatItem[] {
-  let end = prevItems.length
-  while (end > 0 && nextItems.some(nextItem => deepEqual(prevItems[end - 1], nextItem))) {
-    end -= 1
+  const maxOverlap = Math.min(prevItems.length, nextItems.length)
+  for (let overlap = maxOverlap; overlap > 0; overlap -= 1) {
+    let matched = true
+    for (let i = 0; i < overlap; i += 1) {
+      if (!deepEqual(prevItems[prevItems.length - overlap + i], nextItems[i])) {
+        matched = false
+        break
+      }
+    }
+    if (matched) return prevItems.slice(0, prevItems.length - overlap)
   }
-  return end === prevItems.length ? prevItems : prevItems.slice(0, end)
+  return prevItems
 }
 
 export function computeRefreshedChatPageState(

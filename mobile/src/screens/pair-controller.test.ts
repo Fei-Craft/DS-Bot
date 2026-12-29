@@ -97,6 +97,55 @@ test('executePairAttempt triggers cloud sign-in fallback on isAccountAuthError a
   assert.equal(lastOffer, 'dsbot://pair?code=654321')
   assert.equal(authIssuer, 'https://relay.auth.example')
   assert.equal(error, 'Account required')
+
+  // Stale or rejected fetchRelayAuthInfo must not overwrite authIssuer or cause unhandled rejections.
+  let stale = false
+  let resolveSlowAuth!: (value: { authIssuer?: string }) => void
+  authIssuer = 'https://current.auth'
+  await executePairAttempt('dsbot://pair?code=654321', {
+    isWeb: false,
+    identity,
+    parseWebPairingInput: () => sampleOffer,
+    parsePhonePairingInput: () => sampleOffer,
+    openLink: async () => { throw Object.assign(new Error('Account required'), { code: 'ACCOUNT_AUTH_REQUIRED' }) },
+    addComputer: async () => { throw new Error('should not save') },
+    isAccountAuthError: () => true,
+    fetchRelayAuthInfo: () => new Promise(resolve => { resolveSlowAuth = resolve }),
+    errorText: failure => (failure as Error).message,
+    getCurrentLink: () => link,
+    setLink: value => { link = value },
+    setLastOffer: value => { lastOffer = value },
+    setNeedsSignIn: value => { needsSignIn = value },
+    setAuthIssuer: value => { authIssuer = value },
+    isStale: () => stale,
+    setError: value => { error = value },
+    onPaired: () => { throw new Error('should not pair') },
+  })
+  stale = true
+  resolveSlowAuth({ authIssuer: 'https://stale.auth.example' })
+  await Promise.resolve()
+  assert.equal(authIssuer, 'https://current.auth')
+
+  await executePairAttempt('dsbot://pair?code=654321', {
+    isWeb: false,
+    identity,
+    parseWebPairingInput: () => sampleOffer,
+    parsePhonePairingInput: () => sampleOffer,
+    openLink: async () => { throw Object.assign(new Error('Account required'), { code: 'ACCOUNT_AUTH_REQUIRED' }) },
+    addComputer: async () => { throw new Error('should not save') },
+    isAccountAuthError: () => true,
+    fetchRelayAuthInfo: async () => { throw new Error('network offline') },
+    errorText: failure => (failure as Error).message,
+    getCurrentLink: () => link,
+    setLink: value => { link = value },
+    setLastOffer: value => { lastOffer = value },
+    setNeedsSignIn: value => { needsSignIn = value },
+    setAuthIssuer: value => { authIssuer = value },
+    setError: value => { error = value },
+    onPaired: () => { throw new Error('should not pair') },
+  })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(authIssuer, 'https://current.auth')
 })
 
 test('executePairAttempt reports non-auth errors without entering cloud sign-in fallback', async () => {

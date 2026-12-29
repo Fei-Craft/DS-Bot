@@ -21,6 +21,8 @@ export function AppUpdate({ navigation }: any) {
   const [editingMirror, setEditingMirror] = useState(false)
   const [mirrorDraft, setMirrorDraft] = useState('')
   const [mirrorError, setMirrorError] = useState<string | null>(null)
+  const [savingMirror, setSavingMirror] = useState(false)
+  const savingMirrorRef = useRef(false)
 
   useEffect(() => {
     void readPrefs().then(prefs => {
@@ -45,6 +47,8 @@ export function AppUpdate({ navigation }: any) {
   }, t)
 
   const commitMirror = () => commitUpdateMirror(mirrorDraft, {
+    savingRef: savingMirrorRef,
+    setSavingMirror,
     setMirrorError,
     saveUpdateMirror,
     setMirror,
@@ -54,6 +58,8 @@ export function AppUpdate({ navigation }: any) {
   }, t)
 
   const clearMirror = () => clearUpdateMirror({
+    savingRef: savingMirrorRef,
+    setSavingMirror,
     setMirrorError,
     saveUpdateMirror,
     setMirror,
@@ -159,8 +165,8 @@ export function AppUpdate({ navigation }: any) {
               <InputRow value={mirrorDraft} onChangeText={setMirrorDraft} placeholder="https://mirror.example.com/ds-bot" error={mirrorError ?? undefined}
                 autoCapitalize="none" autoCorrect={false} keyboardType="url" />
               <ButtonRow>
-                {mirror !== '' ? <Button label={t('Reset')} onPress={() => void clearMirror()} /> : null}
-                <Button variant="primary" label={t('Save')} onPress={() => void commitMirror()} />
+                {mirror !== '' ? <Button label={t('Reset')} disabled={savingMirror} onPress={() => void clearMirror()} /> : null}
+                <Button variant="primary" label={t('Save')} disabled={savingMirror} onPress={() => void commitMirror()} />
               </ButtonRow>
             </View>
           ) : null}

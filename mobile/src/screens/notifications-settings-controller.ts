@@ -39,13 +39,13 @@ export async function requestOrOpenNotificationPermission(
         return 'android-granted'
       }
       if (result === deps.neverAskAgainResult) {
-        await deps.openNotificationChannelSettings(null).catch(() => deps.openSystemSettings())
+        await deps.openNotificationChannelSettings(null).catch(() => deps.openSystemSettings().catch(() => {}))
         return 'android-never-ask-again'
       }
       deps.refreshStatus(false, true)
       return 'android-denied'
     }
-    await deps.openNotificationChannelSettings(null).catch(() => deps.openSystemSettings())
+    await deps.openNotificationChannelSettings(null).catch(() => deps.openSystemSettings().catch(() => {}))
     return 'android-channel-settings'
   }
   if (state.isIos) {
@@ -125,9 +125,13 @@ export function deriveUnifiedPushView(
           ? translate('Not installed')
           : translate('Off')
 
+  const isFailed = input.bgStatus?.unifiedPushEndpoint
+    ? input.hostSyncState === 'failed'
+    : Boolean(input.bgStatus?.unifiedPushError)
+
   const statusTone: 'ok' | 'danger' | 'muted' = upSynced
     ? 'ok'
-    : (input.bgStatus?.unifiedPushError || input.hostSyncState === 'failed')
+    : isFailed
       ? 'danger'
       : 'muted'
 

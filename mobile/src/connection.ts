@@ -303,48 +303,53 @@ export async function openLink(
   const socketUrl = androidCleartext ? parsed.href : computer.server
   const allowCloudToken = canSendCloudTokenToRelay(computer.server)
   const connectWith = async (forceRefresh: boolean): Promise<RpcClient> => {
-    throwIfAborted()
-    const session = allowCloudToken ? await loadCloudSession() : null
-    throwIfAborted()
-    const expectedIssuer = session
-      ? await resolveRelayTokenIssuer(computer.server, { bypassCache: forceRefresh, sessionIssuer: session.issuer, signal })
-      : null
-    throwIfAborted()
-    const relay = new RelayTransport(socketUrl, {
-      deviceId: identity.deviceId,
-      identityKey: identity.publicKey,
-      accessToken: identity.accessToken,
-      // Gateway and DirectHostLink emit heartbeats every 25s (75s timeout); keep client
-      // watchdog silence past one server beat so idle cellular/VPN links avoid unnecessary probes.
-      watchdogSilenceMs: 30_000,
-      probeTimeoutMs: 15_000,
-      ...(Platform.OS === 'android' ? { createSocket: openAndroidRelaySocket } : {}),
-      ...(expectedIssuer ? { getAccountToken: () => getCloudAccessToken({ issuer: expectedIssuer, forceRefresh }) } : {}),
-      targetDeviceId: computer.hostDeviceId,
-      ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
-    })
-    const secure = new SecureTransport(relay, identity, { deviceId: computer.hostDeviceId, identityKey: computer.hostKey }, {
-      hello: { name: phoneName(Platform.OS, Platform.constants as Parameters<typeof phoneName>[1]), ...(pairingCode === undefined ? {} : { pairingCode }) },
-      ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
-    })
-    const client = new RpcClient(secure)
-    const onAbort = () => { void client.close().catch(() => {}) }
-    if (signal !== undefined) {
-      if (signal.aborted) {
-        onAbort()
-        throwIfAborted()
-      }
-      signal.addEventListener('abort', onAbort, { once: true })
-    }
     try {
-      await client.connect()
-      if (signal?.aborted) {
-        await client.close().catch(() => {})
-        throwIfAborted()
+      throwIfAborted()
+      const session = allowCloudToken ? await loadCloudSession() : null
+      throwIfAborted()
+      const expectedIssuer = session
+        ? await resolveRelayTokenIssuer(computer.server, { bypassCache: forceRefresh, sessionIssuer: session.issuer, signal })
+        : null
+      throwIfAborted()
+      const relay = new RelayTransport(socketUrl, {
+        deviceId: identity.deviceId,
+        identityKey: identity.publicKey,
+        accessToken: identity.accessToken,
+        // Gateway and DirectHostLink emit heartbeats every 25s (75s timeout); keep client
+        // watchdog silence past one server beat so idle cellular/VPN links avoid unnecessary probes.
+        watchdogSilenceMs: 30_000,
+        probeTimeoutMs: 15_000,
+        ...(Platform.OS === 'android' ? { createSocket: openAndroidRelaySocket } : {}),
+        ...(expectedIssuer ? { getAccountToken: () => getCloudAccessToken({ issuer: expectedIssuer, forceRefresh }) } : {}),
+        targetDeviceId: computer.hostDeviceId,
+        ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
+      })
+      const secure = new SecureTransport(relay, identity, { deviceId: computer.hostDeviceId, identityKey: computer.hostKey }, {
+        hello: { name: phoneName(Platform.OS, Platform.constants as Parameters<typeof phoneName>[1]), ...(pairingCode === undefined ? {} : { pairingCode }) },
+        ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
+      })
+      const client = new RpcClient(secure)
+      const onAbort = () => { void client.close().catch(() => {}) }
+      if (signal !== undefined) {
+        if (signal.aborted) {
+          onAbort()
+          throwIfAborted()
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
       }
-      return client
-    } finally {
-      signal?.removeEventListener('abort', onAbort)
+      try {
+        await client.connect()
+        if (signal?.aborted) {
+          await client.close().catch(() => {})
+          throwIfAborted()
+        }
+        return client
+      } finally {
+        signal?.removeEventListener('abort', onAbort)
+      }
+    } catch (failure) {
+      if (signal?.aborted) throwIfAborted()
+      throw failure
     }
   }
   try {
