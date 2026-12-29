@@ -2014,7 +2014,7 @@ test('PR #4530 R3 R10: MF2 braced numeric positional operators fail closed at gu
   assert.deepEqual(leaked, [], `braced positional operator expansion must fail closed and block private diary path: ${JSON.stringify(leaked)}`)
 })
 
-test('PR #4530 R3 R10: MF2 braced numeric positional operator candidates drop literal text and emit INDET glob', { skip: process.platform === 'win32' }, async (t) => {
+test('PR #4530 R3 R10: MF2 braced numeric positional operator candidates drop literal text and emit INDET glob', { skip: process.platform === 'win32' }, async () => {
   assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R10 unit check')
   const pocs = [
     'set -- x; cat "${1:+../../..}/diary/notes.txt"',
@@ -2054,7 +2054,7 @@ test('PR #4530 R3 R11: MF2 braced special and indirect and bare positional forms
   assert.deepEqual(leaked, [], 'special/indirect/bare positional expansions must fail closed and block private diary path: ' + JSON.stringify(leaked))
 })
 
-test('PR #4530 R3 R11: MF2 special and indirect positional candidates drop literal refs and emit INDET glob', { skip: process.platform === 'win32' }, async (t) => {
+test('PR #4530 R3 R11: MF2 special and indirect positional candidates drop literal refs and emit INDET glob', { skip: process.platform === 'win32' }, async () => {
   assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R11 unit check')
   const pocs = [
     'set -- ../../..; cat "${*}/diary/notes.txt"',
@@ -2098,7 +2098,7 @@ test('PR #4530 R3 R12: MF2 braced indirect targets reaching positional channel f
   assert.deepEqual(leaked, [], 'indirect expansions reaching positional channel must fail closed and block private diary path: ' + JSON.stringify(leaked))
 })
 
-test('PR #4530 R3 R12: MF2 braced indirect candidates drop literal text and emit INDET glob fallback', { skip: process.platform === 'win32' }, async (t) => {
+test('PR #4530 R3 R12: MF2 braced indirect candidates drop literal text and emit INDET glob fallback', { skip: process.platform === 'win32' }, async () => {
   assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R12 unit check')
   const pocs = [
     'v=1; set -- ../../..; cat "${!v}/diary/notes.txt"',
