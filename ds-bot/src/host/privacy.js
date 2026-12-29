@@ -3808,7 +3808,17 @@ export function parseShellFlow(text) {
       return
     }
     if (inTopCase && (topCase.phase === 'pattern' || topCase.phase === 'head')) {
-      // Pattern words and case test-word tokens are grammar tokens, not simple-command words.
+      // Case subject/pattern words are grammar tokens (never simple-command tokens or path args),
+      // but their word expansions have current-shell side effects: emit one role-tagged case-word
+      // event per flushed word so analyzeShellFlow merges ONLY expansion postVars in source order.
+      events.push({
+        kind: 'case-word',
+        text: value,
+        role: topCase.phase === 'head' ? 'subject' : 'pattern',
+        tokens: [],
+        nextSep: '',
+        endOffset: text.length,
+      })
       current.length = 0
       nextRedir = false
       atCmdStart = false
@@ -4768,11 +4778,17 @@ export function applyShellAssignments(tokens, vars, bases, localVars, { conditio
     if (hasEnvAssign) return { persistent: false, cmdVars: targetMap }
   }
 
-  // Declaration builtins: `export`, `local`, `readonly`, `declare`, `typeset`, `set`, `set-variable`
-  // Expand EVERY argument word left-to-right so non-assignment words (e.g. `z$((++x))`) contribute
-  // their arithmetic side effects to localVars BEFORE later `b=$x` words are expanded. Non-assignment
-  // and option words only merge their expansion postVars (they never write a LHS binding).
+  // Declaration builtins: `export`, `local`, `readonly`, `declare`, `typeset`, `set`.
+  // Two-phase bash builtin semantics (verified in round7/bash-semantics.log): bash first expands ALL
+  // argument words left-to-right before the builtin applies assignment bindings.
+  //   Phase 1: expand every word on current localVars and immediately flush ONLY that word's RHS
+  //   expansion postVars into localVars (so `$((++x))` side effects in earlier words are visible to
+  //   later words), while staging `{ name, isAppend, values }` without writing assignment LHS.
+  //   Phase 2: after all words have expanded, apply staged assignment bindings in order.
+  // Non-assignment/option words only merge their expansion postVars. Bare assignment statements and
+  // `env` prefix assignments below keep their own immediate-LHS per-word timelines unchanged.
   if (cmd === 'export' || cmd === 'local' || cmd === 'readonly' || cmd === 'declare' || cmd === 'typeset' || cmd === 'set') {
+    const staged = []
     for (let i = 1; i < tokens.length; i += 1) {
       const tok = tokens[i]
       if (tok.redir) continue
@@ -4783,16 +4799,20 @@ export function applyShellAssignments(tokens, vars, bases, localVars, { conditio
       }
       const m = /^([A-Za-z_][A-Za-z0-9_]*)(\+?=)(.*)$/s.exec(tok.value)
       if (m !== null) {
-        const isAppend = m[2] === '+='
-        recordLocalVar(localVars, m[1], expandRhs(m[3]), {
-          append: isAppend,
-          conditional,
-          defaultValues: (conditional || isAppend) ? defaultsFor(m[1]) : undefined,
-        })
+        const values = expandRhs(m[3])
+        staged.push({ name: m[1], isAppend: m[2] === '+=', values })
+        flushRhsPostVars(localVars)
       } else {
         expandRhs(tok.value, localVars)
+        flushRhsPostVars(localVars)
       }
-      flushRhsPostVars(localVars)
+    }
+    for (const item of staged) {
+      recordLocalVar(localVars, item.name, item.values, {
+        append: item.isAppend,
+        conditional,
+        defaultValues: (conditional || item.isAppend) ? defaultsFor(item.name) : undefined,
+      })
     }
     return { persistent: true, cmdVars: localVars }
   }
@@ -5759,6 +5779,18 @@ export function analyzeShellFlow(rawText, initialBase, vars, {
         const savedBranch = branchStack.pop()
         branchDepth = savedBranch.branchDepth
         loopDepth = savedBranch.loopDepth
+      }
+      prevSep = ''
+      continue
+    }
+    if (event.kind === 'case-word') {
+      // Case subject/pattern words are never commands or file-path arguments: expand each word on
+      // localVars and merge ONLY its current-shell expansion postVars (`$((...))`, `${x:=...}`) in
+      // source order. POSIX `$(...)` subshell side effects are already excluded by the expander.
+      const caseBases = cwdSet.size > 0 ? [...cwdSet] : [undefined]
+      for (const baseDir of caseBases) {
+        const meta = expandShellTokenVariantsWithMeta(event.text, vars, baseDir, localVars, 0, { powerShell })
+        if (meta.postVars) mergeExpandSideEffects(localVars, meta.postVars)
       }
       prevSep = ''
       continue

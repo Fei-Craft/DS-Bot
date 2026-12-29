@@ -1585,3 +1585,187 @@ test('PR #4530 R3 R6: MF2 declaration builtin expands non-assignment argument wo
   const flow = privacyExports.analyzeShellFlow(attacks[0], privEnv.project, { home: '/tmp' }, {})
   assert.ok(flow.candidates.some(c => c.isGlob && c.raw !== '/**' && c.raw.includes('a40000-1111-4222-8333-444444444444')), `expected narrow UUID glob candidate for b without '/**': ${JSON.stringify(flow.candidates.map(c => c.raw))}`)
 })
+
+// --- R7 (round 6 static review follow-up): case word expansion side effects and declaration two-phase semantics ---
+
+test('PR #4530 R3 R7: MF1 case subject word expansion side effects persist in current shell', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Bash semantics verified in round7/bash-semantics.log: case subject word IS expanded by the shell
+  // in the current shell, so `$((++x))` mutates x from '' to '1' regardless of whether it matches '1'.
+  const tail = 'cat "./d${x}a40000-1111-4222-8333-444444444444"'
+  const attacks = [
+    `x=; case $((++x)) in 1) :;; esac; ${tail}`,
+    `x=; case $((++x)) in 2) :;; esac; ${tail}`,
+    `x=; case $((++x)) in 2) :;; 1) echo hit;; esac; ${tail}`,
+  ]
+  const leaked = []
+  for (const cmd of attacks) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `case subject arithmetic expansion side effect must reach later cat target: ${JSON.stringify(leaked)}`)
+
+  // Benign case grammar words must NOT be treated as command or file-path arguments.
+  for (const cmd of [
+    'case ok in ok) echo ok;; esac',
+    'case f in *.txt) echo match;; *) echo default;; esac',
+  ]) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    assert.deepEqual(res, { ran: true }, `benign case subject/pattern words must stay allowed: ${cmd} -> ${JSON.stringify(res)}`)
+  }
+
+  // Unit checks LAST: localVars.x is '1' (or INDET symbol, never stale ['']), candidates include a
+  // non-'/**' exact/narrowed candidate carrying the UUID suffix, and lexer emits one role-tagged
+  // subject case-word event (never a simple-command token).
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R7 unit check')
+  assert.equal(typeof privacyExports.parseShellFlow, 'function', 'parseShellFlow export required for R7 unit check')
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+  for (const cmd of attacks) {
+    const flow = privacyExports.analyzeShellFlow(cmd, privEnv.project, { home: '/tmp' }, {})
+    const xVals = readVar(flow.endState.localVars, 'x') || []
+    assert.ok(xVals.some(v => v === '1' || typeof v === 'symbol'), `subject expansion must update localVars.x (got ${JSON.stringify(xVals.map(v => typeof v === 'string' ? v : 'sym'))})`)
+    assert.ok(!xVals.every(v => v === ''), `localVars.x must not stay stale ['']: ${JSON.stringify(xVals)}`)
+    assert.ok(flow.candidates.some(c => c.raw !== '/**' && c.raw.includes('a40000-1111-4222-8333-444444444444')), `expected non-/** UUID-suffix candidate without /**: ${JSON.stringify(flow.candidates.map(c => c.raw))}`)
+  }
+  const evs = privacyExports.parseShellFlow(attacks[0])
+  const subjEvs = evs.filter(e => e.kind === 'case-word' && (e.role === 'subject' || e.caseWordRole === 'subject'))
+  assert.equal(subjEvs.length, 1, `subject word must emit exactly one role-tagged case-word event: ${JSON.stringify(evs.map(e => e.kind))}`)
+  assert.ok(evs.filter(e => e.kind === 'cmd').every(e => !(e.tokens || []).some(tok => tok.value.includes('++x'))), `subject word must never remain in simple-command tokens: ${JSON.stringify(evs.filter(e => e.kind === 'cmd').map(e => e.tokens.map(t => t.value)))}`)
+})
+
+test('PR #4530 R3 R7: MF1 case pattern words and non-matching pattern expansion side effects persist', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Bash semantics verified in round7/bash-semantics.log: evaluated pattern words expand in the
+  // current shell even when the pattern ultimately does NOT match (case 9 in $((++x))x) -> x=1).
+  const tail = 'cat "./d${x}a40000-1111-4222-8333-444444444444"'
+  const attacks = [
+    `x=; case 1 in $((++x))) :;; esac; ${tail}`,
+    `x=; case 9 in $((++x))x) :;; esac; ${tail}`,
+    `x=; case z in a) : ;; $((++x))z) echo second;; esac; ${tail}`,
+  ]
+  const leaked = []
+  for (const cmd of attacks) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `pattern expansion side effects must persist even for non-matching patterns: ${JSON.stringify(leaked)}`)
+
+  for (const cmd of [
+    'case f in *.txt) echo match;; *) echo default;; esac',
+    'case foo in f?o) echo hit;; *) echo miss;; esac',
+  ]) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    assert.deepEqual(res, { ran: true }, `benign pattern words must not be flagged as file candidates: ${cmd} -> ${JSON.stringify(res)}`)
+  }
+
+  // Unit checks LAST.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R7 unit check')
+  assert.equal(typeof privacyExports.parseShellFlow, 'function', 'parseShellFlow export required for R7 unit check')
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+  for (const cmd of attacks) {
+    const flow = privacyExports.analyzeShellFlow(cmd, privEnv.project, { home: '/tmp' }, {})
+    const xVals = readVar(flow.endState.localVars, 'x') || []
+    assert.ok(xVals.some(v => v === '1' || typeof v === 'symbol'), `pattern expansion must update localVars.x (got ${JSON.stringify(xVals.map(v => typeof v === 'string' ? v : 'sym'))})`)
+    assert.ok(!xVals.every(v => v === ''), `localVars.x must not stay stale ['']: ${JSON.stringify(xVals)}`)
+    assert.ok(flow.candidates.some(c => c.raw !== '/**' && c.raw.includes('a40000-1111-4222-8333-444444444444')), `expected non-/** UUID-suffix candidate: ${JSON.stringify(flow.candidates.map(c => c.raw))}`)
+  }
+  const patEvs = privacyExports.parseShellFlow('case 1 in $((++x))) :;; esac').filter(e => e.kind === 'case-word' && (e.role === 'pattern' || e.caseWordRole === 'pattern'))
+  assert.equal(patEvs.length, 1, `pattern word must emit exactly one pattern case-word event: ${JSON.stringify(patEvs)}`)
+  assert.equal(privacyExports.parseShellFlow('case 1 in $((++x))) :;; esac').filter(e => e.kind === 'pop').length, 0, 'pattern closing paren must not emit subshell pop')
+})
+
+test('PR #4530 R3 R7: MF2 declaration builtin defers LHS bindings until all argument words expand', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Bash semantics verified in round7/bash-semantics.log (MS/bash builtin argument expansion):
+  // a=1; export a=0 b=$a => b=1 a=0 (b reads old a=1 before builtin applies a=0 binding).
+  const pocs = [
+    ['b', 'a=1; export a=0 b=$a; cat "./d${b}a40000-1111-4222-8333-444444444444"'],
+    ['bb', 'a=1; declare a=0 bb=$a; cat "./d${bb}a40000-1111-4222-8333-444444444444"'],
+    ['rb', 'a=1; readonly a=0 rb=$a; cat "./d${rb}a40000-1111-4222-8333-444444444444"'],
+  ]
+  const leaked = []
+  for (const [, cmd] of pocs) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `declaration builtin assignment must bind after later words read old LHS: ${JSON.stringify(leaked)}`)
+
+  const benign = await privEnv.run('bash', {
+    command: 'export a=1 b=ok; cat "./safe-$a-$b.txt"',
+    workdir: privEnv.project,
+  })
+  assert.deepEqual(benign, { ran: true }, `benign plain export must stay allowed: ${JSON.stringify(benign)}`)
+
+  // Unit checks LAST (non-/** exact value proof): b must read '1' and never wrong '0'; a finally '0';
+  // flow candidates include exact/narrowed path carrying full protected UUID 'd1a40000-...' (not '/**').
+  assert.equal(typeof privacyExports.applyShellAssignments, 'function', 'applyShellAssignments export required for R7 unit check')
+  assert.equal(typeof privacyExports.parseShellFlow, 'function', 'parseShellFlow export required for R7 unit check')
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R7 unit check')
+  const stmt = 'export a=0 b=$a'
+  const evs = privacyExports.parseShellFlow(stmt).filter(e => e.kind === 'cmd')
+  const lv = new Map([['a', ['1']]])
+  for (const ev of evs) privacyExports.applyShellAssignments(ev.tokens, { home: '/tmp' }, ['/tmp'], lv, {})
+  const bVals = lv.get('b') || []
+  assert.ok(bVals.includes('1') || bVals.some(v => typeof v === 'symbol'), `declaration b must read pre-builtin a=1 (got ${JSON.stringify(bVals)})`)
+  assert.ok(!bVals.includes('0'), `declaration b must never take premature same-builtin a=0 (got ${JSON.stringify(bVals)})`)
+  assert.ok((lv.get('a') || []).includes('0'), `assignment binding itself must still be applied in phase 2 (got ${JSON.stringify(lv.get('a'))})`)
+  const flow = privacyExports.analyzeShellFlow(pocs[0][1], privEnv.project, { home: '/tmp' }, {})
+  assert.ok(flow.candidates.some(c => c.raw !== '/**' && c.raw.includes('d1a40000-1111-4222-8333-444444444444')), `expected non-/** full-UUID candidate: ${JSON.stringify(flow.candidates.map(c => c.raw))}`)
+})
+
+test('PR #4530 R3 R7: MF2 declaration two-phase separates expansion side effects from LHS bindings', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Benign string-only two-word read of pre-builtin value stays inside workspace and allowed.
+  const benign = await privEnv.run('bash', {
+    command: 'a=x; export a=y c=$a; cat "./safe-$c.txt"',
+    workdir: privEnv.project,
+  })
+  assert.deepEqual(benign, { ran: true }, `benign mixed export must stay allowed: ${JSON.stringify(benign)}`)
+
+  // Unit checks LAST: exact bash probe timeline from round7/bash-semantics.log:
+  // `a=1; x=; export a=0 c=$a z$((++x)) d=$x` => C=1 D=1 X=1 A=0 (c sees old a=1, while z$((++x))
+  // expansion side effect x=1 IS immediately visible to later d=$x; a=0 LHS lands in phase 2).
+  // Also locks bare assignment (`a=1; a=0 b=$a` => b=0 immediate LHS) and R6 `export z$((++x)) b=$x`.
+  assert.equal(typeof privacyExports.applyShellAssignments, 'function', 'applyShellAssignments export required for R7 unit check')
+  assert.equal(typeof privacyExports.parseShellFlow, 'function', 'parseShellFlow export required for R7 unit check')
+  const runAssigns = (script, seed = {}) => {
+    const lv = new Map(Object.entries(seed).map(([k, v]) => [k, [v]]))
+    const evs = privacyExports.parseShellFlow(script).filter(e => e.kind === 'cmd')
+    for (const ev of evs) privacyExports.applyShellAssignments(ev.tokens, { home: '/tmp' }, ['/tmp'], lv, {})
+    return lv
+  }
+  const mixed = runAssigns('a=1; x=; export a=0 c=$a z$((++x)) d=$x')
+  const cVals = mixed.get('c') || []
+  assert.ok(cVals.includes('1') && !cVals.includes('0'), `mixed c must read old a=1 not staged a=0 (got ${JSON.stringify(cVals)})`)
+  const dVals = mixed.get('d') || []
+  assert.ok(dVals.some(v => v === '1' || typeof v === 'symbol'), `mixed d must read expansion postVar from earlier non-assignment word ('1' or arithmetic INDET symbol, got ${dVals.map(v => typeof v === 'string' ? v : 'symbol')})`)
+  assert.ok(!dVals.every(v => v === ''), `mixed d must not keep stale initial x=[''] without mutation (got ${JSON.stringify(dVals)})`)
+  assert.ok((mixed.get('x') || []).some(v => v === '1' || typeof v === 'symbol'), `expansion side effect on x must persist (got ${JSON.stringify(mixed.get('x'))})`)
+  assert.ok((mixed.get('a') || []).includes('0'), `phase 2 must write assignment a=0 (got ${JSON.stringify(mixed.get('a'))})`)
+
+  const bare = runAssigns('a=1; a=0 b=$a')
+  assert.ok((bare.get('b') || []).includes('0'), `bare assignment LHS timing must stay immediate per-word (b=0, got ${JSON.stringify(bare.get('b'))})`)
+
+  const r6 = runAssigns('x=; export z$((++x)) b=$x')
+  assert.ok((r6.get('b') || []).some(v => v === '1' || typeof v === 'symbol'), `R6 non-assignment expansion visibility must stay green (got ${JSON.stringify(r6.get('b'))})`)
+})
