@@ -226,7 +226,8 @@ export function install(rt) {
       // resource is likewise not this connector's credential.
       const saved = state.connectors?.[id]
       if (saved?.oauthCleared === true) return undefined
-      if (saved?.custom !== undefined && saved.oauth !== undefined && typeof saved.oauth.resource === 'string' && saved.oauth.resource !== entry.custom.url) return undefined
+      if (saved?.custom !== undefined && saved.oauth !== undefined && typeof saved.oauth.resource === 'string'
+        && !oauth.samePlace(saved.oauth.resource, entry.custom.url)) return undefined
       const token = rt.secretValue(tokenSecretOf(id))
       return token === undefined ? undefined : { Authorization: `Bearer ${token}` }
     }
@@ -2282,15 +2283,16 @@ export function install(rt) {
       // epoch entry behind.
       const previewEntry = known(id)
       if (previewEntry.custom === undefined) throw new Error('Only added connectors can be edited')
-      if (buildCustom(previewEntry).unchanged) return connectorsView()
+      const previewBuilt = buildCustom(previewEntry)
+      if (previewBuilt.unchanged && !connectorMutations.has(id)) return connectorsView()
 
       let transportChanged = false
       let savedCustom
       // Look the row up, validate, merge and save inside the per-connector
-      // credential lock: a concurrent remove therefore wins or loses atomically
+      // serialization lock: a concurrent remove therefore wins or loses atomically
       // (an update can never resurrect a deleted row), and concurrent edits merge
       // against the latest saved custom fields instead of overwriting each other.
-      await updateCredentials(id, async () => {
+      const applyUpdate = async () => {
         const entry = known(id)
         if (entry.custom === undefined) throw new Error('Only added connectors can be edited')
         const built = buildCustom(entry)
@@ -2309,6 +2311,7 @@ export function install(rt) {
         const oldRefs = new Set()
         for (const raw of Object.values(entry.custom.headers ?? {})) scanRefs(raw, oldRefs)
         for (const raw of Object.values(entry.custom.env ?? {})) scanRefs(raw, oldRefs)
+        for (const arg of entry.custom.args ?? []) scanRefs(arg, oldRefs)
         const newRefs = new Set()
         for (const raw of Object.values(custom.headers ?? {})) scanRefs(raw, newRefs)
         for (const raw of Object.values(custom.env ?? {})) scanRefs(raw, newRefs)
@@ -2324,6 +2327,9 @@ export function install(rt) {
         }
         if (urlRewritten) {
           for (const name of [tokenSecretOf(id), refreshSecretOf(id), clientSecretOf(id), keySecretOf(id)]) {
+            // Same text-prefix collision guard as the referenced-field cleanup:
+            // a sibling connector's imported key may share this secret name.
+            if (otherRefs.has(name) || newRefs.has(name)) continue
             if (id !== 'github' || name === GITHUB_SECRET || name !== tokenSecretOf(id)) removable.add(name)
           }
         }
@@ -2415,7 +2421,13 @@ export function install(rt) {
         }
         if (transportChanged) gateways.gw?.forget(id)
         savedCustom = custom
-      })
+      }
+      // Only an address rewrite (or a request queued behind a pending mutation) may
+      // invalidate credentials/advance the epoch; a rename/args/env/headers edit keeps
+      // OAuth refreshes alive. Address rewrites also arm the commit barrier.
+      const useCredentialLock = previewBuilt.urlRewritten || connectorMutations.has(id)
+      if (useCredentialLock) await updateCredentials(id, applyUpdate, { barrier: true })
+      else await mutateConnector(id, applyUpdate)
       if (transportChanged && savedCustom !== undefined) {
         // Serialize the remount with connection work and re-check inside the queued
         // callback: the connector may have been removed (or edited again) meanwhile.
@@ -2430,6 +2442,9 @@ export function install(rt) {
             url: custom.url, command: custom.command, args: custom.args, env: custom.env, headers: custom.headers,
           })
           if (transportOf(live) !== transportOf(savedCustom)) return
+          // Resolve any newly referenced external secrets before the remount starts
+          // so configFor does not read an unresolved reference as an empty value.
+          await resolveConnectorSecrets(id)
           if (hasCredential(id)) await restartMount(id)
           else await unmount(id, { invalidate: true })
         })
@@ -2710,6 +2725,6 @@ export function install(rt) {
       return prefixes
     },
     connectorSettleRequests: settleRequests,
-    connectorsInternals: { plainReason, mounts, statuses, pendings, gateways, refreshConnector, upstreamOf, configFor, sync, connectorMutations },
+    connectorsInternals: { plainReason, mounts, statuses, pendings, gateways, refreshConnector, upstreamOf, configFor, sync, connectorMutations, epochOf },
   })
 }

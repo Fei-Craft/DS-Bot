@@ -270,28 +270,6 @@ function TokenPanel({ connector, actions, run, onDone = null, busy = false }) {
       h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || token.trim() === '', onClick: connect }, busy ? t('Connecting…') : t('Connect'))))
 }
 
-const signInEpochs = new Map()
-const epochOf = id => signInEpochs.get(id) ?? 0
-export const cancelSignInEpoch = (id) => { signInEpochs.set(id, epochOf(id) + 1) }
-
-// Opens the sign-in page the host answers with: the browser page for OAuth, or the
-// device page with the code already on the clipboard. The write has to finish
-// first: the page takes the focus as it opens, and an unfocused page is refused.
-export const openSignIn = (win, id, view, isActive = null) => {
-  if (isActive && !isActive()) { win.close(); return }
-  const pending = view?.connectors?.find(entry => entry.id === id)?.pending
-  if (pending?.kind === 'browser') return void win.go(pending.url)
-  if (pending?.kind === 'device') {
-    const target = pending.verificationUriComplete || pending.verificationUri
-    const epoch = epochOf(id)
-    return void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
-      if (epochOf(id) !== epoch || (isActive && !isActive())) { win.close(); return }
-      win.go(target)
-    })
-  }
-  win.close()
-}
-
 // Edit form for an added (custom) connector: prefilled from the protected
 // `connector-detail` read (the public row only carries a `custom: true` flag, so
 // plaintext headers/env never reach browser-paired remotes), saved through
@@ -306,8 +284,11 @@ function EditPanel({ connector, actions, run, onDone, disabled = false }) {
   const [argsText, setArgsText] = useState(null)
   useEffect(() => {
     let live = true
-    // Everything below belongs to the connector being edited: reset the edits
-    // when the id changes; a loaded detail is keyed by id so a stale one never renders.
+    // Everything below belongs to the connector being edited: reset the edits and
+    // any cached detail/error when the id changes (also A→B→A), so the form never
+    // flashes stale data while the new request is in flight.
+    setLoadedDetail(null)
+    setLoadError(null)
     setName(null)
     setTarget(null)
     setArgsText(null)
@@ -386,37 +367,6 @@ function EditPanel({ connector, actions, run, onDone, disabled = false }) {
     h('div', { className: 'bt-connector-form-row' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked, onClick: onDone }, t('Cancel')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked || !ready, onClick: save }, t('Save changes'))))
-}
-
-// Auto-opens the device sign-in page once when an async CLI download finishes
-// and transitions directly into device-code authorization.
-export function useAutoOpenCliSignIn(connector, enabled = true) {
-  const sawInstall = useRef(false)
-  const openedCode = useRef('')
-  const phase = connector?.cli?.setup?.phase
-  const pending = connector?.pending
-  useEffect(() => {
-    if (!enabled) return undefined
-    let active = true
-    if (phase === 'downloading' || phase === 'verifying') {
-      sawInstall.current = true
-      return undefined
-    }
-    if (sawInstall.current && pending?.kind === 'device' && pending.userCode && openedCode.current !== pending.userCode) {
-      sawInstall.current = false
-      openedCode.current = pending.userCode
-      const target = pending.verificationUriComplete || pending.verificationUri
-      const epoch = epochOf(connector.id)
-      void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
-        if (active && epochOf(connector.id) === epoch && target) openPage(target)
-      })
-      return () => { active = false }
-    }
-    if (!pending && connector?.state !== 'connecting') {
-      sawInstall.current = false
-    }
-    return undefined
-  }, [enabled, connector?.id, phase, pending?.kind, pending?.userCode, pending?.verificationUri, pending?.verificationUriComplete, connector?.state])
 }
 
 const X_MODES = [['cli', 'Grok CLI'], ['api', 'X Platform API']]
@@ -675,13 +625,18 @@ export function ConnectorRow({ connector, actions, readOnly = false, onUseLocal 
   const button = (label, onClick, primary = false) => h('button', { type: 'button', className: primary ? 'bt-send bt-soft-sm' : 'bt-soft bt-soft-sm', disabled: locked, onClick: () => { if (!readOnly) onClick() } }, label)
   const edit = connector.custom && form !== 'edit' ? button(t('Edit'), () => setForm('edit')) : null
   let actionsNode = null
-  if (onConnect && !allowlistBlocked && connector.state !== 'ready') {
+  if (onConnect && !allowlistBlocked && connector.state !== 'ready' && !form) {
     const waiting = pending || installingCli || connector.state === 'connecting'
     const neverConnected = connector.auth?.kind === 'oauth' && !connector.custom && connector.readOnly === undefined
     actionsNode = [
       waiting
         ? pending || installingCli ? h('button', { key: 'go', type: 'button', className: 'bt-send bt-soft-sm', disabled: locked, onClick: () => onConnect() }, t('Continue')) : null
         : h('button', { key: 'go', type: 'button', className: 'bt-send bt-soft-sm', disabled: locked, onClick: () => onConnect() }, connector.state === 'needs-sign-in' ? t('Sign in again') : connector.state === 'needs-client' ? t('Continue') : connector.state === 'error' ? t('Try again') : t('Connect')),
+      // A custom connector in a failed/off/needs-sign-in state must remain editable in
+      // the dialog-backed detail view so a typo or moved endpoint can be fixed in place.
+      connector.custom && !waiting && connector.state !== 'needs-client'
+        ? h('button', { key: 'edit', type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked, onClick: () => { if (!readOnly) setForm('edit') } }, t('Edit'))
+        : null,
       // Nothing is saved for an app that has never been connected, so there is nothing to disconnect.
       (waiting && (pending || installingCli || neverConnected)) || (connector.state === 'needs-client' && !connector.custom)
         ? h('button', { key: 'end', type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked, onClick: () => void run(actions.connectorCancel(connector.id)) }, t('Cancel'))

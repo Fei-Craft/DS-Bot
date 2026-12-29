@@ -588,6 +588,71 @@ test('editing a connector protects a sibling OAuth connector refresh and client 
   assert.deepEqual(rt.state.connectors[id].custom.headers, { 'X-New': 'plain' })
 })
 
+test('rewriting an address keeps a sibling imported header key that shares the token name', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'api', url: 'https://api.test/mcp' })
+  await rt.connectorEndpoint('connector-add', { name: 'api-head', url: 'https://api-head.test/mcp', oauth: true })
+  const view = await rt.connectorsView()
+  const id = view.connectors.find(row => row.name === 'api' && row.custom === true).id
+  const sibling = view.connectors.find(row => row.name === 'api-head' && row.custom === true).id
+  const shared = 'CONNECTOR_API_HEAD_TOKEN'
+  await rt.secretEndpoint('secret-set', { name: shared, value: 'SIBLING-HEADER', scope: [] })
+  rt.state.connectors[id] = {
+    ...rt.state.connectors[id],
+    custom: { ...rt.state.connectors[id].custom, headers: { 'X-Key': `$DSH_SECRET_${shared}` } },
+  }
+  rt.state.connectors[sibling] = { ...rt.state.connectors[sibling], oauth: true, account: 'qa@sibling' }
+  await rt.save()
+  await rt.connectorEndpoint('connector-update', { id: sibling, url: 'https://api-head-2.test/mcp' })
+  assert.equal(rt.secretValue(shared), 'SIBLING-HEADER', 'the imported header key of the sibling connector survives the rewrite')
+  assert.equal(rt.connectorsInternals.upstreamOf(id).headers['X-Key'], 'SIBLING-HEADER')
+})
+
+test('a custom OAuth resource that only differs by URL spelling still attaches its token', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'Normalized OAuth', url: 'https://strict.test:443/mcp/', oauth: true })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Normalized OAuth' && row.custom === true).id
+  const tokenName = `CONNECTOR_${id.toUpperCase()}_TOKEN`
+  await rt.secretEndpoint('secret-set', { name: tokenName, value: 'AT-NORM', scope: [] })
+  rt.state.connectors[id] = {
+    ...rt.state.connectors[id],
+    oauth: { resource: 'https://strict.test/mcp' },
+    account: 'qa@norm',
+  }
+  await rt.save()
+  assert.equal(rt.connectorsInternals.upstreamOf(id)?.headers?.Authorization, 'Bearer AT-NORM', 'normalized PRM resource matches the user-entered URL')
+})
+
+test('removing args secret references deletes the imported secret and a rename keeps the connection epoch', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'ArgsSecret', command: 'npx -y argssecret' })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'ArgsSecret' && row.custom === true).id
+  const secretName = `CONNECTOR_${id.toUpperCase()}_ARG_TOKEN`
+  await rt.secretEndpoint('secret-set', { name: secretName, value: 'ARG-SECRET', scope: [] })
+  rt.state.connectors[id] = {
+    ...rt.state.connectors[id],
+    custom: { ...rt.state.connectors[id].custom, args: ['--token', `$DSH_SECRET_${secretName}`] },
+  }
+  await rt.save()
+  const epochBefore = rt.connectorsInternals.epochOf(id)
+  await rt.connectorEndpoint('connector-update', { id, name: 'ArgsSecret renamed' })
+  assert.equal(rt.connectorsInternals.epochOf(id), epochBefore, 'a pure rename must not bump the credential epoch')
+  await rt.connectorEndpoint('connector-update', { id, args: [] })
+  assert.equal(rt.secretValue(secretName), undefined, 'the secret referenced only by removed args is deleted')
+})
+
 test('replacing a command connector env deletes imported env secrets that are no longer referenced', async (t) => {
   const home = teamHome()
   const ctx = fakeContext()

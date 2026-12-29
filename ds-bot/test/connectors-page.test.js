@@ -1497,6 +1497,29 @@ test('a failed app that was never connected signs in again in place, and an unfi
   assert.deepEqual(calls, [['connectorCancel', 'linear']])
 })
 
+test('dialog-backed detail rows keep Edit available for custom connectors in non-ready states and hide actions while editing', () => {
+  let connector = { id: 'broken', name: 'Broken', category: 'custom', about: 'npx bad', auth: { kind: 'custom' }, custom: true, state: 'error', offFor: [], tools: 0 }
+  const actions = { connectorDetail: () => new Promise(() => {}) }
+  for (const state of ['error', 'off', 'needs-sign-in']) {
+    slots.length = 0
+    effects.length = 0
+    connector = { ...connector, id: `broken-${state}`, state }
+    active = () => expand(ConnectorRow({ connector, actions, detail: true, onConnect: () => {} }))
+    rerender()
+    assert.ok(collect(n => n.type === 'button' && flatten(n).join('') === 'Edit').length >= 1, `custom connector in ${state} state has an Edit button`)
+  }
+  slots.length = 0
+  effects.length = 0
+  connector = { ...connector, id: 'broken-edit', state: 'error' }
+  active = () => expand(ConnectorRow({ connector, actions, detail: true, onConnect: () => {} }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Edit').length, 0, 'row action buttons are hidden while editing')
+  assert.ok(flatten(concrete).join(' ').includes('Loading…'), 'the edit panel opens in place')
+})
+
 test('the edit form resets when the connector changes and treats an empty detail response as a load error', async () => {
   const one = Promise.withResolvers()
   const details = {

@@ -3950,6 +3950,11 @@ var init_zh = __esm({
       "Name the connector": "请填写连接器名称",
       "Enter an address or a command": "请输入地址或命令",
       "Only added connectors can be removed": "只能移除自己添加的连接器",
+      "Only added connectors can be edited": "只能编辑自己添加的连接器",
+      "Only added connectors can be read this way": "只能以这种方式读取自己添加的连接器",
+      "This connector was added with an address; the transport kind cannot change in an edit": "此连接器是通过地址添加的；编辑时不能更改传输类型",
+      "This connector was added with a command; it has no address or headers to edit": "此连接器是通过命令添加的；它没有可编辑的地址或请求头",
+      "The secrets store is locked. Unlock it in Settings → Secrets before changing this connector's address or credentials.": "密钥库已锁定。请先在「设置 → 密钥」中解锁，再更改此连接器的地址或凭据。",
       "The mail connection closed during verification": "验证期间邮件连接已断开",
       "Google sign-in is not available in this build": "当前版本不支持 Google 登录",
       "Enter an email address": "请输入邮箱地址",
@@ -7159,6 +7164,11 @@ var init_ja = __esm({
       "Name the connector": "コネクタ名を入力してください",
       "Enter an address or a command": "アドレスまたはコマンドを入力してください",
       "Only added connectors can be removed": "削除できるのは手動で追加したコネクタのみです",
+      "Only added connectors can be edited": "編集できるのは手動で追加したコネクタのみです",
+      "Only added connectors can be read this way": "この方法で読み取れるのは手動で追加したコネクタのみです",
+      "This connector was added with an address; the transport kind cannot change in an edit": "このコネクタはアドレスで追加されたため、編集時にトランスポート種別は変更できません",
+      "This connector was added with a command; it has no address or headers to edit": "このコネクタはコマンドで追加されたため、編集可能なアドレスやヘッダーはありません",
+      "The secrets store is locked. Unlock it in Settings → Secrets before changing this connector's address or credentials.": "シークレットストアがロックされています。このコネクタのアドレスや認証情報を変更する前に、設定 → シークレットでロックを解除してください。",
       "The mail connection closed during verification": "検証中にメール接続が閉じられました",
       "Google sign-in is not available in this build": "このビルドでは Google サインインを利用できません",
       "Enter an email address": "メールアドレスを入力してください",
@@ -12083,6 +12093,11 @@ var init_ko = __esm({
       "Name the connector": "커넥터 이름을 입력하세요",
       "Enter an address or a command": "주소 또는 명령을 입력하세요",
       "Only added connectors can be removed": "직접 추가한 커넥터만 제거할 수 있습니다",
+      "Only added connectors can be edited": "직접 추가한 커넥터만 편집할 수 있습니다",
+      "Only added connectors can be read this way": "이 방식으로는 직접 추가한 커넥터만 읽을 수 있습니다",
+      "This connector was added with an address; the transport kind cannot change in an edit": "이 커넥터는 주소로 추가되었으므로 편집 시 전송 유형을 변경할 수 없습니다",
+      "This connector was added with a command; it has no address or headers to edit": "이 커넥터는 명령으로 추가되었으므로 편집할 주소나 헤더가 없습니다",
+      "The secrets store is locked. Unlock it in Settings → Secrets before changing this connector's address or credentials.": "비밀 저장소가 잠겨 있습니다. 이 커넥터의 주소나 자격 증명을 변경하기 전에 설정 → 비밀에서 잠금을 해제하세요.",
       "The mail connection closed during verification": "확인 중 메일 연결이 끊어졌습니다",
       "Google sign-in is not available in this build": "이 빌드에서는 Google 로그인을 사용할 수 없습니다",
       "Enter an email address": "이메일 주소를 입력하세요",
@@ -17009,6 +17024,11 @@ var init_es = __esm({
       "Name the connector": "Ponle un nombre al conector",
       "Enter an address or a command": "Introduce una dirección o un comando",
       "Only added connectors can be removed": "Solo se pueden eliminar los conectores añadidos manualmente",
+      "Only added connectors can be edited": "Solo se pueden editar los conectores añadidos manualmente",
+      "Only added connectors can be read this way": "Solo se pueden leer así los conectores añadidos manualmente",
+      "This connector was added with an address; the transport kind cannot change in an edit": "Este conector se añadió con una dirección; el tipo de transporte no se puede cambiar al editarlo",
+      "This connector was added with a command; it has no address or headers to edit": "Este conector se añadió con un comando; no tiene dirección ni cabeceras que editar",
+      "The secrets store is locked. Unlock it in Settings → Secrets before changing this connector's address or credentials.": "El almacén de secretos está bloqueado. Desbloquéalo en Ajustes → Secretos antes de cambiar la dirección o las credenciales de este conector.",
       "The mail connection closed during verification": "La conexión de correo se cerró durante la verificación",
       "Google sign-in is not available in this build": "El inicio de sesión con Google no está disponible en esta compilación",
       "Enter an email address": "Introduce una dirección de correo electrónico",
@@ -21892,6 +21912,11 @@ var init_fr = __esm({
       "Name the connector": "Nommez le connecteur",
       "Enter an address or a command": "Saisissez une adresse ou une commande",
       "Only added connectors can be removed": "Seuls les connecteurs ajoutés peuvent être supprimés",
+      "Only added connectors can be edited": "Seuls les connecteurs ajoutés peuvent être modifiés",
+      "Only added connectors can be read this way": "Seuls les connecteurs ajoutés peuvent être lus de cette façon",
+      "This connector was added with an address; the transport kind cannot change in an edit": "Ce connecteur a été ajouté avec une adresse ; son type de transport ne peut pas changer lors d’une modification",
+      "This connector was added with a command; it has no address or headers to edit": "Ce connecteur a été ajouté avec une commande ; il n’a pas d’adresse ni d’en-têtes à modifier",
+      "The secrets store is locked. Unlock it in Settings → Secrets before changing this connector's address or credentials.": "Le coffre des secrets est verrouillé. Déverrouillez-le dans Paramètres → Secrets avant de modifier l’adresse ou les identifiants de ce connecteur.",
       "The mail connection closed during verification": "La connexion de messagerie s’est fermée pendant la vérification",
       "Google sign-in is not available in this build": "La connexion Google n’est pas disponible dans cette version",
       "Enter an email address": "Saisissez une adresse e-mail",
@@ -26816,6 +26841,11 @@ var init_de = __esm({
       "Name the connector": "Gib dem Connector einen Namen",
       "Enter an address or a command": "Gib eine Adresse oder einen Befehl ein",
       "Only added connectors can be removed": "Nur selbst hinzugefügte Connectors können entfernt werden",
+      "Only added connectors can be edited": "Nur selbst hinzugefügte Connectors können bearbeitet werden",
+      "Only added connectors can be read this way": "Nur selbst hinzugefügte Connectors können so gelesen werden",
+      "This connector was added with an address; the transport kind cannot change in an edit": "Dieser Connector wurde über eine Adresse hinzugefügt; der Transporttyp kann bei einer Bearbeitung nicht geändert werden",
+      "This connector was added with a command; it has no address or headers to edit": "Dieser Connector wurde über einen Befehl hinzugefügt; er hat keine Adresse oder Header zum Bearbeiten",
+      "The secrets store is locked. Unlock it in Settings → Secrets before changing this connector's address or credentials.": "Der Schlüsseltresor ist gesperrt. Entsperre ihn unter Einstellungen → Schlüssel, bevor du Adresse oder Zugangsdaten dieses Connectors änderst.",
       "The mail connection closed during verification": "Die Mail-Verbindung wurde während der Überprüfung geschlossen",
       "Google sign-in is not available in this build": "Die Google-Anmeldung ist in diesem Build nicht verfügbar",
       "Enter an email address": "Gib eine E-Mail-Adresse ein",
@@ -83233,31 +83263,6 @@ function TokenPanel({ connector, actions, run: run2, onDone = null, busy = false
     )
   );
 }
-var signInEpochs = /* @__PURE__ */ new Map();
-var epochOf = (id) => signInEpochs.get(id) ?? 0;
-var cancelSignInEpoch = (id) => {
-  signInEpochs.set(id, epochOf(id) + 1);
-};
-var openSignIn = (win, id, view, isActive = null) => {
-  if (isActive && !isActive()) {
-    win.close();
-    return;
-  }
-  const pending = view?.connectors?.find((entry) => entry.id === id)?.pending;
-  if (pending?.kind === "browser") return void win.go(pending.url);
-  if (pending?.kind === "device") {
-    const target = pending.verificationUriComplete || pending.verificationUri;
-    const epoch = epochOf(id);
-    return void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
-      if (epochOf(id) !== epoch || isActive && !isActive()) {
-        win.close();
-        return;
-      }
-      win.go(target);
-    });
-  }
-  win.close();
-};
 function EditPanel({ connector, actions, run: run2, onDone, disabled = false }) {
   const [loadedDetail, setLoadedDetail] = (0, import_react68.useState)(null);
   const [loadError, setLoadError] = (0, import_react68.useState)(null);
@@ -83266,6 +83271,8 @@ function EditPanel({ connector, actions, run: run2, onDone, disabled = false }) 
   const [argsText, setArgsText] = (0, import_react68.useState)(null);
   (0, import_react68.useEffect)(() => {
     let live2 = true;
+    setLoadedDetail(null);
+    setLoadError(null);
     setName(null);
     setTarget(null);
     setArgsText(null);
@@ -83364,36 +83371,6 @@ function EditPanel({ connector, actions, run: run2, onDone, disabled = false }) 
       (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: locked || !ready, onClick: save }, t("Save changes"))
     )
   );
-}
-function useAutoOpenCliSignIn(connector, enabled = true) {
-  const sawInstall = (0, import_react68.useRef)(false);
-  const openedCode = (0, import_react68.useRef)("");
-  const phase = connector?.cli?.setup?.phase;
-  const pending = connector?.pending;
-  (0, import_react68.useEffect)(() => {
-    if (!enabled) return void 0;
-    let active2 = true;
-    if (phase === "downloading" || phase === "verifying") {
-      sawInstall.current = true;
-      return void 0;
-    }
-    if (sawInstall.current && pending?.kind === "device" && pending.userCode && openedCode.current !== pending.userCode) {
-      sawInstall.current = false;
-      openedCode.current = pending.userCode;
-      const target = pending.verificationUriComplete || pending.verificationUri;
-      const epoch = epochOf(connector.id);
-      void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
-        if (active2 && epochOf(connector.id) === epoch && target) openPage(target);
-      });
-      return () => {
-        active2 = false;
-      };
-    }
-    if (!pending && connector?.state !== "connecting") {
-      sawInstall.current = false;
-    }
-    return void 0;
-  }, [enabled, connector?.id, phase, pending?.kind, pending?.userCode, pending?.verificationUri, pending?.verificationUriComplete, connector?.state]);
 }
 var X_MODES = [["cli", "Grok CLI"], ["api", "X Platform API"]];
 var X_CONSOLE_URL = "https://console.x.com";
@@ -83690,11 +83667,16 @@ function ConnectorRow({ connector, actions, readOnly = false, onUseLocal = null,
   } }, label);
   const edit = connector.custom && form !== "edit" ? button(t("Edit"), () => setForm("edit")) : null;
   let actionsNode = null;
-  if (onConnect && !allowlistBlocked && connector.state !== "ready") {
+  if (onConnect && !allowlistBlocked && connector.state !== "ready" && !form) {
     const waiting2 = pending || installingCli || connector.state === "connecting";
     const neverConnected = connector.auth?.kind === "oauth" && !connector.custom && connector.readOnly === void 0;
     actionsNode = [
       waiting2 ? pending || installingCli ? (0, import_react68.createElement)("button", { key: "go", type: "button", className: "bt-send bt-soft-sm", disabled: locked, onClick: () => onConnect() }, t("Continue")) : null : (0, import_react68.createElement)("button", { key: "go", type: "button", className: "bt-send bt-soft-sm", disabled: locked, onClick: () => onConnect() }, connector.state === "needs-sign-in" ? t("Sign in again") : connector.state === "needs-client" ? t("Continue") : connector.state === "error" ? t("Try again") : t("Connect")),
+      // A custom connector in a failed/off/needs-sign-in state must remain editable in
+      // the dialog-backed detail view so a typo or moved endpoint can be fixed in place.
+      connector.custom && !waiting2 && connector.state !== "needs-client" ? (0, import_react68.createElement)("button", { key: "edit", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
+        if (!readOnly) setForm("edit");
+      } }, t("Edit")) : null,
       // Nothing is saved for an app that has never been connected, so there is nothing to disconnect.
       waiting2 && (pending || installingCli || neverConnected) || connector.state === "needs-client" && !connector.custom ? (0, import_react68.createElement)("button", { key: "end", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel")) : on2 || connector.custom ? (0, import_react68.createElement)("button", { key: "end", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => void run2(actions.connectorDisconnect(connector.id)) }, connector.custom ? t("Remove") : neverConnected ? t("Dismiss") : t("Disconnect")) : null
     ];

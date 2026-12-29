@@ -67,7 +67,7 @@ export async function discover(serverUrl, { fetch: request = fetch, originFallba
 // first message, because an empty one is a bad request to any server. A server that is
 // away or in trouble says neither.
 const FIRST_MESSAGE = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'DS Bot', version: '1' } } })
-const samePlace = (a, b) => {
+export const samePlace = (a, b) => {
   try { return new URL(a).href.replace(/\/$/, '') === new URL(b).href.replace(/\/$/, '') } catch { return false }
 }
 export async function wantsSignIn(serverUrl, { fetch: request = fetch } = {}) {
