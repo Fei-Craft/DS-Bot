@@ -640,7 +640,7 @@ test('replace restore preserves unbacked-up local/protected files and rolls back
     assert.equal(JSON.parse(readFileSync(join(targetHome, 'secrets.json'), 'utf8')).secrets[0].name, 'KEEP')
     assert.equal(readFileSync(join(targetHome, '.env'), 'utf8'), 'LOCAL_ONLY=1\n')
     assert.equal(readFileSync(join(targetHome, 'api-tokens.json'), 'utf8'), '{"tokens":[]}')
-    assert.equal(readFileSync(join(targetHome, 'api-endpoint.json'), 'utf8'), '{"port":1234}')
+    assert.equal(existsSync(join(targetHome, 'api-endpoint.json')), false, 'transient api-endpoint.json must not be preserved on replace restore')
     assert.equal(readFileSync(join(targetHome, 'secret-refs', 'ref-1'), 'utf8'), 'ref-data')
     assert.equal(readFileSync(join(targetHome, 'secret-files', 'file-1'), 'utf8'), 'file-data')
     assert.equal(readFileSync(join(targetHome, 'browser-profiles', 'bot-local', 'cookies.json'), 'utf8'), '[{"name":"sid"}]')
@@ -3757,6 +3757,204 @@ test('replace restore moves <home>/backups via same-filesystem rename (zero-copy
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('replace restore excludes rebuildable caches, transient files, and unbacked-up coordination.sqlite* while preserving allowlisted local entries', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-isolation-'))
+  try {
+    const srcHome = join(root, 'src-bot')
+    const targetHome = join(root, 'target-bot')
+    mkdirSync(srcHome, { recursive: true })
+    mkdirSync(targetHome, { recursive: true })
+
+    // Team B archive intentionally omits coordination.sqlite (e.g. older/empty archive).
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-b': { id: 'bot-b', name: 'TeamB' } },
+      rooms: {},
+    }))
+    const archive = await createBackupArchive({ home: srcHome, skipDeferralCheck: true })
+
+    // Existing Team A home contains both allowlisted local entries and rebuildable/transient/coordination files.
+    writeFileSync(join(targetHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-a': { id: 'bot-a', name: 'TeamA' } },
+      rooms: {},
+    }))
+    // Allowlisted local-only credential/identity/config entries:
+    writeFileSync(join(targetHome, '.env'), 'LOCAL_KEY=keep\n')
+    writeFileSync(join(targetHome, 'secrets.json'), JSON.stringify({ version: 1, secrets: [{ name: 'S', value: '1' }] }))
+    writeFileSync(join(targetHome, 'api-tokens.json'), '{"tokens":["t1"]}')
+    writeFileSync(join(targetHome, 'mcp.json'), '{"legacy":true}')
+    writeFileSync(join(targetHome, 'phone.json'), '{"hostId":"h1"}')
+    writeFileSync(join(targetHome, 'dsh-remote-auth.json'), '{"token":"r1"}')
+    writeFileSync(join(targetHome, 'backup-config.json'), '{"version":1,"target":"local"}')
+    mkdirSync(join(targetHome, 'connectors', 'x'), { recursive: true })
+    writeFileSync(join(targetHome, 'connectors', 'x', 'auth.json'), '{"ok":true}')
+    mkdirSync(join(targetHome, 'secret-refs'), { recursive: true })
+    writeFileSync(join(targetHome, 'secret-refs', 'ref-1'), 'ref-val')
+    mkdirSync(join(targetHome, 'secret-files'), { recursive: true })
+    writeFileSync(join(targetHome, 'secret-files', 'sf-1'), 'sf-val')
+
+    // Rebuildable caches, transient files, and Team A coordination.sqlite* (must NOT survive replace):
+    mkdirSync(join(targetHome, 'chat-tails'), { recursive: true })
+    writeFileSync(join(targetHome, 'chat-tails', 'bot-a.json'), '{"tail":"team-a-secret"}')
+    writeFileSync(join(targetHome, 'chat-index.sqlite'), 'fts5-team-a')
+    writeFileSync(join(targetHome, 'chat-index.sqlite-wal'), 'fts5-wal')
+    writeFileSync(join(targetHome, 'chat-index.sqlite-shm'), 'fts5-shm')
+    writeFileSync(join(targetHome, 'usage.sqlite'), 'usage-team-a')
+    writeFileSync(join(targetHome, 'usage.sqlite-wal'), 'usage-wal')
+    writeFileSync(join(targetHome, 'ocr.json'), '{"digest":"team-a"}')
+    mkdirSync(join(targetHome, 'logs'), { recursive: true })
+    writeFileSync(join(targetHome, 'logs', 'diagnostics.jsonl'), '{"msg":"team-a"}\n')
+    mkdirSync(join(targetHome, 'chat-map'), { recursive: true })
+    writeFileSync(join(targetHome, 'chat-map', 'map.json'), '{"team":"a"}')
+    writeFileSync(join(targetHome, 'api-endpoint.json'), '{"port":9999}')
+    writeFileSync(join(targetHome, 'inflight.json'), '{"inflight":true}')
+    writeFileSync(join(targetHome, 'update.json'), '{"pending":true}')
+    writeFileSync(join(targetHome, 'coordination.sqlite'), 'coord-team-a')
+    writeFileSync(join(targetHome, 'coordination.sqlite-wal'), 'coord-wal')
+    writeFileSync(join(targetHome, 'coordination.sqlite-shm'), 'coord-shm')
+
+    const res = await restoreBackupArchive({
+      home: targetHome,
+      archiveBuffer: archive.buffer,
+      mode: 'replace',
+    })
+    assert.equal(res.ok, true)
+
+    // Allowlisted entries preserved:
+    assert.equal(readFileSync(join(targetHome, '.env'), 'utf8'), 'LOCAL_KEY=keep\n')
+    assert.equal(JSON.parse(readFileSync(join(targetHome, 'secrets.json'), 'utf8')).secrets[0].name, 'S')
+    assert.equal(readFileSync(join(targetHome, 'api-tokens.json'), 'utf8'), '{"tokens":["t1"]}')
+    assert.equal(readFileSync(join(targetHome, 'mcp.json'), 'utf8'), '{"legacy":true}')
+    assert.equal(readFileSync(join(targetHome, 'phone.json'), 'utf8'), '{"hostId":"h1"}')
+    assert.equal(readFileSync(join(targetHome, 'dsh-remote-auth.json'), 'utf8'), '{"token":"r1"}')
+    assert.equal(readFileSync(join(targetHome, 'backup-config.json'), 'utf8'), '{"version":1,"target":"local"}')
+    assert.equal(readFileSync(join(targetHome, 'connectors', 'x', 'auth.json'), 'utf8'), '{"ok":true}')
+    assert.equal(readFileSync(join(targetHome, 'secret-refs', 'ref-1'), 'utf8'), 'ref-val')
+    assert.equal(readFileSync(join(targetHome, 'secret-files', 'sf-1'), 'utf8'), 'sf-val')
+
+    // Rebuildable caches, transient files, and unbacked-up coordination.sqlite* MUST be gone:
+    for (const stale of [
+      'chat-tails',
+      'chat-index.sqlite',
+      'chat-index.sqlite-wal',
+      'chat-index.sqlite-shm',
+      'usage.sqlite',
+      'usage.sqlite-wal',
+      'ocr.json',
+      'logs',
+      'chat-map',
+      'api-endpoint.json',
+      'inflight.json',
+      'update.json',
+      'coordination.sqlite',
+      'coordination.sqlite-wal',
+      'coordination.sqlite-shm',
+    ]) {
+      assert.equal(existsSync(join(targetHome, stale)), false, `${stale} must not be preserved on replace restore`)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('scheduled backup overlapping a failing manual backup runs independently and schedules retry backoff on target failure', async () => {
+  const home = makeTempHome()
+  const dest = mkdtempSync(join(tmpdir(), 'ds-bot-sched-no-coalesce-'))
+  try {
+    rmSync(join(home, 'state.lock'), { force: true })
+
+    // 1. With includeSecrets=true, a manual backup with empty passphrase fails validation,
+    //    while an overlapping scheduled backup must NOT inherit that failure and must complete unattended.
+    const scheduler = createBackupScheduler({
+      home,
+      readSecrets: () => ({}),
+      writeSecret: () => {},
+    })
+    await scheduler.saveConfig({
+      target: 'local',
+      local: { dir: dest },
+      includeSecrets: true,
+      schedule: { enabled: true, interval: 'daily', retention: 5 },
+    })
+
+    const manualPromise = scheduler.runBackup({ trigger: 'manual', passphrase: '' })
+    const scheduledPromise = scheduler.runBackup({ trigger: 'scheduled' })
+
+    await assert.rejects(() => manualPromise, /passphrase/i)
+    const schedRes = await scheduledPromise
+    assert.equal(schedRes.ok, true, 'scheduled backup must succeed unattended instead of inheriting manual failure')
+    assert.match(schedRes.warning ?? '', /skipped secrets\.json/i)
+    assert.ok(scheduler.status().scheduler.nextRunAt, 'scheduled timer must remain armed')
+    await scheduler.dispose()
+
+    // 2. When a remote target fails transiently during an overlapping manual + scheduled run,
+    //    the scheduled run must enter retry backoff (not jump to the next daily anchor).
+    const nowMs = Date.UTC(2026, 0, 15, 10, 0, 0)
+    const retryScheduler = createBackupScheduler({
+      home,
+      readSecrets: () => ({ DS_BOT_BACKUP_WEBDAV_PASSWORD: 'pw' }),
+      writeSecret: () => {},
+      nowFn: () => nowMs,
+      retryDelaysMs: [120_000, 300_000],
+      fetchImpl: async () => {
+        throw new Error('simulated transient network error')
+      },
+    })
+    await retryScheduler.saveConfig({
+      target: 'webdav',
+      webdav: { url: 'https://dav.example.test/backups', username: 'u' },
+      includeSecrets: false,
+      schedule: { enabled: true, interval: 'daily', retention: 5 },
+    })
+
+    const failManual = retryScheduler.runBackup({ trigger: 'manual' })
+    const failScheduled = retryScheduler.runBackup({ trigger: 'scheduled' })
+    await assert.rejects(() => failManual, /simulated transient network error/i)
+    await assert.rejects(() => failScheduled, /simulated transient network error/i)
+
+    const nextRun = retryScheduler.status().scheduler.nextRunAt
+    assert.ok(typeof nextRun === 'number', 'retry timer must be armed')
+    assert.equal(nextRun - nowMs, 120_000, 'scheduled backup must enter retry backoff instead of jumping to next daily anchor')
+    await retryScheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(dest, { recursive: true, force: true })
+  }
+})
+
+test('createLocalTarget upload and uploadFile clean up temporary .tmp files on failure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-local-tmp-cleanup-'))
+  const srcDir = mkdtempSync(join(tmpdir(), 'ds-bot-local-tmp-src-'))
+  try {
+    const target = createLocalTarget({ dir })
+    const filename = 'ds-bot-2026-01-15-000000.zip'
+    // Pre-create a non-empty directory at `dest` so replaceFile(temp, dest) fails.
+    mkdirSync(join(dir, filename), { recursive: true })
+    writeFileSync(join(dir, filename, 'blocker'), 'x')
+
+    await assert.rejects(() => target.upload(filename, Buffer.from('payload')))
+    assert.deepEqual(
+      readdirSync(dir).filter(name => name.endsWith('.tmp')),
+      [],
+      'upload() must remove orphaned .tmp file on failure',
+    )
+
+    const srcFile = join(srcDir, 'archive.zip')
+    writeFileSync(srcFile, 'payload-file')
+    await assert.rejects(() => target.uploadFile(filename, srcFile))
+    assert.deepEqual(
+      readdirSync(dir).filter(name => name.endsWith('.tmp')),
+      [],
+      'uploadFile() must remove orphaned .tmp file on failure',
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(srcDir, { recursive: true, force: true })
+  }
+})
+
 
 
 

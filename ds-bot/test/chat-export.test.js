@@ -83,6 +83,60 @@ test('Word (.docx) export generates valid OOXML archive with headings, lists, co
   assert.match(docXml, /<w:tbl>/)
 })
 
+test('Word (.docx) export emits w:pPr and w:rPr child elements in ISO/IEC 29500-1 schema order', () => {
+  const transcript = {
+    ...SAMPLE_TRANSCRIPT,
+    messages: [
+      {
+        role: 'assistant',
+        speaker: 'Architect',
+        timestamp: '2026-01-15T11:56:00.000Z',
+        text: [
+          '> Quoted insight with **bold** and `inline()`',
+          '',
+          '```js',
+          'const ordered = true',
+          '```',
+        ].join('\n'),
+      },
+    ],
+  }
+  const docx = buildConversationDocx(transcript)
+  const docXml = readZipBuffer(docx).get('word/document.xml').toString('utf8')
+
+  const pPrOrder = ['pStyle', 'pBdr', 'shd', 'spacing', 'ind']
+  const pPrMatches = [...docXml.matchAll(/<w:pPr>([\s\S]*?)<\/w:pPr>/g)]
+  assert.ok(pPrMatches.length > 0, 'document.xml must contain w:pPr elements')
+  let sawCodeBlockPPr = false
+  let sawQuotePPr = false
+  for (const [, inner] of pPrMatches) {
+    const tags = [...inner.matchAll(/<w:(pStyle|pBdr|shd|spacing|ind)\b/g)].map(m => m[1])
+    if (tags.includes('shd') && tags.includes('spacing') && tags.includes('ind')) sawCodeBlockPPr = true
+    if (tags.includes('pBdr') && tags.includes('spacing') && tags.includes('ind')) sawQuotePPr = true
+    for (let i = 1; i < tags.length; i += 1) {
+      assert.ok(
+        pPrOrder.indexOf(tags[i - 1]) < pPrOrder.indexOf(tags[i]),
+        `w:pPr child order invalid (${tags.join(' -> ')}) in <w:pPr>${inner}</w:pPr>`,
+      )
+    }
+  }
+  assert.equal(sawCodeBlockPPr, true, 'must verify fenced code block w:pPr order')
+  assert.equal(sawQuotePPr, true, 'must verify blockquote w:pPr order')
+
+  const rPrOrder = ['rFonts', 'b', 'i', 'color', 'sz', 'shd']
+  const rPrMatches = [...docXml.matchAll(/<w:rPr>([\s\S]*?)<\/w:rPr>/g)]
+  assert.ok(rPrMatches.length > 0, 'document.xml must contain w:rPr elements')
+  for (const [, inner] of rPrMatches) {
+    const tags = [...inner.matchAll(/<w:(rFonts|b|i|color|sz|shd)\b/g)].map(m => m[1])
+    for (let i = 1; i < tags.length; i += 1) {
+      assert.ok(
+        rPrOrder.indexOf(tags[i - 1]) < rPrOrder.indexOf(tags[i]),
+        `w:rPr child order invalid (${tags.join(' -> ')}) in <w:rPr>${inner}</w:rPr>`,
+      )
+    }
+  }
+})
+
 test('formatConversationExport handles md, json, and docx formats', () => {
   const md = formatConversationExport(SAMPLE_TRANSCRIPT, 'md')
   assert.equal(md.format, 'md')

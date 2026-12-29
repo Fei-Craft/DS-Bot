@@ -17,15 +17,17 @@ function xmlEscape(raw) {
 
 function textRun(text, opts = {}) {
   const props = []
-  if (opts.bold) props.push('<w:b/>')
-  if (opts.italic) props.push('<w:i/>')
   if (opts.code) {
     props.push('<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/>')
-    props.push('<w:sz w:val="19"/>')
+  }
+  if (opts.bold) props.push('<w:b/>')
+  if (opts.italic) props.push('<w:i/>')
+  if (opts.color) props.push(`<w:color w:val="${opts.color}"/>`)
+  const size = opts.size ?? (opts.code ? 19 : null)
+  if (size !== null) props.push(`<w:sz w:val="${size}"/>`)
+  if (opts.code) {
     props.push('<w:shd w:val="clear" w:color="auto" w:fill="F1F5F9"/>')
   }
-  if (opts.color) props.push(`<w:color w:val="${opts.color}"/>`)
-  if (opts.size) props.push(`<w:sz w:val="${opts.size}"/>`)
   const rPr = props.length > 0 ? `<w:rPr>${props.join('')}</w:rPr>` : ''
   return `<w:r>${rPr}<w:t xml:space="preserve">${xmlEscape(text)}</w:t></w:r>`
 }
@@ -62,6 +64,12 @@ function inlineRuns(line) {
 function paragraph(runsXml, opts = {}) {
   const pPr = []
   if (opts.style) pPr.push(`<w:pStyle w:val="${opts.style}"/>`)
+  if (opts.leftBorder) {
+    pPr.push(`<w:pBdr><w:left w:val="single" w:sz="12" w:space="8" w:color="${opts.leftBorder}"/></w:pBdr>`)
+  }
+  if (opts.shading) {
+    pPr.push(`<w:shd w:val="clear" w:color="auto" w:fill="${opts.shading}"/>`)
+  }
   if (opts.spacingBefore !== undefined || opts.spacingAfter !== undefined) {
     const attrs = []
     if (opts.spacingBefore !== undefined) attrs.push(`w:before="${opts.spacingBefore}"`)
@@ -70,12 +78,6 @@ function paragraph(runsXml, opts = {}) {
   }
   if (opts.indentLeft !== undefined) {
     pPr.push(`<w:ind w:left="${opts.indentLeft}"/>`)
-  }
-  if (opts.shading) {
-    pPr.push(`<w:shd w:val="clear" w:color="auto" w:fill="${opts.shading}"/>`)
-  }
-  if (opts.leftBorder) {
-    pPr.push(`<w:pBdr><w:left w:val="single" w:sz="12" w:space="8" w:color="${opts.leftBorder}"/></w:pBdr>`)
   }
   const pPrXml = pPr.length > 0 ? `<w:pPr>${pPr.join('')}</w:pPr>` : ''
   return `<w:p>${pPrXml}${runsXml}</w:p>`

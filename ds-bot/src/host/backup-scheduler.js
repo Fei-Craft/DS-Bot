@@ -432,7 +432,7 @@ export function createBackupScheduler({
       assertNotDisposed()
     }
     if (running !== null) {
-      if (normalizedTrigger === 'scheduled') {
+      if (normalizedTrigger === 'scheduled' && running.trigger === 'scheduled') {
         pendingScheduledReschedule = true
         return running.promise
       }

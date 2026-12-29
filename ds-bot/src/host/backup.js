@@ -2052,48 +2052,25 @@ async function restoreBackupArchiveUnlocked({
   }
 }
 
+// Explicit allowlist of local-only credential/identity/config entries preserved across
+// `--mode replace` restores when absent from the archive. Rebuildable caches, transient
+// files (`api-endpoint.json`, `inflight.json`, `update.json`), lockfiles (`state.lock`,
+// `secrets.lock`), and unbacked-up `coordination.sqlite*` are intentionally excluded.
+const REPLACE_PRESERVE_BOT_ENTRIES = Object.freeze([
+  ...SENSITIVE_UNENCRYPTED_BOT_ENTRIES,
+  'secrets.json',
+  'backup-config.json',
+])
+
 async function preserveLocalFilesForReplace(existingHome, stageBotDir) {
   // Never copy live lock files (state.lock, secrets.lock); offline replace runs without live locks.
   // Skip `backups` here — it is moved via same-filesystem rename during the replace swap window.
-  const preserveNames = new Set(['secrets.json', '.env'])
-  const sqliteSidecarParents = new Map()
-  for (const item of STORAGE_MANIFEST) {
-    if (item.scope !== 'bot-home' || item.kind === 'prefix') continue
-    if (item.name.includes('/')) continue
-    if (item.name === 'state.lock' || item.name === 'secrets.lock') continue
-    if (
-      item.moveWithData === false
-      || item.rebuildable === true
-      || item.privacyTier === 'host'
-      || item.privacyTier === 'api'
-      || item.privacyTier === 'secret'
-    ) {
-      preserveNames.add(item.name)
-      if (item.sqliteSidecars) {
-        sqliteSidecarParents.set(item.name, SQLITE_SIDECAR_SUFFIXES.map(suffix => `${item.name}${suffix}`))
-      }
-    }
-  }
-  preserveNames.delete('state.json')
-  preserveNames.delete('backups')
-
-  // Strictly propagate any copy failure BEFORE swapping directories so local secrets/.env/backups are never lost.
-  for (const name of preserveNames) {
+  // Strictly propagate any copy failure BEFORE swapping directories so local secrets/.env/config are never lost.
+  for (const name of REPLACE_PRESERVE_BOT_ENTRIES) {
     const src = join(existingHome, name)
     const dst = join(stageBotDir, name)
     if (!existsSync(src) || existsSync(dst)) continue
     await cp(src, dst, { recursive: true, preserveTimestamps: true })
-    // Copy SQLite sidecars (-wal, -shm, -journal) only when the main database itself
-    // was preserved from existingHome — never attach stale WAL/SHM to a restored DB.
-    const sidecars = sqliteSidecarParents.get(name)
-    if (sidecars) {
-      for (const sidecar of sidecars) {
-        const sidecarSrc = join(existingHome, sidecar)
-        const sidecarDst = join(stageBotDir, sidecar)
-        if (!existsSync(sidecarSrc) || existsSync(sidecarDst)) continue
-        await cp(sidecarSrc, sidecarDst, { recursive: true, preserveTimestamps: true })
-      }
-    }
   }
 
   const existingProfiles = join(existingHome, 'browser-profiles')

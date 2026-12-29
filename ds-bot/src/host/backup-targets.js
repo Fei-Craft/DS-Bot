@@ -165,16 +165,26 @@ export function createLocalTarget({ dir }) {
       await mkdir(root, { recursive: true })
       const dest = resolveArchivePath(filename)
       const temp = `${dest}.${process.pid}.${Date.now()}.tmp`
-      await writeFileFlushed(temp, buffer)
-      await replaceFile(temp, dest)
+      try {
+        await writeFileFlushed(temp, buffer)
+        await replaceFile(temp, dest)
+      } catch (err) {
+        await rm(temp, { force: true }).catch(() => {})
+        throw err
+      }
       return { location: dest, sizeBytes: buffer.length }
     },
     async uploadFile(filename, srcPath) {
       await mkdir(root, { recursive: true })
       const dest = resolveArchivePath(filename)
       const temp = `${dest}.${process.pid}.${Date.now()}.tmp`
-      await copyFile(srcPath, temp)
-      await replaceFile(temp, dest)
+      try {
+        await copyFile(srcPath, temp)
+        await replaceFile(temp, dest)
+      } catch (err) {
+        await rm(temp, { force: true }).catch(() => {})
+        throw err
+      }
       const st = await stat(dest)
       return { location: dest, sizeBytes: st.size }
     },
