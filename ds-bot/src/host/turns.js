@@ -2518,6 +2518,17 @@ export function install(rt) {
   const backgroundNotice = source => source?.kind === 'subagent-settled' || source?.kind === 'agent-message'
     || (source?.kind === 'tool-jobs' && source.form === 'notice')
 
+  // A committed human message owns the reply and its files. A notice may
+  // have borrowed a handoff exchange for cleanup, never for the reply.
+  function takeOverNotice(id, entry) {
+    if (!entry.backgroundNotice) return
+    entry.backgroundNotice = false
+    if (entry.info?.handoffNotice) {
+      rt.noteOrphanedHandoffExchange?.(id, entry.info)
+      entry.info = undefined
+    }
+  }
+
   // Rebuilds process-local live turn and subagent maps from currently running DSH Agents
   // after an in-place plugin reload. SQLite coordination adoption runs in `resume.js`
   // (`rt.adoptLiveWork()`), which invokes this helper first.
@@ -2583,6 +2594,7 @@ export function install(rt) {
                   entry.userInput = true
                 }
               } else if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
+                takeOverNotice(sessionId, entry)
                 if (source.kind === 'user') {
                   entry.steeredAt = ev.time ?? Date.now()
                   rt.bumpLive?.('work')
@@ -4797,6 +4809,7 @@ export function install(rt) {
       } else {
         entry.answers = true
         if (!opened) entry.backgroundNotice = false
+        else if (isHumanUserInput) takeOverNotice(id, entry)
         if (!opened && isBareHandoff(entry.info)) {
           rt.noteOrphanedHandoffExchange?.(id, entry.info)
           unmarkExchangeTurn(id, entry.turn)

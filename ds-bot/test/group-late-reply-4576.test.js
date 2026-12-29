@@ -1070,6 +1070,35 @@ async function replayTurn(host, id, messages) {
   await host.rt.adoptLiveTurnMaps()
 }
 
+for (const mode of ['live', 'reload', 'with handoff']) {
+  test('R5: human input after a notice keeps the file on the requested reply, ' + mode, async t => {
+    const host = await startHost(t)
+    const dir = mkdtempSync(join(tmpdir(), 'ds-bot-4576-steer-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const path = join(dir, 'report.txt')
+    writeFileSync(path, 'report')
+    const seen = t.mock.method(host.rt, 'lateRoomReply')
+    const request = host.say('Show the file')
+    host.beginWithSource('gb', toolNotice)
+    if (mode === 'with handoff') host.emit('gb', 'user/message', { source: handoffFor('earlier'), content: [] })
+    host.emit('gb', 'user/message', request)
+    if (mode === 'reload') await replayTurn(host, 'gb', [{ source: toolNotice, content: [] }, request])
+    host.emit('gb', 'deliverables/presented', { files: [{ path }] })
+    host.finish('gb', 'Requested file')
+    await seen.mock.calls[0].result
+    host.beginWithSource('gb', { kind: 'user' }, 'Another question')
+    host.finish('gb', 'Next reply')
+    await seen.mock.calls[1].result
+
+    const attached = text => {
+      const post = host.agentOf('r1').calls.find(message => JSON.stringify(message.content).includes(text))
+      assert.ok(post, text)
+      return (post.source.presented ?? []).map(file => file.path)
+    }
+    assert.deepEqual([attached('Requested file'), attached('Next reply')], [[path], []])
+  })
+}
+
 for (const scenario of ['archived', 'notice first', 'handoff first']) {
   test('R3: adopt running ' + scenario + ' turn after reload', async t => {
     const { host, callMessage, work } = await openLongDelegation(t)
