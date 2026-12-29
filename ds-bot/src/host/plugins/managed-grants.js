@@ -1,6 +1,6 @@
 import { dataName } from './managed-storage.js'
 import { existsSync } from 'node:fs'
-import { mkdir, rmdir } from 'node:fs/promises'
+import { mkdir, realpath, rmdir } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 import { decidePluginAuthorization, nextPluginGeneration } from '../feature-plugin-authorization.js'
 import { reviewManagedChange } from './managed-review.js'
@@ -63,6 +63,7 @@ export function createManagedGrants(rt, managedStore, kills, occupied = () => []
   let resumedLease = null
   let resumeFailed = false
   let loading
+  let loadingLeaseKey = null
   let epoch = 0
   let stopped = false
 
@@ -83,12 +84,18 @@ export function createManagedGrants(rt, managedStore, kills, occupied = () => []
     if (!loading) {
       let postEffects
       let finished
+      loadingLeaseKey = currentLeaseKey()
       const run = readRecords()
         .then(result => {
           postEffects = result.postEffects
           return result.records
         })
-        .finally(() => { if (loading === finished) loading = undefined })
+        .finally(() => {
+          if (loading === finished) {
+            loading = undefined
+            loadingLeaseKey = null
+          }
+        })
       finished = run.then(async loaded => {
         // Run subscriber notifications and denial reconciliation strictly AFTER
         // `loading` has cleared so listeners calling `managed.ready()` / `refresh()`
@@ -98,6 +105,14 @@ export function createManagedGrants(rt, managedStore, kills, occupied = () => []
       })
       loading = finished
       return finished
+    }
+    // If this host acquired a write lease while a read-only refresh was in flight, wait
+    // for that pass to finish and then run a writable resume() pass before returning.
+    if (needsLeaseResume() && loadingLeaseKey !== currentLeaseKey()) {
+      return loading.then(
+        loaded => (needsLeaseResume() ? refresh() : loaded),
+        () => refresh(),
+      )
     }
     return loading
   }
@@ -228,7 +243,7 @@ export function createManagedGrants(rt, managedStore, kills, occupied = () => []
   function enabled(record, key, botId) {
     const live = records.find(r => r.sourceId === record.sourceId)
     const denial = pending.get(record.sourceId)
-    return !stopped && !resumeFailed && !changing.has(record.sourceId) && !!live && !live.pendingCleanup && !live.transition && !live.removed &&
+    return !stopped && !resumeFailed && !needsLeaseResume() && !changing.has(record.sourceId) && !!live && !live.pendingCleanup && !live.transition && !live.removed &&
       rt.readOnly() === undefined && !!rt.botOf(botId) &&
       live.generation === record.generation && live.fingerprint === record.fingerprint && !terminated(live) &&
       !denial?.blocks(key, botId) && live.grants.some(g => matches(g, key, botId))
@@ -286,7 +301,7 @@ export function createManagedGrants(rt, managedStore, kills, occupied = () => []
           ?? (typeof shortName === 'string' ? runtimeOwners.get(shortName.toLowerCase()) : undefined)
           ?? null
         const effectiveConflict = liveConflict && liveConflict !== key ? liveConflict : null
-        const reason = changing.has(sourceId) || record.pendingCleanup ? 'pending' : terminated(record) ? 'terminated' : effectiveConflict ? 'conflict' : pending.has(sourceId) ? 'pending' : null
+        const reason = changing.has(sourceId) || record.pendingCleanup || record.transition ? 'pending' : terminated(record) ? 'terminated' : effectiveConflict ? 'conflict' : pending.has(sourceId) ? 'pending' : null
         return { key, type, id, shortName, conflict: effectiveConflict, grants: [...byBot.values()], ...(reason && { reason }) }
       })
       return { sourceId, sourcePath, packageId, version, fingerprint, generation, components,
@@ -582,7 +597,8 @@ export function createManagedGrants(rt, managedStore, kills, occupied = () => []
     if (!hasRead || needsLeaseResume()) await refresh()
     if (resumeFailed) refuse('Managed plugin recovery failed')
     if (!input?.sourceId && typeof input?.path === 'string') {
-      const requestedPath = resolve(input.path)
+      const resolvedPath = resolve(input.path)
+      const requestedPath = await realpath(resolvedPath).catch(() => resolvedPath)
       if (records.some(r => r.sourcePath && !relative(r.sourcePath, requestedPath))) {
         refuse('Managed plugin source is already registered. Open Installed plugins to update or restore the package instead of installing it again.')
       }
@@ -623,6 +639,15 @@ export function createManagedGrants(rt, managedStore, kills, occupied = () => []
       const sourceId = heldSourceId ?? targetedSourceId
       if (!next && sourceId) {
         next = await store.list().then(rows => rows.find(r => r.sourceId === sourceId), () => undefined)
+        if (!next && failure?.published) {
+          const existing = records.find(r => r.sourceId === sourceId)
+          if (existing) {
+            const fallback = { ...existing, grants: [], pendingCleanup: true }
+            unverified.add(fallback)
+            next = fallback
+          }
+          hasRead = false
+        }
       } else if (!next && failure?.published) {
         const refreshed = await store.list().catch(() => undefined)
         if (refreshed) {
@@ -638,7 +663,7 @@ export function createManagedGrants(rt, managedStore, kills, occupied = () => []
         const index = records.findIndex(r => r.sourceId === next.sourceId)
         records = [...records]
         records[index < 0 ? records.length : index] = next
-        hasRead = true
+        if (!unverified.has(next)) hasRead = true
       }
       if (sourceId) {
         changing.delete(sourceId)

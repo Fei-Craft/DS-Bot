@@ -253,3 +253,37 @@ test('a damaged snapshot needs the original record for repair and loses all gran
   assert.deepEqual(repaired.grants, [])
   assert.deepEqual(await store.recover(), [repaired])
 })
+
+test('updating a component with an existing hashed shortName does not falsely conflict when another capability takes id.toLowerCase()', async t => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'ds-bot-managed-hash-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const root = join(dir, 'managed-plugins')
+  const pkg = join(dir, 'pkg')
+  await mkdir(pkg, { recursive: true })
+  const schema = 'https://agent-plugins.org/schemas/1.0.0/'
+  await writeFile(join(pkg, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit', version: '1.0.0' }))
+  await writeFile(join(pkg, 'mcp.json'), JSON.stringify({
+    $schema: schema + 'mcp.schema.json',
+    mcpServers: { MyServer: { type: 'stdio', command: 'example', args: ['${PLUGIN_DATA}'] } },
+  }))
+  const occupied = []
+  const store = createManagedInstallStore({ root, assertWritable() {}, occupied: () => occupied })
+  const firstPreview = await previewPluginDirectory(pkg)
+  const first = await store.install({ path: pkg, fingerprint: firstPreview.fingerprint })
+  assert.equal(first.components.length, 1)
+  assert.match(first.components[0].shortName, /^plugin-[0-9a-f]{16}$/u)
+  assert.equal(first.components[0].conflict, null)
+
+  // Another unrelated manual capability later claims 'myserver' (the lowercase raw id, NOT the hashed shortName).
+  occupied.push({ id: 'myserver', owner: 'manual' })
+  await writeFile(join(pkg, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit', version: '1.1.0' }))
+  const secondPreview = await previewPluginDirectory(pkg)
+  const updated = await store.install({
+    path: pkg,
+    fingerprint: secondPreview.fingerprint,
+    ...current(first),
+    confirmMigration: true,
+  })
+  assert.equal(updated.components[0].shortName, first.components[0].shortName)
+  assert.equal(updated.components[0].conflict, null, 'existing hashed shortName must not conflict with unrelated myserver')
+})

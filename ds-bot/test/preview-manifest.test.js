@@ -114,9 +114,10 @@ test('inline skill metadata validates YAML flow mapping syntax', () => {
     '{author: "unterminated}',
     '{\n  author: Example,\n  version: "1.0"',
     '{\n  author: Example\n  version: "1.0"\n  }',
+    '{a:' + '['.repeat(5000) + ']'.repeat(5000) + '}',
   ]) {
     const bytes = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: ' + badMeta + '\n---\n')
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).diagnostics,
-      ['Skipped invalid skill (demo)', 'No usable components'], badMeta)
+      ['Skipped invalid skill (demo)', 'No usable components'], badMeta.slice(0, 40))
   }
 })

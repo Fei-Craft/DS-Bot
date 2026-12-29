@@ -38,12 +38,16 @@ function componentsFor(preview, sourceId, records, occupied) {
   return preview.components.map(({ type, id, dependencies }) => {
     const key = JSON.stringify([sourceId, preview.name, type, id])
     const previous = known.get(key)
-    const owner = owners.get(id.toLowerCase())
-    let conflict = owner && owner !== key ? owner : null
+    const rawOwner = owners.get(id.toLowerCase())
+    const rawConflict = rawOwner && rawOwner !== key ? rawOwner : null
+    let conflict = null
     let shortName = previous?.shortName
     if (shortName) {
-      if (owners.get(shortName) !== key) conflict = owners.get(shortName)
+      const owner = owners.get(shortName)
+      if (owner && owner !== key) conflict = owner
+      else if (previous.conflict) conflict = rawConflict
     } else {
+      conflict = rawConflict
       try {
         if (!conflict && validateCapabilityName(id) === id) shortName = id
       } catch {

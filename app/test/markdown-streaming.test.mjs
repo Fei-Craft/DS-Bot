@@ -119,6 +119,10 @@ test('desktop Markdown keeps source readable until the renderer is loaded', asyn
       await new Promise(resolve => setTimeout(resolve, 25))
     }
     assert.equal(view.container.querySelector('strong')?.textContent, 'answer')
+    view.render(h(LazyMarkdown, {}, '[link](https://example.com)'))
+    const anchor = view.container.querySelector('a')
+    assert.ok(anchor, 'omitted urlTransform must render without throwing WeakMap TypeError')
+    assert.equal(anchor.getAttribute('href'), 'https://example.com')
     view.render(h(LazyMarkdown, props, ''))
     assert.equal(view.container.textContent, '')
   } finally {

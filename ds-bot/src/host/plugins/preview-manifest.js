@@ -91,20 +91,22 @@ function validFlowMapping(src) {
     }
     return src.slice(start, i).trim().length > 0
   }
-  const readValue = () => {
+  const MAX_FLOW_DEPTH = 32
+  const readValue = (depth) => {
+    if (depth > MAX_FLOW_DEPTH) return false
     skipWs()
     if (i >= src.length) return false
-    if (src[i] === '{') return readMapping()
-    if (src[i] === '[') return readSequence()
+    if (src[i] === '{') return readMapping(depth + 1)
+    if (src[i] === '[') return readSequence(depth + 1)
     if (src[i] === '"' || src[i] === "'") return readQuoted(src[i])
     return readPlain()
   }
-  const readSequence = () => {
-    if (src[i++] !== '[') return false
+  const readSequence = (depth) => {
+    if (depth > MAX_FLOW_DEPTH || src[i++] !== '[') return false
     skipWs()
     if (src[i] === ']') { i++; return true }
     while (true) {
-      if (!readValue()) return false
+      if (!readValue(depth)) return false
       skipWs()
       if (src[i] === ',') {
         i++
@@ -116,8 +118,8 @@ function validFlowMapping(src) {
       return false
     }
   }
-  const readMapping = () => {
-    if (src[i++] !== '{') return false
+  const readMapping = (depth) => {
+    if (depth > MAX_FLOW_DEPTH || src[i++] !== '{') return false
     skipWs()
     if (src[i] === '}') { i++; return true }
     while (true) {
@@ -129,7 +131,7 @@ function validFlowMapping(src) {
       }
       skipWs()
       if (src[i++] !== ':') return false
-      if (!readValue()) return false
+      if (!readValue(depth)) return false
       skipWs()
       if (src[i] === ',') {
         i++
@@ -142,7 +144,7 @@ function validFlowMapping(src) {
     }
   }
   skipWs()
-  if (!readMapping()) return false
+  if (!readMapping(0)) return false
   skipWs()
   return i === src.length
 }

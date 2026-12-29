@@ -397,3 +397,71 @@ test('managed-grants runs resume on read-only takeover, notifies on uncontended 
   await assert.rejects(g.install({ path: '/pkg2' }, lease), /post-rename syncDir failed/)
   assert.equal(g.managed.records().some(r => r.sourceId === 'src-2'), true, 'published first install must sync into records')
 })
+
+test('in-flight read-only refresh coalescing runs writable resume on lease takeover and install() fails closed when post-publish list() fails', async t => {
+  const { createManagedGrants } = await import('../src/host/plugins/managed-grants.js')
+  let readOnlyReason = 'another window owns lock'
+  let lease = { epoch: 2, serial: 1, access: 'read-write' }
+  let resumed = 0
+  let listGate = Promise.withResolvers()
+  let failList = false
+  let disk = [{
+    sourceId: 'src-a', sourcePath: '/pkg-a', packageId: 'pkg-a', version: '1', fingerprint: 'fp-1', generation: 1,
+    components: [{ key: 'ka', type: 'skill', id: 'demo', shortName: 'demo', conflict: null }],
+    tombstones: [], dataBots: [], grants: [{ component: 'ka', subject: { kind: 'bot', id: 'alice' }, operation: 'skill.read', generation: 1 }],
+    transition: { kind: 'update' },
+  }]
+  const store = {
+    list: async () => {
+      if (failList) throw new Error('disk unreadable')
+      if (listGate) { const gate = listGate; listGate = null; await gate.promise }
+      return structuredClone(disk)
+    },
+    resume: async () => {
+      resumed += 1
+      disk = [{ ...disk[0], generation: 2, transition: undefined, grants: [{ ...disk[0].grants[0], generation: 2 }] }]
+      return structuredClone(disk)
+    },
+    install: async () => {
+      throw Object.assign(new Error('syncDir failed after rename'), { published: true })
+    },
+  }
+  const rt = {
+    readOnly: () => readOnlyReason,
+    teamWriteLease: () => lease,
+    assertTeamWriteLease() {},
+    botOf: id => ({ id }),
+  }
+  const g = createManagedGrants(rt, () => store, { load: async () => {}, evaluate: () => false }, () => [])
+  t.after(g.dispose)
+
+  // Start read-only refresh; while list() is in flight, acquire the write lease and call refresh() again.
+  const firstRefresh = g.managed.refresh()
+  readOnlyReason = undefined
+  const takeoverRefresh = g.managed.refresh()
+  assert.equal(g.managed.enabled(disk[0], 'ka', 'alice'), false, 'enabled() fails closed before write-lease resume completes')
+  listGate.resolve()
+  await Promise.all([firstRefresh, takeoverRefresh])
+  assert.equal(resumed, 1, 'writable refresh arriving during read-only refresh must chain store.resume()')
+  assert.equal(g.managed.records()[0].generation, 2)
+  assert.equal(g.managed.enabled(g.managed.records()[0], 'ka', 'alice'), true)
+
+  // view() reports pending reason when record.transition is set even without pendingCleanup.
+  const gTrans = createManagedGrants(
+    { readOnly: () => 'ro', teamWriteLease: () => lease, botOf: id => ({ id }) },
+    () => ({ list: async () => [{ ...disk[0], transition: { kind: 'update' }, pendingCleanup: undefined }] }),
+    { load: async () => {}, evaluate: () => false },
+    () => [],
+  )
+  t.after(gTrans.dispose)
+  await gTrans.managed.refresh()
+  assert.equal(gTrans.view()[0].components[0].reason, 'pending', 'record.transition sets component reason to pending')
+
+  // Known sourceId install() throwing with failure.published when store.list() fails must fail closed in memory.
+  failList = true
+  await assert.rejects(g.install({ sourceId: 'src-a', path: '/pkg-a', expectedGeneration: 2 }, lease), /syncDir failed after rename/)
+  const after = g.managed.records().find(r => r.sourceId === 'src-a')
+  assert.deepEqual(after.grants, [], 'post-publish list() failure must clear in-memory grants')
+  assert.equal(after.pendingCleanup, true, 'post-publish list() failure must mark record pendingCleanup')
+  assert.equal(g.managed.enabled(after, 'ka', 'alice'), false)
+})

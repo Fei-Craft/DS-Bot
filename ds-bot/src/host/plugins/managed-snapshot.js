@@ -1,6 +1,7 @@
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, opendir, realpath, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
+import { syncDir } from '../files.js'
 import { isManagedPath, isPluginFilename } from './managed-path.js'
 
 export async function stagePlugin(source, destination, signal, { data = false } = {}) {
@@ -48,6 +49,8 @@ export async function stagePlugin(source, destination, signal, { data = false } 
         await file.close()
       }
     }
+    // Persist created entries inside each snapshot directory before commit publishes it.
+    await syncDir(target)
   }
   await copy(source, destination, 0)
 }

@@ -53,11 +53,14 @@ function getMarkdownProcessor(remarkPlugins) {
   return proc
 }
 
+const defaultUrlTransform = value => value
+
 function getUrlTransformKey(fn) {
-  let key = urlTransformKeyByRef.get(fn)
+  const target = typeof fn === 'function' ? fn : defaultUrlTransform
+  let key = urlTransformKeyByRef.get(target)
   if (key === undefined) {
     key = `u${nextUrlTransformId += 1}`
-    urlTransformKeyByRef.set(fn, key)
+    urlTransformKeyByRef.set(target, key)
   }
   return key
 }
@@ -84,9 +87,10 @@ function sanitizeHast(tree, urlTransform) {
 
 function renderMarkdownHast(source, { remarkPlugins, components, urlTransform, cacheable = true }) {
   const text = typeof source === 'string' ? source : ''
+  const transform = typeof urlTransform === 'function' ? urlTransform : defaultUrlTransform
   const useCache = cacheable && text.length <= MAX_CACHED_MD_LEN
   const pKey = pluginKeyByRef.get(remarkPlugins) ?? 'x'
-  const cacheKey = useCache ? `${pKey}\0${getUrlTransformKey(urlTransform)}\0${text}` : ''
+  const cacheKey = useCache ? `${pKey}\0${getUrlTransformKey(transform)}\0${text}` : ''
   let tree
   if (useCache && hastCache.has(cacheKey)) {
     const hit = hastCache.get(cacheKey)
@@ -96,7 +100,7 @@ function renderMarkdownHast(source, { remarkPlugins, components, urlTransform, c
   } else {
     const proc = getMarkdownProcessor(remarkPlugins)
     const file = new VFile(text)
-    tree = sanitizeHast(proc.runSync(proc.parse(file), file), urlTransform)
+    tree = sanitizeHast(proc.runSync(proc.parse(file), file), transform)
     if (useCache) {
       hastCache.set(cacheKey, { tree, chars: text.length })
       hastCacheChars += text.length
