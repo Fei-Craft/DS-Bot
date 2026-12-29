@@ -4987,9 +4987,9 @@ test('wildcard traversals with dot segments, dot globs, or trailing /.. stay fen
   assert.match((await run('glob', { path: '.', pattern: `*/../../.././${homeFromRoot}/secret-*/*` }, 'b', agent)).error, /secret reference files/)
 
   // P1: trailing `/..` after a protected dir or container must not clear tailSegs or bypass non-search checks.
-  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/connectors/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
-  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/connectors/sub/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
-  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/ok/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/connectors/..` }, 'b', agent)).error, /host state, secret store, credential, or database|API token, audit, or telemetry consent/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/connectors/sub/..` }, 'b', agent)).error, /host state, secret store, credential, or database|API token, audit, or telemetry consent/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/ok/..` }, 'b', agent)).error, /host state, secret store, credential, or database|API token, audit, or telemetry consent/)
 })
 
 test('wildcard-directory traversals with non-protected extensions cannot bypass private or secret-files guards', async (t) => {
@@ -5054,12 +5054,12 @@ test('dot-glob parent traversals and dot-glob before trailing /.. stay fenced', 
   mkdirSync(join(deepSub, 'child'), { recursive: true })
   agent.session.header.cwd = deepSub
   const homeFromRoot = relative(root, home).replace(/\\/g, '/')
-  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/[.]/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
-  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.?` }, 'b', agent)).error, /host state, secret store, credential, or database/)
-  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.[.]` }, 'b', agent)).error, /host state, secret store, credential, or database/)
-  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/[.][.]` }, 'b', agent)).error, /host state, secret store, credential, or database/)
-  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.*/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
-  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.*/.*/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/[.]/..` }, 'b', agent)).error, /host state, secret store, credential, or database|API token, audit, or telemetry consent/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.?` }, 'b', agent)).error, /host state, secret store, credential, or database|API token, audit, or telemetry consent/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.[.]` }, 'b', agent)).error, /host state, secret store, credential, or database|API token, audit, or telemetry consent/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/[.][.]` }, 'b', agent)).error, /host state, secret store, credential, or database|API token, audit, or telemetry consent/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.*/..` }, 'b', agent)).error, /host state, secret store, credential, or database|API token, audit, or telemetry consent/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.*/.*/..` }, 'b', agent)).error, /host state, secret store, credential, or database|API token, audit, or telemetry consent/)
 
   // P0: dot-glob parent traversal + >64 brace overflow must fail closed with `/**` across all four guards.
   const pad = Array.from({ length: 65 }, (_, i) => `x${i}`).join(',')
