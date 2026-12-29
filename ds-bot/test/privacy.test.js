@@ -9217,6 +9217,85 @@ test('PR #4632 R8 R16: closure locks for plain-arg newline boundary and real tok
   assert.deepEqual(readVar(realBlock.endState.localVars, 'f'), ['1'], 'real token-start <# ... #> comment must still be skipped as whitespace')
 })
 
+test('PR #4632 R8 R17: MF1 block comment <# at operator value boundary is whitespace trivia not quote leak', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  // Each PoC was probed with real env.run('pwsh') on unmodified 24794423: ran:true before, ran:false after.
+  const attacks = [
+    'Get-Content("./d"+<# \' #>"1"+"a40000-1111-4222-8333-444444444444")',
+    'Get-Content("./d"+<# " #>"1"+"a40000-1111-4222-8333-444444444444")',
+    'Get-Content(("./d"+<# \' #>"1"+"a40000-1111-4222-8333-444444444444"))',
+    'Get-Content ("./d"+"1"+"a40000-1111-4222-8333-444444444444",<# \' #> "x")',
+    '(1+<# } #> 2); & { Get-Content("./d"+"1"+"a40000-1111-4222-8333-444444444444") }',
+  ]
+  const leaked = []
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'operator-boundary <# comments must not leak quote/paren state past #> (real path is ./' + P + '): ' + JSON.stringify(leaked))
+
+  // Post-guard unit on the exact R16 report PoC: $x gets 1 and Get-Content is its own command segment.
+  const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+  const reportPoc = '$f=\'1\'; $x=<# \' #> 1; Get-Content("./d"+$f+"a40000-1111-4222-8333-444444444444")'
+  const fl = privacyExports.analyzeShellFlow(reportPoc, env.project, {}, opts)
+  assert.deepEqual(readVar(fl.endState.localVars, 'x'), ['1'], 'report PoC $x must receive RHS value 1 after skipping comment: ' + JSON.stringify(readVar(fl.endState.localVars, 'x')))
+  assert.deepEqual(readVar(fl.endState.localVars, 'f'), ['1'], 'report PoC $f stays 1')
+  const cmds = privacyExports.parseShellFlow(reportPoc, opts).filter(e => e.kind === 'cmd').map(e => e.tokens.map(tok => tok.value))
+  assert.ok(cmds.some(tokens => tokens[0] === 'Get-Content'), 'Get-Content after #> must be an independent command segment: ' + JSON.stringify(cmds))
+})
+
+test('PR #4632 R8 R17: assignment RHS block comment value locks vs argument-mode composite boundary', { skip: process.platform === 'win32' }, (t) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r17-b-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+  const varOf = (script, key) => readVar(privacyExports.analyzeShellFlow(script, project, {}, opts).endState.localVars, key)
+  const toksOf = (script) => privacyExports.parseShellFlow(script, opts).filter(e => e.kind === 'cmd').map(e => e.tokens.map(tok => tok.value))
+
+  assert.deepEqual(varOf('$x=<# \' #> 1', 'x'), ['1'], '$x=<# ... #> 1 assigns exact value 1')
+  assert.deepEqual(varOf('$x =<# c #> 2', 'x'), ['2'], '$x =<# ... #> 2 assigns exact value 2')
+  assert.deepEqual(varOf('$x = <# c #> 1', 'x'), ['1'], '$x = <# ... #> 1 assigns exact value 1 without raw comment in RHS')
+
+  // Argument-mode composite bare words (foo=<#, Write-Output $x=<#) and mid-word Foo<# stay non-comment.
+  assert.deepEqual(toksOf('Write-Output foo=<#keepme#>'), [['Write-Output', 'foo=', '#keepme#']], 'foo=<# in command argument mode must not become block comment trivia')
+  assert.deepEqual(toksOf('Write-Output $x=<#keepme#>'), [['Write-Output', '$x=', '#keepme#']], 'argument-mode $x=<# after a command name must not become block comment trivia')
+  assert.deepEqual(varOf('$f=\'x\'; Write-Output Foo<# ; $f=\'1\'; x#>arg', 'f'), ['1'], 'mid-word Foo<# non-comment regression lock')
+})
+
+test('PR #4632 R8 R17: closure locks for block comment interior quote and paren isolation', { skip: process.platform === 'win32' }, (t) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r17-c-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+  const varOf = (script, key) => readVar(privacyExports.analyzeShellFlow(script, project, {}, opts).endState.localVars, key)
+
+  assert.deepEqual(varOf('$f=\'1\'; Write-Output <# $f=\'x\' " #>', 'f'), ['1'], 'unclosed double quote inside skipped comment must not escape past #>')
+  assert.deepEqual(varOf('$f=\'1\'; Write-Output <# "unclosed ( { #> 2', 'f'), ['1'], 'unclosed quote and parens inside skipped comment must not corrupt outer flow')
+})
+
 
 
 

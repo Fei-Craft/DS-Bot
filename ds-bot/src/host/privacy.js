@@ -3292,6 +3292,57 @@ function decodeAnsiCEscape(text, slashIdx) {
   return { decoded: `\\${nextCh}`, consumed: 2 }
 }
 
+// PowerShell assignment value start immediately after `=` (e.g. `$x=<#` or `$x =<#`) is in
+// expression mode, unlike `foo=<#` or `Write-Output $x=<#` which stay command-argument bare words.
+function isPsAssignmentRhsStart(text, ltIdx) {
+  const eqIdx = ltIdx - 1
+  if (text[eqIdx] !== '=') return false
+  let end = eqIdx - 1
+  while (end >= 0 && (text[end] === ' ' || text[end] === '\t')) end -= 1
+  let start = end + 1
+  while (start > 0 && !/[\s;|&(){}]/.test(text[start - 1])) start -= 1
+  const lhs = `${text.slice(start, end + 1)}=`
+  if (!/^\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*\+?=$/i.test(lhs)) return false
+  let p = start - 1
+  while (p >= 0 && (text[p] === ' ' || text[p] === '\t')) p -= 1
+  return p < 0 || /[;\n\r|&({]/.test(text[p])
+}
+
+// Pure operand-position check after binary `+` / `,` inside an unclosed `(...)` group/subexpression.
+// Both parseShellFlow and extractPowerShellScriptBlocks share this exact predicate so boundaries never diverge.
+function isPsParenBinaryOperatorRhsStart(text, ltIdx) {
+  const prev = text[ltIdx - 1]
+  if (prev !== '+' && prev !== ',') return false
+  if (ltIdx < 2 || /\s/.test(text[ltIdx - 2])) return false
+  let depth = 0
+  let quote = null
+  for (let i = 0; i < ltIdx - 1; i += 1) {
+    const ch = text[i]
+    if (quote === "'") {
+      if (ch === "'") quote = null
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '`') { i += 1; continue }
+      if (ch === '"') quote = null
+      continue
+    }
+    if (ch === '<' && text[i + 1] === '#') {
+      const end = text.indexOf('#>', i + 2)
+      i = end === -1 ? ltIdx : end + 1
+      continue
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue }
+    if (ch === '(') depth += 1
+    else if (ch === ')') depth = Math.max(0, depth - 1)
+  }
+  return depth > 0
+}
+
+function isPowerShellBlockCommentOperatorStart(text, ltIdx) {
+  return isPsAssignmentRhsStart(text, ltIdx) || isPsParenBinaryOperatorRhsStart(text, ltIdx)
+}
+
 function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpansion, powerShell = false } = {}) {
   const events = []
   let current = []
@@ -3796,9 +3847,9 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       i += 1
       continue
     }
-    if (powerShell && ch === '<' && text[i + 1] === '#' && paramDepth === 0 && !hasToken && (i === 0 || /[\s;|&()]/.test(text[i - 1]))) {
-      // Token-start PowerShell block comment <# ... #> is whitespace trivia (Foo<#Bar#> is not a comment).
-      if (hasToken) flushToken()
+    if (powerShell && ch === '<' && text[i + 1] === '#' && paramDepth === 0
+      && ((!hasToken && (i === 0 || /[\s;|&()]/.test(text[i - 1]))) || isPowerShellBlockCommentOperatorStart(text, i))) {
+      // Token-start or assignment-RHS <# ... #> is whitespace trivia (Foo<#Bar#> is not a comment).
       const blockEnd = text.indexOf('#>', i + 2)
       i = blockEnd === -1 ? text.length : blockEnd + 1
       continue
@@ -4584,6 +4635,36 @@ function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0) {
 // `rhsStart`: stops at top-level `;`, newline, pipeline `|`, or a `)` that closes an enclosing
 // `$(...)` / grouping outside RHS parentheses. Honors single quotes (`''` escape), double quotes
 // and PowerShell backtick escapes so quoted `;`/`)`/`+` never terminate the RHS early.
+function stripPsBlockComments(text) {
+  let out = ''
+  let quote = null
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (quote === "'") {
+      out += ch
+      if (ch === "'") {
+        if (text[i + 1] === "'") { out += "'"; i += 1 } else quote = null
+      }
+      continue
+    }
+    if (quote === '"') {
+      out += ch
+      if (ch === '`') { if (i + 1 < text.length) { out += text[i + 1]; i += 1 } continue }
+      if (ch === '"') quote = null
+      continue
+    }
+    if (ch === "'" || ch === '"') { quote = ch; out += ch; continue }
+    if (ch === '<' && text[i + 1] === '#') {
+      const end = text.indexOf('#>', i + 2)
+      i = end === -1 ? text.length : end + 1
+      out += ' '
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
 function scanPsAssignmentRhsEnd(text, rhsStart) {
   let parenDepth = 0
   let quote = null
@@ -4603,6 +4684,11 @@ function scanPsAssignmentRhsEnd(text, rhsStart) {
     }
     if (ch === '`') { i += 1; continue }
     if (ch === "'" || ch === '"') { quote = ch; continue }
+    if (ch === '<' && text[i + 1] === '#') {
+      const end = text.indexOf('#>', i + 2)
+      i = end === -1 ? text.length : end + 1
+      continue
+    }
     if (ch === '(') { parenDepth += 1; continue }
     if (ch === ')') {
       if (parenDepth > 0) { parenDepth -= 1; continue }
@@ -4662,6 +4748,11 @@ function scanPsParenClose(text, openIdx) {
     }
     if (ch === '`') { i += 1; continue }
     if (ch === "'" || ch === '"') { quote = ch; continue }
+    if (ch === '<' && text[i + 1] === '#') {
+      const end = text.indexOf('#>', i + 2)
+      i = end === -1 ? text.length : end + 1
+      continue
+    }
     if (ch === '(') depth += 1
     else if (ch === ')') {
       depth -= 1
@@ -5327,7 +5418,7 @@ function extractPowerShellScriptBlocks(rawText) {
         continue
       }
     }
-    const atTokenStart = i === 0 || /[\s;|&(){}]/.test(rawText[i - 1])
+    const atTokenStart = i === 0 || /[\s;|&(){}]/.test(rawText[i - 1]) || isPowerShellBlockCommentOperatorStart(rawText, i)
     if (atTokenStart && ch === '<' && next === '#') { blockComment = true; i += 1; continue }
     if (atTokenStart && ch === '#') { lineComment = true; continue }
     if (ch === "'" || ch === '"') { quote = ch; continue }
@@ -6558,7 +6649,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         const rhsEnd = scanPsAssignmentRhsEnd(rawText, rhsStart)
         psRawAssignByEvIdx.set(idx, {
           name: m[1] ? `env:${m[2]}` : m[2],
-          rhsRaw: rawText.slice(rhsStart, rhsEnd).trim(),
+          rhsRaw: stripPsBlockComments(rawText.slice(rhsStart, rhsEnd)).trim(),
           isAppend: m[3] === '+=',
         })
       }
@@ -6738,7 +6829,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     // resulting argument values into this command's own path candidates (independent of outer LHS).
     const psParenArg = powerShell && cmdIdx !== -1 ? psParenArgByEvIdx.get(evIdx) : undefined
     if (psParenArg !== undefined && psEvalOut?.evalPsConcatExpr) {
-      const argRes = psEvalOut.evalPsConcatExpr(psParenArg.innerRaw)
+      const argRes = psEvalOut.evalPsConcatExpr(stripPsBlockComments(psParenArg.innerRaw))
       if (argRes.ok && argRes.values.length > 0) {
         for (const baseDir of bases) {
           for (const argVal of argRes.values) {
