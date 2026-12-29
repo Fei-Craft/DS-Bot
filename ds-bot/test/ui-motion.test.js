@@ -144,6 +144,24 @@ test('set-prefs persists reduced and off effects tiers independently of bot moti
   assert.deepEqual(invalidRes, { ok: false, error: { code: 'bot/invalid', message: 'Effects must be full, reduced or off', details: {} } })
 })
 
+test('set-prefs persists settingsExpanded=false for compact mode and clears on true or null', async (t) => {
+  const host = startHost()
+  t.after(host.stop)
+
+  assert.equal('settingsExpanded' in (host.saved().prefs ?? {}), false)
+
+  await host.call('set-prefs', { settingsExpanded: false })
+  assert.equal(host.saved().prefs.settingsExpanded, false)
+
+  await host.call('set-prefs', { settingsExpanded: true })
+  assert.equal('settingsExpanded' in host.saved().prefs, false)
+
+  await host.call('set-prefs', { settingsExpanded: false })
+  assert.equal(host.saved().prefs.settingsExpanded, false)
+  await host.call('set-prefs', { settingsExpanded: null })
+  assert.equal('settingsExpanded' in host.saved().prefs, false)
+})
+
 test('effectsOf normalizes missing and unknown values to full', () => {
   assert.equal(effectsOf(undefined), 'full')
   assert.equal(effectsOf(null), 'full')
