@@ -1786,10 +1786,10 @@ export function takeDraftAttachments(chatKey: string): DraftAttachment[] {
 }
 
 // Aborts remote staged entries and in-flight uploads on `hostId` without bumping
-// `hostTeardownGenerations`, deleting local `entries`/`inflightOutbox`, or deleting
-// local cached files (`item.cleanup?.()`). Used on passive cloud-auth expiry so
-// unsent drafts and outbox items stay intact and retryable until explicit sign-out
-// or a verified account switch.
+// `hostTeardownGenerations`, deleting local draft `entries`, or deleting local
+// cached files (`item.cleanup?.()`). Used on passive cloud-auth expiry so unsent
+// drafts and outbox items stay intact and retryable until explicit sign-out or a
+// verified account switch.
 export function abortHostStagedAttachments(
   hostId: string,
   call?: AttachmentCall,
@@ -1840,15 +1840,11 @@ export function abortHostStagedAttachments(
   }
   for (const [attachment, info] of [...inflightOutbox.entries()]) {
     if (info.hostId !== hostId) continue
-    const hasRemote = Boolean(
-      attachment.handle?.uploadId
-      ?? attachment.uploadId
-      ?? attachment.handle?.stagedId
-      ?? attachment.stagedId
-      ?? attachment.handle?.promise
-      ?? attachment.promise,
-    )
-    if (!hasRemote) continue
+    // Remove from inflightOutbox before handing the quota reservation to
+    // inflightHostAborts/pendingHostAborts so the slot/bytes are never
+    // double-counted while the abort is in flight or retained after confirmation.
+    // Chat.tsx's outbox row and local cached files stay intact for retry.
+    inflightOutbox.delete(attachment)
     const committedAt = info.committedAt ?? attachment.handle?.stagedAt
     const quota: PendingAbortQuota = {
       kind: info.kind,

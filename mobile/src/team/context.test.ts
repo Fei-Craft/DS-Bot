@@ -613,7 +613,10 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
   assert.equal(draftAttachmentsOf(chatC)[0]?.stagedId, 'staged-c-1')
 
   let clearOutboxFired = 0
-  const unsubClearOutbox = onClearAllDraftAttachments(() => { clearOutboxFired += 1 })
+  const unsubClearOutbox = onClearAllDraftAttachments(() => {
+    clearOutboxFired += 1
+    outboxFileB.cleanup?.()
+  })
   const genBeforeAuthExpiry = hostTeardownGeneration('host-b')
   try {
     events.length = 0
@@ -635,7 +638,7 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
     assert.equal(draftAttachmentsOf(chatB).length, 1, 'passive cloud-auth expiry must keep draft attachment entry on active relay host')
     assert.equal(draftAttachmentsOf(chatB)[0]?.status, 'error')
     assert.equal(draftAttachmentsOf(chatB)[0]?.stagedId, undefined)
-    assert.equal(hostOutboxAttachmentCount('host-b'), 1, 'passive cloud-auth expiry must keep inflightOutbox entry')
+    assert.equal(hostOutboxAttachmentCount('host-b'), 0, 'passive cloud-auth expiry must release inflightOutbox quota after aborting remote staged entry')
     assert.equal(fileB.cleaned, false, 'passive cloud-auth expiry must preserve local cached file for draft attachment')
     assert.equal(outboxFileB.cleaned, false, 'passive cloud-auth expiry must preserve outbox local file for retry')
     assert.equal(clearOutboxFired, 0, 'passive cloud-auth expiry must not clear Chat.tsx outbox rows')

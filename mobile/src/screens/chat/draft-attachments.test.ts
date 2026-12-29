@@ -2253,7 +2253,7 @@ test('pendingHostAborts protects active quota-bearing entries from eviction by q
   clearPendingHostAborts()
 })
 
-test('abortHostStagedAttachments aborts remote staged entries without deleting entries, inflightOutbox, or local cached files', async () => {
+test('abortHostStagedAttachments aborts remote staged entries without double-counting quota or deleting local cached files', async () => {
   await clearAllDraftAttachments()
   clearPendingHostAborts()
 
@@ -2292,27 +2292,42 @@ test('abortHostStagedAttachments aborts remote staged entries without deleting e
   assert.equal(draftAttachmentsOf(chatA)[0]?.stagedId, 'staged-ao-a-1')
   assert.equal(takenOutbox[0]?.stagedId, 'staged-ao-out-1')
   assert.equal(draftAttachmentsOf(chatB)[0]?.stagedId, 'staged-ao-b-1')
+  assert.equal(hostAttachmentCount(hostA), 2)
+  assert.equal(hostAttachmentBytes(hostA), 2048)
 
   const aborted: string[] = []
+  const abortResolvers: Array<() => void> = []
   const genBefore = hostTeardownGeneration(hostA)
-  await abortHostStagedAttachments(hostA, async (endpoint, payload) => {
+  const abortPromise = abortHostStagedAttachments(hostA, (endpoint, payload) => {
     if (endpoint === 'stage-upload-abort') {
       const id = (payload as { id?: string } | undefined)?.id
       if (id) aborted.push(id)
     }
-    return { ok: true }
+    return new Promise(resolve => {
+      abortResolvers.push(() => resolve({ ok: true }))
+    })
   })
+
+  // While abort RPCs are in flight, quota transfers cleanly from draft/inflightOutbox to
+  // inflightHostAborts without double-counting slots or bytes.
+  assert.equal(hostOutboxAttachmentCount(hostA), 0, 'must release inflightOutbox entry immediately to avoid double-counting')
+  assert.equal(isOutboxAttachmentTracked(takenOutbox[0]!), false)
+  assert.equal(hostAttachmentCount(hostA), 2, 'must not double-count slots while abort RPCs are in flight')
+  assert.equal(hostAttachmentBytes(hostA), 2048, 'must not double-count bytes while abort RPCs are in flight')
+
+  for (const resolve of abortResolvers) resolve()
+  await abortPromise
 
   assert.equal(aborted.includes('staged-ao-a-1'), true)
   assert.equal(aborted.includes('staged-ao-out-1'), true)
   assert.equal(aborted.includes('staged-ao-b-1'), false, 'must not abort unrelated host staged entries')
   assert.equal(hostTeardownGeneration(hostA), genBefore, 'must not bump hostTeardownGeneration')
+  assert.equal(hostAttachmentCount(hostA), 0, 'host slot quota must drop to 0 once aborts confirm')
+  assert.equal(hostAttachmentBytes(hostA), 0, 'host byte quota must drop to 0 once aborts confirm')
   assert.equal(draftAttachmentsOf(chatA).length, 1, 'must keep draft entry in store')
   assert.equal(draftAttachmentsOf(chatA)[0]?.status, 'error')
   assert.equal(draftAttachmentsOf(chatA)[0]?.stagedId, undefined)
   assert.equal(draftFileA.cleaned, false, 'must keep local cached file intact')
-  assert.equal(hostOutboxAttachmentCount(hostA), 1, 'must keep inflightOutbox entry tracked')
-  assert.equal(isOutboxAttachmentTracked(takenOutbox[0]!), true)
   assert.equal(takenOutbox[0]?.stagedId, undefined)
   assert.equal(outboxFileA.cleaned, false, 'must keep outbox local cached file intact')
   assert.equal(draftAttachmentsOf(chatB)[0]?.status, 'ready')
