@@ -8512,7 +8512,7 @@ export function install(rt) {
   }
 
   ctx.effect?.(() => () => {
-    for (const id of [...restNotes.keys()]) cancelRestNote(id)
+    for (const id of Array.from(restNotes.keys())) cancelRestNote(id)
   }, 'ds-bot: notes written ahead')
 
   // At the end of a turn past the check line, the steward decides once. Either way

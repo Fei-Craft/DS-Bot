@@ -164,7 +164,7 @@ const render = (nextProps) => {
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 10))
 const applyPrefPatch = (patch) => {
-  const nextPrefs = { ...(props.roster.prefs ?? {}) }
+  const nextPrefs = { ...props.roster.prefs }
   if ('defaultWorkMode' in patch) {
     if (patch.defaultWorkMode === 'router') nextPrefs.defaultWorkMode = 'router'
     else delete nextPrefs.defaultWorkMode
