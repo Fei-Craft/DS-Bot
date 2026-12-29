@@ -347,6 +347,7 @@ export const KO = {
   'In catalog via {name}': '{name}을(를) 통해 카탈로그에 포함',
   'Allow it in Shared capabilities.': '공유 기능에서 허용하세요.',
   'Background work': '백그라운드 작업',
+  'New part after a break (hours)': '오래 쉰 뒤 새 파트로 전환(시간)',
   'Background commands after (seconds)': '명령 백그라운드 전환(초)',
   'A new reply is waiting': "새 답변이 도착했습니다",
   'Opening…': '여는 중…',
