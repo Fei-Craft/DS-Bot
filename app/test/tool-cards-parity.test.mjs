@@ -811,14 +811,25 @@ test('Subagent card opens child session in viewer, and background job card strea
     const [activeListDot] = h.all(activeListTree, n => n.props?.['data-status-ind'] !== undefined)
     assert.equal(activeListDot?.props?.['data-state'], 'working')
     assert.equal(listFeedListeners.size, 1)
+    // Collapsing a running job_list card must keep live status sync and 'working' indicator active.
+    const [listHeadBtn] = h.all(activeListTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-head')
+    assert.ok(listHeadBtn, 'job_list header button must exist')
+    listHeadBtn.props.onClick()
+    const collapsedListTree = listInst.render()
+    const [collapsedListDot] = h.all(collapsedListTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(collapsedListDot?.props?.['data-state'], 'working', 'collapsed running job_list must remain working')
+    assert.equal(listFeedListeners.size, 1, 'collapsed running job_list must stay subscribed to feed')
     listLiveDone = true
     for (const fn of listFeedListeners) fn('jobs', { sessionId: 'parent-1' })
     await tick()
     const doneListTree = listInst.render()
-    assert.match(h.textOf(doneListTree), /Completed/)
     const [doneListDot] = h.all(doneListTree, n => n.props?.['data-status-ind'] !== undefined)
-    assert.equal(doneListDot?.props?.['data-state'], 'ok')
+    assert.equal(doneListDot?.props?.['data-state'], 'ok', 'collapsed job_list must transition to ok once jobs finish')
     assert.equal(listFeedListeners.size, 0, 'job_list must unsubscribe once no jobs remain active')
+    // Re-expand to verify the body also reflects the completed job state.
+    const [doneHeadBtn] = h.all(doneListTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-head')
+    doneHeadBtn.props.onClick()
+    assert.match(h.textOf(listInst.render()), /Completed/)
     listInst.unmount()
 
     // 5. Historical completed job_list card neither fetches job-list nor subscribes to feed.

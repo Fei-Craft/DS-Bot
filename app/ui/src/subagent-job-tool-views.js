@@ -386,9 +386,11 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
   }, [sessionId, toolName, parsedList.length])
 
   const snapshotListActive = toolName === 'job_list' && phase === 'result' && parsedList.some(isActiveJob)
+  // Keep lightweight `job-list` feed sync active even when collapsed (matching `job_output`'s
+  // `watchCollapsedStatus`) so running `job_list` headers stay `working` and transition to `ok`
+  // or `muted` automatically once jobs finish or are pruned.
   const watchJobList = snapshotListActive
     && Boolean(sessionId)
-    && disclosure.expanded
     && !listUnavailable
     && (liveJobs === null || liveJobs.some(isActiveJob))
 

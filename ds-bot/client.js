@@ -112325,7 +112325,12 @@ var CODE_LABELS = {
 };
 var isMac = () => {
   if (typeof navigator === "undefined") return false;
-  return /Mac|iPhone|iPad|iPod/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || "");
+  const uaPlatform = navigator.userAgentData?.platform;
+  if (uaPlatform) {
+    if (/mac|ios|iphone|ipad|ipod/i.test(uaPlatform)) return true;
+    if (/win|linux|android|cros/i.test(uaPlatform)) return false;
+  }
+  return /mac|ios|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
 };
 var resolveMods = (binding, mac) => ({
   meta: Boolean(mac && binding.mod),
@@ -112399,7 +112404,12 @@ init_text();
 var STORAGE_KEY = STORAGE.shortcuts;
 function isMacPlatform() {
   if (typeof navigator === "undefined") return false;
-  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
+  const uaPlatform = navigator.userAgentData?.platform;
+  if (uaPlatform) {
+    if (/mac|ios|iphone|ipad|ipod/i.test(uaPlatform)) return true;
+    if (/win|linux|android|cros/i.test(uaPlatform)) return false;
+  }
+  return /mac|ios|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
 }
 var MOUSE_BACK_CODE = "MouseBack";
 var MOUSE_FORWARD_CODE = "MouseForward";

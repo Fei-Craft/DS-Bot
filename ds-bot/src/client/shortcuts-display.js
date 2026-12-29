@@ -43,7 +43,12 @@ const CODE_LABELS = {
 
 const isMac = () => {
   if (typeof navigator === 'undefined') return false
-  return /Mac|iPhone|iPad|iPod/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '')
+  const uaPlatform = navigator.userAgentData?.platform
+  if (uaPlatform) {
+    if (/mac|ios|iphone|ipad|ipod/i.test(uaPlatform)) return true
+    if (/win|linux|android|cros/i.test(uaPlatform)) return false
+  }
+  return /mac|ios|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '')
 }
 
 const resolveMods = (binding, mac) => ({
