@@ -1679,3 +1679,94 @@ test('explicit text-only group pick succeeds cleanly when current shared provide
   assert.equal(savedAfterVision.rooms[room.id].model, 'other/text-only')
   assert.deepEqual(savedAfterVision.sessionModelSelections[room.id]?.resolved, { provider: 'other', model: 'vision' })
 })
+
+test('readCatalog pre-fetches reasoning efforts for room.model even when no Bot uses it, and read-only resolveCallConfig validates text-only room picks without mutating live Session twice', async (t) => {
+  const { rt, ctx, stop } = await start()
+  t.after(stop)
+
+  const agentSelects = []
+  const resolveCalls = []
+  let refuseTextOnlyConfig = false
+  const agents = new Map()
+  const ensureAgent = (id) => {
+    if (!agents.has(id)) {
+      let current = { provider: 'visionp', model: 'vision-chat' }
+      agents.set(id, {
+        id,
+        session: { id, requestHeader: () => ({ config: current }) },
+        model: {
+          current: () => current,
+          select: (sel) => {
+            agentSelects.push(`${id}:${sel.provider}/${sel.model}`)
+            current = { ...sel }
+          },
+        },
+        followup() {},
+      })
+    }
+    return agents.get(id)
+  }
+
+  ctx.agents = { get: id => ensureAgent(id) }
+  ctx.sessions = { flush: async () => true }
+  ctx.sessionController.resolveAgent = async (sessionId) => ({ agent: ensureAgent(sessionId) })
+  ctx.llm.listProviders = () => [
+    { id: 'visionp', name: 'Vision Provider' },
+    { id: 'textp', name: 'Text Provider' },
+  ]
+  ctx.llm.listModels = async (provider) => {
+    if (provider === 'visionp') return [{ id: 'vision-chat', name: 'Vision Chat', inputModalities: ['text', 'image'] }]
+    return [{ id: 'reasoner', name: 'Reasoner', inputModalities: ['text'] }]
+  }
+  ctx.llm.resolveModelInfo = async (provider, model) => {
+    if (provider === 'textp' && model === 'reasoner') {
+      return {
+        id: 'reasoner',
+        inputModalities: ['text'],
+        reasoning: {
+          defaultEffort: 'medium',
+          efforts: [{ id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }],
+        },
+      }
+    }
+    return { id: 'vision-chat', inputModalities: ['text', 'image'] }
+  }
+  ctx.llm.resolveCallConfig = async (sel) => {
+    resolveCalls.push(`${sel.provider}/${sel.model}${sel.reasoningEffort ? `:${sel.reasoningEffort}` : ''}`)
+    if (refuseTextOnlyConfig && sel.provider === 'textp' && sel.model === 'reasoner') {
+      throw Object.assign(new Error('Text model refused by config'), { code: 'session/model-unavailable' })
+    }
+    return {}
+  }
+
+  // Create a group whose members run on visionp/vision-chat (no Bot uses textp/reasoner).
+  rt.state.bots.a.model = 'visionp/vision-chat'
+  rt.state.bots.b.model = 'visionp/vision-chat'
+  const room = await rt.createRoom({ name: 'Team', members: ['a', 'b'] })
+
+  // 1. When resolveCallConfig rejects the text-only pick, agent.model.select is NEVER called.
+  agentSelects.length = 0
+  resolveCalls.length = 0
+  refuseTextOnlyConfig = true
+  const rejected = await rt.channelCall('room-model', { roomId: room.id, ref: 'textp/reasoner', effort: 'high' })
+  assert.equal(rejected.ok, false)
+  assert.deepEqual(agentSelects, [], 'refused text-only pick must not mutate live group Session')
+
+  // 2. When resolveCallConfig accepts the text-only pick, live group Session is mutated ONLY ONCE
+  //    (directly to image-capable visionp/vision-chat, never first to textp/reasoner).
+  refuseTextOnlyConfig = false
+  agentSelects.length = 0
+  resolveCalls.length = 0
+  const accepted = await rt.channelCall('room-model', { roomId: room.id, ref: 'textp/reasoner', effort: 'high' })
+  assert.equal(accepted.ok, true, JSON.stringify(accepted))
+  assert.ok(resolveCalls.includes('textp/reasoner:high'), 'text-only pick and effort must be validated via resolveCallConfig')
+  assert.deepEqual(agentSelects, [`${room.id}:visionp/vision-chat`], 'live group Session must be mutated strictly once for the final image-capable route')
+  assert.equal(rt.roomOf(room.id).model, 'textp/reasoner')
+  assert.equal(rt.roomOf(room.id).effort, 'high')
+
+  // 3. readCatalog() pre-fetches reasoning efforts for room.model ('textp/reasoner') even though no Bot uses it.
+  rt.dropCatalog()
+  const entries = await rt.catalog({ fresh: true })
+  const roomModelEntry = entries.find(e => e.ref === 'textp/reasoner')
+  assert.ok(roomModelEntry?.reasoning?.efforts?.some(e => e.id === 'high'), 'readCatalog must pre-fetch reasoning efforts for room.model')
+})

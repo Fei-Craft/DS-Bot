@@ -39,6 +39,7 @@ function roomBatch(actions, roomId) {
       last: Promise.resolve(), running: 0,
       target: { epoch: 0, model: null },
       written: { room: null, bots: new Map() },
+      lastResults: null,
       viewers: new Set(), runs: new Set(),
     }
     rooms.set(roomId, batch)
@@ -50,21 +51,27 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
   const batch = roomBatch(actions, room.id)
   const [busy, setBusy] = useState(() => batch.running > 0)
   const [pendingModel, setPendingModel] = useState(() => batch.target.model)
-  const [results, setResults] = useState(null)
+  const [results, setResults] = useState(() => batch.lastResults)
   const busyCb = useRef(onBusyChange)
   busyCb.current = onBusyChange
   useEffect(() => {
     busyCb.current?.(busy)
   }, [busy])
   const viewer = useRef(null)
-  if (viewer.current === null) viewer.current = { setBusy, setPendingModel }
-  else { viewer.current.setBusy = setBusy; viewer.current.setPendingModel = setPendingModel }
+  if (viewer.current === null) viewer.current = { setBusy, setPendingModel, setResults }
+  else {
+    viewer.current.setBusy = setBusy
+    viewer.current.setPendingModel = setPendingModel
+    viewer.current.setResults = setResults
+  }
   const syncViewers = () => {
     const nextBusy = batch.running > 0
     const nextModel = batch.target.model
+    const nextResults = batch.lastResults
     for (const entry of batch.viewers) {
       entry.setBusy(nextBusy)
       entry.setPendingModel(nextModel)
+      entry.setResults(nextResults)
     }
   }
   useLayoutEffect(() => { batch.viewers.add(viewer.current) })
@@ -74,6 +81,7 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
     // initial render and commit.
     setBusy(batch.running > 0)
     setPendingModel(batch.target.model)
+    setResults(batch.lastResults)
     return () => {
       batch.viewers.delete(viewer.current)
       // With no picker left on screen for this room, remaining unstarted member
@@ -145,8 +153,12 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
     running.current += 1
     syncViewers()
     return run.then((entries) => {
-      if (entries === null || runState.cancelled) return false
-      setResults(entries)
+      if (entries === null) return false
+      // Always publish settled results to batch.lastResults so a remounted picker shows
+      // partial/skipped outcomes instead of silently clearing the spinner.
+      batch.lastResults = entries
+      syncViewers()
+      if (runState.cancelled) return false
       // The knob follows the group's own Session, so anything short of a write there sends
       // the save back as a failure and lets `EffortBar` fall back to what it really runs on.
       const own = entries.find(entry => entry.group)
@@ -184,7 +196,16 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       leading,
       onPick: (ref) => {
         if (readOnly || !ref) return
-        target.current = { epoch: target.current.epoch + 1, model: ref }
+        const { room: currentRoom, roster: currentRoster } = latest.current
+        const activeModel = target.current.model ?? overlay(currentRoom, written.current.room, currentRoster?.revision).model
+        if (activeModel === ref) {
+          // Re-clicking the already-active model mid-batch must not invalidate queued effort
+          // runs or queue a redundant unchanged batch that overwrites their status.
+          if (running.current > 0) return
+          target.current = { ...target.current, model: ref }
+        } else {
+          target.current = { epoch: target.current.epoch + 1, model: ref }
+        }
         syncViewers()
         apply(ref, undefined, target.current.epoch)?.catch(() => {})
       },

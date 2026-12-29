@@ -3694,6 +3694,8 @@ var init_zh = __esm({
       [/^The agent preset "(.+)" of (.+) cannot run a Bot in this DeepSeek Harness, so it keeps the preset its running conversations were made with\. Pick another preset in the Bot's settings\.$/, "$2 的 Agent 预设「$1」无法在当前 DeepSeek Harness 中运行 Bot，因此已有的对话会继续沿用创建时的预设。请在 Bot 设置里换一个预设。"],
       [/^Only the user can choose the agent preset of (.+)$/, "只有你能选择 $1 的 Agent 预设"],
       [/^Model (.+) is not available\. Available: (.*)$/, "模型 $1 不可用。可用的：$2"],
+      [/^Model (.+) is not available$/, "模型 $1 不可用"],
+      [/^Model (.+) could not be applied$/, "无法应用模型 $1"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "$1 的 API key 是在 DS Bot 之外设置的，这里改不了"],
       [/^The API key for (.+) cannot be removed while settings are read-only$/, "设置为只读，无法移除 $1 的 API key"],
       [/^The API key for (.+) cannot be set while settings are read-only$/, "设置为只读，无法设置 $1 的 API key"],
@@ -3858,6 +3860,8 @@ var init_zh = __esm({
       "A group chat needs at least two Bots": "群聊至少要两个 Bot",
       "The admin must be a member of the group": "管理员必须是群成员",
       "Unknown group chat": "找不到这个群聊",
+      "Choose a model API for a group chat": "请为群聊选择模型 API",
+      "This group has moved to a new Session": "这个群聊已切换到新会话",
       "Not a member of that group": "这个 Bot 不在这个群聊里",
       "No Bot is left in this group chat": "这个群聊里已经没有 Bot 了",
       "That group chat has been deleted": "这个群聊已经删除了",
@@ -7064,6 +7068,8 @@ var init_ja = __esm({
       "A group chat needs at least two Bots": "グループチャットには少なくとも 2 つの Bot が必要です",
       "The admin must be a member of the group": "管理者はグループのメンバーである必要があります",
       "Unknown group chat": "該当するグループチャットが見つかりません",
+      "Choose a model API for a group chat": "グループチャットにはモデル API を選択してください",
+      "This group has moved to a new Session": "このグループは新しいセッションへ移行しました",
       "Not a member of that group": "この Bot はそのグループのメンバーではありません",
       "No Bot is left in this group chat": "このグループチャットに Bot が残っていません",
       "That group chat has been deleted": "そのグループチャットは削除されています",
@@ -8648,6 +8654,8 @@ var init_ja = __esm({
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "プラグインファイルがコンテンツハッシュの上限を超えています（$1）。ファイルはハッシュ化されていません。このまま実行するには「設定 → プラグイン」で承認するか、プラグインを削除して再インストールしてください。"],
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "メールサーバー $1 に接続できませんでした。サーバーアドレスを確認してください。"],
       [/^Model (.+) is not available\. Available: (.*)$/, "モデル $1 は利用できません。利用可能: $2"],
+      [/^Model (.+) is not available$/, "モデル $1 は利用できません"],
+      [/^Model (.+) could not be applied$/, "モデル $1 を適用できませんでした"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "$1 の API キーは DS Bot の外部で設定されているため、ここでは変更できません"],
       [/^The API key for (.+) cannot be removed while settings are read-only$/, "設定が読み取り専用のため、$1 の API キーを削除できません"],
       [/^The API key for (.+) cannot be set while settings are read-only$/, "設定が読み取り専用のため、$1 の API キーを設定できません"],
@@ -11986,6 +11994,8 @@ var init_ko = __esm({
       "A group chat needs at least two Bots": "그룹 채팅에는 최소 2개의 Bot이 필요합니다",
       "The admin must be a member of the group": "관리자는 그룹 멤버여야 합니다",
       "Unknown group chat": "찾을 수 없는 그룹 채팅입니다",
+      "Choose a model API for a group chat": "그룹 채팅에는 모델 API를 선택하세요",
+      "This group has moved to a new Session": "이 그룹이 새 세션으로 이동되었습니다",
       "Not a member of that group": "이 봇은 해당 그룹의 멤버가 아닙니다",
       "No Bot is left in this group chat": "이 그룹 채팅에 남은 Bot이 없습니다",
       "That group chat has been deleted": "이미 삭제된 그룹 채팅입니다",
@@ -13571,6 +13581,8 @@ var init_ko = __esm({
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "플러그인 파일이 콘텐츠 해시 한도를 초과했습니다($1). 파일 해시가 계산되지 않았습니다. 그대로 실행하려면 설정 → 플러그인에서 승인하거나 플러그인을 제거 후 다시 설치하세요."],
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "메일 서버 $1에 연결할 수 없습니다. 서버 주소를 확인하세요."],
       [/^Model (.+) is not available\. Available: (.*)$/, "모델 $1을(를) 사용할 수 없습니다. 사용 가능: $2"],
+      [/^Model (.+) is not available$/, "모델 $1을(를) 사용할 수 없습니다"],
+      [/^Model (.+) could not be applied$/, "모델 $1을(를) 적용할 수 없습니다"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "$1의 API 키는 DS Bot 외부에서 설정되어 여기서 변경할 수 없습니다"],
       [/^The API key for (.+) cannot be removed while settings are read-only$/, "설정이 읽기 전용이므로 $1의 API 키를 제거할 수 없습니다"],
       [/^The API key for (.+) cannot be set while settings are read-only$/, "설정이 읽기 전용이므로 $1의 API 키를 설정할 수 없습니다"],
@@ -16910,6 +16922,8 @@ var init_es = __esm({
       "A group chat needs at least two Bots": "Un chat grupal necesita al menos dos Bots",
       "The admin must be a member of the group": "El administrador debe ser miembro del grupo",
       "Unknown group chat": "Chat grupal desconocido",
+      "Choose a model API for a group chat": "Elige una API de modelo para un chat grupal",
+      "This group has moved to a new Session": "Este grupo se ha movido a una nueva sesión",
       "Not a member of that group": "Este Bot no es miembro de ese grupo",
       "No Bot is left in this group chat": "No queda ningún Bot en este chat grupal",
       "That group chat has been deleted": "Ese chat grupal ha sido eliminado",
@@ -18495,6 +18509,8 @@ var init_es = __esm({
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "Los archivos del plugin superan el límite de hash de contenido ($1). No se calculó el hash de sus archivos; apruébalo en Configuración → Plugins para ejecutarlo de todos modos, o elimínalo y vuelve a instalarlo."],
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "No se pudo conectar con el servidor de correo en $1. Comprueba la dirección del servidor."],
       [/^Model (.+) is not available\. Available: (.*)$/, "El modelo $1 no está disponible. Disponibles: $2"],
+      [/^Model (.+) is not available$/, "El modelo $1 no está disponible"],
+      [/^Model (.+) could not be applied$/, "No se pudo aplicar el modelo $1"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "La clave API de $1 está configurada fuera de DS Bot y no se puede cambiar aquí"],
       [/^The API key for (.+) cannot be removed while settings are read-only$/, "No se puede eliminar la clave API de $1 mientras la configuración es de solo lectura"],
       [/^The API key for (.+) cannot be set while settings are read-only$/, "No se puede establecer la clave API de $1 mientras la configuración es de solo lectura"],
@@ -21791,6 +21807,8 @@ var init_fr = __esm({
       "A group chat needs at least two Bots": "Une discussion de groupe nécessite au moins deux Bots",
       "The admin must be a member of the group": "L’admin doit être membre du groupe",
       "Unknown group chat": "Discussion de groupe introuvable",
+      "Choose a model API for a group chat": "Choisissez une API de modèle pour une discussion de groupe",
+      "This group has moved to a new Session": "Ce groupe a été déplacé vers une nouvelle session",
       "Not a member of that group": "Ce Bot n'est pas membre de ce groupe",
       "No Bot is left in this group chat": "Il ne reste plus aucun Bot dans cette discussion de groupe",
       "That group chat has been deleted": "Cette discussion de groupe a été supprimée",
@@ -23375,6 +23393,8 @@ var init_fr = __esm({
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "Les fichiers du plugin dépassent la limite de hachage de contenu ($1). Ses fichiers n’ont pas été hachés ; approuvez-le dans Paramètres → Plugins pour l’exécuter malgré tout, ou supprimez-le puis réinstallez-le."],
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "Impossible de joindre le serveur de messagerie à l’adresse $1. Vérifiez l’adresse du serveur."],
       [/^Model (.+) is not available\. Available: (.*)$/, "Le modèle $1 n’est pas disponible. Disponibles : $2"],
+      [/^Model (.+) is not available$/, "Le modèle $1 n’est pas disponible"],
+      [/^Model (.+) could not be applied$/, "Impossible d’appliquer le modèle $1"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "La clé API de $1 est définie hors de DS Bot et ne peut pas être modifiée ici"],
       [/^The API key for (.+) cannot be removed while settings are read-only$/, "Impossible de supprimer la clé API de $1 tant que les paramètres sont en lecture seule"],
       [/^The API key for (.+) cannot be set while settings are read-only$/, "Impossible de définir la clé API de $1 tant que les paramètres sont en lecture seule"],
@@ -26713,6 +26733,8 @@ var init_de = __esm({
       "A group chat needs at least two Bots": "Ein Gruppenchat benötigt mindestens zwei Bots",
       "The admin must be a member of the group": "Der Admin muss Mitglied der Gruppe sein",
       "Unknown group chat": "Gruppenchat nicht gefunden",
+      "Choose a model API for a group chat": "Wähle eine Modell-API für einen Gruppenchat",
+      "This group has moved to a new Session": "Diese Gruppe wurde in eine neue Sitzung verschoben",
       "Not a member of that group": "Kein Mitglied dieser Gruppe",
       "No Bot is left in this group chat": "In diesem Gruppenchat ist kein Bot mehr übrig",
       "That group chat has been deleted": "Dieser Gruppenchat wurde gelöscht",
@@ -28298,6 +28320,8 @@ var init_de = __esm({
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "Die Plugin-Dateien überschreiten das Inhalts-Hash-Limit ($1). Seine Dateien wurden nicht gehasht; genehmige es in Einstellungen → Plugins, um es trotzdem auszuführen, oder entferne und installiere es erneut."],
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "Mailserver unter $1 nicht erreichbar. Bitte prüfe die Serveradresse."],
       [/^Model (.+) is not available\. Available: (.*)$/, "Modell $1 ist nicht verfügbar. Verfügbar: $2"],
+      [/^Model (.+) is not available$/, "Modell $1 ist nicht verfügbar"],
+      [/^Model (.+) could not be applied$/, "Modell $1 konnte nicht angewendet werden"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "Der API-Schlüssel für $1 wurde außerhalb von DS Bot gesetzt und kann hier nicht geändert werden"],
       [/^The API key for (.+) cannot be removed while settings are read-only$/, "Der API-Schlüssel für $1 kann nicht entfernt werden, solange die Einstellungen schreibgeschützt sind"],
       [/^The API key for (.+) cannot be set while settings are read-only$/, "Der API-Schlüssel für $1 kann nicht gesetzt werden, solange die Einstellungen schreibgeschützt sind"],
@@ -139104,6 +139128,7 @@ function roomBatch(actions, roomId) {
       running: 0,
       target: { epoch: 0, model: null },
       written: { room: null, bots: /* @__PURE__ */ new Map() },
+      lastResults: null,
       viewers: /* @__PURE__ */ new Set(),
       runs: /* @__PURE__ */ new Set()
     };
@@ -139115,24 +139140,27 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
   const batch = roomBatch(actions, room2.id);
   const [busy, setBusy] = (0, import_react155.useState)(() => batch.running > 0);
   const [pendingModel, setPendingModel] = (0, import_react155.useState)(() => batch.target.model);
-  const [results, setResults] = (0, import_react155.useState)(null);
+  const [results, setResults] = (0, import_react155.useState)(() => batch.lastResults);
   const busyCb = (0, import_react155.useRef)(onBusyChange);
   busyCb.current = onBusyChange;
   (0, import_react155.useEffect)(() => {
     busyCb.current?.(busy);
   }, [busy]);
   const viewer = (0, import_react155.useRef)(null);
-  if (viewer.current === null) viewer.current = { setBusy, setPendingModel };
+  if (viewer.current === null) viewer.current = { setBusy, setPendingModel, setResults };
   else {
     viewer.current.setBusy = setBusy;
     viewer.current.setPendingModel = setPendingModel;
+    viewer.current.setResults = setResults;
   }
   const syncViewers = () => {
     const nextBusy = batch.running > 0;
     const nextModel2 = batch.target.model;
+    const nextResults = batch.lastResults;
     for (const entry of batch.viewers) {
       entry.setBusy(nextBusy);
       entry.setPendingModel(nextModel2);
+      entry.setResults(nextResults);
     }
   };
   (0, import_react155.useLayoutEffect)(() => {
@@ -139142,6 +139170,7 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
     batch.viewers.add(viewer.current);
     setBusy(batch.running > 0);
     setPendingModel(batch.target.model);
+    setResults(batch.lastResults);
     return () => {
       batch.viewers.delete(viewer.current);
       if (batch.viewers.size === 0) for (const runState of batch.runs) runState.cancelled = true;
@@ -139220,8 +139249,10 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
     running.current += 1;
     syncViewers();
     return run2.then((entries3) => {
-      if (entries3 === null || runState.cancelled) return false;
-      setResults(entries3);
+      if (entries3 === null) return false;
+      batch.lastResults = entries3;
+      syncViewers();
+      if (runState.cancelled) return false;
       const own2 = entries3.find((entry) => entry.group);
       if (own2?.status === "failed" || own2?.status === "skipped") throw new Error(resultLine(own2));
     }, (error) => {
@@ -139266,7 +139297,14 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
       leading,
       onPick: (ref) => {
         if (readOnly || !ref) return;
-        target.current = { epoch: target.current.epoch + 1, model: ref };
+        const { room: currentRoom, roster: currentRoster } = latest.current;
+        const activeModel = target.current.model ?? overlay(currentRoom, written.current.room, currentRoster?.revision).model;
+        if (activeModel === ref) {
+          if (running.current > 0) return;
+          target.current = { ...target.current, model: ref };
+        } else {
+          target.current = { epoch: target.current.epoch + 1, model: ref };
+        }
         syncViewers();
         apply2(ref, void 0, target.current.epoch)?.catch(() => {
         });

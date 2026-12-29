@@ -1301,7 +1301,10 @@ export function install(rt) {
     const entries = base.entries.map(entry => ({ ...entry }))
     const failed = new Set(base.failed)
     if (base.disposed || llm() === undefined) return { entries: answerable(entries), failed }
-    const used = new Set(Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel].filter(Boolean)))
+    const used = new Set([
+      ...Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel].filter(Boolean)),
+      ...Object.values(state.rooms ?? {}).map(room => room?.model).filter(Boolean),
+    ])
     if (!localReasoning) {
       for (const ref of used) if (isLocal(ref)) used.delete(ref)
     }
@@ -1601,6 +1604,44 @@ export function install(rt) {
     if (current?.reasoningEffort === undefined) return false
     const reasoning = await reasoningOf(ref, modelScope)
     return !reasoning?.efforts?.some(effort => effort.id === current.reasoningEffort)
+  }
+
+  // Read-only validation matching `selectOnAgent` when DSH exposes `resolveCallConfig`:
+  // verifies provider, listed model, and call config (including reasoningEffort) without
+  // mutating or flushing the live Session. Returns `true` when read-only validation ran,
+  // or `false` when the host lacks `resolveCallConfig` (caller falls back to `selectSessionModel`).
+  async function validateSelectionRoute(route, { modelScope, beforeSelect } = {}) {
+    const service = llm()
+    if (typeof service?.resolveCallConfig !== 'function') return false
+    const check = async () => {
+      beforeSelect?.()
+      if (!service.listProviders().some(entry => entry.id === route.provider)) {
+        throw Object.assign(new Error('Select an available model before sending a message.'), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
+      }
+      let models
+      try {
+        models = await service.listModels(route.provider)
+      } catch (error) {
+        throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
+      }
+      if (!Array.isArray(models) || !models.some(entry => entry.id === route.model)) {
+        throw Object.assign(new Error('Select an available model before sending a message.'), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
+      }
+      const selected = {
+        provider: route.provider,
+        model: route.model,
+        ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
+      }
+      try {
+        await service.resolveCallConfig(selected)
+      } catch (error) {
+        if (typeof error?.code === 'string' && error.code.startsWith('session/')) throw error
+        throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
+      }
+      beforeSelect?.()
+      return true
+    }
+    return withSessionModelScope(route.provider, route.model, modelScope, check)
   }
 
   // Select a Bot Session's model directly through the documented Agent model API
@@ -2291,10 +2332,13 @@ export function install(rt) {
         }
         if (beforeSelect !== undefined && room?.model !== undefined && ref !== room.model) {
           // Validate the requested text-only pick (and its effort) with DSH before saving
-          // room.model, then immediately apply the image-capable route so group image uploads
-          // keep working.
+          // room.model, without mutating or flushing the live group Session twice when
+          // read-only validation (`resolveCallConfig`) is available.
           const { route: pickedRoute, modelScope: pickedScope } = await roomSelectionRoute(sessionId, room, room.model, explicitEffort)
-          await selectSessionModel(sessionId, pickedRoute, { force: true, modelScope: pickedScope, beforeSelect, persist: false, onSelect })
+          const validatedReadOnly = await validateSelectionRoute(pickedRoute, { modelScope: pickedScope, beforeSelect })
+          if (!validatedReadOnly) {
+            await selectSessionModel(sessionId, pickedRoute, { force: true, modelScope: pickedScope, beforeSelect, persist: false, onSelect })
+          }
           beforeSelect()
         }
         // The level the user picked for the group, while the model it runs on serves it.

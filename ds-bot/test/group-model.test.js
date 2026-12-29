@@ -509,6 +509,9 @@ test('unmounting mid-batch stops remaining stale member writes and remount reatt
     const afterSettle = second.rerender()
     assert.equal(JSON.stringify(menuOf(afterSettle).props.leading).includes('bt-gm-spin'), false, 'remounted picker clears busy spinner once in-flight batch settles')
     assert.equal(events.at(-1), false, 'remounted picker notifies onBusyChange(false) to re-enable member menus')
+    const statusNode = walk(afterSettle).find(node => node.props?.className === 'bt-gm-status')
+    assert.ok(statusNode !== undefined, 'remounted picker displays partial/skipped result summary instead of silently clearing spinner')
+    assert.match(String(statusNode.props.children), /1 of 3/)
     second.unmount()
     assert.deepEqual(writes.map(w => w[0]), ['m1'], 'unmounted loop issues no remaining member writes')
   } finally {
@@ -541,4 +544,59 @@ test('effort slider is hidden while a model change is in flight and restored onc
   await settle()
   await settle()
   assert.equal(menu().withEfforts, true, 'effort slider returns once model switch settles')
+})
+
+test('re-clicking the already-active model mid-batch does not cancel a queued effort write', async () => {
+  const calls = []
+  let releaseFirstBot
+  let firstBotBlocked = false
+  const actions = {
+    updateBot: async (id, patch) => {
+      calls.push(['bot', id, patch])
+      if (!firstBotBlocked && id === 'chief') {
+        firstBotBlocked = true
+        await new Promise(resolve => { releaseFirstBot = resolve })
+      }
+      return { revision: 2 }
+    },
+    sideCall: async (name, body) => {
+      calls.push([name, body])
+      return { ref: body.ref, effort: body.effort ?? null, revision: 2 }
+    },
+    reportError: () => {},
+  }
+  const props = {
+    room: { ...room, id: 'room-same-click', model: 'official/flash', effort: 'low' },
+    members: [
+      { id: 'chief', name: 'Chief', model: 'official/other', effort: 'low' },
+      { id: 'writer', name: 'Writer', model: 'official/flash', effort: 'low' },
+    ],
+    roster: { models: MODELS, byId: Object.fromEntries(members.map(b => [b.id, b])) },
+    actions,
+  }
+  const render = mount(GroupModelPicker)
+  const menu = () => walk(render(props)).find(node => typeof node.props?.onPick === 'function').props
+
+  // 1. Start a batch on the already-active model ('official/flash') to move drifted member Chief.
+  menu().onPick('official/flash')
+  await settle()
+  assert.equal(typeof releaseFirstBot, 'function', 'first member write is in flight')
+
+  // 2. While that batch is running, queue Thinking level = high, then re-click already-selected 'official/flash'.
+  const effortRun = menu().onPickEffort('high')
+  menu().onPick('official/flash')
+
+  // 3. Release the in-flight batch -> queued effort='high' run MUST execute and not be dropped.
+  releaseFirstBot()
+  const effortOutcome = await effortRun
+  await settle()
+  assert.notEqual(effortOutcome, false, 'queued effort write must not be cancelled by same-model re-click')
+  assert.ok(
+    calls.some(([kind, body]) => kind === 'room-model' && body.ref === 'official/flash' && body.effort === 'high'),
+    `expected room-model effort=high write, got ${JSON.stringify(calls)}`,
+  )
+  assert.ok(
+    calls.some(([kind, id, patch]) => kind === 'bot' && id === 'writer' && patch.effort === 'high'),
+    `expected writer effort=high write, got ${JSON.stringify(calls)}`,
+  )
 })
