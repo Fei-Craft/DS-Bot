@@ -217,6 +217,48 @@ test('createChunkLoader escapes regex metacharacters in string chunk names', asy
   assert.equal(calls[1].bustedUrl, 'http://127.0.0.1:4123/assets/foo.bar[1]-abc.js?retry=1')
 })
 
+test('createChunkLoader does not bypass custom loaders with default/rest params or autoBust: false', async () => {
+  const { createChunkLoader } = await import('../ui/src/retryable-lazy.js')
+  const defaultCalls = []
+  const defaultLoader = createChunkLoader((ctx = {}) => {
+    defaultCalls.push({ attempt: ctx.attempt, bustedUrl: ctx.bustedUrl })
+    if (ctx.attempt === 0) {
+      return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/im-page-abc.js'))
+    }
+    return Promise.resolve({ styled: true })
+  }, 'im-page')
+  await assert.rejects(() => defaultLoader(0), /im-page-abc\.js/)
+  assert.deepEqual(await defaultLoader(1), { styled: true })
+  assert.equal(defaultCalls.length, 2)
+  assert.equal(defaultCalls[1].bustedUrl, 'http://127.0.0.1:4123/assets/im-page-abc.js?retry=1')
+
+  const restCalls = []
+  const restLoader = createChunkLoader((...args) => {
+    const [ctx] = args
+    restCalls.push({ attempt: ctx.attempt, bustedUrl: ctx.bustedUrl })
+    if (ctx.attempt === 0) {
+      return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/im-page-abc.js'))
+    }
+    return Promise.resolve({ styled: true })
+  }, 'im-page')
+  await assert.rejects(() => restLoader(0), /im-page-abc\.js/)
+  assert.deepEqual(await restLoader(1), { styled: true })
+  assert.equal(restCalls.length, 2)
+  assert.equal(restCalls[1].bustedUrl, 'http://127.0.0.1:4123/assets/im-page-abc.js?retry=1')
+
+  let explicitCalls = 0
+  const explicitLoader = createChunkLoader(() => {
+    explicitCalls += 1
+    if (explicitCalls === 1) {
+      return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/im-page-abc.js'))
+    }
+    return Promise.resolve({ styled: true })
+  }, 'im-page', { autoBust: false })
+  await assert.rejects(() => explicitLoader(0), /im-page-abc\.js/)
+  assert.deepEqual(await explicitLoader(1), { styled: true })
+  assert.equal(explicitCalls, 2)
+})
+
 test('SlotErrorBoundary retries once with busting, then switches to Reload window and self-heals on resetKey change (B2)', async () => {
   const { createRetryableLazy, reloadWindowSafely } = await import('../ui/src/retryable-lazy.js')
   const { SlotErrorBoundary } = await import('../ui/src/slots.js')

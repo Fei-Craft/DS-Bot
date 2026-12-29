@@ -18,3 +18,5 @@ export const queueSendNowError = running => (
     ? t('Couldn’t send the queued message right now. Try again.')
     : t('Couldn’t send the queued message. Try again.')
 )
+
+export const queueSendNowBatchError = () => t('Couldn’t send the queued messages right now. Try again.')

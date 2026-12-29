@@ -3938,6 +3938,7 @@ export const JA = {
   "Wait for busy Bots to finish before starting a clean section: {names}": "新しいセクションを開始する前に実行中の Bot の完了を待ってください：{names}",
   "Send now (interrupts the current turn)": "今すぐ送信（現在の応答を中断）",
   "Couldn’t send the queued message right now. Try again.": "待機中のメッセージを今すぐ送信できませんでした。もう一度お試しください。",
+  "Couldn’t send the queued messages right now. Try again.": "待機中のメッセージを今すぐ送信できませんでした。もう一度お試しください。",
   "Press Enter to send queued messages now": "Enter を押して待機中のメッセージを今すぐ送信",
   "Press {shortcut} to send queued messages now": "{shortcut} を押して待機中のメッセージを今すぐ送信",
   "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} がこの値を見ることはありません。1Password の参照のみが保存され、必要なときにロック解除されます。",

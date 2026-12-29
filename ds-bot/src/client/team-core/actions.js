@@ -7,7 +7,7 @@ import { sameVersion } from '../dsh-offer.js'
 import { t } from '../i18n.js'
 import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
-import { queueSendNowError } from '../queue-copy.js'
+import { queueSendNowBatchError } from '../queue-copy.js'
 import { DELIVERY_PHASE, deliveryPhaseOf } from '../rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../send-request.js'
 import { NEW_WORKER } from '../side-model.js'
@@ -1791,7 +1791,7 @@ export function assembleTeamActions({
         }
       }
       const reportSteerError = () => {
-        actions.reportError(new Error(queueSendNowError(true)), 'steer-queue')
+        actions.reportError(new Error(queueSendNowBatchError()), 'steer-queue')
       }
       await host.steerQueued(sessionId, { tryBotBatch, reportSteerError, actions })
     },

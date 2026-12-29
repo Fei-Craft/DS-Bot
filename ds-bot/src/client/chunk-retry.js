@@ -89,20 +89,46 @@ export function findChunkUrl(error, chunkPattern) {
   return null
 }
 
+function isZeroArgThunk(fn) {
+  if (typeof fn !== 'function' || fn.length > 0) return false
+  try {
+    const src = Function.prototype.toString.call(fn).trim()
+    // Bound/native functions serialize as `[native code]` and cannot be assumed 0-arg.
+    if (/\{\s*\[native code\]\s*\}$/.test(src)) return false
+    return /^(?:async\s+)?(?:function(?:\s+[^(\s]+)?\s*|[^(=>\s]+\s*)?\(\s*\)/.test(src)
+  } catch {
+    return false
+  }
+}
+
 /**
  * Wraps a dynamic `import()` function so retries on attempt > 0 bust the module cache URL
  * when the failed chunk URL is discoverable from the error or performance resource timeline.
  *
- * - For 0-arg thunks (`() => import('./chunk.js')`), automatically imports the busted URL.
- * - For parameterized custom loaders (`(ctx) => ...`), always invokes `importFn` with
- *   `{ attempt, bustedUrl, importBusted }` so sibling chunk imports and style installation
- *   are never bypassed on retry.
+ * - Pass `{ autoBust: false }` (or `{ autoBust: true }`) as the 3rd or 4th argument to
+ *   explicitly control whether retries auto-import the busted URL or always invoke `importFn`.
+ * - When `autoBust` is omitted, 0-arg thunks with an empty `()` parameter list automatically
+ *   import the busted URL, while parameterized loaders (including default/rest parameters)
+ *   always invoke `importFn({ attempt, bustedUrl, importBusted })` so sibling chunk imports
+ *   and style installation are never bypassed on retry.
  */
 export function createChunkLoader(
   importFn,
   chunkPattern,
-  importUrl = url => import(/* @vite-ignore */ url),
+  importUrlOrOptions = undefined,
+  maybeOptions = undefined,
 ) {
+  const options = (typeof importUrlOrOptions === 'object' && importUrlOrOptions !== null)
+    ? importUrlOrOptions
+    : (maybeOptions && typeof maybeOptions === 'object' ? maybeOptions : {})
+  const importUrl = typeof importUrlOrOptions === 'function'
+    ? importUrlOrOptions
+    : (typeof options.importUrl === 'function'
+      ? options.importUrl
+      : (url => import(/* @vite-ignore */ url)))
+  const autoBust = typeof options.autoBust === 'boolean'
+    ? options.autoBust
+    : isZeroArgThunk(importFn)
   let lastFailedUrl = null
   return (attempt = 0) => {
     const chunkUrl = attempt > 0 && chunkPattern
@@ -111,7 +137,7 @@ export function createChunkLoader(
     const bustedUrl = chunkUrl ? bustImportUrl(chunkUrl, attempt) : null
     const importBusted = (url = bustedUrl) => (url ? importUrl(url) : null)
     const run = () => {
-      if (bustedUrl && importFn.length === 0) return importBusted(bustedUrl)
+      if (bustedUrl && autoBust) return importBusted(bustedUrl)
       return importFn({ attempt, bustedUrl, importBusted })
     }
     return Promise.resolve().then(run).catch((err) => {

@@ -4383,6 +4383,7 @@ const HOST_ZH = {
   'Wait for busy Bots to finish before starting a clean section: {names}': '请等忙碌中的 Bot 完成后再开启干净上下文：{names}',
   'Send now (interrupts the current turn)': '立即发送（中断当前回复）',
   'Couldn’t send the queued message right now. Try again.': '暂时无法立即发送排队消息，请重试。',
+  'Couldn’t send the queued messages right now. Try again.': '暂时无法立即发送排队消息，请重试。',
   'Press Enter to send queued messages now': '按 Enter 立即发送排队消息',
   'Press {shortcut} to send queued messages now': '按 {shortcut} 立即发送排队消息',
   '{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.': '{bot} 永远看不到这个值。仅保存 1Password 引用，并在需要时按需解锁。',

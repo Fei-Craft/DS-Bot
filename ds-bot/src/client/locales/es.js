@@ -3971,6 +3971,7 @@ export const ES = {
   "Wait for busy Bots to finish before starting a clean section: {names}": "Espera a que los Bots ocupados terminen antes de iniciar una sección limpia: {names}",
   "Send now (interrupts the current turn)": "Enviar ahora (interrumpe el turno actual)",
   "Couldn’t send the queued message right now. Try again.": "No se pudo enviar el mensaje en cola ahora mismo. Inténtalo de nuevo.",
+  "Couldn’t send the queued messages right now. Try again.": "No se pudieron enviar los mensajes en cola ahora mismo. Inténtalo de nuevo.",
   "Press Enter to send queued messages now": "Pulsa Enter para enviar los mensajes en cola ahora",
   "Press {shortcut} to send queued messages now": "Pulsa {shortcut} para enviar los mensajes en cola ahora",
   "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} nunca ve este valor. Solo se guarda la referencia de 1Password y se desbloquea cuando hace falta.",

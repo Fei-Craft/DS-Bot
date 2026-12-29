@@ -4430,6 +4430,7 @@ var init_zh = __esm({
       "Wait for busy Bots to finish before starting a clean section: {names}": "请等忙碌中的 Bot 完成后再开启干净上下文：{names}",
       "Send now (interrupts the current turn)": "立即发送（中断当前回复）",
       "Couldn’t send the queued message right now. Try again.": "暂时无法立即发送排队消息，请重试。",
+      "Couldn’t send the queued messages right now. Try again.": "暂时无法立即发送排队消息，请重试。",
       "Press Enter to send queued messages now": "按 Enter 立即发送排队消息",
       "Press {shortcut} to send queued messages now": "按 {shortcut} 立即发送排队消息",
       "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} 永远看不到这个值。仅保存 1Password 引用，并在需要时按需解锁。",
@@ -8564,6 +8565,7 @@ var init_ja = __esm({
       "Wait for busy Bots to finish before starting a clean section: {names}": "新しいセクションを開始する前に実行中の Bot の完了を待ってください：{names}",
       "Send now (interrupts the current turn)": "今すぐ送信（現在の応答を中断）",
       "Couldn’t send the queued message right now. Try again.": "待機中のメッセージを今すぐ送信できませんでした。もう一度お試しください。",
+      "Couldn’t send the queued messages right now. Try again.": "待機中のメッセージを今すぐ送信できませんでした。もう一度お試しください。",
       "Press Enter to send queued messages now": "Enter を押して待機中のメッセージを今すぐ送信",
       "Press {shortcut} to send queued messages now": "{shortcut} を押して待機中のメッセージを今すぐ送信",
       "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} がこの値を見ることはありません。1Password の参照のみが保存され、必要なときにロック解除されます。",
@@ -13595,6 +13597,7 @@ var init_ko = __esm({
       "Wait for busy Bots to finish before starting a clean section: {names}": "새 파트를 시작하기 전에 작업 중인 Bot이 끝날 때까지 기다려 주세요: {names}",
       "Send now (interrupts the current turn)": "지금 보내기(현재 응답 중단)",
       "Couldn’t send the queued message right now. Try again.": "대기 중인 메시지를 지금 보낼 수 없습니다. 다시 시도해 주세요.",
+      "Couldn’t send the queued messages right now. Try again.": "대기 중인 메시지를 지금 보낼 수 없습니다. 다시 시도해 주세요.",
       "Press Enter to send queued messages now": "Enter를 눌러 대기 중인 메시지를 지금 보내기",
       "Press {shortcut} to send queued messages now": "{shortcut}를 눌러 대기 중인 메시지를 지금 보내기",
       "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot}은(는) 이 값을 볼 수 없습니다. 1Password 참조만 저장되며 필요할 때 잠금 해제됩니다.",
@@ -18627,6 +18630,7 @@ var init_es = __esm({
       "Wait for busy Bots to finish before starting a clean section: {names}": "Espera a que los Bots ocupados terminen antes de iniciar una sección limpia: {names}",
       "Send now (interrupts the current turn)": "Enviar ahora (interrumpe el turno actual)",
       "Couldn’t send the queued message right now. Try again.": "No se pudo enviar el mensaje en cola ahora mismo. Inténtalo de nuevo.",
+      "Couldn’t send the queued messages right now. Try again.": "No se pudieron enviar los mensajes en cola ahora mismo. Inténtalo de nuevo.",
       "Press Enter to send queued messages now": "Pulsa Enter para enviar los mensajes en cola ahora",
       "Press {shortcut} to send queued messages now": "Pulsa {shortcut} para enviar los mensajes en cola ahora",
       "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} nunca ve este valor. Solo se guarda la referencia de 1Password y se desbloquea cuando hace falta.",
@@ -23615,6 +23619,7 @@ var init_fr = __esm({
       "Wait for busy Bots to finish before starting a clean section: {names}": "Attendez que les Bots occupés aient terminé avant de démarrer une section vierge : {names}",
       "Send now (interrupts the current turn)": "Envoyer maintenant (interrompt le tour en cours)",
       "Couldn’t send the queued message right now. Try again.": "Impossible d’envoyer le message en file d’attente pour le moment. Réessayez.",
+      "Couldn’t send the queued messages right now. Try again.": "Impossible d’envoyer les messages en file d’attente pour le moment. Réessayez.",
       "Press Enter to send queued messages now": "Appuyez sur Entrée pour envoyer maintenant les messages en file d’attente",
       "Press {shortcut} to send queued messages now": "Appuyez sur {shortcut} pour envoyer maintenant les messages en file d’attente",
       "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} ne voit jamais cette valeur. Seule la référence 1Password est enregistrée et déverrouillée à la demande.",
@@ -28646,6 +28651,7 @@ var init_de = __esm({
       "Wait for busy Bots to finish before starting a clean section: {names}": "Warte, bis beschäftigte Bots fertig sind, bevor du einen neuen Abschnitt startest: {names}",
       "Send now (interrupts the current turn)": "Jetzt senden (unterbricht die aktuelle Antwort)",
       "Couldn’t send the queued message right now. Try again.": "Die wartende Nachricht konnte gerade nicht gesendet werden. Versuche es erneut.",
+      "Couldn’t send the queued messages right now. Try again.": "Die wartenden Nachrichten konnten gerade nicht gesendet werden. Versuche es erneut.",
       "Press Enter to send queued messages now": "Drücke Enter, um wartende Nachrichten jetzt zu senden",
       "Press {shortcut} to send queued messages now": "Drücke {shortcut}, um wartende Nachrichten jetzt zu senden",
       "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} sieht diesen Wert nie. Nur die 1Password-Referenz wird gespeichert und bei Bedarf entsperrt.",
@@ -42496,17 +42502,30 @@ function findChunkUrl(error, chunkPattern) {
   }
   return null;
 }
-function createChunkLoader(importFn, chunkPattern, importUrl = (url) => import(
-  /* @vite-ignore */
-  url
-)) {
+function isZeroArgThunk(fn2) {
+  if (typeof fn2 !== "function" || fn2.length > 0) return false;
+  try {
+    const src = Function.prototype.toString.call(fn2).trim();
+    if (/\{\s*\[native code\]\s*\}$/.test(src)) return false;
+    return /^(?:async\s+)?(?:function(?:\s+[^(\s]+)?\s*|[^(=>\s]+\s*)?\(\s*\)/.test(src);
+  } catch {
+    return false;
+  }
+}
+function createChunkLoader(importFn, chunkPattern, importUrlOrOptions = void 0, maybeOptions = void 0) {
+  const options = typeof importUrlOrOptions === "object" && importUrlOrOptions !== null ? importUrlOrOptions : maybeOptions && typeof maybeOptions === "object" ? maybeOptions : {};
+  const importUrl = typeof importUrlOrOptions === "function" ? importUrlOrOptions : typeof options.importUrl === "function" ? options.importUrl : ((url) => import(
+    /* @vite-ignore */
+    url
+  ));
+  const autoBust = typeof options.autoBust === "boolean" ? options.autoBust : isZeroArgThunk(importFn);
   let lastFailedUrl = null;
   return (attempt = 0) => {
     const chunkUrl = attempt > 0 && chunkPattern ? lastFailedUrl || findChunkUrl(null, chunkPattern) : null;
     const bustedUrl = chunkUrl ? bustImportUrl(chunkUrl, attempt) : null;
     const importBusted = (url = bustedUrl) => url ? importUrl(url) : null;
     const run2 = () => {
-      if (bustedUrl && importFn.length === 0) return importBusted(bustedUrl);
+      if (bustedUrl && autoBust) return importBusted(bustedUrl);
       return importFn({ attempt, bustedUrl, importBusted });
     };
     return Promise.resolve().then(run2).catch((err) => {
@@ -44651,6 +44670,7 @@ init_i18n();
 var queueSendNowLabel = (running, canSendIdle) => running || !canSendIdle ? t("Send now") : t("Send queued message");
 var queueSendNowTitle = (running, canSendIdle) => running ? t("Send now (interrupts the current turn)") : canSendIdle ? void 0 : t("Only while a turn is running");
 var queueSendNowError = (running) => running ? t("Couldn’t send the queued message right now. Try again.") : t("Couldn’t send the queued message. Try again.");
+var queueSendNowBatchError = () => t("Couldn’t send the queued messages right now. Try again.");
 
 // src/client/send-request.js
 function newSendRequestId() {
@@ -46648,7 +46668,7 @@ function assembleTeamActions({
         }
       };
       const reportSteerError = () => {
-        actions.reportError(new Error(queueSendNowError(true)), "steer-queue");
+        actions.reportError(new Error(queueSendNowBatchError()), "steer-queue");
       };
       await host.steerQueued(sessionId, { tryBotBatch, reportSteerError, actions });
     },

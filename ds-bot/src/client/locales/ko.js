@@ -3971,6 +3971,7 @@ export const KO = {
   "Wait for busy Bots to finish before starting a clean section: {names}": "새 파트를 시작하기 전에 작업 중인 Bot이 끝날 때까지 기다려 주세요: {names}",
   "Send now (interrupts the current turn)": "지금 보내기(현재 응답 중단)",
   "Couldn’t send the queued message right now. Try again.": "대기 중인 메시지를 지금 보낼 수 없습니다. 다시 시도해 주세요.",
+  "Couldn’t send the queued messages right now. Try again.": "대기 중인 메시지를 지금 보낼 수 없습니다. 다시 시도해 주세요.",
   "Press Enter to send queued messages now": "Enter를 눌러 대기 중인 메시지를 지금 보내기",
   "Press {shortcut} to send queued messages now": "{shortcut}를 눌러 대기 중인 메시지를 지금 보내기",
   "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot}은(는) 이 값을 볼 수 없습니다. 1Password 참조만 저장되며 필요할 때 잠금 해제됩니다.",
