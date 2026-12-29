@@ -2350,35 +2350,71 @@ export function install(rt) {
   const checkPairLoop = () => ({ ok: true })
   const noteWorkCompleted = () => {}
   const resetPairLoop = () => {}
-  // Release a held foreground work (`paused` / `needs_verification`) when the user writes
-  // directly in that Bot's chat so future delegated results still wake it after WorkPauseCard
-  // removal, without lazily creating `coordination.sqlite`, clearing `session_log_corrupt`,
-  // replaying unverified pre-crash deliveries under a fresh delivery key, or re-running
-  // interrupted child works (`resumeChain: false`).
+  // Release a held foreground work (`paused` / `needs_verification`, or stranded `running` /
+  // `stopping` without an active claim, in-flight stop, or unverified delivery key) when the
+  // user writes directly in that Bot's chat so future delegated results still wake it after
+  // WorkPauseCard removal, without lazily creating `coordination.sqlite`, clearing
+  // `session_log_corrupt`, replaying unverified pre-crash deliveries under a fresh delivery
+  // key, or re-running interrupted child works (`resumeChain: false`).
   const resetBotLoops = (botId) => {
     if (typeof botId !== 'string' || botId === '' || !writes()) return
     try {
       const db = existingCoordDb()
       if (db === null || db.isClosed?.() || db.readonly === true) return
-      let releasedSession
-      const res = db.transaction(() => {
-        const fg = db.getForegroundWork(botId)
-        if (fg === undefined || (fg.status !== 'paused' && fg.status !== 'needs_verification')) return null
-        if (fg.pauseReason === 'session_log_corrupt') return null
-        releasedSession = fg.sessionId
-        if (fg.status === 'needs_verification') {
-          const attemptedBound = Math.max(
-            Number.isInteger(fg.lastConsumedSeq) ? fg.lastConsumedSeq : 0,
-            Number.isInteger(fg.lastDeliveredSeq) ? fg.lastDeliveredSeq : 0,
-            Number.isInteger(fg.claimedInboxSeq) ? fg.claimedInboxSeq : 0,
-          )
-          if (attemptedBound > 0) db.ackInbox(fg.workId, attemptedBound)
-        }
-        return db.resumeWork(fg.workId, { resumeChain: false, resetProgress: true, reason: 'user_message' })
-      })
-      if (!res?.resumed || res.queuedWorkIds.length === 0) return
       const currentSession = rt.chatOf?.(botId)
       const hasLiveTurn = (sid) => typeof sid === 'string' && sid !== '' && rt.live?.get?.(sid)?.turn !== undefined
+      let releasedSession
+      let strandedForeground
+      let verifyAsyncForeground
+      const res = db.transaction(() => {
+        const fg = db.getForegroundWork(botId)
+        if (fg === undefined) return null
+        releasedSession = fg.sessionId
+        if (fg.status === 'paused' || fg.status === 'needs_verification') {
+          if (fg.pauseReason === 'session_log_corrupt') return null
+          if (fg.status === 'needs_verification') {
+            const attemptedBound = Math.max(
+              Number.isInteger(fg.lastConsumedSeq) ? fg.lastConsumedSeq : 0,
+              Number.isInteger(fg.lastDeliveredSeq) ? fg.lastDeliveredSeq : 0,
+              Number.isInteger(fg.claimedInboxSeq) ? fg.claimedInboxSeq : 0,
+            )
+            if (attemptedBound > 0) db.ackInbox(fg.workId, attemptedBound)
+          }
+          return db.resumeWork(fg.workId, { resumeChain: false, resetProgress: true, reason: 'user_message' })
+        }
+        if (fg.status === 'running' || fg.status === 'stopping') {
+          const hasActiveKey = typeof fg.activeDeliveryKey === 'string' && fg.activeDeliveryKey !== ''
+          const hasActiveTurn = Number.isInteger(fg.activeTurn)
+          if (hasActiveKey || hasActiveTurn) {
+            verifyAsyncForeground = { workId: fg.workId, allowStopping: fg.status === 'stopping' }
+            return null
+          }
+          strandedForeground = { workId: fg.workId, allowStopping: fg.status === 'stopping' }
+          return null
+        }
+        return null
+      })
+      if (strandedForeground !== undefined) {
+        if (hasLiveTurn(currentSession) || hasLiveTurn(releasedSession)) return
+        if (typeof rt.recoverStrandedForegroundWork !== 'function') return
+        const recovered = rt.recoverStrandedForegroundWork(strandedForeground.workId, {
+          reason: 'user_message',
+          allowStopping: strandedForeground.allowStopping,
+        })
+        if (recovered?.action === 'requeue') {
+          void rt.kickScheduler?.({ workId: strandedForeground.workId }).catch(() => {})
+        }
+        return
+      }
+      if (verifyAsyncForeground !== undefined && !hasLiveTurn(currentSession) && !hasLiveTurn(releasedSession)) {
+        void rt.recoverStrandedRunningWorkAsync?.(verifyAsyncForeground.workId, {
+          reason: 'user_message',
+          kick: true,
+          allowStopping: verifyAsyncForeground.allowStopping,
+        })?.catch?.(() => {})
+        return
+      }
+      if (!res?.resumed || res.queuedWorkIds.length === 0) return
       if (!hasLiveTurn(currentSession) && !hasLiveTurn(releasedSession)) {
         void rt.kickScheduler?.({ workId: res.work?.workId }).catch(() => {})
       }
@@ -2601,6 +2637,18 @@ export function install(rt) {
             lines.push(`paused work ${work.workRef ?? work.workId} (${work.pauseReason ?? work.status}; use cancel_work to drop it if no longer needed)`)
           }
           continue
+        }
+        if (work.kind === 'foreground') {
+          if (work.status === 'stopping') {
+            lines.push('stopping its chat')
+            continue
+          }
+          if (work.status === 'running' && running.length === 0) {
+            lines.push(rt.hasActiveWorkClaim?.(work.workId, work.claimToken) === true
+              ? 'starting a turn in its own chat'
+              : 'foreground work held in running without an active turn')
+            continue
+          }
         }
         const openWaits = db.listWaits({ workId: work.workId, status: 'open', limit: 20 })
         const askWaits = openWaits.filter(w => w.kind === 'ask')

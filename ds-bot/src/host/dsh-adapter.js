@@ -7747,6 +7747,90 @@ export function install(rt) {
     return busy.size
   }
 
+  const deliveryQueryCandidatesForWork = (work, claimSid) => {
+    const hasActiveKey = typeof work?.activeDeliveryKey === 'string' && work.activeDeliveryKey !== ''
+    const resolvedSid = work?.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined
+    const liveChatSid = work?.kind === 'foreground' && work?.botId ? rt.chatOf?.(work.botId) : undefined
+    const roomSid = work?.roomId !== undefined && work?.botId !== undefined
+      ? rt.roomOf?.(work.roomId)?.sessions?.[work.botId]
+      : undefined
+    // Match by globally unique idempotencyKey across current destination and older parts;
+    // turn numbers are per-session, so turn-only queries stay scoped to claim/work session
+    // and only fall back to resolved/live chat when neither is recorded.
+    const candidates = hasActiveKey
+      ? [...new Set([resolvedSid, roomSid, liveChatSid, claimSid, work?.sessionId]
+          .filter(s => typeof s === 'string' && s !== ''))]
+      : [...new Set([claimSid, work?.sessionId]
+          .filter(s => typeof s === 'string' && s !== ''))]
+    if (!hasActiveKey && candidates.length === 0) {
+      for (const fallbackSid of [resolvedSid, liveChatSid]) {
+        if (typeof fallbackSid === 'string' && fallbackSid !== '' && !candidates.includes(fallbackSid)) {
+          candidates.push(fallbackSid)
+        }
+      }
+    }
+    return candidates
+  }
+
+  // Single guarded recovery path for permanent foreground works stranded in `running`
+  // or `stopping` with no unverified `activeDeliveryKey`/`activeTurn`. Shared by
+  // `reconcileScheduler`, `resetBotLoops`, and unowned foreground `turn/end` recovery
+  // so every caller enforces the full live-turn, adoption, attach, and claim guard set.
+  const recoverStrandedForegroundWork = (workId, { reason = 'stranded_foreground_recovery', allowStopping = false } = {}) => {
+    if (disposed || rt.readOnly?.() !== undefined || typeof workId !== 'string' || workId === '') {
+      return { recovered: false, reason: 'stopped' }
+    }
+    let coordDb
+    try {
+      coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    } catch (error) {
+      if (isWriteLeaseLossError(error)) return { recovered: false, reason: 'stopped' }
+      throw error
+    }
+    if (isStopped(coordDb) || typeof coordDb.recoverStrandedForegroundWork !== 'function') {
+      return { recovered: false, reason: 'stopped' }
+    }
+    if (stoppingWorkIds.has(workId)
+      || isWorkDispatching(workId)
+      || adoptionRecoveryProtects(workId, coordDb)
+      || rt.isAdoptingLiveWork?.() === true
+      || pendingAttachWorks.has(workId)
+      || pendingTurnVerifications.has(workId)) {
+      return { recovered: false, reason: 'in_flight' }
+    }
+    const work = coordDb.getWork(workId)
+    if (!work) return { recovered: false, reason: 'not_found' }
+    if (work.kind !== 'foreground') return { recovered: false, reason: 'not_foreground', work }
+    if (work.status !== 'running' && !(allowStopping && work.status === 'stopping')) {
+      return { recovered: false, reason: 'not_stranded', work }
+    }
+    if ((typeof work.activeDeliveryKey === 'string' && work.activeDeliveryKey !== '') || work.activeTurn !== null) {
+      return { recovered: false, reason: 'delivery_unverified', work }
+    }
+    const claimSid = activeWorkClaims.get(workId)
+    const candidateSids = candidateSessionsForWork(work, claimSid)
+    const liveChatSid = work.botId ? rt.chatOf?.(work.botId) : undefined
+    if (typeof liveChatSid === 'string' && liveChatSid !== '') candidateSids.add(liveChatSid)
+    if (isWorkInPendingReleaseReconcile(workId, candidateSids)) {
+      return { recovered: false, reason: 'release_reconcile_in_flight' }
+    }
+    if (anyCandidateSessionActive(candidateSids, work.workId, work)
+      || hasUnownedOrOwnSessionCard(coordDb, work, candidateSids)) {
+      return { recovered: false, reason: 'session_active' }
+    }
+    let res
+    try {
+      res = coordDb.recoverStrandedForegroundWork(workId, { reason, allowStopping })
+    } catch (error) {
+      if (isWriteLeaseLossError(error)) return { recovered: false, reason: 'stopped' }
+      throw error
+    }
+    if (res?.recovered === true) {
+      releaseAllWorkClaims(workId, candidateSids)
+    }
+    return res
+  }
+
   const recoverStrandedRunningWork = (workId, { reason = 'stranded_running_requeue' } = {}) => {
     if (disposed || rt.readOnly?.() !== undefined || typeof workId !== 'string' || workId === '') {
       return { requeued: false, reason: 'stopped' }
@@ -7781,6 +7865,7 @@ export function install(rt) {
     const hasLiveAgentEvidence = [...candidateSids].some(sid => ctx.get?.('agents')?.get?.(sid) !== undefined)
     const hasUnownedParkedInLiveInbox = [...candidateSids].some(sid => isUnownedIdleOwnDeliveryInInbox(sid, work))
     const hasActiveKey = typeof work.activeDeliveryKey === 'string' && work.activeDeliveryKey !== ''
+    const hasActiveTurn = Number.isInteger(work.activeTurn)
     const resolvedDestSid = work.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined
     const roomDestSid = work.roomId !== undefined && work.botId !== undefined
       ? rt.roomOf?.(work.roomId)?.sessions?.[work.botId]
@@ -7788,6 +7873,12 @@ export function install(rt) {
     const targetSidForArchive = (typeof resolvedDestSid === 'string' && resolvedDestSid !== '')
       ? resolvedDestSid
       : ((typeof roomDestSid === 'string' && roomDestSid !== '') ? roomDestSid : (claimSid ?? work.sessionId))
+    const canVerifyForegroundDelivery = work.kind === 'foreground'
+      && (hasActiveKey || hasActiveTurn)
+      && deliveryQueryCandidatesForWork(work, claimSid).some(sid => hasDeliveryStatusBackend(sid))
+    if ((work.kind === 'foreground' && !hasActiveKey && hasActiveTurn) || canVerifyForegroundDelivery) {
+      return { requeued: false, reason: 'delivery_unverified' }
+    }
     if (hasActiveKey && (!hasLiveAgentEvidence || hasUnownedParkedInLiveInbox || isSessionKnownArchived(targetSidForArchive) || hasPendingHeldPartForTargets(heldPartTargetsForWork(work, claimSid)))) {
       return { requeued: false, reason: 'delivery_unverified' }
     }
@@ -7817,9 +7908,28 @@ export function install(rt) {
   // after consuming their batch (`completed` / `failed` / `aborted`) reconcile through
   // `reconcileDeliveryStatus({ autoSettle: true })` so missed live `turn/end` events settle
   // cleanly, release claims, emit `workSettled`, and wake parent Bots (#2947, #3783).
-  const recoverStrandedRunningWorkAsync = async (workId, { reason = 'stranded_running_requeue', kick = false } = {}) => {
-    const syncRes = recoverStrandedRunningWork(workId, { reason })
-    if (syncRes?.requeued === true || (syncRes?.reason !== 'no_unread_waking' && syncRes?.reason !== 'delivery_unverified')) return syncRes
+  const recoverStrandedRunningWorkAsync = async (workId, { reason = 'stranded_running_requeue', kick = false, allowStopping = false } = {}) => {
+    let syncRes = recoverStrandedRunningWork(workId, { reason })
+    if (syncRes?.requeued === true) {
+      if (kick) kickSchedulerSafe({ workId })
+      return syncRes
+    }
+    if (allowStopping && syncRes?.reason === 'not_running') {
+      const fgSync = recoverStrandedForegroundWork(workId, { reason, allowStopping: true })
+      if (fgSync?.recovered === true) {
+        const requeued = fgSync.action === 'requeue'
+        if (kick && requeued) kickSchedulerSafe({ workId })
+        return { requeued, ...fgSync }
+      }
+      if (fgSync?.reason !== 'delivery_unverified') {
+        return { requeued: false, ...fgSync }
+      }
+      syncRes = { requeued: false, reason: 'delivery_unverified', work: fgSync.work }
+    } else if (syncRes?.reason !== 'no_unread_waking'
+      && syncRes?.reason !== 'delivery_unverified'
+      && syncRes?.reason !== 'still_blocked') {
+      return syncRes
+    }
     const existing = pendingStrandedVerifications.get(workId)
     if (existing !== undefined) {
       if (kick) existing.requestKick()
@@ -7835,11 +7945,29 @@ export function install(rt) {
     }
     if (!hasDispatchLease(coordDb, dispatchLease)) return { requeued: false, reason: 'stopped' }
     const snapshot = coordDb.getWork(workId)
-    if (!snapshot || snapshot.status !== 'running' || typeof snapshot.activeDeliveryKey !== 'string' || snapshot.activeDeliveryKey === '') {
+    if (syncRes?.reason === 'still_blocked' && snapshot?.kind !== 'foreground') {
+      return syncRes
+    }
+    const snapshotStatusOk = snapshot !== undefined
+      && (snapshot.status === 'running' || (allowStopping && snapshot.kind === 'foreground' && snapshot.status === 'stopping'))
+    const hasActiveKey = typeof snapshot?.activeDeliveryKey === 'string' && snapshot.activeDeliveryKey !== ''
+    const hasActiveTurn = Number.isInteger(snapshot?.activeTurn)
+    if (!snapshotStatusOk || (!hasActiveKey && !(snapshot.kind === 'foreground' && hasActiveTurn))) {
       return syncRes
     }
     if (isGroupRelayStrandedWork(snapshot)) return { requeued: false, reason: 'relay_managed', work: snapshot }
     if (isExcludedStrandedWork(snapshot)) return { requeued: false, reason: 'excluded_work', work: snapshot }
+    const deliveryQuery = hasActiveKey
+      ? { idempotencyKey: snapshot.activeDeliveryKey }
+      : { turn: snapshot.activeTurn }
+    const matchesSnapshot = (current) => (
+      current !== undefined
+      && current !== null
+      && current.status === snapshot.status
+      && current.claimToken === snapshot.claimToken
+      && current.activeDeliveryKey === snapshot.activeDeliveryKey
+      && current.activeTurn === snapshot.activeTurn
+    )
     const resolveCurrentDestSid = (work) => {
       const resolved = work?.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined
       if (typeof resolved === 'string' && resolved !== '') return resolved
@@ -7849,19 +7977,12 @@ export function install(rt) {
       return typeof roomSid === 'string' && roomSid !== '' ? roomSid : undefined
     }
     const snapClaimSid = activeWorkClaims.get(workId)
-    const snapResolvedSid = snapshot.logicalAddress ? rt.resolveLogicalSession?.(snapshot.logicalAddress) : undefined
-    const snapRoomSid = snapshot.roomId !== undefined && snapshot.botId !== undefined
-      ? rt.roomOf?.(snapshot.roomId)?.sessions?.[snapshot.botId]
-      : undefined
-    // Query the current live destination BEFORE older part/claim sessionIds so a mid-turn
-    // rollover A -> B never mistakes A's pre-switch error/abort for terminal failure on B.
-    const queryCandidates = [...new Set([snapResolvedSid, snapRoomSid, snapClaimSid, snapshot.sessionId]
-      .filter(s => typeof s === 'string' && s !== ''))]
+    const queryCandidates = deliveryQueryCandidatesForWork(snapshot, snapClaimSid)
     const initialQuerySid = queryCandidates.find(sid => hasDeliveryStatusBackend(sid))
-    const parkedLiveSid = queryCandidates.find(sid => isUnownedIdleOwnDeliveryInInbox(sid, snapshot))
+    const parkedLiveSid = hasActiveKey ? queryCandidates.find(sid => isUnownedIdleOwnDeliveryInInbox(sid, snapshot)) : undefined
     const canQueryStatus = initialQuerySid !== undefined || parkedLiveSid !== undefined
     const snapHeldTargets = heldPartTargetsForWork(snapshot, snapClaimSid)
-    const canCheckHeldPart = typeof rt.hasHeldPartDelivery === 'function' && hasPendingHeldPartForTargets(snapHeldTargets)
+    const canCheckHeldPart = hasActiveKey && typeof rt.hasHeldPartDelivery === 'function' && hasPendingHeldPartForTargets(snapHeldTargets)
     if (!canQueryStatus && !canCheckHeldPart) return syncRes
 
     let shouldKick = kick
@@ -7889,9 +8010,7 @@ export function install(rt) {
           return { ok: false, result: { requeued: false, reason: 'in_flight' } }
         }
         const current = db.getWork(workId)
-        if (!current || current.status !== 'running'
-          || current.claimToken !== snapshot.claimToken
-          || current.activeDeliveryKey !== snapshot.activeDeliveryKey) {
+        if (!matchesSnapshot(current)) {
           return { ok: false, result: { requeued: false, reason: 'claim_changed' } }
         }
         if (isGroupRelayStrandedWork(current)) return { ok: false, result: { requeued: false, reason: 'relay_managed', work: current } }
@@ -7901,6 +8020,10 @@ export function install(rt) {
           return { ok: false, result: { requeued: false, reason: 'claim_changed' } }
         }
         const currentSids = candidateSessionsForWork(current, currentClaimSid)
+        if (current.kind === 'foreground' && current.botId) {
+          const liveChatSid = rt.chatOf?.(current.botId)
+          if (typeof liveChatSid === 'string' && liveChatSid !== '') currentSids.add(liveChatSid)
+        }
         if (typeof querySid === 'string' && querySid !== '') currentSids.add(querySid)
         if (isWorkInPendingReleaseReconcile(workId, currentSids)) {
           return { ok: false, result: { requeued: false, reason: 'release_reconcile_in_flight' } }
@@ -7930,9 +8053,7 @@ export function install(rt) {
           try {
             paused = afterHeld.db.transaction(() => {
               const current = afterHeld.db.getWork(workId)
-              if (!current || current.status !== 'running'
-                || current.claimToken !== snapshot.claimToken
-                || current.activeDeliveryKey !== snapshot.activeDeliveryKey) {
+              if (!matchesSnapshot(current)) {
                 return undefined
               }
               return afterHeld.db.pauseWork(workId, {
@@ -7976,7 +8097,7 @@ export function install(rt) {
       let status
       if (initialQuerySid !== undefined) {
         try {
-          status = await queryDeliveryStatusCancellable(querySid, { idempotencyKey: snapshot.activeDeliveryKey }, activationTimeoutMs())
+          status = await queryDeliveryStatusCancellable(querySid, deliveryQuery, activationTimeoutMs())
         } catch {
           return { requeued: false, reason: 'delivery_status_error' }
         }
@@ -8009,7 +8130,7 @@ export function install(rt) {
             let inboxRemoved = false
             let flushFailed = false
             let removeFailed = false
-            if (liveAgentForArchived !== undefined) {
+            if (hasActiveKey && liveAgentForArchived !== undefined) {
               if (isWorkInPendingReleaseReconcile(workId, currentSids)) {
                 return { requeued: false, reason: 'release_reconcile_in_flight' }
               }
@@ -8032,9 +8153,7 @@ export function install(rt) {
                   try {
                     paused = latestDb.transaction(() => {
                       const current = latestDb.getWork(workId)
-                      if (!current || current.status !== 'running'
-                        || current.claimToken !== snapshot.claimToken
-                        || current.activeDeliveryKey !== snapshot.activeDeliveryKey) {
+                      if (!matchesSnapshot(current)) {
                         return undefined
                       }
                       return latestDb.pauseWork(workId, {
@@ -8084,9 +8203,7 @@ export function install(rt) {
                 if (inboxRes.status === 'removed_and_flushed' && typeof latestDb.reconcileDeliveryStatus === 'function') {
                   const requeued = latestDb.transaction(() => {
                     const current = latestDb.getWork(workId)
-                    if (!current || current.status !== 'running'
-                      || current.claimToken !== snapshot.claimToken
-                      || current.activeDeliveryKey !== snapshot.activeDeliveryKey) {
+                    if (!matchesSnapshot(current)) {
                       return { action: 'stale_snapshot' }
                     }
                     return latestDb.reconcileDeliveryStatus({
@@ -8101,6 +8218,10 @@ export function install(rt) {
                     releaseAllWorkClaims(workId, currentSids)
                     if (shouldKick) kickSchedulerSafe({ workId })
                     return { requeued: true, action: 'requeue', reason: 'requeue', work: requeued.work }
+                  }
+                  if (requeued?.action === 'yielded') {
+                    releaseAllWorkClaims(workId, currentSids)
+                    return { requeued: false, yielded: true, action: 'yielded', work: requeued.work }
                   }
                 }
                 return { requeued: false, reason: 'session_unarchived' }
@@ -8145,9 +8266,7 @@ export function install(rt) {
             try {
               paused = latestDb.transaction(() => {
                 const current = latestDb.getWork(workId)
-                if (!current || current.status !== 'running'
-                  || current.claimToken !== snapshot.claimToken
-                  || current.activeDeliveryKey !== snapshot.activeDeliveryKey) {
+                if (!matchesSnapshot(current)) {
                   return undefined
                 }
                 return latestDb.pauseWork(workId, {
@@ -8177,7 +8296,7 @@ export function install(rt) {
             return { requeued: false, reason: 'claim_changed' }
           }
           const liveAgentForQueued = serviceOf(ctx, 'agents')?.get?.(querySid)
-          if (liveAgentForQueued !== undefined && hasUnflushedRemovedInboxKey(liveAgentForQueued, snapshot.activeDeliveryKey)) {
+          if (hasActiveKey && liveAgentForQueued !== undefined && hasUnflushedRemovedInboxKey(liveAgentForQueued, snapshot.activeDeliveryKey)) {
             const inboxRes = await removeAndFlushParkedInboxDelivery(querySid, liveAgentForQueued, snapshot.activeDeliveryKey, {
               claim: claimFromWork(latest),
               isStillValid: () => !isSessionKnownArchived(querySid),
@@ -8197,9 +8316,7 @@ export function install(rt) {
               && typeof latestDb.reconcileDeliveryStatus === 'function') {
               const requeued = latestDb.transaction(() => {
                 const current = latestDb.getWork(workId)
-                if (!current || current.status !== 'running'
-                  || current.claimToken !== snapshot.claimToken
-                  || current.activeDeliveryKey !== snapshot.activeDeliveryKey) {
+                if (!matchesSnapshot(current)) {
                   return { action: 'stale_snapshot' }
                 }
                 return latestDb.reconcileDeliveryStatus({
@@ -8215,15 +8332,17 @@ export function install(rt) {
                 if (shouldKick) kickSchedulerSafe({ workId })
                 return { requeued: true, action: 'requeue', reason: 'requeue', work: requeued.work }
               }
+              if (requeued?.action === 'yielded') {
+                releaseAllWorkClaims(workId, currentSids)
+                return { requeued: false, yielded: true, action: 'yielded', work: requeued.work }
+              }
             }
             if (isSessionKnownArchived(querySid)) {
               let paused
               try {
                 paused = latestDb.transaction(() => {
                   const current = latestDb.getWork(workId)
-                  if (!current || current.status !== 'running'
-                    || current.claimToken !== snapshot.claimToken
-                    || current.activeDeliveryKey !== snapshot.activeDeliveryKey) {
+                  if (!matchesSnapshot(current)) {
                     return undefined
                   }
                   return latestDb.pauseWork(workId, {
@@ -8251,8 +8370,26 @@ export function install(rt) {
               return { requeued: false, reason: 'claim_changed' }
             }
           }
-          if (!isSessionKnownArchived(querySid) && liveAgentForQueued !== undefined && liveAgentForQueued.status !== 'running' && activeClaims.get(querySid) === undefined) {
-            const adoption = await adoptActiveDelivery(latest, querySid, status)
+          if (hasActiveKey && !isSessionKnownArchived(querySid) && liveAgentForQueued !== undefined && liveAgentForQueued.status !== 'running' && activeClaims.get(querySid) === undefined) {
+            let workForAdopt = latest
+            if (latest.status === 'stopping' && typeof latestDb.reconcileDeliveryStatus === 'function') {
+              const promoted = latestDb.transaction(() => {
+                const current = latestDb.getWork(workId)
+                if (!matchesSnapshot(current)) return { action: 'stale_snapshot' }
+                return latestDb.reconcileDeliveryStatus({
+                  workId,
+                  deliveryStatus: status,
+                  autoSettle: false,
+                  expectedClaimToken: snapshot.claimToken,
+                  expectedDeliveryKey: snapshot.activeDeliveryKey,
+                })
+              })
+              if (promoted?.action !== 'adopt_live' || !promoted.work) {
+                return { requeued: false, reason: 'claim_changed' }
+              }
+              workForAdopt = promoted.work
+            }
+            const adoption = await adoptActiveDelivery(workForAdopt, querySid, status)
             if (adoption?.woken === true) {
               return { requeued: false, adopted: true, woken: true, reason: 'delivery_queued_woken', adoption }
             }
@@ -8277,7 +8414,7 @@ export function install(rt) {
 
       let checkedHeldPart = false
       const runHeldPartCheck = async () => {
-        if (typeof rt.hasHeldPartDelivery !== 'function') return { held: false }
+        if (!hasActiveKey || typeof rt.hasHeldPartDelivery !== 'function') return { held: false }
         checkedHeldPart = true
         const held = await checkHeldPartDeliveryForWork(latest, currentClaimSid)
         checked = revalidatePostAwait()
@@ -8299,7 +8436,8 @@ export function install(rt) {
       const heldTargets = heldPartTargetsForWork(latest, currentClaimSid)
       const currentDestSid = resolveCurrentDestSid(latest)
       const queriedOldPart = typeof currentDestSid === 'string' && currentDestSid !== '' && currentDestSid !== querySid
-      const shouldCheckHeldPart = typeof rt.hasHeldPartDelivery === 'function'
+      const shouldCheckHeldPart = hasActiveKey
+        && typeof rt.hasHeldPartDelivery === 'function'
         && (hasPendingHeldPartForTargets(heldTargets)
           || queriedOldPart
           || (deadAndUnconsumed && status?.status === 'not_found' && status?.truncated !== true))
@@ -8310,7 +8448,7 @@ export function install(rt) {
       }
 
       const nextDestSid = resolveCurrentDestSid(latest)
-      if (typeof nextDestSid === 'string' && nextDestSid !== '' && nextDestSid !== querySid) {
+      if (hasActiveKey && typeof nextDestSid === 'string' && nextDestSid !== '' && nextDestSid !== querySid) {
         if (!checkedHeldPart && typeof rt.hasHeldPartDelivery === 'function') {
           const heldCheck = await runHeldPartCheck()
           if (heldCheck.abort !== undefined) return heldCheck.abort
@@ -8321,7 +8459,7 @@ export function install(rt) {
           if (hasDeliveryStatusBackend(liveDestSid)) {
             let destStatus
             try {
-              destStatus = await queryDeliveryStatusCancellable(liveDestSid, { idempotencyKey: snapshot.activeDeliveryKey }, activationTimeoutMs())
+              destStatus = await queryDeliveryStatusCancellable(liveDestSid, deliveryQuery, activationTimeoutMs())
             } catch {
               return { requeued: false, reason: 'delivery_status_error' }
             }
@@ -8358,7 +8496,7 @@ export function install(rt) {
         }
       }
 
-      if (deadAndUnconsumed && status?.status === 'not_found' && status?.truncated !== true) {
+      if (hasActiveKey && deadAndUnconsumed && status?.status === 'not_found' && status?.truncated !== true) {
         // When the current destination has no record and no earlier part holds a pending
         // handoff/inbox copy, check older work/claim sessions so a work that already ran
         // to completion on an earlier part before a clean idle rollover is settled instead
@@ -8370,7 +8508,7 @@ export function install(rt) {
           if (!hasDeliveryStatusBackend(oldSid)) continue
           let oldStatus
           try {
-            oldStatus = await queryDeliveryStatusCancellable(oldSid, { idempotencyKey: snapshot.activeDeliveryKey }, activationTimeoutMs())
+            oldStatus = await queryDeliveryStatusCancellable(oldSid, deliveryQuery, activationTimeoutMs())
           } catch {
             return { requeued: false, reason: 'delivery_status_error' }
           }
@@ -8395,7 +8533,7 @@ export function install(rt) {
               if (hasDeliveryStatusBackend(latestDestSid)) {
                 let destStatus
                 try {
-                  destStatus = await queryDeliveryStatusCancellable(latestDestSid, { idempotencyKey: snapshot.activeDeliveryKey }, activationTimeoutMs())
+                  destStatus = await queryDeliveryStatusCancellable(latestDestSid, deliveryQuery, activationTimeoutMs())
                 } catch {
                   return { requeued: false, reason: 'delivery_status_error' }
                 }
@@ -8446,9 +8584,7 @@ export function install(rt) {
           try {
             paused = latestDb.transaction(() => {
               const current = latestDb.getWork(workId)
-              if (!current || current.status !== 'running'
-                || current.claimToken !== snapshot.claimToken
-                || current.activeDeliveryKey !== snapshot.activeDeliveryKey) {
+              if (!matchesSnapshot(current)) {
                 return undefined
               }
               return latestDb.pauseWork(workId, {
@@ -8474,7 +8610,7 @@ export function install(rt) {
           return { requeued: false, reason: 'claim_changed' }
         }
         const liveAgentForDead = serviceOf(ctx, 'agents')?.get?.(querySid)
-        if (liveAgentForDead !== undefined && hasUnflushedRemovedInboxKey(liveAgentForDead, snapshot.activeDeliveryKey)) {
+        if (hasActiveKey && liveAgentForDead !== undefined && hasUnflushedRemovedInboxKey(liveAgentForDead, snapshot.activeDeliveryKey)) {
           const flushRes = await removeAndFlushParkedInboxDelivery(querySid, liveAgentForDead, snapshot.activeDeliveryKey, {
             claim: claimFromWork(latest),
             isStillValid: () => !isSessionKnownArchived(querySid),
@@ -8493,20 +8629,24 @@ export function install(rt) {
             return { requeued: false, reason: 'session_archived' }
           }
         }
-        let rec
-        try {
-          rec = latestDb.requeueStrandedRunningWork(workId, { reason, afterClaimedOnly: false })
-        } catch (error) {
-          if (isWriteLeaseLossError(error)) return { requeued: false, reason: 'stopped' }
-          throw error
-        }
-        if (rec?.requeued === true) {
-          releaseAllWorkClaims(workId, currentSids)
-          if (shouldKick) kickSchedulerSafe({ workId })
-          return rec
-        }
-        if (status?.status !== 'failed' || rec?.reason !== 'no_unread_waking') {
-          return rec
+        if (latest.status === 'running') {
+          let rec
+          try {
+            rec = latestDb.requeueStrandedRunningWork(workId, { reason, afterClaimedOnly: false })
+          } catch (error) {
+            if (isWriteLeaseLossError(error)) return { requeued: false, reason: 'stopped' }
+            throw error
+          }
+          if (rec?.requeued === true) {
+            releaseAllWorkClaims(workId, currentSids)
+            if (shouldKick) kickSchedulerSafe({ workId })
+            return rec
+          }
+          const allowForegroundReconcile = latest.kind === 'foreground'
+            && (rec?.reason === 'still_blocked' || rec?.reason === 'no_unread_waking')
+          if (!allowForegroundReconcile && (status?.status !== 'failed' || rec?.reason !== 'no_unread_waking')) {
+            return rec
+          }
         }
       }
 
@@ -8544,14 +8684,16 @@ export function install(rt) {
         ),
         validateInTransaction: (db) => {
           const current = db.getWork(workId)
-          if (!current || current.status !== 'running'
-            || current.claimToken !== snapshot.claimToken
-            || current.activeDeliveryKey !== snapshot.activeDeliveryKey) {
+          if (!matchesSnapshot(current)) {
             return { ok: false, result: { action: 'stale_snapshot', work: current ?? latest } }
           }
           if (isGroupRelayStrandedWork(current)) return { ok: false, result: { action: 'excluded', reason: 'relay_managed', work: current } }
           if (isExcludedStrandedWork(current)) return { ok: false, result: { action: 'excluded', reason: 'excluded_work', work: current } }
           const txSids = candidateSessionsForWork(current, activeWorkClaims.get(workId))
+          if (current.kind === 'foreground' && current.botId) {
+            const liveChatSid = rt.chatOf?.(current.botId)
+            if (typeof liveChatSid === 'string' && liveChatSid !== '') txSids.add(liveChatSid)
+          }
           txSids.add(querySid)
           if (anyCandidateSessionActive(txSids, current.workId, current) || hasUnownedOrOwnSessionCard(db, current, txSids)) {
             return { ok: false, result: { action: 'excluded', reason: 'session_active', work: current } }
@@ -8685,19 +8827,25 @@ export function install(rt) {
       for (const work of runningWorks) {
         try {
           const rec = recoverStrandedRunningWork(work.workId, { reason })
+          const hasActiveKey = typeof work.activeDeliveryKey === 'string' && work.activeDeliveryKey !== ''
+          const hasActiveTurn = Number.isInteger(work.activeTurn)
+          const hasForegroundDelivery = work.kind === 'foreground' && (hasActiveKey || hasActiveTurn)
           if (rec?.requeued === true) {
             recoveredRunning += 1
-          } else if ((rec?.reason === 'no_unread_waking' || rec?.reason === 'delivery_unverified') && typeof work.activeDeliveryKey === 'string' && work.activeDeliveryKey !== '') {
+          } else if ((rec?.reason === 'no_unread_waking' || rec?.reason === 'still_blocked')
+            && work.kind === 'foreground'
+            && !hasActiveKey
+            && !hasActiveTurn) {
+            const fgRec = recoverStrandedForegroundWork(work.workId, { reason })
+            if (fgRec?.action === 'requeue') recoveredRunning += 1
+          } else if (((rec?.reason === 'no_unread_waking' || rec?.reason === 'delivery_unverified') && (hasActiveKey || hasForegroundDelivery))
+            || (rec?.reason === 'still_blocked' && hasForegroundDelivery)) {
             const claimSid = activeWorkClaims.get(work.workId)
-            const resolvedSid = work.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined
-            const roomSid = work.roomId !== undefined && work.botId !== undefined
-              ? rt.roomOf?.(work.roomId)?.sessions?.[work.botId]
-              : undefined
-            const candidateSids = [resolvedSid, roomSid, claimSid, work.sessionId]
-              .filter(sid => typeof sid === 'string' && sid !== '')
+            const candidateSids = deliveryQueryCandidatesForWork(work, claimSid)
             const hasStatusBackend = candidateSids.some(sid => hasDeliveryStatusBackend(sid))
-            const hasUnownedParked = candidateSids.some(sid => isUnownedIdleOwnDeliveryInInbox(sid, work))
-            const hasHeldCheck = typeof rt.hasHeldPartDelivery === 'function'
+            const hasUnownedParked = hasActiveKey && candidateSids.some(sid => isUnownedIdleOwnDeliveryInInbox(sid, work))
+            const hasHeldCheck = hasActiveKey
+              && typeof rt.hasHeldPartDelivery === 'function'
               && hasPendingHeldPartForTargets(heldPartTargetsForWork(work, claimSid))
             if (hasStatusBackend || hasUnownedParked || hasHeldCheck) {
               void recoverStrandedRunningWorkAsync(work.workId, { reason, kick }).catch((error) => {
@@ -8713,6 +8861,56 @@ export function install(rt) {
             return { swept: recoveredRunning, kicked: false, busy: true, busyCount: conservativeBusyCount() }
           }
           warnPersistenceError(rt, `recovering stranded running work ${work.workId} during scheduler reconcile`, error, { disposed })
+        }
+      }
+      let stoppingWorks = []
+      try {
+        stoppingWorks = coordDb.listWorks({ statuses: ['stopping'], limit: null })
+      } catch (error) {
+        if (isWriteLeaseLossError(error)) return { swept: recoveredRunning, kicked: false }
+        if (isSqliteBusyError(error)) {
+          warnPersistenceError(rt, 'listing stopping works during scheduler reconcile', error, { disposed })
+          if (kick) scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
+          return { swept: recoveredRunning, kicked: false, busy: true, busyCount: conservativeBusyCount() }
+        }
+        warnPersistenceError(rt, 'listing stopping works during scheduler reconcile', error, { disposed })
+      }
+      for (const work of stoppingWorks) {
+        if (work.kind !== 'foreground') continue
+        try {
+          const rec = recoverStrandedForegroundWork(work.workId, { reason: 'stranded_stopping_foreground', allowStopping: true })
+          if (rec?.action === 'requeue') {
+            recoveredRunning += 1
+          } else if (rec?.reason === 'delivery_unverified') {
+            const hasActiveKey = typeof work.activeDeliveryKey === 'string' && work.activeDeliveryKey !== ''
+            const hasActiveTurn = Number.isInteger(work.activeTurn)
+            if (hasActiveKey || hasActiveTurn) {
+              const claimSid = activeWorkClaims.get(work.workId)
+              const candidateSids = deliveryQueryCandidatesForWork(work, claimSid)
+              const hasStatusBackend = candidateSids.some(sid => hasDeliveryStatusBackend(sid))
+              const hasUnownedParked = hasActiveKey && candidateSids.some(sid => isUnownedIdleOwnDeliveryInInbox(sid, work))
+              const hasHeldCheck = hasActiveKey
+                && typeof rt.hasHeldPartDelivery === 'function'
+                && hasPendingHeldPartForTargets(heldPartTargetsForWork(work, claimSid))
+              if (hasStatusBackend || hasUnownedParked || hasHeldCheck) {
+                void recoverStrandedRunningWorkAsync(work.workId, {
+                  reason: 'stranded_stopping_foreground',
+                  kick,
+                  allowStopping: true,
+                }).catch((error) => {
+                  warnPersistenceError(rt, `recovering stranded stopping foreground work ${work.workId}`, error, { disposed })
+                })
+              }
+            }
+          }
+        } catch (error) {
+          if (isWriteLeaseLossError(error)) return { swept: recoveredRunning, kicked: false }
+          if (isSqliteBusyError(error)) {
+            warnPersistenceError(rt, `recovering stranded stopping foreground work ${work.workId} during scheduler reconcile`, error, { disposed })
+            if (kick) scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
+            return { swept: recoveredRunning, kicked: false, busy: true, busyCount: conservativeBusyCount() }
+          }
+          warnPersistenceError(rt, `recovering stranded stopping foreground work ${work.workId} during scheduler reconcile`, error, { disposed })
         }
       }
     }
@@ -10472,7 +10670,46 @@ export function install(rt) {
         }
         // Any non-coordDb turn (e.g. a user turn) ending frees the session for queued works.
         if (event.type !== 'turn/failed' || !BLOCKING_CODES.has(event.failure?.code)) {
-          queueMicrotask(() => kickSchedulerSafe())
+          const ownBotId = rt.chatOwners?.get?.(sessionId)
+          const recoverForeground = () => {
+            if (disposed || rt.readOnly?.() !== undefined) return false
+            if (ownBotId !== undefined && !rt.taskOwners?.has?.(sessionId)) {
+              try {
+                const latestDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+                const fg = !isStopped(latestDb) ? latestDb.getForegroundWork?.(ownBotId) : undefined
+                if (fg !== undefined && (fg.status === 'running' || fg.status === 'stopping')) {
+                  const hasActiveKey = typeof fg.activeDeliveryKey === 'string' && fg.activeDeliveryKey !== ''
+                  const hasActiveTurn = Number.isInteger(fg.activeTurn)
+                  if (!hasActiveKey && !hasActiveTurn) {
+                    const rec = recoverStrandedForegroundWork(fg.workId, { reason: 'user_turn_end', allowStopping: fg.status === 'stopping' })
+                    return rec?.action === 'requeue'
+                  }
+                  void recoverStrandedRunningWorkAsync(fg.workId, {
+                    reason: 'user_turn_end',
+                    kick: true,
+                    allowStopping: fg.status === 'stopping',
+                  }).catch(() => {})
+                }
+              } catch (error) {
+                if (!isWriteLeaseLossError(error)) {
+                  warnPersistenceError(rt, `recovering stranded foreground for ${ownBotId} after user turn`, error, { disposed })
+                }
+              }
+            }
+            return false
+          }
+          queueMicrotask(() => {
+            const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+            if (liveAgent?.status === 'running' && typeof liveAgent.whenIdle === 'function') {
+              kickSchedulerSafe()
+              void Promise.resolve(liveAgent.whenIdle()).catch(() => {}).then(() => {
+                if (recoverForeground()) kickSchedulerSafe()
+              })
+              return
+            }
+            recoverForeground()
+            kickSchedulerSafe()
+          })
         }
         return
       }
@@ -12807,9 +13044,12 @@ export function install(rt) {
     reconcileScheduler,
     recoverUnarchivedHeldWorks,
     isSessionReleaseDeferred: sessionId => typeof sessionId === 'string' && deferredReleaseSessions.has(sessionId),
+    recoverStrandedForegroundWork,
     recoverStrandedRunningWork,
     recoverStrandedRunningWorkAsync,
     isPendingAttachWork: workId => pendingAttachWorks.has(workId),
+    isWorkDispatching: workId => typeof workId === 'string' && isWorkDispatching(workId),
+    isWorkStopping: workId => typeof workId === 'string' && stoppingWorkIds.has(workId),
     awaitPendingTurnVerification: async (workId) => {
       if (typeof workId !== 'string' || workId === '') return
       const pending = pendingTurnVerifications.get(workId)
