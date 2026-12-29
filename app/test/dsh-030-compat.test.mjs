@@ -4,13 +4,14 @@
 // - `uiSession.pendingInteractions`, dotted `uiSession.*`, and `uiResponsive` in third-party DSH plugin bridge
 // - `session/not-found` feedback error code
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
+import { parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import { build } from 'esbuild'
 import { createOwnPrimitivesPlugin, resolveDshClientEntry, tryResolveDshClientEntry, tryResolveDshClientSubpath } from '../vite.config.js'
 import { createUiPluginsResource } from '../engine/ui-plugins.js'
@@ -27,8 +28,9 @@ const entryCode = `
   export { createDshClientLoader } from './ui/src/dsh-client-bridge.js'
   export { feedbackErrorMessage } from './ui/src/classic-feedback-state.js'
   export { createSource } from '../ds-bot/src/client/sources.js'
-  export { InteractionTail } from '../ds-bot/src/client/plugin-tail.js'
-  export { makeTailContext } from '../ds-bot/src/client/request-registry.js'
+  export { InteractionTail, PLUGIN_REQUEST_KINDS } from '../ds-bot/src/client/plugin-tail.js'
+  export { DESKTOP_REQUEST_KINDS } from './ui/src/chat-tail.js'
+  export { makeTailContext, visibleKinds } from '../ds-bot/src/client/request-registry.js'
 `
 
 const { outputFiles } = await build({
@@ -51,6 +53,7 @@ const { outputFiles } = await build({
           const Dummy = ({ children }) => h('div', null, children)
           export const MarkdownText = ({ text, children }) => h('div', null, text ?? children)
           export const Tooltip = Dummy
+          export const writeClipboard = async () => {}
           export const Shimmer = Dummy
           export const Button = ({ children, ...p }) => h('button', p, children)
           export const Modal = Dummy
@@ -569,6 +572,25 @@ test('slots registry declares DSH 0.3.0 general group item slots, settings.notic
   assert.equal(typeof captured.theme?.revision, 'number')
 })
 
+test('desktop and plugin admit group Worker questions without exposing private cards', () => {
+  const { DESKTOP_REQUEST_KINDS, PLUGIN_REQUEST_KINDS, visibleKinds } = mod.exports
+  const question = { id: 'w1', botId: 'a', roomId: 'r', status: 'needs_input', title: 'Group check', report: { summary: 'Which file?' } }
+  const room = { id: 'r', sessionId: 'r-current', workers: [question] }
+  const ctx = makeTailContext({
+    sessionId: room.sessionId, isRoom: true,
+    hooks: { useRoster: select => select({ roomsById: { r: room, [room.sessionId]: room }, byId: {} }) },
+  })
+  for (const registry of [DESKTOP_REQUEST_KINDS, PLUGIN_REQUEST_KINDS]) {
+    const kinds = visibleKinds(registry, ctx).map(item => item.kind)
+    assert.ok(kinds.includes('worker-question'))
+    assert.ok(!kinds.includes('request_secret'))
+  }
+  const card = PLUGIN_REQUEST_KINDS.find(item => item.kind === 'worker-question')
+  assert.match(renderToStaticMarkup(card.render(ctx)), /Which file\?/)
+  assert.equal(renderToStaticMarkup(card.render({ ...ctx, sessionId: room.id })), '')
+  assert.equal(renderToStaticMarkup(card.render({ ...ctx, sessionId: 'another-room' })), '')
+})
+
 test('PluginTail InteractionTail renders DSH 0.3.0 split usePendingInteractions even when useSessionStatus omits pendingInteraction', () => {
   const approval = { kind: 'approval', id: 'apv-030', toolName: 'bash', command: 'echo hi', answer: () => {} }
   const tailCtx = makeTailContext({
@@ -784,4 +806,26 @@ test('createDshClientLoader resolves primitives require.async split chunks, KaTe
     if (prevDoc === undefined) delete vmGlobals.document
     else vmGlobals.document = prevDoc
   }
+})
+
+test('engine/preset-ptc.patch.yml configures and resolves customSkillDirs matching preset-standard.patch.yml', () => {
+  const ptcPath = join(appDir, 'engine', 'preset-ptc.patch.yml')
+  const stdPath = join(appDir, 'engine', 'preset-standard.patch.yml')
+  const extractCustomSkillDirs = (patchPath, presetId) => {
+    const patches = parseEntryYaml(readFileSync(patchPath, 'utf8'))
+    const preset = patches.flatMap(patch => patch.insert ?? [patch]).find(row => row?.id === presetId)
+    assert.ok(preset, `${presetId} must exist in ${patchPath}`)
+    const skillFs = (preset.config?.plugins ?? []).find(plugin => plugin?.id === 'skill-filesystem')
+    assert.ok(skillFs, `${presetId} must mount skill-filesystem`)
+    return skillFs.config?.customSkillDirs
+  }
+  const ptcDirs = extractCustomSkillDirs(ptcPath, 'preset-ptc')
+  const stdDirs = extractCustomSkillDirs(stdPath, 'preset-standard')
+  assert.ok(Array.isArray(ptcDirs) && ptcDirs.length > 0, 'preset-ptc customSkillDirs must be a non-empty list')
+  assert.deepEqual(ptcDirs, stdDirs, 'preset-ptc customSkillDirs must match preset-standard')
+  const baseUrl = pathToFileURL(ptcPath).href
+  const resolved = ptcDirs.map(entry => (typeof entry === 'string'
+    ? entry
+    : new Function('baseUrl', `return (${entry.__jsExpr})`)(baseUrl)))
+  assert.ok(resolved.some(dir => existsSync(dir) && existsSync(join(dir, 'dsh-doc', 'SKILL.md'))), `expected dsh-doc/SKILL.md in ${resolved.join(', ')}`)
 })

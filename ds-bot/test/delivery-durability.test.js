@@ -9,7 +9,7 @@ import { format } from 'node:util'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createRuntime } from '../index.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
 import { openCoordinationDb } from '../src/host/coordination-db.js'
@@ -232,7 +232,7 @@ async function createRealAgentRig(t, { streamHandler, team = makeTeam(), hasDshC
   const agents = new Map()
   let nextCreated = 0
   const registerSession = async (sid) => {
-    const agent = await root.agentLoop.create(SessionId(sid), {
+    const agent = await createTestAgent(root, SessionId(sid), {
       provider: 'test',
       model: 'mock',
       cwd: workDir,

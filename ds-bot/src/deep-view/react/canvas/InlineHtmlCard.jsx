@@ -156,6 +156,8 @@ export function InlineHtmlCard(props) {
   const streamResourceRef = useRef(new Set())
   const streamingRef = useRef(streaming)
   streamingRef.current = streaming
+  const onHeightRef = useRef(props.onHeight)
+  onHeightRef.current = props.onHeight
   const [restoreSeq, setRestoreSeq] = useState(0)
   const restoreSeqRef = useRef(0)
   restoreSeqRef.current = restoreSeq
@@ -239,7 +241,7 @@ export function InlineHtmlCard(props) {
       const resized = canvasResizeReportOf(event.data, nonce)
       if (resized !== undefined) {
         setInlineHeight(resized.height)
-        props.onHeight?.(resized.height)
+        onHeightRef.current?.(resized.height)
         setInlineOverflow(resized.overflow === true)
       }
     }
