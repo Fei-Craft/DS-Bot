@@ -481,8 +481,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       if (prefs !== null && typeof prefs === 'object' && ('settingsExpanded' in prefs || 'enterToSend' in prefs || 'memoryAutoRecall' in prefs)) {
         roster.set((state) => {
           const nextPrefs = { ...state.prefs }
-          if (prefs.settingsExpanded === true) nextPrefs.settingsExpanded = true
-          else if (prefs.settingsExpanded === false || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded
+          if (prefs.settingsExpanded === false) nextPrefs.settingsExpanded = false
+          else if (prefs.settingsExpanded === true || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded
           if (prefs.enterToSend === false) nextPrefs.enterToSend = false
           else if (prefs.enterToSend === true || prefs.enterToSend === null) delete nextPrefs.enterToSend
           if (prefs.memoryAutoRecall === false) nextPrefs.memoryAutoRecall = false
@@ -653,6 +653,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     phoneRemove: id => after(call('phone-remove', { id })),
     phoneProbe: () => after(call('phone-probe')),
     phoneTest: server => call('phone-test', server === undefined ? {} : { server }),
+    phoneAuthStart: () => after(call('phone-auth-start')),
+    phoneAuthCancel: () => after(call('phone-auth-cancel')),
+    phoneAuthSignOut: () => after(call('phone-auth-signout')),
     cloudAuthStatus: (refresh = false) => call('cloud-auth-status', { refresh }),
     cloudAuthStart: (provider, opts) => after(call('cloud-auth-start', {
       provider,
@@ -1296,22 +1299,24 @@ export function createBrowserController({
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
       browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
       browserClearErrors: tabId => ensureBrowsers()?.clearConsoleErrors(tabId),
-      browserTakeover: bridge.views ? async (botId) => {
+      // The handoff lives on the host; the bridge's view hold is optional because
+      // DSH Desktop's browser bridge has no `views` object.
+      browserTakeover: async (botId) => {
         const result = await call('browser-takeover', { botId })
-        await bridge.views.hold(botId, true)
+        await bridge.views?.hold?.(botId, true)
         return result
-      } : undefined,
-      browserStop: bridge.views ? async (botId) => {
+      },
+      browserStop: async (botId) => {
         const result = await call('browser-stop', { botId })
-        await bridge.views.hold(botId, true)
+        await bridge.views?.hold?.(botId, true)
         return result
-      } : undefined,
+      },
       // `answer` is a handoff card's { callId, holdId, outcome }; the panel's Give back sends none.
-      browserGiveBack: bridge.views ? async (botId, answer = {}) => {
+      browserGiveBack: async (botId, answer = {}) => {
         const result = await call('browser-give-back', { botId, ...answer })
-        await bridge.views.hold(botId, false)
+        await bridge.views?.hold?.(botId, false)
         return result
-      } : undefined,
+      },
       // Cookie imports, only where the bridge offers them (the desktop app): an installed
       // browser profile, a file, or pasted cookies/cURL is previewed, then applied into
       // the Bot's storage key.

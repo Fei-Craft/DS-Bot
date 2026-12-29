@@ -97,7 +97,7 @@ function makeHarness(t, phoneOpts = {}) {
 
 test('phone relay socket onerror writes sanitized diagnostics to host report and phoneView, and strips diagnostic from remoteState', async (t) => {
   const { rt, sockets } = makeHarness(t)
-  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await rt.phoneEndpoint('phone-set', { mode: 'custom-relay', server: 'wss://relay.example.test/v1/link', on: true })
   await waitFor(() => sockets.length === 1)
 
   const err = Object.assign(
@@ -123,7 +123,7 @@ test('phone relay socket onerror writes sanitized diagnostics to host report and
   assert.equal(report.markdown.includes('No host errors recorded.'), false, report.markdown)
   assert.ok(report.markdown.includes('phone-relay'), report.markdown)
   assert.ok(report.markdown.includes('[ECONNREFUSED]'), report.markdown)
-  assert.ok(report.markdown.includes('wss://relay.dsbot.app/v1/link'), report.markdown)
+  assert.ok(report.markdown.includes('custom relay (wss)'), report.markdown)
   assert.equal(report.markdown.includes('fake-proxy-pass'), false)
   assert.equal(report.markdown.includes('fake-secret-token'), false)
 })
@@ -172,7 +172,7 @@ test('custom IPv6 literal relay address (unbracketed in OS errors) is redacted i
 
 test('phone relay deduplicates identical failures during cooldown, logs changed errors, resets on online, and ignores clean close', async (t) => {
   const { rt, sockets } = makeHarness(t, { relayDiagCooldownMs: 60_000 })
-  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await rt.phoneEndpoint('phone-set', { mode: 'custom-relay', server: 'wss://relay.example.test/v1/link', on: true })
 
   // Attempt 1 & 2: identical ECONNREFUSED within cooldown -> logged once.
   await waitFor(() => sockets.length === 1)
@@ -226,7 +226,7 @@ test('phone relay suppresses premature WS_CLOSE_1006 on capacity probe and dedup
         })
       : new Response('', { status: 404 })),
   })
-  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await rt.phoneEndpoint('phone-set', { mode: 'custom-relay', server: 'wss://relay.example.test/v1/link', on: true })
 
   // Retry 1: empty onerror + close 1006, then capacity probe discovers SERVER_FULL -> logs ONLY SERVER_FULL.
   await waitFor(() => sockets.length === 1)
@@ -408,7 +408,7 @@ test('loopback custom relay still redacts private custom path prefixes in target
 
 test('capacity error detail enters public host diagnostics and participates in deduplication', async (t) => {
   const { rt, sockets } = makeHarness(t, { relayDiagCooldownMs: 60_000 })
-  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await rt.phoneEndpoint('phone-set', { mode: 'custom-relay', server: 'wss://relay.example.test/v1/link', on: true })
 
   await waitFor(() => sockets.length === 1)
   sockets[0].onerror?.({ error: new Error('Unexpected server response: 503') })
@@ -434,7 +434,7 @@ test('expected ACCOUNT_AUTH_* states are not logged as public host errors and br
     relayDiagCooldownMs: 60_000,
     relayDiagStableOnlineMs: 30_000,
   })
-  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await rt.phoneEndpoint('phone-set', { mode: 'custom-relay', server: 'wss://relay.example.test/v1/link', on: true })
 
   // 1. ACCOUNT_AUTH_REQUIRED and ACCOUNT_AUTH_EXPIRED must not write host diagnostic warnings.
   await waitFor(() => sockets.length === 1)
@@ -538,7 +538,7 @@ test('custom relay hostnames and paths inside percent-encoded URLs are redacted 
 
 test('phone relay diagnostics redact CLI flag and escaped JSON/quoted credentials in phoneView and host report', async (t) => {
   const { rt, sockets } = makeHarness(t, { relayDiagCooldownMs: 60_000 })
-  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await rt.phoneEndpoint('phone-set', { mode: 'custom-relay', server: 'wss://relay.example.test/v1/link', on: true })
 
   await waitFor(() => sockets.length === 1)
   sockets[0].onerror?.({
@@ -638,7 +638,7 @@ test('phone relay avoids duplicate diagnostics on pre-open generic onerror with 
       headers: { 'content-type': 'application/json' },
     }),
   })
-  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await rt.phoneEndpoint('phone-set', { mode: 'custom-relay', server: 'wss://relay.example.test/v1/link', on: true })
   await waitFor(() => sockets.length === 1)
   sockets[0].onerror?.({ error: new Error('WebSocket handshake failed') })
   await waitFor(() => rt.phoneView().errorCode === 'SERVER_FULL')
@@ -661,7 +661,7 @@ test('phone relay avoids duplicate diagnostics on pre-open generic onerror with 
       })
     },
   })
-  await rt2.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await rt2.phoneEndpoint('phone-set', { mode: 'custom-relay', server: 'wss://relay.example.test/v1/link', on: true })
   await waitFor(() => sockets2.length === 1)
   sockets2[0].onerror?.({ message: '', error: new TypeError('') })
   sockets2[0].onclose?.({ code: 1008, reason: 'custom policy rejection', wasClean: true })
@@ -690,7 +690,7 @@ test('phone relay skips capacity probe on coded pre-open socket errors and dedup
       })
     },
   })
-  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await rt.phoneEndpoint('phone-set', { mode: 'custom-relay', server: 'wss://relay.example.test/v1/link', on: true })
   await waitFor(() => sockets.length === 1)
   sockets[0].onerror?.({ error: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:443'), { code: 'ECONNREFUSED' }) })
 
@@ -706,7 +706,7 @@ test('phone relay skips capacity probe on coded pre-open socket errors and dedup
     relayDiagCooldownMs: 60_000,
     relayRetryMs: [20, 40],
   })
-  await rt2.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await rt2.phoneEndpoint('phone-set', { mode: 'custom-relay', server: 'wss://relay.example.test/v1/link', on: true })
 
   await waitFor(() => sockets2.length === 1)
   sockets2[0].onclose?.({ code: 1008, reason: 'a|b', wasClean: true })
