@@ -9126,6 +9126,97 @@ test('PR #4632 R8 R15: closure locks for argument region statement boundaries an
   assert.deepEqual(readVar(lineComment.endState.localVars, 'f'), ['b'], 'unescaped # comment line stays non-conditional statement boundary')
 })
 
+test('PR #4632 R8 R16: MF2 plain argument words between argument groups keep owning command condition', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  // plainarg is a positional argument of the SAME skipped Write-Output invocation, not a new command.
+  const attacks = [
+    '$f=\'1\'; Write-Error \'skip\' && Write-Output ($z=\'q\') plainarg $($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Error \'skip\' && Write-Output ($z=\'q\')plainarg$($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Output \'ok\' || Write-Output ($z=\'q\') plainarg $($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Output \'ok\' || Write-Output ($z=\'q\') p1 p2 $($f=\'x\'); ' + r13Tail(),
+  ]
+  const leaked = []
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'plain argument words must not sever owning command argument region (real path is ./' + P + '): ' + JSON.stringify(leaked))
+
+  // Post-guard unit lock: plain-argument word fragment must not overwrite argOwnerIdx away from owning cmd.
+  const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+  const fl = privacyExports.analyzeShellFlow('$f=\'1\'; Write-Error \'skip\' && Write-Output ($z=\'q\') plainarg ($f=\'x\')', env.project, {}, opts)
+  assert.ok((readVar(fl.endState.localVars, 'f') || []).includes('1'), 'second group after plain argument word must union old value 1: ' + JSON.stringify(readVar(fl.endState.localVars, 'f')))
+})
+
+test('PR #4632 R8 R16: MF1 block comment <# only starts at token-start boundary not mid-word', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  // Microsoft about_Comments: comment character must not be part of a non-comment token (Foo<#Bar#> is not a comment).
+  // Closing #> is attached to a non-space prefix so its '#' is not itself a line comment start.
+  const attacks = [
+    '$f=\'x\'; Write-Output Foo<# ; $f=\'1\'; x#>arg; ' + r13Tail(),
+    '$f=\'x\'; Write-Output Foo<# ; $f=\'1\';\nx#> ; ' + r13Tail(),
+    '$f=\'x\'; Write-Output "q"<# ; $f=\'1\'; x#>; ' + r13Tail(),
+    '$f=\'x\'; Write-Output Foo<#; $f=\'1\';x#> ; ' + r13Tail(),
+  ]
+  const leaked = []
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'mid-word <# must not swallow statements up to #> (real path is ./' + P + '): ' + JSON.stringify(leaked))
+
+  // Post-guard unit: content inside mid-word Foo<# ... #> is no longer erased from flow events.
+  const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+  const fl = privacyExports.analyzeShellFlow('$f=\'x\'; Write-Output Foo<# ; $f=\'1\'; x#>arg', env.project, {}, opts)
+  assert.ok((readVar(fl.endState.localVars, 'f') || []).includes('1'), 'mid-word <# ... #> must not hide inner statement from flow: ' + JSON.stringify(readVar(fl.endState.localVars, 'f')))
+})
+
+test('PR #4632 R8 R16: closure locks for plain-arg newline boundary and real token-start block comments', { skip: process.platform === 'win32' }, (t) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r16-closure-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+
+  for (const script of [
+    '$f=\'1\'; Write-Error \'skip\' && Write-Output ($z=\'q\') plainarg\n($f=\'x\')',
+    '$f=\'1\'; Write-Error \'skip\' && Write-Output ($z=\'q\') plainarg; ($f=\'x\')',
+    '$f=\'1\'; Write-Output ($z=\'q\') plainarg ($f=\'x\')',
+  ]) {
+    const fl = privacyExports.analyzeShellFlow(script, project, {}, opts)
+    assert.deepEqual(readVar(fl.endState.localVars, 'f'), ['x'], 'newline or unconditional command must keep non-conditional precision: ' + script)
+  }
+  const realBlock = privacyExports.analyzeShellFlow('$f=\'1\'; Write-Output <# $f=\'x\' #>', project, {}, opts)
+  assert.deepEqual(readVar(realBlock.endState.localVars, 'f'), ['1'], 'real token-start <# ... #> comment must still be skipped as whitespace')
+})
+
 
 
 

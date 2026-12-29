@@ -3315,23 +3315,27 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
   let subshellDepth = 0
   let pendingChainSep = ''
   let currentArgOwnerIdx = -1
+  let inCommandArgRegion = false
   const argOwnerStack = []
   const pushSubshell = (kind = 'subshell') => {
     const grouping = kind === 'group'
     const chainSep = pendingChainSep
     const argOwnerIdx = currentArgOwnerIdx
-    argOwnerStack.push(argOwnerIdx)
+    argOwnerStack.push({ owner: argOwnerIdx, inRegion: inCommandArgRegion })
     pendingChainSep = ''
     const ev = { kind: 'push', pushKind: grouping ? 'group' : kind, ...(grouping ? { grouping: true } : {}), ...(chainSep ? { chainSep } : {}) }
     if ((grouping || kind === 'subst') && argOwnerIdx >= 0) ev.argOwnerIdx = argOwnerIdx
     events.push(ev)
     currentArgOwnerIdx = -1
+    inCommandArgRegion = false
     subshellDepth += 1
     afterSubstClose = false
   }
   const popSubshell = () => {
     events.push({ kind: 'pop' })
-    currentArgOwnerIdx = argOwnerStack.length > 0 ? argOwnerStack.pop() : -1
+    const savedArgOwner = argOwnerStack.length > 0 ? argOwnerStack.pop() : null
+    currentArgOwnerIdx = savedArgOwner ? savedArgOwner.owner : -1
+    inCommandArgRegion = savedArgOwner ? savedArgOwner.inRegion : false
     subshellDepth = Math.max(0, subshellDepth - 1)
     for (const depth of [...activeCmdEventByDepth.keys()]) {
       if (depth > subshellDepth) activeCmdEventByDepth.delete(depth)
@@ -3567,7 +3571,11 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         ...(pendingChainSep ? { chainSep: pendingChainSep } : {}),
       }
       events.push(ev)
-      currentArgOwnerIdx = (nextSep === '(' || nextSep === '$(') ? events.length - 1 : -1
+      const argHardBreak = nextSep === '' || nextSep === ';' || nextSep === '\n' || nextSep === '\r' || nextSep === '|' || nextSep === '&' || nextSep === '&&' || nextSep === '||'
+      if (!(inCommandArgRegion && currentArgOwnerIdx >= 0 && !argHardBreak)) {
+        currentArgOwnerIdx = (nextSep === '(' || nextSep === '$(') ? events.length - 1 : -1
+        inCommandArgRegion = nextSep === '(' || nextSep === '$('
+      }
       pendingChainSep = ''
       if (!activeCmdEventByDepth.has(subshellDepth)) activeCmdEventByDepth.set(subshellDepth, ev)
       // Only claim pending brace words created at this subshell depth so inner `$(...)`
@@ -3590,7 +3598,10 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         // Chain RHS allows newline trivia ([newlines]); only real statement/pipeline boundaries clear pending.
         pendingChainSep = ''
       }
-      if (nextSep !== '(' && nextSep !== '$(') currentArgOwnerIdx = -1
+      if (nextSep !== '(' && nextSep !== '$(') {
+        currentArgOwnerIdx = -1
+        inCommandArgRegion = false
+      }
     }
     if (nextSep === '' || nextSep === ';' || nextSep === '\n' || nextSep === '\r'
       || nextSep === '|' || nextSep === '&&' || nextSep === '||' || nextSep === '&') {
@@ -3785,8 +3796,8 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       i += 1
       continue
     }
-    if (powerShell && ch === '<' && text[i + 1] === '#' && paramDepth === 0) {
-      // PowerShell block comment <# ... #> is whitespace trivia: never emit cmd or clear pending chain.
+    if (powerShell && ch === '<' && text[i + 1] === '#' && paramDepth === 0 && !hasToken && (i === 0 || /[\s;|&()]/.test(text[i - 1]))) {
+      // Token-start PowerShell block comment <# ... #> is whitespace trivia (Foo<#Bar#> is not a comment).
       if (hasToken) flushToken()
       const blockEnd = text.indexOf('#>', i + 2)
       i = blockEnd === -1 ? text.length : blockEnd + 1
