@@ -17,9 +17,11 @@ import { createSecretRefs, hashShellValue, shellFileKey } from './secret-refs.js
 import { createDefaultProviderRegistry } from './secret-providers/registry.js'
 import { createSecretResolver } from './secret-providers/resolver.js'
 import { serviceOf } from './services.js'
+import { executionRoomId } from './threads.js'
 import { replaceFile, syncDir, syncDirRequired, writeFileFlushed } from './files.js'
 import { createTrackedMap, createTrackedObject } from './live-versions.js'
 import { output } from './tools.js'
+import { callMark } from './call-mark.js'
 
 export const GROUP_SCHEDULE_LOCKED = 'The vault is locked or unavailable. Open Settings → Secrets before scheduling a group message.'
 
@@ -1350,7 +1352,9 @@ export function install(rt) {
       'You cannot see the value. Never print, echo, or log it, and never ask the user to paste it into the chat. Carry on with what you needed it for.',
     ].join(' ')
   }
+  const routerVaultNotice = 'Group vault commands require Direct mode. Do not pass keys or vault references to Workers.'
   const groupKeyReady = (lead, { botId, roomId, name } = {}) => {
+    if (rt.botOf(botId)?.workMode === 'router') return `${lead} ${routerVaultNotice}`
     if (botId !== undefined && roomId !== undefined && name !== undefined
       && canUse(secrets.get(name), botId)
       && shellSecretEnvStatus(botId, { group: true }) === 'available') {
@@ -1441,16 +1445,27 @@ export function install(rt) {
 
   // After any change to `name`, every pending card for it either resolves (its Bot can
   // use the key now) or shows the form that still applies.
-  function reconcile(name, notes, except) {
+  function reconcile(name, notes, except, { valueChanged = true, allowSettle = true } = {}) {
     const secret = secrets.get(name)
     const db = existingReadableCoordDb()
     for (const [botId, list] of Object.entries(state.secretRequests ?? {})) {
       for (const request of list) {
         if (request.name !== name || request === except) continue
-        if (closeOrphanedGroupRequest(botId, request, db) || request.status !== 'pending') continue
+        if ((allowSettle && closeOrphanedGroupRequest(botId, request, db)) || request.status !== 'pending') continue
         if ((request.delivery ?? 'vault') !== 'vault') continue
         if (request.roomId !== undefined && groupVaultSession(botId, request) === undefined) continue
-        if (except?.roomId === undefined && canUse(secret, botId)) {
+        if (request.kind === 'replace' || request.originKind === 'replace') {
+          if (allowSettle && except?.roomId === undefined && valueChanged && canUse(secret, botId)) {
+            settle(botId, request, 'saved')
+            if (request.roomId !== undefined) request.answerPending = true
+            notes.push([botId, savedNote(name, `The user updated ${name}, and you may use the new value now.`, botId), request, 'saved'])
+          } else if (canUse(secret, botId)) {
+            request.kind = 'replace'
+          } else {
+            request.originKind ??= 'replace'
+            request.kind = secret ? 'allow' : 'fill'
+          }
+        } else if (allowSettle && except?.roomId === undefined && canUse(secret, botId)) {
           settle(botId, request, 'saved')
           if (request.roomId !== undefined) request.answerPending = true
           notes.push([botId, savedNote(name, `The user saved ${name}, and you may use it now.`, botId), request, 'saved'])
@@ -1460,8 +1475,21 @@ export function install(rt) {
       }
     }
   }
+  function reconcilePendingSecrets() {
+    const names = new Set()
+    for (const list of Object.values(state.secretRequests ?? {})) {
+      for (const request of Array.isArray(list) ? list : []) {
+        if (request?.status === 'pending' && (request.delivery ?? 'vault') === 'vault' && request.name) {
+          names.add(request.name)
+        }
+      }
+    }
+    for (const name of names) {
+      reconcile(name, [], undefined, { valueChanged: false, allowSettle: false })
+    }
+  }
 
-  async function commit(name, previous, request, onPersisted, { durable = false } = {}) {
+  async function commit(name, previous, request, onPersisted, { durable = false, forceValueChanged = false } = {}) {
     const priorTombstones = groupTombstones
     const current = secrets.get(name)
     if (previous !== undefined) {
@@ -1517,7 +1545,10 @@ export function install(rt) {
     pruneGroupSecretRefs(entry => entry.secretName === name && !canUse(secrets.get(name), entry.botId))
     const notes = []
     if (request?.status === 'pending') onPersisted(notes)
-    reconcile(name, notes, request)
+    const valueChanged = forceValueChanged || previous === undefined || current === undefined
+      || current.value !== previous.value || current.kind !== previous.kind
+      || current.reference !== previous.reference || current.providerId !== previous.providerId
+    reconcile(name, notes, request, { valueChanged })
     await rt.save({ required: notes.some(([, , request]) => request?.roomId !== undefined) })
     for (const [botId, text, noteRequest, status] of notes) {
       try {
@@ -1781,6 +1812,7 @@ export function install(rt) {
       store.passphrase = passphrase
       blocked = undefined
       fillSecrets(payload)
+      reconcilePendingSecrets()
       changed()
       if (rt.readOnly() === undefined) {
         for (const botId of new Set(groupTombstones.flatMap(entry => entry.bots))) {
@@ -1867,6 +1899,7 @@ export function install(rt) {
         throw error
       }
       store.passphrase = null
+      reconcilePendingSecrets()
       changed()
       await rt.save()
       return secretStoreStatus()
@@ -1906,13 +1939,34 @@ export function install(rt) {
           return { name: request.name, delivery: 'file', expiresAt, status: 'saved' }
         }
         const existing = secrets.get(request.name)
-        const groupPrivate = request.roomId !== undefined || existing?.groupPrivate === true
-        const purpose = existing?.purpose || (groupPrivate ? '' : request.purpose)
+        if (request.kind === 'replace' && (existing === undefined || !canUse(existing, botId))) {
+          request.originKind ??= 'replace'
+          request.kind = existing ? 'allow' : 'fill'
+          await rt.save()
+          throw new Error(existing
+            ? `Access to ${request.name} changed while this card was open. Review the updated card before continuing.`
+            : `${request.name} was deleted while this card was open. Review the updated card before saving it.`)
+        }
+        if (typeof body.expectedKind === 'string' && body.expectedKind !== request.kind) {
+          throw new Error(`${request.name} changed while this card was open. Review the updated card before continuing.`)
+        }
+        const groupPrivate = existing !== undefined
+          ? existing.groupPrivate === true || (request.kind !== 'replace' && request.roomId !== undefined)
+          : request.roomId !== undefined
+        const purpose = existing?.purpose || (groupPrivate || request.roomId !== undefined ? '' : request.purpose)
         const privacy = groupPrivate ? groupPrivacy(existing, botId) : {}
-        const requestedBy = request.roomId !== undefined && existing?.groupPrivate !== true
-          ? botId : existing?.requestedBy ?? botId
+        const requestedBy = request.kind === 'replace'
+          ? (existing?.requestedBy ?? botId)
+          : request.roomId !== undefined && existing?.groupPrivate !== true
+            ? botId : existing?.requestedBy ?? botId
         let scope
-        if (existing === undefined || request.kind === 'fill') scope = body.scope === 'bot' ? [botId] : 'all'
+        if (existing === undefined) {
+          scope = request.kind === 'replace'
+            ? [botId]
+            : request.originKind === 'replace'
+              ? (body.scope === 'all' ? 'all' : [botId])
+              : (body.scope === 'bot' ? [botId] : 'all')
+        } else if (request.kind === 'fill') scope = body.scope === 'bot' ? [botId] : 'all'
         else scope = existing.scope === 'all' ? 'all' : [...new Set([...existing.scope, botId])]
         if (hasRefInput) {
           const { providerId, reference } = cleanReference(body.reference)
@@ -1933,7 +1987,11 @@ export function install(rt) {
           if (existing?.kind === 'external' && (existing.providerId !== providerId || existing.reference !== reference)) {
             invalidateRefIfUnused(existing.providerId, existing.reference)
           }
-          invalidateRefIfUnused(providerId, reference, { exceptName: request.name })
+          if (request.kind === 'replace' || (existing?.kind === 'external' && existing.providerId === providerId && existing.reference === reference)) {
+            resolver.invalidateRef(providerId, providerConfigOf(providerId), reference)
+          } else {
+            invalidateRefIfUnused(providerId, reference, { exceptName: request.name })
+          }
         } else {
           const value = cleanValue(body.value)
           retireSecretValue(existing)
@@ -1955,8 +2013,11 @@ export function install(rt) {
         await commit(request.name, existing, request, (notes) => {
           settle(botId, request, 'saved')
           if (request.roomId !== undefined) request.answerPending = true
-          notes.push([botId, savedNote(request.name, `The user saved ${request.name} for ${scopeText(scope)}.`, botId), request, 'saved'])
-        })
+          const lead = request.kind === 'replace'
+            ? `The user updated ${request.name} for ${scopeText(scope)}.`
+            : `The user saved ${request.name} for ${scopeText(scope)}.`
+          notes.push([botId, savedNote(request.name, lead, botId), request, 'saved'])
+        }, { forceValueChanged: hasRefInput || request.kind === 'replace' })
         return secretView(secrets.get(request.name))
       }
       const name = normalizeName(body.name)
@@ -1981,7 +2042,11 @@ export function install(rt) {
         if (existing?.kind === 'external' && (existing.providerId !== providerId || existing.reference !== reference)) {
           invalidateRefIfUnused(existing.providerId, existing.reference)
         }
-        invalidateRefIfUnused(providerId, reference, { exceptName: name })
+        if (existing?.kind === 'external' && existing.providerId === providerId && existing.reference === reference) {
+          resolver.invalidateRef(providerId, providerConfigOf(providerId), reference)
+        } else {
+          invalidateRefIfUnused(providerId, reference, { exceptName: name })
+        }
       } else {
         const value = cleanValue(body.value)
         retireSecretValue(existing)
@@ -2000,7 +2065,7 @@ export function install(rt) {
           invalidateRefIfUnused(existing.providerId, existing.reference)
         }
       }
-      await commit(name, existing, undefined, undefined, { durable: body.durable === true })
+      await commit(name, existing, undefined, undefined, { durable: body.durable === true, forceValueChanged: hasRefInput })
       return secretView(secrets.get(name))
     },
     async 'secret-refresh-external'(body) {
@@ -2014,6 +2079,7 @@ export function install(rt) {
     async 'secret-allow'(body) {
       const { botId, request } = pendingRequest(body.requestId)
       if ((request.delivery ?? 'vault') !== 'vault') throw new Error('This request cannot be answered with an existing key')
+      if (request.kind === 'replace') throw new Error('This request asks to update the secret value')
       const existing = secrets.get(request.name)
       if (existing === undefined) throw new Error(`${request.name} is not saved yet`)
       const scope = canUse(existing, botId) ? existing.scope : [...new Set([...existing.scope, botId])]
@@ -2036,7 +2102,10 @@ export function install(rt) {
       settle(botId, request, 'canceled')
       if (request.roomId !== undefined) request.answerPending = true
       await rt.save({ required: request.roomId !== undefined })
-      await tell(botId, `The user canceled your request for ${request.name}. Do not ask for it again unless the user brings it up; carry on without it, or tell the user what you cannot do without it.`, request, 'canceled')
+      const cancelNote = request.kind === 'replace'
+        ? `The user canceled your request to update ${request.name}; the existing key was kept unchanged. Do not ask to update it again unless the user brings it up; carry on or tell the user what is blocked.`
+        : `The user canceled your request for ${request.name}. Do not ask for it again unless the user brings it up; carry on without it, or tell the user what you cannot do without it.`
+      await tell(botId, cancelNote, request, 'canceled')
       return true
     },
     async 'secret-update'(body) {
@@ -2188,9 +2257,9 @@ export function install(rt) {
     const roomId = switchingOf(id)?.roomId
     return typeof roomId === 'string' && roomId !== '' ? roomId : undefined
   }
+  const groupRoomOf = id => rt.roomOwners?.get(id) ?? executionRoomId(rt, id, { includePast: true }) ?? switchingRoomOf(id)
   const isGroupSession = id => rt.groupOwners?.has(id) === true || rt.roomOwners?.has(id) === true
-    || rt.taskOwners?.get(id)?.roomId !== undefined || rt.pastOwners?.get(id)?.roomId !== undefined
-    || switchingRoomOf(id) !== undefined
+    || groupRoomOf(id) !== undefined
   const executionIds = exec => [exec?.agent?.id, exec?.agent?.session?.header?.id, exec?.agent?.session?.id]
   const isGroupExecution = exec => executionIds(exec).some(isGroupSession)
   const MAX_PARENT_SESSION_CACHE = 512
@@ -2220,8 +2289,6 @@ export function install(rt) {
   const nativeAgentLaunches = new Set(['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'send_message'])
   const matchedGroupTombstones = (botId, roomId) => groupTombstones.filter(entry =>
     botId === undefined || entry.bots.includes(botId) || entry.rooms?.includes(roomId))
-  const groupRoomOf = id => rt.roomOwners?.get(id) ?? rt.groupOwners?.get(id)?.roomId
-    ?? rt.taskOwners?.get(id)?.roomId ?? rt.pastOwners?.get(id)?.roomId ?? switchingRoomOf(id)
   const groupBotOf = (id) => {
     const botId = rt.selfOf(id)
     if (botId !== undefined) return botId
@@ -2457,12 +2524,13 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'request_secret',
-    description: 'Ask the user for a key, token, or password through a secure card. From a group, the card goes privately to the Inbox; use only vault delivery and never tell the group the key name or purpose. The user types the value into the card; you never see it. Default delivery ("vault") saves it to Secrets and exposes it to your shell. In your own chat, use delivery="ref" for a one-time secret-ref handle (not saved to Secrets) to pass to Bot host tools that consume secret-ref handles (such as save_capability), or delivery="file" for a private 0600 temporary file deleted after 24 hours. Showing a card ends your turn; a note arrives when the user saves or cancels.',
+    description: 'Ask the user for a key, token, or password via a secure card; you never see the value. From a group, it goes privately to Inbox (vault only; never reveal the key name or purpose). Default delivery ("vault") saves to Secrets for shell use; pass rotate=true to replace an authorized saved key. In DM, delivery="ref" gives a one-time handle for Bot tools (e.g. save_capability), and delivery="file" writes a private 0600 temp file (24h TTL). Showing a card ends your turn; a note arrives on save or cancel.',
     parameters: {
       name: { type: 'string', required: true, description: 'Key name in capitals, digits, and underscores, e.g. GITHUB_TOKEN' },
       purpose: { type: 'string', required: true, description: 'One short line for the user: what you need it for' },
       delivery: { type: 'string', enum: ['vault', 'ref', 'file'], description: 'Delivery mode: vault (default), ref (one-time secret-ref handle), or file (private 0600 temporary file)' },
       value: { type: 'string', description: 'Optional, only with delivery="file": save a secret the user already pasted into chat directly to a private 0600 temporary file without showing a card' },
+      rotate: { type: 'boolean', description: 'Optional (vault only): if true and already authorized, show an update card to replace the saved value' },
     },
     output,
     async execute(args, exec) {
@@ -2481,6 +2549,8 @@ export function install(rt) {
       if (!SECRET_NAME.test(name)) return 'Name the key with capitals, digits, and underscores, starting with a letter (for example GITHUB_TOKEN).'
       const delivery = args.delivery === undefined ? 'vault' : String(args.delivery)
       if (!DELIVERIES.has(delivery)) return 'Delivery must be vault, ref, or file.'
+      const rotate = args.rotate === true
+      if (rotate && delivery !== 'vault') return 'Rotation (rotate=true) is only supported with delivery="vault".'
       if (roomId !== undefined && (delivery !== 'vault' || (typeof args.value === 'string' && args.value !== ''))) {
         return 'Group requests support vault cards only. Never put a secret value in the group.'
       }
@@ -2499,7 +2569,8 @@ export function install(rt) {
         return `Saved ${name} to a private temporary file (0600): ${filePath} (expires at ${new Date(expiresAt).toISOString()}). Read it from that path in your command and never print, echo, or log its contents.`
       }
       const secret = delivery === 'vault' ? secrets.get(name) : undefined
-      if (delivery === 'vault' && canUse(secret, bot.id)) {
+      const authorized = delivery === 'vault' && canUse(secret, bot.id)
+      if (authorized && !rotate) {
         if (roomId !== undefined) return groupKeyReady('The key you requested is already available.', { botId: bot.id, roomId, name })
         const status = shellSecretEnvStatus(bot.id, { group: isGroupExecution(exec) })
         if (status !== 'available') {
@@ -2521,15 +2592,18 @@ export function install(rt) {
           cancelCoordSecretWait(request, 'superseded', bot.id)
         }
       }
+      const kind = authorized ? 'replace' : secret ? 'allow' : 'fill'
       const entry = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
         ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
+        ...callMark(rt, id, exec.callId),
         sessionId: id,
         ...(roomId === undefined ? {} : { roomId }),
         name,
         purpose: String(args.purpose ?? '').trim().slice(0, 300),
-        kind: secret ? 'allow' : 'fill',
+        kind,
+        ...(kind === 'replace' ? { originKind: 'replace' } : {}),
         ...(delivery !== 'vault' ? { delivery } : {}),
         status: 'pending',
         askedAt: now,
@@ -2544,6 +2618,9 @@ export function install(rt) {
       if (typeof rt.yieldToolTurn === 'function') rt.yieldToolTurn(exec, 'waiting_secret')
       else exec.concludeTurn?.()
       if (roomId !== undefined) return waiting
+      if (kind === 'replace') {
+        return `The card asking the user to update ${name} is on screen. A note arrives when the user saves or cancels; you will not see the value.`
+      }
       return secret
         ? `The card asking the user to let you use ${name} is on screen. A note arrives when the user answers; you will not see the value.`
         : `The card asking the user for ${name} is on screen. A note arrives when the user saves or cancels; you will not see the value.`
@@ -2575,6 +2652,7 @@ export function install(rt) {
         if (!canUse(secrets.get(secret.name), self)) return 'you may not use it; ask with request_secret'
         if (envStatus !== 'available') return `you may use it, but ${shellEnvUnavailableGuidance(envStatus)}`
         if (group) {
+          if (rt.isRouterPrimarySession?.(exec.agent?.id)) return routerVaultNotice
           if (groupRoomId === undefined) return `you may use it in your own chat or a foreground group session via ${VAULT_SHELL_TOOL}`
           const refKey = issueGroupSecretRef(self, groupRoomId, secret.name)
           if (refKey === undefined) return 'you may use it in your own chat'

@@ -7,7 +7,7 @@ import { setTimeout as realDelay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createRuntime } from '../index.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
 import { fakeContext } from './fake-ctx.js'
@@ -193,7 +193,7 @@ async function createRealAgentRig(t, { streamHandler, extraTool } = {}) {
 
   const agents = new Map()
   for (const bot of Object.values(team.bots)) {
-    const agent = await root.agentLoop.create(SessionId(bot.sessionId), {
+    const agent = await createTestAgent(root, SessionId(bot.sessionId), {
       provider: 'test',
       model: 'mock',
       cwd: workDir,
