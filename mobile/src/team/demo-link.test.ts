@@ -90,6 +90,11 @@ test('demo handles dismiss-question and dismiss-blocked without throwing', async
   assert.ok(before.questions?.['s-researcher'], 'demo fixture starts with an open question on s-researcher')
   assert.ok(before.bots.find(bot => bot.id === 'b-designer')?.blocked, 'demo fixture starts with blocked b-designer')
 
+  // Non-string sessionId rejects like the host route, and passing a botId does not coerce/dismiss.
+  await assert.rejects(render().call('dismiss-question', { sessionId: 123 }), /Nothing to dismiss/)
+  await render().call('dismiss-question', { sessionId: 'b-researcher' })
+  assert.ok((render().team as unknown as typeof before).questions?.['s-researcher'], 'botId must not dismiss question keyed by sessionId')
+
   // Dismissing the open question clears state.questions and appends a closed item to chat.
   await render().call('dismiss-question', { sessionId: 's-researcher' })
   const afterQuestion = render().team as unknown as typeof before

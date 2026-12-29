@@ -376,8 +376,11 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         return true
       }
       case 'dismiss-question': {
-        const sid = sessionOf(String(body.sessionId ?? ''))
-        const pending = state.questions?.[sid]
+        if (typeof body.sessionId !== 'string') throw Object.assign(new Error('Nothing to dismiss'), { code: 'bot/invalid' })
+        const sid = body.sessionId
+        const pending = state.questions !== undefined && Object.prototype.hasOwnProperty.call(state.questions, sid)
+          ? state.questions[sid]
+          : undefined
         if (pending !== undefined) {
           const pages = chatOf(sid)
           if (pages?.[0] !== undefined) {

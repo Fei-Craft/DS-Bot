@@ -582,7 +582,11 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
   const [who, setWho] = useState<string>('all')
   const [dismissingAll, setDismissingAll] = useState(false)
   const [blockedBusyKeys, setBlockedBusyKeys] = useState<ReadonlySet<string>>(() => new Set())
-  const [dismissAllError, setDismissAllError] = useState<{ message: string; batchKey: string } | null>(null)
+  const [dismissAllError, setDismissAllError] = useState<
+    | { message: string; batchKey: string; skippedKeys?: undefined }
+    | { message: string; skippedKeys: readonly string[]; batchKey?: undefined }
+    | null
+  >(null)
   const dismissingAllRef = useRef(false)
   const blockedBusyKeysRef = useRef(new Set<string>())
   const onBlockedBusyChange = (key: string, active: boolean) => {
@@ -688,16 +692,21 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
     if (!fixSection) return []
     return fixSection.data.filter(item => !gone.has(item.key) && item.kind === 'blocked' && item.botId !== undefined)
   }, [sections, gone])
+  const fixDismissibleKeys = useMemo(() => new Set(fixDismissible.map(item => item.key)), [fixDismissible])
   const fixDismissBatchKey = fixDismissible.length >= 2 && canDismissBlocked ? batchKeyOf(fixDismissible) : null
+  const dismissAllErrorActive = dismissAllError !== null && (
+    dismissAllError.skippedKeys !== undefined
+      ? dismissAllError.skippedKeys.length > 0 && dismissAllError.skippedKeys.every(key => fixDismissibleKeys.has(key))
+      : fixDismissBatchKey !== null && dismissAllError.batchKey === fixDismissBatchKey
+  )
   useEffect(() => {
-    if (dismissAllError !== null && (fixDismissBatchKey === null || dismissAllError.batchKey !== fixDismissBatchKey)) {
+    if (dismissAllError !== null && !dismissAllErrorActive) {
       setDismissAllError(null)
     }
-  }, [dismissAllError, fixDismissBatchKey])
+  }, [dismissAllError, dismissAllErrorActive])
   const dismissAllBlocked = (targets: PendingItem[]) => {
     if (dismissingAllRef.current || blockedBusyKeysRef.current.size > 0 || Boolean(team?.readOnly) || !canDismissBlocked || targets.length === 0) return
     const batchKey = batchKeyOf(targets)
-    const expectedIds = [...new Set(targets.map(item => item.botId).filter((id): id is string => typeof id === 'string' && id !== ''))]
     dismissingAllRef.current = true
     setDismissingAll(true)
     setDismissAllError(null)
@@ -705,8 +714,11 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
       .then(() => call('dismiss-blocked', { items: targets.map(item => ({ botId: item.botId, at: item.at })) }))
       .then(res => {
         const dismissed = dismissedIdsOf(res)
-        if (dismissed !== null && expectedIds.some(id => !dismissed.includes(id))) {
-          setDismissAllError({ message: t('Some items updated. Review them and try again.'), batchKey })
+        const skippedKeys = dismissed === null
+          ? []
+          : [...new Set(targets.filter(item => typeof item.botId === 'string' && item.botId !== '' && !dismissed.includes(item.botId)).map(item => item.key))]
+        if (skippedKeys.length > 0) {
+          setDismissAllError({ message: t('Some items updated. Review them and try again.'), skippedKeys })
           refresh?.()
           return
         }
@@ -812,7 +824,7 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
           renderSectionHeader={({ section }) => {
             const dismissible = section.group === 'fix' ? fixDismissible : []
             const showDismissAll = section.group === 'fix' && fixDismissBatchKey !== null
-            const activeDismissAllError = showDismissAll && dismissAllError !== null && dismissAllError.batchKey === fixDismissBatchKey
+            const activeDismissAllError = section.group === 'fix' && dismissAllErrorActive && dismissAllError !== null
               ? dismissAllError.message
               : null
             return (

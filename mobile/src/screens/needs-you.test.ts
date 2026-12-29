@@ -10,7 +10,13 @@ import type { Bot, TeamState } from '../connection.ts'
 import * as pendingNav from '../nav/pending.ts'
 import { clearDrafts, keepDrafts } from './chat/draft-state.ts'
 
-type Node = { type: unknown; props: Record<string, any> }
+type Node = { type: unknown; props: Record<string, any>; key?: string | number | null }
+
+interface ComponentInstance {
+  type: unknown
+  states: unknown[]
+  effects: { deps?: unknown[]; cleanup?: () => void }[]
+}
 
 const needsYouSource = ts.transpileModule(readFileSync(new URL('./NeedsYou.tsx', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -38,49 +44,128 @@ const palette = {
 }
 
 function createRenderer() {
-  const states: unknown[] = []
-  const effects: { deps?: unknown[]; cleanup?: () => void }[] = []
-  let cursor = 0
+  const instances = new Map<string, ComponentInstance>()
+  let activeInstance: ComponentInstance | null = null
+  let stateCursor = 0
   let effectCursor = 0
-  const jsx = (type: unknown, props: Node['props']) => ({ type, props })
+  const jsx = (type: unknown, props: Node['props'], key?: string | number | null): Node => ({
+    type,
+    props: props ?? {},
+    key: key ?? props?.key ?? null,
+  })
+  const unmountInstance = (id: string, inst: ComponentInstance) => {
+    for (const entry of inst.effects.splice(0)) entry.cleanup?.()
+    instances.delete(id)
+  }
   const react = {
     Fragment: 'Fragment',
     useState: (initial: unknown) => {
-      const index = cursor++
-      if (!(index in states)) states[index] = typeof initial === 'function' ? (initial as () => unknown)() : initial
+      const inst = activeInstance!
+      const index = stateCursor++
+      if (!(index in inst.states)) inst.states[index] = typeof initial === 'function' ? (initial as () => unknown)() : initial
       return [
-        states[index],
+        inst.states[index],
         (next: unknown) => {
-          states[index] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(states[index]) : next
+          inst.states[index] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(inst.states[index]) : next
         },
       ]
     },
     useRef: (initial: unknown) => {
-      const index = cursor++
-      if (!(index in states)) states[index] = { current: initial }
-      return states[index]
+      const inst = activeInstance!
+      const index = stateCursor++
+      if (!(index in inst.states)) inst.states[index] = { current: initial }
+      return inst.states[index]
     },
     useMemo: (fn: () => unknown) => fn(),
     useCallback: (fn: unknown) => fn,
     useEffect: (effect: () => void | (() => void), deps?: unknown[]) => {
+      const inst = activeInstance!
       const index = effectCursor++
-      const prev = effects[index]
+      const prev = inst.effects[index]
       const changed = !prev || !deps || !prev.deps
         || deps.length !== prev.deps.length
         || deps.some((value, i) => !Object.is(value, prev.deps![i]))
       if (changed) {
         prev?.cleanup?.()
         const nextCleanup = effect()
-        effects[index] = { deps, cleanup: typeof nextCleanup === 'function' ? nextCleanup : undefined }
+        inst.effects[index] = { deps, cleanup: typeof nextCleanup === 'function' ? nextCleanup : undefined }
       }
     },
     useSyncExternalStore: (_sub: unknown, snap: () => unknown) => snap(),
   }
-  const resetCursor = () => { cursor = 0; effectCursor = 0 }
-  const cleanup = () => {
-    for (const entry of effects.splice(0)) entry.cleanup?.()
+  const renderTree = (root: Node): Node[] => {
+    const seen = new Set<string>()
+    const visit = (node: unknown, path: string): Node[] => {
+      if (Array.isArray(node)) {
+        return node.flatMap((child, idx) => {
+          const childKey = child && typeof child === 'object' && 'key' in child && (child as Node).key != null
+            ? `k:${String((child as Node).key)}`
+            : `i:${idx}`
+          return visit(child, `${path}/${childKey}`)
+        })
+      }
+      if (!node || typeof node !== 'object' || !('props' in node)) return []
+      const el = node as Node
+      if (typeof el.type === 'function') {
+        const instId = path
+        let inst = instances.get(instId)
+        if (!inst || inst.type !== el.type) {
+          if (inst) unmountInstance(instId, inst)
+          inst = { type: el.type, states: [], effects: [] }
+          instances.set(instId, inst)
+        }
+        seen.add(instId)
+        const prevInst = activeInstance
+        const prevStateCursor = stateCursor
+        const prevEffectCursor = effectCursor
+        activeInstance = inst
+        stateCursor = 0
+        effectCursor = 0
+        let out: unknown
+        try {
+          out = (el.type as (props: Record<string, unknown>) => unknown)(el.props)
+        } finally {
+          activeInstance = prevInst
+          stateCursor = prevStateCursor
+          effectCursor = prevEffectCursor
+        }
+        return [el, ...visit(out, `${path}/fn`)]
+      }
+      const outNodes: Node[] = [el]
+      if (el.props.children !== undefined) {
+        outNodes.push(...visit(el.props.children, `${path}/c`))
+      }
+      if (Array.isArray(el.props.sections)) {
+        for (let sIdx = 0; sIdx < el.props.sections.length; sIdx++) {
+          const section = el.props.sections[sIdx]
+          const sKey = section?.group != null ? String(section.group) : String(sIdx)
+          if (typeof el.props.renderSectionHeader === 'function') {
+            outNodes.push(...visit(el.props.renderSectionHeader({ section }), `${path}/sh:${sKey}`))
+          }
+          if (typeof el.props.renderItem === 'function') {
+            const data = section.data ?? []
+            for (let iIdx = 0; iIdx < data.length; iIdx++) {
+              const item = data[iIdx]
+              const itemKey = typeof el.props.keyExtractor === 'function'
+                ? String(el.props.keyExtractor(item, iIdx))
+                : String(iIdx)
+              outNodes.push(...visit(el.props.renderItem({ item, section }), `${path}/si:${sKey}/${itemKey}`))
+            }
+          }
+        }
+      }
+      return outNodes
+    }
+    const result = visit(root, 'root')
+    for (const [id, inst] of [...instances.entries()]) {
+      if (!seen.has(id)) unmountInstance(id, inst)
+    }
+    return result
   }
-  return { jsx, react, resetCursor, cleanup }
+  const cleanup = () => {
+    for (const [id, inst] of [...instances.entries()]) unmountInstance(id, inst)
+  }
+  return { jsx, react, renderTree, cleanup }
 }
 
 function textOf(node: unknown): string {
@@ -90,31 +175,6 @@ function textOf(node: unknown): string {
   const el = node as Node
   if (typeof el.props.label === 'string') return el.props.label
   return textOf(el.props.children)
-}
-
-function flatten(node: unknown): Node[] {
-  if (Array.isArray(node)) return node.flatMap(flatten)
-  if (!node || typeof node !== 'object' || !('props' in node)) return []
-  const el = node as Node
-  if (typeof el.type === 'function') {
-    const out = (el.type as (props: Record<string, unknown>) => unknown)(el.props)
-    return [el, ...flatten(out)]
-  }
-  const children: unknown[] = []
-  if (el.props.children !== undefined) children.push(el.props.children)
-  if (Array.isArray(el.props.sections)) {
-    for (const section of el.props.sections) {
-      if (typeof el.props.renderSectionHeader === 'function') {
-        children.push(el.props.renderSectionHeader({ section }))
-      }
-      if (typeof el.props.renderItem === 'function') {
-        for (const item of section.data ?? []) {
-          children.push(el.props.renderItem({ item, section }))
-        }
-      }
-    }
-  }
-  return [el, ...flatten(children)]
 }
 
 function findButtons(nodes: Node[], label: string): Node[] {
@@ -141,7 +201,7 @@ function mountNeedsYou(options: {
   call?: (endpoint: string, payload?: unknown) => Promise<unknown>
   refresh?: () => void
 }) {
-  const { jsx, react, resetCursor, cleanup } = createRenderer()
+  const { jsx, react, renderTree, cleanup } = createRenderer()
   const platform = options.platform ?? 'ios'
   let currentTeam = options.team
   const call = options.call ?? (async () => ({}))
@@ -250,8 +310,7 @@ function mountNeedsYou(options: {
 
   const render = (props: Record<string, unknown> = {}) => {
     handoffViews.length = 0
-    resetCursor()
-    const tree = flatten(exports.NeedsYou({ onOpen: () => {}, ...props }))
+    const tree = renderTree({ type: exports.NeedsYou, props: { onOpen: () => {}, ...props } })
     return { tree, handoffViews: [...handoffViews] }
   }
 
@@ -269,7 +328,7 @@ function mountPendingCards(options: {
   canCall?: (endpoint: string, platformOs?: string) => boolean
   drafts?: Map<string, unknown>
 }) {
-  const { jsx, react, resetCursor, cleanup } = createRenderer()
+  const { jsx, react, renderTree, cleanup } = createRenderer()
   const platform = options.platform ?? 'ios'
   const drafts = options.drafts ?? new Map<string, unknown>()
   const modules: Record<string, unknown> = {
@@ -338,14 +397,8 @@ function mountPendingCards(options: {
 
   return {
     drafts,
-    renderQuestion: (props: Record<string, unknown>) => {
-      resetCursor()
-      return flatten(exports.QuestionBody({ p: palette, ...props }))
-    },
-    renderApproval: (props: Record<string, unknown>) => {
-      resetCursor()
-      return flatten(exports.ApprovalBody({ p: palette, ...props }))
-    },
+    renderQuestion: (props: Record<string, unknown>) => renderTree({ type: exports.QuestionBody, props: { p: palette, ...props } }),
+    renderApproval: (props: Record<string, unknown>) => renderTree({ type: exports.ApprovalBody, props: { p: palette, ...props } }),
     cleanup,
   }
 }
@@ -523,6 +576,18 @@ test('batch Dismiss all surfaces skipped notice without success haptics and clea
     refresh: () => { refreshed += 1 },
     call: async () => {
       if (mode === 'reject') throw new Error('Network down')
+      // Mirror link.ts: host reply attaches updated team state (b1 dismissed, b2 updated to at=300) before resolving.
+      app.setTeam({
+        revision: 2,
+        bots: twoBlocked.bots,
+        inbox: {
+          count: 1,
+          counts: { decide: 0, fix: 1, suggest: 0 },
+          items: [
+            { id: 'blocked:b2', kind: 'blocked', group: 'fix', ref: 'b2', at: 300, botId: 'b2', text: 'rate_limit' },
+          ],
+        },
+      })
       return { dismissed: ['b1'] }
     },
   })
@@ -537,25 +602,46 @@ test('batch Dismiss all surfaces skipped notice without success haptics and clea
   const afterPartial = app.render().tree
   assert.equal(app.haptics.length, 0, 'partial batch dismiss must not trigger success haptics')
   assert.equal(refreshed, beforeRefresh + 1, 'partial batch dismiss refreshes state')
+  assert.equal(findButton(afterPartial, 'Dismiss all'), undefined, 'Dismiss all hides once only 1 blocked card remains')
   assert.ok(
     findAlerts(afterPartial).some(msg => msg.includes('Some items updated. Review them and try again.')),
-    'partial batch dismiss surfaces notice',
+    'partial batch dismiss notice stays visible even after host reply shrinks fix batch to the skipped item',
+  )
+  // Re-render to confirm useEffect does not wipe the notice on the commit pass.
+  const afterPartialCommit = app.render().tree
+  assert.ok(
+    findAlerts(afterPartialCommit).some(msg => msg.includes('Some items updated. Review them and try again.')),
+    'partial batch dismiss notice survives subsequent render commit',
   )
 
+  // Once the remaining skipped item leaves fix, the notice clears automatically.
+  app.setTeam({
+    revision: 3,
+    bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+    inbox: {
+      count: 1,
+      counts: { decide: 0, fix: 1, suggest: 0 },
+      items: [{ id: 'model:b1', kind: 'model', group: 'fix', ref: 'b1', at: 350, botId: 'b1', text: 'Pick a model' }],
+    },
+  })
+  assert.deepEqual(findAlerts(app.render().tree), [], 'partial skip notice clears once skipped item leaves fix')
+
   // Trigger a network failure on Dismiss all, then replace fix section with an unrelated model card.
+  app.setTeam(twoBlocked)
+  const restored = app.render().tree
   mode = 'reject'
-  findButton(afterPartial, 'Dismiss all')!.props.onPress()
+  findButton(restored, 'Dismiss all')!.props.onPress()
   await new Promise(resolve => setTimeout(resolve, 10))
   const afterReject = app.render().tree
   assert.ok(findAlerts(afterReject).some(msg => msg.includes('Network down')))
 
   app.setTeam({
-    revision: 2,
+    revision: 4,
     bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
     inbox: {
       count: 1,
       counts: { decide: 0, fix: 1, suggest: 0 },
-      items: [{ id: 'model:b1', kind: 'model', group: 'fix', ref: 'b1', at: 300, botId: 'b1', text: 'Pick a model' }],
+      items: [{ id: 'model:b1', kind: 'model', group: 'fix', ref: 'b1', at: 400, botId: 'b1', text: 'Pick a model' }],
     },
   })
   const afterModelOnly = app.render().tree
