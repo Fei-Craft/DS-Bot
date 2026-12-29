@@ -2,6 +2,7 @@
 // lease, and a return address, but no row in the legacy task scheduler.
 import { randomUUID } from 'node:crypto'
 import { sameImOrigin } from './im/origin.js'
+import { WORKER_REF_PREFIX } from '../shared/worker-source.js'
 
 const scope = `coalesce('room:' || json_extract(body, '$.roomId'), 'dm:' || bot_id)`
 const finished = `json_extract(body, '$.finishedAt')`
@@ -101,7 +102,7 @@ export function workerJournal(db, transaction) {
   }
   function accept(brief, key) {
     return once(key, () => put({
-      ...brief, id: `ws_${randomUUID()}`, runId: randomUUID(), status: 'queued',
+      ...brief, id: `${WORKER_REF_PREFIX}${randomUUID()}`, runId: randomUUID(), status: 'queued',
       original: { input: brief.input, attachments: brief.attachments },
       createdAt: Date.now(), revision: 1, runCount: 1,
     }))
@@ -146,7 +147,9 @@ export function workerJournal(db, transaction) {
   }
   function advance(w) {
     const { edits, report, candidate, finishedAt, resultTurn, resultSessionId, restoreBrief, ...current } = w
-    if (w.batchClosed) current.delivery = 'direct'
+    // A follow-up on settled private work is a new round that the Router has
+    // acknowledged in chat, so its result must come back as a reply.
+    if (!w.roomId && w.delivery !== 'silent' && (!w.batchId || w.batchClosed) && !activeWorker(w) && !waitingWorker(w)) current.delivery = 'synthesize'
     let input = edits
     if (w.status === 'needs_verification' || w.status === 'stopped') {
       // DSH can put a previously interrupted request next to a new follow-up.
