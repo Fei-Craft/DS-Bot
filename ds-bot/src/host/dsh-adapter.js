@@ -10,6 +10,7 @@ import { isTransientTurnFailure, TERMINAL_WORK_STATUSES } from './coordination-d
 import { isContextOnlySource } from './context-messages.js'
 import { isSqliteBusyError, isWriteLeaseLossError, warnPersistenceError } from './errors.js'
 import { sameImOrigin } from './im/origin.js'
+import { isWorkerResultSource } from '../shared/worker-source.js'
 import { headOf, textOf } from './text.js'
 import { ensureSessionInboxFlushed, hasSessionEventsReader, markSessionInboxDirty, readSessionEventsPage, serviceOf, unwrapService } from './services.js'
 import { isMissingSessionError, threadOfPart } from './threads.js'
@@ -5241,18 +5242,26 @@ export function install(rt) {
     && ((typeof msg.payload.callId === 'string' && msg.payload.callId !== '')
       || (typeof msg.payload.rootCallId === 'string' && msg.payload.rootCallId !== ''))
 
-  // Split the unread set into delivery parts in input order: card receipts
-  // ride as singletons, everything else batches as before.
+  // Worker results from one chat can share an answer. Mixed with anything else,
+  // the batch loses its reply address and the IM user never hears back.
+  const sharesWorkerOrigin = messages => messages.every(({ payload }) => isWorkerResultSource(payload)
+    && ((!payload.imOrigin && !messages[0].payload.imOrigin) || sameImOrigin(payload.imOrigin, messages[0].payload.imOrigin)))
+
+  // Split the unread set into delivery parts in input order: card receipts and
+  // Worker results that cannot share an answer ride as singletons, everything
+  // else batches as before.
   function partitionInboxParts(unreadMessages) {
+    const splitWorkers = !sharesWorkerOrigin(unreadMessages)
     const parts = []
     let batch = []
     const flushBatch = () => {
       if (batch.length > 0) parts.push({ messages: batch.splice(0), receipt: false })
     }
     for (const msg of unreadMessages) {
-      if (isCardReceiptInboxMessage(msg)) {
+      const card = isCardReceiptInboxMessage(msg)
+      if (card || (splitWorkers && isWorkerResultSource(msg.payload))) {
         flushBatch()
-        parts.push({ messages: [msg], receipt: true })
+        parts.push({ messages: [msg], receipt: true, card })
       } else {
         batch.push(msg)
       }
@@ -8957,7 +8966,7 @@ export function install(rt) {
     const inboxParts = partitionInboxParts(unreadMessages)
     const isPartialDelivery = inboxParts.length > 1
     const selectedPart = isPartialDelivery
-      ? (inboxParts.find(part => part.receipt) ?? inboxParts[0])
+      ? (inboxParts.find(part => part.card) ?? inboxParts.find(part => part.receipt) ?? inboxParts[0])
       : inboxParts[0]
     const partMessages = selectedPart.messages
     const exactSeq = isPartialDelivery && partMessages.length === 1 && Number.isInteger(partMessages[0]?.seq)
