@@ -122,6 +122,9 @@ test('checkBuffer enforces .editorconfig rules, *.md/*.cmd modes, and Makefile/*
   const cmdLfWorktree = checkBuffer('start.cmd', Buffer.from('@echo off\nexit /b 0\n'))
   assert.ok(cmdLfWorktree.some((v) => v.rule === 'end_of_line'))
   assert.deepEqual(checkBuffer('start.cmd', Buffer.from('@echo off\nexit /b 0\n'), { staged: true }), [])
+  assert.deepEqual(checkBuffer('start.cmd', Buffer.from('@echo off\r\nexit /b 0\r\n'), { staged: true }), [])
+  const cmdStagedMixed = checkBuffer('start.cmd', Buffer.from('@echo off\r\nexit /b 0\n'), { staged: true })
+  assert.ok(cmdStagedMixed.some((v) => v.rule === 'end_of_line'))
   const cmdBareCr = checkBuffer('start.cmd', Buffer.from('@echo off\rexit /b 0\r\n'), { staged: true })
   assert.ok(cmdBareCr.some((v) => v.rule === 'end_of_line'))
   // Makefiles and Go files require hard tabs (exact match with .editorconfig).

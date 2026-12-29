@@ -73,11 +73,18 @@ export function checkBuffer(relPath, buf, { staged = false, allowCrlf = false } 
     } else if (!staged) {
       // In working-tree mode (CI / local full check), enforce `[*.cmd] end_of_line = crlf`.
       // In `--staged` mode, `git cat-file blob` returns Git's LF-normalized index blob
-      // (per `.gitattributes` `*.cmd text eol=crlf`), so LF is expected there.
+      // (per `.gitattributes` `*.cmd text eol=crlf`), so pure LF is expected there, while
+      // mixed CRLF/LF is still rejected.
       const bareLf = text.search(/(?<!\r)\n/)
       if (bareLf !== -1) {
         const lfLine = text.slice(0, bareLf).split('\n').length
         violations.push({ file: normalized, line: lfLine, rule: 'end_of_line', message: 'LF line ending found (end_of_line = crlf)' })
+      }
+    } else if (text.includes('\r\n')) {
+      const bareLf = text.search(/(?<!\r)\n/)
+      if (bareLf !== -1) {
+        const lfLine = text.slice(0, bareLf).split('\n').length
+        violations.push({ file: normalized, line: lfLine, rule: 'end_of_line', message: 'mixed CRLF and LF line endings found (end_of_line = crlf)' })
       }
     }
   } else if (allowCrlf) {
