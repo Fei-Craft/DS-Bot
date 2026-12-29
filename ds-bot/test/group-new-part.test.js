@@ -1870,10 +1870,12 @@ test('group-new-part (live-session moveOn, sessionless, missing-session) and con
 test('group-new-part deferred seenGaps/cleanFloorGaps persist across restart and exclude pre-reset seq 3 even BEFORE seq 2 recovers', async (t) => {
   const imgDeferred = { attachmentId: 'att-img-np-r2', mimeType: 'image/png', name: 'np-restart-2.png' }
   const home = mkdtempSync(join(tmpdir(), 'dsb-group-new-part-restart-'))
-  let h2
+  const bootedHosts = []
   t.after(async () => {
-    await h2?.ctx?.dispose?.()
-    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    for (const host of bootedHosts) {
+      await host.ctx.dispose().catch(() => {})
+    }
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
   const initialTeam = baseTeam({
@@ -1955,7 +1957,9 @@ test('group-new-part deferred seenGaps/cleanFloorGaps persist across restart and
     ctx.sessions = { flush: async () => {} }
     const rt = apply(ctx, { home, github: false })
     rt.applyPermission = async () => {}
-    return { ctx, rt, agents }
+    const host = { ctx, rt, agents }
+    bootedHosts.push(host)
+    return host
   }
 
   // Host 1: run `/new-part` for sessionless b2 while seq 2 is deferred behind logged seq 3, then dispose.
@@ -1966,7 +1970,7 @@ test('group-new-part deferred seenGaps/cleanFloorGaps persist across restart and
   await h1.ctx.dispose()
 
   // Host 2 (real restart on same home): verify persisted seenGaps/cleanFloorGaps and pre-recovery isolation.
-  h2 = boot()
+  const h2 = boot()
   const delivered = []
   const memberEvents = new Map()
   h2.ctx.sessionPersistence = {
@@ -2294,4 +2298,40 @@ test('targeted non-force group-new-part guards round.starting on sessionless and
   assert.equal(bareRes.ok, true)
   assert.ok(bareRes.value.skipped.some(entry => entry.botId === 'b1'))
   assert.equal(createCalls, 1, 'only b2 should allocate a fresh session; b1 must abort at startSwitch entry without creating one')
+})
+
+test('recoverNewPart for a group member shares groupNewPartLocks and blocks force recovery while room is starting', async (t) => {
+  const host = openGroupHost(t)
+  // 1. While round.starting is true, FailureCell force recovery via recoverNewPart must reject with bot/room-busy.
+  host.rt.roomProgress.set('round-starting', { roomId: 'r1', starting: true, closed: false, slots: [], started: [] })
+  try {
+    await assert.rejects(
+      host.rt.recoverNewPart('b1', 'g-b1-1', { manual: true, clean: true, force: true }),
+      err => err?.code === 'bot/room-busy',
+    )
+  } finally {
+    host.rt.roomProgress.delete('round-starting')
+  }
+
+  // 2. While recoverGroupNewPart holds groupNewPartLocks for r1:b1, concurrent recoverNewPart on g-b1-1 must be rejected.
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const origResolve = host.rt.resolveAgent
+  host.rt.resolveAgent = async (id, ...rest) => {
+    if (id === 'g-b1-1') {
+      entered.resolve()
+      await gate.promise
+    }
+    return origResolve(id, ...rest)
+  }
+  const groupSwitch = host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b1'] })
+  await entered.promise
+  await assert.rejects(
+    host.rt.recoverNewPart('b1', 'g-b1-1', { manual: true, clean: true, force: true }),
+    /already moving to a new part/,
+  )
+  gate.resolve()
+  const res = await groupSwitch
+  assert.equal(res.ok, true)
+  assert.equal(res.value.switched.length, 1)
 })

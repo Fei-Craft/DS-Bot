@@ -18,6 +18,8 @@ export function botRoutes(rt, ch) {
           workDir: body.workDir,
           extraDirs: body.extraDirs,
           agentPreset: body.agentPreset,
+          workMode: body.workMode,
+          workerModel: body.workerModel,
           section: body.section,
           sectionId: body.sectionId,
         })

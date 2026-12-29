@@ -6,6 +6,7 @@ const code = await loadClientBundle(`
   import './src/client/locales/all.js'
   export { ChatRows } from './src/client/cells.js'
   export { GroupReplies } from './src/client/transcript-grouping.js'
+  export { compareFailureRank } from './src/client/group-failure-rank.js'
 `)
 const harness = makeStatefulReact()
 const mod = { exports: {} }
@@ -21,7 +22,7 @@ new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
       : id === '@deepseek-ai/dsh-util-values' ? { PartialArguments: class { static EMPTY = {}; static fromText() { return {} } static fromObject() { return {} } append() {} } }
         : id === 'react-dom' ? { createPortal: el => el } : harness.React
 ))
-const { ChatRows, GroupReplies } = mod.exports
+const { ChatRows, GroupReplies, compareFailureRank } = mod.exports
 
 const findAll = (node, pred, out = []) => {
   if (Array.isArray(node)) { for (const child of node) findAll(child, pred, out); return out }
@@ -490,4 +491,27 @@ test('newer archived group part beats an older archived part with a higher part-
   }))
   assert.equal(findAll(tree2, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 1)
   assert.equal(findAll(tree2, n => n.props?.['aria-label'] === 'Force a new part for Beta').length, 1)
+})
+
+test('compareFailureRank defines a strict weak order across partial metadata so three-way ties never suppress all recovery buttons', () => {
+  const a = { partTier: 1, roomSeq: 20, turn: 1, time: 100, at: 0, order: 1 }
+  const b = { partTier: 1, roomSeq: undefined, turn: 2, time: 200, at: 0, order: 2 }
+  const c = { partTier: 1, roomSeq: 10, turn: 3, time: 300, at: 0, order: 3 }
+  const entries = [a, b, c]
+
+  // Antisymmetry + transitivity across all triples (zero cycles).
+  for (const x of entries) {
+    assert.equal(compareFailureRank(x, x), 0)
+    for (const y of entries) {
+      assert.equal(Math.sign(compareFailureRank(x, y)) + Math.sign(compareFailureRank(y, x)), 0)
+      for (const z of entries) {
+        if (compareFailureRank(x, y) > 0 && compareFailureRank(y, z) > 0) {
+          assert.ok(compareFailureRank(x, z) > 0, 'compareFailureRank must be strictly transitive')
+        }
+      }
+    }
+  }
+  // Exactly one unambiguous winner across all entries (no entry beats the winner).
+  const winners = entries.filter(self => entries.every(other => other === self || compareFailureRank(other, self) <= 0))
+  assert.deepEqual(winners, [c])
 })

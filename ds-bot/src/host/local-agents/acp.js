@@ -143,7 +143,8 @@ export class AcpEngine {
     // closes matching retained MCP bridges across sibling/recovery workers too.
     this.refusedSessions = refusedSessions ?? new Set()
     this.refusalCleaners = refusalCleaners ?? new Set()
-    this.refusalCleaners.add(new WeakRef(this))
+    this._refusalCleanerRef = new WeakRef(this)
+    this.refusalCleaners.add(this._refusalCleanerRef)
     this.caps = {}
     // What the CLI listed: its modes, config options and model variants. None of it
     // is per-process state — every worker of a cwdPerProcess engine runs the same
@@ -2530,6 +2531,7 @@ export class AcpEngine {
   }
 
   async close({ forceKillAfterMs } = {}) {
+    this.refusalCleaners?.delete(this._refusalCleanerRef)
     this.launchProbe?.abort(new Error(`${this.engine.name} closed`))
     this.closeRetainedMcps()
     const toClose = new Set(this.probeWorkers)

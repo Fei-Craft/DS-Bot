@@ -9,30 +9,38 @@ const groupFailureVersions = new Map() // sessionId -> number
 const groupFailureListeners = new Map() // sessionId -> Set<() => void>
 const groupFailureLayoutListeners = new Map() // sessionId -> Map<token, () => void>
 
+function rankNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? [1, value] : [0, 0]
+}
+
+// Project each failure rank onto a fixed-length numeric tuple so pairwise
+// comparison is guaranteed to be a strict weak ordering (no non-transitive
+// cycles across partial metadata that could suppress all recovery buttons).
+function rankKey(rank) {
+  return [
+    rank.partTier ?? 1,
+    ...rankNumber(rank.partOrder),
+    ...rankNumber(rank.time),
+    ...rankNumber(rank.roomSeq),
+    ...rankNumber(rank.rangeTo),
+    ...rankNumber(rank.rangeFrom),
+    ...rankNumber(rank.callSeq),
+    ...rankNumber(rank.turn),
+    rank.open === true ? 1 : 0,
+    Number.isFinite(rank.at) ? rank.at : -1,
+    // On a metadata-free cross-instance tie (e.g. an older page prepended later
+    // without seq/range/time), keep the earlier-committed instance as winner.
+    -(Number.isFinite(rank.order) ? rank.order : Number.MAX_SAFE_INTEGER),
+  ]
+}
+
 export function compareFailureRank(a, b) {
-  const aPart = a.partTier ?? 1
-  const bPart = b.partTier ?? 1
-  if (aPart !== bPart) return aPart - bPart
-  // Compare archived part-history position before part-local metadata (`roomSeq`,
-  // `turn`, etc.) because turn numbers and per-session sequences reset in each part.
-  if (a.partOrder !== undefined && b.partOrder !== undefined && a.partOrder !== b.partOrder) {
-    return a.partOrder - b.partOrder
+  const ka = rankKey(a)
+  const kb = rankKey(b)
+  for (let i = 0; i < ka.length; i += 1) {
+    if (ka[i] !== kb[i]) return ka[i] - kb[i]
   }
-  if (a.roomSeq !== undefined && b.roomSeq !== undefined && a.roomSeq !== b.roomSeq) return a.roomSeq - b.roomSeq
-  if (a.rangeTo !== undefined && b.rangeTo !== undefined && a.rangeTo !== b.rangeTo) return a.rangeTo - b.rangeTo
-  if (a.rangeFrom !== undefined && b.rangeFrom !== undefined && a.rangeFrom !== b.rangeFrom) return a.rangeFrom - b.rangeFrom
-  if (a.callSeq !== undefined && b.callSeq !== undefined && a.callSeq !== b.callSeq) return a.callSeq - b.callSeq
-  if (a.turn !== undefined && b.turn !== undefined && a.turn !== b.turn) return a.turn - b.turn
-  // Compare wall-clock timestamps before `open` so an older inline GroupReplies
-  // (range === undefined -> open: true) cannot outrank a newer ChatRows failure row.
-  if (a.time !== undefined && b.time !== undefined && a.time !== b.time) return a.time - b.time
-  const aOpen = a.open === true ? 1 : 0
-  const bOpen = b.open === true ? 1 : 0
-  if (aOpen !== bOpen) return aOpen - bOpen
-  if (a.at !== b.at) return a.at - b.at
-  // On a metadata-free cross-instance tie (e.g. an older page prepended later
-  // without seq/range/time), keep the earlier-committed instance as winner.
-  return b.order - a.order
+  return 0
 }
 
 function winningFailureInstance(sessionId, botId) {

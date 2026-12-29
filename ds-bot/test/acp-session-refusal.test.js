@@ -453,7 +453,7 @@ test('retireRefusedCliBinding clears stored handedId/promptHash and closes live 
 
 test('cancelled turn followed by late ACP refusal clears saved binding and lets writable Bot open a fresh CLI session in place without lost-session rollover', async (t) => {
   const cwd = process.cwd()
-  const calls = { newSession: 0, prompts: [], loads: [] }
+  const calls = { newSession: 0, prompts: [], promptTexts: [], loads: [] }
   const firstPromptDeferred = Promise.withResolvers()
   const firstPromptSent = Promise.withResolvers()
   const peer = {
@@ -468,6 +468,7 @@ test('cancelled turn followed by late ACP refusal clears saved binding and lets 
       }
       if (method === 'session/prompt') {
         calls.prompts.push(params?.sessionId)
+        calls.promptTexts.push((params?.prompt ?? []).map(block => block?.text ?? '').join('\n'))
         if (calls.prompts.length === 1) {
           firstPromptSent.resolve()
           return firstPromptDeferred.promise
@@ -507,6 +508,7 @@ test('cancelled turn followed by late ACP refusal clears saved binding and lets 
   t.after(() => adapter.dispose())
 
   const user = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }] })
+  const system = text => ({ id: 'sys-1', role: 'system', content: [{ type: 'text', text }] })
   const makeOptions = (messages, signal = AbortSignal.timeout(15_000)) => ({
     provider: 'local-acp-test',
     model: 'default',
@@ -541,8 +543,9 @@ test('cancelled turn followed by late ACP refusal clears saved binding and lets 
   assert.deepEqual(calls.prompts, ['acp-1', 'acp-2'])
   assert.equal(records.get('s-stopped')?.cliSessionId, 'acp-2')
 
-  // Defense in depth: even if a stale record still held tombstoned acp-1 before
-  // open, a writable Bot discards the tombstoned id before computing resumeOnly.
+  // Defense in depth: even if a stale record still held tombstoned acp-1 and an
+  // old handoff cursor before open, stream() discards the tombstoned binding
+  // before computing delta so the fresh ACP session gets full history + team instructions.
   records.set('s-stopped-stale', {
     route: 'local-acp-test',
     cliSessionId: 'acp-1',
@@ -555,7 +558,7 @@ test('cancelled turn followed by late ACP refusal clears saved binding and lets 
     provider: 'local-acp-test',
     model: 'default',
     sessionId: 's-stopped-stale',
-    messages: [user('m1', 'first'), user('m2', 'second')],
+    messages: [system('Team rule: always verify before shipping.'), user('m1', 'first'), user('m2', 'second')],
     tools: [],
     signal: AbortSignal.timeout(15_000),
   }))
@@ -563,6 +566,10 @@ test('cancelled turn followed by late ACP refusal clears saved binding and lets 
   assert.deepEqual(calls.loads, [])
   assert.equal(calls.newSession, 3)
   assert.equal(records.get('s-stopped-stale')?.cliSessionId, 'acp-3')
+  const stalePromptText = calls.promptTexts.at(-1)
+  assert.match(stalePromptText, /Team rule: always verify before shipping\./, 'fresh ACP session must receive team instructions')
+  assert.match(stalePromptText, /first/, 'fresh ACP session must replay prior conversation history')
+  assert.match(stalePromptText, /second/, 'fresh ACP session must include the new user message')
 })
 
 test('late cancelled refusal for an old ACP session does not erase a replacement binding', async (t) => {
@@ -637,4 +644,124 @@ test('late cancelled refusal for an old ACP session does not erase a replacement
   assert.equal(engine.isRefusedSession('acp-1'), true)
   assert.equal(records.get('s-late-replace')?.cliSessionId, 'acp-replacement', 'late refusal for acp-1 must not erase replacement binding')
   assert.equal(records.get('s-late-replace')?.handedId, 'm2')
+})
+
+test('late cancelled refusal while a follow-up waits in waitForPrompt reconnects and delivers only the follow-up on a fresh ACP session', async (t) => {
+  const cwd = process.cwd()
+  const calls = { newSession: 0, loads: [], prompts: [], promptTexts: [] }
+  const firstPromptDeferred = Promise.withResolvers()
+  const firstPromptSent = Promise.withResolvers()
+  const secondWaiting = Promise.withResolvers()
+  const peer = {
+    request: async (method, params) => {
+      if (method === 'session/new') {
+        calls.newSession += 1
+        return { sessionId: `acp-${calls.newSession}`, configOptions: [] }
+      }
+      if (method === 'session/load') {
+        calls.loads.push(params?.sessionId)
+        return { sessionId: params?.sessionId, configOptions: [] }
+      }
+      if (method === 'session/prompt') {
+        calls.prompts.push(params?.sessionId)
+        calls.promptTexts.push((params?.prompt ?? []).map(block => block?.text ?? '').join('\n'))
+        if (calls.prompts.length === 1) {
+          firstPromptSent.resolve()
+          return firstPromptDeferred.promise
+        }
+        return { stopReason: 'end_turn' }
+      }
+      return {}
+    },
+    notify: async () => {},
+  }
+  const engine = new AcpEngine('local-test', {
+    name: 'Test ACP', kind: 'acp', command: process.execPath,
+  }, { findExecutable: path => path })
+  engine.caps = { close: true, mcpMode: 'none' }
+  engine.ensure = async () => peer
+  const origWaitForPrompt = engine.waitForPrompt.bind(engine)
+  engine.waitForPrompt = (session, signal) => {
+    if (session?.pendingPrompt !== undefined) secondWaiting.resolve()
+    return origWaitForPrompt(session, signal)
+  }
+  t.after(() => engine.close())
+
+  const records = new Map()
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    findExecutable: path => path,
+    spawnEngine: () => engine,
+    customAgents: () => [{ id: 'test', name: 'Test ACP', command: 'x', args: [] }],
+    record: id => records.get(id),
+    saveRecord: (id, record) => records.set(id, record),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => cwd,
+    probeCwd: () => cwd,
+    toolsFor: () => [],
+    switchOnResumeLost: () => true,
+  })
+  t.after(() => adapter.dispose())
+
+  const user = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }] })
+  const system = text => ({ id: 'sys-1', role: 'system', content: [{ type: 'text', text }] })
+
+  // 1. Send message A on acp-1, then Stop while its session/prompt RPC stays pending.
+  const turn1Abort = new AbortController()
+  const turn1Promise = collectStream(adapter.stream({
+    provider: 'local-acp-test',
+    model: 'default',
+    sessionId: 's-wait-followup',
+    messages: [system('Team rule: keep context.'), user('m1', 'message A')],
+    tools: [],
+    signal: turn1Abort.signal,
+  }))
+  await firstPromptSent.promise
+  turn1Abort.abort(new Error('stopped by user'))
+  await turn1Promise
+
+  // 2. Start follow-up message B while A's cancelled RPC is still pending: B parks in waitForPrompt.
+  const turn2Promise = collectStream(adapter.stream({
+    provider: 'local-acp-test',
+    model: 'default',
+    sessionId: 's-wait-followup',
+    messages: [system('Team rule: keep context.'), user('m1', 'message A'), user('m2', 'message B')],
+    tools: [],
+    signal: AbortSignal.timeout(15_000),
+  }))
+  await secondWaiting.promise
+  await new Promise(resolve => setImmediate(resolve))
+
+  // 3. Old cancelled RPC rejects with an active-turn refusal while B waits.
+  firstPromptDeferred.reject(Object.assign(new Error('Session already has an active Turn'), { code: -32603 }))
+  const turn2 = await turn2Promise
+
+  assert.equal(turn2.error, undefined, `follow-up must reconnect instead of failing: ${turn2.error?.message}`)
+  assert.deepEqual(calls.loads, [], 'must never call session/load on tombstoned acp-1')
+  assert.equal(calls.newSession, 2, 'must open a fresh acp-2 session for the reconnected follow-up')
+  assert.deepEqual(calls.prompts, ['acp-1', 'acp-2'], 'only the follow-up must reach the fresh acp-2 session')
+  assert.match(calls.promptTexts[1], /message B/, 'follow-up text must reach the fresh ACP session')
+  assert.match(calls.promptTexts[1], /Team rule: keep context\./, 'reconnected ACP session must carry team instructions')
+  assert.equal(records.get('s-wait-followup')?.cliSessionId, 'acp-2')
+})
+
+test('toLlmError preserves refusedSessionId and AcpEngine.close() prunes worker refusalCleaners WeakRefs', async (t) => {
+  // 1. Even if live.cliSessionId mutates before a queued refusal error is drained,
+  //    toLlmError must preserve refusedSessionId so retirement targets the exact refused id.
+  const { adapter, records, options, user } = makeAdapterHarness(t)
+  const origStream = adapter.stream.bind(adapter)
+  const firstPromise = collectStream(origStream(options([user('m1', 'hello')])))
+  const first = await firstPromise
+  assert.equal(first.error?.sessionRefused, true)
+  assert.equal(first.error?.refusedSessionId, 'acp-1', 'toLlmError must preserve refusedSessionId from AcpEngine')
+  assert.equal(records.get('s-refused')?.cliSessionId, undefined)
+
+  // 2. Closing a spawned worker removes its WeakRef from the coordinator's shared refusalCleaners set.
+  const coord = makeEngine()
+  t.after(() => coord.close())
+  const before = coord.refusalCleaners.size
+  const worker = coord.spawnWorker(process.cwd())
+  assert.equal(coord.refusalCleaners.size, before + 1)
+  await worker.close()
+  assert.equal(coord.refusalCleaners.size, before, 'closing a worker must remove its WeakRef from refusalCleaners')
 })

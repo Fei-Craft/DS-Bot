@@ -1992,10 +1992,9 @@ export const Composer = memo(function Composer({
     const originSessionId = sessionId
     const submitEditSeq = draftEditSeqRef.current
     const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
-    let formatNewPartError = (failure) => hostText(failure?.message ?? String(failure))
+    let model
     try {
-      const model = await import('../../../ds-bot/src/client/new-part-model.js')
-      formatNewPartError = model.newPartErrorText
+      model = await import('../../../ds-bot/src/client/new-part-model.js')
       const { matchNewPartEnter, submitNewPart } = model
       const claim = await matchNewPartEnter(rosterRef.current, originSessionId, rawLine, {
         attachments: items.length,
@@ -2024,7 +2023,7 @@ export const Composer = memo(function Composer({
       return true
     } catch (failure) {
       if (mountedRef.current && chatKeyRef.current === originChatKey) {
-        setError(formatNewPartError(failure))
+        setError(model ? model.newPartErrorText(failure) : hostText(failure?.message ?? String(failure)))
       }
       return true
     } finally {
@@ -2034,29 +2033,13 @@ export const Composer = memo(function Composer({
 
   const selectMenuItem = (item, { via = 'click' } = {}) => {
     if (!item || !trigger) return
-    if (item.key === 'cmd:new-part') {
-      noteTextEdit()
-      setReferenceTrigger(null)
-      setDismissedKey(null)
-      const { text: nextText, caret: nextCaret } = applyTriggerText(text, trigger, item.insertText ?? '/new-part ')
-      textRef.current = nextText
-      setText(nextText)
-      setCaret(nextCaret)
-      const focusCaret = () => {
-        field.current?.focus?.({ preventScroll: true })
-        field.current?.setSelectionRange?.(nextCaret, nextCaret)
-      }
-      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusCaret)
-      else focusCaret()
-      return
-    }
     noteTextEdit()
     setReferenceTrigger(null)
     setDismissedKey(null)
-    if (item.kind === 'insert') {
+    if (item.kind === 'insert' || item.key === 'cmd:new-part') {
       const replacement = item.isDirectory
         ? (via === 'enter' ? (item.enterInsertText ?? item.insertText) : (item.drillText ?? item.insertText))
-        : item.insertText
+        : (item.insertText ?? '/new-part ')
       const { text: nextText, caret: nextCaret } = applyTriggerText(text, trigger, replacement)
       textRef.current = nextText
       setText(nextText)

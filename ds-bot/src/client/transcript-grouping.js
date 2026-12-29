@@ -1,7 +1,7 @@
 // Unified expandable `EventGroup`, `RelayEvent`, `MemoryEvent`, and `GroupReplies`
 // components shared by DM `SessionTranscript`, `ChatRows`, and `ToolCell`.
 // Re-exports pure compaction helpers from `./transcript-compaction.js`.
-import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { CellEmpty } from './cell-empty.js'
 import { ChangesCard } from './changes-card.js'
 import { goalEventText } from './goal-model.js'
@@ -13,7 +13,7 @@ import { SPRING_SLIDE, reducedMotion, useLinger, useMorph } from './motion.js'
 import { postReactionIdentity } from './reaction-key.js'
 import { contentText, isScheduleChangeText, toolArgs, toolName } from './text.js'
 import { GroupFailureEvent } from './turn-error.js'
-import { useGroupFailureRanks } from './group-failure-rank.js'
+import { compareFailureRank, useGroupFailureRanks } from './group-failure-rank.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { compressedRelayPreview, parseReplies, relayRange, stackReplies } from '../shared/group-replies.js'
 import { compactGroupReplies, walkCalls } from './transcript-compaction.js'
@@ -329,7 +329,7 @@ function revealExpandedGroup(root) {
   return stop
 }
 
-export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, preview, className = '', children }) {
+export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, preview, className = '', dataAttrs = null, children }) {
   const [open, setOpen] = useState(() => Boolean(groupKey && expandedEventGroups.has(groupKey)))
   const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration)
   const rootRef = useRef(null)
@@ -421,6 +421,7 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
     'data-leaving': leaving ? '' : undefined,
     'data-mode': isChips ? 'chips' : 'list',
     'data-event-count': String(total),
+    ...dataAttrs,
     onKeyDown,
   },
   h('button', { ref: toggleRef, type: 'button', className: 'bt-event-group-toggle', 'aria-expanded': open, onClick: toggle },
@@ -531,8 +532,91 @@ function RoomPauseEvent({ reply, bot, room, canResume, actions }) {
       : null)
 }
 
-export function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false, latestFailure = false }) {
+const chatRowsFailureCache = new WeakMap()
+
+function chatRowsFailureRanks(rows, room, sessionId) {
+  if (!Array.isArray(rows)) return undefined
+  const currentPart = room?.sessionId
+  if (currentPart !== undefined && sessionId !== currentPart) return undefined
+  const ownParts = Array.isArray(room?.ownParts) ? room.ownParts : null
+  const cached = chatRowsFailureCache.get(rows)
+  if (cached !== undefined && cached.sessionId === sessionId && cached.currentPart === currentPart && cached.ownParts === ownParts) {
+    return cached
+  }
+  const byIndex = new Map()
+  const byBot = new Map()
+  const partHistory = ownParts ?? []
+  const partOrderBySession = new Map()
+  let usePartHistory = partHistory.length > 0
+  for (const row of rows) {
+    if (row.kind !== 'relay' || row.reply?.kind !== 'failed' || !row.reply?.botId) continue
+    if (currentPart !== undefined && row.sessionId !== undefined && row.sessionId !== currentPart) {
+      if (!partOrderBySession.has(row.sessionId)) partOrderBySession.set(row.sessionId, partOrderBySession.size)
+      if (usePartHistory && !partHistory.includes(row.sessionId)) usePartHistory = false
+    }
+  }
+  rows.forEach((row, index) => {
+    if (row.kind !== 'relay' || row.reply?.kind !== 'failed' || !row.reply?.botId) return
+    const botId = row.reply.botId
+    const partTier = currentPart !== undefined && row.sessionId !== undefined && row.sessionId !== currentPart ? 0 : 1
+    const partOrder = partTier === 0
+      ? (usePartHistory ? partHistory.indexOf(row.sessionId) : partOrderBySession.get(row.sessionId))
+      : undefined
+    const rank = {
+      partTier,
+      ...(partOrder === undefined ? {} : { partOrder }),
+      roomSeq: Number.isInteger(row.reply.roomSeq) ? row.reply.roomSeq : undefined,
+      turn: Number.isInteger(row.turn) ? row.turn : undefined,
+      time: Number.isFinite(row.reply.time) ? row.reply.time : (Number.isFinite(row.time) ? row.time : undefined),
+      at: index,
+    }
+    byIndex.set(index, rank)
+    let list = byBot.get(botId)
+    if (!list) {
+      list = []
+      byBot.set(botId, list)
+    }
+    list.push(rank)
+  })
+  const entry = { sessionId, currentPart, ownParts, byIndex, byBot }
+  chatRowsFailureCache.set(rows, entry)
+  return entry
+}
+
+function RankedGroupFailureEvent({ reply, bot, room, sessionId, actions, chatRows, chatRowIndex }) {
+  const botId = reply?.botId
+  const info = chatRowsFailureRanks(chatRows, room, sessionId)
+  const failureRank = info?.byIndex.get(chatRowIndex)
+  const peerFailureRanks = failureRank === undefined ? undefined : info?.byBot.get(botId)
+  const localWinner = useMemo(() => {
+    if (!failureRank || !botId) return false
+    const self = { ...failureRank, order: 0 }
+    for (const peer of peerFailureRanks ?? []) {
+      if (peer === failureRank) continue
+      const cmp = compareFailureRank({ ...peer, order: 0 }, self)
+      if (cmp > 0 || (cmp === 0 && (peer.at ?? -1) > (failureRank.at ?? -1))) return false
+    }
+    return true
+  }, [failureRank, peerFailureRanks, botId])
+  const rankMap = useMemo(
+    () => (localWinner && botId ? new Map([[botId, failureRank]]) : null),
+    [localWinner, botId, failureRank],
+  )
+  const isWinningFailure = useGroupFailureRanks(sessionId, rankMap, { enabled: localWinner })
+  return h(GroupFailureEvent, {
+    reply,
+    bot,
+    room,
+    actions,
+    latestFailure: localWinner && isWinningFailure(botId),
+  })
+}
+
+export function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false, latestFailure = false, chatRows, chatRowIndex }) {
   if (reply.kind === 'failed') {
+    if (chatRows !== undefined) {
+      return h(RankedGroupFailureEvent, { reply, bot, room, sessionId, actions, chatRows, chatRowIndex })
+    }
     return h(GroupFailureEvent, { reply, bot, room, actions, latestFailure })
   }
   if (reply.kind === 'helper-failed') {
