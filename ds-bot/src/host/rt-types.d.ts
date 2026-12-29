@@ -1904,6 +1904,8 @@ export interface HostRuntime {
   sessionQueuesView: any
   /** @owner src/host/parts.js */
   sessionTokens: any
+  /** @owner src/host/roster.js */
+  setAllWorkMode: any
   /** @owner src/host/store.js */
   setCacheAffinity: any
   /** @owner src/host/appearance.js */

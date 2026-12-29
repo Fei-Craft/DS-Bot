@@ -1452,6 +1452,70 @@ var init_text = __esm({
   }
 });
 
+// src/client/changes-open.js
+var changes_open_exports = {};
+__export(changes_open_exports, {
+  changedFileTargets: () => changedFileTargets,
+  openChanges: () => openChanges
+});
+function changedFileTargets(changes) {
+  const files = Array.isArray(changes?.files) ? changes.files.filter((file) => file !== null && typeof file === "object") : [];
+  const targetOf = (file) => typeof file.rawPath === "string" && file.rawPath !== "" ? file.rawPath : file.path;
+  const asked = typeof changes?.initialPath === "string" ? changes.initialPath : "";
+  if (asked !== "") {
+    const row = files.find((file) => file.rawPath === asked) ?? files.find((file) => file.path === asked);
+    return [row === void 0 ? asked : targetOf(row)];
+  }
+  return [...new Set(files.map(targetOf).filter((path2) => typeof path2 === "string" && path2 !== ""))];
+}
+async function openChangedFile(changes, { current: current2, call: call2, actions, host }) {
+  const targets = changedFileTargets(changes);
+  if (typeof actions.openFile !== "function") {
+    if (targets.length > 0 && actions.canOpenFiles() && host.showsFilesOf?.(changes.sessionId) === true) actions.openFiles();
+    else actions.notice(t("These changes are no longer available"));
+    return;
+  }
+  for (const path2 of targets) {
+    let found;
+    let missing = false;
+    try {
+      found = await call2("workspace-read", { sessionId: changes.sessionId, path: path2, check: true });
+    } catch (error) {
+      missing = error?.code === "bot/not-found" || error?.code === "bot/refused" || error?.code === "bot/invalid";
+      if (!missing) {
+        if (current2()) actions.notice(t("Could not open this file"));
+        return;
+      }
+    }
+    if (!current2()) return;
+    if (missing || found?.kind === "dir") continue;
+    actions.openFile({ path: found?.path || path2, sessionId: changes.sessionId });
+    return;
+  }
+  actions.notice(t(targets.length > 0 ? "Could not open this file" : "These changes are no longer available"));
+}
+async function openChanges(changes, context) {
+  const { current: current2, call: call2, actions, host } = context;
+  let available = false;
+  try {
+    available = await call2("changes-check", { sessionId: changes.sessionId, seq: changes.seq }) === true;
+  } catch {
+    available = false;
+  }
+  if (!current2()) return;
+  if (!available) {
+    await openChangedFile(changes, context);
+    return;
+  }
+  if (host.requireChangesTurn === true && !Number.isInteger(changes.turn)) return;
+  await host.openChanges?.(changes, actions);
+}
+var init_changes_open = __esm({
+  "src/client/changes-open.js"() {
+    init_i18n();
+  }
+});
+
 // src/client/read-page.js
 var read_page_exports = {};
 __export(read_page_exports, {
@@ -5776,6 +5840,7 @@ var CACHED_PREF_KEYS = [
   "thinking",
   "defaultBotModel",
   "defaultBotPreset",
+  "defaultWorkMode",
   "enterToSend",
   "runningEnter",
   "settingsExpanded"
@@ -13539,6 +13604,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     deleteAvatar: (id) => call2("avatar-delete", { id }),
     createRoom: (members, options = {}) => after(call2("create-room", { members, ...options })),
     updateBot: (id, patch) => after(call2("update-bot", { id, ...patch })),
+    setAllWorkMode: (workMode, { changeWorkMode = true } = {}) => after(call2("set-all-work-mode", { workMode, changeWorkMode })),
     // The tab that held the order becomes the Worker it started.
     startWorker: async (sessionId, botId, order) => {
       const worker = await after(call2("worker-start", { botId, ...order }));
@@ -14864,6 +14930,7 @@ function assembleTeamActions({
   });
   const storeActions = createStoreActions({ store, clearPanelYieldOnToggle });
   const actions = {};
+  let changesOpenSeq = 0;
   const sharedActions = {
     ...baseActions,
     ...storeActions,
@@ -14905,18 +14972,13 @@ function assembleTeamActions({
       }])
     ) : {},
     openChanges: async (changes) => {
-      if (changes === null || typeof changes !== "object" || typeof changes.sessionId !== "string" || !Number.isInteger(changes.seq) || host.requireChangesTurn === true && !Number.isInteger(changes.turn)) return;
-      let available = false;
-      try {
-        available = await call2("changes-check", { sessionId: changes.sessionId, seq: changes.seq }) === true;
-      } catch {
-        available = false;
-      }
-      if (!available) {
-        actions.notice(t("These changes are no longer available"));
-        return;
-      }
-      await host.openChanges?.(changes, actions);
+      if (changes === null || typeof changes !== "object" || typeof changes.sessionId !== "string" || !Number.isInteger(changes.seq)) return;
+      const seq = ++changesOpenSeq;
+      const place = nav.actions.navSeq();
+      const current2 = () => seq === changesOpenSeq && place === nav.actions.navSeq();
+      host.cancelChanges?.();
+      const { openChanges: openChanges2 } = await Promise.resolve().then(() => (init_changes_open(), changes_open_exports));
+      await openChanges2(changes, { current: current2, call: call2, actions, host });
     },
     steerQueued: async (sessionId) => {
       if (!sessionId || typeof host.steerQueued !== "function") return;
@@ -14949,6 +15011,8 @@ function assembleTeamActions({
     },
     setSurface: (mode) => {
       browserCtrl.cancelPendingOpen?.();
+      changesOpenSeq += 1;
+      host.cancelChanges?.();
       return host.setSurface?.(mode, { actions });
     },
     addAgent: (...args) => host.agent?.addAgent?.(...args),
@@ -27068,7 +27132,7 @@ function ChangesCard({ changes, actions, dataAttrs = null }) {
         index: Number.isInteger(file.index) ? file.index : index,
         path: file.path,
         name: (0, import_react23.createElement)(ChangesFilePath, { path: file.path }),
-        rawPath: file.rawPath ?? file.path
+        rawPath: file.rawPath || file.path
       })),
       onOpen: (file) => actions.openChanges?.({
         ...changes,
@@ -64462,7 +64526,7 @@ function AccountLauncher({ seat = true, settingsOpen, openSettings: seatOpenSett
     groups.push([[t("Sign in to DeepSeek"), SignInIcon, () => actions.signIn()]]);
   }
   const confirmLabel = confirm === "cloud" ? t("Sign out") : accountT("signOut");
-  const confirmText = confirm === "cloud" ? t("Sign out of your DS Bot account?") : accountT(confirm === "running" ? "signOutRunningDescription" : confirm === "unknown" ? "signOutUnknownDescription" : "signOutDescription");
+  const confirmText2 = confirm === "cloud" ? t("Sign out of your DS Bot account?") : accountT(confirm === "running" ? "signOutRunningDescription" : confirm === "unknown" ? "signOutUnknownDescription" : "signOutDescription");
   return (0, import_react80.createElement)(
     import_react80.Fragment,
     null,
@@ -64477,7 +64541,7 @@ function AccountLauncher({ seat = true, settingsOpen, openSettings: seatOpenSett
       confirm !== null ? (0, import_react80.createElement)(
         Dialog,
         { variant: "inline", role: "alertdialog", label: confirmLabel, className: "bt-confirm", dismiss: "none" },
-        (0, import_react80.createElement)("p", { className: "bt-confirm-text" }, confirmText),
+        (0, import_react80.createElement)("p", { className: "bt-confirm-text" }, confirmText2),
         signOutError !== "" ? (0, import_react80.createElement)("p", { className: "bt-confirm-error", role: "alert" }, signOutError) : null,
         (0, import_react80.createElement)(
           "div",
@@ -70252,7 +70316,9 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const [library, setLibrary] = (0, import_react94.useState)(false);
   const [name, setName] = (0, import_react94.useState)(start?.name ?? "");
   const [mode, setMode] = (0, import_react94.useState)("model");
-  const [routing, setRouting] = (0, import_react94.useState)({ workMode: "direct" });
+  const defaultWorkMode = roster.prefs?.defaultWorkMode === "router" ? "router" : "direct";
+  const [routing, setRouting] = (0, import_react94.useState)({});
+  const workMode = routing.workMode ?? defaultWorkMode;
   const [model, setModel] = (0, import_react94.useState)(() => startModel(roster));
   const [agentModel, setAgentModel] = (0, import_react94.useState)("");
   const [ownLook, setOwnLook] = (0, import_react94.useState)(false);
@@ -70294,7 +70360,8 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     setBusy(true);
     try {
       const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId });
-      const bot = await actions.createBot(local || routing.workMode !== "router" ? payload : { ...payload, ...routing });
+      const workPatch = local ? null : routing.workMode !== void 0 ? routing.workMode === "router" ? { workMode: "router", ...routing.workerModel ? { workerModel: routing.workerModel } : {} } : { workMode: "direct" } : workMode === "router" && routing.workerModel ? { workMode: "router", workerModel: routing.workerModel } : null;
+      const bot = await actions.createBot(workPatch ? { ...payload, ...workPatch } : payload);
       onCreated(bot);
     } catch (failure) {
       setError(failure?.message ?? String(failure));
@@ -70463,7 +70530,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         !chosen ? (0, import_react94.createElement)("span", { className: "bt-note" }, modelsFor(roster.models).length > 0 ? t("Pick a model here, or the Bot asks for one in its chat.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.")) : null
       ) : null,
       !local ? (0, import_react94.createElement)(WorkMode, {
-        mode: routing.workMode,
+        mode: workMode,
         model: routing.workerModel,
         actions,
         roster,
@@ -87027,12 +87094,126 @@ function VoiceSettingsPage({ roster, actions, run: run2, Section: Section2, Row:
 var import_react117 = require("react");
 init_i18n();
 var PROFILE_ID_RE2 = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+var workModeOf = (bot) => bot?.workMode === "router" ? "router" : "direct";
+var isSwitchableTo = (bot, targetMode) => {
+  if (botEngineOf(bot)) return false;
+  if (targetMode === "router" && !(bot?.model ?? bot?.appliedModel)) return false;
+  return workModeOf(bot) !== targetMode;
+};
+function confirmText(mode, count) {
+  if (mode === "router") {
+    return count === 1 ? t("1 model Bot currently works directly. Switching starts a fresh part in its chats.") : t("{count} model Bots currently work directly. Switching starts a fresh part in their chats.", { count });
+  }
+  return count === 1 ? t("1 model Bot currently runs in Router mode. Switching starts a fresh part in its chats.") : t("{count} model Bots currently run in Router mode. Switching starts a fresh part in their chats.", { count });
+}
+function mismatchText(mode, count) {
+  if (mode === "router") {
+    return count === 1 ? t("1 model Bot still works directly.") : t("{count} model Bots still work directly.", { count });
+  }
+  return count === 1 ? t("1 model Bot still runs in Router mode.") : t("{count} model Bots still run in Router mode.", { count });
+}
+var switchLabel = (count) => count === 1 ? t("Switch 1 Bot") : t("Switch {count} Bots", { count });
+var applyLabel = (count) => count === 1 ? t("Apply to 1 Bot") : t("Apply to {count} Bots", { count });
+var switchedText = (count) => count === 1 ? t("Switched 1 Bot.") : t("Switched {count} Bots.", { count });
+var supersededText = (count) => count > 0 ? count === 1 ? t("Switched 1 Bot before a newer work mode change took over.") : t("Switched {count} Bots before a newer work mode change took over.", { count }) : t("Stopped because a newer work mode change took over.");
+function skippedText(skipped) {
+  const names2 = skipped.map((item) => item.name);
+  const reasons = [...new Set(skipped.map((item) => hostText(item.reason || "")).filter(Boolean))];
+  const detail = reasons.length === 1 ? `${names2.join(", ")} — ${reasons[0]}` : skipped.map((item) => item.reason ? `${item.name} (${hostText(item.reason)})` : item.name).join(", ");
+  return t("Skipped {detail}", { detail });
+}
 function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) {
   const cfg = roster?.prefs?.workerConfig ?? {};
+  const defaultWorkMode = roster?.prefs?.defaultWorkMode === "router" ? "router" : "direct";
   const profiles = Array.isArray(cfg.profiles) ? cfg.profiles : [];
   const localAgents = useLocalAgents(true);
   const [editing, setEditing] = (0, import_react117.useState)(null);
   const [saving, setSaving] = (0, import_react117.useState)(false);
+  const [pendingMode, setPendingMode] = (0, import_react117.useState)(null);
+  const [savingMode, setSavingMode] = (0, import_react117.useState)(false);
+  const [modeError, setModeError] = (0, import_react117.useState)("");
+  const [modeResult, setModeResult] = (0, import_react117.useState)(null);
+  const lastPending = (0, import_react117.useRef)(null);
+  const lastPendingCount = (0, import_react117.useRef)(0);
+  const activePendingRef = (0, import_react117.useRef)(null);
+  const bots = (0, import_react117.useMemo)(() => roster?.bots ?? [], [roster?.bots]);
+  const differing = (0, import_react117.useMemo)(
+    () => bots.filter((bot) => isSwitchableTo(bot, defaultWorkMode)),
+    [bots, defaultWorkMode]
+  );
+  const pendingDiffering = (0, import_react117.useMemo)(
+    () => pendingMode ? bots.filter((bot) => isSwitchableTo(bot, pendingMode.mode)) : [],
+    [bots, pendingMode]
+  );
+  const activePending = !pendingMode ? null : savingMode ? pendingMode : pendingMode.changeDefault ? pendingMode.mode === defaultWorkMode ? null : pendingMode : pendingMode.mode === defaultWorkMode && pendingDiffering.length > 0 ? pendingMode : null;
+  activePendingRef.current = activePending;
+  (0, import_react117.useEffect)(() => {
+    if (!savingMode && pendingMode && !activePending) setPendingMode(null);
+  }, [savingMode, pendingMode, activePending]);
+  const confirmOpen = Boolean(activePending);
+  if (confirmOpen) {
+    lastPending.current = activePending;
+    lastPendingCount.current = pendingDiffering.length;
+  }
+  const shownPending = confirmOpen ? activePending : lastPending.current;
+  const shownCount = confirmOpen ? pendingDiffering.length : lastPendingCount.current;
+  const stagedMode = confirmOpen && (activePending.changeDefault || savingMode) ? activePending.mode : defaultWorkMode;
+  const saveDefaultOnly = async (targetMode) => {
+    if (readOnly || savingMode) return false;
+    setSavingMode(true);
+    setModeError("");
+    try {
+      await actions.setPrefs({ defaultWorkMode: targetMode });
+      setPendingMode(null);
+      return true;
+    } catch (failure) {
+      setModeError(failure?.message ?? String(failure));
+      return false;
+    } finally {
+      setSavingMode(false);
+    }
+  };
+  const pickWorkMode = (nextMode) => {
+    if (readOnly || savingMode) return;
+    setModeError("");
+    setModeResult(null);
+    if (nextMode === defaultWorkMode) {
+      setPendingMode(null);
+      return;
+    }
+    const toSwitch = bots.filter((bot) => isSwitchableTo(bot, nextMode));
+    if (toSwitch.length === 0 || typeof actions?.setAllWorkMode !== "function") {
+      setPendingMode(null);
+      void saveDefaultOnly(nextMode);
+      return;
+    }
+    setPendingMode({ mode: nextMode, changeDefault: true });
+  };
+  const switchExisting = async (target) => {
+    if (readOnly || savingMode || !target || activePendingRef.current?.mode !== target.mode) return;
+    setSavingMode(true);
+    setModeError("");
+    try {
+      if (target.changeDefault) {
+        await actions.setPrefs({ defaultWorkMode: target.mode });
+        setPendingMode({ mode: target.mode, changeDefault: false });
+      }
+      if (typeof actions?.setAllWorkMode === "function" && bots.some((bot) => isSwitchableTo(bot, target.mode))) {
+        const res = await actions.setAllWorkMode(target.mode, { changeWorkMode: true });
+        setModeResult({
+          switched: Array.isArray(res?.switched) ? res.switched : [],
+          skipped: Array.isArray(res?.skipped) ? res.skipped : [],
+          unchanged: res?.unchanged ?? 0,
+          superseded: res?.superseded === true
+        });
+      }
+      setPendingMode(null);
+    } catch (failure) {
+      setModeError(failure?.message ?? String(failure));
+    } finally {
+      setSavingMode(false);
+    }
+  };
   const options = (0, import_react117.useMemo)(
     () => executorOptions(roster, localAgents, [cfg.defaultModel, ...profiles.map((p) => p.model)]),
     [roster, localAgents, cfg.defaultModel, profiles]
@@ -87066,6 +87247,95 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
   return (0, import_react117.createElement)(
     SettingSection,
     { title: t("Workers"), settingId: "worker-routing" },
+    (0, import_react117.createElement)(
+      "div",
+      { className: "bt-wk-mode-block", "data-default-work-mode": defaultWorkMode },
+      (0, import_react117.createElement)(
+        SettingRow,
+        { label: t("Work mode"), settingId: "default-work-mode" },
+        (0, import_react117.createElement)(Choice, {
+          label: t("Work mode"),
+          value: stagedMode,
+          options: [["direct", "Work directly"], ["router", "Router"]],
+          disabled: readOnly || savingMode,
+          pick: pickWorkMode
+        })
+      ),
+      !confirmOpen && !readOnly && differing.length > 0 && typeof actions?.setAllWorkMode === "function" ? (0, import_react117.createElement)(
+        "div",
+        { className: "bt-wk-mode-sync", "data-work-mode-sync": differing.length },
+        (0, import_react117.createElement)("span", { className: "bt-set-hint" }, mismatchText(defaultWorkMode, differing.length)),
+        (0, import_react117.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: savingMode,
+          onClick: () => {
+            setModeError("");
+            setModeResult(null);
+            setPendingMode({ mode: defaultWorkMode, changeDefault: false });
+          }
+        }, applyLabel(differing.length))
+      ) : null,
+      !confirmOpen && modeResult && (modeResult.superseded || modeResult.switched.length > 0 || modeResult.skipped.length > 0) ? (0, import_react117.createElement)(
+        "div",
+        { className: "bt-wk-mode-feedback", "data-work-mode-result": "" },
+        modeResult.superseded ? (0, import_react117.createElement)("div", { className: "bt-set-hint", role: "status" }, supersededText(modeResult.switched.length)) : modeResult.switched.length > 0 ? (0, import_react117.createElement)("div", { className: "bt-set-hint", role: "status" }, switchedText(modeResult.switched.length)) : null,
+        modeResult.skipped.length > 0 ? (0, import_react117.createElement)("div", { className: "bt-note bt-danger", role: "alert" }, skippedText(modeResult.skipped)) : null
+      ) : null,
+      !confirmOpen && modeError ? (0, import_react117.createElement)(
+        "div",
+        { className: "bt-wk-mode-feedback" },
+        (0, import_react117.createElement)("div", { className: "bt-note bt-danger", role: "alert" }, hostText(modeError))
+      ) : null,
+      (0, import_react117.createElement)(
+        Collapse,
+        { open: confirmOpen },
+        shownPending ? (0, import_react117.createElement)(
+          "div",
+          { className: "bt-runmode bt-wk-mode-confirm-wrap", "data-global-work-mode-confirm": shownPending.mode },
+          (0, import_react117.createElement)(
+            "div",
+            { className: "bt-runmode-confirm", role: "group", "aria-label": t("Work mode") },
+            shownCount > 0 ? (0, import_react117.createElement)("div", { className: "bt-runmode-note bt-set-hint" }, confirmText(shownPending.mode, shownCount)) : null,
+            confirmOpen && modeError ? (0, import_react117.createElement)("div", { className: "bt-note bt-danger", role: "alert" }, hostText(modeError)) : null,
+            (0, import_react117.createElement)(
+              "div",
+              { className: "bt-runmode-actions" },
+              (0, import_react117.createElement)("button", {
+                type: "button",
+                className: "bt-soft bt-soft-sm",
+                disabled: savingMode || !confirmOpen,
+                onClick: () => {
+                  setPendingMode(null);
+                  setModeError("");
+                }
+              }, t("Cancel")),
+              shownPending.changeDefault && shownCount > 0 ? (0, import_react117.createElement)("button", {
+                type: "button",
+                className: "bt-soft bt-soft-sm",
+                disabled: readOnly || savingMode || !confirmOpen,
+                onClick: () => {
+                  if (activePendingRef.current?.mode === shownPending.mode) void saveDefaultOnly(shownPending.mode);
+                }
+              }, t("New Bots only")) : null,
+              shownCount > 0 ? (0, import_react117.createElement)("button", {
+                type: "button",
+                className: "bt-send bt-soft-sm",
+                disabled: readOnly || savingMode || !confirmOpen,
+                onClick: () => void switchExisting(shownPending)
+              }, savingMode ? t("Switching…") : switchLabel(shownCount)) : shownPending.changeDefault ? (0, import_react117.createElement)("button", {
+                type: "button",
+                className: "bt-send bt-soft-sm",
+                disabled: readOnly || savingMode || !confirmOpen,
+                onClick: () => {
+                  if (activePendingRef.current?.mode === shownPending.mode) void saveDefaultOnly(shownPending.mode);
+                }
+              }, t("Save")) : null
+            )
+          )
+        ) : null
+      )
+    ),
     (0, import_react117.createElement)(
       SettingRow,
       { label: t("Worker model"), settingId: "worker-default-executor" },
@@ -90199,6 +90469,13 @@ var SETTINGS_LOOK_CSS = `
 /* The form for a new Bot: its looks in two lines instead of a screen of them. */
 .bt-intent :is(.bt-create-looks,.bt-create-section){padding:0;border:0;border-radius:0;background:none}
 .bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
+/* Global Work mode block inside Worker routing. */
+.bt-wk-mode-block{display:flex;flex-direction:column}
+.bt-wk-mode-block:has(>.bt-wk-mode-sync,>.bt-wk-mode-feedback)>.bt-set-row{min-height:40px;padding-bottom:4px}
+.bt-wk-mode-sync{display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;padding:0 16px 12px}
+.bt-wk-mode-sync>.bt-set-hint{flex:1 1 180px;min-width:0}
+.bt-wk-mode-feedback{display:flex;flex-direction:column;gap:4px;padding:0 16px 12px}
+.bt-runmode.bt-wk-mode-confirm-wrap{padding:0 16px 12px}
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px;font-weight:500}
 /* Apps in two columns; Plugins keep surfaced catalog cards in full view, and stay borderless single rows in Settings Intent (only). */
@@ -90223,6 +90500,7 @@ var SEARCH_ENTRIES = [
   { id: "default-model", label: "Default model", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-model", keywords: "new bots model default 默认模型 新建 机器人 模型" },
   { id: "default-agent-preset", label: "Agent preset", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-agent-preset", keywords: "new bots team default preset agent 新建 默认预设 预设 角色" },
   { id: "worker-routing", label: "Workers", group: "General", page: "general", icon: "general", settingId: "worker-routing", keywords: "router worker model executor profile routing worker 路由配置 执行器 执行模型 预设 工作会话" },
+  { id: "default-work-mode", label: "Work mode", group: "General", section: "Workers", page: "general", icon: "general", settingId: "default-work-mode", keywords: "work mode direct router default global all bots 工作模式 直接执行 路由模式 全局 默认" },
   { id: "permission", label: "Default permissions", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "permission", requiresDshItem: "permission", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问" },
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
@@ -90793,6 +91071,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
   }
   pref("settings-expanded", "Always open full settings", "General", { kind: "switch", value: prefs.settingsExpanded !== false }, (settingsExpanded) => ({ settingsExpanded }));
   pref("default-model", "Default model", "New Bots", { kind: "model", value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, (defaultBotModel) => ({ defaultBotModel }));
+  pref("default-work-mode", "Default work mode", "New Bots", { kind: "choice", value: prefs.defaultWorkMode === "router" ? "router" : "direct", options: [["direct", t("Work directly")], ["router", t("Router")]] }, (defaultWorkMode) => ({ defaultWorkMode }));
   pref("approval-model", "Approval model", "Approvals", { kind: "model", value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, (approvalModel) => ({ approvalModel }));
   pref("memory", "Bring up related memory", "Memory", { kind: "switch", value: prefs.memoryAutoRecall !== false }, (memoryAutoRecall) => ({ memoryAutoRecall }));
   if (roster.memoryReviewAvailable === true) {
@@ -118041,6 +118320,7 @@ ${rules.join("\n")}` : rules.join("\n");
         }
         openChangesReview(changes);
       },
+      cancelChanges: cancelChangesReview,
       steerQueued: async (sessionId, { tryBotBatch, reportSteerError, actions: teamActions2 }) => {
         const session = ctx.sessions.binding(sessionId)?.session;
         if (session === void 0) return;
@@ -118190,6 +118470,10 @@ ${rules.join("\n")}` : rules.join("\n");
         } catch (error) {
           a.reportError(error, "right-sidebar");
         }
+      },
+      showsFilesOf: (sessionId) => {
+        const current2 = roster.getSnapshot();
+        return seenKeyOf(current2, mainView()) === seenKeyOf(current2, sessionId);
       },
       canOpenFiles: () => ctx.get("sidebarRight") !== void 0 && ctx.get("sidebarRightTabs")?.get("files") !== void 0,
       openFiles: (a) => {
