@@ -69,7 +69,7 @@ test('a phone pairs with the QR code and calls the same endpoints as the window'
   assert.equal(first.value.phone.server, DEFAULT_SERVER)
   assert.equal(first.value.phone.on, false)
   assert.equal(first.value.phone.status, 'off')
-  assert.equal(first.value.phone.webSupported, true)
+  assert.equal(first.value.phone.webSupported, false)
   assert.deepEqual(first.value.phone.phones, [])
   assert.equal(first.value.phone.pairing, null)
   assert.equal((await desk.call('phone-set', { server: 'http://relay.test' })).error.code, 'bot/invalid')
@@ -421,7 +421,7 @@ test('the link strips pairing offers from feed events without changing the deskt
     tap('live', data)
     const event = await until(async () => events[0], Boolean)
     assert.equal(event.event, 'live')
-    const { pairing, customServer: _cs, ssh: _ssh, tailscale: _ts, probe: _probe, listening: _listening, ...remote } = desktop
+    const { pairing, customServer: _cs, ssh: _ssh, tailscale: _ts, probe: _probe, listening: _listening, dshAuth: _dshAuth, ...remote } = desktop
     assert.deepEqual(event.data, { ...data, phone: remote })
     assert.ok(data.phone.pairing.uri)
     assert.ok(data.phone.pairing.browserUri)
