@@ -468,7 +468,8 @@ function RecentlyDeletedSection({ roster, actions, run }) {
   const livePendingEntries = useMemo(() => {
     if (pendingRetention === null) return []
     const localEntries = expiringEntriesFor(pendingRetention.days, now)
-    const hostEntries = Array.isArray(pendingRetention.entries) ? pendingRetention.entries : []
+    const hostEntries = (Array.isArray(pendingRetention.entries) ? pendingRetention.entries : [])
+      .filter(target => deleted.some(item => sameDeletedGen(item, target)))
     const seen = new Set()
     const merged = []
     for (const item of [...hostEntries, ...localEntries]) {

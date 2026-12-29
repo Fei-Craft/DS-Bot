@@ -117480,7 +117480,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
   const livePendingEntries = (0, import_react119.useMemo)(() => {
     if (pendingRetention === null) return [];
     const localEntries = expiringEntriesFor(pendingRetention.days, now3);
-    const hostEntries = Array.isArray(pendingRetention.entries) ? pendingRetention.entries : [];
+    const hostEntries = (Array.isArray(pendingRetention.entries) ? pendingRetention.entries : []).filter((target) => deleted.some((item) => sameDeletedGen(item, target)));
     const seen = /* @__PURE__ */ new Set();
     const merged = [];
     for (const item of [...hostEntries, ...localEntries]) {

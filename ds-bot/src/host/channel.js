@@ -1296,11 +1296,12 @@ export function install(rt) {
         })
       }
       if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
-      if (body.deletedBotRetentionDays !== undefined && before.deletedBotRetentionDays !== state.prefs.deletedBotRetentionDays) {
+      if (shortenedRetention && before.deletedBotRetentionDays !== state.prefs.deletedBotRetentionDays) {
         try {
-          const purgeOpts = confirmedExpiredEntries !== undefined || shortenedRetention
-            ? { allowedEntries: confirmedExpiredEntries ?? [], ...(cleanupNow === undefined ? {} : { now: cleanupNow }) }
-            : undefined
+          const purgeOpts = {
+            allowedEntries: confirmedExpiredEntries ?? [],
+            ...(cleanupNow === undefined ? {} : { now: cleanupNow }),
+          }
           const res = await rt.purgeExpiredDeletedBots?.(purgeOpts)
           if (res !== undefined) recycleBinCleanup = { purged: res.purged ?? 0, skipped: res.skipped ?? 0, failed: false }
         } catch (error) {

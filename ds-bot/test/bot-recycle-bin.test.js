@@ -4777,6 +4777,291 @@ test('diagnostics redacts deleted private Bot extraDirs, task/segment workDirs, 
   assert.equal(serialized.includes('custom/[hidden]'), true, 'custom model should be replaced with custom/[hidden]')
 })
 
+test('set-prefs lengthening deletedBotRetentionDays never triggers an unconfirmed immediate purge of overdue Bots', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    prefs: { deletedBotRetentionDays: 7 },
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      overdue: { id: 'overdue', name: 'Overdue', role: 'Helper', instructions: 'Keep me', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const activeMemDir = join(host.home, 'memory', 'bots', 'overdue')
+  mkdirSync(activeMemDir, { recursive: true })
+  writeFileSync(join(activeMemDir, 'MEMORY.md'), '# Overdue memory\n')
+
+  await host.rt.deleteBot('overdue')
+  const entry = host.rt.state.deletedBots.find(item => item.id === 'overdue')
+  assert.ok(entry?.archivePath)
+  // Backdate to 15 days ago so it would be expired even under 14-day retention.
+  entry.deletedAt = Date.now() - 15 * 86_400_000
+  await host.rt.save()
+
+  const res = await host.call('set-prefs', { deletedBotRetentionDays: 14 })
+  assert.equal(res?.recycleBinCleanup, undefined, 'lengthening retention should not run immediate recycle bin cleanup')
+  assert.equal(host.rt.state.prefs.deletedBotRetentionDays, 14)
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'overdue'), true, 'overdue Bot must remain in Recently deleted when lengthening retention')
+  assert.equal(existsSync(entry.archivePath), true, 'archived memory must not be purged on disk when lengthening retention')
+})
+
+test('RecentlyDeletedSection auto-dismisses retention confirmation banner after external restore or purge', async () => {
+  const { build } = await import('esbuild')
+  const { outputFiles } = await build({
+    stdin: {
+      contents: `export { settingsPage } from './src/client/settings-part.js'`,
+      resolveDir: join(import.meta.dirname, '..'),
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+
+  // Minimal stateful React hook harness to drive RecentlyDeletedSection renders and effects.
+  const hookState = []
+  let hookIdx = 0
+  let pendingEffects = []
+  const fakeReact = {
+    Fragment: Symbol('Fragment'),
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+    memo: c => c,
+    forwardRef: c => c,
+    useRef: (init) => {
+      const i = hookIdx++
+      if (!(i in hookState)) hookState[i] = { current: init }
+      return hookState[i]
+    },
+    useState: (init) => {
+      const i = hookIdx++
+      if (!(i in hookState)) hookState[i] = typeof init === 'function' ? init() : init
+      const set = (next) => {
+        hookState[i] = typeof next === 'function' ? next(hookState[i]) : next
+      }
+      return [hookState[i], set]
+    },
+    useMemo: (fn) => {
+      hookIdx++
+      return fn()
+    },
+    useCallback: (fn) => {
+      hookIdx++
+      return fn
+    },
+    useEffect: (fn) => {
+      hookIdx++
+      pendingEffects.push(fn)
+    },
+    useLayoutEffect: (fn) => {
+      hookIdx++
+      pendingEffects.push(fn)
+    },
+  }
+  const mod = { exports: {} }
+  const req = (id) => {
+    if (id === 'react') return fakeReact
+    if (id === 'react-dom') return { createPortal: x => x }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`Unexpected require: ${id}`)
+  }
+  new Function('require', 'module', 'exports', outputFiles[0].text)(req, mod, mod.exports)
+  const { settingsPage } = mod.exports
+
+  const findNodes = (node, pred, out = []) => {
+    if (node === null || node === undefined || typeof node !== 'object') return out
+    if (Array.isArray(node)) {
+      for (const child of node) findNodes(child, pred, out)
+      return out
+    }
+    if (pred(node)) out.push(node)
+    if (node.props?.children !== undefined) findNodes(node.props.children, pred, out)
+    if (node.props?.action !== undefined) findNodes(node.props.action, pred, out)
+    return out
+  }
+  const findRecentlyDeleted = (node) => {
+    if (node === null || node === undefined || typeof node !== 'object') return undefined
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const found = findRecentlyDeleted(child)
+        if (found !== undefined) return found
+      }
+      return undefined
+    }
+    if (typeof node.type === 'function') {
+      if (node.type.name === 'RecentlyDeletedSection') return node
+      return findRecentlyDeleted(node.type(node.props))
+    }
+    return findRecentlyDeleted(node.props?.children)
+  }
+  const baseActions = { openSettings: () => {}, setPrefs: async () => ({}), restoreBot: async () => ({}), purgeDeletedBot: async () => ({}), emptyDeletedBots: async () => ({}) }
+  const renderSection = (deletedBots) => {
+    hookIdx = 0
+    pendingEffects = []
+    const page = settingsPage('bots', null, {
+      roster: { bots: [], rooms: [], deletedBots, prefs: { deletedBotRetentionDays: 30 }, readOnly: false },
+      actions: baseActions,
+      run: p => p,
+      dsh: {},
+    })
+    const rdNode = findRecentlyDeleted(page)
+    assert.ok(rdNode, 'RecentlyDeletedSection must be rendered on bots settings page')
+    hookIdx = 0
+    pendingEffects = []
+    const tree = rdNode.type(rdNode.props)
+    const effects = pendingEffects
+    pendingEffects = []
+    for (const eff of effects) eff()
+    return tree
+  }
+
+  const tenDaysAgo = Date.now() - 10 * 86_400_000
+  const tree1 = renderSection([{ id: 'b1', name: 'OldBot', deletedAt: tenDaysAgo }])
+  const select = findNodes(tree1, n => n.props?.['aria-label'] === 'Retention period')[0]
+  assert.ok(select, 'Retention period SelectMenu must exist')
+
+  const hasConfirmBanner = (tree) => JSON.stringify(tree).includes('Keeping 7 days will permanently delete 1 Bot now.')
+
+  // Shorten from 30d to 7d: confirmation banner should open for 1 expiring Bot.
+  select.props.onChange('7')
+  const tree2 = renderSection([{ id: 'b1', name: 'OldBot', deletedAt: tenDaysAgo }])
+  assert.equal(hasConfirmBanner(tree2), true, 'confirmation banner should be visible')
+
+  // External restore/purge clears roster.deletedBots: banner must auto-dismiss.
+  renderSection([])
+  const tree3 = renderSection([])
+  assert.equal(hasConfirmBanner(tree3), false, 'confirmation banner must auto-dismiss once deletedBots no longer contains the pending entry')
+})
+
+test('rapid restore then re-delete preserves offloaded large avatar via unique per-deletion filename', async (t) => {
+  const largeImage = `data:image/png;base64,${'A'.repeat(6000)}`
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      painter: {
+        id: 'painter',
+        name: 'Painter',
+        role: 'Artist',
+        instructions: 'Paint',
+        avatar: { image: largeImage, color: '#ff00aa' },
+        capabilities: [],
+        packs: [],
+      },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  await host.rt.deleteBot('painter')
+  const firstDeleted = host.rt.state.deletedBots.find(item => item.id === 'painter')
+  assert.ok(firstDeleted?.avatarImageFile, 'first deletion should offload avatar')
+  const firstFile = firstDeleted.avatarImageFile
+  const firstPath = join(host.home, 'deleted-avatars', firstFile)
+  assert.equal(existsSync(firstPath), true)
+
+  // Restore awaits old avatar cleanup, then immediately re-delete.
+  const restored1 = await host.rt.restoreBot('painter')
+  assert.equal(restored1.bot.avatar?.image, largeImage)
+  assert.equal(existsSync(firstPath), false, 'first offloaded avatar file should be cleaned up before restoreBot returns')
+
+  await host.rt.deleteBot('painter')
+  const secondDeleted = host.rt.state.deletedBots.find(item => item.id === 'painter')
+  assert.ok(secondDeleted?.avatarImageFile, 'second deletion should offload avatar')
+  assert.notEqual(secondDeleted.avatarImageFile, firstFile, 'successive deletions must not reuse the same avatar sidecar filename')
+  const secondPath = join(host.home, 'deleted-avatars', secondDeleted.avatarImageFile)
+  assert.equal(existsSync(secondPath), true)
+
+  const restored2 = await host.rt.restoreBot('painter')
+  assert.equal(restored2.bot.avatar?.image, largeImage, 'avatar must survive rapid restore then re-delete')
+})
+
+test('permanently purging a non-private local-agent Bot clears its unreferenced state.localAgents.sessions entries', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      coder: {
+        id: 'coder',
+        name: 'Coder',
+        role: 'Dev',
+        instructions: 'Code',
+        sessionId: 'coder-current',
+        capabilities: [],
+        packs: [],
+      },
+    },
+    localAgents: {
+      sessions: {
+        chief: { agentId: 'claude', threadId: 'thread-chief' },
+        coder: { agentId: 'claude', threadId: 'thread-coder' },
+        'coder-current': { agentId: 'claude', threadId: 'thread-coder-current' },
+      },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  // Soft-delete preserves localAgents.sessions for Undo/Restore.
+  await host.rt.deleteBot('coder')
+  assert.ok(host.rt.state.localAgents.sessions.coder, 'soft-delete keeps non-private localAgents bot binding')
+  assert.ok(host.rt.state.localAgents.sessions['coder-current'], 'soft-delete keeps non-private localAgents current session binding')
+
+  // Permanent purge removes unreferenced localAgents.sessions entries while keeping other Bots intact.
+  await host.rt.purgeDeletedBot('coder')
+  assert.equal(Object.hasOwn(host.rt.state.localAgents.sessions, 'coder'), false, 'permanent purge must clear bot localAgents session binding')
+  assert.equal(Object.hasOwn(host.rt.state.localAgents.sessions, 'coder-current'), false, 'permanent purge must clear current session localAgents binding')
+  assert.ok(host.rt.state.localAgents.sessions.chief, 'other Bots localAgents session bindings must remain intact')
+})
+
+test('releaseArchive blocks releasing a private Bot while it is still in state.pendingPurges', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-pending-release-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      vault: { id: 'vault', name: 'Vault', role: 'Secret', instructions: 'Private', private: true, workDir, capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const activeMemDir = join(host.home, 'memory', 'bots', 'vault')
+  mkdirSync(activeMemDir, { recursive: true })
+  writeFileSync(join(activeMemDir, 'MEMORY.md'), '# Secret\n')
+
+  await host.rt.deleteBot('vault')
+  const deleted = host.rt.state.deletedBots.find(item => item.id === 'vault')
+  assert.ok(deleted?.archivePath)
+
+  // Simulate post-Phase-1 crash state: removed from deletedBots, still in pendingPurges & privateArchives.
+  host.rt.state.deletedBots = host.rt.state.deletedBots.filter(item => item.id !== 'vault')
+  host.rt.state.pendingPurges = [{ id: 'vault', archivePath: deleted.archivePath, deletedAt: deleted.deletedAt }]
+  await host.rt.save()
+
+  await assert.rejects(
+    () => host.rt.releaseArchive('vault'),
+    /Recently deleted/,
+    'releaseArchive must reject while Bot still has an incomplete pendingPurge',
+  )
+  assert.equal(host.rt.state.privateArchives.some(item => item.id === 'vault'), true, 'privateArchives must stay protected until pendingPurge drains')
+
+  // Once purgeExpiredDeletedBots drains pendingPurges, releaseArchive succeeds.
+  await host.rt.purgeExpiredDeletedBots()
+  assert.equal(existsSync(deleted.archivePath), false, 'drainPendingPurges should remove archived memory on disk')
+  assert.equal((host.rt.state.pendingPurges ?? []).length, 0)
+  await host.rt.releaseArchive('vault')
+  assert.equal(host.rt.state.privateArchives.some(item => item.id === 'vault'), false, 'releaseArchive should succeed after pendingPurge finishes')
+})
+
 
 
 

@@ -7831,7 +7831,8 @@ export function install(rt) {
   async function releaseArchive(id) {
     if (rt.deletingBots?.has(id)
       || rt.purgingBots?.has(id)
-      || (state.deletedBots ?? []).some(entry => entry.id === id)) {
+      || (state.deletedBots ?? []).some(entry => entry.id === id)
+      || (state.pendingPurges ?? []).some(entry => entry?.id === id)) {
       throw new Error('This Bot is still in Recently deleted; restore it or delete it forever first')
     }
     const kept = state.privateArchives ?? []

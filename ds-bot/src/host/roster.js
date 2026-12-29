@@ -2750,7 +2750,7 @@ export function install(rt) {
   const DEFAULT_RECYCLE_BIN_DAYS = 30
   const DAY_MS = 24 * 60 * 60 * 1000
   const MAX_INLINE_DELETED_AVATAR = 4096
-  const DELETED_AVATAR_FILE_RE = /^[0-9a-f]{32}\.txt$/
+  const DELETED_AVATAR_FILE_RE = /^[0-9a-f]{32}(?:-[0-9a-f]{16})?\.txt$/
   const DELETED_SESSION_STATE_KEYS = ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs', 'exchangeTurns']
 
   function captureDeletedSessionState(sessionIds) {
@@ -2897,7 +2897,7 @@ export function install(rt) {
   }
 
   const deletedAvatarsDir = () => (typeof rt.home === 'string' && rt.home !== '' ? join(rt.home, 'deleted-avatars') : undefined)
-  const deletedAvatarFileName = id => `${createHash('sha256').update(String(id)).digest('hex').slice(0, 32)}.txt`
+  const deletedAvatarFileName = id => `${createHash('sha256').update(String(id)).digest('hex').slice(0, 32)}-${randomUUID().replace(/-/g, '').slice(0, 16)}.txt`
 
   // Keep large base64 avatar data URLs out of `state.json` while a Bot sits in the recycle bin.
   async function offloadDeletedAvatar(botId, avatar) {
@@ -3301,7 +3301,7 @@ export function install(rt) {
           throw saveError
         }
         if (avatarImageFile !== undefined && restoredAvatarImage !== undefined) {
-          void removeDeletedAvatarIfUnreferenced(avatarImageFile)
+          await removeDeletedAvatarIfUnreferenced(avatarImageFile)
         }
         // Only unarchive the Bot's current chat session (when it does not conflict with
         // another live owner); earlier segments and retired task sessions stay archived.
@@ -3410,15 +3410,27 @@ export function install(rt) {
     if (!isSameLease(lease)) return
     removePendingPurge(record)
     clearPurgedPrivateArchivePaths(purgedEntries)
+    const unreferencedSessionIds = Array.isArray(record.sessionIds) && record.sessionIds.length > 0
+      ? (() => {
+          const stillReferenced = collectReferencedSegmentSessionIds()
+          return record.sessionIds.filter(sid => typeof sid === 'string' && sid !== '' && !stillReferenced.has(sid))
+        })()
+      : []
+    const localAgentSessions = state.localAgents?.sessions
+    if (localAgentSessions && typeof localAgentSessions === 'object' && unreferencedSessionIds.length > 0) {
+      for (const sid of unreferencedSessionIds) {
+        if (Object.hasOwn(localAgentSessions, sid)) delete localAgentSessions[sid]
+      }
+    }
     await rt.save().catch(err => rt.warn('ds-bot: could not persist purge cleanup for %s: %s', record.name || record.id, err))
     if (!isSameLease(lease)) return
     if (record.avatarImageFile !== undefined) {
       await removeDeletedAvatarIfUnreferenced(record.avatarImageFile)
     }
     if (!isSameLease(lease)) return
-    if (Array.isArray(record.sessionIds) && record.sessionIds.length > 0) {
+    if (unreferencedSessionIds.length > 0) {
       const stillReferenced = collectReferencedSegmentSessionIds()
-      const unreferenced = record.sessionIds.filter(sid => typeof sid === 'string' && sid !== '' && !stillReferenced.has(sid))
+      const unreferenced = unreferencedSessionIds.filter(sid => !stillReferenced.has(sid))
       if (unreferenced.length > 0) {
         await Promise.allSettled([
           rt.deleteSegmentNotes?.(unreferenced),
