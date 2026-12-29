@@ -57,6 +57,7 @@ function makeFakeEnv({
   initTimeoutMs = 5000,
   throwOnInitSend = false,
   isQuitting = () => false,
+  cursorPoint = null,
 } = {}) {
   const windows = []
   const ipcListeners = new Map()
@@ -201,8 +202,21 @@ function makeFakeEnv({
   const screen = {
     getAllDisplays: () => displays,
     getPrimaryDisplay: () => displays[0],
-    getCursorScreenPoint: () => ({ x: displays[0].bounds.x + 10, y: displays[0].bounds.y + 10 }),
-    getDisplayNearestPoint: () => displays[0],
+    getCursorScreenPoint: () => cursorPoint ?? { x: displays[0].bounds.x + 10, y: displays[0].bounds.y + 10 },
+    getDisplayNearestPoint: (pt) => {
+      if (!pt || displays.length <= 1) return displays[0]
+      const containing = displays.find((d) => (
+        pt.x >= d.bounds.x && pt.x < d.bounds.x + d.bounds.width
+        && pt.y >= d.bounds.y && pt.y < d.bounds.y + d.bounds.height
+      ))
+      if (containing) return containing
+      return displays.reduce((best, d) => {
+        const cx = Math.max(d.bounds.x, Math.min(pt.x, d.bounds.x + d.bounds.width))
+        const cy = Math.max(d.bounds.y, Math.min(pt.y, d.bounds.y + d.bounds.height))
+        const dist = (pt.x - cx) ** 2 + (pt.y - cy) ** 2
+        return dist < best.dist ? { d, dist } : best
+      }, { d: displays[0], dist: Infinity }).d
+    },
   }
 
   const systemPreferences = {
