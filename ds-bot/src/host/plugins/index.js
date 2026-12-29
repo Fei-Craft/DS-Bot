@@ -28,6 +28,10 @@ import {
   validateRegistryUrl,
 } from './catalog.js'
 import { CONTENT_HASH_LIMITS, hashPluginTreeWithRetry, isAsarPath, isOversizedHashError, isTransientHashReadError, localPluginDirOf } from './content-hash.js'
+import { BUILTIN_CAPABILITIES } from '../catalog-skills.js'
+import { createManagedGrants } from './managed-grants.js'
+import { createManagedInstallStore } from './managed-install.js'
+import { previewPluginDirectory } from './preview-directory.js'
 import { consentFingerprint, evaluateConsent } from './consent.js'
 import { envNullificationOverlay, sanitizePluginEnv } from './env.js'
 import { refreshUserPathDirs, transportPathEnv, userPathDirs } from './user-path.js'
@@ -553,6 +557,36 @@ export function install(rt) {
     return state.plugins
   }
 
+  function occupiedNames() {
+    const names = []
+    for (const [owner, items] of [['builtin', BUILTIN_CAPABILITIES], ['manual', state.capabilities?.items]]) {
+      for (const [id, item] of Object.entries(items ?? {})) names.push({ type: item?.kind, id, owner })
+    }
+    const store = pluginStore()
+    // Only installed plugins occupy runtime capability names; uninstalled catalog
+    // entries must not block or shadow local managed plugins.
+    for (const entries of [store.custom, store.snapshots]) {
+      for (const entry of Object.values(entries)) {
+        if (entry.install?.mcp) names.push({ type: 'mcp', id: mcpServerNameOf(entry.id), owner: entry.id })
+      }
+    }
+    return names
+  }
+
+  function managedStore(lease) {
+    return createManagedInstallStore({
+      root: join(rt.home, 'managed-plugins'),
+      botIds: () => Object.keys(state.bots ?? {}),
+      assertWritable: () => rt.assertTeamWriteLease(lease, 'managed plugin installation'),
+      occupied: occupiedNames,
+    })
+  }
+
+  async function managedView() {
+    await managed.refresh()
+    return grants.view()
+  }
+
   const catalogManager = createCatalogManager({
     cachePath: join(rt.home, 'plugin-catalog-cache.json'),
     fetchImpl: rt.config.pluginFetch ?? globalThis.fetch,
@@ -592,6 +626,9 @@ export function install(rt) {
     allowedSources: TRUSTED_KILL_LIST_SOURCES,
   })
 
+  const grants = createManagedGrants(rt, managedStore, killListStore, occupiedNames)
+  const { managed } = grants
+
   // Apply kill lists carried by one catalog snapshot. Returns true when genuinely new
   // or changed kill state landed, so callers can re-run reconciliation — fresh kills
   // must stop already-running plugins, not only future activations. Updates are
@@ -613,7 +650,12 @@ export function install(rt) {
       const pruned = await killListStore.pruneSources(TRUSTED_KILL_LIST_SOURCES)
       if (pruned.removed) changed = true
     } catch { /* best-effort prune */ }
-    if (changed) killListGeneration += 1
+    if (changed) {
+      killListGeneration += 1
+      // Kill-list application is a non-throwing path; isolate per-source cleanup errors.
+      await Promise.all(managed.records().map(record => grants.notify(record.sourceId)
+        .catch(error => rt.warn?.('ds-bot: managed notify after kill-list update failed: %s', error?.message ?? error))))
+    }
     return changed
   }
 
@@ -5709,7 +5751,7 @@ function oversizedConsentMessage(hashError) {
       activeReconcileAllSig = null
       activeReconcileAllDesiredSig = null
       try {
-        const [, snapshot] = await Promise.all([refreshBundles(), hydrateCatalog(), killListStore.load()])
+        const [, snapshot] = await Promise.all([refreshBundles(), hydrateCatalog(), killListStore.load(), managed.refresh().catch(() => {})])
         if (await abortPassIfReadOnly()) return
         // Kill state lands before any activation gate evaluates, inside the same pass —
         // record both the kill-list generation and the installed catalog-inputs signature
@@ -6713,6 +6755,10 @@ function oversizedConsentMessage(hashError) {
         offline: catalogSnapshot.offline,
         errors: catalogSnapshot.errors,
       },
+      managed: await managedView().catch(() => {
+        rt.warn?.('ds-bot: could not read the managed plugin registry')
+        return []
+      }),
       sources: store.sources.map(s => ({ ...s })),
       slots: {
         browser: {
@@ -9123,6 +9169,24 @@ function oversizedConsentMessage(hashError) {
       case 'list':
         await rt.load()
         return buildPluginsView({ refreshCatalog: body.refresh === true, signal })
+      case 'preview-change-managed':
+      case 'update-managed':
+      case 'uninstall-managed':
+      case 'restore-managed':
+      case 'retry-cleanup-managed':
+      case 'describe-managed':
+      case 'grant-managed':
+      case 'revoke-managed':
+      case 'disable-managed':
+        ensureWritable()
+        return grants.endpoint(action, body, signal)
+      case 'install-managed': {
+        await rt.load()
+        ensureWritable()
+        return grants.install({ path: body.path, fingerprint: body.fingerprint }, rt.teamWriteLease(), signal)
+      }
+      case 'preview':
+        return { preview: await previewPluginDirectory(body.path, signal) }
       case 'catalog-refresh':
         await rt.load()
         return buildPluginsView({ refreshCatalog: true, signal })
@@ -9310,6 +9374,7 @@ function oversizedConsentMessage(hashError) {
   let offStoreSync
   ctx.effect(() => async () => {
     stopped = true
+    grants.dispose()
     offStoreSync?.()
     pmChangedDirty = false
     if (pmChangedTimer !== null) {
@@ -10728,6 +10793,7 @@ function oversizedConsentMessage(hashError) {
   }
 
   rt.plugins = {
+    managed,
     registerBuiltin: registerBuiltinPlugin,
     registerNative: registerNativePlugin,
     unregisterNative: unregisterNativePlugin,

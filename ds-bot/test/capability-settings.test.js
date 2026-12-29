@@ -41,6 +41,18 @@ test('each capability kind renders Always on, In catalog and Off from the saved 
   }
 })
 
+test('removed managed capabilities can be turned off but not newly selected', () => {
+  const removed = { name: 'removed', kind: 'mcp', managed: { removed: true } }
+  const roster = { capabilities: [...items, removed] }
+  const find = tree => groups(tree).find(node => node.props.label === 'removed')
+  assert.equal(find(render({}, { roster })), undefined)
+  for (const active of [{ capabilities: ['removed'] }, { packs: ['removed'] }]) {
+    const row = find(render(active, { roster }))
+    assert.deepEqual(Array.from(row.props.children, button => [textOf(button), button.props.disabled]),
+      [['Always on', true], ['In catalog', true], ['Off', false]])
+  }
+})
+
 test('Shared capabilities hides Edit and Delete only for built-in rows', () => {
   const builtin = { name: 'built-in-guide', kind: 'skill', builtin: true }
   const builtinPack = { name: 'built-in-pack', kind: 'pack', items: [builtin.name], builtin: true }

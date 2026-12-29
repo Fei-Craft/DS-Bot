@@ -465,7 +465,7 @@ export class SlotErrorBoundary extends Component {
     }
     // First failure gets a cache-busted in-place Retry; if that still fails (e.g. a
     // statically imported sub-chunk is poisoned in Chromium's module map), offer Reload window.
-    const needsReload = (this.state.retryCount ?? 0) >= 1
+    const needsReload = Math.max(this.state.retryCount ?? 0, this.props.retryCount ?? 0) >= 1
     return h('div', { className: 'dsb-slot-error', role: 'alert' },
       h('span', null, this.state.reloadNotice ?? t('This view could not be shown.')),
       needsReload

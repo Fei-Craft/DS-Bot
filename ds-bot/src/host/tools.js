@@ -4924,8 +4924,13 @@ export function install(rt) {
         if (!canSeeBotDetails(currentTarget, self)) return `${currentTarget.name} is a private Bot; other Bots cannot inspect its capabilities.`
         const freshItems = rt.capabilityLibraryView()
         const freshByName = new Map(freshItems.map(item => [item.name, item]))
+        const isUnavailableInCatalog = item => item?.managed?.removed === true
+          || (item?.kind === 'pack' && Array.isArray(item.items) && item.items.length > 0
+            && item.items.every(child => freshByName.get(child)?.managed?.removed === true))
         const attachedItems = [...new Set(currentTarget.capabilities ?? [])].map(name => freshByName.get(name)).filter(Boolean)
-        const catalogItems = [...new Set(currentTarget.packs ?? [])].map(name => freshByName.get(name)).filter(Boolean)
+        const rawCatalogItems = [...new Set(currentTarget.packs ?? [])].map(name => freshByName.get(name)).filter(Boolean)
+        const catalogItems = rawCatalogItems.filter(item => !isUnavailableInCatalog(item))
+        const unavailableCatalogItems = rawCatalogItems.filter(isUnavailableInCatalog)
         const targetSessions = targetSessionsFor(currentTarget, self)
         const freshStatuses = rt.capabilityStatusesView(
           new Map([[currentTarget.id, new Set(targetSessions.map(entry => entry.sessionId))]]),
@@ -4990,14 +4995,14 @@ export function install(rt) {
         }
 
         const header = `Capabilities for ${currentTarget.name}${currentTarget.id === self ? ' (you)' : ''}:`
-        if (attachedItems.length === 0 && catalogItems.length === 0 && extraSkills.length === 0 && skillFailures.length === 0) {
+        if (attachedItems.length === 0 && catalogItems.length === 0 && unavailableCatalogItems.length === 0 && extraSkills.length === 0 && skillFailures.length === 0) {
           return localTarget
             ? `${header}\nNone attached or in catalog. (Shared DS Bot capabilities and host session skills are unavailable on local-agent Bots.)`
             : `${header}\nNone attached or in catalog.`
         }
         const sections = [header]
         const includeError = currentTarget.id === self
-        if (attachedItems.length === 0 && catalogItems.length === 0) {
+        if (attachedItems.length === 0 && catalogItems.length === 0 && unavailableCatalogItems.length === 0) {
           sections.push('None attached or in catalog.')
         }
         if (attachedItems.length > 0) {
@@ -5028,6 +5033,13 @@ export function install(rt) {
               if (parts.length > 0) loadedSuffix = `; ${parts.join('; ')}`
             }
             sections.push(`- ${item.name} (${item.kind})${item.description ? ` — ${item.description}` : ''}${extra}${builtin}${loadedSuffix}`)
+          }
+        }
+        if (unavailableCatalogItems.length > 0) {
+          sections.push('Unavailable in catalog (detach or restore):')
+          for (const item of unavailableCatalogItems) {
+            const extra = formatCapabilityExtra(item, freshByName)
+            sections.push(`- ${item.name} (${item.kind})${item.description ? ` — ${item.description}` : ''}${extra}; unavailable`)
           }
         }
         if (extraSkills.length > 0 || skillFailures.length > 0) {
