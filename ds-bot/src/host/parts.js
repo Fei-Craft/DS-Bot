@@ -57,6 +57,7 @@ import { isRefusedViewResult, savedView } from '../shared/view-in-place.js'
 import { closedCardKeys, closedOutcome, untimedCards } from '../shared/closed-cards.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
+import { isWorkerResultSource } from '../shared/worker-source.js'
 import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
 import { isScheduleChangeNotice } from './schedules.js'
 import { findMalformedToolHistory, isCorruptSessionError } from './session-log-repair.js'
@@ -4138,11 +4139,12 @@ export function install(rt) {
     if (owner == null || isCleanupOnlySwitching(owner) || owner.stalled !== true) return false
     return threadTargetOf(sessionId, owner) === sessionId
   }
+  const forwardedIdlessRefs = new WeakSet()
   const hasHeldPartSwitchingSource = (target) => {
     if (typeof target !== 'string' || target === '') return false
     for (const [sid, owner] of Object.entries(state.switching ?? {})) {
-      if (owner == null || sid === target || owner.missing || owner.contentBlocked || isCleanupOnlySwitching(owner)) continue
-      if (threadTargetOf(sid, owner) === target) return true
+      if (owner == null || sid === target || owner.missing || isCleanupOnlySwitching(owner)) continue
+      if (threadTargetOf(sid, owner) === target && (owner.contentBlocked !== true || mayHoldNewInput(sid, owner))) return true
     }
     return false
   }
@@ -4656,6 +4658,118 @@ export function install(rt) {
 
   const heldBackRuns = new Map()
   const activeHeldSources = new Set()
+  const activePastForwards = new Map()
+  const deferredPastForwardRetries = new Map()
+  const hasActivePastForwards = (sessionId) => (activePastForwards.get(sessionId)?.size ?? 0) > 0
+  const noteDeferredPastForward = (sessionId, { retryStalled = false } = {}) => {
+    const prev = deferredPastForwardRetries.get(sessionId)
+    deferredPastForwardRetries.set(sessionId, { retryStalled: prev?.retryStalled === true || retryStalled === true })
+  }
+  const kickHeldBackForSession = (sessionId, { retryStalled = false } = {}) => {
+    if (retryStalled) noteDeferredPastForward(sessionId, { retryStalled: true })
+    queueMicrotask(() => {
+      if (heldBackInactive() || switches.has(sessionId)) return
+      const sw = state.switching?.[sessionId]
+      if (sw === undefined) {
+        deferredPastForwardRetries.delete(sessionId)
+        return
+      }
+      if (hasActivePastForwards(sessionId)) {
+        noteDeferredPastForward(sessionId, { retryStalled })
+        return
+      }
+      const deferred = deferredPastForwardRetries.get(sessionId)
+      deferredPastForwardRetries.delete(sessionId)
+      const key = heldBackKeyOf(sessionId, sw)
+      void heldBack({ keys: new Set([key]), retryStalled: retryStalled || deferred?.retryStalled === true }).catch(error => {
+        if (!unloaded(error)) rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error)
+      })
+    })
+  }
+  const beginPastForward = (sessionId) => {
+    const token = Symbol('pastForward')
+    let set = activePastForwards.get(sessionId)
+    if (set === undefined) {
+      set = new Set()
+      activePastForwards.set(sessionId, set)
+    }
+    set.add(token)
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      set.delete(token)
+      if (set.size === 0) {
+        activePastForwards.delete(sessionId)
+        if (state.switching?.[sessionId] !== undefined && deferredPastForwardRetries.has(sessionId)) {
+          kickHeldBackForSession(sessionId)
+        } else {
+          deferredPastForwardRetries.delete(sessionId)
+        }
+      }
+    }
+  }
+  const isForwardableInboxMessage = message => (
+    message?.source?.kind !== 'working-directory'
+    && !isScheduleChangeNotice(message)
+  )
+  // A provider content block quarantines what the part held when the switch began
+  // (`blockedInboxIds`, saved with the switch). Input that came later is not part of the
+  // block and moves on. Without a saved list or an id the two cannot be told apart, so
+  // the message stays behind.
+  const isQuarantinedInput = (owner, message) => owner?.contentBlocked === true
+    && (!Array.isArray(owner.blockedInboxIds) || message?.id === undefined || owner.blockedInboxIds.includes(message.id))
+  // Originals already handed on from a part that is not loaded: they stay in its saved
+  // inbox, so the switch remembers their ids and a cleanup retry never sends them again.
+  const isMovedInput = (owner, message) => message?.id !== undefined && owner?.movedInboxIds?.includes(message.id) === true
+  const noteMovedInput = (owner, messages) => {
+    const ids = messages.map(m => m?.id).filter(id => id !== undefined)
+    if (ids.length > 0) owner.movedInboxIds = [...new Set([...(owner.movedInboxIds ?? []), ...ids])]
+  }
+  const pendingForwardableInbox = (agent, owner) => {
+    if (!agent?.inbox) return []
+    return [...(agent.inbox.nextStep ?? []), ...(agent.inbox.nextTurn ?? [])]
+      .filter(message => isForwardableInboxMessage(message) && !isQuarantinedInput(owner, message) && !isMovedInput(owner, message))
+  }
+  // Whether a content-blocked part may still hold input that is not part of the block. One
+  // that is not loaded cannot be read here: `hasHeldPartDelivery` reads its saved inbox.
+  const mayHoldNewInput = (sessionId, owner) => {
+    if (!Array.isArray(owner.blockedInboxIds)) return false
+    const live = ctx.get?.('agents')?.get?.(sessionId)
+    return live === undefined || pendingForwardableInbox(live, owner).length > 0
+  }
+  const readBlockedPartInbox = async (sessionId) => {
+    if (typeof rt.readSessionInbox !== 'function') return undefined
+    const timeoutMs = Math.max(1, Number(partActivationOptions().activationTimeoutMs) || 30_000)
+    let timer
+    let inbox
+    try {
+      inbox = await Promise.race([
+        rt.readSessionInbox(sessionId, { allowHydration: false }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Object.assign(
+            new Error(`Cold inbox read for ${sessionId} did not finish within ${timeoutMs}ms`),
+            { code: 'session/activation-timeout', sessionId, timeoutMs },
+          )), timeoutMs)
+        }),
+      ])
+    } catch (error) {
+      if (isSessionArchiveTerminal(sessionId, error)) return undefined
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
+    if ((inbox?.live === true && inbox.agent !== undefined) || inbox?.inboxPresent === true || isSessionAlreadyArchived(sessionId)) return inbox
+    const stat = ctx.get?.('sessionPersistence')?.stat
+    if (typeof stat !== 'function') return undefined
+    const found = await ctx.get('sessionPersistence').stat(sessionId).catch((error) => {
+      if (isMissingStatError(error) || error?.name === 'SessionPersistenceNotFoundError') return undefined
+      throw error
+    })
+    if (found === undefined || found === null) return undefined
+    // An inbox that exists but cannot be read may hold new input: keep the part.
+    throw new Error(`Input kept in part ${sessionId} could not be read`)
+  }
   async function hasHeldPartDelivery(target, work) {
     if (!work.activeDeliveryKey) return 'absent'
     const timeoutMs = Math.max(1, Number(rt.dispatchActivationTimeoutMs) || 30_000)
@@ -4685,7 +4799,12 @@ export function install(rt) {
     }
     let unknown = false
     for (const [sid, owner] of Object.entries(state.switching ?? {})) {
-      if (sid === target || owner.missing || owner.contentBlocked || isCleanupOnlySwitching(owner) || threadTargetOf(sid, owner) !== target) continue
+      if (sid === target || owner.missing || isCleanupOnlySwitching(owner) || threadTargetOf(sid, owner) !== target) continue
+      if (owner.contentBlocked === true && !mayHoldNewInput(sid, owner)) continue
+      // Blocked input stays behind and moved input is already on `target`: neither is held.
+      const holds = msg => matches(msg) && !isQuarantinedInput(owner, msg) && !isMovedInput(owner, msg)
+      // Waking a stalled or content-blocked part would run what stopped it again.
+      const keepAsleep = owner.stalled === true || owner.contentBlocked === true
       if (owner.handoffPending === true) {
         const meta = owner.handoffMeta
         if (matchesSource(meta?.info)) return 'found'
@@ -4702,7 +4821,7 @@ export function install(rt) {
       if (typeof rt.readSessionInbox === 'function') {
         let inbox
         try {
-          inbox = await readColdInbox(sid, stalled ? { allowHydration: false } : undefined)
+          inbox = await readColdInbox(sid, keepAsleep ? { allowHydration: false } : undefined)
         } catch {
           unknown = true
           continue
@@ -4711,21 +4830,21 @@ export function install(rt) {
           unknown = true
           continue
         }
-        if ([...(inbox.nextStep ?? []), ...(inbox.nextTurn ?? [])].some(matches)) return 'found'
+        if ([...(inbox.nextStep ?? []), ...(inbox.nextTurn ?? [])].some(holds)) return 'found'
         coldVerified = inbox.inboxPresent === true
         if (coldVerified) {
           if (stalled && owner.runtimeLost === true) unknown = true
           continue
         }
       }
-      if (stalled) {
+      if (keepAsleep) {
         const liveAgent = ctx.get?.('agents')?.get?.(sid)
         if (liveAgent !== undefined) {
-          if ([...(liveAgent.inbox?.nextStep ?? []), ...(liveAgent.inbox?.nextTurn ?? [])].some(matches)) return 'found'
+          if ([...(liveAgent.inbox?.nextStep ?? []), ...(liveAgent.inbox?.nextTurn ?? [])].some(holds)) return 'found'
           if (owner.runtimeLost === true) unknown = true
           continue
         }
-        // Never activate/wake a cold stalled source session or silently report it absent.
+        // Never activate/wake a cold stalled or content-blocked source session or silently report it absent.
         unknown = true
         continue
       }
@@ -4736,7 +4855,7 @@ export function install(rt) {
         unknown = true
         continue
       }
-      if ([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(matches)) return 'found'
+      if ([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(holds)) return 'found'
     }
     return unknown ? 'unknown' : 'absent'
   }
@@ -5001,6 +5120,7 @@ export function install(rt) {
                 rt.releaseSession?.(sessionId, { reason: 'part-switched' })
               }
               switchFailures.delete(sessionId)
+              deferredPastForwardRetries.delete(sessionId)
               delete state.switching[sessionId]
               clearPartSwitchBlock(owner)
               await rt.save()
@@ -5010,6 +5130,104 @@ export function install(rt) {
               await rt.save().catch(() => {})
             }
           } else {
+            const hasLiveCleanupTarget = typeof cleanupTarget === 'string' && cleanupTarget !== '' && cleanupTarget !== sessionId
+            const liveAgent = ctx.get?.('agents')?.get?.(sessionId)
+            const skipArchiveOnlyInbox = !hasLiveCleanupTarget
+              || owner.missing === true
+              || owner.sourceCorrupt === true
+            if (hasActivePastForwards(sessionId)) {
+              noteDeferredPastForward(sessionId, { retryStalled })
+              retryNeeded = true
+              continue
+            }
+            if (!skipArchiveOnlyInbox) {
+              let hasPending = pendingForwardableInbox(liveAgent, owner).length > 0
+              if (!hasPending && liveAgent === undefined && typeof rt.readSessionInbox === 'function') {
+                const timeoutMs = Math.max(1, Number(rt.dispatchActivationTimeoutMs) || 30_000)
+                let timer
+                let coldInbox
+                let coldTerminal = false
+                try {
+                  coldInbox = await Promise.race([
+                    rt.readSessionInbox(sessionId, { allowHydration: false }),
+                    new Promise((_, reject) => {
+                      timer = setTimeout(() => reject(Object.assign(
+                        new Error(`Retiring part ${sessionId} cold inbox check timed out after ${timeoutMs}ms`),
+                        { code: 'session/activation-timeout', sessionId, timeoutMs },
+                      )), timeoutMs)
+                    }),
+                  ])
+                } catch (coldError) {
+                  if (isSessionArchiveTerminal(sessionId, coldError)) {
+                    coldTerminal = true
+                  } else {
+                    throw coldError
+                  }
+                } finally {
+                  if (timer !== undefined) clearTimeout(timer)
+                }
+                if (!coldTerminal) {
+                  if (coldInbox !== undefined && ((coldInbox.live === true && coldInbox.agent !== undefined) || coldInbox.inboxPresent === true)) {
+                    const coldItems = [
+                      ...(Array.isArray(coldInbox.nextStep) ? coldInbox.nextStep : []),
+                      ...(Array.isArray(coldInbox.nextTurn) ? coldInbox.nextTurn : []),
+                    ]
+                    hasPending = coldItems.some(m => isForwardableInboxMessage(m) && !isQuarantinedInput(owner, m) && !isMovedInput(owner, m))
+                  } else if (!isSessionAlreadyArchived(sessionId)) {
+                    let confirmedMissing = false
+                    const persistence = ctx.get?.('sessionPersistence')
+                    const query = ctx.get?.('sessionQuery')
+                    if (typeof persistence?.stat === 'function') {
+                      try {
+                        const st = await persistence.stat(sessionId)
+                        if (st === undefined || st === null) confirmedMissing = true
+                      } catch (statErr) {
+                        if (isMissingStatError(statErr) || statErr?.name === 'SessionPersistenceNotFoundError') {
+                          confirmedMissing = true
+                        }
+                      }
+                    } else if (typeof query?.observeSession === 'function') {
+                      try {
+                        const obs = await query.observeSession(sessionId, { projectionMode: 'none' })
+                        closeProbeQuietly(obs)
+                      } catch (obsErr) {
+                        if (isSessionArchiveTerminal(sessionId, obsErr)) confirmedMissing = true
+                      }
+                    } else if (typeof ctx.workspaceRegistry?.sessionIds?.has === 'function') {
+                      if (!ctx.workspaceRegistry.sessionIds.has(sessionId)) confirmedMissing = true
+                    } else if (coldInbox === undefined) {
+                      confirmedMissing = true
+                    }
+                    if (!confirmedMissing) {
+                      throw new Error(`Retiring part ${sessionId} cold inbox could not be verified before archival`)
+                    }
+                  }
+                }
+              }
+              // Re-check for any pastOwners pre-step forward that started while the cold
+              // inbox check above was suspended, then check live inbox synchronously with
+              // zero awaits before archiveSession.
+              if (hasActivePastForwards(sessionId)) {
+                noteDeferredPastForward(sessionId, { retryStalled })
+                retryNeeded = true
+                continue
+              }
+              if (!hasPending) {
+                hasPending = pendingForwardableInbox(ctx.get?.('agents')?.get?.(sessionId), owner).length > 0
+              }
+              if (hasPending && hasLiveCleanupTarget) {
+                delete owner.archiveOnly
+                delete owner.stalled
+                delete owner.stalledAt
+                delete owner.attempts
+                owner.since = Date.now()
+                switchFailures.delete(sessionId)
+                retryNeeded = true
+                driftedSameKey = true
+                await rt.save().catch(() => {})
+                continue
+              }
+            }
             try {
               await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
             } catch (archiveError) {
@@ -5018,6 +5236,7 @@ export function install(rt) {
             rt.forgetLocalAgentSession?.(sessionId)
             rt.releaseSession?.(sessionId, { reason: 'group-new-part' })
             switchFailures.delete(sessionId)
+            deferredPastForwardRetries.delete(sessionId)
             delete state.switching[sessionId]
             await rt.save()
           }
@@ -5118,6 +5337,7 @@ export function install(rt) {
             rt.releaseSession?.(sessionId, { reason: 'part-switched' })
           }
           switchFailures.delete(sessionId)
+          deferredPastForwardRetries.delete(sessionId)
           delete state.switching[sessionId]
           clearPartSwitchBlock(owner)
           await rt.save()
@@ -5169,11 +5389,25 @@ export function install(rt) {
           if (activeHeldSources.has(entry.sessionId)) retryNeeded = true
           continue
         }
-        if (entry.owner.missing === true || entry.owner.contentBlocked === true || entry.owner.sourceCorrupt === true) {
+        if (entry.owner.missing === true || entry.owner.sourceCorrupt === true) {
           entry.held = []
           continue
         }
         try {
+          if (entry.owner.contentBlocked === true) {
+            // Read without waking the part: waking it would run the blocked input again.
+            const live = ctx.get?.('agents')?.get?.(entry.sessionId)
+            const cold = live === undefined ? await readBlockedPartInbox(entry.sessionId) : undefined
+            const source = live ?? cold?.agent
+            if (switches.has(entry.sessionId)) {
+              entry.active = true
+              blockedIdx = i
+              continue
+            }
+            if (source !== undefined) entry.agent = source
+            entry.held = pendingForwardableInbox(source ?? { inbox: cold }, entry.owner).filter(m => !forwardedIdlessRefs.has(m))
+            continue
+          }
           const agent = await rt.resolveAgent(entry.sessionId, partActivationOptions())
           if (switches.has(entry.sessionId)) {
             entry.active = true
@@ -5185,7 +5419,9 @@ export function install(rt) {
             continue
           }
           entry.agent = agent
-          entry.held = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+          const rawAgentInbox = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+          entry.hasUnremovableIdless = rawAgentInbox.some(m => forwardedIdlessRefs.has(m))
+          entry.held = rawAgentInbox.filter(m => !forwardedIdlessRefs.has(m))
         } catch (error) {
           // Only a matching successor receipt can move recovery past an unreadable source.
           if (entry.owner.handoffPending === true
@@ -5231,7 +5467,9 @@ export function install(rt) {
                   continue
                 }
                 entry.agent = coldInbox.agent
-                entry.held = [...coldInbox.nextStep, ...coldInbox.nextTurn]
+                const rawColdLiveInbox = [...coldInbox.nextStep, ...coldInbox.nextTurn]
+                entry.hasUnremovableIdless = rawColdLiveInbox.some(m => forwardedIdlessRefs.has(m))
+                entry.held = rawColdLiveInbox.filter(m => !forwardedIdlessRefs.has(m))
                 continue
               }
               if (coldInbox.inboxPresent === true) {
@@ -5354,6 +5592,7 @@ export function install(rt) {
 
       const locked = ready
       for (const entry of locked) activeHeldSources.add(entry.sessionId)
+      const idlessEntryFailures = new Map()
       try {
         // Re-arm tool-history recovery on `target` before delivering handoffs or held
         // input so a retry after new-part init failure or host restart keeps the 1-attempt
@@ -5475,10 +5714,70 @@ export function install(rt) {
         // Target admission is now durable on disk: remove acknowledged originals at once
         // so a later switch of `target` before reminder/archive cleanup cannot replay
         // prompts `target` already answered.
-        for (const { agent, held, owner } of ready) {
+        // A missing or archived source is settled below and needs no record.
+        let notedMoved = false
+        for (const { agent, held, owner, sourceMissing, sourceArchived } of ready) {
           if (agent !== undefined) removeForMove(agent, held)
-          delete owner.toolHistoryRepair
-          delete owner.toolHistoryMinReleaseTurn
+          else if (held.length > 0 && sourceMissing !== true && sourceArchived !== true) {
+            noteMovedInput(owner, held)
+            notedMoved = true
+          }
+        }
+        if (notedMoved) await rt.save()
+        // Drain any messages that arrived in a live retiring part's inbox while
+        // `forward()` above was in flight before releasing the source locks.
+        let targetLateDrainBlocked = false
+        for (const entry of ready) {
+          if (entry.agent === undefined) continue
+          const drainedHeldIds = new Set(entry.held.map(m => m?.id).filter(Boolean))
+          const drainedHeldRefs = new Set(entry.held)
+          entry.drainedHeldIds = drainedHeldIds
+          entry.drainedHeldRefs = drainedHeldRefs
+          const remainingAfterHeld = pendingForwardableInbox(entry.agent, entry.owner)
+          let hadUnremovableIdless = entry.hasUnremovableIdless === true
+          for (const m of entry.held) {
+            if (m?.id === undefined && isForwardableInboxMessage(m) && remainingAfterHeld.includes(m)) {
+              forwardedIdlessRefs.add(m)
+              hadUnremovableIdless = true
+            }
+          }
+          if (hadUnremovableIdless) {
+            idlessEntryFailures.set(entry.sessionId, new Error(`Retiring part ${entry.sessionId} still holds an unremovable id-less inbox message`))
+          }
+          for (;;) {
+            const late = pendingForwardableInbox(entry.agent, entry.owner)
+              .filter(m => !drainedHeldRefs.has(m) && !forwardedIdlessRefs.has(m) && (m?.id === undefined || !drainedHeldIds.has(m.id)))
+            if (late.length === 0) break
+            const liveTarget = threadTargetOf(entry.sessionId, entry.owner)
+            if (switches.has(target) || (!retryStalled && isSamePartStalledSwitch(target))) {
+              targetLateDrainBlocked = true
+              if (switches.has(target)) retryNeeded = true
+              break
+            }
+            if (liveTarget !== target || (!retryStalled && isSamePartStalledSwitch(liveTarget))) {
+              if (liveTarget !== target) retryNeeded = true
+              break
+            }
+            const lateOrigins = new Map(late.map(m => [m, entry.sessionId]))
+            if (isToolHistoryRepair) registerToolHistoryRecoveryMessages(target, late)
+            await forward(entry.owner, late, target, { recordToolHistoryRecovery: isToolHistoryRepair, heldOrigins: lateOrigins })
+            if (late.some(msg => !isSilentRelay(msg) && isWakingSource(msg.source))) {
+              wokeSessions.add(target)
+            }
+            removeForMove(entry.agent, late)
+            for (const m of late) {
+              drainedHeldRefs.add(m)
+              if (m?.id !== undefined) drainedHeldIds.add(m.id)
+            }
+            const remainingAfterLate = pendingForwardableInbox(entry.agent, entry.owner)
+            const unremovableLate = late.filter(m => m?.id === undefined && remainingAfterLate.includes(m))
+            if (unremovableLate.length > 0) {
+              for (const m of unremovableLate) forwardedIdlessRefs.add(m)
+              idlessEntryFailures.set(entry.sessionId, new Error(`Retiring part ${entry.sessionId} still holds an unremovable id-less inbox message`))
+              break
+            }
+          }
+          if (targetLateDrainBlocked) break
         }
       } catch (error) {
         if (unloaded(error)) return { driftedKeys, driftedSameKey, wokeSessions }
@@ -5495,7 +5794,7 @@ export function install(rt) {
         for (const entry of locked) activeHeldSources.delete(entry.sessionId)
       }
 
-      for (const { sessionId, owner, sourceMissing, sourceArchived } of ready) {
+      for (const { sessionId, owner, agent, sourceMissing, sourceArchived, drainedHeldIds, drainedHeldRefs } of ready) {
         try {
           // If the destination switched, started switching, or stalled on a same-part
           // switch while handoff/forward ran, defer silent-note/schedule migration and
@@ -5529,9 +5828,15 @@ export function install(rt) {
             rt.forgetLocalAgentSession?.(sessionId)
             rt.releaseSession?.(sessionId, { reason: 'part-switched' })
             switchFailures.delete(sessionId)
+            deferredPastForwardRetries.delete(sessionId)
             delete state.switching[sessionId]
             clearPartSwitchBlock(owner)
             await rt.save()
+            continue
+          }
+          if (hasActivePastForwards(sessionId)) {
+            noteDeferredPastForward(sessionId, { retryStalled })
+            retryNeeded = true
             continue
           }
           if (owner.contentBlocked !== true) await rt.moveSilentNotes?.(sessionId, target, { awaitFlush: true, rethrow: true })
@@ -5542,6 +5847,52 @@ export function install(rt) {
             stopActivity: true,
             resolveTarget: () => threadTargetOf(sessionId, owner),
           })
+          // Only the archive waits for an input that cannot be removed; notes and tasks do not.
+          const idlessErr = idlessEntryFailures.get(sessionId)
+          if (idlessErr !== undefined) throw idlessErr
+          // Defer archival without blocking if a pastOwners pre-step forward is still
+          // in flight or late forwardable input arrived/was restored during schedule
+          // migration, so stopActivity never aborts and drops it.
+          if (hasActivePastForwards(sessionId)) {
+            noteDeferredPastForward(sessionId, { retryStalled })
+            retryNeeded = true
+            continue
+          }
+          const liveNow = ctx.get?.('agents')?.get?.(sessionId)
+          const postScheduleAgent = liveNow ?? agent
+          if (owner.sourceCorrupt !== true) {
+            const remainingInbox = liveNow !== undefined && agent !== undefined && liveNow !== agent
+              ? [...new Set([...pendingForwardableInbox(liveNow, owner), ...pendingForwardableInbox(agent, owner)])]
+              : pendingForwardableInbox(postScheduleAgent, owner)
+            if (remainingInbox.length > 0) {
+              if (remainingInbox.some(m => m?.id === undefined && (drainedHeldRefs?.has(m) || forwardedIdlessRefs.has(m)))) {
+                const { stalled } = recordSwitchingFailure(
+                  sessionId,
+                  owner,
+                  new Error(`Retiring part ${sessionId} still holds an unremovable id-less inbox message`),
+                  { surfaceOnStall: true, currentSessionId: target },
+                )
+                if (!stalled) retryNeeded = true
+                await rt.save().catch(() => {})
+                continue
+              }
+              if (retryStalled && isSwitchingStalled(owner)) {
+                delete owner.stalled
+                switchFailures.delete(sessionId)
+              }
+              await rt.save().catch(() => {})
+              retryNeeded = true
+              if (remainingInbox.some(m => (m?.id !== undefined ? !(drainedHeldIds?.has(m.id)) : !(drainedHeldRefs?.has(m) || forwardedIdlessRefs.has(m))))) {
+                driftedSameKey = true
+              }
+              continue
+            }
+          }
+          // Clear toolHistoryRepair markers only once this entry has zero pending inbox
+          // items and is ready to archive, so a restart before deferred late-input retry
+          // never loses tool-history recovery metadata.
+          delete owner.toolHistoryRepair
+          delete owner.toolHistoryMinReleaseTurn
           // All handoffs, held inputs, silent notes, and schedules are now safely on `target`;
           // if only archival fails below, downgrade the marker to `archiveOnly` so it never
           // blocks coordination recovery or falsely reports a conversation rollover stall.
@@ -5567,6 +5918,7 @@ export function install(rt) {
             throw archiveError
           }
           switchFailures.delete(sessionId)
+          deferredPastForwardRetries.delete(sessionId)
           delete state.switching[sessionId]
           clearPartSwitchBlock(owner)
           await rt.save()
@@ -5712,6 +6064,9 @@ export function install(rt) {
       }
     }
     const resumeOrigin = resume || place.botId === undefined ? rt.holdImOrigin?.(agent.id) : undefined
+    const blockedInboxIds = contentBlocked
+      ? [...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...carry].map(m => m?.id).filter(id => id !== undefined)
+      : undefined
     let blockedRoomSeq
     let blockedRoomCursor
     if (contentBlocked && place.roomId !== undefined) {
@@ -5732,7 +6087,7 @@ export function install(rt) {
     }
     // Whose turn goes on in the new part: the Bot's own (initiative.js), or one the user wrote in.
     const whose = !resume ? undefined : rt.userSaidIn?.(agent.id) === true ? { byUser: true } : rt.givenBy?.(agent.id)
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, whose, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, blockedRoomCursor, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, whose, resumeOrigin, overflow, contentBlocked, blockedInboxIds, blockedRoomSeq, blockedRoomCursor, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -5757,6 +6112,7 @@ export function install(rt) {
           if (!job.originSent && !retainedOrigin) rt.dropImOrigin?.(job.resumeOrigin)
           // A move that had to put input back keeps the part marked for the restart/retry pass.
           if (job.kept !== true) {
+            deferredPastForwardRetries.delete(agent.id)
             delete state.switching[agent.id]
             clearPartSwitchBlock(job)
             await rt.save()
@@ -5772,6 +6128,13 @@ export function install(rt) {
             if (job.handoffCleared === true || savedMeta) await rt.save().catch(() => {})
             if (job.schedulePending !== true && job.unloaded !== true) {
               scheduleHeldBackRetry()
+              if ((job.keptForPastForward === true || job.keptForPostSwitchInbox === true) && job.error === undefined && state.switching[agent.id] !== undefined) {
+                if (hasActivePastForwards(agent.id)) {
+                  noteDeferredPastForward(agent.id)
+                } else {
+                  kickHeldBackForSession(agent.id)
+                }
+              }
             }
           }
           forgetSessionParts(agent.id)
@@ -6051,7 +6414,7 @@ export function install(rt) {
       botId: job.botId,
       ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
       ...(prevFreshId !== undefined ? { freshId: prevFreshId } : {}),
-      ...(job.contentBlocked ? { contentBlocked: true } : {}),
+      ...(job.contentBlocked ? { contentBlocked: true, blockedInboxIds: job.blockedInboxIds } : {}),
       ...(job.toolHistoryRepair === true ? { toolHistoryRepair: true } : {}),
       since: resetBudget ? Date.now() : (prevSince ?? job.since),
       ...(resetBudget ? { attempts: 0 } : (prevAttempts !== undefined ? { attempts: prevAttempts } : {})),
@@ -6070,11 +6433,15 @@ export function install(rt) {
       }
     }
     if (job.moved && job.kept !== true) {
-      if (state.switching[agent.id] !== undefined) {
-        delete state.switching[agent.id].toolHistoryRepair
-        delete state.switching[agent.id].toolHistoryMinReleaseTurn
-      }
       rt.renewMemory(agent.id)
+      const pastOwnerMeta = {
+        ...(job.botId !== undefined ? { botId: job.botId } : {}),
+        ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
+      }
+      // Register before close/moveSchedules so late pre-step input routes via pastOwners,
+      // and re-apply before archiveSession so any intervening rt.save() -> indexSessions()
+      // cannot clear it (#732).
+      rt.pastOwners?.set?.(agent.id, pastOwnerMeta)
       await rt.closeLocalAgentSession?.(agent.id)?.catch(error => rt.warn('ds-bot: the local agent of earlier part %s did not stop: %s', agent.id, error))
       let finishMove
       try {
@@ -6089,31 +6456,34 @@ export function install(rt) {
         }
         throw error
       }
-      // #732: register the outgoing part's owner before archiving it. indexSessions
-      // rebuilds pastOwners from the state's segments alone, so any save between the
-      // move commit and the archive could otherwise leave a lookup without an owner
-      // for the archived part — exactly the window an external gateway hits when it
-      // resolves the old Session after seeing it archived.
-      rt.pastOwners?.set?.(agent.id, {
-        ...(job.botId !== undefined ? { botId: job.botId } : {}),
-        ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
-      })
-      await ctx.workspaceRegistry.archiveSession(agent.id, { stopActivity: true })
-        .then(() => {
-          finishMove?.()
-          rt.forgetLocalAgentSession?.(agent.id)
-          rt.releaseSession?.(agent.id, { reason: 'part-switched' })
-        })
-        .catch(error => {
-          if (isSessionArchiveTerminal(agent.id, error)) {
+      rt.pastOwners?.set?.(agent.id, pastOwnerMeta)
+      const postSwitchInbox = pendingForwardableInbox(agent, job)
+      const deferredForPastForward = hasActivePastForwards(agent.id)
+      if (job.kept === true || deferredForPastForward || postSwitchInbox.length > 0) {
+        job.kept = true
+        if (deferredForPastForward) {
+          job.keptForPastForward = true
+          noteDeferredPastForward(agent.id)
+        }
+        if (postSwitchInbox.length > 0) job.keptForPostSwitchInbox = true
+      } else {
+        await ctx.workspaceRegistry.archiveSession(agent.id, { stopActivity: true })
+          .then(() => {
             finishMove?.()
             rt.forgetLocalAgentSession?.(agent.id)
             rt.releaseSession?.(agent.id, { reason: 'part-switched' })
-            return
-          }
-          job.kept = true
-          rt.warn('ds-bot: earlier part %s not archived: %s', agent.id, error)
-        })
+          })
+          .catch(error => {
+            if (isSessionArchiveTerminal(agent.id, error)) {
+              finishMove?.()
+              rt.forgetLocalAgentSession?.(agent.id)
+              rt.releaseSession?.(agent.id, { reason: 'part-switched' })
+              return
+            }
+            job.kept = true
+            rt.warn('ds-bot: earlier part %s not archived: %s', agent.id, error)
+          })
+      }
       // #732: the part switch itself succeeded once the fresh part exists and carries
       // the input — even when archiving the old part failed transiently (the kept-part
       // retry archives it later), which is exactly the degraded path where external
@@ -6842,7 +7212,10 @@ export function install(rt) {
       if (resume) rt.carryRunawayGuard?.(agent.id, freshId)
     }
     if (job.contentBlocked) {
-      rt.stopBlockedPartRuns?.([...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...job.carry])
+      const claimed = job.carry.splice(0)
+      rt.stopBlockedPartRuns?.([...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...claimed].filter(m => isQuarantinedInput(job, m)))
+      // New input a turn claimed meanwhile goes back to the inbox, which `heldBack` hands on.
+      restore(agent, claimed.filter(m => !isQuarantinedInput(job, m)))
       ctx.logger.info('ds-bot: %s started a clean part after a provider content block', name)
       return
     }
@@ -6950,17 +7323,50 @@ export function install(rt) {
       }
       throw error
     }
+    const drainedIds = new Set(held.map(m => m?.id).filter(Boolean))
+    const drainedRefs = new Set(held)
     removeForMove(agent, held)
     job.carriedIds.clear()
-    // Input the old part claimed while the rest moved goes on after it.
-    for (let late = job.carry.splice(0); late.length > 0; late = job.carry.splice(0)) {
+    const remainingAfterMoveOnHeld = pendingForwardableInbox(agent)
+    const unremovableMoveOnHeld = held.filter(m => m?.id === undefined && isForwardableInboxMessage(m) && remainingAfterMoveOnHeld.includes(m))
+    if (unremovableMoveOnHeld.length > 0) {
+      for (const m of unremovableMoveOnHeld) forwardedIdlessRefs.add(m)
+      job.kept = true
+    }
+    // Drain both job.carry and late messages that arrived in agent.inbox during the
+    // async handoff/forward window above before runMaintenance() releases the old part
+    // (otherwise the old driver can claim them right as archiveSession aborts it).
+    for (;;) {
+      const rawQueued = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+        .filter(m => !drainedRefs.has(m) && !forwardedIdlessRefs.has(m) && (m?.id === undefined || !drainedIds.has(m.id)))
+      const skippedQueued = rawQueued.filter(m => !isForwardableInboxMessage(m))
+      if (skippedQueued.length > 0) removeForMove(agent, skippedQueued)
+      const queued = rawQueued.filter(isForwardableInboxMessage)
+      const queuedIds = new Set(queued.map(m => m?.id).filter(Boolean))
+      const carried = job.carry.splice(0)
+        .filter(m => !drainedRefs.has(m) && !forwardedIdlessRefs.has(m) && (m?.id === undefined || (!drainedIds.has(m.id) && !queuedIds.has(m.id))))
+      const late = [...carried, ...queued]
+      if (late.length === 0) break
       const lateTarget = threadTargetOf(agent.id, job)
       if (job.toolHistoryRepair === true) registerToolHistoryRecoveryMessages(lateTarget, late)
       await forward(job, late, lateTarget, { recordToolHistoryRecovery: job.toolHistoryRepair === true }).catch((error) => {
         job.kept = true
-        try { restore(agent, late) } catch {}
+        // `queued` stays in `agent.inbox` until forward succeeds; restore `carried` plus any newly joined `job.carry`.
+        try { restore(agent, [...carried, ...job.carry.splice(0)]) } catch {}
         throw error
       })
+      removeForMove(agent, queued)
+      for (const message of late) {
+        drainedRefs.add(message)
+        if (message?.id !== undefined) drainedIds.add(message.id)
+      }
+      const remainingAfterLate = pendingForwardableInbox(agent)
+      const unremovableMoveOnLate = queued.filter(m => m?.id === undefined && remainingAfterLate.includes(m))
+      if (unremovableMoveOnLate.length > 0) {
+        for (const m of unremovableMoveOnLate) forwardedIdlessRefs.add(m)
+        job.kept = true
+        break
+      }
     }
     if (job.manualClean) {
       ctx.logger.info('ds-bot: %s%s started a clean part on request (part %d at %d tokens)%s', name, bot !== undefined && room !== undefined ? ` in ${room.name}` : '', number + 1, tokens ?? -1, folder === undefined ? '' : `; now works in ${folder}`)
@@ -7032,76 +7438,116 @@ export function install(rt) {
   ctx.on('agent/pre-step', async (payload, next) => {
     // A Worker owns a separate model and folder. It cannot rotate the Bot's DM.
     if (rt.workerOwners?.has(payload.agent?.id)) return next()
-    await rt.load()
-    const { agent } = payload
-    // A raw user-authored prompt must never be consumed by a background task: the
-    // bot-tasks consumption guard (#2231) captures or parks it first and strips it
-    // from the step's messages, so nothing below can forward, park, or carry it as
-    // ordinary step input. Runs here because this prepended hook is the outermost
-    // pre-step middleware.
-    if (rt.guardTaskInputPreStep !== undefined
-      && Array.isArray(payload.messages) && payload.messages.length > 0) {
-      const guard = await rt.guardTaskInputPreStep(payload)
-      if (guard === 'reject') return { kind: 'reject' }
-    }
-    if (payload.step === 1 && rt.consumeEmptyTaskWake?.(agent.id) && (payload.messages?.length ?? 0) === 0) {
-      return { kind: 'reject' }
-    }
-    const local = rt.localAgentOf?.(rt.botOf(rt.selfOf(agent.id)))
-    const route = splitRef(local)?.provider
-    if (route !== undefined && rt.isLocalAgentAvailable?.(route) === false) {
-      throw new LlmError(`Local agent ${route} is unavailable: its route is owned by another adapter`, 'LOCAL_AGENT_MISSING')
-    }
-    const past = rt.pastOwners.get(agent.id)
-    if (past !== undefined && !rt.isBotSession(agent.id)) {
-      const target = threadTargetOf(agent.id, past)
-      if (target !== undefined && target !== agent.id) {
-        const switchingOwner = state.switching[agent.id]
-        const switchingRepair = switchingOwner !== undefined && (
-          switchingOwner.toolHistoryRepair === true
-          || switchingOwner.handoffMeta?.toolHistoryRepair === true
-          || toolHistoryRecovered.has(target)
-        )
-        if (switchingRepair) {
-          if (switchingOwner.toolHistoryRepair === true || switchingOwner.handoffMeta?.toolHistoryRepair === true || !toolHistoryRecovered.has(target)) {
-            armToolHistoryRecovery(target, {
-              minReleaseTurn: minReleaseTurnForSwitchingOwner(switchingOwner, target),
-              messages: payload.messages,
-            })
-          } else {
-            registerToolHistoryRecoveryMessages(target, payload.messages)
-          }
-        }
-        let forwarded = 0
-        await forward(past, payload.messages, target, {
-          recordToolHistoryRecovery: switchingRepair,
-          onForwarded: count => { forwarded = count },
-        }).catch(async error => {
-          restore(agent, payload.messages.slice(forwarded))
-          const job = switches.get(agent.id)
-          if (job !== undefined) job.kept = true
-          state.switching[agent.id] ??= { ...past, since: Date.now() }
-          const sw = state.switching[agent.id]
-          if (!Number.isFinite(sw.since)) sw.since = Date.now()
-          if (!unloaded(error)) {
-            sw.lastError = formatSwitchError(error)
-            if (typeof error?.code === 'string' && error.code !== '') sw.lastErrorCode = error.code
-          }
-          scheduleHeldBackRetry()
-          if (!unloaded(error)) rt.warn('ds-bot: input for %s was not handed on: %s', agent.id, error)
-          try {
-            await ctx.sessions.flush(agent.session)
-          } catch (flushError) {
-            if (!unloaded(flushError)) rt.warn('ds-bot: flushing parked input on part %s failed: %s', agent.id, flushError)
-          }
-          try {
-            await rt.save()
-          } catch (saveError) {
-            if (!unloaded(saveError)) rt.warn('ds-bot: saving the retry for part %s failed: %s', agent.id, saveError)
-          }
-        })
+    // Register synchronously before the first `await` when the session is retiring or
+    // unloaded so `waitForPastForwards` cannot observe an empty map while `agent/pre-step`
+    // is suspended in `rt.load()` or `guardTaskInputPreStep()` with already-claimed input.
+    const preStepId = payload.agent?.id
+    const trackRetiring = typeof preStepId === 'string' && preStepId !== '' && (
+      rt.hasLoaded?.() === false
+      || rt.pastOwners?.has(preStepId) === true
+      || state.switching?.[preStepId] !== undefined
+      || switches.has(preStepId)
+    )
+    const releasePastForward = trackRetiring ? beginPastForward(preStepId) : undefined
+    let agent
+    try {
+      await rt.load()
+      agent = payload.agent
+      // A raw user-authored prompt must never be consumed by a background task: the
+      // bot-tasks consumption guard (#2231) captures or parks it first and strips it
+      // from the step's messages, so nothing below can forward, park, or carry it as
+      // ordinary step input. Runs here because this prepended hook is the outermost
+      // pre-step middleware.
+      if (rt.guardTaskInputPreStep !== undefined
+        && Array.isArray(payload.messages) && payload.messages.length > 0) {
+        const guard = await rt.guardTaskInputPreStep(payload)
+        if (guard === 'reject') return { kind: 'reject' }
       }
-      return takeOverStep(agent, payload)
+      if (payload.step === 1 && rt.consumeEmptyTaskWake?.(agent.id) && (payload.messages?.length ?? 0) === 0) {
+        return { kind: 'reject' }
+      }
+      const local = rt.localAgentOf?.(rt.botOf(rt.selfOf(agent.id)))
+      const route = splitRef(local)?.provider
+      if (route !== undefined && rt.isLocalAgentAvailable?.(route) === false) {
+        throw new LlmError(`Local agent ${route} is unavailable: its route is owned by another adapter`, 'LOCAL_AGENT_MISSING')
+      }
+      const past = rt.pastOwners.get(agent.id)
+      if (past !== undefined && !rt.isBotSession(agent.id)) {
+        const innerRelease = releasePastForward === undefined ? beginPastForward(agent.id) : undefined
+        try {
+          const target = threadTargetOf(agent.id, past)
+          if (target !== undefined && target !== agent.id) {
+            const switchingOwner = state.switching[agent.id]
+            const quarantined = (payload.messages ?? []).filter(m => isQuarantinedInput(switchingOwner, m))
+            if (quarantined.length > 0) rt.stopBlockedPartRuns?.(quarantined)
+            const forwardable = (payload.messages ?? []).filter(m => !forwardedIdlessRefs.has(m) && !quarantined.includes(m) && !isMovedInput(switchingOwner, m))
+            if (forwardable.length === 0) {
+              return takeOverStep(agent, payload)
+            }
+            const switchingRepair = switchingOwner !== undefined && (
+              switchingOwner.toolHistoryRepair === true
+              || switchingOwner.handoffMeta?.toolHistoryRepair === true
+              || toolHistoryRecovered.has(target)
+            )
+            if (switchingRepair) {
+              if (switchingOwner.toolHistoryRepair === true || switchingOwner.handoffMeta?.toolHistoryRepair === true || !toolHistoryRecovered.has(target)) {
+                armToolHistoryRecovery(target, {
+                  minReleaseTurn: minReleaseTurnForSwitchingOwner(switchingOwner, target),
+                  messages: forwardable,
+                })
+              } else {
+                registerToolHistoryRecoveryMessages(target, forwardable)
+              }
+            }
+            let forwarded = 0
+            await forward(past, forwardable, target, {
+              recordToolHistoryRecovery: switchingRepair,
+              onForwarded: count => { forwarded = count },
+            }).catch(async error => {
+              restore(agent, forwardable.slice(forwarded))
+              const job = switches.get(agent.id)
+              state.switching[agent.id] ??= { ...past, since: Date.now() }
+              const sw = state.switching[agent.id]
+              if (job !== undefined) job.kept = true
+              const resetBudget = sw.archiveOnly === true
+                || sw.orphanOnly === true
+                || sw.stalled === true
+              delete sw.archiveOnly
+              delete sw.orphanOnly
+              if (resetBudget) {
+                delete sw.stalled
+                delete sw.stalledAt
+                delete sw.attempts
+                sw.since = Date.now()
+                switchFailures.delete(agent.id)
+              } else if (!Number.isFinite(sw.since)) {
+                sw.since = Date.now()
+              }
+              if (!unloaded(error)) {
+                sw.lastError = formatSwitchError(error)
+                if (typeof error?.code === 'string' && error.code !== '') sw.lastErrorCode = error.code
+              }
+              scheduleHeldBackRetry()
+              if (!unloaded(error)) rt.warn('ds-bot: input for %s was not handed on: %s', agent.id, error)
+              try {
+                await ctx.sessions.flush(agent.session)
+              } catch (flushError) {
+                if (!unloaded(flushError)) rt.warn('ds-bot: flushing parked input on part %s failed: %s', agent.id, flushError)
+              }
+              try {
+                await rt.save()
+              } catch (saveError) {
+                if (!unloaded(saveError)) rt.warn('ds-bot: saving the retry for part %s failed: %s', agent.id, saveError)
+              }
+            })
+          }
+        } finally {
+          innerRelease?.()
+        }
+        return takeOverStep(agent, payload)
+      }
+    } finally {
+      releasePastForward?.()
     }
     const place = placeOf(agent.id)
     if (place === undefined) return next()
@@ -8111,6 +8557,7 @@ export function install(rt) {
       clearTimeout(heldRetryTimer)
       heldRetryTimer = undefined
       handoffClaimedTargets.clear()
+      deferredPastForwardRetries.clear()
       return disposeChatTails()
     }
   }, 'ds-bot: hand on input kept in earlier parts')
@@ -8639,6 +9086,7 @@ export function install(rt) {
       } else if (source?.kind === SOURCE_KIND && source.handoff !== true && source.deferred !== true && source.silent !== true && ['request', 'reply', 'report', 'stopped', 'ask_back', 'answer', 'own-time', 'come-back'].includes(source.role)) {
         // What the Bot did not find worth a word leaves no line either.
         if ((source.role === 'own-time' || source.role === 'come-back') && hidden.has(event.data?.turn ?? turn)) continue
+        if (isWorkerResultSource(source)) continue
         stamp(event, { kind: 'event', role: source.role, ...(typeof source.note === 'string' ? { text: safeText(source.note) } : {}), botId: source.senderSessionId ?? null, name: source.senderName ?? null, roomId: source.roomId ?? null, time: event.time })
       } else if (source?.kind === 'schedule') {
         // An administrative [SCHEDULE CHANGE] sync declares itself "not a delivery of
