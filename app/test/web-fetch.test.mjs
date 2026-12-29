@@ -624,4 +624,111 @@ describe('createWebFetchBridge', () => {
     assert.notEqual(seen[1], 'web-fetch-slot-0', 'partition with unconfirmed storage wipe must be retired')
     bridge.close()
   })
+
+  test('configures public web-fetch sessions with the DNS-pinned public proxy while literal private fetches stay separate', async () => {
+    const seen = []
+    const loadedConfigs = []
+    const electron = createFakeElectron({
+      async onLoad({ win, wc, ses, url }) {
+        loadedConfigs.push(ses.proxyConfig)
+        if (ses.proxyConfig?.mode === 'fixed_servers') {
+          let ipBlocked = false
+          ses.headersReceivedHandler?.({
+            resourceType: 'mainFrame',
+            url,
+            statusCode: 200,
+            ip: '127.0.0.1',
+            responseHeaders: { 'content-type': ['text/html'] },
+          }, ({ cancel }) => { ipBlocked = cancel })
+          assert.equal(ipBlocked, false, 'proxied public response must not be rejected for reporting the loopback proxy endpoint as details.ip')
+        }
+        ses.completedHandler?.({ resourceType: 'mainFrame', statusCode: 200, responseHeaders: { 'content-type': ['text/html'] } })
+        win._eval = () => ({ url, contentType: 'text/html', html: '<h1>Configured</h1>', text: 'Configured' })
+        queueMicrotask(() => wc.emit('did-finish-load'))
+      },
+    })
+    const publicProxyConfig = {
+      mode: 'fixed_servers',
+      proxyRules: 'http=127.0.0.1:5555;https=127.0.0.1:5555',
+      proxyBypassRules: '<-loopback>',
+    }
+    const directConfig = { mode: 'direct' }
+    const configureSession = async (ses, options) => {
+      const config = options?.initialPrivateLiteral ? directConfig : publicProxyConfig
+      await Promise.resolve()
+      ses.proxyConfig = config
+      seen.push({ partition: ses.name, options, config })
+      return { publicProxy: !options?.initialPrivateLiteral }
+    }
+    const bridge = createWebFetchBridge({
+      BrowserWindow: electron.BrowserWindow,
+      session: electron.session,
+      configureSession,
+      lookup: publicLookup,
+      maxConcurrent: 1,
+      settlePollMs: 5,
+      maxSettleWaitMs: 20,
+    })
+
+    const pub = await withDeadline(
+      new Promise(resolve => bridge.handle({ type: 'ds-bot:web-fetch', id: 'pub-1', url: 'https://example.com/page', timeoutMs: 5000 }, resolve)),
+      'public fetch with public proxy session',
+    )
+    assert.equal(pub.result.statusCode, 200)
+    const priv = await withDeadline(
+      new Promise(resolve => bridge.handle({ type: 'ds-bot:web-fetch', id: 'priv-1', url: 'http://127.0.0.1:3000/local', timeoutMs: 5000 }, resolve)),
+      'literal private fetch with direct session',
+    )
+    assert.equal(priv.result.statusCode, 200)
+
+    assert.deepEqual(seen.map(entry => entry.options?.initialPrivateLiteral), [false, true])
+    assert.deepEqual(seen.map(entry => entry.config), [publicProxyConfig, directConfig])
+    assert.deepEqual(loadedConfigs, [publicProxyConfig, directConfig], 'each window must only load after its own session proxy rules are applied')
+    bridge.close()
+  })
+
+  test('fails closed and retires the partition when configureSession rejects', async () => {
+    const seen = []
+    let failConfigureOnce = true
+    const electron = createFakeElectron({
+      async onLoad({ win, wc, ses, url }) {
+        ses.completedHandler?.({ resourceType: 'mainFrame', statusCode: 200, responseHeaders: { 'content-type': ['text/html'] } })
+        win._eval = () => ({ url, contentType: 'text/html', html: '<h1>Configured</h1>', text: 'Configured' })
+        queueMicrotask(() => wc.emit('did-finish-load'))
+      },
+    })
+    const configureSession = async (ses) => {
+      seen.push(ses.name)
+      if (failConfigureOnce) {
+        failConfigureOnce = false
+        throw new Error('setProxy failed')
+      }
+    }
+    const bridge = createWebFetchBridge({
+      BrowserWindow: electron.BrowserWindow,
+      session: electron.session,
+      configureSession,
+      lookup: publicLookup,
+      maxConcurrent: 1,
+      settlePollMs: 5,
+      maxSettleWaitMs: 20,
+      cleanupTimeoutMs: 200,
+    })
+
+    const failed = await withDeadline(
+      new Promise(resolve => bridge.handle({ type: 'ds-bot:web-fetch', id: 'proxy-fail', url: 'https://example.com/page', timeoutMs: 5000 }, resolve)),
+      'proxy configuration failure',
+    )
+    assert.equal(failed.code, 'WEB_PROVIDER_ERROR')
+    assert.equal(electron.windows.length, 0, 'a window must never load with unconfigured or stale proxy rules')
+
+    const recovered = await withDeadline(
+      new Promise(resolve => bridge.handle({ type: 'ds-bot:web-fetch', id: 'proxy-ok', url: 'https://example.com/page', timeoutMs: 5000 }, resolve)),
+      'recovery after proxy configuration failure',
+    )
+    assert.equal(recovered.result.statusCode, 200)
+    assert.equal(seen[0], 'web-fetch-slot-0')
+    assert.notEqual(seen[1], 'web-fetch-slot-0', 'partition with failed proxy configuration must be retired')
+    bridge.close()
+  })
 })

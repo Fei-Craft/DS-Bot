@@ -285,6 +285,22 @@ async function applySessionProxy(ses) {
   await ses.setProxy(config)
 }
 
+// Public web-fetch sessions route through the bridge's DNS-pinned public-only listener so
+// Chromium never resolves target DNS itself. Explicit literal local/LAN fetches keep the
+// existing proxy setting. Fail closed when the bridge is unavailable rather than reusing a
+// partition with stale/mismatched proxy rules.
+async function applyWebFetchSessionProxy(ses, { initialPrivateLiteral = false } = {}) {
+  if (!ses?.setProxy) return { publicProxy: false }
+  if (initialPrivateLiteral) {
+    await applySessionProxy(ses)
+    return { publicProxy: false }
+  }
+  const publicConfig = proxyBridge?.publicSessionProxy?.()
+  if (!publicConfig) throw new Error('public proxy bridge is not ready')
+  await ses.setProxy(publicConfig)
+  return { publicProxy: true }
+}
+
 // electron-updater's session goes through the bridge, which follows the setting live, so the
 // update check and download honor the same proxy as the rest of the app: the launch
 // environment and $DSH_HOME/.env in `system` mode, and SOCKS proxies with credentials, which
@@ -782,7 +798,7 @@ async function prepare() {
   startWindow.open(startKind())
   startupStep('startWindow.open', openAt)
   if (!webFetch) {
-    webFetch = createWebFetchBridge({ BrowserWindow, session, configureSession: applySessionProxy, onProxyLogin: resolveProxyLogin })
+    webFetch = createWebFetchBridge({ BrowserWindow, session, configureSession: applyWebFetchSessionProxy, onProxyLogin: resolveProxyLogin })
   }
   const proxyWork = proxyBridge === undefined
     ? (async () => {

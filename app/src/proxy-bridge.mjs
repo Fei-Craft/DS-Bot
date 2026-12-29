@@ -1430,6 +1430,7 @@ export async function createProxyBridge({
   const activeRequestCancels = new Set()
   let bridgePort = 0
   let guestPort = 0
+  let publicPort = 0
   const bridgePorts = new Set()
   const isSelfBridgePort = port => bridgePorts.has(Number(port))
   let closed = false
@@ -1604,9 +1605,11 @@ export async function createProxyBridge({
     log?.warn?.(`DS Bot: proxy bridge 502 for ${summary}${suffix}`)
   }
 
-  const handleHttpRequest = (req, res, { expectContinue = false, strictHttpProxy = false } = {}) => {
+  const handleHttpRequest = (req, res, { expectContinue = false, strictHttpProxy = false, publicOnly = false } = {}) => {
     if (closed) { res.writeHead(503, { connection: 'close' }).end(); return }
-    if (!isAuthorized(req, strictHttpProxy ? expectedGuestAuth : expectedAuth)) {
+    const matchesPublic = isAuthorized(req, expectedPublicAuth)
+    const isPublicOnly = publicOnly ? matchesPublic : (!strictHttpProxy && matchesPublic)
+    if (!isPublicOnly && !isAuthorized(req, publicOnly ? expectedPublicAuth : (strictHttpProxy ? expectedGuestAuth : expectedAuth))) {
       res.writeHead(407, { 'proxy-authenticate': 'Basic realm="DS Bot"', connection: 'close' })
       res.end('Proxy authentication required')
       return
@@ -1625,13 +1628,17 @@ export async function createProxyBridge({
     const rawTargetHost = target.hostname.replace(/^\[|\]$/g, '')
     const targetHost = stripBrackets(target.hostname)
     const targetPort = target.port ? Number(target.port) : (target.protocol === 'https:' ? 443 : 80)
-    const allowLoopback = strictHttpProxy ? allowGuestLoopbackTargets : allowLoopbackTargets
+    const allowLoopback = isPublicOnly ? false : (strictHttpProxy ? allowGuestLoopbackTargets : allowLoopbackTargets)
     if (isMetadataHost(targetHost)) {
       res.writeHead(403, { connection: 'close' }).end('Metadata target refused')
       return
     }
     if (isLoopbackHost(targetHost) && (isSelfBridgePort(targetPort) || !allowLoopback)) {
       res.writeHead(403, { connection: 'close' }).end('Loopback target refused')
+      return
+    }
+    if (isPublicOnly && isPrivateHostOrIp(targetHost, { allowBenchmarkIp: false })) {
+      res.writeHead(403, { connection: 'close', 'x-ds-bot-proxy-block': 'ssrf' }).end('Private target refused')
       return
     }
 
@@ -1875,7 +1882,7 @@ export async function createProxyBridge({
       }
 
       const blockLoopback = !allowLoopback || isSelfBridgePort(targetPort)
-      const dialOptions = { blockLoopback, bridgePort, bridgePorts, strictHttpProxy, cancelToken }
+      const dialOptions = { blockLoopback, blockPrivate: isPublicOnly, bridgePort, bridgePorts, strictHttpProxy, cancelToken }
       let lastError
       try {
         for (const candidate of candidates) {
@@ -1905,6 +1912,7 @@ export async function createProxyBridge({
               const candidateDeadline = Date.now() + timeoutMs
               const resolvedTarget = await resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
                 ...dialOptions,
+                allowBenchmarkIp: dialOptions.blockPrivate && !strictHttpProxy,
                 allowTimeoutFallback: !strictHttpProxy,
                 allowNotFoundFallback: !strictHttpProxy,
               })
@@ -2168,8 +2176,12 @@ export async function createProxyBridge({
       if (isCanceledError(error) || closed || aborted || res.destroyed) return
       if (isSecurityBlockedError(error)) {
         if (!responseReceived && !res.headersSent && !res.destroyed) {
-          const reason = error.code === 'LOOPBACK_BLOCKED' ? 'Loopback target refused' : 'Metadata target refused'
-          res.writeHead(403, { connection: 'close' }).end(reason)
+          const reason = error.code === 'LOOPBACK_BLOCKED'
+            ? 'Loopback target refused'
+            : error.code === 'PRIVATE_BLOCKED'
+              ? 'Private target refused'
+              : 'Metadata target refused'
+          res.writeHead(403, { connection: 'close', 'x-ds-bot-proxy-block': 'ssrf' }).end(reason)
         } else if (!responseFinished && !res.destroyed) {
           res.destroy()
         }
@@ -2184,6 +2196,8 @@ export async function createProxyBridge({
   server.on('checkContinue', (req, res) => handleHttpRequest(req, res, { expectContinue: true, strictHttpProxy: false }))
   const guestServer = http.createServer((req, res) => handleHttpRequest(req, res, { expectContinue: false, strictHttpProxy: true }))
   guestServer.on('checkContinue', (req, res) => handleHttpRequest(req, res, { expectContinue: true, strictHttpProxy: true }))
+  const publicServer = http.createServer((req, res) => handleHttpRequest(req, res, { expectContinue: false, strictHttpProxy: false, publicOnly: true }))
+  publicServer.on('checkContinue', (req, res) => handleHttpRequest(req, res, { expectContinue: true, strictHttpProxy: false, publicOnly: true }))
 
   const endConnectWithError = (socket, responseText) => {
     if (socket.destroyed) return
@@ -2199,15 +2213,16 @@ export async function createProxyBridge({
     })
   }
 
-  const attachConnectHandler = (targetServer, { strictHttpProxy }) => targetServer.on('connect', (req, clientSocket, head) => {
+  const attachConnectHandler = (targetServer, { strictHttpProxy, publicOnly = false }) => targetServer.on('connect', (req, clientSocket, head) => {
     trackSocket(clientSocket)
     clientSocket.on('error', () => { clientSocket.destroy() })
     if (closed) {
       endConnectWithError(clientSocket, 'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
       return
     }
-    const isPublicOnly = !strictHttpProxy && isAuthorized(req, expectedPublicAuth)
-    if (!isPublicOnly && !isAuthorized(req, strictHttpProxy ? expectedGuestAuth : expectedAuth)) {
+    const matchesPublic = isAuthorized(req, expectedPublicAuth)
+    const isPublicOnly = publicOnly ? matchesPublic : (!strictHttpProxy && matchesPublic)
+    if (!isPublicOnly && !isAuthorized(req, publicOnly ? expectedPublicAuth : (strictHttpProxy ? expectedGuestAuth : expectedAuth))) {
       endConnectWithError(clientSocket, 'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="DS Bot"\r\nConnection: close\r\n\r\n')
       return
     }
@@ -2473,6 +2488,7 @@ export async function createProxyBridge({
   })
   attachConnectHandler(server, { strictHttpProxy: false })
   attachConnectHandler(guestServer, { strictHttpProxy: true })
+  attachConnectHandler(publicServer, { strictHttpProxy: false, publicOnly: true })
 
   await Promise.all([
     new Promise((resolve, reject) => {
@@ -2483,11 +2499,17 @@ export async function createProxyBridge({
       guestServer.once('error', reject)
       guestServer.listen(0, '127.0.0.1', resolve)
     }),
+    new Promise((resolve, reject) => {
+      publicServer.once('error', reject)
+      publicServer.listen(0, '127.0.0.1', resolve)
+    }),
   ])
   bridgePort = server.address().port
   guestPort = guestServer.address().port
+  publicPort = publicServer.address().port
   bridgePorts.add(bridgePort)
   bridgePorts.add(guestPort)
+  bridgePorts.add(publicPort)
   const proxyUrl = `http://dsbot:${secret}@127.0.0.1:${String(bridgePort)}`
   const publicProxyUrl = `http://dsbot-public:${publicSecret}@127.0.0.1:${String(bridgePort)}`
 
@@ -2501,6 +2523,8 @@ export async function createProxyBridge({
     next.HTTPS_PROXY = proxyUrl
     next.http_proxy = proxyUrl
     next.https_proxy = proxyUrl
+    next.DS_BOT_PUBLIC_HTTP_PROXY = publicProxyUrl
+    next.ds_bot_public_http_proxy = publicProxyUrl
     next.DS_BOT_PUBLIC_HTTPS_PROXY = publicProxyUrl
     next.ds_bot_public_https_proxy = publicProxyUrl
     next.NO_PROXY = LOOPBACK_NO_PROXY
@@ -2581,6 +2605,17 @@ export async function createProxyBridge({
         proxyRules: `http=127.0.0.1:${String(guestPort)};https=127.0.0.1:${String(guestPort)}`,
         proxyBypassRules: '<-loopback>;localhost;*.localhost;127.0.0.1;[::1]',
       })
+  // Public web-fetch sessions must never resolve target DNS themselves (a TTL=0 rebind between
+  // onBeforeRequest's lookup and Chromium's own connect would bypass the request guard). Routing
+  // every request, including loopback, through the dedicated public listener lets the bridge do
+  // one DNS-pinned dial with blockPrivate: true.
+  const publicSessionProxy = () => (closed
+    ? null
+    : {
+        mode: 'fixed_servers',
+        proxyRules: `http=127.0.0.1:${String(publicPort)};https=127.0.0.1:${String(publicPort)}`,
+        proxyBypassRules: '<-loopback>',
+      })
   const answerLogin = (authInfo) => {
     if (closed
       || authInfo?.isProxy !== true
@@ -2592,6 +2627,7 @@ export async function createProxyBridge({
     const portNum = Number(authInfo.port)
     if (portNum === bridgePort) return { username: 'dsbot', password: secret }
     if (portNum === guestPort) return { username: 'dsbot', password: guestSecret }
+    if (portNum === publicPort) return { username: 'dsbot-public', password: publicSecret }
     return null
   }
 
@@ -2610,11 +2646,13 @@ export async function createProxyBridge({
     activeDispatchers.clear()
     server.closeAllConnections?.()
     guestServer.closeAllConnections?.()
+    publicServer.closeAllConnections?.()
     await Promise.all([
       new Promise(resolve => server.close(() => resolve())),
       new Promise(resolve => guestServer.close(() => resolve())),
+      new Promise(resolve => publicServer.close(() => resolve())),
     ])
   }
 
-  return { port: bridgePort, guestPort, proxyUrl, publicProxyUrl, applyHostEnv, createFetch, sessionProxy, guestSessionProxy, answerLogin, close }
+  return { port: bridgePort, guestPort, publicPort, proxyUrl, publicProxyUrl, applyHostEnv, createFetch, sessionProxy, guestSessionProxy, publicSessionProxy, answerLogin, close }
 }

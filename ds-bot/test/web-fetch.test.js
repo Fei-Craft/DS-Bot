@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
 import { describe, test } from 'node:test'
+import { installProxyFromEnvironment } from '@deepseek-ai/dsh-http-proxy'
 import { WebError } from '@deepseek-ai/dsh-web'
 import {
   AUTO_FETCH_PROVIDER_ID,
@@ -43,6 +44,69 @@ function mockResponse(body, { status = 200, headers = {} } = {}) {
     body: stream,
     get cancelled() { return cancelled },
   }
+}
+
+const PROXY_ENV_KEYS = [
+  'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy',
+  'DS_BOT_PUBLIC_HTTP_PROXY', 'ds_bot_public_http_proxy',
+  'DS_BOT_PUBLIC_HTTPS_PROXY', 'ds_bot_public_https_proxy',
+]
+
+// Real local HTTP forward proxy + installed DSH proxy policy so Tier 1 exercises its actual
+// @deepseek-ai/dsh-http-proxy routing instead of a boolean test stub.
+async function withMockProxyEnv(env, fn) {
+  const requests = []
+  const server = createServer((req, res) => {
+    requests.push({ url: req.url, headers: req.headers })
+    if (req.url === 'http://public.example/start') {
+      res.writeHead(302, { location: 'http://lan-private.nip.io/admin' }).end()
+      return
+    }
+    if (req.url === 'http://public.example/to-mixed') {
+      res.writeHead(302, { location: 'http://mixed.nip.io/admin' }).end()
+      return
+    }
+    if (req.url === 'http://corp-only.example/page') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<html><body>Remote-DNS article</body></html>')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<html><body>INTERNAL LAN SECRET</body></html>')
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  const port = server.address().port
+  const resolvedEnv = {}
+  for (const [key, value] of Object.entries(env)) {
+    resolvedEnv[key] = typeof value === 'function' ? value(port) : value
+  }
+  const previous = new Map(PROXY_ENV_KEYS.map(key => [key, process.env[key]]))
+  for (const key of PROXY_ENV_KEYS) delete process.env[key]
+  Object.assign(process.env, resolvedEnv)
+  let restore
+  try {
+    const envSnapshot = { get: name => (resolvedEnv[name] === undefined ? undefined : { value: resolvedEnv[name] }) }
+    restore = await installProxyFromEnvironment(envSnapshot, () => {})
+    return await fn({ port, requests })
+  } finally {
+    await restore?.()
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(() => resolve()))
+  }
+}
+
+const publicAndPrivateLookup = async (host) => {
+  if (host === 'lan-private.nip.io') return [{ address: '192.168.1.50', family: 4 }]
+  if (host === 'mixed.nip.io') return [{ address: '93.184.216.34', family: 4 }, { address: '127.0.0.1', family: 4 }]
+  if (host === 'corp-only.example') {
+    throw Object.assign(new Error(`ENOTFOUND ${host}`), { code: 'ENOTFOUND' })
+  }
+  return [{ address: '93.184.216.34', family: 4 }]
 }
 
 describe('web-fetch-auto URL validation and host classification', () => {
@@ -293,6 +357,69 @@ describe('createAutoFetchProvider Tier 1 & Tier 2 behavior', () => {
     assert.equal(res.url, 'http://127.0.0.1:3000/new')
     assert.equal(res.body.kind, 'text')
     assert.equal(res.body.content, '{"ok":true}')
+  })
+
+  test('proxied Tier 1 uses the dsbot-public bridge proxy and blocks DNS-resolved private redirects', async () => {
+    await withMockProxyEnv({
+      HTTP_PROXY: port => `http://dsbot:privsecret@127.0.0.1:${port}`,
+      HTTPS_PROXY: port => `http://dsbot:privsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTP_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTPS_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      NO_PROXY: 'localhost,127.0.0.1,::1,[::1],0.0.0.0',
+    }, async ({ requests }) => {
+      const provider = createAutoFetchProvider({ lookup: publicAndPrivateLookup })
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://public.example/start' }),
+        err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+      )
+      assert.equal(requests.length, 1, 'redirect to DNS-resolved private target must never reach the proxy')
+      const expectedAuth = `Basic ${Buffer.from('dsbot-public:pubsecret').toString('base64')}`
+      assert.equal(requests[0].headers['proxy-authorization'], expectedAuth, 'public fetch must use dsbot-public credentials')
+
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://public.example/to-mixed' }),
+        err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+      )
+      assert.equal(requests.length, 2, 'redirect to mixed public/private DNS must never reach the proxy')
+    })
+  })
+
+  test('external outbound proxy still blocks DNS-resolved private targets while allowing remote-DNS fallback', async () => {
+    await withMockProxyEnv({
+      HTTP_PROXY: port => `http://corp:secret@127.0.0.1:${port}`,
+      HTTPS_PROXY: port => `http://corp:secret@127.0.0.1:${port}`,
+      NO_PROXY: 'localhost,127.0.0.1,::1,[::1],0.0.0.0',
+    }, async ({ requests }) => {
+      const provider = createAutoFetchProvider({ lookup: publicAndPrivateLookup })
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://public.example/start' }),
+        err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+      )
+      assert.equal(requests.length, 1, 'private redirect target must never reach an external proxy')
+
+      // A hostname the local resolver cannot resolve stays eligible for the proxy's remote DNS (corporate proxy-only DNS).
+      const remoteDns = await provider.fetch({ url: 'http://corp-only.example/page' })
+      assert.equal(remoteDns.statusCode, 200)
+      assert.match(remoteDns.body.content, /Remote-DNS article/)
+      assert.equal(requests.length, 2)
+    })
+  })
+
+  test('proxied Tier 1 blocks mixed public/private initial DNS before contacting the proxy', async () => {
+    await withMockProxyEnv({
+      HTTP_PROXY: port => `http://corp:secret@127.0.0.1:${port}`,
+      HTTPS_PROXY: port => `http://corp:secret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTP_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTPS_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      NO_PROXY: 'localhost,127.0.0.1,::1,[::1],0.0.0.0',
+    }, async ({ requests }) => {
+      const provider = createAutoFetchProvider({ lookup: publicAndPrivateLookup })
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://mixed.nip.io/admin' }),
+        err => err instanceof WebError && err.code === 'WEB_BLOCKED_URL',
+      )
+      assert.equal(requests.length, 0, 'mixed public/private DNS must be blocked before proxying')
+    })
   })
 
   test('falls back to browser on 403 WAF block using original URL (not WAF block redirect URL)', async () => {

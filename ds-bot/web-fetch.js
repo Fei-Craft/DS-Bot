@@ -331,18 +331,59 @@ async function resolveHostAddresses(hostname, lookupImpl) {
   return Array.isArray(records) ? records.filter(r => typeof r?.address === 'string') : []
 }
 
-async function hasOutboundProxy(url) {
+async function resolveOutboundProxyRoute(url) {
   try {
     const mod = await import('@deepseek-ai/dsh-http-proxy')
     if (typeof mod?.proxyRouteFor === 'function') {
-      return mod.proxyRouteFor(url).proxied === true
+      const route = mod.proxyRouteFor(url)
+      return {
+        proxied: route?.proxied === true,
+        proxy: typeof route?.proxy === 'string' ? route.proxy : null,
+      }
     }
   } catch {}
-  return Boolean(
-    process.env.HTTPS_PROXY || process.env.https_proxy
-    || process.env.HTTP_PROXY || process.env.http_proxy
-    || process.env.ALL_PROXY || process.env.all_proxy,
-  )
+  const env = process.env
+  const raw = env.HTTPS_PROXY || env.https_proxy
+    || env.HTTP_PROXY || env.http_proxy
+    || env.ALL_PROXY || env.all_proxy
+  return { proxied: Boolean(raw), proxy: typeof raw === 'string' && raw.length > 0 ? raw : null }
+}
+
+function parsePublicBridgeProxyUrl(raw) {
+  if (typeof raw !== 'string' || raw.length === 0) return null
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    let user = parsed.username
+    try { user = decodeURIComponent(user) } catch {}
+    if (user !== 'dsbot-public') return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+// When the desktop proxy bridge injected its scheme-specific dsbot-public URL, use that identity
+// for every proxied public fetch. Its origin must match the active outbound proxy route, so an
+// external proxy is never replaced; the bridge itself honors the user's upstream proxy setting
+// while pinning DNS and blocking private/loopback/metadata targets on both HTTP and CONNECT.
+function selectPublicBridgeProxyUrl(targetUrl, routeProxy) {
+  const env = process.env
+  const raw = targetUrl.protocol === 'https:'
+    ? (env.DS_BOT_PUBLIC_HTTPS_PROXY || env.ds_bot_public_https_proxy || env.DS_BOT_PUBLIC_PROXY || env.ds_bot_public_proxy)
+    : (env.DS_BOT_PUBLIC_HTTP_PROXY || env.ds_bot_public_http_proxy || env.DS_BOT_PUBLIC_PROXY || env.ds_bot_public_proxy)
+  const publicUrl = parsePublicBridgeProxyUrl(raw)
+  if (!publicUrl) return null
+  if (routeProxy) {
+    let routeUrl
+    try {
+      routeUrl = new URL(routeProxy)
+    } catch {
+      return null
+    }
+    if (routeUrl.protocol !== publicUrl.protocol || routeUrl.host !== publicUrl.host) return null
+  }
+  return publicUrl.href
 }
 
 // ---------------------------------------------------------------------------
@@ -773,6 +814,18 @@ async function fetchWithPinnedIp(url, init, pinnedRecords) {
   }
 }
 
+async function fetchWithProxy(url, init, proxyUrl) {
+  const { ProxyAgent, fetch } = await import('undici')
+  const dispatcher = new ProxyAgent({ uri: proxyUrl, allowH2: false })
+  try {
+    const response = await fetch(url, { ...init, dispatcher })
+    return { response, close: () => void dispatcher.close().catch(() => {}) }
+  } catch (error) {
+    void dispatcher.close().catch(() => {})
+    throw error
+  }
+}
+
 async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookupImpl, proxyCheck }, tier1TimeoutMs, outerSignal) {
   const deadline = createDeadline(outerSignal, tier1TimeoutMs, 'webFetchAutoTimeout')
   const policy = createOriginPolicy(initialUrl)
@@ -781,13 +834,21 @@ async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookup
     let redirectsFollowed = 0
     for (;;) {
       let pinnedRecords = null
-      let proxied
+      let publicProxyUrl = null
+      let proxied = false
+      let routeProxy = null
       try {
-        proxied = await raceWithSignal(proxyCheck(currentUrl), deadline.signal)
+        const route = await raceWithSignal(proxyCheck(currentUrl), deadline.signal)
+        if (typeof route === 'boolean') {
+          proxied = route
+        } else {
+          proxied = route?.proxied === true
+          if (typeof route?.proxy === 'string') routeProxy = route.proxy
+        }
       } catch (error) {
         throw translateTransportError(error, deadline, outerSignal)
       }
-      if (!proxied && !policy.initialPrivateLiteral) {
+      if (!policy.initialPrivateLiteral) {
         if (!policy.isTargetHostAllowed(currentUrl.hostname)) {
           throw new WebError(
             redirectsFollowed > 0
@@ -796,27 +857,38 @@ async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookup
             redirectsFollowed > 0 ? 'WEB_REDIRECT_BLOCKED' : 'WEB_BLOCKED_URL',
           )
         }
-        let records
+        let records = null
         try {
           records = await raceWithSignal(resolveHostAddresses(currentUrl.hostname, lookupImpl), deadline.signal)
         } catch (error) {
-          throw translateTransportError(error, deadline, outerSignal)
+          const fatal = error instanceof WebError
+            || outerSignal?.aborted
+            || deadline.isTimedOut()
+            || deadline.signal.aborted
+          // Proxied requests may run on corporate/TUN networks where local DNS cannot resolve
+          // public hostnames; the proxy then resolves remotely (the desktop public bridge still
+          // pins DNS and blocks private targets itself). Local security checks stay mandatory
+          // whenever lookup returns records.
+          if (!proxied || fatal) throw translateTransportError(error, deadline, outerSignal)
         }
-        if (redirectsFollowed === 0) {
-          const classification = policy.classifyInitialRecords(records)
-          if (!classification.allowed) {
+        if (records !== null) {
+          if (redirectsFollowed === 0) {
+            const classification = policy.classifyInitialRecords(records)
+            if (!classification.allowed) {
+              throw new WebError(
+                `mixed public/private DNS resolution (${currentUrl.hostname}) is blocked`,
+                'WEB_BLOCKED_URL',
+              )
+            }
+          } else if (!policy.areResolvedRecordsAllowed(currentUrl.hostname, records)) {
             throw new WebError(
-              `mixed public/private DNS resolution (${currentUrl.hostname}) is blocked`,
-              'WEB_BLOCKED_URL',
+              `redirect from public host to private address (${currentUrl.hostname}) is blocked`,
+              'WEB_REDIRECT_BLOCKED',
             )
           }
-        } else if (!policy.areResolvedRecordsAllowed(currentUrl.hostname, records)) {
-          throw new WebError(
-            `redirect from public host to private address (${currentUrl.hostname}) is blocked`,
-            'WEB_REDIRECT_BLOCKED',
-          )
+          if (!proxied) pinnedRecords = records
         }
-        pinnedRecords = records
+        if (proxied) publicProxyUrl = selectPublicBridgeProxyUrl(currentUrl, routeProxy)
       }
 
       const init = {
@@ -828,7 +900,11 @@ async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookup
       let response
       let closeDispatcher = null
       try {
-        if (!isCustomFetch && pinnedRecords && pinnedRecords.length > 0) {
+        if (!isCustomFetch && publicProxyUrl) {
+          const proxiedFetch = await fetchWithProxy(currentUrl, init, publicProxyUrl)
+          response = proxiedFetch.response
+          closeDispatcher = proxiedFetch.close
+        } else if (!isCustomFetch && pinnedRecords && pinnedRecords.length > 0) {
           const pinned = await fetchWithPinnedIp(currentUrl, init, pinnedRecords)
           response = pinned.response
           closeDispatcher = pinned.close
@@ -1369,7 +1445,7 @@ export function createAutoFetchProvider(deps = {}, config = {}) {
     return fetch(url, init)
   })
   const lookupImpl = deps.lookup ?? dnsLookup
-  const proxyCheck = deps.hasProxy ?? (isCustomFetch ? async () => false : hasOutboundProxy)
+  const proxyCheck = deps.hasProxy ?? (isCustomFetch ? async () => false : resolveOutboundProxyRoute)
   const browserFetch = deps.browserFetch
 
   return {

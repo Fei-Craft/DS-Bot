@@ -154,6 +154,7 @@ export function createWebFetchBridge({
     let currentMainUrl = normalizeUrlForCompare(url)
     let onDownload = null
     let abortPendingWait = null
+    let publicProxySession = false
     let cleaned = false
     let cleanOk = true
 
@@ -266,12 +267,27 @@ export function createWebFetchBridge({
       // aborted, the partition is tainted because a late proxy mutation could hit the recycled
       // partition — retire it instead of reusing it.
       let configureSettled = false
+      let configureFailed = false
+      let configureResult
       const configurePromise = Promise.resolve()
-        .then(() => configureSession?.(ses))
-        .then(() => { configureSettled = true }, () => { configureSettled = true })
+        .then(() => configureSession?.(ses, { initialPrivateLiteral: policy.initialPrivateLiteral }))
+        .then((result) => { configureResult = result; configureSettled = true }, () => { configureSettled = true; configureFailed = true })
       await raceWithSignal(configurePromise, taskAbort.signal).catch(() => {})
       if (taskAbort.signal.aborted && !configureSettled) cleanOk = false
+      if (configureFailed) {
+        cleanOk = false
+        if (!task.aborted && !settled) {
+          finish({
+            type: 'ds-bot:web-fetch-response',
+            id,
+            code: 'WEB_PROVIDER_ERROR',
+            error: 'browser web fetch proxy configuration failed',
+          })
+        }
+        return
+      }
       if (task.aborted || settled) return
+      publicProxySession = configureResult?.publicProxy === true
       ses.setPermissionRequestHandler?.((_wc, _permission, callback) => { callback(false) })
       ses.setPermissionCheckHandler?.(() => false)
 
@@ -383,7 +399,9 @@ export function createWebFetchBridge({
         const isMain = details?.resourceType === 'mainFrame'
         let reqHost = ''
         try { reqHost = new URL(String(details?.url ?? '')).hostname } catch {}
-        if (!policy.initialPrivateLiteral && typeof details?.ip === 'string' && details.ip.length > 0 && !policy.isConnectedIpAllowed(reqHost, details.ip)) {
+        // A proxied session's details.ip is the loopback proxy endpoint, not the target IP;
+        // the public bridge already pinned target DNS and blocked private addresses at dial time.
+        if (!publicProxySession && !policy.initialPrivateLiteral && typeof details?.ip === 'string' && details.ip.length > 0 && !policy.isConnectedIpAllowed(reqHost, details.ip)) {
           if (isMain) blockedRedirectHost = details.ip
           callback({ cancel: true })
           return
