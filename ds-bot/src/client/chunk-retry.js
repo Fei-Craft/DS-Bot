@@ -25,19 +25,57 @@ function toChunkRegExp(chunkPattern) {
   return chunkPattern
 }
 
+const ALLOWED_CHUNK_PROTOCOLS = new Set(['http:', 'https:', 'dsh-app:', 'file:'])
+
+function getExpectedBaseUrl() {
+  const locHref = globalThis.location?.href
+  if (typeof locHref !== 'string' || !locHref) return null
+  try {
+    return new URL(locHref)
+  } catch {
+    return null
+  }
+}
+
+function isTrustedChunkUrl(candidate, expectedBase) {
+  let parsed
+  try {
+    parsed = new URL(candidate)
+  } catch {
+    return false
+  }
+  if (!ALLOWED_CHUNK_PROTOCOLS.has(parsed.protocol)) return false
+  if (!expectedBase) return true
+  if (parsed.protocol !== expectedBase.protocol) return false
+  if (expectedBase.protocol === 'file:') {
+    if (parsed.host !== expectedBase.host) return false
+    const baseDir = expectedBase.pathname.slice(0, expectedBase.pathname.lastIndexOf('/') + 1)
+    return baseDir.length > 0 && parsed.pathname.startsWith(baseDir)
+  }
+  if (expectedBase.protocol === 'http:' || expectedBase.protocol === 'https:') {
+    return parsed.origin !== 'null' && parsed.origin === expectedBase.origin
+  }
+  if (parsed.host === '' || parsed.host !== expectedBase.host) return false
+  if (expectedBase.origin !== 'null' && parsed.origin !== expectedBase.origin) return false
+  return true
+}
+
 export function findChunkUrl(error, chunkPattern) {
   const pattern = toChunkRegExp(chunkPattern)
   if (!pattern) return null
+  const expectedBase = getExpectedBaseUrl()
   const msg = String(error?.message ?? error ?? '')
   const urlMatches = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? []
   for (const candidate of urlMatches) {
-    if (pattern.test(candidate)) return candidate
+    if (pattern.test(candidate) && isTrustedChunkUrl(candidate, expectedBase)) return candidate
   }
   try {
     const entries = globalThis.performance?.getEntriesByType?.('resource') ?? []
     for (let i = entries.length - 1; i >= 0; i -= 1) {
-      const name = String(entries[i]?.name ?? '')
-      if (pattern.test(name)) return name
+      const entry = entries[i]
+      if (String(entry?.initiatorType ?? '').toLowerCase() !== 'script') continue
+      const name = String(entry?.name ?? '')
+      if (pattern.test(name) && isTrustedChunkUrl(name, expectedBase)) return name
     }
   } catch {
     // Ignore restricted performance API environments.

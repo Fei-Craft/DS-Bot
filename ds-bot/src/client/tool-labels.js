@@ -71,7 +71,12 @@ export function rawToolId(approvalOrTool) {
 }
 
 /**
- * Strips MCP / namespace prefixes and trailing version suffixes to get the core tool key.
+ * Strips MCP / namespace prefixes to separate server/namespace from the local tool key.
+ *
+ * For `mcp__<server>__<tool>` identifiers, both server names and tool names may contain
+ * `__` without an unambiguous delimiter; `lastIndexOf('__')` intentionally prioritizes
+ * preserving multi-segment MCP server names (e.g. `mcp__my__server__tool`), while the
+ * unmodified raw tool ID remains visible in `TechnicalDetails`.
  */
 function stripNamespace(toolId) {
   const raw = cleanText(toolId)
@@ -97,14 +102,13 @@ function stripNamespace(toolId) {
 }
 
 function splitWords(segment) {
-  return String(segment ?? '')
+  const normalized = String(segment ?? '')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .replace(/[_-]+/g, ' ')
-    .replace(/\bv\d+\b$/i, '')
     .trim()
-    .split(/\s+/)
-    .filter(Boolean)
+  const withoutVersion = normalized.replace(/\bv\d+\b$/i, '').trim()
+  return (withoutVersion || normalized).split(/\s+/).filter(Boolean)
 }
 
 function formatWord(word, capitalizeFirst) {

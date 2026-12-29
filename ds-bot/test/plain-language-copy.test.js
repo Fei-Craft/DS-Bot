@@ -351,6 +351,11 @@ test('tool-labels maps built-in tools, namespaced MCP tools, and unknown snake_c
   assert.equal(formatToolApprovalTitle('mcp__bash', 'Chief'), 'Allow Chief to use MCP: bash?')
   assert.equal(humanizeToolId('mcp__server__'), 'MCP: server')
 
+  // Standalone version segments are preserved instead of dropped
+  assert.equal(humanizeToolId('myserver:v2'), 'Myserver: v2')
+  assert.equal(formatToolApprovalTitle('myserver:v2', 'Chief'), 'Allow Chief to use Myserver: v2?')
+  assert.equal(humanizeToolId('v2'), 'v2')
+
   // Only unnamespaced, builtin, and default namespaces classify as generic built-in actions
   assert.equal(formatToolApprovalTitle('builtin:read_file', 'Chief'), 'Allow Chief to read files?')
   assert.equal(formatToolApprovalTitle('default:bash', 'Chief'), 'Allow Chief to run this command?')
@@ -1079,7 +1084,20 @@ test('createUpdatePopoverLoader busts failed chunk URLs with incrementing ?retry
   ])
 
   // 2. Performance resource timeline fallback when rejection message omits the URL.
-  resourceEntries.push({ name: 'dsh-app://bundle/assets/update-popover-xyz789.js' })
+  //    Non-script and cross-origin entries are ignored; only matching same-origin script entries are used.
+  sandbox.location.href = 'dsh-app://bundle/index.html'
+  resourceEntries.push(
+    { name: 'dsh-app://bundle/assets/update-popover-xyz789.js', initiatorType: 'script' },
+    { name: 'dsh-app://evil/assets/update-popover-poison.js', initiatorType: 'script' },
+    { name: 'https://evil.example/assets/update-popover-xss.js', initiatorType: 'script' },
+    { name: 'dsh-app://bundle/assets/update-popover-img.js', initiatorType: 'img' },
+    { name: 'dsh-app://bundle/assets/update-popover-fetch.js', initiatorType: 'fetch' },
+    { name: 'dsh-app://bundle/assets/update-popover-link.js', initiatorType: 'link' },
+    { name: 'dsh-app://bundle/assets/update-popover-xhr.js', initiatorType: 'xmlhttprequest' },
+    { name: 'dsh-app://bundle/assets/update-popover-css.js', initiatorType: 'css' },
+    { name: 'dsh-app://bundle/assets/update-popover-media.js', initiatorType: 'media' },
+    { name: 'dsh-app://bundle/assets/update-popover-missing-type.js' },
+  )
   const perfCalls = []
   const loaderFromPerf = createUpdatePopoverLoader(
     () => {
@@ -1117,6 +1135,60 @@ test('createUpdatePopoverLoader busts failed chunk URLs with incrementing ?retry
   assert.deepEqual(missingExportCalls, [
     { kind: 'bare' },
     { kind: 'url', url: 'dsh-app://bundle/assets/update-popover-xyz789.js?retry=1' },
+  ])
+
+  // 4. Cross-origin error URLs and non-script resource entries must never be passed to importUrl() or cached.
+  sandbox.location.href = 'http://127.0.0.1:4123/'
+  resourceEntries.length = 0
+  resourceEntries.push(
+    { name: 'https://evil.example/assets/update-popover-bad.js', initiatorType: 'script' },
+    { name: 'http://127.0.0.1:9999/assets/update-popover-wrong-port.js', initiatorType: 'script' },
+    { name: 'http://127.0.0.1:4123/api/file/update-popover.js', initiatorType: 'img' },
+  )
+  const untrustedCalls = []
+  let untrustedAttempt = 0
+  const loaderUntrusted = createUpdatePopoverLoader(
+    () => {
+      untrustedCalls.push({ kind: 'bare' })
+      untrustedAttempt += 1
+      if (untrustedAttempt === 1) {
+        return Promise.reject(new Error('Failed to fetch dynamically imported module: https://evil.example/assets/update-popover-bad.js'))
+      }
+      return Promise.resolve({ UpdatePopover: StubPopover })
+    },
+    (url) => {
+      untrustedCalls.push({ kind: 'url', url })
+      return Promise.resolve({ UpdatePopover: StubPopover })
+    },
+  )
+  await assert.rejects(() => loaderUntrusted(), /evil\.example/)
+  assert.equal(await loaderUntrusted(), StubPopover)
+  assert.deepEqual(untrustedCalls, [{ kind: 'bare' }, { kind: 'bare' }])
+
+  // 5. file: URLs are restricted to the app bundle base directory (rejecting outside paths and .. traversal).
+  sandbox.location.href = 'file:///app/dist/index.html'
+  resourceEntries.length = 0
+  resourceEntries.push(
+    { name: 'file:///app/dist/assets/update-popover-local.js', initiatorType: 'script' },
+    { name: 'file:///tmp/update-popover-evil.js', initiatorType: 'script' },
+    { name: 'file:///app/dist/../../tmp/update-popover-traversal.js', initiatorType: 'script' },
+  )
+  const fileCalls = []
+  const loaderFile = createUpdatePopoverLoader(
+    () => {
+      fileCalls.push({ kind: 'bare' })
+      return Promise.reject(new Error('Failed to fetch'))
+    },
+    (url) => {
+      fileCalls.push({ kind: 'url', url })
+      return Promise.resolve({ UpdatePopover: StubPopover })
+    },
+  )
+  await assert.rejects(() => loaderFile(), /Failed to fetch/)
+  assert.equal(await loaderFile(), StubPopover)
+  assert.deepEqual(fileCalls, [
+    { kind: 'bare' },
+    { kind: 'url', url: 'file:///app/dist/assets/update-popover-local.js?retry=1' },
   ])
 })
 

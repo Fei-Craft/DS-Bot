@@ -42216,19 +42216,54 @@ function toChunkRegExp(chunkPattern) {
   }
   return chunkPattern;
 }
+var ALLOWED_CHUNK_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:", "dsh-app:", "file:"]);
+function getExpectedBaseUrl() {
+  const locHref = globalThis.location?.href;
+  if (typeof locHref !== "string" || !locHref) return null;
+  try {
+    return new URL(locHref);
+  } catch {
+    return null;
+  }
+}
+function isTrustedChunkUrl(candidate, expectedBase) {
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return false;
+  }
+  if (!ALLOWED_CHUNK_PROTOCOLS.has(parsed.protocol)) return false;
+  if (!expectedBase) return true;
+  if (parsed.protocol !== expectedBase.protocol) return false;
+  if (expectedBase.protocol === "file:") {
+    if (parsed.host !== expectedBase.host) return false;
+    const baseDir = expectedBase.pathname.slice(0, expectedBase.pathname.lastIndexOf("/") + 1);
+    return baseDir.length > 0 && parsed.pathname.startsWith(baseDir);
+  }
+  if (expectedBase.protocol === "http:" || expectedBase.protocol === "https:") {
+    return parsed.origin !== "null" && parsed.origin === expectedBase.origin;
+  }
+  if (parsed.host === "" || parsed.host !== expectedBase.host) return false;
+  if (expectedBase.origin !== "null" && parsed.origin !== expectedBase.origin) return false;
+  return true;
+}
 function findChunkUrl(error, chunkPattern) {
   const pattern = toChunkRegExp(chunkPattern);
   if (!pattern) return null;
+  const expectedBase = getExpectedBaseUrl();
   const msg = String(error?.message ?? error ?? "");
   const urlMatches = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? [];
   for (const candidate of urlMatches) {
-    if (pattern.test(candidate)) return candidate;
+    if (pattern.test(candidate) && isTrustedChunkUrl(candidate, expectedBase)) return candidate;
   }
   try {
     const entries3 = globalThis.performance?.getEntriesByType?.("resource") ?? [];
     for (let i = entries3.length - 1; i >= 0; i -= 1) {
-      const name = String(entries3[i]?.name ?? "");
-      if (pattern.test(name)) return name;
+      const entry = entries3[i];
+      if (String(entry?.initiatorType ?? "").toLowerCase() !== "script") continue;
+      const name = String(entry?.name ?? "");
+      if (pattern.test(name) && isTrustedChunkUrl(name, expectedBase)) return name;
     }
   } catch {
   }
@@ -58292,7 +58327,9 @@ function stripNamespace(toolId) {
   return { namespace: "", local: raw, isMcp: false };
 }
 function splitWords(segment) {
-  return String(segment ?? "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/\bv\d+\b$/i, "").trim().split(/\s+/).filter(Boolean);
+  const normalized2 = String(segment ?? "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/[_-]+/g, " ").trim();
+  const withoutVersion = normalized2.replace(/\bv\d+\b$/i, "").trim();
+  return (withoutVersion || normalized2).split(/\s+/).filter(Boolean);
 }
 function formatWord(word, capitalizeFirst) {
   const lower = word.toLowerCase();
