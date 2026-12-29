@@ -49,7 +49,7 @@ See [`docker/README.md`](docker/README.md).
 
 The easiest way to set up other bots and group chats is to just talk to your Main Bot.
 
-**Settings** opens as one input: say what you want to change in your own words, see every change listed, and apply or undo them together. The button beside it opens every page under the same input, starting on an **Overview** of items that need attention, your team, and last 7 days' usage. Press `⌘K` / `Ctrl+K` to return to the input from any page and go straight to a setting, bot, group chat, or model. **General** switches between **General** and **Shortcuts** tabs, while other multi-section domains scroll as one page with top anchors:
+**Settings** opens the full settings view starting on **Overview** (items needing attention, your team, and last 7 days' usage), with an input bar at the top where you can search or say what you want to change in your own words, see every change listed, and apply or undo them together. Prefer a minimal bar? Turn off **Always open full settings** under **Settings → General**, or press `⌘K` / `Ctrl+K` from any page to jump straight to a setting, bot, group chat, or model. **General** switches between **General** and **Shortcuts** tabs, while other multi-section domains scroll as one page with top anchors:
 
 - **Account**: DS Bot Cloud Account and DSH account
 - **General** & **Appearance** (General · Shortcuts; live preview, 8 UI languages, themes, layout and motion)
@@ -68,9 +68,9 @@ In the standalone desktop app, you can sign in to a **ChatGPT** or **SpaceXSI** 
 
 ### Bot
 
-Each bot is a long-lived identity with one continuous conversation—no session lists or manual session switching. When context fills up, DS Bot condenses or rolls to a fresh part automatically while earlier history stays readable and searchable. Each bot keeps its own saved profile (model, thinking level, instructions, working folder and permission preset), separate from the host's DSH profile.
+Each bot is a long-lived identity with one continuous conversation—no session lists or manual session switching. When context fills up, DS Bot condenses or rolls to a fresh part automatically while earlier history stays readable and searchable. Come back after a long break with something new, and the Bot opens a fresh part by itself; go on with earlier work, and it stays where it is (8 hours by default, in **Settings → General → Advanced**). Each bot keeps its own saved profile (model, thinking level, instructions, working folder and permission preset), separate from the host's DSH profile.
 
-**Work mode** defaults to **Work directly**. Select **Router** on a built-in model Bot to keep talking while independent tasks run in separate Worker Sessions. Confirming a mode change starts a fresh part and keeps earlier history. In **Settings → General → Worker routing**, choose a team default and name profiles for different models or local agents. A Bot can override the default.
+**Work mode** defaults to **Work directly**. Select **Router** on a built-in model Bot to keep talking while independent tasks run in separate Worker Sessions. Confirming a mode change starts a fresh part and keeps earlier history. In **Settings → General → Workers**, choose a team default and name profiles for different models or local agents. A Bot can override the default.
 
 Each Worker runs in a separate DSH Session. A local agent profile uses the CLI's own session through the existing adapter; follow-ups continue that task rather than sharing the Router's history. Up to 4 Workers per Bot and 8 per team run at once. Additional work queues until a slot opens. A single batch accepts 2–16 tasks; split larger batches. Starting a new chat part does not cancel work or change who receives the result.
 
