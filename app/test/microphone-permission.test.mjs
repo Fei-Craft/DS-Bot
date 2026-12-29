@@ -91,10 +91,20 @@ test('installMainSessionPermissionHandlers grants audio + clipboard on trusted m
   assert.equal(checkHandler(mainWc, 'media', `${ORIGIN}/`, { mediaType: 'audio' }), true)
   assert.equal(checkHandler(mainWc, 'clipboard-sanitized-write', `${ORIGIN}/`, {}), true)
   assert.equal(checkHandler(mainWc, 'fullscreen', `${ORIGIN}/`, {}), true)
+  assert.equal(checkHandler(mainWc, 'local-fonts', `${ORIGIN}/`, { isMainFrame: true, requestingUrl: `${ORIGIN}/` }), true)
   assert.equal(checkHandler(null, 'media', `${ORIGIN}/`, { mediaType: 'audio' }), false)
   assert.equal(checkHandler(mainWc, 'media', `${ORIGIN}/`, { mediaType: 'video' }), false)
   assert.equal(checkHandler(mainWc, 'media', 'https://evil.example/', { mediaType: 'audio' }), false)
   assert.equal(checkHandler(mainWc, 'fullscreen', 'https://evil.example/', {}), false)
+  assert.equal(checkHandler(null, 'local-fonts', `${ORIGIN}/`, { isMainFrame: true }), false)
+  assert.equal(checkHandler({ id: 2, getURL: () => `${ORIGIN}/` }, 'local-fonts', `${ORIGIN}/`, { isMainFrame: true }), false)
+  assert.equal(checkHandler(mainWc, 'local-fonts', `${ORIGIN}/`, { isMainFrame: false, requestingUrl: `${ORIGIN}/` }), false)
+  assert.equal(checkHandler(mainWc, 'local-fonts', `${ORIGIN}/`, { frame: { url: `${ORIGIN}/sub`, parent: { url: `${ORIGIN}/`, parent: null } } }), false)
+  assert.equal(checkHandler(mainWc, 'local-fonts', 'https://evil.example/', { isMainFrame: true }), false)
+  assert.equal(checkHandler(mainWc, 'local-fonts', `${ORIGIN}/`, { isMainFrame: true, securityOrigin: 'null' }), false)
+  assert.equal(checkHandler(mainWc, 'geolocation', `${ORIGIN}/`, { isMainFrame: true }), false)
+  assert.equal(checkHandler(mainWc, 'notifications', `${ORIGIN}/`, { isMainFrame: true }), false)
+  assert.equal(checkHandler(mainWc, 'unknown', `${ORIGIN}/`, { isMainFrame: true }), false)
 
   const granted = await new Promise((resolve) => {
     reqHandler(mainWc, 'media', resolve, { isMainFrame: true, requestingUrl: `${ORIGIN}/`, mediaTypes: ['audio'] })
@@ -106,6 +116,46 @@ test('installMainSessionPermissionHandlers grants audio + clipboard on trusted m
     reqHandler(mainWc, 'clipboard-read', resolve, { isMainFrame: true, requestingUrl: `${ORIGIN}/` })
   })
   assert.equal(clipOk, true)
+
+  const fontsOk = await new Promise((resolve) => {
+    reqHandler(mainWc, 'local-fonts', resolve, { isMainFrame: true, requestingUrl: `${ORIGIN}/` })
+  })
+  assert.equal(fontsOk, true)
+
+  const fontsOtherWcDenied = await new Promise((resolve) => {
+    reqHandler({ id: 2, getURL: () => `${ORIGIN}/` }, 'local-fonts', resolve, { isMainFrame: true, requestingUrl: `${ORIGIN}/` })
+  })
+  assert.equal(fontsOtherWcDenied, false)
+
+  const fontsSubframeDenied = await new Promise((resolve) => {
+    reqHandler(mainWc, 'local-fonts', resolve, { isMainFrame: false, requestingUrl: `${ORIGIN}/` })
+  })
+  assert.equal(fontsSubframeDenied, false)
+
+  const fontsParentFrameDenied = await new Promise((resolve) => {
+    reqHandler(mainWc, 'local-fonts', resolve, {
+      requestingUrl: `${ORIGIN}/`,
+      frame: { url: `${ORIGIN}/api/bot-canvas/t1/entry.html`, parent: { url: `${ORIGIN}/`, parent: null } },
+    })
+  })
+  assert.equal(fontsParentFrameDenied, false)
+
+  const fontsForeignDenied = await new Promise((resolve) => {
+    reqHandler(mainWc, 'local-fonts', resolve, { isMainFrame: true, requestingUrl: 'https://evil.example/' })
+  })
+  assert.equal(fontsForeignDenied, false)
+
+  const fontsOpaqueOriginDenied = await new Promise((resolve) => {
+    reqHandler(mainWc, 'local-fonts', resolve, { isMainFrame: true, requestingUrl: `${ORIGIN}/`, securityOrigin: 'null' })
+  })
+  assert.equal(fontsOpaqueOriginDenied, false)
+
+  for (const deniedPerm of ['geolocation', 'notifications', 'unknown']) {
+    const allowed = await new Promise((resolve) => {
+      reqHandler(mainWc, deniedPerm, resolve, { isMainFrame: true, requestingUrl: `${ORIGIN}/` })
+    })
+    assert.equal(allowed, false, `${deniedPerm} must stay denied by default`)
+  }
 
   const videoDenied = await new Promise((resolve) => {
     reqHandler(mainWc, 'media', resolve, { isMainFrame: true, requestingUrl: `${ORIGIN}/`, mediaTypes: ['audio', 'video'] })
