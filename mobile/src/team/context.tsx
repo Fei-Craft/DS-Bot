@@ -7,6 +7,7 @@ import type { TeamState } from '../connection.ts'
 import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
 import { loadCloudSession, onCloudAuthChange } from './cloud-auth.ts'
 import { isOfficialRelayUrl } from './cloud-auth-core.ts'
+import { onDshAuthChange } from './dsh-auth.ts'
 import { abortHostStagedAttachments, clearAllDraftAttachments, clearHostDraftAttachments, flushPendingHostAborts, setHostAbortCall } from '../screens/chat/draft-attachments.ts'
 import { clearAllChatDrafts, clearHostDrafts } from '../screens/chat/draft-state.ts'
 import { clearAllDraftText } from '../screens/chat/draft-text.ts'
@@ -127,7 +128,11 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
   }, [])
   const hooks = useMemo<TeamLinkHooks>(() => ({
     keepAliveInBackground: () => Platform.OS === 'web' || keepAliveBg.current,
-    subscribeCloudAuth: onCloudAuthChange,
+    subscribeCloudAuth: (listener) => {
+      const offCloud = onCloudAuthChange(listener)
+      const offDsh = onDshAuthChange(listener)
+      return () => { offCloud(); offDsh() }
+    },
     onDialState: (dialing) => {
       setForegroundLinkDialing(computer.hostDeviceId, dialing)
     },

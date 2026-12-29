@@ -71,7 +71,7 @@ before(async () => {
   ;(globalThis as Record<string, unknown>).__openLinkAuthMock = authMock
   hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (specifier === 'react-native' || specifier === './team/cloud-auth.ts') {
+      if (specifier === 'react-native' || specifier === './team/cloud-auth.ts' || specifier === './team/dsh-auth.ts') {
         return { url: `mock:${specifier}`, shortCircuit: true }
       }
       return nextResolve(specifier, context)
@@ -91,6 +91,20 @@ before(async () => {
             export const getCloudAccessToken = async () => 'tok'
             export const isAccountAuthError = () => false
             export const invalidateRelayAuthInfo = () => {}
+          `,
+        }
+      }
+      if (url === 'mock:./team/dsh-auth.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const isDshComputer = (c) => Boolean(c && (c.protocol === 'dsh-remote' || /^https?:\\/\\//i.test(c.server || '')))
+            export const loadDshSession = async () => null
+            export const getDshSessionEpoch = () => 0
+            export const clearDshSession = async () => false
+            export const getDshAccessToken = async () => null
+            export const resolveDshClientIdentity = async (_s, id) => id
           `,
         }
       }
@@ -219,4 +233,17 @@ test('openLink records linkUsesCloudAuth from resolveRelayTokenIssuer for self-h
   } finally {
     Object.assign(authMock, prev)
   }
+})
+
+test('openLink requires DSH account sign-in before dialing a dsh-remote computer', async () => {
+  await assert.rejects(
+    openLinkFn({
+      protocol: 'dsh-remote',
+      server: 'https://dsh.r2049.cn',
+      hostDeviceId: '00000000-0000-8000-8000-000000000001',
+      hostKey: computer.hostKey,
+      name: 'Studio Mac',
+    }, identity),
+    (error: { code?: string; dshServer?: string }) => error.code === 'ACCOUNT_AUTH_REQUIRED' && error.dshServer === 'https://dsh.r2049.cn',
+  )
 })

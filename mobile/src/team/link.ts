@@ -1155,6 +1155,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       }
     }
   }, [
+    computer.protocol,
     computer.server,
     computer.hostDeviceId,
     computer.hostKey,
