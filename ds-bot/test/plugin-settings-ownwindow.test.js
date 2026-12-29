@@ -99,9 +99,7 @@ function loadInSandbox(code, react, extraGlobals = {}) {
   runInNewContext(code, {
     module: mod,
     exports: mod.exports,
-    window: win,
     self: win,
-    document: doc,
     navigator: win.navigator,
     localStorage: storage,
     sessionStorage: storage,
@@ -124,6 +122,8 @@ function loadInSandbox(code, react, extraGlobals = {}) {
       return new Proxy({}, { get: (_, key) => key })
     },
     ...extraGlobals,
+    window: Object.assign(win, extraGlobals.window),
+    document: Object.assign(doc, extraGlobals.document),
   })
   return mod.exports
 }
@@ -139,7 +139,7 @@ const settingsBundle = await bundleModule(`
   export { ShortcutsPage } from './src/client/shortcuts-page.js'
 `)
 
-function capturePluginOverlayEntry({ globals, list, openSession } = {}) {
+function capturePluginOverlayEntry({ globals, list, openSession, panelInfo } = {}) {
   const react = makeReact()
   const { apply } = loadInSandbox(indexBundle, react, globals)
   const registered = []
@@ -171,7 +171,7 @@ function capturePluginOverlayEntry({ globals, list, openSession } = {}) {
       uiSession: { adapter: { current: { getSnapshot: () => ({}), subscribe: () => () => {} } } },
       uiWorkspace: { openSession: openSession ?? (() => {}) },
       theme: { overrideTokens: () => () => {} },
-      layout: { toggleSidebar: () => {}, selectPanel: () => {}, panelInfo: { getSnapshot: () => ({ activePanelId: null }) } },
+      layout: { toggleSidebar: () => {}, selectPanel: () => {}, panelInfo: panelInfo ?? { getSnapshot: () => ({ activePanelId: null }) } },
       get: () => undefined,
       on: () => () => {},
       inject: () => ({ dispose: () => {} }),
@@ -185,13 +185,13 @@ function capturePluginOverlayEntry({ globals, list, openSession } = {}) {
   }
   apply(makeCtx())
   const entry = registered.find(row => row.options?.name === 'shell.overlay' && row.options?.id === 'bot')
-  return { entry, dispose: () => { for (const fn of disposers.reverse()) try { fn() } catch {} } }
+  return { entry, dispose: () => { for (const fn of disposers.splice(0).reverse()) try { fn() } catch {} } }
 }
 
 const makeRoster = () => ({ ready: true, byId: {}, roomsById: {}, bots: [], rooms: [], models: [], prefs: {} })
 const makeActions = () => ({ openSettings: () => {}, closeSettings: () => {}, setSurface: () => {}, providers: async () => ({ available: true, providers: [] }) })
 
-function approvalFixture(t) {
+function approvalFixture(t, { panelInfo, globals } = {}) {
   const notes = []
   const opened = []
   const ids = ['b1', 'b2']
@@ -201,9 +201,10 @@ function approvalFixture(t) {
   })
   const list = createSource(sessions('b1'))
   const { entry, dispose } = capturePluginOverlayEntry({
-    list,
+    list, panelInfo,
     openSession: id => opened.push(id),
     globals: {
+      ...globals,
       Notification: class {
         static permission = 'granted'
         constructor() { notes.push(this) }
@@ -219,8 +220,68 @@ function approvalFixture(t) {
     hooks.work.set({ bots: {}, approvals: [{ id: String(++seq), sessionId, botId: sessionId, at: Date.now() }] })
     return notes.shift()
   }
-  return { hooks, actions, request, opened, retain: id => list.set(sessions(id)) }
+  return { hooks, actions, request, opened, list, dispose, retain: id => list.set(sessions(id)) }
 }
+
+for (const initiallyFocused of [true, false]) {
+  test(`#4569: a DSH panel keeps the retained reply unread (focused=${initiallyFocused})`, (t) => {
+    const panelInfo = createSource({ activePanelId: null })
+    let focused = initiallyFocused
+    const win = new EventTarget()
+    const { hooks, list, dispose } = approvalFixture(t, {
+      panelInfo,
+      globals: {
+        document: { hasFocus: () => focused },
+        window: { addEventListener: win.addEventListener.bind(win), removeEventListener: win.removeEventListener.bind(win) },
+      },
+    })
+    const outline = turns => list.set(state => ({
+      ...state, projectionsBySession: { b1: { values: { turnOutline: turns.map(turn => ({ turn, response: 'reply' })) } } },
+    }))
+    const dot = () => hooks.botCompletions.getSnapshot().b1
+    outline([])
+    panelInfo.set({ activePanelId: 'settings' })
+    outline([1])
+    assert.equal(dot(), true, 'the panel hides the incoming reply')
+    focused = true
+    win.dispatchEvent(new Event('focus'))
+    assert.equal(dot(), true, 'focus alone does not reveal the chat')
+    panelInfo.set({ activePanelId: null })
+    assert.equal(dot(), undefined, 'closing the panel needs no session update')
+    panelInfo.set({ activePanelId: 'settings' })
+    outline([1, 2])
+    dispose()
+    panelInfo.set({ activePanelId: null })
+    assert.equal(dot(), true, 'disposed listeners cannot advance the read boundary')
+  })
+}
+
+for (const open of ['openSession', 'openAgentSession']) {
+  test(`#4569: covered ${open} to the retained session leaves no read target`, (t) => {
+    const { actions, hooks, opened } = approvalFixture(t)
+    actions.openMemory('b1')
+    actions[open]('b1')
+    assert.deepEqual(opened, [])
+    assert.equal(hooks.ui.getSnapshot().inboxTarget, null)
+  })
+}
+
+test('#4569: dismissing a failed Bot wait without switching clears its read target', async (t) => {
+  const { hooks, actions, opened } = approvalFixture(t)
+  hooks.roster.set(indexRoster({ bots: [
+    { id: 'b1', name: 'Alpha', sessionId: 'b1', parts: ['b1'] },
+    { id: 'lost', name: 'Lost', sessionId: 'lost', parts: ['lost'], sessionMissing: 'lost' },
+  ], rooms: [] }))
+  actions.openSettings()
+  actions.openSession('lost')
+  actions.closeSettings()
+  assert.equal(hooks.ui.getSnapshot().pendingOpen?.failed, true)
+  hooks.roster.set(indexRoster({ bots: [{ id: 'b1', name: 'Alpha', sessionId: 'b1', parts: ['b1'] }], rooms: [] }))
+  await actions.recoverOpening('lost')
+  assert.deepEqual(opened, [])
+  assert.equal(hooks.ui.getSnapshot().pendingOpen, null)
+  assert.equal(hooks.ui.getSnapshot().inboxTarget, null)
+})
 
 test('#4569: plugin approval notices honor Memory and shared chat coverage', (t) => {
   const { actions, hooks, request } = approvalFixture(t)

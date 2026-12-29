@@ -119216,7 +119216,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   }, []);
   (0, import_react122.useEffect)(() => {
     const prefs = current;
-    const open = isWindowWatching();
+    const open = isWindowWatching() && !actionsRef.current?.chatCovered?.();
     const rows2 = notificationRows({ statuses, roster });
     const next = /* @__PURE__ */ new Map();
     for (const row of rows2) {
@@ -146018,7 +146018,7 @@ function installAgentForks({ sessions: sessions3, ownerOf, hasAgent, pending, ad
 
 // src/client/bot-completions.js
 init_text();
-function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui, onReconcile }) {
+function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui, onReconcile, isCovered = isChatCovered, subscribeCover }) {
   const seen = /* @__PURE__ */ new Map();
   let lastTarget = null;
   let pendingTarget = null;
@@ -146028,7 +146028,7 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
     const statusMap = statuses?.getSnapshot();
     const uiSnap = ui?.getSnapshot?.();
     const inboxOpen = uiSnap?.inbox === true;
-    const watching2 = isWindowWatching() && !isChatCovered(uiSnap);
+    const watching2 = isWindowWatching() && !isCovered(uiSnap);
     const rawTarget = typeof uiSnap?.inboxTarget === "string" && uiSnap.inboxTarget !== "" ? uiSnap.inboxTarget : null;
     if (inboxOpen) {
       lastTarget = null;
@@ -146082,6 +146082,7 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
   const offSessions = sessions3.subscribe(sync);
   const offStatus = statuses?.subscribe(sync);
   const offUi = ui?.subscribe?.(sync);
+  const offCover = subscribeCover?.(sync);
   const offReconcile = typeof onReconcile === "function" ? onReconcile((sessionId, maxTurn) => {
     if (!seen.has(sessionId) || !Number.isInteger(maxTurn)) return;
     if (seen.get(sessionId) > maxTurn) {
@@ -146097,6 +146098,7 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
     offSessions();
     offStatus?.();
     offUi?.();
+    offCover?.();
     offReconcile?.();
   };
 }
@@ -146561,10 +146563,13 @@ ${rules.join("\n")}` : rules.join("\n");
   const clearReadTarget = () => {
     if (ui.getSnapshot().inboxTarget) ui.set((state) => ({ ...state, inboxTarget: null }));
   };
+  const dismissOpening = () => {
+    endOpening();
+    clearReadTarget();
+  };
   const failOpening = (target, reason = "missing") => {
     if (ownerOfSession2(target) === void 0) {
-      endOpening();
-      clearReadTarget();
+      dismissOpening();
       actions.reportError(new Error(t(reason === "timeout" ? "This session is not available yet." : "This session is no longer available.")), "open-session");
       return;
     }
@@ -146584,9 +146589,10 @@ ${rules.join("\n")}` : rules.join("\n");
     onRecovered: (target) => {
       nav.bumpNavSeq();
       setPlain(false);
+      if (target === mainView()) clearReadTarget();
       show2(target);
     },
-    onMissingAfterRecover: () => endOpening(),
+    onMissingAfterRecover: dismissOpening,
     shouldAbortLand: (last) => {
       const now3 = mainView();
       if (!last || now3 === void 0 || now3 === last.sessionId) return false;
@@ -146686,7 +146692,7 @@ ${rules.join("\n")}` : rules.join("\n");
       isAgentSession: (id) => isAgentSessionId(id),
       openTeamSession: ({ id, target, message }) => {
         const covered = chatCovered();
-        ui.set((state) => covered || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inboxTarget ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: covered ? target : null } : state);
+        ui.set((state) => covered || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inboxTarget ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: covered && target !== mainView() ? target : null } : state);
         setPlain(false);
         show2(target);
         const jump = messageJumpTarget(id, message);
@@ -146711,7 +146717,7 @@ ${rules.join("\n")}` : rules.join("\n");
         cancelMessageJump = null;
         clearEarlierJump();
         const covered = chatCovered();
-        ui.set((state) => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: covered ? sessionId : null, details: null, view: "details", renaming: false, tab: null, task: null, taskDeck: null, voice: null }));
+        ui.set((state) => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: covered && sessionId !== mainView() ? sessionId : null, details: null, view: "details", renaming: false, tab: null, task: null, taskDeck: null, voice: null }));
         setPlain(true);
         show2(sessionId);
       },
@@ -147000,6 +147006,7 @@ ${rules.join("\n")}` : rules.join("\n");
       holdSettingsLook: () => holdSettingsLookFn()
     },
     extra: {
+      chatCovered,
       // DSH-only settings shell onboarding & seat coordination.
       openHarnessOnboarding: (id) => settingsShell?.openOnboarding(id),
       seatAccount: (on2) => ui.set((state) => state.accountSeated === on2 ? state : { ...state, accountSeated: on2 })
@@ -147579,7 +147586,9 @@ ${rules.join("\n")}` : rules.join("\n");
     sessions: ctx.sessions.list,
     statuses: sessionStatus.source,
     unread: botCompletions,
-    ui
+    ui,
+    isCovered: chatCovered,
+    subscribeCover: (sync) => ctx.layout.panelInfo?.subscribe?.(sync)
   }), "ds-bot: sidebar completions");
   ctx.effect(() => {
     const history = createSessionHistory();

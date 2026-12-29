@@ -100,6 +100,21 @@ test('#4569: NotificationWatcher only silences an active reply in a visible, foc
   }
 })
 
+test('#4569: a focused but covered chat notifies once for an unread reply', () => {
+  const notices = []
+  let covered = false
+  const render = mountWatcher({ hasFocus: () => true }, { notify: note => notices.push(note.sessionId) }, {
+    chatCovered: () => covered,
+  })
+  render(false)
+  covered = true
+  render(true)
+  render(true)
+  covered = false
+  render(true)
+  assert.deepEqual(notices, ['b1'])
+})
+
 test('#4569: shell notifications select the destination before dismissing Settings or Memory', () => {
   for (const target of ['b2', 'b1']) {
     let open

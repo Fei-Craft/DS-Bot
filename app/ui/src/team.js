@@ -98,6 +98,7 @@ export function createTeam({ onPluginsChange } = {}) {
     partFor,
   } = store
 
+  const chatCovered = () => isChatCovered(ui.getSnapshot())
   let restartFeed = () => {}
   const sessionHistory = createSessionHistory()
   let applyingHistory = 0
@@ -876,6 +877,7 @@ export function createTeam({ onPluginsChange } = {}) {
     },
     extra: {
       ...classic.extraActions,
+      chatCovered,
       uploadAttachment: (file, opts) => uploadAttachmentHttp(file, opts),
       refreshLocale: () => pull().catch(() => {}),
       openShortcuts: () => ui.set(state => ({ ...state, shortcuts: true, menu: null, palette: null, groupSearch: null })),
@@ -1312,13 +1314,13 @@ export function createTeam({ onPluginsChange } = {}) {
   surface.subscribe(syncHistory)
   roster.subscribe(syncHistory)
   const clearActiveUnreadIfWatching = () => {
-    if (isChatCovered(ui.getSnapshot()) || !isWindowWatching()) return
+    if (chatCovered() || !isWindowWatching()) return
     const active = shown.getSnapshot()
     if (active) setStatus(active, { completionUnread: false })
   }
-  let wasCovered = isChatCovered(ui.getSnapshot())
+  let wasCovered = chatCovered()
   ui.subscribe(() => {
-    const covered = isChatCovered(ui.getSnapshot())
+    const covered = chatCovered()
     if (wasCovered && !covered) clearActiveUnreadIfWatching()
     wasCovered = covered
   })
@@ -1406,7 +1408,7 @@ export function createTeam({ onPluginsChange } = {}) {
       work,
       roster,
       shownSession: () => shown.getSnapshot(),
-      chatCovered: () => isChatCovered(ui.getSnapshot()),
+      chatCovered,
       openSession: (id) => {
         actions.openSession(id)
         actions.closeSettings()

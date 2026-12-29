@@ -93,7 +93,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
 
   useEffect(() => {
     const prefs = current
-    const open = isWindowWatching()
+    const open = isWindowWatching() && !actionsRef.current?.chatCovered?.()
     const rows = notificationRows({ statuses, roster })
     const next = new Map()
     for (const row of rows) {

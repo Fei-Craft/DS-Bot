@@ -611,14 +611,18 @@ export function apply(ctx) {
   const clearReadTarget = () => {
     if (ui.getSnapshot().inboxTarget) ui.set(state => ({ ...state, inboxTarget: null }))
   }
+  // A failed opening can close without a main-view change to release the read guard.
+  const dismissOpening = () => {
+    endOpening()
+    clearReadTarget()
+  }
   // A wait that cannot succeed. The roster already knows a Bot lost this Session (the
   // Host marks it when a model selection comes back not-found): keep the cover as a
   // failure card with a way out. Standalone DSH Agent sessions have no cover, so report
   // the failure directly when one never arrives.
   const failOpening = (target, reason = 'missing') => {
     if (ownerOfSession(target) === undefined) {
-      endOpening()
-      clearReadTarget()
+      dismissOpening()
       actions.reportError(new Error(t(reason === 'timeout' ? 'This session is not available yet.' : 'This session is no longer available.')), 'open-session')
       return
     }
@@ -635,9 +639,10 @@ export function apply(ctx) {
     onRecovered: (target) => {
       nav.bumpNavSeq()
       setPlain(false)
+      if (target === mainView()) clearReadTarget()
       show(target)
     },
-    onMissingAfterRecover: () => endOpening(),
+    onMissingAfterRecover: dismissOpening,
     shouldAbortLand: (last) => {
       const now = mainView()
       if (!last || now === undefined || now === last.sessionId) return false
@@ -753,7 +758,7 @@ export function apply(ctx) {
         // read guard until the shell actually displays the requested part.
         const covered = chatCovered()
         ui.set(state => (covered || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inboxTarget
-          ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: covered ? target : null }
+          ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: covered && target !== mainView() ? target : null }
           : state))
         setPlain(false)
         show(target)
@@ -782,7 +787,7 @@ export function apply(ctx) {
         cancelMessageJump = null
         clearEarlierJump()
         const covered = chatCovered()
-        ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: covered ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null, voice: null }))
+        ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: covered && sessionId !== mainView() ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null, voice: null }))
         setPlain(true)
         show(sessionId)
       },
@@ -1074,6 +1079,7 @@ export function apply(ctx) {
       holdSettingsLook: () => holdSettingsLookFn(),
     },
     extra: {
+      chatCovered,
       // DSH-only settings shell onboarding & seat coordination.
       openHarnessOnboarding: id => settingsShell?.openOnboarding(id),
       seatAccount: on => ui.set(state => (state.accountSeated === on ? state : { ...state, accountSeated: on })),
@@ -1695,6 +1701,8 @@ export function apply(ctx) {
 
   ctx.effect(() => watchBotCompletions({
     roster, sessions: ctx.sessions.list, statuses: sessionStatus.source, unread: botCompletions, ui,
+    isCovered: chatCovered,
+    subscribeCover: sync => ctx.layout.panelInfo?.subscribe?.(sync),
   }), 'ds-bot: sidebar completions')
 
   ctx.effect(() => {

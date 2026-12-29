@@ -506,6 +506,7 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
     await t.test(`#4569: refocusing behind ${dialog} keeps both unread indicators until dismissal`, () => {
       if (dialog === 'Settings') team.actions.openSettings()
       else team.actions.openMemory('b1')
+      const covered = team.actions.chatCovered?.()
       isFocused = false
       sandbox.__feedCb('message', { sessionId: 'b1', item: { kind: 'bot', text: dialog, seq } })
       isFocused = true
@@ -513,6 +514,8 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
       const flag = team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread)
       const dot = team.hooks.useBotCompletions(value => value.b1)
       team.actions[`close${dialog}`]()
+      assert.equal(covered, true)
+      assert.equal(team.actions.chatCovered(), false)
       assert.equal(flag, true, 'a dialog still covers the chat')
       assert.equal(dot, true)
       assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), false)

@@ -1,7 +1,7 @@
 import { isChatCovered, isWindowWatching } from './chat-visibility.js'
 import { currentPart, turnOutlineOf } from './text.js'
 
-export function watchBotCompletions({ roster, sessions, statuses, unread, ui, onReconcile }) {
+export function watchBotCompletions({ roster, sessions, statuses, unread, ui, onReconcile, isCovered = isChatCovered, subscribeCover }) {
   const seen = new Map()
   let lastTarget = null
   let pendingTarget = null
@@ -11,7 +11,7 @@ export function watchBotCompletions({ roster, sessions, statuses, unread, ui, on
     const statusMap = statuses?.getSnapshot()
     const uiSnap = ui?.getSnapshot?.()
     const inboxOpen = uiSnap?.inbox === true
-    const watching = isWindowWatching() && !isChatCovered(uiSnap)
+    const watching = isWindowWatching() && !isCovered(uiSnap)
     const rawTarget = typeof uiSnap?.inboxTarget === 'string' && uiSnap.inboxTarget !== '' ? uiSnap.inboxTarget : null
     if (inboxOpen) {
       lastTarget = null
@@ -69,6 +69,7 @@ export function watchBotCompletions({ roster, sessions, statuses, unread, ui, on
   const offSessions = sessions.subscribe(sync)
   const offStatus = statuses?.subscribe(sync)
   const offUi = ui?.subscribe?.(sync)
+  const offCover = subscribeCover?.(sync)
   const offReconcile = typeof onReconcile === 'function'
     ? onReconcile((sessionId, maxTurn) => {
       if (!seen.has(sessionId) || !Number.isInteger(maxTurn)) return
@@ -86,6 +87,7 @@ export function watchBotCompletions({ roster, sessions, statuses, unread, ui, on
     offSessions()
     offStatus?.()
     offUi?.()
+    offCover?.()
     offReconcile?.()
   }
 }
