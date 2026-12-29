@@ -8933,13 +8933,97 @@ test('PR #4632 R8 R13: MF1 unit chain group context across links and legal $() s
     `$z=1; $o=0; Write-Error 'skip' && $($z = 'q'; ($o = 'w')); $f = $z + $o`,
   ]
   for (const script of condGroupScripts) {
-    const fl = privacyExports.analyzeShellFlow(script, project, {}, opts)
+    const fl = privacyExports.analyzeShellFlow(script + '; ' + r13Tail(), project, {}, opts)
     const zVals = readVar(fl.endState.localVars, 'z') || []
     const fVals = (readVar(fl.endState.localVars, 'f') || []).map(v => (typeof v === 'symbol' ? 'sym' : v))
     assert.ok(zVals.includes('1'), 'conditional group must union old numeric value into z: ' + JSON.stringify(zVals) + ' for ' + script)
     assert.ok(!fVals.includes('qw') && fVals.includes('sym'), 'conditional group write taint must be unknown so + yields INDET symbol, not qw: ' + JSON.stringify(fVals))
     assert.ok(!fl.candidates.some(c => c.raw === './dqwa40000-1111-4222-8333-444444444444'), 'must not emit fake exact ./dqw... candidate: ' + JSON.stringify(fl.candidates.map(c => c.raw)))
   }
+})
+
+test('PR #4632 R8 R14: MF1 chain continuation survives LF CRLF newline and comment trivia', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  // RFC0046 pipeline_chain "&&" [newlines] pipeline: newline/comment after && is trivia inside the chain,
+  // so left Write-Error failure skips the next-line group and $f stays '1' (path './' + P).
+  const attacks = [
+    '$f=\'1\'; Write-Error \'skip\' && ($h=\'x\') &&\n    ($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Error \'skip\' && ($h=\'x\') &&\r\n    ($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Error \'skip\' && ($h=\'x\') &&\n  # comment line\n    ($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Error \'skip\' && ($h=\'x\') && # inline comment\n    ($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Error \'skip\' && ($h=\'x\') &&\n    $($f=\'x\'); ' + r13Tail(),
+  ]
+  const leaked = []
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'chain newline/comment continuation must keep group conditional (real path is ./' + P + '): ' + JSON.stringify(leaked))
+})
+
+test('PR #4632 R8 R14: MF2 conditional command parenthesized and subexpression arguments inherit command condition', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  // Write-Error fails left pipeline so right Write-Output pipeline (including its argument expressions) never runs;
+  // Write-Output 'ok' succeeds so || right pipeline never runs. In all cases $f stays '1' -> './' + P.
+  const attacks = [
+    '$f=\'1\'; Write-Error \'skip\' && Write-Output ($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Error \'skip\' && Write-Output $($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Output \'ok\' || Write-Output ($f=\'x\'); ' + r13Tail(),
+    '$f=\'1\'; Write-Output \'ok\' || Write-Output $($f=\'x\'); ' + r13Tail(),
+  ]
+  const leaked = []
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'conditional command argument assignments must inherit command condition (real path is ./' + P + '): ' + JSON.stringify(leaked))
+
+  // Post-guard unit locks (run after fix; pre-fix stops at guard above):
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R14 unit check')
+  const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+  // Conditional command's multi-statement $() argument keeps inner writes unioned (old '1' not overwritten away).
+  const innerSub = privacyExports.analyzeShellFlow('$f=\'1\'; Write-Error \'skip\' && Write-Output $($f=\'x\'; $g=$f)', env.project, {}, opts)
+  assert.ok((readVar(innerSub.endState.localVars, 'f') || []).includes('1'), 'inner write inside conditional $() argument must union old value, got ' + JSON.stringify(readVar(innerSub.endState.localVars, 'f')))
+  // Unconditional command argument stays non-conditional exact overwrite (no spurious conditional union).
+  for (const cmd of ['$f=\'1\'; Write-Output ($f=\'x\')', '$f=\'1\'; Write-Output $($f=\'x\')']) {
+    const plainArg = privacyExports.analyzeShellFlow(cmd, env.project, {}, opts)
+    assert.deepEqual(readVar(plainArg.endState.localVars, 'f'), ['x'], 'unconditional command argument must stay exact overwrite: ' + cmd)
+  }
+})
+
+test('PR #4632 R8 R14: closure locks for newline statement boundary and unconditional group precision', { skip: process.platform === 'win32' }, (t) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r14-closure-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+
+  // Newline AFTER a fully closed chain group (not after && itself) starts a new statement that really executes.
+  const closedChainBoundary = privacyExports.analyzeShellFlow('$f=\'1\'; Write-Error \'skip\' && ($h=\'x\')\n$f=\'b\'', project, {}, opts)
+  assert.deepEqual(readVar(closedChainBoundary.endState.localVars, 'f'), ['b'], 'newline after closed chain must start a non-conditional statement')
+  const plainGroup = privacyExports.analyzeShellFlow('$f=\'1\'; ($f = \'b\'); $n = $f + $f', project, {}, opts)
+  assert.deepEqual(readVar(plainGroup.endState.localVars, 'f'), ['b'], 'ordinary non-conditional group overwrite must stay exact')
+  assert.ok((readVar(plainGroup.endState.localVars, 'n') || []).includes('bb'), 'non-conditional string group write keeps bb concat')
 })
 
 

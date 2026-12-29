@@ -3576,7 +3576,8 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       segStart = -1
     } else if (nextSep === '&&' || nextSep === '||') {
       pendingChainSep = nextSep
-    } else if (nextSep === '' || nextSep === ';' || nextSep === '\n' || nextSep === '\r' || nextSep === '|' || nextSep === '&') {
+    } else if (nextSep === '' || nextSep === ';' || nextSep === '|' || nextSep === '&') {
+      // Chain RHS allows newline trivia ([newlines]); only real statement/pipeline boundaries clear pending.
       pendingChainSep = ''
     }
     if (nextSep === '' || nextSep === ';' || nextSep === '\n' || nextSep === '\r'
@@ -3760,6 +3761,11 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       tokenQuoted = true
       prevUnquotedDollar = false
       quote = ch
+      continue
+    }
+    if (ch === '#' && paramDepth === 0 && !hasToken && (i === 0 || /[\s;|&()`]/.test(text[i - 1]))) {
+      // Unquoted line comment at word start: skip trivia up to (not including) the line break.
+      while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i += 1
       continue
     }
     if (ch === '$' && text[i + 1] === '(') {
@@ -6456,6 +6462,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
   let loopDepth = 0
   const branchStack = []
   let prevSep = ''
+  let pendingArgGroupCond = false
   let cwdUncertain = initialUncertain
   let uncertainCwdBlocked = false
   let andFallback = null
@@ -6529,12 +6536,14 @@ function analyzeShellFlow(rawText, initialBase, vars, {
   let psBlockIdx = 0
   for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
     const event = events[evIdx]
+    const argGroupCond = pendingArgGroupCond
+    pendingArgGroupCond = false
     if (event.kind === 'push') {
       const groupOnly = powerShell && (event.grouping === true || event.pushKind === 'subst')
       const parentGroupCond = pushGroupOnly.length > 0 && pushGroupOnly[pushGroupOnly.length - 1] === true
         && groupCondStack[groupCondStack.length - 1] === true
       const entrySep = (event.chainSep === '&&' || event.chainSep === '||') ? event.chainSep : prevSep
-      groupCondStack.push(groupOnly && (parentGroupCond || entrySep === '&&' || entrySep === '||'))
+      groupCondStack.push(groupOnly && (argGroupCond || parentGroupCond || entrySep === '&&' || entrySep === '||'))
       pushGroupOnly.push(groupOnly)
       if (groupOnly) {
         prevSep = ''
@@ -7027,6 +7036,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     if (!openedAndChainCd && nextSep !== '&&') {
       restoreAndFallback()
     }
+    pendingArgGroupCond = conditional && (nextSep === '(' || nextSep === '$(')
     prevSep = nextSep
   }
   restoreAndFallback()
@@ -7842,17 +7852,20 @@ export function install(rt) {
       let loopDepth = 0
       const branchStack = []
       let prevSep = ''
+      let pendingArgGroupCond = false
       const events = parseShellFlow(segmentText, { braceExpansion, posixEscape })
       const psBlocks = powerShell && depth < 3 ? extractPowerShellScriptBlocks(segmentText) : []
       let psBlockIdx = 0
       for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
         const event = events[evIdx]
+        const argGroupCond = pendingArgGroupCond
+        pendingArgGroupCond = false
         if (event.kind === 'push') {
           const groupOnly = powerShell && (event.grouping === true || event.pushKind === 'subst')
           const parentGroupCond = pushGroupOnly.length > 0 && pushGroupOnly[pushGroupOnly.length - 1] === true
             && groupCondStack[groupCondStack.length - 1] === true
           const entrySep = (event.chainSep === '&&' || event.chainSep === '||') ? event.chainSep : prevSep
-          groupCondStack.push(groupOnly && (parentGroupCond || entrySep === '&&' || entrySep === '||'))
+          groupCondStack.push(groupOnly && (argGroupCond || parentGroupCond || entrySep === '&&' || entrySep === '||'))
           pushGroupOnly.push(groupOnly)
           if (groupOnly) {
             prevSep = ''
@@ -7922,6 +7935,7 @@ export function install(rt) {
           }
           if (expandedLine.length > 0) add(expandedLine.join(' '))
         }
+        pendingArgGroupCond = conditional && (nextSep === '(' || nextSep === '$(')
         prevSep = nextSep
       }
       return localVars
