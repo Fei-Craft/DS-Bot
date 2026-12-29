@@ -2803,6 +2803,59 @@ var init_zh = __esm({
       "Official": "官方",
       "Show more ({count})": "显示更多（剩余 {count} 个）",
       "Official registry": "官方收录仓库",
+      "Preview local plugin": "预览本地插件",
+      "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
+      "Confirm installation": "确认安装",
+      "Confirm update or repair": "确认更新或修复",
+      "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "已安装，但无法确认是否已保存到磁盘。请重新预览同一目录并确认修复，以重试保存。",
+      "Move existing installation": "迁移现有安装",
+      "This name is reserved by a connector.": "此名称已被连接器保留。",
+      "This name is used by a manual capability.": "此名称已被手动能力使用。",
+      "This name is used by a built-in capability.": "此名称已被内置能力使用。",
+      "This name is used by {component} in {plugin}.": "此名称已被 {plugin} 的 {component} 使用。",
+      "This name is used by another plugin.": "此名称已被其他插件使用。",
+      "Managed plugins": "受管插件",
+      "Not authorized": "未授权",
+      "Preview only. Nothing will be installed or run.": "仅供预览，不会安装或运行任何内容。",
+      "Schema version": "架构版本",
+      "Fingerprint": "指纹",
+      "Skipped unsupported hooks.json": "已跳过暂不支持的 hooks.json",
+      "No usable components": "没有可用组件",
+      "Missing plugin.json": "缺少 plugin.json",
+      "Missing or invalid plugin.json": "plugin.json 缺失或无效",
+      "Unsupported plugin.json schema": "不支持此 plugin.json 架构",
+      "Skipped invalid mcp.json": "已跳过无效的 mcp.json",
+      "Skipped mismatched mcp.json schema": "已跳过架构不匹配的 mcp.json",
+      "Invalid skills directory": "技能目录无效",
+      "Choose a local plugin directory": "请选择一个本地插件目录",
+      "Choose a directory without links": "请选择不包含符号链接的目录",
+      "Unsafe plugin directory": "插件目录不安全",
+      "Too many plugin entries": "插件文件数量超出上限",
+      "Invalid plugin path": "插件路径无效",
+      "Plugin links and special files are not supported": "不支持插件链接和特殊文件",
+      "Plugin size limit exceeded": "插件大小超出上限",
+      "Plugin entry changed": "预览期间插件内容发生变化",
+      "Plugin file changed size": "预览期间插件文件大小发生变化",
+      "Invalid plugin name": "插件名称无效",
+      "Preview requires a local directory": "预览需要本地目录",
+      "Plugin directory changed": "预览期间插件目录发生变化",
+      "Plugin changed since preview": "预览后插件内容已变化，请重新预览",
+      "Unsafe managed plugin source": "受管插件来源目录不安全",
+      "Unknown plugin source": "未找到对应的已安装插件来源",
+      "Plugin package identity changed": "插件包标识已变化",
+      "Plugin source already registered": "该插件来源目录已登记",
+      "Stale plugin generation": "插件状态已更新，请重新预览后再试",
+      "Use the original plugin sourceId": "请通过原安装记录更新此插件",
+      "Confirm plugin source migration": "请确认迁移原插件来源目录",
+      "Unsafe managed plugin directory": "受管插件目录不安全",
+      "Managed plugin snapshot changed": "受管插件快照已变化或损坏",
+      "Invalid managed plugin installation request": "受管插件安装请求无效",
+      "Installation requires the local window": "安装需要在本地窗口中操作",
+      "Invalid or exhausted plugin generation": "插件代次无效或已达上限",
+      "Managed plugin component is conflicted": "受管插件组件存在名称冲突",
+      "Install as separate copy": "作为单独副本安装",
+      "This name is reserved by removed {component} in {plugin}.": "此名称仍由 {plugin} 中已移除的 {component} 保留。",
+      "This name is used by plugin {plugin}.": "此名称已被插件 {plugin} 使用。",
       "Registry name": "仓库名称",
       "Add source": "添加来源",
       "Copied command": "已复制命令",
@@ -3662,6 +3715,12 @@ var init_zh = __esm({
       "Search plugins": "搜索插件"
     };
     HOST_ERRORS = [
+      [/^Invalid plugin\.json field ([a-zA-Z0-9_.-]+)$/u, "plugin.json 中的字段 $1 无效"],
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "已忽略 plugin.json 中的未知字段$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过无效技能$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过无效的 MCP 服务$1"],
+      [/^Skipped MCP server with surrounding whitespace( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过名称含首尾空白的 MCP 服务$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过不受支持的 SSE 服务$1"],
       [/^Could not connect$/, "连接失败"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "连不上 $1，请检查网络后重试。"],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 没有接受这次连接，请检查密钥后重试。"],
@@ -7445,6 +7504,59 @@ var init_ja = __esm({
       "Official": "公式",
       "Show more ({count})": "さらに表示（残り {count} 件）",
       "Official registry": "公式レジストリ",
+      "Preview local plugin": "ローカルプラグインをプレビュー",
+      "Installation grants no permissions and runs no code.": "インストール時に権限の付与やコードの実行は行いません。",
+      "Confirm installation": "インストールを確定",
+      "Confirm update or repair": "更新または修復を確定",
+      "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "インストール済みですが、ディスクへの保存を確認できません。同じフォルダーを再度プレビューし、修復を確認してください。",
+      "Move existing installation": "既存のインストールを移動",
+      "This name is reserved by a connector.": "この名前はコネクターに予約されています。",
+      "This name is used by a manual capability.": "この名前は手動で追加した機能に使用されています。",
+      "This name is used by a built-in capability.": "この名前は組み込み機能に使用されています。",
+      "This name is used by {component} in {plugin}.": "この名前は {plugin} の {component} に使用されています。",
+      "This name is used by another plugin.": "この名前は別のプラグインに使用されています。",
+      "Managed plugins": "管理対象のプラグイン",
+      "Not authorized": "未承認",
+      "Preview only. Nothing will be installed or run.": "プレビューのみです。インストールや実行は行いません。",
+      "Schema version": "スキーマのバージョン",
+      "Fingerprint": "フィンガープリント",
+      "Skipped unsupported hooks.json": "未対応の hooks.json をスキップしました",
+      "No usable components": "使用可能なコンポーネントがありません",
+      "Missing plugin.json": "plugin.json がありません",
+      "Missing or invalid plugin.json": "plugin.json がないか無効です",
+      "Unsupported plugin.json schema": "未対応の plugin.json スキーマです",
+      "Skipped invalid mcp.json": "無効な mcp.json をスキップしました",
+      "Skipped mismatched mcp.json schema": "スキーマが一致しない mcp.json をスキップしました",
+      "Invalid skills directory": "スキルディレクトリが無効です",
+      "Choose a local plugin directory": "ローカルのプラグインディレクトリを選択してください",
+      "Choose a directory without links": "リンクを含まないディレクトリを選択してください",
+      "Unsafe plugin directory": "安全でないプラグインディレクトリです",
+      "Too many plugin entries": "プラグインの項目数が上限を超えています",
+      "Invalid plugin path": "無効なプラグインパスです",
+      "Plugin links and special files are not supported": "プラグインのリンクおよび特殊ファイルはサポートされていません",
+      "Plugin size limit exceeded": "プラグインのサイズ上限を超えています",
+      "Plugin entry changed": "プレビュー中にプラグイン項目が変更されました",
+      "Plugin file changed size": "プレビュー中にプラグインファイルのサイズが変更されました",
+      "Invalid plugin name": "無効なプラグイン名です",
+      "Preview requires a local directory": "プレビューにはローカルディレクトリが必要です",
+      "Plugin directory changed": "プレビュー中にプラグインディレクトリが変更されました",
+      "Plugin changed since preview": "プレビュー後にプラグインの内容が変更されました",
+      "Unsafe managed plugin source": "安全でないマネージドプラグインのソースです",
+      "Unknown plugin source": "不明なプラグインソースです",
+      "Plugin package identity changed": "プラグインパッケージの識別子が変更されました",
+      "Plugin source already registered": "このプラグインソースはすでに登録されています",
+      "Stale plugin generation": "プラグイン世代が古くなっています",
+      "Use the original plugin sourceId": "元のプラグイン sourceId を使用してください",
+      "Confirm plugin source migration": "プラグインソースの移行を確認してください",
+      "Unsafe managed plugin directory": "安全でないマネージドプラグインディレクトリです",
+      "Managed plugin snapshot changed": "マネージドプラグインのスナップショットが変更されました",
+      "Invalid managed plugin installation request": "無効なマネージドプラグインのインストール要求です",
+      "Installation requires the local window": "インストールはローカルウィンドウで行う必要があります",
+      "Invalid or exhausted plugin generation": "プラグイン世代が無効または上限に達しています",
+      "Managed plugin component is conflicted": "マネージドプラグインのコンポーネント名が競合しています",
+      "Install as separate copy": "別コピーとしてインストール",
+      "This name is reserved by removed {component} in {plugin}.": "この名前は {plugin} で削除された {component} により予約されています。",
+      "This name is used by plugin {plugin}.": "この名前はプラグイン {plugin} により使用されています。",
       "Registry name": "レジストリ名",
       "Add source": "ソースを追加",
       "Copied command": "コマンドをコピーしました",
@@ -8613,6 +8725,12 @@ var init_ja = __esm({
       "Search plugins": "プラグインを検索"
     };
     HOST_ERRORS_JA = [
+      [/^Invalid plugin\.json field ([a-zA-Z0-9_.-]+)$/u, "plugin.json のフィールド $1 が無効です"],
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "plugin.json の不明なフィールドを無視しました$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "無効なスキルをスキップしました$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "無効な MCP サーバーをスキップしました$1"],
+      [/^Skipped MCP server with surrounding whitespace( \([a-z0-9_.-]{1,64}\))?$/iu, "前後に空白を含む MCP サーバーをスキップしました$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "未対応の SSE サーバーをスキップしました$1"],
       [/^Could not connect$/, "接続できませんでした"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "$1 に接続できません。ネットワークを確認して、もう一度お試しください。"],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 が接続を受け付けませんでした。キーを確認して、もう一度お試しください。"],
@@ -12365,6 +12483,59 @@ var init_ko = __esm({
       "Official": "공식",
       "Show more ({count})": "더 보기 ({count}개 남음)",
       "Official registry": "공식 레지스트리",
+      "Preview local plugin": "로컬 플러그인 미리보기",
+      "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
+      "Confirm installation": "설치 확인",
+      "Confirm update or repair": "업데이트 또는 복구 확인",
+      "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "설치되었지만 디스크 저장을 확인할 수 없습니다. 같은 폴더를 다시 미리 보고 복구를 확인하세요.",
+      "Move existing installation": "기존 설치 이동",
+      "This name is reserved by a connector.": "이 이름은 커넥터에서 예약되어 있습니다.",
+      "This name is used by a manual capability.": "이 이름은 수동으로 추가한 기능에서 사용 중입니다.",
+      "This name is used by a built-in capability.": "이 이름은 기본 제공 기능에서 사용 중입니다.",
+      "This name is used by {component} in {plugin}.": "이 이름은 {plugin}의 {component}에서 사용 중입니다.",
+      "This name is used by another plugin.": "이 이름은 다른 플러그인에서 사용 중입니다.",
+      "Managed plugins": "관리형 플러그인",
+      "Not authorized": "권한 미부여",
+      "Preview only. Nothing will be installed or run.": "미리보기 전용입니다. 설치하거나 실행하지 않습니다.",
+      "Schema version": "스키마 버전",
+      "Fingerprint": "지문",
+      "Skipped unsupported hooks.json": "지원하지 않는 hooks.json을 건너뛰었습니다",
+      "No usable components": "사용 가능한 구성 요소가 없습니다",
+      "Missing plugin.json": "plugin.json이 없습니다",
+      "Missing or invalid plugin.json": "plugin.json이 없거나 잘못되었습니다",
+      "Unsupported plugin.json schema": "지원하지 않는 plugin.json 스키마입니다",
+      "Skipped invalid mcp.json": "잘못된 mcp.json을 건너뛰었습니다",
+      "Skipped mismatched mcp.json schema": "스키마가 일치하지 않는 mcp.json을 건너뛰었습니다",
+      "Invalid skills directory": "스킬 디렉터리가 잘못되었습니다",
+      "Choose a local plugin directory": "로컬 플러그인 디렉터리를 선택하세요",
+      "Choose a directory without links": "링크가 없는 디렉터리를 선택하세요",
+      "Unsafe plugin directory": "안전하지 않은 플러그인 디렉터리입니다",
+      "Too many plugin entries": "플러그인 항목 수가 한도를 초과했습니다",
+      "Invalid plugin path": "잘못된 플러그인 경로입니다",
+      "Plugin links and special files are not supported": "플러그인 링크 및 특수 파일은 지원되지 않습니다",
+      "Plugin size limit exceeded": "플러그인 크기 한도를 초과했습니다",
+      "Plugin entry changed": "미리보기 중 플러그인 항목이 변경되었습니다",
+      "Plugin file changed size": "미리보기 중 플러그인 파일 크기가 변경되었습니다",
+      "Invalid plugin name": "잘못된 플러그인 이름입니다",
+      "Preview requires a local directory": "미리보기에는 로컬 디렉터리가 필요합니다",
+      "Plugin directory changed": "미리보기 중 플러그인 디렉터리가 변경되었습니다",
+      "Plugin changed since preview": "미리보기 이후 플러그인이 변경되었습니다",
+      "Unsafe managed plugin source": "안전하지 않은 관리형 플러그인 소스입니다",
+      "Unknown plugin source": "알 수 없는 플러그인 소스입니다",
+      "Plugin package identity changed": "플러그인 패키지 식별자가 변경되었습니다",
+      "Plugin source already registered": "플러그인 소스가 이미 등록되어 있습니다",
+      "Stale plugin generation": "오래된 플러그인 세대입니다",
+      "Use the original plugin sourceId": "원래 플러그인 sourceId를 사용하세요",
+      "Confirm plugin source migration": "플러그인 소스 마이그레이션을 확인하세요",
+      "Unsafe managed plugin directory": "안전하지 않은 관리형 플러그인 디렉터리입니다",
+      "Managed plugin snapshot changed": "관리형 플러그인 스냅샷이 변경되었습니다",
+      "Invalid managed plugin installation request": "잘못된 관리형 플러그인 설치 요청입니다",
+      "Installation requires the local window": "설치는 로컬 창에서 수행해야 합니다",
+      "Invalid or exhausted plugin generation": "플러그인 세대가 잘못되었거나 소진되었습니다",
+      "Managed plugin component is conflicted": "관리형 플러그인 구성 요소 이름이 충돌합니다",
+      "Install as separate copy": "별도 사본으로 설치",
+      "This name is reserved by removed {component} in {plugin}.": "이 이름은 {plugin}에서 제거된 {component}이(가) 예약하고 있습니다.",
+      "This name is used by plugin {plugin}.": "이 이름은 플러그인 {plugin}에서 사용 중입니다.",
       "Registry name": "레지스트리 이름",
       "Add source": "소스 추가",
       "Copied command": "명령이 복사되었습니다",
@@ -13533,6 +13704,12 @@ var init_ko = __esm({
       "Search plugins": "플러그인 검색"
     };
     HOST_ERRORS_KO = [
+      [/^Invalid plugin\.json field ([a-zA-Z0-9_.-]+)$/u, "잘못된 plugin.json 필드 $1"],
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "plugin.json의 알 수 없는 필드를 무시했습니다$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "잘못된 스킬을 건너뛰었습니다$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "잘못된 MCP 서버를 건너뛰었습니다$1"],
+      [/^Skipped MCP server with surrounding whitespace( \([a-z0-9_.-]{1,64}\))?$/iu, "앞뒤 공백이 있는 MCP 서버를 건너뛰었습니다$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "지원되지 않는 SSE 서버를 건너뛰었습니다$1"],
       [/^Could not connect$/, "연결할 수 없습니다"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "$1에 연결할 수 없습니다. 네트워크를 확인하고 다시 시도하세요."],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1에서 연결을 허용하지 않았습니다. 키를 확인하고 다시 시도하세요."],
@@ -17286,6 +17463,59 @@ var init_es = __esm({
       "Official": "Oficial",
       "Show more ({count})": "Mostrar más ({count})",
       "Official registry": "Registro oficial",
+      "Preview local plugin": "Vista previa del plugin local",
+      "Installation grants no permissions and runs no code.": "La instalación no concede permisos ni ejecuta código.",
+      "Confirm installation": "Confirmar instalación",
+      "Confirm update or repair": "Confirmar actualización o reparación",
+      "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "Se instaló, pero no se pudo confirmar el guardado en disco. Abre la vista previa de la misma carpeta y confirma la reparación.",
+      "Move existing installation": "Mover instalación existente",
+      "This name is reserved by a connector.": "Este nombre está reservado por un conector.",
+      "This name is used by a manual capability.": "Una capacidad manual usa este nombre.",
+      "This name is used by a built-in capability.": "Una capacidad integrada usa este nombre.",
+      "This name is used by {component} in {plugin}.": "{component} de {plugin} usa este nombre.",
+      "This name is used by another plugin.": "Otro plugin usa este nombre.",
+      "Managed plugins": "Plugins administrados",
+      "Not authorized": "Sin autorización",
+      "Preview only. Nothing will be installed or run.": "Solo vista previa. No se instalará ni ejecutará nada.",
+      "Schema version": "Versión del esquema",
+      "Fingerprint": "Huella digital",
+      "Skipped unsupported hooks.json": "Se omitió hooks.json porque no es compatible",
+      "No usable components": "No hay componentes utilizables",
+      "Missing plugin.json": "Falta plugin.json",
+      "Missing or invalid plugin.json": "Falta plugin.json o no es válido",
+      "Unsupported plugin.json schema": "Esquema de plugin.json no compatible",
+      "Skipped invalid mcp.json": "Se omitió el archivo mcp.json no válido",
+      "Skipped mismatched mcp.json schema": "Se omitió mcp.json por discrepancia de esquema",
+      "Invalid skills directory": "Directorio de habilidades no válido",
+      "Choose a local plugin directory": "Elige un directorio local de plugin",
+      "Choose a directory without links": "Elige un directorio sin enlaces",
+      "Unsafe plugin directory": "Directorio de plugin no seguro",
+      "Too many plugin entries": "Demasiadas entradas en el plugin",
+      "Invalid plugin path": "Ruta de plugin no válida",
+      "Plugin links and special files are not supported": "No se admiten enlaces ni archivos especiales en plugins",
+      "Plugin size limit exceeded": "Se superó el límite de tamaño del plugin",
+      "Plugin entry changed": "Una entrada del plugin cambió durante la vista previa",
+      "Plugin file changed size": "Un archivo del plugin cambió de tamaño durante la vista previa",
+      "Invalid plugin name": "Nombre de plugin no válido",
+      "Preview requires a local directory": "La vista previa requiere un directorio local",
+      "Plugin directory changed": "El directorio del plugin cambió durante la vista previa",
+      "Plugin changed since preview": "El plugin cambió desde la vista previa",
+      "Unsafe managed plugin source": "Origen de plugin administrado no seguro",
+      "Unknown plugin source": "Origen de plugin desconocido",
+      "Plugin package identity changed": "La identidad del paquete del plugin cambió",
+      "Plugin source already registered": "El origen del plugin ya está registrado",
+      "Stale plugin generation": "Generación del plugin desactualizada",
+      "Use the original plugin sourceId": "Usa el sourceId original del plugin",
+      "Confirm plugin source migration": "Confirma la migración del origen del plugin",
+      "Unsafe managed plugin directory": "Directorio de plugin administrado no seguro",
+      "Managed plugin snapshot changed": "La instantánea del plugin administrado cambió",
+      "Invalid managed plugin installation request": "Solicitud de instalación de plugin administrado no válida",
+      "Installation requires the local window": "La instalación requiere la ventana local",
+      "Invalid or exhausted plugin generation": "Generación de plugin no válida o agotada",
+      "Managed plugin component is conflicted": "El componente del plugin administrado tiene un conflicto",
+      "Install as separate copy": "Instalar como copia separada",
+      "This name is reserved by removed {component} in {plugin}.": "Este nombre está reservado por {component} eliminado en {plugin}.",
+      "This name is used by plugin {plugin}.": "Este nombre lo usa el plugin {plugin}.",
       "Registry name": "Nombre del registro",
       "Add source": "Añadir origen",
       "Copied command": "Comando copiado",
@@ -18454,6 +18684,12 @@ var init_es = __esm({
       "Search plugins": "Buscar plugins"
     };
     HOST_ERRORS_ES = [
+      [/^Invalid plugin\.json field ([a-zA-Z0-9_.-]+)$/u, "Campo de plugin.json no válido: $1"],
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Se ignoró un campo desconocido de plugin.json$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió una habilidad no válida$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió un servidor MCP no válido$1"],
+      [/^Skipped MCP server with surrounding whitespace( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió un servidor MCP con espacios alrededor del nombre$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió un servidor SSE no compatible$1"],
       [/^Could not connect$/, "No se pudo conectar"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "No se pudo conectar con $1. Revisa la red e inténtalo de nuevo."],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 no aceptó la conexión. Revisa la clave e inténtalo de nuevo."],
@@ -22163,6 +22399,59 @@ var init_fr = __esm({
       "Official": "Officiel",
       "Show more ({count})": "Afficher plus ({count})",
       "Official registry": "Registre officiel",
+      "Preview local plugin": "Aperçu du plugin local",
+      "Installation grants no permissions and runs no code.": "L’installation n’accorde aucune permission et n’exécute aucun code.",
+      "Confirm installation": "Confirmer l’installation",
+      "Confirm update or repair": "Confirmer la mise à jour ou la réparation",
+      "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "Installation effectuée, mais l’enregistrement sur disque reste à confirmer. Affichez à nouveau l’aperçu du même dossier et confirmez la réparation.",
+      "Move existing installation": "Déplacer l’installation",
+      "This name is reserved by a connector.": "Ce nom est réservé par un connecteur.",
+      "This name is used by a manual capability.": "Ce nom est utilisé par une capacité manuelle.",
+      "This name is used by a built-in capability.": "Ce nom est utilisé par une capacité intégrée.",
+      "This name is used by {component} in {plugin}.": "Ce nom est utilisé par {component} dans {plugin}.",
+      "This name is used by another plugin.": "Ce nom est utilisé par un autre plugin.",
+      "Managed plugins": "Plugins gérés",
+      "Not authorized": "Non autorisé",
+      "Preview only. Nothing will be installed or run.": "Aperçu uniquement. Aucun élément ne sera installé ni exécuté.",
+      "Schema version": "Version du schéma",
+      "Fingerprint": "Empreinte",
+      "Skipped unsupported hooks.json": "Fichier hooks.json ignoré car non pris en charge",
+      "No usable components": "Aucun composant utilisable",
+      "Missing plugin.json": "Fichier plugin.json manquant",
+      "Missing or invalid plugin.json": "Fichier plugin.json manquant ou invalide",
+      "Unsupported plugin.json schema": "Schéma de plugin.json non pris en charge",
+      "Skipped invalid mcp.json": "Fichier mcp.json invalide ignoré",
+      "Skipped mismatched mcp.json schema": "Fichier mcp.json ignoré car le schéma ne correspond pas",
+      "Invalid skills directory": "Dossier de compétences invalide",
+      "Choose a local plugin directory": "Choisissez un dossier local de plugin",
+      "Choose a directory without links": "Choisissez un dossier sans liens",
+      "Unsafe plugin directory": "Dossier de plugin non sécurisé",
+      "Too many plugin entries": "Trop d’entrées dans le plugin",
+      "Invalid plugin path": "Chemin de plugin invalide",
+      "Plugin links and special files are not supported": "Les liens et fichiers spéciaux de plugin ne sont pas pris en charge",
+      "Plugin size limit exceeded": "Limite de taille du plugin dépassée",
+      "Plugin entry changed": "Une entrée du plugin a changé pendant l’aperçu",
+      "Plugin file changed size": "La taille d’un fichier du plugin a changé pendant l’aperçu",
+      "Invalid plugin name": "Nom de plugin invalide",
+      "Preview requires a local directory": "L’aperçu nécessite un dossier local",
+      "Plugin directory changed": "Le dossier du plugin a changé pendant l’aperçu",
+      "Plugin changed since preview": "Le plugin a changé depuis l’aperçu",
+      "Unsafe managed plugin source": "Source de plugin géré non sécurisée",
+      "Unknown plugin source": "Source de plugin inconnue",
+      "Plugin package identity changed": "L’identité du paquet du plugin a changé",
+      "Plugin source already registered": "Cette source de plugin est déjà enregistrée",
+      "Stale plugin generation": "Génération de plugin obsolète",
+      "Use the original plugin sourceId": "Utilisez le sourceId d’origine du plugin",
+      "Confirm plugin source migration": "Confirmez la migration de la source du plugin",
+      "Unsafe managed plugin directory": "Dossier de plugin géré non sécurisé",
+      "Managed plugin snapshot changed": "L’instantané du plugin géré a changé",
+      "Invalid managed plugin installation request": "Requête d’installation de plugin géré invalide",
+      "Installation requires the local window": "L’installation nécessite la fenêtre locale",
+      "Invalid or exhausted plugin generation": "Génération de plugin invalide ou épuisée",
+      "Managed plugin component is conflicted": "Le composant du plugin géré est en conflit",
+      "Install as separate copy": "Installer comme copie séparée",
+      "This name is reserved by removed {component} in {plugin}.": "Ce nom est réservé par {component} supprimé dans {plugin}.",
+      "This name is used by plugin {plugin}.": "Ce nom est utilisé par le plugin {plugin}.",
       "Registry name": "Nom du registre",
       "Add source": "Ajouter une source",
       "Copied command": "Commande copiée",
@@ -23331,6 +23620,12 @@ var init_fr = __esm({
       "Search plugins": "Rechercher des extensions"
     };
     HOST_ERRORS_FR = [
+      [/^Invalid plugin\.json field ([a-zA-Z0-9_.-]+)$/u, "Champ plugin.json invalide : $1"],
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Champ inconnu de plugin.json ignoré$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Compétence invalide ignorée$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Serveur MCP invalide ignoré$1"],
+      [/^Skipped MCP server with surrounding whitespace( \([a-z0-9_.-]{1,64}\))?$/iu, "Serveur MCP ignoré en raison d’espaces autour du nom$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Serveur SSE non pris en charge ignoré$1"],
       [/^Could not connect$/, "Connexion impossible"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "Impossible de joindre $1. Vérifiez le réseau et réessayez."],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 n’a pas accepté la connexion. Vérifiez la clé et réessayez."],
@@ -27083,6 +27378,59 @@ var init_de = __esm({
       "Official": "Offiziell",
       "Show more ({count})": "Mehr anzeigen ({count})",
       "Official registry": "Offizielles Register",
+      "Preview local plugin": "Lokales Plugin anzeigen",
+      "Installation grants no permissions and runs no code.": "Die Installation erteilt keine Berechtigungen und führt keinen Code aus.",
+      "Confirm installation": "Installation bestätigen",
+      "Confirm update or repair": "Aktualisierung oder Reparatur bestätigen",
+      "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "Installiert, aber die Speicherung auf dem Datenträger ist unbestätigt. Öffne die Vorschau desselben Ordners und bestätige die Reparatur.",
+      "Move existing installation": "Installation verschieben",
+      "This name is reserved by a connector.": "Dieser Name ist für einen Konnektor reserviert.",
+      "This name is used by a manual capability.": "Dieser Name wird von einer manuellen Funktion verwendet.",
+      "This name is used by a built-in capability.": "Dieser Name wird von einer integrierten Funktion verwendet.",
+      "This name is used by {component} in {plugin}.": "Dieser Name wird von {component} in {plugin} verwendet.",
+      "This name is used by another plugin.": "Dieser Name wird von einem anderen Plugin verwendet.",
+      "Managed plugins": "Verwaltete Plugins",
+      "Not authorized": "Nicht autorisiert",
+      "Preview only. Nothing will be installed or run.": "Nur Vorschau. Es wird nichts installiert oder ausgeführt.",
+      "Schema version": "Schemaversion",
+      "Fingerprint": "Fingerabdruck",
+      "Skipped unsupported hooks.json": "Nicht unterstützte hooks.json übersprungen",
+      "No usable components": "Keine nutzbaren Komponenten",
+      "Missing plugin.json": "plugin.json fehlt",
+      "Missing or invalid plugin.json": "plugin.json fehlt oder ist ungültig",
+      "Unsupported plugin.json schema": "Nicht unterstütztes plugin.json-Schema",
+      "Skipped invalid mcp.json": "Ungültige mcp.json übersprungen",
+      "Skipped mismatched mcp.json schema": "mcp.json wegen abweichendem Schema übersprungen",
+      "Invalid skills directory": "Ungültiges Skills-Verzeichnis",
+      "Choose a local plugin directory": "Bitte ein lokales Plugin-Verzeichnis wählen",
+      "Choose a directory without links": "Bitte ein Verzeichnis ohne Links wählen",
+      "Unsafe plugin directory": "Unsicheres Plugin-Verzeichnis",
+      "Too many plugin entries": "Zu viele Plugin-Einträge",
+      "Invalid plugin path": "Ungültiger Plugin-Pfad",
+      "Plugin links and special files are not supported": "Plugin-Links und Spezialdateien werden nicht unterstützt",
+      "Plugin size limit exceeded": "Größenlimit des Plugins überschritten",
+      "Plugin entry changed": "Plugin-Eintrag wurde während der Vorschau geändert",
+      "Plugin file changed size": "Dateigröße des Plugins wurde während der Vorschau geändert",
+      "Invalid plugin name": "Ungültiger Plugin-Name",
+      "Preview requires a local directory": "Die Vorschau erfordert ein lokales Verzeichnis",
+      "Plugin directory changed": "Das Plugin-Verzeichnis wurde während der Vorschau geändert",
+      "Plugin changed since preview": "Das Plugin hat sich seit der Vorschau geändert",
+      "Unsafe managed plugin source": "Unsichere Quelle für das verwaltete Plugin",
+      "Unknown plugin source": "Unbekannte Plugin-Quelle",
+      "Plugin package identity changed": "Die Paketidentität des Plugins hat sich geändert",
+      "Plugin source already registered": "Diese Plugin-Quelle ist bereits registriert",
+      "Stale plugin generation": "Veraltete Plugin-Generation",
+      "Use the original plugin sourceId": "Ursprüngliche Plugin-sourceId verwenden",
+      "Confirm plugin source migration": "Migration der Plugin-Quelle bestätigen",
+      "Unsafe managed plugin directory": "Unsicheres Verzeichnis für verwaltete Plugins",
+      "Managed plugin snapshot changed": "Snapshot des verwalteten Plugins wurde geändert",
+      "Invalid managed plugin installation request": "Ungültige Installationsanfrage für verwaltetes Plugin",
+      "Installation requires the local window": "Die Installation erfordert das lokale Fenster",
+      "Invalid or exhausted plugin generation": "Ungültige oder erschöpfte Plugin-Generation",
+      "Managed plugin component is conflicted": "Komponente des verwalteten Plugins hat einen Namenskonflikt",
+      "Install as separate copy": "Als separate Kopie installieren",
+      "This name is reserved by removed {component} in {plugin}.": "Dieser Name ist durch das entfernte {component} in {plugin} reserviert.",
+      "This name is used by plugin {plugin}.": "Dieser Name wird vom Plugin {plugin} verwendet.",
       "Registry name": "Registername",
       "Add source": "Quelle hinzufügen",
       "Copied command": "Befehl kopiert",
@@ -28251,6 +28599,12 @@ var init_de = __esm({
       "Search plugins": "Plugins durchsuchen"
     };
     HOST_ERRORS_DE = [
+      [/^Invalid plugin\.json field ([a-zA-Z0-9_.-]+)$/u, "Ungültiges plugin.json-Feld $1"],
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Unbekanntes plugin.json-Feld ignoriert$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Ungültigen Skill übersprungen$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Ungültigen MCP-Server übersprungen$1"],
+      [/^Skipped MCP server with surrounding whitespace( \([a-z0-9_.-]{1,64}\))?$/iu, "MCP-Server mit führenden oder abschließenden Leerzeichen übersprungen$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Nicht unterstützten SSE-Server übersprungen$1"],
       [/^Could not connect$/, "Verbindung fehlgeschlagen"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "$1 ist nicht erreichbar. Prüfe dein Netzwerk und versuche es erneut."],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 hat die Verbindung nicht akzeptiert. Prüfe den Schlüssel und versuche es erneut."],
@@ -47723,6 +48077,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     setBotCapability: (botId, name, attached, mode = "always") => after(call2("bot-capability", { botId, name, attached, mode })),
     pluginsList: (refresh = false) => call2("plugins-list", { refresh }),
     pluginsCatalogRefresh: () => call2("plugins-catalog-refresh", {}),
+    pluginsPreview: (path2, signal) => call2("plugins-preview", { path: path2 }, signal),
+    pluginsInstallManaged: (body) => call2("plugins-install-managed", body),
     pluginsInstall: (body) => after(call2("plugins-install", body)),
     pluginsToggle: (id, enabled) => after(call2("plugins-toggle", { id, enabled })),
     pluginsRemove: (id) => after(call2("plugins-remove", { id })),
@@ -77980,6 +78336,7 @@ function FolderMenu({
   extraDirs = [],
   maxExtra = MAX_EXTRA_DIRS,
   group = false,
+  pickerLabel = "",
   team = false,
   multiple = false,
   actions,
@@ -78077,7 +78434,7 @@ function FolderMenu({
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, "right", handleDismiss);
   const menuSel = activeRef.current || leaving ? draftSel : committedSel;
   const multi = allowMultiple && multiMode;
-  const fallback = group ? t("Each Bot's own folder") : t("Team workspace");
+  const fallback = pickerLabel || (group ? t("Each Bot's own folder") : t("Team workspace"));
   const menuUsingDefault = !menuSel.workDir;
   const defaultChecked = multi ? menuUsingDefault || Boolean(teamPath) && menuSel.extraDirs.includes(teamPath) : menuUsingDefault;
   const menuExtraCount = menuSel.extraDirs.length;
@@ -78598,7 +78955,7 @@ function FolderMenu({
         "data-wide": wide || void 0,
         "aria-haspopup": "menu",
         "aria-expanded": isOpen,
-        "aria-label": team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName }),
+        "aria-label": pickerLabel || (team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName })),
         title: triggerTitle,
         onClick: toggle,
         disabled
@@ -78613,7 +78970,7 @@ function FolderMenu({
     ),
     shownPlace ? (0, import_react_dom10.createPortal)((0, import_react56.createElement)(
       "div",
-      { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": team ? t("Team workspace") : t("Working folder"), style: shownPlace, "data-leaving": leaving || void 0 },
+      { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": pickerLabel || (team ? t("Team workspace") : t("Working folder")), style: shownPlace, "data-leaving": leaving || void 0 },
       shownView,
       problem2 ? (0, import_react56.createElement)("div", { className: "bt-folder-error", role: "alert" }, problem2) : null
     ), portalRef?.current ?? document.body) : null
@@ -104662,6 +105019,8 @@ function DelayedLoading({ children }) {
 
 // src/client/plugins-page.js
 var import_react104 = require("react");
+init_controls();
+init_deep_view_blocks();
 init_icons();
 init_motion();
 init_i18n();
@@ -104913,14 +105272,14 @@ function RefreshGlyph({ spinning }) {
     (0, import_react104.createElement)("path", { d: "M16 3.5v4h-4" })
   );
 }
-function Subview3({ title = null, backLabel = null, onBack, end = null, children }) {
+function Subview3({ title = null, backLabel = null, onBack, backDisabled = false, end = null, children }) {
   return (0, import_react104.createElement)(
     "div",
     { className: "bt-plg-subview" },
     (0, import_react104.createElement)(
       "div",
       { className: "bt-plg-sub-head" },
-      backLabel ? (0, import_react104.createElement)("button", { type: "button", className: "bt-plg-back", onClick: onBack }, (0, import_react104.createElement)(ChevronLeftIcon), backLabel) : (0, import_react104.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react104.createElement)(ChevronLeftIcon)),
+      backLabel ? (0, import_react104.createElement)("button", { type: "button", className: "bt-plg-back", disabled: backDisabled, onClick: onBack }, (0, import_react104.createElement)(ChevronLeftIcon), backLabel) : (0, import_react104.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), disabled: backDisabled, onClick: onBack }, (0, import_react104.createElement)(ChevronLeftIcon)),
       title ? (0, import_react104.createElement)("h3", null, title) : null,
       end ? (0, import_react104.createElement)("div", { className: "bt-plg-sub-end" }, end) : null
     ),
@@ -105210,7 +105569,85 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroErr
     ) : null
   );
 }
-function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
+function managedConflictText(conflict) {
+  switch (conflict.kind) {
+    case "connector":
+      return t("This name is reserved by a connector.");
+    case "manual":
+      return t("This name is used by a manual capability.");
+    case "builtin":
+      return t("This name is used by a built-in capability.");
+    case "managed":
+      return conflict.inactive ? t("This name is reserved by removed {component} in {plugin}.", { component: conflict.component, plugin: conflict.owner }) : t("This name is used by {component} in {plugin}.", { component: conflict.component, plugin: conflict.owner });
+    default:
+      return conflict.owner ? t("This name is used by plugin {plugin}.", { plugin: conflict.owner }) : t("This name is used by another plugin.");
+  }
+}
+function LocalPluginPreview({ result, onBack, onInstall, busy, busyMode = null, Section: Section2, Row: Row4 }) {
+  const { preview, error, managedSource, migrationCandidate } = result;
+  const back = () => {
+    if (!busy) onBack();
+  };
+  const field = (label, value) => (0, import_react104.createElement)(Row4, { label }, (0, import_react104.createElement)("code", { className: "bt-plg-code" }, value));
+  const migrateBusy = busy && busyMode !== "separate";
+  const separateBusy = busy && (!migrationCandidate || busyMode === "separate");
+  return (0, import_react104.createElement)(
+    Subview3,
+    {
+      title: t("Preview local plugin"),
+      onBack: back,
+      backDisabled: busy,
+      end: (0, import_react104.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: back }, t("Cancel"))
+    },
+    error ? (0, import_react104.createElement)(StatusAlert, { error }) : !preview ? (0, import_react104.createElement)("p", { role: "status" }, t("Loading…")) : [
+      (0, import_react104.createElement)(
+        Section2,
+        { key: "plugin", title: preview.version ? t("Version {version}", { version: preview.version }) : t("Preview") },
+        field(t("Source"), preview.sourceCandidate),
+        field(t("Plugin name"), preview.name),
+        field(t("Schema version"), preview.schemaVersion),
+        field(t("Fingerprint"), preview.fingerprint)
+      ),
+      ...preview.components.map((component) => (0, import_react104.createElement)(
+        Section2,
+        {
+          key: component.type + ":" + component.id,
+          title: component.type === "skill" ? t("Skill") : t("MCP server")
+        },
+        field(t("Name"), component.id),
+        component.transport ? field(t("Transport"), component.transport) : null,
+        component.program ? field(t("Command"), component.program) : null,
+        component.target ? field(t("URL"), component.target) : null,
+        field(t("Dependencies"), component.dependencies.join(", ") || t("None"))
+      )),
+      (0, import_react104.createElement)(
+        Section2,
+        { key: "diagnostics", title: t("Diagnostics") },
+        (0, import_react104.createElement)(Row4, { label: preview.diagnostics.map(pluginErrorText).join(" · ") || t("None") })
+      ),
+      onInstall && preview.components.length > 0 && migrationCandidate && (0, import_react104.createElement)(DeepViewActions, {
+        key: "migrate",
+        actions: [{
+          variant: "primary",
+          busy: migrateBusy,
+          disabled: busy && !migrateBusy,
+          onClick: () => onInstall(true),
+          label: migrateBusy ? t("Installing…") : t("Move existing installation")
+        }]
+      }),
+      onInstall && preview.components.length > 0 && (0, import_react104.createElement)(DeepViewActions, {
+        key: "install",
+        start: t("Installation grants no permissions and runs no code."),
+        actions: [{
+          ...migrationCandidate ? { busy: separateBusy, disabled: busy && !separateBusy } : { variant: "primary", busy },
+          onClick: () => onInstall(false),
+          label: separateBusy ? t("Installing…") : managedSource ? t("Confirm update or repair") : migrationCandidate ? t("Install as separate copy") : t("Confirm installation")
+        }]
+      })
+    ]
+  );
+}
+function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onInstallManaged, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
   const [kind, setKind] = (0, import_react104.useState)("dsh");
   const [showAdvanced, setShowAdvanced] = (0, import_react104.useState)(false);
   const [name, setName] = (0, import_react104.useState)("");
@@ -105227,15 +105664,85 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceUrl, setSourceUrl] = (0, import_react104.useState)("");
   const [localError, setLocalError] = (0, import_react104.useState)("");
   const mountedRef = (0, import_react104.useRef)(true);
+  const previewAbortRef = (0, import_react104.useRef)(null);
   const specRef = (0, import_react104.useRef)(spec);
   specRef.current = spec;
   (0, import_react104.useEffect)(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      previewAbortRef.current?.abort();
+      previewAbortRef.current = null;
     };
   }, []);
   const disabled = readOnly || busy || !view;
+  const pickerActions = (0, import_react104.useMemo)(() => ({
+    folders: actions.folders,
+    folderList: actions.folderList,
+    folderPick: actions.folderPick
+  }), [actions.folders, actions.folderList, actions.folderPick]);
+  const [result, setResult] = (0, import_react104.useState)(null);
+  const [installMode, setInstallMode] = (0, import_react104.useState)(null);
+  const installAttempt = (0, import_react104.useRef)(null);
+  (0, import_react104.useEffect)(() => () => {
+    installAttempt.current = null;
+  }, []);
+  const showError = (error) => ({ error: pluginErrorText(error?.message || error) || t("Failed to load") });
+  const cancelPreview = () => {
+    if (installAttempt.current) return;
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    setResult(null);
+  };
+  const previewFolder = async (path2) => {
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    const pending = { path: path2 };
+    setResult(pending);
+    try {
+      const response = await actions.pluginsPreview(path2, controller.signal);
+      if (controller.signal.aborted || !mountedRef.current) return;
+      setResult((current2) => current2 === pending ? response : current2);
+    } catch (error) {
+      if (controller.signal.aborted || error?.name === "AbortError" || !mountedRef.current) return;
+      setResult((current2) => current2 === pending ? showError(error) : current2);
+    } finally {
+      if (previewAbortRef.current === controller) previewAbortRef.current = null;
+    }
+  };
+  if (result) return (0, import_react104.createElement)(LocalPluginPreview, {
+    result,
+    busy,
+    busyMode: busy ? installMode : null,
+    Section: Section2,
+    Row: Row4,
+    onBack: cancelPreview,
+    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async (migrate) => {
+      if (disabled || installAttempt.current) return;
+      const { sourceCandidate, fingerprint } = result.preview;
+      const source = migrate ? result.migrationCandidate : result.managedSource;
+      const attempt = {};
+      installAttempt.current = attempt;
+      setInstallMode(migrate ? "migrate" : "separate");
+      const isCurrent = () => installAttempt.current === attempt;
+      try {
+        await onInstallManaged({
+          path: sourceCandidate,
+          fingerprint,
+          ...source ? { sourceId: source.sourceId, expectedGeneration: source.generation } : {},
+          ...migrate ? { confirmMigration: true } : {}
+        }, isCurrent);
+      } catch (error) {
+        setResult((current2) => current2 === result ? showError(error) : current2);
+      } finally {
+        if (isCurrent()) {
+          installAttempt.current = null;
+          setInstallMode(null);
+        }
+      }
+    } : null
+  });
   const clearLocalError = () => {
     if (mountedRef.current) setLocalError("");
   };
@@ -105269,7 +105776,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
         const visiblePrefixes = showAdvanced ? prefixes : "";
         const hasMeta = Boolean(visibleName || visibleSlot || visiblePrefixes.trim());
         if (view?.managerAvailable) {
-          const result = await onInstallDirect({
+          const result2 = await onInstallDirect({
             spec: cleanSpec2,
             ...hasMeta ? {
               customMeta: {
@@ -105279,7 +105786,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
               }
             } : {}
           }, { onApprovedSuccess: () => resetCustomForm(cleanSpec2), onClearError: clearLocalError });
-          if (result?.pendingApproval) return;
+          if (result2?.pendingApproval) return;
         } else {
           await onSaveCustom({
             kind: "dsh",
@@ -105327,6 +105834,22 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
       { className: "bt-plg-banner", "data-tone": "error", role: "alert" },
       (0, import_react104.createElement)("span", null, pluginErrorText(localError))
     ) : null,
+    actions.pluginsPreview && (0, import_react104.createElement)(
+      Section2,
+      { title: t("Preview local plugin") },
+      (0, import_react104.createElement)(
+        Row4,
+        { label: t("Folder"), hint: t("Preview only. Nothing will be installed or run.") },
+        (0, import_react104.createElement)(FolderMenu, {
+          actions: pickerActions,
+          disabled,
+          team: true,
+          pickerLabel: t("Choose a folder…"),
+          onPick: previewFolder,
+          run: (task) => task.catch((error) => setResult(showError(error)))
+        })
+      )
+    ),
     (0, import_react104.createElement)(
       Section2,
       { title: t("Package or repository") },
@@ -105585,7 +106108,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   (0, import_react104.useEffect)(() => {
     if (lastLiveKeyRef.current === livePluginsKey) return;
     lastLiveKeyRef.current = livePluginsKey;
-    if (hasViewRef.current && !busyRef.current) void load(false);
+    if (hasViewRef.current && !busyRef.current) void load(false, { keepError: true });
   }, [livePluginsKey, load]);
   const exec = (id, promise, { onError } = {}) => {
     const seq = ++seqRef.current;
@@ -105597,8 +106120,18 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       const nextView = res?.view ?? (res?.plugins ? res : null);
       if (nextView) {
         receiveView(nextView);
+      } else if (id === "managed" && Array.isArray(res?.managed)) {
+        if (res.installation?.durabilityPending) setError(t("Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry."));
+        setView((current2) => {
+          if (!current2) return current2;
+          const next = { ...current2, managed: res.managed };
+          if (viewCache) viewCache.current = next;
+          return next;
+        });
       } else {
-        return load(false).then(() => res);
+        const keepError = id === "managed" && res?.installation?.durabilityPending === true;
+        if (keepError) setError(t("Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry."));
+        return load(false, { keepError }).then(() => res);
       }
       return res;
     }).catch((failure) => {
@@ -105895,12 +106428,17 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       banners,
       (0, import_react104.createElement)(AddCustomSection, {
         key: "add-custom",
+        actions,
         view,
         busy: busyId !== null,
         readOnly,
         onBack: () => setSubview(null),
         onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: (body, hooks) => runInstall(body, "custom", { suppressError: true, ...hooks }),
+        onInstallManaged: async (body, isCurrent) => {
+          await exec("managed", actions.pluginsInstallManaged(body), { onError: () => true });
+          if (aliveRef.current && isCurrent()) setSubview((current2) => current2 === "add" ? "installed" : current2);
+        },
         onSaveSource: (body) => exec("source", actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: (id) => exec("source", actions.pluginsSourceRemove(id)).catch(() => {
         }),
@@ -105919,6 +106457,21 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       (0, import_react104.createElement)(
         Subview3,
         { title: t("Installed"), onBack: () => setSubview(null) },
+        view?.managed?.length > 0 ? (0, import_react104.createElement)(
+          Section2,
+          { title: t("Managed plugins") },
+          view.managed.map((pkg) => (0, import_react104.createElement)(Row4, {
+            key: pkg.sourceId,
+            stack: true,
+            label: [pkg.packageId, pkg.version, t("Not authorized")].filter(Boolean).join(" · "),
+            hint: pkg.sourceId
+          }, pkg.components.map((component) => (0, import_react104.createElement)(
+            "div",
+            { key: component.type + ":" + component.id },
+            [component.type, component.id, component.shortName].filter(Boolean).join(" · "),
+            component.conflict ? (0, import_react104.createElement)(StatusAlert, { error: managedConflictText(component.conflict) }) : null
+          ))))
+        ) : null,
         installedBrowser.length > 0 ? (0, import_react104.createElement)(
           "section",
           { className: "bt-plg-section" },
@@ -106030,7 +106583,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         { className: "bt-plg-bar-end" },
         (0, import_react104.createElement)(InstalledSummary, {
           plugins: activeInstalledIcons,
-          count: installedAll.length,
+          count: installedAll.length + (view?.managed?.length ?? 0),
           onClick: () => setSubview("installed")
         }),
         (0, import_react104.createElement)("button", {
@@ -106227,7 +106780,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           }, t("Show more ({count})", { count: remainingCommunity }))
         ) : null
       ) : null,
-      !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0 ? (0, import_react104.createElement)("p", { key: "empty", className: "bt-plg-empty" }, t("No matching plugins")) : null
+      !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0 && !(category === "all" && !normalizedQuery && sourceFilter === "all" && view?.managed?.length) ? (0, import_react104.createElement)("p", { key: "empty", className: "bt-plg-empty" }, t("No matching plugins")) : null
     ],
     openEnginePlugins || actions.pluginsList ? (0, import_react104.createElement)(
       "div",
