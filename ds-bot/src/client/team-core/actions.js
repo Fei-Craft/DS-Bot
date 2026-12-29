@@ -654,6 +654,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     phoneRemove: id => after(call('phone-remove', { id })),
     phoneProbe: () => after(call('phone-probe')),
     phoneTest: server => call('phone-test', server === undefined ? {} : { server }),
+    phoneAuthStart: () => after(call('phone-auth-start')),
+    phoneAuthCancel: () => after(call('phone-auth-cancel')),
+    phoneAuthSignOut: () => after(call('phone-auth-signout')),
     cloudAuthStatus: (refresh = false) => call('cloud-auth-status', { refresh }),
     cloudAuthStart: (provider, opts) => after(call('cloud-auth-start', {
       provider,
