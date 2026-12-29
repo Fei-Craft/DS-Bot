@@ -1,9 +1,16 @@
 // Shared retryable React.lazy helper so chunk load failures are never permanently cached
 // inside React's lazy payload. Reused by engine-settings-bridge, right-panel terminal,
 // settings-entry-lazy, and settings-pages-lazy.
-import { createElement as h, lazy, Suspense, useRef } from 'react'
+import { Component, createElement as h, lazy, Suspense, useRef } from 'react'
 import { requestWindowReload } from '../../../ds-bot/src/client/reload-action.js'
 import { bustImportUrl } from './import-url.js'
+
+class OptionalLazyBoundary extends Component {
+  constructor(props) { super(props); this.state = { failed: false } }
+  static getDerivedStateFromError() { return { failed: true } }
+  componentDidCatch(error) { console.warn('[ds-bot] optional lazy UI failed', error) }
+  render() { return this.state.failed ? null : this.props.children }
+}
 
 /**
  * Flush any debounced composer drafts into browser storage synchronously before
@@ -197,7 +204,7 @@ export function createRetryableLazy(loadModule, pickExport) {
 
 export function createLazyPass(loadModule, exportName) {
   const Lazy = createRetryableLazy(loadModule, m => m[exportName])
-  return props => h(Suspense, { fallback: null }, h(Lazy, props))
+  return props => h(OptionalLazyBoundary, null, h(Suspense, { fallback: null }, h(Lazy, props)))
 }
 
 export function createLazyGate(loadModule, exportName, useActive) {
@@ -206,6 +213,6 @@ export function createLazyGate(loadModule, exportName, useActive) {
     const everActiveRef = useRef(false)
     if (useActive(props)) everActiveRef.current = true
     if (!everActiveRef.current) return null
-    return h(Suspense, { fallback: null }, h(Lazy, props))
+    return h(OptionalLazyBoundary, null, h(Suspense, { fallback: null }, h(Lazy, props)))
   }
 }

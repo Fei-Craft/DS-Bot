@@ -166,7 +166,7 @@ test('the picker timeout settles even while the source list is still loading', a
   assert.deepEqual(h.callbacks, [{}])
 })
 
-test('requests outside the main frame, origin, gesture or video-only shape are denied without a dialog', () => {
+test('requests outside the main frame, origin, gesture or video-only shape are denied without a dialog', async () => {
   const h = harness({ sources: [source('screen:0:0', 'Screen')] })
   const bad = [
     h.request({ frame: { url: `${ORIGIN}/chat` } }),
@@ -176,22 +176,39 @@ test('requests outside the main frame, origin, gesture or video-only shape are d
     h.request({ videoRequested: false }),
   ]
   for (const request of bad) {
+    // Prepare a fresh token for every negative case so refusal proves trusted() rejected it.
+    assert.ok(h.bridge.prepare())
     const answers = []
     h.session.displayMediaHandler(request, (value) => answers.push(value))
     assert.deepEqual(answers, [{}])
   }
   h.contents.mainFrame.url = 'http://evil.example/chat'
+  assert.ok(h.bridge.prepare())
   const answers = []
   h.session.displayMediaHandler(h.request(), (value) => answers.push(value))
   assert.deepEqual(answers, [{}])
+  assert.equal(h.sent.length, 0)
   assert.equal(h.getSourcesCalls.length, 0, 'no dialog and no enumeration for a refused request')
 
   const gone = harness({ sources: [source('screen:0:0', 'Screen')] })
+  assert.ok(gone.bridge.prepare())
   gone.win.destroyed = true
   const goneAnswers = []
   gone.session.displayMediaHandler(gone.request(), (value) => goneAnswers.push(value))
   assert.deepEqual(goneAnswers, [{}])
+  assert.equal(gone.sent.length, 0)
   assert.equal(gone.getSourcesCalls.length, 0)
+
+  // Main process caps sources at 64 matching preload.cjs so offered list and authorized map align.
+  const many = Array.from({ length: 70 }, (_, i) => source(`window:${i}:0`, `Win ${i}`))
+  const capped = harness({ sources: many })
+  capped.dispatch()
+  await flush()
+  const payload = capped.sent[0][1]
+  assert.equal(payload.sources.length, 64, 'sendPick caps sources at 64 matching preload.cjs')
+  assert.equal(payload.sources[0].name, 'Win 0')
+  assert.equal(payload.sources[63].name, 'Win 63')
+  assert.equal(capped.bridge.choose(payload.requestId, payload.sources[63].id), true)
 })
 
 test('a newer trusted request settles the pending one and takes over', async () => {

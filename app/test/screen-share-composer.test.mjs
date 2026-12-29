@@ -8,7 +8,7 @@ import { build } from 'esbuild'
 const { outputFiles } = await build({
   stdin: {
     contents: `export { Composer } from './app/ui/src/composer-area.js'
-    export { ScreenSharePickerDialog } from './app/ui/src/screen-share.js'`,
+    export { ScreenSharePanel, ScreenSharePickerDialog } from './app/ui/src/screen-share.js'`,
     resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
     loader: 'js',
   },
@@ -150,7 +150,7 @@ const sandbox = {
 const shotFiles = new WeakSet()
 sandbox.__ssState = { calls: 0, args: [], next: null, snapshot: null, shotFiles, mark(file) { shotFiles.add(file); return file } }
 runInNewContext(outputFiles[0].text, sandbox)
-const { Composer, ScreenSharePickerDialog } = mod.exports
+const { Composer, ScreenSharePanel, ScreenSharePickerDialog } = mod.exports
 
 function mount(Component, initialProps) {
   const states = new Map()
@@ -161,6 +161,10 @@ function mount(Component, initialProps) {
     if (Array.isArray(node)) return node.map((item, idx) => expand(item, `${path}.${idx}`))
     if (typeof node !== 'object') return node
     if (typeof node.type === 'function') {
+      if (node.type.prototype instanceof MiniComponent) {
+        const instance = new node.type(node.props)
+        try { return expand(instance.render(), `${path}:cls`) } catch { return null }
+      }
       const key = `${path}:${node.type.name || 'fn'}`
       const st = states.get(key) ?? { slots: [] }
       states.set(key, st)
@@ -413,8 +417,8 @@ test('the screen-share injection point sits after slash handling and before draf
 
 test('the lazy screen-share import is guarded and its dialog stays mounted after activation', () => {
   const src = readFileSync(new URL('../ui/src/composer-area.js', import.meta.url), 'utf8')
-  const load = src.indexOf("await import('./screen-share.js')")
-  assert.ok(load >= 0, 'the frame module import must exist')
+  const load = src.indexOf('await loadScreenShareModule()')
+  assert.ok(load >= 0, 'the retryable frame module loader call must exist')
   const tryAt = src.lastIndexOf('try {', load)
   const catchAt = src.indexOf('} catch (failure)', load)
   assert.ok(tryAt >= 0 && tryAt < load && catchAt > load, 'the lazy import must sit inside the capture try/catch')
@@ -522,7 +526,7 @@ test('HeaderPill wires the screen-share pod through extraPods and activeExtraPod
   assert.match(src, /screenShareState && subjectId && screenShareState\.chatId === subjectId/)
   assert.match(src, /activeExtraPod === 'screen-share'/)
   assert.match(src, /const screenShareOpen = activeExtraPod === 'screen-share' && showScreenShare/)
-  assert.match(src, /extraOpen = learningOpen \|\| todoOpen \|\| computerOpen \|\| (?:liveVoiceOpen \|\| )?memberWorkOpen \|\| screenShareOpen/)
+  assert.match(src, /extraOpen = learningOpen \|\| todoOpen \|\| computerOpen \|\| (?:liveVoiceOpen \|\| )?memberWorkOpen \|\| (?:workerOpen \|\| )?screenShareOpen/)
   // The pod node itself comes from the lazy screen-share module, so its dot, copy and
   // source name stay out of the cold bundle.
   assert.match(src, /h\(screenSharePod, \{/)
@@ -648,4 +652,58 @@ test('reusing an existing screen-share file still cancels submit when the draft 
   tree = inst.render()
   assert.match(String(all(tree, n => n.type === 'textarea')[0].props.value), /edited before import settled/)
   assert.match(textOf(tree), /Message not sent because the draft changed/)
+})
+
+test('Share screen entry requires live controller and hydrated chatId, disables Switch source/ComposerPlus while pending, and rejects non-image downgrade', async () => {
+  const { ss, screenShare } = makeState()
+  const baseProps = makeProps(ss, screenShare, async () => {})
+
+  // 1. Null controller (e.g. StrictMode teardown/remount) hides the Share screen button & plus menu item.
+  const noCtrlInst = mount(Composer, { ...baseProps, screenShare: null, screenShareState: { ...ss.snapshot, supported: true } })
+  let noCtrlTree = noCtrlInst.render()
+  assert.equal(all(noCtrlTree, n => n.type === 'button' && n.props?.['aria-label'] === 'Share screen').length, 0)
+  const noCtrlPlusBtn = all(noCtrlTree, n => n.type === 'button' && n.props?.className === 'bt-plus')[0]
+  noCtrlPlusBtn.props.onClick()
+  noCtrlTree = noCtrlInst.render()
+  assert.equal(all(noCtrlTree, n => n.type === 'button' && n.props?.role === 'menuitem' && textOf(n).includes('Share screen')).length, 0)
+
+  // 2. Unhydrated roster (chatId === null) hides the Share screen toolbar button.
+  const emptyRoster = { ready: false, byId: {}, roomsById: {}, models: [] }
+  const coldTree = mount(Composer, { ...baseProps, useRoster: select => select(emptyRoster) }).render()
+  assert.equal(all(coldTree, n => n.type === 'button' && n.props?.['aria-label'] === 'Share screen').length, 0)
+
+  // 3. nativeRequestPending disables ComposerPlus Share screen menuitem AND ScreenSharePanel Switch source.
+  const pendingSnap = { ...ss.snapshot, nativeRequestPending: true }
+  const pendingInst = mount(Composer, { ...baseProps, screenShareState: pendingSnap })
+  let pendingTree = pendingInst.render()
+  const pendingPlusBtn = all(pendingTree, n => n.type === 'button' && n.props?.className === 'bt-plus')[0]
+  pendingPlusBtn.props.onClick()
+  pendingTree = pendingInst.render()
+  const shareMenuItem = all(pendingTree, n => n.type === 'button' && n.props?.role === 'menuitem' && textOf(n).includes('Share screen'))[0]
+  assert.ok(shareMenuItem, 'Share screen menuitem rendered in ComposerPlus')
+  assert.equal(shareMenuItem.props.disabled, true, 'Share screen menuitem disabled while nativeRequestPending')
+  const panelTree = mount(ScreenSharePanel, { controller: screenShare, snapshot: pendingSnap }).render()
+  const switchBtn = all(panelTree, n => n.type === 'button' && textOf(n) === 'Switch source')[0]
+  assert.equal(switchBtn.props.disabled, true, 'Switch source disabled while nativeRequestPending')
+
+  // 4. Mid-capture imageLimits.mediaTypes removing image/jpeg rejects the shot instead of attaching a non-image file.
+  const { ss: ss4, screenShare: screenShare4 } = makeState()
+  ss4.snapshot = { ...ss4.snapshot, chatId: 'b4', sessionId: 'b4' }
+  let resolveShot
+  ss4.next = () => new Promise(resolve => { resolveShot = resolve })
+  const sent = []
+  const bot4 = { id: 'b4', name: 'Chief', role: 'Lead', sessionId: 'b4' }
+  const liveRoster = { ready: true, bots: [bot4], byId: { b4: bot4 }, rooms: [], roomsById: {}, prefs: {}, models: [], imageLimits: { maxImages: 4, maxImageBytes: 5_000_000, maxBatchBytes: 10_000_000, mediaTypes: ['image/jpeg'] } }
+  const props4 = { ...makeProps(ss4, screenShare4, async (...a) => sent.push(a)), sessionId: 'b4' }
+  const inst = mount(Composer, { ...props4, useRoster: select => select(liveRoster) })
+  let tree = inst.render()
+  typeText(tree, 'disallow jpeg mid-capture')
+  tree = inst.render()
+  clickSend(tree)
+  await tick(); await tick()
+  liveRoster.imageLimits = { maxImages: 4, maxImageBytes: 5_000_000, maxBatchBytes: 10_000_000, mediaTypes: ['image/png'] }
+  inst.render({ ...props4, useRoster: select => select({ ...liveRoster }) })
+  resolveShot({ file: makeShot() })
+  await settle()
+  assert.equal(sent.length, 0, 'non-image downgrade must not attach JPEG as a generic file')
 })

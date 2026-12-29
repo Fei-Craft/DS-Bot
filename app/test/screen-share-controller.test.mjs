@@ -482,7 +482,7 @@ test('an expired picker closes and can be retried after native capture settles',
   controller.dispose()
 })
 
-test('browser fallback reports ambiguous picker rejection and confirmed site denial', async () => {
+test('browser fallback exits quietly on picker cancel and reports confirmed site denial or SecurityError', async () => {
   const env = {
     navigator: { mediaDevices: { getDisplayMedia() { return Promise.reject(Object.assign(new Error('cancel'), { name: 'NotAllowedError' })) } } },
     document: fakeDocument(),
@@ -495,8 +495,21 @@ test('browser fallback reports ambiguous picker rejection and confirmed site den
   assert.equal(controller.confirmBrowserPick(), true)
   await flush()
   assert.equal(controller.getSnapshot().phase, 'idle')
-  assert.equal(controller.getSnapshot().error, 'browser-permission')
+  assert.equal(controller.getSnapshot().error, null, 'picker cancel without denied permission must not pop an error dialog')
   assert.equal(controller.getSnapshot().permission, null)
+
+  // Prompt state from Permissions API also means user cancelled, not permission denied.
+  env.navigator.permissions = { query: async ({ name }) => {
+    assert.equal(name, 'display-capture')
+    return { state: 'prompt' }
+  } }
+  assert.equal(controller.begin(), true)
+  assert.equal(controller.confirmBrowserPick(), true)
+  await flush()
+  assert.equal(controller.getSnapshot().error, null)
+  assert.equal(controller.getSnapshot().permission, 'prompt')
+
+  // Confirmed 'denied' permission surfaces the browser-permission guidance modal.
   env.navigator.permissions = { query: async ({ name }) => {
     assert.equal(name, 'display-capture')
     return { state: 'denied' }
@@ -504,6 +517,7 @@ test('browser fallback reports ambiguous picker rejection and confirmed site den
   assert.equal(controller.begin(), true)
   assert.equal(controller.confirmBrowserPick(), true)
   await flush()
+  assert.equal(controller.getSnapshot().error, 'browser-permission')
   assert.equal(controller.getSnapshot().permission, 'denied')
 
   const failing = {
@@ -518,6 +532,29 @@ test('browser fallback reports ambiguous picker rejection and confirmed site den
   failed.confirmBrowserPick()
   await flush()
   assert.equal(failed.getSnapshot().error, 'failed')
+})
+
+test('a hung getDisplayMedia after choose() times out via streamStartTimeoutMs, clears nativeRequestPending, and releases late streams', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env, timeoutMs: 40, streamStartTimeoutMs: 30 })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
+  assert.equal(controller.begin(), true)
+  pickEvent(state, 'r1')
+  assert.equal(await controller.choose('r1', 's1'), true)
+  assert.equal(controller.getSnapshot().nativeRequestPending, true)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(controller.getSnapshot().nativeRequestPending, false, 'startup timeout clears nativeRequestPending')
+  assert.equal(controller.getSnapshot().error, 'failed')
+  // Late MediaStream arriving after startup timeout is stopped and never adopted.
+  const late = fakeStream()
+  state.resolve(late)
+  await flush()
+  assert.equal(late.track.stopped, true, 'late MediaStream after startup timeout must be released')
+  assert.equal(controller.getStream(), null)
+  // User can start a fresh request after recovery.
+  assert.equal(controller.begin(), true)
+  controller.dispose()
 })
 
 test('refreshPermission records the bridge permission state', async () => {

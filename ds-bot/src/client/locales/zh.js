@@ -30,7 +30,7 @@ export const ZH = {
   "Could not capture the screen. Pause screen sharing to send your message.": "无法截取屏幕。暂停屏幕共享后即可发送消息。",
   "Screen share too large. Pause sharing.": "屏幕共享图片过大。暂停屏幕共享后即可发送消息。",
   "Message not sent because the draft changed. Send it again.": "消息内容已更改，未发送。请重新发送。",
-  "Message not sent because screen sharing changed. Send it again.": "屏幕共享状态已更改，消息未发送。",
+  "Message not sent because screen sharing changed. Send it again.": "屏幕共享状态已更改，消息未发送。请重新发送。",
   '{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.': '{file}：{bytes} 字节，{lines} 个非空行，去重后 {distinct} 行。',
   'Worker routing': 'Worker 路由配置',
   'DS Bot models': 'DS Bot 模型',

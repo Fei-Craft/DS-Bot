@@ -16,6 +16,7 @@ const THUMBNAIL_SIZE = { width: 320, height: 180 }
 // The renderer gives up 5 s earlier than this, so a slow picker never turns into a permission error.
 const REQUEST_TIMEOUT_MS = 35_000
 const MAX_THUMBNAIL_LENGTH = 1_000_000
+const MAX_SOURCES = 64
 const PERMISSION_STATES = new Set(['granted', 'denied', 'restricted', 'not-determined', 'unknown'])
 
 const sourceKind = (source) => {
@@ -84,6 +85,7 @@ export function createScreenShare({
     const list = []
     for (const source of Array.isArray(sources) ? sources : []) {
       if (source === null || source === undefined) continue
+      if (list.length >= MAX_SOURCES) break
       const id = randomUUID()
       record.sources.set(id, source)
       let thumbnail = ''

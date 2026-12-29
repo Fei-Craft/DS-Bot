@@ -249,7 +249,7 @@ export function ScreenSharePanel({ controller, snapshot }) {
   h('div', { className: 'dsb-screen-share-panel-actions' },
     h('button', { type: 'button', className: paused ? 'bt-send bt-soft-sm' : 'bt-soft bt-soft-sm', onClick: () => { if (paused) controller.resume(); else controller.pause() } },
       paused ? t('Resume screen sharing') : t('Pause screen sharing')),
-    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { controller.begin() } }, t('Switch source'))))
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(snapshot?.nativeRequestPending), onClick: () => { controller.begin() } }, t('Switch source'))))
 }
 
 export const SCREEN_SHARE_CSS = `

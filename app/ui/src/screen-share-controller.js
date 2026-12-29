@@ -41,7 +41,7 @@ const idleSnapshot = (supported, macOS) => Object.freeze({
   macOS,
 })
 
-export function createScreenShareController({ env = globalThis, timeoutMs = 30_000 } = {}) {
+export function createScreenShareController({ env = globalThis, timeoutMs = 30_000, streamStartTimeoutMs = timeoutMs * 3 } = {}) {
   const mode = screenShareModeOf(env)
   let snapshot = idleSnapshot(mode !== null, mode === 'electron' && env.dsBotApp.screenShare.platform === 'darwin')
   const listeners = new Set()
@@ -49,6 +49,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
   let video = null
   let generation = 0
   let pickTimer = null
+  let startupTimer = null
   let pending = null
   // Electron doesn't expose renderer constraints in its display-media callback. Keep
   // a stopped native request from overlapping the next request and lending it a pick.
@@ -72,6 +73,13 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     }
   }
 
+  const clearStartupTimer = () => {
+    if (startupTimer !== null) {
+      clearTimeout(startupTimer)
+      startupTimer = null
+    }
+  }
+
   const armPickTimer = (gen) => {
     clearPickTimer()
     pickTimer = setTimeout(() => {
@@ -79,6 +87,19 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       cancelRequest(pending.requestId)
       failPick(gen)
     }, timeoutMs)
+  }
+
+  const armStartupTimer = (gen) => {
+    clearStartupTimer()
+    startupTimer = setTimeout(() => {
+      startupTimer = null
+      if (disposed || pending?.gen !== gen) return
+      if (electronRequest === gen) electronRequest = null
+      pending = null
+      const switching = snapshot.phase === SCREEN_SHARE_PHASES.LIVE || snapshot.phase === SCREEN_SHARE_PHASES.PAUSED
+      if (switching) publish({ pick: null, loadingSources: false, nativeRequestPending: false, error: 'failed' })
+      else publish({ phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, loadingSources: false, nativeRequestPending: false, error: 'failed' })
+    }, streamStartTimeoutMs)
   }
 
   const cancelRequest = (requestId) => {
@@ -169,17 +190,38 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     const cancelled = pending.cancelled === true
     pending = null
     clearPickTimer()
+    clearStartupTimer()
     const switching = snapshot.phase === SCREEN_SHARE_PHASES.LIVE || snapshot.phase === SCREEN_SHARE_PHASES.PAUSED
+    const finish = (failure, permissionPatch) => {
+      const base = switching
+        ? { pick: null, loadingSources: false, error: failure }
+        : { phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, loadingSources: false, error: failure }
+      publish(permissionPatch !== undefined ? { ...base, permission: permissionPatch } : base)
+    }
     if (cancelled) {
-      if (switching) publish({ pick: null, loadingSources: false })
-      else publish({ phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, loadingSources: false, error: null })
+      finish(null)
+      return
+    }
+    // Browsers throw NotAllowedError both when the user clicks Cancel in the native picker
+    // and when site permission is denied: only surface a permission-blocked dialog when
+    // Permissions API confirms 'denied', letting ordinary cancellations exit quietly.
+    if (mode === 'browser' && error?.name === 'NotAllowedError') {
+      finish(null)
+      void Promise.resolve()
+        .then(() => env.navigator?.permissions?.query?.({ name: 'display-capture' }))
+        .then((result) => {
+          const state = typeof result?.state === 'string' ? result.state : null
+          if (disposed || generation !== gen) return
+          if (state === 'denied') finish('browser-permission', 'denied')
+          else if (state !== null) publish({ permission: state })
+        })
+        .catch(() => {})
       return
     }
     const denied = error?.name === 'NotAllowedError' || error?.name === 'SecurityError'
     const failure = denied ? (mode === 'browser' ? 'browser-permission' : 'permission') : 'failed'
     if (denied) void refreshPermission()
-    if (switching) publish({ pick: null, loadingSources: false, error: failure })
-    else publish({ phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, loadingSources: false, error: failure })
+    finish(failure)
   }
 
   const begin = ({ chatId = context.chatId, sessionId = context.sessionId } = {}) => {
@@ -244,6 +286,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
         if (pending?.gen === gen) {
           pending = null
           clearPickTimer()
+          clearStartupTimer()
         }
         releaseStream(next)
         return
@@ -252,6 +295,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       const sourceKind = pending.source?.kind || ''
       pending = null
       clearPickTimer()
+      clearStartupTimer()
       adoptStream(next, gen, sourceName, sourceKind)
     }, (error) => {
       finishNativeRequest()
@@ -302,9 +346,10 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       failPick(request.gen)
       return false
     }
-    // The main process has already granted the chosen source; clear the picker watchdog
-    // so slow OS/Chromium stream startup cannot abort and release a valid MediaStream.
+    // The main process granted the chosen source: swap the picker timer for a dedicated
+    // stream-startup watchdog so a hung Chromium/Wayland portal cannot wedge begin() forever.
     clearPickTimer()
+    armStartupTimer(request.gen)
     publish({ pick: null })
     return true
   }
@@ -343,6 +388,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     const requestId = pending?.requestId
     pending = null
     clearPickTimer()
+    clearStartupTimer()
     if (requestId != null) cancelRequest(requestId)
     const previous = stream
     stream = null

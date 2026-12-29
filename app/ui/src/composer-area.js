@@ -74,8 +74,12 @@ import { CardErrorBoundary } from './error-boundary.js'
 import { CONVERSATION_INPUT_RIGHT_SLOT, SlotEntryView, slots, useSlotEntries } from './slots.js'
 import { SubagentReadOnlyBar } from './subagent-viewer.js'
 
+const loadScreenShareModule = createChunkLoader(
+  () => import('./screen-share.js'),
+  /\/screen-share(?!-controller)(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
 const ScreenShareDialog = createLazyGate(
-  createChunkLoader(() => import('./screen-share.js'), /\/screen-share(?!-controller)(?:-[^/?#]+)?\.js(?:$|[?#])/i),
+  loadScreenShareModule,
   'ScreenSharePickerDialog',
   ({ snapshot }) => Boolean(snapshot?.pick || snapshot?.error || snapshot?.confirming || snapshot?.loadingSources),
 )
@@ -2344,7 +2348,7 @@ export const Composer = memo(function Composer({
         const gen = share.generation
         const seq = draftEditSeqRef.current
         try {
-          const frame = await import('./screen-share.js')
+          const frame = await loadScreenShareModule()
           if (!mountedRef.current || chatKeyRef.current !== originChatKey) return
           if (draftEditSeqRef.current !== seq) {
             setError(t('Message not sent because the draft changed. Send it again.'))
@@ -2366,7 +2370,7 @@ export const Composer = memo(function Composer({
           }
           if (shot !== null) {
             const built = buildAttachmentEntries([shot.file])
-            if (built.next.length === 0 || built.overImageCount || built.overImageBytes || built.oversizedBytes || built.overBudgetBytes) {
+            if (built.next.length === 0 || !built.next[0]?.isImage || built.overImageCount || built.overImageBytes || built.oversizedBytes || built.overBudgetBytes) {
               setError(built.overImageCount ? t('Too many images (max {count})', { count: built.overImageCount })
                 : t('Screen share too large. Pause sharing.'))
               return
@@ -3085,8 +3089,8 @@ export const Composer = memo(function Composer({
       },
     }))
 
-  const screenShareEntryShown = screenShareState?.supported && !screenShareBlocked
-  const screenShareStart = () => screenShare.begin({ chatId, sessionId })
+  const screenShareEntryShown = Boolean(screenShare && chatId != null && screenShareState?.supported && !screenShareBlocked)
+  const screenShareStart = () => screenShare?.begin({ chatId, sessionId })
   const sendLabel = hasUploadingAttachment
     ? t('Still uploading…')
     : hasErrorAttachment
@@ -3250,7 +3254,15 @@ export const Composer = memo(function Composer({
           trailingControls))
       : h(Fragment, null,
         h('div', { className: 'dsb-composer-tools' },
-          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions, onShareScreen: screenShareEntryShown ? screenShareStart : undefined }),
+          h(ComposerPlus, {
+            sessionId,
+            inputActions,
+            useRoster,
+            useWork,
+            actions,
+            onShareScreen: screenShareEntryShown ? screenShareStart : undefined,
+            screenSharePending: Boolean(screenShareState?.nativeRequestPending),
+          }),
           screenShareEntryShown ? h('button', {
             type: 'button',
             className: 'bt-icon-btn',

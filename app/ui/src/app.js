@@ -422,6 +422,7 @@ export function App({ initialTeam } = {}) {
       const controller = screenShareRef.current
       screenShareRef.current = null
       controller?.dispose()
+      setScreenShareState(null)
     }
   }, [])
   const screenShare = screenShareRef.current
