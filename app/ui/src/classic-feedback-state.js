@@ -136,10 +136,12 @@ export function createSessionFeedbackController(sessionId, onUpdate, rpc = defau
   let items = new Map()
   let pendingIds = new Set()
   const queues = new Map()
+  const mutatedIds = new Set()
   const emit = () => {
     if (!disposed) onUpdate({ available, items, pendingIds })
   }
   const updateItem = (messageId, item) => {
+    mutatedIds.add(messageId)
     const next = new Map(items)
     if (item) next.set(messageId, item)
     else next.delete(messageId)
@@ -181,8 +183,13 @@ export function createSessionFeedbackController(sessionId, onUpdate, rpc = defau
     .then(() => rpc.listSessionFeedbackRpc(sessionId))
     .then((res) => {
       if (disposed) return
+      const next = new Map(res.items)
+      for (const id of mutatedIds) {
+        if (items.has(id)) next.set(id, items.get(id))
+        else next.delete(id)
+      }
       available = res.available
-      items = res.items
+      items = next
       emit()
     })
     .catch(() => {

@@ -666,12 +666,43 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
       failedSubmit = await latest.submit('m-chunk-fail', { rating: 'up' })
       failedRetract = await latest.retract('m-chunk-fail')
     })
-    assert.equal(failingLoaderCalls, 1)
+    assert.equal(failingLoaderCalls, 3)
     assert.equal(failedSubmit.ok, false)
     assert.equal(failedSubmit.message, 'Could not submit feedback')
     assert.equal(failedRetract.ok, false)
     assert.equal(failedRetract.message, 'Could not remove feedback')
     assert.equal(latest.pendingIds.size, 0)
+
+    // 1b. Transient chunk load failure recovers on explicit submit without changing sessionId or enabled.
+    let transientCalls = 0
+    const transientLoader = () => {
+      transientCalls += 1
+      if (transientCalls === 1) return Promise.reject(new Error('transient chunk error'))
+      return Promise.resolve({
+        createSessionFeedbackController: (sid, onUpdate) => createSessionFeedbackController(sid, onUpdate, {
+          listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
+          submitSessionFeedbackRpc: async (_s, mid, payload) => ({
+            ok: true,
+            item: { messageId: mid, rating: payload.rating, version: 1 },
+          }),
+          retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+        }),
+      })
+    }
+    await React.act(async () => {
+      root.render(React.createElement(Harness, { sessionId: 's1-retry', enabled: true, loadController: transientLoader }))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    assert.equal(transientCalls, 1)
+    assert.equal(latest.available, false)
+    let recoveredSubmit
+    await React.act(async () => {
+      recoveredSubmit = await latest.submit('m-recover', { rating: 'up' })
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(transientCalls, 2)
+    assert.equal(recoveredSubmit.ok, true)
+    assert.equal(latest.items.get('m-recover')?.version, 1)
 
     // 2. Succeeding loader populates available and items.
     const okLoader = wrapRpc(() => Promise.resolve({
@@ -868,6 +899,89 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     const [genSubmitRes, genRetractRes] = await Promise.all([inFlightSubmit, inFlightRetract])
     assert.deepEqual(genSubmitRes, { ok: false, stale: true })
     assert.deepEqual(genRetractRes, { ok: false, stale: true })
+
+    // 7. Initial list resolution race: if submit/retract settles before the initial
+    // listSessionFeedbackRpc resolves, the later list snapshot must not clobber mutated items.
+    let resolveSlowList
+    const slowListSeenVersions = []
+    const slowListLoader = wrapRpc(() => Promise.resolve({
+      listSessionFeedbackRpc: () => new Promise((resolveList) => { resolveSlowList = resolveList }),
+      submitSessionFeedbackRpc: async (_sid, mid, payload, current) => {
+        slowListSeenVersions.push(current?.version ?? null)
+        return { ok: true, item: { messageId: mid, rating: payload.rating, version: (current?.version ?? 0) + 1 } }
+      },
+      retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+    }))
+    await React.act(async () => {
+      root.render(React.createElement(Harness, { sessionId: 's7', enabled: true, loadController: slowListLoader }))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    let earlySubmit
+    await React.act(async () => {
+      earlySubmit = await latest.submit('m-early', { rating: 'up' })
+    })
+    assert.equal(earlySubmit.ok, true)
+    assert.equal(latest.items.get('m-early')?.version, 1)
+    await React.act(async () => {
+      resolveSlowList({
+        available: true,
+        items: new Map([
+          ['m-early', { messageId: 'm-early', rating: 'down', version: 0 }],
+          ['m-other', { messageId: 'm-other', rating: 'down', version: 3 }],
+        ]),
+      })
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(latest.available, true)
+    assert.equal(latest.items.get('m-early')?.rating, 'up')
+    assert.equal(latest.items.get('m-early')?.version, 1)
+    assert.equal(latest.items.get('m-other')?.rating, 'down')
+    assert.equal(latest.items.get('m-other')?.version, 3)
+
+    // 8. Same-session enabled=false stale closure race: a stale submit closure from an earlier
+    // enabled=true render invoked during useLayoutEffect after enabled flips false on the same
+    // sessionId must return { ok: false, stale: true } and never dispatch RPC.
+    const disabledFlipCalls = []
+    const s8Loader = wrapRpc(() => Promise.resolve({
+      listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
+      submitSessionFeedbackRpc: async (sid, mid) => {
+        disabledFlipCalls.push([sid, mid])
+        return { ok: true, item: { messageId: mid, rating: 'up', version: 1 } }
+      },
+      retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+    }))
+    let staleSubmitFromRender1 = null
+    let disabledLayoutPromise = null
+    function EnabledFlipRaceHarness({ sessionId, enabled, loadController }) {
+      const api = useSessionFeedbackState(sessionId, enabled, loadController)
+      latest = api
+      if (enabled && !staleSubmitFromRender1) staleSubmitFromRender1 = api.submit
+      React.useLayoutEffect(() => {
+        if (!enabled && staleSubmitFromRender1 && !disabledLayoutPromise) {
+          disabledLayoutPromise = staleSubmitFromRender1('m-disabled-race', { rating: 'up' })
+        }
+      }, [enabled])
+      return null
+    }
+    await React.act(async () => {
+      root.render(React.createElement(EnabledFlipRaceHarness, {
+        sessionId: 's8',
+        enabled: true,
+        loadController: s8Loader,
+      }))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    assert.equal(latest.available, true)
+    await React.act(async () => {
+      root.render(React.createElement(EnabledFlipRaceHarness, {
+        sessionId: 's8',
+        enabled: false,
+        loadController: s8Loader,
+      }))
+    })
+    const disabledLayoutRes = await disabledLayoutPromise
+    assert.deepEqual(disabledLayoutRes, { ok: false, stale: true })
+    assert.deepEqual(disabledFlipCalls, [])
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()

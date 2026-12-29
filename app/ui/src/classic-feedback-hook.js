@@ -16,30 +16,45 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
   const genRef = useRef(0)
   const idRef = useRef(sessionId)
   idRef.current = sessionId
+  const enabledRef = useRef(enabled)
+  enabledRef.current = enabled
 
   useEffect(() => {
     setState(EMPTY_STATE)
     const gen = ++genRef.current
-    const slot = { id: sessionId, enabled, load: loadController, gen, ctrl: null, ready: null }
+    const slot = { id: sessionId, enabled, load: loadController, gen, ctrl: null, ready: null, startLoad: null }
     slotRef.current = slot
     if (!enabled || !sessionId) return undefined
     let alive = true
-    slot.ready = Promise.resolve()
-      .then(loadController)
-      .then(mod => (alive ? (slot.ctrl = mod.createSessionFeedbackController(sessionId, next => alive && setState(next))) : null))
-      .catch(() => (alive && setState(EMPTY_STATE), null))
+    slot.startLoad = () => {
+      const p = Promise.resolve()
+        .then(loadController)
+        .then(mod => (alive ? (slot.ctrl = mod.createSessionFeedbackController(sessionId, next => alive && setState(next))) : null))
+        .catch(() => {
+          if (alive) {
+            if (slot.ready === p) slot.ready = null
+            setState(EMPTY_STATE)
+          }
+          return null
+        })
+      slot.ready = p
+      return p
+    }
+    slot.startLoad()
     return () => {
       alive = false
       genRef.current += 1
       slot.ctrl?.dispose()
-      slot.ctrl = slot.ready = null
+      slot.ctrl = slot.ready = slot.startLoad = null
     }
   }, [sessionId, enabled, loadController])
 
   const run = useCallback(async (method, fallback, a, b) => {
     const slot = slotRef.current
     if (
-      idRef.current !== sessionId
+      !enabledRef.current
+      || !idRef.current
+      || idRef.current !== sessionId
       || !slot
       || slot.id !== sessionId
       || slot.enabled !== enabled
@@ -48,8 +63,8 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
     ) {
       return { ok: false, stale: true }
     }
-    const ctrl = slot.ctrl ?? await slot.ready
-    if (idRef.current !== sessionId || genRef.current !== slot.gen) return { ok: false, stale: true }
+    const ctrl = slot.ctrl ?? await (slot.ready ?? slot.startLoad?.())
+    if (!enabledRef.current || idRef.current !== sessionId || genRef.current !== slot.gen) return { ok: false, stale: true }
     return ctrl ? ctrl[method](a, b) : { ok: false, message: fallback }
   }, [sessionId, enabled, loadController])
 
