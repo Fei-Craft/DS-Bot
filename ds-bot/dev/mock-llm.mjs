@@ -54,7 +54,8 @@
 // return a full eight-section note marked "handoff 提示词" or "backend 提示词" (a Bot's
 // Session should only see the former; retries add "重试", merges add "合并了上一份笔记").
 // A Bot's checkpoint is a short summary marked "checkpoint 提示词". The context steward
-// answers "compact" while the latest user message contains 阶段未完, else "switch".
+// answers "compact" while the latest user message contains 阶段未完, else "switch"; after
+// a long quiet it answers "same" to a message with 接着, "unclear" to 早, else "new".
 // Secret cards: 要密钥 [NAME] calls request_secret (default DEMO_TOKEN); once a key is
 // saved or allowed the Bot echoes it in its shell and quotes what the output showed it.
 // MOCK_WATCH=<value> adds "watchHit" to each log entry: whether that value is anywhere
@@ -378,6 +379,13 @@ function decideCalls(body) {
   if (system.includes('You are the context steward')) {
     const latestUser = textOf(last?.content).split('\n').filter(line => line.startsWith('User: ')).at(-1) ?? ''
     const action = latestUser.includes('阶段未完') ? 'compact' : 'switch'
+    return [text(JSON.stringify({ action, reason: `mock: ${action}` }))]
+  }
+  // Back after a long quiet: 接着 goes on with the old work, a bare 早 says nothing yet,
+  // anything else is new.
+  if (system.includes('It has been quiet for a long while')) {
+    const came = textOf(last?.content).split('The message that has just come in:\n').at(-1)
+    const action = came.includes('接着') ? 'same' : came.trim() === '早' ? 'unclear' : 'new'
     return [text(JSON.stringify({ action, reason: `mock: ${action}` }))]
   }
 
