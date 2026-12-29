@@ -2,7 +2,7 @@
 
 The core [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) plugin that powers DS Bot—turning DSH into a team of long-lived Bots with group chats, memory, tools, local agents, connectors, IM/mobile bridges, and a local API/MCP gateway. For product overview, install steps, and screenshots, see the [root README](../README.md).
 
-Tested with DSH `0.2.2-rc.5` (Desktop app, DSH Desktop, and DSH Web).
+Tested with DSH `0.4.0-rc.1` (Desktop app, DSH Desktop, and DSH Web).
 
 - **Operations, diagnostics & recovery**: [Self-Maintenance & Operations Reference](../docs/self-maintenance.md) · bundled [`ds-bot-maintenance`](src/host/skills/ds-bot-maintenance/SKILL.md) skill
 - **Extensions, plugins, connectors & MCP**: [Plugin & Extension Development Reference](../docs/plugin-development.md) · bundled [`ds-bot-plugin-dev`](src/host/skills/ds-bot-plugin-dev/SKILL.md) skill
@@ -74,6 +74,8 @@ All options are optional and live under the `bot` entry in the profile's `cordis
       mode: layered                   # layered (default) | hybrid | script | code-only
     memory: true                      # false disables memory tools, sections, and panel
     memoryReview: true                # false disables post-turn automatic memory review
+    # initiativeTimes:                # pace of the work Bots do by themselves, in ms (defaults shown)
+    #   { quietMs: 300000, minWaitMs: 60000, waitShare: 0.1, restMs: 3600000, longestRestMs: 86400000 }
     diagnosticsFile: false            # keep diagnostics in memory only (default <home>/logs/diagnostics.jsonl)
     updateCheck: true                 # check npm/GitHub for newer ds-bot on window open
     # updateRegistry: https://...     # restrict npm update checks to one registry

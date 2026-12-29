@@ -507,7 +507,9 @@ const PLAIN_BUTTON = 'button:not([aria-haspopup]):not([aria-pressed]):not([role]
 // A live row keeps the rest of its page beside it, out of sight.
 const firstFocusable = (item) => {
   const all = [...item.querySelectorAll(FOCUSABLE)]
-  return all.find(node => node.getClientRects().length > 0) ?? all[0]
+  const shown = all.filter(node => node.getClientRects().length > 0)
+  // The setting's own control before the button that only explains it.
+  return shown.find(node => !node.classList.contains('bt-info-btn')) ?? shown[0] ?? all[0]
 }
 
 /**
@@ -839,7 +841,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const blocks = liveBlocks(rows, catalog)
   // One page asked for by name opens at once; beside other rows it waits for a click. With
   // the pages open below, it is a place to go.
-  const isOpen = block => block.hit?.page !== 'overview' && (folds[block.key] ?? blocks.length === 1)
+  const isOpen = block => block.hit?.page !== 'overview' && (folds[block.key] ?? (blocks.length === 1 && blocks[0]?.key === block.key))
   const roomy = blocks.some(block => block.kind === 'page' && isOpen(block))
   const dropRef = useRef(null)
   const [dropWidth, setDropWidth] = useState(220)

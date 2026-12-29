@@ -419,7 +419,7 @@ test('real DSH SessionController: cold reads (boot catchUp, capabilities, chatPa
   mkdirSync(movedDir, { recursive: true })
   const live = root.agents.get(sid)
   assert.ok(live, 'the Bot Session is live before eviction')
-  live.session.append('working-directory/change', { cwd: movedDir })
+  live.session.append('workspace-root/change', { cwd: movedDir })
   assert.equal(await rt.readSessionFolder(sid), movedDir, 'the live Session reads the moving workingDirectory projection')
 
   // Unload all Agents to cold disk state.
