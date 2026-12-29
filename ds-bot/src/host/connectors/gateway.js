@@ -5,6 +5,7 @@
 // When a connector's read-only switch is on, tools/list answers are filtered to
 // readOnlyHint tools and write tools/call is refused locally.
 import { constants as bufferConstants } from 'node:buffer'
+import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { isIP } from 'node:net'
@@ -202,11 +203,12 @@ const validMaxToolsListBytes = (value) => (
     : DEFAULT_MAX_TOOLS_LIST_BYTES
 )
 
-export function createGateway({ credential, readOnly, onUnauthorized, sessionRecovery, reportExpiredToolCall = false, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
+export function createGateway({ credential, readOnly, beforeForward, onTransportLoss, onUnauthorized, unauthorizedMessage, sessionRecovery, reportExpiredToolCall = false, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
   maxToolsListBytes = validMaxToolsListBytes(maxToolsListBytes)
   const nonce = randomBytes(24).toString('base64url')
   let server = null
   let port = 0
+  let listenPromise = null
   // Tool annotations seen in tools/list answers, per connector, for read-only checks.
   const annotations = new Map()
   const sessions = new Map()
@@ -351,7 +353,7 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({
       jsonrpc: '2.0', id: rpc.id,
-      error: { code: -32001, message: `The ${id} connector needs sign-in again. Call request_connector with id ${id} so the user can sign in, or ask them to sign in under Settings → Connectors.` },
+      error: { code: -32001, message: unauthorizedMessage ?? `The ${id} connector needs sign-in again. Call request_connector with id ${id} so the user can sign in, or ask them to sign in under Settings → Connectors.` },
     }))
     return true
   }
@@ -373,6 +375,7 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
     try { target = new URL(String(entry.url)) } catch { target = null }
     if (target === null || !allowedUrl(target)) throw new ConnectorUrlError()
     const { request } = await loadUndici()
+    if (beforeForward) await beforeForward(entry.url, path, method, body)
     const suffix = new URL(path, 'http://x')
     if (suffix.pathname !== '/') {
       target.pathname = `${target.pathname.replace(/\/$/, '')}/${suffix.pathname.replace(/^\//, '')}`
@@ -389,11 +392,22 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
       target.username = ''
       target.password = ''
     }
-    const response = await request(target, { method, headers: outgoing, body, signal, headersTimeout: 0, bodyTimeout: 0, allowH2: false })
+    // HTTP/RPC failures still have a response. Only transport loss retires a managed connection.
+    function transportLost(error) {
+      // GET carries optional notifications. A lost stream does not invalidate POST.
+      if (method !== 'GET' && !signal.aborted && error?.name !== 'AbortError' && error?.code !== 'UND_ERR_ABORTED') onTransportLoss?.()
+    }
+    let response
+    try {
+      response = await request(target, { method, headers: outgoing, body, signal, headersTimeout: 0, bodyTimeout: 0, allowH2: false })
+    } catch (error) {
+      transportLost(error)
+      throw error
+    }
     const upstream = response.body
     // This listener must exist before refresh awaits: the response can fail
     // before the handler starts consuming it.
-    upstream.on('error', () => {})
+    upstream.on('error', transportLost)
     upstream.statusCode = response.statusCode
     upstream.headers = response.headers
     // GET 405 is the normal answer from servers without a standalone stream.
@@ -664,8 +678,71 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
     res.end(raw)
   }
 
-  let listeningPromise = null
-  let closed = false
+  async function close() {
+    for (const controller of active) controller.abort()
+    active.clear()
+    const closing = server
+    server = null
+    port = 0
+    // Invalidate any in-flight bind and clear per-listen state synchronously so
+    // an immediate follow-up listen() starts a fresh server without races.
+    listenPromise = null
+    annotations.clear()
+    sessions.clear()
+    if (closing !== null) {
+      closing.closeAllConnections?.()
+      await new Promise(resolve => closing.close(() => resolve()))
+    }
+  }
+
+  async function startListen(signal) {
+    const listening = createServer((req, res) => {
+      req.on('error', () => res.destroy())
+      res.on('error', () => req.destroy())
+      const found = /^\/c\/([A-Za-z0-9_-]{1,32})/.exec(req.url ?? '')
+      if (found === null || !nonceMatches(req.headers.authorization, nonce)) {
+        res.writeHead(404)
+        res.end()
+        return
+      }
+      handle(found[1], req, res).catch((error) => {
+        if (error?.name !== 'AbortError') log('ds-bot: connector gateway: %s', error?.message ?? error)
+        badGateway(res)
+      })
+    })
+    server = listening
+    listening.on('error', error => log('ds-bot: connector gateway server failed: %s', error?.code ?? 'error'))
+    // Closing a pending server can suppress the listening callback entirely.
+    const pending = new AbortController()
+    const cancel = () => pending.abort()
+    listening.once('close', cancel)
+    try {
+      listening.listen(0, '127.0.0.1', () => {
+        if (server !== listening && listening.listening) {
+          listening.closeAllConnections?.()
+          listening.close(() => {})
+        }
+      })
+      await once(listening, 'listening', {
+        signal: signal ? AbortSignal.any([signal, pending.signal]) : pending.signal,
+      })
+      signal?.throwIfAborted()
+      const address = listening.address()
+      if (server !== listening || !address) {
+        if (listening.listening) {
+          listening.closeAllConnections?.()
+          await new Promise(resolve => listening.close(() => resolve()))
+        }
+        throw new Error('Gateway startup cancelled')
+      }
+      port = address.port
+    } catch (error) {
+      if (server === listening) await close()
+      throw error
+    } finally {
+      listening.off('close', cancel)
+    }
+  }
 
   return {
     get port() { return port },
@@ -678,68 +755,25 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
       session?.reinitAbort?.abort()
       sessions.delete(id)
     },
-    async listen() {
-      if (closed) throw new Error('Connector gateway is closed')
-      if (listeningPromise !== null) return listeningPromise
-      const candidate = createServer((req, res) => {
-        req.on('error', () => res.destroy())
-        res.on('error', () => req.destroy())
-        const found = /^\/c\/([A-Za-z0-9_-]{1,32})/.exec(req.url ?? '')
-        if (found === null || !nonceMatches(req.headers.authorization, nonce)) {
-          res.writeHead(404)
-          res.end()
-          return
+    async listen(signal) {
+      signal?.throwIfAborted()
+      if (server !== null && port !== 0) return
+      if (listenPromise === null) {
+        const starting = startListen(signal)
+        listenPromise = starting
+        try {
+          await starting
+        } finally {
+          if (listenPromise === starting) listenPromise = null
         }
-        handle(found[1], req, res).catch((error) => {
-          if (error?.name !== 'AbortError') log('ds-bot: connector gateway: %s', error?.message ?? error)
-          badGateway(res)
-        })
-      })
-      candidate.on('error', error => log('ds-bot: connector gateway server failed: %s', error?.code ?? 'error'))
-      server = candidate
-      const run = new Promise((resolve, reject) => {
-        const cleanup = () => {
-          candidate.off('error', onError)
-          candidate.off('listening', onListening)
-          candidate.off('close', onClose)
-        }
-        const onError = (error) => { cleanup(); reject(error) }
-        const onListening = () => { cleanup(); resolve() }
-        const onClose = () => { cleanup(); reject(new Error('Connector gateway closed during listen')) }
-        candidate.once('error', onError)
-        candidate.once('listening', onListening)
-        candidate.once('close', onClose)
-        candidate.listen(0, '127.0.0.1')
-      }).then(async () => {
-        if (closed || server !== candidate) {
-          candidate.closeAllConnections?.()
-          await new Promise(resolve => candidate.close(() => resolve()))
-          throw new Error('Connector gateway is closed')
-        }
-        port = candidate.address().port
-      })
-      listeningPromise = run
-      try {
-        await run
-      } catch (error) {
-        if (listeningPromise === run) listeningPromise = null
-        if (server === candidate) server = null
-        throw error
+      } else {
+        // Concurrent callers share the in-flight bind instead of returning with port 0.
+        if (signal) await awaitWithinSignal(listenPromise, signal)
+        else await listenPromise
+        signal?.throwIfAborted()
       }
+      if (port === 0) throw new Error('Gateway startup cancelled')
     },
-    async close() {
-      closed = true
-      for (const controller of active) controller.abort()
-      active.clear()
-      const closing = server
-      server = null
-      listeningPromise = null
-      if (closing !== null) {
-        closing.closeAllConnections?.()
-        await new Promise(resolve => closing.close(() => resolve()))
-      }
-      annotations.clear()
-      sessions.clear()
-    },
+    close,
   }
 }

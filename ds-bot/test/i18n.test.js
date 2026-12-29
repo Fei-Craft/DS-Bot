@@ -284,6 +284,29 @@ test('copy follows the DSH language across all locales and stays English without
   assert.equal(hostText('A Bot named Writer already exists'), 'A Bot named Writer already exists')
 })
 
+test('plugin preview diagnostics localize with or without a component label', () => {
+  const messages = [
+    'Ignored unknown plugin.json field', 'Skipped invalid skill',
+    'Skipped invalid MCP server', 'Skipped unsupported SSE server',
+  ]
+  const mock = fakeLocale('en')
+  const off = installLocale(mock)
+  try {
+    for (const message of messages) assert.equal(hostText(message + ' (demo-1)'), message + ' (demo-1)')
+    for (const lang of ['de', 'es', 'fr', 'ja', 'ko', 'zh', 'zh-TW']) {
+      mock.setActive(lang)
+      for (const message of messages) {
+        const translated = hostText(message)
+        assert.notEqual(translated, message, lang)
+        assert.equal(hostText(message + ' (demo-1)'), translated + ' (demo-1)', lang)
+      }
+      assert.equal(hostText('Skipped invalid skill (not a label)'), 'Skipped invalid skill (not a label)', lang)
+    }
+  } finally {
+    off()
+  }
+})
+
 test('HOST_ERRORS and DSH_LOCALE_PACKS stay aligned across all locales', () => {
   const hostTables = {
     zh: HOST_ERRORS,
@@ -778,6 +801,50 @@ test('plugin slot availability host errors and Use Bot Browser translate across 
         assert.notEqual(translated, err, `${loc} did not translate: ${err}`)
         assert.match(translated, /dsh-ego-browser/, `${loc} dropped plugin name for: ${err}`)
       }
+    }
+  } finally {
+    off()
+  }
+})
+
+test('local plugin preview validation errors translate across all non-English locales', async () => {
+  await loadAllLocales()
+  const staticErrors = [
+    'Choose a local plugin directory',
+    'Choose a directory without links',
+    'Unsafe plugin directory',
+    'Too many plugin entries',
+    'Invalid plugin path',
+    'Plugin links and special files are not supported',
+    'Plugin size limit exceeded',
+    'Plugin entry changed',
+    'Plugin file changed size',
+    'Invalid plugin name',
+    'Preview requires a local directory',
+    'Plugin directory changed',
+    'Plugin changed since preview',
+    'Confirm plugin source migration',
+    'Managed plugin snapshot changed',
+    'Installation requires the local window',
+    'Invalid or exhausted plugin generation',
+    'Managed plugin component is conflicted',
+  ]
+  const mock = fakeLocale('zh')
+  const off = installLocale(mock)
+  try {
+    for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
+      mock.setActive(loc)
+      for (const msg of staticErrors) {
+        assert.notEqual(hostText(msg), msg, `${loc} did not translate: ${msg}`)
+      }
+      const fieldErr = 'Invalid plugin.json field displayName'
+      const translated = hostText(fieldErr)
+      assert.notEqual(translated, fieldErr, `${loc} did not translate: ${fieldErr}`)
+      assert.match(translated, /displayName/, `${loc} dropped field name`)
+      const wsErr = 'Skipped MCP server with surrounding whitespace (deploy)'
+      const wsTranslated = hostText(wsErr)
+      assert.notEqual(wsTranslated, wsErr, `${loc} did not translate: ${wsErr}`)
+      assert.match(wsTranslated, /\(deploy\)/, `${loc} dropped server label`)
     }
   } finally {
     off()

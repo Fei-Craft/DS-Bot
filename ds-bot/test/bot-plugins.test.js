@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { connect as connectTcp } from 'node:net'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -54,12 +54,330 @@ function startRuntime({ state, config = {}, services = {} } = {}) {
     }))
     return response.json()
   }
+  const callHttp = async (url, endpoint, payload, headers = {}) => {
+    const response = await route.fetch(new Request(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint, payload }),
+    }))
+    return response.json()
+  }
   const stop = async () => {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { ctx, rt, call, stop, home }
+  return { ctx, rt, call, callHttp, stop, home }
 }
+
+test('local Agent Plugins preview returns a summary without accessing execution services', async t => {
+  const network = t.mock.fn(() => { throw new Error('unexpected network') })
+  const { rt, call, callHttp, stop, home } = startRuntime({ config: { pluginFetch: network } })
+  t.after(stop)
+  await rt.load()
+  const { ChildProcess } = await import('node:child_process')
+  const path = join(realpathSync(home), 'example')
+  mkdirSync(path)
+  const schemas = 'https://agent-plugins.org/schemas/1.1.0/'
+  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ $schema: schemas + 'plugin.schema.json', name: 'example' }))
+  writeFileSync(join(path, 'mcp.json'), JSON.stringify({
+    $schema: schemas + 'mcp.schema.json',
+    mcpServers: {
+      local: { type: 'stdio', command: 'example-cli', env: { VALUE: '$DSH_SECRET_EXAMPLE' } },
+      remote: { type: 'streamable-http', url: 'https://example.org/mcp' },
+    },
+  }))
+  writeFileSync(join(path, 'hooks.json'), 'ignored')
+  network.mock.resetCalls()
+  const forbidden = () => { throw new Error('unexpected side effect') }
+  const guards = [network, t.mock.method(ChildProcess.prototype, 'spawn', forbidden),
+    t.mock.method(globalThis, 'fetch', forbidden), t.mock.method(rt, 'secretValue', forbidden), t.mock.method(rt, 'save', forbidden),
+    t.mock.method(rt, 'noteFailure', forbidden)]
+  const before = JSON.stringify(rt.state.plugins)
+  const result = await call('plugins-preview', { path })
+  assert.equal(result.ok, true, result.error?.message)
+  const { preview } = result.value
+  assert.deepEqual(preview.components.map(c => c.id), ['local', 'remote'])
+  assert.doesNotMatch(JSON.stringify(preview), /DSH_SECRET/)
+  assert.equal(JSON.stringify(rt.state.plugins), before)
+  const remote = await rt.channelCall('plugins-preview', { path }, undefined, true)
+  assert.equal(remote.error.code, 'bot/refused')
+  const bridgedLoopback = await callHttp('http://dsh.internal/api/bot', 'plugins-preview', { path }, { host: '127.0.0.1:4123' })
+  assert.equal(bridgedLoopback.ok, true, bridgedLoopback.error?.message)
+  for (const [url, headers, label] of [
+    ['https://remote.example/api/bot', {}, 'non-loopback request URL'],
+    ['https://remote.example/api/bot', { host: '127.0.0.1:4123' }, 'non-loopback request URL with loopback Host header'],
+    ['http://localhost/api/bot', { host: '192.168.1.5:4123' }, 'loopback request URL with non-loopback Host header'],
+    ['http://dsh.internal/api/bot', { host: '192.168.1.5:4123' }, 'non-loopback Host header'],
+    ['http://dsh.internal/api/bot', { host: '127.0.0.1/evil.com' }, 'malformed Host header with path'],
+    ['http://dsh.internal/api/bot', { host: '127.0.0.1?x=1' }, 'malformed Host header with query'],
+    ['http://dsh.internal/api/bot', { host: 'user@127.0.0.1:4123' }, 'malformed Host header with userinfo'],
+    ['http://dsh.internal/api/bot', {}, 'synthetic dsh.internal without Host header'],
+    ['http://localhost/api/bot', { 'x-forwarded-for': '203.0.113.5' }, 'reverse-proxied loopback request'],
+  ]) {
+    const blocked = await callHttp(url, 'plugins-preview', { path }, headers)
+    assert.equal(blocked.ok, false, label)
+    assert.equal(blocked.error.code, 'bot/refused', label)
+  }
+  const invalid = await call('plugins-preview', { path: join(path, 'missing') })
+  assert.equal(invalid.error.code, 'bot/invalid')
+  for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
+  t.mock.restoreAll()
+})
+
+test('managed install is local, lease-bound and separate from native consent and manual capabilities', async t => {
+  const network = t.mock.fn(() => { throw new Error('Unexpected registry fetch') })
+  const { rt, call, callHttp, stop, home } = startRuntime({ config: { pluginFetch: network } })
+  t.after(stop)
+  await rt.load()
+  const path = join(realpathSync(home), 'candidate')
+  mkdirSync(path)
+  const schemas = 'https://agent-plugins.org/schemas/1.0.0/'
+  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ $schema: schemas + 'plugin.schema.json', name: 'sample' }))
+  writeFileSync(join(path, 'mcp.json'), JSON.stringify({
+    $schema: schemas + 'mcp.schema.json',
+    mcpServers: {
+      'dsbp-legacy': { type: 'stdio', command: 'never-start' },
+      'dsbp-broken': { type: 'stdio', command: 'never-start' },
+      existing: { type: 'stdio', command: 'never-start' },
+      fresh: { type: 'stdio', command: 'never-start' },
+    },
+  }))
+  rt.state.capabilities.items.existing = { name: 'existing', kind: 'skill', text: 'keep' }
+  rt.state.plugins.custom['mcp:legacy'] = { id: 'mcp:legacy', kind: 'mcp', mcp: { transport: 'stdio', command: 'never-start' } }
+  rt.state.plugins.custom['mcp:broken'] = { kind: 'mcp', mcp: { transport: 'stdio', command: 'never-start' } }
+  network.mock.resetCalls()
+  const before = structuredClone(rt.state.capabilities)
+  const { preview } = (await call('plugins-preview', { path })).value
+  assert.equal(network.mock.callCount(), 0)
+  const payload = { path, fingerprint: preview.fingerprint, grants: ['all'] }
+  const endpoint = 'plugins-install-managed'
+  assert.equal((await rt.channelCall(endpoint, payload, undefined, true)).error.code, 'bot/refused')
+  assert.equal((await callHttp('https://remote.example/api/bot', endpoint, payload)).error.code, 'bot/refused')
+  assert.equal((await callHttp('https://remote.example/api/bot', endpoint, payload, { host: '127.0.0.1:4123' })).error.code, 'bot/refused')
+  assert.equal((await callHttp('http://dsh.internal/api/bot', endpoint, payload, { host: '127.0.0.1/evil.com' })).error.code, 'bot/refused')
+  const nullBody = await rt.pluginEndpoint('install-managed', null).catch(error => error)
+  assert.equal(nullBody.code, 'bot/invalid')
+  const roMock = t.mock.method(rt, 'readOnly', () => 'Another window owns this team')
+  assert.equal((await call('plugins-preview', { path })).ok, true)
+  assert.equal((await call(endpoint, payload)).error.code, 'bot/read-only')
+  roMock.mock.restore()
+  const lease = t.mock.method(rt, 'teamWriteLease', () => undefined)
+  assert.equal((await call(endpoint, payload)).ok, false)
+  lease.mock.restore()
+  assert.deepEqual((await call('plugins-list', {})).value.managed, [])
+  network.mock.resetCalls()
+  const { ChildProcess } = await import('node:child_process')
+  const forbidden = () => { throw new Error('Unexpected execution during install') }
+  const guards = [network, t.mock.method(ChildProcess.prototype, 'spawn', forbidden), t.mock.method(rt, 'secretValue', forbidden),
+    t.mock.method(globalThis, 'fetch', forbidden)]
+  rt.state.plugins.custom['mcp:corrupt-null'] = null
+  rt.state.plugins.snapshots['mcp:corrupt-scalar'] = 'bad'
+  const beforeRev = rt.pluginsSummary().managedRevision
+  const result = await call(endpoint, payload)
+  delete rt.state.plugins.custom['mcp:corrupt-null']
+  delete rt.state.plugins.snapshots['mcp:corrupt-scalar']
+  delete rt.state.plugins.custom['mcp:broken']
+  assert.equal(result.ok, true, result.error?.message)
+  assert.equal(rt.pluginsSummary().managedRevision, beforeRev + 1)
+  for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
+  t.mock.restoreAll()
+  const [record] = result.value.managed
+  assert.deepEqual(record.components.find(c => c.id === 'dsbp-legacy').conflict, { kind: 'plugin', owner: 'mcp:legacy' })
+  assert.deepEqual(record.components.find(c => c.id === 'dsbp-broken').conflict, { kind: 'plugin', owner: 'mcp:broken' })
+  assert.equal(record.packageId, 'sample')
+  assert.deepEqual(record.components.find(c => c.id === 'existing').conflict, { kind: 'manual' })
+  assert.ok(!record.components.find(c => c.id === 'fresh').conflict)
+  assert.equal(JSON.stringify(record).includes('never-start'), false)
+  assert.equal(Object.hasOwn(record, 'grants'), false)
+  assert.deepEqual((await call('plugins-list', {})).value.managed, [record])
+  assert.deepEqual(rt.state.capabilities, before)
+  assert.deepEqual(Object.keys(rt.state.plugins.consent), [])
+  // Removing a component into tombstones marks conflicts from another source as inactive.
+  writeFileSync(join(path, 'mcp.json'), JSON.stringify({
+    $schema: schemas + 'mcp.schema.json',
+    mcpServers: { fresh2: { type: 'stdio', command: 'never-start' } },
+  }))
+  const updatedPreview = (await call('plugins-preview', { path })).value
+  const updated = await call(endpoint, {
+    path, fingerprint: updatedPreview.preview.fingerprint,
+    sourceId: updatedPreview.managedSource.sourceId, expectedGeneration: updatedPreview.managedSource.generation,
+  })
+  assert.equal(updated.ok, true, updated.error?.message)
+  const otherPath = join(realpathSync(home), 'other-candidate')
+  mkdirSync(otherPath)
+  writeFileSync(join(otherPath, 'plugin.json'), JSON.stringify({ $schema: schemas + 'plugin.schema.json', name: 'other-sample' }))
+  writeFileSync(join(otherPath, 'mcp.json'), JSON.stringify({
+    $schema: schemas + 'mcp.schema.json',
+    mcpServers: { fresh: { type: 'stdio', command: 'never-start' } },
+  }))
+  const otherPreview = (await call('plugins-preview', { path: otherPath })).value
+  const otherInstalled = await call(endpoint, { path: otherPath, fingerprint: otherPreview.preview.fingerprint })
+  assert.equal(otherInstalled.ok, true, otherInstalled.error?.message)
+  const otherRec = otherInstalled.value.managed.find(item => item.packageId === 'other-sample')
+  assert.deepEqual(otherRec.components.find(c => c.id === 'fresh').conflict, { kind: 'managed', owner: 'sample', component: 'fresh', inactive: true })
+  const index = join(home, 'managed-plugins', 'index.json')
+  writeFileSync(index, '{broken')
+  const listed = await call('plugins-list', {})
+  assert.equal(listed.ok, true)
+  assert.deepEqual(listed.value.managed, [])
+  const degradedPreview = await call('plugins-preview', { path })
+  assert.equal(degradedPreview.ok, true, degradedPreview.error?.message)
+  assert.equal(degradedPreview.value.managedSource, undefined)
+  assert.equal(degradedPreview.value.registryError, true)
+  assert.ok(degradedPreview.value.preview.diagnostics.includes('Could not read the managed plugin registry'))
+  assert.equal((await call(endpoint, payload)).ok, false)
+  assert.equal(readFileSync(index, 'utf8'), '{broken')
+})
+
+test('managed install endpoint binds updates, repairs and migrations to the previewed generation', async t => {
+  const { call, stop, home } = startRuntime()
+  t.after(stop)
+  const root = realpathSync(home)
+  const path = join(root, 'source')
+  mkdirSync(join(path, 'skills', 'notes'), { recursive: true })
+  const writeManifest = (dir, version) => writeFileSync(join(dir, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'sample', version,
+  }))
+  writeFileSync(join(path, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\n')
+  writeManifest(path, '1')
+  const preview = async path => {
+    const response = await call('plugins-preview', { path })
+    assert.equal(response.ok, true, response.error?.message)
+    return response.value
+  }
+  const install = body => call('plugins-install-managed', body)
+  const firstPreview = await preview(path)
+  const input = { path, fingerprint: firstPreview.preview.fingerprint }
+  assert.equal(firstPreview.managedSource, undefined)
+  assert.equal((await install({ ...input, sourceId: 'forged' })).error.code, 'bot/invalid')
+  assert.match((await install({ ...input, sourceId: 'forged', expectedGeneration: 1 })).error.message, /Unknown plugin source/)
+  const first = (await install(input)).value.managed[0]
+  assert.equal(first.generation, 1)
+  assert.equal(Object.hasOwn(first, 'sourcePath'), false)
+
+  writeManifest(path, '2')
+  const updatedPreview = await preview(path)
+  assert.deepEqual(updatedPreview.managedSource, { sourceId: first.sourceId, generation: 1 })
+  const update = { path, fingerprint: updatedPreview.preview.fingerprint, sourceId: first.sourceId, expectedGeneration: 1 }
+  assert.equal((await install({ ...update, expectedGeneration: '1' })).error.code, 'bot/invalid')
+  assert.match((await install({ ...update, expectedGeneration: 2 })).error.message, /Stale plugin generation/)
+  const { managed: [changed], installation } = (await install(update)).value
+  assert.deepEqual(installation, { sourceId: first.sourceId, generation: 2, durabilityPending: false })
+  assert.equal(changed.generation, 2)
+  assert.deepEqual(changed.components, first.components)
+
+  const index = JSON.parse(readFileSync(join(root, 'managed-plugins', 'index.json'), 'utf8'))
+  writeFileSync(join(root, 'managed-plugins', index.records[0].snapshot, 'extra'), 'damage')
+  const repaired = (await install({ ...update, expectedGeneration: changed.generation })).value.managed[0]
+  assert.equal(repaired.generation, 3)
+  assert.equal(repaired.fingerprint, changed.fingerprint)
+
+  const moved = join(root, 'moved')
+  mkdirSync(join(moved, 'skills', 'notes'), { recursive: true })
+  writeManifest(moved, '2')
+  writeFileSync(join(moved, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\n')
+  const relocation = { ...update, path: moved, expectedGeneration: repaired.generation }
+  const movedPreview = await preview(moved)
+  assert.equal(movedPreview.managedSource, undefined)
+  assert.deepEqual(movedPreview.migrationCandidate, {
+    sourceId: first.sourceId, generation: repaired.generation, packageId: 'sample', sourcePath: path, canInstallSeparately: false,
+  })
+  const sibling = join(root, 'sibling-same-name')
+  mkdirSync(join(sibling, 'skills', 'review'), { recursive: true })
+  writeManifest(sibling, '2')
+  writeFileSync(join(sibling, 'skills', 'review', 'SKILL.md'), '---\nname: review\ndescription: Review\n---\n')
+  const siblingPreview = await preview(sibling)
+  assert.equal(siblingPreview.managedSource, undefined)
+  assert.deepEqual(siblingPreview.migrationCandidate, {
+    sourceId: first.sourceId, generation: repaired.generation, packageId: 'sample', sourcePath: path, canInstallSeparately: true,
+  })
+  assert.match((await install(relocation)).error.message, /Confirm plugin source migration/)
+  assert.equal((await install({ ...relocation, confirmMigration: 'true' })).error.code, 'bot/invalid')
+  const migrated = (await install({ ...relocation, confirmMigration: true })).value.managed[0]
+  assert.equal(migrated.generation, 4)
+  assert.equal(migrated.sourceId, first.sourceId)
+  const afterMigrate = await preview(moved)
+  assert.deepEqual(afterMigrate.managedSource, { sourceId: first.sourceId, generation: 4 })
+  assert.equal(afterMigrate.migrationCandidate, undefined)
+
+  // Installing the non-colliding same-name sibling separately coexists without conflicts.
+  const separateRes = await install({ path: sibling, fingerprint: siblingPreview.preview.fingerprint })
+  assert.equal(separateRes.ok, true, separateRes.error?.message)
+  const separateRec = separateRes.value.managed.find(record => record.sourceId !== first.sourceId)
+  assert.ok(separateRec)
+  assert.equal(separateRec.components[0].id, 'review')
+  assert.equal(separateRec.components[0].conflict, null)
+
+  // Moving the original folder after a second same-name copy is installed still exposes
+  // all migration candidates and selects the colliding source so relocation succeeds cleanly.
+  const relocated = join(root, 'moved-again')
+  mkdirSync(join(relocated, 'skills', 'notes'), { recursive: true })
+  writeManifest(relocated, '2')
+  writeFileSync(join(relocated, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\n')
+  const relocatedPreview = await preview(relocated)
+  assert.equal(relocatedPreview.migrationCandidates.length, 2)
+  assert.deepEqual(relocatedPreview.migrationCandidate, {
+    sourceId: first.sourceId, generation: 4, packageId: 'sample', sourcePath: moved, canInstallSeparately: false,
+  })
+  const relocatedRes = await install({
+    path: relocated,
+    fingerprint: relocatedPreview.preview.fingerprint,
+    sourceId: relocatedPreview.migrationCandidate.sourceId,
+    expectedGeneration: relocatedPreview.migrationCandidate.generation,
+    confirmMigration: true,
+  })
+  assert.equal(relocatedRes.ok, true, relocatedRes.error?.message)
+  assert.equal(relocatedRes.value.managed.length, 2)
+  assert.equal(relocatedRes.value.managed.find(r => r.sourceId === first.sourceId).generation, 5)
+  assert.deepEqual((await preview(relocated)).managedSource, { sourceId: first.sourceId, generation: 5 })
+
+  const duplicate = (await install({ path, fingerprint: update.fingerprint })).value.managed.find(record => record.sourceId !== first.sourceId && record.sourceId !== separateRec.sourceId)
+  assert.deepEqual(duplicate.components[0].conflict, { kind: 'managed', owner: 'sample', component: 'notes' })
+  const distinct = join(root, 'another-source')
+  mkdirSync(distinct)
+  writeManifest(distinct, '2')
+  assert.equal((await preview(distinct)).migrationCandidate, undefined)
+})
+
+test('reconcileAll runs managed plugin recovery once per write-lease identity across distinct lease objects', async t => {
+  const { rt, call, stop, home } = startRuntime()
+  t.after(stop)
+  await rt.load()
+  const root = realpathSync(home)
+  const src = join(root, 'lease-src')
+  mkdirSync(join(src, 'skills', 'notes'), { recursive: true })
+  writeFileSync(join(src, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'lease-pkg', version: '1',
+  }))
+  writeFileSync(join(src, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\n')
+  const preview = (await call('plugins-preview', { path: src })).value
+  assert.equal((await call('plugins-install-managed', { path: src, fingerprint: preview.preview.fingerprint })).ok, true)
+
+  const managedDir = join(root, 'managed-plugins')
+  let serial = 100
+  t.mock.method(rt, 'assertTeamWriteLease', () => {})
+  t.mock.method(rt, 'teamWriteLease', () => Object.freeze({ epoch: 10, serial, access: 'read-write' }))
+
+  const orphan1 = join(managedDir, 'snapshot-aaaaa1')
+  mkdirSync(orphan1)
+  await rt.plugins.reconcileAll()
+  assert.equal(existsSync(orphan1), false, 'first reconcile on a lease must recover orphaned snapshots')
+
+  const orphan2 = join(managedDir, 'snapshot-aaaaa2')
+  mkdirSync(orphan2)
+  await rt.plugins.reconcileAll()
+  assert.equal(existsSync(orphan2), true, 'second reconcile with a fresh object for the same lease must skip recovery')
+
+  serial = 101
+  const indexPath = join(managedDir, 'index.json')
+  const savedIndex = readFileSync(indexPath, 'utf8')
+  writeFileSync(indexPath, '{corrupt')
+  await rt.plugins.reconcileAll()
+  assert.equal(existsSync(orphan2), true, 'failed recover must not mark lease as recovered')
+  writeFileSync(indexPath, savedIndex)
+  await rt.plugins.reconcileAll()
+  assert.equal(existsSync(orphan2), false, 'reconcile must retry recovery on the same lease after transient failure')
+})
 
 test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot once', async (t) => {
   const a = { name: 'saved-browser', availability: 'profile', installed: true, enabled: true, version: '1.0.0' }
