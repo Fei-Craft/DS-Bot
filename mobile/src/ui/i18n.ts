@@ -298,6 +298,7 @@ export const MOBILE_ZH: Record<string, string> = {
   'APK file is not in the update cache': '安装包不在更新缓存目录中',
   'An update download is already in progress': '已有更新正在下载中',
   'Invalid relay server address': '中转服务器地址无效',
+  'Sign in with DS Bot': '使用 DS Bot 账号登录',
   'Sign in required': '需要登录',
   'No sign-in methods are configured on this server.': '当前服务器尚未配置可用的登录方式。',
   'Sign in with your DS Bot account to use this Relay Server.': '请先登录 DS Bot 账号以使用此中转服务器。',
