@@ -1410,12 +1410,12 @@ export const Transcript = memo(function Transcript({
   const running = sessionRunning || dmWriting
 
   const contentRevision = isRoom ? roomChat.view.items : dmChat.log.revision
-  // Resolve completed progress before the first anchor capture or search hit.
+  // Group posts share the folding chunk. Wait for their real heights before
+  // the first anchor capture or search hit, even if the turn is still live.
   // A failed chunk falls back to the full transcript, so navigation still works.
   const progressFolding = useProgressFolding(isRoom ? roomChat.view.items.length > 0 : !isClassic && dmChat.log.events.length > 0)
   const progressPending = progressFolding === undefined && (isRoom
-    ? roomChat.view.items.some(item => item.transcriptProgress?.phase === 'complete')
-      && roomChat.view.items.some(item => item.transcriptProgress?.phase === 'step')
+    ? roomChat.view.items.some(item => item?.kind === 'post')
     : !isClassic && dmChat.log.events.some(e => e.type === 'turn/end' && e.data?.reason?.kind === 'completed')
       && dmChat.log.events.some(e => e.type === 'tool/call' || (e.type === 'assistant/message'
         && Array.isArray(e.data?.message?.content) && e.data.message.content.some(block => block?.type === 'tool-call'))))
@@ -1431,7 +1431,7 @@ export const Transcript = memo(function Transcript({
     if (!node || !anchor) return { found: false }
     const el = findAnchorElement(node, anchor)
     if (el) return { found: true, el }
-    const resolved = resolveAnchorRef.current?.(anchor)
+    const resolved = resolveAnchorRef.current?.(anchor, node)
     if (resolved?.el) return resolved
     if (resolved?.found) return { found: true, top: resolved.top, virtual: true }
     if (resolved?.collapsed) return { found: false, collapsed: true }
@@ -2551,7 +2551,7 @@ export const Transcript = memo(function Transcript({
         },
           !isRoom && dmChat.historyReloaded ? h('div', { key: 'history-reloaded', className: 'bt-time-sep', role: 'separator', 'data-bt-history-reloaded': '' }, t('Conversation history was reloaded')) : null,
           progressPending ? null : isRoom
-            ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
+            ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, progressFolding, resolveAnchorRef, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
             : h(SessionTranscript, {
               log: dmChat.log,
               progressFolding,

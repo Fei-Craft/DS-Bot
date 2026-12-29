@@ -1416,7 +1416,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       const partSessionId = row.sessionId ?? items[0]?.sessionId ?? sessionId
       const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }
       const progress = row.kind === 'progress-group'
-      return h(progressFolding?.EventGroup ?? EventGroup, {
+      return h(EventGroup, {
         key,
         groupKey: `${sessionId}:${key}`,
         items,
@@ -1424,7 +1424,10 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         sessionId,
         actions,
         align: roster?.roomsById?.[sessionId] ? 'center' : 'start',
-        dataAttrs: partSessionId ? { 'data-bt-row-session': partSessionId } : null,
+        dataAttrs: {
+          'data-bt-row-session': partSessionId,
+          'data-bt-row-key': progress ? key : undefined,
+        },
         ...(progress ? {
           progressBot: roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), row.color ?? 'gray'),
           reveal: progressFolding?.progressContainsJump(items, messageJump, sessionId),
@@ -1449,7 +1452,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
   }
 }
 
-export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
+export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, progressFolding: suppliedFolding, resolveAnchorRef }) {
   const selfId = roster?.byId?.[sessionId]?.id
   const hasUi = typeof useUi === 'function' && useUi !== NOOP_UI
   const visit = useUi(state => state?.visits?.[sessionId])
@@ -1572,9 +1575,26 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
   let newShown = false
   let prevBotRun = null
   const seenKeys = new Map()
-  const progressFolding = useProgressFolding(rows.some(row => row.transcriptProgress !== undefined))
+  const localFolding = useProgressFolding(suppliedFolding === undefined && rows.some(row => row.transcriptProgress !== undefined))
+  const progressFolding = suppliedFolding === undefined ? localFolding : suppliedFolding
   const displayed = useMemo(() => progressFolding?.foldRoomProgress(rows, stableChatRowBaseKey,
     row => unseenSince(visit, row.time)) ?? rows, [rows, progressFolding, visit?.seen, visit?.entered])
+  useLayoutEffect(() => {
+    if (!resolveAnchorRef || !progressFolding) return
+    // A post saved while work was live may now be inside a collapsed disclosure.
+    // Message ids can repeat across parts, so match the original session too.
+    const resolve = (anchor, node) => {
+      if (anchor.kind !== 'msg') return null
+      const part = anchor.session ?? sessionId
+      const group = displayed.find(row => row.kind === 'progress-group' && (row.sessionId ?? sessionId) === part
+        && row.items.some(item => item.messageId === anchor.key))
+      return group ? progressFolding.mountedProgressAnchor(node, group.key, part) : null
+    }
+    resolveAnchorRef.current = resolve
+    return () => {
+      if (resolveAnchorRef.current === resolve) resolveAnchorRef.current = null
+    }
+  }, [resolveAnchorRef, progressFolding, displayed, sessionId])
   return displayed.flatMap((row) => {
     // Keys stay stable across both prepends (earlier pages) and appends (new live messages).
     const baseKey = stableChatRowBaseKey(row)
