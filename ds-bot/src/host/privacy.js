@@ -1207,9 +1207,9 @@ function findBalancedSubscriptEnd(text, openIdx) {
 
 function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   if (inner === '') return undefined
-  // Unmodeled positional parameter ${N} (including operators like ${1:-x}, ${1:+x}, ${1#x}): fail
-  // closed to INDET instead of literal text so `set --` values cannot wash into a fake exact path.
-  if (/^\d/.test(inner)) return [SHELL_VAR_INDETERMINATE]
+  // Unmodeled positional parameter ${N} (including operators like ${1:-x}, ${1:+x}, ${1#x}),
+  // indirect numeric ${!N} and special positional $*/$@ (and operators): fail closed to INDET.
+  if (/^\d/.test(inner) || /^!\d/.test(inner) || /^[*@]/.test(inner)) return [SHELL_VAR_INDETERMINATE]
   if (depth >= MAX_EXPAND_DEPTH) return [SHELL_VAR_INDETERMINATE]
   const psMatch = /^env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(inner)
   if (psMatch !== null) {
@@ -1821,7 +1821,7 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
         i = end - 1
         continue
       }
-      if (text[i + 1] >= '1' && text[i + 1] <= '9') {
+      if ((text[i + 1] >= '1' && text[i + 1] <= '9') || text[i + 1] === '*' || text[i + 1] === '@') {
         pushVarSegment(i, i + 2, [SHELL_VAR_INDETERMINATE], null)
         i += 1
         continue
