@@ -837,7 +837,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     : null
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals, open: approvalOpen, room, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null
   const primaryHeader = showIsland
-    ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction })
+    ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction, resetKey: sessionId })
     : h('div', { className: 'bt-pill-shell', 'data-memory': memoryAction ? 'updated' : undefined }, pill, memoryAction)
   return h('div', { ref: headRef, className: 'bt-head', 'data-bt-session': sessionId || undefined },
     primaryHeader,

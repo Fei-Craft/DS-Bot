@@ -1187,20 +1187,20 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   const hiddenGoalItem = document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')
   assert.ok(hiddenGoalItem, 'goal pod remains mounted in stable slot')
   assert.equal(hiddenGoalItem.hidden, true, 'goal is hidden in overflow while connection + approvals are top 2')
-  // Production pods populate DynamicIsland's persistent live region even while hidden in overflow.
-  const politeText = island.querySelector('.bt-sr[aria-live="polite"]')?.textContent ?? ''
-  assert.match(politeText, /Reconnecting…/, 'connection pod announces polite status')
-  assert.match(politeText, /Waiting for your approval · 1/, 'approvals pod announces pending count')
-  assert.match(politeText, /Ship v2\.4 Release/, 'hidden overflow goal pod announces its title')
-  assert.match(politeText, /Computer use · 1/, 'hidden overflow computer pod announces active leases')
-  assert.match(politeText, /Nova/, 'hidden overflow member-work pod announces member activity')
+  // Production pods populate per-pod keyed live regions on DynamicIsland even while hidden in overflow.
+  const liveTextOf = podId => island.querySelector(`.bt-sr[data-pod-id="${podId}"][aria-live="polite"]`)?.textContent ?? ''
+  assert.match(liveTextOf('connection'), /Reconnecting…/, 'connection pod announces polite status')
+  assert.match(liveTextOf('approvals'), /Waiting for your approval · 1/, 'approvals pod announces pending count')
+  assert.match(liveTextOf('goal'), /Ship v2\.4 Release/, 'hidden overflow goal pod announces its title')
+  assert.match(liveTextOf('computer'), /Computer use · 1/, 'hidden overflow computer pod announces active leases')
+  assert.match(liveTextOf('member-work'), /Nova/, 'hidden overflow member-work pod announces member activity')
   // ConnectionIslandPod omits duplicate role/aria-live on its bar inside HeaderPill so
   // screen readers only hear DynamicIsland's persistent .bt-sr live region once.
   const connBar = island.querySelector('[data-tone="warn"]')
   assert.ok(connBar, 'connection bar renders')
   assert.equal(connBar.getAttribute('role'), null, 'connection bar omits duplicate role inside DynamicIsland')
   assert.equal(connBar.getAttribute('aria-live'), null, 'connection bar omits duplicate aria-live inside DynamicIsland')
-  assert.equal(island.querySelectorAll('[aria-live="polite"]').length, 1, 'only one polite live region exists in island')
+  assert.equal(island.querySelectorAll('.bt-sr[data-pod-id="connection"]').length, 1, 'only one live region exists for connection pod')
 
   // Verify error connection state uses assertive .bt-sr without duplicating role="alert" on the bar,
   // and that workers pod ranks ahead of computer/member-work with polite live announcement.
@@ -1226,8 +1226,8 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   assert.equal(errorBar.getAttribute('role'), null, 'error connection bar omits duplicate alert role inside DynamicIsland')
   assert.equal(errorBar.getAttribute('aria-live'), null, 'error connection bar omits duplicate assertive aria-live inside DynamicIsland')
   assert.equal(island.querySelectorAll('[aria-live="assertive"]').length, 1, 'only one assertive live region exists in island')
-  assert.match(island.querySelector('.bt-sr[aria-live="assertive"]')?.textContent ?? '', /Live updates paused: message too large/)
-  assert.match(island.querySelector('.bt-sr[aria-live="polite"]')?.textContent ?? '', /Workers · 1/, 'workers pod announces active count')
+  assert.match(island.querySelector('.bt-sr[data-pod-id="connection"][aria-live="assertive"]')?.textContent ?? '', /Live updates paused: message too large/)
+  assert.match(liveTextOf('workers'), /Workers · 1/, 'workers pod announces active count')
 
   // Without connection/approvals, goal (rank 3) and workers (rank 5) take the top 2 primary slots
   // ahead of computer (rank 6) and member-work (rank 9).
@@ -1502,10 +1502,50 @@ test('DynamicIsland defaults to uncapped rows, preserves mounted pod instances a
   const p3Slot = document.querySelector('.bt-island-pod-item[data-pod-id="p3"]')
   assert.ok(p3Slot, 'overflow pod remains mounted in stable slot')
   assert.equal(p3Slot.hidden, true, 'overflow pod is hidden while collapsed')
-  const politeLive = island.querySelector('.bt-sr[aria-live="polite"]')
-  const assertiveLive = island.querySelector('.bt-sr[aria-live="assertive"]')
-  assert.equal(politeLive?.textContent, 'Primary status. Overflow polite update')
-  assert.equal(assertiveLive?.textContent, 'Overflow critical alert')
+  const politeLives = Array.from(island.querySelectorAll('.bt-sr[aria-live="polite"]'))
+  const assertiveLives = Array.from(island.querySelectorAll('.bt-sr[aria-live="assertive"]'))
+  assert.deepEqual(politeLives.map(el => el.dataset.podId), ['p1', 'p3'], 'each polite pod has its own keyed live region')
+  assert.deepEqual(politeLives.map(el => el.textContent), ['Primary status', 'Overflow polite update'])
+  assert.deepEqual(assertiveLives.map(el => el.dataset.podId), ['p4'])
+  assert.deepEqual(assertiveLives.map(el => el.textContent), ['Overflow critical alert'])
+  const p1LiveNode = politeLives[0]
+  const p3LiveNode = politeLives[1]
+  // Updating only p3 updates p3's live region without changing p1's live region node or text.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
+      pods: [pods[0], pods[1], { ...pods[2], announcement: 'Overflow polite updated' }, pods[3]],
+      maxVisiblePods: 2,
+      morphKey: 'closed',
+    }))
+  })
+  assert.equal(island.querySelector('.bt-sr[data-pod-id="p1"]'), p1LiveNode, 'unrelated polite live region node is preserved')
+  assert.equal(p1LiveNode.textContent, 'Primary status', 'unrelated polite live region text is unchanged')
+  assert.equal(island.querySelector('.bt-sr[data-pod-id="p3"]'), p3LiveNode, 'updated polite live region node is preserved')
+  assert.equal(p3LiveNode.textContent, 'Overflow polite updated', 'updated polite live region reflects new announcement')
+
+  // 3b. Switching resetKey (e.g. sessionId) resets overflowOpen even while hasOverflow stays true.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Session A'),
+      pods,
+      maxVisiblePods: 2,
+      morphKey: 'closed',
+      resetKey: 'session-a',
+    }))
+  })
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.equal(document.querySelector('button.bt-island-more')?.getAttribute('aria-expanded'), 'true', 'overflow opened in session A')
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Session B'),
+      pods,
+      maxVisiblePods: 2,
+      morphKey: 'closed',
+      resetKey: 'session-b',
+    }))
+  })
+  assert.equal(document.querySelector('button.bt-island-more')?.getAttribute('aria-expanded'), 'false', 'overflow resets to collapsed on sessionId/resetKey switch')
 
   // 4. Stateful pod (e.g. LiveVoicePod) never unmounts when pushed into overflow, and
   //    strict urgency order keeps higher-priority rows (e.g. connection + approvals) visible.
@@ -1563,4 +1603,8 @@ test('ConnectionIslandPod retains ARIA live attrs by default and widened collaps
   assert.ok(POD_PRIORITY.workers < POD_PRIORITY.todo, 'workers ranks ahead of todo')
   assert.ok(POD_PRIORITY.workers < POD_PRIORITY['member-work'], 'workers ranks ahead of member-work')
   assert.match(GOAL_CSS, /\.bt-island:has\(\.bt-pill-mem-btn,\.bt-island-more\)\{width:min\(460px,calc\(100% - 120px\)\)\}/)
+  assert.match(GOAL_CSS, /\.bt-goal-label>\.bt-goal-stage\{/, 'GoalBar .bt-goal-stage rule is scoped to .bt-goal-label')
+  assert.match(GOAL_CSS, /\.bt-goal-label>\.bt-goal-stage::before\{/, 'GoalBar .bt-goal-stage::before rule is scoped to .bt-goal-label')
+  assert.doesNotMatch(GOAL_CSS, /\n\.bt-goal-stage(?:\{|::before)/, 'no unscoped .bt-goal-stage rule collides with GoalPanel rows')
+  assert.match(GOAL_CSS, /@media \(max-width:560px\)\{\.bt-island:has\(\.bt-island-more\) \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'narrow viewports compact MemoryNotice chip so +N more stays unclipped')
 })

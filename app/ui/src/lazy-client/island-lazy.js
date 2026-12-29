@@ -1,26 +1,29 @@
 // Desktop-only lazy wrapper for ui/island.js: defers DynamicIsland, IslandPod, and
-// IslandNotice until an active pod, connection notice, or memory notice actually renders.
-import { createElement as h, Suspense } from 'react'
-import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
+// IslandNotice until an active pod, connection notice, or memory notice actually renders,
+// isolating chunk load failures inside a local compact ChatErrorBoundary with Retry reset.
+import { createCompactLazy } from './compact-lazy.js'
 
-const loadMod = createChunkLoader(
-  () => import('../../../../ds-bot/src/client/ui/island.js'),
-  'island',
-)
+const loadIsland = () => import('../../../../ds-bot/src/client/ui/island.js')
 
-const LazyDynamicIsland = createRetryableLazy(loadMod, m => m.DynamicIsland)
-const LazyIslandPod = createRetryableLazy(loadMod, m => m.IslandPod)
-const LazyIslandNotice = createRetryableLazy(loadMod, m => m.IslandNotice)
+export const DynamicIsland = createCompactLazy({
+  name: 'dynamic-island',
+  load: loadIsland,
+  chunkPattern: 'island',
+  pick: m => m.DynamicIsland,
+  getFallback: props => props?.pill ?? null,
+})
 
-export function DynamicIsland(props) {
-  return h(Suspense, { fallback: props?.pill ?? null }, h(LazyDynamicIsland, props))
-}
+export const IslandPod = createCompactLazy({
+  name: 'island-pod',
+  load: loadIsland,
+  chunkPattern: 'island',
+  pick: m => m.IslandPod,
+})
 
-export function IslandPod(props) {
-  return h(Suspense, { fallback: null }, h(LazyIslandPod, props))
-}
-
-export function IslandNotice(props) {
-  if (!props?.shown) return null
-  return h(Suspense, { fallback: null }, h(LazyIslandNotice, props))
-}
+export const IslandNotice = createCompactLazy({
+  name: 'island-notice',
+  load: loadIsland,
+  chunkPattern: 'island',
+  pick: m => m.IslandNotice,
+  shouldRender: props => Boolean(props?.shown),
+})

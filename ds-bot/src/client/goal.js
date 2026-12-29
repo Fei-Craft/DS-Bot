@@ -217,7 +217,7 @@ export function GoalIslandPod({ room, goal, view, open, composing, roomWork, ros
 }
 
 // Backward-compatible wrapper delegating to the single canonical `DynamicIsland` carrier.
-export function GoalIsland({ room, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null, maxVisiblePods = 2 }) {
+export function GoalIsland({ room, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null, maxVisiblePods = 2, resetKey = null }) {
   const hasApprovals = approvalPod !== null
   const hasTasks = taskPod !== null
   const apvExpanded = approvalOpen && hasApprovals && !extraOpen
@@ -270,6 +270,7 @@ export function GoalIsland({ room, goal, view, open, composing, approvalPod = nu
     expanded: goalExpanded || apvExpanded || taskExpanded || extraOpen,
     dismissible: composing,
     morphKey,
+    resetKey,
     onClose: close,
     dataAttrs: {
       'data-goal': view?.status ?? (composing ? 'compose' : undefined),
@@ -291,6 +292,8 @@ body[data-ds-dark-theme] .bt-island{background:linear-gradient(168deg,color-mix(
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island{background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{display:none}
 .bt-island:has(.bt-pill-mem-btn,.bt-island-more){width:min(460px,calc(100% - 120px))}
+@media (max-width:560px){.bt-island:has(.bt-island-more) .bt-pill-mem-btn{width:28px;padding:0}.bt-island:has(.bt-island-more) .bt-pill-mem-lbl{display:none}}
+@media (max-width:420px){.bt-island .bt-pill-mem-btn{width:28px;padding:0}.bt-island .bt-pill-mem-lbl{display:none}}
 .bt-island[data-open]{width:min(560px,calc(100% - 48px));border-radius:22px}
 .bt-island[data-open][data-tasks-open]{width:min(450px,calc(100% - 48px))}
 .bt-island[data-compact]{width:auto;max-width:min(380px,calc(100% - 120px));border-radius:20px}
@@ -339,8 +342,8 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-island[data-goal=complete] .bt-goal-ring{color:var(--bt-green)}
 .bt-goal-label{flex:1 1 auto;min-width:0;display:inline-flex;align-items:center;gap:6px;overflow:hidden;white-space:nowrap}
 .bt-goal-title{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--bt-ink)}
-.bt-goal-stage{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
-.bt-goal-stage::before{content:"·";margin-right:6px}
+.bt-goal-label>.bt-goal-stage{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
+.bt-goal-label>.bt-goal-stage::before{content:"·";margin-right:6px}
 .bt-goal-count{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 .bt-goal-faces{display:inline-flex;align-items:center;flex:none;margin-left:auto}
 .bt-goal-face{display:inline-flex;flex:none;border-radius:50%;background:var(--bt-main);box-shadow:0 0 0 2px var(--bt-main)}

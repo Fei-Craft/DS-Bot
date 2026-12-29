@@ -4908,3 +4908,116 @@ test('first composer submit sends fresh:true, normalizes raw session observation
     inst.unmount()
   }
 })
+
+test('PR #4285: island-lazy isolates chunk load failures in local compact ChatErrorBoundary with working Retry reset and pill fallback', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath: toPath } = await import('node:url')
+  const islandLazySrc = readFileSync(toPath(new URL('../ui/src/lazy-client/island-lazy.js', import.meta.url)), 'utf8')
+  let loadCalls = 0
+  let failFirst = true
+  const stubbed = islandLazySrc.replace(
+    /const loadIsland = \(\) => import\([^)]+\)/,
+    'const loadIsland = () => { globalThis.__islandLoadCalls++; if (globalThis.__islandFailFirst) return Promise.reject(new Error("IslandChunkError")); return Promise.resolve({ DynamicIsland: () => null, IslandPod: () => null, IslandNotice: () => null }) }',
+  )
+  const bundled = await build({
+    stdin: {
+      contents: stubbed,
+      resolveDir: toPath(new URL('../ui/src/lazy-client/', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'node',
+    write: false,
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const lazyReact = {
+    ...React,
+    Suspense: Symbol('Suspense'),
+    lazy: factory => ({ _factory: factory }),
+  }
+  const modObj = { exports: {} }
+  const ctx = {
+    module: modObj,
+    exports: modObj.exports,
+    Promise,
+    Error,
+    setTimeout,
+    clearTimeout,
+    console,
+    get __islandLoadCalls() { return loadCalls },
+    set __islandLoadCalls(v) { loadCalls = v },
+    get __islandFailFirst() { return failFirst },
+    set __islandFailFirst(v) { failFirst = v },
+    require: (name) => {
+      if (name === 'react') return lazyReact
+      if (name === 'react-dom') return { createPortal: n => n }
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return {}
+      throw new Error(`unexpected require: ${name}`)
+    },
+  }
+  ctx.globalThis = ctx
+  runInNewContext(bundled.outputFiles[0].text, ctx)
+  const { DynamicIsland, IslandPod, IslandNotice } = modObj.exports
+
+  const callWithHooks = (fn, props, slots = []) => {
+    const prev = current
+    current = { fiber: { index: 0, slots }, effects: [] }
+    try {
+      return fn(props)
+    } finally {
+      current = prev
+    }
+  }
+
+  // Hidden IslandNotice must not trigger chunk load.
+  assert.equal(callWithHooks(IslandNotice, { shown: false }), null)
+  assert.equal(loadCalls, 0)
+
+  // DynamicIsland wraps LazyDynamicIsland inside compact ChatErrorBoundary with pill fallback and onRetry -> reset.
+  const pillEl = React.createElement('button', { className: 'bt-pill' }, 'Team')
+  const slots = []
+  const el = callWithHooks(DynamicIsland, { pill: pillEl, pods: [] }, slots)
+  assert.equal(el.props.name, 'dynamic-island')
+  assert.equal(el.props.variant, 'compact')
+  assert.equal(el.props.fallback, pillEl)
+  assert.equal(typeof el.props.onRetry, 'function')
+
+  // Simulate first chunk load failure, then invoke ChatErrorBoundary.retry() -> second load succeeds.
+  const suspenseNode = el.props.children[0]
+  assert.equal(suspenseNode.props.fallback, pillEl)
+  const retryableEl = suspenseNode.props.children[0]
+  const lazyEl1 = retryableEl.type(retryableEl.props)
+  await assert.rejects(() => lazyEl1.type._factory(), /IslandChunkError/)
+  assert.equal(loadCalls, 1)
+
+  failFirst = false
+  const boundary = new el.type(el.props)
+  boundary.state = { ...boundary.state, failed: true }
+  boundary.setState = (next) => {
+    const patch = typeof next === 'function' ? next(boundary.state) : next
+    if (patch) boundary.state = { ...boundary.state, ...patch }
+  }
+  boundary.retry()
+  assert.equal(boundary.state.failed, false)
+  assert.equal(boundary.state.remountNonce, 1)
+
+  const elAfterRetry = callWithHooks(DynamicIsland, { pill: pillEl, pods: [] }, slots)
+  const retryableEl2 = elAfterRetry.props.children[0].props.children[0]
+  const lazyEl2 = retryableEl2.type(retryableEl2.props)
+  assert.notEqual(lazyEl2.type, lazyEl1.type, 'Retry must create a fresh React.lazy wrapper instead of reusing rejected one')
+  const loaded = await lazyEl2.type._factory()
+  assert.equal(typeof loaded.default, 'function')
+  assert.equal(loadCalls, 2, 'Retry must re-invoke chunk loader instead of reusing cached rejection')
+
+  // IslandPod and shown IslandNotice also wrap in local compact ChatErrorBoundary with onRetry.
+  const podEl = callWithHooks(IslandPod, { label: 'Status' }, [])
+  assert.equal(podEl.props.name, 'island-pod')
+  assert.equal(podEl.props.variant, 'compact')
+  assert.equal(typeof podEl.props.onRetry, 'function')
+
+  const noticeEl = callWithHooks(IslandNotice, { shown: true, label: 'Memory updated' }, [])
+  assert.equal(noticeEl.props.name, 'island-notice')
+  assert.equal(noticeEl.props.variant, 'compact')
+  assert.equal(typeof noticeEl.props.onRetry, 'function')
+})

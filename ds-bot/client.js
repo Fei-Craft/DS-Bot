@@ -35190,6 +35190,7 @@ function IslandNotice({ shown, icon: icon4 = null, label, onClick = null, ariaLa
           type: "button",
           className: className ? `bt-pill-mem-btn ${className}` : "bt-pill-mem-btn",
           "aria-label": ariaLabel || label,
+          title: ariaLabel || label,
           onClick
         },
         icon4 ? (0, import_react14.createElement)("span", { className: "bt-pill-mem-ico", "aria-hidden": true }, icon4) : null,
@@ -35398,6 +35399,7 @@ function DynamicIsland({
   expanded = false,
   dismissible = false,
   morphKey = "closed",
+  resetKey = null,
   onClose = null,
   className = "",
   dataAttrs = null
@@ -35429,6 +35431,10 @@ function DynamicIsland({
   (0, import_react14.useEffect)(() => {
     if (!hasOverflow && overflowOpen) setOverflowOpen(false);
   }, [hasOverflow, overflowOpen]);
+  (0, import_react14.useEffect)(() => {
+    setOverflowOpen(false);
+    setHovered(false);
+  }, [resetKey]);
   const prevPrimaryOpen = (0, import_react14.useRef)(primaryOpen);
   (0, import_react14.useEffect)(() => {
     const wasOpen = prevPrimaryOpen.current;
@@ -35472,8 +35478,9 @@ function DynamicIsland({
   }, t("+{count} more", { count: overflowPods.length })) : null;
   const canDismiss = (anyOpen || dismissible) && (typeof onClose === "function" || showOverflowPanel);
   const hasTop = pill !== null && pill !== void 0 || hasTopActions || Boolean(compact2 && compactBadge) || hasOverflow;
-  const politeAnnouncements = visiblePods.filter((entry) => typeof entry.announcement === "string" && entry.announcement.length > 0 && entry.live !== "assertive").map((entry) => entry.announcement).join(". ");
-  const assertiveAnnouncements = visiblePods.filter((entry) => typeof entry.announcement === "string" && entry.announcement.length > 0 && entry.live === "assertive").map((entry) => entry.announcement).join(". ");
+  const announcedPods = visiblePods.filter(
+    (entry) => typeof entry.announcement === "string" && entry.announcement.length > 0
+  );
   return (0, import_react14.createElement)(
     "div",
     {
@@ -35487,8 +35494,17 @@ function DynamicIsland({
       ...dataAttrs
     },
     canDismiss ? (0, import_react14.createElement)(IslandDismiss, { island, close: handleClose }) : null,
-    (0, import_react14.createElement)("span", { className: "bt-sr", role: "status", "aria-live": "polite", "aria-atomic": "true" }, politeAnnouncements),
-    (0, import_react14.createElement)("span", { className: "bt-sr", role: "alert", "aria-live": "assertive", "aria-atomic": "true" }, assertiveAnnouncements),
+    announcedPods.map((entry, idx) => {
+      const assertive = entry.live === "assertive";
+      return (0, import_react14.createElement)("span", {
+        key: `sr:${entry.id ?? idx}`,
+        className: "bt-sr",
+        "data-pod-id": entry.id,
+        role: assertive ? "alert" : "status",
+        "aria-live": assertive ? "assertive" : "polite",
+        "aria-atomic": "true"
+      }, entry.announcement);
+    }),
     hasTop ? (0, import_react14.createElement)("div", { className: "bt-island-top" }, pill, topActions, compact2 ? compactBadge : null, overflowChip) : null,
     compact2 || !hasPods ? null : (0, import_react14.createElement)(
       "div",
@@ -126220,7 +126236,7 @@ function GoalIslandPod({ room: room2, goal, view, open, composing, roomWork, ros
     panelSlot
   );
 }
-function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null, maxVisiblePods = 2 }) {
+function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null, maxVisiblePods = 2, resetKey = null }) {
   const hasApprovals = approvalPod !== null;
   const hasTasks = taskPod !== null;
   const apvExpanded = approvalOpen && hasApprovals && !extraOpen;
@@ -126271,6 +126287,7 @@ function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = nu
     expanded: goalExpanded || apvExpanded || taskExpanded || extraOpen,
     dismissible: composing,
     morphKey,
+    resetKey,
     onClose: close,
     dataAttrs: {
       "data-goal": view?.status ?? (composing ? "compose" : void 0),
@@ -126291,6 +126308,8 @@ body[data-ds-dark-theme] .bt-island{background:linear-gradient(168deg,color-mix(
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island{background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{display:none}
 .bt-island:has(.bt-pill-mem-btn,.bt-island-more){width:min(460px,calc(100% - 120px))}
+@media (max-width:560px){.bt-island:has(.bt-island-more) .bt-pill-mem-btn{width:28px;padding:0}.bt-island:has(.bt-island-more) .bt-pill-mem-lbl{display:none}}
+@media (max-width:420px){.bt-island .bt-pill-mem-btn{width:28px;padding:0}.bt-island .bt-pill-mem-lbl{display:none}}
 .bt-island[data-open]{width:min(560px,calc(100% - 48px));border-radius:22px}
 .bt-island[data-open][data-tasks-open]{width:min(450px,calc(100% - 48px))}
 .bt-island[data-compact]{width:auto;max-width:min(380px,calc(100% - 120px));border-radius:20px}
@@ -126339,8 +126358,8 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-island[data-goal=complete] .bt-goal-ring{color:var(--bt-green)}
 .bt-goal-label{flex:1 1 auto;min-width:0;display:inline-flex;align-items:center;gap:6px;overflow:hidden;white-space:nowrap}
 .bt-goal-title{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--bt-ink)}
-.bt-goal-stage{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
-.bt-goal-stage::before{content:"·";margin-right:6px}
+.bt-goal-label>.bt-goal-stage{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
+.bt-goal-label>.bt-goal-stage::before{content:"·";margin-right:6px}
 .bt-goal-count{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 .bt-goal-faces{display:inline-flex;align-items:center;flex:none;margin-left:auto}
 .bt-goal-face{display:inline-flex;flex:none;border-radius:50%;background:var(--bt-main);box-shadow:0 0 0 2px var(--bt-main)}
@@ -132845,7 +132864,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     onOpen: () => actions.openMemory(changed)
   }) : null;
   const approvalPod = showApprovals ? (0, import_react139.createElement)(ApprovalIslandPod, { approvals, open: approvalOpen, room: room2, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null;
-  const primaryHeader = showIsland ? (0, import_react139.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction }) : (0, import_react139.createElement)("div", { className: "bt-pill-shell", "data-memory": memoryAction ? "updated" : void 0 }, pill, memoryAction);
+  const primaryHeader = showIsland ? (0, import_react139.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction, resetKey: sessionId }) : (0, import_react139.createElement)("div", { className: "bt-pill-shell", "data-memory": memoryAction ? "updated" : void 0 }, pill, memoryAction);
   return (0, import_react139.createElement)(
     "div",
     { ref: headRef, className: "bt-head", "data-bt-session": sessionId || void 0 },

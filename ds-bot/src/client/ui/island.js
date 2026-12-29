@@ -28,6 +28,7 @@ export function IslandNotice({ shown, icon = null, label, onClick = null, ariaLa
         type: 'button',
         className: className ? `bt-pill-mem-btn ${className}` : 'bt-pill-mem-btn',
         'aria-label': ariaLabel || label,
+        title: ariaLabel || label,
         onClick,
       },
       icon ? h('span', { className: 'bt-pill-mem-ico', 'aria-hidden': true }, icon) : null,
@@ -245,6 +246,7 @@ export function DynamicIsland({
   expanded = false,
   dismissible = false,
   morphKey = 'closed',
+  resetKey = null,
   onClose = null,
   className = '',
   dataAttrs = null,
@@ -277,6 +279,10 @@ export function DynamicIsland({
   useEffect(() => {
     if (!hasOverflow && overflowOpen) setOverflowOpen(false)
   }, [hasOverflow, overflowOpen])
+  useEffect(() => {
+    setOverflowOpen(false)
+    setHovered(false)
+  }, [resetKey])
   const prevPrimaryOpen = useRef(primaryOpen)
   useEffect(() => {
     const wasOpen = prevPrimaryOpen.current
@@ -320,16 +326,11 @@ export function DynamicIsland({
 
   const canDismiss = (anyOpen || dismissible) && (typeof onClose === 'function' || showOverflowPanel)
   const hasTop = (pill !== null && pill !== undefined) || hasTopActions || Boolean(compact && compactBadge) || hasOverflow
-  // Publish pod-level live announcements from the persistent island shell so
-  // status updates in hidden overflow pods are never swallowed by screen readers.
-  const politeAnnouncements = visiblePods
-    .filter(entry => typeof entry.announcement === 'string' && entry.announcement.length > 0 && entry.live !== 'assertive')
-    .map(entry => entry.announcement)
-    .join('. ')
-  const assertiveAnnouncements = visiblePods
-    .filter(entry => typeof entry.announcement === 'string' && entry.announcement.length > 0 && entry.live === 'assertive')
-    .map(entry => entry.announcement)
-    .join('. ')
+  // Publish pod-level live announcements from the persistent island shell using one
+  // keyed live region per pod so updating one pod does not re-read unrelated pods.
+  const announcedPods = visiblePods.filter(
+    entry => typeof entry.announcement === 'string' && entry.announcement.length > 0,
+  )
 
   return h('div', {
     ref: island,
@@ -342,8 +343,17 @@ export function DynamicIsland({
     ...dataAttrs,
   },
   canDismiss ? h(IslandDismiss, { island, close: handleClose }) : null,
-  h('span', { className: 'bt-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, politeAnnouncements),
-  h('span', { className: 'bt-sr', role: 'alert', 'aria-live': 'assertive', 'aria-atomic': 'true' }, assertiveAnnouncements),
+  announcedPods.map((entry, idx) => {
+    const assertive = entry.live === 'assertive'
+    return h('span', {
+      key: `sr:${entry.id ?? idx}`,
+      className: 'bt-sr',
+      'data-pod-id': entry.id,
+      role: assertive ? 'alert' : 'status',
+      'aria-live': assertive ? 'assertive' : 'polite',
+      'aria-atomic': 'true',
+    }, entry.announcement)
+  }),
   hasTop ? h('div', { className: 'bt-island-top' }, pill, topActions, compact ? compactBadge : null, overflowChip) : null,
   compact || !hasPods
     ? null
