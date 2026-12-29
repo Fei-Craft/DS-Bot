@@ -1930,3 +1930,26 @@ test('cleanText redacts quoted cookies, prevents empty-header bleed, and redacts
   const elapsed = performance.now() - started
   assert.ok(elapsed < 150, `quoted cookie cleanText must finish in linear time (<150ms), took ${elapsed.toFixed(1)}ms`)
 })
+
+test('an earlier private archive path in where is still treated as a private source', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-archive-paths-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  const telemetryCalls = []
+  const rt = host(home, {
+    telemetry: { noteError: payload => telemetryCalls.push(payload) },
+    state: {
+      bots: { pub: { id: 'pub', name: 'Chief', model: 'deepseek/deepseek-chat' } },
+      mainBotIds: ['pub'],
+      rooms: {},
+      privateArchives: [
+        { id: 'diary', name: 'Diary', archivePath: '/private/archives/diary-latest', archivePaths: ['/private/archives/diary-first', '/private/archives/diary-latest'], sessionIds: ['as-1'] },
+      ],
+    },
+  })
+  rt.noteFailure({ source: 'host', text: 'cleanup failed', where: '/private/archives/diary-first/MEMORY.md', archiveId: 'missing' })
+  await rt.stop()
+  assert.equal(telemetryCalls.length, 0, 'a where naming an earlier private archive path must not reach telemetry')
+  const [entry] = await rt.diagnostics.entries()
+  assert.equal(entry.where.includes('/private/archives/diary-first'), false)
+})

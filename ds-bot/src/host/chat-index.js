@@ -9,8 +9,9 @@
 // The index is derived from the Session logs: a part catches up when it is read, an
 // ended part is sealed once it is complete, and deleting the file only costs a rebuild.
 // Without SQLite, read_own_chat falls back to scanning the logs directly.
-import { statSync } from 'node:fs'
-import { mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { readFileSync, statSync } from 'node:fs'
+import { mkdir, rm, unlink, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { ANCHOR_LINE_MAX, HISTORY_PAGE, HISTORY_PAGES_MAX, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, OWN_CHAT_BRIEF, OWN_CHAT_LINE_MAX, OWN_CHAT_READ, OWN_CHAT_SEARCH, VAULT_SHELL_TOOL } from './constants.js'
 import { formatOwnChatBrief, isReplacementToolResult } from './context-pack.js'
@@ -1475,7 +1476,7 @@ export function install(rt) {
     const filterOpts = { bounds, tool, file, onlyErrors }
     const run = (wanted, max) => {
       const { sql, args } = toolTermQuery(wanted, sessions, { ...filterOpts, limit: max })
-      return index.db.prepare(sql).all(...args)
+      return index.db.prepare(sql).all(...args).filter(row => !purgedSessions.has(row.session))
     }
     const byTime = (a, b) => (a.time - b.time) || (sessions.indexOf(a.session) - sessions.indexOf(b.session)) || (a.seq - b.seq)
     const anyOf = (wanted) => {
@@ -1637,6 +1638,7 @@ export function install(rt) {
     }
     const rows = []
     for (const part of [...parts].reverse()) {
+      if (purgedSessions.has(part.sessionId)) continue
       let below = hidden?.session === part.sessionId ? hidden.from : Number.MAX_SAFE_INTEGER
       if (Number.isInteger(part.throughSeq)) below = Math.min(below, part.throughSeq + 1)
       if (below <= 0) continue
@@ -1644,7 +1646,7 @@ export function install(rt) {
       if (rows.length >= limit) break
     }
     await backfillImVia(index, rows)
-    return rows.reverse().map(row => rowLine(parts, row))
+    return rows.filter(row => !purgedSessions.has(row.session)).reverse().map(row => rowLine(parts, row))
   }
 
   // The messages around an anchor, in its part. Supports character `offset` pagination
@@ -1669,6 +1671,7 @@ export function install(rt) {
     const start = Number.isInteger(offset) && offset > 0 ? offset : 0
     const hintSuffix = scopeHintSuffix({ roomId, taskId })
     const exactAnchor = `${parts.length > 1 ? `part ${part.number} ` : ''}#${seq}`
+    if (purgedSessions.has(part.sessionId)) return { part, exact: false, lines: [], failedParts }
 
     // Paginated continuation of a single long anchored message.
     if (start > 0) {
@@ -1704,6 +1707,7 @@ export function install(rt) {
         : index.between.all(part.sessionId, seq, maxSeq, AROUND_LINES + 1)
     const rows = [...beforeRows, ...fromRows]
     await backfillImVia(index, rows)
+    const visibleRows = rows.filter(row => !purgedSessions.has(row.session))
     const formatRow = (row) => {
       if (row.seq !== seq) return rowLine(parts, row, [], OWN_CHAT_LINE_MAX)
       const full = formatMessageBody(row)
@@ -1711,7 +1715,7 @@ export function install(rt) {
       const slice = full.slice(0, ANCHOR_LINE_MAX)
       return `[${anchorOf(parts, row)} · ${rt.clock(row.time)}] ${slice}\n… (showing characters 0–${ANCHOR_LINE_MAX} of ${full.length}; pass around: ${JSON.stringify(exactAnchor)}, offset: ${ANCHOR_LINE_MAX}${hintSuffix} to read more)`
     }
-    return { part, exact: rows.some(row => row.seq === seq), lines: rows.map(formatRow), failedParts }
+    return { part, exact: visibleRows.some(row => row.seq === seq), lines: visibleRows.map(formatRow), failedParts }
   }
 
   // Recalls the full saved output of an earlier tool call by callId across the
@@ -1797,12 +1801,14 @@ export function install(rt) {
     const pinnedPart = pinnedNumber !== undefined ? parts[pinnedNumber - 1] : undefined
     if (index !== null && !disposed && index === chatIndex) {
       let row
-      if (pinnedPart !== undefined) {
+      if (pinnedPart !== undefined && purgedSessions.has(pinnedPart.sessionId)) {
+        row = undefined
+      } else if (pinnedPart !== undefined) {
         row = index.db.prepare(
           'SELECT call_id, session, seq, time, name, ok, args, text FROM tool_outputs WHERE call_id = ? AND session = ? AND seq = ? LIMIT 1'
         ).get(id, pinnedPart.sessionId, pinnedSeq)
       } else {
-        const sessions = parts.map(part => part.sessionId)
+        const sessions = parts.map(part => part.sessionId).filter(sessionId => !purgedSessions.has(sessionId))
         const where = ['call_id = ?', sessions.length === 1 ? 'session = ?' : 'session IN (SELECT value FROM json_each(?))']
         const args = [id, sessions.length === 1 ? sessions[0] : JSON.stringify(sessions)]
         for (const part of parts) {
@@ -1811,11 +1817,11 @@ export function install(rt) {
             args.push(part.sessionId, part.throughSeq)
           }
         }
-        row = index.db.prepare(
+        row = sessions.length === 0 ? undefined : index.db.prepare(
           `SELECT call_id, session, seq, time, name, ok, args, text FROM tool_outputs WHERE ${where.join(' AND ')} ORDER BY time DESC, seq DESC LIMIT 1`
         ).get(...args)
       }
-      if (row !== undefined) return { ...formatHit(parts, row), failedParts }
+      if (row !== undefined && !purgedSessions.has(row.session)) return { ...formatHit(parts, row), failedParts }
       // When SQLite caught up every targeted part cleanly with zero failures, avoid an
       // expensive redundant log scan for a nonexistent call_id.
       if (failedParts.length === 0) return { found: false, failedParts }
@@ -1935,35 +1941,41 @@ export function install(rt) {
   // the deletion instead of leaving cleared messages in chat-index.sqlite forever.
   const pendingPurgePath = join(home, 'chat-index-purge.json')
   let pendingPurges
-  async function readPendingPurges() {
+  function readPendingPurgesSync() {
     if (pendingPurges !== undefined) return pendingPurges
     try {
-      const parsed = JSON.parse(await readFile(pendingPurgePath, 'utf8'))
+      const parsed = JSON.parse(readFileSync(pendingPurgePath, 'utf8'))
       pendingPurges = new Set(Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string' && id !== '') : [])
     } catch {
       pendingPurges = new Set()
     }
     return pendingPurges
   }
-  async function writePendingPurges() {
-    const ids = [...(pendingPurges ?? [])]
-    try {
-      if (ids.length === 0) {
-        await rm(pendingPurgePath, { force: true })
-        return
+  let pendingPurgeWrites = Promise.resolve()
+  function writePendingPurges() {
+    const write = async () => {
+      const ids = [...(pendingPurges ?? [])]
+      try {
+        if (ids.length === 0) {
+          await rm(pendingPurgePath, { force: true })
+          return
+        }
+        await mkdir(home, { recursive: true })
+        const temp = `${pendingPurgePath}.${process.pid}.${randomUUID()}.tmp`
+        await writeFile(temp, JSON.stringify(ids), 'utf8')
+        await replaceFile(temp, pendingPurgePath)
+      } catch (error) {
+        rt.warn('ds-bot: pending chat index purges not saved: %s', error)
       }
-      await mkdir(home, { recursive: true })
-      const temp = `${pendingPurgePath}.${process.pid}.tmp`
-      await writeFile(temp, JSON.stringify(ids), 'utf8')
-      await replaceFile(temp, pendingPurgePath)
-    } catch (error) {
-      rt.warn('ds-bot: pending chat index purges not saved: %s', error)
     }
+    const next = pendingPurgeWrites.then(write, write)
+    pendingPurgeWrites = next.catch(() => {})
+    return next
   }
 
   async function purgeChatIndexSessions(sessionIds) {
     const ids = [...new Set((Array.isArray(sessionIds) ? sessionIds : [sessionIds]).filter(id => typeof id === 'string' && id !== ''))]
-    const pending = await readPendingPurges()
+    const pending = readPendingPurgesSync()
     for (const id of ids) pending.add(id)
     if (pending.size === 0) return []
     for (const id of pending) {
@@ -2027,8 +2039,8 @@ export function install(rt) {
     return [...failed]
   }
 
-  const offLoaded = rt.onLoad?.(async () => {
-    await purgeChatIndexSessions([])
+  const offLoaded = rt.onStoreLoaded?.(() => {
+    void purgeChatIndexSessions([]).catch((error) => rt.warn('ds-bot: retrying pending chat index purges failed: %s', error))
   })
 
   const checkpointChatIndex = opts => (disposed || !chatIndex ? undefined : checkpointWal(chatIndex.db, { walPath: `${indexPath}-wal`, ...opts }))

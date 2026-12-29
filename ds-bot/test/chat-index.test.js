@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -484,4 +484,88 @@ test('a purge that cannot delete rows is persisted and retried on the next load'
   assert.equal(after.prepare('SELECT count(*) AS n FROM messages WHERE session = ?').get('s1').n, 0, 'the retry removes the leftover rows')
   after.close()
   assert.equal(existsSync(pendingFile), false, 'the pending list is cleared once the retry succeeds')
+})
+
+test('a deferred purge hides cleared sessions from tool search, latest, around and recall reads', async (t) => {
+  const events = [
+    { seq: 0, time: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'CANARY_PURGE_READ message' }] } },
+    { seq: 1, time: 2, type: 'tool/call', data: { callId: 'call-purge', name: 'read_file', arguments: JSON.stringify({ path: 'src/a.js' }) } },
+    { seq: 2, time: 3, type: 'tool/result', data: { message: { toolCallId: 'call-purge', ok: true, content: [{ type: 'text', text: 'CANARY_PURGE_TOOL output' }] } } },
+    { seq: 3, time: 4, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'CANARY_PURGE_READ reply' }] } } },
+  ]
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-purge-read-'))
+  const disposers = []
+  const { historyEntry } = await import('../src/host/parts.js')
+  const rt = {
+    home,
+    ctx: {
+      effect: fn => disposers.push(fn()),
+      sessionController: { page: async () => ({ records: events.map(event => ({ event })), hasMore: false }) },
+    },
+    partsOf: () => [{ sessionId: 's1', number: 1, startedAt: 0 }],
+    resolveAgent: async () => ({ session: { seq: events.length } }),
+    historyEntry: (event, group) => historyEntry(event, group),
+    clock: time => String(time),
+    warn: () => {},
+  }
+  install(rt)
+  t.after(async () => {
+    await Promise.all(disposers.splice(0).map(close => close()))
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  assert.ok((await rt.latestOwnChat('b', { limit: 10 })).length > 0, 'the part is indexed before the clear')
+  assert.ok((await rt.searchToolsOwnChat('b', { query: 'CANARY_PURGE_TOOL' })).lines.length > 0)
+  assert.ok((await rt.aroundOwnChat('b', '#0')).lines.length > 0)
+  assert.equal((await rt.recallToolOutput('b', 'call-purge')).found, true)
+  const lock = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  lock.exec('BEGIN IMMEDIATE')
+  const failed = await rt.purgeChatIndexSessions(['s1'])
+  assert.deepEqual(failed, ['s1'])
+  lock.exec('ROLLBACK')
+  lock.close()
+  const raw = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  try {
+    assert.ok(raw.prepare('SELECT count(*) AS n FROM messages WHERE session = ?').get('s1').n > 0, 'the rows stay on disk until the retry')
+    assert.ok(raw.prepare('SELECT count(*) AS n FROM tool_outputs WHERE session = ?').get('s1').n > 0)
+  } finally { raw.close() }
+  assert.deepEqual((await rt.searchToolsOwnChat('b', { query: 'CANARY_PURGE_TOOL' })).lines, [], 'cleared tool outputs stay hidden')
+  assert.deepEqual(await rt.latestOwnChat('b', { limit: 10 }), [], 'cleared messages stay hidden')
+  assert.deepEqual((await rt.aroundOwnChat('b', '#0')).lines, [], 'anchored reads stay hidden')
+  assert.equal((await rt.recallToolOutput('b', 'call-purge')).found, false, 'tool output recall stays hidden')
+})
+
+test('concurrent pending purge writes keep every id and leave no temp files behind', async (t) => {
+  const events = [{ seq: 0, time: 1, text: 'CANARY_PURGE_QUEUE message', type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'CANARY_PURGE_QUEUE message' }] } }]
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-purge-queue-'))
+  const disposers = []
+  const rt = {
+    home,
+    ctx: {
+      effect: fn => disposers.push(fn()),
+      sessionController: { page: async () => ({ records: events.map(event => ({ event })), hasMore: false }) },
+    },
+    partsOf: () => [{ sessionId: 's1', number: 1, startedAt: 0 }],
+    resolveAgent: async () => ({ session: { seq: events.length } }),
+    historyEntry: event => ({ text: event.text, who: 'user', keepAnswers: true }),
+    clock: time => String(time),
+    warn: () => {},
+  }
+  install(rt)
+  t.after(async () => {
+    await Promise.all(disposers.splice(0).map(close => close()))
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  assert.ok((await rt.latestOwnChat('b', { limit: 10 })).length > 0)
+  const lock = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  lock.exec('BEGIN IMMEDIATE')
+  const [first, second] = await Promise.all([rt.purgeChatIndexSessions(['s1']), rt.purgeChatIndexSessions(['s2'])])
+  assert.deepEqual(first.sort(), ['s1', 's2'], 'both concurrent purges carry both ids')
+  assert.deepEqual(second.sort(), ['s1', 's2'])
+  lock.exec('ROLLBACK')
+  lock.close()
+  const pendingFile = join(home, 'chat-index-purge.json')
+  assert.deepEqual(JSON.parse(readFileSync(pendingFile, 'utf8')).sort(), ['s1', 's2'], 'both pending ids survive concurrent writes')
+  const temps = readdirSync(home).filter(name => name.includes('.tmp'))
+  assert.deepEqual(temps, [], 'no temp file is left behind')
+  await rt.purgeChatIndexSessions([])
 })

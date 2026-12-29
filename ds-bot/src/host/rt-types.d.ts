@@ -712,6 +712,8 @@ export interface HostRuntime {
   forgetBotPermissions: any
   /** @owner src/host/requests.js */
   forgetBotRequests: any
+  /** @owner src/host/memory.js */
+  forgetBotReview: any
   /** @owner src/host/room-reports.js */
   forgetBotRoomReports: any
   /** @owner src/host/secrets.js */

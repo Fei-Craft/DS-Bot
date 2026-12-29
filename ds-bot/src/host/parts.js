@@ -11301,6 +11301,9 @@ export function install(rt) {
       if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
       const bot = rt.botOf(requestedId)
       if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
+      if (rt.deletingBots?.has(bot.id) === true) {
+        throw Object.assign(new Error('This Bot is being deleted. Try again after it finishes.'), { code: 'bot/busy' })
+      }
       const currentId = rt.chatOf(bot.id)
       const busyTurn = () => Object.assign(new Error('Wait for the current turn to finish before starting a new part'), { code: 'bot/busy' })
       if (switches.has(currentId) || hasPendingPartSwitch(bot.id, undefined)) {
@@ -11367,7 +11370,15 @@ export function install(rt) {
         const signals = activeWorkSignals(agent)
         return !isAgentIdle(agent) || signals.hasLiveActivity || signals.hasDelegatedWorkWait || (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0) > 0
       }
-      if (isStale() || await busyAgain()) {
+      const busyNow = () => {
+        if (switches.has(currentId) || hasPendingPartSwitch(bot.id, undefined)) return true
+        if (rt.isCheckingContext?.(currentId) === true || rt.isCompactingPart?.(currentId) === true) return true
+        const agent = ctx.get?.('agents')?.get?.(currentId)
+        if (agent === undefined) return false
+        const signals = activeWorkSignals(agent)
+        return !isAgentIdle(agent) || signals.hasLiveActivity || signals.hasDelegatedWorkWait || (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0) > 0
+      }
+      if (isStale() || busyNow() || await busyAgain()) {
         await archiveUnusedFresh(freshId)
         throw staleError()
       }
@@ -11458,7 +11469,7 @@ export function install(rt) {
         }
         apply()
       }
-      if (isStale() || await busyAgain()) {
+      if (isStale() || busyNow() || await busyAgain()) {
         await archiveUnusedFresh(freshId)
         throw staleError()
       }
@@ -11467,10 +11478,10 @@ export function install(rt) {
           required: true,
           syncRename: true,
           beforeCommit() {
-            if (isStale()) throw staleError()
+            if (isStale() || busyNow()) throw staleError()
           },
           stage() {
-            if (isStale()) throw staleError()
+            if (isStale() || busyNow()) throw staleError()
             const undo = snapshot()
             try {
               apply()
@@ -11611,25 +11622,44 @@ export function install(rt) {
             rt.warn('ds-bot: archive guard for %s not saved; the memory stays in place: %s', bot.name, error)
           }
         }
+        // The Bot leaves `state.bots` only through deleteBot, which refuses to run while
+        // this clear holds `clearingBots`; should the Bot still have moved to
+        // `state.privateArchives`, the archive path is registered there instead of on the
+        // detached object so the privacy guard keeps the moved directory closed.
+        const archiveOwner = () => (rt.botOf(bot.id) === bot
+          ? bot
+          : (state.privateArchives ?? []).find(entry => entry.id === bot.id))
         if (!guardFailed) {
           try {
             const memoryArchivePath = await rt.archiveBotMemory?.(bot.id, { sessions: oldSids })
             moved = typeof memoryArchivePath === 'string' && memoryArchivePath !== ''
             if (moved && bot.private === true) {
-              bot.archivePath = memoryArchivePath
-              bot.archivePaths = [...new Set([...(Array.isArray(bot.archivePaths) ? bot.archivePaths : []), memoryArchivePath])]
+              const owner = archiveOwner()
+              if (owner === undefined) {
+                registrationSaved = false
+                rt.warn('ds-bot: cleared memory archive of %s has nowhere to register: %s', bot.name, memoryArchivePath)
+              } else {
+                owner.archivePath = memoryArchivePath
+                owner.archivePaths = [...new Set([...(Array.isArray(owner.archivePaths) ? owner.archivePaths : []), memoryArchivePath])]
+              }
             }
             cleared = !hadMemory || moved
           } catch (error) {
             rt.warn('ds-bot: memory of %s not cleared: %s', bot.name, error)
           } finally {
             if (bot.private === true) {
-              delete bot.archiving
+              const owner = archiveOwner()
+              if (owner !== undefined) delete owner.archiving
+              else delete bot.archiving
               try {
                 await rt.save({ required: true })
               } catch (error) {
                 registrationSaved = false
-                if (moved) bot.archiving = true
+                if (moved) {
+                  const closed = archiveOwner()
+                  if (closed !== undefined) closed.archiving = true
+                  else bot.archiving = true
+                }
                 rt.warn('ds-bot: cleared memory registration of %s not saved: %s', bot.name, error)
               }
             }

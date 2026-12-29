@@ -269,3 +269,82 @@ test('a hashed memory folder counts as memory when the Bot id is not a plain fol
   assert.equal(reply.ok, true, JSON.stringify(reply))
   assert.equal(reply.value.memoryCleared, false, 'the skipped archive of a hashed memory folder is not reported as cleared')
 })
+
+test('a delete of a Bot whose memory clear is running is refused as busy, and succeeds afterwards', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home } = h
+  await rt.load()
+  rt.state.mainBotIds = ['b2']
+  rt.state.bots.b1.private = true
+  assert.equal((await rt.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_MEM_OWN_B1 Private notes' })).ok, true)
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let entered
+  const started = new Promise(resolve => { entered = resolve })
+  const origArchive = rt.archiveBotMemory
+  rt.archiveBotMemory = async (...args) => {
+    entered()
+    await gate
+    return origArchive(...args)
+  }
+  const clearing = rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  await started
+  const deleted = await rt.deleteBot('b1').then(() => null, error => error)
+  assert.notEqual(deleted, null, 'the delete is refused while the clear runs')
+  assert.equal(deleted.code, 'bot/busy')
+  assert.match(deleted.message, /being cleared/)
+  assert.ok(rt.state.bots.b1, 'the Bot stays in the team while the clear runs')
+  release()
+  const reply = await clearing
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, true)
+  rt.archiveBotMemory = origArchive
+  const archivePath = rt.state.bots.b1.archivePath
+  assert.ok(archivePath?.startsWith(join(home, 'memory', 'archive')))
+  await rt.deleteBot('b1')
+  assert.equal(rt.state.bots.b1, undefined)
+  const archived = rt.state.privateArchives.find(entry => entry.id === 'b1')
+  assert.ok(archived, 'the deleted private Bot keeps its archive record')
+  assert.ok(archived.archivePaths.includes(archivePath), 'the archive path registered by the clear rides onto the deleted Bot record')
+  assert.equal(archived.archiving, undefined, 'the archive root stays open only through the registered path')
+})
+
+test('a clear of a Bot that is being deleted is refused as busy', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt } = h
+  await rt.load()
+  rt.deletingBots.add('b1')
+  try {
+    const refused = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+    assert.equal(refused.ok, false, JSON.stringify(refused))
+    assert.equal(refused.error.code, 'bot/busy')
+    assert.match(refused.error.message, /being deleted/)
+  } finally {
+    rt.deletingBots.delete('b1')
+  }
+})
+
+test('a memory archive whose Bot left state.bots registers its path on the private archive record', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home } = h
+  await rt.load()
+  rt.state.mainBotIds = ['b2']
+  rt.state.bots.b1.private = true
+  assert.equal((await rt.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_MEM_OWN_B1 Private notes' })).ok, true)
+  const movedPath = join(home, 'memory', 'archive', 'b1-detached')
+  const origArchive = rt.archiveBotMemory
+  rt.archiveBotMemory = async () => {
+    delete rt.state.bots.b1
+    rt.state.privateArchives = [{ id: 'b1', name: 'Chief', sessionIds: ['dm-2'], archiving: true }]
+    return movedPath
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  rt.archiveBotMemory = origArchive
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, true)
+  const archived = rt.state.privateArchives.find(entry => entry.id === 'b1')
+  assert.equal(archived.archivePath, movedPath, 'the moved memory path registers on the private archive record')
+  assert.deepEqual(archived.archivePaths, [movedPath])
+  assert.equal(archived.archiving, undefined, 'the archive root reopens now that the path is registered')
+  assert.equal(rt.state.bots.b1, undefined, 'no detached Bot record is written back')
+})

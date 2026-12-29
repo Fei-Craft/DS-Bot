@@ -2367,6 +2367,9 @@ export function install(rt) {
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (rt.isMain(id)) throw new Error('A Main Bot cannot be deleted; remove its Main Bot role first')
+    if (rt.isClearingBot?.(id) === true) {
+      throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+    }
     deleting.add(id)
     try {
       sentKickoffs.delete(id)

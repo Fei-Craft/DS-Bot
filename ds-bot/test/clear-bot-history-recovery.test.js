@@ -638,3 +638,45 @@ test('a lost session with open delegated waits is refused instead of silently cl
   assert.equal(reply.sessionId !== undefined, true, 'with no open waits a lost session can still be cleared')
   assert.equal(rt.state.bots.b1.retiredChatSessions.includes('dm-2'), true)
 })
+
+test('a turn that starts while the clear save is queued aborts it before commit', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, archived, created, agents } = h
+  await rt.load()
+  const origSave = rt.save
+  rt.save = (opts) => {
+    if (opts?.stage && typeof opts.beforeCommit === 'function') {
+      agents.get('dm-2').status = 'running'
+    }
+    return origSave(opts)
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, false, JSON.stringify(reply))
+  assert.equal(reply.error.code, 'bot/stale')
+  assert.deepEqual(archived, [created[0].sessionId], 'the unused fresh part is recycled')
+  assert.equal(rt.chatOf('b1'), 'dm-2', 'the old chat stays in place')
+  assert.equal(rt.state.bots.b1.retiredChatSessions, undefined)
+  assert.equal(rt.state.bots.b1.memoryClearGeneration, undefined)
+})
+
+test('compaction that starts while the clear save is queued aborts it before commit', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, archived, created } = h
+  await rt.load()
+  const origSave = rt.save
+  let flipped = false
+  const origIsCompacting = rt.isCompactingPart
+  rt.save = (opts) => {
+    if (opts?.stage && typeof opts.beforeCommit === 'function' && !flipped) {
+      flipped = true
+      rt.isCompactingPart = id => id === 'dm-2' || origIsCompacting(id)
+    }
+    return origSave(opts)
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  rt.isCompactingPart = origIsCompacting
+  assert.equal(reply.ok, false, JSON.stringify(reply))
+  assert.equal(reply.error.code, 'bot/stale')
+  assert.deepEqual(archived, [created[0].sessionId])
+  assert.equal(rt.chatOf('b1'), 'dm-2')
+})

@@ -1825,8 +1825,8 @@ export function install(rt) {
         if (typeof term !== 'string' || term === '') continue
         if (value === term || value.includes(`"${term}"`)) return true
       }
-      if (typeof archive?.archivePath === 'string' && archive.archivePath !== '' && value.includes(archive.archivePath)) {
-        return true
+      for (const archivePath of [archive?.archivePath, ...(archive?.archivePaths ?? [])]) {
+        if (typeof archivePath === 'string' && archivePath !== '' && value.includes(archivePath)) return true
       }
     }
     for (const term of [...info.botIds, ...info.botNames]) {
