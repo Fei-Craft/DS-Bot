@@ -4,6 +4,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
 import { carryPrefixReusableCompaction, isPrefixReusableCompaction } from './cache-prefix.js'
 import { ScriptRunManager } from './code-mode/manager.js'
+import { sanitizeLogSegment } from './code-mode/output.js'
 import { ScriptWorkerPool } from './code-mode/sandbox-host.js'
 import { ScriptSessionStore } from './code-mode/session-store.js'
 import { renderDeltaBindings } from './code-mode/sdk-gen.js'
@@ -338,9 +339,12 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const storeDir = rt.home ? join(rt.home, 'script-stores') : undefined
   const logDir = rt.home ? join(rt.home, 'script-logs') : undefined
   const storeFileName = key => `${sanitizeStoreKey(key)}.json`
-  const sanitizeLogSession = id => {
+  const sanitizeLogSession = id => sanitizeLogSegment(id, 'session')
+  // Pre-upgrade live sessions with 81..255-byte IDs may still have logs under the
+  // unsliced sanitized directory name; keep them while live and clean them on release.
+  const legacyLogSession = id => {
     const clean = String(id ?? '').replace(/[^a-zA-Z0-9._-]/g, '_')
-    return /^\.*$/.test(clean) ? 'session' : clean
+    return /^\.*$/.test(clean) || clean.length > 255 ? undefined : clean
   }
   // Task and unowned Sessions lose their store when they are released, so it never reaches the disk.
   const isDurableStoreKey = key => key.startsWith('bot-') || key.startsWith('group-')
@@ -361,6 +365,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const keep = sid => {
       if (typeof sid === 'string' && sid !== '') {
         active.add(sanitizeLogSession(sid))
+        const legacy = legacyLogSession(sid)
+        if (legacy !== undefined) active.add(legacy)
       }
     }
     for (const sid of scopes.keys()) keep(sid)
@@ -401,19 +407,25 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (logDir === undefined || typeof id !== 'string' || id === '' || rt.hasLoaded?.() === false || !canWriteTeam()) return
     // Never delete logs for a session that is live in runtime registries or owned by an active agent.
     if (scopes.has(id) || managers.has(id) || fallbackKeys.has(id) || rt.agentOf?.(id) !== undefined) return
-    const dirName = sanitizeLogSession(id)
+    const dirNames = new Set([sanitizeLogSession(id)])
+    const legacy = legacyLogSession(id)
+    if (legacy !== undefined) dirNames.add(legacy)
     const active = collectActiveLogSessions({
       ignoreTaskSessionId: reason === 'task-archived' ? id : undefined,
     })
-    if (active.has(dirName)) return
-    try {
-      rmSync(join(logDir, dirName), { recursive: true, force: true })
-      prunedLogs = undefined
-    } catch (error) {
-      if (error?.code !== 'ENOENT') {
-        rt.warn?.('ds-bot: removing script logs for %s failed: %s', id, error)
+    let removedAny = false
+    for (const dirName of dirNames) {
+      if (active.has(dirName)) continue
+      try {
+        rmSync(join(logDir, dirName), { recursive: true, force: true })
+        removedAny = true
+      } catch (error) {
+        if (error?.code !== 'ENOENT') {
+          rt.warn?.('ds-bot: removing script logs for %s failed: %s', id, error)
+        }
       }
     }
+    if (removedAny) prunedLogs = undefined
   }
 
   // The team state decides which stores and script-logs live: a Bot or group may be deleted
