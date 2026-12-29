@@ -7,6 +7,7 @@ import { accessSync, constants as fsConstants, lstatSync, opendirSync, readdirSy
 import { homedir, userInfo } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { GROUP_SECRET_REF_PREFIXES, SECRET_FILE_ENV_PREFIX, VAULT_SHELL_TOOL } from './constants.js'
+import { sanitizeLogSegment } from './code-mode/output.js'
 import { manualDirectory } from './manual-skills.js'
 import { within } from './folders.js'
 import { receivedAttachmentAtPath } from './received-attachments.js'
@@ -19,6 +20,10 @@ const joinManifestPath = (base, rel) => join(base, ...rel.split('/'))
 // Matches `@deepseek-ai/dsh-office-kit` `ownerDirectory(owner)`: per-Session output directory under
 // `<DSH_HOME>/office-kit/outputs/session-<sha256(sessionId).slice(0,24)>/`.
 const officeKitOwnerDir = sessionId => `session-${createHash('sha256').update(String(sessionId)).digest('hex').slice(0, 24)}`
+const scriptLogOwnerDir = sessionId => {
+  const segment = sanitizeLogSegment(sessionId, 'session')
+  return segment === 'session' ? undefined : segment
+}
 
 // Older DSH releases lack @deepseek-ai/dsh-fs-patch; patchPathsOf also scans headers directly.
 const { parsePatch } = await import('@deepseek-ai/dsh-fs-patch').catch(() => ({}))
@@ -5519,6 +5524,7 @@ export function install(rt) {
     join(rt.home, 'side', `${bot.id}.json`),
     join(rt.home, 'btw', bot.id),
     bot.archivePath,
+    ...sessionsOf(bot).map(scriptLogOwnerDir).filter(Boolean).map(dir => join(rt.home, 'script-logs', dir)),
     ...dshDataRoots().flatMap(root => sessionsOf(bot).map(id => join(root, 'office-kit', 'outputs', officeKitOwnerDir(id)))),
   ].filter(Boolean).map(dir => spellings(dir, memo))).then(list => list.flat())
 
@@ -5785,6 +5791,17 @@ export function install(rt) {
     return ownOfficeDirs.some(dir => rest === dir || rest.startsWith(`${dir}/`))
   }
 
+  const matchesOwnScriptLog = (key, root, ownScriptLogDirs) => {
+    if (!within(key, root) || ownScriptLogDirs.length === 0) return false
+    const rel = normalizeSlashes(key.slice(root.length)).replace(/^\/+/, '')
+    for (const prefix of ['script-logs/', 'bot/script-logs/']) {
+      if (!rel.startsWith(prefix)) continue
+      const rest = rel.slice(prefix.length)
+      if (ownScriptLogDirs.some(dir => rest === dir || rest.startsWith(`${dir}/`))) return true
+    }
+    return false
+  }
+
   // The private Bot that `path` belongs to, other than `self`; undefined when it is open.
   // `search` is for tools that walk a folder: a folder that holds a closed one is closed
   // too, and so are the data folders, where the walk cannot be told which files to skip.
@@ -5798,7 +5815,11 @@ export function install(rt) {
     for (const bot of bots) {
       if (bot.id === self) continue
       const rawIds = sessionsOf(bot)
-      const needles = [...rawIds.map(fold), ...rawIds.map(id => fold(officeKitOwnerDir(id)))]
+      const needles = [...new Set([
+        ...rawIds.map(fold),
+        ...rawIds.map(id => fold(officeKitOwnerDir(id))),
+        ...rawIds.map(scriptLogOwnerDir).filter(Boolean).map(fold),
+      ])]
       const regions = await regionsOf(bot, memo)
       for (const key of keys) {
         if (regions.some(region => within(key, region) || (search && within(region, key)))) return bot
@@ -5821,6 +5842,7 @@ export function install(rt) {
       ])]
       const ownIds = ownRawIds.map(fold)
       const ownOfficeDirs = ownRawIds.map(id => fold(officeKitOwnerDir(id)))
+      const ownScriptLogDirs = [...new Set(ownRawIds.map(scriptLogOwnerDir).filter(Boolean).map(fold))]
       const archiveSpellings = await spellings(memoryArchive, memo)
       const isPurgingArchiveKey = (key) => archiveSpellings.some((archiveRoot) => {
         if (!within(key, archiveRoot) || key === archiveRoot) return false
@@ -5846,7 +5868,7 @@ export function install(rt) {
         // can hold the same private text without naming the Session in its file name.
         for (const root of roots) {
           if (within(key, root)) {
-            if (!search && !globDir && (matchesOwnIdUnderRoot(key, root, ownIds) || matchesOwnOfficeOutput(key, root, ownOfficeDirs))) continue
+            if (!search && !globDir && (matchesOwnIdUnderRoot(key, root, ownIds) || matchesOwnOfficeOutput(key, root, ownOfficeDirs) || matchesOwnScriptLog(key, root, ownScriptLogDirs))) continue
             if (!search && !globDir && await readAttachment?.()) continue
             return other
           }
@@ -6276,7 +6298,11 @@ export function install(rt) {
       if (bot.id === self) continue
       const spelled = (await regionsOf(bot, memo)).flatMap(asShell)
       const rawIds = sessionsOf(bot)
-      const sessionIds = [...rawIds.map(fold), ...rawIds.map(id => fold(officeKitOwnerDir(id)))]
+      const sessionIds = [...new Set([
+        ...rawIds.map(fold),
+        ...rawIds.map(id => fold(officeKitOwnerDir(id))),
+        ...rawIds.map(scriptLogOwnerDir).filter(Boolean).map(fold),
+      ])]
       for (const flat of flats) {
         if (spelled.some(region => flat.includes(region)) || sessionIds.some(id => flat.includes(id))) return bot
       }
