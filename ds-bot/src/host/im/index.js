@@ -2545,15 +2545,19 @@ export function install(rt) {
   }
   const streamTyping = new Map() // sessionId → { attemptId, text, connId?, chatKey? }
   const STREAM_TYPING_MAX = 200
-  const finishPendingTyping = (held) => {
+  const finishPendingTyping = (held, sessionId) => {
     if (held === undefined || held.connId === undefined || held.chatKey === undefined) return
-    try { runners.get(held.connId)?.handle?.onReplyStreamEnd?.(held.chatKey, held.text) } catch { /* isolate adapter faults */ }
+    // If a later attempt produced no text, close with the last non-empty text this
+    // turn actually streamed instead of blanking the bubble with an empty string.
+    const text = held.text !== '' ? held.text : (held.closedText ?? '')
+    const turn = sessionId === undefined ? undefined : { sessionId, attemptId: held.attemptId }
+    try { runners.get(held.connId)?.handle?.onReplyStreamEnd?.(held.chatKey, text, turn) } catch { /* isolate adapter faults */ }
   }
   const closeTypingStream = (sessionId) => {
     const held = streamTyping.get(sessionId)
     if (held === undefined) return
     streamTyping.delete(sessionId)
-    finishPendingTyping(held)
+    finishPendingTyping(held, sessionId)
   }
   const replyStreamTap = (event, data) => {
     if (event !== 'stream' || data === undefined) return
@@ -2571,14 +2575,30 @@ export function install(rt) {
       // attempt ends do not close the typing stream: tool calls produce
       // several start/end pairs for one reply, and only send() finishes it.
       if (phase === 'start') {
-        streamTyping.set(sessionId, { attemptId, text: '' })
+        const previous = streamTyping.get(sessionId)
+        // Keep the last streamed text and origin snapshot across a tool-call
+        // attempt restart so a later cancelled/errored attempt can still close
+        // the bubble an earlier attempt opened.
+        streamTyping.set(sessionId, {
+          attemptId,
+          text: '',
+          closedText: previous?.text || previous?.closedText || '',
+          connId: origin.conn.id,
+          chatKey: origin.chatKey,
+        })
         while (streamTyping.size >= STREAM_TYPING_MAX) streamTyping.delete(streamTyping.keys().next().value)
+        // Tell the adapter an attempt started even before its first text chunk,
+        // so a turn boundary can tombstone a first-chunk-less old turn too.
+        try {
+          runners.get(origin.conn.id)?.handle?.onReplyStreamStart?.(origin.chatKey, { sessionId, attemptId })
+        } catch { /* isolate adapter faults */ }
       }
       return
     }
     const held = streamTyping.get(sessionId)
     if (held === undefined) return
     if (attemptId !== undefined && held.attemptId !== attemptId) {
+      if (held.text !== '') held.closedText = held.text
       held.attemptId = attemptId
       held.text = ''
     }
@@ -3363,6 +3383,12 @@ export function install(rt) {
     // not close with partial text while an async media stage is preparing it.
     const pendingTyping = sessionId === undefined ? undefined : streamTyping.get(sessionId)
     if (sessionId !== undefined) streamTyping.delete(sessionId)
+    // The reply carries the attempt that owned the bubble so a delayed reply from
+    // an older turn cannot close a newer turn's stream in the same chat.
+    const replyTurn = pendingTyping !== undefined && sessionId !== undefined
+      ? `${sessionId}\u0000${pendingTyping.attemptId ?? ''}`
+      : undefined
+    const replyTurnField = replyTurn === undefined ? {} : { replyOfTurn: replyTurn }
     const imageLinks = extractLocalMarkdownImages(body)
     const filesPossible = typeof runner?.handle?.sendFile === 'function' || runner?.handle === undefined
     const fileLinks = filesPossible ? extractLocalMarkdownFiles(body) : []
@@ -3371,7 +3397,7 @@ export function install(rt) {
       && imageLinks.length > 0
     const maybeFiles = filesPossible && fileLinks.length > 0
     if (!maybeImages && !maybeFiles && !outboundStages.has(stageKey)) {
-      enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}`, replyOfSession: sessionId })
+      enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}`, replyOfSession: sessionId, ...replyTurnField })
       return
     }
     afterStage(conn, chatKey, async () => {
@@ -3385,7 +3411,7 @@ export function install(rt) {
       const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
       const canFiles = maybeFiles && typeof runner?.handle?.sendFile === 'function'
       if (!canImages && !canFiles) {
-        enqueue(before, chatKey, { chat: where, text: `${prefix}${body}`, replyOfSession: sessionId })
+        enqueue(before, chatKey, { chat: where, text: `${prefix}${body}`, replyOfSession: sessionId, ...replyTurnField })
         return
       }
       const prepared = await prepareOutboundReply(body, {
@@ -3409,8 +3435,8 @@ export function install(rt) {
       if (liveConn === undefined) return
       const mediaCount = prepared.images.length + prepared.files.length
       const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
-      if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText, replyOfSession: sessionId })
-      else finishPendingTyping(pendingTyping)
+      if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText, replyOfSession: sessionId, ...replyTurnField })
+      else finishPendingTyping(pendingTyping, sessionId)
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
     })
@@ -4947,9 +4973,10 @@ export function install(rt) {
       let accepted = false
       try {
         accepted = await processAction(conn, action, actionId, accountPin, expectedRunner)
-        // Only a completed handling earns the durable dedupe mark; a failure
-        // releases it so the redelivery is processed for real.
-        markActionSeen(actionKey, accepted === true)
+        // Cache only an accepted action: a rejected attempt (unpaired, invalid or
+        // stale) must be re-evaluated on replay, matching adapters' releaseSeenEvent
+        // retry contract.
+        if (accepted === true) markActionSeen(actionKey, true)
       } finally {
         if (actionInFlight.get(actionKey) === delivery) actionInFlight.delete(actionKey)
       }
@@ -4988,7 +5015,7 @@ export function install(rt) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
-        return false
+        return consumed === 'answered'
       }
       const answered = await answerQuestionCard(conn, chat, cardKey, labels, action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
       if (answered === false) {

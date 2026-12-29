@@ -231,10 +231,12 @@ export default {
         if (held.reqId === reqId) lastReqId.delete(key)
       }
     }
+    let dropTypingStreams = () => {}
     const clearSessionReqIds = () => {
       lastReqId.clear()
       retiredReqIds.clear()
       passiveDisabled = false
+      dropTypingStreams()
     }
     const rememberReqId = (key, reqId, receivedAt) => {
       if (passiveDisabled || typeof reqId !== 'string' || reqId.trim() === '' || retiredReqIds.has(reqId)) return
@@ -417,11 +419,18 @@ export default {
       // The refusal rides the active channel only: the callback's req_id has
       // not been remembered, and a passive frame here would land on the
       // running turn's bubble.
+      const busyText = [
+        String(body.text?.content ?? body.voice?.content ?? '').trim(),
+        ...(body.msgtype === 'mixed' && Array.isArray(body.mixed?.msg_item)
+          ? body.mixed.msg_item.filter(item => item?.msgtype === 'text')
+            .map(item => String(item.text?.content ?? '').trim())
+          : []),
+      ].filter(Boolean).join('\n').trim()
       if (handlers.busy?.({
         key,
         kind: body.chattype === 'single' ? 'direct' : 'group',
         senderId: String(body.from?.userid ?? ''),
-        text: String(body.text?.content ?? body.voice?.content ?? '').trim(),
+        text: busyText,
         msgtype: body.msgtype,
       }) === true) {
         if (noticeAllowed(queueNoticeAt, key, QUEUE_REFUSAL_COOLDOWN_MS)) {
@@ -497,10 +506,13 @@ export default {
       // message's caption included — on a code-point boundary, so an emoji is
       // never split in half.
       const inputMaxChars = Number(env.config?.inputMaxChars) > 0 ? Number(env.config.inputMaxChars) : 0
-      if (inputMaxChars > 0 && words.length > inputMaxChars) {
-        let cut = inputMaxChars
-        if (words.charCodeAt(cut - 1) >= 0xd800 && words.charCodeAt(cut - 1) <= 0xdbff) cut -= 1
-        words = words.slice(0, cut) + copyInputTruncated(cut)
+      if (inputMaxChars > 0) {
+        // Count and cut Unicode code points, not UTF-16 code units: an emoji must
+        // not count twice or be sliced apart.
+        const wordChars = Array.from(words)
+        if (wordChars.length > inputMaxChars) {
+          words = wordChars.slice(0, inputMaxChars).join('') + copyInputTruncated(inputMaxChars)
+        }
       }
       // Reply frames go out with the callback's req_id; a failed reply is
       // logged but the message itself still lands in the core.
@@ -570,12 +582,21 @@ export default {
       // forwarding a bare 'submit' the core would silently drop.
       const eventKey = String(card.event_key ?? card.key ?? '')
       if (ids.length === 0 && eventKey === 'submit') {
-        if (headers?.req_id !== undefined) {
-          sendFrame({
-            cmd: 'aibot_respond_msg',
-            headers: { req_id: headers.req_id },
-            body: { msgtype: 'markdown', markdown: { content: copyEmptyPickHint } },
-          })
+        if (headers?.req_id === undefined || headers.req_id === null) {
+          releaseEvent()
+          return
+        }
+        const hintReqId = String(headers.req_id)
+        try {
+          // Serialize with any in-flight passive frames on this req_id and wait
+          // for the receipt; a failed hint releases the msgid for a replay.
+          await serializePassive(hintReqId, () => request('aibot_respond_msg', {
+            msgtype: 'markdown',
+            markdown: { content: copyEmptyPickHint },
+          }, hintReqId, { retireOnAmbiguous: true }))
+        } catch (error) {
+          releaseEvent()
+          env.log?.warn?.('ds-bot im: wecom empty-pick hint failed: %s', error?.message ?? error)
         }
         return
       }
@@ -900,6 +921,17 @@ export default {
       set.add(key)
       if (set.size > 8) set.delete(set.values().next().value)
     }
+    // Attempts announced by the core's start events, even before any text chunk
+    // arrives: a turn boundary tombstones all of them so an old attempt cannot open
+    // a stream later on the next turn's passive req_id.
+    const activeTurnKeys = new Map()
+    const rememberActiveTurn = (chatKey, key) => {
+      if (key === undefined) return
+      let set = activeTurnKeys.get(chatKey)
+      if (set === undefined) { set = new Set(); activeTurnKeys.set(chatKey, set) }
+      set.add(key)
+      if (set.size > 16) set.delete(set.values().next().value)
+    }
     // Chats whose typing hit the gateway's rate budget: frames stop for the
     // rest of the turn, and the next send() re-opens the window for a fresh
     // try — a rate limit must not wedge typing off forever, just quiet.
@@ -949,7 +981,7 @@ export default {
         // held.closed is NOT checked here — send() closes the entry before
         // calling finishTyping, and this frame IS the closing action; only a
         // dead connection or a moved passive window may abort it.
-        if (stopped || stopping.signal.aborted || (held.reqId ?? passiveReqId(chatKey)) !== reqId) {
+        if (stopped || stopping.signal.aborted || retiredReqIds.has(reqId) || (held.reqId ?? passiveReqId(chatKey)) !== reqId) {
           return Promise.reject(new Error('typing stream closed before finish'))
         }
         return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
@@ -964,6 +996,14 @@ export default {
     // per-chat typing entry does not linger. Hoisted: onCallback calls it
     // before this lexical position.
     function closePrevTurnStream(chatKey) {
+      // A new inbound message starts a new turn: a throttle latch from the old
+      // (possibly cancelled, never-sent) turn must not silence this one.
+      typingThrottled.delete(chatKey)
+      const active = activeTurnKeys.get(chatKey)
+      if (active !== undefined) {
+        for (const key of active) rememberClosedTurn(chatKey, key)
+        activeTurnKeys.delete(chatKey)
+      }
       const held = typing.get(chatKey)
       if (held === undefined || held.closed) return
       if (held.turnKey !== undefined) rememberClosedTurn(chatKey, held.turnKey)
@@ -974,19 +1014,59 @@ export default {
       // complete message via the chunk loop.
       stopTyping(chatKey)
     }
+    const closePlaceholder = (chatKey, held) => {
+      // A card-submission placeholder has no text yet; stopping it must close
+      // it explicitly or WeCom shows the placeholder forever.
+      if (held?.state !== 'OPEN' || held.reqId === undefined || stopped || stopping.signal.aborted) return
+      if (retiredReqIds.has(held.reqId)) return
+      const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: streamEmptyCopy } }
+      if (body.msgtype !== 'stream') return
+      void serializePassive(held.reqId, () => {
+        if (stopped || stopping.signal.aborted || retiredReqIds.has(held.reqId)) return Promise.resolve()
+        return request('aibot_respond_msg', body, held.reqId, { retireOnAmbiguous: true })
+      }).catch(() => {})
+    }
     const stopTyping = (chatKey) => {
       const held = typing.get(chatKey)
-      if (held?.timer !== undefined) clearTimeout(held.timer)
+      if (held === undefined) return
+      // Mark the entry closed before removing it: an in-flight flush() for this
+      // entry must not re-arm its timer or treat a failure as the chat's
+      // current stream (a newer turn may already own typing.get(chatKey)).
+      held.closed = true
+      if (held.timer !== undefined) clearTimeout(held.timer)
       typing.delete(chatKey)
+      closePlaceholder(chatKey, held)
+    }
+    const onReplyStreamStart = (chatKey, turn) => {
+      const key = turnKeyOf(turn)
+      if (key === undefined) return
+      rememberActiveTurn(chatKey, key)
+    }
+    // A socket close/reconnect retires every callback req_id: drop typing entries
+    // that still hold the old socket's req_id so the final reply falls back to the
+    // ordinary active-send chunk loop instead of a vanished finish frame.
+    dropTypingStreams = () => {
+      typingThrottled.clear()
+      for (const chatKey of [...typing.keys()]) {
+        const held = typing.get(chatKey)
+        if (held === undefined) continue
+        if (held.turnKey !== undefined) rememberClosedTurn(chatKey, held.turnKey)
+        held.closed = true
+        if (held.timer !== undefined) clearTimeout(held.timer)
+        typing.delete(chatKey)
+      }
+      activeTurnKeys.clear()
     }
     // P1-2: turn/end / abort / session-release closure — the core asks the
     // adapter to finish the bubble with whatever was generated. Bound to the
     // reqId the stream was opened on: if onCallback has rotated the req_id
     // (a newer turn started), the stale state is dropped instead of written
     // over the newer bubble.
-    const onReplyStreamEnd = (chatKey, text) => {
+    const onReplyStreamEnd = (chatKey, text, turn) => {
+      const ownerKey = turnKeyOf(turn)
       const held = typing.get(chatKey)
       if (held === undefined || held.closed) return
+      if (ownerKey !== undefined && held.turnKey !== undefined && held.turnKey !== ownerKey) return
       held.closed = true
       if (held.timer !== undefined) clearTimeout(held.timer)
       typing.delete(chatKey)
@@ -997,10 +1077,11 @@ export default {
       if (reqId === undefined) return
       void (async () => {
         try {
-          const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: byteTruncate(String(text ?? ''), STREAM_CONTENT_MAX) } }
+          const content = String(text ?? '').trim() === '' ? streamEmptyCopy : String(text ?? '')
+          const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: byteTruncate(content, STREAM_CONTENT_MAX) } }
           if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
           await serializePassive(reqId, () => {
-            if (stopped || stopping.signal.aborted) return Promise.resolve()
+            if (stopped || stopping.signal.aborted || retiredReqIds.has(reqId)) return Promise.resolve()
             if ((held.reqId ?? passiveReqId(chatKey)) !== reqId) return Promise.resolve()
             return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
           })
@@ -1047,17 +1128,27 @@ export default {
         if (turnKey !== undefined && closedTypingTurns.get(chatKey)?.has(turnKey)) return
         held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId: passiveReqId(chatKey), state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false, inFlight: false, turnKey }
         typing.set(chatKey, held)
-      } else if (turnKey !== undefined && held.turnKey === undefined) {
+      } else if (turnKey !== undefined) {
         held.turnKey = turnKey
       }
       // A new attempt after a tool call restarts the accumulator from zero:
       // reset the throttle bookkeeping with it, or the new attempt stays
       // silent until it grows past the previous attempt's length.
-      if (nextText.length < held.text.length) { held.lastLen = 0; held.lastAt = 0 }
+      if (nextText.length < held.text.length) {
+        // Drop any timer armed for the old attempt so it cannot fire an extra frame.
+        if (held.timer !== undefined) clearTimeout(held.timer)
+        held.timer = undefined
+        held.lastLen = 0
+        held.lastAt = 0
+      }
       held.text = nextText
       const flush = async () => {
+        if (held.timer !== undefined) clearTimeout(held.timer)
         held.timer = undefined
         if (held.closed || stopped || stopping.signal.aborted || held.inFlight) return
+        // The entry was replaced or removed (turn boundary, card stream, send):
+        // this flush belongs to a dead stream and must not send or re-arm.
+        if (typing.get(chatKey) !== held) return
         if (held.text === '' && held.lastLen === 0) return
         const reqId = held.reqId ?? passiveReqId(chatKey)
         if (reqId === undefined) { stopTyping(chatKey); return }
@@ -1081,9 +1172,16 @@ export default {
           // frame. The content is read under the lock so deltas that arrived
           // during the previous round trip are coalesced into one latest frame.
           await serializePassive(reqId, () => {
-            if (held.closed || stopped || stopping.signal.aborted) return Promise.resolve()
+            if (held.closed || typing.get(chatKey) !== held || stopped || stopping.signal.aborted) return Promise.resolve()
             if ((held.reqId ?? passiveReqId(chatKey)) !== reqId) return Promise.resolve()
             const content = held.text
+            // Deltas that arrived while the lock was held may have pushed the
+            // text past the cap: stop typing, keep the entry for send()'s
+            // truncated finish frame.
+            if (Buffer.byteLength(content, 'utf8') > STREAM_CONTENT_MAX) {
+              typingThrottled.add(chatKey)
+              return Promise.resolve()
+            }
             const body = { msgtype: 'stream', stream: { id: held.id, state: 'TYPING', finish: false, content } }
             if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
             return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true }).then((result) => {
@@ -1098,13 +1196,17 @@ export default {
         } catch {
           // Rate limit, retired req_id, lost socket: stop typing for this chat
           // at once — the reply itself still goes out through the ordinary loop.
-          typingThrottled.add(chatKey)
-          stopTyping(chatKey)
+          // Only when this entry still owns the chat: a failure of a superseded
+          // stream must not tear down the newer turn's bubble.
+          if (typing.get(chatKey) === held) {
+            typingThrottled.add(chatKey)
+            stopTyping(chatKey)
+          }
           held.inFlight = false
           return
         }
         held.inFlight = false
-        if (!sent || held.closed) return
+        if (!sent || held.closed || typing.get(chatKey) !== held) return
         // Text that arrived while the frame was in flight still needs a frame:
         // wait out the rest of the throttle window, then send the latest text.
         if (held.text.length > held.lastLen && held.timer === undefined) {
@@ -1137,7 +1239,7 @@ export default {
       // code-point-safe truncation (100/30 code points). Vote cards — question
       // and approval payloads use the q:/a: data prefixes — take the
       // vote_interaction checkbox path below.
-      if (!buttons.every(b => /^[qa]:/.test(String(b.data ?? '')))) {
+      if (!buttons.every(b => /^[qav]:/.test(String(b.data ?? '')))) {
         body.template_card = {
           card_type: 'text_notice',
           main_title: { title: Array.from(chunk).slice(0, 100).join('') },
@@ -1225,12 +1327,18 @@ export default {
       const chunkLines = chunk.split('\n')
       const firstLineAt = chunkLines.findIndex(l => l.trim() !== '')
       const bodyLines = firstLineAt === -1 ? [] : chunkLines.slice(firstLineAt + 1)
+      const detailLines = bodyLines.filter(l => !/^[（(].*[）)]$/.test(l.trim()))
+      // A body line that is not an option line is question detail; option
+      // descriptions ride as "N. label — description" and are lost on the card.
+      const extraQuestionBody = detailLines.some(l => !/^\d+\.\s/.test(l.trim()))
+        || detailLines.some(l => /^\d+\.\s.*\s—\s.+/.test(l.trim()))
       const needDetail = withDetail && (!isApproval
         ? (buttons.some(b => String(b.label ?? '').length > CARD_DETAIL_OPTION_CHARS)
           || cardDesc.length > CARD_DETAIL_DESC_CHARS
           || buttons.length > 20
           || descTruncated
-          || bodyLines.some(l => l.trim().length > CARD_DETAIL_LINE_CHARS))
+          || detailLines.some(l => l.trim().length > CARD_DETAIL_LINE_CHARS)
+          || extraQuestionBody)
         : (descTruncated || plain.length > 120))
       if (needDetail) {
         try { await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chatKey }) } catch { /* best effort */ }
@@ -1352,6 +1460,7 @@ export default {
     }
     return {
       setCopy,
+      onReplyStreamStart,
       onReplyStream,
       onReplyStreamEnd,
       onQueueLimitReached,
@@ -1360,10 +1469,16 @@ export default {
         if (stopped || stopping.signal.aborted) throw stoppedError()
         const { text, buttons } = message
         const fullText = String(text ?? '')
-        // Only a reply that names its session owns the live typing stream. An
-        // interim card / notice on the same chat has no replyOfSession and must
-        // neither finish the stream bubble nor reset its typing throttle.
-        const ownsStream = typeof message.replyOfSession === 'string' && message.replyOfSession !== ''
+        // Only a reply that names its session (and matches the live turn/attempt
+        // that owns the bubble) may close the stream. An interim card/notice has
+        // no replyOfSession; a delayed reply from an earlier turn has a foreign
+        // replyOfTurn and must go out through the ordinary chunk loop instead.
+        const typingHeld = typing.get(chat.key)
+        const replyOfSession = typeof message.replyOfSession === 'string' && message.replyOfSession !== ''
+        const replyTurn = typeof message.replyOfTurn === 'string' ? message.replyOfTurn : ''
+        const foreignTurn = typingHeld !== undefined && typingHeld.closed === false
+          && replyTurn !== '' && typingHeld.turnKey !== undefined && typingHeld.turnKey !== replyTurn
+        const ownsStream = replyOfSession && !foreignTurn
         if (ownsStream) typingThrottled.delete(chat.key)
         const chunks = chunkMarkdown(fullText, TEXT_LIMIT)
         // The core retries the same message object when a chunk fails, so the
@@ -1380,7 +1495,6 @@ export default {
         // duplicate the stream). Any failure here falls back to the ordinary
         // loop below, which is exactly the pre-typing behavior; the card still
         // rides its own template_card frame either way.
-        const typingHeld = typing.get(chat.key)
         if (ownsStream && typingHeld !== undefined && typingHeld.closed === false) {
           typingHeld.closed = true
           if (typingHeld.timer !== undefined) clearTimeout(typingHeld.timer)

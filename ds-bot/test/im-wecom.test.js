@@ -2918,10 +2918,16 @@ test('an opt-in input cap truncates long text on a code-point boundary', async (
   fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-cap' }, body: { msgid: 'm-cap', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: longText } } })
   await until(() => messages.length === 1)
   const got = messages[0].text
-  assert.ok(got.startsWith('x'.repeat(49)), 'the text is cut at the cap')
+  // Counted as 50 Unicode code points: 49 ASCII + the whole emoji (not 49 UTF-16 units).
+  assert.ok(got.startsWith('x'.repeat(49) + '😀'), 'the text is cut after 50 code points')
   assert.equal(got.includes('y'), false, 'the tail is gone')
-  assert.equal(got.includes('\ud83d'), false, 'no lone high surrogate survives the cut')
-  assert.ok(got.includes('(Input truncated after 49 characters.)'), 'the fallback copy rides the cut')
+  assert.equal(got.isWellFormed(), true, 'no lone surrogate survives the cut')
+  assert.ok(got.includes('(Input truncated after 50 characters.)'), 'the fallback copy rides the cut')
+  // 26 emoji are 26 code points, not 52 UTF-16 units: under a cap of 50 nothing is cut.
+  const emojiText = '😀'.repeat(26)
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-cap2' }, body: { msgid: 'm-cap2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: emojiText } } })
+  await until(() => messages.length === 2)
+  assert.equal(messages[1].text, emojiText, 'emoji count as one character each')
   // Without the setting nothing is cut: the upstream default is unchanged.
   const plain = await fakeWecom()
   const plainMessages = []
@@ -2932,6 +2938,29 @@ test('an opt-in input cap truncates long text on a code-point boundary', async (
   plain.push(plainWs, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-plain' }, body: { msgid: 'm-plain', msgtype: 'text', chattype: 'single', from: { userid: 'u2' }, text: { content: huge } } })
   await until(() => plainMessages.length === 1)
   assert.equal(plainMessages[0].text, huge, 'no cap set: the text arrives whole')
+})
+
+test('an old turn closed before its first chunk cannot reopen a stream on the new req_id', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(s => s.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-old' }, body: { msgid: 'm-old', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'old' } } })
+  await new Promise(done => setTimeout(done, 100))
+  // Attempt started but no chunk has arrived yet.
+  handle.onReplyStreamStart('u1', { sessionId: 'a', attemptId: 'at-old' })
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-new' }, body: { msgid: 'm-new', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'new' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStream('u1', 'late old answer', 'chunk', { sessionId: 'a', attemptId: 'at-old' })
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(fake.packets.some(p => p.body?.msgtype === 'stream'), false, 'the old turn did not open a stream on the new req_id')
+  handle.onReplyStreamStart('u1', { sessionId: 'a', attemptId: 'at-new' })
+  handle.onReplyStream('u1', 'new answer', 'chunk', { sessionId: 'a', attemptId: 'at-new' })
+  await until(() => fake.packets.some(p => p.body?.msgtype === 'stream' && p.body.stream?.content === 'new answer'))
+  const frame = fake.packets.find(p => p.body?.msgtype === 'stream' && p.body.stream?.content === 'new answer')
+  assert.equal(frame.headers.req_id, 'req-new')
 })
 
 test('an old turn closed by a new message cannot reopen a stream on the new req_id', async (t) => {
@@ -2959,4 +2988,95 @@ test('an old turn closed by a new message cannot reopen a stream on the new req_
   await until(() => fake.packets.some(p => p.body?.msgtype === 'stream' && p.body.stream?.content === 'new answer'))
   const newFrame = fake.packets.find(p => p.body?.msgtype === 'stream' && p.body.stream?.content === 'new answer')
   assert.equal(newFrame.headers.req_id, 'req-new', 'the new turn streams on its own req_id')
+})
+
+test('the busy precheck sees mixed-message text so /stop is not refused', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const busySeen = []
+  const messages = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: async msg => { messages.push(msg) },
+    onAction: () => {},
+    busy: chat => { busySeen.push(chat.text); return !String(chat.text ?? '').includes('/stop') },
+    onStatus: s => statuses.push(s),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(s => s.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-mix-stop' }, body: { msgid: 'm-mix-stop', msgtype: 'mixed', chattype: 'single', from: { userid: 'u1' }, mixed: { msg_item: [{ msgtype: 'text', text: { content: '/stop' } }, { msgtype: 'text', text: { content: 'please' } }] } } })
+  await until(() => messages.length === 1)
+  assert.match(busySeen[0], /\/stop/, 'the busy precheck received the mixed text')
+  assert.equal(messages[0].text, '/stop\nplease', 'the mixed text reached the core')
+})
+
+test('a view choice card uses the vote_interaction shape with clickable options', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(s => s.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief shared a card:\nConfirm deploy?\n1. Yes\n2. No\n(numbers)',
+    buttons: [{ data: 'v:view1:0', label: 'Yes' }, { data: 'v:view1:1', label: 'No' }],
+  })
+  const card = await until(() => fake.packets.find(p => p.body?.template_card !== undefined))
+  assert.equal(card.body.template_card.card_type, 'vote_interaction', 'v: choice cards are clickable vote cards')
+  assert.deepEqual(card.body.template_card.checkbox.option_list.map(o => o.id), ['v:view1:0', 'v:view1:1'])
+})
+
+test('onReplyStreamEnd uses the empty fallback for a bubble with no text', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(s => s.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-empty-finish' }, body: { msgid: 'm-empty-finish', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStreamStart('u1', { sessionId: 'a', attemptId: 'at1' })
+  handle.onReplyStream('u1', '', 'chunk', { sessionId: 'a', attemptId: 'at1' })
+  handle.onReplyStreamEnd('u1', '', { sessionId: 'a', attemptId: 'at1' })
+  const finish = await until(() => fake.packets.find(p => p.body?.stream?.finish === true))
+  assert.equal(finish.body.stream.content, 'Done.', 'an empty final text uses the non-empty fallback')
+})
+
+test('a short question detail or option description sends the full detail message', async () => {
+  for (const text of [
+    'Chief asks: Pick one?\nYou can choose several.\n1. A\n2. B\n(numbers)',
+    'Chief asks: Pick one?\n1. Qwen — fast\n2. DeepSeek\n(numbers)',
+  ]) {
+    const fake = await fakeWecom()
+    const statuses = []
+    const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+    await until(() => statuses.some(s => s.state === 'ready'))
+    await handle.send({ key: 'u1', kind: 'direct' }, {
+      text,
+      buttons: [{ data: 'q:q1:0', label: 'A' }, { data: 'q:q1:1', label: 'B' }],
+    })
+    const detail = await until(() => fake.packets.find(p => p.body?.msgtype === 'markdown' && p.body.markdown?.content === text))
+    assert.ok(detail, `full detail sent for: ${text.split('\n')[1]}`)
+    handle.stop(); fake.close()
+  }
+})
+
+test('an old turn delayed reply cannot close the next turn stream', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(s => s.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-owner' }, body: { msgid: 'm-owner', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'go' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStreamStart('u1', { sessionId: 'a', attemptId: 'at-new' })
+  handle.onReplyStream('u1', 'new partial', 'chunk', { sessionId: 'a', attemptId: 'at-new' })
+  await until(() => fake.packets.some(p => p.body?.stream?.content === 'new partial'))
+  // A delayed reply from an older attempt must not finish the new bubble.
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'old delayed reply', replyOfSession: 'a', replyOfTurn: 'a\u0000at-old' })
+  assert.equal(fake.packets.some(p => p.body?.stream?.finish === true), false, 'the old reply left the new bubble open')
+  assert.ok(fake.packets.some(p => p.body?.msgtype === 'markdown' && p.body.markdown?.content === 'old delayed reply'), 'the old reply went out as ordinary markdown')
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'new final', replyOfSession: 'a', replyOfTurn: 'a\u0000at-new' })
+  const finish = await until(() => fake.packets.find(p => p.body?.stream?.finish === true))
+  assert.equal(finish.body.stream.content, 'new final', 'the owning reply closes the bubble')
 })
