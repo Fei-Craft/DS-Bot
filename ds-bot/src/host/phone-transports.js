@@ -47,6 +47,144 @@ export function isTailscaleIp(ip) {
   return nums[0] === 100 && nums[1] >= 64 && nums[1] <= 127
 }
 
+const STRICT_IPV4_OCTET_RE = /^(?:0|[1-9]\d{0,2})$/
+const IPV6_CHARS_RE = /^[0-9a-f:.]+$/i
+const TAILSCALE_ULA_PREFIX = 'fd7a:115c:a1e0:'
+const VIRTUAL_LAN_IFACE_RE = /^(?:docker\d*|veth|br-|virbr\d*|cni\d*|flannel|calico|kube-|podman|utun\d*|wg\d*|zt|ham\d*|vethernet\s*\((?:wsl|default switch))/i
+
+function parseStrictIpv4Octets(ip) {
+  if (typeof ip !== 'string') return null
+  const parts = ip.split('.')
+  if (parts.length !== 4) return null
+  const out = []
+  for (const part of parts) {
+    if (!STRICT_IPV4_OCTET_RE.test(part)) return null
+    const value = Number(part)
+    if (value < 0 || value > 255) return null
+    out.push(value)
+  }
+  return out
+}
+
+function canonicalizeIpv6Bare(ip) {
+  if (typeof ip !== 'string') return null
+  const trimmed = ip.trim().toLowerCase()
+  const unwrapped = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed
+  // Strip any IPv6 zone index (`%eth0`) before validation; link-local addresses are rejected anyway.
+  if (unwrapped === '' || unwrapped.includes('%') || !unwrapped.includes(':') || !IPV6_CHARS_RE.test(unwrapped)) {
+    return null
+  }
+  try {
+    const parsed = new URL(`http://[${unwrapped}]`)
+    const host = parsed.hostname.toLowerCase()
+    if (!host.startsWith('[') || !host.endsWith(']')) return null
+    return host.slice(1, -1)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * True only for concrete RFC1918 private IPv4 addresses (`10/8`, `172.16/12`, `192.168/16`).
+ * Rejects `0.0.0.0`, loopback (`127/8`), link-local (`169.254/16`), Tailscale CGNAT (`100.64/10`),
+ * and public IPv4 addresses.
+ */
+export function isPrivateLanIpv4(ip) {
+  const octets = parseStrictIpv4Octets(ip)
+  if (octets === null) return false
+  const [a, b] = octets
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+}
+
+/**
+ * True only for concrete non-Tailscale IPv6 ULA (`fc00::/7`) addresses.
+ * Rejects `::`, `::1`, link-local (`fe80::/10`), IPv4-mapped forms, and Tailscale `fd7a:115c:a1e0::/48`.
+ */
+export function isPrivateLanIpv6(ip) {
+  const canonical = canonicalizeIpv6Bare(ip)
+  if (canonical === null) return false
+  if (canonical === '::' || canonical === '::1') return false
+  if (canonical.startsWith(TAILSCALE_ULA_PREFIX)) return false
+  return /^f[cd][0-9a-f]{2}:/.test(canonical)
+}
+
+export function isDirectLanBindIp(ip) {
+  return isPrivateLanIpv4(ip) || isPrivateLanIpv6(ip)
+}
+
+export function validateDirectLanBindIp(raw) {
+  const entered = String(raw ?? '').trim()
+  if (entered === '') return ''
+  const bare = entered.startsWith('[') && entered.endsWith(']') ? entered.slice(1, -1) : entered
+  if (isPrivateLanIpv4(bare)) return bare
+  const v6 = canonicalizeIpv6Bare(bare)
+  if (v6 !== null && isPrivateLanIpv6(v6)) return v6
+  throw new Error('LAN bind IP must be a concrete private RFC1918 IPv4 or IPv6 ULA address (never 0.0.0.0, ::, loopback, link-local, or Tailscale)')
+}
+
+function lanAddressRank(interfaceName, address, family) {
+  const virtualPenalty = VIRTUAL_LAN_IFACE_RE.test(interfaceName) ? 10 : 0
+  if (family === 4) {
+    const octets = parseStrictIpv4Octets(address)
+    if (octets !== null) {
+      if (octets[0] === 192 && octets[1] === 168) return virtualPenalty + 1
+      if (octets[0] === 10) return virtualPenalty + 2
+      if (octets[0] === 172) return virtualPenalty + 3
+    }
+    return virtualPenalty + 4
+  }
+  return virtualPenalty + 5
+}
+
+/**
+ * Scans `os.networkInterfaces()` for concrete private LAN addresses (RFC1918 IPv4 / non-Tailscale
+ * IPv6 ULA), strictly excluding loopback, link-local, unspecified, and Tailscale interfaces/IPs.
+ */
+export function listPrivateLanAddresses(networkInterfacesFn = nodeNetworkInterfaces) {
+  let ifaces
+  try { ifaces = networkInterfacesFn() } catch { return [] }
+  const found = []
+  const seen = new Set()
+  for (const [name, list] of Object.entries(ifaces ?? {})) {
+    if (!Array.isArray(list) || TAILSCALE_IFACE_RE.test(name)) continue
+    for (const entry of list) {
+      if (!entry || entry.internal) continue
+      const family = typeof entry.family === 'number' ? entry.family : (entry.family === 'IPv4' ? 4 : 6)
+      const rawAddr = typeof entry.address === 'string' ? entry.address.trim() : ''
+      if (rawAddr === '') continue
+      if (family === 4) {
+        if (!isPrivateLanIpv4(rawAddr) || isTailscaleIp(rawAddr)) continue
+        if (seen.has(rawAddr)) continue
+        seen.add(rawAddr)
+        found.push({ interfaceName: name, address: rawAddr, family: 4, rank: lanAddressRank(name, rawAddr, 4) })
+      } else if (family === 6) {
+        const canonical = canonicalizeIpv6Bare(rawAddr)
+        if (canonical === null || !isPrivateLanIpv6(canonical)) continue
+        if (seen.has(canonical)) continue
+        seen.add(canonical)
+        found.push({ interfaceName: name, address: canonical, family: 6, rank: lanAddressRank(name, canonical, 6) })
+      }
+    }
+  }
+  found.sort((a, b) => a.rank - b.rank || a.interfaceName.localeCompare(b.interfaceName) || a.address.localeCompare(b.address))
+  return found.map(({ interfaceName, address, family }) => ({ interfaceName, address, family }))
+}
+
+export function selectDirectLanAddress(networkInterfacesFn = nodeNetworkInterfaces) {
+  return listPrivateLanAddresses(networkInterfacesFn)[0] ?? null
+}
+
+export function probeDirectLan({ networkInterfacesFn = nodeNetworkInterfaces } = {}) {
+  const addresses = listPrivateLanAddresses(networkInterfacesFn)
+  const primary = addresses[0] ?? null
+  return {
+    available: primary !== null,
+    ip: primary?.address ?? null,
+    interfaceName: primary?.interfaceName ?? null,
+    addresses,
+  }
+}
+
 export function normalizeWsServerUrl(raw) {
   const entered = String(raw ?? '').trim().replace(/\/+$/, '')
   if (entered === '') return ''

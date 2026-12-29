@@ -1,20 +1,12 @@
 import {
   SecureMessageCodec,
-  createControlFrame,
   createMessage,
-  encodeBinaryRelayFrame,
-  encodeControlFrame,
   encodeMessage,
   isBinaryReply,
-  utf8ByteLength,
-  type ControlFrameByteLimits,
-  type RelayPayload,
   type RemoteMessage,
   type RpcRequestPayload,
 } from './frames.ts'
-import { toBase64Url } from './keys.ts'
 import type { NoiseIkSession } from './noise.ts'
-import { waitForRelayCapacity } from './transport.ts'
 
 export interface HostRequest {
   deviceId: string
@@ -27,11 +19,35 @@ export interface HostRequest {
 
 export type HostLinkStatus = 'stopped' | 'connecting' | 'online' | 'offline'
 
+/**
+ * Transport-neutral carrier adapter fed into `HostLinkHub`.
+ * Relay and Direct WS adapters handle binary/text relay framing and `waitForRelayCapacity()`
+ * internally; non-WS plugin channels frame ciphertext over their own transport.
+ */
+export interface HostCarrierSession {
+  readonly channelId: string
+  readonly connectionId: string
+  readonly clientDeviceId: string
+  readonly clientIdentityKey: string
+  /** Sends Noise handshake step 2 to the peer. */
+  sendHandshake(step: number, data: Uint8Array): Promise<void>
+  /** Sends one encrypted Noise packet to the peer. */
+  sendCiphertext(ciphertext: Uint8Array): Promise<void>
+  /** Closes this carrier session and notifies the peer with the optional reason code. */
+  close(code?: string, message?: string): void
+}
+
+/** Builds the composite map key isolating connection IDs across concurrent channels. */
+export function makeTunnelKey(channelId: string, connectionId: string): string {
+  return `${channelId}\0${connectionId}`
+}
+
 export interface HostTunnel {
-  connectionId: string
-  connectionIdBytes?: Uint8Array
-  connectionIdHex?: string
-  binaryRelay: boolean
+  /** Composite key `${channelId}\0${connectionId}` preventing cross-channel collisions. */
+  readonly tunnelKey: string
+  readonly channelId: string
+  readonly connectionId: string
+  readonly carrier: HostCarrierSession
   binaryRpc: boolean
   deviceId: string
   identityKey: string
@@ -39,30 +55,20 @@ export interface HostTunnel {
   stage: 'accepted' | 'handshake' | 'ready'
   incoming: SecureMessageCodec
   outgoing: SecureMessageCodec
-  counter: number
-  lastCounter: number
   sendTail: Promise<void>
   calls: Map<string, AbortController>
   handshakeTimer?: ReturnType<typeof setTimeout>
   readyReserved?: boolean
+  readyNotified?: boolean
   // Unsettled emit() sends; a phone too far behind gets dropped and reconnects.
   emitPending?: number
 }
 
-export interface HostTunnelSocket {
-  readonly readyState: number
-  readonly bufferedAmount?: number
-}
-
-export interface HostTunnelControllerOptions<T extends HostTunnel, S extends HostTunnelSocket = HostTunnelSocket> {
+export interface HostTunnelControllerOptions<T extends HostTunnel = HostTunnel> {
   maxTunnels?: number
   maxPendingTunnels?: number
   maxPendingTunnelsPerDevice?: number
   dropTunnel(tunnel: T, code: string | undefined): void
-  getSocket(tunnel: T): S | undefined
-  sendBinary(socket: S, frame: Uint8Array<ArrayBuffer>): void
-  sendText(socket: S, frame: string): void
-  getLimits(): ControlFrameByteLimits
   handle(method: string, params: unknown, request: HostRequest): Promise<unknown>
   onReadyCount?: (count: number) => void
 }
@@ -90,24 +96,46 @@ export function transitionHostStatus(
   onStatus?.(next)
 }
 
-export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSocket = HostTunnelSocket> {
+export class HostTunnelController<T extends HostTunnel = HostTunnel> {
   readonly pendingTunnels = new Map<string, T>()
   readonly readyTunnels = new Map<string, T>()
-  private readonly options: HostTunnelControllerOptions<T, S>
+  private readonly options: HostTunnelControllerOptions<T>
 
-  constructor(options: HostTunnelControllerOptions<T, S>) {
+  constructor(options: HostTunnelControllerOptions<T>) {
     this.options = options
   }
 
-  /** Phones with a finished handshake. */
+  /** Phones with a finished handshake across all channels (excludes tunnels awaiting step-2 delivery). */
   connectedDevices(): string[] {
-    return [...new Set([...this.readyTunnels.values()].map(tunnel => tunnel.deviceId))]
+    const devices = new Set<string>()
+    for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue
+      devices.add(tunnel.deviceId)
+    }
+    return [...devices]
   }
 
-  /** Ends every link of a device, for example when the user removes it. */
+  /** Active channel ID for each connected device (excludes tunnels awaiting step-2 delivery). */
+  connectedDeviceChannels(): Map<string, string> {
+    const result = new Map<string, string>()
+    for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue
+      result.set(tunnel.deviceId, tunnel.channelId)
+    }
+    return result
+  }
+
+  /** Ends every link of a device across all channels, e.g. when the user removes it. */
   disconnect(deviceId: string): void {
     for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
       if (tunnel.deviceId === deviceId) this.options.dropTunnel(tunnel, 'DEVICE_REVOKED')
+    }
+  }
+
+  /** Ends every pending and ready tunnel belonging to one channel. */
+  dropChannelTunnels(channelId: string, code?: string): void {
+    for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
+      if (tunnel.channelId === channelId) this.options.dropTunnel(tunnel, code)
     }
   }
 
@@ -115,6 +143,7 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
   emit(event: string, data: unknown, forDevice?: (deviceId: string) => unknown): void {
     let shared: Uint8Array | undefined
     for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue
       if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
         this.options.dropTunnel(tunnel, 'SEND_FAILED')
         continue
@@ -134,8 +163,8 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
     }
   }
 
-  tunnelFor(connectionId: string): T | undefined {
-    return this.pendingTunnels.get(connectionId) ?? this.readyTunnels.get(connectionId)
+  tunnelFor(tunnelKey: string): T | undefined {
+    return this.pendingTunnels.get(tunnelKey) ?? this.readyTunnels.get(tunnelKey)
   }
 
   readyLimit(): number {
@@ -216,7 +245,7 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
       }
       if (controller.signal.aborted) return
     }
-    if (this.tunnelFor(tunnel.connectionId) !== tunnel) return
+    if (this.tunnelFor(tunnel.tunnelKey) !== tunnel) return
     await this.sendSecure(tunnel, encodeMessage(reply, replyBinary)).catch(() => this.options.dropTunnel(tunnel, 'SEND_FAILED'))
   }
 
@@ -224,33 +253,11 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
   sendSecure(tunnel: T, data: Uint8Array): Promise<void> {
     const run = tunnel.sendTail.then(async () => {
       for (const plaintext of tunnel.outgoing.encode(data)) {
-        const socket = this.options.getSocket(tunnel)
-        if (this.tunnelFor(tunnel.connectionId) !== tunnel || socket === undefined) {
+        if (this.tunnelFor(tunnel.tunnelKey) !== tunnel) {
           throw new Error('The tunnel closed.')
         }
         const ciphertext = tunnel.noise.encrypt(plaintext)
-        const limits = this.options.getLimits()
-        if (tunnel.binaryRelay && tunnel.connectionIdBytes !== undefined) {
-          const frame = encodeBinaryRelayFrame(tunnel.connectionIdBytes, tunnel.counter, ciphertext, limits)
-          await waitForRelayCapacity(socket, frame.byteLength)
-          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== 1) {
-            throw new Error('The tunnel closed.')
-          }
-          this.options.sendBinary(socket, frame)
-        } else {
-          const frame = encodeControlFrame(createControlFrame('relay', {
-            connectionId: tunnel.connectionId,
-            targetDeviceId: tunnel.deviceId,
-            counter: tunnel.counter,
-            ciphertext: toBase64Url(ciphertext),
-          } satisfies RelayPayload), limits)
-          await waitForRelayCapacity(socket, utf8ByteLength(frame))
-          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== 1) {
-            throw new Error('The tunnel closed.')
-          }
-          this.options.sendText(socket, frame)
-        }
-        tunnel.counter += 1
+        await tunnel.carrier.sendCiphertext(ciphertext)
       }
     })
     tunnel.sendTail = run.catch(() => undefined)
