@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as Haptics from 'expo-haptics'
 import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import type { Approval, Bot, ConnectorRequest, MailRequest, Question, SecretRequest } from '../../connection.ts'
@@ -46,7 +46,7 @@ export function QuestionBody({ question, sessionId, call, p, readOnly = false }:
     return () => { mountedRef.current = false }
   }, [])
   const activeKeyRef = useRef(draftKey)
-  useEffect(() => {
+  useLayoutEffect(() => {
     activeKeyRef.current = draftKey
   }, [draftKey])
   const [settledKey, setSettledKey] = useState<string | null>(null)

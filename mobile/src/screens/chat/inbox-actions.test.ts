@@ -69,6 +69,7 @@ before(async () => {
             export const useState = (...a) => globalThis.__qHooks.useState(...a)
             export const useRef = (...a) => globalThis.__qHooks.useRef(...a)
             export const useEffect = (...a) => globalThis.__qHooks.useEffect(...a)
+            export const useLayoutEffect = (...a) => globalThis.__qHooks.useLayoutEffect(...a)
             export const useMemo = (fn) => fn()
             export const useSyncExternalStore = (_sub, get) => get()
           `,
@@ -316,10 +317,15 @@ function createHookRunner(extra: Record<string, unknown> = {}) {
   const effectDeps: (unknown[] | undefined)[] = []
   const effectFns: ((() => void | (() => void)) | undefined)[] = []
   const cleanups: ((() => void) | undefined)[] = []
+  const layoutEffectDeps: (unknown[] | undefined)[] = []
+  const layoutEffectFns: ((() => void | (() => void)) | undefined)[] = []
+  const layoutCleanups: ((() => void) | undefined)[] = []
   let stateCursor = 0
   let refCursor = 0
   let effectCursor = 0
+  let layoutEffectCursor = 0
   let pendingEffects: { idx: number; fn: () => void | (() => void) }[] = []
+  let pendingLayoutEffects: { idx: number; fn: () => void | (() => void) }[] = []
   let unmounted = false
   let postUnmountSetStateCalls = 0
 
@@ -327,7 +333,9 @@ function createHookRunner(extra: Record<string, unknown> = {}) {
     stateCursor = 0
     refCursor = 0
     effectCursor = 0
+    layoutEffectCursor = 0
     pendingEffects = []
+    pendingLayoutEffects = []
     ;(globalThis as any).__qHooks = {
       platform: 'ios',
       palette,
@@ -358,10 +366,31 @@ function createHookRunner(extra: Record<string, unknown> = {}) {
           pendingEffects.push({ idx, fn })
         }
       },
+      useLayoutEffect(fn: () => void | (() => void), deps?: unknown[]) {
+        const idx = layoutEffectCursor++
+        layoutEffectFns[idx] = fn
+        const prev = layoutEffectDeps[idx]
+        const changed = deps === undefined || prev === undefined || deps.length !== prev.length || deps.some((d, i) => !Object.is(d, prev[i]))
+        if (changed) {
+          layoutEffectDeps[idx] = deps
+          pendingLayoutEffects.push({ idx, fn })
+        }
+      },
+    }
+  }
+
+  const flushLayoutEffects = () => {
+    const queue = pendingLayoutEffects
+    pendingLayoutEffects = []
+    for (const { idx, fn } of queue) {
+      layoutCleanups[idx]?.()
+      const cleanup = fn()
+      layoutCleanups[idx] = typeof cleanup === 'function' ? cleanup : undefined
     }
   }
 
   const flushEffects = () => {
+    flushLayoutEffects()
     const queue = pendingEffects
     pendingEffects = []
     for (const { idx, fn } of queue) {
@@ -372,9 +401,19 @@ function createHookRunner(extra: Record<string, unknown> = {}) {
   }
 
   const replayEffects = () => {
+    for (let i = 0; i < layoutCleanups.length; i++) {
+      layoutCleanups[i]?.()
+      layoutCleanups[i] = undefined
+    }
     for (let i = 0; i < cleanups.length; i++) {
       cleanups[i]?.()
       cleanups[i] = undefined
+    }
+    for (let i = 0; i < layoutEffectFns.length; i++) {
+      const fn = layoutEffectFns[i]
+      if (!fn) continue
+      const cleanup = fn()
+      layoutCleanups[i] = typeof cleanup === 'function' ? cleanup : undefined
     }
     for (let i = 0; i < effectFns.length; i++) {
       const fn = effectFns[i]
@@ -386,13 +425,17 @@ function createHookRunner(extra: Record<string, unknown> = {}) {
 
   const unmount = () => {
     unmounted = true
+    for (let i = 0; i < layoutCleanups.length; i++) {
+      layoutCleanups[i]?.()
+      layoutCleanups[i] = undefined
+    }
     for (let i = 0; i < cleanups.length; i++) {
       cleanups[i]?.()
       cleanups[i] = undefined
     }
   }
 
-  return { activate, flushEffects, replayEffects, unmount, extra, getPostUnmountSetStateCalls: () => postUnmountSetStateCalls }
+  return { activate, flushLayoutEffects, flushEffects, replayEffects, unmount, extra, getPostUnmountSetStateCalls: () => postUnmountSetStateCalls }
 }
 
 function mountQuestion(options: {
@@ -410,7 +453,7 @@ function mountQuestion(options: {
     drafts,
     canCallEndpoint: options.canCall ?? canCallEndpoint,
   })
-  const render = (override?: Partial<typeof options>) => {
+  const render = (override?: Partial<typeof options>, renderOpts?: { flushEffects?: boolean }) => {
     const props = { ...options, ...override }
     runner.activate()
     const tree = QuestionBodyFn({
@@ -420,10 +463,11 @@ function mountQuestion(options: {
       readOnly: props.readOnly,
       p: palette,
     })
-    runner.flushEffects()
+    runner.flushLayoutEffects()
+    if (renderOpts?.flushEffects !== false) runner.flushEffects()
     return tree
   }
-  return { render, drafts, replayEffects: runner.replayEffects, unmount: runner.unmount }
+  return { render, drafts, flushEffects: runner.flushEffects, replayEffects: runner.replayEffects, unmount: runner.unmount }
 }
 
 function mountNeedsYou(options: {
@@ -1143,7 +1187,10 @@ test('BotBrowser enforces team.readOnly on action buttons and surfaces non-cance
   assert.match(botBrowser, /if \(busyRef\.current \|\| readOnly\) return/)
   assert.doesNotMatch(botBrowser, /\.catch\(\(\) => \{\}\)/)
   assert.match(botBrowser, /err\?\.code === 'unlock\/canceled'/)
+  assert.match(botBrowser, /useEffect\(\(\) => \{\s*actionSeqRef\.current \+= 1\s*setActionError\(null\)\s*\}, \[bot\.id\]\)/)
+  assert.match(botBrowser, /const seq = \+\+actionSeqRef\.current/)
   assert.match(botBrowser, /actionSeqRef\.current !== seq/)
+  assert.match(botBrowser, /if \(actionSeqRef\.current === seq\) pollerRef\.current\?\.trigger\(\)/)
   assert.match(botBrowser, /const visibleActionError = actionError\?\.botId === bot\.id \? actionError\.message : null/)
   assert.match(botBrowser, /accessibilityRole="alert"[^>]*>\{visibleActionError\}/)
   for (const label of ['Done', 'Skip', 'Give back', 'Take over', 'Stop']) {
@@ -1575,14 +1622,16 @@ test('QuestionBody does not overwrite new question local input state when previo
       }
 
       // Same component instance switches in-place to q2 while q1's request is still in flight.
+      // Defer passive useEffect flush so q1 resolves between commit (useLayoutEffect) and passive effects.
       const q2 = { id: 'q2', question: 'Second?', options: [{ label: 'Opt 2' }], multiSelect: true }
-      const tree2 = q.render({ question: q2 })
+      const tree2 = q.render({ question: q2 }, { flushEffects: false })
       const input2 = findNodes(tree2, n => n.type === 'TextInput')[0]
       input2.props.onChangeText('draft for q2')
 
-      // Resolve q1's in-flight request.
+      // Resolve q1's in-flight request before passive useEffect runs.
       resolveInFlight()
       await new Promise(resolve => setTimeout(resolve, 10))
+      q.flushEffects()
 
       const treeAfter = q.render({ question: q2 })
       assert.equal(drafts.has('question:s1:q1/custom'), false, `${action}: clears old question draft from map`)
