@@ -117301,13 +117301,19 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
     )
   ];
 }
+var locationsOp = {
+  busy: false,
+  listeners: /* @__PURE__ */ new Set(),
+  notify() {
+    for (const listener of this.listeners) listener(this.busy);
+  }
+};
 function LocationsSection({ actions, run: run2, readOnly = false }) {
   const app = globalThis.dsBotApp;
   const [team, setTeam] = (0, import_react119.useState)(null);
   const [data, setData] = (0, import_react119.useState)(null);
   const [importInfo, setImportInfo] = (0, import_react119.useState)(null);
-  const [moving, setMoving] = (0, import_react119.useState)(false);
-  const busy = (0, import_react119.useRef)(false);
+  const [moving, setMoving] = (0, import_react119.useState)(locationsOp.busy);
   const mounted2 = (0, import_react119.useRef)(true);
   const statusInFlight = (0, import_react119.useRef)(null);
   const statusSeq = (0, import_react119.useRef)(0);
@@ -117328,6 +117334,19 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   (0, import_react119.useEffect)(() => {
     mounted2.current = true;
     let active2 = true;
+    setMoving(locationsOp.busy);
+    const onBusy = (next) => {
+      if (!active2) return;
+      setMoving(next);
+      if (!next) {
+        void Promise.resolve(actions.folders()).then((info) => {
+          if (active2 && info?.team !== void 0) setTeam(info.team ?? null);
+        }).catch(() => {
+        });
+        if (app !== void 0) void refreshImportStatus({ force: true });
+      }
+    };
+    locationsOp.listeners.add(onBusy);
     void Promise.resolve(actions.folders()).then((info) => {
       if (!active2) return;
       setTeam(info?.team ?? null);
@@ -117360,14 +117379,15 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
     return () => {
       active2 = false;
       mounted2.current = false;
+      locationsOp.listeners.delete(onBusy);
       globalThis.window?.removeEventListener?.("focus", onFocus);
       globalThis.document?.removeEventListener?.("visibilitychange", onVisible);
     };
   }, []);
   const runExclusive = (task) => {
-    if (busy.current || readOnly) return void 0;
-    busy.current = true;
-    setMoving(true);
+    if (locationsOp.busy || readOnly) return void 0;
+    locationsOp.busy = true;
+    locationsOp.notify();
     let pending;
     try {
       pending = Promise.resolve(task());
@@ -117375,12 +117395,12 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
       pending = Promise.reject(error);
     }
     return run2(pending.finally(() => {
-      busy.current = false;
-      setMoving(false);
+      locationsOp.busy = false;
+      locationsOp.notify();
     }));
   };
   const pickTeam = (path2) => runExclusive(() => Promise.resolve(actions.setTeamWorkspace(path2)).then((answer) => {
-    setTeam(answer.team);
+    if (mounted2.current) setTeam(answer.team);
     app?.teamWorkspaceChanged(answer.team);
     void refreshImportStatus({ force: true });
   }));

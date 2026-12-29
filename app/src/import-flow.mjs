@@ -79,6 +79,7 @@ export function etaMinutes(shown, { done, total, elapsedMs }) {
  *   room: () => { free?: number, drive?: string },
  *   inUse: () => boolean,
  *   until: (check: () => boolean, signal: AbortSignal) => Promise<void>,
+ *   refreshOffer?: () => Promise<Offer | undefined>,
  *   check: (signal: AbortSignal, onProgress: (done: number, total: number) => void) => Promise<number>,
  *   warmed: () => Promise<unknown>,
  *   copy: (options: { profile?: string, leaveRegenerable: boolean, skipWork: boolean, signal: AbortSignal, onProgress: (bytes: number) => void }) => Promise<any>,
@@ -99,6 +100,7 @@ export function etaMinutes(shown, { done, total, elapsedMs }) {
 export class ImportFlow {
   #io
   #now
+  #offer
   #models
   #profile
   #options
@@ -116,6 +118,7 @@ export class ImportFlow {
   constructor(io) {
     this.#io = io
     this.#now = io.now ?? Date.now
+    this.#offer = io.offer
     this.#models = modelChoices(io.offer.profiles)
     this.#profile = this.#models[0]?.id
     this.#sizes = io.offer.sizes
@@ -124,7 +127,7 @@ export class ImportFlow {
 
   /** The import card as the options stand. */
   card() {
-    const { offer } = this.#io
+    const offer = this.#offer
     const size = copySize(this.#sizes, this.#options)
     const model = this.#models.find(entry => entry.id === this.#profile)
     return {
@@ -152,22 +155,25 @@ export class ImportFlow {
   }
 
   /**
-   * @returns {Promise<{ outcome: 'copied', summary: any } | { outcome: 'skipped' | 'pick' | 'gone', newer?: true }>}
+   * @returns {Promise<{ outcome: 'copied', summary: any } | { outcome: 'skipped' | 'pick' | 'gone', newer?: true, rollbackError?: unknown }>}
    *   'skipped': the start goes on with a new team; 'pick': another place is to be picked;
    *   'gone': the app quits, another start replaced this one, or the failure page took over
    */
   async run() {
     const io = this.#io
     try {
-      this.#startCheck()
-      const answer = await io.ask(this.card())
-      if (answer !== 'copy') return { outcome: answer === 'skip' ? 'skipped' : answer === 'pick' ? 'pick' : 'gone' }
-      const short = this.#short()
-      if (short !== undefined) {
-        const next = await io.ask({ kind: 'importSpace', ...short, ...(io.allowPick === false ? { canPick: false } : {}) })
-        return { outcome: next === 'skip' ? 'skipped' : next === 'pick' ? 'pick' : 'gone' }
+      for (;;) {
+        this.#startCheck()
+        const answer = await io.ask(this.card())
+        if (answer !== 'copy') return { outcome: answer === 'skip' ? 'skipped' : answer === 'pick' ? 'pick' : 'gone' }
+        const short = this.#short()
+        if (short !== undefined) {
+          const next = await io.ask({ kind: 'importSpace', ...short, ...(io.allowPick === false ? { canPick: false } : {}) })
+          return { outcome: next === 'skip' ? 'skipped' : next === 'pick' ? 'pick' : 'gone' }
+        }
+        const result = await this.#copyLoop()
+        if (result.outcome !== 'reconfirm') return result
       }
-      return await this.#copyLoop()
     } finally {
       clearTimeout(this.#timer)
       this.#checkAbort?.abort()
@@ -195,7 +201,7 @@ export class ImportFlow {
     const abort = new AbortController()
     this.#checkAbort = abort
     const signal = AbortSignal.any([abort.signal, this.#io.signal])
-    const state = { progress: { done: 0, total: this.#io.offer.sessions }, listener: () => {}, stale: false }
+    const state = { progress: { done: 0, total: this.#offer.sessions }, listener: () => {}, stale: false }
     this.#check = state
     state.result = this.#io.check(signal, (done, total) => {
       state.progress = { done, total }
@@ -238,6 +244,11 @@ export class ImportFlow {
         this.#setCopy({ step: 2, steps: [checkedStep, { a: formatBytes(0, io.lang), b: of }, {}], fraction: 0, eta: null })
         await io.warmed()
         signal.throwIfAborted()
+        if (io.inUse()) {
+          this.#check = undefined
+          this.#copyCard = undefined
+          continue
+        }
         const started = this.#now()
         const summary = await io.copy({
           profile: this.#profile, leaveRegenerable: this.#options.regen, skipWork: this.#options.skipWork, signal,
@@ -250,14 +261,28 @@ export class ImportFlow {
         this.#setCopy({ step: 3, steps: [checkedStep, { ...this.#copyCard.steps[1], a: of === '…' ? this.#copyCard.steps[1].a : of }, {}], fraction: 0, eta: null }, true)
         return { outcome: 'copied', summary }
       } catch (error) {
-        // A quit or another start: the copy stopped at a safe point and nothing of it stays.
-        if (io.signal.aborted) return { outcome: 'gone' }
+        // A quit or another start: the copy stopped at a safe point and nothing of it stays,
+        // unless rollback itself failed, in which case surface the failure to the caller.
+        if (io.signal.aborted) {
+          return error?.rollbackFailed ? { outcome: 'gone', rollbackError: error } : { outcome: 'gone' }
+        }
         const message = error instanceof Error ? error.message : String(error)
         const next = await io.ask({ kind: 'importFailed', reason: io.reasonOf(error), log: message.split('\n'), ...(io.replace ? { replace: true } : {}) })
         if (next !== 'retry') return { outcome: next === 'startWithout' ? 'skipped' : 'gone' }
+        this.#check = undefined
         this.#copyCard = undefined
       }
     }
+  }
+
+  #offerChanged(prev, next) {
+    if (prev.from !== next.from || prev.bots !== next.bots || prev.rooms !== next.rooms || prev.sessions !== next.sessions) return true
+    if (prev.sizes?.chats !== next.sizes?.chats || prev.sizes?.work !== next.sizes?.work || prev.sizes?.regen !== next.sizes?.regen) return true
+    if (prev.names.length !== next.names.length || prev.names.some((name, idx) => name !== next.names[idx])) return true
+    const prevModels = modelChoices(prev.profiles)
+    const nextModels = modelChoices(next.profiles)
+    if (prevModels.length !== nextModels.length) return true
+    return prevModels.some((entry, idx) => entry.id !== nextModels[idx].id || entry.label !== nextModels[idx].label)
   }
 
   // Step 1, the check: the one the card started while it is still good, else a new one, once DSH
@@ -271,6 +296,22 @@ export class ImportFlow {
         if (this.#io.inUse()) {
           const away = await this.#waitFree()
           if (away !== undefined) return away
+          if (typeof this.#io.refreshOffer === 'function') {
+            const refreshed = await this.#io.refreshOffer()
+            signal.throwIfAborted()
+            if (refreshed === undefined) return { outcome: 'gone' }
+            if (this.#offerChanged(this.#offer, refreshed)) {
+              this.#offer = refreshed
+              this.#sizes = refreshed.sizes
+              this.#models = modelChoices(refreshed.profiles)
+              if (!this.#models.some(entry => entry.id === this.#profile)) {
+                this.#profile = this.#models[0]?.id
+              }
+              this.#check = undefined
+              this.#copyCard = undefined
+              return { outcome: 'reconfirm' }
+            }
+          }
         }
         this.#startCheck()
         if (this.#check === undefined) continue

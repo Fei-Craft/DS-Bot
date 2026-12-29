@@ -1,6 +1,6 @@
 // The first-run import: a copy of the Bot team in the user's own DSH home. It only reads there.
 import { homedir, hostname } from 'node:os'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { parseSessionFormatLogFilename } from '@deepseek-ai/dsh-session-format'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { parseEntryYaml, stringifyEntryYaml } from '@deepseek-ai/cordis-plugin-include'
@@ -12,7 +12,8 @@ export { within }
 export { createWinProcessTimeProbe, processStartDefault, procStatStart, psLstart, WIN_NATIVE_UNAVAILABLE } from 'ds-bot/process-identity'
 
 const { existsSync, readdirSync, readFileSync, statSync } = disk
-const { chmod, cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } = disk.promises
+const { chmod, copyFile, cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } = disk.promises
+const { COPYFILE_EXCL } = disk.constants
 
 // The rows of a profile patch that hold model settings: DeepSeek's API and account, other
 // providers, the default model and the agent presets. Rows of other plugins may name plugins
@@ -35,6 +36,35 @@ export function userDshHome(env = process.env) {
 
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 
+function isSafeSessionSegment(value) {
+  return typeof value === 'string'
+    && value !== ''
+    && value !== '.'
+    && value !== '..'
+    && !/[/\\\0]/u.test(value)
+}
+
+function isSafeSessionId(value) {
+  if (typeof value !== 'string' || value === '' || value.includes('\0')) return false
+  if (isAbsolute(value) || value.startsWith('/') || value.startsWith('\\')) return false
+  const parts = value.split(/[\\/]/u)
+  return parts.length > 0 && parts.every(part => part !== '' && part !== '.' && part !== '..')
+}
+
+function assertSafeSessionPath(sessionsRoot, group, id) {
+  if (!isSafeSessionSegment(group) || !isSafeSessionId(id)) {
+    throw new Error(`Invalid session path: ${String(group)}/${String(id)}`)
+  }
+  const targetDir = resolve(sessionsRoot, group)
+  const target = resolve(targetDir, id)
+  if (!within(targetDir, sessionsRoot) || targetDir === resolve(sessionsRoot)) {
+    throw new Error(`Invalid session path: ${group}/${id}`)
+  }
+  if (!within(target, targetDir) || target === targetDir) {
+    throw new Error(`Invalid session path: ${group}/${id}`)
+  }
+}
+
 /** Every Session the team names: each Bot's chat and tasks' parts, the group conversations and each group's own Session. */
 export function sessionIdsOf(team) {
   const ids = segments => segments.map(part => part?.sessionId)
@@ -55,7 +85,7 @@ export function sessionIdsOf(team) {
       ...Object.values(room.sessions ?? {}),
       ...ids(Object.values(room.segments ?? {}).flat()),
     ]),
-  ].filter(id => typeof id === 'string' && id !== ''))]
+  ].filter(isSafeSessionId))]
 }
 
 /**
@@ -245,6 +275,7 @@ async function copySessionDirs(from, to, sessions, signal, seen, each = () => {}
       const { id, group } = sessions[index]
       try {
         signal?.throwIfAborted()
+        assertSafeSessionPath(resolve(to, 'sessions'), group, id)
         await cpSeen(join(from, 'sessions', group, id), join(to, 'sessions', group, id), { recursive: true, seen: reportBytes })
         if (signal?.aborted) return
         each(++done, sessions.length)
@@ -259,14 +290,16 @@ async function copySessionDirs(from, to, sessions, signal, seen, each = () => {}
   signal?.throwIfAborted()
 }
 
-async function moveSessionDirs(stage, to, sessions, signal, rollback) {
+async function moveSessionDirs(stage, to, sessions, signal, rollback, onJournal) {
+  const sessionsRoot = resolve(to, 'sessions')
   for (const { id, group } of sessions) {
     signal?.throwIfAborted()
+    assertSafeSessionPath(sessionsRoot, group, id)
     const targetDir = join(to, 'sessions', group)
     const target = join(targetDir, id)
     const staged = join(stage, 'sessions', group, id)
     const groupRootCreated = rollback !== undefined ? firstMissingAncestor(targetDir) : undefined
-    await mkdir(targetDir, { recursive: true })
+    await mkdir(dirname(target), { recursive: true })
     if (rollback !== undefined) {
       let saved
       if (existsSync(target)) {
@@ -274,9 +307,26 @@ async function moveSessionDirs(stage, to, sessions, signal, rollback) {
         await mkdir(dirname(saved), { recursive: true })
         await rename(target, saved)
         rollback.sessionsBackedUp = true
+        await onJournal?.()
+      }
+      try {
+        await rename(staged, target)
+      } catch (error) {
+        if (saved !== undefined) {
+          try {
+            await rename(saved, target)
+          } catch {
+            // Keep track of the un-restored backup without deleting `target` during rollback.
+            rollback.sessions.push({ target, saved, groupDir: targetDir, groupRootCreated, restoreOnly: true })
+            await onJournal?.()
+          }
+        } else if (groupRootCreated !== undefined) {
+          await cleanupEmptyAncestors(targetDir, groupRootCreated)
+        }
+        throw error
       }
       rollback.sessions.push({ target, saved, groupDir: targetDir, groupRootCreated })
-      await rename(staged, target)
+      await onJournal?.()
     } else {
       // A copy that stopped can have moved the Session in already.
       await rm(target, { recursive: true, force: true })
@@ -485,6 +535,23 @@ async function commitKeys(stage, planned, rollback) {
   return kept
 }
 
+async function writeStagedBotFile(stage, name, content) {
+  const stagedBot = join(stage, 'bot')
+  const realStage = real(stage)
+  const realStagedBot = real(stagedBot)
+  if (!within(realStagedBot, realStage)) {
+    throw new Error(`Refusing to write staged bot file outside stage directory: ${realStagedBot}`)
+  }
+  const dest = join(stagedBot, name)
+  try {
+    const info = await lstat(dest)
+    if (info.isSymbolicLink()) await rm(dest, { force: true })
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  await writeFile(dest, content)
+}
+
 async function recordNewlyKeptKeys(summary, stage, newlyKept) {
   if (newlyKept.length === 0) return
   const keptSet = new Set(newlyKept)
@@ -493,32 +560,99 @@ async function recordNewlyKeptKeys(summary, stage, newlyKept) {
     if (!summary.keptKeys.includes(name)) summary.keptKeys.push(name)
   }
   console.warn(`DS Bot: the import kept the ${newlyKept.join(' and ')} that the data location has`)
-  await writeFile(join(stage, 'bot', 'imported.json'), `${JSON.stringify(summary, null, 2)}\n`)
+  await writeStagedBotFile(stage, 'imported.json', `${JSON.stringify(summary, null, 2)}\n`)
+}
+
+async function probeDest(target) {
+  try {
+    return await lstat(target)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return undefined
+    throw error
+  }
 }
 
 async function copyNewEntries(fromDir, toDir, created, signal) {
   signal?.throwIfAborted()
-  await cp(fromDir, toDir, {
-    recursive: true,
-    force: false,
-    filter: async (source) => {
-      signal?.throwIfAborted()
-      const rel = relative(fromDir, source)
-      const target = rel === '' ? toDir : join(toDir, rel)
-      if (created !== undefined) {
-        let exists = true
-        try {
-          await lstat(target)
-        } catch (error) {
-          if (error?.code === 'ENOENT') exists = false
-          else throw error
-        }
-        if (!exists) created.push(target)
+  const existingRoot = await probeDest(toDir)
+  if (existingRoot === undefined) {
+    try {
+      await mkdir(toDir)
+      created?.push({ path: toDir, kind: 'dir' })
+    } catch (error) {
+      if (error?.code === 'EEXIST') {
+        const raced = await probeDest(toDir)
+        if (raced === undefined || !raced.isDirectory()) return
+      } else {
+        throw error
       }
+    }
+  } else if (!existingRoot.isDirectory()) {
+    return
+  }
+  const walk = async (srcDir, dstDir) => {
+    signal?.throwIfAborted()
+    const names = await readdir(srcDir)
+    for (const name of names) {
       signal?.throwIfAborted()
-      return true
-    },
-  })
+      const src = join(srcDir, name)
+      const dst = join(dstDir, name)
+      const info = await lstat(src)
+      if (info.isDirectory()) {
+        const existing = await probeDest(dst)
+        if (existing === undefined) {
+          try {
+            await mkdir(dst)
+            created?.push({ path: dst, kind: 'dir' })
+          } catch (error) {
+            if (error?.code === 'EEXIST') {
+              const raced = await probeDest(dst)
+              if (raced === undefined || !raced.isDirectory()) continue
+            } else {
+              throw error
+            }
+          }
+        } else if (!existing.isDirectory()) {
+          continue
+        }
+        await walk(src, dst)
+      } else if (info.isSymbolicLink()) {
+        const existing = await probeDest(dst)
+        if (existing !== undefined) continue
+        const linkTarget = await readlink(src)
+        try {
+          await symlink(linkTarget, dst)
+          if (created !== undefined) {
+            const written = await lstat(dst).catch(() => undefined)
+            created.push({
+              path: dst,
+              kind: 'symlink',
+              ...(written !== undefined ? { dev: written.dev, ino: written.ino } : {}),
+            })
+          }
+        } catch (error) {
+          if (error?.code !== 'EEXIST') throw error
+        }
+      } else if (info.isFile()) {
+        const existing = await probeDest(dst)
+        if (existing !== undefined) continue
+        try {
+          await copyFile(src, dst, COPYFILE_EXCL)
+          if (created !== undefined) {
+            const written = await lstat(dst).catch(() => undefined)
+            created.push({
+              path: dst,
+              kind: 'file',
+              ...(written !== undefined ? { dev: written.dev, ino: written.ino } : {}),
+            })
+          }
+        } catch (error) {
+          if (error?.code !== 'EEXIST') throw error
+        }
+      }
+    }
+  }
+  await walk(fromDir, toDir)
 }
 
 function firstMissingAncestor(target) {
@@ -547,39 +681,68 @@ async function cleanupEmptyAncestors(start, stop) {
   }
 }
 
-async function cleanupCreated(paths) {
-  for (let i = paths.length - 1; i >= 0; i -= 1) {
-    await rm(paths[i], { recursive: true, force: true }).catch(() => {})
+async function cleanupCreated(entries) {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]
+    if (typeof entry === 'string') {
+      await rm(entry, { recursive: true, force: true }).catch(() => {})
+      continue
+    }
+    if (entry.kind === 'dir') {
+      await rmdir(entry.path).catch(() => {})
+      continue
+    }
+    if (entry.dev !== undefined && entry.ino !== undefined) {
+      const info = await lstat(entry.path).catch(() => undefined)
+      if (info === undefined || info.dev !== entry.dev || info.ino !== entry.ino) continue
+      if (entry.kind === 'symlink' && !info.isSymbolicLink()) continue
+      if (entry.kind === 'file' && !info.isFile()) continue
+    }
+    await rm(entry.path, { force: true }).catch(() => {})
   }
 }
 
-async function resolveModelPatchTarget(file) {
+async function resolveModelPatchTarget(file, from) {
   let cur = file
+  let resolved
   for (let depth = 0; depth < 40; depth += 1) {
     let info
     try {
       info = await lstat(cur)
     } catch (error) {
-      if (error?.code === 'ENOENT') return { target: cur, targetExisted: false }
+      if (error?.code === 'ENOENT') {
+        resolved = { target: cur, targetExisted: false }
+        break
+      }
       throw error
     }
-    if (!info.isSymbolicLink()) return { target: cur, targetExisted: true, mode: info.mode & 0o777 }
+    if (!info.isSymbolicLink()) {
+      resolved = { target: cur, targetExisted: true, mode: info.mode & 0o777 }
+      break
+    }
     try {
       const realTarget = await realpath(cur)
       const statInfo = await stat(realTarget)
-      return { target: realTarget, targetExisted: true, mode: statInfo.mode & 0o777 }
+      resolved = { target: realTarget, targetExisted: true, mode: statInfo.mode & 0o777 }
+      break
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error
       const raw = await readlink(cur)
       cur = resolve(dirname(cur), raw)
     }
   }
-  const error = new Error(`ELOOP: too many symbolic links encountered, open '${file}'`)
-  error.code = 'ELOOP'
-  throw error
+  if (resolved === undefined) {
+    const error = new Error(`ELOOP: too many symbolic links encountered, open '${file}'`)
+    error.code = 'ELOOP'
+    throw error
+  }
+  if (from !== undefined && within(real(resolved.target), real(from))) {
+    throw new Error(`Refusing to write model settings into source DSH home: ${real(resolved.target)}`)
+  }
+  return resolved
 }
 
-async function prepareModelRows(to, rows) {
+async function prepareModelRows(to, rows, from) {
   const dir = join(to, 'profiles', 'ds-bot')
   const file = join(dir, 'cordis.patch.yml')
   let isSymlink = false
@@ -593,7 +756,7 @@ async function prepareModelRows(to, rows) {
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error
   }
-  const { target, targetExisted } = await resolveModelPatchTarget(file)
+  const { target, targetExisted } = await resolveModelPatchTarget(file, from)
   const previousContent = targetExisted ? await readFile(target, 'utf8') : undefined
   const targetDirRootCreated = targetExisted ? undefined : firstMissingAncestor(dirname(target))
   const current = previousContent !== undefined ? parseEntryYaml(previousContent) : undefined
@@ -602,6 +765,7 @@ async function prepareModelRows(to, rows) {
   return {
     dir,
     file,
+    from,
     target,
     isSymlink,
     linkTarget,
@@ -612,8 +776,8 @@ async function prepareModelRows(to, rows) {
   }
 }
 
-async function writeModelPatch({ dir, file, content }) {
-  const { target, mode } = await resolveModelPatchTarget(file)
+async function writeModelPatch({ dir, file, from, content }) {
+  const { target, mode } = await resolveModelPatchTarget(file, from)
   const targetDir = target === file ? dir : dirname(target)
   await mkdir(targetDir, { recursive: true })
   const temp = join(targetDir, `.cordis.patch.yml.import-${String(Date.now())}-${String(process.pid)}`)
@@ -627,7 +791,7 @@ async function writeModelPatch({ dir, file, content }) {
   }
 }
 
-async function restoreModelPatch({ dir, file, target = file, isSymlink = false, linkTarget, targetDirRootCreated, existed, previousContent }) {
+async function restoreModelPatch({ dir, file, from, target = file, isSymlink = false, linkTarget, targetDirRootCreated, existed, previousContent }) {
   if (!existed) {
     await rm(target, { force: true })
     if (targetDirRootCreated !== undefined) {
@@ -643,7 +807,18 @@ async function restoreModelPatch({ dir, file, target = file, isSymlink = false, 
     }
     return
   }
-  await writeModelPatch({ dir, file, content: previousContent })
+  await writeModelPatch({ dir, file, from, content: previousContent })
+}
+
+async function writeImportJournal(journalPath, payload) {
+  const temp = `${journalPath}.tmp-${String(process.pid)}`
+  try {
+    await writeFile(temp, `${JSON.stringify(payload, null, 2)}\n`)
+    await rename(temp, journalPath)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {})
+    console.error('DS Bot: failed to persist import transaction journal:', error)
+  }
 }
 
 function uniqueBackupPath(to, prefix = 'bot-backup', stamp = new Date().toISOString().replace(/[:.]/gu, '-')) {
@@ -774,8 +949,9 @@ function stripProfilePlugins(team) {
 
 async function copyThroughStage({ found, from, to, workspace, profile, dsh, currentVersion, signal, stage, leaveRegenerable, skipWork, replace, seen }) {
   const oldBot = join(from, 'bot')
+  const realOldBot = real(oldBot)
   signal?.throwIfAborted()
-  await cpSeen(oldBot, join(stage, 'bot'), { recursive: true, seen, filter: path => !LEFT_BEHIND.has(relative(oldBot, path).split(/[\\/]/u)[0]) })
+  await cpSeen(realOldBot, join(stage, 'bot'), { recursive: true, seen, filter: path => !LEFT_BEHIND.has(relative(realOldBot, path).split(/[\\/]/u)[0]) })
   const team = readJson(join(stage, 'bot', 'state.json'))
   // The new data location registers its own team workspace. A DSH Agent's Sessions do not move
   // to a fresh part, so they would go on working in the old team folder in the user's DSH home.
@@ -787,7 +963,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   if (typeof currentVersion === 'string' && currentVersion.trim() !== '') {
     team.lastSeenVersion = currentVersion.trim()
   }
-  await writeFile(join(stage, 'bot', 'state.json'), JSON.stringify(team, null, 2))
+  await writeStagedBotFile(stage, 'state.json', JSON.stringify(team, null, 2))
   const { found: sessions, missing } = sessionDirs(from, sessionIdsOf(found.team))
   signal?.throwIfAborted()
   await copySessionDirs(from, stage, sessions, signal, seen)
@@ -798,7 +974,6 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   const { keys, keptKeys, planned: plannedKeys } = await prepareKeys(from, to, stage)
   if (keptKeys.length > 0) console.warn(`DS Bot: the import kept the ${keptKeys.join(' and ')} that the data location has`)
   const rows = found.profiles.find(entry => entry.name === profile)?.rows ?? []
-  const modelPatch = rows.length > 0 ? await prepareModelRows(to, rows) : undefined
 
   const targetBot = join(to, 'bot')
   const backupStamp = new Date().toISOString().replace(/[:.]/gu, '-')
@@ -807,6 +982,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   const backupBase = backupCandidate !== undefined ? basename(backupCandidate) : undefined
   const sessionsBackupDir = backupBase !== undefined ? join(to, `${backupBase}-sessions`) : undefined
   const keysBackupDir = backupBase !== undefined ? join(to, `${backupBase}-keys`) : undefined
+  const journalPath = backupBase !== undefined ? join(to, `.import-journal-${backupBase}.json`) : undefined
   const willBackupSessions = replace && sessions.some(({ id, group }) => existsSync(join(to, 'sessions', group, id)))
   const summary = {
     from, at: new Date().toISOString(), ...(dsh ? { dsh } : {}),
@@ -817,7 +993,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     ...(willBackupSessions ? { backupSessions: sessionsBackupDir } : {}),
   }
   signal?.throwIfAborted()
-  await writeFile(join(stage, 'bot', 'imported.json'), `${JSON.stringify(summary, null, 2)}\n`)
+  await writeStagedBotFile(stage, 'imported.json', `${JSON.stringify(summary, null, 2)}\n`)
 
   if (!replace) {
     signal?.throwIfAborted()
@@ -831,6 +1007,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     signal?.throwIfAborted()
     const newlyKept = await commitKeys(stage, plannedKeys)
     await recordNewlyKeptKeys(summary, stage, newlyKept)
+    const modelPatch = rows.length > 0 ? await prepareModelRows(to, rows, from) : undefined
     let modelPatchWritten = false
     if (modelPatch !== undefined) {
       await writeModelPatch(modelPatch)
@@ -852,7 +1029,10 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
           console.error(restoreError)
           const message = error instanceof Error ? error.message : String(error)
           const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
-          throw new Error(`${message} (failed to restore model settings at ${modelPatch.target}: ${restoreMessage})`, { cause: error })
+          const combined = new Error(`${message} (failed to restore model settings at ${modelPatch.target}: ${restoreMessage})`, { cause: error })
+          combined.rollbackFailed = true
+          combined.restoreErrors = [`failed to restore model settings at ${modelPatch.target}: ${restoreMessage}`]
+          throw combined
         }
       }
       throw error
@@ -878,6 +1058,28 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     keysBackupDir,
     keysBackedUp: false,
   }
+  const startedAt = new Date().toISOString()
+  let journalCreated = false
+  const persistJournal = async (status = 'in-progress', extra = {}) => {
+    if (journalPath === undefined) return
+    journalCreated = true
+    await writeImportJournal(journalPath, {
+      from,
+      to,
+      startedAt,
+      updatedAt: new Date().toISOString(),
+      status,
+      ...(backupPath !== undefined ? { backupPath } : {}),
+      botBackedUp: rollback.botBackedUp,
+      botSwapped: rollback.botSwapped,
+      ...(rollback.sessionsBackedUp ? { sessionsBackupDir: rollback.sessionsBackupDir } : {}),
+      sessions: rollback.sessions.map(({ target, saved, restoreOnly }) => ({ target, saved, ...(restoreOnly ? { restoreOnly } : {}) })),
+      ...(rollback.keysBackedUp ? { keysBackupDir: rollback.keysBackupDir } : {}),
+      keys: rollback.keys.map(({ target, saved }) => ({ target, saved })),
+      ...extra,
+    })
+  }
+  let modelPatch
   try {
     signal?.throwIfAborted()
     await mkdir(workspace, { recursive: true })
@@ -888,13 +1090,16 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
       if (skipped.length > 0) console.warn('DS Bot: the import skipped what it could not read in the old team workspace:', skipped)
     }
     signal?.throwIfAborted()
+    await persistJournal('in-progress')
     if (backupPath !== undefined) {
       await rename(targetBot, backupPath)
       rollback.botBackedUp = true
+      await persistJournal('in-progress')
     }
     const newlyKept = await commitKeys(stage, plannedKeys, rollback)
+    if (rollback.keysBackedUp) await persistJournal('in-progress')
     await recordNewlyKeptKeys(summary, stage, newlyKept)
-    await moveSessionDirs(stage, to, sessions, signal, rollback)
+    await moveSessionDirs(stage, to, sessions, signal, rollback, () => persistJournal('in-progress'))
     signal?.throwIfAborted()
     if (existsSync(join(stage, 'attachments'))) {
       await copyNewEntries(join(stage, 'attachments'), join(to, 'attachments'), rollback.attachmentsCreated, signal)
@@ -903,7 +1108,9 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     if (backupPath === undefined) await rm(targetBot, { recursive: true, force: true })
     await rename(join(stage, 'bot'), targetBot)
     rollback.botSwapped = true
+    await persistJournal('in-progress')
     signal?.throwIfAborted()
+    modelPatch = rows.length > 0 ? await prepareModelRows(to, rows, from) : undefined
     if (modelPatch !== undefined) {
       await writeModelPatch(modelPatch)
       rollback.modelPatchWritten = true
@@ -920,6 +1127,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
         console.error(restoreError)
       }
     }
+    let botRestoreFailed = false
     try {
       if (rollback.botSwapped) {
         if (rollback.botBackedUp) await rename(targetBot, join(stage, 'bot'))
@@ -927,6 +1135,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
       }
       if (rollback.botBackedUp) await rename(backupPath, targetBot)
     } catch (restoreError) {
+      botRestoreFailed = true
       const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
       restoreErrors.push(`failed to restore backup from ${backupPath}: ${restoreMessage}`)
       console.error(restoreError)
@@ -934,8 +1143,10 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     await cleanupCreated(rollback.attachmentsCreated)
     let sessionsRestoreFailed = false
     for (let i = rollback.sessions.length - 1; i >= 0; i -= 1) {
-      const { target, saved, groupDir, groupRootCreated } = rollback.sessions[i]
-      await rm(target, { recursive: true, force: true }).catch(() => {})
+      const { target, saved, groupDir, groupRootCreated, restoreOnly } = rollback.sessions[i]
+      if (!restoreOnly) {
+        await rm(target, { recursive: true, force: true }).catch(() => {})
+      }
       if (saved !== undefined) {
         try {
           await rename(saved, target)
@@ -975,13 +1186,30 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
       await cleanupEmptyAncestors(workspace, rollback.workspaceRootCreated)
     }
     if (restoreErrors.length > 0) {
+      const backupPaths = [
+        ...(botRestoreFailed && rollback.botBackedUp && backupPath !== undefined ? [backupPath] : []),
+        ...(sessionsRestoreFailed && rollback.sessionsBackedUp ? [rollback.sessionsBackupDir] : []),
+        ...(keysRestoreFailed && rollback.keysBackedUp ? [rollback.keysBackupDir] : []),
+      ]
+      await persistJournal('rollback-failed', { restoreErrors, backupPaths })
       const message = error instanceof Error ? error.message : String(error)
-      throw new Error(`${message} (${restoreErrors.join('; ')})`, { cause: error })
+      const combined = new Error(`${message} (${restoreErrors.join('; ')})`, { cause: error })
+      combined.rollbackFailed = true
+      combined.restoreErrors = restoreErrors
+      combined.backupPaths = backupPaths
+      if (journalPath !== undefined) combined.journalPath = journalPath
+      throw combined
+    }
+    if (journalCreated && journalPath !== undefined) {
+      await rm(journalPath, { force: true }).catch(() => {})
     }
     throw error
   }
   if (rollback.keysBackedUp) {
     await rm(rollback.keysBackupDir, { recursive: true, force: true }).catch(() => {})
+  }
+  if (journalCreated && journalPath !== undefined) {
+    await rm(journalPath, { force: true }).catch(() => {})
   }
   return summary
 }

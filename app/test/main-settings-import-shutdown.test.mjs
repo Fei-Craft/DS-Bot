@@ -48,7 +48,8 @@ test('Settings Locations import skips relaunch when session is ending on copied 
   await waitFor(() => startWindows().length >= 2 && startState()?.card?.kind === 'import', 'open start window with import card')
   // OS session shutdown sets shell.isSessionEnding() without aborting copyAbort,
   // so flow.run() finishes with outcome 'copied' and must exit without relaunching.
-  powerMonitor.emit('shutdown')
+  if (process.platform === 'win32') win.emit('session-end')
+  else powerMonitor.emit('shutdown')
   await startAct('answer', 'copy')
   assert.equal(await importRun, true)
 

@@ -7,7 +7,7 @@
 // window is up (docs/plans/2026-10-26-start-window.md §11).
 import './install-socket-tos-guard.mjs'
 import './install-h2-idle-guard.mjs'
-import { app, BrowserWindow, clipboard, crashReporter, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
+import { app, BrowserWindow, clipboard, crashReporter, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
 import { startCrashDumps } from './crash-dumps.mjs'
 import {
   MAIN_RENDERER_READY_MS,
@@ -2236,6 +2236,12 @@ async function runImportFromSettings(offer, workspace) {
       room: () => ({ free: freeSpace(where.dataDir), drive: driveOf(where.dataDir) }),
       inUse: () => teamInUse(offer.from) || teamInUse(where.dataDir),
       until,
+      refreshOffer: async () => {
+        const latest = detectDshTeam()
+        if (latest === undefined || resolveImportWorkspace(latest) === undefined) return undefined
+        const latestSizes = await teamSizes(latest.from, latest.team).catch((error) => { console.error(error); return { sessions: 0 } })
+        return { from: latest.from, bots: latest.bots, rooms: latest.rooms, names: botNames(latest.team), sessions: latestSizes.sessions, sizes: latestSizes, profiles: latest.profiles }
+      },
       check: (checkSignal, onProgress) => checkTeam(where, checkSignal, onProgress, offer.from),
       warmed: async () => {},
       copy: options => importTeam({ from: offer.from, to: where.dataDir, workspace: where.workspace, dsh: getDshRuntimeVersion(), currentVersion: app.getVersion(), replace: true, ...options }),
@@ -2252,6 +2258,13 @@ async function runImportFromSettings(offer, workspace) {
       result = await startWindow.asking(flow.run())
     } finally {
       importFlow = undefined
+    }
+    if (result?.rollbackError !== undefined) {
+      console.error('DS Bot: settings import rollback failed:', result.rollbackError)
+      if (!shell.isSessionEnding()) {
+        const detail = result.rollbackError instanceof Error ? result.rollbackError.message : String(result.rollbackError)
+        dialog.showErrorBox('DS Bot', detail)
+      }
     }
     if (result?.outcome === 'copied') {
       startWindow.done('import')

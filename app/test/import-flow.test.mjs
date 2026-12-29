@@ -309,3 +309,69 @@ test('replace: true marks newer and importFailed cards with replace: true for Se
   failedRun.answer('startWithout')
   assert.deepEqual(await runFailed, { outcome: 'skipped' })
 })
+
+test('retry invalidates cached compatibility check and re-runs check against current source', async () => {
+  let checks = 0
+  let tries = 0
+  const { io, cards, answer } = harness({
+    check: async () => { checks += 1; return 0 },
+    copy: async () => {
+      tries += 1
+      if (tries === 1) throw new Error('EBUSY')
+      return { bots: 6, sessions: 3 }
+    },
+  })
+  const run = new ImportFlow(io).run()
+  await tick()
+  answer('copy')
+  while (cards.length < 2) await tick()
+  assert.equal(cards[1].kind, 'importFailed')
+  answer('retry')
+  assert.equal((await run).outcome, 'copied')
+  assert.equal(checks, 2, 'retry must re-run compatibility check')
+})
+
+test('refreshOffer updates the import card and asks for re-confirmation when team changed while locked', async () => {
+  let busy = true
+  let releaseLock
+  const { io, cards, answer } = harness({
+    inUse: () => busy,
+  })
+  io.until = (pred) => pred() ? Promise.resolve() : new Promise((resolve) => { releaseLock = resolve })
+  io.refreshOffer = async () => ({
+    ...io.offer,
+    bots: 9,
+    names: ['UpdatedBot'],
+  })
+  const run = new ImportFlow(io).run()
+  await tick()
+  assert.equal(cards[0].bots, 6)
+  answer('copy')
+  while (cards.length < 2) await tick()
+  assert.equal(cards[1].kind, 'inUse')
+  busy = false
+  releaseLock()
+  while (cards.length < 3) await tick()
+  assert.equal(cards[2].kind, 'import')
+  assert.equal(cards[2].bots, 9, 're-confirmation card reflects refreshed offer')
+  answer('copy')
+  assert.equal((await run).outcome, 'copied')
+})
+
+test('aborted copy preserves rollbackError when rollback fails', async () => {
+  const abort = new AbortController()
+  const rollbackErr = Object.assign(new Error('abort (failed to restore backup)'), { rollbackFailed: true })
+  const { io, answer } = harness({
+    copy: async () => {
+      abort.abort()
+      throw rollbackErr
+    },
+  })
+  io.signal = abort.signal
+  const run = new ImportFlow(io).run()
+  await tick()
+  answer('copy')
+  const result = await run
+  assert.equal(result.outcome, 'gone')
+  assert.equal(result.rollbackError, rollbackErr)
+})

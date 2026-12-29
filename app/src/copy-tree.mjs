@@ -7,7 +7,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 // readdir, which still goes through Electron; plain Node has only fs.
 export const disk = process.getBuiltinModule('original-fs') ?? process.getBuiltinModule('node:fs')
 const { existsSync, realpathSync } = disk
-const { cp, lstat, readlink, realpath, stat, symlink } = disk.promises
+const { copyFile, cp, lstat, mkdir, readdir, readlink, realpath, stat, symlink } = disk.promises
+const { COPYFILE_EXCL } = disk.constants
 
 export const within = (inner, outer) => {
   const path = relative(resolve(outer), resolve(inner))
@@ -77,17 +78,98 @@ async function linkTarget(source, roots, to, inspected, refresh) {
 }
 
 /**
+ * @typedef {{ path: string, kind: 'file' | 'dir' | 'symlink', dev?: number, ino?: number }} CreatedEntry
+ */
+
+async function probeTarget(target) {
+  try {
+    return await lstat(target)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+async function copyExclusiveDir(origin, into, relDir, { skip, leave, signal, seen, created, links, skipped }) {
+  signal?.throwIfAborted()
+  const sourceDir = relDir === '' ? origin : join(origin, relDir)
+  let names
+  try {
+    names = await readdir(sourceDir)
+  } catch (error) {
+    if (!skip) throw error
+    if (relDir !== '') skipped.push(relDir)
+    return
+  }
+  for (const name of names) {
+    signal?.throwIfAborted()
+    const rel = relDir === '' ? name : join(relDir, name)
+    if (leave(rel)) continue
+    const source = join(origin, rel)
+    const info = await lstat(source).catch((error) => { if (!skip) throw error })
+    if (info === undefined) {
+      skipped.push(rel)
+      continue
+    }
+    if (info.isSymbolicLink()) {
+      links.push(rel)
+      continue
+    }
+    const target = join(into, rel)
+    if (info.isDirectory()) {
+      const existing = await probeTarget(target)
+      if (existing === undefined) {
+        try {
+          await mkdir(target)
+          created.push({ path: target, kind: 'dir' })
+        } catch (error) {
+          if (error?.code === 'EEXIST') {
+            const raced = await probeTarget(target)
+            if (raced === undefined || !raced.isDirectory()) continue
+          } else if (!skip) {
+            throw error
+          } else {
+            skipped.push(rel)
+            continue
+          }
+        }
+      } else if (!existing.isDirectory()) {
+        continue
+      }
+      await copyExclusiveDir(origin, into, rel, { skip, leave, signal, seen, created, links, skipped })
+    } else if (info.isFile()) {
+      seen?.(info.size)
+      const existing = await probeTarget(target)
+      if (existing !== undefined) continue
+      try {
+        await copyFile(source, target, COPYFILE_EXCL)
+        const written = await lstat(target).catch(() => undefined)
+        created.push({
+          path: target,
+          kind: 'file',
+          ...(written !== undefined ? { dev: written.dev, ino: written.ino } : {}),
+        })
+      } catch (error) {
+        if (error?.code === 'EEXIST') continue
+        if (!skip) throw error
+        skipped.push(rel)
+      }
+    }
+  }
+}
+
+/**
  * Copy the folder `from` into `into`, making its links again (fs.cp makes symbolic links, which
  * Windows refuses without special rights). With `skip`, an entry that cannot be read, such as a
  * junction to nothing, or a link that cannot be made again, is skipped and listed; otherwise it
  * fails the copy.
  * @param {string} from
  * @param {string} into
- * @param {{ force?: boolean, skip?: boolean, leave?: (path: string) => boolean, as?: string, signal?: AbortSignal, seen?: (bytes: number) => void, created?: string[] }} [options]
+ * @param {{ force?: boolean, skip?: boolean, leave?: (path: string) => boolean, as?: string, signal?: AbortSignal, seen?: (bytes: number) => void, created?: CreatedEntry[] }} [options]
  *   force: false keeps what is there already; leave: relative paths not to copy; as: where the
  *   copy will end up, when `into` is a staging folder that takes that name later; seen: the size
  *   of each file as it is about to be copied; created: optional list populated with newly created
- *   destination paths (for rollback when `force: false`)
+ *   destination entries (for rollback when `force: false`)
  * @returns {Promise<string[]>} the relative paths that were skipped
  */
 export async function copyTree(from, into, { force = true, skip = false, leave = () => false, as = into, signal, seen, created } = {}) {
@@ -95,34 +177,30 @@ export async function copyTree(from, into, { force = true, skip = false, leave =
   const origin = real(from)
   const links = []
   const skipped = []
-  await cp(origin, into, {
-    recursive: true,
-    force,
-    filter: async (source) => {
-      signal?.throwIfAborted()
-      const path = relative(origin, source)
-      if (path !== '' && leave(path)) return false
-      if (path === '') return true
-      const info = await lstat(source).catch((error) => { if (!skip) throw error })
-      if (info === undefined) skipped.push(path)
-      else if (info.isSymbolicLink()) links.push(path)
-      else {
-        if (info.isFile()) seen?.(info.size)
-        if (created !== undefined) {
-          const target = join(into, path)
-          let exists = true
-          try {
-            await lstat(target)
-          } catch (error) {
-            if (error?.code === 'ENOENT') exists = false
-            else throw error
-          }
-          if (!exists) created.push(target)
-        }
-      }
-      return info?.isSymbolicLink() === false
-    },
-  })
+  if (created !== undefined && !force) {
+    const existingRoot = await probeTarget(into)
+    if (existingRoot === undefined) {
+      await mkdir(into, { recursive: true })
+      created.push({ path: into, kind: 'dir' })
+    }
+    await copyExclusiveDir(origin, into, '', { skip, leave, signal, seen, created, links, skipped })
+  } else {
+    await cp(origin, into, {
+      recursive: true,
+      force,
+      filter: async (source) => {
+        signal?.throwIfAborted()
+        const path = relative(origin, source)
+        if (path !== '' && leave(path)) return false
+        if (path === '') return true
+        const info = await lstat(source).catch((error) => { if (!skip) throw error })
+        if (info === undefined) skipped.push(path)
+        else if (info.isSymbolicLink()) links.push(path)
+        else if (info.isFile()) seen?.(info.size)
+        return info?.isSymbolicLink() === false
+      },
+    })
+  }
   const roots = [...new Set([resolve(from), origin])]
   const to = resolve(as)
   signal?.throwIfAborted()
@@ -146,7 +224,9 @@ export async function copyTree(from, into, { force = true, skip = false, leave =
       const slot = index % pending.length
       const at = join(into, path)
       // Only the destination filesystem knows which names alias. Publish in discovery order.
-      const keep = !force && await lstat(at).then(() => true, () => false)
+      const keep = !force && (created !== undefined
+        ? await probeTarget(at) !== undefined
+        : await lstat(at).then(() => true, () => false))
       const prepared = await pending[slot]
       signal?.throwIfAborted()
       if (!keep) {
@@ -157,11 +237,22 @@ export async function copyTree(from, into, { force = true, skip = false, leave =
           if (!signal?.aborted) {
             writes++
             await symlink(target, at, type)
-            created?.push(at)
+            if (created !== undefined) {
+              const written = await lstat(at).catch(() => undefined)
+              created.push({
+                path: at,
+                kind: 'symlink',
+                ...(written !== undefined ? { dev: written.dev, ino: written.ino } : {}),
+              })
+            }
           }
         } catch (error) {
-          if (!skip) throw error
-          skipped.push(path)
+          if (!force && error?.code === 'EEXIST') {
+            // Concurrent creation won the race; keep the existing entry untouched.
+          } else {
+            if (!skip) throw error
+            skipped.push(path)
+          }
         }
       }
       signal?.throwIfAborted()

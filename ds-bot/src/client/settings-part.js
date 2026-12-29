@@ -196,6 +196,16 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
   ]
 }
 
+// Shared across LocationsSection mounts so switching Settings tabs while a workspace change,
+// data move, or team import is in flight keeps the controls locked until the operation settles.
+const locationsOp = {
+  busy: false,
+  listeners: new Set(),
+  notify() {
+    for (const listener of this.listeners) listener(this.busy)
+  },
+}
+
 // The desktop app's preload hands its window `dsBotApp` so data can be moved or a DSH team
 // imported; in browser or standalone DSH sessions, `folders` still reports the live data path as read-only.
 function LocationsSection({ actions, run, readOnly = false }) {
@@ -205,8 +215,7 @@ function LocationsSection({ actions, run, readOnly = false }) {
   const [importInfo, setImportInfo] = useState(null)
   // One change at a time: the data move checks the new folder against the team workspace, and
   // a later team workspace or team import must not overlap with an earlier operation.
-  const [moving, setMoving] = useState(false)
-  const busy = useRef(false)
+  const [moving, setMoving] = useState(locationsOp.busy)
   const mounted = useRef(true)
   const statusInFlight = useRef(null)
   const statusSeq = useRef(0)
@@ -230,6 +239,18 @@ function LocationsSection({ actions, run, readOnly = false }) {
   useEffect(() => {
     mounted.current = true
     let active = true
+    setMoving(locationsOp.busy)
+    const onBusy = (next) => {
+      if (!active) return
+      setMoving(next)
+      if (!next) {
+        void Promise.resolve(actions.folders()).then((info) => {
+          if (active && info?.team !== undefined) setTeam(info.team ?? null)
+        }).catch(() => {})
+        if (app !== undefined) void refreshImportStatus({ force: true })
+      }
+    }
+    locationsOp.listeners.add(onBusy)
     void Promise.resolve(actions.folders()).then((info) => {
       if (!active) return
       setTeam(info?.team ?? null)
@@ -256,14 +277,15 @@ function LocationsSection({ actions, run, readOnly = false }) {
     return () => {
       active = false
       mounted.current = false
+      locationsOp.listeners.delete(onBusy)
       globalThis.window?.removeEventListener?.('focus', onFocus)
       globalThis.document?.removeEventListener?.('visibilitychange', onVisible)
     }
   }, [])
   const runExclusive = (task) => {
-    if (busy.current || readOnly) return undefined
-    busy.current = true
-    setMoving(true)
+    if (locationsOp.busy || readOnly) return undefined
+    locationsOp.busy = true
+    locationsOp.notify()
     let pending
     try {
       pending = Promise.resolve(task())
@@ -271,12 +293,12 @@ function LocationsSection({ actions, run, readOnly = false }) {
       pending = Promise.reject(error)
     }
     return run(pending.finally(() => {
-      busy.current = false
-      setMoving(false)
+      locationsOp.busy = false
+      locationsOp.notify()
     }))
   }
   const pickTeam = path => runExclusive(() => Promise.resolve(actions.setTeamWorkspace(path)).then((answer) => {
-    setTeam(answer.team)
+    if (mounted.current) setTeam(answer.team)
     app?.teamWorkspaceChanged(answer.team)
     void refreshImportStatus({ force: true })
   }))
