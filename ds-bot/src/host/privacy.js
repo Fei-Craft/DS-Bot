@@ -1207,9 +1207,9 @@ function findBalancedSubscriptEnd(text, openIdx) {
 
 function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   if (inner === '') return undefined
-  // Unmodeled positional parameter ${N}: fail closed to INDET instead of literal text so a value
-  // like `set -- ../../..` cannot be washed into a fake exact relative path.
-  if (/^\d+$/.test(inner)) return [SHELL_VAR_INDETERMINATE]
+  // Unmodeled positional parameter ${N} (including operators like ${1:-x}, ${1:+x}, ${1#x}): fail
+  // closed to INDET instead of literal text so `set --` values cannot wash into a fake exact path.
+  if (/^\d/.test(inner)) return [SHELL_VAR_INDETERMINATE]
   if (depth >= MAX_EXPAND_DEPTH) return [SHELL_VAR_INDETERMINATE]
   const psMatch = /^env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(inner)
   if (psMatch !== null) {

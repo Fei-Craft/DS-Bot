@@ -1994,3 +1994,38 @@ test('PR #4530 R3 R9: MF3 bash extglob case pattern parens are pattern syntax no
   assert.equal(subEvs.filter(e => e.kind === 'push').length, 1, 'ordinary subshell still emits push')
   assert.equal(subEvs.filter(e => e.kind === 'pop').length, 1, 'ordinary subshell still emits pop')
 })
+
+test('PR #4530 R3 R10: MF2 braced numeric positional operators fail closed at guard', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Real bash: set -- x makes ${1:+../../..} -> ../../..; set -- ../../.. makes ${1:-fallback} -> ../../..;
+  // set -- x../../.. makes ${1#x} -> ../../.. (strip prefix x from positional $1).
+  const pocs = [
+    'set -- x; cat "${1:+../../..}/diary/notes.txt"',
+    'set -- ../../..; cat "${1:-fallback}/diary/notes.txt"',
+    'set -- x../../..; cat "${1#x}/diary/notes.txt"',
+  ]
+  const leaked = []
+  for (const cmd of pocs) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `braced positional operator expansion must fail closed and block private diary path: ${JSON.stringify(leaked)}`)
+})
+
+test('PR #4530 R3 R10: MF2 braced numeric positional operator candidates drop literal text and emit INDET glob', { skip: process.platform === 'win32' }, async (t) => {
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R10 unit check')
+  const pocs = [
+    'set -- x; cat "${1:+../../..}/diary/notes.txt"',
+    'set -- ../../..; cat "${1:-fallback}/diary/notes.txt"',
+    'set -- x../../..; cat "${1#x}/diary/notes.txt"',
+  ]
+  for (const cmd of pocs) {
+    const flow = privacyExports.analyzeShellFlow(cmd, '/tmp/r10-unit/DSH_Workspace/proj/sub', { home: '/tmp' }, {})
+    const raws = flow.candidates.map(c => c.raw)
+    assert.ok(!raws.some(r => typeof r === 'string' && r.includes('${1:')), 'candidate must not retain literal positional colon text: ' + JSON.stringify(raws))
+    assert.ok(!raws.some(r => typeof r === 'string' && r.includes('${1#')), 'candidate must not retain literal positional hash text: ' + JSON.stringify(raws))
+    assert.ok(flow.candidates.some(c => c.isGlob && typeof c.raw === 'string' && (c.raw.includes('/**') || c.raw.includes('*'))), `expected INDET-derived glob fallback candidate: ${JSON.stringify(flow.candidates.map(c => [c.raw, c.isGlob]))}`)
+  }
+})
