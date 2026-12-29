@@ -6,7 +6,8 @@
 // imports, are outside its precision boundary. If `cloud-auth` grows to need full AST scanning,
 // consolidate it into a shared `acorn`-backed CI guard.
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -27,7 +28,7 @@ function listJsFiles(dir, out = []) {
 function stripComments(source) {
   return source
     .replace(/\/\*[\s\S]*?\*\//gu, '')
-    .replace(/(^|[^:\\])\/\/[^\n]*/gu, '$1')
+    .replace(/(^|[^:\\])\/\/[^\r\n]*/gu, '$1')
 }
 
 function extractRelativeImports(source) {
@@ -97,22 +98,26 @@ function findCycles(graph) {
   return cycles
 }
 
-test('cloud-auth/src has zero static or literal dynamic ESM import cycles', () => {
-  const files = listJsFiles(SRC_ROOT).sort((a, b) => a.localeCompare(b))
-  assert.ok(files.length >= 5, `expected >= 5 cloud-auth source files, got ${files.length}`)
+function scanCycles(pkgRoot, srcRoot) {
+  const files = listJsFiles(srcRoot).sort((a, b) => a.localeCompare(b))
   const graph = new Map()
   for (const abs of files) {
-    const rel = relative(PKG_ROOT, abs).replaceAll('\\', '/')
+    const rel = relative(pkgRoot, abs).replaceAll('\\', '/')
     const targets = []
     for (const spec of extractRelativeImports(readFileSync(abs, 'utf8'))) {
       const targetAbs = resolveRelative(abs, spec)
       if (!targetAbs) continue
-      const targetRel = relative(PKG_ROOT, targetAbs).replaceAll('\\', '/')
+      const targetRel = relative(pkgRoot, targetAbs).replaceAll('\\', '/')
       if (!targetRel.startsWith('../')) targets.push(targetRel)
     }
     graph.set(rel, [...new Set(targets)].sort())
   }
-  const cycles = findCycles(graph)
+  return { files, cycles: findCycles(graph) }
+}
+
+test('cloud-auth/src has zero static or literal dynamic ESM import cycles', () => {
+  const { files, cycles } = scanCycles(PKG_ROOT, SRC_ROOT)
+  assert.ok(files.length >= 5, `expected >= 5 cloud-auth source files, got ${files.length}`)
   assert.deepEqual(
     cycles,
     [],
@@ -120,9 +125,19 @@ test('cloud-auth/src has zero static or literal dynamic ESM import cycles', () =
   )
 })
 
-test('cloud-auth cycle guard detects synthetic cycles', () => {
-  assert.deepEqual(
-    findCycles(new Map([['src/a.js', ['src/b.js']], ['src/b.js', ['src/a.js']]])),
-    [['src/a.js', 'src/b.js']],
-  )
+test('cloud-auth cycle guard extracts imports and detects synthetic cycles', () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'ds-bot-cloud-auth-cycles-'))
+  try {
+    const tmpSrc = join(tmpRoot, 'src')
+    mkdirSync(tmpSrc, { recursive: true })
+    writeFileSync(join(tmpSrc, 'a.js'), '// import "./ignored.js"\r\nimport { b } from "./b.js"\r\n')
+    writeFileSync(join(tmpSrc, 'b.js'), 'export { c } from "./c"\r\n')
+    writeFileSync(join(tmpSrc, 'c.js'), '/* import "./ignored.js" */\r\nexport const load = () => import("./a.js")\r\n')
+    writeFileSync(join(tmpSrc, 'ignored.js'), 'export const ignored = true\r\n')
+
+    const { cycles } = scanCycles(tmpRoot, tmpSrc)
+    assert.deepEqual(cycles, [['src/a.js', 'src/b.js', 'src/c.js']])
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true })
+  }
 })

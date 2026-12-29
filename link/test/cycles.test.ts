@@ -1,6 +1,7 @@
 // Static TypeScript AST cycle guard for `link/src/` and `link/server/`.
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -124,21 +125,19 @@ function findCycles(graph: Map<string, string[]>): string[][] {
   return cycles
 }
 
-test('link (src/ + server/) has zero runtime or type-level import cycles', () => {
-  const files = SCAN_DIRS.flatMap(dir => listFiles(dir)).sort((a, b) => a.localeCompare(b))
-  assert.ok(files.length >= 15, `expected >= 15 link source files, got ${files.length}`)
-
+function scanLinkCycles(linkRoot: string, scanDirs: string[]) {
+  const files = scanDirs.flatMap(dir => listFiles(dir)).sort((a, b) => a.localeCompare(b))
   const runtimeGraph = new Map<string, string[]>()
   const fullGraph = new Map<string, string[]>()
 
   for (const abs of files) {
-    const rel = toPosix(relative(LINK_ROOT, abs))
+    const rel = toPosix(relative(linkRoot, abs))
     const runtimeTargets: string[] = []
     const fullTargets: string[] = []
     for (const edge of extractRelativeImports(readFileSync(abs, 'utf8'), abs)) {
       const targetAbs = resolveRelative(abs, edge.specifier)
       if (!targetAbs) continue
-      const targetRel = toPosix(relative(LINK_ROOT, targetAbs))
+      const targetRel = toPosix(relative(linkRoot, targetAbs))
       if (targetRel.startsWith('../') || targetRel.includes('node_modules/')) continue
       fullTargets.push(targetRel)
       if (!edge.typeOnly) runtimeTargets.push(targetRel)
@@ -147,8 +146,16 @@ test('link (src/ + server/) has zero runtime or type-level import cycles', () =>
     fullGraph.set(rel, [...new Set(fullTargets)].sort())
   }
 
-  const runtimeCycles = findCycles(runtimeGraph)
-  const fullCycles = findCycles(fullGraph)
+  return {
+    files,
+    runtimeCycles: findCycles(runtimeGraph),
+    fullCycles: findCycles(fullGraph),
+  }
+}
+
+test('link (src/ + server/) has zero runtime or type-level import cycles', () => {
+  const { files, runtimeCycles, fullCycles } = scanLinkCycles(LINK_ROOT, SCAN_DIRS)
+  assert.ok(files.length >= 15, `expected >= 15 link source files, got ${files.length}`)
   assert.deepEqual(
     runtimeCycles,
     [],
@@ -161,10 +168,20 @@ test('link (src/ + server/) has zero runtime or type-level import cycles', () =>
   )
 })
 
-test('link cycle guard detects synthetic cycles', () => {
-  const cycles = findCycles(new Map([
-    ['src/a.ts', ['src/b.ts']],
-    ['src/b.ts', ['src/a.ts']],
-  ]))
-  assert.deepEqual(cycles, [['src/a.ts', 'src/b.ts']])
+test('link cycle guard extracts AST imports and detects synthetic runtime and type-only cycles', () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'ds-bot-link-cycles-'))
+  try {
+    const tmpSrc = join(tmpRoot, 'src')
+    mkdirSync(tmpSrc, { recursive: true })
+    writeFileSync(join(tmpSrc, 'a.ts'), '// import "./ignored.ts"\r\nimport { b } from "./b.ts"\r\nexport type A = typeof b\r\n')
+    writeFileSync(join(tmpSrc, 'b.ts'), 'export { c } from "./c"\r\nexport const loadA = () => import("./a.ts")\r\n')
+    writeFileSync(join(tmpSrc, 'c.ts'), 'import type { A } from "./a.ts"\r\nexport const c: A | null = null\r\n')
+    writeFileSync(join(tmpSrc, 'ignored.ts'), 'export const ignored = true\r\n')
+
+    const { runtimeCycles, fullCycles } = scanLinkCycles(tmpRoot, [tmpSrc])
+    assert.deepEqual(runtimeCycles, [['src/a.ts', 'src/b.ts']])
+    assert.deepEqual(fullCycles, [['src/a.ts', 'src/b.ts', 'src/c.ts']])
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true })
+  }
 })
