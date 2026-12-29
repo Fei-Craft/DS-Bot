@@ -201,6 +201,10 @@ export function dotPathForToolName(toolName) {
   return rawPathForTool(String(toolName ?? '')).join('.')
 }
 
+export function bindingAccessForToolName(toolName) {
+  return formatBindingAccess({ path: rawPathForTool(String(toolName ?? '')) })
+}
+
 const NAMESPACE_TEAM_TOOLS = new Set([
   'delegate_work',
   'ask_back',
