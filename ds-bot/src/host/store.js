@@ -1061,6 +1061,10 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
         migrated = true
       }
     }
+    if (state.prefs.defaultWorkMode !== undefined && state.prefs.defaultWorkMode !== 'router') {
+      delete state.prefs.defaultWorkMode
+      migrated = true
+    }
     if (state.works === null || typeof state.works !== 'object' || Array.isArray(state.works)) state.works = {}
     if (state.closedWorks === null || typeof state.closedWorks !== 'object' || Array.isArray(state.closedWorks)) state.closedWorks = {}
     if (state.pairLoops === null || typeof state.pairLoops !== 'object' || Array.isArray(state.pairLoops)) state.pairLoops = {}
