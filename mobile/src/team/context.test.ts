@@ -40,8 +40,9 @@ interface RenderRuntime {
   slots: HookSlot[]
   index: number
   pendingEffects: { slot: HookSlot; fn: () => (() => void) | void }[]
-  cloudSession: { token?: string; user?: { id: string } } | null
+  cloudSession: { issuer?: string; token?: string; user?: { id: string } | null } | null
   cloudAuthListeners: Set<() => void>
+  storage: Map<string, string>
   useRef: (initial: unknown) => { current: unknown }
   useMemo: (fn: () => unknown, deps?: unknown[]) => unknown
   useEffect: (fn: () => (() => void) | void, deps?: unknown[]) => void
@@ -78,6 +79,7 @@ function createRuntime(useTeamLinkImpl: RenderRuntime['useTeamLink']): RenderRun
     pendingEffects: [],
     cloudSession: { token: 'ok' },
     cloudAuthListeners: new Set(),
+    storage: new Map(),
     useRef(initial) {
       const idx = runtime.index++
       if (runtime.slots[idx] === undefined) {
@@ -161,6 +163,7 @@ let TeamProviderFn: (props: {
   identity: PhoneIdentity
   children: unknown
 }) => unknown
+let resetCloudAccountTrackingFn: () => void
 
 before(async () => {
   hooks = registerHooks({
@@ -230,7 +233,12 @@ before(async () => {
         return {
           format: 'module',
           shortCircuit: true,
-          source: `export const setItemAsync = async () => {}`,
+          source: `
+            export const WHEN_UNLOCKED_THIS_DEVICE_ONLY = 0
+            export const getItemAsync = async (key) => globalThis.__teamCtxTest.storage.get(key) ?? null
+            export const setItemAsync = async (key, value) => { globalThis.__teamCtxTest.storage.set(key, value) }
+            export const deleteItemAsync = async (key) => { globalThis.__teamCtxTest.storage.delete(key) }
+          `,
         }
       }
       if (url === 'mock:./link.ts') {
@@ -326,7 +334,8 @@ before(async () => {
   })
   const mod = await import('./context.tsx')
   TeamProviderFn = mod.TeamProvider as typeof TeamProviderFn
-  mod.resetCloudAccountTrackingForTests()
+  resetCloudAccountTrackingFn = mod.resetCloudAccountTrackingForTests
+  resetCloudAccountTrackingFn()
 })
 
 after(() => {
@@ -816,6 +825,167 @@ test('TeamProvider onConnected retries failed stage-upload-abort with backoff an
 
   t.mock.timers.reset()
   unmountRuntime(runtime)
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+})
+
+test('TeamProvider cloud account identity: persists issuer+userId, preserves same-account re-login, and conservatively wipes on unknown/expired or different-issuer login', async () => {
+  const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
+  const hostA = { server: 's', hostDeviceId: 'host-a', hostKey: 'k-a', name: 'Mac A' }
+  const chatLan = 'host-lan:bot:b1'
+
+  const seedLanDrafts = () => {
+    draftsForChat(chatLan).set('question:s1:q1/custom', 'lan draft')
+    keepDraftText(chatLan, 'lan text')
+  }
+
+  const mountWithSession = (
+    session: { issuer?: string; user?: { id: string } | null } | null,
+    storage = new Map<string, string>(),
+  ) => {
+    let latestHooks: TeamLinkHooks | undefined
+    const runtime = createRuntime((_computer, _identity, h) => {
+      latestHooks = h
+      return {
+        team: null,
+        online: true,
+        linked: true,
+        error: null,
+        authError: null,
+        call: async () => ({}),
+        callBinary: undefined,
+        supportsBinary: false,
+        refresh: () => {},
+        hello: null,
+        onFeed: () => () => {},
+      }
+    })
+    runtime.cloudSession = session
+    runtime.storage = storage
+    ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
+    runtime.index = 0
+    TeamProviderFn({ computer: hostA, identity, children: null })
+    commitEffects(runtime)
+    return { runtime, getHooks: () => latestHooks }
+  }
+
+  // Case 1: Same issuer + userId re-login after passive expiry preserves unrelated LAN drafts & outbox.
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearAllChatDrafts()
+  clearAllDraftText()
+  {
+    const sharedStorage = new Map<string, string>()
+    const { runtime, getHooks } = mountWithSession({ issuer: 'https://auth.a.example', user: { id: 'u1' } }, sharedStorage)
+    await new Promise<void>(resolve => setTimeout(resolve, 10))
+    assert.equal(sharedStorage.get('dsbot.lastCloudAccount'), 'https://auth.a.example|u1')
+    seedLanDrafts()
+    let clearOutbox = 0
+    const unsub = onClearAllDraftAttachments(() => { clearOutbox += 1 })
+    try {
+      // Passive expiry
+      runtime.cloudSession = null
+      await getHooks()?.onBeforeClose?.('host-a', undefined, 'cloud-auth')
+      assert.equal(clearOutbox, 0)
+      assert.equal(draftTextOf(chatLan), 'lan text')
+      assert.equal(sharedStorage.get('dsbot.lastCloudAccount'), 'https://auth.a.example|u1', 'passive expiry must retain persisted account key')
+
+      // Re-login with SAME issuer + userId (even after in-memory reset, simulating hydration from storage)
+      resetCloudAccountTrackingFn()
+      runtime.cloudSession = { issuer: 'https://auth.a.example/', user: { id: 'u1' } }
+      await getHooks()?.onBeforeClose?.('host-a', undefined, 'cloud-auth')
+      assert.equal(clearOutbox, 0, 'same account re-login must preserve outbox')
+      assert.equal(draftTextOf(chatLan), 'lan text', 'same account re-login must preserve unrelated LAN text drafts')
+      assert.equal(hasChatDrafts(chatLan), true, 'same account re-login must preserve unrelated LAN card drafts')
+
+      // Login with SAME userId on a DIFFERENT issuer must wipe all drafts & outbox.
+      runtime.cloudSession = { issuer: 'https://auth.b.example', user: { id: 'u1' } }
+      await getHooks()?.onBeforeClose?.('host-a', undefined, 'cloud-auth')
+      assert.equal(clearOutbox, 1, 'different issuer must wipe outbox')
+      assert.equal(draftTextOf(chatLan), '')
+      assert.equal(hasChatDrafts(chatLan), false)
+    } finally {
+      unsub()
+      unmountRuntime(runtime)
+    }
+  }
+
+  // Case 2: Old session with user: null (missing user.id) -> signing into another account conservatively wipes.
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearAllChatDrafts()
+  clearAllDraftText()
+  {
+    const { runtime, getHooks } = mountWithSession({ issuer: 'https://auth.a.example', user: null })
+    await new Promise<void>(resolve => setTimeout(resolve, 10))
+    seedLanDrafts()
+    let clearOutbox = 0
+    const unsub = onClearAllDraftAttachments(() => { clearOutbox += 1 })
+    try {
+      runtime.cloudSession = { issuer: 'https://auth.a.example', user: { id: 'u2' } }
+      await getHooks()?.onBeforeClose?.('host-a', undefined, 'cloud-auth')
+      assert.equal(clearOutbox, 1, 'login after unidentified (user: null) session must conservatively wipe outbox')
+      assert.equal(draftTextOf(chatLan), '')
+      assert.equal(hasChatDrafts(chatLan), false)
+    } finally {
+      unsub()
+      unmountRuntime(runtime)
+    }
+  }
+
+  // Case 3: Mount loadCloudSession races with 401 passive expiry (storage empty, session already null) -> next login conservatively wipes.
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearAllChatDrafts()
+  clearAllDraftText()
+  {
+    const { runtime, getHooks } = mountWithSession(null)
+    await new Promise<void>(resolve => setTimeout(resolve, 10))
+    seedLanDrafts()
+    let clearOutbox = 0
+    const unsub = onClearAllDraftAttachments(() => { clearOutbox += 1 })
+    try {
+      // 401 passive expiry arrives before any account id was ever observed
+      await getHooks()?.onBeforeClose?.('host-a', undefined, 'cloud-auth')
+      assert.equal(clearOutbox, 0)
+      // Subsequent login as any cloud account must conservatively wipe because prior identity is unknown
+      runtime.cloudSession = { issuer: 'https://auth.a.example', user: { id: 'u2' } }
+      await getHooks()?.onBeforeClose?.('host-a', undefined, 'cloud-auth')
+      assert.equal(clearOutbox, 1, 'login after passive expiry with unknown prior identity must conservatively wipe outbox')
+      assert.equal(draftTextOf(chatLan), '')
+      assert.equal(hasChatDrafts(chatLan), false)
+    } finally {
+      unsub()
+      unmountRuntime(runtime)
+    }
+  }
+
+  // Case 4: Switching from a known account to a new session with user: null conservatively wipes.
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearAllChatDrafts()
+  clearAllDraftText()
+  {
+    const { runtime, getHooks } = mountWithSession({ issuer: 'https://auth.a.example', user: { id: 'u1' } })
+    await new Promise<void>(resolve => setTimeout(resolve, 10))
+    seedLanDrafts()
+    let clearOutbox = 0
+    const unsub = onClearAllDraftAttachments(() => { clearOutbox += 1 })
+    try {
+      runtime.cloudSession = { issuer: 'https://auth.a.example', user: null }
+      await getHooks()?.onBeforeClose?.('host-a', undefined, 'cloud-auth')
+      assert.equal(clearOutbox, 1, 'switching to an unidentified session must conservatively wipe outbox')
+      assert.equal(draftTextOf(chatLan), '')
+      assert.equal(hasChatDrafts(chatLan), false)
+    } finally {
+      unsub()
+      unmountRuntime(runtime)
+    }
+  }
+
+  resetCloudAccountTrackingFn()
   await clearAllDraftAttachments()
   clearPendingHostAborts()
   clearAllChatDrafts()

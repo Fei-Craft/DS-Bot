@@ -815,10 +815,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     }
     try {
       if (entry.attachments.length > 0) {
-        await trackWithAbortFlush(entry.attachments)
         await queueStagedSend(hostId, async () => {
           if (!outboxOf(key).some(o => o.item.localId === localId)) return
           if (tornDown()) throw new Error('Cancelled')
+          await trackWithAbortFlush(entry.attachments)
           const release = acquireTransferHold()
           try { await sendWithStaleRetry() } finally { release() }
         })

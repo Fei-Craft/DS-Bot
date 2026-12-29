@@ -42,21 +42,77 @@ export interface TeamCtx {
 const Ctx = createContext<TeamCtx>({ team: null, online: false, error: null, call: async () => { throw offline() }, computer: null })
 export const useTeam = () => useContext(Ctx)
 
-// Track the last signed-in cloud account ID so passive token expiry does not wipe
-// unrelated LAN/self-hosted hosts' drafts, while signing into a different cloud
-// account wipes all local drafts and outbox rows cleanly.
-let lastCloudUserId: string | undefined
+const LAST_CLOUD_ACCOUNT_KEY = 'dsbot.lastCloudAccount'
+const UNKNOWN_CLOUD_ACCOUNT = '__unknown__'
+const LOCAL_STORE = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }
+
+// Track the last signed-in cloud account identity (`issuer|userId`) so passive token
+// expiry does not wipe unrelated LAN/self-hosted hosts' drafts, while signing into a
+// different cloud account — or re-signing in after expiry/unidentified session when
+// account identity cannot be verified — wipes all local drafts and outbox rows cleanly.
+let lastCloudAccountKey: string | undefined
+let cloudAuthExpiredOrUnknown = false
+let lastCloudAccountHydrated = false
+let hydrateLastCloudAccountPromise: Promise<void> | undefined
+
+function cloudAccountKey(session: { issuer?: string; user?: { id?: string | null } | null } | null): string | undefined {
+  if (session === null) return undefined
+  const uid = typeof session.user?.id === 'string' && session.user.id.trim() !== '' ? session.user.id.trim() : undefined
+  if (uid === undefined) return undefined
+  const issuer = typeof session.issuer === 'string' && session.issuer.trim() !== ''
+    ? session.issuer.trim().replace(/\/+$/, '')
+    : ''
+  return `${issuer}|${uid}`
+}
+
+function persistLastCloudAccount(value: string): void {
+  void SecureStore.setItemAsync(LAST_CLOUD_ACCOUNT_KEY, value, LOCAL_STORE).catch(() => {})
+}
+
+async function hydrateLastCloudAccount(): Promise<void> {
+  if (lastCloudAccountHydrated) return
+  if (hydrateLastCloudAccountPromise === undefined) {
+    hydrateLastCloudAccountPromise = SecureStore.getItemAsync(LAST_CLOUD_ACCOUNT_KEY, LOCAL_STORE)
+      .then(stored => {
+        lastCloudAccountHydrated = true
+        if (stored === UNKNOWN_CLOUD_ACCOUNT) {
+          cloudAuthExpiredOrUnknown = true
+        } else if (typeof stored === 'string' && stored !== '' && lastCloudAccountKey === undefined) {
+          lastCloudAccountKey = stored
+        }
+      })
+      .catch(() => {
+        lastCloudAccountHydrated = true
+      })
+      .finally(() => {
+        hydrateLastCloudAccountPromise = undefined
+      })
+  }
+  await hydrateLastCloudAccountPromise
+}
 
 export function resetCloudAccountTrackingForTests(): void {
-  lastCloudUserId = undefined
+  lastCloudAccountKey = undefined
+  cloudAuthExpiredOrUnknown = false
+  lastCloudAccountHydrated = false
+  hydrateLastCloudAccountPromise = undefined
 }
 
 export function TeamProvider({ computer, identity, children }: { computer: SavedComputer; identity: PhoneIdentity; children: ReactNode }) {
   const keepAliveBg = useRef(false)
   useEffect(() => {
-    void loadCloudSession().then(session => {
-      const uid = typeof session?.user?.id === 'string' && session.user.id !== '' ? session.user.id : undefined
-      if (uid !== undefined && lastCloudUserId === undefined) lastCloudUserId = uid
+    void hydrateLastCloudAccount().then(() => loadCloudSession()).then(session => {
+      if (session === null) return
+      const key = cloudAccountKey(session)
+      if (key !== undefined) {
+        if (lastCloudAccountKey === undefined) {
+          lastCloudAccountKey = key
+          persistLastCloudAccount(key)
+        }
+      } else {
+        cloudAuthExpiredOrUnknown = true
+        if (lastCloudAccountKey === undefined) persistLastCloudAccount(UNKNOWN_CLOUD_ACCOUNT)
+      }
     }).catch(() => {})
   }, [])
   useEffect(() => {
@@ -90,23 +146,40 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       setHostAbortCall(hostId, undefined)
       if (reason === 'reconnect') return
       if (reason === 'cloud-auth') {
-        return loadCloudSession().then(session => {
+        return hydrateLastCloudAccount().then(() => loadCloudSession()).then(session => {
           if (session === null) {
-            // Passive cloud-auth expiry: abort remote staged entries on the closing host
-            // without wiping unrelated hosts' local drafts or outbox rows. Explicit sign-out
-            // in Account.tsx / Pair.tsx performs the full cross-host + outbox wipe.
+            // Passive cloud-auth expiry: record that expiry occurred while keeping any
+            // previously persisted account key intact, and abort remote staged entries on
+            // the closing host without wiping unrelated hosts' local drafts or outbox rows.
+            // Explicit sign-out in Account.tsx / Pair.tsx performs the full cross-host + outbox wipe.
+            cloudAuthExpiredOrUnknown = true
+            if (lastCloudAccountKey === undefined) persistLastCloudAccount(UNKNOWN_CLOUD_ACCOUNT)
             if (rawCall !== undefined) {
               return clearHostDraftAttachments(hostId, rawCall)
                 .then(() => flushPendingHostAborts(hostId, rawCall))
             }
             return clearHostDraftAttachments(hostId)
           }
-          const nextUserId = typeof session.user?.id === 'string' && session.user.id !== ''
-            ? session.user.id
-            : undefined
-          const accountChanged = lastCloudUserId !== undefined && nextUserId !== undefined && nextUserId !== lastCloudUserId
-          if (nextUserId !== undefined) lastCloudUserId = nextUserId
-          if (!accountChanged) return
+          const nextAccountKey = cloudAccountKey(session)
+          // Conservatively wipe all drafts/outbox whenever:
+          // - switching between two known accounts (`issuer|userId` differs),
+          // - the incoming session lacks a verifiable user identity, or
+          // - prior identity is unknown after passive expiry or an unidentified session.
+          const shouldWipeAll = (
+            (lastCloudAccountKey !== undefined && nextAccountKey !== undefined && nextAccountKey !== lastCloudAccountKey)
+            || (nextAccountKey === undefined && (lastCloudAccountKey !== undefined || cloudAuthExpiredOrUnknown))
+            || (lastCloudAccountKey === undefined && cloudAuthExpiredOrUnknown)
+          )
+          if (nextAccountKey !== undefined) {
+            lastCloudAccountKey = nextAccountKey
+            cloudAuthExpiredOrUnknown = false
+            persistLastCloudAccount(nextAccountKey)
+          } else {
+            lastCloudAccountKey = undefined
+            cloudAuthExpiredOrUnknown = true
+            persistLastCloudAccount(UNKNOWN_CLOUD_ACCOUNT)
+          }
+          if (!shouldWipeAll) return
           clearAllChatDrafts()
           clearAllDraftText()
           if (rawCall !== undefined) {

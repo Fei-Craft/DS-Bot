@@ -394,9 +394,8 @@ export function Composer({
     const hostId = hostIdOfChatKey(chatKey)
     if (hasPendingOrInflightHostAborts(hostId)) {
       void flushAndAwaitHostAborts(hostId, transportRef.current.call).then(() => {
-        if (!mountedRef.current) return
         const result = retryDraftAttachment(chatKey, entry.item.id, transportRef.current, t)
-        setPickError(result.error)
+        if (mountedRef.current) setPickError(result.error)
       })
       return
     }
