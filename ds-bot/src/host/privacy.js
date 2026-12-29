@@ -3292,58 +3292,446 @@ function decodeAnsiCEscape(text, slashIdx) {
   return { decoded: `\\${nextCh}`, consumed: 2 }
 }
 
-// PowerShell assignment value start immediately after `=` (e.g. `$x=<#` or `$x =<#`) is in
-// expression mode, unlike `foo=<#` or `Write-Output $x=<#` which stay command-argument bare words.
-function isPsAssignmentRhsStart(text, ltIdx) {
-  const eqIdx = ltIdx - 1
-  if (text[eqIdx] !== '=') return false
-  let end = eqIdx - 1
-  while (end >= 0 && (text[end] === ' ' || text[end] === '\t')) end -= 1
-  let start = end + 1
-  while (start > 0 && !/[\s;|&(){}]/.test(text[start - 1])) start -= 1
-  const lhs = `${text.slice(start, end + 1)}=`
-  if (!/^\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*\+?=$/i.test(lhs)) return false
-  let p = start - 1
-  while (p >= 0 && (text[p] === ' ' || text[p] === '\t')) p -= 1
-  return p < 0 || /[;\n\r|&({]/.test(text[p])
-}
+// Mode-aware PowerShell `<#` comment map shared by parseShellFlow, extractPowerShellScriptBlocks,
+// stripPsBlockComments and the RHS/paren scanners so all of them agree on which `<#` is a real comment.
+// Mirrors PowerShell Tokenizer mode rules (about_Parsing / Tokenizer.cs):
+// - In Expression mode (statement/operator RHS, assignment `=`, binary/comparison/unary operators like
+//   `+`/`1 +`/`1,`/`1 ,`/`-eq`/`return `, expression `(`/`@(`/`$(`/hash values), `<#` is block-comment
+//   trivia: skipped to the first `#>` (or EOF when unclosed), `#>1`/`#>foo`/`#>;` resume outer scanning.
+// - In Command/Argument mode, `<`, `>`, `@`, `#` are special ONLY at the start of an argument token
+//   (`ForceStartNewToken`); once a bare-word argument/composite starts (`Foo<#`, `foo=<#`, `Write-Output
+//   $x=<#`, `Write-Output foo(1+<#`), literal `(` and `=` do NOT switch the bare argument into an
+//   expression group and `<#` is mid-token literal text, NOT a block comment. Command parameter `-eq<#`
+//   (`ScanParameter` in Command mode) and glued statement-head `return<#` (`ScanIdentifier` Generic
+//   token) likewise stay non-comment; `return <#` separated by whitespace IS a real block comment.
+// - Fail-closed isolation for non-comment `<#`: callers never erase the span's interior command
+//   boundaries (`;`/`|` commands inside stay visible in flow events), and restore outer quote/paren
+//   state at the first `#>` so interior quotes/parens cannot leak past `#>` into outer commands.
+const PS_CONTROL_KEYWORDS = new Set([
+  'if', 'elseif', 'else', 'switch', 'foreach', 'for', 'while', 'do', 'until', 'function',
+  'filter', 'param', 'try', 'catch', 'finally', 'trap', 'class', 'enum', 'using',
+])
+const PS_FLOW_KEYWORDS = new Set(['return', 'throw', 'exit', 'break', 'continue'])
 
-// Pure operand-position check after binary `+` / `,` inside an unclosed `(...)` group/subexpression.
-// Both parseShellFlow and extractPowerShellScriptBlocks share this exact predicate so boundaries never diverge.
-function isPsParenBinaryOperatorRhsStart(text, ltIdx) {
-  const prev = text[ltIdx - 1]
-  if (prev !== '+' && prev !== ',') return false
-  if (ltIdx < 2 || /\s/.test(text[ltIdx - 2])) return false
-  let depth = 0
-  let quote = null
-  for (let i = 0; i < ltIdx - 1; i += 1) {
-    const ch = text[i]
-    if (quote === "'") {
-      if (ch === "'") quote = null
-      continue
-    }
-    if (quote === '"') {
-      if (ch === '`') { i += 1; continue }
-      if (ch === '"') quote = null
-      continue
-    }
-    if (ch === '<' && text[i + 1] === '#') {
-      const end = text.indexOf('#>', i + 2)
-      i = end === -1 ? ltIdx : end + 1
-      continue
-    }
-    if (ch === "'" || ch === '"') { quote = ch; continue }
-    if (ch === '(') depth += 1
-    else if (ch === ')') depth = Math.max(0, depth - 1)
+function psNewFrame(kind) {
+  return {
+    kind,
+    mode: 'expr',
+    expectOperand: true,
+    atArgTokenStart: true,
+    atStmtStart: kind !== 'hash',
+    cmdToken: false,
+    argBareWord: false,
   }
-  return depth > 0
 }
 
-function isPowerShellBlockCommentOperatorStart(text, ltIdx) {
-  return isPsAssignmentRhsStart(text, ltIdx) || isPsParenBinaryOperatorRhsStart(text, ltIdx)
+function psResetStmtFrame(f) {
+  f.mode = 'expr'
+  f.expectOperand = true
+  f.atArgTokenStart = true
+  f.atStmtStart = true
+  f.cmdToken = false
+  f.argBareWord = false
+}
+
+function psSkipSq(text, start) {
+  let i = start + 1
+  while (i < text.length) {
+    if (text[i] === "'") {
+      if (text[i + 1] === "'") { i += 2; continue }
+      return i + 1
+    }
+    i += 1
+  }
+  return text.length
+}
+
+function psSkipVar(text, start) {
+  // Variable token ends before '<' (not a name char); braces handle ${...} names.
+  if (text[start + 1] === '{') {
+    const close = text.indexOf('}', start + 2)
+    return close === -1 ? text.length : close + 1
+  }
+  const m = /^\$(?:[A-Za-z][A-Za-z0-9_]*:)?[A-Za-z0-9_?]+/.exec(text.slice(start, start + 128))
+  return m ? start + m[0].length : start + 1
+}
+
+function computePowerShellBlockComments(text) {
+  const commentEndByStart = new Map()
+  const nonCommentCloseByStart = new Map()
+  const stack = [psNewFrame('root')]
+  let i = 0
+
+  while (i < text.length) {
+    let top = stack[stack.length - 1]
+    const ch = text[i]
+    const next = text[i + 1]
+
+    if (top.kind === 'dq') {
+      if (ch === '`') {
+        if (next === '(') {
+          stack.push(psNewFrame('subexpr'))
+          i += 2
+          continue
+        }
+        i += i + 1 < text.length ? 2 : 1
+        continue
+      }
+      if (ch === '"') {
+        stack.pop()
+        i += 1
+        continue
+      }
+      i += 1
+      continue
+    }
+
+    // Whitespace / newline trivia
+    if (ch === ' ' || ch === '\t' || ch === '\f' || ch === '\v') {
+      if (top.mode === 'cmd') {
+        top.atArgTokenStart = true
+        top.cmdToken = false
+        top.argBareWord = false
+      }
+      i += 1
+      continue
+    }
+    if (ch === '\n' || ch === '\r') {
+      psResetStmtFrame(top)
+      if (top.kind === 'hash') top.atStmtStart = false
+      i += 1
+      continue
+    }
+
+    // Statement / pipeline separators
+    if (ch === ';' || ch === '|' || (ch === '&' && next !== '&')) {
+      psResetStmtFrame(top)
+      if (top.kind === 'hash') top.atStmtStart = false
+      i += 1
+      continue
+    }
+    if ((ch === '&' || ch === '|') && next === ch) {
+      psResetStmtFrame(top)
+      i += 2
+      continue
+    }
+
+    // Line comment at token start (not part of a bare word / generic token)
+    if (ch === '#') {
+      if (i === 0 || /[\s;|&(){}]/.test(text[i - 1])) {
+        while (i < text.length && text[i] !== '\n' && text[i] !== '\r') i += 1
+        continue
+      }
+      if (top.mode === 'cmd') top.atArgTokenStart = false
+      top.atStmtStart = false
+      i += 1
+      continue
+    }
+
+    // Block comment decision at <#
+    if (ch === '<' && next === '#') {
+      if (top.mode === 'expr' || top.atArgTokenStart) {
+        const close = text.indexOf('#>', i + 2)
+        const endExcl = close === -1 ? text.length : close + 2
+        commentEndByStart.set(i, endExcl)
+        // Whitespace trivia: do not change mode, operand expectation, or arg-token boundary.
+        i = endExcl
+        continue
+      }
+      const close = text.indexOf('#>', i + 2)
+      nonCommentCloseByStart.set(i, close === -1 ? text.length : close)
+      // Non-comment mid-word: process interior normally (so real `;` inside stays a separator).
+      i += 1
+      continue
+    }
+
+    // Single-quoted literal
+    if (ch === "'") {
+      const after = psSkipSq(text, i)
+      if (top.mode === 'cmd') {
+        top.atArgTokenStart = false
+        top.cmdToken = false
+        top.argBareWord = true
+      } else {
+        top.expectOperand = false
+      }
+      top.atStmtStart = false
+      i = after
+      continue
+    }
+
+    // Double-quoted expandable string (with $() subexpressions)
+    if (ch === '"') {
+      if (top.mode === 'cmd') {
+        top.atArgTokenStart = false
+        top.cmdToken = false
+        top.argBareWord = true
+      } else {
+        top.expectOperand = false
+      }
+      top.atStmtStart = false
+      stack.push(psNewFrame('dq'))
+      i += 1
+      continue
+    }
+
+    // Here-string opener @' or @" followed by optional spaces/tabs and newline
+    if (ch === '@' && (next === "'" || next === '"') && (i === 0 || /[\s;|&({=,]/.test(text[i - 1]))) {
+      let j = i + 2
+      while (j < text.length && (text[j] === ' ' || text[j] === '\t')) j += 1
+      if (j < text.length && (text[j] === '\n' || text[j] === '\r')) {
+        const quoteCh = next
+        let k = text[j] === '\r' && text[j + 1] === '\n' ? j + 2 : j + 1
+        let after = text.length
+        while (k < text.length) {
+          if (text[k] === quoteCh && text[k + 1] === '@' && (k === 0 || text[k - 1] === '\n')) {
+            after = k + 2
+            break
+          }
+          k += 1
+        }
+        if (top.mode === 'cmd') { top.atArgTokenStart = false; top.cmdToken = false; top.argBareWord = true }
+        else { top.expectOperand = false }
+        top.atStmtStart = false
+        i = after
+        continue
+      }
+    }
+
+    // Subexpression $( and array @( open statement-list contexts
+    if ((ch === '$' || ch === '@') && next === '(') {
+      top.atStmtStart = false
+      if (top.mode === 'cmd') { top.atArgTokenStart = false; top.cmdToken = false }
+      stack.push(psNewFrame(ch === '$' ? 'subexpr' : 'arrayexpr'))
+      i += 2
+      continue
+    }
+    if (ch === '@' && next === '{') {
+      top.atStmtStart = false
+      stack.push(psNewFrame('hash'))
+      i += 2
+      continue
+    }
+    if (ch === '@' && next !== undefined && /[A-Za-z_]/.test(next)) {
+      // Splat variable @name in argument/expression position
+      let j = i + 2
+      while (j < text.length && /[A-Za-z0-9_]/.test(text[j])) j += 1
+      if (top.mode === 'cmd') { top.atArgTokenStart = false; top.cmdToken = false }
+      else { top.expectOperand = false }
+      top.atStmtStart = false
+      i = j
+      continue
+    }
+
+    // Backtick escape outside strings: literalizes next char
+    if (ch === '`') {
+      i += i + 1 < text.length ? 2 : 1
+      if (top.mode === 'cmd') { top.atArgTokenStart = false; top.cmdToken = false }
+      else { top.expectOperand = false }
+      top.atStmtStart = false
+      continue
+    }
+
+    // Bracketed group `[...]` (type literals / index): <# after `[` is comment trivia
+    if (ch === '[') {
+      stack.push(psNewFrame('bracket'))
+      top.atStmtStart = false
+      i += 1
+      continue
+    }
+    if (ch === ']') {
+      if (stack.length > 1 && stack[stack.length - 1].kind === 'bracket') stack.pop()
+      top = stack[stack.length - 1]
+      if (top.mode === 'cmd') { top.atArgTokenStart = false; top.cmdToken = false }
+      else { top.expectOperand = false }
+      top.atStmtStart = false
+      i += 1
+      continue
+    }
+
+    // Open / close braces and parens
+    if (ch === '{') {
+      top.atStmtStart = false
+      stack.push(psNewFrame('scriptblock'))
+      i += 1
+      continue
+    }
+    if (ch === '}') {
+      if (stack.length > 1 && (top.kind === 'scriptblock' || top.kind === 'hash')) {
+        stack.pop()
+        top = stack[stack.length - 1]
+      }
+      if (top.mode === 'cmd') { top.atArgTokenStart = false; top.cmdToken = false }
+      else { top.expectOperand = false }
+      top.atStmtStart = false
+      i += 1
+      continue
+    }
+    if (ch === '(') {
+      const inCmdBareWord = top.mode === 'cmd' && !top.cmdToken && !top.atArgTokenStart && top.argBareWord
+      if (inCmdBareWord) {
+        // Argument-mode composite bare word like `foo(`: literal `(` inside bare argument.
+        top.atArgTokenStart = false
+        i += 1
+        continue
+      }
+      // Statement-start, expression, command-head-adjacent, or fresh argument `(` opens expression group.
+      top.atStmtStart = false
+      top.cmdToken = false
+      top.argBareWord = false
+      stack.push(psNewFrame('paren'))
+      i += 1
+      continue
+    }
+    if (ch === ')') {
+      if (stack.length > 1 && top.kind !== 'root' && top.kind !== 'scriptblock' && top.kind !== 'hash') {
+        stack.pop()
+        top = stack[stack.length - 1]
+      }
+      if (top.mode === 'cmd') {
+        top.atArgTokenStart = false
+        top.cmdToken = false
+      } else {
+        top.expectOperand = false
+      }
+      top.atStmtStart = false
+      i += 1
+      continue
+    }
+
+    // Variable reference $name / $env:NAME / ${...} (outside $() handled above)
+    if (ch === '$') {
+      const afterVar = psSkipVar(text, i)
+      top.atStmtStart = false
+      if (top.mode === 'cmd') {
+        top.cmdToken = false
+        // After a simple variable argument, glued characters (=, <, etc.) stay in the same argument token.
+        top.atArgTokenStart = /\s/.test(text[afterVar] ?? '')
+        if (text[afterVar] === '(') top.atArgTokenStart = false
+      } else {
+        top.expectOperand = false
+      }
+      i = afterVar
+      continue
+    }
+
+    // Operators and assignment in expression mode
+    if (top.mode === 'expr') {
+      if (ch === '=' || ch === '+' || ch === '*' || ch === '/' || ch === '%' || ch === '!' || ch === ',') {
+        top.expectOperand = true
+        top.atStmtStart = false
+        i += 1
+        continue
+      }
+      if (ch === '-' && next !== undefined && /[A-Za-z_?]/.test(next)) {
+        let j = i + 1
+        while (j < text.length && /[A-Za-z_?]/.test(text[j])) j += 1
+        // ScanParameter in expression mode stops before '<' (and non-letters): following <# is a comment token.
+        top.expectOperand = true
+        top.atStmtStart = false
+        i = j
+        continue
+      }
+      if (ch === ':' || ch === '?') {
+        top.expectOperand = true
+        i += 1
+        continue
+      }
+      if (ch === '.' && next === '.') {
+        top.expectOperand = true
+        i += 2
+        continue
+      }
+      if (/[0-9]/.test(ch)) {
+        let j = i + 1
+        while (j < text.length && /[0-9a-zA-Z_.]/.test(text[j])) j += 1
+        top.expectOperand = false
+        top.atStmtStart = false
+        i = j
+        continue
+      }
+      if (/[A-Za-z_]/.test(ch)) {
+        let j = i + 1
+        while (j < text.length && /[A-Za-z0-9_]/.test(text[j])) j += 1
+        const word = text.slice(i, j).toLowerCase()
+        const nextCh = text[j]
+        if (top.atStmtStart) {
+          if (PS_CONTROL_KEYWORDS.has(word) && nextCh !== undefined && /\s/.test(nextCh)) {
+            // Control-flow keyword header: condition/expression follows (e.g. `if (`).
+            top.atStmtStart = false
+            top.expectOperand = true
+            i = j
+            continue
+          }
+          if (PS_FLOW_KEYWORDS.has(word) && nextCh !== undefined && /\s/.test(nextCh)) {
+            // `return`/`throw`/`exit` keyword expects a pipeline/statement next.
+            top.atStmtStart = true
+            top.expectOperand = true
+            i = j
+            continue
+          }
+          // Bare word at statement/pipeline start: command head (Command mode).
+          // `<` immediately after generic command word is absorbed by ScanGenericToken -> `Foo<#` non-comment.
+          top.mode = 'cmd'
+          top.atStmtStart = false
+          top.atArgTokenStart = false
+          top.cmdToken = true
+          top.argBareWord = false
+          i += 1
+          continue
+        }
+        // Identifier word inside expression (after operand or operator)
+        top.expectOperand = false
+        i = j
+        continue
+      }
+      // Fallback char in expr mode: treat as token separator (so a following `<#` is at token start)
+      top.atStmtStart = false
+      i += 1
+      continue
+    }
+
+    // Remaining chars in command / argument mode
+    // `=` after command-head or bare arg does not start assignment RHS here.
+    if (top.mode === 'cmd') {
+      if (top.atStmtStart) {
+        top.mode = 'cmd'
+        top.atStmtStart = false
+        top.atArgTokenStart = false
+        top.cmdToken = true
+        top.argBareWord = false
+        i += 1
+        continue
+      }
+      if (ch === ',') {
+        // Inside a bare-word composite (e.g. `bar(2,`), `,` is literal argument text; outside it separates elements.
+        if (!top.argBareWord) top.atArgTokenStart = true
+        top.cmdToken = false
+        i += 1
+        continue
+      }
+      if (ch === '-' && top.atArgTokenStart) {
+        // Command parameter token `-eq`: ScanParameter in command mode absorbs `<` mid-token.
+        top.atArgTokenStart = false
+        top.argBareWord = true
+        i += 1
+        continue
+      }
+      // Ordinary char inside command name or argument: keeps token continuation state.
+      if (!top.cmdToken && top.atArgTokenStart) top.argBareWord = true
+      top.atArgTokenStart = false
+      i += 1
+      continue
+    }
+
+    i += 1
+  }
+
+  return { commentEndByStart, nonCommentCloseByStart }
 }
 
 function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpansion, powerShell = false } = {}) {
+  const psBlockSpans = powerShell ? computePowerShellBlockComments(text) : null
   const events = []
   let current = []
   let segStart = -1
@@ -3398,6 +3786,9 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
   let prevUnquotedDollar = false
   let nextRedir = false
   let quote = null
+  let psIsolateCloseIdx = -1
+  let psIsolateSaved = null
+  let psSkipHashLineComment = false
   let dqParamStack = [] // frames for unescaped ${...} inside double quotes: { quote: '"' | null, depth: number }
   const frames = [] // { kind: 'paren' | '`', outerQuote: '"' | null, parenDepth: number, outerBrace: { stack, session, paramDepth } | null }
 
@@ -3687,6 +4078,27 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
 
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
+    if (powerShell && psIsolateCloseIdx !== -1 && i >= psIsolateCloseIdx) {
+      // Non-comment/ambiguous `<# ... #>` isolation boundary: restore outer quote/group state so interior
+      // quotes or parens never leak past the first `#>`, while keeping interior `;`/`|` command events visible.
+      if (quote !== psIsolateSaved.quote) {
+        quote = psIsolateSaved.quote
+        buf = ''
+        hasToken = false
+        tokenRedir = false
+        tokenQuoted = false
+      }
+      if (subshellDepth > psIsolateSaved.subshellDepth || frames.length > psIsolateSaved.framesLen) {
+        flushToken()
+        while (subshellDepth > psIsolateSaved.subshellDepth) popSubshell()
+        frames.length = Math.min(frames.length, psIsolateSaved.framesLen)
+      }
+      while (braceStack.length > psIsolateSaved.braceStackLen) braceStack.pop()
+      paramDepth = psIsolateSaved.paramDepth
+      psIsolateCloseIdx = -1
+      psIsolateSaved = null
+      psSkipHashLineComment = true
+    }
     if (quote === "'") {
       if (ch === "'") {
         quote = null
@@ -3847,14 +4259,24 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       i += 1
       continue
     }
-    if (powerShell && ch === '<' && text[i + 1] === '#' && paramDepth === 0
-      && ((!hasToken && (i === 0 || /[\s;|&()]/.test(text[i - 1]))) || isPowerShellBlockCommentOperatorStart(text, i))) {
-      // Token-start or assignment-RHS <# ... #> is whitespace trivia (Foo<#Bar#> is not a comment).
-      const blockEnd = text.indexOf('#>', i + 2)
-      i = blockEnd === -1 ? text.length : blockEnd + 1
-      continue
+    if (powerShell && ch === '<' && text[i + 1] === '#' && paramDepth === 0) {
+      const blockEndExclusive = psBlockSpans.commentEndByStart.get(i)
+      if (blockEndExclusive !== undefined) {
+        // Mode-aware real block comment: whitespace trivia. Unclosed `<#` runs to EOF; first `#>` closes it
+        // and scanning resumes right after `#>` (`#>1`/`#>foo`/`#>;` re-enter outer flow). Interior quotes/parens never cross.
+        i = blockEndExclusive - 1
+        continue
+      }
+      if (psIsolateCloseIdx === -1) {
+        // Non-comment `<#` (argument-mode bare word like `Foo<#` / `foo=<#` / `foo(1+<#`, or command parameter
+        // `-eq<#`): do NOT skip interior command separators. Record close position for state isolation only.
+        psIsolateCloseIdx = psBlockSpans.nonCommentCloseByStart.get(i)
+        psIsolateSaved = { quote, framesLen: frames.length, subshellDepth, braceStackLen: braceStack.length, paramDepth }
+      }
     }
-    if (ch === '#' && paramDepth === 0 && !hasToken && (i === 0 || /[\s;|&()]/.test(text[i - 1]))) {
+    if (psSkipHashLineComment) {
+      psSkipHashLineComment = false
+    } else if (ch === '#' && paramDepth === 0 && !hasToken && (i === 0 || /[\s;|&()]/.test(text[i - 1]))) {
       // Unquoted line comment at word start: skip trivia up to (not including) the line break.
       while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i += 1
       continue
@@ -4635,37 +5057,24 @@ function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0) {
 // `rhsStart`: stops at top-level `;`, newline, pipeline `|`, or a `)` that closes an enclosing
 // `$(...)` / grouping outside RHS parentheses. Honors single quotes (`''` escape), double quotes
 // and PowerShell backtick escapes so quoted `;`/`)`/`+` never terminate the RHS early.
-function stripPsBlockComments(text) {
+function stripPsBlockComments(text, from = 0, to = text.length, comments = computePowerShellBlockComments(text)) {
   let out = ''
-  let quote = null
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i]
-    if (quote === "'") {
-      out += ch
-      if (ch === "'") {
-        if (text[i + 1] === "'") { out += "'"; i += 1 } else quote = null
-      }
-      continue
-    }
-    if (quote === '"') {
-      out += ch
-      if (ch === '`') { if (i + 1 < text.length) { out += text[i + 1]; i += 1 } continue }
-      if (ch === '"') quote = null
-      continue
-    }
-    if (ch === "'" || ch === '"') { quote = ch; out += ch; continue }
-    if (ch === '<' && text[i + 1] === '#') {
-      const end = text.indexOf('#>', i + 2)
-      i = end === -1 ? text.length : end + 1
-      out += ' '
-      continue
-    }
-    out += ch
+  let cursor = from
+  for (const [start, end] of comments.commentEndByStart) {
+    if (end <= from) continue
+    if (start >= to) break
+    const lo = Math.max(start, from)
+    const hi = Math.min(end, to)
+    if (lo < cursor) continue
+    out += text.slice(cursor, lo)
+    out += ' '
+    cursor = hi
   }
+  out += text.slice(cursor, to)
   return out
 }
 
-function scanPsAssignmentRhsEnd(text, rhsStart) {
+function scanPsAssignmentRhsEnd(text, rhsStart, comments = computePowerShellBlockComments(text)) {
   let parenDepth = 0
   let quote = null
   for (let i = rhsStart; i < text.length; i += 1) {
@@ -4684,9 +5093,8 @@ function scanPsAssignmentRhsEnd(text, rhsStart) {
     }
     if (ch === '`') { i += 1; continue }
     if (ch === "'" || ch === '"') { quote = ch; continue }
-    if (ch === '<' && text[i + 1] === '#') {
-      const end = text.indexOf('#>', i + 2)
-      i = end === -1 ? text.length : end + 1
+    if (ch === '<' && text[i + 1] === '#' && comments.commentEndByStart.has(i)) {
+      i = comments.commentEndByStart.get(i) - 1
       continue
     }
     if (ch === '(') { parenDepth += 1; continue }
@@ -4729,7 +5137,7 @@ const PS_DQ_BACKTICK_ESCAPES = new Map([
 
 // Return index of the `)` matching `(` at openIdx in raw PowerShell text, or -1 when unbalanced.
 // Honors single quotes (`''` escape), double quotes and backtick escapes so quoted parens never count.
-function scanPsParenClose(text, openIdx) {
+function scanPsParenClose(text, openIdx, comments = computePowerShellBlockComments(text)) {
   let depth = 0
   let quote = null
   for (let i = openIdx; i < text.length; i += 1) {
@@ -4748,9 +5156,8 @@ function scanPsParenClose(text, openIdx) {
     }
     if (ch === '`') { i += 1; continue }
     if (ch === "'" || ch === '"') { quote = ch; continue }
-    if (ch === '<' && text[i + 1] === '#') {
-      const end = text.indexOf('#>', i + 2)
-      i = end === -1 ? text.length : end + 1
+    if (ch === '<' && text[i + 1] === '#' && comments.commentEndByStart.has(i)) {
+      i = comments.commentEndByStart.get(i) - 1
       continue
     }
     if (ch === '(') depth += 1
@@ -5335,22 +5742,29 @@ function extractInlineShellScripts(tokens) {
 
 function extractPowerShellScriptBlocks(rawText) {
   const blocks = []
+  const psBlockSpans = computePowerShellBlockComments(rawText)
   let quote = null
   let hereQuote = null // "'" for @'...'@ or '"' for @"..."@
   const subExprStack = [] // { parenDepth: number, outerQuote: '"' | 'here"' }
-  let blockComment = false
+  let psIsolateCloseIdx = -1
+  let psIsolateSaved = null
+  let psSkipHashLineComment = false
   let lineComment = false
   let depth = 0
   let start = -1
   for (let i = 0; i < rawText.length; i += 1) {
     const ch = rawText[i]
     const next = rawText[i + 1]
+    if (psIsolateCloseIdx !== -1 && i >= psIsolateCloseIdx) {
+      quote = psIsolateSaved.quote
+      hereQuote = psIsolateSaved.hereQuote
+      subExprStack.length = psIsolateSaved.subExprLen
+      psIsolateCloseIdx = -1
+      psIsolateSaved = null
+      psSkipHashLineComment = true
+    }
     if (lineComment) {
       if (ch === '\n' || ch === '\r') lineComment = false
-      continue
-    }
-    if (blockComment) {
-      if (ch === '#' && next === '>') { blockComment = false; i += 1 }
       continue
     }
     if (hereQuote === "'") {
@@ -5418,9 +5832,17 @@ function extractPowerShellScriptBlocks(rawText) {
         continue
       }
     }
-    const atTokenStart = i === 0 || /[\s;|&(){}]/.test(rawText[i - 1]) || isPowerShellBlockCommentOperatorStart(rawText, i)
-    if (atTokenStart && ch === '<' && next === '#') { blockComment = true; i += 1; continue }
-    if (atTokenStart && ch === '#') { lineComment = true; continue }
+    const atTokenStart = i === 0 || /[\s;|&(){}]/.test(rawText[i - 1])
+    if (ch === '<' && next === '#') {
+      const blockEndExclusive = psBlockSpans.commentEndByStart.get(i)
+      if (blockEndExclusive !== undefined) { i = blockEndExclusive - 1; continue }
+      if (psIsolateCloseIdx === -1) {
+        psIsolateCloseIdx = psBlockSpans.nonCommentCloseByStart.get(i)
+        psIsolateSaved = { quote, hereQuote, subExprLen: subExprStack.length }
+      }
+    }
+    if (psSkipHashLineComment) { psSkipHashLineComment = false }
+    else if (atTokenStart && ch === '#') { lineComment = true; continue }
     if (ch === "'" || ch === '"') { quote = ch; continue }
     if (subExprStack.length > 0) {
       if (ch === '(') {
@@ -6639,6 +7061,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
   // evaluated as an operand of THAT command rather than only a separate grouping event.
   const psRawAssignByEvIdx = new Map()
   const psParenArgByEvIdx = new Map()
+  const psCommentSpans = powerShell ? computePowerShellBlockComments(rawText) : null
   if (powerShell) {
     for (let idx = 0; idx < events.length; idx += 1) {
       const ev = events[idx]
@@ -6646,19 +7069,19 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       const m = /^\s*\$(env:)?([A-Za-z_][A-Za-z0-9_]*)\s*(\+?=)\s*/i.exec(rawText.slice(ev.startOffset, ev.startOffset + 160))
       if (m !== null) {
         const rhsStart = ev.startOffset + m[0].length
-        const rhsEnd = scanPsAssignmentRhsEnd(rawText, rhsStart)
+        const rhsEnd = scanPsAssignmentRhsEnd(rawText, rhsStart, psCommentSpans)
         psRawAssignByEvIdx.set(idx, {
           name: m[1] ? `env:${m[2]}` : m[2],
-          rhsRaw: stripPsBlockComments(rawText.slice(rhsStart, rhsEnd)).trim(),
+          rhsRaw: stripPsBlockComments(rawText, rhsStart, rhsEnd, psCommentSpans).trim(),
           isAppend: m[3] === '+=',
         })
       }
       if (m === null && ev.nextSep === '(' && typeof ev.endOffset === 'number'
         && rawText[ev.endOffset] === '(' && events[idx + 1]?.kind === 'push' && events[idx + 1].grouping === true
         && ev.tokens.length > 0 && !String(ev.tokens[ev.tokens.length - 1]?.value ?? '').startsWith('{')) {
-        const closeIdx = scanPsParenClose(rawText, ev.endOffset)
+        const closeIdx = scanPsParenClose(rawText, ev.endOffset, psCommentSpans)
         if (closeIdx !== -1) {
-          psParenArgByEvIdx.set(idx, { innerRaw: rawText.slice(ev.endOffset + 1, closeIdx) })
+          psParenArgByEvIdx.set(idx, { innerRaw: stripPsBlockComments(rawText, ev.endOffset + 1, closeIdx, psCommentSpans) })
         }
       }
     }
@@ -6829,7 +7252,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     // resulting argument values into this command's own path candidates (independent of outer LHS).
     const psParenArg = powerShell && cmdIdx !== -1 ? psParenArgByEvIdx.get(evIdx) : undefined
     if (psParenArg !== undefined && psEvalOut?.evalPsConcatExpr) {
-      const argRes = psEvalOut.evalPsConcatExpr(stripPsBlockComments(psParenArg.innerRaw))
+      const argRes = psEvalOut.evalPsConcatExpr(psParenArg.innerRaw)
       if (argRes.ok && argRes.values.length > 0) {
         for (const baseDir of bases) {
           for (const argVal of argRes.values) {

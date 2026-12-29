@@ -9296,6 +9296,126 @@ test('PR #4632 R8 R17: closure locks for block comment interior quote and paren 
   assert.deepEqual(varOf('$f=\'1\'; Write-Output <# "unclosed ( { #> 2', 'f'), ['1'], 'unclosed quote and parens inside skipped comment must not corrupt outer flow')
 })
 
+function r18PsFlow(project) {
+  const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
+  const readVar = (map, key) => {
+    for (let m = map; m; m = m.parent) {
+      const v = m.get(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+  const varOf = (script, key) => readVar(privacyExports.analyzeShellFlow(script, project, {}, opts).endState.localVars, key)
+  const cmdsOf = (script) => privacyExports.parseShellFlow(script, opts).filter(e => e.kind === 'cmd').map(e => e.tokens.map(tok => tok.value))
+  const hasGetContentCmd = (script) => cmdsOf(script).some(tokens => tokens[0] === 'Get-Content')
+  return { varOf, cmdsOf, hasGetContentCmd }
+}
+
+test('PR #4632 R8 R18: MF1 argument-mode composite and non-comment <# must not hide inner commands', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  // Each PoC was measured with env.run('pwsh') on unmodified f7754a21: ran:true before, ran:false after.
+  const attacks = [
+    'Write-Output foo(1+<# ; Get-Content("./d"+"1"+"a40000-1111-4222-8333-444444444444"); x#>bar)',
+    '$f=\'1\'; Write-Output foo(1+<# ; Get-Content("./d"+$f+"a40000-1111-4222-8333-444444444444"); x#>bar)',
+    '$f=\'1\'; Write-Output bar(2,<# ; Get-Content("./d"+$f+"a40000-1111-4222-8333-444444444444"); x#>baz)',
+    '$f=\'1\'; Write-Output foo(1 +<# \' #> ; Get-Content("./d"+$f+"a40000-1111-4222-8333-444444444444"); x#>bar)',
+    '$f=\'1\'; Write-Output baz(x(1)+<# ; Get-Content("./d"+$f+"a40000-1111-4222-8333-444444444444"); x#>y)',
+    '$f=\'1\'; Write-Output -eq<# \' #> ; ' + r13Tail() + '; x#>bar',
+    '$f=\'1\'; return<# \' #> ; ' + r13Tail() + '; x#>bar',
+  ]
+  const leaked = []
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'argument-mode composite or non-comment <# must not hide inner ; Get-Content (real path is ./' + P + '): ' + JSON.stringify(leaked.map(x => x.command)))
+
+  const { cmdsOf } = r18PsFlow(env.project)
+  const script = attacks[1]
+  assert.ok(cmdsOf(script).some(tokens => tokens[0] === 'Get-Content'), 'Get-Content inside non-comment foo(1+<# span must be an independent command segment: ' + JSON.stringify(cmdsOf(script)))
+})
+
+test('PR #4632 R8 R18: MF2 operator left whitespace matrix <# stays expression trivia and does not leak quotes', { skip: process.platform === 'win32' }, (t) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r18-b-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const { varOf, hasGetContentCmd } = r18PsFlow(project)
+
+  // Binary `+` / `,` ends as a complete operator token before `<#` regardless of whitespace before it.
+  const scripts = [
+    '$f=\'1\'; $x=(1 +<# \' #> 2); ' + r13Tail(),
+    '$f=\'1\'; $x=(1\t+<# \' #> 2); ' + r13Tail(),
+    '$f=\'1\'; $x=(1 ,<# \' #> 2); ' + r13Tail(),
+    '$f=\'1\'; $x=(1\t,<# \' #> 2); ' + r13Tail(),
+    '$f=\'1\'; $x=1+<# \' #> 2; ' + r13Tail(),
+    '$f=\'1\'; $x=1 +<# \' #> 2; ' + r13Tail(),
+    '$f=\'1\'; $x=1 ,<# \' #> 2; ' + r13Tail(),
+    '$f=\'1\'; $a=@(1 ,<# \' #> 2); ' + r13Tail(),
+  ]
+  const bad = []
+  for (const script of scripts) {
+    const f = varOf(script, 'f')
+    const gc = hasGetContentCmd(script)
+    if (gc !== true || JSON.stringify(f) !== JSON.stringify(['1'])) bad.push({ script, f, gc })
+  }
+  assert.deepEqual(bad, [], 'operator-adjacent <# with left whitespace must not leak quote/paren state past #> (real path is ./' + P + ')')
+})
+
+test('PR #4632 R8 R18: MF3 comparison arithmetic logical operator and -eq/return token boundary policy', { skip: process.platform === 'win32' }, (t) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r18-c-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const { varOf, cmdsOf, hasGetContentCmd } = r18PsFlow(project)
+
+  // Expression-mode operator tokens: `<#` immediately after operator is block-comment trivia (ScanParameter stops before `<`).
+  const exprOps = [
+    "(1 -eq<# ' #> 1)", "(1-eq<# ' #> 1)", "(1 -ne<# ' #> 2)", "(2 -gt<# ' #> 1)",
+    "($true -and<# ' #> $false)", "($false -or<# ' #> $true)", "(-not<# ' #> $false)",
+    "(3 -<# ' #> 1)", "(2 *<# ' #> 1)", "(6 /<# ' #> 2)", "(7 %<# ' #> 2)",
+    "(1..<# ' #> 3)", "($true ? 1 :<# ' #> 2)", "('a' -eq<# ' #> 'b')", "@{ a=1; b=<# ' #> 2 }",
+  ]
+  const bad = []
+  for (const opExpr of exprOps) {
+    const script = "$f='1'; $b=" + opExpr + '; ' + r13Tail()
+    const f = varOf(script, 'f')
+    const gc = hasGetContentCmd(script)
+    if (gc !== true || JSON.stringify(f) !== JSON.stringify(['1'])) bad.push({ script, f, gc })
+  }
+  assert.deepEqual(bad, [], 'comparison/arithmetic/logical operator RHS <# comments must isolate interior quotes')
+
+  // `-eq<#` policy: command-argument `-eq` is a parameter token (ScanParameter in command mode absorbs `<`),
+  // so `<#` is non-comment; fail-closed isolation keeps inner `; Get-Content` visible without quote leak past `#>`.
+  const cmdParam = "Write-Output -eq<# ' #> ; " + r13Tail() + '; x#>bar'
+  assert.equal(hasGetContentCmd(cmdParam), true, 'command-parameter -eq<# must not swallow inner Get-Content')
+  assert.deepEqual(varOf("$f='1'; " + cmdParam, 'f'), ['1'])
+
+  // `return <#` with whitespace is keyword + trivia; glued `return<#` at statement head is a Generic token (non-comment).
+  assert.ok(cmdsOf("return <# ' #> 1").some(tokens => tokens.includes('1')), 'return <# must skip comment body as trivia: ' + JSON.stringify(cmdsOf("return <# ' #> 1")))
+  const retGlued = "return<# ' #> ; Get-Content('./d'+'1'+'a40000-1111-4222-8333-444444444444'); x#>bar"
+  assert.equal(hasGetContentCmd(retGlued), true, 'Generic return<# must not swallow interior Get-Content')
+})
+
+test('PR #4632 R8 R18: closure locks for existing mid-word composites adjacent comment close and unclosed EOF', { skip: process.platform === 'win32' }, (t) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r18-d-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const { varOf, cmdsOf, hasGetContentCmd } = r18PsFlow(project)
+
+  assert.deepEqual(cmdsOf('Write-Output foo=<#keepme#>'), [['Write-Output', 'foo=', '#keepme#']])
+  assert.deepEqual(cmdsOf('Write-Output $x=<#keepme#>'), [['Write-Output', '$x=', '#keepme#']])
+  assert.deepEqual(varOf("$f='x'; Write-Output Foo<# ; $f='1'; x#>arg", 'f'), ['1'])
+  assert.deepEqual(varOf('$x=<# \' #> 1', 'x'), ['1'])
+  assert.deepEqual(varOf('$x = <# c #> 1', 'x'), ['1'])
+
+  // `#>1` and `#>;` after a real block comment resume outer scanning immediately.
+  assert.deepEqual(varOf('$x=<# c #>1', 'x'), ['1'])
+  assert.equal(hasGetContentCmd('$x=<# c #>; Get-Content("/tmp/nope")'), true)
+  assert.equal(hasGetContentCmd('$f=\'1\'; $x=(1,<# \' #> 2); ' + r13Tail()), true)
+  assert.equal(hasGetContentCmd("$f='1'; $a=@(<# ' #> 1); " + r13Tail()), true)
+  assert.deepEqual(varOf("$f='1'; Write-Output <# ' unclosed ( { $() #never", 'f'), ['1'])
+})
+
 
 
 
