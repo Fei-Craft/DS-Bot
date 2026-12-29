@@ -2529,7 +2529,7 @@ export function install(rt) {
   // A released session (turn cancelled, bot deleted, conversation reset) will
   // never see its closing send(): close the bubble with what was generated and
   // drop the accumulator so the entry does not linger until the LRU evicts it.
-  rt.onSessionReleased?.((id) => { closeTypingStream(id) })
+  const offSessionReleased = rt.onSessionReleased?.((id) => { closeTypingStream(id) })
   const untaintCoordReport = (workId) => {
     if (typeof workId === 'string' && workId !== '') taintedCoordWorks.delete(workId)
   }
@@ -8721,6 +8721,7 @@ export function install(rt) {
     streamTyping.clear()
     offReplyStream?.()
     offReplyStream = undefined
+    offSessionReleased?.()
     for (const store of platformLoginStores.values()) store.clear()
     platformLoginStores.clear()
     disposePromise = Promise.all([...runners.keys()].map(id => stop(id))).then(async () => {
