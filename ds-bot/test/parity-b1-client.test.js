@@ -129,17 +129,9 @@ test('CommandPalette uses ESCAPE_PRIORITY.PALETTE and ReleaseNotesDialog uses re
   assert.match(dialogSrc, /palette:\s*mask\([^)]*ESCAPE_PRIORITY\.PALETTE\)/)
   assert.match(dialogSrc, /useModalFocusTrap\(/)
 
-  const hooksSrc = readFileSync(new URL('../src/client/overlay-hooks.js', import.meta.url), 'utf8')
-  assert.match(hooksSrc, /useModalFocusTrap.*from '\.\/modal-focus-trap\.js'/)
-
-  const focusTrapSrc = readFileSync(new URL('../src/client/modal-focus-trap.js', import.meta.url), 'utf8')
-  const ownershipImport = focusTrapSrc.match(/import\s*\{([^}]*)\}\s*from\s*'\.\/popup-ownership\.js'/)
-  assert.ok(ownershipImport, 'modal-focus-trap.js must import shared inert locks from ./popup-ownership.js')
-  assert.match(ownershipImport[1], /\bacquireInert\b/)
-  assert.match(ownershipImport[1], /\breleaseInert\b/)
-  assert.doesNotMatch(focusTrapSrc, /from\s*'\.\/overlay-hooks\.js'/)
-  assert.match(focusTrapSrc, /acquireInert\(el\)/)
-  assert.match(focusTrapSrc, /releaseInert\(el\)/)
+  const hooksSrc = readFileSync(new URL('../src/client/focus-trap.js', import.meta.url), 'utf8')
+  assert.match(hooksSrc, /acquireInert\(el\)/)
+  assert.match(hooksSrc, /releaseInert\(el\)/)
 
   // Sanity check ref-counted inert lock behavior directly.
   const el = { inert: false }

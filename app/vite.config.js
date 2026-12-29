@@ -278,6 +278,7 @@ const EAGER_CSS_SPECS = [
   ['member-status.js', ['MEMBER_CSS']],
   ['group-activity.js', ['GROUP_ACTIVITY_CSS']],
   ['approval-card.js', ['APPROVAL_CARD_CSS']],
+  ['worker-view.js', ['WORKER_CSS']],
 ]
 
 const VIRTUAL_EAGER_CSS_ID = 'virtual:ds-bot-eager.css'
@@ -456,7 +457,7 @@ const ownPrimitives = createOwnPrimitivesPlugin()
 // parts are files of their own, and `icons.js`, `motion.js` and `ui/deep-view.js` re-export
 // them. A re-export counts as an import of the start code, so without a chunk of their own
 // they would load at start. `npm run first-load` lists what else could move here.
-const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/]client[\\/](?:icons-more|modal-focus-trap|motion-controls|style-compile|ui[\\/]deep-view-row)\.js$/
+const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/]client[\\/](?:icons-more|motion-controls|style-compile|ui[\\/]deep-view-row)\.js$/
 
 // The window loads the build from the app's own scheme, so asset paths stay relative.
 export default defineConfig({
