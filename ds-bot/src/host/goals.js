@@ -631,10 +631,59 @@ export function install(rt) {
     }).catch(error => rt.warn('ds-bot: goal outcome report for %s failed: %s', room.name, error))
   }
 
+  const snapshotGoalState = (room) => ({
+    hasGoal: Object.hasOwn(room, 'goal'),
+    goal: room.goal === undefined ? undefined : structuredClone(room.goal),
+    hasPastGoals: Object.hasOwn(room, 'pastGoals'),
+    pastGoals: room.pastGoals === undefined ? undefined : structuredClone(room.pastGoals),
+  })
+
+  const restoreGoalState = (room, snap) => {
+    if (snap.hasGoal) room.goal = snap.goal
+    else delete room.goal
+    if (snap.hasPastGoals) room.pastGoals = snap.pastGoals
+    else delete room.pastGoals
+  }
+
+  // Persist a goal mutation durably before any irreversible side effect runs.
+  // If the required save fails (e.g. lost lock, read-only transition, or I/O error),
+  // roll back the in-memory goal fields unless a concurrent mutation already moved them.
+  async function saveGoalMutation(room, snap) {
+    const expectedGoal = room.goal
+    const expectedGoalId = expectedGoal?.id
+    const expectedRevision = expectedGoal?.revision
+    const expectedPastGoals = room.pastGoals
+    const expectedPastLen = Array.isArray(expectedPastGoals) ? expectedPastGoals.length : -1
+    const expectedPastTailId = expectedPastLen > 0 ? expectedPastGoals[expectedPastLen - 1]?.id : undefined
+    try {
+      await rt.save({ required: true })
+    } catch (error) {
+      const sameGoal = room.goal === expectedGoal
+        && room.goal?.id === expectedGoalId
+        && room.goal?.revision === expectedRevision
+      const curPast = room.pastGoals
+      const curPastLen = Array.isArray(curPast) ? curPast.length : -1
+      const curPastTailId = curPastLen > 0 ? curPast[curPastLen - 1]?.id : undefined
+      const samePast = curPast === expectedPastGoals
+        && curPastLen === expectedPastLen
+        && curPastTailId === expectedPastTailId
+      if (sameGoal && samePast) restoreGoalState(room, snap)
+      throw error
+    }
+  }
+
+  async function announceAndFlush(room, reply) {
+    if (reply === undefined) return
+    announce(room, reply)
+    if (typeof rt.save === 'function') await rt.save().catch(() => {})
+  }
+
   // goal-draft { roomId, text }: the user's one-line ask opens a drafting goal.
   // `origin` marks an external channel's ask (the API passes via 'api') so the
   // ledger line it becomes is never mistaken for the owner's own words.
   async function goalDraft(roomId, text, origin) {
+    const readOnly = rt.readOnly?.()
+    if (readOnly !== undefined) return { error: readOnly, code: 'bot/read-only' }
     const room = rt.roomOf(roomId)
     if (room === undefined) return { error: 'Unknown group chat' }
     const input = String(text ?? '').trim()
@@ -645,11 +694,12 @@ export function install(rt) {
       return { error: 'This group already has a goal. Stop it first.' }
     }
     const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
+    const snap = snapshotGoalState(room)
     const result = draftGoal(room, { brief: input, by: 'user' })
     if (result.error !== undefined) return { error: result.error }
     const goalId = result.goal?.id ?? room.goal?.id
-    announce(room, result.reply)
-    await rt.save()
+    await saveGoalMutation(room, snap)
+    await announceAndFlush(room, result.reply)
     await queueGoalRelay(room, 'draft', `[Goal request]\n${input}`, 'You', origin, { stopGen: entryStopGen, goalId })
     return {}
   }
@@ -657,6 +707,8 @@ export function install(rt) {
   // goal-control { roomId, goalId, action, stopWork? }: the user's pause, resume,
   // stop and clear from the goal panel.
   async function goalControl(roomId, body = {}, origin = undefined) {
+    const readOnly = rt.readOnly?.()
+    if (readOnly !== undefined) return { error: readOnly, code: 'bot/read-only' }
     const room = rt.roomOf(roomId)
     if (room === undefined) return { error: 'Unknown group chat' }
     const goal = room.goal
@@ -664,9 +716,10 @@ export function install(rt) {
     const action = String(body.action ?? '')
     if (action === 'pause') {
       if (goal.status !== 'active') return { error: wrongState(room, goal, 'pause', 'active') }
+      const snap = snapshotGoalState(room)
       const result = pauseGoal(room, 'user')
-      announce(room, result.reply)
-      await rt.save()
+      await saveGoalMutation(room, snap)
+      await announceAndFlush(room, result.reply)
       if (body.stopWork === true) await rt.stopRoomWork(room.id)
       else void rt.settleRoomReports?.(room.id).catch(() => {})
       return {}
@@ -677,20 +730,22 @@ export function install(rt) {
       if (admin === undefined) return { error: 'This group has no admin. Set one in the group settings first.' }
       const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
       const goalId = goal.id
+      const snap = snapshotGoalState(room)
       const result = resumeGoal(room, 'user')
+      await saveGoalMutation(room, snap)
       rt.clearRoomIdleStreak?.(room.id)
-      announce(room, result.reply)
-      await rt.save()
+      await announceAndFlush(room, result.reply)
       await queueGoalRelay(room, 'resume', '[Goal resumed]', 'You', origin, { stopGen: entryStopGen, goalId })
       return {}
     }
     if (action === 'stop') {
       if (!['drafting', 'active', 'paused'].includes(goal.status)) return { error: wrongState(room, goal, 'stop', 'drafting, active or paused') }
+      const snap = snapshotGoalState(room)
+      const result = stopGoal(room, 'Stopped by the user', 'user')
+      await saveGoalMutation(room, snap)
       const mainBotId = rt.state?.mainBotIds?.[0]
       const mainWaiting = mainBotId !== undefined && rt.hasRoomReportFor?.(room.id, mainBotId) === true
-      const result = stopGoal(room, 'Stopped by the user', 'user')
-      announce(room, result.reply)
-      await rt.save()
+      await announceAndFlush(room, result.reply)
       await rt.stopRoomWork(room.id)
       notifyMainGoalOutcome(room, result.goal, { by: 'user', skip: mainWaiting })
       return {}
@@ -699,9 +754,10 @@ export function install(rt) {
       if (goal.status === 'active' || goal.status === 'paused') {
         return { error: `The goal of "${room.name}" is ${goal.status}; clear needs it to be drafting, complete or stopped.` }
       }
+      const snap = snapshotGoalState(room)
       if (goal.status === 'drafting') delete room.goal
       else archiveGoal(room)
-      await rt.save()
+      await saveGoalMutation(room, snap)
       return {}
     }
     return { error: 'Nothing to do', code: 'bot/invalid' }
@@ -713,17 +769,19 @@ export function install(rt) {
   // still gets its check. An admin that passes waits for the user, and two checks
   // without progress mark the goal idle until something happens.
   async function goalDrive(room, round) {
+    if (rt.readOnly?.() !== undefined) return
     const goal = room.goal
     const admin = room.admin === undefined || room.admin === null ? undefined : rt.botOf(room.admin)
     if (goal === undefined || goal.status !== 'active' || goal.idle === true || admin === undefined || !room.members.includes(admin.id)) return
     // A round nobody spoke in — e.g. a stop notice or a stale check — never nudges.
     if (round.stoppedOnly === true || round.slots.length === 0) return
+    const snap = snapshotGoalState(room)
     if (round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)) goal.nudges = 0
     if (round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')) {
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()
-      await rt.save()
+      await saveGoalMutation(room, snap)
       return
     }
     if ((rt.workingInRoom?.(room) ?? []).length > 0) return
@@ -733,7 +791,7 @@ export function install(rt) {
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()
-      await rt.save()
+      await saveGoalMutation(room, snap)
       // The checks went unanswered. Parking the goal keeps the room quiet, which is the
       // point — but going quiet is not the same as being done, and nobody else in the
       // room was ever told. Hand it to the Main Bot so the user-facing side knows.
@@ -745,15 +803,22 @@ export function install(rt) {
     goal.nudges += 1
     goal.revision += 1
     goal.updatedAt = Date.now()
-    await rt.save()
+    await saveGoalMutation(room, snap)
     try {
       await queueGoalRelay(room, 'nudge', '[Goal check]', 'DS Bot', undefined, { stopGen: entryStopGen, goalId })
     } catch (error) {
       rt.warn('ds-bot: goal check relay in %s failed: %s', room.name, error)
+      if (rt.readOnly?.() !== undefined || room.goal !== goal || goal.status !== 'active') return
+      const parkSnap = snapshotGoalState(room)
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()
-      await rt.save().catch(() => {})
+      try {
+        await saveGoalMutation(room, parkSnap)
+      } catch (saveError) {
+        rt.warn('ds-bot: goal park save after relay failure in %s failed: %s', room.name, saveError)
+        return
+      }
       void rt.settleRoomReports?.(room.id).catch(() => {})
     }
   }
@@ -765,7 +830,7 @@ export function install(rt) {
   const SETTLE_ROUND = Object.freeze({ stoppedOnly: false, slots: Object.freeze([{ id: '', worked: false }]) })
 
   async function goalSettled(room) {
-    if (room === undefined) return
+    if (room === undefined || rt.readOnly?.() !== undefined) return
     if ([...rt.roomProgress.values()].some(round => round.roomId === room.id)) return
     await goalDrive(room, SETTLE_ROUND)
   }
@@ -832,6 +897,7 @@ export function install(rt) {
   // A user post in the room — its own message or a goal draft — brings the goal
   // out of its idle wait and resets the count of fruitless wakes.
   const goalUserMessage = (roomId) => {
+    if (rt.readOnly?.() !== undefined) return
     goalParkDurability.delete(roomId)
     const goal = rt.roomOf(roomId)?.goal
     const stage = goal?.stages?.[goal.current]
@@ -877,6 +943,7 @@ export function install(rt) {
   }
 
   const mark = (roomId, botId, from, to, note, options) => {
+    if (rt.readOnly?.() !== undefined) return
     const room = rt.roomOf(roomId)
     if (room !== undefined && markTasks(room, botId, from, to, note, Date.now(), options)) void rt.save().catch(() => {})
   }
@@ -946,6 +1013,10 @@ export function install(rt) {
       }
       const admin = room.members.map(rt.botOf).filter(Boolean).find(bot => rt.isAdminOf(room, bot.id))
       const change = action !== 'show'
+      if (change) {
+        const readOnly = rt.readOnly?.()
+        if (readOnly !== undefined) throw Object.assign(new Error(readOnly), { code: 'bot/read-only' })
+      }
       if (change && !rt.isMain(self) && !rt.isAdminOf(room, self)) {
         return admin !== undefined
           ? `Only ${admin.name}, the admin of "${room.name}", or a Main Bot changes its goal. Tell the admin in the group.`
@@ -959,6 +1030,7 @@ export function install(rt) {
       const dispatchStageWork = groupRoomId === room.id && taskRoomId === undefined
         ? `Use delegate_work to assign the pending tasks to their members. ${GOAL_FOLLOW_UP}`
         : `Use post_to_group with intent "request" to send the tasks to "${room.name}". Include @Name in that tool's message for each member who should act.`
+      const snap = change ? snapshotGoalState(room) : undefined
       let result
       let next = ''
       let post
@@ -1027,12 +1099,12 @@ export function install(rt) {
           return `Unknown action ${action}.`
       }
       if (result.error !== undefined) return result.error
+      await saveGoalMutation(room, snap)
       if (['start', 'revise', 'pass', 'resume'].includes(action) || (action === 'rework' && !result.autoPaused)) rt.clearRoomIdleStreak?.(room.id)
       const mainBotId = rt.state?.mainBotIds?.[0]
       const mainWaiting = mainBotId !== undefined && rt.hasRoomReportFor?.(room.id, mainBotId) === true
       const fromOwnChat = !rt.groupOwners.has(exec.agent?.id) && !rt.taskOwners?.has(exec.agent?.id)
-      if (result.reply !== undefined) announce(room, result.reply)
-      await rt.save()
+      await announceAndFlush(room, result.reply)
       if (post !== undefined) await post()
       if (action === 'complete' || action === 'stop') {
         notifyMainGoalOutcome(room, result.goal, { by: self, fromOwnChat, skip: mainWaiting })
