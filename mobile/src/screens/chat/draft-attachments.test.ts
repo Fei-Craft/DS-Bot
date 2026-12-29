@@ -9,6 +9,7 @@ import {
   HOST_STAGED_TTL_MS,
   PENDING_ABORT_RETRY_BASE_MS,
   abortHostStagedAttachment,
+  abortHostStagedAttachments,
   abortOutboxAttachments,
   abortOutboxStagedTarget,
   clearAllDraftAttachments,
@@ -2247,6 +2248,82 @@ test('pendingHostAborts protects active quota-bearing entries from eviction by q
   assert.equal(flushed.includes('quota-real-1'), true, 'real quota-bearing abort must survive quota-less flood')
   assert.equal(flushed.includes('quota-short-ttl'), false, 'expired quota entry must not linger past its quota.expiresAt')
   assert.equal(pendingHostAbortCount(hostA), 0)
+
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
+test('abortHostStagedAttachments aborts remote staged entries without deleting entries, inflightOutbox, or local cached files', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+
+  const hostA = 'host-abort-only-a'
+  const hostB = 'host-abort-only-b'
+  const chatA = `${hostA}:bot:b1`
+  const chatAOutbox = `${hostA}:bot:b2`
+  const chatB = `${hostB}:bot:b1`
+  const draftFileA = makeItem('ao-a-1')
+  const outboxFileA = makeItem('ao-out-1')
+  const draftFileB = makeItem('ao-b-1')
+
+  let uploadCount = 0
+  const baseOpts = {
+    call: async () => ({}),
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+  }
+  enqueueDraftAttachments(chatA, [draftFileA], {
+    ...baseOpts,
+    uploadFn: async () => ({ id: `staged-ao-a-${++uploadCount}`, kind: 'file', size: 512 }),
+  })
+  enqueueDraftAttachments(chatAOutbox, [outboxFileA], {
+    ...baseOpts,
+    uploadFn: async () => ({ id: 'staged-ao-out-1', kind: 'file', size: 512 }),
+  })
+  enqueueDraftAttachments(chatB, [draftFileB], {
+    ...baseOpts,
+    uploadFn: async () => ({ id: 'staged-ao-b-1', kind: 'file', size: 512 }),
+  })
+  await new Promise<void>(resolve => setTimeout(resolve, 10))
+  const takenOutbox = takeDraftAttachments(chatAOutbox)
+  assert.equal(draftAttachmentsOf(chatA)[0]?.stagedId, 'staged-ao-a-1')
+  assert.equal(takenOutbox[0]?.stagedId, 'staged-ao-out-1')
+  assert.equal(draftAttachmentsOf(chatB)[0]?.stagedId, 'staged-ao-b-1')
+
+  const aborted: string[] = []
+  const genBefore = hostTeardownGeneration(hostA)
+  await abortHostStagedAttachments(hostA, async (endpoint, payload) => {
+    if (endpoint === 'stage-upload-abort') {
+      const id = (payload as { id?: string } | undefined)?.id
+      if (id) aborted.push(id)
+    }
+    return { ok: true }
+  })
+
+  assert.equal(aborted.includes('staged-ao-a-1'), true)
+  assert.equal(aborted.includes('staged-ao-out-1'), true)
+  assert.equal(aborted.includes('staged-ao-b-1'), false, 'must not abort unrelated host staged entries')
+  assert.equal(hostTeardownGeneration(hostA), genBefore, 'must not bump hostTeardownGeneration')
+  assert.equal(draftAttachmentsOf(chatA).length, 1, 'must keep draft entry in store')
+  assert.equal(draftAttachmentsOf(chatA)[0]?.status, 'error')
+  assert.equal(draftAttachmentsOf(chatA)[0]?.stagedId, undefined)
+  assert.equal(draftFileA.cleaned, false, 'must keep local cached file intact')
+  assert.equal(hostOutboxAttachmentCount(hostA), 1, 'must keep inflightOutbox entry tracked')
+  assert.equal(isOutboxAttachmentTracked(takenOutbox[0]!), true)
+  assert.equal(takenOutbox[0]?.stagedId, undefined)
+  assert.equal(outboxFileA.cleaned, false, 'must keep outbox local cached file intact')
+  assert.equal(draftAttachmentsOf(chatB)[0]?.status, 'ready')
+  assert.equal(draftAttachmentsOf(chatB)[0]?.stagedId, 'staged-ao-b-1')
+
+  // Because the local file and entry are preserved, retrying re-uploads cleanly.
+  const retry = retryDraftAttachment(chatA, draftFileA.id)
+  assert.equal(retry.ok, true)
+  await new Promise<void>(resolve => setTimeout(resolve, 10))
+  assert.equal(draftAttachmentsOf(chatA)[0]?.status, 'ready')
+  assert.equal(draftAttachmentsOf(chatA)[0]?.stagedId, 'staged-ao-a-2')
 
   await clearAllDraftAttachments()
   clearPendingHostAborts()

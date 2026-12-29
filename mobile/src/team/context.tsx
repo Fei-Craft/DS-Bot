@@ -6,7 +6,8 @@ import * as SecureStore from '../storage'
 import type { TeamState } from '../connection.ts'
 import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
 import { loadCloudSession, onCloudAuthChange } from './cloud-auth.ts'
-import { clearAllDraftAttachments, clearHostDraftAttachments, flushPendingHostAborts, setHostAbortCall } from '../screens/chat/draft-attachments.ts'
+import { canSendCloudTokenToRelay } from './cloud-auth-core.ts'
+import { abortHostStagedAttachments, clearAllDraftAttachments, clearHostDraftAttachments, flushPendingHostAborts, setHostAbortCall } from '../screens/chat/draft-attachments.ts'
 import { clearAllChatDrafts, clearHostDrafts } from '../screens/chat/draft-state.ts'
 import { clearAllDraftText } from '../screens/chat/draft-text.ts'
 import { loadNoticeCursor, saveNoticeCursor } from './notice-cursor-store.ts'
@@ -149,16 +150,21 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
         return hydrateLastCloudAccount().then(() => loadCloudSession()).then(session => {
           if (session === null) {
             // Passive cloud-auth expiry: record that expiry occurred while keeping any
-            // previously persisted account key intact, and abort remote staged entries on
-            // the closing host without wiping unrelated hosts' local drafts or outbox rows.
+            // previously persisted account key intact. Skip aborting unrelated direct LAN
+            // hosts, and on cloud-auth relays only abort remote staged entries without
+            // wiping local draft entries, outbox rows, or cached files.
             // Explicit sign-out in Account.tsx / Pair.tsx performs the full cross-host + outbox wipe.
             cloudAuthExpiredOrUnknown = true
             if (lastCloudAccountKey === undefined) persistLastCloudAccount(UNKNOWN_CLOUD_ACCOUNT)
+            if (!canSendCloudTokenToRelay(computer.server)) {
+              if (rawCall !== undefined) return flushPendingHostAborts(hostId, rawCall)
+              return
+            }
             if (rawCall !== undefined) {
-              return clearHostDraftAttachments(hostId, rawCall)
+              return abortHostStagedAttachments(hostId, rawCall)
                 .then(() => flushPendingHostAborts(hostId, rawCall))
             }
-            return clearHostDraftAttachments(hostId)
+            return abortHostStagedAttachments(hostId)
           }
           const nextAccountKey = cloudAccountKey(session)
           // Conservatively wipe all drafts/outbox whenever:
@@ -201,7 +207,7 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
     onCursor: (boot, seq) => {
       void saveNoticeCursor(computer.hostDeviceId, boot, seq)
     },
-  }), [computer.hostDeviceId, computer.name])
+  }), [computer.hostDeviceId, computer.name, computer.server])
   const link = useTeamLink(computer, identity, hooks)
   // Fallback cleanup for offline host switches/unmounts when useTeamLink had no open
   // client to pass to `onBeforeClose`. Registered AFTER useTeamLink so `useTeamLink`'s

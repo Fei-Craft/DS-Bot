@@ -1785,6 +1785,86 @@ export function takeDraftAttachments(chatKey: string): DraftAttachment[] {
   return taken
 }
 
+// Aborts remote staged entries and in-flight uploads on `hostId` without bumping
+// `hostTeardownGenerations`, deleting local `entries`/`inflightOutbox`, or deleting
+// local cached files (`item.cleanup?.()`). Used on passive cloud-auth expiry so
+// unsent drafts and outbox items stay intact and retryable until explicit sign-out
+// or a verified account switch.
+export function abortHostStagedAttachments(
+  hostId: string,
+  call?: AttachmentCall,
+  timeoutMs = ABORT_FLUSH_TIMEOUT_MS,
+): Promise<void> {
+  const aborts: Promise<void>[] = []
+  for (const [chatKey, chatEntry] of [...entries.entries()]) {
+    if (chatEntry.hostId !== hostId) continue
+    removeQueued(chatKey)
+    const activeCall = call ?? chatEntry.transport.call
+    const abortFn = chatEntry.transport.abortFn
+    let changed = false
+    const nextAttachments = chatEntry.attachments.map(attachment => {
+      const hasRemote = Boolean(
+        attachment.handle?.uploadId
+        ?? attachment.uploadId
+        ?? attachment.handle?.stagedId
+        ?? attachment.stagedId
+        ?? attachment.handle?.promise
+        ?? attachment.promise,
+      )
+      if (!hasRemote && attachment.status !== 'uploading' && attachment.status !== 'queued') {
+        return attachment
+      }
+      changed = true
+      const quota = quotaOfAttachment(attachment, chatEntry.transport.canChunkUpload)
+      aborts.push(abortAndCleanup(attachment, activeCall, abortFn, false, hostId, {
+        quota,
+        reserveUntilConfirmed: true,
+        enqueuePendingBeforeCall: call === undefined,
+      }))
+      return {
+        ...attachment,
+        status: 'error' as const,
+        progress: 0,
+        stagedId: undefined,
+        uploadId: undefined,
+        promise: undefined,
+        pool: undefined,
+        stagedBytes: undefined,
+        error: undefined,
+      }
+    })
+    if (changed) {
+      chatEntry.attachments = nextAttachments
+      notify(chatKey)
+    }
+  }
+  for (const [attachment, info] of [...inflightOutbox.entries()]) {
+    if (info.hostId !== hostId) continue
+    const hasRemote = Boolean(
+      attachment.handle?.uploadId
+      ?? attachment.uploadId
+      ?? attachment.handle?.stagedId
+      ?? attachment.stagedId
+      ?? attachment.handle?.promise
+      ?? attachment.promise,
+    )
+    if (!hasRemote) continue
+    const committedAt = info.committedAt ?? attachment.handle?.stagedAt
+    const quota: PendingAbortQuota = {
+      kind: info.kind,
+      pool: info.pool,
+      stagedBytes: info.stagedBytes,
+      expiresAt: (committedAt ?? Date.now()) + HOST_STAGED_TTL_MS,
+    }
+    aborts.push(abortAndCleanup(attachment, call ?? info.call, info.abortFn, false, hostId, {
+      quota,
+      reserveUntilConfirmed: true,
+      enqueuePendingBeforeCall: call === undefined,
+    }))
+  }
+  return awaitBounded(aborts, timeoutMs)
+}
+
 export function clearHostDraftAttachments(
   hostId: string,
   call?: AttachmentCall,

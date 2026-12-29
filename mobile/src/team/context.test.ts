@@ -12,6 +12,7 @@ import {
   draftAttachmentsOf,
   enqueueDraftAttachments,
   hostOutboxAttachmentCount,
+  hostTeardownGeneration,
   onClearAllDraftAttachments,
   pendingHostAbortCount,
   subscribeDraftAttachments,
@@ -480,8 +481,8 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
   ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
 
   const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
-  const hostA = { server: 's', hostDeviceId: 'host-a', hostKey: 'k-a', name: 'Mac A' }
-  const hostB = { server: 's', hostDeviceId: 'host-b', hostKey: 'k-b', name: 'Mac B' }
+  const hostA = { server: 'wss://relay.dsbot.app/v1/link', hostDeviceId: 'host-a', hostKey: 'k-a', name: 'Mac A' }
+  const hostB = { server: 'wss://relay.dsbot.app/v1/link', hostDeviceId: 'host-b', hostKey: 'k-b', name: 'Mac B' }
 
   const render = (computer: typeof hostA, onAfterRenderBeforeCommit?: () => void) => {
     runtime.index = 0
@@ -613,6 +614,7 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
 
   let clearOutboxFired = 0
   const unsubClearOutbox = onClearAllDraftAttachments(() => { clearOutboxFired += 1 })
+  const genBeforeAuthExpiry = hostTeardownGeneration('host-b')
   try {
     events.length = 0
     runtime.cloudSession = null
@@ -629,9 +631,12 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
     assert.ok(doneBAuthIdx >= 0, `expected rpc-done on host-b auth expiry, got: ${JSON.stringify(events)}`)
     assert.ok(closeBAuthIdx > doneBAuthIdx, `expected close:host-b (${closeBAuthIdx}) after rpc-done (${doneBAuthIdx})`)
     assert.equal(events.some(e => e.startsWith('rpc-rejected:') || e.startsWith('rejected-closed:')), false)
-    assert.equal(draftAttachmentsOf(chatB).length, 0)
-    assert.equal(hostOutboxAttachmentCount('host-b'), 0)
-    assert.equal(fileB.cleaned, true)
+    assert.equal(hostTeardownGeneration('host-b'), genBeforeAuthExpiry, 'passive cloud-auth expiry must not bump hostTeardownGeneration')
+    assert.equal(draftAttachmentsOf(chatB).length, 1, 'passive cloud-auth expiry must keep draft attachment entry on active relay host')
+    assert.equal(draftAttachmentsOf(chatB)[0]?.status, 'error')
+    assert.equal(draftAttachmentsOf(chatB)[0]?.stagedId, undefined)
+    assert.equal(hostOutboxAttachmentCount('host-b'), 1, 'passive cloud-auth expiry must keep inflightOutbox entry')
+    assert.equal(fileB.cleaned, false, 'passive cloud-auth expiry must preserve local cached file for draft attachment')
     assert.equal(outboxFileB.cleaned, false, 'passive cloud-auth expiry must preserve outbox local file for retry')
     assert.equal(clearOutboxFired, 0, 'passive cloud-auth expiry must not clear Chat.tsx outbox rows')
     assert.equal(hasChatDrafts(chatC), true, 'passive cloud-auth expiry must preserve unrelated host card drafts')
@@ -649,6 +654,10 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
     assert.equal(hasChatDrafts(chatC), false)
     assert.equal(draftTextOf(chatB), '')
     assert.equal(draftTextOf(chatC), '')
+    assert.equal(draftAttachmentsOf(chatB).length, 0)
+    assert.equal(hostOutboxAttachmentCount('host-b'), 0)
+    assert.equal(fileB.cleaned, true)
+    assert.equal(outboxFileB.cleaned, true)
     assert.equal(draftAttachmentsOf(chatC).length, 0)
     assert.equal(fileC.cleaned, true)
   } finally {
@@ -985,6 +994,94 @@ test('TeamProvider cloud account identity: persists issuer+userId, preserves sam
     }
   }
 
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+})
+
+test('TeamProvider passive cloud-auth expiry leaves direct LAN host draft attachments and outbox untouched', async () => {
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+
+  const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
+  const lanHost = { server: 'ws://192.168.1.50:9877', hostDeviceId: 'host-lan', hostKey: 'k-lan', name: 'Studio LAN' }
+  const chatLan = 'host-lan:bot:chief'
+  const chatLanOutbox = 'host-lan:bot:coder'
+  let latestHooks: TeamLinkHooks | undefined
+
+  const runtime = createRuntime((_computer, _identity, h) => {
+    latestHooks = h
+    return {
+      team: null,
+      online: true,
+      linked: true,
+      error: null,
+      authError: null,
+      call: async () => ({}),
+      callBinary: undefined,
+      supportsBinary: false,
+      refresh: () => {},
+      hello: null,
+      onFeed: () => () => {},
+    }
+  })
+  runtime.cloudSession = { issuer: 'https://auth.a.example', user: { id: 'u1' } }
+  ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
+  runtime.index = 0
+  TeamProviderFn({ computer: lanHost, identity, children: null })
+  commitEffects(runtime)
+  await new Promise<void>(resolve => setTimeout(resolve, 10))
+
+  const lanFile = makeItem('lan-1')
+  const lanOutboxFile = makeItem('lan-out-1')
+  enqueueDraftAttachments(chatLan, [lanFile], {
+    call: async () => ({}),
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-lan-1', kind: 'file', size: 512 }),
+  })
+  enqueueDraftAttachments(chatLanOutbox, [lanOutboxFile], {
+    call: async () => ({}),
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-lan-out-1', kind: 'file', size: 512 }),
+  })
+  draftsForChat(chatLan).set('question:s1:q1/custom', 'lan card draft')
+  keepDraftText(chatLan, 'lan text draft')
+  await new Promise<void>(resolve => setTimeout(resolve, 10))
+  takeDraftAttachments(chatLanOutbox)
+
+  const abortCalls: unknown[] = []
+  const genBefore = hostTeardownGeneration('host-lan')
+  runtime.cloudSession = null
+  await latestHooks?.onBeforeClose?.('host-lan', async (endpoint, payload) => {
+    if (endpoint === 'stage-upload-abort') abortCalls.push(payload)
+    return {}
+  }, 'cloud-auth')
+
+  assert.equal(abortCalls.length, 0, 'passive cloud-auth expiry must not abort staged attachments on a direct LAN host')
+  assert.equal(hostTeardownGeneration('host-lan'), genBefore, 'passive cloud-auth expiry must not bump LAN host teardown generation')
+  assert.equal(draftAttachmentsOf(chatLan).length, 1)
+  assert.equal(draftAttachmentsOf(chatLan)[0]?.status, 'ready')
+  assert.equal(draftAttachmentsOf(chatLan)[0]?.stagedId, 'staged-lan-1')
+  assert.equal(lanFile.cleaned, false)
+  assert.equal(hostOutboxAttachmentCount('host-lan'), 1)
+  assert.equal(lanOutboxFile.cleaned, false)
+  assert.equal(hasChatDrafts(chatLan), true)
+  assert.equal(draftTextOf(chatLan), 'lan text draft')
+
+  unmountRuntime(runtime)
   resetCloudAccountTrackingFn()
   await clearAllDraftAttachments()
   clearPendingHostAborts()

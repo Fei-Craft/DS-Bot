@@ -119,9 +119,9 @@ export function Account({ navigation }: { navigation?: any }) {
     setError(null)
     try {
       await signOutCloudAuth()
-      await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
       clearAllChatDrafts()
       clearAllDraftText()
+      await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
     } catch (failure) {
       setError(errorText(failure))
     } finally {

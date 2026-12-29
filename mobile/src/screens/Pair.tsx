@@ -182,9 +182,9 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
     setError(null)
     try {
       await signOutCloudAuth()
-      await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
       clearAllChatDrafts()
       clearAllDraftText()
+      await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
     } catch (failure) {
       setError(errorText(failure))
     } finally {
