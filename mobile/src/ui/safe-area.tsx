@@ -109,6 +109,7 @@ function backdropCloseHandler(onRequestClose: ModalProps['onRequestClose']): (()
 export function SafeModal(props: SafeModalProps) {
   const { p } = useTheme()
   const insets = useSafeAreaInsets()
+  const inSheet = useInSheet()
   const androidBars = modalTranslucentProps(Platform.OS)
   const variant = props.variant ?? 'custom'
   const includeBottom = props.variant === 'fullscreen' ? Boolean(props.includeBottom) : false
@@ -118,6 +119,7 @@ export function SafeModal(props: SafeModalProps) {
   const modalInsets = resolveModalInsets({
     insets,
     initialInsets: initialWindowMetrics?.insets,
+    inSheet,
     platform: Platform.OS,
     presentationStyle: props.presentationStyle,
   })

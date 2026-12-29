@@ -463,7 +463,66 @@ test('SafeModal isolates AppliedEdgesContext and InSheet across modal windows an
   const cardBackdrop = cardTree.props.children as VNode
   assert.equal(cardBackdrop.props.style[2].paddingTop, IOS_PORTRAIT.top + 16)
 
-  // 2. pageSheet fullscreen modal still suppresses top padding on iOS.
+  // 2. Normal fullscreen window (inSheet=false) rotated to landscape on iOS
+  // must trust live insets.top === 0 instead of reusing portrait initialWindowMetrics.insets.top.
+  const iosLandscape = { top: 0, bottom: 21, left: 44, right: 44 }
+  assert.deepEqual(
+    resolveModalInsets({
+      insets: iosLandscape,
+      initialInsets: IOS_PORTRAIT,
+      inSheet: false,
+      platform: 'ios',
+    }),
+    iosLandscape,
+  )
+  assert.deepEqual(
+    resolveModalInsets({
+      insets: { top: 0, bottom: 34, left: 0, right: 0 },
+      initialInsets: IOS_PORTRAIT,
+      inSheet: true,
+      platform: 'ios',
+    }),
+    IOS_PORTRAIT,
+  )
+  assert.deepEqual(
+    resolveModalInsets({
+      insets: { top: 0, bottom: 34, left: 0, right: 0 },
+      initialInsets: IOS_PORTRAIT,
+      inSheet: true,
+      platform: 'ios',
+      presentationStyle: 'pageSheet',
+    }),
+    { top: 0, bottom: 34, left: 0, right: 0 },
+  )
+
+  const iosLandscapeMod = loadSafeAreaModule({
+    platform: 'ios',
+    insets: iosLandscape,
+    initialInsets: IOS_PORTRAIT,
+  })
+  const landscapeFullscreen = iosLandscapeMod.renderTree(
+    jsx(iosLandscapeMod.SafeModal, {
+      variant: 'fullscreen',
+      visible: true,
+      children: jsx('PreviewBody', {}),
+    }),
+  ) as VNode
+  const landscapeFullscreenContainer = landscapeFullscreen.props.children as VNode
+  assert.equal(landscapeFullscreenContainer.props.style[1].paddingTop, 0)
+  assert.equal(landscapeFullscreenContainer.props.style[1].paddingLeft, 44)
+  assert.equal(landscapeFullscreenContainer.props.style[1].paddingRight, 44)
+
+  const landscapeCard = iosLandscapeMod.renderTree(
+    jsx(iosLandscapeMod.SafeModal, {
+      variant: 'card',
+      visible: true,
+      children: jsx('CardBody', {}),
+    }),
+  ) as VNode
+  const landscapeCardBackdrop = landscapeCard.props.children as VNode
+  assert.equal(landscapeCardBackdrop.props.style[2].paddingTop, 16)
+
+  // 3. pageSheet fullscreen modal still suppresses top padding on iOS.
   const pageSheetTree = iosFromSheet.renderTree(
     jsx(iosFromSheet.SafeModal, {
       variant: 'fullscreen',
@@ -475,7 +534,7 @@ test('SafeModal isolates AppliedEdgesContext and InSheet across modal windows an
   const pageSheetContainer = pageSheetTree.props.children as VNode
   assert.equal(pageSheetContainer.props.style[1].paddingTop, 0)
 
-  // 3. variant="custom" resets AppliedEdgesContext & InSheet so nested SafeScreen applies full insets.
+  // 4. variant="custom" resets AppliedEdgesContext & InSheet so nested SafeScreen applies full insets.
   const android = loadSafeAreaModule({
     platform: 'android',
     insets: ANDROID_LANDSCAPE_CUTOUT,
@@ -513,7 +572,7 @@ test('SafeModal isolates AppliedEdgesContext and InSheet across modal windows an
     { paddingTop: 24, paddingBottom: 24, paddingLeft: 44, paddingRight: 48 },
   )
 
-  // 4. variant="fullscreen" marks applied edges so nested SafeScreen only adds unapplied bottom inset.
+  // 5. variant="fullscreen" marks applied edges so nested SafeScreen only adds unapplied bottom inset.
   const fullscreenModalTree = android.renderTree(
     jsx(android.SafeModal, {
       variant: 'fullscreen',

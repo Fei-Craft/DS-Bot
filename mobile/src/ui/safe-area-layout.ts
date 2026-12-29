@@ -131,15 +131,20 @@ export function resolveModalInsetPadding({
 export function resolveModalInsets({
   insets,
   initialInsets,
+  inSheet = false,
   platform,
   presentationStyle,
 }: {
   insets: EdgeInsets
   initialInsets?: EdgeInsets | null
+  inSheet?: boolean
   platform: string
   presentationStyle?: string
 }): EdgeInsets {
-  if (platform === 'ios' && presentationStyle !== 'pageSheet' && initialInsets) {
+  // Only fall back to initialWindowMetrics.insets.top when an enclosing iOS
+  // pageSheet zeroed out insets.top; normal fullscreen windows must trust live
+  // useSafeAreaInsets() so rotating to landscape does not keep portrait top inset.
+  if (platform === 'ios' && inSheet && presentationStyle !== 'pageSheet' && initialInsets) {
     return {
       top: Math.max(insets.top, initialInsets.top),
       bottom: insets.bottom,

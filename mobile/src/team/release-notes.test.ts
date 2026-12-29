@@ -44,6 +44,7 @@ before(async () => {
         || specifier === './ReleaseFoil.tsx'
         || specifier === 'react-native'
         || specifier === 'react-native-safe-area-context'
+        || specifier === '../nav/in-sheet.ts'
         || specifier === '../team/app-version.ts'
         || specifier === '../team/app-update-store.ts'
         || specifier === './i18n.ts'
@@ -85,6 +86,13 @@ before(async () => {
           format: 'module',
           shortCircuit: true,
           source: 'export const initialWindowMetrics = null; export const useSafeAreaInsets = () => ({ top: 0, bottom: 0, left: 0, right: 0 })',
+        }
+      }
+      if (url === 'mock:rn:../nav/in-sheet.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: 'export const InSheet = { Provider: ({ children }) => children }; export const useInSheet = () => false',
         }
       }
       if (url === 'mock:rn:../team/app-version.ts') {
