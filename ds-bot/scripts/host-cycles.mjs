@@ -117,19 +117,19 @@ function walkAst(node, visit) {
 }
 
 /**
- * Extract all static ESM import / re-export specifiers (relative and bare) from one JS/MJS source string.
- * When `includeDynamic` is true, also includes string-literal `import('...')` calls.
+ * Extract relative ESM import / re-export specifiers from one JS/MJS source string.
+ * When `includeDynamic` is true, also includes string-literal `import('./...')` calls.
  * @param {string} source
  * @param {string} [pluginDir]
  * @param {{ includeDynamic?: boolean }} [options]
  * @returns {string[]}
  */
-export function extractImportSpecifiers(source, pluginDir = PLUGIN_ROOT, { includeDynamic = false } = {}) {
+export function extractRelativeImports(source, pluginDir = PLUGIN_ROOT, { includeDynamic = false } = {}) {
   const acorn = loadAcorn(pluginDir)
   const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true })
   const specifiers = new Set()
   const add = (spec) => {
-    if (typeof spec === 'string' && spec.length > 0) {
+    if (typeof spec === 'string' && (spec.startsWith('./') || spec.startsWith('../'))) {
       specifiers.add(spec)
     }
   }
@@ -151,19 +151,6 @@ export function extractImportSpecifiers(source, pluginDir = PLUGIN_ROOT, { inclu
     })
   }
   return [...specifiers]
-}
-
-/**
- * Extract relative ESM import / re-export specifiers from one JS/MJS source string.
- * When `includeDynamic` is true, also includes string-literal `import('./...')` calls.
- * @param {string} source
- * @param {string} [pluginDir]
- * @param {{ includeDynamic?: boolean }} [options]
- * @returns {string[]}
- */
-export function extractRelativeImports(source, pluginDir = PLUGIN_ROOT, { includeDynamic = false } = {}) {
-  return extractImportSpecifiers(source, pluginDir, { includeDynamic })
-    .filter(spec => spec.startsWith('./') || spec.startsWith('../'))
 }
 
 export function extractStaticRelativeImports(source, pluginDir = PLUGIN_ROOT) {

@@ -7,11 +7,36 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { test } from 'node:test'
-import { extractImportSpecifiers } from '../../ds-bot/scripts/host-cycles.mjs'
+import { parseModule, walkAst } from '../../ds-bot/scripts/lib/acorn.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
-const PLUGIN_ROOT = join(REPO_ROOT, 'ds-bot')
 const APP_UI_SRC = join(REPO_ROOT, 'app', 'ui', 'src')
+
+function extractImportSpecifiers(source, file) {
+  const ast = parseModule(source, file)
+  const specifiers = new Set()
+  const add = (spec) => {
+    if (typeof spec === 'string' && spec.length > 0) {
+      specifiers.add(spec)
+    }
+  }
+  for (const node of ast.body) {
+    if (
+      (node.type === 'ImportDeclaration'
+        || node.type === 'ExportAllDeclaration'
+        || (node.type === 'ExportNamedDeclaration' && node.source !== null))
+      && node.source?.type === 'Literal'
+    ) {
+      add(node.source.value)
+    }
+  }
+  walkAst(ast, (node) => {
+    if (node.type === 'ImportExpression' && node.source?.type === 'Literal') {
+      add(node.source.value)
+    }
+  })
+  return [...specifiers]
+}
 
 const FORBIDDEN_RELATIVE_PREFIXES = [
   'ds-bot/src/host/',
@@ -43,7 +68,7 @@ function listJsFiles(dir) {
 function findLayerViolations(fileAbs, source) {
   const fromRel = relative(REPO_ROOT, fileAbs).replaceAll('\\', '/')
   const violations = []
-  for (const spec of extractImportSpecifiers(source, PLUGIN_ROOT, { includeDynamic: true })) {
+  for (const spec of extractImportSpecifiers(source, fromRel)) {
     const cleanSpec = spec.split(/[?#]/, 1)[0]
     if (cleanSpec.startsWith('./') || cleanSpec.startsWith('../')) {
       const targetAbs = resolve(dirname(fileAbs), cleanSpec)
