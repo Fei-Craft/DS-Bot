@@ -14,6 +14,12 @@ async function loadBundle(contents) {
     platform: 'browser',
     write: false,
     logLevel: 'silent',
+    plugins: [{
+      name: 'mock-folder-picker',
+      setup(builder) {
+        builder.onResolve({ filter: /^\.\/folder-menu\.js$/ }, args => ({ path: args.path, external: true }))
+      },
+    }],
     external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
   })
   return outputFiles[0].text
@@ -77,11 +83,13 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
     useLayoutEffect(fn, deps) { return React.useEffect(fn, deps) },
   }
 
+  let lastFolderMenuProps = null
   function render(node, prefix = 'r') {
     if (node === null || node === undefined || typeof node === 'boolean') return null
     if (typeof node !== 'object') return node
     if (Array.isArray(node)) return node.map((child, i) => render(child, `${prefix}.${i}`))
     if (typeof node.type === 'function') {
+      if (node.type.name === 'FolderMenu') lastFolderMenuProps = node.props
       const prevPath = path
       const prevIdx = idx
       path = prefix
@@ -101,6 +109,11 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   const mod = { exports: {} }
   new Function('module', 'exports', 'require', bundleCode)(mod, mod.exports, (id) => {
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+    if (id === './folder-menu.js') return {
+      FolderMenu: ({ pickerLabel, disabled, onPick }) => React.createElement('button', {
+        disabled, onClick: () => onPick('/selected'),
+      }, pickerLabel),
+    }
     return React
   })
   const { PluginsPage } = mod.exports
@@ -149,7 +162,7 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   const unmount = () => {
     for (const effect of effects.values()) effect.cleanup?.()
   }
-  return { draw, unmount, calls, copied }
+  return { draw, unmount, calls, copied, getFolderMenuProps: () => lastFolderMenuProps }
 }
 
 function findAll(node, pred, out = []) {
@@ -168,6 +181,170 @@ function textOf(node) {
 }
 
 const flush = () => new Promise(r => setTimeout(r, 0))
+
+test('managed installation confirms the preview, discards stale previews and shows persisted conflicts', async () => {
+  const installs = []
+  let fingerprint = 'before'
+  const managed = [{
+    sourceId: 'local-tools', packageId: 'toolkit', version: '1.0', fingerprint: 'after',
+    components: [{ type: 'skill', id: 'notes', shortName: 'notes-2', conflict: { kind: 'managed', owner: 'other-toolkit', component: 'notes' } }],
+  }]
+  const { draw, calls } = mountPluginsPage({ actions: {
+    pluginsPreview: async () => ({ preview: {
+      sourceCandidate: '/canonical', fingerprint, name: 'toolkit', schemaVersion: 1,
+      components: fingerprint === 'empty' ? [] : [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+    } }),
+    pluginsInstallManaged: async body => {
+      installs.push(body)
+      if (body.fingerprint === 'before') throw new Error('Preview again')
+      return { managed, installation: { sourceId: 'local-tools', generation: 2, durabilityPending: true } }
+    },
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  draw()
+  await flush()
+  button('Custom').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  button('Cancel').props.onClick()
+  fingerprint = 'empty'
+  await button('Choose a folder…').props.onClick()
+  assert.equal(button('Confirm installation'), undefined)
+  button('Cancel').props.onClick()
+  assert.deepEqual(installs, [])
+  fingerprint = 'before'
+  await button('Choose a folder…').props.onClick()
+  await button('Confirm installation').props.onClick()
+  assert.match(textOf(draw()), /Preview again/)
+  assert.equal(button('Confirm installation'), undefined)
+  button('Cancel').props.onClick()
+  fingerprint = 'after'
+  await button('Choose a folder…').props.onClick()
+  await button('Confirm installation').props.onClick()
+  assert.deepEqual(installs, [{ path: '/canonical', fingerprint: 'before' }, { path: '/canonical', fingerprint: 'after' }])
+  assert.deepEqual(calls, [])
+  assert.ok(textOf(draw()).includes('Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.'))
+  assert.match(textOf(draw()), /toolkit.*Not authorized.*local-tools.*notes-2.*This name is used by notes in other-toolkit\./)
+
+  const reopened = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, roster: { readOnly: true } })
+  reopened.draw()
+  await flush()
+  assert.doesNotMatch(textOf(reopened.draw()), /No matching plugins/)
+  findAll(reopened.draw(), n => n.type === 'button' && textOf(n) === '1 installed')[0].props.onClick()
+  assert.match(textOf(reopened.draw()), /toolkit.*Not authorized/)
+  assert.equal(findAll(reopened.draw(), n => n.props?.role === 'switch').length, 0)
+
+  // Filtering via search with 0 matching catalog plugins still shows the empty-list notice even when managed plugins exist.
+  const manyPlugins = Array.from({ length: 13 }, (_, i) => ({
+    id: `cat-${i}`, name: `Catalog ${i}`, category: 'tools', sourceId: 'official', sourceName: 'Official', installed: false,
+  }))
+  const searched = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: manyPlugins, managed } })
+  searched.draw()
+  await flush()
+  const searchInput = findAll(searched.draw(), n => n.type === 'input' && n.props?.type === 'search')[0]
+  assert.ok(searchInput)
+  searchInput.props.onChange({ target: { value: 'zzz-no-match' } })
+  assert.match(textOf(searched.draw()), /No matching plugins/)
+
+  const conflictsView = mountPluginsPage({
+    view: {
+      ...SAMPLE_VIEW,
+      plugins: [],
+      managed: [{
+        sourceId: 'local-tools', packageId: 'toolkit', version: '1.0', fingerprint: 'after',
+        components: [
+          { type: 'mcp', id: 'legacy', shortName: 'plugin-a', conflict: { kind: 'plugin', owner: 'mcp:legacy' } },
+          { type: 'mcp', id: 'old', shortName: 'plugin-b', conflict: { kind: 'managed', owner: 'other-toolkit', component: 'old', inactive: true } },
+        ],
+      }],
+    },
+  })
+  conflictsView.draw()
+  await flush()
+  findAll(conflictsView.draw(), n => n.type === 'button' && textOf(n) === '1 installed')[0].props.onClick()
+  const conflictCopy = textOf(conflictsView.draw())
+  assert.match(conflictCopy, /This name is used by plugin mcp:legacy\./)
+  assert.match(conflictCopy, /This name is reserved by removed old in other-toolkit\./)
+})
+
+test('managed update uses the previewed generation and disables navigation while saving', async () => {
+  const managed = [{ sourceId: 'local-tools', generation: 3, packageId: 'toolkit', components: [] }]
+  const cache = { current: null }
+  const requests = []
+  let complete
+  const { draw } = mountPluginsPage({ viewCache: cache, actions: {
+    pluginsPreview: async () => ({
+      preview: {
+        sourceCandidate: '/selected', fingerprint: 'next', name: 'toolkit', schemaVersion: 1,
+        components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+      },
+      managedSource: { sourceId: 'local-tools', generation: 2 },
+    }),
+    pluginsInstallManaged: body => {
+      requests.push(body)
+      return new Promise(resolve => { complete = resolve })
+    },
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  draw()
+  await flush()
+  button('Custom').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  assert.equal(button('Confirm installation'), undefined)
+  const request = button('Confirm update or repair').props.onClick()
+  assert.deepEqual(requests, [{ path: '/selected', fingerprint: 'next', sourceId: 'local-tools', expectedGeneration: 2 }])
+  const cancel = button('Cancel')
+  const back = findAll(draw(), n => n.type === 'button' && n.props['aria-label'] === 'Back')[0]
+  assert.equal(cancel.props.disabled, true)
+  assert.equal(back.props.disabled, true)
+  cancel.props.onClick()
+  back.props.onClick()
+  assert.match(textOf(draw()), /Preview local plugin/)
+  complete({ managed })
+  await request
+  assert.match(textOf(draw()), /Installed.*Managed plugins/)
+  assert.equal(cache.current.plugins, SAMPLE_VIEW.plugins)
+  assert.deepEqual(cache.current.managed, managed)
+})
+
+test('a migration candidate permits a fresh installation or an explicitly confirmed move', async () => {
+  const requests = []
+  for (const move of [false, true]) {
+    let finishInstall
+    const { draw } = mountPluginsPage({ actions: {
+      pluginsPreview: async () => ({
+        preview: { sourceCandidate: '/new', fingerprint: 'next', name: 'toolkit', schemaVersion: 1,
+          components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [] },
+        migrationCandidate: { sourceId: 'local-tools', generation: 2, packageId: 'toolkit' },
+      }),
+      pluginsInstallManaged: body => {
+        requests.push(body)
+        return new Promise(resolve => { finishInstall = () => resolve({ managed: [] }) })
+      },
+    } })
+    const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+    draw()
+    await flush()
+    button('Custom').props.onClick()
+    await button('Choose a folder…').props.onClick()
+    const rows = findAll(draw(), n => n.props?.className?.split(' ').includes('bt-q-foot'))
+    assert.deepEqual(rows.map(row => findAll(row, n => n.type === 'button').map(textOf)), [
+      ['Move existing installation'], ['Install as separate copy'],
+    ])
+    assert.match(button('Move existing installation').props.className, /\bbt-q-submit\b/)
+    assert.doesNotMatch(button('Install as separate copy').props.className, /\bbt-q-submit\b/)
+    const pending = button(move ? 'Move existing installation' : 'Install as separate copy').props.onClick()
+    // While saving, only the clicked action displays Installing…; the other stays labeled and disabled.
+    const busyRows = findAll(draw(), n => n.props?.className?.split(' ').includes('bt-q-foot'))
+    assert.deepEqual(busyRows.map(row => findAll(row, n => n.type === 'button').map(textOf)),
+      move ? [['Installing…'], ['Install as separate copy']] : [['Move existing installation'], ['Installing…']])
+    finishInstall()
+    await pending
+  }
+  assert.deepEqual(requests, [
+    { path: '/new', fingerprint: 'next' },
+    { path: '/new', fingerprint: 'next', sourceId: 'local-tools', expectedGeneration: 2, confirmMigration: true },
+  ])
+})
 
 test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {
   const viewCache = { current: null }
@@ -1827,4 +2004,70 @@ test('PluginsPage clears yellow approval banner on failed Approve & install and 
   assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'warn').length, 0)
   assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'error').length, 0)
   assert.equal(findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0].props.value, 'pkg-b')
+})
+
+test('PluginsPage forwards AbortSignal for local plugin preview and aborts on Cancel and unmount', async () => {
+  const { teamActions } = await import('../src/client/team-core/actions.js')
+  const forwarded = []
+  const testSignal = new AbortController().signal
+  const rpc = teamActions({
+    call: (endpoint, payload, signal) => {
+      forwarded.push({ endpoint, payload, signal })
+      return Promise.resolve({ preview: null })
+    },
+    after: p => p,
+    partFor: id => id,
+    roster: { getSnapshot: () => ({ roomsById: {}, byId: {} }), set: () => {} },
+    ui: { set: () => {} },
+  })
+  await rpc.pluginsPreview('/tmp/demo', testSignal)
+  assert.deepEqual(forwarded, [{ endpoint: 'plugins-preview', payload: { path: '/tmp/demo' }, signal: testSignal }])
+
+  const pending = []
+  const { draw, unmount, getFolderMenuProps } = mountPluginsPage({
+    actions: {
+      pluginsPreview(path, signal) {
+        return new Promise((resolve, reject) => {
+          pending.push({ path, signal, resolve, reject })
+        })
+      },
+    },
+  })
+  draw()
+  await flush()
+  let tree = draw()
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Custom')[0].props.onClick()
+  tree = draw()
+
+  const menuProps = getFolderMenuProps()
+  assert.ok(menuProps)
+  assert.equal(menuProps.pickerLabel, 'Choose a folder…')
+  assert.equal(menuProps.actions.folderMkdir, undefined)
+
+  // Start first preview and cancel before it settles: signal must abort and form must return.
+  const firstRun = menuProps.onPick('/tmp/plugin-a')
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].path, '/tmp/plugin-a')
+  assert.equal(pending[0].signal instanceof AbortSignal, true)
+  assert.equal(pending[0].signal.aborted, false)
+  tree = draw()
+  const cancelBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Cancel')[0]
+  assert.ok(cancelBtn)
+  cancelBtn.props.onClick()
+  assert.equal(pending[0].signal.aborted, true)
+  pending[0].reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+  await firstRun
+  await flush()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'form' && n.props.className === 'bt-plg-form').length, 1)
+  assert.equal(findAll(tree, n => n.props?.role === 'alert').length, 0)
+
+  // Start second preview and unmount while pending: cleanup must abort the in-flight signal.
+  const secondRun = getFolderMenuProps().onPick('/tmp/plugin-b')
+  assert.equal(pending.length, 2)
+  assert.equal(pending[1].signal.aborted, false)
+  unmount()
+  assert.equal(pending[1].signal.aborted, true)
+  pending[1].reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+  await secondRun
 })
