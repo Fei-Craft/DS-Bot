@@ -163,6 +163,8 @@ async function bootRealDshBot(t, {
   }
   if (resumeFrom !== undefined) await applyJsonlPersistence(root, { root: resumeFrom.storageRoot })
   await mountAgentLoopTestHarness(root)
+  // Participate in DSH `sessions.flush()` durability checkpoints on the in-memory rig when JSONL persistence is not mounted.
+  if (resumeFrom === undefined) root.on('session/flush', () => {})
   const { agents, tools } = await new Promise(resolve => root.inject(['agents', 'tools'], resolve))
   tools.register(defineTool({
     name: 'inspect_file',
