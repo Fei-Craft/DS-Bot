@@ -1010,7 +1010,10 @@ export const Transcript = memo(function Transcript({
 
   const sessionBlank = useSessions(list => list.byId[activeSessionId]?.blank === true)
   const viewedUpdatedAt = useSessions(list => list.byId[viewedSessionId]?.updatedAt)
-  const messageJump = hooks.useUi?.(state => state?.messageJump?.sessionId === sessionId ? state.messageJump : null)
+  const messageJump = hooks.useUi?.(state => {
+    const jump = state?.messageJump
+    return jump?.sessionId === sessionId || (isRoom && jump?.sessionIds?.includes(sessionId)) ? jump : null
+  })
   const sessionRunning = hooks.useSessionStatus(map => map.get(activeSessionId)?.running === true)
   const hasCorruptRecord = hooks.useRoster(r => Boolean(activeSessionId && r?.corruptSessions?.[activeSessionId]))
   const feedDisconnected = hooks.useConnection ? hooks.useConnection(state => state.status !== 'connected') : false
@@ -1413,12 +1416,21 @@ export const Transcript = memo(function Transcript({
   // Group posts share the folding chunk. Wait for their real heights before
   // the first anchor capture or search hit, even if the turn is still live.
   // A failed chunk falls back to the full transcript, so navigation still works.
-  const progressFolding = useProgressFolding(isRoom ? roomChat.view.items.length > 0 : !isClassic && dmChat.log.events.length > 0)
+  const hasProgressSource = isRoom ? roomChat.view.items.length > 0 : !isClassic && dmChat.log.events.length > 0
+  const progressFolding = useProgressFolding(hasProgressSource)
   const progressPending = progressFolding === undefined && (isRoom
     ? roomChat.view.items.some(item => item?.kind === 'post')
     : !isClassic && dmChat.log.events.some(e => e.type === 'turn/end' && e.data?.reason?.kind === 'completed')
       && dmChat.log.events.some(e => e.type === 'tool/call' || (e.type === 'assistant/message'
         && Array.isArray(e.data?.message?.content) && e.data.message.content.some(block => block?.type === 'tool-call'))))
+  // A live turn can finish while the chunk loads. Keep committed rows mounted
+  // in that case, but still wait for folding before restoring or jumping.
+  const progressSession = isRoom ? roomChat.view.sessionId : dmChat.displaySessionId
+  const mountedSession = useRef(null)
+  const deferTranscript = progressPending && (!progressSession || mountedSession.current !== progressSession)
+  useLayoutEffect(() => {
+    mountedSession.current = hasProgressSource && !deferTranscript ? progressSession : null
+  }, [hasProgressSource, deferTranscript, progressSession])
   const contentLoading = progressPending || (isRoom ? roomChat.view.loading : dmChat.loading)
   const dmHeaderPresent = dmChat.log.header !== null
   const contentMatches = !progressPending && (isRoom
@@ -2550,8 +2562,8 @@ export const Transcript = memo(function Transcript({
           onKeyDownCapture: onFlowKeyDownCapture,
         },
           !isRoom && dmChat.historyReloaded ? h('div', { key: 'history-reloaded', className: 'bt-time-sep', role: 'separator', 'data-bt-history-reloaded': '' }, t('Conversation history was reloaded')) : null,
-          progressPending ? null : isRoom
-            ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, progressFolding, resolveAnchorRef, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
+          deferTranscript ? null : isRoom
+            ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, messageJump, progressFolding, resolveAnchorRef, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
             : h(SessionTranscript, {
               log: dmChat.log,
               progressFolding,

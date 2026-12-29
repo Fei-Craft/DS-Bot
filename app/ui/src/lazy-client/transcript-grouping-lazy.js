@@ -7,12 +7,8 @@ let progressFolding
 const loadGrouping = () => progressFolding ?? import('../../../../ds-bot/src/client/transcript-grouping.js')
 const GROUPING_RE = /\/transcript-grouping(?:-[^/?#]+)?\.js(?:$|[?#])/i
 
-const GroupMessageView = createCompactLazy({
-  name: 'group-message',
-  load: loadGrouping,
-  chunkPattern: GROUPING_RE,
-  pick: m => m.GroupMessageView,
-})
+const lazyGrouping = (name, pick) => createCompactLazy({ name, load: loadGrouping, chunkPattern: GROUPING_RE, pick })
+const GroupMessageView = lazyGrouping('group-message', m => m.GroupMessageView)
 export const createGroupMessage = (Bubbles, PresentedFiles) => function GroupMessage(props) {
   return h(GroupMessageView, { ...props, Bubbles, PresentedFiles })
 }
@@ -35,30 +31,7 @@ export function useProgressFolding(enabled) {
   return mod
 }
 
-export const EventGroup = createCompactLazy({
-  name: 'event-group',
-  load: loadGrouping,
-  chunkPattern: GROUPING_RE,
-  pick: m => m.EventGroup,
-})
-
-export const RelayEvent = createCompactLazy({
-  name: 'relay-event',
-  load: loadGrouping,
-  chunkPattern: GROUPING_RE,
-  pick: m => m.RelayEvent,
-})
-
-export const MemoryEvent = createCompactLazy({
-  name: 'memory-event',
-  load: loadGrouping,
-  chunkPattern: GROUPING_RE,
-  pick: m => m.MemoryEvent,
-})
-
-export const GroupReplies = createCompactLazy({
-  name: 'group-replies',
-  load: loadGrouping,
-  chunkPattern: GROUPING_RE,
-  pick: m => m.GroupReplies,
-})
+export const EventGroup = lazyGrouping('event-group', m => m.EventGroup)
+export const RelayEvent = lazyGrouping('relay-event', m => m.RelayEvent)
+export const MemoryEvent = lazyGrouping('memory-event', m => m.MemoryEvent)
+export const GroupReplies = lazyGrouping('group-replies', m => m.GroupReplies)

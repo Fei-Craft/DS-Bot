@@ -87130,6 +87130,12 @@ function progressContainsJump(items, jump, sessionId) {
 function progressAnchorIndex(rows2, key) {
   return rows2.findIndex((row) => row.kind === "progress-group" && row.items.some((item) => item.key === key || sessionEventMessageId(item.seq) === key));
 }
+function roomProgressAnchor(rows2, sessionId, anchor, node) {
+  if (anchor.kind !== "msg") return null;
+  const part = anchor.session ?? sessionId;
+  const group = rows2.find((row) => row.kind === "progress-group" && (row.sessionId ?? sessionId) === part && row.items.some((item) => item.messageId === anchor.key));
+  return group ? mountedProgressAnchor(node, group.key, part) : null;
+}
 function mountedProgressAnchor(flow, key, sessionId) {
   for (const el of flow.querySelectorAll("[data-bt-vrow], [data-bt-row-key]")) {
     if ((el.getAttribute("data-bt-vrow") ?? el.getAttribute("data-bt-row-key")) !== key) continue;
@@ -87138,7 +87144,7 @@ function mountedProgressAnchor(flow, key, sessionId) {
   }
   return null;
 }
-var progressFolding = { foldBotProgress, foldRoomProgress, progressContainsJump, progressAnchorIndex, mountedProgressAnchor };
+var progressFolding = { foldBotProgress, foldRoomProgress, progressContainsJump, progressAnchorIndex, roomProgressAnchor, mountedProgressAnchor };
 var useProgressFolding = () => progressFolding;
 
 // src/client/transcript-grouping.js
@@ -87491,13 +87497,13 @@ function summarizeProgress(items, bot) {
   const last = items.at(-1);
   const text = (last?.texts?.join(" ") ?? last?.text ?? "").trim().replace(/\s+/g, " ");
   return {
-    bots: [bot],
+    bots: bot ? [bot] : [],
     headline: items.length === 1 ? t("1 progress update") : t("{count} progress updates", { count: items.length }),
     // Repeating a single short message would defeat the purpose of folding it.
     batchPreview: text.length > 60 ? `${text.slice(0, 59)}…` : items.length > 1 ? text : ""
   };
 }
-function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, progressBot, preview, className = "", dataAttrs = null, reveal = false, children }) {
+function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, progress, preview, className = "", dataAttrs = null, reveal = false, children }) {
   const [expanded, setOpen] = (0, import_react74.useState)(() => Boolean(groupKey && expandedEventGroups.has(groupKey)));
   const open = expanded || reveal;
   const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration);
@@ -87507,7 +87513,7 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
   const justOpenedRef = (0, import_react74.useRef)(false);
   const closingRef = (0, import_react74.useRef)({ width: 0, headHeight: 28 });
   const list = Array.isArray(items) ? items : null;
-  const derived = list !== null && bots === void 0 && preview === void 0 ? progressBot ? summarizeProgress(list, progressBot) : summarizeEventGroup(list, { roster, sessionId }) : null;
+  const derived = list !== null && bots === void 0 && preview === void 0 ? progress ? summarizeProgress(list, progress.bot) : summarizeEventGroup(list, { roster, sessionId }) : null;
   const shown = Array.isArray(derived ? derived.bots : bots) ? (derived ? derived.bots : bots).slice(0, 3) : [];
   const total = count ?? list?.length ?? 0;
   const headline = derived?.headline ?? t("{count} activity updates", { count: total });
@@ -90220,7 +90226,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
             "data-bt-row-key": progress ? key : void 0
           },
           ...progress ? {
-            progressBot: roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t("a Bot"), row.color ?? "gray"),
+            progress: { bot: roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t("a Bot"), row.color ?? "gray") },
             reveal: progressFolding2?.progressContainsJump(items, messageJump, sessionId)
           } : {}
         },
@@ -90244,11 +90250,12 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       return null;
   }
 }
-function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: clock5 = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, progressFolding: suppliedFolding, resolveAnchorRef }) {
+function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: clock5 = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, messageJump: suppliedJump, progressFolding: suppliedFolding, resolveAnchorRef }) {
   const selfId = roster?.byId?.[sessionId]?.id;
   const hasUi = typeof useUi === "function" && useUi !== NOOP_UI;
   const visit = useUi((state) => state?.visits?.[sessionId]);
-  const messageJump = useUi((state) => state?.messageJump?.sessionId === sessionId ? state?.messageJump : null);
+  const storedJump = useUi((state) => suppliedJump === void 0 ? state?.messageJump : null);
+  const messageJump = suppliedJump === void 0 ? storedJump : suppliedJump;
   const locale = localeKey();
   const botRunCacheRef = (0, import_react77.useRef)(/* @__PURE__ */ new Map());
   const rows2 = (0, import_react77.useMemo)(() => {
@@ -90361,12 +90368,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
   ) ?? rows2, [rows2, progressFolding2, visit?.seen, visit?.entered]);
   (0, import_react77.useLayoutEffect)(() => {
     if (!resolveAnchorRef || !progressFolding2) return;
-    const resolve2 = (anchor, node) => {
-      if (anchor.kind !== "msg") return null;
-      const part = anchor.session ?? sessionId;
-      const group = displayed.find((row) => row.kind === "progress-group" && (row.sessionId ?? sessionId) === part && row.items.some((item) => item.messageId === anchor.key));
-      return group ? progressFolding2.mountedProgressAnchor(node, group.key, part) : null;
-    };
+    const resolve2 = (anchor, node) => progressFolding2.roomProgressAnchor(displayed, sessionId, anchor, node);
     resolveAnchorRef.current = resolve2;
     return () => {
       if (resolveAnchorRef.current === resolve2) resolveAnchorRef.current = null;

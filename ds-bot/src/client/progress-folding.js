@@ -127,6 +127,16 @@ export function progressAnchorIndex(rows, key) {
     && row.items.some(item => item.key === key || sessionEventMessageId(item.seq) === key))
 }
 
+// A post saved while work was live may now be inside a collapsed disclosure.
+// Message ids can repeat across parts, so match the original session too.
+export function roomProgressAnchor(rows, sessionId, anchor, node) {
+  if (anchor.kind !== 'msg') return null
+  const part = anchor.session ?? sessionId
+  const group = rows.find(row => row.kind === 'progress-group' && (row.sessionId ?? sessionId) === part
+    && row.items.some(item => item.messageId === anchor.key))
+  return group ? mountedProgressAnchor(node, group.key, part) : null
+}
+
 export function mountedProgressAnchor(flow, key, sessionId) {
   for (const el of flow.querySelectorAll('[data-bt-vrow], [data-bt-row-key]')) {
     if ((el.getAttribute('data-bt-vrow') ?? el.getAttribute('data-bt-row-key')) !== key) continue
@@ -136,5 +146,5 @@ export function mountedProgressAnchor(flow, key, sessionId) {
   return null
 }
 
-const progressFolding = { foldBotProgress, foldRoomProgress, progressContainsJump, progressAnchorIndex, mountedProgressAnchor }
+const progressFolding = { foldBotProgress, foldRoomProgress, progressContainsJump, progressAnchorIndex, roomProgressAnchor, mountedProgressAnchor }
 export const useProgressFolding = () => progressFolding

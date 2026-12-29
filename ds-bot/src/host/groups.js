@@ -417,7 +417,8 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
       } else if (reply.kind === 'lookup' || reply.kind === 'done' || reply.kind === 'stopped' || reply.kind === 'cut' || reply.kind === 'resumed') {
         const botId = reply.botId
         const who = reply.name ?? botNameOf(botId) ?? 'Bot'
-        lines.push({ who, ...(botId ? { botId } : {}), ...progressFields(reply), kind: reply.kind, text: reply.text ?? '', ...time })
+        const changes = reply.kind === 'done' && reply.changes !== undefined ? { changes: reply.changes } : {}
+        lines.push({ who, ...(botId ? { botId } : {}), ...progressFields(reply), ...changes, kind: reply.kind, text: reply.text ?? '', ...time })
       } else {
         lines.push(legacyNoticeRecord(reply, time))
       }

@@ -1429,7 +1429,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
           'data-bt-row-key': progress ? key : undefined,
         },
         ...(progress ? {
-          progressBot: roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), row.color ?? 'gray'),
+          progress: { bot: roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), row.color ?? 'gray') },
           reveal: progressFolding?.progressContainsJump(items, messageJump, sessionId),
         } : {}),
       },
@@ -1452,11 +1452,12 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
   }
 }
 
-export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, progressFolding: suppliedFolding, resolveAnchorRef }) {
+export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, messageJump: suppliedJump, progressFolding: suppliedFolding, resolveAnchorRef }) {
   const selfId = roster?.byId?.[sessionId]?.id
   const hasUi = typeof useUi === 'function' && useUi !== NOOP_UI
   const visit = useUi(state => state?.visits?.[sessionId])
-  const messageJump = useUi(state => state?.messageJump?.sessionId === sessionId ? state?.messageJump : null)
+  const storedJump = useUi(state => suppliedJump === undefined ? state?.messageJump : null)
+  const messageJump = suppliedJump === undefined ? storedJump : suppliedJump
   const locale = localeKey()
   // Preserve merged `bot` row object identity across appends/prepends so memoized rows stay hit.
   const botRunCacheRef = useRef(new Map())
@@ -1581,15 +1582,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     row => unseenSince(visit, row.time)) ?? rows, [rows, progressFolding, visit?.seen, visit?.entered])
   useLayoutEffect(() => {
     if (!resolveAnchorRef || !progressFolding) return
-    // A post saved while work was live may now be inside a collapsed disclosure.
-    // Message ids can repeat across parts, so match the original session too.
-    const resolve = (anchor, node) => {
-      if (anchor.kind !== 'msg') return null
-      const part = anchor.session ?? sessionId
-      const group = displayed.find(row => row.kind === 'progress-group' && (row.sessionId ?? sessionId) === part
-        && row.items.some(item => item.messageId === anchor.key))
-      return group ? progressFolding.mountedProgressAnchor(node, group.key, part) : null
-    }
+    const resolve = (anchor, node) => progressFolding.roomProgressAnchor(displayed, sessionId, anchor, node)
     resolveAnchorRef.current = resolve
     return () => {
       if (resolveAnchorRef.current === resolve) resolveAnchorRef.current = null

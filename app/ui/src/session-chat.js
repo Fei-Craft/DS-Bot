@@ -1750,7 +1750,7 @@ function renderTranscriptRows(props) {
           const group = { groupKey: `${sessionId}:${row.key}`, rowKey, items, roster: safeRoster, sessionId, actions: toolActions, align: 'start', lang }
           if (row.kind === 'progress-group') return h(progressFolding.EventGroup, {
             ...group,
-            progressBot: bot,
+            progress: { bot },
             dataAttrs: { 'data-bt-row-key': rowKey, 'data-bt-row-session': sessionId },
             reveal: progressFolding.progressContainsJump(items, messageJump, sessionId),
           }, inner)
