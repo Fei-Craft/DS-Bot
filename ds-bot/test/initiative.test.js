@@ -281,12 +281,13 @@ test('a look the Bot planned comes when it said, with what it planned, and the u
 })
 
 test('the user comes first: the Bot waits until the chat is quiet', async (t) => {
-  const host = await start(t, { bot: CARES, times: { quietMs: 150 } })
-  for (let i = 0; i < 3; i += 1) {
+  // Keep total loop time (> quietMs) while giving each idle gap generous jitter headroom on Windows CI.
+  const host = await start(t, { bot: CARES, times: { quietMs: 500 } })
+  for (let i = 0; i < 5; i += 1) {
     host.open('b', host.userWrites('b', 'And this?'))
-    await delay(60)
+    await delay(80)
     host.say('b', 'Sure.'); host.end('b')
-    await delay(60)
+    await delay(40)
   }
   assert.equal(host.steps.length, 0)
   await host.look()

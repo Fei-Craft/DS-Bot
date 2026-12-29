@@ -1748,6 +1748,21 @@ test('ReleaseNotesDialog renders swipeable feature card carousel, persists setti
   assert.equal(closed, 1)
   assert.deepEqual(opened, [['plugins', undefined]])
 
+  // Unset prefs.settingsExpanded defaults to classic ('legacy') mode.
+  await act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: sampleReleases,
+      prefs: {},
+      platform: 'desktop',
+      actions,
+      onClose: () => { closed += 1 },
+    }))
+  })
+  const defaultSlides = [...dom.window.document.querySelectorAll('.bt-rn-slide')]
+  assert.equal(defaultSlides[0].getAttribute('data-value'), 'legacy', 'unset settingsExpanded defaults to classic mode')
+  assert.equal(defaultSlides[0].querySelectorAll('.bt-rn-card-seg button')[0].getAttribute('aria-pressed'), 'true')
+
   // Read-only mode disables choice & navigate controls while keeping carousel browsing enabled.
   await act(async () => {
     root.render(React.createElement(ReleaseNotesDialog, {
@@ -1899,13 +1914,41 @@ test('teamActions.setPrefs updates local roster.prefs.settingsExpanded immediate
     earlierMounted: new Set(),
   })
 
-  const pending = actions.setPrefs({ settingsExpanded: true })
+  const pendingOff = actions.setPrefs({ settingsExpanded: false })
   // Let call('set-prefs') resolve while after() is still blocked on pull.
   await Promise.resolve()
   await Promise.resolve()
-  assert.equal(roster.getSnapshot().prefs.settingsExpanded, true)
+  assert.equal(roster.getSnapshot().prefs.settingsExpanded, false)
   releaseAfter()
-  await pending
+  await pendingOff
+
+  let releaseAfterOn = null
+  const afterGateOn = new Promise((resolve) => { releaseAfterOn = resolve })
+  const actionsOn = teamActions({
+    call: async () => ({ ok: true }),
+    after: async (promise) => {
+      const res = await promise
+      await afterGateOn
+      return res
+    },
+    partFor: id => id,
+    roster,
+    ui,
+    live: makeStore({}),
+    cards: makeStore({}),
+    heldCards: new Map(),
+    turnClock: makeStore({}),
+    panelFolded: () => false,
+    questionDrafts: { get: () => null, set: () => {}, clear: () => {} },
+    foldWrites: { note: () => {}, reconcile: s => s },
+    earlierMounted: new Set(),
+  })
+  const pendingOn = actionsOn.setPrefs({ settingsExpanded: true })
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal('settingsExpanded' in roster.getSnapshot().prefs, false, 'setting true restores default by deleting settingsExpanded')
+  releaseAfterOn()
+  await pendingOn
 })
 
 test('ReleaseNotesDialog alpha-channel card switches channel on desktop, rolls back on error, and falls back to releases link outside packaged app', withDom(async ({ dom, root }) => {
