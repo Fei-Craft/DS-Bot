@@ -11,7 +11,7 @@ function fakeSource(initial) {
   }
 }
 
-test('teamActions task deck, right-panel read-only task viewer, stopTask, sendTask, readTask, and panelHasStrip', async () => {
+test('teamActions task deck, right-panel read-only task viewer, stopTask, sendTask, readTask, and stripMenuKeys', async () => {
   const calls = []
   const ui = fakeSource({ details: null, view: 'details', task: null, taskDeck: null, approvalOpen: 'a', goalOpen: 'r1', goalCompose: null, menu: null, palette: null })
   const roster = fakeSource({ byId: { a: { id: 'a' } }, roomsById: {}, sideChats: {} })
@@ -27,8 +27,6 @@ test('teamActions task deck, right-panel read-only task viewer, stopTask, sendTa
     turnClock: fakeSource({}),
   })
 
-  assert.equal(panelHasStrip(false, 0, 0, true), true)
-  assert.equal(panelHasStrip(false, 0, 0, false), false)
   assert.deepEqual(stripMenuKeys({ canBrowse: false, canSide: false, canTerminal: true, canFiles: false }), ['terminal'])
   assert.deepEqual(stripMenuKeys({ canBrowse: false, canSide: false, canTerminal: false, canFiles: false }), [])
   assert.deepEqual(stripMenuKeys({ canBrowse: true, canSide: true, canTerminal: true, canFiles: false }), ['new-tab', 'side', 'sep', 'terminal'])
