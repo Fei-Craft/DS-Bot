@@ -6440,6 +6440,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
   let prevCwdSet = new Set(initialPrevBases !== undefined ? [...initialPrevBases].filter(Boolean) : cwdSet)
   const cwdStack = []
   const pushGroupOnly = []
+  const groupCondStack = []
   let localVars = createLocalVarOverlay(initialLocalVars)
   const varStack = []
   let branchDepth = 0
@@ -6521,6 +6522,9 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     const event = events[evIdx]
     if (event.kind === 'push') {
       const groupOnly = powerShell && (event.grouping === true || event.pushKind === 'subst')
+      const parentGroupCond = pushGroupOnly.length > 0 && pushGroupOnly[pushGroupOnly.length - 1] === true
+        && groupCondStack[groupCondStack.length - 1] === true
+      groupCondStack.push(groupOnly && (parentGroupCond || prevSep === '&&' || prevSep === '||'))
       pushGroupOnly.push(groupOnly)
       if (groupOnly) {
         prevSep = ''
@@ -6535,6 +6539,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       continue
     }
     if (event.kind === 'pop') {
+      groupCondStack.pop()
       if (pushGroupOnly.pop() === true) {
         prevSep = ''
         continue
@@ -6573,7 +6578,9 @@ function analyzeShellFlow(rawText, initialBase, vars, {
 
     const bases = cwdSet.size > 0 ? [...cwdSet] : [undefined]
     const inPipeline = prevSep === '|' || nextSep === '|'
-    const conditional = prevSep === '&&' || prevSep === '||' || inPipeline || branchDepth > 0
+    const groupCond = pushGroupOnly.length > 0 && pushGroupOnly[pushGroupOnly.length - 1] === true
+      && groupCondStack[groupCondStack.length - 1] === true
+    const conditional = groupCond || prevSep === '&&' || prevSep === '||' || inPipeline || branchDepth > 0
 
     // Handle `for VAR in W1 W2 ...` iteration bindings across all candidate words.
     const isForHeader = isForLoopHeader(event, rawTokens, { braceExpansion })
@@ -7819,6 +7826,7 @@ export function install(rt) {
       let localVars = createLocalVarOverlay(seedLocalVars)
       const varStack = []
       const pushGroupOnly = []
+      const groupCondStack = []
       let branchDepth = 0
       let loopDepth = 0
       const branchStack = []
@@ -7830,6 +7838,9 @@ export function install(rt) {
         const event = events[evIdx]
         if (event.kind === 'push') {
           const groupOnly = powerShell && (event.grouping === true || event.pushKind === 'subst')
+          const parentGroupCond = pushGroupOnly.length > 0 && pushGroupOnly[pushGroupOnly.length - 1] === true
+            && groupCondStack[groupCondStack.length - 1] === true
+          groupCondStack.push(groupOnly && (parentGroupCond || prevSep === '&&' || prevSep === '||'))
           pushGroupOnly.push(groupOnly)
           if (groupOnly) {
             prevSep = ''
@@ -7842,6 +7853,7 @@ export function install(rt) {
           continue
         }
         if (event.kind === 'pop') {
+          groupCondStack.pop()
           if (pushGroupOnly.pop() === true) {
             prevSep = ''
             continue
@@ -7865,7 +7877,9 @@ export function install(rt) {
           const loopEndIdx = findMatchingLoopEnd(events, evIdx)
           widenLoopBody(events, evIdx, loopEndIdx, activeVars, localVars, new Set(baseList.filter(Boolean)), varStack.length, { braceExpansion, powerShell })
         }
-        const conditional = prevSep === '&&' || prevSep === '||' || prevSep === '|' || branchDepth > 0
+        const groupCond = pushGroupOnly.length > 0 && pushGroupOnly[pushGroupOnly.length - 1] === true
+          && groupCondStack[groupCondStack.length - 1] === true
+        const conditional = groupCond || prevSep === '&&' || prevSep === '||' || prevSep === '|' || branchDepth > 0
         if (isForLoopHeader(event, rawTokens, { braceExpansion })) {
           const ft = forLoopHeaderTokens(rawTokens)
           const loopVar = ft[1].value

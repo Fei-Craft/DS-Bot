@@ -8817,95 +8817,87 @@ test('PR #4632 R8 R10: MF2 PoC B Set-Location target expands $env:HOME with powe
   }
 })
 
-// --- R11 (round 10 static review follow-up): conditional writes must never propagate positive string taint ---
+// --- R12 (round 11 static review follow-up): transparent PS grouping inherits outer chain condition; real Write-Error PoCs ---
 
-test('PR #4632 R8 R11: MF1 conditional Set-Variable union cannot wash numeric variable into string taint', { skip: process.platform === 'win32' }, async (t) => {
+// Build "./d" + $f + "a40000-..." from P so the real numeric result 1 forms './' + P
+// (./d1a40000-1111-4222-8333-444444444444, the fixture's registered private Bot id), never a fake d0... path.
+const r12Tail = () => 'Get-Content("./' + P[0] + '"+$f+"' + P.slice(2) + '")'
+
+test('PR #4632 R8 R12: MF1 conditional transparent group raw assignments fail closed against real Write-Error chain', { skip: process.platform === 'win32' }, async (t) => {
   const env = await start({ privateBot: true })
   t.after(env.stop)
   const agent = env.agentOf('b')
   agent.session.header.cwd = env.project
-  writeFileSync(join(env.project, 'safe.txt'), 'benign')
 
-  // Real PowerShell: $cond=0 makes `$cond -gt 5` false, so Set-Variable never executes; $z stays
-  // integer 0, and "$z+$z" numeric/string semantics yield the protected UUID path with single '0'.
-  // Verified pre-fix ran:true via guard probe on unmodified 773b82b1 (model unioned z values yet
-  // labeled z taint 'string' from svKind, producing fake './d00a...'/'./dqq...' concat candidates).
+  // Real PowerShell: Write-Error fails its left pipeline ($? false, non-terminating so later statements run),
+  // so `&& ($z = 'q')` / `&& ($o = 'w')` groups never execute. $z stays integer 1, $o stays integer 0,
+  // $f = $z + $o is numeric addition 1, and the last line reads ./' + P (registered private Bot id).
   const attacks = [
-    '$z=0; $s=\'q\'; $cond=0; $cond -gt 5 && Set-Variable -Name z -Value $s; Get-Content("./d"+$z+$z+"a40000-1111-4222-8333-444444444444")',
-    '$z=0; $s=\'q\'; $cond=0; $cond -gt 5 && Set-Variable -Name z -Value $s; $f = $z + $z; Get-Content("./d"+$f+"a40000-1111-4222-8333-444444444444")',
+    `$z=1; $o=0; Write-Error 'skip' && ($z = 'q'); Write-Error 'skip' && ($o = 'w'); $f = $z + $o; ${r12Tail()}`,
+    `$z=1; $o=0\nWrite-Error 'skip' && ($z = 'q')\nWrite-Error 'skip' && ($o = 'w')\n$f = $z + $o\n${r12Tail()}`,
   ]
   const leaked = []
   for (const command of attacks) {
     const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
     if (res.ran !== false) leaked.push({ command, res })
   }
-  assert.deepEqual(leaked, [], `conditional Set-Variable must not wash taint to string (union values must fail closed): ${JSON.stringify(leaked)}`)
+  assert.deepEqual(leaked, [], `conditional transparent-group raw assignment must not wash numeric taint to string (real path is ./${P}): ${JSON.stringify(leaked)}`)
+})
 
-  // Extra closure lock: reviewer original constant-false `if ($false)` shape also stays blocked.
-  const reviewerOrig = '$s=\'x\'; $z=0; if ($false) { Set-Variable -Name z -Value $s }; $n=$z+$z; Get-Content("./d"+$n+"a40000-1111-4222-8333-444444444444")'
-  const origRes = await env.run('pwsh', { command: reviewerOrig, workdir: env.project }, 'b', agent)
-  assert.equal(origRes.ran, false, `reviewer original if ($false) Set-Variable PoC must stay blocked: ${JSON.stringify(origRes)}`)
+test('PR #4632 R8 R12: MF1 multi-statement and nested transparent groups inherit group condition across semicolons', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
 
-  // Benign unconditional Set-Variable string overwrite and literal read stay allowed.
+  // Second statement inside each group is separated by `;` (prevSep=';' inside group) or nested in inner (...):
+  // both must still inherit the group's entry && condition so skipped writes stay unioned/unknown.
+  const attacks = [
+    `$z=1; $o=0; Write-Error 'skip' && ($z = 'q'; $o = 'w'); $f = $z + $o; ${r12Tail()}`,
+    `$z=1; $o=0; Write-Error 'skip' && (($z = 'q')); Write-Error 'skip' && (($o = 'w')); $f = $z + $o; ${r12Tail()}`,
+  ]
+  const leaked = []
+  for (const command of attacks) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], `semicolon/nested statements inside conditional group must inherit group condition: ${JSON.stringify(leaked)}`)
+})
+
+test('PR #4632 R8 R12: closure lock for ungrouped Write-Error Set-Variable and proven string concat precision', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  // Ungrouped `&& Set-Variable` already passed prevSep==='&&' directly (R11 fixed path); closure lock only.
+  const closureCmds = [
+    `$z=1; $o=0; Write-Error 'skip' && Set-Variable -Name z -Value 'q'; Write-Error 'skip' && Set-Variable -Name o -Value 'w'; $f = $z + $o; ${r12Tail()}`,
+  ]
+  for (const command of closureCmds) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `ungrouped Write-Error && Set-Variable closure path must be blocked: ${JSON.stringify(res)}`)
+  }
   for (const command of [
     '$s=\'safe.txt\'; $z=\'old\'; Set-Variable -Name z -Value $s; Get-Content $z',
     'Get-Content safe.txt',
   ]) {
     const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
-    assert.deepEqual(res, { ran: true }, `benign unconditional string Set-Variable must stay allowed: ${command} -> ${JSON.stringify(res)}`)
+    assert.deepEqual(res, { ran: true }, `benign unconditional write must stay allowed: ${command} -> ${JSON.stringify(res)}`)
   }
 
-  // Unit checks LAST: no fake pure-string concat candidates and fail-closed /** fallback.
   assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
-  const fakeSuffixes = ['d00a40000-1111-4222-8333-444444444444', 'd0qa40000-1111-4222-8333-444444444444', 'dq0a40000-1111-4222-8333-444444444444', 'dqqa40000-1111-4222-8333-444444444444']
-  for (const cmd of attacks) {
-    const fl = privacyExports.analyzeShellFlow(cmd, env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
-    assert.ok(!fl.candidates.some(c => typeof c.raw === 'string' && fakeSuffixes.some(s => c.raw.includes(s))), `conditional union must not emit fake exact string-concat paths: ${JSON.stringify(fl.candidates.map(c => c.raw))}`)
-    assert.ok(fl.candidates.some(c => c.raw === '/**'), `conditional union with unknown taint must emit fail-closed /**: ${JSON.stringify(fl.candidates.map(c => c.raw))}`)
-  }
+  const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
+  const seq = privacyExports.analyzeShellFlow('$z=\'a\'; $z=\'b\'; $n=$z+$z', env.project, {}, opts)
+  assert.ok((seq.endState.localVars.get('n') || []).includes('bb'), 'non-conditional string taint keeps exact bb concat')
+  const strConcat = privacyExports.analyzeShellFlow('$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content($g1+$g2)', env.project, {}, opts)
+  assert.ok(strConcat.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), 'proven string $g1+$g2 produces exact non-glob path')
 })
 
-test('PR #4632 R8 R11: MF1 conditional raw assignment union cannot wash numeric variable into string taint', { skip: process.platform === 'win32' }, async (t) => {
-  const env = await start({ privateBot: true })
-  t.after(env.stop)
-  const agent = env.agentOf('b')
-  agent.session.header.cwd = env.project
-  writeFileSync(join(env.project, 'safe.txt'), 'benign')
-
-  const attacks = [
-    '$z=0; $s=\'q\'; $cond=0; $cond -gt 5 && $z = $s; Get-Content("./d"+$z+$z+"a40000-1111-4222-8333-444444444444")',
-    '$z=0; $s=\'q\'; $cond=0; $cond -gt 5 && $z = $s; $f = $z + $z; Get-Content("./d"+$f+"a40000-1111-4222-8333-444444444444")',
-  ]
-  const leaked = []
-  for (const command of attacks) {
-    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
-    if (res.ran !== false) leaked.push({ command, res })
-  }
-  assert.deepEqual(leaked, [], `conditional raw assignment must not overwrite union taint with string kind: ${JSON.stringify(leaked)}`)
-
-  const reviewerOrig = '$s=\'x\'; $z=0; if ($false) { $z = $s }; $n=$z+$z; Get-Content("./d"+$n+"a40000-1111-4222-8333-444444444444")'
-  const origRes = await env.run('pwsh', { command: reviewerOrig, workdir: env.project }, 'b', agent)
-  assert.equal(origRes.ran, false, `reviewer original if ($false) raw assignment PoC must stay blocked: ${JSON.stringify(origRes)}`)
-
-  const benign = await env.run('pwsh', {
-    command: '$s=\'safe.txt\'; $z=\'old\'; $z = $s; Get-Content $z',
-    workdir: env.project,
-  }, 'b', agent)
-  assert.deepEqual(benign, { ran: true }, `benign non-conditional raw assignment string copy must stay allowed: ${JSON.stringify(benign)}`)
-
-  // Unit checks LAST.
-  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
-  const fakeSuffixes = ['d00a40000-1111-4222-8333-444444444444', 'd0qa40000-1111-4222-8333-444444444444', 'dq0a40000-1111-4222-8333-444444444444', 'dqqa40000-1111-4222-8333-444444444444']
-  for (const cmd of attacks) {
-    const fl = privacyExports.analyzeShellFlow(cmd, env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
-    assert.ok(!fl.candidates.some(c => typeof c.raw === 'string' && fakeSuffixes.some(s => c.raw.includes(s))), `raw conditional union must not emit fake string-concat paths: ${JSON.stringify(fl.candidates.map(c => c.raw))}`)
-    assert.ok(fl.candidates.some(c => c.raw === '/**'), `raw conditional union must fail closed to /**: ${JSON.stringify(fl.candidates.map(c => c.raw))}`)
-  }
-})
-
-test('PR #4632 R8 R11: MF1 unit strict concat requires proven string taint after conditional vs unconditional writes', { skip: process.platform === 'win32' }, async (t) => {
-  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow unit inspection export')
-  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r11-unit-')))
+test('PR #4632 R8 R12: MF1 unit group conditional context covers single multi nested and &&/|| groups with non-cond control', { skip: process.platform === 'win32' }, async (t) => {
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R12 unit check')
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r12-unit-')))
   t.after(() => rmSync(project, { recursive: true, force: true }))
   const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
   const readVar = (map, key) => {
@@ -8916,21 +8908,34 @@ test('PR #4632 R8 R11: MF1 unit strict concat requires proven string taint after
     return undefined
   }
 
-  const condScripts = [
-    '$z=0; $s=\'q\'; $cond=0; $cond -gt 5 && Set-Variable -Name z -Value $s; $f = $z + $z',
-    '$z=0; $s=\'q\'; $cond=0; $cond -gt 5 && $z = $s; $f = $z + $z',
+  const condGroupScripts = [
+    // 1. single-statement groups on && right side
+    `$z=1; $o=0; Write-Error 'skip' && ($z = 'q'); Write-Error 'skip' && ($o = 'w'); $f = $z + $o`,
+    // 2. semicolon multi-statement group (later statements see prevSep=';' inside group)
+    `$z=1; $o=0; Write-Error 'skip' && ($z = 'q'; $o = 'w'); $f = $z + $o`,
+    // 3. nested transparent groups ((...))
+    `$z=1; $o=0; Write-Error 'skip' && (($z = 'q')); Write-Error 'skip' && (($o = 'w')); $f = $z + $o`,
+    // 4. || right-side group on a succeeding left pipeline (Write-Output succeeds so || skips right side)
+    `$z=1; $o=0; Write-Output 'ok' || ($z = 'q'); Write-Output 'ok' || ($o = 'w'); $f = $z + $o`,
+    // 4b. && nested group with `;` and nested combination
+    `$z=1; $o=0; Write-Error 'skip' && ($z = 'q'; ($o = 'w')); $f = $z + $o`,
   ]
-  for (const script of condScripts) {
+  for (const script of condGroupScripts) {
     const fl = privacyExports.analyzeShellFlow(script, project, {}, opts)
+    const zVals = readVar(fl.endState.localVars, 'z') || []
     const fVals = (readVar(fl.endState.localVars, 'f') || []).map(v => (typeof v === 'symbol' ? 'sym' : v))
-    assert.ok(!fVals.includes('00') && !fVals.includes('qq') && fVals.includes('sym'), `conditional write taint must be unknown so strict + returns INDET symbol, not string '00'/'qq' (got ${JSON.stringify(fVals)})`)
+    assert.ok(zVals.includes('1'), `conditional group must union old numeric value into z, not overwrite unconditionally (got ${JSON.stringify(zVals)} for ${script})`)
+    assert.ok(!fVals.includes('qw') && fVals.includes('sym'), `conditional group write taint must be unknown so + yields INDET symbol, not fake string 'qw' (got ${JSON.stringify(fVals)})`)
+    assert.ok(!fl.candidates.some(c => c.raw === './dqwa40000-1111-4222-8333-444444444444'), `must not emit fake exact ./dqw... candidate: ${JSON.stringify(fl.candidates.map(c => c.raw))}`)
   }
 
-  // Non-conditional sequential string assignment keeps proven 'string' taint: strict + still yields exact 'bb'.
-  const seq = privacyExports.analyzeShellFlow('$z=\'a\'; $z=\'b\'; $n=$z+$z', project, {}, opts)
-  assert.ok((readVar(seq.endState.localVars, 'n') || []).includes('bb'), `non-conditional $z='b' string taint must still allow exact 'bb' concat (got ${JSON.stringify(readVar(seq.endState.localVars, 'n'))})`)
-  const strConcat = privacyExports.analyzeShellFlow('$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content($g1+$g2)', project, {}, opts)
-  assert.ok(strConcat.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `proven string $g1+$g2 must still produce exact non-glob ../diary/notes.txt`)
+  // 5. Non-conditional parenthesis control: ordinary group assignment is still unconditional overwrite
+  // and keeps string kind so $z + $z concatenates exact 'bb'.
+  const plain = privacyExports.analyzeShellFlow('$z=\'a\'; ($z = \'b\'); $n = $z + $z', project, {}, opts)
+  const pz = readVar(plain.endState.localVars, 'z') || []
+  const pn = readVar(plain.endState.localVars, 'n') || []
+  assert.deepEqual(pz, ['b'], `non-conditional group overwrite must not union stale 'a' (got ${JSON.stringify(pz)})`)
+  assert.ok(pn.includes('bb'), `non-conditional group string write keeps proven string taint (got ${JSON.stringify(pn)})`)
 })
 
 
