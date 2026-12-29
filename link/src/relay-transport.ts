@@ -138,6 +138,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
           () => this.failConnection(Object.assign(new Error('Relay control handshake timed out'), { code: 'SERVER_UNREACHABLE' })),
           this.options.handshakeTimeoutMs ?? 10_000,
         )
+        ;(this.handshakeTimer as { unref?: () => void }).unref?.()
         const socket = this.socket!
         // Every event from this socket counts only while it is still the current
         // one: a timed-out or replaced socket may still deliver late events, and
@@ -274,6 +275,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
           }
           if (now - this.lastHeard >= silenceMs) this.probeNow(now)
         }, watchdogIntervalMs)
+        ;(watchdog as { unref?: () => void }).unref?.()
       })
     } catch (error) {
       if (upgradeError
@@ -376,6 +378,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
       // deadline means zero bytes arrived since the first unanswered probe.
       this.endCurrent?.(Object.assign(new Error('The Server stopped answering'), { code: 'SERVER_UNREACHABLE' }))
     }, Math.max(0, limit))
+    ;(this.probeTimer as { unref?: () => void }).unref?.()
   }
 
   private clearProbe(): void {

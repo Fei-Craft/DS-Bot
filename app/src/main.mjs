@@ -66,6 +66,12 @@ import {
 } from './frame-navigation.mjs'
 import { zoomKey, zoomLevel } from './zoom-keys.mjs'
 import { appCommandHistoryDirection, matchBrowserViewSurfaceAction, matchForwardedShortcut } from './shortcut-match.mjs'
+import {
+  getMicrophoneAccessStatus,
+  installMainSessionPermissionHandlers,
+  openMicrophoneSettings,
+  requestMicrophoneAccess,
+} from './microphone-permission.mjs'
 import { clearDetectedAppsCache, detectInstalledAppsCached, openInExternalApp, OpenInAppStore, withinRoot } from './open-in-app.mjs'
 
 const { rm } = disk.promises
@@ -108,6 +114,9 @@ const IPC = {
   systemLanguage: 'ds-bot:system-language',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
   screenSharePrepare: 'ds-bot:screen-share-prepare', screenShareChoose: 'ds-bot:screen-share-choose', screenShareCancel: 'ds-bot:screen-share-cancel', screenSharePermission: 'ds-bot:screen-share-permission',
+  microphoneStatus: 'ds-bot:microphone-status',
+  microphoneRequest: 'ds-bot:microphone-request',
+  microphoneOpenSettings: 'ds-bot:microphone-open-settings',
 }
 // A cookie export larger than this is not a cookie export.
 const IMPORT_FILE_MAX = 32 * 1024 * 1024
@@ -366,6 +375,7 @@ let tokenSpent = false
 // The download handler and Host cookie isolation of the app's session are bound once, not once per window.
 let downloadsBound = false
 let cookieIsolationBound = false
+let mediaPermissionsBound = false
 // Quitting during the first run's import (its card or its copy) or a data move waits for it to
 // stop at a safe point, so that it leaves no half team and no temporary copy.
 let copying
@@ -427,9 +437,10 @@ const shell = createShell({
   fallback: { show: options => boxInWindow(options, options.cancelId) },
 })
 app.on('login', (event, _webContents, details, authInfo, callback) => {
-  if (!isActiveCustomProxyAuth(authInfo)) return
+  const bridgeCreds = proxyBridge?.answerLogin(authInfo)
+  if (!bridgeCreds && !isActiveCustomProxyAuth(authInfo)) return
   event.preventDefault()
-  const creds = resolveProxyLogin(details, authInfo)
+  const creds = bridgeCreds ?? resolveProxyLogin(details, authInfo)
   if (creds) callback(creds.username, creds.password)
   else callback()
 })
@@ -1603,6 +1614,18 @@ function handleIpc() {
     } catch {
       return { opened: false }
     }
+  })
+  ipcMain.handle(IPC.microphoneStatus, (event) => {
+    assertWindow(event)
+    return getMicrophoneAccessStatus({ platform: process.platform, systemPreferences })
+  })
+  ipcMain.handle(IPC.microphoneRequest, async (event) => {
+    assertWindow(event)
+    return requestMicrophoneAccess({ platform: process.platform, systemPreferences })
+  })
+  ipcMain.handle(IPC.microphoneOpenSettings, async (event) => {
+    assertWindow(event)
+    return openMicrophoneSettings({ platform: process.platform, openExternal: url => electronShell.openExternal(url) })
   })
   ipcMain.handle(IPC.browserImportLive, async (event, sourceId, close, requestId) => {
     assertWindow(event)
@@ -2858,6 +2881,14 @@ function createWindow() {
   // The session is the same for every window of the app, so the handlers are bound once.
   if (!cookieIsolationBound) {
     cookieIsolationBound = installHostCookieIsolation(contents.session, () => origin)
+  }
+  if (!mediaPermissionsBound) {
+    mediaPermissionsBound = installMainSessionPermissionHandlers(contents.session, {
+      getHostOrigin: () => origin,
+      getMainWebContents: () => mainWindow?.webContents ?? null,
+      platform: process.platform,
+      systemPreferences,
+    })
   }
   if (!downloadsBound) {
     downloadsBound = true

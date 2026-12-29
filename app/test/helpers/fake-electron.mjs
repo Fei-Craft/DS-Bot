@@ -172,8 +172,13 @@ Object.assign(cookieJar, {
 
 const makeSession = (partition = 'default') => {
   const webRequest = {
+    beforeRequest: null,
     beforeSendHeaders: null,
     headersReceived: null,
+    onBeforeRequest(filterOrListener, maybeListener) {
+      const listener = typeof filterOrListener === 'function' ? filterOrListener : maybeListener
+      webRequest.beforeRequest = typeof listener === 'function' ? listener : null
+    },
     onBeforeSendHeaders(filterOrListener, maybeListener) {
       const listener = typeof filterOrListener === 'function' ? filterOrListener : maybeListener
       webRequest.beforeSendHeaders = typeof listener === 'function' ? listener : null
@@ -186,6 +191,12 @@ const makeSession = (partition = 'default') => {
   const storage = Object.assign(new EventEmitter(), {
     cookies: cookieJar,
     webRequest,
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    setDevicePermissionHandler() {},
+    setDisplayMediaRequestHandler() {},
+    clearStorageData: async () => {},
+    clearCache: async () => {},
     resolveProxy: async (url) => (typeof state.resolvedProxy === 'function' ? state.resolvedProxy(url) : (state.resolvedProxy ?? 'DIRECT')),
     setProxy: async (config) => {
       state.proxyConfigs.push(config)
@@ -195,6 +206,14 @@ const makeSession = (partition = 'default') => {
     closeAllConnections: async () => {
       state.closedConnections ??= new Map()
       state.closedConnections.set(partition, (state.closedConnections.get(partition) ?? 0) + 1)
+    },
+    setPermissionRequestHandler: (handler) => {
+      state.permissionRequestHandlers ??= new Map()
+      state.permissionRequestHandlers.set(partition, handler)
+    },
+    setPermissionCheckHandler: (handler) => {
+      state.permissionCheckHandlers ??= new Map()
+      state.permissionCheckHandlers.set(partition, handler)
     },
   })
   // Screen share: the app registers its display-media handler on the session.
@@ -206,10 +225,14 @@ const makeSession = (partition = 'default') => {
 }
 
 const defaultSession = makeSession()
+const partitionSessions = new Map()
 
 export const session = {
   defaultSession,
-  fromPartition: partition => makeSession(partition),
+  fromPartition: (partition) => {
+    if (!partitionSessions.has(partition)) partitionSessions.set(partition, makeSession(partition))
+    return partitionSessions.get(partition)
+  },
 }
 
 export class FakeWindow extends EventEmitter {
@@ -502,8 +525,12 @@ export const systemPreferences = {
   getMediaAccessStatus: (mediaType) => {
     state.mediaAccessStatusCalls = (state.mediaAccessStatusCalls ?? [])
     state.mediaAccessStatusCalls.push(mediaType)
-    return typeof state.mediaAccessStatus === 'function' ? state.mediaAccessStatus(mediaType) : state.mediaAccessStatus
+    if (typeof state.mediaAccessStatus === 'function') return state.mediaAccessStatus(mediaType)
+    if (state.mediaAccessStatus !== undefined) return state.mediaAccessStatus
+    if (mediaType === 'microphone') return state.microphoneStatus ?? 'granted'
+    return state.mediaAccessStatus
   },
+  askForMediaAccess: async () => (state.microphoneGrant ?? true),
 }
 
 // Notifications the shell puts up: recorded, never shown (#1504).
