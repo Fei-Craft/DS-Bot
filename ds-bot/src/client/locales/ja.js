@@ -347,6 +347,7 @@ export const JA = {
   'In catalog via {name}': '{name} 経由でカタログ内',
   'Allow it in Shared capabilities.': '共有機能で許可してください。',
   "Background work": "バックグラウンド作業",
+  "New part after a break (hours)": "間が空いたら新しいパートへ（時間）",
   "Background commands after (seconds)": "コマンドをバックグラウンドへ（秒後）",
   'A new reply is waiting': "新しい返信があります",
   "Opening…": "開いています…",
