@@ -47,14 +47,22 @@ function main() {
     process.exit(1)
   }
 
+  const worktreeConfigEnabled = readGitConfig(root, ['--bool', '--get', 'extensions.worktreeConfig']) === 'true'
+  const worktreeHooksPath = worktreeConfigEnabled
+    ? readGitConfig(root, ['--worktree', '--get', 'core.hooksPath'])
+    : ''
   const localHooksPath = readGitConfig(root, ['--local', '--get', 'core.hooksPath'])
   const effectiveHooksPath = readGitConfig(root, ['--get', 'core.hooksPath'])
   if (!force) {
+    if (worktreeHooksPath && worktreeHooksPath !== '.githooks') {
+      console.error(`setup-hooks: core.hooksPath is already set in worktree config to "${worktreeHooksPath}". Re-run with --force to overwrite it with .githooks.`)
+      process.exit(1)
+    }
     if (localHooksPath && localHooksPath !== '.githooks') {
       console.error(`setup-hooks: core.hooksPath is already set locally to "${localHooksPath}". Re-run with --force to overwrite it with .githooks.`)
       process.exit(1)
     }
-    if (!localHooksPath && effectiveHooksPath && effectiveHooksPath !== '.githooks') {
+    if (effectiveHooksPath && effectiveHooksPath !== '.githooks') {
       console.error(`setup-hooks: core.hooksPath is already configured to "${effectiveHooksPath}" (global/system Git config). Re-run with --force to set a repository-local override to .githooks.`)
       process.exit(1)
     }
@@ -64,7 +72,12 @@ function main() {
     chmodSync(preCommit, 0o755)
   }
 
-  if (localHooksPath !== '.githooks') {
+  if (worktreeConfigEnabled && worktreeHooksPath && worktreeHooksPath !== '.githooks') {
+    execFileSync('git', ['config', '--worktree', 'core.hooksPath', '.githooks'], {
+      cwd: root,
+      stdio: 'inherit',
+    })
+  } else if (localHooksPath !== '.githooks') {
     execFileSync('git', ['config', '--local', 'core.hooksPath', '.githooks'], {
       cwd: root,
       stdio: 'inherit',
@@ -72,6 +85,10 @@ function main() {
   }
 
   const configured = readGitConfig(root, ['--get', 'core.hooksPath'])
+  if (configured !== '.githooks') {
+    console.error(`setup-hooks: core.hooksPath is still overridden as "${configured}" after configuration; check higher-precedence Git config (e.g. --worktree or environment overrides).`)
+    process.exit(1)
+  }
   console.log(`setup-hooks: configured core.hooksPath=${configured} (active hook: .githooks/pre-commit)`)
 }
 

@@ -434,9 +434,43 @@ test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPa
   })
   assert.equal(forceGlobal.status, 0, `setup-hooks --force with global hooksPath failed: ${forceGlobal.stderr}\n${forceGlobal.stdout}`)
   assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.githooks')
+
+  // Worktree custom core.hooksPath (higher precedence than --local) -> refused without --force,
+  // overridden in worktree config with --force so effective core.hooksPath becomes .githooks.
+  gitOk(repo, ['config', '--local', 'extensions.worktreeConfig', 'true'])
+  gitOk(repo, ['config', '--worktree', 'core.hooksPath', '/custom/worktree/hooks'])
+  const refuseWorktree = runNode(repo, ['scripts/setup-hooks.mjs'])
+  assert.notEqual(refuseWorktree.status, 0, 'setup-hooks must refuse when worktree core.hooksPath overrides local .githooks')
+  assert.match(refuseWorktree.stderr, /--force/)
+  assert.equal(gitOk(repo, ['config', '--get', 'core.hooksPath']).trim(), '/custom/worktree/hooks')
+
+  const forceWorktree = runNode(repo, ['scripts/setup-hooks.mjs', '--force'])
+  assert.equal(forceWorktree.status, 0, `setup-hooks --force with worktree hooksPath failed: ${forceWorktree.stderr}\n${forceWorktree.stdout}`)
+  assert.equal(gitOk(repo, ['config', '--worktree', '--get', 'core.hooksPath']).trim(), '.githooks')
+  assert.equal(gitOk(repo, ['config', '--get', 'core.hooksPath']).trim(), '.githooks')
+
+  // Higher-precedence env override that cannot be cleared by git config -> fails closed non-zero.
+  const envOverride = {
+    ...gitEnv(),
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'core.hooksPath',
+    GIT_CONFIG_VALUE_0: '/forced/env/hooks',
+  }
+  const failEnvOverride = spawnSync(process.execPath, ['scripts/setup-hooks.mjs', '--force'], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: envOverride,
+  })
+  assert.notEqual(failEnvOverride.status, 0, 'setup-hooks --force must exit non-zero if effective core.hooksPath is still overridden')
+  assert.match(failEnvOverride.stderr, /still overridden/)
 })
 
-test('check.sh and test.yml include format, build-link, and scan checks', () => {
+test('check.sh, pre-commit, and test.yml include format, build-link, trap, and scan checks', () => {
+  const preCommit = readFileSync(REAL_PRE_COMMIT, 'utf8')
+  assert.match(preCommit, /trap 'rm -rf "\$WORK"' EXIT/)
+  assert.match(preCommit, /trap 'rm -rf "\$WORK"; exit 130' INT/)
+  assert.match(preCommit, /trap 'rm -rf "\$WORK"; exit 143' TERM/)
+
   const checkSh = readFileSync(join(REPO, 'ds-bot', 'dev', 'check.sh'), 'utf8')
   assert.match(checkSh, /node scripts\/build-link\.mjs --check/)
   assert.match(checkSh, /scripts\/scan\.mjs/)
