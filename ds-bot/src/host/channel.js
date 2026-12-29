@@ -982,7 +982,7 @@ export function install(rt) {
     return channelFail(res.error.message, res.error.code, res.error.details)
   }
 
-  const modelRequests = { approvalModel: 0, auxiliaryModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
+  const modelRequests = { approvalModel: 0, auxiliaryModel: 0, defaultBotModel: 0, memoryReviewModel: 0, imReplyModel: 0 }
 
   // Narrow shared channel context passed to domain route factories that rely on channel-owned helpers.
   const channelCtx = {
@@ -1159,10 +1159,17 @@ export function install(rt) {
       if (rt.isLocalAgentRef?.(ref)) throw invalid('Choose a model API for approval review')
       approvalModel = ref ? await rt.resolveModel(ref) : undefined
     }
+    let imReplyModel
+    if (body.imReplyModel !== undefined) {
+      const ref = body.imReplyModel
+      if (ref !== null && typeof ref !== 'string') throw invalid('Choose a reply filter model')
+      if (rt.isLocalAgentRef?.(ref)) throw invalid('Choose a model API for IM reply filtering')
+      imReplyModel = ref ? await rt.resolveModel(ref) : undefined
+    }
     const before = structuredClone(state.prefs)
     let secretChanges
     try {
-      secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests)
+      secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, imReplyModel, defaultBotPreset, requests)
     } catch (error) {
       for (const key of Object.keys(state.prefs)) delete state.prefs[key]
       Object.assign(state.prefs, before)
@@ -1204,7 +1211,7 @@ export function install(rt) {
   }
   modelRequests.defaultBotPreset = 0
 
-  function applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests) {
+  function applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, imReplyModel, defaultBotPreset, requests) {
     if (body.theme !== undefined) {
       if (typeof body.theme !== 'string' || !/^[a-z][\w-]{0,31}$/.test(body.theme)) throw invalid('Unknown theme')
       state.prefs.theme = body.theme
@@ -1390,6 +1397,10 @@ export function install(rt) {
       rt.cancelApprovalReviews?.({})
       if (approvalModel) state.prefs.approvalModel = approvalModel
       else delete state.prefs.approvalModel
+    }
+    if (body.imReplyModel !== undefined && (requests.imReplyModel === undefined || requests.imReplyModel === modelRequests.imReplyModel)) {
+      if (imReplyModel) state.prefs.imReplyModel = imReplyModel
+      else delete state.prefs.imReplyModel
     }
     if (body.workerConfig !== undefined) {
       try {
