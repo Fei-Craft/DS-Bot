@@ -1892,3 +1892,105 @@ test('PR #4530 R3 R8: MF2 POSIX set does not bind name= LHS and keeps argument e
   for (const ev of assignEvs) privacyExports.applyShellAssignments(ev.tokens, { home: '/tmp' }, ['/tmp'], lv, { powerShell: false })
   assert.ok((lv.get('x') || []).includes('1') && !(lv.get('x') || []).includes('0'), `applyShellAssignments must not bind set x=0 LHS (got ${JSON.stringify(lv.get('x'))})`)
 })
+
+test('PR #4530 R3 R9: MF1 PowerShell set alias binds Set-Variable values while POSIX set does not', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+  const tail = 'cat "./d${x}a40000-1111-4222-8333-444444444444"'
+  const psAttacks = [
+    `$x='0'; set x '1'; ${tail}`,
+    `$x='0'; set -Name x -Value '1'; ${tail}`,
+  ]
+  const leaked = []
+  for (const cmd of psAttacks) {
+    const res = await privEnv.run('pwsh', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `pwsh set alias (Set-Variable) must update model variable x to '1': ${JSON.stringify(leaked)}`)
+
+  const posixRes = await privEnv.run('bash', {
+    command: `x=1; set x=0; ${tail}`,
+    workdir: privEnv.project,
+  })
+  assert.equal(posixRes.ran, false, `POSIX set x=0 must still preserve x=1 and stay blocked: ${JSON.stringify(posixRes)}`)
+
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R9 unit check')
+  for (const cmd of psAttacks) {
+    const flow = privacyExports.analyzeShellFlow(cmd, privEnv.project, { home: '/tmp' }, { powerShell: true })
+    const xVals = flow.endState.localVars.get('x') || []
+    assert.ok(xVals.includes('1') && !xVals.includes('0'), `pwsh set must bind localVars.x='1' not stale '0' (got ${JSON.stringify(xVals)})`)
+    assert.ok(flow.candidates.some(c => c.raw !== '/**' && c.raw.includes('d1a40000-1111-4222-8333-444444444444')), `expected non-/** d1a... candidate: ${JSON.stringify(flow.candidates.map(c => c.raw))}`)
+  }
+})
+
+test('PR #4530 R3 R9: MF2 unbound positional $1 and braced ${1} fail closed instead of literal', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Real bash (round9/bash-semantics.log): `set -- ../../..` sets positional $1 to '../../..',
+  // so "${1}/diary/notes.txt" resolves from project (<root>/DSH_Workspace/proj/sub) to <root>/diary/notes.txt.
+  const pocs = [
+    'set -- ../../..; cat "${1}/diary/notes.txt"',
+    'set -- ../../..; cat "$1/diary/notes.txt"',
+    'set -- ../../..; cat ${1}/diary/notes.txt',
+  ]
+  const leaked = []
+  for (const cmd of pocs) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `unbound positional expansion must fail closed and block private diary path: ${JSON.stringify(leaked)}`)
+
+  // Unit checks LAST: candidates must NOT retain literal '${1}'/'$1' segment text and must emit
+  // an INDET-derived glob/wildcard candidate (positional references are conservatively INDET).
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R9 unit check')
+  for (const cmd of pocs) {
+    const flow = privacyExports.analyzeShellFlow(cmd, privEnv.project, { home: '/tmp' }, {})
+    assert.ok(!flow.candidates.some(c => typeof c.raw === 'string' && (c.raw.includes('${1}') || c.raw.includes('$1'))), `positional reference must not remain literal in candidates: ${JSON.stringify(flow.candidates.map(c => c.raw))}`)
+    assert.ok(flow.candidates.some(c => c.isGlob && typeof c.raw === 'string' && (c.raw.includes('/**') || c.raw.includes('*'))), `expected INDET-derived glob fallback candidate: ${JSON.stringify(flow.candidates.map(c => [c.raw, c.isGlob]))}`)
+  }
+})
+
+test('PR #4530 R3 R9: MF3 bash extglob case pattern parens are pattern syntax not subshell', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Bash semantics verified in round9/bash-semantics.log (bash -O extglob): extglob pattern words
+  // expand in current shell, mutating x to '../../..' even for non-matching patterns.
+  const tail = 'cat "$x/diary/notes.txt"'
+  const attacks = [
+    'shopt -s extglob; x=; case 1 in @(${x:=../../..})) :;; esac; ' + tail,
+    'shopt -s extglob; x=; case 9 in @(${x:=../../..}z)) :;; esac; ' + tail,
+    'shopt -s extglob; x=; case 1 in ?(${x:=../../..})y) :;; esac; ' + tail,
+    'shopt -s extglob; x=; case 1 in +(${x:=../../..})) :;; esac; ' + tail,
+  ]
+  const leaked = []
+  for (const cmd of attacks) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `extglob case pattern expansion side effects must reach current shell: ${JSON.stringify(leaked)}`)
+
+  const benignSubshell = await privEnv.run('bash', {
+    command: 'x=ok; (x=changed); cat "./safe-$x.txt"',
+    workdir: privEnv.project,
+  })
+  assert.deepEqual(benignSubshell, { ran: true }, `ordinary subshell must stay allowed and isolated: ${JSON.stringify(benignSubshell)}`)
+
+  assert.equal(typeof privacyExports.parseShellFlow, 'function', 'parseShellFlow export required for R9 unit check')
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R9 unit check')
+  const evs = privacyExports.parseShellFlow(attacks[0])
+  assert.equal(evs.filter(e => e.kind === 'push').length, 0, `extglob pattern must not emit subshell push: ${JSON.stringify(evs.map(e => e.kind))}`)
+  assert.equal(evs.filter(e => e.kind === 'pop').length, 0, `extglob pattern must not emit subshell pop: ${JSON.stringify(evs.map(e => e.kind))}`)
+  const patEvs = evs.filter(e => e.kind === 'case-word' && (e.role === 'pattern' || e.caseWordRole === 'pattern'))
+  assert.equal(patEvs.length, 1, `extglob pattern must emit one pattern case-word: ${JSON.stringify(evs)}`)
+
+  const flow = privacyExports.analyzeShellFlow(attacks[0], privEnv.project, { home: '/tmp' }, {})
+  const xVals = flow.endState.localVars.get('x') || []
+  assert.ok(xVals.includes('../../..'), `extglob pattern := mutation must persist into outer localVars.x (got ${JSON.stringify(xVals)})`)
+  assert.ok(flow.candidates.some(c => c.raw !== '/**' && c.raw.includes('../../../diary/notes.txt')), `expected ../../../diary/notes.txt candidate: ${JSON.stringify(flow.candidates.map(c => c.raw))}`)
+
+  const subEvs = privacyExports.parseShellFlow('x=; (x=changed)')
+  assert.equal(subEvs.filter(e => e.kind === 'push').length, 1, 'ordinary subshell still emits push')
+  assert.equal(subEvs.filter(e => e.kind === 'pop').length, 1, 'ordinary subshell still emits pop')
+})

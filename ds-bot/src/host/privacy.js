@@ -1207,6 +1207,9 @@ function findBalancedSubscriptEnd(text, openIdx) {
 
 function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   if (inner === '') return undefined
+  // Unmodeled positional parameter ${N}: fail closed to INDET instead of literal text so a value
+  // like `set -- ../../..` cannot be washed into a fake exact relative path.
+  if (/^\d+$/.test(inner)) return [SHELL_VAR_INDETERMINATE]
   if (depth >= MAX_EXPAND_DEPTH) return [SHELL_VAR_INDETERMINATE]
   const psMatch = /^env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(inner)
   if (psMatch !== null) {
@@ -1816,6 +1819,11 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
         })
         if (vals !== undefined) pushVarSegment(i, end, vals, `psenv:${psVar[1]}`)
         i = end - 1
+        continue
+      }
+      if (text[i + 1] >= '1' && text[i + 1] <= '9') {
+        pushVarSegment(i, i + 2, [SHELL_VAR_INDETERMINATE], null)
+        i += 1
         continue
       }
       BARE_VAR_STICKY_RE.lastIndex = i + 1
@@ -4001,6 +4009,21 @@ export function parseShellFlow(text) {
       }
       const topCase = caseStack.length > 0 ? caseStack[caseStack.length - 1] : null
       if (topCase && topCase.depth === groupDepth && topCase.phase === 'pattern') {
+        // Bash extglob operators `@(`, `*(`, `+(`, `?(`, `!(` inside a case pattern are pattern syntax,
+        // NOT subshells: track local nesting depth and keep the whole extglob word in `buf` so it is
+        // flushed once as a pattern case-word (merging expansion postVars into current localVars).
+        if (ch === '(' && text[i + 1] !== '(' && hasToken && /[@*+?!]$/.test(buf)) {
+          topCase.extglobDepth = (topCase.extglobDepth ?? 0) + 1
+          buf += ch
+          atCmdStart = false
+          continue
+        }
+        if (ch === ')' && (topCase.extglobDepth ?? 0) > 0) {
+          topCase.extglobDepth -= 1
+          if (hasToken) buf += ch
+          atCmdStart = false
+          continue
+        }
         // Optional leading `(` of `(pattern)` is grammar decoration, NOT a subshell push; pattern `)`
         // closes ONLY the pattern and NEVER emits a subshell pop (varStack / outer push-pop stay intact).
         if (ch === '(' && !topCase.leadingParenSkipped && !hasToken && current.length === 0 && text[i + 1] !== '(') {
@@ -4825,7 +4848,9 @@ export function applyShellAssignments(tokens, vars, bases, localVars, { conditio
     }
     return { persistent: true, cmdVars: localVars }
   }
-  if (cmd === 'set-variable' || cmd === 'sv') {
+  // PowerShell `set` is an official alias of `Set-Variable` (`-Name`/`-Value` or positional args);
+  // only map it here when powerShell is true. POSIX `set` (powerShell:false) stays out of LHS writes.
+  if (cmd === 'set-variable' || cmd === 'sv' || (powerShell && cmd === 'set')) {
     let varName
     let varVal
     for (let i = 1; i < tokens.length; i += 1) {
