@@ -331,21 +331,6 @@ function hasPendingDelegationInOpenTurn(rt, sessionId) {
   return pendingDelegationCountInOpenTurn(rt, sessionId) > 0
 }
 
-function isAmbiguousPendingSubagent(rt, store, childId) {
-  const creator = store?.pendingSubagents instanceof Map ? store.pendingSubagents.get(childId) : undefined
-  if (typeof creator !== 'string' || creator === '') return true
-  const unsettled = pendingDelegationCountInOpenTurn(rt, creator)
-  if (unsettled <= 0) return true
-  let pendingForCreator = 0
-  for (const [id, parent] of store.pendingSubagents) {
-    if (parent !== creator) continue
-    if (store.auxSubagents instanceof Set && store.auxSubagents.has(id)) continue
-    pendingForCreator += 1
-    if (pendingForCreator > unsettled) return true
-  }
-  return false
-}
-
 function isKnownTeamOrAgentSession(rt, sessionId) {
   if (typeof sessionId !== 'string' || sessionId === '') return false
   return rt.isTeamSession?.(sessionId) === true
@@ -423,7 +408,7 @@ function syncForegroundAncestorChain(rt, store, state, sessions, startSession, s
     if (!isSubagentObject(parent)) {
       return isForegroundRootSession(rt, parentId, store) ? parentId : undefined
     }
-    if (store?.pendingSubagents?.has(parentId) && isAmbiguousPendingSubagent(rt, store, parentId)) {
+    if (store?.pendingSubagents?.has(parentId)) {
       return undefined
     }
     current = parent
@@ -448,7 +433,7 @@ function verifyRegisteredForegroundChain(rt, store, state, sessions, startParent
     if (!isSubagentObject(parent)) {
       return isForegroundRootSession(rt, parentId, store) ? parentId : undefined
     }
-    if (store?.pendingSubagents?.has(parentId) && isAmbiguousPendingSubagent(rt, store, parentId)) {
+    if (store?.pendingSubagents?.has(parentId)) {
       return undefined
     }
     if (hasActiveForegroundSession(store, state, parentId) || !hasPendingDelegationInOpenTurn(rt, parentId)) {
@@ -507,22 +492,10 @@ function classifyRequest(rt, options, state, store) {
         return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, canReenter: false, isSubagentStream: true, logicalSessionId }
       }
       if (store.pendingSubagents.has(logicalSessionId)) {
-        const creator = store.pendingSubagents.get(logicalSessionId)
-        if (typeof creator !== 'string' || creator === '' || pendingDelegationCountInOpenTurn(rt, creator) <= 0) {
-          markStickyAuxSubagent(store, logicalSessionId)
-          return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, canReenter: false, isSubagentStream: true, logicalSessionId }
-        }
-        // Multiple concurrent pending starts exceeding the parent's unsettled
-        // delegation count stay background without sticky pollution until
-        // `tools/result` identifies and promotes the activated child.
-        if (isAmbiguousPendingSubagent(rt, store, logicalSessionId)) {
-          return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, canReenter: false, isSubagentStream: true, logicalSessionId }
-        }
-        const ancestor = syncForegroundAncestorOfSubagent(rt, store, state, logicalSessionId)
-        if (ancestor === undefined) {
-          return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, canReenter: false, isSubagentStream: true, logicalSessionId }
-        }
-        return { priority: 1, isResume: false, isAux: false, isBlockingAux: false, canReenter: false, isSubagentStream: true, logicalSessionId }
+        // A `subagent/start` names only the child and creator, never which tool
+        // call started it. Keep every unverified pending child in non-sticky aux
+        // until an exact `tools/result` activation promotes and registers it.
+        return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, canReenter: false, isSubagentStream: true, logicalSessionId }
       }
       // Only a subagent whose ancestor chain up to a foreground root is currently
       // waiting on an unsettled synchronous delegation tool (`subagent`/`subagent_fork`)

@@ -2617,7 +2617,7 @@ function delegationHost(t, events) {
   for (const id of ['child', 'sibling']) sessions.set(id, makeEventSession(id, { origin: 'subagent', parentSession: 'parent' }))
   const agents = new Map([...sessions].map(([id, session]) => [id, { id, session, status: 'running' }]))
   const host = recoveryHost(t, { sessions, agents, chatOwners: new Map([['parent', 'bot']]) })
-  return { ...host, parent, agents }
+  return { ...host, parent, sessions, agents }
 }
 
 test('R4: only the child named by the delegation result stays foreground alongside a concurrent background start', t => {
@@ -2664,8 +2664,8 @@ test('R4: a PTC sibling result cannot settle an outer-only delegation or vice ve
   assert.equal(state().auxInFlight, 1)
 })
 
-test('R5-1a: synchronous foreground subagent emitting subagent/start before tools/result stays foreground under auxPaced (#3823)', t => {
-  const { rt, hold, state, emitScoped } = delegationHost(t, [
+test('R5-1a: single pending subagent stays non-sticky aux until tools/result activation promotes and drains it under auxPaced (#3823)', t => {
+  const { rt, hold, state, store, emitScoped } = delegationHost(t, [
     { type: 'tool/call', data: { name: 'subagent', callId: 'sync-1' } },
   ])
   rt.chatOwners.set('other-fg', 'bot-other')
@@ -2674,13 +2674,23 @@ test('R5-1a: synchronous foreground subagent emitting subagent/start before tool
   Object.assign(state(), { auxPaced: true, auxLastCongestedAt: Date.now() })
   emitScoped('parent', 'subagent/start', { runId: 'r-sync-1', provider: 'spawn', parentSessionId: 'parent', id: 'child', local: true })
   hold('child')
-  assert.equal(state().foregroundInFlight, 2, 'single synchronous delegated child must not be demoted to aux by pendingSubagents')
+  assert.equal(state().foregroundInFlight, 1, 'unverified pending child must not count as foreground before tools/result')
+  assert.equal(state().auxInFlight, 0)
+  assert.equal(state().queue.length, 1, 'unverified pending child queues as aux under auxPaced')
+  assert.equal(state().queue[0]?.logicalSessionId, 'child')
+  assert.equal(state().queue[0]?.isAux, true)
+  assert.equal(store.auxSubagents.has('child'), false, 'unverified pending child must stay non-sticky aux')
+
+  emitScoped('parent', 'tools/result', { name: 'subagent', agent: { id: 'parent', session: { id: 'parent' } }, callId: 'sync-1' },
+    { value: { kind: 'activation', subagentId: 'child' } })
+  assert.equal(state().foregroundInFlight, 2, 'activated child waiter must promote and drain into foreground immediately')
   assert.equal(state().auxInFlight, 0)
   assert.equal(state().queue.length, 0)
+  assert.equal(store.foregroundSubagents.get('child'), 'parent')
 })
 
-test('R5-1a2: parallel synchronous foreground subagents matching unsettled tool calls stay foreground under auxPaced (#3823)', t => {
-  const { rt, hold, state, emitScoped } = delegationHost(t, [
+test('R5-1a2: parallel pending subagents stay non-sticky aux until respective tools/result activations promote them (#3823)', t => {
+  const { rt, hold, state, store, emitScoped } = delegationHost(t, [
     { type: 'tool/call', data: { name: 'subagent', callId: 'sync-p1' } },
     { type: 'tool/call', data: { name: 'subagent_fork', callId: 'sync-p2' } },
   ])
@@ -2692,8 +2702,23 @@ test('R5-1a2: parallel synchronous foreground subagents matching unsettled tool 
   }
   hold('child')
   hold('sibling')
-  assert.equal(state().foregroundInFlight, 3, 'two parallel synchronous delegations matching two unsettled tool calls must stay foreground')
+  assert.equal(state().foregroundInFlight, 1, 'unverified parallel pending children must not enter foreground by count alone')
   assert.equal(state().auxInFlight, 0)
+  assert.equal(state().queue.length, 2)
+  assert.ok(state().queue.every(w => w.isAux === true && w.isSubagentStream === true))
+
+  emitScoped('parent', 'tools/result', { name: 'subagent', agent: { id: 'parent', session: { id: 'parent' } }, callId: 'sync-p1' },
+    { value: { kind: 'activation', subagentId: 'child' } })
+  assert.equal(state().foregroundInFlight, 2, 'only the first activated child promotes to foreground')
+  assert.equal(state().queue.length, 1)
+  assert.equal(state().queue[0]?.logicalSessionId, 'sibling')
+  assert.equal(state().queue[0]?.isAux, true, 'second unactivated child remains aux')
+
+  emitScoped('parent', 'tools/result', { name: 'subagent_fork', agent: { id: 'parent', session: { id: 'parent' } }, callId: 'sync-p2' },
+    { value: { kind: 'activation', subagentId: 'sibling' } })
+  assert.equal(state().foregroundInFlight, 3, 'both activated parallel children reach foreground after their activations')
+  assert.equal(state().auxInFlight, 0)
+  assert.equal(state().queue.length, 0)
 })
 
 test('R5-1b: tools/result promotion upgrades queued waiters and drains immediately without promoting purpose-tagged calls (#3823)', t => {
@@ -2741,6 +2766,50 @@ test('R5-1b2: tools/result promotion re-accounts already in-flight ambiguous act
     { value: { kind: 'activation', name: 'helper' } })
   assert.equal(state().foregroundInFlight, 1, 'in-flight active entry must re-account to foreground upon promotion')
   assert.equal(state().auxInFlight, 0)
+})
+
+test('R5-1c: singleton background sibling starting before real activation child never enters or survives foreground (#3823)', t => {
+  const { rt, hold, state, store, emitScoped, sessions, agents } = delegationHost(t, [
+    { type: 'tool/call', data: { name: 'subagent', callId: 'delegate-real' } },
+  ])
+  for (const id of ['bg-sub', 'real-child']) {
+    const s = makeEventSession(id, { origin: 'subagent', parentSession: 'parent' })
+    sessions.set(id, s)
+    agents.set(id, { id, session: s, status: 'running' })
+  }
+  rt.chatOwners.set('other-fg', 'bot-other')
+  const get = rt.ctx.get
+  const subagents = { namesOf: agent => ({ self: agent.id === 'real-child' ? 'real-helper' : 'bg-plugin-name', parent: 'lead' }) }
+  rt.ctx.get = name => name === 'subagents' ? subagents : get(name)
+
+  hold('other-fg')
+  assert.equal(state().foregroundInFlight, 1)
+  Object.assign(state(), { auxPaced: true, auxLastCongestedAt: Date.now() })
+
+  // Singleton race: parent has 1 unsettled delegation, and a background sibling starts BEFORE real-child.
+  emitScoped('parent', 'subagent/start', { runId: 'r-bg-sub', provider: 'spawn', parentSessionId: 'parent', id: 'bg-sub', local: true })
+  hold('bg-sub')
+  const bgQueued = state().queue.find(w => w.logicalSessionId === 'bg-sub')
+  assert.equal(bgQueued?.isAux, true, 'singleton bg-sub must queue as non-sticky aux (bgEntryIsAux === true), not foreground')
+  assert.equal(state().foregroundInFlight, 1, 'bg-sub must not inflate foregroundInFlight alongside other-fg')
+  assert.equal(store.auxSubagents.has('bg-sub'), false)
+
+  // Real delegated child starts later and also queues as aux until its own activation arrives.
+  emitScoped('parent', 'subagent/start', { runId: 'r-real-child', provider: 'spawn', parentSessionId: 'parent', id: 'real-child', local: true })
+  hold('real-child')
+  assert.equal(state().foregroundInFlight, 1)
+  assert.equal(state().queue.filter(w => w.isAux === true).length, 2)
+
+  emitScoped('parent', 'tools/result', { name: 'subagent', agent: agents.get('parent'), callId: 'delegate-real' },
+    { value: { kind: 'activation', name: 'real-helper' } })
+
+  assert.equal(store.foregroundSubagents.get('real-child'), 'parent', 'real-child registers under parent after exact name activation')
+  assert.equal(store.foregroundSubagents.has('bg-sub'), false, 'bg-sub must never be promoted into foregroundSubagents')
+  assert.equal(state().foregroundInFlight, 2, 'only other-fg and promoted real-child count as foreground')
+  const bgAfter = state().queue.find(w => w.logicalSessionId === 'bg-sub')
+    ?? [...state().active].find(e => e?.logicalSessionId === 'bg-sub')
+  assert.equal(bgAfter?.isAux, true, 'bg-sub entry stays aux after real-child activation (bgEntryIsAux === true)')
+  assert.equal(state().limit, Infinity, 'bg-sub presence must not poison foreground limit/AIMD state')
 })
 
 test('R5-2: background plugin subagent with header.cwd cannot promote nested grandchild to foreground when workspaceRegistry is empty (#3823)', t => {
