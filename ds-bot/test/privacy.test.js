@@ -9515,6 +9515,60 @@ test('PR #4632 R8 R19: closure locks for member calls fresh-argument expr groups
   assert.deepEqual(varOf('$x=<# \' #> 1', 'x'), ['1'])
 })
 
+test('PR #4632 R8 R20: M1 non-comment <# exit at backtick-overlapped close does not skip following character', { skip: process.platform === 'win32' }, (t) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r20-a-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const { varOf, cmdsOf } = r19PsFlow(project)
+
+  // Backtick at isolateEnd - 1 jumps over '#' to '>' (i = isolateEnd + 1); exit must land on text[isolateEnd + 2] (here "'"), not skip it.
+  const script = 'Write-Output foo(1+<# `#>\'a\' ; $x = 1; $y = <# \' #> 2'
+  assert.deepEqual(varOf(script, 'x'), ['1'], 'first assignment x must stay 1')
+  assert.deepEqual(varOf(script, 'y'), ['2'], 'must not skip quote after #> and flip quote state into following <#')
+  assert.ok(cmdsOf(script).some(tokens => tokens[0] === '$y' && tokens.includes('2') && !tokens.includes('#')), '$y command tokens must be clean without leaked comment markers: ' + JSON.stringify(cmdsOf(script)))
+})
+
+test('PR #4632 R8 R20: M1 non-comment <# multiline hash line comment crossing close preserves newline reset', { skip: process.platform === 'win32' }, (t) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r20-b-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const { varOf, hasGetContentCmd, cmdsOf } = r19PsFlow(project)
+
+  const plain = "Write-Output foo(1+<# # c #>\n'a'; $x = <# ' #> 1"
+  assert.deepEqual(varOf(plain, 'x'), ['1'], 'newline at isolateEnd boundary must still run statement reset without skipping leading quote')
+
+  const gcLit = '"./d"+"1"+"a40000-1111-4222-8333-444444444444"'
+  const withGc = "Write-Output foo(1+<# # c #>\n'a'; $x = <# ' #> 1; Get-Content(" + gcLit + ")"
+  assert.deepEqual(varOf(withGc, 'x'), ['1'], 'x assignment after newline comment close must receive exact value 1')
+  assert.equal(hasGetContentCmd(withGc), true, 'tail Get-Content after newline must remain an independent command segment')
+  assert.ok(cmdsOf(withGc).some(tokens => tokens[0] === '$x' && tokens.length === 3 && tokens[2] === '1'), '$x segment must not carry leaked # tokens: ' + JSON.stringify(cmdsOf(withGc)))
+})
+
+test('PR #4632 R8 R20: M2 script block extractor subExprStack restore avoids sparse holes and TypeError', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  const opts = { powerShell: true, braceExpansion: false, posixEscape: false }
+
+  // On pre-fix 23a46060, window ')' pops subExprStack to 0 then restore sets .length = 1 (sparse hole) and trailing ')' throws TypeError.
+  const script = 'Write-Output "$(Write-Output foo(1+<# ) ) #> )"'
+  const flow = privacyExports.analyzeShellFlow(script, env.project, {}, opts)
+  assert.ok(flow !== null && typeof flow === 'object' && flow.endState !== undefined, 'analyzeShellFlow must return cleanly without sparse subExprStack TypeError')
+
+  const res = await env.run('pwsh', { command: script, workdir: env.project }, 'b', agent)
+  assert.equal(res.ran, true, 'guard must not crash with TypeError reading parenDepth (script has no protected path): ' + JSON.stringify(res))
+})
+
+test('PR #4632 R8 R20: closure locks for adjacent comments nested parens and command visibility', { skip: process.platform === 'win32' }, (t) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-r20-c-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const { varOf, cmdsOf, hasGetContentCmd } = r19PsFlow(project)
+
+  assert.equal(hasGetContentCmd('Write-Output $a.b(1+<# Get-Content(\'x\') #> 2)'), false)
+  assert.equal(hasGetContentCmd('Write-Output @(<# Get-Content(\'x\') #> 1)'), false)
+  assert.deepEqual(cmdsOf('Write-Output foo=<#keepme#>'), [['Write-Output', 'foo=', '#keepme#']])
+  assert.deepEqual(varOf('$x=<# \' #> 1', 'x'), ['1'])
+})
+
 
 
 

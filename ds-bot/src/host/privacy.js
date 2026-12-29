@@ -3371,7 +3371,7 @@ function computePowerShellBlockComments(text) {
       isolateEnd = -1
       isolateSavedStack = null
       // Skip `#>` itself as literal non-comment text so its `#` never opens a line comment.
-      i = Math.min(i + 2, text.length)
+      i = i <= isolateEnd + 1 ? Math.min(isolateEnd + 2, text.length) : i
       continue
     }
     let top = stack[stack.length - 1]
@@ -4139,11 +4139,12 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         tokenRedir = false
         tokenQuoted = false
       }
-      if (subshellDepth > psIsolateSaved.subshellDepth || frames.length > psIsolateSaved.framesLen) {
+      if (subshellDepth > psIsolateSaved.subshellDepth || frames.length > psIsolateSaved.framesSaved.length) {
         flushToken()
         while (subshellDepth > psIsolateSaved.subshellDepth) popSubshell()
-        frames.length = Math.min(frames.length, psIsolateSaved.framesLen)
+        frames.length = Math.min(frames.length, psIsolateSaved.framesSaved.length)
       }
+      for (let fi = 0; fi < psIsolateSaved.framesSaved.length && fi < frames.length; fi += 1) frames[fi] = { ...psIsolateSaved.framesSaved[fi] }
       while (braceStack.length > psIsolateSaved.braceStackLen) braceStack.pop()
       paramDepth = psIsolateSaved.paramDepth
       psIsolateCloseIdx = -1
@@ -4322,7 +4323,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         // Non-comment `<#` (argument-mode bare word like `Foo<#` / `foo=<#` / `foo(1+<#`, or command parameter
         // `-eq<#`): do NOT skip interior command separators. Record close position for state isolation only.
         psIsolateCloseIdx = psNonCommentCloseIndex(text, i, psBlockSpans.nonCommentCloseByStart)
-        psIsolateSaved = { quote, framesLen: frames.length, subshellDepth, braceStackLen: braceStack.length, paramDepth }
+        psIsolateSaved = { quote, framesSaved: frames.map(f => ({ ...f })), subshellDepth, braceStackLen: braceStack.length, paramDepth }
       }
     }
     if (psSkipHashLineComment) {
@@ -5810,7 +5811,8 @@ function extractPowerShellScriptBlocks(rawText) {
       quote = psIsolateSaved.quote
       hereQuote = psIsolateSaved.hereQuote
       lineComment = psIsolateSaved.lineComment
-      subExprStack.length = psIsolateSaved.subExprLen
+      subExprStack.length = 0
+      for (const saved of psIsolateSaved.subExprSaved) subExprStack.push({ ...saved })
       psIsolateCloseIdx = -1
       psIsolateSaved = null
       psSkipHashLineComment = true
@@ -5890,7 +5892,7 @@ function extractPowerShellScriptBlocks(rawText) {
       if (blockEndExclusive !== undefined) { i = blockEndExclusive - 1; continue }
       if (psIsolateCloseIdx === -1) {
         psIsolateCloseIdx = psNonCommentCloseIndex(rawText, i, psBlockSpans.nonCommentCloseByStart)
-        psIsolateSaved = { quote, hereQuote, lineComment, subExprLen: subExprStack.length }
+        psIsolateSaved = { quote, hereQuote, lineComment, subExprSaved: subExprStack.map(f => ({ ...f })) }
       }
     }
     if (psSkipHashLineComment) { psSkipHashLineComment = false }
