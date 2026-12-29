@@ -2454,12 +2454,18 @@ export function install(rt) {
   const STREAM_TYPING_MAX = 200
   const finishPendingTyping = (held, sessionId) => {
     if (held === undefined || held.connId === undefined || held.chatKey === undefined) return
-    try { runners.get(held.connId)?.handle?.onReplyStreamEnd?.(held.chatKey, held.text, sessionId) } catch { /* isolate adapter faults */ }
+    // If a later attempt produced no text, close with the last non-empty text this
+    // turn actually streamed instead of blanking the bubble with an empty string.
+    const text = held.text !== '' ? held.text : (held.closedText ?? '')
+    try { runners.get(held.connId)?.handle?.onReplyStreamEnd?.(held.chatKey, text, sessionId) } catch { /* isolate adapter faults */ }
   }
   const closeTypingStream = (sessionId) => {
     const held = streamTyping.get(sessionId)
     if (held === undefined) return
     streamTyping.delete(sessionId)
+    // Pairing revoked, chat rebound or connection gone: drop rather than finish on
+    // a stale chat (the buffered text must not reach a chat that no longer owns it).
+    if (originOf(sessionId) === undefined) return
     finishPendingTyping(held, sessionId)
   }
   const replyStreamTap = (event, data) => {
@@ -2478,7 +2484,17 @@ export function install(rt) {
       // attempt ends do not close the typing stream: tool calls produce
       // several start/end pairs for one reply, and only send() finishes it.
       if (phase === 'start') {
-        streamTyping.set(sessionId, { attemptId, text: '' })
+        const previous = streamTyping.get(sessionId)
+        // Keep the last streamed text and the origin snapshot across a tool-call
+        // attempt restart: a cancelled/errored later attempt must still be able to
+        // close the bubble that an earlier attempt opened.
+        streamTyping.set(sessionId, {
+          attemptId,
+          text: '',
+          closedText: previous?.text || previous?.closedText || '',
+          connId: origin.conn.id,
+          chatKey: origin.chatKey,
+        })
         while (streamTyping.size >= STREAM_TYPING_MAX) streamTyping.delete(streamTyping.keys().next().value)
       }
       return
@@ -2486,6 +2502,7 @@ export function install(rt) {
     const held = streamTyping.get(sessionId)
     if (held === undefined) return
     if (attemptId !== undefined && held.attemptId !== attemptId) {
+      if (held.text !== '') held.closedText = held.text
       held.attemptId = attemptId
       held.text = ''
     }

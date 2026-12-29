@@ -901,7 +901,7 @@ export default {
         // held.closed is NOT checked here — send() closes the entry before
         // calling finishTyping, and this frame IS the closing action; only a
         // dead connection or a moved passive window may abort it.
-        if (stopped || stopping.signal.aborted || (held.reqId ?? passiveReqId(chatKey)) !== reqId) {
+        if (stopped || stopping.signal.aborted || retiredReqIds.has(reqId) || (held.reqId ?? passiveReqId(chatKey)) !== reqId) {
           return Promise.reject(new Error('typing stream closed before finish'))
         }
         return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
@@ -916,6 +916,9 @@ export default {
     // per-chat typing entry does not linger. Hoisted: onCallback calls it
     // before this lexical position.
     function closePrevTurnStream(chatKey) {
+      // A new inbound message starts a new turn: a throttle latch from the old
+      // (possibly cancelled, never-sent) turn must not silence this one.
+      typingThrottled.delete(chatKey)
       const held = typing.get(chatKey)
       if (held === undefined || held.closed) return
       // P-A (W43): do NOT send a tail finish here — a follow-up message
@@ -924,6 +927,18 @@ export default {
       // its partial state; the follow-up turn's reply arrives as a separate
       // complete message via the chunk loop.
       stopTyping(chatKey)
+    }
+    const closePlaceholder = (chatKey, held) => {
+      // A card-submission placeholder has no text yet; stopping it must close
+      // it explicitly or WeCom shows the placeholder forever.
+      if (held?.state !== 'OPEN' || held.reqId === undefined || stopped || stopping.signal.aborted) return
+      if (retiredReqIds.has(held.reqId)) return
+      const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: streamEmptyCopy } }
+      if (body.msgtype !== 'stream') return
+      void serializePassive(held.reqId, () => {
+        if (stopped || stopping.signal.aborted || retiredReqIds.has(held.reqId)) return Promise.resolve()
+        return request('aibot_respond_msg', body, held.reqId, { retireOnAmbiguous: true })
+      }).catch(() => {})
     }
     const stopTyping = (chatKey) => {
       const held = typing.get(chatKey)
@@ -934,6 +949,7 @@ export default {
       held.closed = true
       if (held.timer !== undefined) clearTimeout(held.timer)
       typing.delete(chatKey)
+      closePlaceholder(chatKey, held)
     }
     // P1-2: turn/end / abort / session-release closure — the core asks the
     // adapter to finish the bubble with whatever was generated. Bound to the
@@ -955,10 +971,11 @@ export default {
       if (reqId === undefined) return
       void (async () => {
         try {
-          const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: byteTruncate(String(text ?? ''), STREAM_CONTENT_MAX) } }
+          const content = String(text ?? '').trim() === '' ? streamEmptyCopy : String(text ?? '')
+          const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: byteTruncate(content, STREAM_CONTENT_MAX) } }
           if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
           await serializePassive(reqId, () => {
-            if (stopped || stopping.signal.aborted) return Promise.resolve()
+            if (stopped || stopping.signal.aborted || retiredReqIds.has(reqId)) return Promise.resolve()
             if ((held.reqId ?? passiveReqId(chatKey)) !== reqId) return Promise.resolve()
             return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
           })
@@ -1012,9 +1029,16 @@ export default {
       // A new attempt after a tool call restarts the accumulator from zero:
       // reset the throttle bookkeeping with it, or the new attempt stays
       // silent until it grows past the previous attempt's length.
-      if (nextText.length < held.text.length) { held.lastLen = 0; held.lastAt = 0 }
+      if (nextText.length < held.text.length) {
+        // Drop any timer armed for the old attempt so it cannot fire an extra frame.
+        if (held.timer !== undefined) clearTimeout(held.timer)
+        held.timer = undefined
+        held.lastLen = 0
+        held.lastAt = 0
+      }
       held.text = nextText
       const flush = async () => {
+        if (held.timer !== undefined) clearTimeout(held.timer)
         held.timer = undefined
         if (held.closed || stopped || stopping.signal.aborted || held.inFlight) return
         // The entry was replaced or removed (turn boundary, card stream, send):
@@ -1211,12 +1235,16 @@ export default {
       const chunkLines = chunk.split('\n')
       const firstLineAt = chunkLines.findIndex(l => l.trim() !== '')
       const bodyLines = firstLineAt === -1 ? [] : chunkLines.slice(firstLineAt + 1)
+      // The trailing "(reply with numbers…)" hint line is chrome, not question
+      // content: its length must not trigger a duplicate full-detail message.
+      const detailLines = bodyLines.filter(l => !/^[（(].*[）)]$/.test(l.trim()))
       const needDetail = withDetail && (!isApproval
         ? (buttons.some(b => String(b.label ?? '').length > CARD_DETAIL_OPTION_CHARS)
           || cardDesc.length > CARD_DETAIL_DESC_CHARS
           || buttons.length > 20
           || descTruncated
-          || bodyLines.some(l => l.trim().length > CARD_DETAIL_LINE_CHARS))
+          || detailLines.some(l => l.trim().length > CARD_DETAIL_LINE_CHARS)
+          || detailLines.some(l => /^\d+\.\s.*\s—\s.+/.test(l.trim())))
         : (descTruncated || plain.length > 120 || shellSensitive))
       if (needDetail) {
         try { await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chatKey }) } catch { /* best effort */ }
