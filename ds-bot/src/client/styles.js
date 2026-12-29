@@ -21,16 +21,6 @@ body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im
 `
 export const SHELL_CSS = `${BOT_BASE_TOKENS}
 body{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-tap-scale-transition:${spring(SPRING_TAP, 'scale')}}
-.bt-wk-profile-form,.bt-worker-inspector{display:flex;flex-direction:column;gap:8px;padding:12px 14px;margin:0;list-style:none}
-.bt-wk-profile-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:8px}
-.bt-wk-profile-row,.bt-worker-actions,.bt-worker-send{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap}
-.bt-wk-profile-row .bt-set-copy,.bt-worker-inspector .bt-todo-island-text,[data-worker-row] .bt-todo-island-text{min-width:0;overflow-wrap:anywhere}
-.bt-worker-inspector .bt-todo-island-item{padding:10px 0}
-.bt-worker-actions,.bt-worker-send{margin-top:6px}
-.bt-worker-actions .bt-worker-history{margin-block:0}
-.bt-worker-send .bt-input{flex:1 1 120px;min-width:0}
-.bt-worker-actions:has(.bt-worker-history ol) .bt-worker-history{width:100%}
-.bt-worker-history ol{padding-inline-start:20px;text-wrap:pretty;overflow-wrap:anywhere}
 /* iOS waits out a double-tap zoom on buttons; the plugin's own controls never zoom. */
 :is(.bt-row,.bt-tile,.bt-sec-head,.bt-sec-act,.bt-agent-sub-row,.bt-tool,.bt-menu button,.bt-icon-btn,.bt-round,.bt-pill,.bt-account,.bt-set-row,.bt-settings-item,.bt-react-strip button,.bt-palette-row,.bt-palette-clear,.bt-tab,.bt-ptab,.bt-ptab-x,.bt-bcard-x,.bt-plus,.bt-q-btn,.bt-q-fold,.bt-q-x,.bt-x,.bt-nc-send,.bt-send,.bt-soft,.bt-mini,.bt-typing-bg,.bt-typing-task,.bt-side-send,.bt-shape,.bt-swatch,.bt-color,.bt-newchat,.bt-task-day,.bt-task-remove,.bt-sel){touch-action:manipulation}
 :is(.bt-round,.bt-you,.bt-account,.bt-color,.bt-color span,.bt-swatch,.bt-icon-btn,.bt-avatar-trigger,.bt-avatar-pencil,.bt-plus,.bt-mic,.bt-voice,.bt-task-day,.bt-task-off-mark,.bt-mark-img,.bt-cluster-more,.bt-cluster-you,.bt-unread,.bt-dot,.bt-typing-dot,.bt-option-icon,.bt-nc-plus,.bt-nc-send,.bt-pile-face,.bt-dropzone img,.bt-settings-close,.bt-react-strip button,.bt-palette-cmd,.bt-palette-agent,.bt-mem-empty-mark,.bt-mem-send,.bt-mem-spin){corner-shape:round}
@@ -1820,9 +1810,9 @@ body[data-bt-effects=off] :is(.bt-spin,.bt-model-spin,.bt-mem-spin,.bt-loading-s
 .bt-la-q-pop::before{content:"";position:absolute;left:0;right:0;top:-7px;height:7px}
 .bt-la-q-pop[data-side=top]::before{top:auto;bottom:-7px}
 /* Scroll-edge fade masks for overflowed inner scroll layers. */
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-island-panel-body,.bt-worker-history ol)[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-island-panel-body,.bt-worker-history ol)[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-island-panel-body,.bt-worker-history ol)[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-island-panel-body)[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-island-panel-body)[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-island-panel-body)[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
 .bt-settings-anchors[data-fade-x=start]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px);mask-image:linear-gradient(to right,transparent,#000 22px)}
 .bt-settings-anchors[data-fade-x=end]{-webkit-mask-image:linear-gradient(to left,transparent,#000 22px);mask-image:linear-gradient(to left,transparent,#000 22px)}
 .bt-settings-anchors[data-fade-x=both]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent)}
@@ -2063,9 +2053,10 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-group-msg,.bt-group-name{max-width:100%}
 .bt-q .bt-q-opt,.bt-q button:not([role=switch]),.dv-seg.dv-view-seg button{min-height:44px}
 /* Icon buttons keep their shape and take the 44px as an invisible tap area. */
-.bt-q button:is(.bt-q-x,.dv-view-more){position:relative;min-height:0}
+.bt-q button:is(.bt-q-x,.dv-view-more,.bt-wk-open,.bt-from){position:relative;min-height:0}
 .bt-q .bt-q-x::after{inset:-12px}
-.bt-q .dv-view-more::after{content:"";position:absolute;inset:-8px}
+.bt-q :is(.dv-view-more,.bt-wk-open)::after{content:"";position:absolute;inset:-8px}
+.bt-q .bt-from::after{inset:-14px 0 -12px}
 /* Side by side, the two tap areas meet and do not overlap. */
 .bt-q .bt-q-head:has(>.bt-q-x) .dv-view-tools{margin-right:12px}
 .bt-q button.react-flow__controls-button{width:36px;height:36px;min-height:0}
@@ -2136,6 +2127,9 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-agent-act code{font-family:var(--bt-mono);font-size:12px;background:var(--bt-hover);border-radius:4px;padding:1px 5px;color:var(--bt-ink)}
 .bt-part-line{display:flex;align-items:center;gap:10px;margin:10px 0 6px;font-size:11px;line-height:14px;color:var(--bt-ink-3)}
 .bt-part-line::before,.bt-part-line::after{content:"";flex:1;height:1px;background:var(--bt-line)}
+/* The time stamp right under the line already says when the new part began. */
+:is(.bt-part-line:has(+.bt-time-sep),.bt-earlier:has(+.bt-time-sep)>.bt-part-line:last-child){gap:0}
+:is(.bt-part-line:has(+.bt-time-sep),.bt-earlier:has(+.bt-time-sep)>.bt-part-line:last-child)>span{display:none}
 .bt-btw-stack{display:flex;flex-direction:column;gap:6px;width:100%;max-width:var(--bt-chat-w,748px)}
 .bt-btw-compact{--bt-q-py:8px;--bt-q-px:12px}
 .bt-btw-meta{display:inline-flex;align-items:center;gap:6px;flex:none}

@@ -213,6 +213,8 @@ test('searchHits finds real granular settings across pages in both Chinese and E
     ['语言', 'language', 'general', 'language'],
     ['审批模型', 'approval-model', 'general', 'approval-model'],
     ['Worker 路由配置', 'worker-routing', 'general', 'worker-routing'],
+    ['工作模式', 'default-work-mode', 'general', 'default-work-mode'],
+    ['执行模型', 'worker-routing', 'general', 'worker-routing'],
     ['总工作区', 'team-workspace', 'general', 'team-workspace'],
     ['数据位置', 'data-location', 'general', 'data-location'],
     ['群记忆上限', 'memory-limit-group', 'general', 'memory-limit-group'],
