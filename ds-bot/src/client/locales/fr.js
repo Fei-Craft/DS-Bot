@@ -97,6 +97,15 @@ export const FR = {
   'X query timed out while waiting for Grok CLI.': 'Délai dépassé en attendant Grok CLI pour la requête X.',
   'X query output exceeded the maximum size limit.': 'La réponse de la requête X a dépassé la taille maximale autorisée.',
   'Code mode': 'Mode code',
+  "Context rotation": "Rotation du contexte",
+  "Check token limit": "Limite de tokens de vérification",
+  "Check ratio": "Ratio de vérification",
+  "Inherit global": "Hériter du réglage global",
+  "Inherit global: {value}": "Hériter du réglage global : {value}",
+  "Inherit global (no limit)": "Hériter du réglage global (sans limite)",
+  "This Bot uses its own token limit.": "Ce Bot utilise sa propre limite de tokens.",
+  "Stored value is ignored; clear it to inherit global.": "La valeur enregistrée n'est pas valide et ignorée ; effacez-la pour hériter du réglage global.",
+  "This Bot uses its own ratio.": "Ce Bot utilise son propre ratio.",
   'Code mode: {mode}': 'Mode code : {mode}',
   'Follow the profile setting (Layered by default).': 'Suit le réglage du profil (Par couches par défaut).',
   Layered: 'Par couches',
@@ -4100,6 +4109,9 @@ export const FR = {
 }
 
 export const HOST_ERRORS_FR = [
+  [/^Context check limit must be a whole number of at least 32768$/, "La limite de tokens de vérification doit être un nombre entier d'au moins 32768"],
+  [/^Context check ratio must be a number of at least 0.01 and below 1$/, "Le ratio de vérification doit être un nombre d'au moins 0.01 et inférieur à 1"],
+  [/^Only the user can change context rotation for (.+)$/, "Seul l'utilisateur peut modifier la rotation de contexte de $1"],
   [/^Could not connect$/, 'Connexion impossible'],
   [/^Could not reach (.+)\. Check your network and try again\.$/, 'Impossible de joindre $1. Vérifiez le réseau et réessayez.'],
   [/^(.+) did not accept the connection\. Check the key and try again\.$/, '$1 n’a pas accepté la connexion. Vérifiez la clé et réessayez.'],

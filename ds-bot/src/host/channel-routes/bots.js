@@ -22,6 +22,8 @@ export function botRoutes(rt, ch) {
           workerModel: body.workerModel,
           section: body.section,
           sectionId: body.sectionId,
+          checkTokens: body.checkTokens,
+          checkRatio: body.checkRatio,
         })
       },
     },

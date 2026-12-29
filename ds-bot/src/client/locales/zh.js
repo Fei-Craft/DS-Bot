@@ -97,6 +97,15 @@ export const ZH = {
   'X query timed out while waiting for Grok CLI.': '等待 Grok CLI 响应超时。',
   'X query output exceeded the maximum size limit.': 'X 查询返回内容超出大小上限。',
   'Code mode': '代码模式',
+  "Context rotation": "上下文轮转",
+  "Check token limit": "检查 token 上限",
+  "Check ratio": "检查比例",
+  "Inherit global": "继承全局",
+  "Inherit global: {value}": "继承全局：{value}",
+  "Inherit global (no limit)": "继承全局（无上限）",
+  "This Bot uses its own token limit.": "此 Bot 使用自己的 token 上限。",
+  "Stored value is ignored; clear it to inherit global.": "已保存的值无效，当前被忽略；清空后将继承全局。",
+  "This Bot uses its own ratio.": "此 Bot 使用自己的比例。",
   'Code mode: {mode}': '代码模式：{mode}',
   'Follow the profile setting (Layered by default).': '跟随配置默认设置（默认分层并发）。',
   Layered: '分层并发',
@@ -3609,6 +3618,9 @@ export const ZH = {
 // Host errors stay English, since Bots read them too; they are translated where the
 // interface shows them. Static ones go through ZH, these carry names or numbers.
 export const HOST_ERRORS = [
+  [/^Context check limit must be a whole number of at least 32768$/, "检查 token 上限必须是至少 32768 的整数"],
+  [/^Context check ratio must be a number of at least 0.01 and below 1$/, "检查比例必须是大于等于 0.01 且小于 1 的数"],
+  [/^Only the user can change context rotation for (.+)$/, "只有你能修改 $1 的上下文轮转"],
   [/^Could not connect$/, '连接失败'],
   [/^Could not reach (.+)\. Check your network and try again\.$/, '连不上 $1，请检查网络后重试。'],
   [/^(.+) did not accept the connection\. Check the key and try again\.$/, '$1 没有接受这次连接，请检查密钥后重试。'],

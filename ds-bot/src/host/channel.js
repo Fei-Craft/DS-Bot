@@ -5,6 +5,7 @@ import { PUBLISH_ISSUE } from './issue-report.js'
 import { install as installBtw } from './btw.js'
 import { install as installSide } from './side.js'
 import { partsRoutes, questionReply, viewReply } from './parts.js'
+import { DEFAULT_CHECK_RATIO, isValidGlobalCheckRatio, isValidGlobalCheckTokens } from './steward.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from '../deep-view/core.js'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
@@ -631,6 +632,11 @@ export function install(rt) {
     profileDefaultModel: rt.defaultRef() ?? null,
     permissions: rt.permissionCatalog?.() ?? null,
     modelsKey: modelsKey(),
+    // The global defaults a Bot inherits when its own context rotation fields are unset.
+    contextDefaults: {
+      checkRatio: isValidGlobalCheckRatio(rt.config?.checkRatio) ? rt.config.checkRatio : DEFAULT_CHECK_RATIO,
+      checkTokens: isValidGlobalCheckTokens(rt.config?.checkTokens) ? rt.config.checkTokens : null,
+    },
     prefs: state.prefs,
     imageLimits: (() => {
       const hostLimits = ctx.get?.('attachments')?.imageLimits
