@@ -7,7 +7,7 @@ import { ConnectionIslandPod, HeaderPill } from '../../../ds-bot/src/client/head
 import { hasActiveTodos, TodoIslandPod } from '../../../ds-bot/src/client/todo-island.js'
 import { DynamicIsland } from '../../../ds-bot/src/client/ui/island.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { SidebarIcon } from '../../../ds-bot/src/client/icons.js'
+import { RightPanelIcon, SidebarIcon } from '../../../ds-bot/src/client/icons.js'
 import { inkText, paintCss } from '../../../ds-bot/src/shared/inks.js'
 import { PendingLearning } from '../../../ds-bot/src/client/learning-card.js'
 import { lookOf } from '../../../ds-bot/src/client/mark.js'
@@ -56,8 +56,10 @@ const EMPTY_LIST = Object.freeze([])
 // workspace tab must never read as an empty panel (which flips to Details / closes).
 const PENDING_TAB_LABELS = { files: 'Files', terminal: 'Terminal', changes: 'Changes' }
 function pendingWorkspaceTabs(panel, entries, t) {
-  const ids = Array.isArray(panel?.tabs) ? panel.tabs : (panel?.tab ? [panel.tab] : [])
-  return ids.filter(id => typeof id === 'string' && id !== '').map((id) => {
+  const ids = (Array.isArray(panel?.tabs) ? panel.tabs : (panel?.tab ? [panel.tab] : []))
+    .filter(id => typeof id === 'string' && id !== '')
+  const collapses = id => panel?.peek === id || (ids.length === 1 && panel?.collapsedPreviewTabs?.includes(id) === true)
+  return ids.map((id) => {
     const key = PENDING_TAB_LABELS[id]
     let label
     if (key) label = t(key)
@@ -66,7 +68,7 @@ function pendingWorkspaceTabs(panel, entries, t) {
       const raw = entries.find(entry => entry && `plugin:${entry.id}` === id)?.meta?.label
       label = (typeof raw === 'function' ? raw() : raw) ?? id
     }
-    return { id, label }
+    return collapses(id) ? { id, label, collapses: true } : { id, label }
   })
 }
 const preloadWorkspacePaneBody = () => LazyWorkspacePaneBody.preload?.()
@@ -563,6 +565,7 @@ export function App({ initialTeam } = {}) {
   useCloseLayer(() => closeDrawer({ restoreFocus: true }), drawerOpen, { priority: ESCAPE_PRIORITY.DRAWER })
   useCloseLayer(closeSidebarPanel, sidebarPanelOpen, { priority: ESCAPE_PRIORITY.DRAWER })
   const closeActiveTerminalRef = useRef(null)
+  const closeActivePanelTabRef = useRef(null)
   const teamSidebarActions = useMemo(() => ({
     ...actions,
     toggleSidebar: undefined,
@@ -718,8 +721,7 @@ export function App({ initialTeam } = {}) {
       return
     }
     if (hit === 'right-panel') {
-      if (uiSnap.details) actions.closePanel()
-      else actions.toggleRightPanel?.()
+      actions.toggleRightPanel?.({ anyPage: true })
       return
     }
     if (hit === 'terminal') {
@@ -844,6 +846,7 @@ export function App({ initialTeam } = {}) {
       actions,
       closeTopOverlay: closeTopCloseLayer,
       closeActiveTerminal: () => closeActiveTerminalRef.current?.(),
+      closeActivePanelTab: expectedKey => closeActivePanelTabRef.current?.(expectedKey),
       isRecording: isShortcutRecording,
     })
   }, [team, actions])
@@ -1138,8 +1141,7 @@ export function App({ initialTeam } = {}) {
     preload: preloadWorkspacePaneBody,
     onSelect: tabId => actions.setRightPanelTab(tabId),
     onCloseTab: tabId => actions.closeWorkspaceTab(tabId),
-    onCloseOtherTabs: tabId => actions.closeOtherWorkspaceTabs(tabId),
-    onCloseTabsToRight: tabId => actions.closeWorkspaceTabsToRight(tabId),
+    closeActiveRef: closeActivePanelTabRef,
     render: (_activeTabId, visible) => h(Contain, { onError: closeWorkspace },
       h(Suspense, { fallback: null },
         h(LazyWorkspacePaneBody, {
@@ -1291,6 +1293,10 @@ export function App({ initialTeam } = {}) {
       onControlsUpdated: updateSessionControls,
       classic: Boolean(shownAgent) && !sidebarPanelOpen,
     }) : null,
+    chat && !sidebarPanelOpen ? h('button', {
+      type: 'button', className: 'bt-icon-btn dsb-panel-open', 'aria-label': t('Toggle right panel'), title: t('Toggle right panel'),
+      onClick: () => actions.toggleRightPanel(),
+    }, h(RightPanelIcon)) : null,
     isNarrow && !drawerOpen ? h('button', {
       ref: mobileMenuRef,
       type: 'button', className: 'dsb-mobile-menu', 'aria-label': t('Expand sidebar'), 'aria-expanded': false,
