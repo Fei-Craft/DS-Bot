@@ -93787,7 +93787,8 @@ function useLandOnMainBot(roster, useSessions, actions) {
       return void 0;
     }
     if (current2.kind === "follow-room") {
-      actionsRef.current?.openSession?.(current2.id);
+      if (typeof actionsRef.current?.landOn === "function") actionsRef.current.landOn(current2.id);
+      else actionsRef.current?.openSession?.(current2.id);
       return void 0;
     }
     if (current2.kind !== "home") return void 0;
@@ -146734,6 +146735,7 @@ ${rules.join("\n")}` : rules.join("\n");
       isAgentSession: (id) => isAgentSessionId(id),
       openTeamSession: ({ id, target, fromInbox, message }) => {
         ui.set((state) => state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inbox || state.inboxTarget ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? target : null } : state);
+        dismissShellPanel();
         setPlain(false);
         show2(target);
         const jump = messageJumpTarget(id, message);
@@ -146759,6 +146761,7 @@ ${rules.join("\n")}` : rules.join("\n");
         clearEarlierJump();
         const fromInbox = ui.getSnapshot().inbox === true;
         ui.set((state) => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: "details", renaming: false, tab: null, task: null, taskDeck: null, voice: null }));
+        dismissShellPanel();
         setPlain(true);
         show2(sessionId);
       },
@@ -146767,7 +146770,10 @@ ${rules.join("\n")}` : rules.join("\n");
       setSurface: (mode) => {
         if (mode !== "bot" && mode !== "agent") return;
         if (surface.getSnapshot().mode === mode) {
-          if (mode === "bot") ensureBotHome();
+          if (mode === "bot") {
+            dismissShellPanel();
+            ensureBotHome();
+          }
           return;
         }
         if (mode === "agent") {
@@ -147112,6 +147118,11 @@ ${rules.join("\n")}` : rules.join("\n");
     },
     loadImage: (attachment) => ctx.uiConversation.imageUrl(sessionId, attachment)
   });
+  function dismissShellPanel() {
+    if (!ctx.layout.panelInfo?.getSnapshot().activePanelId) return;
+    if (hasOpenDshDrawer()) ctx.layout.toggleSidebar();
+    ctx.layout.selectPanel(null);
+  }
   ctx.effect(() => {
     const offRoster = roster.subscribe(() => {
       questionDrafts.reconcileRoster(roster.getSnapshot());
@@ -147134,7 +147145,6 @@ ${rules.join("\n")}` : rules.join("\n");
     },
     openSession: (id) => {
       actions.closeSettings();
-      if (ctx.layout.panelInfo?.getSnapshot().activePanelId) ctx.layout.selectPanel(null);
       actions.openSession(id);
     }
   }), "ds-bot: approval notifications");
