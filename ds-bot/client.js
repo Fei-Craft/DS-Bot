@@ -1176,6 +1176,7 @@ var init_zh = __esm({
       "Show thinking": "显示思考过程",
       "Enter sends message": "回车发送消息",
       "Background work": "后台工作",
+      "New part after a break (hours)": "久未对话后换新的一段（小时）",
       "Background commands after (seconds)": "命令转后台（秒）",
       "Bring up related memory": "自动带上相关记忆",
       "Group memory size": "群记忆容量",
@@ -4864,6 +4865,7 @@ var init_ja = __esm({
       "In catalog via {name}": "{name} 経由でカタログ内",
       "Allow it in Shared capabilities.": "共有機能で許可してください。",
       "Background work": "バックグラウンド作業",
+      "New part after a break (hours)": "間が空いたら新しいパートへ（時間）",
       "Background commands after (seconds)": "コマンドをバックグラウンドへ（秒後）",
       "A new reply is waiting": "新しい返信があります",
       "Opening…": "開いています…",
@@ -9741,6 +9743,7 @@ var init_ko = __esm({
       "In catalog via {name}": "{name}을(를) 통해 카탈로그에 포함",
       "Allow it in Shared capabilities.": "공유 기능에서 허용하세요.",
       "Background work": "백그라운드 작업",
+      "New part after a break (hours)": "오래 쉰 뒤 새 파트로 전환(시간)",
       "Background commands after (seconds)": "명령 백그라운드 전환(초)",
       "A new reply is waiting": "새 답변이 도착했습니다",
       "Opening…": "여는 중…",
@@ -14663,6 +14666,7 @@ var init_es = __esm({
       "In catalog via {name}": "En el catálogo mediante {name}",
       "Allow it in Shared capabilities.": "Permítelo en Capacidades compartidas.",
       "Background work": "Trabajo en segundo plano",
+      "New part after a break (hours)": "Nueva parte tras una pausa (horas)",
       "Background commands after (seconds)": "Pasar comandos a segundo plano tras (segundos)",
       "A new reply is waiting": "Tienes una nueva respuesta",
       "Opening…": "Abriendo…",
@@ -19585,6 +19589,7 @@ var init_fr = __esm({
       "In catalog via {name}": "Dans le catalogue via {name}",
       "Allow it in Shared capabilities.": "Autorisez-le dans Capacités partagées.",
       "Background work": "Travail en arrière-plan",
+      "New part after a break (hours)": "Nouvelle partie après une pause (heures)",
       "Background commands after (seconds)": "Passer les commandes en arrière-plan après (secondes)",
       "A new reply is waiting": "Une nouvelle réponse vous attend",
       "Opening…": "Ouverture…",
@@ -24462,6 +24467,7 @@ var init_de = __esm({
       "In catalog via {name}": "Im Katalog über {name}",
       "Allow it in Shared capabilities.": "Erlaube dies unter Geteilte Fähigkeiten.",
       "Background work": "Hintergrundarbeit",
+      "New part after a break (hours)": "Neuer Abschnitt nach Pause (Stunden)",
       "Background commands after (seconds)": "Befehle in den Hintergrund nach (Sekunden)",
       "A new reply is waiting": "Eine neue Antwort wartet auf dich",
       "Opening…": "Wird geöffnet…",
@@ -48698,6 +48704,9 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-agent-act code{font-family:var(--bt-mono);font-size:12px;background:var(--bt-hover);border-radius:4px;padding:1px 5px;color:var(--bt-ink)}
 .bt-part-line{display:flex;align-items:center;gap:10px;margin:10px 0 6px;font-size:11px;line-height:14px;color:var(--bt-ink-3)}
 .bt-part-line::before,.bt-part-line::after{content:"";flex:1;height:1px;background:var(--bt-line)}
+/* The time stamp right under the line already says when the new part began. */
+:is(.bt-part-line:has(+.bt-time-sep),.bt-earlier:has(+.bt-time-sep)>.bt-part-line:last-child){gap:0}
+:is(.bt-part-line:has(+.bt-time-sep),.bt-earlier:has(+.bt-time-sep)>.bt-part-line:last-child)>span{display:none}
 .bt-btw-stack{display:flex;flex-direction:column;gap:6px;width:100%;max-width:var(--bt-chat-w,748px)}
 .bt-btw-compact{--bt-q-py:8px;--bt-q-px:12px}
 .bt-btw-meta{display:inline-flex;align-items:center;gap:6px;flex:none}
@@ -116006,6 +116015,11 @@ function ProfileForm2({ current: current2, profiles, options, readOnly, saving, 
   );
 }
 
+// src/shared/rest-hours.js
+var DEFAULT_REST_HOURS = 8;
+var restHoursOf = (prefs) => prefs?.restHours ?? DEFAULT_REST_HOURS;
+var restHourChoices = (hours) => [.../* @__PURE__ */ new Set([0, 4, 8, 24, 72, hours])].sort((a, b2) => a - b2);
+
 // src/client/host-service.js
 var EMPTY_SESSION_STATUS = /* @__PURE__ */ new Map();
 var EMPTY_PENDING_INTERACTIONS = /* @__PURE__ */ new Map();
@@ -116776,6 +116790,11 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           { key: scope, label: t(label), settingId: `memory-limit-${scope}` },
           (0, import_react119.createElement)(MemorySize, { label: t(label), value: prefs.memoryLimits?.[scope] ?? size, disabled: readOnly, save: (value) => run2(actions.setPrefs({ memoryLimits: { [scope]: value } })) })
         )),
+        (0, import_react119.createElement)(
+          SettingRow,
+          { key: "rest", label: t("New part after a break (hours)"), settingId: "rest-hours" },
+          (0, import_react119.createElement)(Choice, { label: t("New part after a break (hours)"), value: restHoursOf(prefs), options: restHourChoices(restHoursOf(prefs)).map((hours) => [hours, hours === 0 ? t("Off") : String(hours)]), translate: false, disabled: readOnly, pick: (restHours) => run2(actions.setPrefs({ restHours })) })
+        ),
         (0, import_react119.createElement)(
           SettingRow,
           { key: "bg", label: t("Background commands after (seconds)"), settingId: "background-after" },
@@ -119089,6 +119108,7 @@ var SEARCH_ENTRIES = [
   { id: "memory-limit-group", label: "Group memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-group", expandAdvanced: true, keywords: "group memory size limit characters 群记忆上限 群聊记忆 记忆大小 容量" },
   { id: "memory-limit-bot", label: "Bot memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-bot", expandAdvanced: true, keywords: "bot memory size limit characters Bot 记忆上限 记忆大小 容量" },
   { id: "memory-limit-team", label: "Team memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-team", expandAdvanced: true, keywords: "team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量" },
+  { id: "rest-hours", label: "New part after a break (hours)", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "rest-hours", expandAdvanced: true, keywords: "new part fresh conversation idle quiet break hours context token cost 换段 新的一段 久未对话 空闲 隔很久 小时 上下文 省token" },
   { id: "background", label: "Background commands after (seconds)", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "background-after", expandAdvanced: true, keywords: "background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒" },
   { id: "notifications", label: "Notifications", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "notifications", expandAdvanced: true, requiresDshItem: "notifications", keywords: "notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音" },
   // Voice
@@ -119648,6 +119668,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
   for (const [scope, label, size] of [["group", "Group memory size", 12e3], ["bot", "Bot memory size", 8e3], ["team", "Team memory size", 4e3]]) {
     pref(`memory-limit-${scope}`, label, "Memory", { kind: "number", value: prefs.memoryLimits?.[scope] ?? size, min: 1e3, max: 2e5, step: 1e3 }, (value) => ({ memoryLimits: { [scope]: value } }));
   }
+  pref("rest-hours", "New part after a break (hours)", "General", { kind: "choice", value: String(restHoursOf(prefs)), options: restHourChoices(restHoursOf(prefs)).map((hours) => [String(hours), hours === 0 ? t("Off") : String(hours)]) }, (value) => ({ restHours: Number(value) }));
   pref("background", "Background commands after (seconds)", "General", { kind: "number", value: prefs.backgroundAfterSec ?? 5, min: 0, max: 600, step: 1 }, (backgroundAfterSec) => ({ backgroundAfterSec }));
   if (proxy) {
     const batch = { key: "proxy", save: (parts) => proxy.save(mergeParts(parts)) };
