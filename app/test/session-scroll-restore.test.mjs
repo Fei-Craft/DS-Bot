@@ -61,6 +61,7 @@ const entry = `
     useSessionStatus: pick => pick(new Map()),
   }
   window.cached = getCachedScrollPosition
+  window.storedRow = (node, key) => node.querySelector('[data-bt-message-id="' + key + '"], [data-bt-row-key="' + key + '"]')
   window.fetch = async (url, init) => {
     const parsed = new URL(url, location.href)
     if (parsed.pathname.endsWith('/api/bot')) {
@@ -994,17 +995,27 @@ test('PR #3859 R5: returning to recent tail of evicted >250-event DM matches vro
   assert.ok(full.length > 250)
   const lastUser = [...full].reverse().find(r => r.event?.type === 'user/message')
   const lastMsgId = `event:${lastUser.event.seq}`
-  const saved = await leaveChat(page, full, end => Math.max(0, end - 300), lastMsgId, 'A')
-  const savedAnchor = await page.evaluate(() => window.cached('A')?.anchor)
-  assert.ok(savedAnchor && savedAnchor.kind === 'vrow' && savedAnchor.msgKey, JSON.stringify({ saved, savedAnchor }))
+  // Steps shorter than a row, over more than a turn: the anchor is your message on some and
+  // the Bot's reply on others, whatever the fonts and paddings make of their heights.
+  const kinds = new Set()
+  for (const up of [300, 325, 350, 375, 400, 425]) {
+    const saved = await leaveChat(page, full, end => Math.max(0, end - up), lastMsgId, 'A')
+    const savedAnchor = await page.evaluate(() => window.cached('A')?.anchor)
+    assert.ok(savedAnchor && savedAnchor.kind === 'vrow' && savedAnchor.msgKey, JSON.stringify({ saved, savedAnchor }))
+    kinds.add(savedAnchor.key.split(':')[0])
 
-  await openChat(page, 'A')
-  await deliverPaged(page, full, { tail: 40, pageSize: 40, extra: { hasMore: false } })
-  await page.waitForTimeout(300)
-  assert.equal(await page.evaluate(() => window.pageCalls.length), 0, 'recent tail anchor must match via msgKey with 0 paging RPCs')
-  const restored = await position(page, savedAnchor.msgKey)
-  assert.ok(!restored.following && restored.top < restored.end - 100 && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
-    `expected msgKey fallback restore y=${saved.y} (unclamped), got ${JSON.stringify(restored)}`)
+    await page.evaluate(() => { window.pageCalls.length = 0 })
+    await openChat(page, 'A')
+    await deliverPaged(page, full, { tail: 40, pageSize: 40, extra: { hasMore: false } })
+    await page.waitForTimeout(300)
+    assert.equal(await page.evaluate(() => window.pageCalls.length), 0, 'recent tail anchor must match via msgKey with 0 paging RPCs')
+    // The message the reader saw is back where it was, measured on the page itself.
+    const restored = await position(page, saved.messageId)
+    assert.ok(!restored.following && restored.top < restored.end - 100 && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
+      `expected msgKey fallback restore y=${saved.y} (unclamped), got ${JSON.stringify({ up, savedAnchor, restored })}`)
+    await openChat(page, 'B')
+  }
+  assert.ok(kinds.has('user') && kinds.has('assistant'), `both kinds of anchor row are covered: ${[...kinds]}`)
 })
 
 test('PR #3859 R6: deep negative anchor.offset on an unmeasured tall row clamps seekOffset so the row mounts and restores', async t => {
@@ -1531,6 +1542,40 @@ test('PR #3859 R11b: Classic rows stay visible while the rare-rows chunk is pend
   assert.ok(await classicRows() > 0)
 })
 
+test('Classic recovers folded and virtual rows when a sibling loads the chunk after all retries fail', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const gate = page.__chunkGate
+  gate.match = /session-rare-rows/
+  gate.mode = 'abort'
+  await openChat(page, 'classic-failed', true, { isClassic: true })
+  await page.evaluate(data => window.deliver(data), historyOf(60, 'text'))
+  const deadline = Date.now() + 6000
+  while (gate.requests < 3 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+  assert.ok(gate.requests >= 3)
+  await page.waitForSelector('.dsb-flow[aria-busy="false"] .dsb-dsh-asst')
+  assert.equal(await page.locator('[data-bt-virtual]').count(), 0)
+  gate.mode = 'allow'
+  // Switch without remounting the Classic wrapper. A deliverable retries
+  // the shared chunk after the grouping component's own attempts ran out.
+  await openChat(page, 'classic-recover', true, { isClassic: true })
+  const records = historyOf(60, 'text')
+  const last = records.at(-1).event
+  records.splice(-2, 0,
+    { type: 'event', event: { type: 'assistant/message', time: last.time - 1500, data: {
+      turn: 60, step: 1, message: { content: [{ type: 'text', text: 'Reading the report.' }] },
+    } } },
+    { type: 'event', event: { type: 'deliverables/presented', time: last.time - 1200, data: {
+      turn: 60, files: [{ path: '/work/report.txt' }],
+    } } })
+  records.at(-2).event.data.step = 2
+  records.forEach((record, index) => { record.event.seq = index + 1 })
+  await page.evaluate(data => window.deliver(data), records)
+  await page.waitForSelector('[data-bt-virtual] [data-bt-vrow] [data-turn-process="60"]', { timeout: 8000 })
+  assert.ok(gate.fulfilled > 0)
+  await page.getByText('Reply number 60', { exact: true }).waitFor()
+})
+
 test('PR #3859 R11b: toggling showThinking keeps measured heights for unaffected rows', async t => {
   const page = await fixture(t)
   if (!page) return
@@ -1708,13 +1753,18 @@ test('PR #3859 R14: ClassicGroupedRows caches module across remounts and defers 
   await page.evaluate(([data, opts]) => window.deliver(data, opts), [recordsA, {}])
   await page.waitForSelector('.dsb-turn-proc', { timeout: 10000 })
   await position(page)
-  const before = await page.evaluate(async () => {
+  await page.evaluate(async () => {
     const node = document.querySelector('.dsb-scroll')
     node.scrollTop = Math.round((node.scrollHeight - node.clientHeight) * 0.45)
     node.dispatchEvent(new Event('scroll'))
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  // Wait for offscreen rows to replace intrinsic placeholders with measured heights.
+  await position(page)
+  const before = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
     const cached = window.cached('CA')
-    const el = cached?.anchor?.key ? node.querySelector(`[data-bt-message-id="${cached.anchor.key}"]`) : null
+    const el = window.storedRow(node, cached?.anchor?.key)
     return {
       top: node.scrollTop,
       end: node.scrollHeight - node.clientHeight,
@@ -1750,7 +1800,7 @@ test('PR #3859 R14: ClassicGroupedRows caches module across remounts and defers 
   const after = await page.evaluate((anchorKey) => {
     window.__remountObserver?.disconnect()
     const node = document.querySelector('.dsb-scroll')
-    const el = node.querySelector(`[data-bt-message-id="${anchorKey}"]`)
+    const el = window.storedRow(node, anchorKey)
     return {
       top: node.scrollTop,
       end: node.scrollHeight - node.clientHeight,

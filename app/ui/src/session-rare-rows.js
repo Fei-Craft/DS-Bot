@@ -539,7 +539,17 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
     settled: rows,
     clocks: timeline.clocks,
     projectLive: live => projectClassicRows([...trailing, ...live], isVisible, timeline.endTime),
-    findProcess: matches => rows.findIndex(row => row.kind === 'turn-process' && row.rows.some(matches)),
+    resolveFoldedStep(key, matches, scroller, layout, originTop, gap) {
+      const flow = scroller?.querySelector?.('[data-bt-flow]')
+      if (!flow) return null
+      const index = rows.findIndex(row => row.kind === 'turn-process' && row.rows.some(step => matches(step, key)))
+      if (index < 0) return null
+      // The exact message is absent. Restore the group's header, including
+      // when a shorter reloaded history has no virtual spacers.
+      const el = Array.from(flow.children).find(child => (child.dataset.btVrow ?? child.dataset.btClassicRow) === rows[index].key)
+      if (el?.getBoundingClientRect().height > 0) return { found: true, el, offset: 0 }
+      return layout ? { found: true, top: originTop(scroller, flow, gap) + layout.offsets[index] } : null
+    },
     capturePageAnchor(scroller, flow, previousRows, captureViewportAnchor) {
       const anchor = captureViewportAnchor(scroller, flow ?? scroller?.querySelector?.('[data-bt-flow]'), { preserveProcessStep: true })
       const attrs = (anchor?.rowEl ?? anchor?.el)?.dataset
@@ -596,7 +606,8 @@ function renderClassicGrouped(rows, clocks, props, renderRows, overrides, wrapMo
       key: row.key,
       className: 'dsb-vrow',
       'data-bt-vrow': wrapMode === 'committed' ? row.key : undefined,
-      'data-bt-row-session': wrapMode === 'committed' ? props.sessionId : undefined,
+      'data-bt-row-key': grouped && wrapMode === 'classic' ? row.key : undefined,
+      'data-bt-row-session': wrapMode === 'committed' || grouped ? props.sessionId : undefined,
       'data-bt-classic-row': wrapMode === 'classic' ? row.key : undefined,
       'data-vkind': row.kind === 'user' ? 'u' : (row.kind === 'part-start' ? 'earlier' : undefined),
     }, ...rendered)]

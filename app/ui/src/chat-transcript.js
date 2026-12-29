@@ -15,6 +15,7 @@ import { EMPTY_AUTO_FILL_PAGE_SIZE, SessionTranscript, UserAttachments, baseTurn
 import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
+import { useTailEase } from './use-tail-ease.js'
 import { UserMessageText } from './user-text.js'
 
 // The chat follows its end while the user is this close to it.
@@ -1468,8 +1469,9 @@ export const Transcript = memo(function Transcript({
             // Content visibility and a folded group's first mounted measurements can
             // change the anchor geometry after the initial scroll write.
             const virtualized = Boolean(node.hasAttribute?.('data-bt-virtual'))
+            // Classic can reveal nested process cards a frame after their outer row.
             if ((!virtualized || found.offset !== undefined)
-              && typeof requestAnimationFrame === 'function' && (!target.paintVerified || moved)) {
+              && typeof requestAnimationFrame === 'function' && ((target.paints ?? 0) < (isClassic ? 3 : 1) || moved)) {
               // Count frames, not calls: several layout callbacks can land here within one frame.
               if (restoreSettleRafRef.current) return 'positioned'
               target.positionAttempts = (target.positionAttempts ?? 0) + 1
@@ -1477,7 +1479,7 @@ export const Transcript = memo(function Transcript({
                 restoreSettleRafRef.current = requestAnimationFrame(() => {
                   restoreSettleRafRef.current = 0
                   if (pendingRestoreRef.current !== target) return
-                  target.paintVerified = true
+                  target.paints = (target.paints ?? 0) + 1
                   const liveNode = scrollerRef.current
                   if (liveNode) restorePositionRef.current?.(liveNode)
                 })
@@ -1521,7 +1523,7 @@ export const Transcript = memo(function Transcript({
       return 'positioned'
     }
     return 'pending'
-  }, [activeSessionId, contentLoading, contentMatches, locateAnchorInLoaded])
+  }, [activeSessionId, contentLoading, contentMatches, locateAnchorInLoaded, isClassic])
   const restorePositionRef = useRef(restorePosition)
   restorePositionRef.current = restorePosition
   useLayoutEffect(() => {
@@ -1708,6 +1710,7 @@ export const Transcript = memo(function Transcript({
       observer.disconnect()
     }
   }, [messageJump, scrollerRef, pinTail])
+  useTailEase(scrollerRef, activeSessionId, writeScrollTop, [messageJump, pinTail])
 
   const onScroll = () => {
     const node = scrollerRef.current
@@ -2509,6 +2512,8 @@ export const Transcript = memo(function Transcript({
       ref: scrollerRef,
       className: 'dsb-scroll',
       'data-bt-scroll': '',
+      'data-bt-session': (isRoom ? sessionId : (dmChat.displaySessionId ?? viewedSessionId)) || undefined,
+      'data-tail-ease': '',
       'data-bt-following-tail': following ? 'true' : 'false',
       'data-empty-hero': !viewingSubagent && showAgentHero ? '' : undefined,
       tabIndex: -1,

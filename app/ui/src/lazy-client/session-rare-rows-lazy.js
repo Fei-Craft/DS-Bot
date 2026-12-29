@@ -1,5 +1,5 @@
 // Desktop-only lazy wrappers for rarely-rendered transcript rows split out of session-chat.js.
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useState, useSyncExternalStore } from 'react'
 import { createChunkLoader, createLazyPass } from '../retryable-lazy.js'
 
 const rawLoadRareRows = createChunkLoader(
@@ -7,6 +7,12 @@ const rawLoadRareRows = createChunkLoader(
   'session-rare-rows',
 )
 let cachedRareRows = null
+const subscribers = new Set()
+const subscribe = fn => {
+  subscribers.add(fn)
+  return () => subscribers.delete(fn)
+}
+const snapshot = () => cachedRareRows
 let inflightRareRows = null
 let inflightAttempt = -1
 let failedAttempt = -1
@@ -21,6 +27,7 @@ function loadRareRows(attempt = 0) {
     .then(() => rawLoadRareRows(attempt))
     .then((mod) => {
       cachedRareRows = mod
+      for (const notify of subscribers) notify()
       return mod
     })
     .catch(error => {
@@ -53,31 +60,23 @@ export const TurnProcessBar = lazy('TurnProcessBar')
 // Classic's main transcript must never be blank while this chunk loads or fails: keep
 // rendering the eager fallback until grouping is ready, and retry a failed chunk.
 export function ClassicGroupedRows({ fallback, onGroupingReady, prepared, ...props }) {
-  const [mod, setMod] = useState(() => cachedRareRows)
+  // A sibling row can recover the shared chunk after this transcript exhausted its retries.
+  const mod = useSyncExternalStore(subscribe, snapshot, snapshot)
   const [attempt, setAttempt] = useState(0)
   const [failed, setFailed] = useState(false)
-  const onGroupingReadyRef = useRef(onGroupingReady)
-  onGroupingReadyRef.current = onGroupingReady
   useEffect(() => {
-    if (mod !== null || failed) {
-      onGroupingReadyRef.current?.(mod !== null)
-      return undefined
+    if (mod || failed) {
+      onGroupingReady?.(Boolean(mod))
+      return
     }
     let live = true
-    loadRareRows(attempt).then((m) => {
-      if (!live) return
-      setMod(m)
-      onGroupingReadyRef.current?.(true)
-    }, () => {
+    loadRareRows(attempt).catch(() => {
       if (!live) return
       if (attempt < 2) setAttempt(attempt + 1)
-      else {
-        setFailed(true)
-        onGroupingReadyRef.current?.(false)
-      }
+      else setFailed(true)
     })
     return () => { live = false }
-  }, [mod, attempt, failed])
+  }, [mod, attempt, failed, onGroupingReady])
   return mod === null || !prepared ? fallback?.() : h(mod.ClassicGroupedRows, props)
 }
 ClassicGroupedRows.isReady = () => cachedRareRows !== null
