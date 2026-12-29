@@ -378,3 +378,97 @@ test('browser client cannot register push subscriptions', async (t) => {
   assert.equal(refused.ok, false)
   assert.equal(refused.error.code, 'bot/refused')
 })
+
+test('dual-paired aliases sharing a UnifiedPush endpoint keep message and chat-done governed by the winning alias', async (t) => {
+  const received = []
+  const pushServer = createServer((req, res) => {
+    const chunks = []
+    req.on('data', chunk => chunks.push(chunk))
+    req.on('end', () => {
+      received.push({ url: req.url, body: Buffer.concat(chunks) })
+      res.writeHead(201).end()
+    })
+  })
+  await new Promise(resolve => pushServer.listen(0, '127.0.0.1', resolve))
+  const endpoint = `http://127.0.0.1:${pushServer.address().port}/up-shared`
+  t.after(() => new Promise(resolve => pushServer.close(resolve)))
+
+  const home = mkdtempSync(join(tmpdir(), 'dsb-push-dual-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const desk = openHost(home, { allowLoopbackHttp: true })
+  t.after(async () => { await desk.ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  await desk.call('phone-set', { server: server.url, on: true })
+  await until(() => desk.call('state', {}), state => state.value.phone.status === 'online')
+
+  // Pair two phone aliases (e.g. a phone paired through two transports) that share one UnifiedPush endpoint.
+  const pairA = await desk.call('phone-pair', {})
+  const offerA = parsePairingUri(pairA.value.pairing.uri)
+  const phoneA = createPhone(offerA, { pairingCode: offerA.code, name: 'Phone Primary' })
+  t.after(() => phoneA.client.close())
+  await phoneA.client.connect()
+  assert.equal((await phoneA.client.rpc('bot', {
+    endpoint: 'push-register',
+    payload: { kind: 'unifiedpush', endpoint },
+  })).ok, true)
+  await phoneA.client.close()
+
+  const pairB = await desk.call('phone-pair', {})
+  const offerB = parsePairingUri(pairB.value.pairing.uri)
+  const phoneB = createPhone(offerB, { pairingCode: offerB.code, name: 'Phone Secondary' })
+  t.after(() => phoneB.client.close())
+  await phoneB.client.connect()
+  assert.equal((await phoneB.client.rpc('bot', {
+    endpoint: 'push-register',
+    payload: { kind: 'unifiedpush', endpoint, chatDone: true },
+  })).ok, true)
+  await phoneB.client.close()
+
+  await until(() => desk.call('state', {}), state => state.value.phone.phones.every(p => p.connected === false))
+
+  // Preferred alias A does not have chatDone opted in, while secondary alias B does.
+  // Endpoint deduplication must select A for both notices: message goes out via A (without chatDone)
+  // and chat-done must NOT fall through to B and cause a split double alert.
+  desk.rt.addNotice({ botId: 'm1', name: 'Chief', kind: 'message', sessionId: 'm1', text: 'Working…' })
+  desk.rt.addNotice({ botId: 'm1', name: 'Chief', kind: 'chat-done', sessionId: 'm1', text: 'Done!' })
+  await until(() => received.length, count => count >= 1)
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.equal(received.length, 1)
+  const decodedA = openPushEnvelope(phoneA.keys.privateKey, phoneA.keys.publicKey, offerA.hostKey, parsePushEnvelope(received[0].body))
+  assert.equal(decodedA.payload.chatDone, undefined)
+  assert.equal(decodedA.payload.notice.kind, 'message')
+  assert.equal(decodedA.payload.notice.text, 'Working…')
+
+  // Once preferred alias A opts into chatDone while secondary alias B does not,
+  // A consistently delivers both message (chatDone: true) and chat-done (chatDone: true), once each.
+  const phoneA2 = createPhone(offerA, { name: 'Phone Primary' }, phoneA.keys, phoneA.token)
+  t.after(() => phoneA2.client.close())
+  await phoneA2.client.connect()
+  assert.equal((await phoneA2.client.rpc('bot', {
+    endpoint: 'push-register',
+    payload: { kind: 'unifiedpush', endpoint, chatDone: true },
+  })).ok, true)
+  await phoneA2.client.close()
+
+  const phoneB2 = createPhone(offerB, { name: 'Phone Secondary' }, phoneB.keys, phoneB.token)
+  t.after(() => phoneB2.client.close())
+  await phoneB2.client.connect()
+  assert.equal((await phoneB2.client.rpc('bot', {
+    endpoint: 'push-register',
+    payload: { kind: 'unifiedpush', endpoint },
+  })).ok, true)
+  await phoneB2.client.close()
+
+  await until(() => desk.call('state', {}), state => state.value.phone.phones.every(p => p.connected === false))
+
+  desk.rt.addNotice({ botId: 'm1', name: 'Chief', kind: 'message', sessionId: 'm1', text: 'Step 2…' })
+  desk.rt.addNotice({ botId: 'm1', name: 'Chief', kind: 'chat-done', sessionId: 'm1', text: 'All done!' })
+  await until(() => received.length, count => count >= 3)
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.equal(received.length, 3)
+  const decodedOpted = received.slice(1, 3).map(req => openPushEnvelope(phoneA.keys.privateKey, phoneA.keys.publicKey, offerA.hostKey, parsePushEnvelope(req.body)))
+  assert.deepEqual(decodedOpted.map(d => [d.payload.chatDone, d.payload.notice.kind, d.payload.notice.text]), [
+    [true, 'message', 'Step 2…'],
+    [true, 'chat-done', 'All done!'],
+  ])
+})

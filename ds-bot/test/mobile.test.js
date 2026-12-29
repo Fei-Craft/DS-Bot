@@ -502,6 +502,20 @@ test('a 1:1 Bot turn emits a turn-end done notice carrying the final message tex
   await emit(chat, { type: 'turn/end', data: { turn: 22, reason: { kind: 'completed' } } })
   rt.live.delete(chat)
 
+  // Case A: ask_user fires without a known turn on rt.live or chatTurns; a trailing
+  // assistant/message and completed turn/end in that turn stay suppressed (no false chat-done).
+  await ctx.registeredTools.get('ask_user').execute({ question: 'No turn metadata?', options: [{ label: 'Ok' }] }, { agent: { id: chat }, callId: 'q23' })
+  await emit(chat, { type: 'assistant/message', data: { turn: 23, message: { content: [{ type: 'text', text: 'Trailing after turnless card' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 23, reason: { kind: 'completed' } } })
+
+  // Case B: ask_user records turn 24, then a trailing assistant/message omits event.data.turn;
+  // suppression must still survive until turn 24 completes.
+  rt.live.set(chat, { turn: 24 })
+  await ctx.registeredTools.get('ask_user').execute({ question: 'Trailing omits turn?', options: [{ label: 'Yes' }] }, { agent: { id: chat }, callId: 'q24' })
+  await emit(chat, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Trailing without turn field' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 24, reason: { kind: 'completed' } } })
+  rt.live.delete(chat)
+
   const { notices } = (await call('notices', { boot, since: seq })).value
   assert.deepEqual(notices.map(notice => [notice.kind, notice.botId, notice.sessionId, notice.text]), [
     ['message', writer.id, chat, 'Checking logs…'],
@@ -521,6 +535,10 @@ test('a 1:1 Bot turn emits a turn-end done notice carrying the final message tex
     ['message', writer.id, chat, 'Stale unclosed turn'],
     ['question', writer.id, chat, 'Live turn 22?'],
     ['message', writer.id, chat, 'Follow-up on turn 22'],
+    ['question', writer.id, chat, 'No turn metadata?'],
+    ['message', writer.id, chat, 'Trailing after turnless card'],
+    ['question', writer.id, chat, 'Trailing omits turn?'],
+    ['message', writer.id, chat, 'Trailing without turn field'],
   ])
 })
 

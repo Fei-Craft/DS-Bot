@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Linking, PermissionsAndroid, Platform, StyleSheet, Text, View } from 'react-native'
-import { readPrefs, writePrefs } from '../store.ts'
+import { listComputers, readPrefs, writePrefs } from '../store.ts'
 import { useTeam } from '../team/context.tsx'
 import { describeLiveActivityStatus, type LiveActivityStatus } from '../team/live-activity.ts'
 import { clearLiveActivitySession, triggerLiveActivityPreview } from '../team/live-activity-bridge.ts'
@@ -51,6 +51,7 @@ export function NotificationsSettings({ navigation }: any) {
   const [testSent, setTestSent] = useState<boolean | null>(null)
   const [islandSent, setIslandSent] = useState<boolean | null>(null)
   const [pickingDistributor, setPickingDistributor] = useState(false)
+  const [storedSupportsChatDone, setStoredSupportsChatDone] = useState<boolean | undefined>(undefined)
   const [, bumpPushSync] = useState(0)
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([])
   const androidSdk = Platform.OS === 'android' ? Number(Platform.Version) : 0
@@ -88,6 +89,21 @@ export function NotificationsSettings({ navigation }: any) {
       })
     }
   }, [androidSdk, computer?.name, isAndroid, isIos])
+
+  useEffect(() => {
+    const hostId = computer?.hostDeviceId
+    if (!hostId) {
+      setStoredSupportsChatDone(undefined)
+      return
+    }
+    let active = true
+    void listComputers().then(({ computers }) => {
+      if (!active) return
+      const match = computers.find(item => item.hostDeviceId === hostId)
+      setStoredSupportsChatDone(match?.supportsChatDone)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [computer?.hostDeviceId, hello])
 
   useEffect(() => {
     void readPrefs().then(setRawPrefs)
@@ -204,7 +220,9 @@ export function NotificationsSettings({ navigation }: any) {
   const distributors = bgStatus?.unifiedPushDistributors ?? []
   const activeDist = distributors.find(d => d.packageName === bgStatus?.unifiedPushDistributor)
   const pushSupportedByHost = hello?.capabilities?.includes('push-register') === true
-  const chatDoneSupportedByHost = hello == null || hello.capabilities.includes('chat-done')
+  const chatDoneSupportedByHost = hello != null
+    ? hello.capabilities.includes('chat-done')
+    : storedSupportsChatDone !== false
   const hostSyncState = getHostPushSyncState(computer?.hostDeviceId)
   const upSynced = Boolean(bgStatus?.unifiedPushEndpoint) && online && pushSupportedByHost && hostSyncState === 'synced'
 

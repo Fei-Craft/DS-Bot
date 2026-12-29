@@ -1030,13 +1030,13 @@ export function install(rt, {
     const preferDsh = effectiveMode() === 'official'
     // A phone paired in both official DSH Remote and custom-relay/direct modes can register
     // the same UnifiedPush endpoint on both device IDs. Skip any endpoint whose peer alias is
-    // currently connected, and deduplicate offline aliases sharing an endpoint (preferring the
-    // pairing matching the active transport mode).
+    // currently connected, deduplicate offline aliases sharing an endpoint first (preferring
+    // the pairing matching the active transport mode), and then apply per-alias capability
+    // filtering so one winning alias consistently governs both `message` and `chat-done`.
     const candidates = (registry?.list() ?? [])
       .filter(device => (
         device.kind === 'phone'
         && device.push !== undefined
-        && (notice.kind !== 'chat-done' || device.push.chatDone === true)
         && !isPushBlockedByConnectedPeer(device, connectedNow, peerState)
       ))
       .sort((a, b) => Number(isDshDeviceId(b.deviceId) === preferDsh) - Number(isDshDeviceId(a.deviceId) === preferDsh))
@@ -1047,6 +1047,7 @@ export function install(rt, {
         if (seenEndpoints.has(endpoint)) continue
         seenEndpoints.add(endpoint)
       }
+      if (notice.kind === 'chat-done' && device.push.chatDone !== true) continue
       let queue = pushQueues.get(device.deviceId)
       if (queue === undefined) {
         queue = []

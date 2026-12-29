@@ -647,16 +647,12 @@ export function install(rt) {
     if ((item.kind === 'question' || item.kind === 'view') && item.sessionId) {
       const tracked = chatTurns.get(item.sessionId)
       const suppressedTurn = rt.live?.get(item.sessionId)?.turn ?? tracked?.turn
-      if (suppressedTurn !== undefined) {
-        chatTurns.set(item.sessionId, {
-          botId: tracked?.botId ?? item.botId,
-          turn: suppressedTurn,
-          lastText: '',
-          suppressed: true,
-        })
-      } else {
-        chatTurns.delete(item.sessionId)
-      }
+      chatTurns.set(item.sessionId, {
+        botId: tracked?.botId ?? item.botId,
+        turn: suppressedTurn,
+        lastText: '',
+        suppressed: true,
+      })
     }
     const kind = INBOX_NOTICE_KIND[item.kind] ?? 'alert'
     const room = item.roomId === undefined ? undefined : rt.roomOf(item.roomId)
@@ -750,8 +746,9 @@ export function install(rt) {
     }
     const prevTurn = chatTurns.get(id)
     const msgTurn = event.data?.turn
-    const suppressed = prevTurn?.suppressed === true && prevTurn.turn !== undefined && msgTurn !== undefined && prevTurn.turn === msgTurn
-    chatTurns.set(id, { botId, turn: msgTurn, lastText: text, suppressed })
+    const suppressed = prevTurn?.suppressed === true
+      && (prevTurn.turn === undefined || msgTurn === undefined || prevTurn.turn === msgTurn)
+    chatTurns.set(id, { botId, turn: msgTurn ?? (suppressed ? prevTurn?.turn : undefined), lastText: text, suppressed })
   })
 
   let liveTimer
