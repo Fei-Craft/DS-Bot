@@ -46,5 +46,6 @@ export function createCompactLazy({
     )
   }
   CompactLazy.reset = reset
+  CompactLazy.preload = () => LazyComponent.preload()
   return CompactLazy
 }

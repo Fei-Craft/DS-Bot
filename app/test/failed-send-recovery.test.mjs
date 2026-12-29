@@ -5041,4 +5041,18 @@ test('PR #4285: island-lazy isolates chunk load failures in local compact ChatEr
   const noticeBoundary = new noticeEl.type(noticeEl.props)
   noticeBoundary.state = { ...noticeBoundary.state, failed: true, error: new Error('IslandChunkError') }
   assert.equal(noticeBoundary.render(), null, 'silent IslandNotice boundary degrades to null instead of clipping compact error bar inside 40px header pill')
+
+  // Preloading IslandNotice resolves its lazy component before first render so first
+  // desktop MemoryNotice inside an active DynamicIsland renders synchronously and morphs.
+  IslandNotice.reset()
+  assert.equal(typeof IslandNotice.preload, 'function', 'compact lazy wrapper exposes preload()')
+  const preloadedNotice = await IslandNotice.preload()
+  assert.equal(typeof preloadedNotice, 'function')
+  const syncNoticeEl = callWithHooks(IslandNotice, { shown: true, label: 'Memory updated' }, [])
+  const syncRetryable = syncNoticeEl.props.children[0].props.children[0]
+  const syncInner = syncRetryable.type(syncRetryable.props)
+  assert.equal(syncInner.type, preloadedNotice, 'preloaded IslandNotice renders resolved component synchronously without Suspense')
+
+  const goalLazySrc = readFileSync(toPath(new URL('../ui/src/lazy-client/goal-lazy.js', import.meta.url)), 'utf8')
+  assert.match(goalLazySrc, /IslandNotice\.preload/, 'goal-lazy preloads IslandNotice when GoalIsland chunk loads')
 })

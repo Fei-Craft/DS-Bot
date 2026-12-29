@@ -51067,7 +51067,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-dot{position:absolute;top:4px;right:8px;width:8px;height:8px;border-radius:50%;background:var(--bt-accent);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
 .bt-dot-wait{background:var(--bt-star)}
 
-.bt-head{position:relative;display:flex;justify-content:center;align-items:center;width:100%;height:40px;flex:none;pointer-events:none;container-type:inline-size}
+.bt-head{position:relative;display:flex;justify-content:center;align-items:center;width:100%;height:40px;flex:none;pointer-events:none}
 .bt-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:8px;min-width:0;height:40px;padding:7.5px 13.5px 7.5px 7.5px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;cursor:pointer;max-width:70%;box-sizing:border-box;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-pill:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
 .bt-pill:active{transform:scale(.965)}
@@ -51085,7 +51085,9 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-pill-mem-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .bt-pill-mem-btn .bt-pill-mem-ico{width:14px;height:14px;animation:bt-mem-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} both}
 .bt-pill-mem-btn .bt-pill-mem-ico svg{width:14px;height:14px}
-@container (max-width:420px){.bt-pill-shell .bt-pill-mem-btn{width:28px;padding:0}.bt-pill-shell .bt-pill-mem-lbl{display:none}}
+.bt-head[data-bt-head-width=xs] .bt-pill-shell .bt-pill-mem-btn{width:28px;padding:0}
+.bt-head[data-bt-head-width=xs] .bt-pill-shell .bt-pill-mem-lbl{display:none}
+@media (max-width:420px){.bt-pill-shell .bt-pill-mem-btn{width:28px;padding:0}.bt-pill-shell .bt-pill-mem-lbl{display:none}}
 .bt-pill-mem{flex:none;display:inline-flex;width:0;margin-left:-8px;overflow:hidden;transition:${spring(SPRING_SHAPE, "width", "margin-left")}}
 .bt-pill[data-memory=updated] .bt-pill-mem{width:var(--bt-mem-w);margin-left:0;transition:${spring(SPRING_SHAPE, "width", "margin-left")}}
 .bt-pill-mem-in{flex:none;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:var(--bt-ink-2);font-size:13px;font-weight:500;opacity:0;filter:blur(6px);transform:translateX(-8px);transition:opacity .14s ease,filter .18s ease,${spring(SPRING_SHAPE, "transform")}}
@@ -126318,8 +126320,10 @@ body[data-ds-dark-theme] .bt-island{background:linear-gradient(168deg,color-mix(
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island{background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{display:none}
 .bt-island:has(.bt-pill-mem-btn,.bt-island-more){width:min(460px,calc(100% - 120px))}
-@container (max-width:560px){.bt-island:has(.bt-island-more) .bt-pill-mem-btn{width:28px;padding:0}.bt-island:has(.bt-island-more) .bt-pill-mem-lbl{display:none}}
-@container (max-width:420px){.bt-island .bt-pill-mem-btn{width:28px;padding:0}.bt-island .bt-pill-mem-lbl{display:none}}
+.bt-head:is([data-bt-head-width=sm],[data-bt-head-width=xs]) .bt-island:has(.bt-island-more) .bt-pill-mem-btn,.bt-head[data-bt-head-width=xs] .bt-island .bt-pill-mem-btn{width:28px;padding:0}
+.bt-head:is([data-bt-head-width=sm],[data-bt-head-width=xs]) .bt-island:has(.bt-island-more) .bt-pill-mem-lbl,.bt-head[data-bt-head-width=xs] .bt-island .bt-pill-mem-lbl{display:none}
+@media (max-width:560px){.bt-island:has(.bt-island-more) .bt-pill-mem-btn{width:28px;padding:0}.bt-island:has(.bt-island-more) .bt-pill-mem-lbl{display:none}}
+@media (max-width:420px){.bt-island .bt-pill-mem-btn{width:28px;padding:0}.bt-island .bt-pill-mem-lbl{display:none}}
 .bt-island[data-open]{width:min(560px,calc(100% - 48px));border-radius:22px}
 .bt-island[data-open][data-tasks-open]{width:min(450px,calc(100% - 48px))}
 .bt-island[data-compact]{width:auto;max-width:min(380px,calc(100% - 120px));border-radius:20px}
@@ -132114,6 +132118,7 @@ init_motion();
 init_i18n();
 var GoArrow = () => (0, import_react139.createElement)("svg", { width: 14, height: 14, viewBox: "-12 -12 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, (0, import_react139.createElement)("path", { d: "M-7 0H7M2 -5L7 0L2 5" }));
 var MEMORY_NOTICE_MS = 3200;
+var useIsomorphicLayoutEffect = typeof document !== "undefined" ? import_react139.useLayoutEffect : import_react139.useEffect;
 var noNews = (select) => select({});
 var noConn = () => null;
 function useMemoryNotice(ids, useMemoryNews) {
@@ -132808,9 +132813,15 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         if (measuredPodRowsRef.current !== podRows) clearMeasured();
         return;
       }
+      if (podRows > 0 && typeof island.querySelectorAll === "function") {
+        const visiblePodItems = Array.from(island.querySelectorAll(".bt-island-pod-item:not([hidden])"));
+        if (visiblePodItems.length === 0 || visiblePodItems.some((item) => item.childElementCount === 0 && !item.textContent)) {
+          if (measuredPodRowsRef.current !== podRows) clearMeasured();
+          return;
+        }
+      }
       const targetHeight = island.getBoundingClientRect?.().height ?? 0;
-      const measured = targetHeight > 0 ? targetHeight : head.getBoundingClientRect?.().height ?? 0;
-      const height = Math.ceil(measured);
+      const height = Math.ceil(targetHeight);
       if (height <= 0) return;
       measuredPodRowsRef.current = podRows;
       const next = `${height}px`;
@@ -132849,6 +132860,37 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       mo?.disconnect();
     };
   }, [showIsland, podRows, islandExpanded, memoryNotice]);
+  useIsomorphicLayoutEffect(() => {
+    const head = headRef.current;
+    if (!head?.dataset) return void 0;
+    const clearWidth = () => {
+      delete head.dataset.btHeadWidth;
+    };
+    if (!memoryNotice || typeof ResizeObserver !== "function") {
+      clearWidth();
+      return void 0;
+    }
+    const syncWidth = () => {
+      const width = head.getBoundingClientRect?.().width ?? 0;
+      if (width <= 0) {
+        clearWidth();
+        return;
+      }
+      const next = width <= 420 ? "xs" : width <= 560 ? "sm" : "";
+      if (next) {
+        if (head.dataset.btHeadWidth !== next) head.dataset.btHeadWidth = next;
+      } else {
+        clearWidth();
+      }
+    };
+    const ro = new ResizeObserver(syncWidth);
+    ro.observe(head);
+    syncWidth();
+    return () => {
+      ro.disconnect();
+      clearWidth();
+    };
+  }, [memoryNotice]);
   (0, import_react139.useEffect)(() => () => {
     measuredPodRowsRef.current = 0;
     if (typeof document === "undefined") return;

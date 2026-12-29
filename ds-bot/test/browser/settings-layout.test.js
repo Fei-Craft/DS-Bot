@@ -7,7 +7,7 @@ import { chromium } from 'playwright-core'
 
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'; export { UI_CSS } from './src/client/ui/index.js'; export { SETTINGS_INTENT_CSS } from './src/client/settings-intent.js'; export { aloneStyle } from './src/client/settings-live.js'; export { SETTINGS_LOOK_CSS } from './src/client/settings-look.js'",
+    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'; export { DSH_CONVERSATION_CSS } from './src/client/styles-dsh.js'; export { GOAL_CSS } from './src/client/goal.js'; export { UI_CSS, ISLAND_CSS } from './src/client/ui/index.js'; export { SETTINGS_INTENT_CSS } from './src/client/settings-intent.js'; export { aloneStyle } from './src/client/settings-live.js'; export { SETTINGS_LOOK_CSS } from './src/client/settings-look.js'",
     resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -834,6 +834,71 @@ test('a setting shown alone keeps what its page says about it, and nothing else 
     for (const id of ['title', 'server', 'other', 'error', 'reveal', 'tokens', 'foot']) shown[id] = await page.locator(`#${id}`).isVisible()
     assert.deepEqual(shown, { title: false, server: false, other: false, error: true, reveal: true, tokens: true, foot: false })
     assert.equal(await page.locator('#reveal button').isVisible(), true)
+  } finally {
+    await browser.close()
+  }
+})
+
+test('narrow DSH expanded DynamicIsland stacks above headerLeading while collapsed keeps headerLeading clickable on macOS', async (t) => {
+  const { SHELL_CSS, DSH_CONVERSATION_CSS, GOAL_CSS, ISLAND_CSS } = module.exports
+  let browser
+  try {
+    browser = await launchBrowser()
+  } catch (error) {
+    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) {
+      t.skip('Chromium or Chrome is required for the header stacking regression')
+      return
+    }
+    throw error
+  }
+  try {
+    const page = await browser.newPage({ viewport: { width: 480, height: 600 } })
+    await page.setContent(`<!doctype html><html data-platform="darwin"><head><style>
+      body{margin:0;position:relative;width:480px;height:600px;--bt-main:#fff;--bt-card:#fff;--bt-ink:#111;--bt-glass-bg:#fff;--bt-glass-rim:#ddd;--bt-island-rim:#ddd;--bt-island-shadow:none;--bt-island-sheen:none;--bt-accent:#2563eb;--bt-line:#eee;--bt-line-2:#ddd}
+      ${SHELL_CSS}
+      ${DSH_CONVERSATION_CSS}
+      ${GOAL_CSS}
+      ${ISLAND_CSS}
+    </style></head><body>
+      <header class="dsh_header">
+        <div class="dsh_headerLeading"><button id="lead-btn" style="width:32px;height:32px">Menu</button></div>
+        <div class="bt-head" data-bt-head-width="sm">
+          <div class="bt-island" data-open>
+            <div class="bt-island-top">
+              <button id="pill-btn" class="bt-pill"><span class="bt-pill-name">Team Room</span></button>
+              <button id="mem-btn" class="bt-pill-mem-btn"><span class="bt-pill-mem-ico"></span><span class="bt-pill-mem-lbl">Memory updated</span></button>
+              <button id="more-btn" class="bt-island-chip bt-island-more">+2 more</button>
+            </div>
+            <div class="bt-goal-pod"><div class="bt-island-pod-item"><div style="height:32px">Goal</div></div></div>
+          </div>
+        </div>
+      </header>
+    </body></html>`)
+    const expanded = await page.evaluate(() => {
+      const island = document.querySelector('.bt-island')
+      const lead = document.querySelector('#lead-btn')
+      const ir = island.getBoundingClientRect()
+      const lr = lead.getBoundingClientRect()
+      const overlapX = Math.max(ir.left, lr.left) + 12
+      const overlapY = Math.max(ir.top, lr.top) + 16
+      const hit = document.elementFromPoint(overlapX, overlapY)
+      const memLblDisplay = getComputedStyle(document.querySelector('.bt-pill-mem-lbl')).display
+      const memBtnWidth = Math.round(document.querySelector('.bt-pill-mem-btn').getBoundingClientRect().width)
+      return { overlaps: ir.left < lr.right, hitInsideIsland: island.contains(hit), memLblDisplay, memBtnWidth }
+    })
+    assert.equal(expanded.overlaps, true, 'expanded .bt-island overlaps headerLeading in narrow <608px DSH viewport')
+    assert.equal(expanded.hitInsideIsland, true, 'expanded .bt-island stacks above DSH headerLeading and receives pointer hits')
+    assert.equal(expanded.memLblDisplay, 'none', 'narrow .bt-head[data-bt-head-width=sm] compacts MemoryNotice label')
+    assert.equal(expanded.memBtnWidth, 28, 'narrow .bt-head[data-bt-head-width=sm] compacts MemoryNotice button to 28px')
+
+    await page.evaluate(() => { document.querySelector('.bt-island').removeAttribute('data-open') })
+    const collapsed = await page.evaluate(() => {
+      const lead = document.querySelector('#lead-btn')
+      const lr = lead.getBoundingClientRect()
+      const hit = document.elementFromPoint(lr.left + 8, lr.top + 8)
+      return { hitIsLead: hit === lead }
+    })
+    assert.equal(collapsed.hitIsLead, true, 'collapsed header keeps DSH headerLeading clickable above macOS .bt-head drag strip')
   } finally {
     await browser.close()
   }

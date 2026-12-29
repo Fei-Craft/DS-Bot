@@ -1392,6 +1392,51 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   assert.equal(document.body.hasAttribute('data-bt-goal'), true, 'body[data-bt-goal] fallback attribute is active')
   assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '', 'open-on-mount island leaves --bt-island-height unset so CSS fallback applies')
   assert.equal(document.body.hasAttribute('data-bt-island-measured'), false, 'open-on-mount island does not set data-bt-island-measured')
+
+  // Zero-height .bt-island transient rect must NOT fall back to 40px .bt-head height.
+  await act(async () => { root.render(h(RealHeaderPill, props({}))) })
+  const headForZero = document.querySelector('.bt-head')
+  const islandForZero = document.querySelector('.bt-island')
+  document.body.style.removeProperty('--bt-island-height')
+  delete document.body.dataset.btIslandMeasured
+  headForZero.getBoundingClientRect = () => ({ height: 40, width: 640 })
+  islandForZero.getBoundingClientRect = () => ({ height: 0, width: 380 })
+  roInstances.at(-1).trigger()
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '', '0px island rect does not fall back to 40px .bt-head height')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), false, '0px island rect does not stamp data-bt-island-measured')
+
+  // Empty visible .bt-island-pod-item (lazy pod chunk still suspended) must NOT stamp
+  // top-only 42px height; once its child mounts, MutationObserver re-measures real height.
+  const firstVisiblePodItem = islandForZero.querySelector('.bt-island-pod-item:not([hidden])')
+  const savedPodChildren = Array.from(firstVisiblePodItem.childNodes)
+  firstVisiblePodItem.replaceChildren()
+  islandForZero.getBoundingClientRect = () => ({ height: 42, width: 380 })
+  roInstances.at(-1).trigger()
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '', 'empty suspended pod item does not stamp 42px partial height')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), false, 'empty suspended pod item keeps body[data-bt-goal] fallback active')
+  islandForZero.getBoundingClientRect = () => ({ height: 74, width: 380 })
+  firstVisiblePodItem.replaceChildren(...savedPodChildren)
+  await act(async () => { await Promise.resolve() })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '74px', 're-measures real height once suspended pod child mounts')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), true, 'marks measured once pod child renders')
+
+  // Narrow .bt-head width tracking sets data-bt-head-width only while memoryNotice is active.
+  let headWidth = 520
+  headForZero.getBoundingClientRect = () => ({ height: 40, width: headWidth })
+  assert.equal(headForZero.dataset.btHeadWidth, undefined, 'no data-bt-head-width when memoryNotice is inactive')
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...props({}),
+      useMemoryNews: hook({ a: { seen: Date.now() } }),
+    }))
+  })
+  assert.equal(headForZero.dataset.btHeadWidth, 'sm', '520px .bt-head sets data-bt-head-width=sm while MemoryNotice is active')
+  headWidth = 390
+  for (const ro of roInstances) if (ro.targets.includes(headForZero)) ro.trigger()
+  assert.equal(headForZero.dataset.btHeadWidth, 'xs', '390px .bt-head sets data-bt-head-width=xs')
+  headWidth = 720
+  for (const ro of roInstances) if (ro.targets.includes(headForZero)) ro.trigger()
+  assert.equal(headForZero.dataset.btHeadWidth, undefined, 'wide .bt-head clears data-bt-head-width')
 })
 
 test('DynamicIsland defaults to uncapped rows, preserves mounted pod instances across overflow transitions, springs width, and announces overflow pods via persistent live regions', async (t) => {
@@ -1656,10 +1701,12 @@ test('ConnectionIslandPod retains ARIA live attrs by default and widened collaps
   assert.match(GOAL_CSS, /\.bt-goal-label>\.bt-goal-stage\{/, 'GoalBar .bt-goal-stage rule is scoped to .bt-goal-label')
   assert.match(GOAL_CSS, /\.bt-goal-label>\.bt-goal-stage::before\{/, 'GoalBar .bt-goal-stage::before rule is scoped to .bt-goal-label')
   assert.doesNotMatch(GOAL_CSS, /\n\.bt-goal-stage(?:\{|::before)/, 'no unscoped .bt-goal-stage rule collides with GoalPanel rows')
-  assert.match(SHELL_CSS, /\.bt-head\{[^}]*container-type:inline-size/, '.bt-head establishes an inline-size container for narrow desktop pane compaction')
+  assert.doesNotMatch(SHELL_CSS, /\.bt-head\{[^}]*container-type:/, '.bt-head must not set container-type (would trap .bt-island underneath DSH headerLeading)')
   assert.match(SHELL_CSS, /\.bt-pill-shell\[data-memory\]\{[^}]*overflow:hidden/, '.bt-pill-shell[data-memory] clips overflow cleanly')
-  assert.match(SHELL_CSS, /@container \(max-width:420px\)\{\.bt-pill-shell \.bt-pill-mem-btn\{width:28px;padding:0\}\.bt-pill-shell \.bt-pill-mem-lbl\{display:none\}\}/, 'narrow header containers also compact MemoryNotice chip inside .bt-pill-shell')
-  assert.match(GOAL_CSS, /@container \(max-width:560px\)\{\.bt-island:has\(\.bt-island-more\) \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'narrow header containers compact MemoryNotice chip so +N more stays unclipped')
-  assert.match(GOAL_CSS, /@container \(max-width:420px\)\{\.bt-island \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'very narrow header containers compact MemoryNotice chip')
+  assert.match(SHELL_CSS, /\.bt-head\[data-bt-head-width=xs\] \.bt-pill-shell \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'narrow header width compacts MemoryNotice chip inside .bt-pill-shell')
+  assert.match(SHELL_CSS, /@media \(max-width:420px\)\{\.bt-pill-shell \.bt-pill-mem-btn\{width:28px;padding:0\}\.bt-pill-shell \.bt-pill-mem-lbl\{display:none\}\}/, 'narrow viewport fallback compacts MemoryNotice chip inside .bt-pill-shell')
+  assert.match(GOAL_CSS, /\.bt-head:is\(\[data-bt-head-width=sm\],\[data-bt-head-width=xs\]\) \.bt-island:has\(\.bt-island-more\) \.bt-pill-mem-btn/, 'narrow header width compacts MemoryNotice chip so +N more stays unclipped')
+  assert.match(GOAL_CSS, /@media \(max-width:560px\)\{\.bt-island:has\(\.bt-island-more\) \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'narrow viewport fallback compacts MemoryNotice chip when +N more is shown')
+  assert.match(GOAL_CSS, /@media \(max-width:420px\)\{\.bt-island \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'very narrow viewport fallback compacts MemoryNotice chip')
   assert.match(ISLAND_CSS, /:where\(\.bt-island-pod-item:has\(~ \.bt-island-pod-item:not\(\[hidden\]\)\)>\.bt-island-slot\[data-closing\]\)\{display:none\}/, 'closing slot hidden when followed by a visible sibling pod item')
 })

@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { interactionApprovalOf, isApprovalDrawnInAny } from './approval-match.js'
 import { ComputerIslandPod, computerLeasesOf } from './computer.js'
@@ -30,6 +30,7 @@ const GoArrow = () => h('svg', { width: 14, height: 14, viewBox: '-12 -12 24 24'
 
 // How long the "Memory updated" action chip stays visible after a change reaches this window.
 const MEMORY_NOTICE_MS = 3_200
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 const noNews = select => select({})
 const noConn = () => null
 
@@ -769,9 +770,18 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         if (measuredPodRowsRef.current !== podRows) clearMeasured()
         return
       }
+      // While a lazy pod chunk is still suspended (<Suspense fallback={null}>),
+      // its .bt-island-pod-item wrapper has no rendered child yet; keep the
+      // body[data-bt-goal] fallback instead of stamping a partial/top-only height.
+      if (podRows > 0 && typeof island.querySelectorAll === 'function') {
+        const visiblePodItems = Array.from(island.querySelectorAll('.bt-island-pod-item:not([hidden])'))
+        if (visiblePodItems.length === 0 || visiblePodItems.some(item => item.childElementCount === 0 && !item.textContent)) {
+          if (measuredPodRowsRef.current !== podRows) clearMeasured()
+          return
+        }
+      }
       const targetHeight = island.getBoundingClientRect?.().height ?? 0
-      const measured = targetHeight > 0 ? targetHeight : (head.getBoundingClientRect?.().height ?? 0)
-      const height = Math.ceil(measured)
+      const height = Math.ceil(targetHeight)
       if (height <= 0) return
       measuredPodRowsRef.current = podRows
       const next = `${height}px`
@@ -814,6 +824,39 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       mo?.disconnect()
     }
   }, [showIsland, podRows, islandExpanded, memoryNotice])
+  // Track narrow .bt-head inline widths only while MemoryNotice is visible so
+  // .bt-pill-mem-btn compacts to icon-only in narrow desktop panes without putting
+  // container-type:inline-size on .bt-head (which creates a stacking context that
+  // traps .bt-island underneath DSH's z-index:1 headerLeading).
+  useIsomorphicLayoutEffect(() => {
+    const head = headRef.current
+    if (!head?.dataset) return undefined
+    const clearWidth = () => { delete head.dataset.btHeadWidth }
+    if (!memoryNotice || typeof ResizeObserver !== 'function') {
+      clearWidth()
+      return undefined
+    }
+    const syncWidth = () => {
+      const width = head.getBoundingClientRect?.().width ?? 0
+      if (width <= 0) {
+        clearWidth()
+        return
+      }
+      const next = width <= 420 ? 'xs' : width <= 560 ? 'sm' : ''
+      if (next) {
+        if (head.dataset.btHeadWidth !== next) head.dataset.btHeadWidth = next
+      } else {
+        clearWidth()
+      }
+    }
+    const ro = new ResizeObserver(syncWidth)
+    ro.observe(head)
+    syncWidth()
+    return () => {
+      ro.disconnect()
+      clearWidth()
+    }
+  }, [memoryNotice])
   useEffect(() => () => {
     measuredPodRowsRef.current = 0
     if (typeof document === 'undefined') return
