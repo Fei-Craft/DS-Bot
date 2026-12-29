@@ -373,7 +373,7 @@ test('DingTalk times out a hung send as unknown, in-flight stop rejects retryabl
     type: 'CALLBACK', headers: { messageId: 'fixture-callback' },
     data: JSON.stringify({
       conversationType: '1', senderStaffId: 'fixture-user', msgtype: 'text',
-      text: { content: 'hello' }, sessionWebhook: 'https://fixture.invalid/webhook/fixture-session',
+      text: { content: 'hello' }, sessionWebhook: 'https://oapi.dingtalk.com/webhook/fixture-session',
     }),
   }))
   await fake.settle()
