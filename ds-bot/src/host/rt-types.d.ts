@@ -1282,6 +1282,8 @@ export interface HostRuntime {
   noteUserEffortEdit: any
   /** @owner src/host/handoffs.js */
   noteWorkCompleted: any
+  /** @owner src/host/worker-sessions.js */
+  noteWorkerActivity: any
   /** @owner src/host/mobile.js */
   noticeCursor: any
   /** @owner src/host/feed.js */
@@ -1495,6 +1497,8 @@ export interface HostRuntime {
   /** @owner src/host/requests.js */
   pruneOrphanRequests: any
   /** @owner src/host/worker-sessions.js */
+  publicWorkerOf: any
+  /** @owner src/host/worker-sessions.js */
   publicWorkersOf: any
   /** @owner src/host/connectors/index.js */
   publishDsBotIssue: any
@@ -1596,6 +1600,8 @@ export interface HostRuntime {
   redactGroupVaultScope: any
   /** @owner src/host/secrets.js */
   redactSecrets: any
+  /** @owner src/host/worker-sessions.js */
+  redactWorkerText: any
   /** @owner src/host/parts.js */
   redriveInbox: any
   /** @owner src/host/store.js */
@@ -1976,6 +1982,8 @@ export interface HostRuntime {
   startupDispatchHoldReason: any
   /** @owner src/host/bot-tasks.js */
   startupLegacyTaskWorkMatcher: any
+  /** @owner src/host/worker-sessions.js */
+  startUserWorker: any
   /** @owner src/host/store.js */
   state: any
   /** @owner index.js */
@@ -2230,6 +2238,8 @@ export interface HostRuntime {
   workerOwners: any
   /** @owner src/host/worker-sessions.js */
   workerToolAllowed: any
+  /** @owner src/host/worker-sessions.js */
+  workerWorkView: any
   /** @owner src/host/folders.js */
   workFolder: any
   /** @owner src/host/handoffs.js */
