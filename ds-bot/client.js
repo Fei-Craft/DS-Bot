@@ -48331,22 +48331,24 @@ function createBrowserController({
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
       browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
       browserClearErrors: (tabId) => ensureBrowsers()?.clearConsoleErrors(tabId),
-      browserTakeover: bridge3.views ? async (botId) => {
+      // The handoff lives on the host; the bridge's view hold is optional because
+      // DSH Desktop's browser bridge has no `views` object.
+      browserTakeover: async (botId) => {
         const result = await call2("browser-takeover", { botId });
-        await bridge3.views.hold(botId, true);
+        await bridge3.views?.hold?.(botId, true);
         return result;
-      } : void 0,
-      browserStop: bridge3.views ? async (botId) => {
+      },
+      browserStop: async (botId) => {
         const result = await call2("browser-stop", { botId });
-        await bridge3.views.hold(botId, true);
+        await bridge3.views?.hold?.(botId, true);
         return result;
-      } : void 0,
+      },
       // `answer` is a handoff card's { callId, holdId, outcome }; the panel's Give back sends none.
-      browserGiveBack: bridge3.views ? async (botId, answer = {}) => {
+      browserGiveBack: async (botId, answer = {}) => {
         const result = await call2("browser-give-back", { botId, ...answer });
-        await bridge3.views.hold(botId, false);
+        await bridge3.views?.hold?.(botId, false);
         return result;
-      } : void 0,
+      },
       // Cookie imports, only where the bridge offers them (the desktop app): an installed
       // browser profile, a file, or pasted cookies/cURL is previewed, then applied into
       // the Bot's storage key.
@@ -93785,7 +93787,8 @@ function useLandOnMainBot(roster, useSessions, actions) {
       return void 0;
     }
     if (current2.kind === "follow-room") {
-      actionsRef.current?.openSession?.(current2.id);
+      if (typeof actionsRef.current?.landOn === "function") actionsRef.current.landOn(current2.id);
+      else actionsRef.current?.openSession?.(current2.id);
       return void 0;
     }
     if (current2.kind !== "home") return void 0;
@@ -137182,6 +137185,7 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
       if (item.surface === "computer") {
         return (0, import_react151.createElement)(PendingComputerHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold: payload, actions: guardedActions, inline: true });
       }
+      if (typeof actions.browserGiveBack !== "function" || typeof actions.browserTakeover !== "function") return openFallback();
       return (0, import_react151.createElement)(PendingHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold: payload, hooks: hooks.browser, actions: guardedActions, inline: true });
     case "room-paused":
       return compact2("Continue", () => {
@@ -146731,6 +146735,7 @@ ${rules.join("\n")}` : rules.join("\n");
       isAgentSession: (id) => isAgentSessionId(id),
       openTeamSession: ({ id, target, fromInbox, message }) => {
         ui.set((state) => state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inbox || state.inboxTarget ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? target : null } : state);
+        dismissShellPanel();
         setPlain(false);
         show2(target);
         const jump = messageJumpTarget(id, message);
@@ -146756,6 +146761,7 @@ ${rules.join("\n")}` : rules.join("\n");
         clearEarlierJump();
         const fromInbox = ui.getSnapshot().inbox === true;
         ui.set((state) => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: "details", renaming: false, tab: null, task: null, taskDeck: null, voice: null }));
+        dismissShellPanel();
         setPlain(true);
         show2(sessionId);
       },
@@ -146764,7 +146770,10 @@ ${rules.join("\n")}` : rules.join("\n");
       setSurface: (mode) => {
         if (mode !== "bot" && mode !== "agent") return;
         if (surface.getSnapshot().mode === mode) {
-          if (mode === "bot") ensureBotHome();
+          if (mode === "bot") {
+            dismissShellPanel();
+            ensureBotHome();
+          }
           return;
         }
         if (mode === "agent") {
@@ -147051,13 +147060,15 @@ ${rules.join("\n")}` : rules.join("\n");
   });
   ctx.effect(() => {
     const reader = async (sessionId, src, _opts, signal) => {
+      if (!sessionId || !src || signal?.aborted) return { ok: false };
       try {
-        const url = await ctx.uiConversation.imageUrl(sessionId, { path: src });
-        if (!url) return { ok: false };
-        const res = await fetch(url, signal ? { signal } : void 0);
-        if (!res.ok) return { ok: false };
-        const buf = await res.arrayBuffer();
-        return { ok: true, value: { data: new Uint8Array(buf) } };
+        const result = await call("markdown-image", { sessionId, path: src }, signal);
+        const bytes = result?.bytes;
+        if (signal?.aborted || typeof bytes !== "string" || !bytes) return { ok: false };
+        const binary2 = atob(bytes);
+        const data = new Uint8Array(binary2.length);
+        for (let i = 0; i < binary2.length; i += 1) data[i] = binary2.charCodeAt(i);
+        return { ok: true, value: { data } };
       } catch {
         return { ok: false };
       }
@@ -147107,6 +147118,11 @@ ${rules.join("\n")}` : rules.join("\n");
     },
     loadImage: (attachment) => ctx.uiConversation.imageUrl(sessionId, attachment)
   });
+  function dismissShellPanel() {
+    if (!ctx.layout.panelInfo?.getSnapshot().activePanelId) return;
+    if (hasOpenDshDrawer()) ctx.layout.toggleSidebar();
+    ctx.layout.selectPanel(null);
+  }
   ctx.effect(() => {
     const offRoster = roster.subscribe(() => {
       questionDrafts.reconcileRoster(roster.getSnapshot());
@@ -147129,7 +147145,6 @@ ${rules.join("\n")}` : rules.join("\n");
     },
     openSession: (id) => {
       actions.closeSettings();
-      if (ctx.layout.panelInfo?.getSnapshot().activePanelId) ctx.layout.selectPanel(null);
       actions.openSession(id);
     }
   }), "ds-bot: approval notifications");
