@@ -2249,3 +2249,82 @@ test('calling trackSave while SettingsIntent is leaving or after unmount does no
   assert.equal(settingsSaving, false, 'settingsSaving stays false after late promise settles')
   assert.equal(postUnmountSetStates, 0, 'unmounted trackSave schedules zero React state updates')
 })
+
+test('planSettings resolving or rejecting while a live row save is in flight exits thinking without stranding the UI', async () => {
+  for (const outcome of ['resolve', 'reject']) {
+    let settingsSaving = false
+    let settlePlan
+    let settleSave
+    const ui = await open({
+      page: 'appearance',
+      plan: () => new Promise((resolve, reject) => {
+        settlePlan = () => (outcome === 'resolve'
+          ? resolve({ items: [{ id: 'color-mode', value: 'dark' }], note: '' })
+          : reject(new Error('planner offline')))
+      }),
+      more: {
+        setSettingsSaving(value) { settingsSaving = Boolean(value) },
+        isSettingsSaving() { return settingsSaving },
+        folders: async () => ({ team: '/work', folders: ['/work', '/work-next'], data: '/data' }),
+        setTeamWorkspace: path => new Promise((resolve, reject) => {
+          settleSave = () => (outcome === 'resolve'
+            ? reject(new Error('Live save failed'))
+            : resolve({ team: path }))
+        }),
+      },
+    })
+
+    // Type a query that matches a LiveSettings row (team-workspace) in preview while still needing planSettings on Enter.
+    await ui.type('team workspace please')
+    await ui.wait(220)
+    assert.equal(ui.phase(), 'preview')
+    const triggerBefore = ui.$('.bt-intent-cover [data-setting="team-workspace"] .bt-folder-trigger')
+    assert.ok(triggerBefore, `(${outcome}) preview renders LiveSettings team-workspace row`)
+
+    // Press Enter to enter thinking while keeping the live row mounted.
+    await ui.enter()
+    assert.equal(ui.phase(), 'thinking')
+    assert.equal(typeof settlePlan, 'function')
+
+    // Start a live row save via FolderMenu -> LocationsSection.pickTeam -> useLive.run -> env.trackSave while thinking.
+    await act(async () => {
+      ui.$('.bt-intent-cover [data-setting="team-workspace"] .bt-folder-trigger').click()
+      await new Promise(done => setTimeout(done, 20))
+    })
+    const nextOption = [...window.document.querySelectorAll('.bt-folder-menu [role="menuitemradio"]')]
+      .find(item => item.getAttribute('title') === '/work-next')
+    assert.ok(nextOption, `(${outcome}) FolderMenu lists alternate workspace folder`)
+    await act(async () => nextOption.click())
+    assert.equal(typeof settleSave, 'function')
+    assert.equal(settingsSaving, true)
+
+    // planSettings settles while the live save is still in flight: must exit thinking to preview and keep live row mounted.
+    await act(async () => {
+      settlePlan()
+      await new Promise(done => setTimeout(done, 10))
+    })
+    assert.equal(ui.phase(), 'preview', `(${outcome}) exits thinking phase back to preview while live save is in flight`)
+    assert.equal(settingsSaving, true, `(${outcome}) settingsSaving remains true until live save settles`)
+    assert.equal(ui.$('.bt-intent-input').readOnly, true, `(${outcome}) input stays readOnly while live save is still in flight`)
+    assert.ok(ui.$('.bt-intent-cover [data-setting="team-workspace"]'), `(${outcome}) live row stays mounted`)
+
+    // Once the live save settles, settingsSaving clears and UI is fully interactive (not stranded in thinking).
+    await act(async () => {
+      settleSave()
+      await new Promise(done => setTimeout(done, 10))
+    })
+    assert.equal(settingsSaving, false, `(${outcome}) settingsSaving clears after live save settles`)
+    assert.equal(ui.phase(), 'preview', `(${outcome}) phase remains preview (not stranded in thinking)`)
+    assert.equal(ui.$('.bt-intent-input').readOnly, false, `(${outcome}) input is editable again`)
+    if (outcome === 'resolve') {
+      assert.deepEqual(ui.text('.bt-intent-cover .bt-live [role="alert"]'), ['Live save failed'], 'mounted live row preserves its failure alert')
+    }
+
+    // Verify ask() is no longer blocked by a stale thinking phase.
+    const askedBefore = ui.asked.length
+    await ui.enter()
+    assert.equal(ui.asked.length, askedBefore + 1, `(${outcome}) subsequent Enter triggers ask() normally`)
+    await ui.close()
+  }
+})
+

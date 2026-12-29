@@ -120984,16 +120984,28 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       return;
     }
     show2("thinking", paged ? latest.current.rows.map(({ id, hit }) => ({ id, hit })) : []);
+    const exitThinkingWhileSaving = () => {
+      const kept = latest.current.rows.map(({ id, hit }) => ({ id, hit }));
+      show2(kept.length > 0 ? "preview" : "idle", kept);
+    };
     let plan;
     try {
       plan = await actions.planSettings({ text: wish, settings: intentSpecs(activeCatalog), models: activeCatalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal);
     } catch (error) {
-      if (abort.signal.aborted || latest.current.leaving || isSaving()) return;
+      if (abort.signal.aborted || latest.current.leaving) return;
+      if (isSaving()) {
+        exitThinkingWhileSaving();
+        return;
+      }
       const errorContext = { ...latest.current.context, device: readDevice() };
       fallBack(wish, hostText(error?.message ?? String(error)), errorContext, intentCatalog(errorContext));
       return;
     }
-    if (abort.signal.aborted || latest.current.leaving || isSaving()) return;
+    if (abort.signal.aborted || latest.current.leaving) return;
+    if (isSaving()) {
+      exitThinkingWhileSaving();
+      return;
+    }
     const resolvedContext = { ...latest.current.context, device: readDevice() };
     const resolvedCatalog = intentCatalog(resolvedContext);
     let next = planRows(plan.items ?? [], resolvedCatalog);
