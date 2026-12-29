@@ -100,7 +100,11 @@ body[data-bt-bg] .dsb-head::before{background:none}
 /* Keep pending, live, and trailing visible rows out of `content-visibility: auto` so newly
    appended bubbles paint their real text and height on frame 1 instead of flashing a blank
    intrinsic-height box while `pinTail` scrolls them into view. Covers the 12-row tail the
-   scroll-jump fix needed, extended to 24 rows, `.dsb-pending` rows, and intrinsic-size resets. */
+   scroll-jump fix needed, extended to 24 rows, `.dsb-pending` rows, and intrinsic-size resets.
+   On Windows, Blink can serialize stale accessibility text boxes when inline text changes
+   inside a locked offscreen bubble (Chromium issue 552018997). Keep mounted rows laid out
+   from the start since assistive tools can attach after a row has scrolled out of view. */
+html[data-dsb-windows] :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
 .dsb-pending :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble),
 .dsb-flow>:nth-last-child(-n+24):not(.bt-earlier):is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
 .dsb-flow>:nth-last-child(-n+24):not(.bt-earlier) :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
