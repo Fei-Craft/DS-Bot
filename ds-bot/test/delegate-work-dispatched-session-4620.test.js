@@ -362,7 +362,8 @@ test('#4620: failed, terminal, opt-out, or explicitly cancelled create_session d
 test('#4620: anti-hang recovery on child error, silent completion, timeout, and cancel_work', async (t) => {
   const { rt, agents, agentOf, emit, tool, stop } = await start(team())
   t.after(stop)
-  rt.configureDispatchedSessions({ timeoutMs: 80, settleGraceMs: 25 })
+  // Use a generous timeout for error/silent subcases so Windows timer jitter cannot race timeoutMs against settleGraceMs.
+  rt.configureDispatchedSessions({ timeoutMs: 4_000, settleGraceMs: 25 })
 
   // 1) Local child session ends with error -> wakes waiting work with explanatory notice.
   await tool('delegate_work', { to: 'Writer', goal: 'Child error case', deliver_to: 'me' }, 'a')
@@ -410,6 +411,7 @@ test('#4620: anti-hang recovery on child error, silent completion, timeout, and 
   await settled(() => rt.coordDb.getWork(w2Id).status === 'done')
 
   // 3) External dispatched session never responds -> bounded timeout wakes work.
+  rt.configureDispatchedSessions({ timeoutMs: 80, settleGraceMs: 25 })
   await tool('delegate_work', { to: 'Writer', goal: 'Timeout case', deliver_to: 'me' }, 'a')
   await settled(() => agents.get('b').calls.length >= 5)
   const w3Msg = agents.get('b').calls[4][1]
