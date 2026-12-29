@@ -1,9 +1,10 @@
-import { sessionEventMessageId } from './message-jump.js'
-import { CARD_TOOLS, EVENT_TOOLS, GAP_MS } from './transcript-compaction.js'
+import { messageSnippetMatcher, sessionEventMessageId } from './message-jump.js'
+import { toolName } from './text.js'
+import { CARD_TOOLS, EVENT_TOOLS, GAP_MS, isCua, walkCalls } from './transcript-compaction.js'
 
 // A disclosure owns only its progress messages. Other rows keep their position,
 // and no item can move across a user message, part, clock or unread divider.
-function foldProgress(rows, progressKey, rowKey, isUnread) {
+function foldProgress(rows, progressKey, rowKey, isUnread, checkpoints) {
   const groups = new Map()
   let output = null
   let previousTime
@@ -12,12 +13,13 @@ function foldProgress(rows, progressKey, rowKey, isUnread) {
     const row = rows[i]
     const unreadHere = !unread && isUnread(row)
     if (unreadHere) unread = true
-    if (unreadHere || row.kind === 'user' || row.kind === 'divider' || row.kind === 'part-start'
+    if (unreadHere || row.kind === 'user' || row.kind === 'answer' || row.kind === 'divider' || row.kind === 'part-start'
       || (Number.isFinite(row.time) && row.time - previousTime >= GAP_MS)) groups.clear()
     const end = row.endTime ?? row.end ?? row.time
     if (Number.isFinite(end)) previousTime = end
     const key = progressKey(row)
     if (key === null) {
+      if (isAnswer(row) || row.kind === 'deliverables' || row.kind === 'changes' || checkpoints?.has(row)) groups.clear()
       output?.push(row)
       continue
     }
@@ -42,7 +44,7 @@ const isAnswer = row => row.kind === 'assistant' && (row.texts?.length > 0 || ro
 // Treat a linked deliverable like a file card, even when it was sent as Markdown.
 const hasLink = text => /\]\(\s*\S/.test(text)
 const isWorkTool = name => typeof name === 'string' && name !== ''
-  && !CARD_TOOLS.has(name) && !EVENT_TOOLS.has(name)
+  && !CARD_TOOLS.has(name) && !EVENT_TOOLS.has(name) && !isCua(name)
   && name !== 'present' && name !== 'present_file'
 
 // In a DM, a text-only assistant reply is ambiguous unless the same model step
@@ -51,10 +53,15 @@ export function foldBotProgress(rows, events, firstUnreadKey) {
   const completed = new Set()
   const eligibleText = new Set()
   const toolsByStep = new Map()
-  const recordTool = (turn, step, name) => {
+  const recordTool = (turn, step, name, call) => {
     if (!Number.isInteger(turn) || !Number.isInteger(step)) return
+    // A script alone says nothing about the work. Its projected children carry
+    // the actual tool names, including cards dispatched without a turn or step.
+    if (name === 'run_code' && !call) return
     const key = `${turn}:${step}`
-    toolsByStep.set(key, toolsByStep.get(key) !== false && isWorkTool(name))
+    const work = name === 'run_code' ? call.subCalls?.length > 0 : isWorkTool(name)
+    toolsByStep.set(key, toolsByStep.get(key) !== false && work)
+    return work
   }
   for (const event of events) {
     const { turn, step, message, reason, name } = event.data ?? {}
@@ -73,15 +80,22 @@ export function foldBotProgress(rows, events, firstUnreadKey) {
     }
   }
   const lastReply = new Map()
+  const checkpoints = new Set()
   for (const row of rows) {
     if (isAnswer(row) && completed.has(row.turn)) lastReply.set(row.turn, row)
+    for (const item of row.kind === 'event-group' ? row.items : [row]) {
+      if (item.kind !== 'tool') continue
+      for (const call of walkCalls(item.block)) {
+        if (!recordTool(item.turn, item.step, toolName(call), call)) checkpoints.add(row)
+      }
+    }
   }
   return foldProgress(rows, row => (
     row.kind === 'assistant' && row.texts?.length > 0 && eligibleText.has(row.seq)
     && !row.texts.some(hasLink)
     && row.seq < lastReply.get(row.turn)?.seq
     && toolsByStep.get(`${row.turn}:${row.step}`) === true ? row.turn : null
-  ), row => row.key, row => row.unreadHere === true || (firstUnreadKey != null && row.key === firstUnreadKey))
+  ), row => row.key, row => row.unreadHere === true || (firstUnreadKey != null && row.key === firstUnreadKey), checkpoints)
 }
 
 function roomProgressKey(row) {
@@ -118,12 +132,14 @@ export function foldRoomProgress(rows, rowKey, isUnread = () => false) {
 
 export function progressContainsJump(items, jump, sessionId) {
   if (!jump || jump.role === 'prompt') return false
+  const match = !jump.messageId && Number.isInteger(jump.turn) && messageSnippetMatcher(jump.snippet)
+  if (!jump.messageId && !match) return false
   return items.some(row => {
     const part = row.sessionId ?? sessionId
     if (part !== jump.sessionId && !jump.sessionIds?.includes(part)) return false
     return jump.messageId
       ? (row.kind === 'assistant' ? sessionEventMessageId(row.seq) : row.messageId) === jump.messageId
-      : Number.isInteger(jump.turn) && row.turn === jump.turn
+      : row.turn === jump.turn && match(row.texts?.join('') ?? row.text)
   })
 }
 

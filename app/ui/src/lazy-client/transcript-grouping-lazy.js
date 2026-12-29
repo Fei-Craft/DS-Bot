@@ -3,8 +3,17 @@ import { createElement as h, useEffect, useState } from 'react'
 import { createChunkLoader } from '../retryable-lazy.js'
 import { createCompactLazy } from './compact-lazy.js'
 
-let progressFolding
-const loadGrouping = () => progressFolding ?? import('../../../../ds-bot/src/client/transcript-grouping.js')
+// All lazy wrappers must share one module (and its disclosure state), including
+// when a retry imports a cache-busted URL.
+let groupingLoad
+function loadGrouping({ bustedUrl, importBusted }) {
+  groupingLoad ??= (bustedUrl ? importBusted() : import('../../../../ds-bot/src/client/transcript-grouping.js'))
+    .catch(error => {
+      groupingLoad = undefined
+      throw error
+    })
+  return groupingLoad
+}
 const GROUPING_RE = /\/transcript-grouping(?:-[^/?#]+)?\.js(?:$|[?#])/i
 
 const lazyGrouping = (name, pick) => createCompactLazy({ name, load: loadGrouping, chunkPattern: GROUPING_RE, pick })
@@ -14,16 +23,23 @@ export const createGroupMessage = (Bubbles, PresentedFiles) => function GroupMes
 }
 
 const loadProgress = createChunkLoader(loadGrouping, GROUPING_RE)
+let progressFolding
+async function prepareProgress() {
+  const value = await loadProgress().catch(() => loadProgress(1))
+  // A concurrent mount must wait until both views can render synchronously
+  // on the first scroll restore pass.
+  const views = await Promise.all([GroupMessageView.preload(), EventGroup.preload()])
+  if (views.includes(null)) return null
+  progressFolding = value
+  return value
+}
+
 export function useProgressFolding(enabled) {
   const [mod, setMod] = useState(() => progressFolding)
   useEffect(() => {
     if (!enabled || mod !== undefined) return
     let live = true
-    loadProgress().catch(() => loadProgress(1)).then(async value => {
-      progressFolding = value
-      // New rows must be measurable on the first restore pass. Preloading also
-      // preserves the lazy component identity of rows that already mounted.
-      await Promise.all([GroupMessageView.preload(), EventGroup.preload()])
+    prepareProgress().then(value => {
       if (live) setMod(value)
     }, () => { if (live) setMod(null) })
     return () => { live = false }

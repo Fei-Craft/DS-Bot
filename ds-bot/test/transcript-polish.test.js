@@ -183,7 +183,13 @@ test('Bot DM folds only text followed by work in a completed turn', () => {
   assert.equal(display[1].kind, 'progress-group')
   assert.deepEqual(display[1].items, [stepText])
   assert.equal(display[1].unreadHere, true)
-  assert.ok(progressContainsJump(display[1].items, { sessionId: 'dm', turn: 1, role: 'reply' }, 'dm'))
+  const jump = { sessionId: 'dm', turn: 1, role: 'response' }
+  const reveals = target => progressContainsJump(display[1].items, { ...jump, ...target }, 'dm')
+  assert.equal(reveals({}), false)
+  assert.equal(reveals({ snippet: final.texts[0] }), false)
+  assert.equal(reveals({ snippet: '…SOURCE files' }), true)
+  assert.equal(reveals({ messageId: 'event:2' }), true)
+  assert.equal(reveals({ messageId: 'event:8', snippet: stepText.texts[0] }), false)
   assert.deepEqual([display[0], ...display.slice(2)], [user, independent, cardLeadIn, final, failedStep])
 
   const between = { kind: 'event', key: 'note', time: 1000 }
@@ -194,6 +200,21 @@ test('Bot DM folds only text followed by work in a completed turn', () => {
   assert.equal(split[2].unreadHere, true)
   assert.deepEqual(foldBotProgress(steps, withWork, between.key).map(r => r.key), split.map(r => r.key))
   assert.equal(foldBotProgress(steps, withWork)[0].endTime, 2000)
+  for (const boundary of [{ kind: 'answer' }, { kind: 'deliverables' }, cardLeadIn,
+    { kind: 'tool', turn: 1, step: 3, block: { name: 'ask_user' } }]) {
+    const separated = foldBotProgress([stepText, boundary, independent, final], withWork)
+    assert.deepEqual(separated.map(r => r.kind), ['progress-group', boundary.kind, 'progress-group', 'assistant'])
+  }
+
+  const script = { kind: 'tool', turn: 1, step: 1, block: { name: 'run_code', subCalls: [{ name: 'read_file' }] } }
+  const scripted = events.map(e => e.seq === 3 ? { ...e, data: { ...e.data, name: 'run_code' } } : e)
+  const scriptedRows = [stepText, script, final]
+  assert.equal(foldBotProgress(scriptedRows, scripted)[0].kind, 'progress-group')
+  for (const name of ['ask_user_question', 'show_view', 'present_file', 'delegate_work', 'cua_run_code', 'cua_driver_native__click']) {
+    const block = { ...script.block, subCalls: [...script.block.subCalls, { name }] }
+    const actions = [stepText, { ...script, block }, final]
+    assert.equal(foldBotProgress(actions, scripted), actions, name)
+  }
 })
 
 test('group progress uses its own Bot, exchange and part, preserving unrelated speech and deliverables', () => {

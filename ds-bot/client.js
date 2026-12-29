@@ -45534,6 +45534,10 @@ var messageAnchor = (sessionId, turn, role, messageId, messageIds) => sessionId 
 } : void 0;
 var sessionEventMessageId = (seq) => Number.isInteger(seq) ? `event:${seq}` : void 0;
 var normalized = (text) => String(text ?? "").replace(/\s+/g, "").toLowerCase();
+function messageSnippetMatcher(snippet) {
+  const match = normalized(snippet).replace(/^…/, "");
+  return match ? (text) => normalized(text).includes(match) : null;
+}
 var rowMatchesMessageId = (row, messageId) => row.getAttribute("data-bt-message-id") === messageId || (row.getAttribute("data-bt-message-ids")?.split(" ").includes(messageId) ?? false);
 function findMessageRow(root, { sessionId, sessionIds, turn, snippet, synthetic, role, group, messageId }, allowFallback = true) {
   const selector = messageId ? "[data-bt-message-id]" : synthetic ? "[data-bt-message-session]" : `[data-bt-message-turn="${turn}"]`;
@@ -45545,8 +45549,8 @@ function findMessageRow(root, { sessionId, sessionIds, turn, snippet, synthetic,
   const preferred = role === void 0 ? rows2 : rows2.filter((row) => row.getAttribute("data-bt-message-role") === role);
   if (messageId) return preferred.find((row) => rowMatchesMessageId(row, messageId));
   if (group) return synthetic ? void 0 : preferred[0];
-  const match = normalized(snippet).replace(/^…/, "");
-  const matches = match ? preferred.filter((row) => normalized(row.textContent).includes(match)) : [];
+  const match = messageSnippetMatcher(snippet);
+  const matches = match ? preferred.filter((row) => match(row.textContent)) : [];
   if (synthetic) return matches.length === 1 ? matches[0] : void 0;
   return matches[0] ?? (allowFallback ? preferred[0] ?? rows2[0] : void 0);
 }
@@ -86907,7 +86911,8 @@ function stackReplies(replies) {
 }
 
 // src/client/progress-folding.js
-function foldProgress(rows2, progressKey, rowKey, isUnread) {
+init_text();
+function foldProgress(rows2, progressKey, rowKey, isUnread, checkpoints) {
   const groups = /* @__PURE__ */ new Map();
   let output = null;
   let previousTime;
@@ -86916,11 +86921,12 @@ function foldProgress(rows2, progressKey, rowKey, isUnread) {
     const row = rows2[i];
     const unreadHere = !unread && isUnread(row);
     if (unreadHere) unread = true;
-    if (unreadHere || row.kind === "user" || row.kind === "divider" || row.kind === "part-start" || Number.isFinite(row.time) && row.time - previousTime >= GAP_MS) groups.clear();
+    if (unreadHere || row.kind === "user" || row.kind === "answer" || row.kind === "divider" || row.kind === "part-start" || Number.isFinite(row.time) && row.time - previousTime >= GAP_MS) groups.clear();
     const end = row.endTime ?? row.end ?? row.time;
     if (Number.isFinite(end)) previousTime = end;
     const key = progressKey(row);
     if (key === null) {
+      if (isAnswer(row) || row.kind === "deliverables" || row.kind === "changes" || checkpoints?.has(row)) groups.clear();
       output?.push(row);
       continue;
     }
@@ -86948,15 +86954,18 @@ function foldProgress(rows2, progressKey, rowKey, isUnread) {
 }
 var isAnswer = (row) => row.kind === "assistant" && (row.texts?.length > 0 || row.images?.length > 0);
 var hasLink = (text) => /\]\(\s*\S/.test(text);
-var isWorkTool = (name) => typeof name === "string" && name !== "" && !CARD_TOOLS.has(name) && !EVENT_TOOLS.has(name) && name !== "present" && name !== "present_file";
+var isWorkTool = (name) => typeof name === "string" && name !== "" && !CARD_TOOLS.has(name) && !EVENT_TOOLS.has(name) && !isCua(name) && name !== "present" && name !== "present_file";
 function foldBotProgress(rows2, events, firstUnreadKey) {
   const completed = /* @__PURE__ */ new Set();
   const eligibleText = /* @__PURE__ */ new Set();
   const toolsByStep = /* @__PURE__ */ new Map();
-  const recordTool = (turn, step, name) => {
+  const recordTool = (turn, step, name, call2) => {
     if (!Number.isInteger(turn) || !Number.isInteger(step)) return;
+    if (name === "run_code" && !call2) return;
     const key = `${turn}:${step}`;
-    toolsByStep.set(key, toolsByStep.get(key) !== false && isWorkTool(name));
+    const work = name === "run_code" ? call2.subCalls?.length > 0 : isWorkTool(name);
+    toolsByStep.set(key, toolsByStep.get(key) !== false && work);
+    return work;
   };
   for (const event of events) {
     const { turn, step, message, reason, name } = event.data ?? {};
@@ -86975,10 +86984,17 @@ function foldBotProgress(rows2, events, firstUnreadKey) {
     }
   }
   const lastReply = /* @__PURE__ */ new Map();
+  const checkpoints = /* @__PURE__ */ new Set();
   for (const row of rows2) {
     if (isAnswer(row) && completed.has(row.turn)) lastReply.set(row.turn, row);
+    for (const item of row.kind === "event-group" ? row.items : [row]) {
+      if (item.kind !== "tool") continue;
+      for (const call2 of walkCalls(item.block)) {
+        if (!recordTool(item.turn, item.step, toolName(call2), call2)) checkpoints.add(row);
+      }
+    }
   }
-  return foldProgress(rows2, (row) => row.kind === "assistant" && row.texts?.length > 0 && eligibleText.has(row.seq) && !row.texts.some(hasLink) && row.seq < lastReply.get(row.turn)?.seq && toolsByStep.get(`${row.turn}:${row.step}`) === true ? row.turn : null, (row) => row.key, (row) => row.unreadHere === true || firstUnreadKey != null && row.key === firstUnreadKey);
+  return foldProgress(rows2, (row) => row.kind === "assistant" && row.texts?.length > 0 && eligibleText.has(row.seq) && !row.texts.some(hasLink) && row.seq < lastReply.get(row.turn)?.seq && toolsByStep.get(`${row.turn}:${row.step}`) === true ? row.turn : null, (row) => row.key, (row) => row.unreadHere === true || firstUnreadKey != null && row.key === firstUnreadKey, checkpoints);
 }
 function roomProgressKey(row) {
   const id = row.transcriptProgress?.id;
@@ -87005,10 +87021,12 @@ function foldRoomProgress(rows2, rowKey, isUnread = () => false) {
 }
 function progressContainsJump(items, jump, sessionId) {
   if (!jump || jump.role === "prompt") return false;
+  const match = !jump.messageId && Number.isInteger(jump.turn) && messageSnippetMatcher(jump.snippet);
+  if (!jump.messageId && !match) return false;
   return items.some((row) => {
     const part = row.sessionId ?? sessionId;
     if (part !== jump.sessionId && !jump.sessionIds?.includes(part)) return false;
-    return jump.messageId ? (row.kind === "assistant" ? sessionEventMessageId(row.seq) : row.messageId) === jump.messageId : Number.isInteger(jump.turn) && row.turn === jump.turn;
+    return jump.messageId ? (row.kind === "assistant" ? sessionEventMessageId(row.seq) : row.messageId) === jump.messageId : row.turn === jump.turn && match(row.texts?.join("") ?? row.text);
   });
 }
 function progressAnchorIndex(rows2, key) {

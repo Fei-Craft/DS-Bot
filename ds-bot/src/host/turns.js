@@ -4806,6 +4806,7 @@ export function install(rt) {
       ...(source.late ? { late: true } : {}),
       ...(source.worked ? { worked: true } : {}),
       ...(source.progress ? { progress: true } : {}),
+      ...(source.transcriptProgress === undefined ? {} : { transcriptProgress: source.transcriptProgress }),
       ...(source.quiet ? { quiet: true } : {}),
       ...(source.failed ? { failed: source.failed } : {}),
       ...(source.resumed ? { resumed: true } : {}),

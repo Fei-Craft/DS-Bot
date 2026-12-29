@@ -345,7 +345,7 @@ test('a group round logs notices a returning client reads back, and the feed say
 test('room-chat persists display-only progress markers for the corresponding successful reply', async (t) => {
   const { call, emit, relay, answer, stop, sent, history, ctx, rt } = start()
   t.after(stop)
-  const { room } = await team(call)
+  const { room, writer } = await team(call)
   sent.length = 0
   for (const def of rt.teamTools) ctx.tools.register(def)
   const callId = 'relay-progress'
@@ -369,6 +369,18 @@ test('room-chat persists display-only progress markers for the corresponding suc
   assert.deepEqual(items.find(item => item.text === progress.text)?.transcriptProgress, progress.transcriptProgress)
   assert.deepEqual(final?.transcriptProgress, { id: progress.transcriptProgress.id, phase: 'complete' })
   assert.notEqual(other?.transcriptProgress?.id, progress.transcriptProgress.id)
+
+  // After the round closes, replies pass through the room Session's inbox.
+  for (const phase of ['step', 'complete']) {
+    const transcriptProgress = { id: 'late', phase }
+    const source = {
+      kind: 'bot', form: 'relay', role: 'post', roomId: room.id, senderSessionId: writer.id, senderName: writer.name,
+      exchangeId: `late-${phase}`, progress: phase === 'step', late: phase === 'complete', transcriptProgress,
+    }
+    await emit(room.id, { type: 'user/message', data: { source, content: [{ type: 'text', text: phase }] } })
+    const queued = rt.roomInbox.get(room.id)?.find(post => post.exchangeId === source.exchangeId)
+    assert.deepEqual(queued?.transcriptProgress, transcriptProgress)
+  }
 })
 
 test('room-chat keeps the change summary on a progress completion without reply text', () => {

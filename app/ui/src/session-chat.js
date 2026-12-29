@@ -26,6 +26,7 @@ import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { clockLabel, contentText, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
+import { isCua, walkCalls } from '../../../ds-bot/src/client/transcript-compaction.js'
 import { ViaTag, contentParts, mentionableBots, userMessageBody } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
@@ -1388,30 +1389,14 @@ const AssistantRow = memo(function AssistantRow({
 // Bot-level tools whose `ToolCell` draws `CellEmpty` until their `tool-result` settles.
 const SETTLED_ONLY_BOT_TOOLS = new Set('create_bot update_bot create_group update_group delete_group post_to_group ask_user_question read_group_chat bot_remember remember bot_forget forget'.split(' '))
 
-// Returns true if the tool call tree (root or any nested PTC sub-call) contains a
-// Bot-level tool rendered by DS Bot's `ToolCell`.
-const walkCallTree = (root) => {
-  if (!root || typeof root !== 'object') return []
-  const out = []
-  const seen = new Set()
-  const stack = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root]
-  while (stack.length > 0) {
-    const cur = stack.pop()
-    if (!cur || typeof cur !== 'object' || seen.has(cur.callId ?? cur)) continue
-    seen.add(cur.callId ?? cur)
-    out.push(cur)
-    if (Array.isArray(cur.subCalls)) for (let i = cur.subCalls.length - 1; i >= 0; i -= 1) stack.push(cur.subCalls[i])
-  }
-  return out
-}
 // 0 = no Bot tool, 1 = computer-use calls only, 2 = includes another Bot-drawn tool.
 function classifyToolTree(block) {
   if (!block || typeof isBotTool !== 'function') return 0
   let kind = 0
-  for (const cur of walkCallTree(block)) {
+  for (const cur of walkCalls(block)) {
     const name = toolName(cur)
     if (name !== '' && isBotTool(name)) {
-      if (name === 'cua' || name === 'cua_run_code' || name.startsWith('cua_driver_native__')) kind = 1
+      if (isCua(name)) kind = 1
       else return 2
     }
   }
@@ -1481,7 +1466,7 @@ function isSettledToolVisible(cur, name, ctx) {
 function hasBotToolInTree(block, visibleOnly = false, ctx = null) {
   if (!visibleOnly) return classifyToolTree(block) > 0
   if (!block || typeof isBotTool !== 'function') return false
-  for (const cur of walkCallTree(block)) {
+  for (const cur of walkCalls(block)) {
     const name = toolName(cur)
     if (name !== '' && isBotTool(name)) {
       if (!SETTLED_ONLY_BOT_TOOLS.has(name)) return true
@@ -1896,7 +1881,7 @@ function hasPendingToolApproval(row, ctx) {
   if (!Array.isArray(approvals) || approvals.length === 0) return false
   const botId = ctx?.roster?.byId?.[ctx.sessionId]?.id
   if (!botId) return false
-  for (const call of walkCallTree(row.block)) {
+  for (const call of walkCalls(row.block)) {
     if (call?.kind === 'tool-result' || call?.phase === 'result' || !call?.callId) continue
     if (matchCallApprovals(approvals, { sessionId: ctx.sessionId, botId, callId: call.callId, turn: row.turn }).length > 0) {
       return true
@@ -2428,11 +2413,14 @@ export function SessionTranscript({
     mountedSessionRef.current = null
     sessionVisitRef.current += 1
   } else if (measuredHeightsRef.current.modeKey !== rowModeKey) {
-    // Only assistant rows change height with `showThinking`; keep every other measured
-    // row so toggling it does not bounce the whole virtual window.
+    // Expanded progress groups measure their assistant rows under the group key.
     const keep = measuredHeightsRef.current.map
+    const hasThinking = row => row.kind === 'assistant' && (row.reasoning !== '' || (row.activity?.length ?? 0) > 0)
     for (const row of [...rowParts.committed, ...rowParts.live]) {
-      if (row.kind === 'assistant' && (row.reasoning !== '' || (row.activity?.length ?? 0) > 0)) keep.delete(row.key)
+      if (hasThinking(row)) keep.delete(row.key)
+    }
+    for (const row of displayCommitted) {
+      if (row.kind === 'progress-group' && row.items.some(hasThinking)) keep.delete(row.key)
     }
     measuredHeightsRef.current.modeKey = rowModeKey
     pendingShrinkKeysRef.current = new Set()
