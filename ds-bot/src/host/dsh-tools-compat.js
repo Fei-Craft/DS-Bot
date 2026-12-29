@@ -12,7 +12,7 @@
 // is absent nor run a stale `exec.definition` after replacement/unload.
 
 export function isModernToolRegistry(tools) {
-  return (typeof tools?.getAll === 'function' || typeof tools?.registered === 'function')
+  return (typeof tools?.getAll === 'function' || typeof tools?.getRegistration === 'function' || typeof tools?.registered === 'function')
     && typeof tools?.schemas !== 'function'
     && typeof tools?.executable !== 'function'
 }
@@ -53,11 +53,13 @@ export function resolveExecutionDefinition(tools, exec) {
     const name = exec?.name
     if (typeof name === 'string' && name !== '') {
       const isNested = exec.parent !== undefined
-      const lookup = isNested && typeof tools?.registered === 'function'
-        ? () => tools.registered(name, exec.agent)
-        : typeof tools?.get === 'function'
-          ? () => tools.get(name, exec.agent)
-          : undefined
+      const lookup = isNested && typeof tools?.getRegistration === 'function'
+        ? () => tools.getRegistration(name, exec.agent)
+        : isNested && typeof tools?.registered === 'function'
+          ? () => tools.registered(name, exec.agent)
+          : typeof tools?.get === 'function'
+            ? () => tools.get(name, exec.agent)
+            : undefined
       if (lookup !== undefined) {
         let live
         try {
@@ -96,9 +98,14 @@ export function lookupExecutableTool(tools, name, exec) {
     }
   }
   if (exec?.parent !== undefined) {
-    if (typeof tools?.registered !== 'function') return undefined
+    const regLookup = typeof tools?.getRegistration === 'function'
+      ? () => tools.getRegistration(name, exec?.agent)
+      : typeof tools?.registered === 'function'
+        ? () => tools.registered(name, exec?.agent)
+        : undefined
+    if (regLookup === undefined) return undefined
     try {
-      return tools.registered(name, exec?.agent)
+      return regLookup()
     } catch {
       return undefined
     }

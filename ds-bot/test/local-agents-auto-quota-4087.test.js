@@ -8,7 +8,7 @@ import { runInNewContext } from 'node:vm'
 import { createRuntime } from '../index.js'
 import { DICTIONARY, loadAllLocales } from '../src/client/i18n.js'
 import { fakeContext } from './fake-ctx.js'
-import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
+import { attachMenus, chooseMenu, loadClientBundle, makeStatefulReact, menuDocument, menuWindow } from './stateful-react.js'
 
 const pluginRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 
@@ -297,6 +297,7 @@ test('LocalAgentsPage stays manual by default, offers an on-demand refresh, and 
   runInNewContext(code, {
     module: mod,
     exports: mod.exports,
+    window: menuWindow(), document: menuDocument(),
     btoa,
     setTimeout,
     clearTimeout,
@@ -345,7 +346,7 @@ test('LocalAgentsPage stays manual by default, offers an on-demand refresh, and 
     assert.equal(hoverProbe.length, 1, 'the explicit row refresh should query on demand')
 
     const beforeRefresh = requests.length
-    const refreshBtn = findAll(tree, node => node.type === 'button' && textOf(node) === 'Refresh')[0]
+    const refreshBtn = findAll(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Refresh')[0]
     assert.ok(refreshBtn, 'the Local agents page keeps its manual Refresh control')
     await refreshBtn.props.onClick()
     await settle()
@@ -629,6 +630,7 @@ for (const stop of ['preference', 'switch', 'unmount']) test(`account reload res
   runInNewContext(code, {
     module: mod,
     exports: mod.exports,
+    window: menuWindow(), document: menuDocument(),
     btoa,
     setTimeout: timers.setTimeout,
     clearTimeout: timers.clearTimeout,
@@ -662,7 +664,7 @@ for (const stop of ['preference', 'switch', 'unmount']) test(`account reload res
     autoQuota,
     Switch: mod.exports.Switch,
     onAutoQuotaChange: next => { changes.push(next); return savePreference.promise },
-  }))
+  }), attachMenus)
   try {
     let tree = draw(true)
     await settle(6)
@@ -671,9 +673,7 @@ for (const stop of ['preference', 'switch', 'unmount']) test(`account reload res
     assert.equal(localAgentsCalls, 1, 'mount loads the local agents view once')
     const probesBefore = liveQuotaProbes(requests).length
 
-    const edit = findAll(tree, node => node.type === 'button' && textOf(node) === 'Edit')[0]
-    assert.ok(edit, 'the named account offers an edit action')
-    edit.props.onClick()
+    chooseMenu(() => draw(true), 'Work', 'Edit')
     tree = draw(true)
     const save = findAll(tree, node => node.type === 'button' && textOf(node) === 'Save')[0]
     assert.ok(save, 'the profile form offers a save action')
