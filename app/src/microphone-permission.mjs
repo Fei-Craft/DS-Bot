@@ -9,7 +9,8 @@ export const WIN_MICROPHONE_SETTINGS_URL = 'ms-settings:privacy-microphone'
 // Desktop native notifications route through main-process `dsBotApp.notify`
 // (`app/src/notifications.mjs`, bypassing renderer Web `Notification` in
 // `approval-notices.js`), so `notifications` is intentionally excluded here.
-const ALLOWED_MAIN_PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-write', 'fullscreen'])
+// `local-fonts` backs the Appearance font picker (`window.queryLocalFonts()`).
+const ALLOWED_MAIN_PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'local-fonts'])
 const AUDIO_PERMISSIONS = new Set(['media', 'audioCapture'])
 
 function originOf(raw) {
