@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { PROVIDER_LOGO_IDS, matchProviderId, providerLogoSpec, providerSvgXml } from '../src/client/provider-logo-data.js'
+import { PROVIDER_LOGO_IDS, matchProviderId, providerLogoSpec, providerSvgXml } from '../src/shared/provider-logo-data.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo } from '../src/client/provider-logos.js'
 import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 
