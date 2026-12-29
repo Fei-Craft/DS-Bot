@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useTeam } from '../team/context.tsx'
 import {
   beginCloudSignIn,
@@ -20,7 +20,8 @@ import { t } from '../ui/i18n.ts'
 import { CloudProviderIcon } from '../ui/icons.tsx'
 import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { CloudSignInPending } from './CloudSignInPending.tsx'
-import { SettingsBack, SettingsRow, SettingsScreen, SettingsSection } from './settings-primitives.tsx'
+import { Page, PageScroll, Row, Section } from '../ui/form.tsx'
+import { TopBar } from '../ui/top-bar.tsx'
 
 const PROVIDER_LABELS: Record<CloudAuthProviderId, string> = {
   google: 'Google',
@@ -129,29 +130,22 @@ export function Account({ navigation }: { navigation?: any }) {
     : undefined
 
   return (
-    <SettingsScreen>
-      <SettingsBack title={t('DS Bot')} onBack={() => navigation?.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
+    <Page>
+      <TopBar title={t('DS Bot account')} onBack={() => navigation?.goBack()} />
+      <PageScroll>
         {session ? (
-          <SettingsSection label={t('Account')}>
-            <SettingsRow
+          <Section label={t('Account')}>
+            <Row
               label={session.user?.displayName || session.user?.email || t('Signed in')}
               value={session.user?.displayName && session.user?.email ? session.user.email : providerSummary}
             />
             {session.user?.displayName && session.user?.email && providerSummary ? (
-              <SettingsRow label={t('Signed in')} value={providerSummary} />
+              <Row label={t('Signed in')} value={providerSummary} />
             ) : null}
-            <Pressable
-              accessibilityRole="button"
-              disabled={busy}
-              onPress={() => void handleSignOut()}
-              style={({ pressed }) => [styles.actionRow, pressed ? { backgroundColor: p.hover } : null, busy ? { opacity: 0.5 } : null]}
-            >
-              <Text style={[typeScale.settingsRow, { color: p.danger }]}>{t('Sign out')}</Text>
-            </Pressable>
-          </SettingsSection>
+            <Row danger label={t('Sign out')} disabled={busy} onPress={() => void handleSignOut()} />
+          </Section>
         ) : (
-          <SettingsSection label={t('Sign in')}>
+          <Section label={t('Sign in')}>
             {providers === null ? (
               <View style={styles.loadingRow}>
                 <ActivityIndicator size="small" color={p.ink3} />
@@ -185,20 +179,19 @@ export function Account({ navigation }: { navigation?: any }) {
             {!isWeb && pending ? (
               <CloudSignInPending pending={pending} onError={setError} />
             ) : null}
-          </SettingsSection>
+          </Section>
         )}
         {(error || (authError && linkError)) ? (
-          <Text style={[typeScale.small, { color: p.danger, paddingHorizontal: 18, marginTop: 12 }]} accessibilityRole="alert">
+          <Text style={[typeScale.small, { color: p.danger, paddingHorizontal: 32, marginTop: 12 }]} accessibilityRole="alert">
             {error ?? linkError}
           </Text>
         ) : null}
-      </ScrollView>
-    </SettingsScreen>
+      </PageScroll>
+    </Page>
   )
 }
 
 const styles = StyleSheet.create({
-  actionRow: { paddingHorizontal: 16, paddingVertical: 12, minHeight: 50, justifyContent: 'center' },
   loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 14 },
   providersWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, padding: 14 },
   providerBtn: { minHeight: 40, borderRadius: radius.pill, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },

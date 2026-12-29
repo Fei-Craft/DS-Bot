@@ -180,6 +180,10 @@ test('send goes through sendmessage with the stored context_token, chunked at th
   assert.equal(new Set(parts.map(part => part.ids[0])).size, sends.length, 'each chunk keeps its own id')
   for (const part of parts) assert.ok(part.ids[0].startsWith('ds-bot-'))
   assert.equal(ids.length, sends.length)
+  const sendResult = () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'x'.repeat(4000), deliveryKey: 'worker-run' })
+  const stableIds = (await sendResult()).ids
+  assert.equal(new Set(stableIds).size, sends.length)
+  assert.deepEqual((await sendResult()).ids, stableIds)
 })
 
 test('sendFile uploads AES-encrypted bytes and sends a file card for either ticket format', async (t) => {
