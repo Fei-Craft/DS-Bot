@@ -46,29 +46,6 @@ const LazyWorkspacePaneBody = createRetryableLazy(
   createChunkLoader(() => import('./right-panel.js'), /\/right-panel(?:-[^/?#]+)?\.js(?:$|[?#])/i),
   mod => mod.WorkspacePaneBody,
 )
-const loadRightPanelTabs = createChunkLoader(
-  () => import('./right-panel-tabs.js'),
-  /\/right-panel-tabs(?:-[^/?#]+)?\.js(?:$|[?#])/i,
-)
-const EMPTY_LIST = Object.freeze([])
-
-// Minimal workspace tabs while the right-panel-tabs chunk loads (or failed): an open
-// workspace tab must never read as an empty panel (which flips to Details / closes).
-const PENDING_TAB_LABELS = { files: 'Files', terminal: 'Terminal', changes: 'Changes' }
-function pendingWorkspaceTabs(panel, entries, t) {
-  const ids = Array.isArray(panel?.tabs) ? panel.tabs : (panel?.tab ? [panel.tab] : [])
-  return ids.filter(id => typeof id === 'string' && id !== '').map((id) => {
-    const key = PENDING_TAB_LABELS[id]
-    let label
-    if (key) label = t(key)
-    else if (id?.startsWith?.('preview')) label = String(panel?.previews?.[id]?.path ?? panel?.file ?? '').split(/[\\/]/).pop() || t('Preview')
-    else {
-      const raw = entries.find(entry => entry && `plugin:${entry.id}` === id)?.meta?.label
-      label = (typeof raw === 'function' ? raw() : raw) ?? id
-    }
-    return { id, label }
-  })
-}
 const preloadWorkspacePaneBody = () => LazyWorkspacePaneBody.preload?.()
 const LazyShortcutsDialog = createRetryableLazy(
   createChunkLoader(() => import('./shortcuts-dialog.js'), /\/shortcuts-dialog(?:-[^/?#]+)?\.js(?:$|[?#])/i),
@@ -1017,123 +994,18 @@ export function App({ initialTeam } = {}) {
     }).catch(() => {})
     return () => { active = false; dispose?.() }
   }, [rightPluginEntries])
-  const needsRightPanelTabs = Boolean(rightPanel?.tab || (Array.isArray(rightPanel?.tabs) && rightPanel.tabs.length > 0) || rightPluginEntries.length > 0)
-  const [rightPanelTabsMod, setRightPanelTabsMod] = useState(null)
-  const [rightPanelTabsWave, setRightPanelTabsWave] = useState({ attempt: 0, limit: 2, exhausted: false, retryQueued: false })
-  const startedRightPanelAttemptRef = useRef(-1)
-  const rightPanelTab = rightPanel?.tab ?? null
-  const rightPanelTabsCount = Array.isArray(rightPanel?.tabs) ? rightPanel.tabs.length : 0
-  const rightPanelTabsTriggerRef = useRef({
-    needs: needsRightPanelTabs,
-    panelOpen,
-    tab: rightPanelTab,
-    tabsCount: rightPanelTabsCount,
-    refreshNonce: rightPanelRefreshNonce,
-    pluginCount: rightPluginEntries.length,
-  })
-  useEffect(() => {
-    const prev = rightPanelTabsTriggerRef.current
-    const next = {
-      needs: needsRightPanelTabs,
-      panelOpen,
-      tab: rightPanelTab,
-      tabsCount: rightPanelTabsCount,
-      refreshNonce: rightPanelRefreshNonce,
-      pluginCount: rightPluginEntries.length,
-    }
-    rightPanelTabsTriggerRef.current = next
-    if (rightPanelTabsMod !== null) return
-    if (!needsRightPanelTabs) {
-      setRightPanelTabsWave((wave) => {
-        // If the panel/tabs stopped needing the chunk while an attempt was already started
-        // (e.g. closing mid-final-attempt `attempt === limit`), advance past the detached
-        // `?retry=N` attempt now so reopening immediately starts a fresh wave instead of
-        // reusing a cached/in-flight failed module URL.
-        if (prev.needs && !wave.exhausted && startedRightPanelAttemptRef.current >= wave.attempt) {
-          return { attempt: wave.attempt + 1, limit: wave.attempt + 3, exhausted: false, retryQueued: false }
-        }
-        return wave.retryQueued ? { ...wave, retryQueued: false } : wave
-      })
-      return
-    }
-    const openedPanel = next.panelOpen && !prev.panelOpen
-    const closedPanel = !next.panelOpen && prev.panelOpen
-    const becameNeeded = next.needs && !prev.needs
-    const tabChanged = next.panelOpen && next.tab !== prev.tab && next.tab !== null
-    const tabsChanged = next.panelOpen && next.tabsCount > prev.tabsCount
-    const refreshed = next.panelOpen && next.refreshNonce !== prev.refreshNonce
-    const pluginsChanged = next.pluginCount > prev.pluginCount
-    const userTrigger = openedPanel || tabChanged || tabsChanged || refreshed
-    if (closedPanel) {
-      setRightPanelTabsWave(wave => (wave.retryQueued ? { ...wave, retryQueued: false } : wave))
-    } else if (userTrigger || pluginsChanged || becameNeeded) {
-      setRightPanelTabsWave(wave => {
-        if (wave.exhausted) {
-          return { attempt: wave.attempt + 1, limit: wave.attempt + 3, exhausted: false, retryQueued: false }
-        }
-        if (becameNeeded && startedRightPanelAttemptRef.current >= wave.attempt) {
-          return { attempt: wave.attempt + 1, limit: wave.attempt + 3, exhausted: false, retryQueued: false }
-        }
-        // If an earlier wave was already running in flight (e.g. background plugin registration)
-        // when the user opened the panel or switched tabs, queue one bounded follow-up wave so
-        // the trigger is never silently lost if the in-flight wave fails. Background plugin
-        // registration alone only starts a fresh wave when the previous wave already exhausted.
-        if (prev.needs && userTrigger && next.panelOpen && !wave.retryQueued) {
-          return { ...wave, retryQueued: true }
-        }
-        return wave
-      })
-    }
-  }, [needsRightPanelTabs, rightPanelTabsMod, panelOpen, rightPanelTab, rightPanelTabsCount, rightPanelRefreshNonce, rightPluginEntries.length])
-  useEffect(() => {
-    if (!needsRightPanelTabs || rightPanelTabsMod !== null || rightPanelTabsWave.exhausted) return undefined
-    let active = true
-    const attempt = rightPanelTabsWave.attempt
-    const limit = rightPanelTabsWave.limit
-    startedRightPanelAttemptRef.current = Math.max(startedRightPanelAttemptRef.current, attempt)
-    void loadRightPanelTabs(attempt).then((mod) => {
-      if (active) setRightPanelTabsMod(mod)
-    }).catch(() => {
-      // A failed chunk must not read as an empty tab strip: retry a bounded number of times per wave,
-      // and consume at most one queued user trigger wave if the panel was interacted with mid-flight.
-      if (!active) return
-      setRightPanelTabsWave(wave => {
-        if (wave.attempt !== attempt) return wave
-        if (attempt < limit) return { ...wave, attempt: attempt + 1 }
-        if (wave.retryQueued) {
-          return { attempt: wave.attempt + 1, limit: wave.attempt + 3, exhausted: false, retryQueued: false }
-        }
-        return { ...wave, exhausted: true }
-      })
-    })
-    return () => { active = false }
-  }, [needsRightPanelTabs, rightPanelTabsMod, rightPanelTabsWave.attempt, rightPanelTabsWave.limit, rightPanelTabsWave.exhausted])
-  const workspaceTabs = useMemo(
-    () => (rightPanelTabsMod
-      ? rightPanelTabsMod.buildWorkspaceTabs(rightPanel, rightPluginEntries, { hasSubjectDetails: Boolean(chat) })
-      : (needsRightPanelTabs ? pendingWorkspaceTabs(rightPanel, rightPluginEntries, t) : EMPTY_LIST)),
-    [rightPanelTabsMod, needsRightPanelTabs, rightPanel, rightPluginEntries, localeVersion, chat],
-  )
-  const workspacePluginMenuItems = useMemo(
-    () => (rightPanelTabsMod ? rightPanelTabsMod.buildWorkspacePluginMenuItems(rightPluginEntries, tabId => actions.setRightPanelTab(tabId), { hasSubjectDetails: Boolean(chat) }) : EMPTY_LIST),
-    [rightPanelTabsMod, rightPluginEntries, actions, localeVersion, chat],
-  )
   useEffect(() => {
     if (terminalFocusNonce > 0 && rightPanel?.tab !== 'terminal') {
       setTerminalFocusNonce(0)
     }
   }, [terminalFocusNonce, rightPanel?.tab])
-  const workspace = useMemo(() => {
-    const rawActive = rightPanel?.tab ?? null
-    const resolvedActive = rawActive && workspaceTabs.some(tab => tab.id === rawActive)
-      ? rawActive
-      : ((rawActive === 'preview' || rawActive?.startsWith('preview:')) && workspaceTabs.some(tab => tab.id === 'files')
-        ? 'files'
-        : (workspaceTabs[0]?.id ?? null))
-    return {
-      tabs: workspaceTabs,
-      active: resolvedActive,
-      menuItems: workspacePluginMenuItems,
+  const workspace = useMemo(() => ({
+    panel: rightPanel,
+    pluginEntries: rightPluginEntries,
+    panelOpen,
+    refreshNonce: rightPanelRefreshNonce,
+    hasSubjectDetails: Boolean(chat),
+    localeVersion,
     browserId: inClassicMode && browserEnabled && typeof actions.browserShow === 'function' ? CLASSIC_BROWSER_OWNER : null,
     preload: preloadWorkspacePaneBody,
     onSelect: tabId => actions.setRightPanelTab(tabId),
@@ -1155,8 +1027,7 @@ export function App({ initialTeam } = {}) {
           refreshNonce: rightPanelRefreshNonce,
           closeActiveTerminalRef,
         }))),
-    }
-  }, [workspaceTabs, workspacePluginMenuItems, rightPanel, inClassicMode, browserEnabled, actions, closeWorkspace, shown, team, readOnly, chat, terminalFocusNonce, consumeTerminalFocus, rightPanelRefreshNonce])
+  }), [panelOpen, rightPluginEntries, localeVersion, rightPanel, inClassicMode, browserEnabled, actions, closeWorkspace, shown, team, readOnly, chat, terminalFocusNonce, consumeTerminalFocus, rightPanelRefreshNonce])
   const dialogCaps = capabilitiesOf({ browser: browserEnabled }, surfaceMode)
   // Key the conversation by stable Bot/room id so segment rollovers and initial roster
   // hydration on a rolled-over segment both preserve unsent drafts and composer focus.

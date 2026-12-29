@@ -415,6 +415,18 @@ test('createTeam wires Bot Browser actions, unified right sidebar coexistence, s
     ui = readHook(team.hooks.useUi)
     assert.equal(ui.view, 'details', 'closing last browser tab with no workspace or side chat falls back to details')
 
+    // Closing a background browser tab must not restore an empty browser after a document.
+    const docBrowser = team.actions.browserNewTab('b1')
+    const descriptor = { v: 1, app: 'reader', sessionId: 'b1', workspaceTag: 'tag', displayPath: 'docs/panel.md' }
+    const doc = await team.actions.openSideApp('b1', descriptor)
+    assert.equal(team.snapshots.ui().view, 'reader')
+    await team.actions.browserCloseTab('b1', docBrowser)
+    assert.equal(team.snapshots.ui().view, 'reader')
+    assert.equal(exports.closeActiveSurface({ uiSnap: team.snapshots.ui(), actions: team.actions }), true)
+    assert.equal(team.snapshots.ui().view, 'details')
+    assert.equal(team.snapshots.ui().details, 'b1')
+    assert.equal(team.snapshots.ui().fileTabs.b1.some(tab => tab.key === doc.key), false)
+
     // Roster update removing bot b2 triggers browsers.retain -> bridge.forget('bot:b2').
     team.actions.openBrowser('b2')
     team.actions.openBrowser('b1')
