@@ -1,8 +1,7 @@
-// Modal focus-trap and keyboard-ownership helpers used only by on-demand dialogs and settings.
-// The desktop window loads a file whole, so keeping them out of overlay-hooks.js keeps them out
-// of its first load. Import them from overlay-hooks.js.
+// Keeps Tab inside the foreground modal. Apart from overlay-hooks.js, which loads at start:
+// only dialogs and the settings tour need it.
 import { useRef } from 'react'
-import { acquireInert, releaseInert, useSafeLayoutEffect } from './overlay-inert.js'
+import { acquireInert, releaseInert, useSafeLayoutEffect } from './overlay-hooks.js'
 import { ownedPopups } from './popup-ownership.js'
 
 const FOCUSABLE_SELECTOR = 'button,input,select,textarea,a[href],[tabindex],[contenteditable],summary,audio[controls],video[controls]'
@@ -279,20 +278,4 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       restoreAfterCommit()
     }
   }, [active, containerRef, initialFocusRef, isolateRootRef])
-}
-
-// True when Settings owns the active keyboard modal layer (not covered by another
-// non-leaving modal dialog such as ShortcutsDialog, PresetModal, or a DSH modal).
-export function settingsOwnsKeyboard(dialog, doc = typeof document === 'undefined' ? null : document) {
-  if (dialog && dialog.isConnected === false) return false
-  if (!doc || typeof doc.querySelectorAll !== 'function') return true
-  for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
-    if (modal === dialog) continue
-    if (dialog && typeof dialog.contains === 'function' && dialog.contains(modal)) continue
-    // `dialog` may be a box inside its own modal, like the Settings window's pages.
-    if (dialog && typeof modal.contains === 'function' && modal.contains(dialog)) continue
-    if (typeof modal.closest === 'function' && modal.closest('[data-leaving]')) continue
-    return false
-  }
-  return true
 }

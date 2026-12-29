@@ -277,6 +277,7 @@ const EAGER_CSS_SPECS = [
   ['member-status.js', ['MEMBER_CSS']],
   ['group-activity.js', ['GROUP_ACTIVITY_CSS']],
   ['approval-card.js', ['APPROVAL_CARD_CSS']],
+  ['worker-view.js', ['WORKER_CSS']],
 ]
 
 const VIRTUAL_EAGER_CSS_ID = 'virtual:ds-bot-eager.css'
@@ -455,7 +456,7 @@ const ownPrimitives = createOwnPrimitivesPlugin()
 // parts are files of their own, and `icons.js`, `motion.js` and `ui/deep-view.js` re-export
 // them. A re-export counts as an import of the start code, so without a chunk of their own
 // they would load at start. `npm run first-load` lists what else could move here.
-const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/]client[\\/](?:icons-more|motion-controls|overlay-focus-trap|ui[\\/]deep-view-row)\.js$/
+const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/]client[\\/](?:icons-more|motion-controls|ui[\\/]deep-view-row)\.js$/
 
 // The window loads the build from the app's own scheme, so asset paths stay relative.
 export default defineConfig({
@@ -488,7 +489,7 @@ export default defineConfig({
             {
               name: 'ds-bot-core',
               tags: ['$initial'],
-              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|diagnostics|i18n|text|icons|line-icon|inks|motion|springs|effects|overlay-hooks|overlay-inert|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|request-registry|transcript-tail|approval-match|ui[\\/](?:file-rows|layers|hover|scroll-fade|index))|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|presented-files|meta-tools|inks|lru|characters|mark-states))\.js$/,
+              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|diagnostics|i18n|text|icons|line-icon|inks|motion|springs|effects|overlay-hooks|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|request-registry|transcript-tail|approval-match|ui[\\/](?:file-rows|layers|hover|scroll-fade|index))|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|presented-files|meta-tools|inks|lru|characters|mark-states))\.js$/,
               priority: 15,
             },
             {

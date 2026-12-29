@@ -40,14 +40,16 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const moreId = useId()
   const [name, setName] = useState(() => initialDraft?.name ?? start?.name ?? '')
   const [mode, setMode] = useState(() => initialDraft?.mode ?? 'model')
+  const defaultWorkMode = roster.prefs?.defaultWorkMode === 'router' ? 'router' : 'direct'
   const [routing, setRouting] = useState(() => {
     const draftRouting = initialDraft?.routing
-    if (!draftRouting) return { workMode: 'direct' }
+    if (!draftRouting) return {}
     if (draftRouting.workerModel && !isLocalRoute(draftRouting.workerModel) && !isUsableApiModel(roster.models, draftRouting.workerModel)) {
       return withoutWorkerModel(draftRouting)
     }
     return draftRouting
   })
+  const workMode = routing.workMode ?? defaultWorkMode
   const defaultModel = startModel(roster)
   const draftModelValid = isUsableApiModel(roster.models, initialDraft?.model)
   const [model, setModel] = useState(() => (draftModelValid ? initialDraft.model : defaultModel))
@@ -68,7 +70,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const fileRef = useRef(null)
   const dialogRef = useRef(null)
   const portalRef = inline ? undefined : dialogRef
-  const localAgents = useLocalAgents(mode === 'local' || (routing.workMode === 'router' && isLocalRoute(routing.workerModel)))
+  const localAgents = useLocalAgents(mode === 'local' || (workMode === 'router' && isLocalRoute(routing.workerModel)))
   const [reading, readModels] = useAgentModels(actions)
   const [role, setRole] = useState(() => initialDraft?.role ?? '')
   const [instructions, setInstructions] = useState(() => initialDraft?.instructions ?? '')
@@ -130,7 +132,15 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setBusy(true)
     try {
       const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : validPickedPreset, ownLook, sectionId: start?.sectionId })
-      const bot = await actions.createBot(local || activeRouting.workMode !== 'router' ? payload : { ...payload, ...activeRouting })
+      // Omit workMode when untouched (and no custom workerModel) so the host resolves
+      // prefs.defaultWorkMode against the final model; send explicit overrides as chosen.
+      const workPatch = local ? null
+        : activeRouting.workMode !== undefined
+          ? (activeRouting.workMode === 'router'
+            ? { workMode: 'router', ...(activeRouting.workerModel ? { workerModel: activeRouting.workerModel } : {}) }
+            : { workMode: 'direct' })
+          : (workMode === 'router' && activeRouting.workerModel ? { workMode: 'router', workerModel: activeRouting.workerModel } : null)
+      const bot = await actions.createBot(workPatch ? { ...payload, ...workPatch } : payload)
       onDraftChange?.(null)
       onCreated(bot)
     } catch (failure) {
@@ -327,12 +337,10 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         local ? h('div', { className: 'bt-field' },
           h('span', { className: 'bt-field-label' }, t('Local agent')),
           h(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions: modelMenuActions })) : null,
-        !local ? h('div', { className: 'bt-field' },
-          h('span', { className: 'bt-field-label' }, t('Work mode')),
-          h(WorkMode, {
-            mode: activeRouting.workMode, model: activeRouting.workerModel, actions: modelMenuActions, roster, portalRef, disabled: busy,
-            change: patch => setRouting(prev => ({ ...prev, ...patch })),
-          })) : null,
+        !local ? h(WorkMode, {
+          mode: workMode, model: activeRouting.workerModel, actions: modelMenuActions, roster, portalRef, disabled: busy,
+          change: patch => setRouting(prev => ({ ...prev, ...patch })),
+        }) : null,
         !local ? h('div', { className: 'bt-field' },
           h('span', { className: 'bt-field-label' }, t('Agent preset')),
           h(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
