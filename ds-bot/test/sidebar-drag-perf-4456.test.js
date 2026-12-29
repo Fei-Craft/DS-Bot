@@ -482,3 +482,124 @@ test('Issue #4456 R4: useListGlide still-branch layout-switch rAF skips measure 
     assert.ok(offsetTopReads > 0, 'baseline positions must refresh after drag pause is released')
   })
 })
+
+test('Issue #4456 R5: pointercancel on open-width drag rolls back inline column width to declarative 280px', async (t) => {
+  await withSidebarDom(t, async ({ win, document, flushRaf, rafQueue, widthCalls, prefCalls, pref }) => {
+    const grip = document.querySelector('.bt-leftcol-grip')
+    const column = grip?.parentElement
+    assert.ok(grip && column)
+    assert.equal(column.style.width, '280px', 'initial declarative inline width is 280px')
+
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
+      grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 360, bubbles: true }))
+      flushRaf(16)
+    })
+    assert.equal(column.style.width, '360px', 'track must have written inline width 360px before abort')
+    assert.deepEqual(widthCalls, [], 'no width committed during live drag')
+
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointercancel', { clientX: 360, bubbles: true }))
+      for (let i = 0; i < 8 && rafQueue.size > 0; i += 1) flushRaf(32 + i)
+    })
+    assert.equal(column.style.width, '280px', 'pointercancel must restore DOM inline column width to declarative 280px')
+    assert.deepEqual(widthCalls, [], 'pointercancel must not persist width via actions.setSidebarWidth')
+    assert.deepEqual(prefCalls, [], 'pointercancel must not write sidebar pref')
+    assert.equal(pref.getSnapshot(), 'open')
+
+    // Benign control: a normal pointerup still commits and keeps the landed width.
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
+      grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 350, bubbles: true }))
+      grip.dispatchEvent(new win.MouseEvent('pointerup', { clientX: 350, bubbles: true }))
+      for (let i = 0; i < 8 && rafQueue.size > 0; i += 1) flushRaf(64 + i)
+    })
+    assert.deepEqual(widthCalls, [350], 'pointerup still commits latest width once')
+    assert.equal(column.style.width, '350px', 'pointerup landed inline width stays')
+  })
+})
+
+test('Issue #4456 R5: standalone lostpointercapture without pointerup rolls back inline column width to 280px', async (t) => {
+  await withSidebarDom(t, async ({ win, document, flushRaf, rafQueue, widthCalls, prefCalls, pref }) => {
+    const grip = document.querySelector('.bt-leftcol-grip')
+    const column = grip?.parentElement
+    assert.ok(grip && column)
+    assert.equal(column.style.width, '280px')
+
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
+      grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 360, bubbles: true }))
+      flushRaf(16)
+    })
+    assert.equal(column.style.width, '360px', 'live track wrote inline width 360px before lostpointercapture')
+
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('lostpointercapture', { clientX: 360, bubbles: true }))
+      for (let i = 0; i < 8 && rafQueue.size > 0; i += 1) flushRaf(32 + i)
+    })
+    assert.equal(column.style.width, '280px', 'standalone lostpointercapture must restore DOM inline width to 280px')
+    assert.deepEqual(widthCalls, [], 'lostpointercapture must not persist width')
+    assert.deepEqual(prefCalls, [], 'lostpointercapture must not write pref')
+    assert.equal(pref.getSnapshot(), 'open')
+  })
+})
+
+test('Issue #4456 R5: useListGlide dedupes rAF-first resumeFrame then trailing RO and transitionend to one baseline', async (t) => {
+  await withSidebarDom(t, async ({ win, document, flushRaf, resizeObservers }) => {
+    const grip = document.querySelector('.bt-leftcol-grip')
+    const list = document.querySelector('.bt-list')
+    assert.ok(grip && list)
+    const glideObservers = () => resizeObservers.filter(obs => !obs.disconnected && obs.targets.has(list))
+
+    let offsetTopReads = 0
+    const rowNodes = [...list.querySelectorAll('[data-bot-id],[data-room-id],[data-agent-id],[data-sec-id]')]
+    assert.ok(rowNodes.length >= 10)
+    for (const [idx, node] of rowNodes.entries()) {
+      Object.defineProperty(node, 'offsetTop', {
+        configurable: true,
+        get() { offsetTopReads += 1; return idx * 40 },
+      })
+    }
+
+    for (const obs of glideObservers()) obs.cb()
+    const oneMeasureReads = offsetTopReads
+    assert.ok(oneMeasureReads > 0)
+    offsetTopReads = 0
+
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
+      grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 340, bubbles: true }))
+      flushRaf(16)
+      for (const obs of glideObservers()) obs.cb()
+    })
+    assert.equal(offsetTopReads, 0, 'no baseline reads while paused')
+
+    // Real browser rendering steps order: resumeFrame (rAF) runs FIRST.
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointerup', { clientX: 340, bubbles: true }))
+    })
+    await act(async () => {
+      flushRaf(200)
+    })
+    assert.equal(offsetTopReads, oneMeasureReads, 'resumeFrame alone performs one baseline read')
+
+    // Trailing RO notification and transitionend from the same width/row change arrive AFTER resumeFrame.
+    await act(async () => {
+      for (const obs of glideObservers()) obs.cb()
+      const ev = new win.Event('transitionend', { bubbles: true })
+      Object.defineProperty(ev, 'propertyName', { value: 'grid-template-rows' })
+      list.dispatchEvent(ev)
+    })
+    assert.equal(offsetTopReads, oneMeasureReads, 'trailing RO and transitionend after resumeFrame must not re-measure the same recovery window')
+
+    // Non-blocking 3 control: once the recovery window has closed, a later independent RO still measures normally.
+    await act(async () => {
+      flushRaf(240)
+    })
+    const beforeLaterRo = offsetTopReads
+    await act(async () => {
+      for (const obs of glideObservers()) obs.cb()
+    })
+    assert.equal(offsetTopReads - beforeLaterRo, oneMeasureReads, 'later non-recovery ResizeObserver outside recovery window must still measure baseline')
+  })
+})

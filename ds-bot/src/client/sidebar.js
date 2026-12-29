@@ -682,6 +682,7 @@ function topInList(row, list) {
 
 function useListGlide(listRef, layout, key, pausedRef, resumeRef, dirtyRef) {
   const tops = useRef({ layout, map: new Map() })
+  const recRef = useRef({ gen: 0, done: 0, open: false })
   useLayoutEffect(() => {
     const list = listRef.current
     if (!list) return undefined
@@ -723,14 +724,29 @@ function useListGlide(listRef, layout, key, pausedRef, resumeRef, dirtyRef) {
     const still = tops.current.layout !== layout || tops.current.map.size === 0
     let observer = null
     const canMeasureBaseline = () => tops.current.layout === layout && tops.current.map.size > 0 && !reducedMotion()
+    // One shared post-pause recovery token consumed by whichever of rAF, RO, or
+    // transitionend runs first; expires next frame so later RO/transitionend still measure.
+    const runRecovery = () => {
+      const r = recRef.current
+      if (r.done >= r.gen) return
+      r.done = r.gen
+      measure(false)
+      if (typeof requestAnimationFrame === 'function') {
+        const g = r.gen
+        requestAnimationFrame(() => { const cur = recRef.current; if (cur.gen === g && cur.done === g) cur.open = false })
+      } else {
+        r.open = false
+      }
+    }
     const syncAfterPause = () => {
       if (!dirtyRef.current || pausedRef?.current === true || reducedMotion()) return
-      if (typeof requestAnimationFrame !== 'function') { measure(false); return }
+      if (!recRef.current.open || recRef.current.done >= recRef.current.gen) { recRef.current.gen += 1; recRef.current.open = true }
+      if (typeof requestAnimationFrame !== 'function') { runRecovery(); return }
       if (!resumeFrame) {
         resumeFrame = requestAnimationFrame(() => {
           resumeFrame = 0
-          if (pausedRef?.current === true || !dirtyRef.current || reducedMotion()) return
-          measure(false)
+          if (pausedRef?.current === true || reducedMotion()) return
+          runRecovery()
         })
       }
     }
@@ -743,6 +759,7 @@ function useListGlide(listRef, layout, key, pausedRef, resumeRef, dirtyRef) {
           dirtyRef.current = true
           return
         }
+        if (recRef.current.open) { runRecovery(); return }
         if (canMeasureBaseline()) measure(false)
       })
       observer.observe(list)
@@ -754,6 +771,7 @@ function useListGlide(listRef, layout, key, pausedRef, resumeRef, dirtyRef) {
           dirtyRef.current = true
           return
         }
+        if (recRef.current.open) { runRecovery(); return }
         if (canMeasureBaseline()) measure(false)
       }
     }
@@ -780,6 +798,7 @@ function useListGlide(listRef, layout, key, pausedRef, resumeRef, dirtyRef) {
       if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
       if (resumeFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resumeFrame)
       if (resumeRef && resumeRef.current === syncAfterPause) resumeRef.current = null
+      recRef.current.open = false
       observer?.disconnect()
       list.removeEventListener?.('transitionend', onTransitionEnd)
     }
@@ -1373,6 +1392,8 @@ export function TeamSidebar(props) {
     activeDrag.current?.cancel(false)
     const grip = event.currentTarget
     const column = grip.parentElement
+    const startWidthCss = `${ourWidth}px`
+    const startLcVar = column.style.getPropertyValue('--bt-lc-w')
     // A re-grab can land while a previous spring still stands: the new drag owns
     // the column from here, so its fold state starts clean.
     delete column.dataset.folding
@@ -1450,7 +1471,7 @@ export function TeamSidebar(props) {
       settling: false,
       landedMode: null,
       landedPushed: null,
-      cancel(commitLanded) {
+      cancel(commitLanded, restoreWidth = false) {
         cancelMoveRaf()
         if (!done) {
           done = true
@@ -1472,6 +1493,10 @@ export function TeamSidebar(props) {
         chatRoom.clearColumnTransitions(columns, roomOwner.current)
         chatRoom.finishPanes(roomOwner.current, { restore: !commitLanded })
         column.style.removeProperty('--bt-lc-w')
+        if (restoreWidth && !commitLanded && column.isConnected) {
+          column.style.width = startWidthCss
+          if (startLcVar) column.style.setProperty('--bt-lc-w', startLcVar)
+        }
         delete column.dataset.folding
         chatRoom.hold(false, roomOwner.current)
         if (wasActive) {
@@ -1485,7 +1510,7 @@ export function TeamSidebar(props) {
     const onEnd = (end) => {
       if (done) return
       // Non-pointerup endings abort and roll back rather than committing an older rAF frame's last.
-      if (end.type !== 'pointerup') { dragState.cancel(false); return }
+      if (end.type !== 'pointerup') { dragState.cancel(false, true); return }
       done = true
       cancelMoveRaf()
       track(end.clientX)
