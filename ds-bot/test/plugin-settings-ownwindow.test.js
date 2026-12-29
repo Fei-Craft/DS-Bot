@@ -124,7 +124,10 @@ function loadInSandbox(code, react, extraGlobals = {}) {
   return mod.exports
 }
 
-const indexBundle = await bundleModule(`export { apply } from './src/client/index.js'`)
+const indexBundle = await bundleModule(`
+  export { apply } from './src/client/index.js'
+  export { getWorkspaceImageReader } from './src/deep-view/workspace-image.js'
+`)
 const settingsBundle = await bundleModule(`
   export { Overlays } from './src/client/overlays.js'
   export { SettingsDialog } from './src/client/settings-home.js'
@@ -135,9 +138,9 @@ const settingsBundle = await bundleModule(`
   export { ShortcutsPage } from './src/client/shortcuts-page.js'
 `)
 
-function capturePluginOverlayEntry() {
+function capturePluginOverlayEntry(globals) {
   const react = makeReact()
-  const { apply } = loadInSandbox(indexBundle, react)
+  const { apply, getWorkspaceImageReader } = loadInSandbox(indexBundle, react, globals)
   const registered = []
   const disposers = []
   const makeCtx = () => {
@@ -181,8 +184,33 @@ function capturePluginOverlayEntry() {
   }
   apply(makeCtx())
   const entry = registered.find(row => row.options?.name === 'shell.overlay' && row.options?.id === 'bot')
-  return { entry, dispose: () => { for (const fn of disposers.reverse()) try { fn() } catch {} } }
+  return { entry, getWorkspaceImageReader, dispose: () => { for (const fn of disposers.reverse()) try { fn() } catch {} } }
 }
+
+test('show_view reads workspace images through the session image route and ignores late replies (#4874)', async t => {
+  const requests = []
+  const controller = new AbortController()
+  const fetch = async (url, { body, signal }) => {
+    const { endpoint, payload } = JSON.parse(body)
+    if (endpoint !== 'markdown-image') return Response.json({ ok: true, value: {} })
+    requests.push({ url, payload, signal })
+    if (payload.path === 'missing.png') return Response.json({ ok: false, error: { code: 'bot/not-found' } })
+    if (payload.path === 'broken.png') return Response.json({ ok: true, value: { bytes: '???' } })
+    if (payload.path === 'late.png') controller.abort()
+    return Response.json({ ok: true, value: { bytes: payload.path === 'empty.png' ? '' : 'iVBOR/8=' } })
+  }
+  const { getWorkspaceImageReader, dispose } = capturePluginOverlayEntry({ atob, fetch })
+  t.after(dispose)
+  const read = path => getWorkspaceImageReader()('s1', path, {}, controller.signal)
+  const result = await read('scratch/sample.png')
+  assert.equal(result.ok, true)
+  assert.deepEqual([...result.value.data], [137, 80, 78, 71, 255])
+  assert.deepEqual(requests, [{ url: 'api/bot', payload: { sessionId: 's1', path: 'scratch/sample.png' }, signal: controller.signal }])
+  assert.equal((await read('missing.png')).ok, false)
+  assert.equal((await read('empty.png')).ok, false)
+  assert.equal((await read('broken.png')).ok, false)
+  assert.equal((await read('late.png')).ok, false)
+})
 
 const makeRoster = () => ({ ready: true, byId: {}, roomsById: {}, bots: [], rooms: [], models: [], prefs: {} })
 const makeActions = () => ({ openSettings: () => {}, closeSettings: () => {}, setSurface: () => {}, providers: async () => ({ available: true, providers: [] }) })

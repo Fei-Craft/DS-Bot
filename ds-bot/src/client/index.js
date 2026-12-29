@@ -1072,16 +1072,18 @@ export function apply(ctx) {
     },
   })
 
-  // Workspace-relative Image() nodes in Deep View read session files through DSH's image URL.
+  // Deep View supplies a workspace path. DSH's imageUrl only accepts saved attachments.
   ctx.effect(() => {
     const reader = async (sessionId, src, _opts, signal) => {
+      if (!sessionId || !src || signal?.aborted) return { ok: false }
       try {
-        const url = await ctx.uiConversation.imageUrl(sessionId, { path: src })
-        if (!url) return { ok: false }
-        const res = await fetch(url, signal ? { signal } : undefined)
-        if (!res.ok) return { ok: false }
-        const buf = await res.arrayBuffer()
-        return { ok: true, value: { data: new Uint8Array(buf) } }
+        const result = await call('markdown-image', { sessionId, path: src }, signal)
+        const bytes = result?.bytes
+        if (signal?.aborted || typeof bytes !== 'string' || !bytes) return { ok: false }
+        const binary = atob(bytes)
+        const data = new Uint8Array(binary.length)
+        for (let i = 0; i < binary.length; i += 1) data[i] = binary.charCodeAt(i)
+        return { ok: true, value: { data } }
       } catch {
         return { ok: false }
       }
