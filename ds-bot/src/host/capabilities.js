@@ -2318,7 +2318,7 @@ export function install(rt) {
     const bot = botOfSession(sessionId)
     if (!bot) return
     if ((bot.packs ?? []).length > 0) {
-      await rt.plugins?.managed?.ready?.().catch(() => {})
+      await rt.plugins?.managed?.ready?.()?.catch(() => {})
       if (stopped) return
     }
     if ((bot.capabilities ?? []).length === 0 && !loaded.get(sessionId)?.size && !mounts.get(agents.get(sessionId)?.deref())?.size) return

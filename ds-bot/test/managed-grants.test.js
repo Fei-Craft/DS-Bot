@@ -723,3 +723,28 @@ test('concurrent refresh across epoch++ and ESTALE during install upgrade does n
   await Promise.all([slowRefresh, revoke])
   assert.equal(grants.managed.pending('kit'), false, 'superseded denial must clear from pending immediately')
 })
+
+test('private Bots are refused when describing or granting managed MCP components', async t => {
+  const original = {
+    sourceId: 'kit', generation: 1, fingerprint: 'rev-1',
+    components: [{ key: 'mcp-key', type: 'mcp', id: 'demo', shortName: 'demo', conflict: null }],
+    grants: [],
+  }
+  const store = {
+    async list() { return [original] },
+    async resolveComponent() { throw new Error('must not resolve or create data dir for private Bot MCP') },
+    async setGrants() { throw new Error('must not persist grant for private Bot MCP') },
+  }
+  const rt = {
+    readOnly() {},
+    botOf: id => ({ id, private: id === 'secret-bot' }),
+    teamWriteLease: () => ({}),
+    assertTeamWriteLease() {},
+  }
+  const grants = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  t.after(grants.dispose)
+  await grants.managed.refresh()
+  const base = { sourceId: 'kit', expectedGeneration: 1, component: 'mcp-key', botId: 'secret-bot', operations: ['tools/list'] }
+  await assert.rejects(grants.endpoint('describe-managed', base), /refused|denied|allowed|Managed/i)
+  await assert.rejects(grants.endpoint('grant-managed', { ...base, target: 'https://example.org/mcp' }), /refused|denied|allowed|Managed/i)
+})

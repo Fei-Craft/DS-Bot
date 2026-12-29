@@ -355,8 +355,8 @@ test('runtime smoke: grants stay with the recipient across group tasks, delegati
   await rt.usePack('reader', name)
   assert.match((await lookup('reader')).content, /Scoped only/)
   const resource = 'managed_skill__' + name + '__read_resource'
-  assert.ok(host.tools.schemas(agents.get('reader')).some(tool => tool.name === resource))
-  assert.ok(!host.tools.schemas(agents.get('chief')).some(tool => tool.name === resource))
+  assert.ok(host.tools.getAll(agents.get('reader')).some(tool => tool.name === resource))
+  assert.ok(!host.tools.getAll(agents.get('chief')).some(tool => tool.name === resource))
   rt.botOf('chief').packs = [name]
   rt.chatOwners.set('copy', 'chief')
   rt.taskOwners.set('copy', { botId: 'chief', taskId: 'other' })
@@ -387,7 +387,7 @@ test('runtime smoke: grants stay with the recipient across group tasks, delegati
   assert.equal(await lookup('delegated'), undefined)
   await assert.rejects(rt.usePack('next', name), /grant/)
   await disable()
-  assert.ok(!host.tools.schemas(agents.get('next')).some(tool => tool.name === resource))
+  assert.ok(!host.tools.getAll(agents.get('next')).some(tool => tool.name === resource))
   assert.equal(await lookup('next'), undefined)
   assert.equal(await lookup('delegated'), undefined)
 })

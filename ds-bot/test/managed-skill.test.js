@@ -53,7 +53,7 @@ async function setup(t, { scripts = false, userOnly = false, secondBot = false }
   t.after(() => host.fiber.dispose())
   const mount = overrides => mountManagedSkill({ store, ctx: agent.ctx, cwd: home, request, facts: () => facts, ...overrides })
   const lookup = key => host.skills.get(shortName, { scope: key, cwd: home })
-  return { mount, lookup, scope, other, child, childAgent, session, facts, request, store, installed, host, shortName, dir: join(root, record.snapshot, 'skills', 'notes'), home }
+  return { mount, lookup, scope, other, child, agent, childAgent, session, facts, request, store, installed, host, shortName, dir: join(root, record.snapshot, 'skills', 'notes'), home }
 }
 
 test('managed Skill belongs to one agent, preserves invocation and resolves only bundled resources', async t => {
@@ -219,3 +219,26 @@ for (const first of ['registry', 'body', 'resource']) {
     await assert.rejects(handle.readResource('references/guide.md'))
   })
 }
+
+test('early dispose unregisters the Cordis ctx.effect cleanup callback', async t => {
+  const { mount, agent, host, scope } = await setup(t)
+  const originalEffect = agent.ctx.effect.bind(agent.ctx)
+  let registered = 0
+  let unregistered = 0
+  agent.ctx.effect = fn => {
+    registered += 1
+    const stop = originalEffect(fn)
+    return () => {
+      unregistered += 1
+      return stop()
+    }
+  }
+  const handle = await mount()
+  assert.ok(registered >= 2, 'mount registers both skill provider and lifetime ctx.effect')
+  assert.equal(unregistered, 0)
+  handle.dispose()
+  assert.equal(unregistered, registered, 'manual dispose must unregister every ctx.effect to avoid leaking closures on long-lived Agents')
+  handle.dispose()
+  assert.equal(unregistered, registered)
+  assert.equal(await host.skills.get('notes', { scope }), undefined)
+})

@@ -185,7 +185,9 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
   }
 
   async function describe(record, item, botId, binding, lease, preview) {
-    if (item.conflict || terminated(record) || !rt.botOf(botId)) refuse()
+    const bot = rt.botOf(botId)
+    if (item.conflict || terminated(record) || !bot) refuse()
+    if (item.type === 'mcp' && bot.private === true) refuse()
     if (binding !== undefined && (binding?.kind !== 'secret' || item.type !== 'mcp')) refuse()
     let result
     let created = false
@@ -249,7 +251,14 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
       if (error.code === 'ESTALE') {
         const refreshed = await refresh().then(() => true, () => false)
         if (!refreshed && pending.get(sourceId) === denial) scheduleRetry()
-      } else if (error.code !== 'ELOCKLOST') {
+      } else if (error.code === 'ELOCKLOST') {
+        const live = records.find(item => item.sourceId === sourceId)
+        if (!live || live.fingerprint !== denial.revision || !live.grants.some(g => denial.blocks(g.component, g.subject.id))) {
+          clearTimeout(denial.timer)
+          pending.delete(sourceId)
+          void notify(sourceId).catch(() => {})
+        }
+      } else {
         scheduleRetry()
       }
       refuse('Managed plugin denial is active but has not been saved')
@@ -359,13 +368,18 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
     if (action === 'describe-managed') return summary
     let committed = false
     try {
-      if (target !== summary.target || pending.has(sourceId) || !rt.botOf(botId)) refuse()
+      const bot = rt.botOf(botId)
+      if (target !== summary.target || pending.has(sourceId) || !bot) refuse()
       const grants = retained(record, (key, id) => key === component && id === botId)
       for (const operation of allowed) {
         const request = { component, revision: record.fingerprint, generation, subject: { kind: 'bot', id: botId }, operation, ...summary }
         const current = { ...request, enabled: true, terminated: terminated(record) }
-        const session = { intent: 'grant', channel: 'local', privacy: 'allowed', group: 'inherit', memberAllowed: true,
-          recipient: botId, hardAllowed: true, readOnly: rt.readOnly() !== undefined }
+        const session = {
+          intent: 'grant', channel: 'local',
+          privacy: bot.private === true && item.type === 'mcp' ? 'blocked' : 'allowed',
+          group: 'inherit', memberAllowed: true,
+          recipient: botId, hardAllowed: true, readOnly: rt.readOnly() !== undefined,
+        }
         if (decidePluginAuthorization({ request, current, grant: null, session }).decision !== 'manual') refuse()
         grants.push(request)
       }
@@ -379,7 +393,7 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
       } finally {
         if (granting.get(sourceId) === writing) {
           granting.delete(sourceId)
-          writing.resolve(record)
+          writing.resolve(records.find(r => r.sourceId === sourceId) ?? record)
         }
       }
     } finally {

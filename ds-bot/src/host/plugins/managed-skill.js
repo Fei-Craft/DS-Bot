@@ -49,11 +49,14 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
   let hasScripts = false
   let removeProvider
+  let stopEffect
   function dispose() {
     if (lifetime.signal.aborted) return
     lifetime.abort()
     signal?.removeEventListener('abort', dispose)
     removeProvider?.()
+    stopEffect?.()
+    stopEffect = undefined
   }
   function authorize() {
     active.throwIfAborted()
@@ -141,7 +144,7 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
     if (winner?.provider !== provider) unavailable()
     authorize()
     await checkWorkspace()
-    ctx.effect(() => dispose)
+    stopEffect = ctx.effect(() => dispose)
     return { name, read, readResource, dispose }
   } catch (error) {
     dispose()

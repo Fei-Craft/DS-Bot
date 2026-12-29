@@ -116,3 +116,13 @@ test('unsafe and unknown servers are skipped individually', () => {
   assert.equal(result.diagnostics.length, invalid.length)
   assert.doesNotMatch(JSON.stringify(result), /private/u)
 })
+
+test('preview rejects camelCase skill invocation fields rejected at mount time', () => {
+  for (const field of ['disableModelInvocation', 'modelInvocable', 'userInvocable']) {
+    const result = preview('1.1.0', {}, {}, {
+      'skills/demo/SKILL.md': `---\nname: demo\ndescription: Demo\n${field}: true\n---\n`,
+    })
+    assert.deepEqual(result.components, [])
+    assert.match(result.diagnostics[0], /Skipped invalid skill/u)
+  }
+})

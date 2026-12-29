@@ -77,6 +77,7 @@ export function parsePluginSkill(id, bytes) {
     const match = /^([\w-]+):(?:\s+(.*))?$/u.exec(line)
     if (!match || values.has(match[1])) return false
     const [, key, raw = ''] = match
+    if (['disableModelInvocation', 'modelInvocable', 'userInvocable'].includes(key)) return false
     let value = raw.trim()
     if (/^['"]/u.test(value)) {
       const quoted = /^('(?:[^']|'')*'|"(?:[^"\\]|\\.)*")(?:\s+#.*)?$/u.exec(value)
