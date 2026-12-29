@@ -1636,5 +1636,5 @@ test('ConnectionIslandPod retains ARIA live attrs by default and widened collaps
   assert.match(SHELL_CSS, /\.bt-head\{[^}]*container-type:inline-size/, '.bt-head establishes an inline-size container for narrow desktop pane compaction')
   assert.match(GOAL_CSS, /@container \(max-width:560px\)\{\.bt-island:has\(\.bt-island-more\) \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'narrow header containers compact MemoryNotice chip so +N more stays unclipped')
   assert.match(GOAL_CSS, /@container \(max-width:420px\)\{\.bt-island \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'very narrow header containers compact MemoryNotice chip')
-  assert.match(ISLAND_CSS, /:where\(\.bt-island-pod-item:has\(~ \.bt-island-pod-item:not\(\[hidden\]\)\)>\.bt-island-slot\[data-closing\],\.bt-island-slot\[data-closing\]:not\(:last-child\)\)\{display:none\}/, 'closing slot hidden when followed by a visible sibling pod item')
+  assert.match(ISLAND_CSS, /:where\(\.bt-island-pod-item:has\(~ \.bt-island-pod-item:not\(\[hidden\]\)\)>\.bt-island-slot\[data-closing\]\)\{display:none\}/, 'closing slot hidden when followed by a visible sibling pod item')
 })

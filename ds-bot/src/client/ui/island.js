@@ -405,7 +405,8 @@ export const ISLAND_CSS = `
 :where(.bt-island-panel){display:flex;flex-direction:column;border-top:.5px solid var(--bt-line);animation:bt-veil-in .22s ease-out backwards}
 :where(.bt-island-slot){--bt-slot-w:100%;display:flex;flex-direction:column;min-width:0;opacity:1;translate:none;transition:opacity .2s ease-out,translate .2s ease-out}
 :where(.bt-island-slot[data-closing]){position:relative;z-index:0;flex:none;height:0;overflow:visible;pointer-events:none;opacity:0;translate:0 -4px}
-:where(.bt-island-pod-item:has(~ .bt-island-pod-item:not([hidden]))>.bt-island-slot[data-closing],.bt-island-slot[data-closing]:not(:last-child)){display:none}
+:where(.bt-island-slot[data-closing]:not(:last-child)){display:none}
+:where(.bt-island-pod-item:has(~ .bt-island-pod-item:not([hidden]))>.bt-island-slot[data-closing]){display:none}
 :where(.bt-island-slot[data-closing])>*{position:absolute;left:0;top:0;width:var(--bt-slot-w)}
 :where(.bt-island-panel-body){display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;max-height:min(60vh,520px);overflow:auto}
 :where(.bt-island-pod-item){display:flex;flex-direction:column;min-width:0}
