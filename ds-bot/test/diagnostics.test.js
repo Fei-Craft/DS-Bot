@@ -236,6 +236,28 @@ test('a private Bot named Bot or a does not recursively nest labels or corrupt p
   await rt.stop()
 })
 
+test('a retired chat session of a private Bot stays private in diagnostics entries', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-retired-chat-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  const rt = host(home, {
+    state: {
+      bots: {
+        pub: { id: 'pub', name: 'Chief', model: 'deepseek/deepseek-chat' },
+        priv: { id: 'priv', name: 'Diary', private: true, sessionId: 'session-live', retiredChatSessions: ['session-retired'] },
+      },
+      mainBotIds: ['pub'],
+      rooms: {},
+    },
+  })
+  rt.noteFailure({ source: 'host', text: 'sync of session-retired failed after the chat was cleared', sessionId: 'session-retired' })
+  const [entry] = await rt.diagnostics.entries()
+  assert.equal(entry.sessionId, undefined)
+  assert.equal(entry.text.includes('session-retired'), false)
+  assert.match(entry.text, /\[private Bot\]/)
+  await rt.stop()
+})
+
 test('cleanText handles file URIs, quoted paths, encoded query keys, atomic routes, and large input linearly', () => {
   const fileAndPaths = cleanText([
     'open file:///api/secret/x file://host/Users/<user>/y',

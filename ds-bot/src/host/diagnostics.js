@@ -1615,7 +1615,7 @@ export function install(rt) {
       addSession(owner?.id, '[private Bot]')
       addSession(owner?.sessionId, '[private Bot]')
       try { addSession(rt.chatOf?.(owner?.id), '[private Bot]') } catch {}
-      for (const key of ['segments', 'openParts', 'tasks', 'retiredTasks']) addObjectSessions(owner?.[key], '[private Bot]')
+      for (const key of ['segments', 'openParts', 'tasks', 'retiredTasks', 'retiredChatSessions']) addObjectSessions(owner?.[key], '[private Bot]')
       try {
         for (const sessionId of rt.groupSessionsOf?.(owner?.id) ?? []) addSession(sessionId, '[private Bot]')
       } catch {}
