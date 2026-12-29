@@ -129,9 +129,9 @@ test('CommandPalette uses ESCAPE_PRIORITY.PALETTE and ReleaseNotesDialog uses re
   assert.match(dialogSrc, /palette:\s*mask\([^)]*ESCAPE_PRIORITY\.PALETTE\)/)
   assert.match(dialogSrc, /useModalFocusTrap\(/)
 
-  const modalSrc = readFileSync(new URL('../src/client/overlay-modal.js', import.meta.url), 'utf8')
-  assert.match(modalSrc, /acquireInert\(el\)/)
-  assert.match(modalSrc, /releaseInert\(el\)/)
+  const hooksSrc = readFileSync(new URL('../src/client/focus-trap.js', import.meta.url), 'utf8')
+  assert.match(hooksSrc, /acquireInert\(el\)/)
+  assert.match(hooksSrc, /releaseInert\(el\)/)
 
   // Sanity check ref-counted inert lock behavior directly.
   const el = { inert: false }

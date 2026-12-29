@@ -17,8 +17,8 @@ const { outputFiles } = await build({
     contents: `
       export { SettingsDialog } from './src/client/settings-home.js'
       export { settingsOwnsKeyboard } from './src/client/overlay-hooks.js'
+      export { hasRelevantModalMutation, useModalFocusTrap } from './src/client/focus-trap.js'
       export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert } from './src/client/overlay-hooks.js'
-      export { hasRelevantModalMutation, useModalFocusTrap } from './src/client/overlay-modal.js'
       export { registerPopupOwner } from './src/client/popup-ownership.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { ShortcutsDialog } from '../app/ui/src/shortcuts-dialog.js'

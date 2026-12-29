@@ -1,10 +1,8 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
-import { acquireInert, releaseInert } from './overlay-hooks.js'
+// Keeps Tab inside the foreground modal. Apart from overlay-hooks.js, which loads at start:
+// only dialogs and the settings tour need it.
+import { useRef } from 'react'
+import { acquireInert, releaseInert, useSafeLayoutEffect } from './overlay-hooks.js'
 import { ownedPopups } from './popup-ownership.js'
-
-const useSafeLayoutEffect = (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof useLayoutEffect === 'function')
-  ? useLayoutEffect
-  : useEffect
 
 const FOCUSABLE_SELECTOR = 'button,input,select,textarea,a[href],[tabindex],[contenteditable],summary,audio[controls],video[controls]'
 
