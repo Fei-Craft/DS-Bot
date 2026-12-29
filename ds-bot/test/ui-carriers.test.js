@@ -1524,3 +1524,114 @@ test('DynamicIsland focus rescue skips tabindex=-1/hidden controls, clears stale
   assert.equal(fakeDoc.activeElement, fakeDoc.body)
 })
 
+test('DynamicIsland pointer-dismiss defers focus containment blur only when activeElement remains trapped inside compact podsEl', () => {
+  const docListeners = new Map()
+  const winListeners = new Map()
+  const prevSetTimeout = globalThis.setTimeout
+  const prevClearTimeout = globalThis.clearTimeout
+  const timers = new Map()
+  let nextTimerId = 1
+  const fakeDoc = {
+    activeElement: null,
+    body: { id: 'body' },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set())
+      docListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn) },
+  }
+  const fakeWin = {
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set())
+      winListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn) },
+  }
+  const { ui, h, render } = loadUi({ document: fakeDoc, window: fakeWin })
+
+  const podBtn = {
+    id: 'pod-btn',
+    tabIndex: 0,
+    blurCalls: 0,
+    blur() { this.blurCalls += 1; fakeDoc.activeElement = fakeDoc.body },
+    matches: sel => sel === ':focus-visible',
+  }
+  const topBtn = {
+    id: 'top-btn',
+    tabIndex: 0,
+    focusCalls: 0,
+    focus() { this.focusCalls += 1; fakeDoc.activeElement = this },
+    matches: sel => sel === ':focus-visible',
+  }
+  const outsideInput = { id: 'outside-input', blurCalls: 0, blur() { this.blurCalls += 1 } }
+  const fakePodsEl = {
+    inert: false,
+    contains: node => node === podBtn,
+  }
+  const fakeIslandEl = {
+    contains: node => node === topBtn || fakePodsEl.contains(node),
+    querySelector: sel => (sel.includes('.bt-goal-pod') ? fakePodsEl : (sel.includes('.bt-island-top') ? topBtn : null)),
+    getAnimations: () => [],
+    getBoundingClientRect: () => ({ width: 200, height: 40 }),
+    style: {},
+    dataset: {},
+  }
+  const props = {
+    pill: h('button', { type: 'button', className: 'bt-pill' }, 'Bot'),
+    pods: [{ id: 'p1', node: h('div', null, 'pod') }],
+    hoverReveal: true,
+    onClose: () => {},
+  }
+
+  globalThis.setTimeout = (fn) => {
+    const id = nextTimerId++
+    timers.set(id, fn)
+    return id
+  }
+  globalThis.clearTimeout = (id) => { timers.delete(id) }
+  try {
+    let tree = render(ui.DynamicIsland, props)
+    tree.props.ref.current = fakeIslandEl
+    const podsNode = findAll(tree, n => n.props?.className === 'bt-goal-pod')[0]
+    podsNode.props.ref.current = fakePodsEl
+
+    // 1. Expand via keyboard focus, focus inside podsEl, then trigger outside pointerdown
+    //    whose handler cancels browser focus transfer (activeElement stays on podBtn).
+    tree.props.onFocus({ target: topBtn })
+    tree = render(ui.DynamicIsland, props)
+    assert.equal(tree.props['data-compact'], undefined)
+    fakeDoc.activeElement = podBtn
+    for (const fn of Array.from(docListeners.get('pointerdown') ?? [])) fn({ target: { id: 'outside-prevent-default' } })
+    tree = render(ui.DynamicIsland, props)
+    assert.equal(tree.props['data-compact'], true, 'outside pointerdown collapses island to compact')
+    assert.equal(topBtn.focusCalls, 0, 'pointer-dismiss must not synchronously yank focus to top trigger')
+    assert.equal(podBtn.blurCalls, 0, 'pointer-dismiss must not synchronously blur during capture-phase pointerdown')
+    assert.equal(timers.size, 1, 'schedules deferred post-click focus containment check')
+
+    // Once the post-click tick runs and activeElement is still inside inert podsEl, blur it.
+    for (const cb of Array.from(timers.values())) cb()
+    timers.clear()
+    assert.equal(podBtn.blurCalls, 1, 'deferred check blurs activeElement still trapped inside hidden/inert podsEl')
+    assert.equal(fakeDoc.activeElement, fakeDoc.body)
+
+    // 2. Normal click onto an outside focusable input: browser moves focus to outsideInput
+    //    before the post-click check runs -> deferred check must be a no-op.
+    tree.props.onFocus({ target: topBtn })
+    tree = render(ui.DynamicIsland, props)
+    fakeDoc.activeElement = podBtn
+    for (const fn of Array.from(docListeners.get('pointerdown') ?? [])) fn({ target: outsideInput })
+    tree = render(ui.DynamicIsland, props)
+    assert.equal(tree.props['data-compact'], true)
+    fakeDoc.activeElement = outsideInput
+    for (const cb of Array.from(timers.values())) cb()
+    timers.clear()
+    assert.equal(podBtn.blurCalls, 1, 'does not blur podBtn when focus already moved to outside input')
+    assert.equal(outsideInput.blurCalls, 0, 'does not disturb focus on outside input')
+    assert.equal(fakeDoc.activeElement, outsideInput)
+  } finally {
+    globalThis.setTimeout = prevSetTimeout
+    globalThis.clearTimeout = prevClearTimeout
+  }
+})
+
+

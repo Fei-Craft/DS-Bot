@@ -3778,4 +3778,70 @@ test('ChatTranscript orders same-ms room cross-part refreshes by ownParts/sessio
   }
 })
 
+test('ChatTranscript does not falsely announce prepended DM history after loadEarlier when initial tail lacked numeric seq', async () => {
+  const prevTestCall = sandbox.__testCall
+  let resolvePage = null
+  sandbox.__testCall = (endpoint) => {
+    if (endpoint === 'session-page') {
+      return new Promise((resolve) => { resolvePage = resolve })
+    }
+    return prevTestCall ? prevTestCall(endpoint) : Promise.resolve({})
+  }
+  const { pushFrame, tree, unmount } = view({})
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    // Initial snapshot has hasMore=true and a tail event lacking numeric seq so dmReplyRef seeds with maxSeq/allMaxSeq/maxEventSeq = -1.
+    pushFrame({
+      type: 'snapshot',
+      header: { id: 'b1', cwd: '/tmp' },
+      cursor: 10,
+      records: [
+        { event: { type: 'turn/start', seq: '10', time: 100, data: { turn: 2 } } },
+      ],
+      hasMore: true,
+    })
+    await tick()
+    await tick()
+    const initialTree = tree()
+    assert.equal(liveText(initialTree), '', 'initial snapshot must not announce')
+
+    // Trigger Load earlier -> dmChat.paging becomes true, then resolves with historical assistant/message (numeric seq 9).
+    const [loadEarlier] = all(initialTree, node => node.type === 'button' && node.props.children.includes('Load earlier'))
+    assert.ok(loadEarlier, 'Load earlier button renders when hasMore is true')
+    void loadEarlier.props.onClick()
+    await tick()
+    tree()
+    assert.ok(resolvePage, 'session-page request is in flight')
+
+    resolvePage({
+      records: [
+        { event: { type: 'turn/start', seq: 8, time: 80, data: { turn: 1 } } },
+        { event: { type: 'assistant/message', seq: 9, time: 90, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Historical reply' }] } } } },
+      ],
+      hasMore: false,
+    })
+    resolvePage = null
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'prepended historical assistant/message must not announce as a new reply')
+
+    // Baseline should now be advanced to seq 9, so a subsequent real non-streaming reply (seq 11) announces normally.
+    pushFrame({
+      type: 'event',
+      event: { type: 'assistant/message', seq: 11, time: 200, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'Real new reply' }] } } },
+    })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), 'New reply from Bot', 'subsequent real non-streaming reply announces after baseline advances')
+  } finally {
+    sandbox.__testCall = prevTestCall
+    unmount()
+  }
+})
+
+
 

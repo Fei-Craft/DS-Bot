@@ -285,6 +285,7 @@ export function DynamicIsland({
   const podsRef = useRef(null)
   const leaveTimer = useRef(null)
   const blurTimer = useRef(null)
+  const pointerBlurTimer = useRef(null)
   const suppressFocusReveal = useRef(false)
   const pendingFocusRescue = useRef(null)
   const lastTabBackward = useRef(false)
@@ -311,6 +312,7 @@ export function DynamicIsland({
   useEffect(() => () => {
     if (leaveTimer.current) clearTimeout(leaveTimer.current)
     if (blurTimer.current) clearTimeout(blurTimer.current)
+    if (pointerBlurTimer.current) clearTimeout(pointerBlurTimer.current)
   }, [])
   useEffect(() => {
     if (!hoverReveal || typeof document === 'undefined') return undefined
@@ -325,6 +327,7 @@ export function DynamicIsland({
     if (!hoverReveal || !hasPods) {
       if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
       if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
+      if (pointerBlurTimer.current) { clearTimeout(pointerBlurTimer.current); pointerBlurTimer.current = null }
       pendingFocusRescue.current = null
       setHovered(false)
       setFocused(false)
@@ -354,20 +357,42 @@ export function DynamicIsland({
 
   // Rescue focus when hoverReveal transitions compact false -> true (e.g. a mouse-opened
   // pod closes via Enter/Space after pointer leave) while activeElement is still inside pods.
+  // For pointer-dismiss, defer a post-click check so genuine clicks on outside inputs keep
+  // focus, while blurring only if an outside target cancelled focus transfer and left focus
+  // trapped inside the hidden/inert podsEl.
   useLayoutEffect(() => {
     const wasCompact = prevCompactRef.current
     prevCompactRef.current = compact
     const skipRestore = skipCompactFocusRestore.current
     skipCompactFocusRestore.current = false
-    if (hoverReveal && !wasCompact && compact && !skipRestore) {
-      restoreFocusFromPods()
+    if (hoverReveal && !wasCompact && compact) {
+      if (skipRestore) {
+        if (pointerBlurTimer.current) clearTimeout(pointerBlurTimer.current)
+        pointerBlurTimer.current = setTimeout(() => {
+          pointerBlurTimer.current = null
+          if (!compactRef.current || typeof document === 'undefined') return
+          const active = document.activeElement
+          const podsEl = podsRef.current ?? island.current?.querySelector?.('.bt-goal-pod')
+          if (active && podsEl?.contains?.(active) && typeof active.blur === 'function') {
+            active.blur()
+          }
+        }, 0)
+      } else {
+        restoreFocusFromPods()
+      }
     }
   }, [hoverReveal, compact])
 
-  // Clear any armed pointer-dismiss suppression if a render commits while still expanded
-  // (e.g. onClose deferred or omitted) so a later keyboard-driven collapse still restores focus.
+  // Clear any armed pointer-dismiss suppression or deferred blur check if a render commits
+  // while still expanded (e.g. onClose deferred/omitted or island re-opened).
   useLayoutEffect(() => {
-    if (!compact) skipCompactFocusRestore.current = false
+    if (!compact) {
+      skipCompactFocusRestore.current = false
+      if (pointerBlurTimer.current) {
+        clearTimeout(pointerBlurTimer.current)
+        pointerBlurTimer.current = null
+      }
+    }
   })
 
   // Sync podsEl inert via ref-counted overlay-hooks lock with a stable ref object.

@@ -52514,6 +52514,7 @@ function DynamicIsland({
   const podsRef = (0, import_react18.useRef)(null);
   const leaveTimer = (0, import_react18.useRef)(null);
   const blurTimer = (0, import_react18.useRef)(null);
+  const pointerBlurTimer = (0, import_react18.useRef)(null);
   const suppressFocusReveal = (0, import_react18.useRef)(false);
   const pendingFocusRescue = (0, import_react18.useRef)(null);
   const lastTabBackward = (0, import_react18.useRef)(false);
@@ -52539,6 +52540,7 @@ function DynamicIsland({
   (0, import_react18.useEffect)(() => () => {
     if (leaveTimer.current) clearTimeout(leaveTimer.current);
     if (blurTimer.current) clearTimeout(blurTimer.current);
+    if (pointerBlurTimer.current) clearTimeout(pointerBlurTimer.current);
   }, []);
   (0, import_react18.useEffect)(() => {
     if (!hoverReveal || typeof document === "undefined") return void 0;
@@ -52558,6 +52560,10 @@ function DynamicIsland({
       if (blurTimer.current) {
         clearTimeout(blurTimer.current);
         blurTimer.current = null;
+      }
+      if (pointerBlurTimer.current) {
+        clearTimeout(pointerBlurTimer.current);
+        pointerBlurTimer.current = null;
       }
       pendingFocusRescue.current = null;
       setHovered(false);
@@ -52587,12 +52593,31 @@ function DynamicIsland({
     prevCompactRef.current = compact2;
     const skipRestore = skipCompactFocusRestore.current;
     skipCompactFocusRestore.current = false;
-    if (hoverReveal && !wasCompact && compact2 && !skipRestore) {
-      restoreFocusFromPods();
+    if (hoverReveal && !wasCompact && compact2) {
+      if (skipRestore) {
+        if (pointerBlurTimer.current) clearTimeout(pointerBlurTimer.current);
+        pointerBlurTimer.current = setTimeout(() => {
+          pointerBlurTimer.current = null;
+          if (!compactRef.current || typeof document === "undefined") return;
+          const active = document.activeElement;
+          const podsEl2 = podsRef.current ?? island.current?.querySelector?.(".bt-goal-pod");
+          if (active && podsEl2?.contains?.(active) && typeof active.blur === "function") {
+            active.blur();
+          }
+        }, 0);
+      } else {
+        restoreFocusFromPods();
+      }
     }
   }, [hoverReveal, compact2]);
   (0, import_react18.useLayoutEffect)(() => {
-    if (!compact2) skipCompactFocusRestore.current = false;
+    if (!compact2) {
+      skipCompactFocusRestore.current = false;
+      if (pointerBlurTimer.current) {
+        clearTimeout(pointerBlurTimer.current);
+        pointerBlurTimer.current = null;
+      }
+    }
   });
   useInert(podsRef, compact2);
   (0, import_react18.useLayoutEffect)(() => {

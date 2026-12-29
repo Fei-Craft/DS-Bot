@@ -1973,6 +1973,7 @@ export const Transcript = memo(function Transcript({
   const dmReplyRef = useRef({
     sessionId: viewedSessionId,
     synced: dmMatches && !dmChat.loading,
+    paging: dmMatches ? Boolean(dmChat.paging) : false,
     writing: dmMatches ? dmWriting : false,
     turn: dmMatches ? dmWritingTurn : null,
     step: dmMatches ? dmWritingStep : null,
@@ -1985,7 +1986,7 @@ export const Transcript = memo(function Transcript({
   })
   useEffect(() => {
     if (isRoom) {
-      dmReplyRef.current = { sessionId: null, synced: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null }
+      dmReplyRef.current = { sessionId: null, synced: false, paging: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null }
       return
     }
     const prev = dmReplyRef.current
@@ -1993,18 +1994,18 @@ export const Transcript = memo(function Transcript({
     if (prev.sessionId !== viewedSessionId) {
       setReplyAnnouncement('')
       if (!dmMatches) {
-        dmReplyRef.current = { sessionId: viewedSessionId, synced: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null }
+        dmReplyRef.current = { sessionId: viewedSessionId, synced: false, paging: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null }
         return
       }
-      dmReplyRef.current = { sessionId: viewedSessionId, synced: !dmChat.loading, writing: dmWriting, turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, maxEventSeq, pending: null }
+      dmReplyRef.current = { sessionId: viewedSessionId, synced: !dmChat.loading, paging: Boolean(dmChat.paging), writing: dmWriting, turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, maxEventSeq, pending: null }
       return
     }
     if (!dmMatches) {
-      dmReplyRef.current = { sessionId: viewedSessionId, synced: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null }
+      dmReplyRef.current = { sessionId: viewedSessionId, synced: false, paging: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null }
       return
     }
     if (!prev.synced) {
-      dmReplyRef.current = { sessionId: viewedSessionId, synced: !dmChat.loading, writing: dmWriting, turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, maxEventSeq, pending: null }
+      dmReplyRef.current = { sessionId: viewedSessionId, synced: !dmChat.loading, paging: Boolean(dmChat.paging), writing: dmWriting, turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, maxEventSeq, pending: null }
       return
     }
     let pending = dmChat.terminalError ? null : prev.pending
@@ -2012,8 +2013,14 @@ export const Transcript = memo(function Transcript({
     let baseSeq = prev.maxSeq
     let baseAllSeq = prev.allMaxSeq
     let baseEventSeq = prev.maxEventSeq
-    const hasUnannouncedNonStreaming = maxSeq >= 0
-      && maxSeq > Math.max(prev.maxSeq, prev.allMaxSeq, prev.maxEventSeq)
+    const prevBaselineSeq = Math.max(prev.maxSeq, prev.allMaxSeq, prev.maxEventSeq)
+    // When initial load had no numeric seq (e.g. empty tail with hasMore=true), prepended
+    // historical replies finishing a loadEarlier transition must seed the baseline without
+    // firing a false "New reply" announcement.
+    const exitingEmptyBaselinePaging = prev.paging && !dmChat.paging && prevBaselineSeq < 0
+    const hasUnannouncedNonStreaming = !exitingEmptyBaselinePaging
+      && maxSeq >= 0
+      && maxSeq > prevBaselineSeq
     if (dmWriting) {
       if (!prev.writing) {
         setReplyAnnouncement('')
@@ -2099,6 +2106,7 @@ export const Transcript = memo(function Transcript({
     dmReplyRef.current = {
       sessionId: viewedSessionId,
       synced: true,
+      paging: Boolean(dmChat.paging),
       writing: dmWriting,
       turn: dmWriting ? (dmWritingTurn ?? prev.turn) : null,
       step: dmWriting ? (dmWritingStep ?? prev.step) : null,
