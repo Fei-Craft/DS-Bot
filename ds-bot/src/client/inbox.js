@@ -210,6 +210,7 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
       if (item.surface === 'computer') {
         return h(PendingComputerHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold: payload, actions: guardedActions, inline: true })
       }
+      if (typeof actions.browserGiveBack !== 'function' || typeof actions.browserTakeover !== 'function') return openFallback()
       return h(PendingHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold: payload, hooks: hooks.browser, actions: guardedActions, inline: true })
     case 'room-paused':
       return compact('Continue', () => { if (!readOnly) void run(() => actions.resumeRoomPause(item.roomId)) }, { disabled: busy || readOnly, dotTone: 'warn' })
