@@ -3499,8 +3499,11 @@ export function SessionTranscript({
     sessionId: row.sessionId,
     rowKey: row.key ?? (Number.isFinite(row.seq) ? `deliverables:${row.seq}` : undefined),
     onOpenFile: openSessionFile && (path => openSessionFile({ path, sessionId: row.sessionId })),
+    onRevealFolder: revealSessionFolder && (path => revealSessionFolder({ path, sessionId: row.sessionId })),
+    actions,
+    ...(row.cwd ? { cwd: row.cwd } : {}),
     lang,
-  }), [openSessionFile, lang])
+  }), [openSessionFile, revealSessionFolder, actions, lang])
 
   const renderEarlierUserAttachments = useCallback((row) => {
     const blocks = [

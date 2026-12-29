@@ -10,6 +10,13 @@ function hasTextSelectionIn(node) {
   if (typeof window === 'undefined' || typeof window.getSelection !== 'function' || !node?.contains) return false
   const selection = window.getSelection()
   if (!selection || selection.isCollapsed || String(selection.toString?.() ?? '') === '') return false
+  if (typeof selection.containsNode === 'function') {
+    try {
+      if (selection.containsNode(node, true)) return true
+    } catch {
+      // Fall back to anchor/focus containment for partial DOM mocks.
+    }
+  }
   const { anchorNode, focusNode } = selection
   return Boolean((anchorNode && node.contains(anchorNode)) || (focusNode && node.contains(focusNode)))
 }
@@ -76,8 +83,9 @@ export function DeepViewFileRows({
       onContextMenu: typeof onContextMenu === 'function'
         ? (event) => {
             if (hasTextSelectionIn(event?.currentTarget)) return
-            event?.preventDefault?.()
-            onContextMenu(file, index, event)
+            // Contract: onContextMenu returns truthy iff it opened a custom menu.
+            const opened = onContextMenu(file, index, event)
+            if (opened) event?.preventDefault?.()
           }
         : undefined,
     },

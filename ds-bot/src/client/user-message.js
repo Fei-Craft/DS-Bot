@@ -11,7 +11,7 @@ import { call } from './api.js'
 import { BotMark } from './mark.js'
 import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, EyeIcon, FileIcon, FolderIcon, HideIcon, ImageIcon } from './icons.js'
 import { DeepViewFileRows } from './ui/file-rows.js'
-import { CursorMenu } from './ui/popover.js'
+import { CursorMenu } from './ui/cursor-menu.js'
 import { t } from './i18n.js'
 import { lruGet, lruSet } from './memo.js'
 import { noHover } from './motion.js'
@@ -373,7 +373,7 @@ async function savePresentedFile(target) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
-// Shared deliverable file-card helpers and context menu backed by canonical `CursorMenu` / `PopoverMenu`.
+// Shared deliverable file-card helpers and context menu backed by canonical `CursorMenu` (`ui/cursor-menu.js`).
 export const OpenExternalFileIcon = () => h('svg', {
   width: 14, height: 14, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor',
   strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
@@ -532,7 +532,7 @@ export function PresentedFiles({ files, openFile, actions }) {
       primary.length > 0 && item.path ? { sep: true } : null,
       item.path ? { key: 'copy-path', icon: CopyIcon, label: t('Copy path'), onClick: () => copyDeliverablePath(item.path, actions) } : null,
     ].filter(Boolean)
-    if (menuItems.length === 0) return
+    if (menuItems.length === 0) return false
     setMenu({
       x: event?.clientX ?? 0,
       y: event?.clientY ?? 0,
@@ -540,6 +540,7 @@ export function PresentedFiles({ files, openFile, actions }) {
       trigger: event?.currentTarget ?? null,
       items: menuItems,
     })
+    return true
   }
   return h(Fragment, null,
     h(DeepViewFileRows, {

@@ -378,7 +378,7 @@ export const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, c
       primary.length > 0 && item.path ? { sep: true } : null,
       item.path ? { key: 'copy-path', icon: CopyIcon, label: t('Copy path'), onClick: () => copyDeliverablePath(item.path, actions) } : null,
     ].filter(Boolean)
-    if (menuItems.length === 0) return
+    if (menuItems.length === 0) return false
     setMenu({
       x: event?.clientX ?? 0,
       y: event?.clientY ?? 0,
@@ -386,6 +386,7 @@ export const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, c
       trigger: event?.currentTarget ?? null,
       items: menuItems,
     })
+    return true
   }
 
   return h(Fragment, null,
