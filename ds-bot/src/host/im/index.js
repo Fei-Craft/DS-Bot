@@ -21,6 +21,7 @@ import { extractLocalMarkdownFiles, extractLocalMarkdownImages, MAX_OUTBOUND_FIL
 import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
+import { approvalDetailPath } from './approval-path.js'
 import { imViewChoices } from './view-choices.js'
 import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './view-form.js'
 import { turnFailure } from '../turns.js'
@@ -178,6 +179,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ Background helper declined the task.',
         helperErrorGeneric: `⚠️ Background helper failed (${values.detail}).`,
         stale: 'This card was already answered.',
+        submit: 'Submit',
+        submitted: 'Submitted',
+        emptyPickHint: 'Select at least one option before submitting.',
+        invalidPick: 'That selection is not valid for this card.',
         noFile: 'This file cannot be sent here; send it on the computer.',
         greeting: `Hello, I am ${values.name}.`,
         question: `${values.bot} asks: `,
@@ -254,6 +259,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ 后台助手拒绝了该任务。',
         helperErrorGeneric: `⚠️ 后台助手执行失败（${values.detail}）。`,
         stale: '这张卡已经答过了。',
+        submit: '提交',
+        submitted: '已提交',
+        emptyPickHint: '未选择任何选项，请先勾选后再提交',
+        invalidPick: '该选择对此卡片无效。',
         noFile: '这个文件发不过去，请在电脑上发。',
         greeting: `你好，我是 ${values.name}。`,
         question: `${values.bot} 问你：`,
@@ -330,6 +339,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ 背景助手拒絕了該任務。',
         helperErrorGeneric: `⚠️ 背景助手執行失敗（${values.detail}）。`,
         stale: '這張卡已經答過了。',
+        submit: '提交',
+        submitted: '已提交',
+        emptyPickHint: '未選擇任何選項，請先勾選後再提交',
+        invalidPick: '該選擇對此卡片無效。',
         noFile: '這個檔案傳不過去，請在電腦上傳。',
         greeting: `你好，我是 ${values.name}。`,
         question: `${values.bot} 問你：`,
@@ -406,6 +419,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ バックグラウンドヘルパーがタスクを辞退しました。',
         helperErrorGeneric: `⚠️ バックグラウンドヘルパーが失敗しました（${values.detail}）。`,
         stale: 'このカードは回答済みです。',
+        submit: '送信',
+        submitted: '送信済み',
+        emptyPickHint: '選択肢を1つ以上選んでから送信してください。',
+        invalidPick: 'このカードには無効な選択です。',
         noFile: 'このファイルはここでは送信できません。PC から送信してください。',
         greeting: `こんにちは、${values.name} です。`,
         question: `${values.bot} からの質問：`,
@@ -482,6 +499,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ 백그라운드 도우미가 작업을 거절했습니다.',
         helperErrorGeneric: `⚠️ 백그라운드 도우미 실행 실패 (${values.detail}).`,
         stale: '이미 응답한 카드입니다.',
+        submit: '제출',
+        submitted: '제출됨',
+        emptyPickHint: '제출하기 전에 하나 이상의 항목을 선택하세요.',
+        invalidPick: '이 카드에 유효하지 않은 선택입니다.',
         noFile: '이 파일은 여기서 보낼 수 없습니다. 컴퓨터에서 보내 주세요.',
         greeting: `안녕하세요, ${values.name}입니다.`,
         question: `${values.bot}의 질문: `,
@@ -558,6 +579,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ El asistente en segundo plano rechazó la tarea.',
         helperErrorGeneric: `⚠️ Falló el asistente en segundo plano (${values.detail}).`,
         stale: 'Esta tarjeta ya fue respondida.',
+        submit: 'Enviar',
+        submitted: 'Enviado',
+        emptyPickHint: 'Selecciona al menos una opción antes de enviar.',
+        invalidPick: 'Esa selección no es válida para esta tarjeta.',
         noFile: 'Este archivo no se puede enviar por aquí; envíalo desde el ordenador.',
         greeting: `Hola, soy ${values.name}.`,
         question: `${values.bot} pregunta: `,
@@ -634,6 +659,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ L’assistant en arrière-plan a refusé la tâche.',
         helperErrorGeneric: `⚠️ Échec de l’assistant en arrière-plan (${values.detail}).`,
         stale: 'Cette carte a déjà reçu une réponse.',
+        submit: 'Envoyer',
+        submitted: 'Envoyé',
+        emptyPickHint: 'Sélectionnez au moins une option avant d\'envoyer.',
+        invalidPick: 'Cette sélection n\'est pas valide pour cette carte.',
         noFile: 'Ce fichier ne peut pas être envoyé ici ; envoyez-le depuis l’ordinateur.',
         greeting: `Bonjour, je suis ${values.name}.`,
         question: `${values.bot} demande : `,
@@ -710,6 +739,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ Hintergrund-Helfer hat die Aufgabe abgelehnt.',
         helperErrorGeneric: `⚠️ Hintergrund-Helfer fehlgeschlagen (${values.detail}).`,
         stale: 'Diese Karte wurde bereits beantwortet.',
+        submit: 'Senden',
+        submitted: 'Gesendet',
+        emptyPickHint: 'Wählen Sie mindestens eine Option aus, bevor Sie senden.',
+        invalidPick: 'Diese Auswahl ist für diese Karte ungültig.',
         noFile: 'Diese Datei kann hier nicht gesendet werden; sende sie am Computer.',
         greeting: `Hallo, ich bin ${values.name}.`,
         question: `${values.bot} fragt: `,
@@ -1028,7 +1061,7 @@ export function install(rt) {
     // and persist — the cleared state, so a failed reset leaves the disk
     // carrying the old account's cursor exactly as it was.
     const runtime = clearRuntimeKeys === true
-      ? Object.fromEntries(Object.entries(held.data.runtime).filter(([key]) => key !== 'offset' && key !== 'cursor'))
+      ? Object.fromEntries(Object.entries(held.data.runtime).filter(([key]) => key !== 'offset' && key !== 'cursor' && key !== 'wecomCardRegistry'))
       : held.data.runtime
     const data = Object.keys(sent).length > 0 ? { runtime, cards, sent } : { runtime, cards }
     if (held.data.viewCodeSeq > 0) data.viewCodeSeq = held.data.viewCodeSeq
@@ -3954,9 +3987,20 @@ export function install(rt) {
   // was not an answer to this card at all.
   const answerQuestionCard = async (conn, chat, cardKey, labels, senderId, actionId, accountPin, proofRef, expectedEpoch = runtimeEpoch, expectedRunner) => {
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-    const held = openCard(conn, chat.key, cardKey)
+    let held = openCard(conn, chat.key, cardKey)
     if (held === undefined) return false
-    const found = questionById(held.cardKey.slice(2))
+    let found = questionById(held.cardKey.slice(2))
+    // A concurrent answer may be mid-flush: wait for its gate and re-read both
+    // the open card and the question before treating a missing question as stale.
+    while (found === undefined) {
+      const gate = rt.questionAnswerGateFor?.(held.cardKey.slice(2))
+      if (gate === undefined) break
+      await gate
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      held = openCard(conn, chat.key, cardKey)
+      if (held === undefined) return false
+      found = questionById(held.cardKey.slice(2))
+    }
     if (found === undefined) {
       // The question already left the state. For a redelivered button action
       // this can mean its own answer landed but the runtime file lost the
@@ -3971,7 +4015,7 @@ export function install(rt) {
       await sendCardReply(conn, chat, text('stale'))
       return 'stale'
     }
-    const valid = labels.filter(label => (found.question.options ?? []).some(option => option.label === label))
+    const valid = [...new Set(labels.filter(label => (found.question.options ?? []).some(option => option.label === label)))]
     if (valid.length === 0) return false
     if (!canAnswerCard(found.sessionId, found.question, conn, chat)) return false
     const deterministic = typeof actionId === 'string' && actionId.trim() !== ''
@@ -4008,8 +4052,11 @@ export function install(rt) {
     } catch (error) {
       if (error?.durable !== false && error?.staleRunner !== true) requests.delete(requestId)
       if (error?.code === 'bot/stale') {
-        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-        await settleCard(conn.id, held.cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+        // The question was answered/withdrawn elsewhere. Do not write the
+        // card ledger as answered from this losing attempt: only a durable
+        // confirmation may settle the card (the answer itself would have been
+        // confirmed above). Send the stale note and leave settlement to the
+        // normal confirmed path / settleGone.
         assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await sendCardReply(conn, chat, text('stale'))
         await settledEdits(conn)
@@ -4458,7 +4505,18 @@ export function install(rt) {
         // source, an out-of-range pick, several picks on a single choice — is a
         // normal message for the Bot, never swallowed and never 'stale'.
         if (held !== undefined && held.cardKey.startsWith('q:')) {
-          const found = questionById(held.cardKey.slice(2))
+          const questionId = held.cardKey.slice(2)
+          let found = questionById(questionId)
+          while (found === undefined) {
+            // The first answer might be mid-flush (question temporarily removed,
+            // restored on failure): wait for its gate, then re-read the card/question.
+            // Loop because several concurrent answers can wake in sequence.
+            const gate = rt.questionAnswerGateFor?.(questionId)
+            if (gate === undefined) break
+            await gate
+            assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+            if (openCard(conn, msg.chat.key, held.cardKey, { requireDelivered: true }) !== undefined) found = questionById(questionId)
+          }
           if (found !== undefined) {
             const options = found.question.options ?? []
             const inRange = picked.length > 0 && (found.question.multiSelect === true || picked.length === 1)
@@ -4685,13 +4743,15 @@ export function install(rt) {
   // Actions answered through this connection, by their platform id: telegram
   // redelivers a callback_query when the batch retries, and the second delivery
   // must resolve as a no-op instead of appending the same card answer twice.
-  const seenActionIds = new Set()
+  // Remember the acceptance boolean too, so a redelivery with action.id gets the
+  // same answer an id-less adapter would receive from processAction.
+  const seenActionIds = new Map()
   const actionInFlight = new Map()
   const MAX_SEEN_ACTION_IDS = 1000
-  const markActionSeen = (key) => {
-    seenActionIds.add(key)
+  const markActionSeen = (key, accepted) => {
+    seenActionIds.set(key, accepted)
     while (seenActionIds.size > MAX_SEEN_ACTION_IDS) {
-      seenActionIds.delete(seenActionIds.values().next().value)
+      seenActionIds.delete(seenActionIds.keys().next().value)
     }
   }
 
@@ -4700,18 +4760,21 @@ export function install(rt) {
     if (actionId === '') return processAction(conn, action, actionId, accountPin, expectedRunner)
     const accountKey = accountKeyOf(conn, accountPin)
     const actionKey = `${conn.id}:${accountKey}:${actionId}`
-    if (seenActionIds.has(actionKey)) return Promise.resolve()
+    if (seenActionIds.has(actionKey)) return Promise.resolve(seenActionIds.get(actionKey) === true)
     const inFlight = actionInFlight.get(actionKey)
     if (inFlight !== undefined) return inFlight
     const delivery = (async () => {
+      let accepted = false
       try {
-        await processAction(conn, action, actionId, accountPin, expectedRunner)
-        // Only a completed handling earns the durable dedupe mark; a failure
-        // releases it so the redelivery is processed for real.
-        markActionSeen(actionKey)
+        accepted = await processAction(conn, action, actionId, accountPin, expectedRunner)
+        // Cache only an accepted action: a rejected attempt (unpaired, invalid or
+        // stale) must be re-evaluated on replay, matching adapters' releaseSeenEvent
+        // retry contract.
+        if (accepted === true) markActionSeen(actionKey, true)
       } finally {
         if (actionInFlight.get(actionKey) === delivery) actionInFlight.delete(actionKey)
       }
+      return accepted
     })()
     actionInFlight.set(actionKey, delivery)
     return delivery
@@ -4730,35 +4793,71 @@ export function install(rt) {
     const cardKey = data.slice(0, cut)
     const choice = data.slice(cut + 1)
     if (data.startsWith('q:') && cut > 2) {
-      const found = questionById(cardKey.slice(2))
-      const label = found?.question.options?.[Number(choice)]?.label
-      if (label === undefined) {
-        // The question (or this button index) is gone. Never dismiss a
-        // deterministic action as stale before its own receipt was checked:
-        // the question can be gone because this very action answered it, and
-        // an answer that was never durably confirmed must keep the cursor
-        // back instead of being acked as consumed.
+      let found = questionById(cardKey.slice(2))
+      // A prior answer may be mid-flush (question temporarily removed and then
+      // restored on failure): wait for its gate then re-read the open question.
+      // Loop because several concurrent answers can wake in sequence.
+      while (found === undefined) {
+        const gate = rt.questionAnswerGateFor?.(cardKey.slice(2))
+        if (gate === undefined) break
+        await gate
+        assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
+        found = questionById(cardKey.slice(2))
+      }
+      // choice is one option index, or comma-separated indices for a
+      // multi-select vote pick (the WeCom checkbox card composes them). Every
+      // part must be a safe in-range index; any malformed part rejects the
+      // whole pick instead of answering a silent subset. Numeric duplicates
+      // collapse so the settled labels match what the Bot receives.
+      const options = found?.question.options ?? []
+      const parts = choice.split(',')
+      const numeric = parts.every(part => /^\d+$/.test(part))
+      const indices = numeric ? parts.map(Number) : []
+      const uniqueIndices = [...new Set(indices)]
+      const validPick = numeric
+        && indices.length > 0
+        && indices.every(index => Number.isSafeInteger(index) && index >= 0 && index < options.length)
+        && (found?.question.multiSelect === true || uniqueIndices.length === 1)
+      const labels = validPick ? uniqueIndices.map(index => options[index]?.label).filter(l => l !== undefined) : []
+      if (labels.length === 0) {
+        if (found === undefined) {
+          // The question (or this button index) is gone. Never dismiss a
+          // deterministic action as stale before its own receipt was checked:
+          // the question can be gone because this very action answered it, and
+          // an answer that was never durably confirmed must keep the cursor
+          // back instead of being acked as consumed.
+          const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
+          assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
+          if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
+          return consumed === 'answered'
+        }
+        // The question is still open: this is an invalid selection (out-of-range,
+        // malformed or a multi-index pick on a single-select question), not a
+        // settled card. Tell the user the pick was invalid instead of the stale
+        // "already answered" text.
+        await sendCardReply(conn, chat, text('invalidPick'))
+        return false
+      }
+      let accepted = await answerQuestionCard(conn, chat, cardKey, labels, action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
+      if (accepted === false) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
-        return
+        accepted = consumed === 'answered' ? 'answered' : false
       }
-      const answered = await answerQuestionCard(conn, chat, cardKey, [label], action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
-      if (answered === false) {
-        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
-        assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
-        if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
-      }
-      return
+      return accepted === 'answered'
     }
     if (data.startsWith('v:') && cut > 2) {
-      const answered = /^\d+$/.test(choice) && await answerViewCard(conn, chat, cardKey, Number(choice), action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
+      let answered = /^\d+$/.test(choice) && await answerViewCard(conn, chat, cardKey, Number(choice), action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
       if (answered === false) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
+        answered = consumed === 'answered' ? 'answered' : false
       }
-      return
+      // Report the real acceptance (including a receipt-confirmed repeat) so
+      // platforms that grey cards out on `true` (WeCom) do so for view cards too.
+      return answered === 'answered'
     }
     if (data.startsWith('a:') && cut > 2) {
       if (choice === 'allow' || choice === 'reject') {
@@ -4766,17 +4865,24 @@ export function install(rt) {
         const answered = await answerApprovalCard(conn, chat, cardKey, choice, actionEpoch, actionRunner)
         if (answered === 'answered' && shouldClaimApprovalChat(conn, chat, entry)) claimChat(conn, chat, action.sender.id)
         else if (answered === false) await sendCardReply(conn, chat, text('stale'))
+        return answered === 'answered'
       }
-      return
+      return false
     }
     if (data.startsWith('p:') && cut > 2 && (choice === 'allow' || choice === 'reject')) {
       const id = cardKey.slice(2)
       if (isLocalOnlyApprovalId(id)) await sendCardReply(conn, chat, refusedApprovalText(id))
       else await sendCardReply(conn, chat, text('stale'))
     }
+    return false
   }
 
   // ------------------------------------------------------------------ cards
+  // Card text stays complete here: detail.text and detail.code ride the card
+  // body whole, because every platform panel can render them and shortening
+  // them here would leak beyond the WeCom card scope (its compact summary —
+  // short path in the card desc, full text as a readable plain detail — is the
+  // WeCom adapter's job, driven by the `approvalPath` field on the buttons).
   const cardText = {
     question: (bot, question) => {
       const options = (question.options ?? []).map((option, index) => `${index + 1}. ${option.label}${option.description ? ` — ${option.description}` : ''}`).join('\n')
@@ -4788,8 +4894,47 @@ export function install(rt) {
       : `${text('approval', { bot })}${entry.tool}${entry.reason ? ` — ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`),
   }
   const cardButtons = {
-    question: (question) => (question.multiSelect === true ? undefined : (question.options ?? []).map((option, index) => ({ data: `q:${question.id}:${index}`, label: option.label }))),
-    approval: (id) => [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }],
+    question: (question, botName = '') => {
+      const options = (question.options ?? []).map((option, index) => ({
+        id: `q:${question.id}:${index}`,
+        label: String(option.label ?? ''),
+        description: typeof option.description === 'string' ? option.description : '',
+      }))
+      const buttons = options.map(option => ({ data: option.id, label: option.label }))
+      // Multi-select questions vote too: the WeCom adapter reads the flag off
+      // the array and renders a mode-1 checkbox card (multi-pick + submit);
+      // the number-reply path keeps working everywhere.
+      if (question.multiSelect === true) buttons.multiSelect = true
+      // Structured card facts let the WeCom adapter build its title/desc
+      // without parsing localized markdown; other platforms ignore this field.
+      buttons.card = {
+        kind: 'question',
+        title: String(botName ?? ''),
+        text: String(question.question ?? ''),
+        detail: typeof question.detail === 'string' ? question.detail : '',
+        multiSelect: question.multiSelect === true,
+        options,
+      }
+      return buttons
+    },
+    approval: (id, detailPath, entry, botName = '') => {
+      const buttons = [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }]
+      // A shortened primary argument for card budgets (pure paths only — see
+      // approval-path.js); the WeCom adapter reads it off the array, every
+      // other platform ignores it.
+      if (typeof detailPath === 'string' && detailPath !== '') buttons.approvalPath = detailPath
+      buttons.card = {
+        kind: 'approval',
+        title: String(botName ?? ''),
+        shortPath: typeof detailPath === 'string' ? detailPath : '',
+        tool: String(entry?.tool ?? ''),
+        reason: String(entry?.reason ?? ''),
+        detailText: String(entry?.detail?.text ?? ''),
+        detailCode: String(entry?.detail?.code ?? ''),
+        detailCodeField: String(entry?.detail?.codeField ?? ''),
+      }
+      return buttons
+    },
   }
 
   const sendCard = async (conn, cardKey, targets, body, buttons, numbered = false, tokenView) => {
@@ -4936,6 +5081,7 @@ export function install(rt) {
         chat: { key: chatKey, kind: chat.kind, title: chat.title },
         text: message,
         buttons,
+        ...(buttons?.card !== undefined ? { card: buttons.card } : {}),
         inFlightCard: flightKey,
         cardEpoch,
         beforeSend: cardAliveBeforeSend,
@@ -4963,7 +5109,11 @@ export function install(rt) {
         if (origin === undefined || origin.conn.id !== conn.id) continue
         sentQuestions.add(question.id)
         withheldQuestions.delete(question.id)
-        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
+        // Multi-select questions vote only where the button card can carry a
+        // multi-pick + submit (WeCom's checkbox card); everywhere else they keep
+        // the number-reply path, whose in-range check already accepts several picks.
+        const questionPlatform = imPlatform(conn.platform)
+        const buttons = questionPlatform?.buttons === true && (question.multiSelect !== true || questionPlatform?.multiPickButtons === true) ? cardButtons.question(question, bot.name) : undefined
         await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], cardText.question(bot.name, question), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
@@ -4981,7 +5131,7 @@ export function install(rt) {
           continue
         }
         const cardKey = `a:${entry.id}`
-        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id) : undefined
+        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id, approvalDetailPath(entry), entry, bot?.name ?? '?') : undefined
         await sendCard(conn, cardKey, targets, cardText.approval(bot?.name ?? '?', entry), buttons, true)
       }
       // Secret requests: text only — the key is typed on the computer or phone.
@@ -5091,6 +5241,10 @@ export function install(rt) {
       let touched = false
       let needsEdit = false
       const openIds = new Set(Object.values(state.questions ?? {}).map(question => `q:${question.id}`))
+      // A question briefly absent from state while its answer is being persisted
+      // (answerQuestion deletes it before flushing and restores it on failure) is
+      // still open: do not mark its IM cards answered or prune them mid-flight.
+      for (const questionId of rt.inFlightQuestionIds?.() ?? []) openIds.add(`q:${questionId}`)
       const openSecret = new Set(Object.values(state.secretRequests ?? {}).flat().filter(entry => entry.status === 'pending').map(entry => `s:${entry.id}`))
       const openViews = new Set(Object.values(state.views ?? {}).map(view => `v:${view.id}`))
       const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, localOnly: isLocalOnlyApprovalEntry(entry) }))
@@ -5132,6 +5286,17 @@ export function install(rt) {
         const recentCode = entries.some(entry => entry.code !== undefined && Number(entry.code.slice(1)) > data.viewCodeSeq - RECENT_VIEW_CODES_KEEP)
         if (droppable && !recentCode) {
           delete data.cards[cardKey]
+          // Drop persisted WeCom card-registry entries for this settled card too:
+          // their summaries and pending-grey state must not outlive the card.
+          const registry = data.runtime?.wecomCardRegistry
+          if (registry !== null && typeof registry === 'object' && !Array.isArray(registry)) {
+            for (const [taskId, reg] of Object.entries(registry)) {
+              if (reg === null || typeof reg !== 'object') continue
+              if (reg.cardKey === cardKey || (reg.cardKey === undefined && entries.some(entry => entry.chatKey === reg.chatKey))) {
+                delete registry[taskId]
+              }
+            }
+          }
           pruned = true
         }
       }
@@ -5293,6 +5458,9 @@ export function install(rt) {
       }
       delete held.data.runtime.offset
       delete held.data.runtime.cursor
+      // The account-swapped connection must not inherit the old account's WeCom
+      // card registry (card titles/approval summaries/pending greys).
+      delete held.data.runtime.wecomCardRegistry
       return true
     }
   }
@@ -5537,12 +5705,22 @@ export function install(rt) {
           if (current === undefined) return Promise.reject(staleRunnerError())
           return trackOutbound(onAction(current, accountPin(), runner)(action).catch(markUnretryable))
         },
+        isPaired: (senderId) => {
+          const current = liveConn()
+          return current !== undefined && paired(current, String(senderId ?? ''))
+        },
         onStatus: (next) => {
           if (!adapterAlive()) return
           if (next?.account?.id !== undefined && next.account.id !== null) {
             runner.accountId = next.account.id
           }
           pinOnStatus(next)
+        },
+        // User-visible card chrome follows the active IM language (English default).
+        strings: {
+          submit: text('submit'),
+          submitted: text('submitted'),
+          emptyPickHint: text('emptyPickHint'),
         },
       })
       // A stop() or disable/swap during connect took the slot or eligibility back:
@@ -8373,7 +8551,7 @@ export function install(rt) {
           await sendCard(origin.conn, `p:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], text('privacyApproval', { bot: bot?.name ?? '?' }))
           return
         }
-        const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id) : undefined
+        const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id, approvalDetailPath(data), data, bot?.name ?? '?') : undefined
         await sendCard(origin.conn, `a:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], cardText.approval(bot?.name ?? '?', data), buttons, true)
       })().catch(error => rt.warn('ds-bot: im approval card failed: %s', error)))
       return

@@ -19,7 +19,7 @@ const execFileP = promisify(execFile)
 // exact case, so a lowercase handshake gets a 404. And like the real gateway it
 // refuses an aibot_send_msg without a non-empty string chatid: the conversation
 // id travels in `chatid` for group and direct chats alike, never in `userid`.
-async function fakeWecom({ rejectStatus, subscribeReply, respondReply } = {}) {
+async function fakeWecom({ rejectStatus, subscribeReply, respondReply, sendReply, updateReply } = {}) {
   const packets = []
   const upgrades = []
   const wss = await fakeWsServer({
@@ -46,13 +46,20 @@ async function fakeWecom({ rejectStatus, subscribeReply, respondReply } = {}) {
             ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, ...reply }))
           }
         }
+        if (packet.cmd === 'aibot_respond_update_msg') {
+          const reply = typeof updateReply === 'function' ? updateReply(packet) : (updateReply ?? { errcode: 0, errmsg: 'ok' })
+          if (reply !== undefined) {
+            ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, ...reply }))
+          }
+        }
         if (packet.cmd === 'aibot_send_msg') {
           const chatid = packet.body?.chatid
           if (typeof chatid !== 'string' || chatid === '') {
             ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, errcode: 40058, errmsg: 'invalid chatid' }))
             return
           }
-          ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }))
+          const reply = typeof sendReply === 'function' ? sendReply(packet) : (sendReply ?? { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } })
+          if (reply !== undefined) ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, ...reply }))
         }
       })
     },
@@ -157,6 +164,345 @@ test('a single chat is direct, a template-card event reports the action', async 
   assert.equal(messages[0].chat.kind, 'direct')
   assert.equal(messages[0].chat.key, 'u1')
   assert.equal(actions[0].data, 'q:q1:0')
+})
+
+// A question with buttons rides a vote_interaction card: text_notice renders no
+// interactive fields on smart robots (button_selection is silently dropped), so
+// the checkbox card with a submit button is the only shape that answers.
+test('a question with buttons sends a vote_interaction checkbox card', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which card?\n1. 910\n2. 910B',
+    buttons: [{ data: 'q:q1:0', label: '910' }, { data: 'q:q1:1', label: '910B' }],
+  })
+  const sent = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.ok(sent, 'the card went out')
+  assert.equal(sent.body.chatid, 'u1')
+  assert.equal(sent.body.msgtype, 'template_card', 'the card must ride a template_card frame, not markdown')
+  const card = sent.body.template_card
+  assert.equal(card.card_type, 'vote_interaction')
+  assert.equal(card.main_title.title, 'Chief asks')
+  assert.equal(card.main_title.desc, 'Which card?')
+  assert.equal(card.checkbox.question_key, 'choice')
+  assert.equal(card.checkbox.mode, 0)
+  assert.deepEqual(card.checkbox.option_list, [{ id: 'q:q1:0', text: '910' }, { id: 'q:q1:1', text: '910B' }])
+  assert.deepEqual(card.submit_button, { text: 'Submit', key: 'submit' })
+  assert.equal(card.button_selection, undefined)
+})
+
+// A multi-select question renders the mode-1 checkbox card, and the official
+// "<=11 chars" per option is a soft suggestion: labels reach the client whole
+// (the client ellipsizes what a line cannot hold) instead of being sliced
+// mid-word before WeCom ever sees them.
+test('a multi-select question sends a mode-1 card and keeps long labels whole', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const longLabel = 'DeepSeek-V4，旗舰 MoE 架构，生产级高并发推理首选'
+  const buttons = [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: longLabel }]
+  buttons.multiSelect = true
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons,
+  })
+  const sent = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.equal(sent.body.msgtype, 'template_card')
+  const card = sent.body.template_card
+  assert.equal(card.checkbox.mode, 1)
+  assert.equal(card.checkbox.option_list[1].text, longLabel)
+  assert.ok(card.checkbox.option_list[1].text.length > 11)
+})
+
+// WeCom renders each checkbox option on a single line and never wraps, so a
+// question whose options outgrow the card is preceded by a plain markdown
+// message holding the full text while the card stays interactive.
+test('a question with long options is preceded by a full-text markdown message', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const longLabel = 'DeepSeek-V4，旗舰 MoE 架构，生产级高并发推理首选，资源成本较高'
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: `Chief asks: Which model?\n1. ${longLabel}`,
+    buttons: [{ data: 'q:q1:0', label: longLabel }],
+  })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.markdown !== undefined))
+  assert.ok(detail.body.markdown.content.includes(longLabel), 'the full text reached the chat as markdown')
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.equal(card.body.template_card.card_type, 'vote_interaction', 'the card still went out after the detail')
+  assert.ok(fake.packets.indexOf(detail) < fake.packets.indexOf(card), 'the detail preceded the card')
+})
+
+// A checkbox vote answers with selected_items whose option ids are the button
+// data payloads, and the fields arrive FLAT on body.event under "eventtype".
+// The submit event greys the card out through the same req_id AFTER the core
+// accepted the action — update_template_card must land inside WeCom's
+// 5-second window — with the pick highlighted, and the core receives the picks
+// as one comma-composed "q:<qid>:i1,i2" action for a multi-select vote.
+test('structured question cards keep literal characters, colon bot names and hidden detail', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const buttons = [{ data: 'q:q1:0', label: 'Yes' }, { data: 'q:q1:1', label: 'No' }]
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Ops:ProdBot asks: Clean *.log?\\nProd only\\n1. Yes — v2 cluster\\n2. No',
+    buttons,
+    card: {
+      kind: 'question',
+      title: 'Ops:ProdBot',
+      text: 'Clean *.log?',
+      detail: 'Prod only',
+      multiSelect: false,
+      options: [
+        { id: 'q:q1:0', label: 'Yes', description: 'v2 cluster' },
+        { id: 'q:q1:1', label: 'No', description: '' },
+      ],
+    },
+  })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'))
+  assert.ok(detail, 'hidden detail/option descriptions force the full markdown message')
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.equal(card.body.template_card.main_title.title, 'Ops:ProdBot')
+  assert.equal(card.body.template_card.main_title.desc, 'Clean *.log?')
+  assert.deepEqual(card.body.template_card.checkbox.option_list.map(option => option.text), ['Yes', 'No'])
+})
+
+test('short structured question cards skip the extra markdown detail message', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const buttons = [{ data: 'q:q1:0', label: 'A' }, { data: 'q:q1:1', label: 'B' }]
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Pick?',
+    buttons,
+    card: { kind: 'question', title: 'Chief', text: 'Pick?', detail: '', multiSelect: false, options: [{ id: 'q:q1:0', label: 'A', description: '' }, { id: 'q:q1:1', label: 'B', description: '' }] },
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.equal(card.body.template_card.main_title.title, 'Chief')
+  assert.equal(card.body.template_card.main_title.desc, 'Pick?')
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'), false)
+})
+
+test('structured approval cards use bot title and short facts without the English greeting in desc', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const buttons = [{ data: 'a:a1:allow', label: 'Allow once' }, { data: 'a:a1:reject', label: 'Reject' }]
+  buttons.approvalPath = 'prod/config.yaml'
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Ops:ProdBot asks for approval: write_file — update config\\n/data/prod/config.yaml',
+    buttons,
+    card: { kind: 'approval', title: 'Ops:ProdBot', shortPath: 'prod/config.yaml', tool: 'write_file', reason: 'update config', detailText: '', detailCode: '/data/prod/config.yaml' },
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.equal(card.body.template_card.main_title.title, 'Ops:ProdBot')
+  assert.equal(card.body.template_card.main_title.desc, 'prod/config.yaml ｜ write_file ｜ update config')
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'), false)
+})
+
+test('a failed full-text detail send rejects the card send instead of sending a truncated card', async (t) => {
+  const fake = await fakeWecom({ sendReply: packet => (packet.body?.msgtype === 'markdown' ? { errcode: 45009, errmsg: 'rate limited' } : { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }) })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const buttons = [{ data: 'a:a1:allow', label: 'Allow once' }, { data: 'a:a1:reject', label: 'Reject' }]
+  buttons.approvalPath = 'prod/config.yaml'
+  await assert.rejects(() => handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'approval detail '.repeat(20),
+    buttons,
+    card: { kind: 'approval', title: 'Chief', shortPath: 'prod/config.yaml', tool: 'write_file', reason: 'update config '.repeat(10), detailText: '', detailCode: '/data/prod/config.yaml' },
+  }))
+  assert.equal(fake.packets.some(packet => packet.body?.template_card !== undefined), false, 'no truncated card was sent after the detail failed')
+})
+
+test('a vote event greys the card out and reports the composed multi-pick', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async action => { actions.push(action); return true }, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons: Object.assign([{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }], { multiSelect: true }),
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-vote' },
+    body: {
+      msgid: 'm-vote', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: taskId,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0', 'q:q1:1'] } }] },
+      },
+    },
+  })
+  const update = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_update_msg'))
+  assert.ok(update, 'the grey-out update went out')
+  assert.equal(update.headers.req_id, 'req-vote', 'the update rides the event req_id')
+  const grey = update.body.template_card
+  assert.equal(grey.card_type, 'vote_interaction')
+  assert.equal(update.body.msgtype, undefined, 'the grey-out rides update_template_card, no msgtype')
+  assert.equal(grey.task_id, taskId)
+  assert.equal(grey.checkbox.disable, true)
+  assert.equal(grey.checkbox.mode, 1)
+  assert.deepEqual(grey.checkbox.option_list.map(o => o.is_checked), [true, true], 'the pick stays visible')
+  assert.equal(await until(() => actions.length === 1) && actions[0].data, 'q:q1:0,1', 'the multi-pick composes into one action')
+})
+
+test('a reconnect while a card answer is pending sends an active receipt, never the old req_id update', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  let releaseAction
+  const gate = new Promise(resolve => { releaseAction = resolve })
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {},
+    onAction: async action => { actions.push(action); await gate; return true },
+    onStatus: status => statuses.push(status),
+  })
+  t.after(() => { releaseAction(); handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Pick?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-old-vote' },
+    body: {
+      msgid: 'm-vote-reconnect', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: taskId,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] },
+      },
+    },
+  })
+  await until(() => actions.length === 1)
+  ws.close()
+  await until(() => fake.sockets[1])
+  await until(() => statuses.filter(status => status.state === 'ready').length >= 2)
+  releaseAction()
+  const receipt = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown' && packet.body?.markdown?.content === 'Qwen'))
+  assert.ok(receipt, 'the accepted answer sends an active receipt after the reconnect')
+  assert.equal(
+    fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg' && packet.headers.req_id === 'req-old-vote'),
+    false,
+    'the old req_id update is never sent over the new socket',
+  )
+})
+
+test('a card answer completed after the 5s update window sends an active receipt instead of an update frame', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const realNow = Date.now
+  let skew = 0
+  Date.now = () => realNow() + skew
+  t.after(() => { Date.now = realNow })
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {},
+    onAction: async () => { skew = 6000; return true },
+    onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Pick?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-expired-vote' },
+    body: {
+      msgid: 'm-vote-expired', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: taskId,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] },
+      },
+    },
+  })
+  const receipt = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown' && packet.body?.markdown?.content === 'Qwen'))
+  assert.ok(receipt, 'the accepted answer sends an active receipt when the update window is gone')
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'), false, 'no stale update frame is sent')
+})
+
+// The core owns authorization: when it rejects the action (an unpaired group
+// member, a stale card), the card must stay untouched — greying it out
+// unconditionally let a stranger disable the card for everyone in a group.
+test('a rejected action never greys the card out', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async () => false, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-vote' },
+    body: {
+      msgid: 'm-vote', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: taskId,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] },
+      },
+    },
+  })
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'), false, 'the rejected action left the card interactive')
+})
+
+// The gateway limits option text to 128 UTF-8 bytes: a pure-CJK label at 60
+// chars is 180 bytes and would be refused. The truncation walks code points,
+// so it never splits a surrogate pair either.
+test('an option label is truncated on a UTF-8 byte budget without splitting code points', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const cjk = '深'.repeat(45) // 45 chars = 135 UTF-8 bytes
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons: [{ data: 'q:q1:0', label: cjk }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const text = card.body.template_card.checkbox.option_list[0].text
+  assert.ok(Buffer.byteLength(text, 'utf8') <= 120, `the label fits the byte budget (got ${Buffer.byteLength(text, 'utf8')})`)
+  assert.ok(text.endsWith('深'), 'the cut lands on a code point boundary')
+  assert.ok(text.length < 45, 'the label was actually shortened')
 })
 
 // The official contract: 用户在群聊中@机器人或向机器人发送单聊消息时推送回调 —
@@ -1570,6 +1916,270 @@ test('a send started synchronously inside onMessage does not deadlock', async (t
   assert.equal(respond.headers.req_id, 'req-sync')
 })
 
+// ---- Re-review round (2026-12-07): P2 findings ----
+
+// End to end in a group: an unpaired member's submit is rejected by the core,
+// and a rejected action must leave the card interactive for the paired ones —
+// the grey-out frame carries no userids in groups, so sending it anyway would
+// lock the whole group out of the card.
+test("an unpaired group member's rejected submit never greys the group card out", async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async action => { actions.push(action); return false }, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'g1', kind: 'group' }, {
+    text: 'Chief asks: Which model?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-group' },
+    body: {
+      msgid: 'm-group', chattype: 'group', chatid: 'g1', from: { userid: 'stranger' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:1'] } }] },
+      },
+    },
+  })
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'), false, 'the rejected group action left the card interactive')
+  assert.equal(actions.length, 1, 'the action still reached the core for its authorization decision')
+  assert.equal(actions[0].chat.kind, 'group')
+})
+
+// The registry entry dies with the restart or the 30-minute budget, but the
+// core's acceptance stands: grey the card out from what the event itself
+// carries instead of leaving an answered card clickable.
+test('a submit for a card without a registry entry still greys the card out from the event', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const warns = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), log: { warn: (...args) => warns.push(args.join(' ')) } }, { onMessage: () => {}, onAction: async () => true, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-stale' },
+    body: {
+      msgid: 'm-stale', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: 'dsbot_q_gone',
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q9:0'] } }] },
+      },
+    },
+  })
+  const update = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_update_msg'))
+  assert.equal(update.body.template_card.checkbox.disable, true, 'the stale card still gets greyed out')
+  assert.deepEqual(update.body.template_card.checkbox.option_list.map(o => o.is_checked), [true], 'the pick stays visible')
+  assert.equal(update.body.template_card.main_title.title, 'Submitted')
+  assert.ok(warns.some(line => line.includes('dsbot_q_gone')), 'the missing registry entry is logged')
+})
+
+// A submit with nothing selected has no answer for the core: answer the user
+// on the event's own passive channel instead of forwarding a bare 'submit'.
+test('an empty submit asks the user to pick first and never reaches the core', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async action => { actions.push(action); return true }, isPaired: () => true, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-empty' },
+    body: {
+      msgid: 'm-empty', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: 'dsbot_q_x', event_key: 'submit' },
+    },
+  })
+  const hint = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_msg'))
+  assert.equal(hint.headers.req_id, 'req-empty', 'the hint rides the event req_id')
+  assert.equal(hint.body.msgtype, 'markdown', 'the hint carries a wire msgtype')
+  assert.equal(hint.body.markdown.content, 'Select at least one option before submitting.', 'the hint names the problem in English by default')
+  assert.equal(actions.length, 0, 'the empty submit never reached the core')
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'), false, 'nothing was greyed out')
+})
+
+test('an unpaired sender gets no empty-pick hint', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {}, onAction: async action => { actions.push(action); return true },
+    isPaired: () => false, onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-empty-unpaired' },
+    body: {
+      msgid: 'm-empty-unpaired', chattype: 'group', from: { userid: 'stranger' },
+      event: { eventtype: 'template_card_event', task_id: 'dsbot_q_x', event_key: 'submit' },
+    },
+  })
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_msg'), false, 'no passive hint for an unpaired sender')
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'), false, 'no active hint for an unpaired sender')
+  assert.equal(actions.length, 0)
+})
+
+test('a card event forwards its msgid as the action id for core dedupe', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {}, onAction: async action => { actions.push(action); return true }, onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-id-check' },
+    body: {
+      msgid: 'm-id-check', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: 'dsbot_q_x', event_key: 'q:q1:0' },
+    },
+  })
+  await until(() => actions.length === 1)
+  assert.equal(actions[0].id, 'm-id-check', 'the event msgid is forwarded as action.id')
+  assert.equal(actions[0].messageId, 'm-id-check')
+})
+
+test('a short choice-bearing view card sends its body text as markdown before the card', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief shared a card:\nConfirm deploy?\n1. Yes\n2. No\n(numbers)',
+    buttons: [{ data: 'v:view1:0', label: 'Yes' }, { data: 'v:view1:1', label: 'No' }],
+  })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg'
+    && packet.body?.msgtype === 'markdown' && String(packet.body.markdown?.content ?? '').includes('Confirm deploy?')))
+  assert.ok(detail, 'the card body is delivered as a detail message')
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.ok(fake.packets.indexOf(detail) < fake.packets.indexOf(card), 'the full text precedes the card')
+  assert.equal(card.body.template_card.checkbox.option_list.length, 2)
+  assert.equal(card.body.template_card.main_title.desc, 'Confirm deploy?', 'the header-only card shows the body line as its description')
+})
+
+test('an unpaired sender or wrong chat cannot trigger a pending-grey retry', async (t) => {
+  const updates = []
+  const fake = await fakeWecom({
+    updateReply: packet => {
+      updates.push(packet)
+      return updates.length === 1 ? { errcode: 40058, errmsg: 'refused' } : { errcode: 0, errmsg: 'ok' }
+    },
+  })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {}, onAction: async () => true,
+    isPaired: senderId => senderId === 'u1',
+    onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Pick?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  const makeEvent = (msgid, reqId, userId) => ({
+    cmd: 'aibot_event_callback', headers: { req_id: reqId },
+    body: {
+      msgid, chattype: 'single', from: { userid: userId },
+      event: { eventtype: 'template_card_event', task_id: taskId, selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } },
+    },
+  })
+  fake.push(ws, makeEvent('m-pg-auth-1', 'req-pg-auth-1', 'u1'))
+  await until(() => updates.length === 1)
+  // An unpaired member in another chat cannot trigger the grey-out retry.
+  fake.push(ws, makeEvent('m-pg-auth-2', 'req-pg-auth-2', 'u2'))
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(updates.length, 1, 'unpaired sender did not trigger a grey-out retry')
+  // The paired sender in the original chat can retry it.
+  fake.push(ws, makeEvent('m-pg-auth-3', 'req-pg-auth-3', 'u1'))
+  const second = await until(() => updates.length >= 2 ? updates[1] : undefined)
+  assert.ok(second, 'the paired sender retried the grey-out')
+  assert.equal(second.headers.req_id, 'req-pg-auth-3')
+})
+
+// The gateway replays card events: the same msgid must run the action once and
+// grey the card out once, whatever the transport retries.
+test('a replayed card event runs the action once', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async action => { actions.push(action); return true }, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const event = {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-vote' },
+    body: {
+      msgid: 'm-vote-replay', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] },
+      },
+    },
+  }
+  fake.push(ws, event)
+  const update = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_update_msg'))
+  fake.push(ws, { ...event, headers: { req_id: 'req-vote-2' } })
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(actions.length, 1, 'the replayed msgid did not run the action again')
+  assert.equal(fake.packets.filter(packet => packet.cmd === 'aibot_respond_update_msg').length, 1, 'the grey-out went out once')
+  assert.equal(update.headers.req_id, 'req-vote')
+})
+
+// A long approval must stay readable before it is approved: the full text goes
+// out as a plain markdown detail ahead of the card, and the shortened primary
+// argument rides the card desc through buttons.approvalPath.
+test('a long approval sends the full text as detail before the card and shows the short path on it', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const longCommand = 'sh -c "cat ' + 'deep/'.repeat(30) + 'nested/config.yaml"'
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: `审批请求：写入文件 — 修改生产配置\n${longCommand}\n${'详细说明。'.repeat(40)}`,
+    buttons: Object.assign([{ data: 'a:a1:allow', label: '允许' }, { data: 'a:a1:reject', label: '拒绝' }], { approvalPath: 'prod/config.yaml' }),
+  })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'))
+  assert.ok(detail.body.markdown.content.includes(longCommand), 'the full command is readable in the plain detail')
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const detailIndex = fake.packets.indexOf(detail)
+  const cardIndex = fake.packets.indexOf(card)
+  assert.ok(detailIndex < cardIndex, 'the detail precedes the card')
+  assert.ok(card.body.template_card.main_title.desc.startsWith('prod/config.yaml ｜ 写入文件'), 'the desc opens with the short path')
+  assert.ok(card.body.template_card.main_title.desc.endsWith('…'), 'the desc stays inside the card budget')
+})
+
 test('WeCom check() rejects immediately when the socket closes before answering subscribe', async (t) => {
   const wss = await fakeWsServer({
     checkUpgrade: () => undefined,
@@ -1615,10 +2225,11 @@ test('WeCom handles disconnected_event, parses inbound quotes, skips redundant r
   assert.equal(statuses.filter(s => s.state === 'ready').length, 1, 'send receipt did not emit extra ready status')
   const cardSend = fake.packets.findLast(p => p.cmd === 'aibot_send_msg')
   assert.equal(cardSend.body.msgtype, 'template_card')
-  assert.equal(Array.from(cardSend.body.template_card.main_title.title).length, 100)
+  assert.equal(cardSend.body.template_card.card_type, 'vote_interaction')
+  assert.equal(Array.from(cardSend.body.template_card.main_title.title).length, 26)
   assert.ok(!/[\uD800-\uDBFF]$/.test(cardSend.body.template_card.main_title.title))
-  assert.equal(Array.from(cardSend.body.template_card.button_selection.option_list[0].text).length, 30)
-  assert.ok(!/[\uD800-\uDBFF]$/.test(cardSend.body.template_card.button_selection.option_list[0].text))
+  assert.equal(Array.from(cardSend.body.template_card.checkbox.option_list[0].text).length, 30)
+  assert.ok(!/[\uD800-\uDBFF]$/.test(cardSend.body.template_card.checkbox.option_list[0].text))
 
   // Inbound quotes (text, voice, mixed) are parsed into quote: { ids: [], text }.
   fake.push(ws, {
@@ -1837,4 +2448,543 @@ test('WeCom preserves previousMessageId when passive receipt omits msgid and sco
     () => handle4.send({ key: 'u1', kind: 'direct' }, { text: 'in flight before peer close' }),
     error => error.unknown === true && /closed before send was acknowledged/.test(error.message),
   )
+})
+
+test('a transient onAction failure releases the msgid so a gateway replay is accepted and greyed', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  let attempts = 0
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {},
+    onAction: async () => { attempts += 1; if (attempts === 1) throw new Error('temporary failure'); return true },
+    onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Pick?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const event = {
+    cmd: 'aibot_event_callback',
+    body: {
+      msgid: 'm-retry', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] },
+      },
+    },
+  }
+  fake.push(ws, { ...event, headers: { req_id: 'req-fail' } })
+  await until(() => attempts === 1)
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'), false, 'the failed attempt did not grey the card')
+  fake.push(ws, { ...event, headers: { req_id: 'req-retry' } })
+  const update = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_update_msg'))
+  assert.ok(update, 'the gateway replay was accepted and greyed the card')
+  assert.equal(attempts, 2, 'the replayed msgid ran the action again instead of being swallowed')
+  assert.equal(update.headers.req_id, 'req-retry')
+})
+
+test('grey-out waits for the gateway receipt and retries from the kept registry entry', async (t) => {
+  const updatePackets = []
+  const fake = await fakeWecom({
+    updateReply: packet => {
+      updatePackets.push(packet)
+      return updatePackets.length === 1 ? { errcode: 40058, errmsg: 'refused' } : { errcode: 0, errmsg: 'ok' }
+    },
+  })
+  const statuses = []
+  let actions = 0
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {},
+    onAction: async () => { actions += 1; return true },
+    isPaired: senderId => senderId === 'u1',
+    onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const buttons = Object.assign([
+    { data: 'q:q1:0', label: 'Qwen' },
+    { data: 'q:q1:1', label: 'DeepSeek' },
+  ], { multiSelect: true })
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Pick models?',
+    buttons,
+    card: {
+      kind: 'question', title: 'Chief', text: 'Pick models?', detail: '',
+      multiSelect: true,
+      options: [
+        { id: 'q:q1:0', label: 'Qwen', description: '' },
+        { id: 'q:q1:1', label: 'DeepSeek', description: '' },
+      ],
+    },
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  const event = {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-grey-1' },
+    body: {
+      msgid: 'm-grey-1', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: taskId,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] },
+      },
+    },
+  }
+  fake.push(ws, event)
+  const receipt = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown' && packet.body?.markdown?.content === 'Qwen'))
+  assert.ok(receipt, 'the failed grey-out falls back to an active receipt')
+  await until(() => updatePackets.length === 1)
+  assert.equal(updatePackets[0].headers.req_id, 'req-grey-1')
+  assert.equal(actions, 1)
+  // A replay arrives: the registry entry survived the refused update, and its
+  // labels/mode rebuild the original card instead of an index-only degraded one.
+  fake.push(ws, { ...event, headers: { req_id: 'req-grey-2' }, body: { ...event.body, msgid: 'm-grey-2' } })
+  const second = await until(() => updatePackets.length >= 2 ? updatePackets[1] : undefined)
+  assert.ok(second, 'the grey-out was retried and acknowledged')
+  assert.equal(second.headers.req_id, 'req-grey-2')
+  const grey = second.body.template_card
+  assert.equal(grey.main_title.title, 'Chief')
+  assert.equal(grey.checkbox.disable, true)
+  assert.equal(grey.checkbox.mode, 1)
+  assert.deepEqual(grey.checkbox.option_list.map(o => o.text), ['Qwen', 'DeepSeek'])
+  assert.deepEqual(grey.checkbox.option_list.map(o => o.is_checked), [true, false])
+  assert.equal(grey.submit_button.text, 'Submitted')
+  assert.equal(actions, 1, 'the replayed notification did not answer the question twice')
+})
+
+test('a restarted adapter restores the card registry and greys the original card with labels and mode', async (t) => {
+  const fake = await fakeWecom()
+  const store = {}
+  const sharedRuntime = { get: () => store, set: patch => Object.assign(store, patch) }
+  const statuses1 = []
+  const handle1 = wecom.connect(FIELDS, { ...env(fake), runtime: sharedRuntime }, {
+    onMessage: () => {}, onAction: async () => true, onStatus: status => statuses1.push(status),
+  })
+  await until(() => fake.sockets[0])
+  await until(() => statuses1.some(status => status.state === 'ready'))
+  const buttons = Object.assign([
+    { data: 'q:q1:0', label: 'Qwen' },
+    { data: 'q:q1:1', label: 'DeepSeek' },
+  ], { multiSelect: true })
+  await handle1.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Pick models?',
+    buttons,
+    card: {
+      kind: 'question', title: 'Chief', text: 'Pick models?', detail: '', multiSelect: true,
+      options: [
+        { id: 'q:q1:0', label: 'Qwen', description: '' },
+        { id: 'q:q1:1', label: 'DeepSeek', description: '' },
+      ],
+    },
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  assert.ok(store.wecomCardRegistry?.[taskId], 'the registry entry is mirrored into the connection runtime')
+  handle1.stop()
+  await new Promise(done => setTimeout(done, 100))
+
+  const statuses2 = []
+  let actionCalls = 0
+  const handle2 = wecom.connect(FIELDS, { ...env(fake), runtime: sharedRuntime }, {
+    onMessage: () => {},
+    onAction: async () => { actionCalls += 1; return true },
+    onStatus: status => statuses2.push(status),
+  })
+  t.after(() => { handle2.stop(); fake.close() })
+  const ws2 = await until(() => fake.sockets[1])
+  await until(() => statuses2.some(status => status.state === 'ready'))
+  fake.push(ws2, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-restart-grey' },
+    body: {
+      msgid: 'm-restart-grey', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: taskId,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:1'] } }] },
+      },
+    },
+  })
+  const update = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_update_msg'))
+  assert.ok(update, 'the restarted adapter greyed the card')
+  const grey = update.body.template_card
+  assert.equal(grey.main_title.title, 'Chief')
+  assert.equal(grey.main_title.desc, 'Pick models?')
+  assert.equal(grey.checkbox.mode, 1)
+  assert.deepEqual(grey.checkbox.option_list.map(o => o.text), ['Qwen', 'DeepSeek'])
+  assert.deepEqual(grey.checkbox.option_list.map(o => o.is_checked), [false, true])
+  assert.equal(actionCalls, 1)
+})
+
+test('an empty submit without a req_id still delivers the hint through an active message', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  let actions = 0
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {}, onAction: async () => { actions += 1; return true }, isPaired: () => true, onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    body: {
+      msgid: 'm-empty-no-req', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: 'dsbot_q_x', event_key: 'submit' },
+    },
+  })
+  const hint = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'))
+  assert.ok(hint, 'the hint fell back to the active channel')
+  assert.equal(hint.body.markdown.content, 'Select at least one option before submitting.')
+  assert.equal(hint.body.chatid, 'u1')
+  assert.equal(actions, 0)
+})
+
+test('localized card strings from handlers drive submit, submitted and empty-pick text', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {}, onAction: async () => true, isPaired: () => true, onStatus: status => statuses.push(status),
+    strings: { submit: '提交', submitted: '已提交', emptyPickHint: '未选择任何选项，请先勾选后再提交' },
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Pick?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.equal(card.body.template_card.submit_button.text, '提交')
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-empty-cn' },
+    body: {
+      msgid: 'm-empty-cn', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: card.body.template_card.task_id, event_key: 'submit' },
+    },
+  })
+  const hint = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_msg'))
+  assert.equal(hint.body.markdown.content, '未选择任何选项，请先勾选后再提交')
+})
+
+test('legacy card title/desc slicing counts code points so emoji are neither split nor over-counted', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const emoji = '😀'.repeat(13)
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: `Q: ${emoji}\n1. A\n2. B`,
+    buttons: [{ data: 'q:q1:0', label: 'A' }, { data: 'q:q1:1', label: 'B' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.equal(card.body.template_card.main_title.title, 'Q')
+  assert.equal(card.body.template_card.main_title.desc, emoji, '13 emoji are 13 code points (not 26), so no ellipsis is added')
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'), false, 'the short emoji question did not force a detail message')
+  // A long emoji-only title must not end on half a surrogate pair and caps at 26 code points.
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: `${'😀'.repeat(30)}`,
+    buttons: [{ data: 'q:q2:0', label: 'A' }, { data: 'q:q2:1', label: 'B' }],
+  })
+  await until(() => fake.packets.filter(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined).length >= 2)
+  const cards = fake.packets.filter(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined)
+  const title = cards[1].body.template_card.main_title.title
+  assert.equal(title, '😀'.repeat(26))
+  assert.equal(title.isWellFormed(), true, 'the title never splits a surrogate pair')
+})
+
+test('a retried card send reuses one task_id and registry entry', async (t) => {
+  let templateAttempts = 0
+  const fake = await fakeWecom({
+    sendReply: packet => {
+      if (packet.body?.msgtype === 'template_card') {
+        templateAttempts += 1
+        if (templateAttempts === 1) return { errcode: 45009, errmsg: 'rate limited' }
+      }
+      return { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }
+    },
+  })
+  const store = {}
+  const runtime = { get: () => store, set: patch => Object.assign(store, patch) }
+  const statuses = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), runtime }, {
+    onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const message = {
+    text: 'Chief asks: Pick?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  }
+  await assert.rejects(() => handle.send({ key: 'u1', kind: 'direct' }, message))
+  await handle.send({ key: 'u1', kind: 'direct' }, message)
+  const cards = fake.packets.filter(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined)
+  assert.equal(cards.length, 2)
+  assert.equal(cards[0].body.template_card.task_id, cards[1].body.template_card.task_id, 'the retry reuses the same task_id')
+  assert.deepEqual(Object.keys(store.wecomCardRegistry ?? {}), [cards[1].body.template_card.task_id], 'only one registry entry exists for the retried card')
+})
+
+test('accepted-card receipts retry transient send failures until delivered', async (t) => {
+  let markdownAttempts = 0
+  const fake = await fakeWecom({
+    sendReply: packet => {
+      if (packet.body?.msgtype === 'markdown') {
+        markdownAttempts += 1
+        if (markdownAttempts <= 2) return { errcode: 45009, errmsg: 'rate limited' }
+      }
+      return { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }
+    },
+  })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {}, onAction: async () => true, onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Pick?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    body: {
+      msgid: 'm-receipt-retry', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event', task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] },
+      },
+    },
+  })
+  await until(() => markdownAttempts >= 3, 160)
+  assert.equal(markdownAttempts, 3, 'the receipt was retried after two transient failures and then delivered')
+})
+
+test('stopping the adapter cancels pending accepted-card receipt retries', async (t) => {
+  let markdownAttempts = 0
+  const fake = await fakeWecom({
+    sendReply: packet => {
+      if (packet.body?.msgtype === 'markdown') {
+        markdownAttempts += 1
+        return { errcode: 45009, errmsg: 'rate limited' }
+      }
+      return { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }
+    },
+  })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {}, onAction: async () => true, onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Pick?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    body: {
+      msgid: 'm-receipt-stop', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event', task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] },
+      },
+    },
+  })
+  await until(() => markdownAttempts >= 1)
+  handle.stop()
+  const before = markdownAttempts
+  await new Promise(done => setTimeout(done, 700))
+  assert.equal(markdownAttempts, before, 'stopping clears the queue and its retry timer')
+})
+
+test('approval cards strip both escalation prefixes and keep commands/queries verbatim', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const buttons = [{ data: 'a:a1:allow', label: 'Allow once' }, { data: 'a:a1:reject', label: 'Reject' }]
+  const sendApproval = card => handle.send({ key: 'u1', kind: 'direct' }, { text: 'approval detail', buttons, card })
+  // New DSH escalation prefix is stripped before the desc budget; a safely
+  // shortened path keeps the compact card without an extra detail message.
+  await sendApproval({
+    kind: 'approval', title: 'Chief', shortPath: 'prod/config.yaml', tool: 'write',
+    reason: 'Allow this operation with danger-full-access permissions: Save report',
+    detailText: 'Save report', detailCode: '/tmp/shared-notes/report.md', detailCodeField: 'file_path',
+  })
+  await sendApproval({
+    kind: 'approval', title: 'Chief', shortPath: '{ rm -rf /data/prod; }', tool: 'bash',
+    reason: 'escalate sandbox to danger-full-access: Clean', detailText: 'Clean',
+    detailCode: '{ rm -rf /data/prod; }', detailCodeField: 'command',
+  })
+  await sendApproval({
+    kind: 'approval', title: 'Chief', shortPath: 'owner/repo/path', tool: 'search_code',
+    reason: 'Find', detailText: 'Find', detailCode: 'owner/repo/path', detailCodeField: 'query',
+  })
+  await until(() => fake.packets.filter(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined).length >= 3)
+  const cards = fake.packets.filter(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined)
+  assert.equal(cards[0].body.template_card.main_title.desc, 'prod/config.yaml ｜ write ｜ Save report')
+  assert.equal(cards[1].body.template_card.main_title.desc, '{ rm -rf /data/prod; } ｜ bash ｜ Clean', 'the brace command stays verbatim with the prefix stripped')
+  assert.equal(cards[2].body.template_card.main_title.desc, 'owner/repo/path ｜ search_code ｜ Find', 'the query stays verbatim')
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'), false, 'these compact approvals did not need an extra detail message')
+  // A command omitted from the compact desc (mismatch/manual) forces the full plain detail.
+  await sendApproval({
+    kind: 'approval', title: 'Chief', shortPath: 'tail-only', tool: 'bash', reason: 'Run',
+    detailText: 'Run', detailCode: 'rm -rf /data/prod', detailCodeField: 'command',
+  })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'))
+  assert.ok(detail, 'a non-path detail.code not shown verbatim forces a full-text detail')
+})
+
+test('structured approval cards surface detail.text and stripped-only escalation reasons in a pre-card detail', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const buttons = [{ data: 'a:a1:allow', label: 'Allow once' }, { data: 'a:a1:reject', label: 'Reject' }]
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'approval detail\nDelete production logs\ncreate report',
+    buttons,
+    card: {
+      kind: 'approval', title: 'Chief', shortPath: 'create report', tool: 'bash', reason: 'Create report',
+      detailText: 'Delete production logs', detailCode: 'create report', detailCodeField: 'command',
+    },
+  })
+  const first = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.ok(first, 'the approval card went out')
+  const firstDetail = fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown')
+  assert.ok(firstDetail, 'detail.text forces a pre-card detail message')
+  assert.ok(firstDetail.body.markdown.content.includes('Delete production logs'), 'the detail carries the human description')
+  assert.ok(fake.packets.indexOf(firstDetail) < fake.packets.indexOf(first), 'the detail precedes the card')
+
+  // A reason that only carried the escalation prefix becomes empty after
+  // stripping; the lost upgrade fact still forces the full detail message.
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'approval detail\nAllow this operation with danger-full-access permissions:\nClean logs\n/data/x',
+    buttons,
+    card: {
+      kind: 'approval', title: 'Chief', shortPath: 'data/x', tool: 'write',
+      reason: 'Allow this operation with danger-full-access permissions:',
+      detailText: 'Clean logs', detailCode: '/data/x', detailCodeField: 'file_path',
+    },
+  })
+  const details = await until(() => {
+    const found = fake.packets.filter(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown')
+    return found.length >= 2 ? found : undefined
+  })
+  assert.equal(details.length, 2, 'the stripped-only escalation reason also forces a pre-card detail')
+  assert.ok(details[1].body.markdown.content.includes('danger-full-access'), 'the original escalation reason stays readable before approving')
+})
+
+test('a malformed or cross-card selected_items payload is ignored and never becomes a card answer', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {},
+    onAction: async action => { actions.push(action); return true },
+    onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const buttons = Object.assign([
+    { data: 'q:q1:0', label: 'Qwen' },
+    { data: 'q:q1:1', label: 'DeepSeek' },
+  ], { multiSelect: true })
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Chief asks: Pick?', buttons })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  const pushSelection = (msgid, reqId, optionIds) => fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: reqId },
+    body: {
+      msgid, chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event', task_id: taskId,
+        selected_items: { selected_item: [{ option_ids: { option_id: optionIds } }] },
+      },
+    },
+  })
+  pushSelection('m-bad-prefix', 'req-bad-1', ['q:q1:0', 'q:q2:1'])
+  pushSelection('m-bad-type', 'req-bad-2', ['q:q1:0', 42])
+  pushSelection('m-bad-kind', 'req-bad-3', ['x:q1:0'])
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(actions.length, 0, 'malformed payloads never reach the core action handler')
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'), false, 'nothing was greyed out')
+
+  pushSelection('m-good', 'req-good', ['q:q1:0', 'q:q1:1'])
+  const update = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_update_msg'))
+  assert.ok(update, 'a well-formed shared-prefix pick still answers')
+  assert.equal(actions[0].data, 'q:q1:0,1', 'the valid multi-pick composes normally')
+})
+
+test('a duplicate copy of a pending-grey retried event is dropped while its retry awaits the receipt', async (t) => {
+  let updates = 0
+  const fake = await fakeWecom({
+    updateReply: () => {
+      updates += 1
+      return updates === 1 ? { errcode: 40058, errmsg: 'refused' } : undefined // hold the retry open
+    },
+  })
+  const statuses = []
+  let actions = 0
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {},
+    onAction: async () => { actions += 1; return true },
+    isPaired: senderId => senderId === 'u1',
+    onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Pick?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  const event = {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-pg-1' },
+    body: {
+      msgid: 'm-pg-1', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event', task_id: taskId,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] },
+      },
+    },
+  }
+  fake.push(ws, event)
+  await until(() => updates === 1)
+  const receipt = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown' && packet.body?.markdown?.content === 'Qwen'))
+  assert.ok(receipt, 'the failed first grey-out still sends its accepted receipt once')
+  // The gateway replays the same msgid with a fresh req_id; this retry frame is
+  // deliberately left unacknowledged while another duplicate copy arrives.
+  fake.push(ws, { ...event, headers: { req_id: 'req-pg-2' } })
+  await until(() => updates === 2)
+  fake.push(ws, { ...event, headers: { req_id: 'req-pg-3' } })
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(updates, 2, 'the duplicate copy during the pending retry sends no additional grey-out frame')
+  ws.send(JSON.stringify({ headers: { req_id: 'req-pg-2' }, errcode: 0, errmsg: 'ok' }))
+  await new Promise(done => setTimeout(done, 120))
+  const receipts = fake.packets.filter(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown' && packet.body?.markdown?.content === 'Qwen')
+  assert.equal(receipts.length, 1, 'no extra markdown receipt is sent after the card was greyed')
+  assert.equal(actions, 1, 'the replayed event did not re-run the accepted action')
 })

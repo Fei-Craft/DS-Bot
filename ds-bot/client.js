@@ -57319,6 +57319,10 @@ var IM_PLATFORMS = [
       { key: "secret", label: "Secret", secret: true }
     ],
     buttons: true,
+    // The vote_interaction checkbox card (mode 1) answers a multi-pick vote in
+    // one submit, so multi-select questions get buttons here; platforms whose
+    // buttons answer one tap per pick keep the number-reply path for them.
+    multiPickButtons: true,
     groups: true
   },
   {
@@ -58103,10 +58107,15 @@ var HANDOFF_CSS = `
 .bt-handoff .bt-q-foot{flex-wrap:wrap}
 `;
 
+// src/shared/approval-reason.js
+var ESCALATION_REASON_PREFIX = /^(?:Allow this operation with danger-full-access permissions:|escalate sandbox to danger-full-access:)\s*/i;
+function stripEscalationReasonPrefix(reason) {
+  return String(reason ?? "").replace(ESCALATION_REASON_PREFIX, "").trim();
+}
+
 // src/client/approval-helpers.js
 init_i18n();
 init_zh_tw();
-var ESCALATION_PREFIX = /^(?:Allow this operation with danger-full-access permissions:|escalate sandbox to danger-full-access:)\s*/i;
 function resolveApprovalReason(entry, lang = language()) {
   const map = entry?.displayReason;
   if (map && typeof map === "object" && !Array.isArray(map)) {
@@ -58124,7 +58133,7 @@ function resolveApprovalReason(entry, lang = language()) {
 }
 function cleanApprovalReason(entry, duplicateText = "", lang = language()) {
   const raw = resolveApprovalReason(entry, lang);
-  const clean = raw.replace(ESCALATION_PREFIX, "").trim();
+  const clean = stripEscalationReasonPrefix(raw);
   if (!clean) return "";
   return clean === String(duplicateText ?? "").trim() ? "" : clean;
 }

@@ -962,6 +962,163 @@ test('question card: buttons answer it, a stranger press is ignored, settled els
   assert.equal(s.fake.edited.length, 2)
 })
 
+test('onAction returns and caches the acceptance boolean when action.id is supplied', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const base = { chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, messageId: 1 }
+  const invalid = await s.fake.handlers.onAction({ ...base, data: 'q:q1:9', id: 'act-invalid' })
+  assert.equal(invalid, false, 'an invalid pick reports rejection through the id-bearing path')
+  const accepted = await s.fake.handlers.onAction({ ...base, data: 'q:q1:0', id: 'act-accept' })
+  assert.equal(accepted, true, 'an accepted pick reports acceptance through the id-bearing path')
+  assert.equal(s.rt.state.questions.a, undefined)
+  const replay = await s.fake.handlers.onAction({ ...base, data: 'q:q1:0', id: 'act-accept' })
+  assert.equal(replay, true, 'a completed action id replays its cached acceptance boolean')
+})
+
+test('a question whose flush succeeded is no longer reported in flight while its final save runs', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }] }
+  await s.rt.save()
+  const realSave = s.rt.save.bind(s.rt)
+  let duringSave
+  s.rt.save = async (...args) => {
+    if (s.rt.state.questions.a === undefined && duringSave === undefined) duringSave = s.rt.inFlightQuestionIds()
+    return realSave(...args)
+  }
+  t.after(() => { s.rt.save = realSave })
+  await s.rt.answerQuestion('a', 'q1', { selected: ['yes'] })
+  assert.ok(duringSave instanceof Set, 'the answer reached its final save')
+  assert.equal(duringSave.has('q1'), false, 'the answered question is not exposed as in-flight to settleGone during the save')
+})
+
+test('question card: a comma-separated multi-pick answers with every picked option', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which models?', options: [{ label: 'Qwen' }, { label: 'DeepSeek' }, { label: 'GLM' }], multiSelect: true }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  // The WeCom checkbox vote composes the picked option indices into one action.
+  // Empty or non-numeric parts must be dropped, not coerced: Number('') === 0
+  // would silently pick the first option.
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:,,x', messageId: 1 })
+  assert.ok(s.rt.state.questions.a !== undefined, 'a pick of only invalid parts answers nothing')
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0,2', messageId: 1 })
+  assert.ok(s.rt.state.questions.a === undefined, 'the multi-pick answers the card')
+  const answer = s.agentOf('a')?.lastFollowup
+  assert.ok(answer, 'the answer reached the Bot')
+  const payload = JSON.parse(String(answer.content?.[0]?.text ?? ''))
+  assert.deepEqual(payload.answers[0].selected, ['Qwen', 'GLM'], 'exactly the picked options answer')
+})
+
+test('question card: malformed comma picks reject atomically and numeric duplicate indices collapse', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which models?', options: [{ label: 'Qwen' }, { label: 'DeepSeek' }, { label: 'GLM' }], multiSelect: true }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  for (const bad of ['q:q1:0,999', 'q:q1:,0', 'q:q1:0,', 'q:q1:1.5']) {
+    await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: bad, messageId: 1 })
+    assert.ok(s.rt.state.questions.a !== undefined, `${bad} must not answer the question`)
+  }
+  // A still-open question with an invalid pick gets the invalid-selection hint,
+  // never the contradictory "already answered" stale text.
+  assert.ok(s.fake.sent.some(job => String(job.text ?? '').includes('That selection is not valid for this card.')), 'invalid pick hint is sent')
+  assert.equal(s.fake.sent.some(job => String(job.text ?? '').includes('This card was already answered.')), false, 'stale text is not sent while the question is still open')
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0,00', messageId: 1 })
+  assert.ok(s.rt.state.questions.a === undefined, 'duplicate numeric indices collapse to one answer')
+  let payload = JSON.parse(String(s.agentOf('a')?.lastFollowup?.content?.[0]?.text ?? ''))
+  assert.deepEqual(payload.answers[0].selected, ['Qwen'], 'the collapsed duplicate answers once')
+
+  s.rt.state.questions.a = { id: 'q2', question: 'Pick one', options: [{ label: 'A' }, { label: 'B' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q2:0,1', messageId: 1 })
+  assert.ok(s.rt.state.questions.a !== undefined, 'a single-select question rejects a multi-index pick as a whole')
+  assert.ok(s.fake.sent.some(job => String(job.text ?? '').includes('That selection is not valid for this card.')), 'single-select multi-index pick gets the invalid-selection hint')
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q2:1', messageId: 1 })
+  assert.ok(s.rt.state.questions.a === undefined, 'a valid single pick still answers')
+  payload = JSON.parse(String(s.agentOf('a')?.lastFollowup?.content?.[0]?.text ?? ''))
+  assert.deepEqual(payload.answers[0].selected, ['B'])
+})
+
+test('concurrent question answers serialize across a flush failure and restore', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const card = s.fake.sent.find(entry => entry.buttons !== undefined)
+  assert.ok(card)
+
+  const flushGate = Promise.withResolvers()
+  const origFlush = s.ctx.sessions.flush
+  let flushCalls = 0
+  s.ctx.sessions.flush = async session => {
+    flushCalls += 1
+    if (flushCalls === 1) {
+      await flushGate.promise
+      throw new Error('disk full')
+    }
+    return origFlush(session)
+  }
+  const action = (data, messageId) => s.fake.handlers.onAction({
+    chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data, messageId,
+  })
+  const first = action('q:q1:0', 'm-card-1')
+  await waitFor(() => flushCalls === 1 && s.rt.state.questions.a === undefined, { label: 'first answer is flushing' })
+  // The second card submission arrives while the question is temporarily absent
+  // during the first answer's flush; it must wait, not report "already answered".
+  const second = action('q:q1:1', 'm-card-2')
+  await s.flush()
+  flushGate.resolve()
+  const firstOutcome = await first.then(() => 'ok', () => 'failed')
+  assert.equal(firstOutcome, 'failed', 'the first flush failed')
+  const secondOutcome = await second
+  assert.equal(secondOutcome, true, 'the waiting answer is accepted after the question is restored')
+  assert.equal(s.rt.state.questions.a, undefined, 'the restored question is answered by the waiting submission')
+  assert.equal(flushCalls, 2)
+  const payload = JSON.parse(String(s.agentOf('a')?.lastFollowup?.content?.[0]?.text ?? ''))
+  assert.deepEqual(payload.answers[0].selected, ['no'], 'the second submission answered with its own pick')
+})
+
 test('a settled card leaves the runtime file once its source is gone; an open one stays', async (t) => {
   const s = await start()
   t.after(s.stop)
@@ -2417,8 +2574,16 @@ test('token reservations recover interrupted sends without replaying completed d
       if (s !== undefined) await s.stop()
       else rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     })
+    // The child host also emits housekeeping IPC (chatgpt status pings since the
+    // merge with dev): wait for the actual delivery message by shape instead of
+    // blindly taking the first one.
     const delivery = await new Promise((resolve, reject) => {
-      child.once('message', resolve)
+      child.on('message', function onMessage(message) {
+        if (message && typeof message === 'object' && message.code !== undefined && message.viewId !== undefined) {
+          child.off('message', onMessage)
+          resolve(message)
+        }
+      })
       child.once('error', reject)
       child.once('exit', (code, signal) => reject(new Error(`worker exited ${code}/${signal}: ${stderr}`)))
     })
@@ -2713,7 +2878,8 @@ test('own-chat IM views accept a button answer using the shared view reply path'
   await waitFor(() => s.fake.sent.some(job => job.buttons?.some(button => button.data === `v:${view.id}:1`)), {
     label: 'single-select view card with buttons was delivered',
   })
-  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct' }, sender: { id: 'u1' }, data: `v:${view.id}:1` })
+  const viewAccepted = await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct' }, sender: { id: 'u1' }, data: `v:${view.id}:1` })
+  assert.equal(viewAccepted, true, 'an accepted view card button reports acceptance so platforms can grey it')
   assert.equal(s.rt.state.views.a, undefined)
   assert.deepEqual(JSON.parse(s.agentOf('a').lastFollowup.content[0].text).answers[0], { id: view.id, action: 'pick', values: { selected: ['B'] } })
   await s.rt.teamTools.find(tool => tool.name === 'show_view').execute({ title: 'Multi route', view: { type: 'options', id: 'routes', multi: true, options: [{ label: 'A' }, { label: 'B' }] } }, { agent: { id: 'a' }, concludeTurn() {} })
@@ -2754,6 +2920,7 @@ test('a member question preserves its unshown lead-in in the room and originatin
   await s.rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent: { id: 'r1', inbox: s.agentOf('r1').inbox }, callId: 'question-lead-in', signal: new AbortController().signal })
   await s.flush()
   assert.equal(room.log.filter(line => line.text?.includes('Both routes are safe; A is shorter.')).length, 1)
+  await waitFor(() => s.fake.sent.filter(job => job.text.includes('Both routes are safe; A is shorter.')).length === 1, { label: 'the lead-in reached the IM group' })
   assert.equal(s.fake.sent.filter(job => job.text.includes('Both routes are safe; A is shorter.')).length, 1)
   assert.equal(s.fake.sent.filter(job => job.text.includes('Which route?')).length, 1)
   assert.ok(s.fake.sent.every(job => job.chat.key === 'g1'))

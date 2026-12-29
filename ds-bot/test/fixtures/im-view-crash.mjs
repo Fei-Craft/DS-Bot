@@ -39,9 +39,18 @@ adapters.telegram = {
       async send(chat, body) {
         const code = /Card (V\d+)/.exec(body.text)?.[1]
         if (code !== undefined) {
+          // The host persists the card code through its 400ms debounced runtime
+          // write; poll for it (same pattern as the settled loop below) instead
+          // of racing that debounce, which only pays off after the platform send.
+          const viewId = rt.state.views.a.id
           let persisted
-          try { persisted = JSON.parse(readFileSync(join(home, 'im', `${conn.id}.json`), 'utf8')) } catch {}
-          delivery = { code, viewId: rt.state.views.a.id, persisted }
+          const deadline = Date.now() + 5000
+          while (Date.now() < deadline) {
+            try { persisted = JSON.parse(readFileSync(join(home, 'im', `${conn.id}.json`), 'utf8')) } catch {}
+            if (persisted?.cards?.[`v:${viewId}`]?.[0]?.code === code) break
+            await delay(50)
+          }
+          delivery = { code, viewId, persisted }
           if (mode === 'open') {
             report()
             await new Promise(() => {})
