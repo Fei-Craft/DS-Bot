@@ -135,7 +135,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           }))
         : dshItem(dsh, 'composer-enter'),
       h(SetRow, { label: t('Always open full settings'), settingId: 'settings-expanded' },
-        h(Switch, { label: t('Always open full settings'), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: settingsExpanded => run(actions.setPrefs({ settingsExpanded })) }))),
+        h(Switch, { label: t('Always open full settings'), on: prefs.settingsExpanded !== false, disabled: readOnly, onChange: settingsExpanded => run(actions.setPrefs({ settingsExpanded })) }))),
     h(SetSection, { key: 'approvals' },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model', settingId: 'approval-model' },
         h(ModelMenu, {
