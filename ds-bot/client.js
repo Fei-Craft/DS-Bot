@@ -116784,14 +116784,14 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   };
   (0, import_react119.useEffect)(() => {
     mounted2.current = true;
-    let active2 = true;
+    let active = true;
     setMoving(locationsOp.busy);
     const onBusy = (next) => {
-      if (!active2) return;
+      if (!active) return;
       setMoving(next);
       if (!next) {
         void Promise.resolve(actions.folders()).then((info) => {
-          if (active2 && info?.team !== void 0) setTeam(info.team ?? null);
+          if (active && info?.team !== void 0) setTeam(info.team ?? null);
         }).catch(() => {
         });
         if (app !== void 0) void refreshImportStatus({ force: true });
@@ -116799,14 +116799,14 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
     };
     locationsOp.listeners.add(onBusy);
     void Promise.resolve(actions.folders()).then((info) => {
-      if (!active2) return;
+      if (!active) return;
       setTeam(info?.team ?? null);
       if (app === void 0 && info?.data) setData({ path: info.data, fixed: true });
     }).catch(() => {
     });
     if (app !== void 0) {
       void Promise.resolve(app.dataLocation()).then((info) => {
-        if (active2) setData(info);
+        if (active) setData(info);
       }).catch(() => {
       });
       void refreshImportStatus();
@@ -116828,7 +116828,7 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
       globalThis.document?.addEventListener?.("visibilitychange", onVisible);
     }
     return () => {
-      active2 = false;
+      active = false;
       mounted2.current = false;
       locationsOp.listeners.delete(onBusy);
       globalThis.window?.removeEventListener?.("focus", onFocus);

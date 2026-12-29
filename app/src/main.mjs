@@ -2261,9 +2261,10 @@ async function runImportFromSettings(offer, workspace) {
     }
     if (result?.rollbackError !== undefined) {
       console.error('DS Bot: settings import rollback failed:', result.rollbackError)
-      if (!shell.isSessionEnding()) {
+      const ownerWin = owner()
+      if (!shell.isSessionEnding() && ownerWin !== undefined && !ownerWin.isDestroyed()) {
         const detail = result.rollbackError instanceof Error ? result.rollbackError.message : String(result.rollbackError)
-        dialog.showErrorBox('DS Bot', detail)
+        await dialog.showMessageBox(ownerWin, { type: 'error', title: 'DS Bot', message: 'DS Bot', detail, buttons: [tx('btn.ok')] }).catch(() => {})
       }
     }
     if (result?.outcome === 'copied') {
