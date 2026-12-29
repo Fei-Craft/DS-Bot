@@ -798,3 +798,70 @@ test('sidebarWarm sign-in recheck invalidates a signed-out profile cached quota'
   const snap = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true, routes: [profileRoute] })
   assert.equal(snap.quotas[profileRoute], null)
 })
+
+test('custom-provider mid-probe flip invalidates sidebarWarm cache and suppresses non-null SSE quota views', async (t) => {
+  const profileRoute = 'local-codex-cli@work'
+  const profileDir = mkdtempSync(join(tmpdir(), 'dsb-quota-codex-profile-'))
+  t.after(() => rmSync(profileDir, { recursive: true, force: true }))
+  const { rt, localFeedEvents } = makeRt(t, {
+    profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: profileDir }],
+  })
+  const configToml = join(profileDir, 'config.toml')
+  writeFileSync(configToml, 'model_provider = "openai"\n')
+
+  // Fake codex binary that switches the profile's config.toml to a custom provider
+  // right before answering rateLimits/read, reproducing a mid-probe hot flip.
+  const binDir = mkdtempSync(join(tmpdir(), 'dsb-quota-codex-flip-'))
+  t.after(() => rmSync(binDir, { recursive: true, force: true }))
+  const customToml = 'model_provider = "custom"\n\n[model_providers.custom]\nbase_url = "https://proxy.example.test/v1"\n'
+  const body = `import { writeFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
+const rl = createInterface({ input: process.stdin })
+rl.on('line', (line) => {
+  const msg = JSON.parse(line)
+  if (msg.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }))
+  else if (msg.method.endsWith('/rateLimits/read')) {
+    writeFileSync(${JSON.stringify(configToml)}, ${JSON.stringify(customToml)})
+    console.log(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { rateLimits: { limitId: 'codex', planType: 'plus', primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: 1_796_000_000 } } },
+    }))
+  }
+})`
+  const script = join(binDir, 'codex.mjs')
+  writeFileSync(script, `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 })
+  const codexBin = process.platform === 'win32'
+    ? (() => {
+        const wrapper = join(binDir, 'codex.cmd')
+        writeFileSync(wrapper, `@ECHO off\r\n"${process.execPath}" "${script}" %*\r\n`)
+        return wrapper
+      })()
+    : script
+
+  installLocalAgents(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? codexBin : undefined),
+    probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
+    probeSignIn: async () => true,
+    refreshSearchDirs: async () => {},
+  })
+
+  const warm = await rt.localAgentsEndpoint('local-agent-quotas', { sidebarWarm: true, routes: [profileRoute] })
+  assert.equal(warm.skipped[profileRoute]?.reason, 'custom-provider')
+  assert.equal(warm.skipped[profileRoute]?.view, null)
+  assert.deepEqual(warm.quotas, {})
+
+  // Let the 120ms coalesced SSE timer flush; no non-null official view may ever be emitted.
+  await sleep(170)
+  const leakedSse = localFeedEvents.filter(
+    entry => entry.event === 'local-agent-quota-changed'
+      && entry.data?.quotas?.[profileRoute]
+      && entry.data.quotas[profileRoute].view !== null,
+  )
+  assert.deepEqual(leakedSse, [], 'custom-provider route must never emit a non-null official view over SSE')
+
+  // Switching back to official must see empty cache (not stale official quota left behind).
+  writeFileSync(configToml, 'model_provider = "openai"\n')
+  const afterFlipBack = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true, routes: [profileRoute] })
+  assert.equal(afterFlipBack.quotas[profileRoute], null, 'mid-probe invalidation must drop cached official quota on host')
+})

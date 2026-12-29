@@ -36154,7 +36154,7 @@ function tightestSidebarQuotaWindow(view) {
 function sidebarQuotaSlotModel(state) {
   const view = state?.view ?? null;
   const meta = state?.meta ?? null;
-  if (view === null || view.status === "unsupported" || meta?.exists === false || meta?.reason === "no-capability" || meta?.reason === "not-signed-in") return null;
+  if (view === null || view.status === "unsupported" || meta?.exists === false || meta?.reason === "no-capability" || meta?.reason === "not-signed-in" || meta?.reason === "custom-provider") return null;
   if (view.status === "error") return SIDEBAR_QUOTA_MUTED;
   if (view.status !== "ok") return null;
   const best = tightestSidebarQuotaWindow(view);
@@ -36251,7 +36251,7 @@ function absorbSidebarQuotaChanged(payload) {
     const generation = finiteGeneration(entry.generation);
     if (generation === null) continue;
     const prev = getSidebarQuotaState(route);
-    if (generation < prev.generation) continue;
+    if (generation < prev.generation || prev.generation > 0 && generation === prev.generation) continue;
     const view = entry.view ?? null;
     const patch = { view, generation };
     if ((view?.status === "ok" || view?.status === "error") && hasBlockingQuotaMeta(prev.meta)) {
@@ -36340,14 +36340,18 @@ function reconcileSidebarQuotas(routes = null) {
   sidebarReconcileInFlight = { key, promise: pending };
   return pending;
 }
-function warmSidebarQuotas(routes = null) {
+function warmSidebarQuotas(routes = null, { shouldRun } = {}) {
+  if (typeof shouldRun === "function" && !shouldRun()) return Promise.resolve(null);
   const list = sidebarQuotaRouteList(routes).filter(sidebarQuotaNeedsWarm);
   if (list.length === 0 || isSidebarQuotaBlocked()) return Promise.resolve(null);
   const key = list.slice().sort().join("\0");
   if (sidebarWarmInFlight !== null) {
     if (sidebarWarmInFlight.key === key) return sidebarWarmInFlight.promise;
     return sidebarWarmInFlight.promise.catch(() => {
-    }).then(() => warmSidebarQuotas(list));
+    }).then(() => {
+      if (typeof shouldRun === "function" && !shouldRun()) return null;
+      return warmSidebarQuotas(list, { shouldRun });
+    });
   }
   const since = sidebarQuotaCheckpoint();
   let pending;
@@ -36369,6 +36373,7 @@ function sidebarQuotaVisible() {
 function startSidebarQuotaSync(routes, { autoWarm = false, reconcileMs = SIDEBAR_QUOTA_RECONCILE_MS, warmMs = SIDEBAR_QUOTA_WARM_MS, warmDelayMs = SIDEBAR_QUOTA_WARM_START_DELAY_MS } = {}) {
   setSidebarQuotaTrackedRoutes(routes);
   let stopped = false;
+  const canAutoWarm = () => !stopped && sidebarQuotaVisible();
   const tick2 = (fn2) => {
     if (!stopped && sidebarQuotaVisible()) {
       void Promise.resolve().then(fn2).catch(() => {
@@ -36377,12 +36382,12 @@ function startSidebarQuotaSync(routes, { autoWarm = false, reconcileMs = SIDEBAR
   };
   tick2(() => reconcileSidebarQuotas());
   const warmTimer = autoWarm ? setInterval(() => {
-    tick2(() => warmSidebarQuotas());
+    tick2(() => warmSidebarQuotas(null, { shouldRun: canAutoWarm }));
   }, warmMs) : void 0;
   const firstWarmTimer = autoWarm ? setTimeout(() => {
     tick2(() => (sidebarReconcileInFlight?.promise ?? Promise.resolve()).catch(() => {
     }).then(() => {
-      if (!stopped && sidebarQuotaVisible()) return warmSidebarQuotas();
+      if (canAutoWarm()) return warmSidebarQuotas(null, { shouldRun: canAutoWarm });
       return null;
     }));
   }, warmDelayMs) : void 0;
@@ -36392,7 +36397,7 @@ function startSidebarQuotaSync(routes, { autoWarm = false, reconcileMs = SIDEBAR
   const onVisibility3 = () => {
     if (document.hidden) return;
     if (autoWarm) tick2(() => reconcileSidebarQuotas().catch(() => {
-    }).then(() => warmSidebarQuotas()));
+    }).then(() => warmSidebarQuotas(null, { shouldRun: canAutoWarm })));
     else tick2(() => reconcileSidebarQuotas());
   };
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", onVisibility3);
@@ -39107,9 +39112,14 @@ function SidebarQuotaHoverHost({ route, state, refs, bridge: bridge3 }) {
   useEscape(closeNow, open, { priority: ESCAPE_PRIORITY.ISLAND });
   (0, import_react26.useEffect)(() => {
     if (place === null || typeof window === "undefined" || typeof window.addEventListener !== "function") return void 0;
+    const isNode = (value) => typeof Node !== "undefined" ? value instanceof Node : Boolean(value && typeof value.contains === "function");
     const onScroll = (event) => {
-      if (popRef.current?.contains?.(event?.target)) return;
-      closeNow();
+      const target = event?.target;
+      if (popRef.current && isNode(target) && popRef.current.contains?.(target)) return;
+      const doc = typeof document !== "undefined" ? document : null;
+      if (target === doc || target === doc?.scrollingElement || isNode(target) && anchorRef.current && target.contains?.(anchorRef.current)) {
+        closeNow();
+      }
     };
     const onResize2 = () => closeNow();
     window.addEventListener("scroll", onScroll, true);
@@ -39118,7 +39128,7 @@ function SidebarQuotaHoverHost({ route, state, refs, bridge: bridge3 }) {
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onResize2);
     };
-  }, [place, closeNow]);
+  }, [place, closeNow, anchorRef]);
   bridge3.ui = {
     enter: () => {
       if (hoverTimer.current === null) hover.scheduleOpen(false);

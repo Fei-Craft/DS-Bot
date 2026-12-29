@@ -79,13 +79,19 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
 
   useEscape(closeNow, open, { priority: ESCAPE_PRIORITY.ISLAND })
 
-  // Scrolling inside the popover is its own scroll area; page/sidebar scroll and
-  // viewport resize dismiss it (the popover would otherwise stay at old coordinates).
+  // Scrolling inside the popover or an unrelated pane (e.g. a streaming chat
+  // transcript) keeps the popover open; only scrolling the document or an
+  // ancestor of the anchored sidebar row dismisses it so coordinates never go stale.
   useEffect(() => {
     if (place === null || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+    const isNode = value => (typeof Node !== 'undefined' ? value instanceof Node : Boolean(value && typeof value.contains === 'function'))
     const onScroll = (event) => {
-      if (popRef.current?.contains?.(event?.target)) return
-      closeNow()
+      const target = event?.target
+      if (popRef.current && isNode(target) && popRef.current.contains?.(target)) return
+      const doc = typeof document !== 'undefined' ? document : null
+      if (target === doc || target === doc?.scrollingElement || (isNode(target) && anchorRef.current && target.contains?.(anchorRef.current))) {
+        closeNow()
+      }
     }
     const onResize = () => closeNow()
     window.addEventListener('scroll', onScroll, true)
@@ -94,7 +100,7 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onResize)
     }
-  }, [place, closeNow])
+  }, [place, closeNow, anchorRef])
 
   bridge.ui = {
     enter: () => {

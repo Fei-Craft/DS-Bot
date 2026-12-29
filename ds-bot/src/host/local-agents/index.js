@@ -228,13 +228,16 @@ export function install(rt, {
     pendingQuotaEvents.clear()
     if (entries.length === 0) return
     rt.publishLocalFeed?.('local-agent-quota-changed', {
-      quotas: Object.fromEntries(entries.map(entry => [entry.route, { view: entry.view, generation: entry.generation }])),
+      quotas: Object.fromEntries(entries.map(entry => [
+        entry.route,
+        { view: isCustomRoute(entry.route) ? null : entry.view, generation: entry.generation },
+      ])),
     })
   }
   const quotaProbes = new QuotaProbes(now)
   quotaProbes.onChange((route, view, generation) => {
     if (disposed) return
-    pendingQuotaEvents.set(route, { route, view, generation })
+    pendingQuotaEvents.set(route, { route, view: isCustomRoute(route) ? null : view, generation })
     if (quotaFlushTimer === undefined) {
       quotaFlushTimer = setTimeout(flushQuotaEvents, QUOTA_EVENT_COALESCE_MS)
       quotaFlushTimer.unref?.()
@@ -1661,6 +1664,10 @@ export function install(rt, {
           const generations = {}
           for (const route of routes) {
             const info = sidebarWarmMeta(route)
+            if (info.reason === 'custom-provider' && probed.has(route)) {
+              releaseCustomRouteCooldown(route)
+              if (!projectOfficialCooldownRoutes.has(route)) quotaProbes.invalidate(route, { dropLastGood: true })
+            }
             const view = info.exists && info.reason !== 'not-signed-in' && info.reason !== 'custom-provider' ? peekQuotaFor(route) : null
             generations[route] = quotaProbes.generationOf(route)
             if (!info.warmable || !probed.has(route)) {

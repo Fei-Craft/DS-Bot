@@ -37,7 +37,7 @@ export function absorbSidebarQuotaChanged(payload) {
     const generation = finiteGeneration(entry.generation)
     if (generation === null) continue
     const prev = getSidebarQuotaState(route)
-    if (generation < prev.generation) continue
+    if (generation < prev.generation || (prev.generation > 0 && generation === prev.generation)) continue
     const view = entry.view ?? null
     const patch = { view, generation }
     // A fresh ok/error reading proves the route now exists and is active; clear any
@@ -175,7 +175,8 @@ const sidebarQuotaNeedsWarm = (route) => {
   return typeof fetchedAt !== 'number' || Date.now() - fetchedAt >= SIDEBAR_QUOTA_TTL_MS
 }
 
-export function warmSidebarQuotas(routes = null) {
+export function warmSidebarQuotas(routes = null, { shouldRun } = {}) {
+  if (typeof shouldRun === 'function' && !shouldRun()) return Promise.resolve(null)
   const list = sidebarQuotaRouteList(routes).filter(sidebarQuotaNeedsWarm)
   if (list.length === 0 || isSidebarQuotaBlocked()) return Promise.resolve(null)
   const key = list.slice().sort().join('\u0000')
@@ -183,8 +184,12 @@ export function warmSidebarQuotas(routes = null) {
     if (sidebarWarmInFlight.key === key) return sidebarWarmInFlight.promise
     // Queue routes added mid-warm behind the active batch instead of dropping
     // them until the next interval or overlapping host probe batches. Re-filter
-    // `needsWarm` after the active batch lands so already-warmed routes drop out.
-    return sidebarWarmInFlight.promise.catch(() => {}).then(() => warmSidebarQuotas(list))
+    // `needsWarm` and re-check `shouldRun` after the active batch lands so
+    // stopping auto-warm or hiding the tab never fires a queued probe batch.
+    return sidebarWarmInFlight.promise.catch(() => {}).then(() => {
+      if (typeof shouldRun === 'function' && !shouldRun()) return null
+      return warmSidebarQuotas(list, { shouldRun })
+    })
   }
   const since = sidebarQuotaCheckpoint()
   let pending
@@ -213,17 +218,18 @@ function sidebarQuotaVisible() {
 export function startSidebarQuotaSync(routes, { autoWarm = false, reconcileMs = SIDEBAR_QUOTA_RECONCILE_MS, warmMs = SIDEBAR_QUOTA_WARM_MS, warmDelayMs = SIDEBAR_QUOTA_WARM_START_DELAY_MS } = {}) {
   setSidebarQuotaTrackedRoutes(routes)
   let stopped = false
+  const canAutoWarm = () => !stopped && sidebarQuotaVisible()
   const tick = (fn) => { if (!stopped && sidebarQuotaVisible()) { void Promise.resolve().then(fn).catch(() => {}) } }
   // The cachedOnly snapshot is a pure memory read and may run at once. The first
   // CLI warm is deferred until the interface is stable, never fired on snapshot arrival.
   tick(() => reconcileSidebarQuotas())
-  const warmTimer = autoWarm ? setInterval(() => { tick(() => warmSidebarQuotas()) }, warmMs) : undefined
+  const warmTimer = autoWarm ? setInterval(() => { tick(() => warmSidebarQuotas(null, { shouldRun: canAutoWarm })) }, warmMs) : undefined
   const firstWarmTimer = autoWarm ? setTimeout(() => {
     // On slow cold starts where initialScan exceeds warmDelayMs, wait for the
     // in-flight cachedOnly reconcile to populate state.meta before deciding
     // which routes need warming instead of skipping the first warm for 5m.
     tick(() => (sidebarReconcileInFlight?.promise ?? Promise.resolve()).catch(() => {}).then(() => {
-      if (!stopped && sidebarQuotaVisible()) return warmSidebarQuotas()
+      if (canAutoWarm()) return warmSidebarQuotas(null, { shouldRun: canAutoWarm })
       return null
     }))
   }, warmDelayMs) : undefined
@@ -232,7 +238,7 @@ export function startSidebarQuotaSync(routes, { autoWarm = false, reconcileMs = 
   // the window was hidden over firstWarmTimer, returning to it warms right away.
   const onVisibility = () => {
     if (document.hidden) return
-    if (autoWarm) tick(() => reconcileSidebarQuotas().catch(() => {}).then(() => warmSidebarQuotas()))
+    if (autoWarm) tick(() => reconcileSidebarQuotas().catch(() => {}).then(() => warmSidebarQuotas(null, { shouldRun: canAutoWarm })))
     else tick(() => reconcileSidebarQuotas())
   }
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', onVisibility)

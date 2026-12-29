@@ -1152,3 +1152,208 @@ test('toggling prefs.localAgentAutoQuota on the same mounted TeamSidebar restart
     [true, '["local-codex-cli"]', false],
   ], 'disabling localAgentAutoQuota must restart quota sync without other roster changes')
 })
+
+test('custom-provider meta hides sidebar quota slot and same-generation SSE cannot overwrite snapshot view:null', () => {
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  // Even if a view were somehow present alongside custom-provider meta, the slot stays hidden.
+  assert.equal(
+    sidebarQuotaSlotModel({
+      view: okView(0.75),
+      meta: { exists: true, warmable: false, reason: 'custom-provider' },
+    }),
+    null,
+    'custom-provider meta must hide the sidebar quota slot',
+  )
+
+  // Snapshot / sidebarWarm sets view:null at generation 3; a 120ms-delayed SSE flush
+  // at the exact same generation 3 must NOT overwrite view:null or clear meta.
+  absorbSidebarQuotaWarm({
+    quotas: {},
+    skipped: { 'local-codex-cli': { exists: true, warmable: false, reason: 'custom-provider', view: null } },
+    generations: { 'local-codex-cli': 3 },
+  })
+  assert.equal(getSidebarQuotaState('local-codex-cli').generation, 3)
+  assert.equal(getSidebarQuotaState('local-codex-cli').view, null)
+  assert.equal(getSidebarQuotaState('local-codex-cli').meta?.reason, 'custom-provider')
+
+  absorbSidebarQuotaChanged({
+    quotas: { 'local-codex-cli': { view: okView(0.9), generation: 3 } },
+  })
+  assert.equal(getSidebarQuotaState('local-codex-cli').view, null, 'same-generation SSE must be ignored')
+  assert.equal(getSidebarQuotaState('local-codex-cli').meta?.reason, 'custom-provider')
+
+  // Strictly newer generation (4) still applies.
+  absorbSidebarQuotaChanged({
+    quotas: { 'local-codex-cli': { view: okView(0.9), generation: 4 } },
+  })
+  assert.equal(getSidebarQuotaState('local-codex-cli').generation, 4)
+  assert.equal(getSidebarQuotaState('local-codex-cli').view?.groups?.[0]?.windows?.[0]?.remainingFraction, 0.9)
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+})
+
+test('SidebarQuotaHoverHost keeps popover open on unrelated pane scrolls and closes on anchor ancestor or document scroll', async () => {
+  const code = await loadClientBundle(`
+    export { SidebarQuotaHoverHost } from './src/client/sidebar-quota-hover.js'
+  `)
+  const listeners = new Map()
+  const addListener = (type, fn) => {
+    if (!listeners.has(type)) listeners.set(type, new Set())
+    listeners.get(type).add(fn)
+  }
+  const removeListener = (type, fn) => listeners.get(type)?.delete(fn)
+  let stateCursor = 0
+  let stateSlots = []
+  let effects = []
+  const fakeReact = {
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+    useState(init) {
+      const idx = stateCursor++
+      if (!(idx in stateSlots)) stateSlots[idx] = typeof init === 'function' ? init() : init
+      return [stateSlots[idx], (next) => { stateSlots[idx] = typeof next === 'function' ? next(stateSlots[idx]) : next }]
+    },
+    useRef(init) {
+      const idx = stateCursor++
+      if (!(idx in stateSlots)) stateSlots[idx] = { current: init }
+      return stateSlots[idx]
+    },
+    useCallback: fn => fn,
+    useEffect(fn, deps) {
+      const idx = stateCursor++
+      const prev = stateSlots[idx]
+      const changed = !prev || !deps || deps.some((v, i) => !Object.is(v, prev.deps[i]))
+      if (changed) {
+        effects.push(() => {
+          prev?.cleanup?.()
+          const cleanup = fn()
+          stateSlots[idx] = { deps, cleanup }
+        })
+      }
+    },
+  }
+  const docEl = { contains: () => false }
+  const fakeDoc = { scrollingElement: docEl, body: {}, addEventListener() {}, removeEventListener() {} }
+  const mod = { exports: {} }
+  runInNewContext(code, {
+    module: mod,
+    exports: mod.exports,
+    setTimeout,
+    clearTimeout,
+    window: { innerWidth: 1280, innerHeight: 800, matchMedia: () => ({ matches: false }), addEventListener: addListener, removeEventListener: removeListener },
+    document: fakeDoc,
+    require: name => (name === 'react' ? fakeReact : name === 'react-dom' ? { createPortal: node => node } : {}),
+  })
+  const { SidebarQuotaHoverHost } = mod.exports
+  const anchorEl = { getBoundingClientRect: () => ({ left: 10, right: 200, top: 80, bottom: 120 }), contains: () => false }
+  const sidebarList = { contains: node => node === anchorEl }
+  const chatTranscript = { contains: () => false }
+  const bridge = { ea: Date.now() - 1000, fa: null, ui: null }
+  const props = {
+    route: 'local-codex-cli',
+    state: { view: okView(0.8), slot: { tone: 'ok', text: '80%', width: 80, aria: '5h 80%' } },
+    refs: [{ current: anchorEl }, { current: '' }],
+    bridge,
+  }
+  const render = () => {
+    stateCursor = 0
+    effects = []
+    const out = SidebarQuotaHoverHost(props)
+    for (const run of effects) run()
+    return out
+  }
+  // Mount -> eager ea timestamp opens the popover immediately.
+  render()
+  assert.notEqual(render(), null, 'popover opens from eager hover timestamp')
+
+  // Scrolling an unrelated streaming chat pane must NOT close the popover.
+  for (const fn of [...(listeners.get('scroll') ?? [])]) fn({ target: chatTranscript })
+  assert.notEqual(render(), null, 'unrelated pane scroll must keep sidebar quota popover open')
+
+  // Scrolling an ancestor of anchorRef (the sidebar list) MUST close the popover.
+  for (const fn of [...(listeners.get('scroll') ?? [])]) fn({ target: sidebarList })
+  assert.equal(render(), null, 'scrolling sidebar container containing anchor must close popover')
+
+  // Reopen via focus and verify document scroll also closes it.
+  bridge.ui.enter()
+  stateSlots[0] = { side: 'right', left: 208, top: 80, maxHeight: 400 }
+  assert.notEqual(render(), null)
+  for (const fn of [...(listeners.get('scroll') ?? [])]) fn({ target: fakeDoc })
+  assert.equal(render(), null, 'scrolling document must close popover')
+})
+
+test('queued sidebarWarm batch does not fire after auto-warm stop or tab hide', async () => {
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  const savedFetch = globalThis.fetch
+  const savedDocument = globalThis.document
+  const listeners = new Map()
+  let visibilityState = 'visible'
+  globalThis.document = {
+    get visibilityState() { return visibilityState },
+    get hidden() { return visibilityState === 'hidden' },
+    addEventListener: (type, fn) => { listeners.set(type, fn) },
+    removeEventListener: (type, fn) => { if (listeners.get(type) === fn) listeners.delete(type) },
+  }
+  const warmCalls = []
+  let releaseFirstWarm
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    if (body.payload?.cachedOnly) {
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          value: {
+            quotas: { 'local-codex-cli': null, 'local-claude-code': null },
+            meta: {
+              'local-codex-cli': { exists: true, warmable: true, reason: null },
+              'local-claude-code': { exists: true, warmable: true, reason: null },
+            },
+            generations: { 'local-codex-cli': 0, 'local-claude-code': 0 },
+          },
+        }),
+      }
+    }
+    if (body.payload?.sidebarWarm) {
+      warmCalls.push(body.payload.routes)
+      if (warmCalls.length === 1) await new Promise(resolve => { releaseFirstWarm = resolve })
+      return { ok: true, json: async () => ({ ok: true, value: { quotas: {}, skipped: {}, generations: {} } }) }
+    }
+    return { ok: true, json: async () => ({ ok: true, value: {} }) }
+  }
+  try {
+    // 1. Stop auto-warm while a queued second batch waits behind batch 1 -> queued batch must NOT fire.
+    const stop1 = startSidebarQuotaSync(['local-codex-cli'], { autoWarm: true, reconcileMs: 60_000, warmMs: 60_000, warmDelayMs: 10 })
+    await new Promise(r => setTimeout(r, 35))
+    assert.equal(warmCalls.length, 1)
+    assert.deepEqual(warmCalls[0], ['local-codex-cli'])
+
+    // Route B is added mid-warm; second sync queues behind batch 1.
+    stop1()
+    const stop2 = startSidebarQuotaSync(['local-codex-cli', 'local-claude-code'], { autoWarm: true, reconcileMs: 60_000, warmMs: 60_000, warmDelayMs: 10 })
+    await new Promise(r => setTimeout(r, 35))
+    // User disables auto-warm before batch 1 completes.
+    stop2()
+    releaseFirstWarm()
+    await new Promise(r => setTimeout(r, 30))
+    assert.equal(warmCalls.length, 1, 'stopping auto-warm must cancel queued sidebarWarm continuation')
+
+    // 2. Tab becomes hidden while a queued second batch waits behind batch 1 -> queued batch must NOT fire.
+    warmCalls.length = 0
+    resetSidebarQuotaStore(); resetSidebarQuotaSync()
+    const stop3 = startSidebarQuotaSync(['local-codex-cli'], { autoWarm: true, reconcileMs: 60_000, warmMs: 60_000, warmDelayMs: 10 })
+    await new Promise(r => setTimeout(r, 35))
+    assert.equal(warmCalls.length, 1)
+    stop3()
+    const stop4 = startSidebarQuotaSync(['local-codex-cli', 'local-claude-code'], { autoWarm: true, reconcileMs: 60_000, warmMs: 60_000, warmDelayMs: 10 })
+    await new Promise(r => setTimeout(r, 35))
+    visibilityState = 'hidden'
+    releaseFirstWarm()
+    await new Promise(r => setTimeout(r, 30))
+    assert.equal(warmCalls.length, 1, 'hiding tab must cancel queued sidebarWarm continuation')
+    stop4()
+  } finally {
+    globalThis.fetch = savedFetch
+    if (savedDocument === undefined) delete globalThis.document
+    else globalThis.document = savedDocument
+    resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  }
+})

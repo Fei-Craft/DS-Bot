@@ -2885,6 +2885,8 @@ export class QuotaProbes {
 
   // The gap between two probes of one batch. `dispose()` clears the timer and
   // resolves early, so a stopping host never waits out a spacing it will not use.
+  // Keep the timer ref'd while awaited: an unref'd timer lets Node 22.23+/26 exit
+  // the event loop mid-await when no other ref'd handle is open.
   spacing(ms) {
     if (this.disposed) return Promise.resolve()
     return new Promise((resolve) => {
@@ -2893,7 +2895,6 @@ export class QuotaProbes {
         this.spacingWaiters.delete(waiter)
         resolve()
       }, ms)
-      waiter.timer.unref?.()
       this.spacingWaiters.add(waiter)
     })
   }
