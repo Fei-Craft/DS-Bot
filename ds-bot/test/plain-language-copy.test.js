@@ -570,9 +570,10 @@ test('SecretCard uses plain-language copy by default and hides $DSH_SECRET_* and
     true,
     'manually opened Technical details must stay open after blur + entering a valid reference',
   )
-  // 3) Right-click (button: 2), non-primary pointer, pointercancel, or non-blurring pointerup
-  //    on a card button MUST NOT leave stale state that suppresses a later outside blur.
-  for (const scenario of ['right-click', 'non-primary', 'pointercancel', 'pointerup']) {
+  // 3) Right-click (button: 2), non-primary pointer, pointercancel, non-blurring pointerup,
+  //    or pressing a card button and releasing outside the card (window pointerup)
+  //    MUST NOT leave stale state that suppresses a later outside blur.
+  for (const scenario of ['right-click', 'non-primary', 'pointercancel', 'pointerup', 'drag-outside-pointerup']) {
     reset()
     tree = render(SecretCard, regularProps)
     allNodes(tree, n => n.type === 'button' && textOf(n) === '1Password')[0].props.onClick()
@@ -589,6 +590,25 @@ test('SecretCard uses plain-language copy by default and hides $DSH_SECRET_* and
     } else if (scenario === 'pointercancel') {
       scCard.props.onPointerDownCapture({ target: insideControl, button: 0, isPrimary: true })
       scCard.props.onPointerCancelCapture({ target: insideControl })
+    } else if (scenario === 'drag-outside-pointerup') {
+      const listeners = new Map()
+      vmWindow.addEventListener = (type, fn) => {
+        if (!listeners.has(type)) listeners.set(type, new Set())
+        listeners.get(type).add(fn)
+      }
+      vmWindow.removeEventListener = (type, fn) => {
+        listeners.get(type)?.delete(fn)
+      }
+      try {
+        scCard.props.onPointerDownCapture({ target: insideControl, button: 0, isPrimary: true })
+        assert.equal(listeners.get('pointerup')?.size ?? 0, 1, 'window pointerup listener is registered on card control pointerdown')
+        for (const fn of Array.from(listeners.get('pointerup') ?? [])) fn({})
+        assert.equal(listeners.get('pointerup')?.size ?? 0, 0, 'window pointerup listener cleans up after release')
+        assert.equal(listeners.get('pointercancel')?.size ?? 0, 0, 'window pointercancel listener cleans up after release')
+      } finally {
+        delete vmWindow.addEventListener
+        delete vmWindow.removeEventListener
+      }
     } else {
       scCard.props.onPointerDownCapture({ target: insideControl, button: 0, isPrimary: true })
       scCard.props.onPointerUpCapture({ target: insideControl })
@@ -1189,6 +1209,32 @@ test('createUpdatePopoverLoader busts failed chunk URLs with incrementing ?retry
   assert.deepEqual(fileCalls, [
     { kind: 'bare' },
     { kind: 'url', url: 'file:///app/dist/assets/update-popover-local.js?retry=1' },
+  ])
+
+  // 6. modulepreload ('link') and empty initiatorType entries act as trusted fallbacks when no 'script' entry exists.
+  sandbox.location.href = 'dsh-app://bundle/index.html'
+  resourceEntries.length = 0
+  resourceEntries.push(
+    { name: 'dsh-app://bundle/assets/update-popover-preload.js', initiatorType: 'link' },
+    { name: 'https://evil.example/assets/update-popover-evil.js', initiatorType: 'link' },
+    { name: 'dsh-app://bundle/assets/update-popover-img.js', initiatorType: 'img' },
+  )
+  const preloadCalls = []
+  const loaderPreload = createUpdatePopoverLoader(
+    () => {
+      preloadCalls.push({ kind: 'bare' })
+      return Promise.reject(new Error('Failed to fetch'))
+    },
+    (url) => {
+      preloadCalls.push({ kind: 'url', url })
+      return Promise.resolve({ UpdatePopover: StubPopover })
+    },
+  )
+  await assert.rejects(() => loaderPreload(), /Failed to fetch/)
+  assert.equal(await loaderPreload(), StubPopover)
+  assert.deepEqual(preloadCalls, [
+    { kind: 'bare' },
+    { kind: 'url', url: 'dsh-app://bundle/assets/update-popover-preload.js?retry=1' },
   ])
 })
 

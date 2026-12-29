@@ -71,7 +71,15 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   const [techDismissed, setTechDismissed] = useState(false)
   const cardRef = useRef(null)
   const cardControlPointerRef = useRef(false)
+  const clearPointerReleaseRef = useRef(null)
   const touchedRef = useRef(false)
+  const clearCardControlPointer = () => {
+    cardControlPointerRef.current = false
+    const cleanup = clearPointerReleaseRef.current
+    clearPointerReleaseRef.current = null
+    cleanup?.()
+  }
+  useEffect(() => () => { clearCardControlPointer() }, [])
   useEffect(() => {
     if (!isReplace || touchedRef.current || secret?.kind !== 'external') return
     setSource('onepassword')
@@ -261,7 +269,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
               onChange: next => {
                 touchedRef.current = true
                 hold()
-                cardControlPointerRef.current = false
+                clearCardControlPointer()
                 setReference(next)
                 if (techAutoOpened && (next === '' || validOpRef(next))) {
                   setTechOpen(false)
@@ -270,7 +278,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
               },
               onBlur: (event) => {
                 const fromCardControl = cardControlPointerRef.current
-                cardControlPointerRef.current = false
+                clearCardControlPointer()
                 if (fromCardControl) return
                 const nextTarget = event?.relatedTarget
                 if (nextTarget && cardRef.current?.contains?.(nextTarget)) return
@@ -302,24 +310,35 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     dataAttrs: { 'data-kind': request.kind, 'data-delivery': delivery },
     onFocusCapture: () => {
       hold()
-      cardControlPointerRef.current = false
+      clearCardControlPointer()
     },
     onPointerDownCapture: (event) => {
       hold()
+      clearCardControlPointer()
       const isPrimary = (typeof event?.button !== 'number' || event.button === 0) && event?.isPrimary !== false
       const target = event?.target
-      cardControlPointerRef.current = Boolean(
+      const onControl = Boolean(
         isPrimary
         && target
         && typeof target.closest === 'function'
         && target.closest('button, [role="button"], summary, a'),
       )
+      cardControlPointerRef.current = onControl
+      if (onControl && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        const onRelease = () => { clearCardControlPointer() }
+        window.addEventListener('pointerup', onRelease, true)
+        window.addEventListener('pointercancel', onRelease, true)
+        clearPointerReleaseRef.current = () => {
+          window.removeEventListener('pointerup', onRelease, true)
+          window.removeEventListener('pointercancel', onRelease, true)
+        }
+      }
     },
     onPointerUpCapture: () => {
-      cardControlPointerRef.current = false
+      clearCardControlPointer()
     },
     onPointerCancelCapture: () => {
-      cardControlPointerRef.current = false
+      clearCardControlPointer()
     },
     icon: h('span', { className: 'bt-secret-who' }, h(BotMark, { bot, size: 28 }), h('span', { className: 'bt-secret-lock' }, h(LockIcon))),
     title: isReplace

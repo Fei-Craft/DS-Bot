@@ -46,6 +46,8 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
   const contextMenuOpenRef = useRef(false)
   const contextSelectionRef = useRef(null)
   const prevSessionIdRef = useRef(sessionId)
+  const onMountRef = useRef(onMount)
+  onMountRef.current = onMount
 
   const dismiss = useCallback(() => {
     interactingRef.current = false
@@ -105,6 +107,11 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
     const isInHost = (node) => Boolean(hostRef.current && node && hostRef.current.contains(node))
     const capture = (event) => {
       if (event?.type === 'mouseup' && isContextClick(event)) return
+      if (event?.type === 'keyup' && event.key === 'Escape') {
+        contextMenuOpenRef.current = false
+        contextSelectionRef.current = null
+        return
+      }
       if (event?.type === 'keyup' && (isContextMenuKey(event) || (event.key === 'Shift' && contextMenuOpenRef.current))) return
       if (contextMenuOpenRef.current && readRawSelection() === contextSelectionRef.current) return
       contextMenuOpenRef.current = false
@@ -148,11 +155,18 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
         contextSelectionRef.current = null
       }
     }
+    const onKeyDown = (event) => {
+      if (event?.key === 'Escape' && contextMenuOpenRef.current) {
+        contextMenuOpenRef.current = false
+        contextSelectionRef.current = null
+      }
+    }
     document.addEventListener('mouseup', capture)
     document.addEventListener('keyup', capture)
+    document.addEventListener('keydown', onKeyDown)
     document.addEventListener('contextmenu', onContextMenu)
     document.addEventListener('mousedown', onMouseDown)
-    onMount?.()
+    onMountRef.current?.()
     const skipMountCapture = Boolean(skipMountCaptureRef?.current)
     if (skipMountCaptureRef) skipMountCaptureRef.current = false
     // If mounted lazily after the user already finished a text selection, capture it immediately,
@@ -167,10 +181,11 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
     return () => {
       document.removeEventListener('mouseup', capture)
       document.removeEventListener('keyup', capture)
+      document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('contextmenu', onContextMenu)
       document.removeEventListener('mousedown', onMouseDown)
     }
-  }, [containerRef, dismiss, onMount, skipMountCaptureRef])
+  }, [containerRef, dismiss, skipMountCaptureRef])
 
   useEffect(() => {
     if (!hasSelection || typeof document === 'undefined' || typeof window === 'undefined') {

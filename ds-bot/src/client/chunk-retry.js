@@ -26,6 +26,7 @@ function toChunkRegExp(chunkPattern) {
 }
 
 const ALLOWED_CHUNK_PROTOCOLS = new Set(['http:', 'https:', 'dsh-app:', 'file:'])
+const ALLOWED_RESOURCE_INITIATORS = new Set(['script', 'link', ''])
 
 function getExpectedBaseUrl() {
   const locHref = globalThis.location?.href
@@ -71,12 +72,17 @@ export function findChunkUrl(error, chunkPattern) {
   }
   try {
     const entries = globalThis.performance?.getEntriesByType?.('resource') ?? []
+    let fallbackMatch = null
     for (let i = entries.length - 1; i >= 0; i -= 1) {
       const entry = entries[i]
-      if (String(entry?.initiatorType ?? '').toLowerCase() !== 'script') continue
+      const initiator = String(entry?.initiatorType ?? '').toLowerCase()
+      if (!ALLOWED_RESOURCE_INITIATORS.has(initiator)) continue
       const name = String(entry?.name ?? '')
-      if (pattern.test(name) && isTrustedChunkUrl(name, expectedBase)) return name
+      if (!pattern.test(name) || !isTrustedChunkUrl(name, expectedBase)) continue
+      if (initiator === 'script') return name
+      if (!fallbackMatch) fallbackMatch = name
     }
+    if (fallbackMatch) return fallbackMatch
   } catch {
     // Ignore restricted performance API environments.
   }

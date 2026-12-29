@@ -1506,8 +1506,8 @@ test('TextSelectionOverlay preserves skipMountCaptureRef suppression across effe
     assert.equal(skipMountCaptureRef.current, false)
     assert.equal(document.body.querySelector('.bt-selection-action'), null, 'initial mount with skipMountCaptureRef suppresses pill')
 
-    // Re-running the mount effect (e.g., StrictMode double-mount or changing onMount identity)
-    // must keep context-menu suppression intact instead of drawing the pill over the native menu.
+    // Changing onMount callback identity must NOT re-bind document listeners or re-invoke onMount,
+    // and must keep context-menu suppression intact instead of drawing the pill over the native menu.
     await React.act(async () => {
       view.rerender(React.createElement(TextSelectionOverlay, {
         sessionId: 's-rerun',
@@ -1520,15 +1520,31 @@ test('TextSelectionOverlay preserves skipMountCaptureRef suppression across effe
         onMount: () => { mountCalls += 1 },
       }))
     })
-    assert.equal(mountCalls, 2)
-    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'effect re-run must keep native context menu suppression intact')
+    assert.equal(mountCalls, 1, 'changing onMount identity must not re-run the mount effect')
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'rerender with new onMount must keep native context menu suppression intact')
 
-    // A fresh left-click mousedown + mouseup clears suppression and displays the pill.
+    // Pressing Escape dismisses the native context menu without immediately popping the pill,
+    // and clears suppression so a subsequent keyboard re-selection of the same text shows the pill.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('keydown', { key: 'Escape' }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Escape' }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Escape keyup must not immediately draw the pill')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('keyup', { key: 'a', ctrlKey: true }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'keyboard re-selection of the same text after Escape opens the pill')
+
+    // Right-clicking again hides the pill; a fresh left-click mousedown + mouseup clears suppression and displays the pill.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('contextmenu', { button: 2 }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null)
     await React.act(async () => {
       document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
       document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
     })
-    assert.ok(document.body.querySelector('.bt-selection-action'), 'fresh left-click after effect re-run opens pill')
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'fresh left-click after contextmenu opens pill')
   } finally {
     view.unmount()
     window.getSelection = previousSelection

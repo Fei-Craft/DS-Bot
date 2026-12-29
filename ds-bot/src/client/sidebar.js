@@ -1708,6 +1708,10 @@ export function TeamSidebar(props) {
     shown === 'hidden' ? null : h(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content))
 }
 
+// Dynamic import code-splits `update-popover.js` into an on-demand chunk in the
+// Vite desktop build (`app/ui/dist`) to preserve the cold-start eager JS budget.
+// In the single-file esbuild CJS plugin build (`ds-bot/client.js`), it is inlined
+// and resolves synchronously without extra network requests.
 export function createUpdatePopoverLoader(
   importChunk = () => import('./update-popover.js'),
   importUrl = url => import(/* @vite-ignore */ url),

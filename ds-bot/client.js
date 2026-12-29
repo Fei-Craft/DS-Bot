@@ -31070,6 +31070,70 @@ var init_effects = __esm({
   }
 });
 
+// src/client/changes-open.js
+var changes_open_exports = {};
+__export(changes_open_exports, {
+  changedFileTargets: () => changedFileTargets,
+  openChanges: () => openChanges
+});
+function changedFileTargets(changes) {
+  const files = Array.isArray(changes?.files) ? changes.files.filter((file) => file !== null && typeof file === "object") : [];
+  const targetOf = (file) => typeof file.rawPath === "string" && file.rawPath !== "" ? file.rawPath : file.path;
+  const asked = typeof changes?.initialPath === "string" ? changes.initialPath : "";
+  if (asked !== "") {
+    const row = files.find((file) => file.rawPath === asked) ?? files.find((file) => file.path === asked);
+    return [row === void 0 ? asked : targetOf(row)];
+  }
+  return [...new Set(files.map(targetOf).filter((path2) => typeof path2 === "string" && path2 !== ""))];
+}
+async function openChangedFile(changes, { current: current2, call: call2, actions, host }) {
+  const targets = changedFileTargets(changes);
+  if (typeof actions.openFile !== "function") {
+    if (targets.length > 0 && actions.canOpenFiles() && host.showsFilesOf?.(changes.sessionId) === true) actions.openFiles();
+    else actions.notice(t("These changes are no longer available"));
+    return;
+  }
+  for (const path2 of targets) {
+    let found;
+    let missing = false;
+    try {
+      found = await call2("workspace-read", { sessionId: changes.sessionId, path: path2, check: true });
+    } catch (error) {
+      missing = error?.code === "bot/not-found" || error?.code === "bot/refused" || error?.code === "bot/invalid";
+      if (!missing) {
+        if (current2()) actions.notice(t("Could not open this file"));
+        return;
+      }
+    }
+    if (!current2()) return;
+    if (missing || found?.kind === "dir") continue;
+    actions.openFile({ path: found?.path || path2, sessionId: changes.sessionId });
+    return;
+  }
+  actions.notice(t(targets.length > 0 ? "Could not open this file" : "These changes are no longer available"));
+}
+async function openChanges(changes, context) {
+  const { current: current2, call: call2, actions, host } = context;
+  let available = false;
+  try {
+    available = await call2("changes-check", { sessionId: changes.sessionId, seq: changes.seq }) === true;
+  } catch {
+    available = false;
+  }
+  if (!current2()) return;
+  if (!available) {
+    await openChangedFile(changes, context);
+    return;
+  }
+  if (host.requireChangesTurn === true && !Number.isInteger(changes.turn)) return;
+  await host.openChanges?.(changes, actions);
+}
+var init_changes_open = __esm({
+  "src/client/changes-open.js"() {
+    init_i18n();
+  }
+});
+
 // src/client/read-page.js
 var read_page_exports = {};
 __export(read_page_exports, {
@@ -42374,6 +42438,7 @@ function toChunkRegExp(chunkPattern) {
   return chunkPattern;
 }
 var ALLOWED_CHUNK_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:", "dsh-app:", "file:"]);
+var ALLOWED_RESOURCE_INITIATORS = /* @__PURE__ */ new Set(["script", "link", ""]);
 function getExpectedBaseUrl() {
   const locHref = globalThis.location?.href;
   if (typeof locHref !== "string" || !locHref) return null;
@@ -42416,12 +42481,17 @@ function findChunkUrl(error, chunkPattern) {
   }
   try {
     const entries3 = globalThis.performance?.getEntriesByType?.("resource") ?? [];
+    let fallbackMatch = null;
     for (let i = entries3.length - 1; i >= 0; i -= 1) {
       const entry = entries3[i];
-      if (String(entry?.initiatorType ?? "").toLowerCase() !== "script") continue;
+      const initiator = String(entry?.initiatorType ?? "").toLowerCase();
+      if (!ALLOWED_RESOURCE_INITIATORS.has(initiator)) continue;
       const name = String(entry?.name ?? "");
-      if (pattern.test(name) && isTrustedChunkUrl(name, expectedBase)) return name;
+      if (!pattern.test(name) || !isTrustedChunkUrl(name, expectedBase)) continue;
+      if (initiator === "script") return name;
+      if (!fallbackMatch) fallbackMatch = name;
     }
+    if (fallbackMatch) return fallbackMatch;
   } catch {
   }
   return null;
@@ -46516,6 +46586,7 @@ function assembleTeamActions({
   });
   const storeActions = createStoreActions({ store, clearPanelYieldOnToggle });
   const actions = {};
+  let changesOpenSeq = 0;
   const sharedActions = {
     ...baseActions,
     ...storeActions,
@@ -46557,18 +46628,13 @@ function assembleTeamActions({
       }])
     ) : {},
     openChanges: async (changes) => {
-      if (changes === null || typeof changes !== "object" || typeof changes.sessionId !== "string" || !Number.isInteger(changes.seq) || host.requireChangesTurn === true && !Number.isInteger(changes.turn)) return;
-      let available = false;
-      try {
-        available = await call2("changes-check", { sessionId: changes.sessionId, seq: changes.seq }) === true;
-      } catch {
-        available = false;
-      }
-      if (!available) {
-        actions.notice(t("These changes are no longer available"));
-        return;
-      }
-      await host.openChanges?.(changes, actions);
+      if (changes === null || typeof changes !== "object" || typeof changes.sessionId !== "string" || !Number.isInteger(changes.seq)) return;
+      const seq = ++changesOpenSeq;
+      const place = nav.actions.navSeq();
+      const current2 = () => seq === changesOpenSeq && place === nav.actions.navSeq();
+      host.cancelChanges?.();
+      const { openChanges: openChanges2 } = await Promise.resolve().then(() => (init_changes_open(), changes_open_exports));
+      await openChanges2(changes, { current: current2, call: call2, actions, host });
     },
     steerQueued: async (sessionId) => {
       if (!sessionId || typeof host.steerQueued !== "function") return;
@@ -46601,6 +46667,8 @@ function assembleTeamActions({
     },
     setSurface: (mode) => {
       browserCtrl.cancelPendingOpen?.();
+      changesOpenSeq += 1;
+      host.cancelChanges?.();
       return host.setSurface?.(mode, { actions });
     },
     addAgent: (...args) => host.agent?.addAgent?.(...args),
@@ -57093,7 +57161,7 @@ function ChangesCard({ changes, actions, dataAttrs = null }) {
         index: Number.isInteger(file.index) ? file.index : index,
         path: file.path,
         name: (0, import_react24.createElement)(ChangesFilePath, { path: file.path }),
-        rawPath: file.rawPath ?? file.path
+        rawPath: file.rawPath || file.path
       })),
       onOpen: (file) => actions.openChanges?.({
         ...changes,
@@ -75659,7 +75727,17 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const [techDismissed, setTechDismissed] = (0, import_react53.useState)(false);
   const cardRef = (0, import_react53.useRef)(null);
   const cardControlPointerRef = (0, import_react53.useRef)(false);
+  const clearPointerReleaseRef = (0, import_react53.useRef)(null);
   const touchedRef = (0, import_react53.useRef)(false);
+  const clearCardControlPointer = () => {
+    cardControlPointerRef.current = false;
+    const cleanup = clearPointerReleaseRef.current;
+    clearPointerReleaseRef.current = null;
+    cleanup?.();
+  };
+  (0, import_react53.useEffect)(() => () => {
+    clearCardControlPointer();
+  }, []);
   (0, import_react53.useEffect)(() => {
     if (!isReplace || touchedRef.current || secret?.kind !== "external") return;
     setSource("onepassword");
@@ -75850,7 +75928,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       onChange: (next) => {
         touchedRef.current = true;
         hold();
-        cardControlPointerRef.current = false;
+        clearCardControlPointer();
         setReference(next);
         if (techAutoOpened && (next === "" || validOpRef(next))) {
           setTechOpen(false);
@@ -75859,7 +75937,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       },
       onBlur: (event) => {
         const fromCardControl = cardControlPointerRef.current;
-        cardControlPointerRef.current = false;
+        clearCardControlPointer();
         if (fromCardControl) return;
         const nextTarget = event?.relatedTarget;
         if (nextTarget && cardRef.current?.contains?.(nextTarget)) return;
@@ -75895,21 +75973,34 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       dataAttrs: { "data-kind": request2.kind, "data-delivery": delivery },
       onFocusCapture: () => {
         hold();
-        cardControlPointerRef.current = false;
+        clearCardControlPointer();
       },
       onPointerDownCapture: (event) => {
         hold();
+        clearCardControlPointer();
         const isPrimary = (typeof event?.button !== "number" || event.button === 0) && event?.isPrimary !== false;
         const target = event?.target;
-        cardControlPointerRef.current = Boolean(
+        const onControl = Boolean(
           isPrimary && target && typeof target.closest === "function" && target.closest('button, [role="button"], summary, a')
         );
+        cardControlPointerRef.current = onControl;
+        if (onControl && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+          const onRelease = () => {
+            clearCardControlPointer();
+          };
+          window.addEventListener("pointerup", onRelease, true);
+          window.addEventListener("pointercancel", onRelease, true);
+          clearPointerReleaseRef.current = () => {
+            window.removeEventListener("pointerup", onRelease, true);
+            window.removeEventListener("pointercancel", onRelease, true);
+          };
+        }
       },
       onPointerUpCapture: () => {
-        cardControlPointerRef.current = false;
+        clearCardControlPointer();
       },
       onPointerCancelCapture: () => {
-        cardControlPointerRef.current = false;
+        clearCardControlPointer();
       },
       icon: (0, import_react53.createElement)("span", { className: "bt-secret-who" }, (0, import_react53.createElement)(BotMark, { bot, size: 28 }), (0, import_react53.createElement)("span", { className: "bt-secret-lock" }, (0, import_react53.createElement)(LockIcon))),
       title: isReplace ? t("Update existing secret") : request2.kind === "allow" ? t("Let {bot} use {name}?", { bot: bot.name, name: request2.name }) : t("{name} needs a key", { name: bot.name }),
@@ -122737,24 +122828,28 @@ var STARS = [[65, 79, 4], [304, 61, 5], [123, 42, 2], [344, 113, 3], [96, 128, 2
 var RELEASE_NOTES = [
   {
     "version": "0.5.0",
-    "date": "2026-12-25",
+    "date": "2026-12-30",
     "notes": {
       "zh": {
         "items": [
-          "设置页顶部支持直接输入想改的设置，默认保持完整设置页，也可切为简洁输入条",
+          "新增路由模式与独立工作会话，复杂任务在后台并行执行，主对话随时可聊",
+          "设置页顶部支持直接输入想改的内容，默认完整展示，也可切为简洁输入条",
           "代码模式默认开启，复杂多步任务更快更省额度",
-          "插件与连接器整合为统一扩展目录，新增多家内置连接器",
-          "提供 Alpha 抢先版更新通道，可在「关于」中随时切换体验新功能",
+          "插件与连接器整合为统一扩展中心，连接引导更顺滑并新增多家内置连接器",
+          "新增实时语音对话，外观新增主题强调色，安卓端体验同步升级",
+          "新增 DSH 远程中转连接，在「关于」中支持版本回滚与 Alpha 抢先版通道",
+          "Bot 可开启主动发现后续任务，需要你拍板时会第一时间提示",
           "MCP 工具改为按需加载，大幅降低日常对话上下文开销",
-          "桌面端与长会话全面提速，修复多项稳定性和界面细节问题"
+          "桌面端冷启动、长会话滚动与内存占用全面优化",
+          "修复多处任务卡住、图片加载、权限边界与跨平台界面细节问题"
         ],
-        "intro": "全新设置窗、扩展目录升级与代码模式进化，整体更轻更快。",
+        "intro": "全新设置与工作会话、扩展中心升级、代码模式默认开启，更轻更快。",
         "cards": [
           {
             "id": "settings-layout",
             "title": "全新设置页",
             "preview": "settings-layout",
-            "summary": "输入想改的内容，确认后生效。",
+            "summary": "默认完整展示，顶部可直接输入改动，也可切为简洁输入条。",
             "platforms": [
               "desktop",
               "plugin"
@@ -122765,13 +122860,13 @@ var RELEASE_NOTES = [
               "options": [
                 {
                   "value": "legacy",
-                  "label": "保留旧版",
-                  "statusLabel": "已保留旧版"
+                  "label": "完整设置页",
+                  "statusLabel": "当前完整页"
                 },
                 {
                   "value": "intent",
-                  "label": "默认用新版",
-                  "statusLabel": "已启用新版"
+                  "label": "简洁输入条",
+                  "statusLabel": "当前输入条"
                 }
               ]
             }
@@ -122822,20 +122917,24 @@ var RELEASE_NOTES = [
       },
       "en": {
         "items": [
+          "Router mode and Worker Sessions run independent tasks in parallel while your main chat stays responsive",
           "Type what you want to change at the top of Settings, or switch to the compact Settings bar anytime",
           "Code Mode is now on by default for faster, lower-cost multi-step work",
-          "Plugins and Connectors share one Extensions hub with new built-in connectors",
-          "Alpha preview channel is available in About to try upcoming features early",
+          "Plugins and Connectors share one searchable Extensions hub with guided setup and new built-in connectors",
+          "Added live voice conversations, customizable accent colors in Appearance, and a smoother Android experience",
+          "Added DSH Remote relay support, one-click version rollback, and the Alpha preview channel in About",
+          "Optional Bot initiative lets Bots spot follow-up work and check in when they need your call",
           "MCP tools now load on demand to keep everyday conversations lighter",
-          "Faster desktop rendering and long-session performance with stability fixes"
+          "Faster desktop startup, smoother long-chat scrolling, and lower memory usage",
+          "Fixed stalled foreground tasks, workspace image previews, permission edge cases, and cross-platform polish"
         ],
-        "intro": "Redesigned Settings, unified Extensions, and faster Code Mode.",
+        "intro": "Redesigned Settings, Worker Sessions, unified Extensions, default-on Code Mode, and faster performance.",
         "cards": [
           {
             "id": "settings-layout",
             "title": "Redesigned settings",
             "preview": "settings-layout",
-            "summary": "Type what you want to change or open the full settings page.",
+            "summary": "Full settings open by default with a top input bar, or switch to the compact bar.",
             "platforms": [
               "desktop",
               "plugin"
@@ -122846,13 +122945,13 @@ var RELEASE_NOTES = [
               "options": [
                 {
                   "value": "legacy",
-                  "label": "Keep classic",
-                  "statusLabel": "Classic active"
+                  "label": "Full settings",
+                  "statusLabel": "Full view active"
                 },
                 {
                   "value": "intent",
-                  "label": "Use new by default",
-                  "statusLabel": "New active"
+                  "label": "Compact bar",
+                  "statusLabel": "Compact bar active"
                 }
               ]
             }
@@ -148723,6 +148822,7 @@ ${rules.join("\n")}` : rules.join("\n");
         }
         openChangesReview(changes);
       },
+      cancelChanges: cancelChangesReview,
       steerQueued: async (sessionId, { tryBotBatch, reportSteerError, actions: teamActions2 }) => {
         const session = ctx.sessions.binding(sessionId)?.session;
         if (session === void 0) return;
@@ -148872,6 +148972,10 @@ ${rules.join("\n")}` : rules.join("\n");
         } catch (error) {
           a.reportError(error, "right-sidebar");
         }
+      },
+      showsFilesOf: (sessionId) => {
+        const current2 = roster.getSnapshot();
+        return seenKeyOf(current2, mainView()) === seenKeyOf(current2, sessionId);
       },
       canOpenFiles: () => ctx.get("sidebarRight") !== void 0 && ctx.get("sidebarRightTabs")?.get("files") !== void 0,
       openFiles: (a) => {
