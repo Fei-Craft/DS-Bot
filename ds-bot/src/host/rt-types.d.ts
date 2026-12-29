@@ -1910,6 +1910,8 @@ export interface HostRuntime {
   sessionTokens: any
   /** @owner src/host/usage.js */
   sessionUsage: any
+  /** @owner src/host/roster.js */
+  setAllWorkMode: any
   /** @owner src/host/store.js */
   setCacheAffinity: any
   /** @owner src/host/appearance.js */
