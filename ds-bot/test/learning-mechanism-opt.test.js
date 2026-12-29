@@ -123,6 +123,7 @@ async function finishTurn(ctx, id = 'b2') {
   ctx.emit('agent/status', { agent, status: 'idle' })
 }
 
+// Compare against realpathSync.native: on Windows the JS realpath keeps 8.3 short names.
 function projectFolder(t, { agents = '# Project\n- Keep PRs small.\n' } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'ds-bot-learn-proj-'))
   mkdirSync(join(folder, '.git'))
@@ -527,7 +528,7 @@ test('AGENTS.md review and periodic hygiene block symlink escape into another pr
 
   const seed = JSON.parse(JSON.stringify(TEAM))
   seed.bots.b2.workDir = projDir
-  seed.bots.p5 = { id: 'p5', sessionId: 'p5', name: 'PrivateBot', role: 'Secret', model: 'deepseek/v4', instructions: '', private: true, workDir: privateDir, capabilities: [], createdAt: 5 }
+  seed.bots['priv-bot-p5'] = { id: 'priv-bot-p5', sessionId: 'priv-bot-p5', name: 'PrivateBot', role: 'Secret', model: 'deepseek/v4', instructions: '', private: true, workDir: privateDir, capabilities: [], createdAt: 5 }
 
   const env = start({
     seed,
@@ -796,12 +797,13 @@ test('pending AGENTS.md edits respect private folder authorization, default team
   const privFolder = projectFolder(t, { agents: '# Private Repo\n- PRIVATE_FILE_RULE_DO_NOT_LEAK\n' })
   const midPassFolder = projectFolder(t, { agents: '# Midpass Repo\n- MIDPASS_FILE_RULE_DO_NOT_LEAK\n' })
   const missingAgentsFolder = projectFolder(t, { agents: null })
-  const realPriv = realpathSync(privFolder)
-  const realMidPass = realpathSync(midPassFolder)
-  const realMissing = realpathSync(missingAgentsFolder)
+  const realPriv = realpathSync.native(privFolder)
+  const realMidPass = realpathSync.native(midPassFolder)
+  const realMissing = realpathSync.native(missingAgentsFolder)
 
   const seedPriv = JSON.parse(JSON.stringify(TEAM))
-  seedPriv.bots.b4 = { id: 'b4', name: 'VaultBot', role: 'Private', private: true, workDir: privFolder, model: 'deepseek/v4' }
+  // Use a realistic non-2-char ID so ownerOfPath's session-ID needle match cannot collide with mkdtempSync suffixes.
+  seedPriv.bots['priv-vault-b4'] = { id: 'priv-vault-b4', name: 'VaultBot', role: 'Private', private: true, workDir: privFolder, model: 'deepseek/v4' }
   const histPriv = {
     b2: [
       { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always keep our workflow checklist short.' }] } } },
@@ -821,7 +823,7 @@ test('pending AGENTS.md edits respect private folder authorization, default team
         'priv-card': {
           id: 'priv-card',
           kind: 'agents',
-          botId: 'b4',
+          botId: 'priv-vault-b4',
           folder: realPriv,
           edits: [{ op: 'remove', old: '- SECRET_PRIVATE_PENDING_EDIT_ALPHA', why: 'Private cleanup.' }],
           at: Date.now(),
@@ -838,7 +840,7 @@ test('pending AGENTS.md edits respect private folder authorization, default team
     },
   })
   t.after(() => envPriv.stop())
-  // Simulate b2's old session having run in privFolder before privFolder became b4's private workDir,
+  // Simulate b2's old session having run in privFolder before privFolder became priv-vault-b4's private workDir,
   // and b3's session running in authorized missingAgentsFolder (no AGENTS.md on disk yet).
   envPriv.rt.readSessionFolder = async (sessionId) => {
     if (sessionId === 'b2') return privFolder
@@ -914,7 +916,7 @@ test('pending AGENTS.md edits respect private folder authorization, default team
     revision: 1,
     bots: {
       m1: { id: 'm1', name: 'Chief', role: 'Lead', workDir: emptyDir, model: 'deepseek/v4' },
-      p1: { id: 'p1', name: 'PrivateOnly', role: 'Secret', private: true, model: 'deepseek/v4' },
+      'priv-only-p1': { id: 'priv-only-p1', name: 'PrivateOnly', role: 'Secret', private: true, model: 'deepseek/v4' },
     },
     groups: {},
     capabilities: { items: {} },
@@ -958,7 +960,7 @@ test('pending AGENTS.md edits respect private folder authorization, default team
   assert.match(envTeam.requests[0].system, /COMPACTION \/ SUBTRACTION MODE ACTIVE/)
   const proposals = Object.values(envTeam.learningState().proposals)
   assert.equal(proposals.length, 1)
-  assert.equal(proposals[0].folder, realpathSync(teamWs))
+  assert.equal(proposals[0].folder, realpathSync.native(teamWs))
 })
 
 test('Git subdir resolves root AGENTS.md, cross-pass substantive steering and multilingual rules pass signal gate, and privacy-blocked hygiene backs off without rewriting state', async (t) => {
@@ -1053,7 +1055,7 @@ test('Git subdir resolves root AGENTS.md, cross-pass substantive steering and mu
   // 5. Tightening folder privacy DURING async learningMemoryLines read drops AGENTS.md and pending edits before dispatch,
   // AND a transient LLM failure on the 3rd cumulative signal turn preserves signalCarry so retry still fires!
   const raceFolder = projectFolder(t, { agents: '# Race Repo\n- RACE_PRIV_FILE_RULE\n' })
-  const realRace = realpathSync(raceFolder)
+  const realRace = realpathSync.native(raceFolder)
   let raceLocked = false
   const envRace = start({
     seed: JSON.parse(JSON.stringify(TEAM)),
@@ -1118,7 +1120,7 @@ test('Git subdir resolves root AGENTS.md, cross-pass substantive steering and mu
   mkdirSync(privSub, { recursive: true })
   const seedIso = JSON.parse(JSON.stringify(TEAM))
   seedIso.bots.b2.workDir = regSub
-  seedIso.bots.p4 = { id: 'p4', sessionId: 'p4', name: 'VaultWorker', role: 'Private', private: true, workDir: privSub, model: 'deepseek/v4' }
+  seedIso.bots['priv-worker-p4'] = { id: 'priv-worker-p4', sessionId: 'priv-worker-p4', name: 'VaultWorker', role: 'Private', private: true, workDir: privSub, model: 'deepseek/v4' }
   const envIso = start({
     seed: seedIso,
     history: {
@@ -1126,7 +1128,7 @@ test('Git subdir resolves root AGENTS.md, cross-pass substantive steering and mu
         { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always check shared repo lint in app-a.' }] } } },
         { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
       ],
-      p4: [
+      'priv-worker-p4': [
         { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always keep PRIVATE_SUBDIR_SECRET_LINE confidential.' }] } } },
         { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
       ],
@@ -1134,12 +1136,12 @@ test('Git subdir resolves root AGENTS.md, cross-pass substantive steering and mu
     replies: [noneReply, noneReply, noneReply],
   })
   t.after(() => envIso.stop())
-  envIso.rt.readSessionFolder = async sid => (sid === 'b2' ? regSub : sid === 'p4' ? privSub : undefined)
+  envIso.rt.readSessionFolder = async sid => (sid === 'b2' ? regSub : sid === 'priv-worker-p4' ? privSub : undefined)
   await envIso.call('state')
   await finishTurn(envIso.ctx, 'b2')
-  await finishTurn(envIso.ctx, 'p4')
+  await finishTurn(envIso.ctx, 'priv-worker-p4')
   await envIso.rt.learningRun()
-  // Phase 2 AGENTS.md review for sharedRepo runs ONLY for b2 (must NOT include p4's PRIVATE_SUBDIR_SECRET_LINE!).
+  // Phase 2 AGENTS.md review for sharedRepo runs ONLY for b2 (must NOT include priv-worker-p4's PRIVATE_SUBDIR_SECRET_LINE!).
   const agentsReq = envIso.requests.find(r => /SHARED_ROOT_RULE/.test(r.messages?.[0]?.content?.[0]?.text ?? '') && /AGENTS\.md/.test(r.system ?? ''))
   assert.ok(agentsReq !== undefined, 'regular Bot b2 must still review shared Git root AGENTS.md')
   assert.doesNotMatch(agentsReq.messages[0].content[0].text, /PRIVATE_SUBDIR_SECRET_LINE/, 'private Bot transcript must never cross into shared Git root AGENTS.md queue')
@@ -1195,14 +1197,14 @@ test('deep review hardening: deleted/migrated private Bot isolation, locked-vaul
   // and a private Bot with a stale queued sharedDir outside its private workDir is dropped in Phase 2!
   const privDir = projectFolder(t, { agents: '# Private\n- Private rule\n' })
   const sharedDir = projectFolder(t, { agents: '# Shared\n- Shared rule\n' })
-  const sharedReal = realpathSync(sharedDir)
+  const sharedReal = realpathSync.native(sharedDir)
   const seedPrivLeak = JSON.parse(JSON.stringify(TEAM))
-  seedPrivLeak.bots.p4 = { id: 'p4', sessionId: 'p4', name: 'Private', role: 'Secret', model: 'deepseek/v4', instructions: '', capabilities: [], private: true, workDir: privDir, createdAt: 5 }
+  seedPrivLeak.bots['priv-bot-p4'] = { id: 'priv-bot-p4', sessionId: 'priv-bot-p4', name: 'Private', role: 'Secret', model: 'deepseek/v4', instructions: '', capabilities: [], private: true, workDir: privDir, createdAt: 5 }
   seedPrivLeak.bots.b2.workDir = privDir
   const envPrivLeak = start({
     seed: seedPrivLeak,
     history: {
-      p4: [
+      'priv-bot-p4': [
         { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always keep TOP_SECRET_PRIVATE_TRANSCRIPT confidential.' }] } } },
         { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Understood.' }] } } } },
       ],
@@ -1214,17 +1216,17 @@ test('deep review hardening: deleted/migrated private Bot isolation, locked-vaul
     replies: [new Error('transient 503'), noneReply, noneReply, noneReply],
   })
   t.after(() => envPrivLeak.stop())
-  envPrivLeak.rt.readSessionFolder = async sid => (sid === 'p4' || sid === 'b2' ? privDir : undefined)
+  envPrivLeak.rt.readSessionFolder = async sid => (sid === 'priv-bot-p4' || sid === 'b2' ? privDir : undefined)
   await envPrivLeak.call('state')
-  // Private Bot p4 queues its work; Phase 2 fails transiently so queue persists.
-  await finishTurn(envPrivLeak.ctx, 'p4')
+  // Private Bot priv-bot-p4 queues its work; Phase 2 fails transiently so queue persists.
+  await finishTurn(envPrivLeak.ctx, 'priv-bot-p4')
   await envPrivLeak.rt.learningRun()
-  assert.ok(Object.keys(envPrivLeak.learningState().agentsPending).some(k => k.includes('private:p4:')))
-  // Delete private Bot p4 -> dropBot cleans its private agentsPending queue and signalCarry.
-  await envPrivLeak.call('delete-bot', { id: 'p4' })
+  assert.ok(Object.keys(envPrivLeak.learningState().agentsPending).some(k => k.includes('private:priv-bot-p4:')))
+  // Delete private Bot priv-bot-p4 -> dropBot cleans its private agentsPending queue and signalCarry.
+  await envPrivLeak.call('delete-bot', { id: 'priv-bot-p4' })
   assert.equal(Object.keys(envPrivLeak.learningState().agentsPending).length, 0, 'deleting private Bot must purge its private agentsPending queue')
   // Release archive and run public Bot b2 in privDir -> b2 must NEVER see TOP_SECRET_PRIVATE_TRANSCRIPT!
-  await envPrivLeak.call('release-archive', { id: 'p4' }).catch(() => {})
+  await envPrivLeak.call('release-archive', { id: 'priv-bot-p4' }).catch(() => {})
   await finishTurn(envPrivLeak.ctx, 'b2')
   await envPrivLeak.rt.learningRun()
   for (const req of envPrivLeak.requests) {
@@ -1233,18 +1235,18 @@ test('deep review hardening: deleted/migrated private Bot isolation, locked-vaul
     }
   }
 
-  // Path B: Private Bot p4 with a stale queued sharedDir outside p4.workDir must be discarded in Phase 2 (0 proposals on sharedDir).
+  // Path B: Private Bot priv-bot-p4 with a stale queued sharedDir outside its workDir must be discarded in Phase 2 (0 proposals on sharedDir).
   const seedPrivStale = JSON.parse(JSON.stringify(TEAM))
-  seedPrivStale.bots.p4 = { id: 'p4', sessionId: 'p4', name: 'Private', role: 'Secret', model: 'deepseek/v4', instructions: '', capabilities: [], private: true, workDir: privDir, createdAt: 5 }
+  seedPrivStale.bots['priv-bot-p4'] = { id: 'priv-bot-p4', sessionId: 'priv-bot-p4', name: 'Private', role: 'Secret', model: 'deepseek/v4', instructions: '', capabilities: [], private: true, workDir: privDir, createdAt: 5 }
   const envPrivStale = start({
     seed: seedPrivStale,
     learningSeed: {
       agentsPending: {
         [sharedReal]: {
           folder: sharedReal,
-          botId: 'p4',
+          botId: 'priv-bot-p4',
           private: true,
-          records: [{ botId: 'p4', private: true, text: 'User: Always mutate shared repo.', owner: true, time: 1, order: 0 }],
+          records: [{ botId: 'priv-bot-p4', private: true, text: 'User: Always mutate shared repo.', owner: true, time: 1, order: 0 }],
         },
       },
     },
@@ -1260,11 +1262,11 @@ test('deep review hardening: deleted/migrated private Bot isolation, locked-vaul
   const sharedRoot = projectFolder(t, { agents: '# Root\n- Base rule\n' })
   const seedBoth = JSON.parse(JSON.stringify(TEAM))
   seedBoth.bots.b2.workDir = sharedRoot
-  seedBoth.bots.p4 = { id: 'p4', sessionId: 'p4', name: 'Private', role: 'Secret', model: 'deepseek/v4', instructions: '', capabilities: [], private: true, workDir: sharedRoot, createdAt: 5 }
+  seedBoth.bots['priv-bot-p4'] = { id: 'priv-bot-p4', sessionId: 'priv-bot-p4', name: 'Private', role: 'Secret', model: 'deepseek/v4', instructions: '', capabilities: [], private: true, workDir: sharedRoot, createdAt: 5 }
   const envBoth = start({
     seed: seedBoth,
     history: {
-      p4: [
+      'priv-bot-p4': [
         { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always remember PRIVATE_ROOT_NOTE.' }] } } },
         { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Ok.' }] } } } },
       ],
@@ -1276,10 +1278,10 @@ test('deep review hardening: deleted/migrated private Bot isolation, locked-vaul
     replies: [noneReply, noneReply, noneReply, noneReply],
   })
   t.after(() => envBoth.stop())
-  envBoth.rt.readSessionFolder = async sid => (sid === 'p4' || sid === 'b2' ? sharedRoot : undefined)
+  envBoth.rt.readSessionFolder = async sid => (sid === 'priv-bot-p4' || sid === 'b2' ? sharedRoot : undefined)
   envBoth.rt.isPrivatePathBlocked = async () => false
   await envBoth.call('state')
-  await finishTurn(envBoth.ctx, 'p4')
+  await finishTurn(envBoth.ctx, 'priv-bot-p4')
   await finishTurn(envBoth.ctx, 'b2')
   await envBoth.rt.learningRun()
   const agentsReqs = envBoth.requests.filter(r => /decide whether the project's AGENTS\.md should change/.test(r.system))
@@ -1295,7 +1297,7 @@ test('deep review hardening: deleted/migrated private Bot isolation, locked-vaul
   // 3. Vault locked statically OR concurrently mid-flight (Phase 2 / Phase 4) must preserve queues,
   // never stamp lastRun, and never silence 7-day hygiene!
   const vaultFolder = projectFolder(t, { agents: '# Vault Repo\n- Dead helper `scripts/missing-vault.mjs` from 2024-01-01.\n' })
-  const vaultFolderReal = realpathSync(vaultFolder)
+  const vaultFolderReal = realpathSync.native(vaultFolder)
   const seedVault = JSON.parse(JSON.stringify(TEAM))
   seedVault.bots.b2.workDir = vaultFolder
   let lockVault = true
@@ -1430,7 +1432,7 @@ test('deep review hardening: deleted/migrated private Bot isolation, locked-vaul
   // 6. Nested root+leaf AGENTS.md: (a) leaf-first budget preserves specific leaf rules even when root > 16 KB,
   // and (b) root open AGENTS.md pending edit is passed (and secret-scrubbed) to leaf Phase 3 skill review!
   const hugeRoot = projectFolder(t, { agents: `# Huge Root\n${Array.from({ length: 400 }, (_, i) => `- Root boilerplate rule ${i} ${'r'.repeat(45)}`).join('\n')}\n` })
-  const hugeRootReal = realpathSync(hugeRoot)
+  const hugeRootReal = realpathSync.native(hugeRoot)
   const leafDir = join(hugeRoot, 'packages', 'leaf')
   mkdirSync(leafDir, { recursive: true })
   writeFileSync(join(leafDir, 'AGENTS.md'), '# Leaf Package\n- CRITICAL_LEAF_RULE_MUST_SURVIVE_BUDGET\n')

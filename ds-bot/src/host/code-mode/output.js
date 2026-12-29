@@ -10,10 +10,23 @@ export const ECHO_MIN_BYTES = 1024
 export const MAX_OUTPUT_ITEMS = 1024
 export const MAX_OUTPUT_BYTES = 5 * 1024 * 1024
 export const MAX_SESSION_LOG_BYTES = 64 * 1024 * 1024
+export const MAX_LOG_SEGMENT_BYTES = 80
+const HASHED_SEGMENT_PREFIX_CHARS = 32
 
-function sanitizeSegment(value, fallback = 'default') {
-  const clean = String(value ?? '').replace(/[^a-zA-Z0-9._-]/g, '_')
-  return /^\.*$/.test(clean) ? fallback : clean
+// Keep path segments within POSIX NAME_MAX (255 bytes) with headroom for ".log"
+// and Windows MAX_PATH, hashing the raw value whenever it exceeds the byte bound
+// or contains non-ASCII characters so distinct long or non-ASCII IDs never collide
+// after character sanitization.
+export function sanitizeLogSegment(value, fallback = 'default') {
+  const raw = String(value ?? '')
+  const clean = raw.replace(/[^a-zA-Z0-9._-]/g, '_')
+  if (/^\.*$/.test(clean)) return fallback
+  if (Buffer.byteLength(raw, 'utf8') === raw.length && clean.length <= MAX_LOG_SEGMENT_BYTES) {
+    return clean
+  }
+  const prefix = clean.slice(0, HASHED_SEGMENT_PREFIX_CHARS).replace(/^\.+/, '')
+  const digest = sha1Hex(raw)
+  return prefix ? `${prefix}-${digest}` : `${fallback}-${digest}`
 }
 
 function sha1Hex(text) {
@@ -122,11 +135,12 @@ const closingLineOf = parts => `[${parts.join(' · ').replace(/\s*\n\s*/g, ' ')}
 
 // Process-wide shared directory accounting keyed by normalized `sessionLogDir`.
 // Concurrent `ScriptOutputLedger` instances in the same session share byte totals,
-// directory-creation state, and currently open `activePaths` so crossing
-// `maxSessionLogBytes` evicts closed older logs immediately on write without ever
-// unlinking another open ledger's active log. Entries are reference-counted by active
-// ledgers and deleted as soon as `activeCount` reaches 0.
-/** @type {Map<string, { bytes: number | null, ensured: boolean, activeCount: number, dirResetSeq: number, activePaths: Map<string, number> }>} */
+// per-file byte sizes, directory-creation state, and currently open `activePaths` so
+// crossing `maxSessionLogBytes` evicts closed older logs immediately on write without
+// ever unlinking another open ledger's active log or overshooting the cap when two
+// ledgers write to the same log file. Entries are reference-counted by active ledgers
+// and deleted as soon as `activeCount` reaches 0.
+/** @type {Map<string, { bytes: number | null, ensured: boolean, activeCount: number, activePaths: Map<string, number>, fileBytes: Map<string, number> }>} */
 const sessionDirStates = new Map()
 
 export class ScriptOutputLedger {
@@ -152,19 +166,18 @@ export class ScriptOutputLedger {
     this.storedImages = new Map()
     this.maxSessionLogBytes = Math.max(0, Math.floor(maxSessionLogBytes))
 
-    const safeSession = sanitizeSegment(sessionId, 'session')
-    const safeCall = sanitizeSegment(callId, 'call')
+    const safeSession = sanitizeLogSegment(sessionId, 'session')
+    const safeCall = sanitizeLogSegment(callId, 'call')
     this.sessionLogDir = logDir ? join(logDir, safeSession) : null
     this._sessionDirKey = this.sessionLogDir ? resolve(this.sessionLogDir) : null
     this.logPath = this.sessionLogDir ? join(this.sessionLogDir, `${safeCall}.log`) : null
     this._logPathKey = this.logPath ? resolve(this.logPath) : null
     this.hasLog = false
-    this.activeLogBytes = 0
+    this._activeLogBytes = 0
     this.activeLogCapped = false
     this.closed = false
     this._dirState = null
     this._activePathRegistered = false
-    this._dirResetSeq = 0
     this._closedSessionDirBytes = null
     this._closedSessionDirEnsured = false
 
@@ -182,6 +195,26 @@ export class ScriptOutputLedger {
     this.totalOutputItems = 0
     this.totalOutputBytes = 0
     this.buffered = []
+  }
+
+  get activeLogBytes() {
+    if (this._dirState && this._logPathKey) {
+      return this._dirState.fileBytes.get(this._logPathKey) ?? 0
+    }
+    if (!this.closed && this._sessionDirKey && this._logPathKey) {
+      const shared = sessionDirStates.get(this._sessionDirKey)
+      if (shared) return shared.fileBytes.get(this._logPathKey) ?? 0
+    }
+    return this._activeLogBytes
+  }
+
+  set activeLogBytes(value) {
+    const bytes = Number.isFinite(value) ? Math.max(0, value) : 0
+    this._activeLogBytes = bytes
+    if (this._dirState && this._logPathKey) {
+      if (bytes === 0) this._dirState.fileBytes.delete(this._logPathKey)
+      else this._dirState.fileBytes.set(this._logPathKey, bytes)
+    }
   }
 
   get _sessionDirBytes() {
@@ -206,8 +239,8 @@ export class ScriptOutputLedger {
         bytes: null,
         ensured: false,
         activeCount: 0,
-        dirResetSeq: 0,
         activePaths: new Map(),
+        fileBytes: new Map(),
       }
       sessionDirStates.set(this._sessionDirKey, state)
     }
@@ -217,7 +250,6 @@ export class ScriptOutputLedger {
       this._activePathRegistered = true
     }
     this._dirState = state
-    this._dirResetSeq = state.dirResetSeq
     return state
   }
 
@@ -232,6 +264,7 @@ export class ScriptOutputLedger {
   #unbindSessionDir() {
     const state = this._dirState
     if (!state) return
+    this._activeLogBytes = this._logPathKey ? (state.fileBytes.get(this._logPathKey) ?? 0) : 0
     this._closedSessionDirBytes = state.bytes
     this._closedSessionDirEnsured = state.ensured
     this._dirState = null
@@ -239,14 +272,6 @@ export class ScriptOutputLedger {
     state.activeCount -= 1
     if (state.activeCount <= 0 && this._sessionDirKey && sessionDirStates.get(this._sessionDirKey) === state) {
       sessionDirStates.delete(this._sessionDirKey)
-    }
-  }
-
-  #syncActiveLogBytes(state) {
-    if (!state || this.closed) return
-    if (this._dirResetSeq !== state.dirResetSeq) {
-      this._dirResetSeq = state.dirResetSeq
-      this.activeLogBytes = 0
     }
   }
 
@@ -259,10 +284,9 @@ export class ScriptOutputLedger {
       if (state) {
         state.ensured = true
         state.bytes = 0
-        state.dirResetSeq += 1
-        this._dirResetSeq = state.dirResetSeq
+        state.fileBytes.clear()
       }
-      this.activeLogBytes = 0
+      this._activeLogBytes = 0
       fs.appendFileSync(this.logPath, text, 'utf8')
     }
   }
@@ -273,25 +297,28 @@ export class ScriptOutputLedger {
       if (state) {
         state.ensured = false
         state.bytes = 0
-        state.dirResetSeq += 1
-        this._dirResetSeq = state.dirResetSeq
+        state.fileBytes.clear()
       } else if (this.closed) {
         this._closedSessionDirEnsured = false
         this._closedSessionDirBytes = 0
       }
-      if (!this.closed) this.activeLogBytes = 0
+      if (!this.closed) this._activeLogBytes = 0
       return 0
     }
     let names
     try {
       names = fs.readdirSync(this.sessionLogDir)
     } catch {
-      if (state) state.bytes = 0
-      else if (this.closed) this._closedSessionDirBytes = 0
+      if (state) {
+        state.bytes = 0
+        state.fileBytes.clear()
+      } else if (this.closed) {
+        this._closedSessionDirBytes = 0
+      }
       return 0
     }
     let totalBytes = 0
-    let sawActive = false
+    const scannedFileBytes = new Map()
     for (const name of names) {
       if (!name.endsWith('.log')) continue
       const fullPath = join(this.sessionLogDir, name)
@@ -300,22 +327,21 @@ export class ScriptOutputLedger {
         const info = fs.statSync(fullPath)
         if (!info.isFile()) continue
         totalBytes += info.size
-        if (!this.closed && fullPathKey === this._logPathKey) {
-          this.activeLogBytes = info.size
-          sawActive = true
-        }
+        scannedFileBytes.set(fullPathKey, info.size)
       } catch {
         // Ignore vanished files.
       }
     }
-    if (!sawActive && !this.closed) this.activeLogBytes = 0
     if (state) {
       state.ensured = true
       state.bytes = totalBytes
-      this._dirResetSeq = state.dirResetSeq
+      state.fileBytes = scannedFileBytes
     } else if (this.closed) {
       this._closedSessionDirEnsured = true
       this._closedSessionDirBytes = totalBytes
+    }
+    if (!this.closed) {
+      this._activeLogBytes = this._logPathKey ? (scannedFileBytes.get(this._logPathKey) ?? 0) : 0
     }
     return totalBytes
   }
@@ -323,12 +349,12 @@ export class ScriptOutputLedger {
   writeLogSection(header, body) {
     if (this.closed || !this.logPath || !this.sessionLogDir || this.activeLogCapped) return
     const state = this.#bindSessionDir()
-    this.#syncActiveLogBytes(state)
     if (!state.ensured) {
       const created = fs.mkdirSync(this.sessionLogDir, { recursive: true })
       state.ensured = true
       if (created !== undefined && state.bytes === null) {
         state.bytes = 0
+        state.fileBytes.clear()
       }
     }
     if (state.bytes === null) {
@@ -369,13 +395,12 @@ export class ScriptOutputLedger {
       if (state) {
         state.ensured = false
         state.bytes = 0
-        state.dirResetSeq += 1
-        this._dirResetSeq = state.dirResetSeq
+        state.fileBytes.clear()
       } else if (this.closed) {
         this._closedSessionDirEnsured = false
         this._closedSessionDirBytes = 0
       }
-      if (!this.closed) this.activeLogBytes = 0
+      if (!this.closed) this._activeLogBytes = 0
       return
     }
     let names
@@ -386,7 +411,7 @@ export class ScriptOutputLedger {
     }
     const files = []
     let totalBytes = 0
-    let sawActive = false
+    const scannedFileBytes = new Map()
     for (const name of names) {
       if (!name.endsWith('.log')) continue
       const fullPath = join(this.sessionLogDir, name)
@@ -395,23 +420,22 @@ export class ScriptOutputLedger {
         const info = fs.statSync(fullPath)
         if (!info.isFile()) continue
         totalBytes += info.size
+        scannedFileBytes.set(fullPathKey, info.size)
         const isSelfActive = !this.closed && fullPathKey === this._logPathKey
         const isProtectedActive = isSelfActive || Boolean(state?.activePaths.has(fullPathKey))
-        if (isSelfActive) {
-          this.activeLogBytes = info.size
-          sawActive = true
-        }
         if (!isProtectedActive) {
-          files.push({ fullPath, size: info.size, mtimeMs: info.mtimeMs })
+          files.push({ fullPath, fullPathKey, size: info.size, mtimeMs: info.mtimeMs })
         }
       } catch {
         // Ignore vanished files.
       }
     }
-    if (!sawActive && !this.closed) this.activeLogBytes = 0
     if (state) {
       state.ensured = true
-      this._dirResetSeq = state.dirResetSeq
+      state.fileBytes = scannedFileBytes
+    }
+    if (!this.closed) {
+      this._activeLogBytes = this._logPathKey ? (scannedFileBytes.get(this._logPathKey) ?? 0) : 0
     }
     const targetLimit = Math.max(0, this.maxSessionLogBytes - Math.max(0, reserveBytes))
     if (totalBytes <= targetLimit) {
@@ -425,6 +449,7 @@ export class ScriptOutputLedger {
       try {
         fs.unlinkSync(file.fullPath)
         totalBytes -= file.size
+        if (state) state.fileBytes.delete(file.fullPathKey)
       } catch {
         // Ignore deletion race.
       }

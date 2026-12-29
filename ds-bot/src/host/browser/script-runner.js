@@ -4,12 +4,17 @@
 // approval card. See script-child.js for what the body can and cannot reach.
 import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { probePermissionFlag, workerReadAllowArgs } from '../sandbox-permission.js'
+import { probePermissionFlag, unpackedAsarPath, workerReadAllowArgs } from '../sandbox-permission.js'
 
 export const SCRIPT_TIMEOUT = 45_000
 const MAX_ANSWER_CHARS = 45_000
 const MAX_ERROR_CHARS = 8_000
-const CHILD = fileURLToPath(new URL('./script-child.js', import.meta.url))
+const MAX_STDERR_CHARS = 2_048
+const CHILD_MODULE_PATH = fileURLToPath(new URL('./script-child.js', import.meta.url))
+
+export function resolveChildScriptPath(basePath = CHILD_MODULE_PATH, options) {
+  return unpackedAsarPath(basePath, options)
+}
 
 function boundScriptAnswer(text) {
   if (typeof text !== 'string' || text.length <= MAX_ANSWER_CHARS) return text
@@ -87,6 +92,7 @@ export function runIsolatedScript(body, helpers, { timeout = SCRIPT_TIMEOUT, sig
       }
       signal?.removeEventListener('abort', onAbort)
       stopChild()
+      child?.stderr?.destroy()
       settle(value)
     }
     const startTimer = () => {
@@ -117,10 +123,10 @@ export function runIsolatedScript(body, helpers, { timeout = SCRIPT_TIMEOUT, sig
     signal?.addEventListener('abort', onAbort, { once: true })
     startTimer()
     try {
-      child = fork(CHILD, [], {
+      child = fork(resolveChildScriptPath(), [], {
         execArgv: childExecArgv(),
         env: childEnv(),
-        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
         serialization: 'json',
         windowsHide: true,
       })
@@ -128,6 +134,11 @@ export function runIsolatedScript(body, helpers, { timeout = SCRIPT_TIMEOUT, sig
       end(reject, new Error(`Could not start the script: ${error?.message ?? error}`))
       return
     }
+    let stderrTail = ''
+    child.stderr?.on('data', chunk => {
+      stderrTail = (stderrTail + chunk.toString('utf8')).slice(-MAX_STDERR_CHARS)
+    })
+    child.stderr?.on('error', () => {})
     const send = message => {
       try { child.send(message) } catch {}
     }
@@ -154,7 +165,11 @@ export function runIsolatedScript(body, helpers, { timeout = SCRIPT_TIMEOUT, sig
       if (!settled) send(reply)
     })
     child.on('error', error => end(reject, new Error(`Script stopped: ${error?.message ?? error}`)))
-    child.on('exit', (code, exitSignal) => end(reject, new Error(`Script stopped before it finished (${exitSignal ?? `exit ${code}`}).`)))
+    child.on('close', (code, exitSignal) => {
+      const detail = stderrTail.trim()
+      const suffix = detail ? `: ${boundScriptError(detail)}` : '.'
+      end(reject, new Error(`Script stopped before it finished (${exitSignal ?? `exit ${code}`})${suffix}`))
+    })
     send({ type: 'start', body, names: Object.keys(helpers), wait: timeout })
   })
 }

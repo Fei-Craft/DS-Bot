@@ -14,6 +14,7 @@ import { createRuntime } from '../index.js'
 import { DICTIONARY, loadAllLocales } from '../src/client/i18n.js'
 import { settingControls } from '../src/client/settings-intent-model.js'
 import { searchHits } from '../src/client/settings-palette.js'
+import { cleanup } from './cleanup.js'
 import { fakeContext } from './fake-ctx.js'
 
 const TEAM = {
@@ -437,7 +438,7 @@ test('autoRecallAsync skips entries already injected by MEMORY_UPDATE_SOURCE in 
 
 test('parts.js steward routes to auxiliaryModel with transparent fallback on error', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-steward-aux-'))
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  cleanup(t, () => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
 
   const root = new Context()
   await mountAgentLoopTestDependencies(root)
@@ -534,7 +535,7 @@ test('parts.js steward routes to auxiliaryModel with transparent fallback on err
     agentOptions: { provider: 'mock', model: 'big', maxTokens: 1_000, reasoningEffort: 'high' },
     meta: { cwd: home },
   })
-  t.after(async () => { await root.fiber.dispose() })
+  cleanup(t, async () => { await root.fiber.dispose() })
 
   const runTurn = async (text) => {
     const done = new Promise((resolve) => {
@@ -564,7 +565,7 @@ test('parts.js steward routes to auxiliaryModel with transparent fallback on err
 
 test('askSteward enforces fail-closed Private Bot provider isolation across taskOwners, parentSession chains, and unknown sessions', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-steward-priv-'))
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  cleanup(t, () => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
 
   const root = new Context()
   await mountAgentLoopTestDependencies(root)
@@ -668,7 +669,7 @@ test('askSteward enforces fail-closed Private Bot provider isolation across task
   const rt = createRuntime(root, { home, checkRatio: 0.5, scheduleAttachWaitMs: 0 })
   await rt.load()
   await rt.save()
-  t.after(async () => { await root.fiber.dispose() })
+  cleanup(t, async () => { await root.fiber.dispose() })
 
   // Keep synthetic taskOwners-only entries stable even if a background save() runs
   // indexSessions() (which clears and rebuilds taskOwners from persisted state.bots).

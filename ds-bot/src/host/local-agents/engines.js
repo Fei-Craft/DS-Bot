@@ -145,6 +145,13 @@ const CLIS = {
     cwdPerProcess: true,
     // A shared agy process can route a session's team tool through another bridge.
     sessionPerProcess: true,
+    // Antigravity reserves user/project MCP servers before session MCP servers
+    // and renames colliding servers to `<name>_<8hex>` (#2786). Register each
+    // session's loopback MCP server under a fresh per-session cryptographic
+    // alias (`dsbot_<12hex>`), bind only that alias + live exposed tools, and
+    // reject literal `dsbot` so an external `dsbot` server can neither collide
+    // nor hijack auto-approval.
+    fingerprintedMcpAlias: true,
     supportsSecretEnv: true,
     modes: {
       'read-only': ['default'],
@@ -174,7 +181,7 @@ const CLIS = {
   // Grok delegates sessions to a shared external leader daemon (~/.grok/leader.sock
   // or a per-profile leader.sock) that is not isolated per Bot session, so shell
   // secret env injection is disabled.
-  'grok-cli': { name: 'Grok CLI', kind: 'acp', command: 'grok', args: ['agent', 'stdio'], version: ['--version'], signIn: 'grok', profileEnv: 'GROK_HOME', defaultConfigDir: ['.grok'], supportsSecretEnv: false, quota: { probe: probeGrokQuota }, signedIn: { grokAuth: true } },
+  'grok-cli': { name: 'Grok Build', kind: 'acp', command: 'grok', args: ['agent', 'stdio'], version: ['--version'], signIn: 'grok', profileEnv: 'GROK_HOME', defaultConfigDir: ['.grok'], supportsSecretEnv: false, quota: { probe: probeGrokQuota }, signedIn: { grokAuth: true } },
   // One route over two installs: Kimi Code 2.x reads KIMI_CODE_HOME then ~/.kimi-code, and
   // Kimi CLI 1.x keeps its login in KIMI_SHARE_DIR (~/.kimi). See probeKimiAuth.
   'kimi-cli': {

@@ -4,7 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { createScope } from '@deepseek-ai/dsh-scope'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 
+import * as codeMode from '../code-mode.js'
 import {
   buildToolCatalog,
   buildToolDocsMap,
@@ -16,24 +20,6 @@ import {
   DEFAULT_MAX_IDLE_WORKERS,
   ScriptWorkerPool,
 } from '../src/host/code-mode/sandbox-host.js'
-
-const missingExecutorDeps = ['@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/schemastery'].filter(name => {
-  try {
-    import.meta.resolve(name)
-    return false
-  } catch (error) {
-    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
-    return true
-  }
-})
-const skipExecutor = missingExecutorDeps.length > 0
-  && `code-mode executor tests require DSH >= 0.2.2-rc.1; host lacks ${missingExecutorDeps.join(', ')}`
-const { mountAgentLoopTestDependencies } = skipExecutor
-  ? {}
-  : await import('@deepseek-ai/dsh-agent-loop-testkit')
-const { CodeModeExecutor } = skipExecutor
-  ? {}
-  : await import('../src/host/code-mode.js')
 
 function waitForExit(child, timeoutMs = 3000) {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
@@ -345,6 +331,97 @@ describe('code-mode perf regressions: output.js lazy session log eviction', () =
     ledgerE.close()
     assert.equal(ScriptOutputLedger._trackedSessionDirCount, 0)
   })
+
+  it('shares per-file activeLogBytes across concurrent ledgers targeting the same sessionId and callId without overshooting maxSessionLogBytes', (t) => {
+    const logDir = fs.mkdtempSync(join(tmpdir(), 'dsb-cm-out-samecall-'))
+    t.after(() => { try { fs.rmSync(logDir, { recursive: true, force: true }) } catch {} })
+
+    const cap = 1000
+    const ledger1 = new ScriptOutputLedger({
+      logDir,
+      sessionId: 'shared-call-session',
+      callId: 'call-same',
+      maxSessionLogBytes: cap,
+    })
+    const ledger2 = new ScriptOutputLedger({
+      logDir,
+      sessionId: 'shared-call-session',
+      callId: 'call-same',
+      maxSessionLogBytes: cap,
+    })
+    t.after(() => {
+      ledger1.close()
+      ledger2.close()
+    })
+
+    // 1. ledger1 writes ~520 B; ledger2 immediately sees the exact shared file size.
+    ledger1.writeLogSection('s1', 'a'.repeat(500))
+    const sizeAfter1 = fs.statSync(ledger1.logPath).size
+    assert.ok(sizeAfter1 > 500 && sizeAfter1 < 560)
+    assert.equal(ledger1.activeLogBytes, sizeAfter1)
+    assert.equal(ledger2.activeLogBytes, sizeAfter1)
+
+    // 2. ledger2 tries to write ~520 B (520 + 520 > 1000): must cap instead of overshooting!
+    ledger2.writeLogSection('s2', 'b'.repeat(500))
+    const sizeAfter2 = fs.statSync(ledger1.logPath).size
+    assert.ok(sizeAfter2 <= cap, `shared log file must not overshoot maxSessionLogBytes (${sizeAfter2} > ${cap})`)
+    assert.equal(ledger2.activeLogCapped, true)
+    assert.equal(ledger1.activeLogBytes, sizeAfter2)
+    assert.equal(ledger2.activeLogBytes, sizeAfter2)
+
+    // 3. ledger1 sees ledger2's notice bytes and also refuses an overflowing write.
+    ledger1.writeLogSection('s3', 'c'.repeat(500))
+    const sizeAfter3 = fs.statSync(ledger1.logPath).size
+    assert.ok(sizeAfter3 <= cap, `subsequent write from ledger1 must not overshoot (${sizeAfter3} > ${cap})`)
+    assert.equal(ledger1.activeLogCapped, true)
+    assert.equal(ledger1.activeLogBytes, sizeAfter3)
+    assert.equal(ledger2.activeLogBytes, sizeAfter3)
+
+    // Closing ledger1 keeps the shared file protected while ledger2 is still open.
+    ledger1.close()
+    assert.equal(fs.existsSync(ledger2.logPath), true)
+    assert.equal(ScriptOutputLedger._trackedSessionDirCount, 1)
+    ledger2.close()
+    assert.equal(ScriptOutputLedger._trackedSessionDirCount, 0)
+
+    // 4. Pre-existing log for call-existing when a sibling ledger already initialized shared dir state.
+    const preDir = join(logDir, 'pre-shared-session')
+    fs.mkdirSync(preDir, { recursive: true })
+    const existingPath = join(preDir, 'call-existing.log')
+    fs.writeFileSync(existingPath, 'z'.repeat(650), 'utf8')
+
+    const sibling = new ScriptOutputLedger({
+      logDir,
+      sessionId: 'pre-shared-session',
+      callId: 'call-sibling',
+      maxSessionLogBytes: cap,
+    })
+    const existing = new ScriptOutputLedger({
+      logDir,
+      sessionId: 'pre-shared-session',
+      callId: 'call-existing',
+      maxSessionLogBytes: cap,
+    })
+    t.after(() => {
+      sibling.close()
+      existing.close()
+    })
+
+    // Sibling initializes shared dir state via lazy scan, populating fileBytes for call-existing.log.
+    sibling.writeLogSection('sib', 'x'.repeat(100))
+    assert.equal(existing.activeLogBytes, 650)
+
+    // Existing ledger attempts to append 500 B (650 + 500 > 1000): must cap without overshooting.
+    existing.writeLogSection('ex', 'y'.repeat(500))
+    const existingFinalSize = fs.statSync(existingPath).size
+    assert.ok(existingFinalSize <= cap, `pre-existing log must not overshoot (${existingFinalSize} > ${cap})`)
+    assert.equal(existing.activeLogCapped, true)
+    assert.equal(existing.activeLogBytes, existingFinalSize)
+
+    sibling.close()
+    existing.close()
+    assert.equal(ScriptOutputLedger._trackedSessionDirCount, 0)
+  })
 })
 
 describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized catalog', () => {
@@ -472,45 +549,15 @@ describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized ca
     assert.equal(fingerprintToolCatalog([{ name: 'bad', parameters: circular }], 'layered'), null)
   })
 
-  it('CodeModeExecutor memoizes catalog/allTools/toolDocs across identical runs, invalidates on schema changes, and bounds LRU', { skip: skipExecutor }, async (t) => {
+  it('CodeModeRegistry memoizes catalog/allTools/toolDocs across identical runs, invalidates on schema changes, and bounds LRU', async (t) => {
     const dir = fs.mkdtempSync(join(tmpdir(), 'dsb-cm-memo-'))
     const root = new Context()
     await mountAgentLoopTestDependencies(root)
+    await provideWorkingDirectoryFixture(root, { cwd: dir })
     t.after(async () => {
       await root.fiber?.dispose?.()
       try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
     })
-
-    let currentSchemas = [
-      {
-        name: 'mcp__demo__alpha',
-        description: 'Alpha v1',
-        parameters: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] },
-      },
-      {
-        name: 'mcp__demo__beta',
-        description: 'Beta v1',
-        parameters: { type: 'object', properties: { n: { type: 'integer' } } },
-      },
-    ]
-
-    const makeFakeTool = schema => ({
-      name: schema.name,
-      description: schema.description,
-      parameters: schema.parameters,
-      execute: async () => 'ok',
-    })
-
-    // Return fresh tool/schema wrapper objects on every call to prove content-based memoization hits.
-    let fakeTools = currentSchemas.map(makeFakeTool)
-    const refreshTools = () => { fakeTools = currentSchemas.map(makeFakeTool) }
-    root.tools.definitions = () => fakeTools
-    root.tools.executable = (toolName) => fakeTools.find(tool => tool.name === toolName)
-    root.tools.schemas = () => currentSchemas.map(s => ({
-      name: s.name,
-      description: s.description,
-      parameters: structuredClone(s.parameters),
-    }))
 
     const capturedRuns = []
     const stubPool = {
@@ -524,25 +571,64 @@ describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized ca
       dispose() {},
     }
 
-    const executor = new CodeModeExecutor(root, {
-      mode: 'layered',
-      maxResultChars: 8192,
-      dryRunPreflight: false,
-    }, { workerPool: stubPool, logDir: join(dir, 'logs') })
-    t.after(() => executor.dispose())
-
-    const agent = {
+    const session = {
       id: 'sess-memo',
-      session: {
-        id: 'sess-memo',
-        header: { cwd: dir },
-        append() {},
-      },
+      header: { cwd: dir },
+      events: [],
+      append(type, data) { const ev = { seq: this.events.length, type, data }; this.events.push(ev); return ev },
+      get seq() { return this.events.length },
+      eventAt(seq) { return this.events[seq] },
+      snapshotEvents(a = 0, b = this.events.length) { return this.events.slice(a, b) },
     }
+    const agent = { id: session.id, session }
+    const scope = createScope(root, agent)
+    agent.ctx = scope.ctx
+    t.after(() => scope.dispose())
+
+    let executor
+    await scope.ctx.plugin({
+      name: 'memo-test-code-mode',
+      inject: codeMode.inject,
+      apply(child) {
+        executor = codeMode.apply(child, {
+          mode: 'layered',
+          maxResultChars: 8192,
+          dryRunPreflight: false,
+        }, { workerPool: stubPool, logDir: join(dir, 'logs') })
+      },
+    })
+
+    const registerSchemas = (schemas) => {
+      const disposers = schemas.map(schema => root.tools.register(defineTool({
+        name: schema.name,
+        description: schema.description,
+        parameters: schema.parameters,
+        output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+        execute: async () => 'ok',
+      })))
+      return () => {
+        for (const dispose of disposers) dispose()
+      }
+    }
+
+    let disposeCurrentTools = registerSchemas([
+      {
+        name: 'mcp__demo__alpha',
+        description: 'Alpha v1',
+        parameters: { q: { type: 'string', required: true } },
+      },
+      {
+        name: 'mcp__demo__beta',
+        description: 'Beta v1',
+        parameters: { n: { type: 'integer' } },
+      },
+    ])
+    t.after(() => disposeCurrentTools?.())
 
     const runTool = async (id, name, args) => {
       const res = await executor.execute({
         agent,
+        log: { turn: 1, step: 1 },
         signal: new AbortController().signal,
         calls: [{ type: 'tool-call', id, name, arguments: JSON.stringify(args) }],
       })
@@ -564,15 +650,19 @@ describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized ca
     assert.equal(executor._toolCatalogCache.size, 1)
 
     // Mutate tool schema description -> must invalidate immediately and emit updated docs.
-    currentSchemas = [
+    disposeCurrentTools()
+    disposeCurrentTools = registerSchemas([
       {
         name: 'mcp__demo__alpha',
         description: 'Alpha v2 updated',
-        parameters: { type: 'object', properties: { q: { type: 'string' }, strict: { type: 'boolean' } }, required: ['q'] },
+        parameters: { q: { type: 'string', required: true }, strict: { type: 'boolean' } },
       },
-      currentSchemas[1],
-    ]
-    refreshTools()
+      {
+        name: 'mcp__demo__beta',
+        description: 'Beta v1',
+        parameters: { n: { type: 'integer' } },
+      },
+    ])
     await runTool('c3', 'run_code', { code: 'return 1' })
     assert.notEqual(capturedRuns[2].toolDocs, capturedRuns[0].toolDocs, 'schema update must invalidate cached toolDocs')
     assert.match(capturedRuns[2].toolDocs.mcp__demo__alpha, /Alpha v2 updated/)
@@ -581,12 +671,12 @@ describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized ca
 
     // Verify bounded LRU eviction (max 16 entries) across 20 distinct schema sets.
     for (let i = 0; i < 20; i += 1) {
-      currentSchemas = [{
+      disposeCurrentTools()
+      disposeCurrentTools = registerSchemas([{
         name: `mcp__demo__tool_${i}`,
         description: `Tool ${i}`,
-        parameters: { type: 'object', properties: {} },
-      }]
-      refreshTools()
+        parameters: {},
+      }])
       await runTool(`lru-${i}`, 'run_code', { code: 'return 1' })
     }
     assert.equal(executor._toolCatalogCache.size, 16, 'catalog cache must stay bounded at 16 LRU entries')
@@ -737,5 +827,175 @@ describe('code-mode perf regressions: ScriptWorkerPool multi-slot idle pool', ()
     const negPool = new ScriptWorkerPool({ maxIdle: -3 })
     t.after(() => negPool.dispose())
     assert.equal(negPool._maxIdle, 0)
+  })
+
+  it('evicts the oldest head slot with shortest remaining TTL when _idlePool is full of healthy workers and keeps freshly finished worker at tail', async (t) => {
+    const pool = new ScriptWorkerPool({ idleTtlMs: 1200, graceMs: 300, maxIdle: 2 })
+    t.after(() => pool.dispose())
+
+    const gates = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()]
+    const allStarted = Promise.withResolvers()
+    let arrived = 0
+
+    const runs = [0, 1, 2].map(idx => pool.run({
+      code: `return await tools.gate({ idx: ${idx} })`,
+      bindings: [{ path: ['gate'], toolName: 'gate' }],
+      onToolCall: async ({ input }) => {
+        arrived += 1
+        if (arrived === 3) allStarted.resolve()
+        await gates[input.idx].promise
+        return input.idx
+      },
+    }))
+
+    await allStarted.promise
+    assert.equal(pool._active.size, 3)
+
+    // 1. Finish worker 0 first -> parked at index 0.
+    gates[0].resolve()
+    const r0 = await runs[0].result
+    assert.equal(r0.status, 'completed')
+    assert.equal(pool.idleCount, 1)
+    const w0 = pool._idlePool[0].worker
+
+    // 2. Finish worker 1 second -> parked at index 1.
+    gates[1].resolve()
+    const r1 = await runs[1].result
+    assert.equal(r1.status, 'completed')
+    assert.equal(pool.idleCount, 2)
+    const w1 = pool._idlePool[1].worker
+    assert.equal(pool._idlePool[0].worker, w0)
+
+    // Let ~550ms elapse so w0 & w1 have meaningfully shorter remaining TTL than w2 will get.
+    await new Promise(resolve => setTimeout(resolve, 550))
+
+    // 3. Finish worker 2 last -> pool is full with healthy [w0, w1]; MUST evict oldest w0
+    //    and park freshly finished w2 at the tail with a full fresh 1200ms TTL.
+    gates[2].resolve()
+    const r2 = await runs[2].result
+    assert.equal(r2.status, 'completed')
+    assert.equal(pool.idleCount, 2)
+    const w2 = pool._idlePool[1].worker
+    assert.notEqual(w2, w0)
+    assert.notEqual(w2, w1)
+    assert.equal(pool._idlePool[0].worker, w1, 'second-oldest worker w1 must shift to head')
+    assert.equal(pool._idle.worker, w2, 'freshly finished worker w2 must be parked at tail')
+    await waitForExit(w0.child)
+
+    // 4. Wait deterministically for w1's older TTL to expire: w2's fresh TTL must still be alive!
+    await waitForExit(w1.child)
+    assert.equal(pool.idleCount, 1, 'w2 must remain warm after older w1 expires')
+    assert.equal(pool._idle.worker, w2)
+
+    // 5. Eventually w2 expires on its own full TTL.
+    await waitForExit(w2.child)
+    assert.equal(pool.idleCount, 0)
+  })
+
+  it('preserves independent per-worker discoveryDigest across pooled workers and hits reuseDiscovery for each catalog', async (t) => {
+    const pool = new ScriptWorkerPool({ idleTtlMs: 30_000, graceMs: 300, maxIdle: 2 })
+    t.after(() => pool.dispose())
+
+    const catA = [{ name: 'alpha_tool', path: 'alpha_tool', namespace: 'alpha', description: 'Alpha tool' }]
+    const docsA = { alpha_tool: 'tools.alpha_tool(): Alpha tool' }
+    const catB = [{ name: 'beta_tool', path: 'beta_tool', namespace: 'beta', description: 'Beta tool' }]
+    const docsB = { beta_tool: 'tools.beta_tool(): Beta tool' }
+    const catC = [{ name: 'gamma_tool', path: 'gamma_tool', namespace: 'gamma', description: 'Gamma tool' }]
+    const docsC = { gamma_tool: 'tools.gamma_tool(): Gamma tool' }
+
+    // Spawn 2 concurrent workers with distinct discovery catalogs so both land in _idlePool.
+    const releases = []
+    let arrived = 0
+    const specs = [
+      { catalog: catA, toolDocs: docsA },
+      { catalog: catB, toolDocs: docsB },
+    ]
+    const burst = specs.map((spec, idx) => pool.run({
+      code: `await tools.sync({ idx: ${idx} }); return ALL_TOOLS.map(t => t.name)`,
+      bindings: [{ path: ['sync'], toolName: 'sync' }],
+      catalog: spec.catalog,
+      toolDocs: spec.toolDocs,
+      onToolCall: async () => {
+        arrived += 1
+        if (arrived < 2) await new Promise(resolve => releases.push(resolve))
+        else for (const r of releases) r()
+        return 'ok'
+      },
+    }))
+    const burstRes = await Promise.all(burst.map(r => r.result))
+    assert.deepEqual(burstRes[0].returnValue, ['alpha_tool'])
+    assert.deepEqual(burstRes[1].returnValue, ['beta_tool'])
+    assert.equal(pool.idleCount, 2)
+
+    const sentByPid = new Map()
+    for (const slot of pool._idlePool) {
+      const worker = slot.worker
+      const pid = worker.child.pid
+      const frames = []
+      sentByPid.set(pid, frames)
+      const origSend = worker.send.bind(worker)
+      worker.send = (header, buffers) => {
+        frames.push(header)
+        return origSend(header, buffers)
+      }
+    }
+
+    const digestOf = w => w.discoveryDigest
+    const slotDigests = pool._idlePool.map(s => digestOf(s.worker))
+    assert.notEqual(slotDigests[0], slotDigests[1], 'pooled workers must retain distinct per-worker discoveryDigest')
+
+    // Sequential runs alternating catA and catB must each hit reuseDiscovery=true on their matching worker.
+    const hitA = await pool.run({
+      code: 'return { names: ALL_TOOLS.map(t => t.name), doc: describeTool("alpha_tool") }',
+      bindings: [],
+      catalog: catA,
+      toolDocs: docsA,
+    }).result
+    assert.equal(hitA.status, 'completed')
+    assert.deepEqual(hitA.returnValue.names, ['alpha_tool'])
+    assert.match(hitA.returnValue.doc, /Alpha tool/)
+
+    const hitB = await pool.run({
+      code: 'return { names: ALL_TOOLS.map(t => t.name), doc: describeTool("beta_tool") }',
+      bindings: [],
+      catalog: catB,
+      toolDocs: docsB,
+    }).result
+    assert.equal(hitB.status, 'completed')
+    assert.deepEqual(hitB.returnValue.names, ['beta_tool'])
+    assert.match(hitB.returnValue.doc, /Beta tool/)
+
+    const dryA = await pool.runDryRun({
+      code: 'return ALL_TOOLS.map(t => t.name)',
+      bindings: [],
+      catalog: catA,
+      toolDocs: docsA,
+    })
+    assert.equal(dryA.ok, true)
+
+    const allSent = [...sentByPid.values()].flat()
+    assert.equal(allSent.length, 3, 'all 3 runs must reuse existing pooled workers')
+    for (const frame of allSent) {
+      assert.equal(frame.reuseDiscovery, true, `expected reuseDiscovery=true on ${frame.type}`)
+      assert.equal(frame.catalog, undefined)
+      assert.equal(frame.toolDocs, undefined)
+    }
+
+    // Switching to an unseen catC must NOT reuse stale cache and must isolate catA/catB.
+    const missC = await pool.run({
+      code: 'return { names: ALL_TOOLS.map(t => t.name), oldA: describeTool("alpha_tool"), oldB: describeTool("beta_tool") }',
+      bindings: [],
+      catalog: catC,
+      toolDocs: docsC,
+    }).result
+    assert.equal(missC.status, 'completed')
+    assert.deepEqual(missC.returnValue.names, ['gamma_tool'])
+    assert.match(missC.returnValue.oldA, /No tool documentation found/)
+    assert.match(missC.returnValue.oldB, /No tool documentation found/)
+    const latestFrames = [...sentByPid.values()].flat()
+    assert.equal(latestFrames.length, 4)
+    const missFrame = latestFrames.find(f => f.reuseDiscovery === undefined)
+    assert.ok(missFrame, 'unseen catalog must send fresh catalog/toolDocs without reuseDiscovery')
+    assert.deepEqual(missFrame.catalog, catC)
   })
 })

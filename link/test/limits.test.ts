@@ -458,7 +458,9 @@ test('HostLink updates close reasons across retries and clears stale authError a
   assert.equal(host.authError, undefined)
 
   host.reconnectNow()
-  await waitFor(() => attempt >= 3 && host.errorCode === undefined && host.error === 'The Server closed the connection.')
+  await waitFor(() => attempt >= 3 && host.errorCode === undefined && host.error === 'The Server closed the connection (code 1006).')
+  assert.equal(host.diagnostic?.code, 'WS_CLOSE_1006')
+  assert.equal(host.diagnostic?.closeCode, 1006)
 })
 
 test('RelayTransport still probes capacity when a custom createSocket is supplied without fetch (Android path)', async () => {
