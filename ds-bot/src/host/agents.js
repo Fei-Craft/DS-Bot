@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import { AGENT_NAME, AGENT_SESSION_TITLE_MAX } from './constants.js'
+import { serviceOf } from './services.js'
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -12,7 +13,7 @@ export function install(rt) {
   const sessionIndex = new Map()
   /** @type {Map<string, string>} DSH Agent record id -> display name. */
   const agentNames = new Map()
-  // store.js calls this from indexSessions after every adopt and save.
+  // Re-indexes DSH Agent sessions whenever store.js re-indexes team ownership.
   rt.indexAgents = () => {
     let changed = false
     const nextSessions = new Map()
@@ -36,6 +37,7 @@ export function install(rt) {
       rt.bumpOwnershipRevision?.()
     }
   }
+  rt.onSessionsIndexed?.(() => rt.indexAgents())
   // The DSH Agent a Session belongs to; Bot and group Sessions get undefined.
   const agentOf = sessionId => state.agents[sessionIndex.get(sessionId)]
   // A DSH Agent by id, for the windows that page its Sessions.
@@ -213,7 +215,11 @@ export function install(rt) {
     if (clean === '') throw new Error('A session needs a title')
     await (rt.withSessionLease ?? ((_id, fn) => fn()))(sessionId, async () => {
       const agent_ = await rt.resolveAgent(sessionId)
-      await ctx.sessionTitle.rename(agent_.session, clean.slice(0, AGENT_SESSION_TITLE_MAX))
+      const sessionTitle = serviceOf(ctx, 'sessionTitle')
+      if (typeof sessionTitle?.rename !== 'function') {
+        throw new Error('Session title service is unavailable')
+      }
+      await sessionTitle.rename(agent_.session, clean.slice(0, AGENT_SESSION_TITLE_MAX))
     })
   }
 

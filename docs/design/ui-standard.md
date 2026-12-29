@@ -15,6 +15,7 @@
 
 - **悬停意图与热切换**：按视觉体量复用 `HOVER_TIMING` + `createHoverGroup` + `useHoverIntent` / `HoverTip`（轻提示 `380ms`、资料卡 `450ms`、大预览 `720ms`；组内 `0ms` 热切并清退旧提示，离开冷却重置）；可移入浮层在触发器与浮层缝隙加透明桥接区；触屏（`noHover()`）禁用悬停浮层。
 - **浮层避让与滚动渐隐**：菜单走 `PopoverMenu` / `SelectMenu` 自动翻边与限高滚动；可滚动内层接 `useScrollFade`（`data-fade` / `data-fade-x`），遮罩只加在内层滚动容器，绝不加在带边框/圆角/阴影的外壳上。
+- **字号取整数像素**：界面文字用 `11 / 12 / 13 / 14 / 15px` 阶梯（标题另用 `16 / 22px` 一类大号），不写 `12.5px` 这样的半像素档（`ui-standard-guards` 拦截；10px 以下的计数角标除外）。分组标题与其下内容的间距小于与上一组的间距。
 - **智能省略**：路径、带版本号文件名、长密钥等靠末尾区分的字符串使用 `MiddleEllipsis`（保留复制/搜索/读屏完整原文）；单行省略的 Flex 子项声明 `min-width: 0`；精确数字用 `tabular-nums` 不截断末位。
 - **零布局偏移（Layout Shift）**：① 先占位再出现（图片/头像预设尺寸）；② 同位同尺寸；③ 异步状态按钮（如 `Check for updates` → `Checking…`）用 `useStableBusyWidth` 锁进入 `busy` 时的最小宽度，空闲态释放；④ 必要结构变化走弹簧过渡。
 - **克制图标微动**：默认静止；严禁在菜单、导航栏或紧排工具栏（`.bt-tools`）里做孤立微动，仅对无邻居干扰的独立主动作按钮按纯 CSS 零过冲微动启用并门控 `hover: hover`、`prefers-reduced-motion`、`data-bt-effects` 与 `:not([data-spinning])`。

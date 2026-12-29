@@ -4,13 +4,14 @@
 // - `uiSession.pendingInteractions`, dotted `uiSession.*`, and `uiResponsive` in third-party DSH plugin bridge
 // - `session/not-found` feedback error code
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
+import { parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import { build } from 'esbuild'
 import { createOwnPrimitivesPlugin, resolveDshClientEntry, tryResolveDshClientEntry, tryResolveDshClientSubpath } from '../vite.config.js'
 import { createUiPluginsResource } from '../engine/ui-plugins.js'
@@ -27,8 +28,9 @@ const entryCode = `
   export { createDshClientLoader } from './ui/src/dsh-client-bridge.js'
   export { feedbackErrorMessage } from './ui/src/classic-feedback-state.js'
   export { createSource } from '../ds-bot/src/client/sources.js'
-  export { InteractionTail } from '../ds-bot/src/client/plugin-tail.js'
-  export { makeTailContext } from '../ds-bot/src/client/request-registry.js'
+  export { InteractionTail, PLUGIN_REQUEST_KINDS } from '../ds-bot/src/client/plugin-tail.js'
+  export { DESKTOP_REQUEST_KINDS } from './ui/src/chat-tail.js'
+  export { makeTailContext, visibleKinds } from '../ds-bot/src/client/request-registry.js'
 `
 
 const { outputFiles } = await build({
@@ -51,6 +53,7 @@ const { outputFiles } = await build({
           const Dummy = ({ children }) => h('div', null, children)
           export const MarkdownText = ({ text, children }) => h('div', null, text ?? children)
           export const Tooltip = Dummy
+          export const writeClipboard = async () => {}
           export const Shimmer = Dummy
           export const Button = ({ children, ...p }) => h('button', p, children)
           export const Modal = Dummy
@@ -445,24 +448,38 @@ test('dsh-session-services and dsh-client-bridge expose pendingInteractions, dot
               mobile: dshCtx.get('uiResponsive')?.isMobile(),
               hasRuntimeOnlyUiSession: dshCtx.has('uiSession'),
               hasRemoteSpeech: dshCtx.has('remote.speech'),
+              hasColonRemoteSpeech: dshCtx.has('remote:speech'),
               hasRemoteProto: dshCtx.has('remote.toString'),
+              hasColonRemoteProto: dshCtx.has('remote:toString'),
               remoteProto: dshCtx.get('remote.toString'),
               hasRemoteEmpty: dshCtx.has('remote.'),
+              hasColonRemoteEmpty: dshCtx.has('remote:'),
               hasDottedAdapter: dshCtx.has('uiSession.adapter'),
+              hasColonAdapter: dshCtx.has('uiSession:adapter'),
               hasDottedStatus: dshCtx.has('uiSession.sessionStatus'),
+              hasColonStatus: dshCtx.has('uiSession:sessionStatus'),
               hasDottedPending: dshCtx.has('uiSession.pendingInteractions'),
+              hasColonPending: dshCtx.has('uiSession:pendingInteractions'),
               hasDottedProto: dshCtx.has('uiSession.toString'),
+              hasColonProto: dshCtx.has('uiSession:toString'),
               dottedProto: dshCtx.get('uiSession.toString'),
               hasDottedConstructor: dshCtx.has('uiSession.constructor'),
               dottedConstructor: dshCtx.get('uiSession.constructor'),
               hasDottedEmpty: dshCtx.has('uiSession.'),
+              hasColonEmpty: dshCtx.has('uiSession:'),
               hasMissing: dshCtx.has('nonexistentService'),
               dottedAdapter: dshCtx.get('uiSession.adapter')?.current?.getSnapshot()?.key,
+              colonAdapter: dshCtx.get('uiSession:adapter')?.current?.getSnapshot()?.key,
               propAdapter: dshCtx['uiSession.adapter']?.current?.getSnapshot()?.key,
+              propColonAdapter: dshCtx['uiSession:adapter']?.current?.getSnapshot()?.key,
               dottedPending: dshCtx.get('uiSession.pendingInteractions')?.getSnapshot()?.get('s1'),
+              colonPending: dshCtx.get('uiSession:pendingInteractions')?.getSnapshot()?.get('s1'),
               dottedStatus: dshCtx.get('uiSession.sessionStatus')?.getSnapshot()?.get('s1'),
+              colonStatus: dshCtx.get('uiSession:sessionStatus')?.getSnapshot()?.get('s1'),
               propPending: dshCtx['uiSession.pendingInteractions']?.getSnapshot()?.get('s1'),
+              propColonPending: dshCtx['uiSession:pendingInteractions']?.getSnapshot()?.get('s1'),
               propStatus: dshCtx['uiSession.sessionStatus']?.getSnapshot()?.get('s1'),
+              propColonStatus: dshCtx['uiSession:sessionStatus']?.getSnapshot()?.get('s1'),
             }
           },
         }),
@@ -491,24 +508,38 @@ test('dsh-session-services and dsh-client-bridge expose pendingInteractions, dot
   assert.equal(seen?.mobile, false)
   assert.equal(seen?.hasRuntimeOnlyUiSession, true)
   assert.equal(seen?.hasRemoteSpeech, true)
+  assert.equal(seen?.hasColonRemoteSpeech, true)
   assert.equal(seen?.hasRemoteProto, false)
+  assert.equal(seen?.hasColonRemoteProto, false)
   assert.equal(seen?.remoteProto, undefined)
   assert.equal(seen?.hasRemoteEmpty, false)
+  assert.equal(seen?.hasColonRemoteEmpty, false)
   assert.equal(seen?.hasDottedAdapter, true)
+  assert.equal(seen?.hasColonAdapter, true)
   assert.equal(seen?.hasDottedStatus, true)
+  assert.equal(seen?.hasColonStatus, true)
   assert.equal(seen?.hasDottedPending, true)
+  assert.equal(seen?.hasColonPending, true)
   assert.equal(seen?.hasDottedProto, false)
+  assert.equal(seen?.hasColonProto, false)
   assert.equal(seen?.dottedProto, undefined)
   assert.equal(seen?.hasDottedConstructor, false)
   assert.equal(seen?.dottedConstructor, undefined)
   assert.equal(seen?.hasDottedEmpty, false)
+  assert.equal(seen?.hasColonEmpty, false)
   assert.equal(seen?.hasMissing, false)
   assert.equal(seen?.dottedAdapter, 's1')
+  assert.equal(seen?.colonAdapter, 's1')
   assert.equal(seen?.propAdapter, 's1')
+  assert.equal(seen?.propColonAdapter, 's1')
   assert.equal(seen?.dottedPending, approval)
+  assert.equal(seen?.colonPending, approval)
   assert.equal(seen?.dottedStatus?.running, true)
+  assert.equal(seen?.colonStatus?.running, true)
   assert.equal(seen?.propPending, approval)
+  assert.equal(seen?.propColonPending, approval)
   assert.equal(seen?.propStatus?.running, true)
+  assert.equal(seen?.propColonStatus?.running, true)
   for (const fn of cleanups) fn()
 })
 
@@ -539,6 +570,25 @@ test('slots registry declares DSH 0.3.0 general group item slots, settings.notic
   assert.equal(typeof captured.theme?.active?.tokens, 'object')
   assert.ok(Array.isArray(captured.theme?.themes))
   assert.equal(typeof captured.theme?.revision, 'number')
+})
+
+test('desktop and plugin admit group Worker questions without exposing private cards', () => {
+  const { DESKTOP_REQUEST_KINDS, PLUGIN_REQUEST_KINDS, visibleKinds } = mod.exports
+  const question = { id: 'w1', botId: 'a', roomId: 'r', status: 'needs_input', title: 'Group check', report: { summary: 'Which file?' } }
+  const room = { id: 'r', sessionId: 'r-current', workers: [question] }
+  const ctx = makeTailContext({
+    sessionId: room.sessionId, isRoom: true,
+    hooks: { useRoster: select => select({ roomsById: { r: room, [room.sessionId]: room }, byId: {} }) },
+  })
+  for (const registry of [DESKTOP_REQUEST_KINDS, PLUGIN_REQUEST_KINDS]) {
+    const kinds = visibleKinds(registry, ctx).map(item => item.kind)
+    assert.ok(kinds.includes('worker-question'))
+    assert.ok(!kinds.includes('request_secret'))
+  }
+  const card = PLUGIN_REQUEST_KINDS.find(item => item.kind === 'worker-question')
+  assert.match(renderToStaticMarkup(card.render(ctx)), /Which file\?/)
+  assert.equal(renderToStaticMarkup(card.render({ ...ctx, sessionId: room.id })), '')
+  assert.equal(renderToStaticMarkup(card.render({ ...ctx, sessionId: 'another-room' })), '')
 })
 
 test('PluginTail InteractionTail renders DSH 0.3.0 split usePendingInteractions even when useSessionStatus omits pendingInteraction', () => {
@@ -756,4 +806,26 @@ test('createDshClientLoader resolves primitives require.async split chunks, KaTe
     if (prevDoc === undefined) delete vmGlobals.document
     else vmGlobals.document = prevDoc
   }
+})
+
+test('engine/preset-ptc.patch.yml configures and resolves customSkillDirs matching preset-standard.patch.yml', () => {
+  const ptcPath = join(appDir, 'engine', 'preset-ptc.patch.yml')
+  const stdPath = join(appDir, 'engine', 'preset-standard.patch.yml')
+  const extractCustomSkillDirs = (patchPath, presetId) => {
+    const patches = parseEntryYaml(readFileSync(patchPath, 'utf8'))
+    const preset = patches.flatMap(patch => patch.insert ?? [patch]).find(row => row?.id === presetId)
+    assert.ok(preset, `${presetId} must exist in ${patchPath}`)
+    const skillFs = (preset.config?.plugins ?? []).find(plugin => plugin?.id === 'skill-filesystem')
+    assert.ok(skillFs, `${presetId} must mount skill-filesystem`)
+    return skillFs.config?.customSkillDirs
+  }
+  const ptcDirs = extractCustomSkillDirs(ptcPath, 'preset-ptc')
+  const stdDirs = extractCustomSkillDirs(stdPath, 'preset-standard')
+  assert.ok(Array.isArray(ptcDirs) && ptcDirs.length > 0, 'preset-ptc customSkillDirs must be a non-empty list')
+  assert.deepEqual(ptcDirs, stdDirs, 'preset-ptc customSkillDirs must match preset-standard')
+  const baseUrl = pathToFileURL(ptcPath).href
+  const resolved = ptcDirs.map(entry => (typeof entry === 'string'
+    ? entry
+    : new Function('baseUrl', `return (${entry.__jsExpr})`)(baseUrl)))
+  assert.ok(resolved.some(dir => existsSync(dir) && existsSync(join(dir, 'dsh-doc', 'SKILL.md'))), `expected dsh-doc/SKILL.md in ${resolved.join(', ')}`)
 })
