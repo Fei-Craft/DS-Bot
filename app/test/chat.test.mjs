@@ -3650,6 +3650,83 @@ test('ChatTranscript does not swallow a non-streaming DM reply during paging whe
   }
 })
 
+test('ChatTranscript preserves deferred non-streaming DM reply when paging settles in the same batch as a buffered streaming start', async () => {
+  const prevTestCall = sandbox.__testCall
+  let resolvePage = null
+  sandbox.__testCall = (endpoint) => {
+    if (endpoint === 'session-page') {
+      return new Promise((resolve) => { resolvePage = resolve })
+    }
+    return prevTestCall ? prevTestCall(endpoint) : Promise.resolve({})
+  }
+  const { pushFrame, tree, unmount } = view({})
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    pushFrame({
+      type: 'snapshot',
+      header: { id: 'b1', cwd: '/tmp' },
+      cursor: 10,
+      records: [
+        { event: { type: 'turn/start', seq: 9, time: 100, data: { turn: 2 } } },
+        { event: { type: 'assistant/message', seq: 10, time: 110, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'Existing reply' }] } } } },
+      ],
+      hasMore: true,
+    })
+    await tick()
+    await tick()
+    const initialTree = tree()
+    assert.equal(liveText(initialTree), '', 'initial history must not announce')
+
+    // Start paging earlier messages (dmChat.paging becomes true).
+    const [loadEarlier] = all(initialTree, node => node.type === 'button' && node.props.children.includes('Load earlier'))
+    assert.ok(loadEarlier, 'Load earlier button renders when hasMore is true')
+    void loadEarlier.props.onClick()
+    await tick()
+    tree()
+    assert.ok(resolvePage, 'session-page request is in flight')
+
+    // Non-streaming visible reply (seq 11) arrives during paging.
+    pushFrame({
+      type: 'event',
+      event: { type: 'assistant/message', seq: 11, time: 200, data: { turn: 3, step: 1, message: { content: [{ type: 'text', text: 'Non-streaming reply during paging' }] } } },
+    })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'must wait until paging settles before announcing')
+
+    // Buffer a new streaming start frame and resolve loadEarlier in the same tick so
+    // flushFramesRef() + setState({ paging: false }) commit in one batched render where
+    // dmChat.paging is already false and dmWriting transitions false -> true.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 12, time: 210, data: { turn: 4 } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 's4', revision: 1, turn: 4, step: 1, startedAfterSeq: 12 } })
+    resolvePage({
+      records: [
+        { event: { type: 'turn/start', seq: 1, time: 10, data: { turn: 1 } } },
+        { event: { type: 'assistant/message', seq: 2, time: 20, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Older paged history' }] } } } },
+      ],
+      hasMore: false,
+    })
+    resolvePage = null
+    await tick()
+    await tick()
+    tree()
+
+    // Abort the streaming turn without a visible reply -> deferred seq 11 must still announce.
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 's4', revision: 2, index: 0 } })
+    pushFrame({ type: 'event', event: { type: 'turn/end', seq: 13, time: 220, data: { turn: 4 } } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), 'New reply from Bot', 'deferred non-streaming reply must not be swallowed when paging settles in the same batch as stream start')
+  } finally {
+    sandbox.__testCall = prevTestCall
+    unmount()
+  }
+})
+
 test('ChatTranscript orders same-ms room cross-part refreshes by ownParts/sessionId rather than member-shifted room.parts', async () => {
   let pageItems = [
     { id: '1', sessionId: 'r1-p2', kind: 'bot', botId: 'b1', name: 'Alpha', text: 'Part 2 message', time: 5000 },

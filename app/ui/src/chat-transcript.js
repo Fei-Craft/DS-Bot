@@ -2012,10 +2012,12 @@ export const Transcript = memo(function Transcript({
     let baseSeq = prev.maxSeq
     let baseAllSeq = prev.allMaxSeq
     let baseEventSeq = prev.maxEventSeq
+    const hasUnannouncedNonStreaming = maxSeq >= 0
+      && maxSeq > Math.max(prev.maxSeq, prev.allMaxSeq, prev.maxEventSeq)
     if (dmWriting) {
       if (!prev.writing) {
         setReplyAnnouncement('')
-        if (!dmChat.loading && !dmChat.paging) {
+        if (!dmChat.loading && !dmChat.paging && !hasUnannouncedNonStreaming) {
           baseCount = count
           baseSeq = maxSeq
           baseAllSeq = allMaxSeq
@@ -2083,8 +2085,7 @@ export const Transcript = memo(function Transcript({
         && !dmChat.loading
         && !dmChat.paging
         && !dmChat.terminalError
-        && maxSeq >= 0
-        && maxSeq > Math.max(prev.maxSeq, prev.allMaxSeq, prev.maxEventSeq)
+        && hasUnannouncedNonStreaming
       ) {
         announceReply(bot?.name)
       }
