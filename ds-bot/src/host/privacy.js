@@ -3993,7 +3993,12 @@ export function parseShellFlow(text) {
       }
     }
     if (ch === '(' || ch === ')') {
-      if (ch === ')' && hasToken) flushToken()
+      if (hasToken) {
+        const pendingCase = caseStack.length > 0 ? caseStack[caseStack.length - 1] : null
+        // Optional pattern left `(` in `in(` needs no preceding whitespace: flush pending `in` first
+        // so case phase becomes 'pattern' and the branch below treats `(` as grammar decoration.
+        if (ch === ')' || (ch === '(' && pendingCase && pendingCase.depth === groupDepth && pendingCase.phase === 'head')) flushToken()
+      }
       const topCase = caseStack.length > 0 ? caseStack[caseStack.length - 1] : null
       if (topCase && topCase.depth === groupDepth && topCase.phase === 'pattern') {
         // Optional leading `(` of `(pattern)` is grammar decoration, NOT a subshell push; pattern `)`
@@ -4778,7 +4783,11 @@ export function applyShellAssignments(tokens, vars, bases, localVars, { conditio
     if (hasEnvAssign) return { persistent: false, cmdVars: targetMap }
   }
 
-  // Declaration builtins: `export`, `local`, `readonly`, `declare`, `typeset`, `set`.
+  // Declaration builtins: `export`, `local`, `readonly`, `declare`, `typeset` (NOT `set`).
+  // POSIX `set` only assigns positional parameters `$1..$N`, never ordinary shell variables named by
+  // `name=` operands; PowerShell `set`/`Set-Variable` binds via `-Name`/`-Value` (see below), not `name=`.
+  // Falling through keeps `set` argument words in generic token expansion so `$((...))` postVars merge
+  // without staging any `name=` LHS binding.
   // Two-phase bash builtin semantics (verified in round7/bash-semantics.log): bash first expands ALL
   // argument words left-to-right before the builtin applies assignment bindings.
   //   Phase 1: expand every word on current localVars and immediately flush ONLY that word's RHS
@@ -4787,12 +4796,12 @@ export function applyShellAssignments(tokens, vars, bases, localVars, { conditio
   //   Phase 2: after all words have expanded, apply staged assignment bindings in order.
   // Non-assignment/option words only merge their expansion postVars. Bare assignment statements and
   // `env` prefix assignments below keep their own immediate-LHS per-word timelines unchanged.
-  if (cmd === 'export' || cmd === 'local' || cmd === 'readonly' || cmd === 'declare' || cmd === 'typeset' || cmd === 'set') {
+  if (cmd === 'export' || cmd === 'local' || cmd === 'readonly' || cmd === 'declare' || cmd === 'typeset') {
     const staged = []
     for (let i = 1; i < tokens.length; i += 1) {
       const tok = tokens[i]
       if (tok.redir) continue
-      if (tok.value.startsWith('-') || (cmd === 'set' && /^\/[ap]$/i.test(tok.value))) {
+      if (tok.value.startsWith('-')) {
         expandRhs(tok.value, localVars)
         flushRhsPostVars(localVars)
         continue
