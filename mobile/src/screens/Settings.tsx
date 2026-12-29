@@ -3,6 +3,7 @@ import { AppState, PermissionsAndroid, Platform } from 'react-native'
 import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
 import { loadCloudSession, onCloudAuthChange, type StoredCloudSession } from '../team/cloud-auth.ts'
+import { DEFAULT_DSH_SERVER, isDshComputer, loadDshSession, onDshAuthChange, type StoredDshSession } from '../team/dsh-auth.ts'
 import { androidNotificationStatus, iosNotificationStatus, readNotifyPrefsFromRecord } from '../team/notifications.ts'
 import {
   areSystemNotificationsEnabled,
@@ -22,6 +23,8 @@ export function Settings({ navigation }: { navigation?: any }) {
   const appUpdate = useAppUpdate()
   const [prefs, setPrefs] = useState<Record<string, string>>({})
   const [cloudSession, setCloudSession] = useState<StoredCloudSession | null>(null)
+  const [dshSession, setDshSession] = useState<StoredDshSession | null>(null)
+  const dshServer = computer && isDshComputer(computer) ? computer.server : DEFAULT_DSH_SERVER
   const [, bump] = useState(0)
   const androidSdk = Platform.OS === 'android' ? Number(Platform.Version) : 0
   const [notifAllowed, setNotifAllowed] = useState<boolean | undefined>(undefined)
@@ -41,17 +44,21 @@ export function Settings({ navigation }: { navigation?: any }) {
   }, [androidSdk])
   useEffect(() => {
     const load = () => void readPrefs().then(setPrefs)
-    const loadAccount = () => void loadCloudSession().then(setCloudSession)
+    const loadAccount = () => {
+      void loadCloudSession().then(setCloudSession)
+      void loadDshSession(dshServer).then(setDshSession)
+    }
     load()
     loadAccount()
     refreshNotif()
     const offPrefs = onPrefsChange(load)
     const offAccount = onCloudAuthChange(loadAccount)
+    const offDshAccount = onDshAuthChange(loadAccount)
     const offFocus = typeof navigation?.addListener === 'function' ? navigation.addListener('focus', () => { refreshNotif(); loadAccount() }) : undefined
-    if (Platform.OS === 'web') return () => { offPrefs(); offAccount(); offFocus?.() }
+    if (Platform.OS === 'web') return () => { offPrefs(); offAccount(); offDshAccount(); offFocus?.() }
     const sub = AppState.addEventListener('change', next => { if (next === 'active') refreshNotif() })
-    return () => { offPrefs(); offAccount(); offFocus?.(); sub.remove() }
-  }, [navigation, refreshNotif])
+    return () => { offPrefs(); offAccount(); offDshAccount(); offFocus?.(); sub.remove() }
+  }, [navigation, refreshNotif, dshServer])
   const set = (key: string, value: string) => { const next = { ...prefs, [key]: value }; setPrefs(next); void writePrefs({ [key]: value }) }
   const theme = prefs.theme ?? 'system'
   const lang = getLang()
@@ -84,8 +91,14 @@ export function Settings({ navigation }: { navigation?: any }) {
     if (appUpdate.hasUpdate && appUpdate.release) return t('{version} available', { version: appUpdate.release.version })
     return `v${appUpdate.currentVersion}`
   })()
-  const accountSummary = cloudSession
-    ? (cloudSession.user?.displayName || cloudSession.user?.email || t('Signed in'))
+  const useDshMode = Platform.OS !== 'web' && (!computer || computer.server === 'demo' || isDshComputer(computer))
+  const signedInAccount = useDshMode
+    ? dshSession?.account
+    : (cloudSession
+      ? (cloudSession.user?.displayName || cloudSession.user?.email || t('Signed in'))
+      : undefined)
+  const accountSummary = signedInAccount
+    ? signedInAccount
     : (authError ? t('Sign in required') : t('Sign in'))
   return (
     <PageScroll>
@@ -94,7 +107,7 @@ export function Settings({ navigation }: { navigation?: any }) {
         <Row
           label={t('DS Bot account')}
           value={accountSummary}
-          valueColor={!cloudSession && authError ? p.danger : undefined}
+          valueColor={!signedInAccount && authError ? p.danger : undefined}
           onPress={() => navigation?.navigate('Account')}
         />
       </Section>

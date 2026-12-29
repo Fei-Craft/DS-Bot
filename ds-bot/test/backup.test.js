@@ -555,6 +555,7 @@ test('ds-bot/package.json dsh.dataDirs aligns with STORAGE_MANIFEST portable pat
       'api-tokens.json',
       'mcp.json',
       'phone.json',
+      'dsh-remote-auth.json',
       'connectors',
       'secrets.json.*',
       '*.tmp',
@@ -576,6 +577,7 @@ test('ds-bot/package.json dsh.dataDirs aligns with STORAGE_MANIFEST portable pat
       'api-token-usage.json',
       'mcp.json',
       'phone.json',
+      'dsh-remote-auth.json',
       'connectors',
       'browser-profiles/*/cookies.json',
       'memory/pending.json',
@@ -1299,6 +1301,7 @@ test('unencrypted backup excludes .env, api-tokens, mcp, phone, connectors, brow
     writeFileSync(join(home, 'api-tokens.json'), JSON.stringify({ tokens: [{ hash: 'abc' }] }))
     writeFileSync(join(home, 'mcp.json'), JSON.stringify({ servers: { s1: { token: 'mcp-tok' } } }))
     writeFileSync(join(home, 'phone.json'), JSON.stringify({ token: 'relay-tok' }))
+    writeFileSync(join(home, 'dsh-remote-auth.json'), JSON.stringify({ accessToken: 'dsh-tok' }))
     mkdirSync(join(home, 'connectors', 'x', 'grok'), { recursive: true })
     writeFileSync(join(home, 'connectors', 'x', 'grok', 'auth.json'), '{"key":"connector-secret"}')
     mkdirSync(join(home, 'browser-profiles', 'default'), { recursive: true })
@@ -1314,6 +1317,7 @@ test('unencrypted backup excludes .env, api-tokens, mcp, phone, connectors, brow
       'bot-home/api-tokens.json',
       'bot-home/mcp.json',
       'bot-home/phone.json',
+      'bot-home/dsh-remote-auth.json',
       'bot-home/connectors/x/grok/auth.json',
       'bot-home/browser-profiles/default/cookies.json',
       'bot-home/backups/ds-bot-2026-01-01-000000.zip',

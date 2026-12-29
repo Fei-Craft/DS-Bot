@@ -76,6 +76,7 @@ const SENSITIVE_UNENCRYPTED_BOT_ENTRIES = Object.freeze(new Set([
   'api-tokens.json',
   'mcp.json',
   'phone.json',
+  'dsh-remote-auth.json',
   'connectors',
   'secret-refs',
   'secret-files',
