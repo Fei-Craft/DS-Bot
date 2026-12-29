@@ -6,7 +6,7 @@ import { createElement as h, Fragment, useEffect, useId, useLayoutEffect, useMem
 import { createPortal } from 'react-dom'
 import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, SearchIcon } from './icons.js'
 import { BotAvatar } from './mark.js'
-import { accentIn, BACKGROUND_STARTS, deriveThemeMode, moveBasics, themesOf, effectsOf, flatWidthOf, layoutOf, thinkingShown, widthOf, MESSAGE_WIDTH } from './themes.js'
+import { accentIn, BACKGROUND_STARTS, deriveThemeMode, moveAccent, moveBasics, themesOf, effectsOf, flatWidthOf, layoutOf, thinkingShown, widthOf, MESSAGE_WIDTH } from './themes.js'
 import { parseVscodeTheme } from './vscode-theme-import.js'
 import { backgroundPaint, DEFAULT_APPEARANCE_CHANGE, leaveSafeAppearance, onSafeAppearance, pictureUrl, safeAppearance, setPinnedPicture, triggerColorMorph } from './appearance.js'
 import { call } from './api.js'
@@ -15,6 +15,7 @@ import { Segmented, useLinger } from './motion.js'
 import { registerPopupOwner } from './popup-ownership.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { measureSelectPlace } from './select-menu.js'
+import { Collapse } from './ui/collapse.js'
 import { Slider as UiSlider } from './ui/slider.js'
 import { AccentSwatches, isDark, THEME_CARD_CSS, ThemeCard, useDarkMode, useResting } from './theme-card.js'
 import { hostText, t } from './i18n.js'
@@ -185,7 +186,7 @@ function ThemeSection({ prefs, actions, run, Section, Row, Choice, ownWindow, ds
     triggerColorMorph()
     await actions.setPrefs(change)
   }
-  return h(Section, { title: t('Theme') },
+  return h(Section, {},
     ownWindow ? h(Row, { label: t('Color mode'), settingId: 'color-mode' }, h(Choice, { label: t('Color mode'), value: appearance.mode ?? 'system', options: MODES, disabled: readOnly, pick: (id) => { triggerColorMorph(); return run(actions.setPrefs({ appearance: { mode: id } })) } })) : null,
     ownWindow ? null : dshRows.filter(row => dshRowId(row) === 'appearance'),
     h('div', { className: 'bt-look-themes', 'data-tour': 'theme-grid', 'data-setting': 'theme-picker' },
@@ -256,10 +257,10 @@ export function ColorsSection({ prefs, actions, run, Section, Row, Choice, readO
   }
   return h(Section, { title: theme.own ? t('Colors · {name}', { name: theme.label }) : t('Colors'), action: h(Choice, { label: t('Colors'), value: mode, options: [['light', 'Light mode'], ['dark', 'Dark mode']], pick: setMode }) },
     // The accent here is the theme's; the team's accent above gives way to it.
-    field('accent', BASIC_LABELS.accent, accentIn(theme, mode, prefs.accent), (colors, accent) => ({ ...colors, accent }), { accent: null }),
+    field('accent', BASIC_LABELS.accent, accentIn(theme, mode, prefs.accent), moveAccent, { accent: null }),
     field('bg', BASIC_LABELS.bg, colors.bg, basic('bg')),
     field('text', BASIC_LABELS.text, colors.text, basic('text')),
-    more ? Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key))) : null,
+    h(Collapse, { open: more }, more ? Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key))) : null),
     // A color under "More settings" that is hard to read shows its hint while they are folded.
     h('button', { type: 'button', className: 'bt-set-row bt-look-more', 'aria-expanded': more, onClick: () => setMore(open => !open) },
       h('span', { className: 'bt-look-more-copy' },
@@ -521,7 +522,7 @@ function TextSection({ prefs, actions, run, Section, Row, ownWindow, dshRows, re
   const appearance = readAppearance(prefs.appearance)
   const [fonts, load] = useLocalFonts()
   const set = change => run(actions.setPrefs({ appearance: change }))
-  return h(Section, { title: t('Text') },
+  return h(Section, {},
     h(Row, { label: t('Interface font'), settingId: 'ui-font' }, h(FontField, { label: t('Interface font'), kind: 'ui', value: appearance.uiFont, disabled: readOnly, save: uiFont => set({ uiFont }), fonts, load })),
     h(Row, { label: t('Code font'), settingId: 'code-font' }, h(FontField, { label: t('Code font'), kind: 'code', value: appearance.codeFont, disabled: readOnly, save: codeFont => set({ codeFont }), fonts, load })),
     ownWindow ? h(Row, { label: t('Font size'), settingId: 'font-size' }, h(Slider, { label: t('Font size'), value: appearance.fontSize ?? FONT_SIZE.initial, min: FONT_SIZE.min, max: FONT_SIZE.max, step: 1, disabled: readOnly, save: fontSize => set({ fontSize }) })) : null,
@@ -614,7 +615,7 @@ function StylesheetField({ value, save, disabled = false }) {
   return h('div', { className: 'bt-set-row bt-look-css-row', 'data-setting': 'custom-css' },
     h('div', { className: 'bt-set-copy' },
       h('span', null, t('Your stylesheet')),
-      h('span', { className: 'bt-set-hint' }, t('Loaded last, after every other style. Hold Shift while the window opens to start without it.'))),
+      h('span', { className: 'bt-set-hint' }, t('Hold Shift while the window opens to skip it.'))),
     h('div', { className: 'bt-look-css' },
       h('textarea', { className: 'bt-input', spellCheck: false, value: text, rows: 6, disabled, placeholder: '.bt-row-title { letter-spacing: .02em }', 'aria-label': t('Your stylesheet'), onChange: event => { if (!disabled) setText(event.target.value) }, onBlur: () => { if (!disabled && text !== (value ?? '') && size <= MAX_CSS) save(text === '' ? null : text) } }),
       size > MAX_CSS ? h('div', { className: 'bt-set-note', role: 'alert' }, t('The stylesheet holds at most {kb} KB', { kb: MAX_CSS / 1024 })) : null))
@@ -660,15 +661,15 @@ export function AppearancePage({ roster, actions, run, Section, Row, Choice, Swi
           onChange: material => set({ material }),
         })) : null,
     ),
-    h(Section, { key: 'messages', title: t('Messages'), tour: 'layout' },
+    h(Section, { key: 'messages', tour: 'layout' },
       h(Row, { label: t('Message layout'), settingId: 'message-layout' }, h(Choice, { label: t('Message layout'), value: layoutOf(prefs), disabled: readOnly, options: LAYOUTS, pick: id => run(actions.setPrefs({ layout: id })) })),
       layoutOf(prefs) === 'flat' ? h(Row, { label: t('Text width'), settingId: 'text-width' }, h(Slider, { label: t('Text width'), value: flatWidthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: width => `${width}%`, save: flatWidth => run(actions.setPrefs({ flatWidth })) })) : null,
       h(Row, { label: t('Bubble width'), settingId: 'bubble-width' }, h(Slider, { label: t('Bubble width'), value: widthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: width => `${width}%`, save: width => run(actions.setPrefs({ width })) })),
       h(Row, { label: t('Show thinking'), settingId: 'show-thinking' }, h(Switch, { label: t('Show thinking'), on: thinkingShown(prefs), disabled: readOnly, onChange: thinking => run(actions.setPrefs({ thinking })) }))),
-    h(Section, { key: 'motion', title: t('Motion'), tour: 'motion', settingId: 'motion-section' },
+    h(Section, { key: 'motion', tour: 'motion', settingId: 'motion-section' },
       h(Row, { label: t('Interface motion'), settingId: 'interface-motion' }, h(Choice, { label: t('Interface motion'), value: effectsOf(prefs), disabled: readOnly, options: EFFECTS, pick: id => run(actions.setPrefs({ effects: id })) })),
       h(Row, { label: t('Bot animation'), settingId: 'bot-animation' }, h(Choice, { label: t('Bot animation'), value: motion, disabled: readOnly, options: MOTIONS, className: 'bt-motion-seg', pick: id => run(actions.setPrefs({ motion: id })) }))),
-    h(Section, { key: 'advanced', title: t('Advanced') },
+    h(Section, { key: 'advanced' },
       h(StylesheetField, { value: appearance.css, disabled: readOnly, save: css => set({ css }) }),
       h(Row, { label: t('Restore default appearance'), hint: t('Your own themes stay.'), settingId: 'restore-appearance' }, h(RestoreButton, { disabled: readOnly, restore: () => { triggerColorMorph(); return run(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE)) } }))),
   ]
@@ -737,7 +738,7 @@ body[data-bt-color-morph]:not([data-bt-effects=off]) :is(.bt-settings,.bt-liquid
 .bt-look-derive{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
 .bt-look-cin .bt-look-warn{flex-basis:auto;padding:0}
 .bt-look-hex{width:92px;height:28px;padding:0 8px;font-family:var(--bt-mono,ui-monospace,Menlo,Consolas,monospace);font-size:12px;text-transform:uppercase}
-.bt-look-more{justify-content:space-between;min-height:44px;color:var(--bt-ink-2);font-size:12.5px;font-weight:500}
+.bt-look-more{justify-content:space-between;min-height:44px;color:var(--bt-ink-2);font-size:12px;font-weight:500}
 .bt-look-more:hover{color:var(--bt-ink)}
 .bt-look-more-copy{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .bt-look-more .bt-look-warn{flex-basis:auto;padding-left:0}
