@@ -5,6 +5,8 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import { createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { deliverCodeModeNotice, installBotCodeMode } from '../src/host/bot-code-mode.js'
 import {
+  hasUndeclaredToolCalls,
+  projectDirectToolCallsForCodeMode,
   projectMessagesFromScriptRuns,
   projectScriptRunsAsDirectToolCalls,
 } from '../src/host/code-mode/projection.js'
@@ -832,4 +834,404 @@ test('duplicate local subCallId across separate run_code turns projects to globa
     .flatMap(m => m.content.filter(b => b.type === 'tool-call'))
     .map(c => c.id)
   assert.deepEqual(callIdsAgain, callIds)
+})
+
+test('projectDirectToolCallsForCodeMode rewrites legacy undeclared direct calls into deterministic run_code calls (#4868)', () => {
+  const declared = new Set(['run_code', 'wait_for_script', 'tool_search', 'ask_user'])
+  const replay = {
+    response: { kind: 'pi-ai', version: 2, api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-5', stopReason: 'toolUse' },
+    blocks: [{ type: 'tool-call' }],
+  }
+  const untouchedReplay = {
+    response: { kind: 'pi-ai', version: 2, api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-5', stopReason: 'stop' },
+    blocks: [{ type: 'text' }],
+  }
+  const user1 = makeUser('Check git status and read own chat')
+  const legacyTurn = createAssistantMessage({
+    content: [
+      { type: 'text', text: 'Let me inspect both.' },
+      { type: 'tool-call', id: 'call_pwsh_1', name: 'pwsh', arguments: '{"command":"git status"}' },
+      { type: 'tool-call', id: 'call_ask_1', name: 'ask_user', arguments: '{"question":"Continue?"}' },
+      { type: 'tool-call', id: 'call_mcp_1', name: 'mcp__github__list_issues', arguments: '{"state":"open"}' },
+    ],
+    source: { provider: 'mock', model: 'mock-model', replayState: replay },
+  })
+  const imgBlock = { type: 'image', source: { kind: 'base64', mediaType: 'image/png', data: 'iVBORw0KGgo=' } }
+  const pwshResult = createToolResultMessage({
+    callId: 'call_pwsh_1',
+    content: [{ type: 'text', text: 'On branch dev' }, imgBlock],
+    isError: false,
+  })
+  const askResult = makeToolResult('call_ask_1', 'Yes')
+  const mcpResult = makeToolResult('call_mcp_1', 'Issue #4868')
+  const cleanReply = createAssistantMessage({
+    content: [{ type: 'text', text: 'All checked.' }],
+    source: { provider: 'mock', model: 'mock-model', replayState: untouchedReplay },
+  })
+
+  const history = [user1, legacyTurn, pwshResult, askResult, mcpResult, cleanReply]
+  assert.equal(hasUndeclaredToolCalls(history, declared), true)
+
+  const projected = projectDirectToolCallsForCodeMode(history, declared)
+  assert.notStrictEqual(projected, history)
+  // Original messages are never mutated.
+  assert.equal(legacyTurn.content.length, 4)
+  assert.deepEqual(legacyTurn.source.replayState, replay)
+
+  // Declared ask_user stays direct; hidden pwsh + mcp__github__list_issues fold into one run_code call.
+  const assistantCalls = projected[1].content.filter(b => b.type === 'tool-call')
+  assert.equal(assistantCalls.length, 2)
+  assert.equal(assistantCalls[0].name, 'ask_user')
+  assert.equal(assistantCalls[0].id, 'call_ask_1')
+  assert.equal(assistantCalls[1].name, 'run_code')
+  assert.match(assistantCalls[1].id, /^[a-zA-Z0-9_-]{1,40}$/)
+  assert.equal(Object.hasOwn(projected[1].source, 'replayState'), false, 'modified assistant message must strip stale replayState')
+  const codeArgs = JSON.parse(assistantCalls[1].arguments)
+  assert.match(codeArgs.code, /await tools\.pwsh\(\{"command":"git status"\}\)/)
+  assert.match(codeArgs.code, /await tools\.mcp\.github\.list_issues\(\{"state":"open"\}\)/)
+
+  // Tool results match assistant tool calls in exact order and preserve image blocks.
+  assert.equal(projected[2].role, 'tool')
+  assert.equal(projected[2].toolCallId, 'call_ask_1')
+  assert.equal(projected[3].role, 'tool')
+  assert.equal(projected[3].toolCallId, assistantCalls[1].id)
+  assert.match(projected[3].content[0].text, /On branch dev/)
+  assert.match(projected[3].content[0].text, /Issue #4868/)
+  assert.deepEqual(projected[3].content[1], imgBlock)
+  assert.equal(projected[3].isError, false)
+
+  // Unmodified assistant messages preserve replayState verbatim.
+  assert.strictEqual(projected[4], cleanReply)
+  assert.deepEqual(projected[4].source.replayState, untouchedReplay)
+
+  // Deterministic across repeated projections (ignoring ephemeral message.id UUIDs) and zero-copy when clean.
+  const withoutId = list => list.map(({ id: _ignored, ...rest }) => rest)
+  const projectedAgain = projectDirectToolCallsForCodeMode(history, declared)
+  assert.deepEqual(withoutId(projectedAgain), withoutId(projected))
+  assert.strictEqual(projectDirectToolCallsForCodeMode(projected, declared), projected)
+
+  // Undeclared tool_search projects to searchTools(query, opts) and orphan tool results are preserved.
+  const codeOnlyDeclared = new Set(['run_code', 'wait_for_script'])
+  const orphanTool = makeToolResult('unrelated_call', 'kept')
+  const searchTurn = createAssistantMessage({
+    content: [{ type: 'tool-call', id: 'call_search_1', name: 'tool_search', arguments: '{"query":"git","limit":5}' }],
+    source: { provider: 'mock', model: 'mock-model' },
+  })
+  const searchResult = makeToolResult('call_search_1', 'pwsh')
+  const searchProjected = projectDirectToolCallsForCodeMode([user1, searchTurn, searchResult, orphanTool], codeOnlyDeclared)
+  const searchCode = JSON.parse(searchProjected[1].content[0].arguments).code
+  assert.equal(searchCode, 'return searchTools("git", {"limit":5})')
+  assert.equal(searchProjected.length, 4)
+  assert.strictEqual(searchProjected[3], orphanTool)
+
+  // Sequential per-turn tool-call IDs reused across a rewritten legacy turn and an unmodified
+  // declared turn must NEVER drop the unmodified turn's matching tool result (in either order).
+  const turnA = createAssistantMessage({
+    content: [{ type: 'tool-call', id: 'call_1', name: 'pwsh', arguments: '{"command":"pwd"}' }],
+    source: { provider: 'mock', model: 'mock-model' },
+  })
+  const resA = makeToolResult('call_1', '/tmp')
+  const turnB = createAssistantMessage({
+    content: [{ type: 'tool-call', id: 'call_1', name: 'run_code', arguments: '{"code":"return 42"}' }],
+    source: { provider: 'mock', model: 'mock-model' },
+  })
+  const resB = makeToolResult('call_1', '42')
+  const seqForward = projectDirectToolCallsForCodeMode([user1, turnA, resA, turnB, resB], declared)
+  assert.equal(seqForward.length, 5)
+  assert.equal(seqForward[3].content[0].id, 'call_1')
+  assert.strictEqual(seqForward[4], resB, 'unmodified declared turn tool result must be preserved when call_1 repeats')
+  assert.notEqual(seqForward[1].content[0].id, 'call_1')
+
+  const seqReverse = projectDirectToolCallsForCodeMode([user1, turnB, resB, turnA, resA], declared)
+  assert.equal(seqReverse.length, 5)
+  assert.strictEqual(seqReverse[2], resB, 'earlier unmodified declared turn tool result must be preserved when later legacy turn reuses call_1')
+  assert.equal(seqReverse[3].content[0].name, 'run_code')
+  assert.equal(seqReverse[4].toolCallId, seqReverse[3].content[0].id)
+})
+
+test('installBotCodeMode projects legacy direct tool history in layered mode and retries once on empty stop (#4868)', async t => {
+  const { markPrefixReusableCompaction } = await import('../src/host/cache-prefix.js')
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+
+  const seenRequests = []
+  const llmService = {
+    stream(options) {
+      return ctx.waterfall(llmService, 'llm/stream', options, () => {
+        seenRequests.push(options)
+        return (async function* () {
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        })()
+      })
+    },
+  }
+  ctx.provide('llm')
+  ctx.set('llm', llmService)
+
+  const bot = { id: 'bot-layered-legacy', codeMode: 'layered' }
+  const fakePlugin = { apply: () => ({ disposeSync() {} }) }
+  let rt
+  const fiber = ctx.plugin({
+    name: 'test-layered-legacy-projection',
+    apply(child) {
+      rt = {
+        ctx: child,
+        isBotSession: id => id === 'bot-layered-legacy',
+        selfOf: id => id,
+        botOf: id => (id === 'bot-layered-legacy' ? bot : undefined),
+        onSaved: () => () => {},
+        warn: () => {},
+      }
+      installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, config: { mode: 'layered' }, defaultEnabled: true })
+    },
+  })
+  await fiber
+
+  const drainStream = async options => {
+    const chunks = []
+    for await (const chunk of llmService.stream(options)) chunks.push(chunk)
+    return chunks
+  }
+
+  const declaredTools = [{ name: 'run_code' }, { name: 'wait_for_script' }, { name: 'tool_search' }, { name: 'ask_user' }]
+  const legacyHistory = [
+    makeUser('Check status'),
+    makeAssistant([{ type: 'tool-call', id: 'old-pwsh', name: 'pwsh', arguments: '{"command":"ls"}' }]),
+    makeToolResult('old-pwsh', 'README.md'),
+    makeUser('Check again'),
+  ]
+
+  // 1. Layered mode projects legacy pwsh direct call into run_code on the fly.
+  await drainStream({ sessionId: 'bot-layered-legacy', messages: legacyHistory, tools: declaredTools })
+  assert.equal(seenRequests.length, 1)
+  assert.notStrictEqual(seenRequests[0].messages, legacyHistory)
+  const projectedCall = seenRequests[0].messages[1].content.find(b => b.type === 'tool-call')
+  assert.equal(projectedCall.name, 'run_code')
+  assert.match(JSON.parse(projectedCall.arguments).code, /await tools\.pwsh\(\{"command":"ls"\}\)/)
+
+  // 2. Empty finish_reason=stop (reasoning-only, 0 visible text, 0 tool calls) triggers exactly one retry with reminder.
+  // Real DSH `agent/assistant-stream` `chunk` frames carry `attemptId` and `chunk` without `turn`/`step`.
+  const agent = { id: 'bot-layered-legacy' }
+  ctx.emit('agent/assistant-stream', { agent, frame: { type: 'start', attemptId: 'att-1', turn: 2, step: 1 } })
+  ctx.emit('agent/assistant-stream', {
+    agent,
+    frame: { type: 'chunk', attemptId: 'att-1', chunk: { type: 'reasoning-delta', text: 'I should call pwsh...' } },
+  })
+  const retry1 = await ctx.waterfall(null, 'agent/request-finish', {
+    agent, attemptId: 'att-1', turn: 2, step: 1, reason: { kind: 'stop' }, signal: new AbortController().signal,
+  }, () => Promise.resolve(undefined))
+  assert.deepEqual(retry1, { kind: 'retry' })
+  // Real DSH settles a retried attempt as `assistant/attempt` (not `assistant/message`);
+  // that end frame must NOT clear the pending empty-stop retry reminder.
+  ctx.emit('agent/assistant-stream', {
+    agent,
+    frame: { type: 'end', attemptId: 'att-1', outcome: { kind: 'committed', eventType: 'assistant/attempt', seq: 9 } },
+  })
+
+  // A prefix-reusable compaction request with purpose:'compaction' MUST still project legacy
+  // direct tool history (preserving prompt-cache prefix reuse) and must NOT steal the pending reminder.
+  const cleanHistory = [makeUser('Run ls')]
+  await drainStream(markPrefixReusableCompaction({
+    sessionId: 'bot-layered-legacy',
+    purpose: 'compaction',
+    messages: legacyHistory,
+    tools: declaredTools,
+  }))
+  assert.equal(seenRequests.length, 2)
+  assert.equal(seenRequests[1].messages.length, legacyHistory.length, 'compaction must not steal the pending empty-stop reminder')
+  const compactedCall = seenRequests[1].messages[1].content.find(b => b.type === 'tool-call')
+  assert.equal(compactedCall.name, 'run_code', 'prefix-reusable compaction with purpose set must still project legacy direct calls')
+
+  // Simulate a downstream llm/stream rewriter (e.g. tools/secrets/images) cloning options.messages
+  // and altering options.tools before re-entering llm.stream: reminder must be attached once (never duplicated).
+  let downstreamReentered = false
+  const offDownstream = ctx.on('llm/stream', (options, next) => {
+    if (!downstreamReentered && options.tools?.some(t => t?.name === 'message_bot')) {
+      downstreamReentered = true
+      return ctx.llm.stream({
+        ...options,
+        messages: [...options.messages],
+        tools: options.tools.filter(t => t?.name !== 'message_bot'),
+      })
+    }
+    return next()
+  })
+  // Next real llm/stream call carries the reminder; if that attempt hits a transient error and retries
+  // on the same (turn, step), the reminder stays attached until the step completes or advances.
+  await drainStream({ sessionId: 'bot-layered-legacy', messages: cleanHistory, tools: [...declaredTools, { name: 'message_bot' }] })
+  offDownstream()
+  assert.equal(downstreamReentered, true)
+  assert.equal(seenRequests.length, 3)
+  assert.equal(seenRequests[2].messages.length, 2, 'downstream llm/stream re-entry must NOT duplicate the empty-stop retry reminder')
+  assert.match(seenRequests[2].messages[1].content[0].text, /call them inside run_code/i)
+  assert.equal(seenRequests[2].messages[1].source?.emptyStopRetry, true)
+  await ctx.waterfall(null, 'agent/request-finish', {
+    agent, attemptId: 'att-1b', turn: 2, step: 1, reason: { kind: 'error' }, signal: new AbortController().signal,
+  }, () => Promise.resolve(undefined))
+  await drainStream({ sessionId: 'bot-layered-legacy', messages: cleanHistory, tools: declaredTools })
+  assert.equal(seenRequests.length, 4)
+  assert.equal(seenRequests[3].messages.length, 2, 'transient transport retry on same (turn, step) must keep reminder attached')
+
+  // A second empty stop on the same (turn, step) does NOT loop and clears the pending reminder.
+  ctx.emit('agent/assistant-stream', { agent, frame: { type: 'start', attemptId: 'att-2', turn: 2, step: 1 } })
+  const retry2 = await ctx.waterfall(null, 'agent/request-finish', {
+    agent, attemptId: 'att-2', turn: 2, step: 1, reason: { kind: 'stop' }, signal: new AbortController().signal,
+  }, () => Promise.resolve(undefined))
+  assert.equal(retry2, undefined)
+
+  // A normal stop with visible text (emitted via realistic DSH chunk frame omitting turn/step) never retries.
+  ctx.emit('agent/assistant-stream', { agent, frame: { type: 'start', attemptId: 'att-3', turn: 3, step: 1 } })
+  ctx.emit('agent/assistant-stream', {
+    agent,
+    frame: { type: 'chunk', attemptId: 'att-3', chunk: { type: 'text-delta', text: 'Done.' } },
+  })
+  const normalStop = await ctx.waterfall(null, 'agent/request-finish', {
+    agent, attemptId: 'att-3', turn: 3, step: 1, reason: { kind: 'stop' }, signal: new AbortController().signal,
+  }, () => Promise.resolve(undefined))
+  assert.equal(normalStop, undefined, 'normal reply with chunk omitting turn/step must not falsely trigger empty-stop retry')
+
+  // A subsequent zero-tool step clears stepHadRunCode and must NOT trigger an empty-stop retry.
+  await drainStream({ sessionId: 'bot-layered-legacy', messages: cleanHistory, tools: [] })
+  ctx.emit('agent/assistant-stream', { agent, frame: { type: 'start', attemptId: 'att-4', turn: 4, step: 1 } })
+  const toollessStop = await ctx.waterfall(null, 'agent/request-finish', {
+    agent, attemptId: 'att-4', turn: 4, step: 1, reason: { kind: 'stop' }, signal: new AbortController().signal,
+  }, () => Promise.resolve(undefined))
+  assert.equal(toollessStop, undefined)
+
+  // In code-only mode (no top-level tool_search), the empty-stop reminder must suggest searchTools, not tool_search.
+  bot.codeMode = 'code-only'
+  const codeOnlyTools = [{ name: 'run_code' }, { name: 'wait_for_script' }]
+  await drainStream({ sessionId: 'bot-layered-legacy', messages: cleanHistory, tools: codeOnlyTools })
+  ctx.emit('agent/assistant-stream', { agent, frame: { type: 'start', attemptId: 'att-5', turn: 5, step: 1 } })
+  const retryCodeOnly = await ctx.waterfall(null, 'agent/request-finish', {
+    agent, attemptId: 'att-5', turn: 5, step: 1, reason: { kind: 'stop' }, signal: new AbortController().signal,
+  }, () => Promise.resolve(undefined))
+  assert.deepEqual(retryCodeOnly, { kind: 'retry' })
+  await drainStream({ sessionId: 'bot-layered-legacy', messages: cleanHistory, tools: codeOnlyTools })
+  const codeOnlyReminder = seenRequests.at(-1).messages.at(-1).content[0].text
+  assert.match(codeOnlyReminder, /searchTools/)
+  assert.doesNotMatch(codeOnlyReminder, /\btool_search\b/)
+
+  // Malformed tool-call blocks lacking a string name must be preserved untouched rather than emitting tools[""]().
+  const malformedTurn = [
+    makeUser('mixed'),
+    makeAssistant([
+      { type: 'tool-call', id: 'bad-1', arguments: '{}' },
+      { type: 'tool-call', id: 'good-1', name: 'pwsh', arguments: '{"command":"pwd"}' },
+    ]),
+    makeToolResult('good-1', '/tmp'),
+  ]
+  const projectedMalformed = projectDirectToolCallsForCodeMode(malformedTurn, declaredTools)
+  const malformedBlocks = projectedMalformed[1].content
+  assert.equal(malformedBlocks.some(b => b.id === 'bad-1' && b.name === undefined), true, 'malformed block stays untouched')
+  const syntheticBlock = malformedBlocks.find(b => b.name === 'run_code')
+  assert.ok(syntheticBlock)
+  assert.doesNotMatch(JSON.parse(syntheticBlock.arguments).code, /tools\[""\]/)
+
+  // An empty-string tool-call name alone must NOT trigger projection or strip replayState.
+  const emptyNameOnly = [
+    makeUser('empty-name'),
+    {
+      role: 'assistant',
+      content: [{ type: 'tool-call', id: 'empty-1', name: '', arguments: '{}' }],
+      source: { provider: 'mock', replayState: { sig: 'keep-me' } },
+    },
+  ]
+  assert.equal(hasUndeclaredToolCalls(emptyNameOnly, declaredTools), false)
+  assert.strictEqual(projectDirectToolCallsForCodeMode(emptyNameOnly, declaredTools), emptyNameOnly)
+
+  await fiber.dispose()
+})
+
+test('only a legacy Code Mode turn whose tool call was lost is retried (#4868)', async () => {
+  const ctx = new Context()
+  ctx.provide('llm')
+  const sent = []
+  const llm = {
+    stream: options => ctx.waterfall(llm, 'llm/stream', options, () => {
+      sent.push(options)
+      return (async function* () { yield { type: 'finish', reason: { kind: 'stop' } } })()
+    }),
+  }
+  ctx.set('llm', llm)
+  const bot = { id: 'b', codeMode: 'layered' }
+  const fiber = ctx.plugin({
+    name: 'test-dropped-call-retry',
+    apply(child) {
+      installBotCodeMode({
+        ctx: child, isBotSession: id => id !== undefined, selfOf: id => id, botOf: () => bot, onSaved: () => () => {}, warn: () => {},
+      }, { ctx: child, plugin: { apply: () => ({ disposeSync() {} }) }, config: { mode: 'layered' }, defaultEnabled: true })
+    },
+  })
+  await fiber
+
+  const tools = [{ name: 'run_code' }, { name: 'tool_search' }]
+  const legacy = [makeUser('go'), makeAssistant([{ type: 'tool-call', id: 'p1', name: 'pwsh', arguments: '{}' }]), makeToolResult('p1', 'ok'), makeUser('again')]
+  const native = [makeUser('go'), makeAssistant([{ type: 'tool-call', id: 'n1', name: 'run_code', arguments: '{"code":"return 1"}' }]), makeToolResult('n1', 'ok')]
+  const send = async (options) => {
+    const chunks = []
+    for await (const chunk of llm.stream(options)) chunks.push(chunk)
+  }
+  let seq = 0
+  const finish = async (messages, chunks, usage) => {
+    const id = `s${++seq}`
+    const agent = { id }
+    await send({ sessionId: id, messages, tools })
+    ctx.emit('agent/assistant-stream', { agent, frame: { type: 'start', attemptId: 'a', turn: 1, step: 1 } })
+    for (const chunk of chunks) ctx.emit('agent/assistant-stream', { agent, frame: { type: 'chunk', attemptId: 'a', chunk } })
+    const action = await ctx.waterfall(null, 'agent/request-finish', {
+      agent, attemptId: 'a', turn: 1, step: 1, reason: { kind: 'stop' }, usage, signal: new AbortController().signal,
+    }, () => Promise.resolve(undefined))
+    return { id, retried: action?.kind === 'retry' }
+  }
+  const text = value => [{ type: 'text-delta', text: value }, { type: 'block-end', block: { type: 'text', text: value } }]
+  const usage = (outputTokens, reasoningTokens) => ({ inputTokens: 10, outputTokens, reasoningTokens })
+  const opener = '我先看一下当前目录的情况。'
+  const longReply = 'The build passed and every check is green. '.repeat(40)
+
+  for (const [name, messages, chunks, count, expected] of [
+    ['opener, call dropped', legacy, text(opener), usage(160, 100), true],
+    ['empty, call dropped', legacy, [], usage(150, 100), true],
+    ['empty, provider reports no reasoning count', legacy, [], usage(150), true],
+    ['empty, no usage at all', legacy, [], undefined, true],
+    ['short reply, nothing missing', legacy, text(opener), usage(112, 100), false],
+    ['long reply, nothing missing', legacy, text(longReply), usage(480, 60), false],
+    ['reply, hidden reasoning cannot be told apart', legacy, text('Done.'), usage(500), false],
+    ['deliberate silent end', legacy, [], usage(102, 100), false],
+    ['tool call arrived', legacy, [...text(opener), { type: 'tool-call-delta', id: 'x' }], usage(160, 100), false],
+    ['no legacy history, silent end', native, [], undefined, false],
+    ['no legacy history, unexplained tokens', native, text(opener), usage(160, 100), false],
+  ]) {
+    assert.equal((await finish(messages, chunks, count)).retried, expected, name)
+  }
+
+  const { id } = await finish(legacy, text(opener), usage(160, 100))
+  await send({ sessionId: id, messages: legacy, tools })
+  const reminder = sent.at(-1).messages.at(-1)
+  assert.equal(reminder.source?.emptyStopRetry, true)
+  assert.match(reminder.content[0].text, /inside run_code/)
+  assert.doesNotMatch(reminder.content[0].text, /reply directly to the user/, 'the reminder must not ask for text a silent end left out on purpose')
+  await fiber.dispose()
+})
+
+test('a hidden call keeps its result when another message separates them (#4868)', () => {
+  const direct = (id, args) => makeAssistant([{ type: 'tool-call', id, name: 'pwsh', arguments: args }])
+  const history = [
+    makeUser('go'),
+    direct('p1', '{"command":"first"}'),
+    makeUser('steer'),
+    makeToolResult('p1', 'late output'),
+    direct('p1', '{"command":"second"}'),
+    makeToolResult('p1', 'own output'),
+    direct('p2', '{"command":"third"}'),
+    makeUser('never answered'),
+  ]
+  const projected = projectDirectToolCallsForCodeMode(history, ['run_code'])
+  const callIds = projected.flatMap(m => (m.role === 'assistant' ? m.content : [])).filter(b => b.type === 'tool-call').map(b => b.id)
+  const results = projected.filter(m => m.role === 'tool')
+  assert.equal(new Set(callIds).size, 3)
+  assert.deepEqual(results.map(toolCallIdOf), callIds, 'every call has exactly one result and no result is orphaned')
+  assert.match(JSON.stringify(results[0].content), /late output/)
+  assert.match(JSON.stringify(results[1].content), /own output/)
+  assert.doesNotMatch(JSON.stringify(results[1].content), /late output/)
 })
