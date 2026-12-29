@@ -6,6 +6,7 @@ export const CONTEXT_METER_SUBTLE_MIN_PCT = 70
 
 export const isComputerToolName = name => name === 'cua' || name === 'cua_run_code' || name === 'computer_handoff' || String(name ?? '').startsWith('cua_driver_native__')
 
+const fin = Number.isFinite
 const nonEmptyStr = (...vals) => vals.find(v => typeof v === 'string' && v !== '') ?? ''
 
 /**
@@ -19,8 +20,8 @@ export function resolveSubagentCatalog(log) {
     const childSessionId = nonEmptyStr(raw.id, raw.childId, raw.childSessionId, raw.sessionId)
     if (!childSessionId) return
     const prev = byId.get(childSessionId) ?? {}
-    const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt
-      : (Number.isFinite(raw.childCreatedAt) ? raw.childCreatedAt : prev.createdAt)
+    const createdAt = fin(raw.createdAt) ? raw.createdAt
+      : (fin(raw.childCreatedAt) ? raw.childCreatedAt : prev.createdAt)
     byId.set(childSessionId, {
       childSessionId,
       name: nonEmptyStr(raw.name, prev.name),
@@ -43,11 +44,11 @@ export function resolveSubagentCatalog(log) {
  * positive context window is available.
  */
 export function computeContextMeterState(pressure, breakdown) {
-  const contextWindow = Number.isFinite(pressure?.contextWindow) && pressure.contextWindow > 0 ? pressure.contextWindow : 0
-  if (contextWindow <= 0) return null
-  const rawUsed = Number.isFinite(pressure?.projectedTokens)
+  const contextWindow = fin(pressure?.contextWindow) && pressure.contextWindow > 0 ? pressure.contextWindow : 0
+  if (!contextWindow) return null
+  const rawUsed = fin(pressure?.projectedTokens)
     ? pressure.projectedTokens
-    : (Number.isFinite(pressure?.pressureTokens) ? pressure.pressureTokens : null)
+    : (fin(pressure?.pressureTokens) ? pressure.pressureTokens : null)
   const breakdownSum = breakdown
     ? (breakdown.systemTokens ?? 0) + (breakdown.toolsTokens ?? 0) + (breakdown.messageTokens ?? 0)
     : 0
@@ -63,8 +64,7 @@ export function computeContextMeterState(pressure, breakdown) {
  */
 export function shouldShowContextMeter(pressure, breakdown, subtle = false) {
   const state = computeContextMeterState(pressure, breakdown)
-  if (!state) return false
-  return !subtle || state.pct >= CONTEXT_METER_SUBTLE_MIN_PCT
+  return Boolean(state && (!subtle || state.pct >= CONTEXT_METER_SUBTLE_MIN_PCT))
 }
 
 export function useClassicTab() {

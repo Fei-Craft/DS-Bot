@@ -14,10 +14,8 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
   const [state, setState] = useState(EMPTY_STATE)
   const slotRef = useRef(null)
   const genRef = useRef(0)
-  const idRef = useRef(sessionId)
-  idRef.current = sessionId
-  const enabledRef = useRef(enabled)
-  enabledRef.current = enabled
+  const liveRef = useRef()
+  liveRef.current = { id: sessionId, enabled }
 
   useEffect(() => {
     setState(EMPTY_STATE)
@@ -51,20 +49,12 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
 
   const run = useCallback(async (method, fallback, a, b) => {
     const slot = slotRef.current
-    if (
-      !enabledRef.current
-      || !idRef.current
-      || idRef.current !== sessionId
-      || !slot
-      || slot.id !== sessionId
-      || slot.enabled !== enabled
-      || slot.load !== loadController
-      || slot.gen !== genRef.current
-    ) {
+    const stale = () => !liveRef.current.enabled || !liveRef.current.id || liveRef.current.id !== sessionId || genRef.current !== slot?.gen
+    if (stale() || slot.id !== sessionId || slot.enabled !== enabled || slot.load !== loadController) {
       return { ok: false, stale: true }
     }
     const ctrl = slot.ctrl ?? await (slot.ready ?? slot.startLoad?.())
-    if (!enabledRef.current || idRef.current !== sessionId || genRef.current !== slot.gen) return { ok: false, stale: true }
+    if (stale()) return { ok: false, stale: true }
     return ctrl ? ctrl[method](a, b) : { ok: false, message: fallback }
   }, [sessionId, enabled, loadController])
 
