@@ -1922,6 +1922,48 @@ test('Feishu: a late notice from another sender still blocks delivery across top
   assert.deepEqual(s.fake.sent, [])
 })
 
+test('Feishu: a click on the first copy still answers after a lost acknowledgement and resend (#4781)', async t => {
+  const adapter = fakeAdapter()
+  adapter.fails.push(Object.assign(new Error('no acknowledgement'), { unknown: true }))
+  const { s, topic, click } = await feishuQuestion(t, adapter)
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const cards = adapter.sent.filter(job => job.buttons)
+  assert.equal(cards.length, 2)
+  const [first, second] = cards
+  assert.notEqual(first.messageId, second.messageId)
+  await adapter.handlers.onAction({ ...click, id: 'first', deliveryKey: first.deliveryKey })
+  assert.equal(s.agentOf('a').followed, 1)
+  assert.deepEqual(first.chat.topic, topic)
+  assert.ok(first.deliveryKey)
+  assert.equal(second.deliveryKey, first.deliveryKey)
+  await adapter.handlers.onAction({ ...click, id: 'second', messageId: second.messageId, deliveryKey: second.deliveryKey })
+  await s.rt.imWhenIdle()
+  assert.equal(s.agentOf('a').followed, 1)
+  assert.equal(adapter.sent.at(-1).text, 'This card was already answered.')
+  assert.equal(adapter.sent.at(-1).chat.topic.messageId, second.messageId)
+})
+
+test('Feishu: a button from before the choices changed cannot answer the replacement (#4781)', async t => {
+  const { s, click } = await feishuQuestion(t)
+  const first = s.fake.sent.find(job => job.buttons)
+  delete s.rt.state.questions.a
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'no' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const second = s.fake.sent.filter(job => job.buttons)[1]
+  assert.equal(second.buttons[0].label, 'no')
+  assert.notEqual(first.deliveryKey, second.deliveryKey)
+  await s.fake.handlers.onAction({ ...click, id: 'old', deliveryKey: first.deliveryKey })
+  await s.rt.imWhenIdle()
+  assert.ok(s.rt.state.questions.a)
+  assert.equal(s.fake.sent.at(-1).chat.topic.messageId, first.messageId)
+  await s.fake.handlers.onAction({ ...click, id: 'current', messageId: second.messageId, deliveryKey: second.deliveryKey })
+  assert.equal(s.agentOf('a').followed, 1)
+})
+
 test('Feishu: another click on a settled card gets the stale reply in its topic (#4781)', async t => {
   const adapter = fakeAdapter()
   const connect = adapter.connect

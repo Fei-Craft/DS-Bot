@@ -4733,14 +4733,20 @@ export function install(rt) {
     // where to reply; only openCard can authorize an answer.
     if (conn.platform === 'feishu' && cut > 2 && /^[qvap]:/.test(data)) {
       const delivery = runtimes.get(conn.id)?.data?.cards[cardKey]?.find(entry => entry.chatKey === chat.key)
-      if (delivery?.topic) {
-        chat.topic = delivery.topic
-        if (action.messageId && delivery.messageId && delivery.messageId !== action.messageId) {
-          const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, undefined, actionEpoch, actionRunner)
-          assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
-          if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
-          return
-        }
+      if (delivery?.topic) chat.topic = delivery.topic
+      // A timed-out POST can land twice under different message IDs. Compare
+      // the logical delivery when possible, and keep the ID check for old cards.
+      const superseded = action.deliveryKey
+        ? action.deliveryKey !== delivery?.deliveryKey
+        : delivery?.topic && action.messageId && delivery.messageId && delivery.messageId !== action.messageId
+      if (superseded) {
+        // After settlement the other copy may outlive the saved delivery.
+        // Reply to the clicked card itself, never a replacement's topic.
+        if (action.deliveryKey && action.messageId) chat.topic = { messageId: action.messageId }
+        const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, undefined, actionEpoch, actionRunner)
+        assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
+        if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
+        return
       }
     }
     if (data.startsWith('q:') && cut > 2) {
@@ -4887,8 +4893,19 @@ export function install(rt) {
         releaseUnsentReservations()
         return
       }
+      const entry = reserved.get(chatKey)
       reserved.delete(chatKey)
-      const message = entries.find(entry => entry.chatKey === chatKey).text
+      const message = entry.text
+      // An unknown send drops its reservation. Rebuild the same key for an
+      // identical retry, but never reuse it across targets or changed choices.
+      if (conn.platform === 'feishu' && chat.topic && buttons?.length) {
+        entry.deliveryKey = createHash('sha256').update(JSON.stringify([
+          conn.id, conn.accountEpoch ?? 0, chatKey, entry.binding, chat.topic.threadId, chat.topic.messageId,
+          cardKey, message, buttons,
+        ])).digest('hex').slice(0, 32)
+      } else {
+        delete entry.deliveryKey
+      }
       const flightKey = inFlightCardKey(conn.id, cardKey, chatKey)
       const cardAliveBeforeSend = () => {
         if (!cardEpochStillLive()) return false
@@ -4955,6 +4972,7 @@ export function install(rt) {
         chat: outboundChat(chatKey, chat),
         text: message,
         buttons,
+        ...(entry.deliveryKey ? { deliveryKey: entry.deliveryKey } : {}),
         inFlightCard: flightKey,
         cardEpoch,
         beforeSend: cardAliveBeforeSend,

@@ -342,6 +342,27 @@ test('a card action reports the button data', async (t) => {
   assert.equal(actions[0].messageId, 'om_9')
 })
 
+test('Feishu topic buttons echo the delivery key even when the message ID changes (#4781)', async t => {
+  const fake = await fakeFeishu()
+  const actions = []
+  const handle = feishu.connect(FIELDS, env(fake), { onMessage() {}, onAction: action => actions.push(action), onStatus() {} })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  const chat = { key: 'oc_1', kind: 'group', topic: { threadId: 'omt_a', messageId: 'om_1' } }
+  await handle.send(chat, { text: 'Which?', deliveryKey: 'topic-card', buttons: [{ data: 'q:q1:0', label: 'yes' }] })
+  const post = fake.calls.find(call => call.path.endsWith('/messages/om_1/reply'))
+  const row = JSON.parse(post.params.content).body.elements.at(-1)
+  const { value } = row.columns[0].elements[0].behaviors[0]
+  fake.push(ws, fake.dataFrame('card', {
+    header: { event_type: 'card.action.trigger' },
+    event: { action: { value }, operator: { open_id: 'ou_u1' }, context: { open_chat_id: 'oc_1', open_message_id: 'om_other' } },
+  }, { messageId: 'fm9' }))
+  await until(() => actions.length === 1)
+  assert.equal(actions[0].data, 'q:q1:0')
+  assert.equal(actions[0].messageId, 'om_other')
+  assert.equal(actions[0].deliveryKey, 'topic-card')
+})
+
 test('send posts text and an interactive card, edit patches the message', async (t) => {
   const fake = await fakeFeishu()
   const handle = feishu.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })

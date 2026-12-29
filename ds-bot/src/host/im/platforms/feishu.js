@@ -453,6 +453,7 @@ export default {
           chat: { key: chatId, kind, title: '' },
           sender: { id: String(event.operator?.open_id ?? event.user_id ?? ''), name: '' },
           data: String(typeof data === 'object' ? (data.v ?? JSON.stringify(data)) : data),
+          ...(typeof data?.deliveryKey === 'string' ? { deliveryKey: data.deliveryKey } : {}),
           messageId: String(event.message_id ?? event.context?.open_message_id ?? ''),
         })
       }
@@ -790,7 +791,7 @@ export default {
       if (!stopped) await open()
     })()
 
-    const card = (text, buttons) => {
+    const card = (text, buttons, deliveryKey) => {
       const buttonRows = []
       if (Array.isArray(buttons) && buttons.length > 0) {
         const capped = buttons.slice(0, 25)
@@ -807,7 +808,7 @@ export default {
                 tag: 'button',
                 type: 'primary',
                 text: { tag: 'plain_text', content: Array.from(String(button.label ?? '')).slice(0, 20).join('') },
-                behaviors: [{ type: 'callback', value: { v: button.data } }],
+                behaviors: [{ type: 'callback', value: { v: button.data, ...(deliveryKey ? { deliveryKey } : {}) } }],
               }],
             })),
           })
@@ -907,7 +908,7 @@ export default {
             if (stopped || stopping.signal.aborted) throw interruptedByStopError()
             const chunk = chunks[index]
             const interactive = buttons !== undefined && index === chunks.length - 1
-            const content = interactive ? card(chunk, buttons) : JSON.stringify({ text: chunk })
+            const content = interactive ? card(chunk, buttons, message.deliveryKey) : JSON.stringify({ text: chunk })
             const uuid = message?.deliveryKey ? `${message.deliveryKey}-${index}` : undefined
             const sent = await postMessage(chat, interactive ? 'interactive' : 'text', content, uuid)
             messageId = String(sent?.data?.message_id ?? messageId ?? '')
