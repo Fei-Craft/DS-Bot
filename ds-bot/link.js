@@ -4221,8 +4221,9 @@ function sanitizeChannelDescriptor(raw, options = {}) {
   if (typeof obj.enabled !== "boolean") return null;
   if (typeof obj.driver !== "string" || !CHANNEL_DRIVER_RE.test(obj.driver)) return null;
   if (!isChannelNetworkScope(obj.scope)) return null;
-  const isPlugin = options.fromHostPlugin === true || obj.type.toLowerCase().startsWith("plugin:");
-  const allowLoopback = isPlugin ? false : options.allowLoopback ?? true;
+  const lowerType = obj.type.toLowerCase();
+  const isThirdParty = options.fromHostPlugin === true || !lowerType.startsWith("builtin:") && !lowerType.startsWith("local:");
+  const allowLoopback = isThirdParty ? false : options.allowLoopback ?? true;
   if (!allowLoopback && obj.scope === "loopback") return null;
   const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback });
   if (dial === null) return null;
@@ -12365,9 +12366,10 @@ function sanitizePairingChannelHint(raw) {
     }
     type = obj.type;
   }
-  const isPlugin = type !== void 0 && type.toLowerCase().startsWith("plugin:");
-  if (isPlugin && obj.scope === "loopback") return null;
-  const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback: !isPlugin });
+  const lowerType = type?.toLowerCase() ?? "";
+  const isThirdParty = type !== void 0 && !lowerType.startsWith("builtin:") && !lowerType.startsWith("local:");
+  if (isThirdParty && obj.scope === "loopback") return null;
+  const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback: !isThirdParty });
   if (dial === null) return null;
   let label;
   if (obj.label !== void 0) {
@@ -17107,6 +17109,7 @@ var RelayTransport = class extends BaseTransport {
           () => this.failConnection(Object.assign(new Error("Relay control handshake timed out"), { code: "SERVER_UNREACHABLE" })),
           this.options.handshakeTimeoutMs ?? 1e4
         );
+        this.handshakeTimer.unref?.();
         const socket = this.socket;
         const stale = () => this.socket !== socket;
         let ended = false;
@@ -17249,6 +17252,7 @@ var RelayTransport = class extends BaseTransport {
           }
           if (now - this.lastHeard >= silenceMs) this.probeNow(now);
         }, watchdogIntervalMs);
+        watchdog.unref?.();
       });
     } catch (error) {
       if (abortedBySignal || signal?.aborted) {
@@ -17349,6 +17353,7 @@ var RelayTransport = class extends BaseTransport {
       if (this.socket !== socket || this.probeAt === 0) return;
       this.endCurrent?.(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
     }, Math.max(0, limit));
+    this.probeTimer.unref?.();
   }
   clearProbe() {
     this.probeAt = 0;

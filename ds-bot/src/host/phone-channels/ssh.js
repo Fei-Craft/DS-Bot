@@ -105,84 +105,112 @@ export function createSshProvider({
         return port > 0 ? `ws://127.0.0.1:${port}${LINK_PATH}` : ''
       }
 
+      let startPromise = null
+      let activeStopPromise = null
+
       return {
-        async start(signal) {
+        start(signal) {
           stopped = false
           retryable = false
           if (config.managed && !config.target) {
             state = 'offline'
             error = 'Enter an SSH target (e.g. user@server) for the reverse tunnel'
             notify()
-            return
+            return Promise.resolve()
           }
           state = 'connecting'
           error = undefined
           notify()
 
-          let createdListener = null
-          let createdBridge = null
-          try {
-            createdListener = await ctx.createLocalDirectListener({
-              host: '127.0.0.1',
-              port: config.localPort,
-            })
-            if (stopped || signal?.aborted) {
-              await createdListener.stop().catch(() => {})
-              return
-            }
-            listener = createdListener
+          const run = (async () => {
+            let createdListener = null
+            let createdBridge = null
+            try {
+              createdListener = await ctx.createLocalDirectListener({
+                host: '127.0.0.1',
+                port: config.localPort,
+              })
+              if (stopped || signal?.aborted) {
+                await createdListener.stop().catch(() => {})
+                return
+              }
+              listener = createdListener
 
-            if (!config.managed) {
-              state = 'online'
-              error = undefined
-              notify()
-              return
-            }
-
-            createdBridge = new SshTunnelBridge({
-              target: config.target,
-              sshPort: config.sshPort,
-              identityFile: config.identityFile,
-              remoteBind: config.remoteBind,
-              remotePort: config.remotePort,
-              localPort: createdListener.port,
-              ...(spawnFn ? { spawnFn } : {}),
-              ...(sshReadyGraceMs !== undefined ? { readyGraceMs: sshReadyGraceMs } : {}),
-              onStatus: (nextStatus) => {
-                if (stopped || signal?.aborted || bridge !== createdBridge) return
-                state = nextStatus === 'stopped' ? 'off' : nextStatus
-                error = createdBridge.error
+              if (!config.managed) {
+                state = 'online'
+                error = undefined
                 notify()
-              },
-            })
-            bridge = createdBridge
-            createdBridge.start()
-            notify()
-          } catch (err) {
-            await createdBridge?.stop().catch(() => {})
-            await createdListener?.stop().catch(() => {})
-            if (listener === createdListener) listener = null
-            if (bridge === createdBridge) bridge = null
-            if (stopped || signal?.aborted) return
-            state = 'offline'
-            error = err?.message ?? String(err)
-            retryable = true
-            notify()
-          }
+                return
+              }
+
+              createdBridge = new SshTunnelBridge({
+                target: config.target,
+                sshPort: config.sshPort,
+                identityFile: config.identityFile,
+                remoteBind: config.remoteBind,
+                remotePort: config.remotePort,
+                localPort: createdListener.port,
+                ...(spawnFn ? { spawnFn } : {}),
+                ...(sshReadyGraceMs !== undefined ? { readyGraceMs: sshReadyGraceMs } : {}),
+                onStatus: (nextStatus) => {
+                  if (stopped || signal?.aborted || bridge !== createdBridge) return
+                  state = nextStatus === 'stopped' ? 'off' : nextStatus
+                  error = createdBridge.error
+                  notify()
+                },
+              })
+              bridge = createdBridge
+              createdBridge.start()
+              notify()
+            } catch (err) {
+              await createdBridge?.stop().catch(() => {})
+              await createdListener?.stop().catch(() => {})
+              if (listener === createdListener) listener = null
+              if (bridge === createdBridge) bridge = null
+              if (stopped || signal?.aborted) return
+              state = 'offline'
+              error = err?.message ?? String(err)
+              retryable = true
+              notify()
+            } finally {
+              if (startPromise === run) startPromise = null
+            }
+          })()
+          startPromise = run
+          return run
         },
 
         async stop() {
+          if (activeStopPromise !== null) return activeStopPromise
           stopped = true
           retryable = false
           const currentBridge = bridge
           const currentListener = listener
+          const pendingStart = startPromise
           bridge = null
           listener = null
-          await currentBridge?.stop().catch(() => {})
-          await currentListener?.stop().catch(() => {})
-          state = 'off'
-          error = undefined
-          notify()
+          const promise = (async () => {
+            await currentBridge?.stop().catch(() => {})
+            await pendingStart?.catch(() => {})
+            const lateBridge = bridge
+            const lateListener = listener
+            bridge = null
+            listener = null
+            await lateBridge?.stop().catch(() => {})
+            await currentListener?.stop().catch(() => {})
+            if (lateListener !== null && lateListener !== currentListener) {
+              await lateListener.stop().catch(() => {})
+            }
+            state = 'off'
+            error = undefined
+            notify()
+          })()
+          activeStopPromise = promise
+          try {
+            await promise
+          } finally {
+            if (activeStopPromise === promise) activeStopPromise = null
+          }
         },
 
         status() {

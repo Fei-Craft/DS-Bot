@@ -141,11 +141,15 @@ export function validateChannelProvider(provider) {
     throw new TypeError('Channel provider must be an object.')
   }
   const rawType = typeof provider.type === 'string' ? provider.type : ''
-  if (rawType.trim().toLowerCase().startsWith('builtin:')) {
+  const lowerRawType = rawType.trim().toLowerCase()
+  if (lowerRawType.startsWith('builtin:')) {
     throw new TypeError(`Channel provider type "${rawType.trim()}" cannot use the reserved "builtin:" prefix.`)
   }
   if (!PROVIDER_TYPE_RE.test(rawType)) {
     throw new TypeError(`Invalid channel provider type "${provider.type}".`)
+  }
+  if (!lowerRawType.startsWith('plugin:')) {
+    throw new TypeError(`Channel provider type "${rawType}" must start with "plugin:".`)
   }
   const type = rawType
   const name = typeof provider.name === 'string' ? provider.name.trim() : ''
@@ -269,7 +273,7 @@ function validateStaticUrl(rawUrl) {
 
 /**
  * Validate and normalize the pure-data `preset` payload of a `kind: 'channel-preset'` entry.
- * Enforces zero third-party executable code, non-`builtin:` namespace, non-loopback `ws-link`
+ * Enforces zero third-party executable code, `preset:`/`plugin:` namespace, non-loopback `ws-link`
  * targets, and strict field / secretRef declarations.
  */
 export function validateChannelPreset(raw) {
@@ -280,11 +284,15 @@ export function validateChannelPreset(raw) {
     throw new TypeError('Channel preset must be pure declarative data with no executable hooks or commands.')
   }
   const rawType = typeof raw.type === 'string' ? raw.type : ''
-  if (rawType.trim().toLowerCase().startsWith('builtin:')) {
+  const lowerRawType = rawType.trim().toLowerCase()
+  if (lowerRawType.startsWith('builtin:')) {
     throw new TypeError(`Channel preset type "${rawType.trim()}" cannot use the reserved "builtin:" prefix.`)
   }
   if (!PROVIDER_TYPE_RE.test(rawType)) {
     throw new TypeError(`Invalid channel preset type "${raw.type}".`)
+  }
+  if (!lowerRawType.startsWith('preset:') && !lowerRawType.startsWith('plugin:')) {
+    throw new TypeError(`Channel preset type "${rawType}" must start with "preset:" or "plugin:".`)
   }
   const type = rawType
   const defaultScope = typeof raw.defaultScope === 'string' ? raw.defaultScope.trim() : ''

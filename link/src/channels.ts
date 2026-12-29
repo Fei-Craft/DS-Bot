@@ -283,8 +283,10 @@ export function sanitizeChannelDescriptor(
   if (typeof obj.driver !== 'string' || !CHANNEL_DRIVER_RE.test(obj.driver)) return null
   if (!isChannelNetworkScope(obj.scope)) return null
 
-  const isPlugin = options.fromHostPlugin === true || obj.type.toLowerCase().startsWith('plugin:')
-  const allowLoopback = isPlugin ? false : (options.allowLoopback ?? true)
+  const lowerType = obj.type.toLowerCase()
+  const isThirdParty = options.fromHostPlugin === true
+    || (!lowerType.startsWith('builtin:') && !lowerType.startsWith('local:'))
+  const allowLoopback = isThirdParty ? false : (options.allowLoopback ?? true)
   if (!allowLoopback && obj.scope === 'loopback') return null
 
   const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback })

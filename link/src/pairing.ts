@@ -114,9 +114,10 @@ function sanitizePairingChannelHint(raw: unknown): PairingChannelHint | null {
     }
     type = obj.type
   }
-  const isPlugin = type !== undefined && type.toLowerCase().startsWith('plugin:')
-  if (isPlugin && obj.scope === 'loopback') return null
-  const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback: !isPlugin })
+  const lowerType = type?.toLowerCase() ?? ''
+  const isThirdParty = type !== undefined && !lowerType.startsWith('builtin:') && !lowerType.startsWith('local:')
+  if (isThirdParty && obj.scope === 'loopback') return null
+  const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback: !isThirdParty })
   if (dial === null) return null
   let label: string | undefined
   if (obj.label !== undefined) {

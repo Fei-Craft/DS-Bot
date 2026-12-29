@@ -271,6 +271,7 @@ export function createCustomRelayProvider(deps) {
         ctx,
         targetServer: config.server || '',
         official: false,
+        allowCloudAuth: false,
       })
     },
   }
