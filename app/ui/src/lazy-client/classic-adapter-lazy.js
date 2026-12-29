@@ -34,10 +34,31 @@ function loadClassicAdapterModule() {
   return inflightModule
 }
 
-export function navigateClassicShortcut(team, ...args) {
-  if (cachedModule) return cachedModule.navigateClassicShortcut(team, ...args)
-  void loadClassicAdapterModule().then(mod => mod.navigateClassicShortcut(team, ...args))
-    .catch(error => team.actions.reportError?.(error, 'agent-session'))
+const pendingShortcuts = new WeakMap()
+
+export async function navigateClassicShortcut(team, shownId, slot, delta, focusComposer) {
+  const step = { slot, delta }
+  if (cachedModule) return cachedModule.navigateClassicShortcuts(team, shownId, [step], focusComposer)
+
+  // Resolve a burst against one fresh list so opening an intermediate session
+  // doesn't invalidate the remaining keys. A newer navigation supersedes it.
+  const seq = team.actions.navSeq?.()
+  const pending = pendingShortcuts.get(team)
+  if (pending && pending.seq === seq && pending.shownId === shownId) {
+    pending.steps.push(step)
+    return
+  }
+  const batch = { seq, shownId, steps: [step] }
+  pendingShortcuts.set(team, batch)
+  try {
+    const mod = await loadClassicAdapterModule()
+    if (pendingShortcuts.get(team) !== batch || team.actions.navSeq?.() !== seq) return
+    mod.navigateClassicShortcuts(team, shownId, batch.steps, focusComposer)
+  } catch (error) {
+    if (pendingShortcuts.get(team) === batch) team.actions.reportError?.(error, 'agent-session')
+  } finally {
+    if (pendingShortcuts.get(team) === batch) pendingShortcuts.delete(team)
+  }
 }
 
 const AGENT_METHODS = [

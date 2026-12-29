@@ -4,7 +4,7 @@
 import { agentSessionToReuse, singleFlight } from '../../../ds-bot/src/client/agent-new.js'
 import { writeMode } from '../../../ds-bot/src/client/surface.js'
 import { readListView, saveListView } from './classic-list-model.js'
-export { navigateClassicShortcut } from './classic-list-model.js'
+export { navigateClassicShortcuts } from './classic-list-model.js'
 import { pruneRemovedChatDrafts } from '../../../ds-bot/src/client/team-core/index.js'
 import { activityTime, mergeActivityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 

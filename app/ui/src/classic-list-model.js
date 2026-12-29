@@ -107,15 +107,25 @@ export function classicShortcutRows(roster, byId, status, view = readListView())
     .filter(group => !view.collapsed.includes(group.key)).flatMap(group => group.rows)
 }
 
-export function navigateClassicShortcut({ snapshots, actions }, shownId, slot, delta, focusComposer) {
+export function navigateClassicShortcut(team, shownId, slot, delta, focusComposer) {
+  navigateClassicShortcuts(team, shownId, [{ slot, delta }], focusComposer)
+}
+
+export function navigateClassicShortcuts({ snapshots, actions }, shownId, steps, focusComposer) {
   // Read fresh rows after lazy loading, and don't steal a newer navigation.
   if (snapshots.surface?.()?.mode !== 'agent' || (snapshots.shown?.() ?? null) !== shownId) return
   const rows = classicShortcutRows(snapshots.roster?.(), snapshots.sessions?.()?.byId, snapshots.status?.(), snapshots.ui?.()?.classicListView)
   if (!rows.length) return
-  const current = rows.findIndex(row => row.id === shownId)
-  const index = slot >= 0 ? slot : current < 0 ? 0 : (current + delta + rows.length) % rows.length
-  if (!rows[index]) return
-  actions.openAgentSession?.(rows[index].id)
+  let current = rows.findIndex(row => row.id === shownId)
+  let target
+  for (const { slot, delta } of steps) {
+    const index = slot >= 0 ? slot : current < 0 ? 0 : (current + delta + rows.length) % rows.length
+    if (!rows[index]) continue
+    current = index
+    target = rows[index]
+  }
+  if (!target) return
+  actions.openAgentSession?.(target.id)
   focusComposer()
 }
 
