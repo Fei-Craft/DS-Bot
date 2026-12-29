@@ -253,11 +253,9 @@ export function OverviewPage({ roster, actions, run, icons, hasProviders, needsM
         ?? banner.closest?.('.bt-settings-main')?.querySelector?.('.bt-tour-trigger, button:not(:disabled)')
       nextFocus?.focus?.({ preventScroll: true })
     }
+    if (tourSeen === undefined) setLocalTourSeen(true)
     if (typeof onDismissTourBanner === 'function') onDismissTourBanner()
-    else {
-      markTourSeen()
-      setLocalTourSeen(true)
-    }
+    else markTourSeen()
   }
   return [
     h(Attention, { key: 'attention', roster, actions, run, view, setView, loaded, needsModel, keyMissing, onNavigate }),

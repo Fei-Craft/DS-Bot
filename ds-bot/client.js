@@ -112046,11 +112046,9 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
       const nextFocus = banner.nextElementSibling?.querySelector?.('button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])') ?? banner.closest?.(".bt-settings-main")?.querySelector?.(".bt-tour-trigger, button:not(:disabled)");
       nextFocus?.focus?.({ preventScroll: true });
     }
+    if (tourSeen === void 0) setLocalTourSeen(true);
     if (typeof onDismissTourBanner === "function") onDismissTourBanner();
-    else {
-      markTourSeen();
-      setLocalTourSeen(true);
-    }
+    else markTourSeen();
   };
   return [
     (0, import_react113.createElement)(Attention, { key: "attention", roster, actions, run: run2, view, setView, loaded, needsModel, keyMissing, onNavigate }),

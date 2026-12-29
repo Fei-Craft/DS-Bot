@@ -13,6 +13,7 @@ const bundleCache = new Map()
 // once while each test still evaluates the immutable JS string in a fresh module scope.
 const SETTINGS_BUNDLE_ENTRY = [
   "export { GeneralPage, SettingsPages as SettingsDialog } from './src/client/settings.js'",
+  "export { OverviewPage } from './src/client/settings-overview.js'",
   "export { searchHits } from './src/client/settings-palette.js'",
   "export { SettingsTour, TOUR_SEEN_KEY, canAutoStartTour, markTourSeen, placeCard, stepsForTour } from './src/client/settings-tour.js'",
 ].join('\n')
@@ -1017,6 +1018,52 @@ test('SettingsTour banner stays hidden for the session when localStorage.setItem
     assert.equal(markTourSeen(), true, 'markTourSeen returns true when localStorage.setItem succeeds')
     assert.equal(store.get(TOUR_SEEN_KEY), '1')
     assert.equal(canAutoStartTour(), false)
+  })
+})
+
+test('OverviewPage hides TourBanner on Dismiss in semi-controlled mode (onDismissTourBanner without tourSeen)', async () => {
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
+  await withGlobals(async () => {
+    const store = new Map()
+    globalThis.window.localStorage = {
+      getItem: key => (store.has(key) ? store.get(key) : null),
+      setItem: (key, val) => { store.set(key, String(val)) },
+    }
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { OverviewPage } = mod.exports
+    let dismissed = 0
+    const Icon = () => harness.React.createElement('svg')
+    const draw = () => harness.render(harness.React.createElement(OverviewPage, {
+      roster: baseRoster,
+      actions: {
+        providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
+      },
+      run: () => {},
+      icons: { general: Icon, models: Icon, bots: Icon, groups: Icon, schedules: Icon, connectors: Icon, usage: Icon, appearance: Icon },
+      hasProviders: true,
+      needsModel: false,
+      homeGroups: [],
+      homeStatus: () => null,
+      onHomeOpen: () => {},
+      onNavigate: () => {},
+      onStartTour: () => {},
+      onDismissTourBanner: () => { dismissed += 1 },
+    }))
+
+    let tree = draw()
+    const banner = findAll(tree, n => n.props?.className === 'bt-ov-tour')[0]
+    assert.ok(banner, 'semi-controlled OverviewPage renders TourBanner initially')
+    const dismissBtn = findAll(banner, n => n.type === 'button' && textOf(n) === 'Dismiss')[0]
+    assert.ok(dismissBtn, 'TourBanner exposes Dismiss button')
+    dismissBtn.props.onClick()
+    assert.equal(dismissed, 1, 'onDismissTourBanner callback is invoked')
+    tree = draw()
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'TourBanner hides immediately even when tourSeen prop is omitted')
+    harness.unmount()
   })
 })
 
