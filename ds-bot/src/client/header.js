@@ -752,12 +752,12 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       body.style.removeProperty('--bt-island-height')
       if (body.dataset) delete body.dataset.btIslandMeasured
     }
+    if (!showIsland) {
+      clearMeasured()
+      return undefined
+    }
     const targetOf = () => head.querySelector?.('.bt-island') ?? head
     const measure = () => {
-      if (!showIsland) {
-        clearMeasured()
-        return
-      }
       const island = head.querySelector?.('.bt-island')
       if (!island) {
         clearMeasured()

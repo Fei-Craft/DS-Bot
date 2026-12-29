@@ -1355,8 +1355,11 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
     useWork: hook({ bots: {}, rooms: {}, approvals: [] }),
     useComputer: hook({ asks: {}, leases: [] }),
   }
+  const roCountBeforePlain = roInstances.length
   await act(async () => { root.render(h(RealHeaderPill, plainProps)) })
   assert.ok(document.querySelector('.bt-island') === null, 'plain pill renders without .bt-island')
+  assert.equal(roInstances.length, roCountBeforePlain, 'no ResizeObserver created when showIsland is false')
+  assert.equal(roInstances.every(ro => ro.targets.length === 0), true, 'prior ResizeObservers are disconnected when showIsland is false')
   assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '', 'plain pill does not stamp inline --bt-island-height')
   assert.equal(document.body.hasAttribute('data-bt-island-measured'), false, 'plain pill does not set data-bt-island-measured')
   await act(async () => {
@@ -1524,11 +1527,29 @@ test('DynamicIsland defaults to uncapped rows, preserves mounted pod instances a
   assert.equal(island.querySelector('.bt-sr[data-pod-id="p3"]'), p3LiveNode, 'updated polite live region node is preserved')
   assert.equal(p3LiveNode.textContent, 'Overflow polite updated', 'updated polite live region reflects new announcement')
 
-  // 3b. Switching resetKey (e.g. sessionId) resets overflowOpen even while hasOverflow stays true.
+  // 3b. Switching resetKey (e.g. sessionId) resets overflowOpen synchronously on the first commit
+  //     even while hasOverflow stays true (no 1-frame expanded flash).
+  const layoutOverflowStates = []
+  function LayoutProbe({ session }) {
+    React.useLayoutEffect(() => {
+      layoutOverflowStates.push({
+        session,
+        expanded: document.querySelector('button.bt-island-more')?.getAttribute('aria-expanded'),
+        overflowAttr: document.querySelector('.bt-goal-pod')?.hasAttribute('data-overflow-open'),
+      })
+    }, [session])
+    return h('div', { className: 'p1' }, `Primary ${session}`)
+  }
+  const keyedPods = (session) => [
+    { id: 'p1', node: h(LayoutProbe, { session }), announcement: 'Primary status' },
+    pods[1],
+    pods[2],
+    pods[3],
+  ]
   await act(async () => {
     root.render(h(DynamicIsland, {
       pill: h('button', { type: 'button', className: 'bt-pill' }, 'Session A'),
-      pods,
+      pods: keyedPods('session-a'),
       maxVisiblePods: 2,
       morphKey: 'closed',
       resetKey: 'session-a',
@@ -1536,16 +1557,20 @@ test('DynamicIsland defaults to uncapped rows, preserves mounted pod instances a
   })
   await act(async () => { document.querySelector('button.bt-island-more').click() })
   assert.equal(document.querySelector('button.bt-island-more')?.getAttribute('aria-expanded'), 'true', 'overflow opened in session A')
+  layoutOverflowStates.length = 0
   await act(async () => {
     root.render(h(DynamicIsland, {
       pill: h('button', { type: 'button', className: 'bt-pill' }, 'Session B'),
-      pods,
+      pods: keyedPods('session-b'),
       maxVisiblePods: 2,
       morphKey: 'closed',
       resetKey: 'session-b',
     }))
   })
   assert.equal(document.querySelector('button.bt-island-more')?.getAttribute('aria-expanded'), 'false', 'overflow resets to collapsed on sessionId/resetKey switch')
+  assert.equal(layoutOverflowStates[0]?.session, 'session-b')
+  assert.equal(layoutOverflowStates[0]?.expanded, 'false', 'first layout commit of session B already has aria-expanded=false')
+  assert.equal(layoutOverflowStates[0]?.overflowAttr, false, 'first layout commit of session B does not flash data-overflow-open')
 
   // 4. Stateful pod (e.g. LiveVoicePod) never unmounts when pushed into overflow, and
   //    strict urgency order keeps higher-priority rows (e.g. connection + approvals) visible.
@@ -1598,6 +1623,8 @@ test('ConnectionIslandPod retains ARIA live attrs by default and widened collaps
   assert.equal(silentPod.props.barAttrs['data-tone'], 'error')
 
   const { GOAL_CSS, POD_PRIORITY } = await import('../src/client/goal.js')
+  const { ISLAND_CSS } = await import('../src/client/ui/island.js')
+  const { SHELL_CSS } = await import('../src/client/styles.js')
   assert.equal(typeof POD_PRIORITY.workers, 'number', 'workers is registered in POD_PRIORITY')
   assert.ok(POD_PRIORITY.workers < POD_PRIORITY.computer, 'workers ranks ahead of computer')
   assert.ok(POD_PRIORITY.workers < POD_PRIORITY.todo, 'workers ranks ahead of todo')
@@ -1606,5 +1633,8 @@ test('ConnectionIslandPod retains ARIA live attrs by default and widened collaps
   assert.match(GOAL_CSS, /\.bt-goal-label>\.bt-goal-stage\{/, 'GoalBar .bt-goal-stage rule is scoped to .bt-goal-label')
   assert.match(GOAL_CSS, /\.bt-goal-label>\.bt-goal-stage::before\{/, 'GoalBar .bt-goal-stage::before rule is scoped to .bt-goal-label')
   assert.doesNotMatch(GOAL_CSS, /\n\.bt-goal-stage(?:\{|::before)/, 'no unscoped .bt-goal-stage rule collides with GoalPanel rows')
-  assert.match(GOAL_CSS, /@media \(max-width:560px\)\{\.bt-island:has\(\.bt-island-more\) \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'narrow viewports compact MemoryNotice chip so +N more stays unclipped')
+  assert.match(SHELL_CSS, /\.bt-head\{[^}]*container-type:inline-size/, '.bt-head establishes an inline-size container for narrow desktop pane compaction')
+  assert.match(GOAL_CSS, /@container \(max-width:560px\)\{\.bt-island:has\(\.bt-island-more\) \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'narrow header containers compact MemoryNotice chip so +N more stays unclipped')
+  assert.match(GOAL_CSS, /@container \(max-width:420px\)\{\.bt-island \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'very narrow header containers compact MemoryNotice chip')
+  assert.match(ISLAND_CSS, /:where\(\.bt-island-pod-item:has\(~ \.bt-island-pod-item:not\(\[hidden\]\)\)>\.bt-island-slot\[data-closing\],\.bt-island-slot\[data-closing\]:not\(:last-child\)\)\{display:none\}/, 'closing slot hidden when followed by a visible sibling pod item')
 })

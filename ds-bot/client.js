@@ -35406,8 +35406,12 @@ function DynamicIsland({
 }) {
   const island = (0, import_react14.useRef)(null);
   const leaveTimer = (0, import_react14.useRef)(null);
-  const [hovered, setHovered] = (0, import_react14.useState)(false);
-  const [overflowOpen, setOverflowOpen] = (0, import_react14.useState)(false);
+  const [hoveredState, setHoveredState] = (0, import_react14.useState)(null);
+  const [overflowState, setOverflowState] = (0, import_react14.useState)(null);
+  const hovered = hoveredState?.key === resetKey && hoveredState.open === true;
+  const overflowOpen = overflowState?.key === resetKey && overflowState.open === true;
+  const setHovered = (open) => setHoveredState(open ? { key: resetKey, open: true } : null);
+  const setOverflowOpen = (open) => setOverflowState(open ? { key: resetKey, open: true } : null);
   const visiblePods = pods.filter((entry) => entry && entry.node !== null && entry.node !== void 0);
   const cap = Number.isInteger(maxVisiblePods) && maxVisiblePods > 0 ? maxVisiblePods : visiblePods.length;
   const primaryPods = visiblePods.slice(0, cap);
@@ -35426,20 +35430,24 @@ function DynamicIsland({
     if (leaveTimer.current) clearTimeout(leaveTimer.current);
   }, []);
   (0, import_react14.useEffect)(() => {
-    if (!hoverReveal || !hasPods) setHovered(false);
-  }, [hoverReveal, hasPods]);
+    if ((!hoverReveal || !hasPods) && hovered) setHoveredState(null);
+  }, [hoverReveal, hasPods, hovered]);
   (0, import_react14.useEffect)(() => {
-    if (!hasOverflow && overflowOpen) setOverflowOpen(false);
+    if (!hasOverflow && overflowOpen) setOverflowState(null);
   }, [hasOverflow, overflowOpen]);
   (0, import_react14.useEffect)(() => {
-    setOverflowOpen(false);
-    setHovered(false);
-  }, [resetKey]);
+    if (leaveTimer.current) {
+      clearTimeout(leaveTimer.current);
+      leaveTimer.current = null;
+    }
+    if (overflowState !== null && overflowState.key !== resetKey) setOverflowState(null);
+    if (hoveredState !== null && hoveredState.key !== resetKey) setHoveredState(null);
+  }, [overflowState, hoveredState, resetKey]);
   const prevPrimaryOpen = (0, import_react14.useRef)(primaryOpen);
   (0, import_react14.useEffect)(() => {
     const wasOpen = prevPrimaryOpen.current;
     prevPrimaryOpen.current = primaryOpen;
-    if (!wasOpen && primaryOpen && overflowOpen) setOverflowOpen(false);
+    if (!wasOpen && primaryOpen && overflowOpen) setOverflowState(null);
   }, [primaryOpen, overflowOpen]);
   const onEnter = hoverReveal ? () => {
     if (leaveTimer.current) {
@@ -35561,7 +35569,7 @@ var init_island = __esm({
 :where(.bt-island-panel){display:flex;flex-direction:column;border-top:.5px solid var(--bt-line);animation:bt-veil-in .22s ease-out backwards}
 :where(.bt-island-slot){--bt-slot-w:100%;display:flex;flex-direction:column;min-width:0;opacity:1;translate:none;transition:opacity .2s ease-out,translate .2s ease-out}
 :where(.bt-island-slot[data-closing]){position:relative;z-index:0;flex:none;height:0;overflow:visible;pointer-events:none;opacity:0;translate:0 -4px}
-:where(.bt-island-slot[data-closing]:not(:last-child)){display:none}
+:where(.bt-island-pod-item:has(~ .bt-island-pod-item:not([hidden]))>.bt-island-slot[data-closing],.bt-island-slot[data-closing]:not(:last-child)){display:none}
 :where(.bt-island-slot[data-closing])>*{position:absolute;left:0;top:0;width:var(--bt-slot-w)}
 :where(.bt-island-panel-body){display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;max-height:min(60vh,520px);overflow:auto}
 :where(.bt-island-pod-item){display:flex;flex-direction:column;min-width:0}
@@ -51058,7 +51066,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-dot{position:absolute;top:4px;right:8px;width:8px;height:8px;border-radius:50%;background:var(--bt-accent);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
 .bt-dot-wait{background:var(--bt-star)}
 
-.bt-head{position:relative;display:flex;justify-content:center;align-items:center;height:40px;flex:none;pointer-events:none}
+.bt-head{position:relative;display:flex;justify-content:center;align-items:center;width:100%;height:40px;flex:none;pointer-events:none;container-type:inline-size}
 .bt-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:8px;min-width:0;height:40px;padding:7.5px 13.5px 7.5px 7.5px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;cursor:pointer;max-width:70%;box-sizing:border-box;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-pill:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
 .bt-pill:active{transform:scale(.965)}
@@ -126308,8 +126316,8 @@ body[data-ds-dark-theme] .bt-island{background:linear-gradient(168deg,color-mix(
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island{background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{display:none}
 .bt-island:has(.bt-pill-mem-btn,.bt-island-more){width:min(460px,calc(100% - 120px))}
-@media (max-width:560px){.bt-island:has(.bt-island-more) .bt-pill-mem-btn{width:28px;padding:0}.bt-island:has(.bt-island-more) .bt-pill-mem-lbl{display:none}}
-@media (max-width:420px){.bt-island .bt-pill-mem-btn{width:28px;padding:0}.bt-island .bt-pill-mem-lbl{display:none}}
+@container (max-width:560px){.bt-island:has(.bt-island-more) .bt-pill-mem-btn{width:28px;padding:0}.bt-island:has(.bt-island-more) .bt-pill-mem-lbl{display:none}}
+@container (max-width:420px){.bt-island .bt-pill-mem-btn{width:28px;padding:0}.bt-island .bt-pill-mem-lbl{display:none}}
 .bt-island[data-open]{width:min(560px,calc(100% - 48px));border-radius:22px}
 .bt-island[data-open][data-tasks-open]{width:min(450px,calc(100% - 48px))}
 .bt-island[data-compact]{width:auto;max-width:min(380px,calc(100% - 120px));border-radius:20px}
@@ -132781,12 +132789,12 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       body.style.removeProperty("--bt-island-height");
       if (body.dataset) delete body.dataset.btIslandMeasured;
     };
+    if (!showIsland) {
+      clearMeasured();
+      return void 0;
+    }
     const targetOf = () => head.querySelector?.(".bt-island") ?? head;
     const measure = () => {
-      if (!showIsland) {
-        clearMeasured();
-        return;
-      }
       const island = head.querySelector?.(".bt-island");
       if (!island) {
         clearMeasured();
