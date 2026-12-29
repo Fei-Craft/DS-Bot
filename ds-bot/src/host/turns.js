@@ -2509,8 +2509,10 @@ export function install(rt) {
   const isBareHandoff = info => info?.handoff === true && info.resume !== true
   const isNoticeOrHandoff = info => info?.handoffNotice === true || isBareHandoff(info)
   // A notice borrows the exchange id for cleanup, but never answers the forwarded call.
+  const distinctTurnSource = (info, source) => source.exchangeId !== info?.exchangeId
+    || (source.role === 'room' && isNoticeOrHandoff(info))
   const joinsTurn = (entry, source) => (expectsReply(source) || source.role === 'room') && !answersUser(source)
-    && (source.exchangeId !== entry.info?.exchangeId || (source.role === 'room' && isNoticeOrHandoff(entry.info)))
+    && distinctTurnSource(entry.info, source)
     && !entry.joined?.some(joined => joined.info.exchangeId === source.exchangeId)
 
   const backgroundNotice = source => source?.kind === 'subagent-settled' || source?.kind === 'agent-message'
@@ -5441,12 +5443,18 @@ export function install(rt) {
     return { snap, steerCut }
   }
 
-  function settleUncommittedClaimedRooms(id, sources, failure, { fail = false } = {}) {
+  // Forwarding moves the claim, but the round still waits on the original part.
+  const ownsRoomWaiter = (waiter, id, groupOwner) => waiter !== undefined && (
+    waiter.sessionId === id
+    || (groupOwner !== undefined && waiter.botId === groupOwner.botId && waiter.roomId === groupOwner.roomId)
+  )
+
+  function settleUncommittedClaimedRooms(id, groupOwner, sources, failure, { fail = false } = {}) {
     for (const source of sources) {
       if (source.exchangeId === undefined) continue
       stoppedRoomTurns.delete(source.exchangeId)
       const waiter = roomWaiters.get(source.exchangeId)
-      if (waiter?.sessionId === id) {
+      if (ownsRoomWaiter(waiter, id, groupOwner)) {
         roomWaiters.delete(source.exchangeId)
         if (fail) waiter.fail(failure)
         else waiter.resolve(null)
@@ -5465,6 +5473,7 @@ export function install(rt) {
     if (!snap.switched) {
       settleUncommittedClaimedRooms(
         id,
+        groupOwner,
         snap.info?.role === 'room' && snap.info.exchangeId !== undefined
           ? [snap.info, ...claimedRoomSources]
           : claimedRoomSources,
@@ -5853,7 +5862,7 @@ export function install(rt) {
         )
       }
       if (claimedRoomSources.length > 0 && (failure !== undefined || reason?.kind === 'aborted')) {
-        settleUncommittedClaimedRooms(id, claimedRoomSources, failure, { fail: failure !== undefined })
+        settleUncommittedClaimedRooms(id, groupOwner, claimedRoomSources, failure, { fail: failure !== undefined })
       }
     } else if (!retry && !suppressed && speaksInGroup(id, info)) {
       if (failure !== undefined) {
@@ -5862,11 +5871,7 @@ export function install(rt) {
             .map(source => source.exchangeId)
             .filter((exchangeId) => {
               if (exchangeId === undefined) return false
-              const waiter = roomWaiters.get(exchangeId)
-              return waiter !== undefined && (
-                waiter.sessionId === id
-                || (groupOwner !== undefined && waiter.botId === groupOwner.botId && waiter.roomId === groupOwner.roomId)
-              )
+              return ownsRoomWaiter(roomWaiters.get(exchangeId), id, groupOwner)
             }),
         )
         const inRound = info === undefined && rt.failRoomTurn?.(id, failure) === true
@@ -5874,6 +5879,7 @@ export function install(rt) {
           const claimedRoom = info === undefined ? claimedRoomSources.at(-1) : undefined
           settleUncommittedClaimedRooms(
             id,
+            groupOwner,
             claimedRoom === undefined ? claimedRoomSources : claimedRoomSources.filter(source => source !== claimedRoom),
             failure,
             { fail: true },
@@ -5892,6 +5898,7 @@ export function install(rt) {
         } else {
           settleUncommittedClaimedRooms(
             id,
+            groupOwner,
             claimedRoomSources.filter(source => source.exchangeId !== undefined && !waiterExchanges.has(source.exchangeId)),
             failure,
             { fail: true },
@@ -5903,7 +5910,7 @@ export function install(rt) {
           .catch(error => rt.warn('ds-bot: a late reply in %s was lost: %s', id, error))
       } else {
         if (!isNoticeOrHandoff(info)) rt.clearGroupPresented?.(id)
-        settleUncommittedClaimedRooms(id, claimedRoomSources, failure)
+        settleUncommittedClaimedRooms(id, groupOwner, claimedRoomSources, failure)
         if (!isNoticeOrHandoff(info) && reason?.reason?.kind !== 'disposed') {
           rt.warn(
             'ds-bot: group turn aborted without posting (session=%s exchange=%s reason=%s)',
@@ -6187,7 +6194,7 @@ export function install(rt) {
     const failure = rawFailure !== undefined && snap.overflowFailure
       ? { ...rawFailure, code: rawFailure.code === REQUEST_TOO_LARGE ? REQUEST_TOO_LARGE : 'CONTEXT_WINDOW_EXCEEDED' }
       : rawFailure
-    const claimedRoomSources = snap.claimed.filter(source => source?.role === 'room' && source.exchangeId !== snap.info?.exchangeId)
+    const claimedRoomSources = snap.claimed.filter(source => source?.role === 'room' && distinctTurnSource(snap.info, source))
     if (!snap.switched) {
       for (const source of snap.claimed) {
         if (typeof source?.exchangeId === 'string' && source.exchangeId !== '') {

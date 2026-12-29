@@ -9353,7 +9353,12 @@ export function install(rt) {
     const room = owner === undefined ? undefined : rt.roomOf(owner.roomId)
     if (room === undefined) return false
     const work = writableDb()?.getWork(source.work)
-    if (work?.sessionId !== sessionId || work.activeDeliveryKey !== source.idempotencyKey) return false
+    if (!work || work.activeDeliveryKey !== source.idempotencyKey) return false
+    // A forwarded claim can still carry the delivery issued to this member's previous part.
+    if (work.sessionId !== sessionId) {
+      if (!isCallWork(work) || work.roomId !== room.id || work.botId !== owner.botId || room.sessions[owner.botId] !== sessionId) return false
+      if (!room.segments?.[owner.botId]?.some(part => part.sessionId === work.sessionId)) return false
+    }
     void settleRoomCallWork(room, work.workId, failure === undefined ? 'stopped' : 'failed', { error: failure })
       .catch(error => rt.warn('ds-bot: group recovery for %s failed to settle: %s', work.workId, error))
     return true

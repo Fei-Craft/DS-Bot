@@ -686,6 +686,12 @@ const handoffFor = exchangeId => ({
   kind: SOURCE_KIND, role: 'handoff', form: 'relay', handoff: true, handoffFrom: 'gb', exchangeId,
 })
 
+async function forwardWriterCall(host, message) {
+  await switchWriterPart(host)
+  host.rt.live.get('gb').switched = true
+  host.agentOf('gb-2').inbox.nextTurn.push(message)
+}
+
 async function switchedCall(t) {
   const call = await openLongDelegation(t)
   await switchWriterPart(call.host)
@@ -772,7 +778,7 @@ for (const kind of ['tool-jobs', 'subagent-settled', 'agent-message']) {
       const path = join(dir, 'answer.txt')
       writeFileSync(path, 'answer')
       host.emit('gb', 'deliverables/presented', { files: [{ path }] })
-      await switchWriterPart(host)
+      await forwardWriterCall(host, callMessage)
       const notice = { kind, form: 'notice', senderSessionId: 'helper' }
       const bare = handoffFor(callMessage.source.exchangeId)
       const seen = t.mock.method(rt, 'lateRoomReply')
@@ -848,26 +854,35 @@ test('R2: aborting a clarification from an archived caller settles its open ask'
   assert.equal(rt.coordDb.getWork(source.coordWorkId).status, 'stopped')
 })
 
-for (const mode of ['original', 'unrelated', 'forwarded']) {
-  test((mode === 'forwarded' ? 'R4: ' : 'R2: ') + 'Runtime loss checks the ' + mode + ' exchange before orphan cleanup', async t => {
+for (const mode of ['original', 'unrelated', 'forwarded', 'claimed']) {
+  const claimed = mode === 'claimed'
+  test((claimed ? 'R5: ' : mode === 'forwarded' ? 'R4: ' : 'R2: ') + 'Runtime loss checks the ' + mode + ' exchange before orphan cleanup', async t => {
     const { host, callMessage, work } = await openLongDelegation(t)
     const { agentOf, ctx, rt } = host
     const agent = agentOf('gb')
     const fresh = agentOf('s-new')
     ctx.sessionController.page = async () => ({ messages: [], items: [], events: [], hasMore: false })
     const exchangeId = mode === 'original' ? callMessage.source.exchangeId : 'different'
-    const source = mode === 'unrelated'
+    const source = mode === 'unrelated' || claimed
       ? { kind: SOURCE_KIND, role: 'room', roomId: 'r1', exchangeId }
       : { ...callMessage.source, exchangeId }
     const unread = { ...callMessage, role: 'user', id: 'm2', source }
     Object.assign(agent.session, { deriveMessages: () => [unread], seq: 1, eventAt: () => undefined, toolHistory: () => [] })
     Object.assign(agent, { status: 'idle', whenIdle: async () => {}, runMaintenance: async job => job(AbortSignal.timeout(10000)) })
-    fresh.session.deriveMessages = () => [...fresh.calls]
+    const events = []
+    if (claimed) fresh.session.snapshotEvents = () => [...events]
+    else fresh.session.deriveMessages = () => [...fresh.calls]
     const noted = t.mock.method(rt, 'noteOrphanedHandoffExchange')
     let duringSwitch
     ctx.sessions.flush = async session => {
       if (session !== fresh.session || fresh.calls.length !== 1 || duringSwitch !== undefined) return
-      await rt.lateRoomReply('s-new', fresh.calls[0].source, HANDOFF_ACK)
+      if (claimed) {
+        // DSH claims the queued handoff during the flush, before logging user/message.
+        const data = { target: 'next-turn', start: 0 }
+        events.push({ type: 'agent/inbox/spliced', data: { ...data, inserted: [fresh.inbox.nextTurn.shift()] } },
+          { type: 'agent/inbox/spliced', data: { ...data, removedCount: 1 } })
+      }
+      if (!claimed) await rt.lateRoomReply('s-new', fresh.calls[0].source, HANDOFF_ACK)
       await rt.flushOrphanedHandoffExchanges('r1', 'b')
       duringSwitch = rt.coordDb.getWork(work.workId).status
     }
@@ -880,6 +895,18 @@ for (const mode of ['original', 'unrelated', 'forwarded']) {
     assert.equal(fresh.calls[0].source.handoff, true)
     assert.equal(fresh.calls[0].source.resume, undefined)
     assert.equal(fresh.calls[1].source.exchangeId, exchangeId)
+    if (claimed) {
+      assert.equal(fresh.calls[0].source.exchangeId, callMessage.source.exchangeId)
+      assert.equal(rt.state.switching.gb.handoffPending, true)
+      assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+      events.push({ type: 'user/message', data: fresh.calls[0] })
+      host.beginWithSource('s-new', fresh.calls[0].source)
+      host.finish('s-new', HANDOFF_ACK)
+      await rt.heldBack()
+      assert.equal(rt.state.switching.gb, undefined)
+      assert.equal(rt.coordDb.getWork(work.workId).status, 'needs_verification')
+      return
+    }
     assert.equal(noted.mock.callCount(), mode === 'original' ? 0 : 1)
     assert.equal(duringSwitch, 'running')
     assert.equal(rt.coordDb.getWork(work.workId).status, mode === 'unrelated' ? 'needs_verification' : 'running')
@@ -905,7 +932,7 @@ test('R2: an aborted successor releases an orphan deferred while the successor w
 })
 
 // Exercise the window before work grace detaches a room's live waiter.
-async function waitingWriter(t) {
+async function waitingWriter(t, { acknowledge = true } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const host = await startHost(t)
   const { rt } = host
@@ -919,7 +946,7 @@ async function waitingWriter(t) {
   await switchWriterPart(host)
   const waiter = rt.roomWaiters.get(exchangeId)
   const workId = waiter.slot.workId
-  await rt.lateRoomReply('gb-2', handoffFor(exchangeId), HANDOFF_ACK)
+  if (acknowledge) await rt.lateRoomReply('gb-2', handoffFor(exchangeId), HANDOFF_ACK)
   return { host, rt, workId, waiter, exchangeId, done }
 }
 
@@ -990,7 +1017,7 @@ for (const order of ['notice first', 'handoff first', 'no handoff']) {
     const path = join(dir, 'report.txt')
     writeFileSync(path, 'report')
     host.emit('gb', 'deliverables/presented', { files: [{ path }] })
-    await switchWriterPart(host)
+    await forwardWriterCall(host, callMessage)
     const bare = handoffFor(callMessage.source.exchangeId)
     const seen = t.mock.method(rt, 'lateRoomReply')
     const first = order !== 'handoff first'
@@ -1208,7 +1235,7 @@ for (const mode of ['abort', 'suppress', 'notice']) {
     const path = join(dir, 'report.txt')
     writeFileSync(path, 'report')
     host.emit('gb', 'deliverables/presented', { files: [{ path }] })
-    await switchWriterPart(host)
+    await forwardWriterCall(host, callMessage)
     host.beginWithSource('gb-2', mode === 'notice' ? toolNotice : handoffFor(callMessage.source.exchangeId))
     if (mode === 'suppress') rt.live.get('gb-2').suppressedSubagent = true
     const seen = t.mock.method(rt, 'lateRoomReply')
@@ -1261,4 +1288,74 @@ test('R4: a failed notice passes the failure to the joined round before orphan c
   assert.equal(failed.mock.calls[0]?.arguments[0].code, 'API_ERROR')
   assert.equal(resolved.mock.callCount(), 0)
   await settle(() => done() !== undefined)
+})
+
+function claimForwardedCall(host, message) {
+  const agent = host.agentOf('gb-2')
+  for (const listener of host.ctx.listeners.get('agent/inbox/claimed') ?? []) listener({ agent, message })
+  assert.equal(host.rt.live.get(agent.id).claimed[0].exchangeId, message.source.exchangeId)
+}
+
+for (const mode of ['bare', 'notice', 'different exchange', 'abort', 'suppress']) {
+  test('R5: settle a forwarded claim before user/message, ' + mode, async t => {
+    const { host, rt, exchangeId, waiter } = await waitingWriter(t, { acknowledge: false })
+    rt.live.get('gb').switched = true
+    assert.equal(waiter.sessionId, 'gb')
+    const failed = t.mock.method(waiter, 'fail')
+    const resolved = t.mock.method(waiter, 'resolve')
+    host.beginWithSource('gb-2', handoffFor(mode === 'different exchange' ? 'other' : exchangeId))
+    if (mode === 'notice') host.emit('gb-2', 'user/message', { source: toolNotice, content: [] })
+    if (mode === 'suppress') rt.live.get('gb-2').suppressedSubagent = true
+    claimForwardedCall(host, host.agentOf('gb').calls.at(-1))
+    const cancelled = mode === 'abort' || mode === 'suppress'
+    host.finish('gb-2', undefined, cancelled ? { kind: 'aborted' } : { kind: 'error', error: { code: 'API_ERROR', message: 'boom' } })
+    assert.equal(rt.roomWaiters.has(exchangeId), false)
+    assert.equal(failed.mock.callCount(), cancelled ? 0 : 1)
+    assert.equal(resolved.mock.callCount(), cancelled ? 1 : 0)
+    if (cancelled) assert.equal(resolved.mock.calls[0].arguments[0], null)
+    else assert.equal(failed.mock.calls[0].arguments[0].code, 'API_ERROR')
+  })
+}
+
+test('R5: a claimed call without a waiter records the provider failure after switching', async t => {
+  const { host, callMessage, bare, work } = await switchedCall(t)
+  const { rt } = host
+  assert.equal(rt.roomWaiters.has(bare.exchangeId), false)
+  assert.equal(callMessage.source.idempotencyKey, work.activeDeliveryKey)
+  assert.equal(work.sessionId, 'gb')
+  host.beginWithSource('gb-2', bare)
+  claimForwardedCall(host, callMessage)
+  host.finish('gb-2', undefined, { kind: 'error', error: { code: 'API_ERROR', message: 'boom' } })
+  await settle(() => rt.coordDb.getWork(work.workId).status !== 'running')
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'failed')
+})
+
+for (const mode of ['abort', 'suppress']) {
+  test('R5: ' + mode + ' without a forwarded call retires the abandoned exchange', async t => {
+    const { host, bare, work } = await switchedCall(t)
+    host.beginWithSource('gb-2', bare)
+    if (mode === 'suppress') host.rt.live.get('gb-2').suppressedSubagent = true
+    host.finish('gb-2', undefined, { kind: mode === 'abort' ? 'aborted' : 'completed' })
+    assert.equal(host.rt.coordDb.getWork(work.workId).status, 'needs_verification')
+  })
+}
+
+test('R5: another member or an obsolete delivery cannot settle the forwarded call', async t => {
+  const { host, callMessage, work } = await switchedCall(t)
+  const { rt } = host
+  assert.equal(rt.settleUnadmittedRoomCall('ga', callMessage.source), false)
+  assert.equal(rt.settleUnadmittedRoomCall('gb-2', { ...callMessage.source, idempotencyKey: 'old' }), false)
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+})
+
+test('R5: a different member cannot fail the old part’s waiter', async t => {
+  const { host, rt, exchangeId, waiter } = await waitingWriter(t, { acknowledge: false })
+  const failed = t.mock.method(waiter, 'fail')
+  host.beginWithSource('ga', handoffFor('other'))
+  for (const listener of host.ctx.listeners.get('agent/inbox/claimed') ?? []) {
+    listener({ agent: host.agentOf('ga'), message: host.agentOf('gb').calls.at(-1) })
+  }
+  host.finish('ga', undefined, { kind: 'error', error: { code: 'API_ERROR', message: 'boom' } })
+  assert.equal(failed.mock.callCount(), 0)
+  assert.equal(rt.roomWaiters.get(exchangeId), waiter)
 })
