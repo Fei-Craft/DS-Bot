@@ -109,7 +109,8 @@ async function withSidebarDom(t, run) {
     rafQueue.set(id, cb)
     return id
   }
-  const fakeCancelRaf = (id) => { rafQueue.delete(id) }
+  const cancelledRafIds = new Set()
+  const fakeCancelRaf = (id) => { cancelledRafIds.add(id); rafQueue.delete(id) }
   const flushRaf = (ts = 16) => {
     const pending = [...rafQueue.entries()]
     rafQueue.clear()
@@ -201,12 +202,16 @@ async function withSidebarDom(t, run) {
   const frame = observable({ viewport: 1280, sidebarWidth: 280, collapsedWidth: 0, collapsed: true })
   const pref = observable('open')
   const emptyObj = observable({})
-  const emptySessions = observable({ ids: [], byId: {} })
+  const sessions = observable({ ids: [], byId: {} })
+  const emptySessions = sessions
   const emptyStatus = observable(new Map())
+  const widthCalls = []
+  const prefCalls = []
   const actions = {
     openSession() {}, openAgent() {}, openAgentSession() {}, newAgentSession() {},
-    openMenu() {}, reportError() {}, setSidebarWidth(w) { frame.set(f => ({ ...f, sidebarWidth: w })) },
-    setSidebarPref(p) { pref.set(p) }, setLeftDrawer() {}, setPanelYield() {},
+    openMenu() {}, reportError() {},
+    setSidebarWidth(w) { widthCalls.push(w); frame.set(f => ({ ...f, sidebarWidth: w })) },
+    setSidebarPref(p) { prefCalls.push(p); pref.set(p) }, setLeftDrawer() {}, setPanelYield() {},
   }
   const root = createRoot(win.document.getElementById('mount'))
   try {
@@ -230,14 +235,14 @@ async function withSidebarDom(t, run) {
     })
     // Flush initial useListGlide baseline capture frame.
     await act(async () => { flushRaf(1) })
-    await run({ win, document: win.document, flushRaf, rafQueue, resizeObservers, frame })
+    await run({ win, document: win.document, flushRaf, rafQueue, cancelledRafIds, resizeObservers, frame, sessions, pref, widthCalls, prefCalls })
   } finally {
     await act(async () => { root.unmount() })
   }
 }
 
 test('Issue #4456: startDrag coalesces rapid pointermove writes to one animation frame and cancels cleanly on pointercancel', async (t) => {
-  await withSidebarDom(t, async ({ win, document, flushRaf, rafQueue }) => {
+  await withSidebarDom(t, async ({ win, document, flushRaf, rafQueue, cancelledRafIds, widthCalls }) => {
     const grip = document.querySelector('.bt-leftcol-grip')
     const center = document.querySelector('[data-bt-center]')
     assert.ok(grip && center)
@@ -260,33 +265,48 @@ test('Issue #4456: startDrag coalesces rapid pointermove writes to one animation
       }
     })
     assert.equal(marginWrites, 0, 'rapid pointermove events within one frame must coalesce into rAF instead of writing synchronously')
-    assert.ok(rafQueue.size > 0, 'pointermove must schedule an animation frame write')
+    assert.equal(rafQueue.size, 1, '20 coalesced pointermoves must leave exactly one pending move rAF in queue')
 
     await act(async () => { flushRaf(16) })
     assert.equal(marginWrites, 1, 'flushing one frame must perform a single layout write with the latest pointer X')
     assert.equal(lastMargin, '360px')
 
-    // pointercancel must cancel any queued frame write so stale coords never apply later.
+    // Queue an unflushed move at 410 then cancel: the queued frame callback itself must be
+    // cancelled & removed from rafQueue (not merely skipped via done guard), and non-pointerup
+    // cancellation must NOT persist stale last=360 via actions.setSidebarWidth.
+    let queuedMoveId = 0
     await act(async () => {
       grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 410, bubbles: true }))
-      grip.dispatchEvent(new win.MouseEvent('pointercancel', { clientX: 410, bubbles: true }))
-      flushRaf(32)
     })
-    assert.equal(marginWrites, 1, 'pointercancel must drop pending rAF write')
+    assert.equal(rafQueue.size, 1, 'one unflushed move must queue one move rAF')
+    queuedMoveId = [...rafQueue.keys()][0]
+
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointercancel', { clientX: 0, bubbles: true }))
+    })
+    assert.ok(cancelledRafIds.has(queuedMoveId), 'pointercancel must cancel the pending move rAF id via cancelAnimationFrame')
+    assert.ok(!rafQueue.has(queuedMoveId), 'cancelled move rAF id must be removed from rafQueue')
+
+    await act(async () => {
+      for (let i = 0; i < 8 && rafQueue.size > 0; i += 1) flushRaf(32 + i)
+    })
+    assert.equal(rafQueue.size, 0, 'after draining cleanup rAFs the rAF queue must be completely empty')
+    assert.equal(marginWrites, 1, 'pointercancel must never apply the queued 410 move write')
+    assert.deepEqual(widthCalls, [], 'pointercancel must abort without persisting stale last width 360')
   })
 })
 
-test('Issue #4456: useListGlide pauses ResizeObserver per-row offsetTop reads during sidebar width drag and refreshes once on end', async (t) => {
+test('Issue #4456: useListGlide pauses ResizeObserver and transitionend offsetTop reads during drag and refreshes once on end', async (t) => {
   await withSidebarDom(t, async ({ win, document, flushRaf, resizeObservers }) => {
     const grip = document.querySelector('.bt-leftcol-grip')
     const list = document.querySelector('.bt-list')
     assert.ok(grip && list)
 
-    const glideObservers = resizeObservers.filter(obs => !obs.disconnected && obs.targets.has(list))
-    assert.ok(glideObservers.length >= 1, 'expected useListGlide ResizeObserver observing .bt-list')
+    const glideObservers = () => resizeObservers.filter(obs => !obs.disconnected && obs.targets.has(list))
+    assert.ok(glideObservers().length >= 1, 'expected useListGlide ResizeObserver observing .bt-list')
 
     let offsetTopReads = 0
-    const rowNodes = [...list.querySelectorAll('[data-bot-id],[data-sec-id]')]
+    const rowNodes = [...list.querySelectorAll('[data-bot-id],[data-room-id],[data-agent-id],[data-sec-id]')]
     assert.ok(rowNodes.length >= 10)
     for (const [idx, node] of rowNodes.entries()) {
       Object.defineProperty(node, 'offsetTop', {
@@ -295,9 +315,10 @@ test('Issue #4456: useListGlide pauses ResizeObserver per-row offsetTop reads du
       })
     }
 
-    // Outside drag, ResizeObserver still refreshes baseline coordinates.
-    for (const obs of glideObservers) obs.cb()
-    assert.ok(offsetTopReads >= rowNodes.length, 'baseline ResizeObserver should read row positions outside drag')
+    // Measure exact single-baseline cost dynamically outside drag.
+    for (const obs of glideObservers()) obs.cb()
+    const oneMeasureReads = offsetTopReads
+    assert.ok(oneMeasureReads > 0, 'baseline ResizeObserver should read row positions outside drag')
 
     offsetTopReads = 0
     await act(async () => {
@@ -305,16 +326,159 @@ test('Issue #4456: useListGlide pauses ResizeObserver per-row offsetTop reads du
       for (let i = 1; i <= 10; i += 1) {
         grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 280 + i * 6, bubbles: true }))
         flushRaf(16 * i)
-        for (const obs of glideObservers) obs.cb()
+        for (const obs of glideObservers()) obs.cb()
       }
     })
     assert.equal(offsetTopReads, 0, 'ResizeObserver must pause per-row offsetTop reads while width dragging')
 
-    // Releasing the drag refreshes the baseline once.
+    // grid-template-rows transitionend during pause must also defer baseline measurement.
+    await act(async () => {
+      const ev = new win.Event('transitionend', { bubbles: true })
+      Object.defineProperty(ev, 'propertyName', { value: 'grid-template-rows' })
+      list.dispatchEvent(ev)
+    })
+    assert.equal(offsetTopReads, 0, 'transitionend grid-template-rows must not read offsetTop while paused')
+
+    // Releasing the drag unpauses: even if ResizeObserver fires before the scheduled resumeFrame,
+    // the baseline refresh must run exactly once (no duplicate rAF measure afterwards).
     await act(async () => {
       grip.dispatchEvent(new win.MouseEvent('pointerup', { clientX: 340, bubbles: true }))
-      flushRaf(200)
     })
-    assert.ok(offsetTopReads >= rowNodes.length, 'drag end must schedule a single baseline refresh')
+    await act(async () => {
+      for (const obs of glideObservers()) obs.cb()
+      flushRaf(200)
+      flushRaf(240)
+    })
+    assert.equal(offsetTopReads, oneMeasureReads, 'drag end with RO + resumeFrame must perform exactly one baseline refresh')
+  })
+})
+
+test('Issue #4456 R4: pointerup commits latest unflushed X once while lostpointercapture aborts without stale rail commit', async (t) => {
+  await withSidebarDom(t, async ({ win, document, flushRaf, rafQueue, widthCalls, prefCalls, pref }) => {
+    const grip = document.querySelector('.bt-leftcol-grip')
+    assert.ok(grip)
+
+    // Case 1: flushed move to 360 then unflushed move to 390 then pointerup at 390.
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
+      grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 360, bubbles: true }))
+      flushRaf(16)
+      grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 390, bubbles: true }))
+      grip.dispatchEvent(new win.MouseEvent('pointerup', { clientX: 390, bubbles: true }))
+      // Browser may emit trailing lostpointercapture right after pointerup; done guard must ignore it.
+      grip.dispatchEvent(new win.MouseEvent('lostpointercapture', { clientX: 390, bubbles: true }))
+    })
+    assert.deepEqual(widthCalls, [390], 'pointerup must commit latest unflushed width 390 exactly once (no stale 360 or double commit)')
+    assert.equal(prefCalls.filter(p => p === 'open').length, 1, 'pointerup commits sidebar pref open exactly once')
+    await act(async () => { for (let i = 0; i < 8 && rafQueue.size; i += 1) flushRaf(40 + i) })
+    assert.equal(widthCalls.length, 1, 'no queued rAF or trailing event may write width again after pointerup')
+
+    // Case 2: fresh drag flushes rail position (x=100 -> rail), then queues move back to open 320 (unflushed),
+    // then lostpointercapture (without pointerup) must NOT commit stale rail mode/pref from previous frame.
+    widthCalls.length = 0
+    prefCalls.length = 0
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 390, bubbles: true }))
+      grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 100, bubbles: true }))
+      flushRaf(80)
+      grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 320, bubbles: true }))
+      grip.dispatchEvent(new win.MouseEvent('lostpointercapture', { clientX: 320, bubbles: true }))
+      flushRaf(96)
+    })
+    assert.deepEqual(widthCalls, [], 'lostpointercapture must not commit a width')
+    assert.ok(!prefCalls.includes('rail'), 'lostpointercapture must not commit stale rail pref from prior frame')
+    assert.notEqual(pref.getSnapshot(), 'rail', 'sidebar pref must not be switched to stale rail on lostpointercapture')
+  })
+})
+
+test('Issue #4456 R4: useListGlide never animates from stale tops or measures mid-drag when glideKey changes while paused', async (t) => {
+  await withSidebarDom(t, async ({ win, document, flushRaf, resizeObservers, sessions }) => {
+    const grip = document.querySelector('.bt-leftcol-grip')
+    const list = document.querySelector('.bt-list')
+    const glideObservers = () => resizeObservers.filter(obs => !obs.disconnected && obs.targets.has(list))
+    const rowNodes = [...list.querySelectorAll('[data-bot-id],[data-room-id],[data-agent-id],[data-sec-id]')]
+    const posByNode = new Map(rowNodes.map((node, idx) => [node, idx * 40]))
+    let offsetTopReads = 0
+    const animateCalls = []
+    for (const node of rowNodes) {
+      Object.defineProperty(node, 'offsetTop', {
+        configurable: true,
+        get() { offsetTopReads += 1; return posByNode.get(node) },
+      })
+      node.animate = (frames) => { animateCalls.push(frames); return { playState: 'finished', cancel() {} } }
+    }
+    for (const obs of glideObservers()) obs.cb()
+
+    // Start width drag and shift row positions by +160 (like section/drawer height expansion above rows).
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
+    })
+    for (const node of rowNodes) posByNode.set(node, posByNode.get(node) + 160)
+    offsetTopReads = 0
+    animateCalls.length = 0
+    await act(async () => {
+      for (const obs of glideObservers()) obs.cb()
+      const ev = new win.Event('transitionend', { bubbles: true })
+      Object.defineProperty(ev, 'propertyName', { value: 'grid-template-rows' })
+      list.dispatchEvent(ev)
+    })
+    assert.equal(offsetTopReads, 0, 'paused RO and transitionend must not read positions')
+
+    // Bot activity update reorders rows -> glideKey changes mid-drag while still paused.
+    await act(async () => {
+      sessions.set({ ids: ['bot-1'], byId: { 'bot-1': { updatedAt: 9999999999999 } } })
+    })
+    assert.equal(offsetTopReads, 0, 'glideKey change while paused must not run synchronous per-row offsetTop reads')
+    assert.equal(animateCalls.length, 0, 'glideKey change while paused must not play FLIP animations from stale pre-drag tops')
+
+    // Release drag, then change glideKey again BEFORE resumeFrame executes: dirty baseline must sync
+    // with measure(false) and never animate with stale tops from before height transition.
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointerup', { clientX: 340, bubbles: true }))
+    })
+    await act(async () => {
+      sessions.set({ ids: ['bot-2'], byId: { 'bot-2': { updatedAt: 99999999999999 } } })
+    })
+    await act(async () => { flushRaf(300); flushRaf(320) })
+    assert.equal(animateCalls.length, 0, 'reorder before resume baseline refresh must not play FLIP from stale pre-drag tops')
+    assert.ok(offsetTopReads > 0, 'resume after dirty pause must eventually refresh baseline positions')
+  })
+})
+
+test('Issue #4456 R4: useListGlide still-branch layout-switch rAF skips measure during active rail crossing drag', async (t) => {
+  await withSidebarDom(t, async ({ win, document, flushRaf, resizeObservers, rafQueue }) => {
+    const grip = document.querySelector('.bt-leftcol-grip')
+    const list = document.querySelector('.bt-list')
+    assert.ok(grip && list)
+
+    let offsetTopReads = 0
+    const rowNodes = [...list.querySelectorAll('[data-bot-id],[data-room-id],[data-agent-id],[data-sec-id]')]
+    for (const [idx, node] of rowNodes.entries()) {
+      Object.defineProperty(node, 'offsetTop', {
+        configurable: true,
+        get() { offsetTopReads += 1; return idx * 40 },
+      })
+    }
+
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
+    })
+    // Cross RAIL_SNAP (x=100 < rail snap) -> wideContent/layout switches -> useListGlide takes `still` branch
+    // and schedules its baseline-capture rAF inside this act's React commit (after flushRaf below ran).
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 100, bubbles: true }))
+      flushRaf(16)
+    })
+    offsetTopReads = 0
+    // Flush the scheduled layout-switch rAF while pointer is STILL down (glidePausedRef still true).
+    await act(async () => { flushRaf(48) })
+    assert.equal(offsetTopReads, 0, 'still-branch layout-switch rAF must not measure all row offsetTop mid-drag across RAIL_SNAP')
+
+    // Cleanly end the cancelled drag and drain baseline refresh + hold rAFs.
+    await act(async () => {
+      grip.dispatchEvent(new win.MouseEvent('pointercancel', { clientX: 100, bubbles: true }))
+      for (let i = 0; i < 8 && rafQueue.size > 0; i += 1) flushRaf(64 + i)
+    })
+    assert.ok(offsetTopReads > 0, 'baseline positions must refresh after drag pause is released')
   })
 })

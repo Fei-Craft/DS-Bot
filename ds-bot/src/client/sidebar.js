@@ -680,12 +680,11 @@ function topInList(row, list) {
   return node === list ? top : row.offsetTop
 }
 
-function useListGlide(listRef, layout, key, pausedRef, resumeRef) {
+function useListGlide(listRef, layout, key, pausedRef, resumeRef, dirtyRef) {
   const tops = useRef({ layout, map: new Map() })
   useLayoutEffect(() => {
     const list = listRef.current
     if (!list) return undefined
-    let dirtyWhilePaused = false
     let resumeFrame = 0
     const measure = (animate) => {
       const next = new Map()
@@ -711,31 +710,28 @@ function useListGlide(listRef, layout, key, pausedRef, resumeRef) {
         }
       }
       tops.current = { layout, map: next }
+      if (!animate) {
+        dirtyRef.current = false
+        if (resumeFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resumeFrame)
+        resumeFrame = 0
+      }
     }
     if (reducedMotion()) {
       tops.current = { layout, map: new Map() }
       return undefined
     }
     const still = tops.current.layout !== layout || tops.current.map.size === 0
-    // Keep baseline coordinates synced whenever height transitions (section fold,
-    // DSH Agent drawer, preview wrap) shift rows without changing `key`.
     let observer = null
     const canMeasureBaseline = () => tops.current.layout === layout && tops.current.map.size > 0 && !reducedMotion()
     const syncAfterPause = () => {
-      if (!dirtyWhilePaused || pausedRef?.current === true || !canMeasureBaseline()) return
-      dirtyWhilePaused = false
-      if (typeof requestAnimationFrame === 'function') {
-        if (resumeFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resumeFrame)
+      if (!dirtyRef.current || pausedRef?.current === true || reducedMotion()) return
+      if (typeof requestAnimationFrame !== 'function') { measure(false); return }
+      if (!resumeFrame) {
         resumeFrame = requestAnimationFrame(() => {
           resumeFrame = 0
-          if (pausedRef?.current === true || !canMeasureBaseline()) {
-            dirtyWhilePaused = true
-            return
-          }
+          if (pausedRef?.current === true || !dirtyRef.current || reducedMotion()) return
           measure(false)
         })
-      } else {
-        measure(false)
       }
     }
     if (resumeRef) resumeRef.current = syncAfterPause
@@ -744,12 +740,10 @@ function useListGlide(listRef, layout, key, pausedRef, resumeRef) {
       observer?.disconnect()
       observer = new ResizeObserver(() => {
         if (pausedRef?.current === true) {
-          dirtyWhilePaused = true
+          dirtyRef.current = true
           return
         }
-        if (canMeasureBaseline()) {
-          measure(false)
-        }
+        if (canMeasureBaseline()) measure(false)
       })
       observer.observe(list)
       for (const child of list.children ?? []) observer.observe(child)
@@ -757,25 +751,25 @@ function useListGlide(listRef, layout, key, pausedRef, resumeRef) {
     const onTransitionEnd = (event) => {
       if (event.propertyName === 'grid-template-rows') {
         if (pausedRef?.current === true) {
-          dirtyWhilePaused = true
+          dirtyRef.current = true
           return
         }
-        if (canMeasureBaseline()) {
-          measure(false)
-        }
+        if (canMeasureBaseline()) measure(false)
       }
     }
     list.addEventListener?.('transitionend', onTransitionEnd)
     let frame = 0
-    if (!still) {
-      measure(true)
+    if (pausedRef?.current === true) {
+      dirtyRef.current = true
+      observe()
+    } else if (!still) {
+      measure(!dirtyRef.current)
       observe()
     } else if (typeof requestAnimationFrame === 'function') {
-      // Defer initial/layout-switch baseline capture past first paint so boot never
-      // triggers a forced synchronous layout for rows that have no prior position to glide from.
       frame = requestAnimationFrame(() => {
         frame = 0
-        measure(false)
+        if (pausedRef?.current === true) dirtyRef.current = true
+        else measure(false)
         observe()
       })
     } else {
@@ -912,7 +906,8 @@ export function TeamSidebar(props) {
   )
   const glidePausedRef = useRef(false)
   const glideResumeRef = useRef(null)
-  useListGlide(listRef, wideContent, glideKey, glidePausedRef, glideResumeRef)
+  const glideDirtyRef = useRef(false)
+  useListGlide(listRef, wideContent, glideKey, glidePausedRef, glideResumeRef, glideDirtyRef)
   // The rail has no name field: a rename asked for there (section menu, palette) opens the full sidebar,
   // and one left open when the sidebar settles into the rail ends, so a later request starts fresh.
   // (A resize drag previews the rail before it commits, so it is left alone until it lands.)
@@ -1489,9 +1484,11 @@ export function TeamSidebar(props) {
     glidePausedRef.current = true
     const onEnd = (end) => {
       if (done) return
+      // Non-pointerup endings abort and roll back rather than committing an older rAF frame's last.
+      if (end.type !== 'pointerup') { dragState.cancel(false); return }
       done = true
       cancelMoveRaf()
-      if (end.type === 'pointerup') track(end.clientX)
+      track(end.clientX)
       grip.removeEventListener('pointermove', onMove)
       for (const name of ends) grip.removeEventListener(name, onEnd)
       setDrag(null)
