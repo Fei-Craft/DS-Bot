@@ -305,9 +305,11 @@ Agent logos (ds-bot/src/shared/agent-logos.js)
 The logos name the agent CLI a Bot runs on. Each is a trademark of its owner:
 Claude (Anthropic), Cursor (Anysphere), Gemini and Antigravity (Google), OpenCode (SST),
 Cline (Cline Bot Inc.), Qwen (Alibaba Cloud), Devin (Cognition AI),
-GitHub Copilot (GitHub), Kimi (Moonshot AI), MiniMax (MiniMax), Mistral AI (Mistral AI),
-OpenAI (OpenAI). DS Bot is not affiliated with or endorsed by these owners.
+GitHub Copilot (GitHub), Kimi (Moonshot AI), Grok Build (xAI), MiniMax (MiniMax),
+Mistral AI (Mistral AI), OpenAI (OpenAI). DS Bot is not affiliated with or endorsed by
+these owners.
 Vector marks from Simple Icons (https://simpleicons.org), CC0-1.0.
+Grok Build vector mark scaled from xAI's official mark (shared with provider-logo-data.js).
 Devin, OpenAI and Antigravity marks from the vendors' application icons.
 
 Provider and model logos (ds-bot/src/shared/provider-logo-data.js)
