@@ -1526,7 +1526,7 @@ test('SettingsIntent ControlRow disables launch-at-login switch while loginItem 
     },
   }
   try {
-    const ui = await open()
+    const ui = await openCompact()
     await ui.wait(10)
     await ui.type('Launch at login')
     await ui.enter()
@@ -1569,7 +1569,7 @@ test('SettingsIntent exact-name Enter on Launch at login awaits loginItem.get() 
     },
   }
   try {
-    const ui = await open()
+    const ui = await openCompact()
     // Immediately type exact setting name and press Enter before loginItem.get() resolves.
     await ui.type('Launch at login')
     await ui.enter()
@@ -1630,7 +1630,7 @@ test('SettingsIntent surfaces macOS requires-approval guidance instead of report
     await ui.close()
 
     // Re-opening and searching Launch at login while reason is already requires-approval shows the status hint immediately.
-    const ui2 = await open()
+    const ui2 = await openCompact()
     await ui2.wait(10)
     await ui2.type('Launch at login')
     await ui2.enter()
