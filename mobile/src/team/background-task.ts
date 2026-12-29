@@ -1,7 +1,27 @@
 import { AppState, Platform } from 'react-native'
-import { openPushEnvelope, parsePushEnvelope } from '../../../link/src/index.ts'
+import {
+  AggregateDialError,
+  classifyDialError,
+  hasDialableChannel,
+  isRelayCapacityError,
+  openPushEnvelope,
+  parsePushEnvelope,
+  type ChannelAttemptRecord,
+  type ChannelEndpointDescriptor,
+  type DialResult,
+  type RpcClient,
+} from '../../../link/src/index.ts'
+import { clientChannelRegistry } from '../channels/registry.ts'
 import { callBot, openLink, type TeamState } from '../connection.ts'
-import { listComputers, loadComputer, loadIdentity, readPrefs } from '../store.ts'
+import {
+  listComputers,
+  loadComputer,
+  loadIdentity,
+  mergeAndSaveHostChannels,
+  readPrefs,
+  recordChannelAttempt,
+  recordLastGoodChannel,
+} from '../store.ts'
 import { resolvedLang, setLang, t } from '../ui/i18n.ts'
 import {
   emptyLiveActivitySnapshot,
@@ -10,6 +30,7 @@ import {
 } from './live-activity.ts'
 import { clearNativeLiveActivity, updateNativeLiveActivity } from './live-activity-native'
 import { mergeTeamState } from './mark-state.ts'
+import { onNetworkChange } from './network-state'
 import { createNoticeCursor, type NoticeCursorAnswer } from './notices.ts'
 import { loadNoticeCursor, saveNoticeCursor } from './notice-cursor-store.ts'
 import { deliverSystemNotice, isForegroundLinkOnline } from './notification-bridge.ts'
@@ -18,14 +39,70 @@ import { onStopKeepalive, updateBackgroundStatusText } from './notifications-nat
 
 const DEMO = process.env.EXPO_PUBLIC_DSB_DEMO === '1'
 export const BG_LIVE_DEBOUNCE_MS = 800
+export const PERIODIC_SYNC_HINT_TTL_MS = 6 * 3_600_000
+export const KEEPALIVE_BACKOFF_STEPS_MS = [2_000, 4_000, 8_000, 15_000, 30_000] as const
+const BG_RATE_LIMIT_RETRY_MS = 15_000
+const NETWORK_OFFLINE_PROBE_MS = 3_000
+const CHANNEL_COOLDOWN_CODES = new Set(['RATE_LIMITED', 'SERVER_FULL', 'HOST_BUSY', 'SLOW_CONSUMER'])
 
-function isValidWsServerUrl(server: string | undefined): boolean {
-  if (!server) return false
-  try {
-    const parsed = new URL(server)
-    return (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') && parsed.host.length > 0
-  } catch {
-    return false
+function terminalBackgroundStatusText(code: string): string {
+  if (code === 'NOT_PAIRED' || code === 'PAIRING_REJECTED' || code === 'DEVICE_REVOKED') {
+    return t('The computer did not accept this phone. Show a new QR code on the computer and scan it again.')
+  }
+  if (code === 'PEER_IDENTITY_MISMATCH') {
+    return t('The computer identity key did not match. Connection blocked for your security. Verify the computer and pair again if it was reinstalled.')
+  }
+  return t('Not connected')
+}
+
+/** Exponential keepalive backoff (`2s -> 4s -> 8s -> 15s -> 30s`) with +0..20% jitter. */
+export function keepaliveBackoffMs(step: number, random: () => number = Math.random): number {
+  const index = Math.min(Math.max(0, Math.trunc(step)), KEEPALIVE_BACKOFF_STEPS_MS.length - 1)
+  const base = KEEPALIVE_BACKOFF_STEPS_MS[index]!
+  const factor = Math.min(1, Math.max(0, random()))
+  return Math.round(base * (1 + factor * 0.2))
+}
+
+function unwrapDial(raw: DialResult | RpcClient): {
+  client: RpcClient
+  channel: ChannelEndpointDescriptor | null
+  attempts: readonly ChannelAttemptRecord[]
+} {
+  if (raw && typeof raw === 'object' && 'client' in raw && raw.client !== undefined) {
+    return {
+      client: raw.client,
+      channel: raw.channel ?? null,
+      attempts: Array.isArray(raw.attempts) ? raw.attempts : [],
+    }
+  }
+  return { client: raw as RpcClient, channel: null, attempts: [] }
+}
+
+function recordBgAttempts(
+  hostDeviceId: string,
+  attempts: readonly ChannelAttemptRecord[],
+  cooldowns?: Map<string, number>,
+): void {
+  const now = Date.now()
+  for (const attempt of attempts) {
+    if (attempt.outcome === 'connected') {
+      cooldowns?.delete(attempt.channelId)
+      void recordChannelAttempt(hostDeviceId, attempt.channelId, {
+        at: now,
+        ok: true,
+        rttMs: attempt.durationMs,
+      }).catch(() => {})
+    } else if (attempt.outcome === 'failed' || attempt.outcome === 'terminal') {
+      if (attempt.code !== undefined && CHANNEL_COOLDOWN_CODES.has(attempt.code)) {
+        cooldowns?.set(attempt.channelId, now + BG_RATE_LIMIT_RETRY_MS)
+      }
+      void recordChannelAttempt(hostDeviceId, attempt.channelId, {
+        at: now,
+        ok: false,
+        code: attempt.code,
+        rttMs: attempt.durationMs,
+      }).catch(() => {})
+    }
   }
 }
 
@@ -78,9 +155,24 @@ async function handlePeriodicSync(): Promise<void> {
     const prefs = readNotifyPrefsFromRecord(await readPrefs().catch(() => ({} as Record<string, string>)))
     if (shouldYield() || !prefs.enabled || prefs.bgMode === 'off') return
     const [identity, computer] = await Promise.all([loadIdentity(), loadComputer()])
-    if (shouldYield() || computer === undefined || !isValidWsServerUrl(computer.server)) return
+    if (shouldYield() || computer === undefined || !hasDialableChannel(computer, clientChannelRegistry, 'android')) return
 
-    const client = await openLink(computer, identity, undefined, { signal })
+    const fastPathHintChannelId = computer.lastGoodChannel !== undefined
+      && (Date.now() - computer.lastGoodChannel.at) < PERIODIC_SYNC_HINT_TTL_MS
+      ? computer.lastGoodChannel.id
+      : undefined
+    const dialed = unwrapDial(await openLink(computer, identity, undefined, {
+      profile: 'periodic-sync',
+      signal,
+      ...(fastPathHintChannelId !== undefined ? { fastPathHintChannelId } : {}),
+    }))
+    const client = dialed.client
+    if (dialed.attempts.length > 0) recordBgAttempts(computer.hostDeviceId, dialed.attempts)
+    if (dialed.channel !== null) {
+      void recordLastGoodChannel(computer.hostDeviceId, dialed.channel.id).catch(() => {})
+    }
+    // Intentionally skip `link-channels` fetch in periodic sync so total work stays well
+    // within Android's 25 s DsBotSyncJobService deadline (14 s dial cap + >= 11 s for notices).
     const bufferedLive: NoticeEntry[] = []
     const offEvent = client.onEvent(({ event, data }: { event: string; data: unknown }) => {
       if (shouldYield() || event !== 'notice') return
@@ -185,6 +277,48 @@ async function handleKeepalive(): Promise<void> {
   let bgLivePosted = false
   let bgHostId = ''
   let bgLiveQueue: Promise<unknown> = Promise.resolve()
+  const cooldowns = new Map<string, number>()
+  let backoffStep = 0
+  let liveClient: RpcClient | undefined
+  let liveChannel: ChannelEndpointDescriptor | null = null
+  let wakeBackoff: (() => void) | undefined
+  let immediateHandover = false
+  // Keep one persistent ConnectivityManager subscription across the entire keepalive loop
+  // so retry cycles never churn native NetworkCallbacks or receive sticky initial events.
+  const offKeepaliveNetwork = onNetworkChange(snapshot => {
+    if (signal.aborted) return
+    if (snapshot.online) {
+      if (wakeBackoff !== undefined) {
+        backoffStep = 0
+        wakeBackoff()
+        return
+      }
+      if (liveClient !== undefined) {
+        const networkBound = liveChannel === null || (liveChannel.scope !== 'loopback' && liveChannel.scope !== 'local-radio')
+        if (!networkBound) return
+        if (liveChannel?.scope === 'lan'
+          && snapshot.known
+          && !snapshot.hasWifi
+          && !snapshot.hasEthernet
+          && (!snapshot.hasVpn || snapshot.hasCellular)) {
+          // LAN transport disappeared on handover (e.g. Wi-Fi -> Cellular): close immediately
+          // and reset backoff so the loop fails over to WAN without waiting 45s.
+          backoffStep = 0
+          immediateHandover = true
+          void liveClient.close().catch(() => {})
+          return
+        }
+        // Online network handover (e.g. Wi-Fi <-> Cellular on WAN/VPN): probe promptly
+        // so half-open sockets detect death in 3s instead of waiting 45s for watchdog.
+        liveClient.probe?.(NETWORK_OFFLINE_PROBE_MS)
+      }
+      return
+    }
+    if (liveClient !== undefined) {
+      const networkBound = liveChannel === null || (liveChannel.scope !== 'loopback' && liveChannel.scope !== 'local-radio')
+      if (networkBound) liveClient.probe?.(NETWORK_OFFLINE_PROBE_MS)
+    }
+  })
   const enqueueBgLive = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = bgLiveQueue.then(fn, fn)
     bgLiveQueue = next.then(() => {}, () => {})
@@ -197,12 +331,14 @@ async function handleKeepalive(): Promise<void> {
       const prefs = readNotifyPrefsFromRecord(await readPrefs().catch(() => ({} as Record<string, string>)))
       if (signal.aborted || !prefs.enabled || prefs.bgMode !== 'instant') break
       const [identity, computer] = await Promise.all([loadIdentity(), loadComputer()])
-      if (signal.aborted || computer === undefined || !isValidWsServerUrl(computer.server)) break
+      if (signal.aborted || computer === undefined || !hasDialableChannel(computer, clientChannelRegistry, 'android')) break
 
       if (bgHostId !== computer.hostDeviceId) {
         bgHostId = computer.hostDeviceId
         bgLiveSnapshot = emptyLiveActivitySnapshot()
         bgLastLiveJson = null
+        cooldowns.clear()
+        backoffStep = 0
       }
 
       const cursor = createNoticeCursor()
@@ -212,12 +348,14 @@ async function handleKeepalive(): Promise<void> {
         cursor.connect({ boot: saved.boot, seq: saved.seq })
       }
 
-      let client: Awaited<ReturnType<typeof openLink>> | undefined
+      let client: RpcClient | undefined
+      let activeChannel: ChannelEndpointDescriptor | null = null
       let offClose: (() => void) | undefined
       let offEvent: (() => void) | undefined
       let onAbort: (() => void) | undefined
       let livePollTimer: ReturnType<typeof setTimeout> | null = null
       let liveSettleTimer: ReturnType<typeof setTimeout> | null = null
+      let rateLimitedFailure = false
       const clearLiveTimers = () => {
         if (livePollTimer !== null) {
           clearTimeout(livePollTimer)
@@ -231,7 +369,19 @@ async function handleKeepalive(): Promise<void> {
       try {
         await updateBackgroundStatusText(t('Connecting…'))
         if (signal.aborted) break
-        client = await openLink(computer, identity, undefined, { signal })
+        const dialed = unwrapDial(await openLink(computer, identity, undefined, {
+          profile: 'keepalive',
+          signal,
+          cooldowns,
+        }))
+        client = dialed.client
+        activeChannel = dialed.channel
+        liveClient = client
+        liveChannel = activeChannel
+        if (dialed.attempts.length > 0) recordBgAttempts(computer.hostDeviceId, dialed.attempts, cooldowns)
+        if (dialed.channel !== null) {
+          void recordLastGoodChannel(computer.hostDeviceId, dialed.channel.id).catch(() => {})
+        }
 
         // Bind close, abort, and event listeners immediately after openLink() so an early
         // socket drop or stopKeepalive signal during hello/notices can never leave await closed hung.
@@ -241,6 +391,10 @@ async function handleKeepalive(): Promise<void> {
         const markClosed = () => {
           if (socketClosed) return
           socketClosed = true
+          if (liveClient === client) {
+            liveClient = undefined
+            liveChannel = null
+          }
           resolveClosed()
         }
         onAbort = () => {
@@ -365,6 +519,19 @@ async function handleKeepalive(): Promise<void> {
 
         offEvent = client.onEvent(({ event, data }: { event: string; data: unknown }) => {
           if (signal.aborted || socketClosed) return
+          if (event === 'link-channels') {
+            if (typeof data === 'object' && data !== null && Array.isArray((data as { channels?: unknown }).channels)) {
+              const version = typeof (data as { version?: unknown }).version === 'number'
+                ? (data as { version: number }).version
+                : undefined
+              void mergeAndSaveHostChannels(
+                computer.hostDeviceId,
+                (data as { channels: unknown[] }).channels,
+                version,
+              ).catch(() => {})
+            }
+            return
+          }
           if (event === 'live' || event === 'revision') {
             if (!catchingUp) scheduleBgStatePoll()
             return
@@ -380,6 +547,7 @@ async function handleKeepalive(): Promise<void> {
 
         const hello = await callBot<{ api: number | null; boot: string; seq: number }>(client, 'hello', {})
         if (signal.aborted || hello.api === null) break
+        backoffStep = 0
         if (!socketClosed) {
           activeBoot = hello.boot
           await updateBackgroundStatusText(computer.name ? t('Connected to {name}', { name: computer.name }) : t('Connected'))
@@ -449,14 +617,51 @@ async function handleKeepalive(): Promise<void> {
             }
             await closed
           }
+          if (!signal.aborted && client.closeReason !== undefined) {
+            const closeClass = classifyDialError(client.closeReason, signal.aborted)
+            if (closeClass.action === 'TerminalAll') {
+              await updateBackgroundStatusText(terminalBackgroundStatusText(closeClass.code)).catch(() => {})
+              break
+            }
+            if (closeClass.action === 'RateLimitedChannel' || isRelayCapacityError(client.closeReason)) {
+              rateLimitedFailure = true
+            }
+          }
         }
       } catch (failure) {
-        if ((failure as { code?: unknown })?.code === 'ANDROID_RELAY_TLS_REQUIRED') {
+        const failedAttempts = (failure as { attempts?: unknown })?.attempts
+        if (Array.isArray(failedAttempts) && failedAttempts.length > 0) {
+          recordBgAttempts(computer.hostDeviceId, failedAttempts as ChannelAttemptRecord[], cooldowns)
+        }
+        const classification = classifyDialError(failure, signal.aborted)
+        const allConfigBlocked = failure instanceof AggregateDialError
+          ? failure.allConfigBlocked
+          : (failure as { code?: unknown })?.code === 'ANDROID_RELAY_TLS_REQUIRED'
+        if (classification.action === 'Aborted' || classification.action === 'TerminalAll' || allConfigBlocked) {
+          if (!signal.aborted) {
+            if (classification.action === 'TerminalAll') {
+              await updateBackgroundStatusText(terminalBackgroundStatusText(classification.code)).catch(() => {})
+            } else if (allConfigBlocked) {
+              const code = (failure as { code?: unknown })?.code
+              await updateBackgroundStatusText(
+                code === 'ANDROID_RELAY_TLS_REQUIRED'
+                  ? t('Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.')
+                  : t('Not connected'),
+              ).catch(() => {})
+            }
+          }
           break
+        }
+        if ((failure instanceof AggregateDialError && failure.allRateLimited) || isRelayCapacityError(failure)) {
+          rateLimitedFailure = true
         }
         /* backoff before retry */
       } finally {
         clearLiveTimers()
+        if (liveClient === client) {
+          liveClient = undefined
+          liveChannel = null
+        }
         if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
         offClose?.()
         offEvent?.()
@@ -467,17 +672,36 @@ async function handleKeepalive(): Promise<void> {
       if (signal.aborted) break
       await updateBackgroundStatusText(t('Reconnecting…'))
       if (signal.aborted) break
+      if (immediateHandover && !rateLimitedFailure) {
+        immediateHandover = false
+        backoffStep = 0
+        continue
+      }
+      immediateHandover = false
+      const waitMs = rateLimitedFailure
+        ? Math.max(BG_RATE_LIMIT_RETRY_MS, keepaliveBackoffMs(backoffStep))
+        : keepaliveBackoffMs(backoffStep)
+      backoffStep += 1
       await new Promise<void>(resolve => {
+        let settled = false
         const done = () => {
+          if (settled) return
+          settled = true
+          if (wakeBackoff === done) wakeBackoff = undefined
           clearTimeout(timer)
           signal.removeEventListener('abort', done)
           resolve()
         }
-        const timer = setTimeout(done, 5_000)
+        wakeBackoff = done
+        const timer = setTimeout(done, waitMs)
         signal.addEventListener('abort', done, { once: true })
       })
     }
   } finally {
+    wakeBackoff = undefined
+    liveClient = undefined
+    liveChannel = null
+    offKeepaliveNetwork()
     // Clear live island if keepalive exited permanently (e.g. disabled or unpaired),
     // but leave it intact when handing off to the foreground UI.
     await enqueueBgLive(async () => {

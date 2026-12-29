@@ -7,6 +7,7 @@ import { downloadFile } from './file-download.web.ts'
 import { canSaveToGallery, saveImageToGallery, shareImage } from './save-image.web.ts'
 import { shareFile } from './share-file.web.ts'
 import { ensureUnlock } from './gate.web.ts'
+import * as networkStateWeb from './network-state.web.ts'
 import { phoneName } from '../phone-name.ts'
 
 test('device names support a browser without native platform constants', () => {
@@ -241,4 +242,47 @@ test('web photo sharing uses platform-split imports, decodes base64 or cached bl
   const revokedBefore = revoked.length
   await assert.rejects(() => shareImage({ mime: 'image/png', data: btoa('fail'), name: 'fail.png' }), /blocked/)
   assert.ok(revoked.length > revokedBefore, 'failed shareImage must revoke its created Blob URL')
+})
+
+test('network-state.web reports navigator.onLine with known=false and emits online/offline events with monotonic generation', async t => {
+  // Platform-split network-state imports must stay extensionless so Metro resolves .web.ts on web.
+  for (const rel of ['../connection.ts', './link.ts', './background-task.ts']) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8')
+    assert.match(src, /from '\.(?:\/team)?\/network-state'\r?\n/, `${rel} must import network-state without .ts extension`)
+  }
+
+  let online = true
+  const listeners = new Map<string, Set<() => void>>()
+  browserGlobal(t, 'navigator', { get onLine() { return online } })
+  browserGlobal(t, 'window', {
+    addEventListener(type: string, fn: () => void) {
+      let set = listeners.get(type)
+      if (!set) { set = new Set(); listeners.set(type, set) }
+      set.add(fn)
+    },
+    removeEventListener(type: string, fn: () => void) {
+      listeners.get(type)?.delete(fn)
+    },
+  })
+
+  const snap1 = await networkStateWeb.getNetworkSnapshot()
+  assert.equal(snap1.known, false)
+  assert.equal(snap1.online, true)
+  assert.equal(snap1.hasWifi, false)
+
+  const seen: { known: boolean; online: boolean; generation?: number }[] = []
+  const off = networkStateWeb.onNetworkChange(s => seen.push(s))
+  online = false
+  for (const fn of listeners.get('offline') ?? []) fn()
+  online = true
+  for (const fn of listeners.get('online') ?? []) fn()
+  off()
+  for (const fn of listeners.get('offline') ?? []) fn()
+
+  assert.equal(seen.length, 2)
+  assert.equal(seen[0]!.known, false)
+  assert.equal(seen[0]!.online, false)
+  assert.equal(seen[1]!.known, false)
+  assert.equal(seen[1]!.online, true)
+  assert.ok((seen[1]!.generation ?? 0) > (seen[0]!.generation ?? 0), 'generation must strictly increase')
 })

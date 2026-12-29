@@ -30,6 +30,7 @@ import type { Bot, Room, TeamState } from '../connection.ts'
 import { capabilityStatusText } from '../team/capabilities.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { ModelMenu, ModelPicker } from './model-menu.tsx'
+import { formatComputerSubtitle } from './computer-channels-model.ts'
 import { startChainedPoll, type ChainedPoller } from './chat/polling.ts'
 import { useForegroundActive } from './use-foreground-active.ts'
 import { isLocalRoute } from '../team/model-picker.ts'
@@ -1066,15 +1067,20 @@ const fingerprint = async (key: string): Promise<string> => {
 
 export function Computers({ navigation }: any) {
   const { p } = useTheme()
-  const { online, computer } = useTeam()
+  const { online, computer, activeChannel } = useTeam()
   const [list, setList] = useState<StoredComputer[]>([])
   const [prints, setPrints] = useState<Record<string, string>>({})
-  useEffect(() => {
+  const load = useCallback(() => {
     void listComputers().then(({ computers }) => {
       setList(computers)
       computers.forEach(item => void fingerprint(item.hostKey).then(text => setPrints(prev => ({ ...prev, [item.hostDeviceId]: text }))).catch(() => {}))
     })
   }, [])
+  useEffect(() => {
+    load()
+    if (typeof navigation?.addListener !== 'function') return
+    return navigation.addListener('focus', load)
+  }, [navigation, load])
   const actions = useContext(ComputersCtx)
   const forget = (id: string, name: string) => confirmDanger(t('Forget {name}?', { name }), t('Forget'), () => { void removeComputer(id).then(next => { setList(next); if (computer?.hostDeviceId === id) actions.reload() }) })
   return (
@@ -1084,14 +1090,28 @@ export function Computers({ navigation }: any) {
         <Section>
           {list.map(item => {
             const active = item.hostDeviceId === computer?.hostDeviceId
+            const displayName = item.name || item.server
+            const openChannels = () => navigation.navigate('ComputerChannels', { hostDeviceId: item.hostDeviceId })
             return (
               <View key={item.hostDeviceId} style={styles.split}>
-                <Press accessibilityLabel={active ? undefined : `${t('Switch')} ${item.name || item.server}`} disabled={active} onPress={() => actions.switchTo(item.hostDeviceId)} style={styles.splitMain}>
-                  <Text style={[typeScale.settingsRow, { color: p.ink, fontWeight: active ? '500' : '400' }]}>{item.name || item.server}</Text>
-                  <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]}><Text style={active && online ? { color: p.green } : undefined}>{active ? (online ? t('Connected') : t('Connecting…')) : t('Not connected')}</Text> · {prints[item.hostDeviceId] ?? '…'}</Text>
+                <Press
+                  accessibilityLabel={active ? t('Channels for {name}', { name: displayName }) : `${t('Switch')} ${displayName}`}
+                  onPress={active ? openChannels : () => actions.switchTo(item.hostDeviceId)}
+                  style={styles.splitMain}
+                >
+                  <Text style={[typeScale.settingsRow, { color: p.ink, fontWeight: active ? '500' : '400' }]} numberOfLines={1}>{displayName}</Text>
+                  <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]} numberOfLines={2}>
+                    {formatComputerSubtitle({
+                      active,
+                      online,
+                      activeChannel,
+                      fingerprintText: prints[item.hostDeviceId] ?? '…',
+                    })}
+                  </Text>
                 </Press>
                 {active ? <CheckIcon size={20} color={p.accent} /> : null}
-                <IconButton label={t('Forget {name}?', { name: item.name || item.server })} onPress={() => forget(item.hostDeviceId, item.name || item.server)} style={styles.splitEnd}><TrashIcon /></IconButton>
+                <IconButton label={t('Channels for {name}', { name: displayName })} onPress={openChannels}><ChevronRightIcon size={16} color={p.ink3} /></IconButton>
+                <IconButton label={t('Forget {name}?', { name: displayName })} onPress={() => forget(item.hostDeviceId, displayName)} style={styles.splitEnd}><TrashIcon /></IconButton>
               </View>
             )
           })}
