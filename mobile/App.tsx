@@ -1,7 +1,7 @@
 import 'react-native-gesture-handler'
 import { StatusBar } from 'expo-status-bar'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, AppState, Linking, Platform, Text, useColorScheme, View } from 'react-native'
+import { ActivityIndicator, AppState, Linking, Platform, useColorScheme, View } from 'react-native'
 import { takePairingFragment } from './src/team/pair-fragment.ts'
 import { completeCloudSignIn, parseMobileAuthCallbackUrl, takeWebAuthCallbackParams } from './src/team/cloud-auth.ts'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
@@ -162,10 +162,10 @@ function Boot({ lang }: { lang?: string }) {
   const uiReadyRef = useRef<Promise<unknown>>(Promise.resolve())
 
   const bootLoadRef = useRef<() => Promise<void>>(async () => {})
-  const bootInFlightRef = useRef(false)
 
   useEffect(() => {
     let active = true
+    let bootInFlight = false
     void loadSeen().finally(() => setSeenReady(true))
     let appSub: { remove(): void } | undefined
     if (Platform.OS === 'android') {
@@ -246,8 +246,8 @@ function Boot({ lang }: { lang?: string }) {
     }
 
     const runBootLoad = async () => {
-      if (DEMO || !active || bootInFlightRef.current) return
-      bootInFlightRef.current = true
+      if (DEMO || !active || bootInFlight) return
+      bootInFlight = true
       setBootError(null)
       try {
         const [identityMeta, initialUrl] = await Promise.all([
@@ -273,7 +273,7 @@ function Boot({ lang }: { lang?: string }) {
       } catch (failure) {
         if (active) setBootError(errorText(failure))
       } finally {
-        bootInFlightRef.current = false
+        bootInFlight = false
       }
     }
     bootLoadRef.current = runBootLoad

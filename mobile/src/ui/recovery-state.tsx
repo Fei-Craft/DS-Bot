@@ -49,10 +49,11 @@ export function RecoveryState({
     if (outcome && typeof (outcome as Promise<void>).then === 'function') {
       inFlight.current = true
       setBusy(true)
-      void (outcome as Promise<void>).finally(() => {
+      const done = () => {
         inFlight.current = false
         if (alive.current) setBusy(false)
-      })
+      }
+      void (outcome as Promise<void>).then(done, done)
     }
   }, [onAction, disabled])
 

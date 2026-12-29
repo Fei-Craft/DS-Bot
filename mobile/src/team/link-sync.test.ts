@@ -2555,3 +2555,45 @@ test('useTeamLink reconnect() while already connected preserves scheduled foregr
   assert.equal(stateCalls, 2, 'scheduled foreground state poll must still execute')
   assert.equal((h.render().team as TeamState).revision, 2)
 })
+
+test('useTeamLink clears configBlocked when effect restarts on identity change even while dialing or hitting transient errors', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+
+  let attempt = 0
+  let resolveSecondDial: (() => void) | undefined
+  const h = mountUseTeamLink({
+    async onOpen() {
+      attempt += 1
+      if (attempt === 1) {
+        throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+      }
+      if (attempt === 2) {
+        await new Promise<void>(resolve => { resolveSecondDial = resolve })
+        throw Object.assign(new Error('Host is offline'), { code: 'HOST_OFFLINE' })
+      }
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+  })
+  t.after(h.cleanup)
+
+  const computer = { server: 's', hostDeviceId: 'h1', hostKey: 'k1', name: 'PC' }
+  const id1 = { deviceId: 'p1', publicKey: 'k', privateKey: 's', accessToken: 't1' }
+  const id2 = { deviceId: 'p1', publicKey: 'k', privateKey: 's', accessToken: 't2' }
+
+  h.render(computer, id1)
+  await flushAsync()
+  assert.equal(h.render(computer, id1).configBlocked, true)
+
+  // Updating identity.accessToken restarts useEffect without changing hostDeviceId/hostKey/server.
+  // configBlocked must be cleared immediately while the new dial is in flight.
+  const duringDial = h.render(computer, id2)
+  assert.equal(duringDial.configBlocked, false, 'effect restart must clear configBlocked before openLink resolves')
+  assert.equal(attempt, 2)
+
+  // Even if the new dial fails with a transient error, configBlocked must remain false.
+  resolveSecondDial?.()
+  await flushAsync()
+  assert.equal(h.render(computer, id2).configBlocked, false, 'transient dial error after effect restart must keep configBlocked=false')
+})

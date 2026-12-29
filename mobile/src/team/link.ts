@@ -179,12 +179,18 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const hostRef = useRef(computer.hostDeviceId)
   const hostKeyRef = useRef(computer.hostKey)
   const serverRef = useRef(computer.server)
+  const protocolRef = useRef(computer.protocol)
   const switched = hostRef.current !== computer.hostDeviceId
-  const rekeyed = !switched && (hostKeyRef.current !== computer.hostKey || serverRef.current !== computer.server)
+  const rekeyed = !switched && (
+    hostKeyRef.current !== computer.hostKey
+    || serverRef.current !== computer.server
+    || protocolRef.current !== computer.protocol
+  )
   if (switched) {
     hostRef.current = computer.hostDeviceId
     hostKeyRef.current = computer.hostKey
     serverRef.current = computer.server
+    protocolRef.current = computer.protocol
     syncPhotoCacheHost(computer.hostDeviceId)
     void clientRef.current?.close()
     clientRef.current = undefined
@@ -213,6 +219,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   } else if (rekeyed) {
     hostKeyRef.current = computer.hostKey
     serverRef.current = computer.server
+    protocolRef.current = computer.protocol
     setError(null)
     setAuthError(null)
     setPairingRejected(false)
@@ -585,6 +592,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     pollRef.current = () => void poll()
     let rejectedPairing = false
     setPairingRejected(false)
+    setConfigBlocked(false)
     const connect = async () => {
       if (stopped || clientRef.current !== undefined) return
       if (appStatus === 'background' && hooksRef.current?.keepAliveInBackground?.() !== true) return

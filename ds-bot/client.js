@@ -34522,10 +34522,11 @@ function RecoverableError({
       primaryWidth.capture();
       inFlight.current = true;
       setBusy(true);
-      void outcome.finally(() => {
+      const done = () => {
         inFlight.current = false;
         if (alive.current) setBusy(false);
-      });
+      };
+      void outcome.then(done, done);
     }
   };
   const hasPrimary = typeof onRetry === "function";
@@ -80814,7 +80815,11 @@ function MemoryDialog({ owner, actions, leaving = false }) {
       (0, import_react60.createElement)(
         "div",
         { className: "bt-mem-body" },
-        error ? (0, import_react60.createElement)(RecoverableError, { message: hostText(error), onRetry: () => retry({ summarize: page === "summary" }) }) : null,
+        error ? (0, import_react60.createElement)(RecoverableError, {
+          message: hostText(error),
+          onRetry: () => retry({ summarize: page === "summary" }),
+          compact: view !== null
+        }) : null,
         view === null ? error ? null : (0, import_react60.createElement)(Skeleton) : page === "entries" ? (0, import_react60.createElement)(Entries, { owner, view, remove, pin, layer, openMove, undoTidy }) : page === "history" ? (0, import_react60.createElement)(History, { owner, actions, undo, now: now3 }) : (0, import_react60.createElement)(Summary, { owner, view, regenerate })
       ),
       (0, import_react60.createElement)(

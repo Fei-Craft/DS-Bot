@@ -564,7 +564,11 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
           h('button', { type: 'button', role: 'menuitem', disabled: count === 0 || view?.summarizing, onClick: regenerate },
             h('span', { className: 'bt-menu-label' }, t('Regenerate summary')))) : null),
       h('div', { className: 'bt-mem-body' },
-        error ? h(RecoverableError, { message: hostText(error), onRetry: () => retry({ summarize: page === 'summary' }) }) : null,
+        error ? h(RecoverableError, {
+          message: hostText(error),
+          onRetry: () => retry({ summarize: page === 'summary' }),
+          compact: view !== null,
+        }) : null,
         view === null ? (error ? null : h(Skeleton))
           : page === 'entries' ? h(Entries, { owner, view, remove, pin, layer, openMove, undoTidy })
             : page === 'history' ? h(History, { owner, actions, undo, now })

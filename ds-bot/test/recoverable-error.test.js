@@ -911,7 +911,9 @@ test('MemoryDialog preserves regenerate flag on retry and prevents late retries 
   await tick()
   tree = rt.render(el())
   assert.deepEqual(viewCalls[1], { regenerate: true })
-  assert.equal(findAlerts(tree).length, 1)
+  const alerts = findAlerts(tree)
+  assert.equal(alerts.length, 1)
+  assert.ok(String(alerts[0].props.className).includes('bt-rec-err-inline'), 'MemoryDialog should render compact RecoverableError banner when view is already loaded')
 
   // Switch to All entries tab, then click Retry -> must still replay { regenerate: true } (#3)!
   findButtons(tree).find(b => b.props?.['aria-label'] === 'Memory options').props.onClick()
@@ -938,4 +940,39 @@ test('MemoryDialog preserves regenerate flag on retry and prevents late retries 
   tree = rt.render(el())
   assert.ok(findButtons(tree).find(b => b.props?.['aria-label'] === 'Unpin'), 'late retry response must not overwrite newer pinned mutation')
   rt.cleanup()
+})
+
+test('RecoverableError swallows rejecting async onRetry without unhandledRejection and clears busy state', async (t) => {
+  const rt = createRuntime()
+  const { RecoverableError } = await loadModules(rt.react)
+  const unhandled = []
+  const onUnhandled = (reason) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => {
+    process.off('unhandledRejection', onUnhandled)
+    rt.cleanup()
+  })
+
+  let rejectRetry
+  let calls = 0
+  const el = () => rt.react.createElement(RecoverableError, {
+    message: 'Request failed',
+    onRetry: () => {
+      calls += 1
+      return new Promise((_, reject) => { rejectRetry = reject })
+    },
+  })
+
+  let tree = rt.render(el())
+  findButtons(tree, 'Retry')[0].props.onClick()
+  tree = rt.render(el())
+  assert.equal(calls, 1)
+  assert.equal(findButtons(tree, 'Retrying…')[0].props.disabled, true)
+
+  rejectRetry(new Error('retry boom'))
+  await tick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  tree = rt.render(el())
+  assert.equal(unhandled.length, 0, 'rejecting async onRetry must not emit unhandledRejection')
+  assert.equal(findButtons(tree, 'Retry')[0].props.disabled, false, 'busy state must clear after rejection')
 })

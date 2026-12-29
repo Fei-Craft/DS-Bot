@@ -278,10 +278,11 @@ export function RecoverableError({
       primaryWidth.capture()
       inFlight.current = true
       setBusy(true)
-      void outcome.finally(() => {
+      const done = () => {
         inFlight.current = false
         if (alive.current) setBusy(false)
-      })
+      }
+      void outcome.then(done, done)
     }
   }
   const hasPrimary = typeof onRetry === 'function'
