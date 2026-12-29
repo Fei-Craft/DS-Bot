@@ -347,6 +347,7 @@ export const FR = {
   'In catalog via {name}': 'Dans le catalogue via {name}',
   'Allow it in Shared capabilities.': 'Autorisez-le dans Capacités partagées.',
   "Background work": "Travail en arrière-plan",
+  "New part after a break (hours)": "Nouvelle partie après une pause (heures)",
   "Background commands after (seconds)": "Passer les commandes en arrière-plan après (secondes)",
   'A new reply is waiting': "Une nouvelle réponse vous attend",
   "Opening…": "Ouverture…",

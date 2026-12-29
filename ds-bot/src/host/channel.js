@@ -1416,6 +1416,11 @@ export function install(rt) {
       else if (Number.isInteger(days) && days >= 1 && days <= 365) state.prefs.deletedBotRetentionDays = days
       else throw invalid('Retention period must be between 1 and 365 days')
     }
+    if (body.restHours !== undefined) {
+      if (body.restHours === null) delete state.prefs.restHours
+      else if (Number.isFinite(body.restHours) && body.restHours >= 0) state.prefs.restHours = body.restHours
+      else throw invalid('The break before a new part is a number of hours, or 0 for never')
+    }
     if (body.memoryAutoRecall !== undefined) {
       if (body.memoryAutoRecall === false) state.prefs.memoryAutoRecall = false
       else delete state.prefs.memoryAutoRecall

@@ -3434,6 +3434,7 @@ export function install(rt) {
       if (unreferenced.length > 0) {
         await Promise.allSettled([
           rt.deleteSegmentNotes?.(unreferenced),
+          rt.deleteRestNote?.(unreferenced),
           rt.deleteResolvedViews?.(unreferenced),
         ])
       }
