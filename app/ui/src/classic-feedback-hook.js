@@ -1,7 +1,7 @@
 // Shared per-session Classic reply feedback React hook, parameterized by an async
 // controller loader so eager lazy-wrapper callers and direct classic-feedback-state
 // callers share one lifecycle implementation while keeping the CAS queue lazy.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 
 const EMPTY_STATE = Object.freeze({ available: false, items: new Map(), pendingIds: new Set() })
@@ -14,8 +14,11 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
   const [state, setState] = useState(EMPTY_STATE)
   const slotRef = useRef(null)
   const genRef = useRef(0)
-  const liveRef = useRef()
-  liveRef.current = { id: sessionId, enabled }
+  const liveRef = useRef({ id: sessionId, enabled })
+
+  useLayoutEffect(() => {
+    liveRef.current = { id: sessionId, enabled }
+  }, [sessionId, enabled])
 
   useEffect(() => {
     setState(EMPTY_STATE)

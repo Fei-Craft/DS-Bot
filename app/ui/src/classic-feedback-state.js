@@ -207,10 +207,12 @@ export function createSessionFeedbackController(sessionId, onUpdate, rpc = defau
       return outcome
     }, t('Could not submit feedback')),
     retract: messageId => enqueue(messageId, async () => {
-      const outcome = await rpc.retractSessionFeedbackRpc(sessionId, messageId, items.get(messageId) ?? null)
+      const current = items.get(messageId) ?? null
+      const outcome = await rpc.retractSessionFeedbackRpc(sessionId, messageId, current)
       if (disposed) return { ok: false, stale: true }
-      if (outcome.ok && outcome.absent) updateItem(messageId, null)
-      else if (outcome.code === 'version-conflict') updateItem(messageId, outcome.current)
+      if (outcome.ok && outcome.absent) {
+        if (current?.version) updateItem(messageId, null)
+      } else if (outcome.code === 'version-conflict') updateItem(messageId, outcome.current)
       return outcome
     }, t('Could not remove feedback')),
     dispose: () => {

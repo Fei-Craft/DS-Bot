@@ -982,6 +982,85 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     const disabledLayoutRes = await disabledLayoutPromise
     assert.deepEqual(disabledLayoutRes, { ok: false, stale: true })
     assert.deepEqual(disabledFlipCalls, [])
+
+    // 9. Early no-op retract before initial list resolves must not mark mutatedIds or mask
+    // server-existing feedback, while an actual versioned retract still suppresses stale list entries.
+    let resolveS9List
+    const s9Loader = wrapRpc(() => Promise.resolve({
+      listSessionFeedbackRpc: () => new Promise((resolveList) => { resolveS9List = resolveList }),
+      submitSessionFeedbackRpc: async (_sid, mid, payload, current) => ({
+        ok: true,
+        item: { messageId: mid, rating: payload.rating, version: (current?.version ?? 0) + 1 },
+      }),
+      retractSessionFeedbackRpc: async (_sid, _mid, current) => {
+        if (!current?.version) return { ok: true, absent: true }
+        return { ok: true, absent: true }
+      },
+    }))
+    await React.act(async () => {
+      root.render(React.createElement(Harness, { sessionId: 's9', enabled: true, loadController: s9Loader }))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    let noopRetractRes
+    let realRetractRes
+    await React.act(async () => {
+      noopRetractRes = await latest.retract('m-server-kept')
+      await latest.submit('m-deleted', { rating: 'up' })
+      realRetractRes = await latest.retract('m-deleted')
+    })
+    assert.deepEqual(noopRetractRes, { ok: true, absent: true })
+    assert.deepEqual(realRetractRes, { ok: true, absent: true })
+    await React.act(async () => {
+      resolveS9List({
+        available: true,
+        items: new Map([
+          ['m-server-kept', { messageId: 'm-server-kept', rating: 'up', version: 2 }],
+          ['m-deleted', { messageId: 'm-deleted', rating: 'up', version: 1 }],
+        ]),
+      })
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(latest.items.get('m-server-kept')?.version, 2)
+    assert.equal(latest.items.get('m-server-kept')?.rating, 'up')
+    assert.equal(latest.items.has('m-deleted'), false)
+
+    // 10. Uncommitted concurrent transition render must not overwrite liveRef before commit.
+    let committedApi = null
+    let triggerTransition = null
+    let resolveSuspend = null
+    const suspendPromise = new Promise((r) => { resolveSuspend = r })
+    const s10Loader = wrapRpc(() => Promise.resolve({
+      listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
+      submitSessionFeedbackRpc: async (_sid, mid, payload) => ({
+        ok: true,
+        item: { messageId: mid, rating: payload.rating, version: 1 },
+      }),
+      retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+    }))
+    function ConcurrentTransitionHarness() {
+      const [cfg, setCfg] = React.useState({ sessionId: 's10-a', enabled: true, suspend: false })
+      triggerTransition = next => React.startTransition(() => setCfg(next))
+      const api = useSessionFeedbackState(cfg.sessionId, cfg.enabled, s10Loader)
+      if (!cfg.suspend) committedApi = api
+      if (cfg.suspend) throw suspendPromise
+      return null
+    }
+    await React.act(async () => {
+      root.render(React.createElement(React.Suspense, { fallback: null }, React.createElement(ConcurrentTransitionHarness)))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    assert.equal(committedApi.available, true)
+
+    await React.act(async () => {
+      triggerTransition({ sessionId: 's10-b', enabled: false, suspend: true })
+    })
+    let concurrentSubmitRes
+    await React.act(async () => {
+      concurrentSubmitRes = await committedApi.submit('m-concurrent', { rating: 'up' })
+    })
+    assert.equal(concurrentSubmitRes.ok, true)
+    assert.equal(concurrentSubmitRes.item?.version, 1)
+    resolveSuspend()
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()
