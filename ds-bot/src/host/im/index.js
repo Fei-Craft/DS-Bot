@@ -4590,15 +4590,21 @@ export function install(rt) {
           : explicitPromptMode === 'steer'
             ? (liveTarget.botId !== undefined ? 'steer' : 'queue')
             : (canDefaultSteerFor(liveTarget.botId) ? 'steer' : 'queue')
-        const canSteer = explicitPromptMode === undefined && promptMode === 'steer'
-          ? (sid) => canDefaultSteerFor(liveTarget.botId, sid)
-          : undefined
+        const canSteer = (sid) => {
+          // Explicit /steer can override the default, but mixing topics drops the
+          // active reply. Check the live origin again when sendUser dispatches.
+          if (explicitPromptMode === 'steer') {
+            const active = origins.get(sid)
+            if (active === undefined || (!active.topic && !msg.chat.topic)) return true
+          }
+          return canDefaultSteerFor(liveTarget.botId, sid)
+        }
         const delivered = await rt.sendUser({
           sessionId,
           content,
           requestId,
           mode: promptMode,
-          ...(canSteer === undefined ? {} : { canSteer }),
+          ...(promptMode === 'steer' ? { canSteer } : {}),
           beforePrompt: () => assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner),
         })
         if (!waitingForUser(liveTarget)) pulseTyping(liveConnNow, msg.chat.key, liveChatNow)

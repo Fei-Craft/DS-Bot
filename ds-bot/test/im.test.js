@@ -1772,7 +1772,7 @@ const feishuGroup = async (t, adapter) => {
   const { one } = await pairedConn(s)
   one.chats.g1 = { kind: 'group', title: 'Ops', target: { botId: 'a' }, at: 1 }
   await s.rt.save()
-  const ask = (threadId, messageId, senderId = 'u1') => gm(s, senderId, 'ping', {
+  const ask = (threadId, messageId, senderId = 'u1', text = 'ping') => gm(s, senderId, text, {
     messageId, chat: { key: 'g1', kind: 'group', title: 'Ops', ...(threadId ? { topic: { threadId, messageId } } : {}) },
   })
   return { s, one, ask }
@@ -1802,6 +1802,46 @@ test('Feishu topic replies follow each request through a shared group queue (#47
     ['reply 3', 'g1', undefined],
   ])
   assert.equal(one.chats.g1.topic, undefined)
+})
+
+for (const [from, to] of [['omt_a', 'omt_b'], ['omt_a', undefined], [undefined, 'omt_b']]) {
+  test(`Feishu /steer queues from ${from ?? 'main'} to ${to ?? 'main'} without losing either reply (#4781)`, async t => {
+    const { s, ask } = await feishuGroup(t)
+    await ask(from, 'om_1')
+    s.imTurn()
+    await ask(to, 'om_2', 'u1', '/steer follow up')
+    const prompt = s.prompts.at(-1)
+    assert.equal(prompt.mode, 'queue')
+    assert.equal(prompt.content[0].text, 'follow up')
+    for (const turn of [1, 2]) {
+      if (turn === 2) s.imTurn()
+      s.emitEvent('a', 'assistant/message', { turn, message: { content: [{ type: 'text', text: `reply ${turn}` }] } })
+      s.emitEvent('a', 'turn/end', { turn, reason: { kind: 'completed' } })
+    }
+    await s.rt.imWhenIdle()
+    assert.deepEqual(s.fake.sent.map(({ text, chat }) => [text, chat.topic?.messageId]), [
+      ['reply 1', from ? 'om_1' : undefined],
+      ['reply 2', to ? 'om_2' : undefined],
+    ])
+  })
+}
+
+test('Feishu /steer still steers the active topic (#4781)', async t => {
+  const { s, ask } = await feishuGroup(t)
+  await ask('omt_a', 'om_1')
+  s.imTurn()
+  await ask('omt_a', 'om_2', 'u1', '/steer follow up')
+  assert.equal(s.prompts.at(-1).mode, 'steer')
+})
+
+test('Feishu /steer rechecks the topic if a different turn starts before dispatch (#4781)', async t => {
+  const { s, ask } = await feishuGroup(t)
+  await ask('omt_a', 'om_1')
+  // The first prompt starts while sendUser is awaiting pending notes for the second.
+  s.rt.drainPendingNotes = async () => s.imTurn()
+  await ask('omt_b', 'om_2', 'u1', '/steer follow up')
+  assert.equal(s.rt.captureImOrigin('a').topic.threadId, 'omt_a')
+  assert.equal(s.prompts.at(-1).mode, 'queue')
 })
 
 test('Feishu Worker replies use the saved topic even after another mention in the group (#4781)', async t => {
