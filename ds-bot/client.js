@@ -29607,19 +29607,33 @@ function bustLocaleUrl(url, attempt) {
     return `${url}${sep}retry=${attempt}`;
   }
 }
+function matchesLocaleChunkUrl(candidate, chunkKey) {
+  if (typeof candidate !== "string" || !candidate) return false;
+  const pathOnly = candidate.split(/[?#]/, 1)[0];
+  const slashIdx = pathOnly.lastIndexOf("/");
+  if (slashIdx < 0) return false;
+  const fileName = pathOnly.slice(slashIdx + 1).toLowerCase();
+  if (!fileName.endsWith(".js")) return false;
+  const stem = fileName.slice(0, -3);
+  const key = chunkKey.toLowerCase();
+  if (stem === key) return true;
+  if (!stem.startsWith(`${key}-`) || stem.length <= key.length + 1) return false;
+  for (const sibling of LOCALE_CHUNK_EXCLUSIONS[key] ?? []) {
+    if (stem === sibling || stem.startsWith(`${sibling}-`)) return false;
+  }
+  return true;
+}
 function findLocaleChunkUrl(error, chunkKey) {
-  const escaped = chunkKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(`/${escaped}(?:-[^/?#]+)?\\.js(?:$|[?#])`, "i");
   const msg = String(error?.message ?? error ?? "");
   const matches = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? [];
   for (const candidate of matches) {
-    if (pattern.test(candidate)) return candidate;
+    if (matchesLocaleChunkUrl(candidate, chunkKey)) return candidate;
   }
   try {
     const entries3 = globalThis.performance?.getEntriesByType?.("resource") ?? [];
     for (let i = entries3.length - 1; i >= 0; i -= 1) {
       const name = String(entries3[i]?.name ?? "");
-      if (pattern.test(name)) return name;
+      if (matchesLocaleChunkUrl(name, chunkKey)) return name;
     }
   } catch {
   }
@@ -29661,6 +29675,8 @@ function isLocaleLoaded(tag) {
 function registerLocalePack(langId, pack) {
   if (!Object.hasOwn(LOCALE_LOADERS, langId) || !pack?.dict) return;
   loadedPacks.set(langId, pack);
+  localeAttempts.delete(langId);
+  lastFailedChunkUrls.delete(langId.toLowerCase());
   DICTIONARY[langId] = pack.dict;
   if (pack.hostErrors) HOST_ERROR_TABLE[langId] = pack.hostErrors;
   if (pack.localAgentHostErrors) LOCAL_AGENT_HOST_ERROR_TABLE[langId] = pack.localAgentHostErrors;
@@ -29687,7 +29703,13 @@ function ensureLocale(tag, options = {}) {
       try {
         const pack = await loader(attempt);
         registerLocalePack(lang, pack);
-        return loadedPacks.get(lang) ?? pack;
+        if (!loadedPacks.has(lang)) {
+          lastFailedChunkUrls.delete(lang.toLowerCase());
+          throw new Error(`Locale pack "${lang}" did not export a valid dictionary`);
+        }
+        localeAttempts.delete(lang);
+        lastFailedChunkUrls.delete(lang.toLowerCase());
+        return loadedPacks.get(lang);
       } catch (err) {
         lastErr = err;
         localeAttempts.set(lang, attempt + 1);
@@ -29896,7 +29918,7 @@ function mdLabels() {
   }
   return labels;
 }
-var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, loadStdLocale, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, inReaderScript, dateLocale, labels;
+var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, LOCALE_CHUNK_EXCLUSIONS, loadStdLocale, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, inReaderScript, dateLocale, labels;
 var init_i18n = __esm({
   "src/client/i18n.js"() {
     init_locales();
@@ -29911,6 +29933,10 @@ var init_i18n = __esm({
     lastFailedChunkUrls = /* @__PURE__ */ new Map();
     localeAttempts = /* @__PURE__ */ new Map();
     localeTestHooks = null;
+    LOCALE_CHUNK_EXCLUSIONS = {
+      zh: ["zh-tw", "zh-tw-runtime"],
+      "zh-tw": ["zh-tw-runtime"]
+    };
     loadStdLocale = (key, tag, loader) => async (attempt = 0) => {
       const mod = await importLocaleChunk(key, loader, attempt);
       return {

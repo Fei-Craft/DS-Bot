@@ -36,19 +36,39 @@ function bustLocaleUrl(url, attempt) {
   }
 }
 
+const LOCALE_CHUNK_EXCLUSIONS = {
+  zh: ['zh-tw', 'zh-tw-runtime'],
+  'zh-tw': ['zh-tw-runtime'],
+}
+
+function matchesLocaleChunkUrl(candidate, chunkKey) {
+  if (typeof candidate !== 'string' || !candidate) return false
+  const pathOnly = candidate.split(/[?#]/, 1)[0]
+  const slashIdx = pathOnly.lastIndexOf('/')
+  if (slashIdx < 0) return false
+  const fileName = pathOnly.slice(slashIdx + 1).toLowerCase()
+  if (!fileName.endsWith('.js')) return false
+  const stem = fileName.slice(0, -3)
+  const key = chunkKey.toLowerCase()
+  if (stem === key) return true
+  if (!stem.startsWith(`${key}-`) || stem.length <= key.length + 1) return false
+  for (const sibling of LOCALE_CHUNK_EXCLUSIONS[key] ?? []) {
+    if (stem === sibling || stem.startsWith(`${sibling}-`)) return false
+  }
+  return true
+}
+
 function findLocaleChunkUrl(error, chunkKey) {
-  const escaped = chunkKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const pattern = new RegExp(`/${escaped}(?:-[^/?#]+)?\\.js(?:$|[?#])`, 'i')
   const msg = String(error?.message ?? error ?? '')
   const matches = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? []
   for (const candidate of matches) {
-    if (pattern.test(candidate)) return candidate
+    if (matchesLocaleChunkUrl(candidate, chunkKey)) return candidate
   }
   try {
     const entries = globalThis.performance?.getEntriesByType?.('resource') ?? []
     for (let i = entries.length - 1; i >= 0; i -= 1) {
       const name = String(entries[i]?.name ?? '')
-      if (pattern.test(name)) return name
+      if (matchesLocaleChunkUrl(name, chunkKey)) return name
     }
   } catch {
     // Ignore restricted performance API environments.
@@ -135,6 +155,8 @@ export function isLocaleLoaded(tag) {
 export function registerLocalePack(langId, pack) {
   if (!Object.hasOwn(LOCALE_LOADERS, langId) || !pack?.dict) return
   loadedPacks.set(langId, pack)
+  localeAttempts.delete(langId)
+  lastFailedChunkUrls.delete(langId.toLowerCase())
   DICTIONARY[langId] = pack.dict
   if (pack.hostErrors) HOST_ERROR_TABLE[langId] = pack.hostErrors
   if (pack.localAgentHostErrors) LOCAL_AGENT_HOST_ERROR_TABLE[langId] = pack.localAgentHostErrors
@@ -162,7 +184,13 @@ export function ensureLocale(tag, options = {}) {
       try {
         const pack = await loader(attempt)
         registerLocalePack(lang, pack)
-        return loadedPacks.get(lang) ?? pack
+        if (!loadedPacks.has(lang)) {
+          lastFailedChunkUrls.delete(lang.toLowerCase())
+          throw new Error(`Locale pack "${lang}" did not export a valid dictionary`)
+        }
+        localeAttempts.delete(lang)
+        lastFailedChunkUrls.delete(lang.toLowerCase())
+        return loadedPacks.get(lang)
       } catch (err) {
         lastErr = err
         localeAttempts.set(lang, attempt + 1)

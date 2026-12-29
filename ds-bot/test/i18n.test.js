@@ -167,6 +167,127 @@ test('ensureLocale retries transient failures with incrementing ?retry=N busting
   }
 })
 
+test('ensureLocale does not collide zh with zh-tw/zh-tw-runtime chunks, rejects invalid packs, and resets retry state on success', async () => {
+  const prevPerf = globalThis.performance
+  let perfEntries = [
+    { name: 'http://127.0.0.1:4123/assets/zh-tw-runtime-AbCd1234.js' },
+    { name: 'http://127.0.0.1:4123/assets/zh-tw-EfGh5678.js' },
+    { name: 'http://127.0.0.1:4123/assets/zh-tw.js' },
+  ]
+  Object.defineProperty(globalThis, 'performance', {
+    configurable: true,
+    value: { getEntriesByType: (type) => (type === 'resource' ? perfEntries : []) },
+  })
+  const calls = []
+  try {
+    // 1. Transient failure for `zh` with no URL in error message must not pick up `zh-tw` or `zh-tw-runtime` from performance entries.
+    let zhFailCount = 1
+    i18nMod.setLocaleTestHooks({
+      resetLangs: ['zh', 'zh-TW'],
+      retryDelayMs: 5,
+      importChunk: async (chunkKey, defaultImport, attempt, bustedUrl) => {
+        calls.push({ chunkKey, attempt, bustedUrl })
+        if (chunkKey === 'zh' && zhFailCount > 0) {
+          zhFailCount -= 1
+          throw new TypeError('Failed to fetch dynamically imported module')
+        }
+        return defaultImport()
+      },
+    })
+    await ensureLocale('zh')
+    assert.equal(isLocaleLoaded('zh'), true)
+    assert.deepEqual(calls, [
+      { chunkKey: 'zh', attempt: 0, bustedUrl: null },
+      { chunkKey: 'zh', attempt: 1, bustedUrl: null },
+    ])
+
+    // 2. Transient failure for `zh-TW` when only `zh-tw-runtime-*` is in performance entries must not pick up `zh-tw-runtime`.
+    calls.length = 0
+    perfEntries = [
+      { name: 'http://127.0.0.1:4123/assets/zh-tw-runtime-AbCd1234.js' },
+      { name: 'http://127.0.0.1:4123/assets/zh-tw-runtime.js' },
+    ]
+    let twFailCount = 1
+    i18nMod.setLocaleTestHooks({
+      resetLangs: ['zh-TW'],
+      retryDelayMs: 5,
+      importChunk: async (chunkKey, defaultImport, attempt, bustedUrl) => {
+        calls.push({ chunkKey, attempt, bustedUrl })
+        if (chunkKey === 'zh-tw' && twFailCount > 0) {
+          twFailCount -= 1
+          throw new TypeError('Failed to fetch dynamically imported module')
+        }
+        return defaultImport()
+      },
+    })
+    await ensureLocale('zh-TW')
+    assert.equal(isLocaleLoaded('zh-TW'), true)
+    assert.deepEqual(calls, [
+      { chunkKey: 'zh-tw', attempt: 0, bustedUrl: null },
+      { chunkKey: 'zh-tw', attempt: 1, bustedUrl: null },
+    ])
+
+    // 3. When the real `zh-tw-<hash>.js` chunk IS present alongside `zh-tw-runtime-<hash>.js`, `zh-tw` matches only its own chunk.
+    calls.length = 0
+    perfEntries = [
+      { name: 'http://127.0.0.1:4123/assets/zh-tw-EfGh5678.js' },
+      { name: 'http://127.0.0.1:4123/assets/zh-tw-runtime-AbCd1234.js' },
+    ]
+    twFailCount = 1
+    i18nMod.setLocaleTestHooks({
+      resetLangs: ['zh-TW'],
+      retryDelayMs: 5,
+      importChunk: async (chunkKey, defaultImport, attempt, bustedUrl) => {
+        calls.push({ chunkKey, attempt, bustedUrl })
+        if (chunkKey === 'zh-tw' && twFailCount > 0) {
+          twFailCount -= 1
+          throw new TypeError('Failed to fetch dynamically imported module')
+        }
+        return defaultImport()
+      },
+    })
+    await ensureLocale('zh-TW')
+    assert.equal(isLocaleLoaded('zh-TW'), true)
+    assert.deepEqual(calls, [
+      { chunkKey: 'zh-tw', attempt: 0, bustedUrl: null },
+      { chunkKey: 'zh-tw', attempt: 1, bustedUrl: 'http://127.0.0.1:4123/assets/zh-tw-EfGh5678.js?retry=1' },
+    ])
+
+    // 4. A resolved chunk missing its expected dictionary export must throw and retry instead of silently succeeding.
+    calls.length = 0
+    let returnBadMod = true
+    i18nMod.setLocaleTestHooks({
+      resetLangs: ['zh'],
+      retryDelayMs: 5,
+      importChunk: async (chunkKey, defaultImport, attempt, bustedUrl) => {
+        calls.push({ chunkKey, attempt, bustedUrl })
+        if (returnBadMod) {
+          returnBadMod = false
+          return {}
+        }
+        return defaultImport()
+      },
+    })
+    await ensureLocale('zh')
+    assert.equal(isLocaleLoaded('zh'), true)
+    assert.equal(calls.length, 2, 'invalid pack without dict must trigger a retry')
+
+    // Exhausting retries on invalid packs must reject instead of resolving unloaded.
+    i18nMod.setLocaleTestHooks({
+      resetLangs: ['zh'],
+      retryDelayMs: 1,
+      retries: 1,
+      importChunk: async () => ({}),
+    })
+    await assert.rejects(() => ensureLocale('zh'), /did not export a valid dictionary/)
+    assert.equal(isLocaleLoaded('zh'), false)
+  } finally {
+    i18nMod.setLocaleTestHooks(null)
+    Object.defineProperty(globalThis, 'performance', { configurable: true, value: prevPerf })
+    await loadAllLocales()
+  }
+})
+
 test('every literal the client translates has an entry in all supported locales', async () => {
   await loadAllLocales()
   const roots = [
