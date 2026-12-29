@@ -18,6 +18,7 @@ import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
 import { WorkerIslandPod } from './worker-island.js'
+import { isWorkerPending } from './transcript-compaction.js'
 import { viewBottom } from './motion.js'
 import { botTintStyle } from '../shared/theme-palette.js'
 import { t } from './i18n.js'
@@ -605,14 +606,12 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   useEffect(() => () => {
     if (showLiveVoiceRef.current) closeVoiceRef.current?.()
   }, [])
+  const workerOwner = room ?? bot
+  const pendingWorkers = !away && (room ? currentPart(room) : bot?.sessionId) === sessionId ? workerOwner?.workers?.filter(isWorkerPending).length ?? 0 : 0
+  const workersExpandable = pendingWorkers > 0
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
-  const workerOwner = room ?? bot
-  const workersList = !away && workerOwner?.workers?.length && (room || bot.sessionId === sessionId)
-    ? workerOwner.workers
-    : null
-  const showWorkers = Boolean(workersList)
   useEffect(() => {
     if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null)
   }, [openExtraPod, sessionId])
@@ -622,8 +621,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
     else if (activeExtraPod === 'live-voice' && !showLiveVoice) setOpenExtraPod(null)
     else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-    else if (activeExtraPod === 'workers' && !showWorkers) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable, showWorkers])
+    else if (activeExtraPod === 'workers' && !workersExpandable) setOpenExtraPod(null)
+  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable, workersExpandable])
   useEffect(() => {
     if (externalPodOpen) setOpenExtraPod(null)
   }, [externalPodOpen])
@@ -641,11 +640,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const computerOpen = activeExtraPod === 'computer' && showComputer
   const liveVoiceOpen = activeExtraPod === 'live-voice' && showLiveVoice
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
-  const workerOpen = activeExtraPod === 'workers' && showWorkers
-  const workerCount = workersList
-    ? (workersList.filter(w => ['needs_input', 'blocked', 'queued', 'starting', 'running', 'stopping'].includes(w.status)).length
-      || (workersList.some(w => w.hasOlder) ? `${workersList.length}+` : workersList.length))
-    : 0
+  const workerOpen = activeExtraPod === 'workers' && workersExpandable
   const extraPods = [
     connStatus ? {
       id: 'connection',
@@ -654,12 +649,14 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       announcement: connStatus === 'error' ? t('Live updates paused: message too large') : t('Reconnecting…'),
       live: connStatus === 'error' ? 'assertive' : 'polite',
     } : null,
-    workersList ? {
+    pendingWorkers > 0 ? {
       id: 'workers',
       open: workerOpen,
-      count: workerCount,
-      node: h(WorkerIslandPod, { bot: workerOwner, roster, actions, open: workerOpen, onToggle: () => toggleExtraPod('workers') }),
-      announcement: `${t('Workers')} · ${workerCount}`,
+      inline: true,
+      count: pendingWorkers,
+      fit: pendingWorkers,
+      node: ({ inline }) => h(WorkerIslandPod, { bot: workerOwner, roster, actions, useWork, open: workerOpen, inline, onToggle: () => toggleExtraPod('workers'), onClose: () => setOpenExtraPod(null) }),
+      announcement: `${t('Workers')} · ${pendingWorkers}`,
       live: 'polite',
     } : null,
     showLiveVoice ? {
@@ -749,7 +746,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   useEffect(() => {
     if (approvalOpen && !showApprovals) actions.closeApproval?.()
   }, [approvalOpen, showApprovals])
-  const podRows = Math.min(2, (showGoal ? 1 : 0) + (showApprovals ? 1 : 0) + extraPods.length)
+  const pods = (showGoal ? 1 : 0) + (showApprovals ? 1 : 0) + extraPods.length
+  const podRows = pods === 1 && (showApprovals || extraPods[0]?.inline) ? 0 : Math.min(2, pods)
   // Fallback body attribute before ResizeObserver publishes --bt-island-height.
   useEffect(() => {
     if (podRows <= 0) return undefined

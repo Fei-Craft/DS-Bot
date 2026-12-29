@@ -1238,7 +1238,10 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   // and that workers pod ranks ahead of computer/member-work with polite live announcement.
   const workerRoom = {
     ...room,
-    workers: [{ id: 'w1', botId: 'a', roomId: 'r1', title: 'Run release checks', status: 'running', updatedAt: 100 }],
+    workers: [
+      { id: 'w1', botId: 'a', roomId: 'r1', title: 'Run release checks', status: 'running', updatedAt: 100 },
+      { id: 'w2', botId: 'b', roomId: 'r1', title: 'Verify bundle diff', status: 'running', updatedAt: 200 },
+    ],
   }
   const workerRoster = { ...teamRoster, roomsById: { r1: workerRoom } }
   await act(async () => {
@@ -1259,7 +1262,7 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   assert.equal(errorBar.getAttribute('aria-live'), null, 'error connection bar omits duplicate assertive aria-live inside DynamicIsland')
   assert.equal(island.querySelectorAll('[aria-live="assertive"]').length, 1, 'only one assertive live region exists in island')
   assert.match(island.querySelector('.bt-sr[data-pod-id="connection"][aria-live="assertive"]')?.textContent ?? '', /Live updates paused: message too large/)
-  assert.match(liveTextOf('workers'), /Workers · 1/, 'workers pod announces active count')
+  assert.match(liveTextOf('workers'), /Workers · 2/, 'workers pod announces active count')
 
   // Without connection/approvals, goal (rank 3) and workers (rank 5) take the top 2 primary slots
   // ahead of computer (rank 6) and member-work (rank 9).
