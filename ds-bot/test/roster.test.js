@@ -857,6 +857,9 @@ test('switching back to Direct keeps Worker history readable but prevents DM and
     const page = await call('worker-page', scope)
     const [row] = page.value
     assert.equal(row.report.summary, 'Completed in Router mode')
+    const one = await call('worker-page', { ...scope, workerId: row.id })
+    assert.deepEqual(one.value, [row])
+    assert.notEqual((await call('worker-page', { ...(scope.roomId ? { botId: 'w1' } : { roomId: scopes.find(item => item.roomId).roomId }), workerId: row.id })).ok, true)
     const target = { ...scope, botId: 'w1', workerId: row.id }
     assert.equal((await call('worker-inspect', target)).ok, true)
     const reply = await call('worker-send', { ...target, revision: row.revision, message: 'Run again' })

@@ -94,12 +94,14 @@ test('the strip `···` offers a browser tab only where the browser works', () 
   assert.deepEqual(stripMenuKeys({ canBrowse: false, canTerminal: false, canFiles: false }), ['side'])
   assert.deepEqual(stripMenuKeys({ canBrowse: false, canTerminal: true, canFiles: false }),
     ['side', 'sep', 'terminal'])
+  assert.deepEqual(stripMenuKeys({ canBrowse: false, canWorker: true, canTerminal: false, canFiles: false }), ['side', 'worker'])
 })
 
 test('the details `···` hides when it would be empty', () => {
   assert.deepEqual(drawerMenuKeys({ bot: true, canBrowse: true, canTerminal: true, canFiles: true }),
     ['browser', 'side', 'sep', 'terminal', 'files'])
   assert.deepEqual(drawerMenuKeys({ bot: true, canBrowse: false, canTerminal: false, canFiles: false }), ['side'])
+  assert.deepEqual(drawerMenuKeys({ bot: true, canBrowse: false, canWorker: true, canTerminal: false, canFiles: false }), ['side', 'worker'])
   assert.deepEqual(drawerMenuKeys({ bot: false, room: true, canBrowse: false, canTerminal: true, canFiles: true }),
     ['terminal', 'files'])
   assert.deepEqual(drawerMenuKeys({ bot: false, room: true, canBrowse: false, canTerminal: false, canFiles: false }), [])
