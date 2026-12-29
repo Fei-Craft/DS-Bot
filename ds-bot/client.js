@@ -127171,7 +127171,6 @@ function MemberWorkIslandPod({
       onToggle?.();
       return;
     }
-    onClose?.();
     if (model.kind === "dm") {
       actions.openSession?.(model.groups[0].room.id);
       return;
@@ -133388,7 +133387,27 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         open: memberWorkOpen,
         onToggle: () => toggleExtraPod("member-work"),
         onClose: closeExtraPodAndOverflow,
-        actions
+        actions: {
+          ...actions,
+          ...typeof actions.openGroupActivity === "function" ? {
+            openGroupActivity: (...args) => {
+              closeExtraPodAndOverflow();
+              return actions.openGroupActivity(...args);
+            }
+          } : null,
+          ...typeof actions.showDetails === "function" ? {
+            showDetails: (...args) => {
+              closeExtraPodAndOverflow();
+              return actions.showDetails(...args);
+            }
+          } : null,
+          ...typeof actions.openSession === "function" ? {
+            openSession: (...args) => {
+              closeExtraPodAndOverflow();
+              return actions.openSession(...args);
+            }
+          } : null
+        }
       }),
       open: memberWorkOpen,
       count: memberWorkItems,
