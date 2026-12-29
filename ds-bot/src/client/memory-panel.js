@@ -254,6 +254,8 @@ export function History({ owner, actions, undo, now }) {
   const [loadError, setLoadError] = useState('')
   const reloadInFlight = useRef(null)
   const reloadQueued = useRef(false)
+  const pagingInFlight = useRef(null)
+  const failedBefore = useRef(undefined)
   const latest = useRef(0)
   const alive = useRef(true)
   const load = useCallback(async (before) => {
@@ -261,11 +263,13 @@ export function History({ owner, actions, undo, now }) {
     try {
       const page = await actions.memoryHistory(owner.id, before)
       if (!alive.current || ticket !== latest.current) return ticket
+      failedBefore.current = undefined
       setLoadError('')
       setRows(prev => (before === undefined ? page.rows : [...(prev ?? []), ...page.rows]))
       setMore(page.more)
     } catch (failure) {
       if (!alive.current || ticket !== latest.current) return ticket
+      failedBefore.current = before
       setLoadError(failure?.message ?? String(failure))
       setRows(prev => prev ?? [])
     }
@@ -273,6 +277,8 @@ export function History({ owner, actions, undo, now }) {
   }, [owner.id])
   useEffect(() => {
     alive.current = true
+    failedBefore.current = undefined
+    pagingInFlight.current = null
     setLoadError('')
     setRows(null)
     setMore(null)
@@ -284,6 +290,8 @@ export function History({ owner, actions, undo, now }) {
       latest.current += 1
       reloadQueued.current = false
       reloadInFlight.current = null
+      pagingInFlight.current = null
+      failedBefore.current = undefined
     }
   }, [owner.id])
   const reload = ({ again = false } = {}) => {
@@ -298,6 +306,7 @@ export function History({ owner, actions, undo, now }) {
         do {
           reloadQueued.current = false
           latest.current += 1
+          pagingInFlight.current = null
           setPaging(false)
           await load()
         } while (reloadQueued.current && alive.current && reloadInFlight.current === run)
@@ -313,27 +322,45 @@ export function History({ owner, actions, undo, now }) {
     return run
   }
   const undoRow = async row => (await undo(row) ? reload({ again: true }) : false)
-  const moreClick = async () => {
-    if (!alive.current || paging || reloadInFlight.current) return
+  const loadMore = (cursor = more) => {
+    if (!alive.current || reloadInFlight.current || cursor == null) return Promise.resolve()
+    if (pagingInFlight.current) return pagingInFlight.current
     setPaging(true)
-    let ticket
-    try {
-      ticket = await load(more)
-    } finally {
-      if (alive.current && ticket === latest.current) setPaging(false)
-    }
+    const run = (async () => {
+      let ticket
+      try {
+        ticket = await load(cursor)
+      } finally {
+        if (pagingInFlight.current === run) {
+          pagingInFlight.current = null
+          if (alive.current && ticket === latest.current) setPaging(false)
+        }
+      }
+    })()
+    pagingInFlight.current = run
+    return run
   }
+  const retryLoad = () => (
+    failedBefore.current !== undefined ? loadMore(failedBefore.current) : reload()
+  )
   if (rows === null) return h(Skeleton)
-  if (loadError) {
+  if (loadError && rows.length === 0) {
     return h(RecoverableError, {
       message: hostText(loadError),
-      onRetry: () => reload(),
+      onRetry: retryLoad,
+      retrying: reloading,
     })
   }
   if (rows.length === 0) return h('div', { className: 'bt-mem-none' }, t('No changes yet'))
   return h('div', { className: 'bt-mem-entries' },
+    loadError ? h(RecoverableError, {
+      compact: true,
+      message: hostText(loadError),
+      onRetry: retryLoad,
+      retrying: paging || reloading,
+    }) : null,
     h('ul', { className: 'bt-mem-list' }, rows.map(row => h(HistoryRow, { key: row.id, row, undo: undoRow, now }))),
-    more ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: paging || reloading, onClick: () => void moreClick() }, t('Load more')) : null)
+    more ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: paging || reloading, onClick: () => void loadMore() }, t('Load more')) : null)
 }
 
 function Reply({ answer, dismiss }) {

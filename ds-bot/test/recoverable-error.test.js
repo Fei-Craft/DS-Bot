@@ -976,3 +976,92 @@ test('RecoverableError swallows rejecting async onRetry without unhandledRejecti
   assert.equal(unhandled.length, 0, 'rejecting async onRetry must not emit unhandledRejection')
   assert.equal(findButtons(tree, 'Retry')[0].props.disabled, false, 'busy state must clear after rejection')
 })
+
+test('History preserves existing rows with compact RecoverableError on Load more failure and replays failed cursor on Retry', async () => {
+  const rt = createRuntime()
+  const { History } = await loadModules(rt.react)
+  const now = Date.parse('2026-12-26T00:00:00Z')
+  const rowA = { id: 'a', time: '2026-12-25T23:59:00Z', by: 'user', kind: 'add', text: 'Fact A', restored: false }
+  const rowB = { id: 'b', time: '2026-12-25T23:58:00Z', by: 'user', kind: 'add', text: 'Fact B', restored: false }
+  const rowC = { id: 'c', time: '2026-12-25T23:57:00Z', by: 'user', kind: 'add', text: 'Fact C', restored: false }
+
+  const calls = []
+  let resolveRetryPage
+  const actions = {
+    memoryHistory: (_id, before) => {
+      calls.push(before)
+      if (calls.length === 1) return Promise.resolve({ rows: [rowA, rowB], more: 'c2' })
+      if (calls.length === 2) return Promise.reject(new Error('Page read failed'))
+      if (calls.length === 3) return new Promise(resolve => { resolveRetryPage = resolve })
+      if (calls.length === 4) return Promise.reject(new Error('Undo reload failed'))
+      return Promise.resolve({ rows: [{ ...rowA, restored: true }, rowB], more: 'c2' })
+    },
+  }
+  const el = () => rt.react.createElement(History, {
+    owner: { id: 'b1', name: 'Bot' },
+    actions,
+    undo: async () => true,
+    now,
+  })
+
+  // 1. Initial load succeeds with first page.
+  rt.render(el())
+  await tick()
+  let tree = rt.render(el())
+  assert.deepEqual(calls, [undefined])
+  assert.ok(collectText(tree).includes('Fact A'))
+  assert.ok(collectText(tree).includes('Fact B'))
+  assert.ok(findButtons(tree, 'Load more')[0])
+
+  // 2. Load more fails: existing rows and Load more stay visible alongside compact RecoverableError banner.
+  findButtons(tree, 'Load more')[0].props.onClick()
+  await tick()
+  tree = rt.render(el())
+  assert.deepEqual(calls, [undefined, 'c2'])
+  const alerts = findAlerts(tree)
+  assert.equal(alerts.length, 1)
+  assert.ok(String(alerts[0].props.className).includes('bt-rec-err-inline'), 'pagination failure should render compact RecoverableError banner')
+  assert.ok(collectText(tree).includes('Page read failed'))
+  assert.ok(collectText(tree).includes('Fact A'), 'existing rows must remain visible after Load more failure')
+  assert.ok(collectText(tree).includes('Fact B'))
+  assert.equal(findButtons(tree, 'Load more')[0]?.props.disabled, false)
+
+  // 3. Clicking Retry replays the failed cursor ('c2'), disabling Load more and deduplicating while in flight.
+  findButtons(tree, 'Retry')[0].props.onClick()
+  tree = rt.render(el())
+  assert.deepEqual(calls, [undefined, 'c2', 'c2'])
+  assert.equal(findButtons(tree, 'Retrying…')[0]?.props.disabled, true)
+  assert.equal(findButtons(tree, 'Load more')[0]?.props.disabled, true)
+  findButtons(tree, 'Load more')[0].props.onClick()
+  assert.equal(calls.length, 3, 'Load more click during Retry must not duplicate pagination request')
+
+  // 4. Pagination retry succeeds: clears banner and appends rowC.
+  resolveRetryPage({ rows: [rowC], more: 'c3' })
+  await tick()
+  tree = rt.render(el())
+  assert.equal(findAlerts(tree).length, 0)
+  assert.ok(collectText(tree).includes('Fact A'))
+  assert.ok(collectText(tree).includes('Fact B'))
+  assert.ok(collectText(tree).includes('Fact C'))
+  assert.equal(findButtons(tree, 'Load more')[0]?.props.disabled, false)
+
+  // 5. Undo reload failure also preserves rows in compact banner and Retry replays first-page reload (undefined).
+  findButtons(tree, 'Undo')[0].props.onClick()
+  tree = rt.render(el())
+  findButtons(tree, 'Undo')[0].props.onClick()
+  await tick()
+  tree = rt.render(el())
+  assert.deepEqual(calls, [undefined, 'c2', 'c2', undefined])
+  assert.equal(findAlerts(tree).length, 1)
+  assert.ok(String(findAlerts(tree)[0].props.className).includes('bt-rec-err-inline'))
+  assert.ok(collectText(tree).includes('Undo reload failed'))
+  assert.ok(collectText(tree).includes('Fact A'))
+
+  findButtons(tree, 'Retry')[0].props.onClick()
+  await tick()
+  tree = rt.render(el())
+  assert.deepEqual(calls, [undefined, 'c2', 'c2', undefined, undefined])
+  assert.equal(findAlerts(tree).length, 0)
+  rt.cleanup()
+})
+

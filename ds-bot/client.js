@@ -79464,6 +79464,8 @@ function History({ owner, actions, undo, now: now3 }) {
   const [loadError, setLoadError] = (0, import_react60.useState)("");
   const reloadInFlight = (0, import_react60.useRef)(null);
   const reloadQueued = (0, import_react60.useRef)(false);
+  const pagingInFlight = (0, import_react60.useRef)(null);
+  const failedBefore = (0, import_react60.useRef)(void 0);
   const latest = (0, import_react60.useRef)(0);
   const alive = (0, import_react60.useRef)(true);
   const load = (0, import_react60.useCallback)(async (before) => {
@@ -79471,11 +79473,13 @@ function History({ owner, actions, undo, now: now3 }) {
     try {
       const page = await actions.memoryHistory(owner.id, before);
       if (!alive.current || ticket !== latest.current) return ticket;
+      failedBefore.current = void 0;
       setLoadError("");
       setRows((prev) => before === void 0 ? page.rows : [...prev ?? [], ...page.rows]);
       setMore(page.more);
     } catch (failure) {
       if (!alive.current || ticket !== latest.current) return ticket;
+      failedBefore.current = before;
       setLoadError(failure?.message ?? String(failure));
       setRows((prev) => prev ?? []);
     }
@@ -79483,6 +79487,8 @@ function History({ owner, actions, undo, now: now3 }) {
   }, [owner.id]);
   (0, import_react60.useEffect)(() => {
     alive.current = true;
+    failedBefore.current = void 0;
+    pagingInFlight.current = null;
     setLoadError("");
     setRows(null);
     setMore(null);
@@ -79494,6 +79500,8 @@ function History({ owner, actions, undo, now: now3 }) {
       latest.current += 1;
       reloadQueued.current = false;
       reloadInFlight.current = null;
+      pagingInFlight.current = null;
+      failedBefore.current = void 0;
     };
   }, [owner.id]);
   const reload = ({ again = false } = {}) => {
@@ -79508,6 +79516,7 @@ function History({ owner, actions, undo, now: now3 }) {
         do {
           reloadQueued.current = false;
           latest.current += 1;
+          pagingInFlight.current = null;
           setPaging(false);
           await load();
         } while (reloadQueued.current && alive.current && reloadInFlight.current === run2);
@@ -79523,29 +79532,45 @@ function History({ owner, actions, undo, now: now3 }) {
     return run2;
   };
   const undoRow = async (row) => await undo(row) ? reload({ again: true }) : false;
-  const moreClick = async () => {
-    if (!alive.current || paging || reloadInFlight.current) return;
+  const loadMore = (cursor = more) => {
+    if (!alive.current || reloadInFlight.current || cursor == null) return Promise.resolve();
+    if (pagingInFlight.current) return pagingInFlight.current;
     setPaging(true);
-    let ticket;
-    try {
-      ticket = await load(more);
-    } finally {
-      if (alive.current && ticket === latest.current) setPaging(false);
-    }
+    const run2 = (async () => {
+      let ticket;
+      try {
+        ticket = await load(cursor);
+      } finally {
+        if (pagingInFlight.current === run2) {
+          pagingInFlight.current = null;
+          if (alive.current && ticket === latest.current) setPaging(false);
+        }
+      }
+    })();
+    pagingInFlight.current = run2;
+    return run2;
   };
+  const retryLoad = () => failedBefore.current !== void 0 ? loadMore(failedBefore.current) : reload();
   if (rows2 === null) return (0, import_react60.createElement)(Skeleton);
-  if (loadError) {
+  if (loadError && rows2.length === 0) {
     return (0, import_react60.createElement)(RecoverableError, {
       message: hostText(loadError),
-      onRetry: () => reload()
+      onRetry: retryLoad,
+      retrying: reloading
     });
   }
   if (rows2.length === 0) return (0, import_react60.createElement)("div", { className: "bt-mem-none" }, t("No changes yet"));
   return (0, import_react60.createElement)(
     "div",
     { className: "bt-mem-entries" },
+    loadError ? (0, import_react60.createElement)(RecoverableError, {
+      compact: true,
+      message: hostText(loadError),
+      onRetry: retryLoad,
+      retrying: paging || reloading
+    }) : null,
     (0, import_react60.createElement)("ul", { className: "bt-mem-list" }, rows2.map((row) => (0, import_react60.createElement)(HistoryRow, { key: row.id, row, undo: undoRow, now: now3 }))),
-    more ? (0, import_react60.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: paging || reloading, onClick: () => void moreClick() }, t("Load more")) : null
+    more ? (0, import_react60.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: paging || reloading, onClick: () => void loadMore() }, t("Load more")) : null
   );
 }
 function Reply({ answer, dismiss }) {
