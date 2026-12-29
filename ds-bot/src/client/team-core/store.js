@@ -100,6 +100,7 @@ export function createTeamStore({
     pendingOpen: null,
     settings: null,
     releaseNotes: null,
+    announcements: null,
     memory: null,
     toast: null,
     signIn: null,

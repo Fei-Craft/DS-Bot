@@ -147,6 +147,25 @@ test('openModels opens DS Bot settings on the Models page and closes the menus',
   assert.deepEqual(ui.getSnapshot().settings, { page: 'overview', id: null })
 })
 
+test('openSettings({ reopen: true }) uses a monotonic session across close and reopen', () => {
+  const { actions, ui } = bench()
+  actions.openSettings('overview', null, { reopen: true })
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'overview', id: null, session: 1 })
+  actions.closeSettings()
+  assert.equal(ui.getSnapshot().settings, null)
+  // Reopening during the linger exit window must still receive a fresh key.
+  actions.openSettings('overview', null, { reopen: true })
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'overview', id: null, session: 2 })
+  actions.openSettings('models')
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'models', id: null, session: 2 })
+  actions.closeSettings()
+  actions.openSettings('overview')
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'overview', id: null })
+  ui.set(state => ({ ...state, settings: { page: 'overview', id: null, session: 5 } }))
+  actions.openSettings('overview', null, { reopen: true })
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'overview', id: null, session: 6 })
+})
+
 test('the details status line asks the host for one Bot\'s current part', async () => {
   const { actions, sent, pulls } = bench()
   await actions.runStats('chief')
@@ -628,3 +647,28 @@ for (const view of ['details', 'task', 'plugin:notes']) {
     if (view === 'task') assert.equal(ui.getSnapshot().task.taskId, 't1')
   })
 }
+
+test('closing on a different chat clears the old temporary document origin', async () => {
+  const { ui } = createTeamStore()
+  const { actions } = sideAppBench(async () => ({}), {}, { ui })
+  await actions.openSideApp('bot1', card)
+  ui.set(state => ({ ...state, rightPanel: { tabs: ['files'], tab: 'files' } }))
+  actions.followPanel('bot2')
+  actions.closePanel()
+  actions.showDetails('bot1', 'permissions')
+  const reader = await actions.openSideApp('bot1', card)
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().details, 'bot1')
+  assert.equal(ui.getSnapshot().tab, 'permissions')
+})
+
+test('following a temporary document to Classic clears its file and tracks pending tabs', async () => {
+  const { ui } = createTeamStore()
+  const { actions } = sideAppBench(async () => ({}), {}, { ui })
+  await actions.openSideApp('bot1', card)
+  const tabs = ['plugin:gone']
+  ui.set(state => ({ ...state, rightPanel: { tabs, tab: tabs[0] } }))
+  actions.followPanel('classic')
+  assert.equal(ui.getSnapshot().fileTab, null)
+  assert.equal(ui.getSnapshot().collapseEmptyTabs, tabs)
+})

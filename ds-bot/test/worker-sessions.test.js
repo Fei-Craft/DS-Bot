@@ -17,6 +17,7 @@ import { WORKER_LIMITS, WORKER_SCHEMA, workerJournal } from '../src/host/worker-
 import { workerEnvelope, workerJobOutcome, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
 import { normalizeWorkerConfig, workerRoute } from '../src/host/worker-routing.js'
 import { install } from '../src/host/worker-sessions.js'
+import { isWorkerResultSource } from '../src/shared/worker-source.js'
 import { fakeContext } from './fake-ctx.js'
 import { addFsOpenHook, createRealDshWebHost, settle } from './web-dm-send-durability-helpers.js'
 
@@ -81,12 +82,14 @@ test('a waiting sibling survives restart, a late result cannot wake twice, and a
     const inbox = db.listInbox('fg:b', { includeNotes: true })
     assert.equal(inbox.length, 1)
     assert.equal(inbox[0].kind, 'result')
+    assert.equal(isWorkerResultSource(inbox[0].payload), true)
     assert.match(inbox[0].payload.renderedText, /Selected B/)
     assert.match(inbox[0].payload.renderedText, /Drafted/)
     assert.equal(db.peekReady().length, 1)
+    assert.deepEqual(rt.publicWorkersOf('b').map(w => w.batchClosed), [true, true])
     assert.equal(db.workers.settle(revision, done, assert.fail), undefined)
     const next = db.workers.amend(db.workers.get(first.id), 'Check', 'later').worker
-    assert.equal(next.delivery, 'direct')
+    assert.equal(next.delivery, 'synthesize', 'the batch is closed, so a later round needs its own reply')
   } finally {
     await ctx.fiber.dispose()
     db.close()
@@ -327,6 +330,66 @@ test('a Worker decision wakes the Router once only after turn end; a late direct
     assert.equal(db.workers.amend(blocked, 'Q3', 'decision').worker.status, 'queued')
   } finally {
     await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
+test('a Worker result wakes the Bot to report unless the dispatch asked for a card or silence', async () => {
+  for (const [delivery, status, wakes] of [
+    [undefined, 'completed', true], [undefined, 'partial', true], [undefined, 'failed', true],
+    ['direct', 'completed', false], ['silent', 'completed', false],
+  ]) {
+    const ctx = new Context()
+    const db = openCoordinationDb({ path: ':memory:' })
+    const kicks = []
+    try {
+      const rt = runtime(ctx, db, {
+        kickScheduler: async target => kicks.push(target),
+        resolveModel: () => new Promise(() => {}),
+      })
+      const start = rt.teamTools.find(t => t.name === 'worker_start')
+      const exec = { agent: { id: 'dm', session: { snapshotEvents: () => [] } }, callId: 'start' }
+      const { id } = JSON.parse(await start.execute({ title: 'Check', goal: 'Check', answer_only: true, ...(delivery ? { delivery } : {}) }, exec))
+      await delay(0)
+      db.workers.change(db.workers.get(id), ['queued', 'starting'], {
+        status: 'running', sessionId: 'ws', candidate: { status, summary: 'Checked.' },
+      })
+      await rt.recoverWorkers()
+      const end = { type: 'turn/end', data: { reason: { kind: 'completed' } } }
+      ctx.emit('session/event', { id: 'ws', snapshotEvents: () => [
+        { type: 'user/message', data: { source: { idempotencyKey: db.workers.get(id).runId } } }, end,
+      ] }, end)
+      await delay(0)
+      const label = `${delivery ?? 'default'} ${status}`
+      assert.equal(db.workers.get(id).status, status, label)
+      const [receipt] = db.listInbox('fg:b', { includeNotes: true })
+      assert.equal(receipt.kind, wakes ? 'result' : 'note', label)
+      assert.equal(isWorkerResultSource(receipt.payload), wakes, label)
+      assert.equal(db.peekReady().length, wakes ? 1 : 0, label)
+      assert.deepEqual(kicks, wakes ? [{ botId: bot.id }] : [], label)
+    } finally {
+      await ctx.fiber.dispose()
+      db.close()
+    }
+  }
+})
+
+test('a follow-up on settled private work reports back; answers, silent work and groups keep their delivery', () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  try {
+    const follow = (patch, report) => {
+      const { worker } = db.workers.accept({ ...brief, ...patch }, JSON.stringify([patch, report]))
+      const settled = db.workers.settle(worker, report, () => {})
+      return db.workers.amend(settled, 'Continue', undefined).worker.delivery
+    }
+    assert.equal(follow({ delivery: 'direct' }, done), 'synthesize')
+    assert.equal(follow({ delivery: 'direct' }, { status: 'needs_input', summary: 'Which?' }), 'direct')
+    assert.equal(follow({ delivery: 'silent' }, done), 'silent')
+    assert.equal(follow({ delivery: 'direct', roomId: 'room' }, done), 'direct')
+    const { workers: [first] } = db.workers.acceptBatch([{ ...brief, title: 'A' }, { ...brief, title: 'B' }], 'open-batch')
+    const early = db.workers.settle(first, done, assert.fail)
+    assert.equal(db.workers.amend(early, 'Continue', undefined).worker.delivery, 'aggregate', 'an open batch still answers once')
+  } finally {
     db.close()
   }
 })

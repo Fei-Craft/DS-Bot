@@ -13,6 +13,7 @@ import { eventAttachmentBlocks, findReceivedAttachment, receivedAttachmentAtPath
 import { serviceOf } from './services.js'
 import { own } from './store.js'
 import { toolCallerBotId } from './threads.js'
+import { normalizeVoicePrefs, resolveVoicePrefs } from '../shared/voice-prefs.js'
 
 // The text answer every team tool gives (tools.js exports the same shape).
 const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
@@ -511,10 +512,11 @@ export function install(rt) {
   const TTS_VOICES = VOICES
   async function synthesize(body, signal) {
     const prefs = servicePrefs(rt)
-    if (prefs.tts !== 'deepseek') throw unavailable('DeepSeek text-to-speech is off. Turn it on in DS Bot settings.')
+    const voicePrefs = resolveVoicePrefs(rt.state?.prefs)
+    if (voicePrefs.ttsEngine !== 'deepseek') throw unavailable('DeepSeek text-to-speech is off. Turn it on in DS Bot settings.')
     const text = typeof body?.text === 'string' ? body.text : ''
     if (text.trim() === '') throw invalid('Give the text to read')
-    const voice = body?.voice === undefined ? prefs.voice : String(body.voice)
+    const voice = body?.voice === undefined ? (voicePrefs.ttsVoice || prefs.voice) : String(body.voice)
     if (!TTS_VOICES.includes(voice)) throw invalid(`Voice must be one of ${TTS_VOICES.join(', ')}`)
     const billed = billedLength(text)
     if (billed > TTS_BILLED_MAX) throw invalid(`The text is too long to read in one go (${billed} billed characters; at most ${TTS_BILLED_MAX}). Split it into shorter parts.`)
@@ -877,6 +879,7 @@ export function install(rt) {
       throw invalid('DeepSeek services config must be an object')
     }
     const previous = own(rt.state.prefs, 'deepseekServices')
+    const previousVoice = own(rt.state.prefs, 'voice')
     const current = previous ?? {}
     const next = { ...current }
     if (Object.hasOwn(body, 'ocr')) {
@@ -902,11 +905,35 @@ export function install(rt) {
     const cleaned = normalizeServices(next)
     if (Object.keys(cleaned).length === 0) delete rt.state.prefs.deepseekServices
     else rt.state.prefs.deepseekServices = cleaned
+    // Keep unified `prefs.voice` synchronized when DeepSeek TTS/voice/ASR changes here.
+    if (previousVoice && (Object.hasOwn(body, 'tts') || Object.hasOwn(body, 'voice') || Object.hasOwn(body, 'asr'))) {
+      const syncedVoice = { ...previousVoice }
+      if (Object.hasOwn(body, 'tts')) {
+        if (cleaned.tts === 'deepseek') {
+          syncedVoice.ttsEngine = 'deepseek'
+          syncedVoice.ttsVoice = cleaned.voice ?? 'stella'
+        } else if (syncedVoice.ttsEngine === 'deepseek') {
+          syncedVoice.ttsEngine = 'system'
+          delete syncedVoice.ttsVoice
+        }
+      } else if (Object.hasOwn(body, 'voice') && syncedVoice.ttsEngine === 'deepseek') {
+        if (cleaned.voice) syncedVoice.ttsVoice = cleaned.voice
+        else delete syncedVoice.ttsVoice
+      }
+      if (Object.hasOwn(body, 'asr') && cleaned.asr === false && syncedVoice.asrEngine === 'deepseek') {
+        delete syncedVoice.asrEngine
+      }
+      const cleanedVoice = normalizeVoicePrefs(syncedVoice)
+      if (Object.keys(cleanedVoice).length === 0) delete rt.state.prefs.voice
+      else rt.state.prefs.voice = cleanedVoice
+    }
     try {
       await rt.save()
     } catch (error) {
       if (previous === undefined) delete rt.state.prefs.deepseekServices
       else rt.state.prefs.deepseekServices = previous
+      if (previousVoice === undefined) delete rt.state.prefs.voice
+      else rt.state.prefs.voice = previousVoice
       throw error
     }
     syncOcrTool()
