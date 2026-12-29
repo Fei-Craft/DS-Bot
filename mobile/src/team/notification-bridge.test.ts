@@ -149,7 +149,7 @@ test('Android finalResultOnly isolates progress tags so Turn 2 progress never ov
     { hostId: 'h1', boot: 'b-1', appActive: false, dedupe: true, supportsChatDone: true },
   )
   await bridgeMod.deliverSystemNotice(
-    { seq: 11, kind: 'done', botId: 'b1', name: 'Chief', text: 'Turn 1 answer.' },
+    { seq: 11, kind: 'chat-done', botId: 'b1', name: 'Chief', text: 'Turn 1 answer.' },
     { hostId: 'h1', boot: 'b-1', appActive: false, dedupe: true, supportsChatDone: true },
   )
   await bridgeMod.deliverSystemNotice(
@@ -183,7 +183,7 @@ test('iOS finalResultOnly clears progress before posting seq-scoped done and pre
     { hostId: 'h1', boot: 'b-1', appActive: false, dedupe: true, supportsChatDone: true },
   )
   await bridgeMod.deliverSystemNotice(
-    { seq: 11, kind: 'done', botId: 'b1', name: 'Chief', text: 'Turn 1 answer.' },
+    { seq: 11, kind: 'chat-done', botId: 'b1', name: 'Chief', text: 'Turn 1 answer.' },
     { hostId: 'h1', boot: 'b-1', appActive: false, dedupe: true, supportsChatDone: true },
   )
   await bridgeMod.deliverSystemNotice(
@@ -191,7 +191,7 @@ test('iOS finalResultOnly clears progress before posting seq-scoped done and pre
     { hostId: 'h1', boot: 'b-1', appActive: false, dedupe: true, supportsChatDone: true },
   )
   await bridgeMod.deliverSystemNotice(
-    { seq: 13, kind: 'done', botId: 'b1', name: 'Chief', text: 'Turn 2 answer.' },
+    { seq: 13, kind: 'chat-done', botId: 'b1', name: 'Chief', text: 'Turn 2 answer.' },
     { hostId: 'h1', boot: 'b-1', appActive: false, dedupe: true, supportsChatDone: true },
   )
 
@@ -216,7 +216,7 @@ test('out-of-order filtered done push with advanceCursorOnFilter=false does not 
   reset('android', {})
 
   const donePosted = await bridgeMod.deliverSystemNotice(
-    { seq: 21, kind: 'done', botId: 'b1', name: 'Chief', text: 'All done.' },
+    { seq: 21, kind: 'chat-done', botId: 'b1', name: 'Chief', text: 'All done.' },
     { hostId: 'h1', boot: 'b-1', appActive: false, dedupe: true, advanceCursorOnFilter: false, supportsChatDone: true },
   )
   const msgPosted = await bridgeMod.deliverSystemNotice(

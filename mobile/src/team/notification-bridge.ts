@@ -218,9 +218,19 @@ export async function registerHostPushEndpoint(
   hostId: string,
   call: (endpoint: string, payload?: unknown) => Promise<unknown>,
   endpoint: string,
+  options?: { chatDone?: boolean },
 ): Promise<void> {
   try {
-    await call('push-register', { kind: 'unifiedpush', endpoint })
+    let chatDone = options?.chatDone
+    if (chatDone === undefined) {
+      const prefs = readNotifyPrefsFromRecord(await readPrefs())
+      chatDone = prefs.enabled && prefs.replies && prefs.finalResultOnly
+    }
+    await call('push-register', {
+      kind: 'unifiedpush',
+      endpoint,
+      ...(chatDone ? { chatDone: true } : {}),
+    })
     setHostPushSyncState(hostId, 'synced')
   } catch {
     setHostPushSyncState(hostId, 'failed')
@@ -245,7 +255,9 @@ export async function syncPushEndpointWithHost(
   const status = await getBackgroundStatus()
   if (status === null) return
   if (status.unifiedPushEndpoint) {
-    await registerHostPushEndpoint(hostId, call, status.unifiedPushEndpoint)
+    const prefs = readNotifyPrefsFromRecord(await readPrefs())
+    const chatDone = capabilities.includes('chat-done') && prefs.enabled && prefs.replies && prefs.finalResultOnly
+    await registerHostPushEndpoint(hostId, call, status.unifiedPushEndpoint, { chatDone })
   } else if (status.unifiedPushDisabled) {
     // Clean up any stale registration on a computer that was offline when UnifiedPush was turned off.
     await unregisterHostPushEndpoint(hostId, call)

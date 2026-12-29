@@ -183,6 +183,7 @@ test('buildOpenChatUrl round-trips with parseOpenChatUrl and formatNoticePublicB
   assert.equal(formatNoticePublicBody({ kind: 'secret', name: 'Chief', text: 'TOP_SECRET_KEY' }), 'Waiting for a secret')
   assert.equal(formatNoticePublicBody({ kind: 'message', name: 'Chief', text: 'Private reply body' }), 'New reply')
   assert.equal(formatNoticePublicBody({ kind: 'done', name: 'Chief', text: 'Private final answer' }), 'Finished')
+  assert.equal(formatNoticePublicBody({ kind: 'chat-done', name: 'Chief', text: 'Private final answer' }), 'Finished')
   setLang('system')
 })
 
@@ -193,16 +194,19 @@ test('finalResultOnly silences intermediate 1:1 messages, alerts on 1:1 done wit
   assert.equal(on.finalResultOnly, true)
 
   const dmMsg = { seq: 10, kind: 'message', botId: 'b1', name: 'Chief', text: 'Checking logs…' }
-  const dmDone = { seq: 11, kind: 'done', botId: 'b1', name: 'Chief', text: 'All tests passed.' }
+  const dmDone = { seq: 11, kind: 'chat-done', botId: 'b1', name: 'Chief', text: 'All tests passed.' }
+  const legacyDone = { seq: 15, kind: 'done', botId: 'b1', name: 'Chief', text: 'Background job finished.' }
   const groupMsg = { seq: 12, kind: 'group', botId: 'b1', roomId: 'r1', title: 'Core', name: 'Chief', text: 'Merged' }
   const groupDone = { seq: 13, kind: 'done', botId: 'b1', roomId: 'r1', title: 'Core', name: 'Chief', text: '' }
   const approval = { seq: 14, kind: 'approval', botId: 'b1', name: 'Chief', text: 'run_shell' }
 
-  // Default mode (finalResultOnly = false): 1:1 message alerts loudly, 1:1 done is suppressed to avoid duplicate alerts.
+  // Default mode (finalResultOnly = false): 1:1 message alerts loudly, 1:1 chat-done is suppressed to avoid duplicate alerts,
+  // while legacy `done` notices keep their original behavior across both 1:1 and group chats.
   const msgDefault = shouldPostSystemNotification(dmMsg, off, { appActive: false, activeChat: null, hostId: 'h1' })
   assert.ok(msgDefault)
   assert.equal(isSilentSystemNotification(dmMsg, off), false)
   assert.equal(shouldPostSystemNotification(dmDone, off, { appActive: false, activeChat: null, hostId: 'h1' }), null)
+  assert.ok(shouldPostSystemNotification(legacyDone, off, { appActive: false, activeChat: null, hostId: 'h1' }))
   assert.ok(shouldPostSystemNotification(groupDone, off, { appActive: false, activeChat: null, hostId: 'h1' }))
 
   // Final-result-only mode: 1:1 message is delivered silently under a dedicated `:progress`

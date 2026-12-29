@@ -227,6 +227,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Alerts': '提醒类型', 'Replies & completions': '回复与任务完成',
   'Final result only': '仅最终结果提醒',
   'Deliver intermediate 1:1 messages silently and only alert when the Bot finishes.': '私聊过程消息静默送达，仅在 Bot 完成回复时响铃或震动。',
+  'Update DS Bot on the computer to enable final-result-only notifications.': '请先更新电脑上的 DS Bot 以开启仅最终结果提醒。',
   'Group messages': '群聊消息', 'Show message preview': '显示消息预览',
   'Background delivery': '后台与离线送达', 'Background mode': '后台模式',
   'Periodic': '定时同步', 'Instant': '实时保活', 'Unrestricted battery': '电池无限制',

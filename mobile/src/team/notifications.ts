@@ -63,7 +63,7 @@ export const NEEDS_YOU_NOTICE_KINDS = new Set([
   'alert',
 ])
 
-export const REPLY_NOTICE_KINDS = new Set(['message', 'done'])
+export const REPLY_NOTICE_KINDS = new Set(['message', 'done', 'chat-done'])
 export const GROUP_NOTICE_KINDS = new Set(['group'])
 
 export const ALL_NOTICE_KINDS = new Set([
@@ -147,9 +147,9 @@ export function shouldPostSystemNotification(
   if (info.category === 'needs_you' && !prefs.needsYou) return null
   if (info.category === 'replies' && !prefs.replies) return null
   if (info.category === 'groups' && !prefs.groups) return null
-  // 1:1 turn-end `done` duplicates the final `message` alert unless final-result-only
-  // mode silenced intermediate messages; group `done` notices stay enabled either way.
-  if (notice.kind === 'done' && info.target.kind === 'bot' && !prefs.finalResultOnly) return null
+  // 1:1 turn-end `chat-done` alerts only when final-result-only mode silenced intermediate
+  // messages; legacy `done` notices keep their original behavior across all chats.
+  if (notice.kind === 'chat-done' && !prefs.finalResultOnly) return null
   // While the app is active in foreground, in-app banners handle other chats and
   // the open chat already displays its own live stream and cards.
   if (ctx.appActive) return null
@@ -175,7 +175,7 @@ export function shouldShowInAppBanner(notice: NoticeEntry, prefs: NotifyPrefs, s
   const effective = effectiveNotifyPrefs(prefs, supportsChatDone)
   const isRoom = typeof notice.roomId === 'string' && notice.roomId !== ''
   if (isRoom) return true
-  if (notice.kind === 'done') return effective.finalResultOnly
+  if (notice.kind === 'chat-done') return effective.finalResultOnly
   if (notice.kind === 'message') return !effective.finalResultOnly
   return true
 }
@@ -189,7 +189,7 @@ export function isFinalResultOnlyProgress(classified: ClassifiedNotice, notice: 
 }
 
 export function isFinalResultOnlyDone(classified: ClassifiedNotice, notice: NoticeEntry, prefs: NotifyPrefs): boolean {
-  return prefs.finalResultOnly && classified.target.kind === 'bot' && notice.kind === 'done'
+  return prefs.finalResultOnly && classified.target.kind === 'bot' && notice.kind === 'chat-done'
 }
 
 export function androidNotificationTag(classified: ClassifiedNotice, notice: NoticeEntry, prefs: NotifyPrefs): string {
@@ -259,6 +259,7 @@ export function formatNoticeNotification(
     case 'alert':
       return { title, body: show ? snippet : t('Waiting for you') }
     case 'done':
+    case 'chat-done':
       return { title, body: show ? snippet : t('Finished') }
     case 'group':
       return { title, body: show ? snippet : t('New group message') }

@@ -1073,7 +1073,7 @@ test('a phone hears of what a Bot did by itself when it is done, and nothing of 
   assert.deepEqual(await heard(), [])
   host.say('b', 'The links are fixed.')
   host.end('b')
-  assert.deepEqual(await heard(), [['message', 'The links are fixed.'], ['done', 'The links are fixed.']])
+  assert.deepEqual(await heard(), [['message', 'The links are fixed.'], ['chat-done', 'The links are fixed.']])
   // A try that failed is made again, and says it then. Where the user writes, they hear it at once.
   await host.look()
   host.say('b', 'Let me see.', 'bash')

@@ -52,11 +52,11 @@ async function handlePushWakeup(rawPayload?: string): Promise<void> {
   const matched = await openPushFromCandidates(candidates, identity, envelope, resolveDshClientIdentity)
   if (matched === null) return
   const { computer, opened, hostId } = matched
-  const supportsChatDone = typeof opened.payload.chatDone === 'boolean'
-    ? opened.payload.chatDone
-    : computer.supportsChatDone
-  if (typeof opened.payload.chatDone === 'boolean' && computer.supportsChatDone !== opened.payload.chatDone) {
-    await setComputerSupportsChatDone(hostId, opened.payload.chatDone).catch(() => {})
+  // Treat the envelope's own `chatDone` flag as authoritative so a downgraded host or
+  // an un-synced offline toggle never fails open and silences the only `message` push.
+  const supportsChatDone = opened.payload.chatDone === true
+  if (supportsChatDone && computer.supportsChatDone !== true) {
+    await setComputerSupportsChatDone(hostId, true).catch(() => {})
   }
   await deliverSystemNotice(opened.payload.notice, {
     hostId,

@@ -69,7 +69,7 @@ export const CAPABILITIES = [
   'chat-done',
 ]
 const RAW_BYTES = Symbol.for('dsbot.host.rawBytes')
-export const NOTICE_KINDS = ['message', 'group', 'done', 'question', 'view', 'approval', 'secret', 'connector', 'handoff', 'learning', 'mail', 'computer', 'goal', 'blocked', 'paused', 'alert']
+export const NOTICE_KINDS = ['message', 'group', 'done', 'chat-done', 'question', 'view', 'approval', 'secret', 'connector', 'handoff', 'learning', 'mail', 'computer', 'goal', 'blocked', 'paused', 'alert']
 // The notice each kind of inbox item sends (inbox.js). A source's own kinds send 'alert'.
 const INBOX_NOTICE_KIND = {
   question: 'question', view: 'view', approval: 'approval', secret: 'secret', connector: 'connector',
@@ -646,7 +646,7 @@ export function install(rt) {
   const offInbox = rt.onInboxAdded?.((item) => {
     if ((item.kind === 'question' || item.kind === 'view') && item.sessionId) {
       const tracked = chatTurns.get(item.sessionId)
-      const suppressedTurn = tracked?.turn ?? rt.live?.get(item.sessionId)?.turn
+      const suppressedTurn = rt.live?.get(item.sessionId)?.turn ?? tracked?.turn
       if (suppressedTurn !== undefined) {
         chatTurns.set(item.sessionId, {
           botId: tracked?.botId ?? item.botId,
@@ -699,7 +699,7 @@ export function install(rt) {
           && !isExchange(turn ?? tracked.turn)
           && reasonKind !== 'aborted' && reasonKind !== 'error' && reasonKind !== 'yielded'
         ) {
-          botNotice(tracked.botId, { kind: 'done', sessionId: id, text: tracked.lastText })
+          botNotice(tracked.botId, { kind: 'chat-done', sessionId: id, text: tracked.lastText })
         }
       }
       return

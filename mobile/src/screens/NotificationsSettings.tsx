@@ -204,6 +204,7 @@ export function NotificationsSettings({ navigation }: any) {
   const distributors = bgStatus?.unifiedPushDistributors ?? []
   const activeDist = distributors.find(d => d.packageName === bgStatus?.unifiedPushDistributor)
   const pushSupportedByHost = hello?.capabilities?.includes('push-register') === true
+  const chatDoneSupportedByHost = hello == null || hello.capabilities.includes('chat-done')
   const hostSyncState = getHostPushSyncState(computer?.hostDeviceId)
   const upSynced = Boolean(bgStatus?.unifiedPushEndpoint) && online && pushSupportedByHost && hostSyncState === 'synced'
 
@@ -310,6 +311,13 @@ export function NotificationsSettings({ navigation }: any) {
                           {t('Deliver intermediate 1:1 messages silently and only alert when the Bot finishes.')}
                         </Text>
                       </View>
+                      {!chatDoneSupportedByHost && prefs.finalResultOnly ? (
+                        <View style={styles.noteRow}>
+                          <Text style={[typeScale.small, { color: p.star }]}>
+                            {t('Update DS Bot on the computer to enable final-result-only notifications.')}
+                          </Text>
+                        </View>
+                      ) : null}
                     </>
                   ) : null}
                   <SwitchRow

@@ -492,11 +492,21 @@ test('a 1:1 Bot turn emits a turn-end done notice carrying the final message tex
   await emit(chat, { type: 'assistant/message', data: { turn: 20, message: { content: [{ type: 'text', text: 'Partial output at limit' }] } } })
   await emit(chat, { type: 'turn/end', data: { turn: 20, reason: { kind: 'max_steps' } } })
 
+  // If a prior turn exited without turn/end (leaving stale tracked turn 21) and a new live turn 22
+  // opens a question card before emitting text, onInboxAdded must prefer live turn 22 so a trailing
+  // message in turn 22 stays suppressed and does not emit a false chat-done.
+  await emit(chat, { type: 'assistant/message', data: { turn: 21, message: { content: [{ type: 'text', text: 'Stale unclosed turn' }] } } })
+  rt.live.set(chat, { turn: 22 })
+  await ctx.registeredTools.get('ask_user').execute({ question: 'Live turn 22?', options: [{ label: 'Yes' }] }, { agent: { id: chat }, callId: 'q22' })
+  await emit(chat, { type: 'assistant/message', data: { turn: 22, message: { content: [{ type: 'text', text: 'Follow-up on turn 22' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 22, reason: { kind: 'completed' } } })
+  rt.live.delete(chat)
+
   const { notices } = (await call('notices', { boot, since: seq })).value
   assert.deepEqual(notices.map(notice => [notice.kind, notice.botId, notice.sessionId, notice.text]), [
     ['message', writer.id, chat, 'Checking logs…'],
     ['message', writer.id, chat, 'All tests passed.'],
-    ['done', writer.id, chat, 'All tests passed.'],
+    ['chat-done', writer.id, chat, 'All tests passed.'],
     ['message', writer.id, chat, 'Halfway there'],
     ['message', writer.id, chat, 'Trying again'],
     ['message', writer.id, chat, 'Unclosed turn'],
@@ -505,9 +515,12 @@ test('a 1:1 Bot turn emits a turn-end done notice carrying the final message tex
     ['question', writer.id, chat, 'Pick A or B'],
     ['message', writer.id, chat, 'Waiting for your pick'],
     ['message', writer.id, chat, 'Scheduled summary'],
-    ['done', writer.id, chat, 'Scheduled summary'],
+    ['chat-done', writer.id, chat, 'Scheduled summary'],
     ['message', writer.id, chat, 'Partial output at limit'],
-    ['done', writer.id, chat, 'Partial output at limit'],
+    ['chat-done', writer.id, chat, 'Partial output at limit'],
+    ['message', writer.id, chat, 'Stale unclosed turn'],
+    ['question', writer.id, chat, 'Live turn 22?'],
+    ['message', writer.id, chat, 'Follow-up on turn 22'],
   ])
 })
 

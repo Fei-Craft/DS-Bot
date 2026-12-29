@@ -937,10 +937,10 @@ test('background push wakeup and periodic sync support official DSH Remote HTTPS
   }
 })
 
-test('UnifiedPush wakeup propagates host chat-done capability and fails closed for pre-chat-done or unknown hosts', async () => {
+test('UnifiedPush wakeup propagates host chat-done capability and fails closed for pre-chat-done, unknown, or rolled-back hosts', async () => {
   const prevComputer = (globalThis as any).__bgComputer
   const finalOnlyPrefs = readNotifyPrefsFromRecord({ notifyFinalResultOnly: 'on' })
-  const sealReply = (seq: number, kind: 'message' | 'done', text: string, extra: { chatDone?: boolean } = {}) => sealPushEnvelope(
+  const sealReply = (seq: number, kind: 'message' | 'chat-done', text: string, extra: { chatDone?: boolean } = {}) => sealPushEnvelope(
     hostKeys.privateKey,
     hostKeys.publicKey,
     phoneKeys.publicKey,
@@ -972,36 +972,42 @@ test('UnifiedPush wakeup propagates host chat-done capability and fails closed f
     delete (globalThis as any).__bgComputer.supportsChatDone
     await bgMod.runBackgroundTask({ kind: 'push', rawPayload: JSON.stringify(sealReply(2, 'message', 'Unknown host reply')) })
     assert.equal(mocks.delivered.length, 1)
-    assert.equal(mocks.delivered[0].options.supportsChatDone, undefined)
+    assert.equal(mocks.delivered[0].options.supportsChatDone, false)
     const unknownEffective = effectiveNotifyPrefs(finalOnlyPrefs, mocks.delivered[0].options.supportsChatDone)
     assert.equal(unknownEffective.finalResultOnly, false)
     assert.equal(isSilentSystemNotification(mocks.delivered[0].notice, unknownEffective), false)
 
-    // 3. chat-done-capable host via persisted capability (from prior hello):
-    //    progress message is silent and turn-end done is audible.
+    // 3. Rolled-back host or un-synced offline toggle (cached supportsChatDone = true, envelope omits chatDone):
+    //    envelope is authoritative, so wakeup fails closed to audible 1:1 message instead of waiting for a chat-done that never arrives.
     resetMocks()
     ;(globalThis as any).__bgComputer = { ...prevComputer, supportsChatDone: true }
-    await bgMod.runBackgroundTask({ kind: 'push', rawPayload: JSON.stringify(sealReply(3, 'message', 'Working…')) })
-    await bgMod.runBackgroundTask({ kind: 'push', rawPayload: JSON.stringify(sealReply(4, 'done', 'All done.')) })
-    assert.equal(mocks.delivered.length, 2)
-    assert.equal(mocks.delivered[0].options.supportsChatDone, true)
-    assert.equal(mocks.delivered[1].options.supportsChatDone, true)
-    const capableEffective = effectiveNotifyPrefs(finalOnlyPrefs, mocks.delivered[0].options.supportsChatDone)
-    assert.equal(capableEffective.finalResultOnly, true)
-    assert.equal(isSilentSystemNotification(mocks.delivered[0].notice, capableEffective), true)
-    assert.equal(isSilentSystemNotification(mocks.delivered[1].notice, capableEffective), false)
+    await bgMod.runBackgroundTask({ kind: 'push', rawPayload: JSON.stringify(sealReply(3, 'message', 'Rolled back reply')) })
+    assert.equal(mocks.delivered.length, 1)
+    assert.equal(mocks.delivered[0].options.supportsChatDone, false)
+    const rolledBackEffective = effectiveNotifyPrefs(finalOnlyPrefs, mocks.delivered[0].options.supportsChatDone)
+    assert.equal(rolledBackEffective.finalResultOnly, false)
+    assert.equal(isSilentSystemNotification(mocks.delivered[0].notice, rolledBackEffective), false)
 
-    // 4. Upgraded host advertising chatDone: true in the push envelope overrides stale false
-    //    and persists supportsChatDone=true for that computer.
+    // 4. Opted-in chat-done host advertising chatDone: true in the push envelope:
+    //    progress message is silent, chat-done is audible, and stale cached false is upgraded to true.
     resetMocks()
     ;(globalThis as any).__bgComputer = { ...prevComputer, supportsChatDone: false }
     await bgMod.runBackgroundTask({
       kind: 'push',
-      rawPayload: JSON.stringify(sealReply(5, 'message', 'Checking…', { chatDone: true })),
+      rawPayload: JSON.stringify(sealReply(4, 'message', 'Working…', { chatDone: true })),
     })
-    assert.equal(mocks.delivered.length, 1)
+    await bgMod.runBackgroundTask({
+      kind: 'push',
+      rawPayload: JSON.stringify(sealReply(5, 'chat-done', 'All done.', { chatDone: true })),
+    })
+    assert.equal(mocks.delivered.length, 2)
     assert.equal(mocks.delivered[0].options.supportsChatDone, true)
+    assert.equal(mocks.delivered[1].options.supportsChatDone, true)
     assert.deepEqual(mocks.savedChatDone, [{ hostId: hostDeviceId, supportsChatDone: true }])
+    const capableEffective = effectiveNotifyPrefs(finalOnlyPrefs, mocks.delivered[0].options.supportsChatDone)
+    assert.equal(capableEffective.finalResultOnly, true)
+    assert.equal(isSilentSystemNotification(mocks.delivered[0].notice, capableEffective), true)
+    assert.equal(isSilentSystemNotification(mocks.delivered[1].notice, capableEffective), false)
 
     // 5. Periodic sync persists supportsChatDone from hello capabilities (both true and false).
     resetMocks()

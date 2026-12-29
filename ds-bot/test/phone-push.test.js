@@ -191,8 +191,12 @@ test('offline phone receives host-authenticated E2E sealed UnifiedPush notices a
   desk.rt.addNotice({ botId: 'm1', name: 'Chief', kind: 'computer', sessionId: 'm1', text: 'Notes' })
   desk.rt.addNotice({ name: 'Ops', kind: 'paused', roomId: 'r-ops', title: 'Ops', text: '' })
   desk.rt.addNotice({ botId: 'm1', name: 'Chief', kind: 'message', sessionId: 'm1', text: '很长的回复内容'.repeat(200) })
+  // Pre-opt-in / default phones (registered without chatDone: true) must NOT receive chat-done pushes.
+  desk.rt.addNotice({ botId: 'm1', name: 'Chief', kind: 'chat-done', sessionId: 'm1', text: 'Should be skipped' })
 
   await until(() => received.length, count => count >= 8)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(received.length, 8)
   assert.equal(received[0].urgency, 'high')
   assert.equal(received[1].urgency, 'high')
   assert.equal(received[2].urgency, 'high')
@@ -211,8 +215,29 @@ test('offline phone receives host-authenticated E2E sealed UnifiedPush notices a
     return openPushEnvelope(link.keys.privateKey, link.keys.publicKey, offer.hostKey, env)
   })
   assert.deepEqual(decoded.map(d => d.payload.notice.kind), ['approval', 'secret', 'connector', 'learning', 'mail', 'computer', 'paused', 'message'])
-  assert.equal(decoded[0].payload.chatDone, true)
-  assert.equal(decoded[7].payload.chatDone, true)
+  assert.equal(decoded[0].payload.chatDone, undefined)
+  assert.equal(decoded[7].payload.chatDone, undefined)
+
+  // Re-register with chatDone: true (updated mobile client with finalResultOnly on):
+  // offline pushes now stamp chatDone: true in the sealed envelope AND deliver chat-done notices.
+  const optedLink = createPhone(offer, { name: 'Android' }, link.keys, link.token)
+  t.after(() => optedLink.client.close())
+  await optedLink.client.connect()
+  const regOpted = await optedLink.client.rpc('bot', {
+    endpoint: 'push-register',
+    payload: { kind: 'unifiedpush', endpoint, chatDone: true },
+  })
+  assert.equal(regOpted.ok, true)
+  await optedLink.client.close()
+  await until(() => desk.call('state', {}), state => state.value.phone.phones[0].connected === false)
+  desk.rt.addNotice({ botId: 'm1', name: 'Chief', kind: 'message', sessionId: 'm1', text: 'Working…' })
+  desk.rt.addNotice({ botId: 'm1', name: 'Chief', kind: 'chat-done', sessionId: 'm1', text: 'Finished!' })
+  await until(() => received.length, count => count >= 10)
+  const optedDecoded = received.slice(8, 10).map((req) => openPushEnvelope(link.keys.privateKey, link.keys.publicKey, offer.hostKey, parsePushEnvelope(req.body)))
+  assert.deepEqual(optedDecoded.map(d => [d.payload.chatDone, d.payload.notice.kind, d.payload.notice.text]), [
+    [true, 'message', 'Working…'],
+    [true, 'chat-done', 'Finished!'],
+  ])
   assert.equal(decoded[0].payload.notice.text, 'write_file')
   assert.equal(decoded[1].payload.notice.text, 'GITHUB_TOKEN')
   assert.equal(decoded[2].payload.notice.text, 'Gmail')
