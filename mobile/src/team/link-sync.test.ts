@@ -57,6 +57,7 @@ before(async () => {
             export const callBot = (...args) => globalThis.__syncTestHooks.callBot(...args)
             export const callBotBinary = (...args) => (globalThis.__syncTestHooks.callBotBinary ?? globalThis.__syncTestHooks.callBot)(...args)
             export const callBotState = (...args) => globalThis.__syncTestHooks.callBotState(...args)
+            export const linkUsesCloudAuth = (...args) => globalThis.__syncTestHooks.linkUsesCloudAuth?.(...args)
           `,
         }
       }
@@ -2683,4 +2684,50 @@ test('useTeamLink passes reason=reconnect on same-host parameter updates and rea
   h.cleanup()
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.deepEqual(beforeCloseReasons, ['reconnect', 'unmount'])
+})
+
+test('useTeamLink forwards linkUsesCloudAuth status to onBeforeClose on cloud-auth events', async (t) => {
+  const selfHosted = { server: 'wss://selfhosted.example.com/v1/link', hostDeviceId: 'host-self', hostKey: 'ks', name: 'Self Hosted' }
+  let cloudAuthListener: (() => void) | undefined
+  let resolvedUsesCloudAuth: boolean | undefined = false
+  const received: Array<{ hostId: string; hasRawCall: boolean; reason: string; usesCloudAuth?: boolean }> = []
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return { revision: 1, bots: [] } as TeamState
+    },
+    linkHooks: {
+      subscribeCloudAuth(listener: () => void) {
+        cloudAuthListener = listener
+        return () => { cloudAuthListener = undefined }
+      },
+      onBeforeClose(hostId: string, rawCall: unknown, reason: string, info?: { usesCloudAuth?: boolean }) {
+        received.push({ hostId, hasRawCall: rawCall !== undefined, reason, usesCloudAuth: info?.usesCloudAuth })
+      },
+    },
+  })
+  const prevLinkUsesCloudAuth = (globalThis as any).__syncTestHooks.linkUsesCloudAuth
+  ;(globalThis as any).__syncTestHooks.linkUsesCloudAuth = () => resolvedUsesCloudAuth
+  t.after(() => {
+    ;(globalThis as any).__syncTestHooks.linkUsesCloudAuth = prevLinkUsesCloudAuth
+    h.cleanup()
+  })
+
+  h.render(selfHosted)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.ok(cloudAuthListener, 'cloud auth listener should be registered')
+
+  // Connected close on self-hosted wss:// relay that does not use cloud auth
+  cloudAuthListener()
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  // Subsequent cloud-auth event when relay uses cloud auth
+  resolvedUsesCloudAuth = true
+  cloudAuthListener()
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  assert.deepEqual(received, [
+    { hostId: 'host-self', hasRawCall: true, reason: 'cloud-auth', usesCloudAuth: false },
+    { hostId: 'host-self', hasRawCall: true, reason: 'cloud-auth', usesCloudAuth: true },
+  ])
 })

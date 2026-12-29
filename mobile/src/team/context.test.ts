@@ -1092,3 +1092,136 @@ test('TeamProvider passive cloud-auth expiry leaves direct LAN host draft attach
   clearAllDraftText()
 })
 
+test('TeamProvider passive cloud-auth expiry gates self-hosted wss:// aborts on actual connection cloud-auth usage', async () => {
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+
+  const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
+  const selfHosted = { server: 'wss://selfhosted.example.com/v1/link', hostDeviceId: 'host-self-wss', hostKey: 'k-self', name: 'Self Hosted WSS' }
+  const chatSelf = 'host-self-wss:bot:chief'
+  const chatSelfOutbox = 'host-self-wss:bot:coder'
+  let latestHooks: TeamLinkHooks | undefined
+
+  const runtime = createRuntime((_computer, _identity, h) => {
+    latestHooks = h
+    return {
+      team: null,
+      online: true,
+      linked: true,
+      error: null,
+      authError: null,
+      call: async () => ({}),
+      callBinary: undefined,
+      supportsBinary: false,
+      refresh: () => {},
+      hello: null,
+      onFeed: () => () => {},
+    }
+  })
+  runtime.cloudSession = { issuer: 'https://auth.dsbot.app', user: { id: 'u1' } }
+  ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
+  runtime.index = 0
+  TeamProviderFn({ computer: selfHosted, identity, children: null })
+  commitEffects(runtime)
+  await new Promise<void>(resolve => setTimeout(resolve, 10))
+
+  const draftFile = makeItem('self-wss-1')
+  const outboxFile = makeItem('self-wss-out-1')
+  enqueueDraftAttachments(chatSelf, [draftFile], {
+    call: async () => ({}),
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-self-wss-1', kind: 'file', size: 512 }),
+  })
+  enqueueDraftAttachments(chatSelfOutbox, [outboxFile], {
+    call: async () => ({}),
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-self-wss-out-1', kind: 'file', size: 512 }),
+  })
+  draftsForChat(chatSelf).set('question:s1:q1/custom', 'self-hosted card draft')
+  keepDraftText(chatSelf, 'self-hosted text draft')
+  await abortHostStagedAttachment('host-self-wss', { id: 'queued-self-pending' })
+  await new Promise<void>(resolve => setTimeout(resolve, 10))
+  takeDraftAttachments(chatSelfOutbox)
+  assert.equal(pendingHostAbortCount('host-self-wss'), 1)
+
+  // 1. Self-hosted wss:// relay that did NOT use cloud auth (authMode: 'off' / 404 / untrusted issuer):
+  //    passive cloud-auth expiry must preserve healthy staged drafts & outbox while still flushing
+  //    previously queued pendingHostAborts.
+  const abortCalls: Array<{ id?: string; uploadId?: string }> = []
+  const genBefore = hostTeardownGeneration('host-self-wss')
+  runtime.cloudSession = null
+  await latestHooks?.onBeforeClose?.('host-self-wss', async (endpoint, payload) => {
+    if (endpoint === 'stage-upload-abort') abortCalls.push(payload as { id?: string; uploadId?: string })
+    return {}
+  }, 'cloud-auth', { usesCloudAuth: false })
+
+  assert.deepEqual(
+    abortCalls.map(call => call.id),
+    ['queued-self-pending'],
+    'non-cloud-auth self-hosted wss:// relay must only flush pendingHostAborts and not abort healthy staged attachments',
+  )
+  assert.equal(pendingHostAbortCount('host-self-wss'), 0)
+  assert.equal(hostTeardownGeneration('host-self-wss'), genBefore)
+  assert.equal(draftAttachmentsOf(chatSelf).length, 1)
+  assert.equal(draftAttachmentsOf(chatSelf)[0]?.status, 'ready')
+  assert.equal(draftAttachmentsOf(chatSelf)[0]?.stagedId, 'staged-self-wss-1')
+  assert.equal(draftFile.cleaned, false)
+  assert.equal(hostOutboxAttachmentCount('host-self-wss'), 1)
+  assert.equal(outboxFile.cleaned, false)
+  assert.equal(hasChatDrafts(chatSelf), true)
+  assert.equal(draftTextOf(chatSelf), 'self-hosted text draft')
+
+  // 2. Self-hosted wss:// relay with unknown close info (info === undefined) also fails closed:
+  //    must not abort healthy staged attachments.
+  abortCalls.length = 0
+  await latestHooks?.onBeforeClose?.('host-self-wss', async (endpoint, payload) => {
+    if (endpoint === 'stage-upload-abort') abortCalls.push(payload as { id?: string; uploadId?: string })
+    return {}
+  }, 'cloud-auth')
+  assert.equal(abortCalls.length, 0)
+  assert.equal(draftAttachmentsOf(chatSelf)[0]?.status, 'ready')
+  assert.equal(draftAttachmentsOf(chatSelf)[0]?.stagedId, 'staged-self-wss-1')
+  assert.equal(hostOutboxAttachmentCount('host-self-wss'), 1)
+
+  // 3. Self-hosted wss:// relay that ACTUALLY used cloud auth (usesCloudAuth: true):
+  //    passive cloud-auth expiry MUST abort remote staged attachments while keeping local files.
+  abortCalls.length = 0
+  await latestHooks?.onBeforeClose?.('host-self-wss', async (endpoint, payload) => {
+    if (endpoint === 'stage-upload-abort') abortCalls.push(payload as { id?: string; uploadId?: string })
+    return {}
+  }, 'cloud-auth', { usesCloudAuth: true })
+  assert.equal(
+    abortCalls.some(p => p.id === 'staged-self-wss-1'),
+    true,
+    'cloud-auth self-hosted wss:// relay must abort remote staged draft attachment',
+  )
+  assert.equal(
+    abortCalls.some(p => p.id === 'staged-self-wss-out-1'),
+    true,
+    'cloud-auth self-hosted wss:// relay must abort remote staged outbox attachment',
+  )
+  assert.equal(draftAttachmentsOf(chatSelf)[0]?.status, 'error')
+  assert.equal(draftAttachmentsOf(chatSelf)[0]?.stagedId, undefined)
+  assert.equal(draftFile.cleaned, false)
+  assert.equal(hostOutboxAttachmentCount('host-self-wss'), 0)
+  assert.equal(outboxFile.cleaned, false)
+
+  unmountRuntime(runtime)
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+})
+

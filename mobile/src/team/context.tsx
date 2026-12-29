@@ -6,7 +6,7 @@ import * as SecureStore from '../storage'
 import type { TeamState } from '../connection.ts'
 import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
 import { loadCloudSession, onCloudAuthChange } from './cloud-auth.ts'
-import { canSendCloudTokenToRelay } from './cloud-auth-core.ts'
+import { isOfficialRelayUrl } from './cloud-auth-core.ts'
 import { abortHostStagedAttachments, clearAllDraftAttachments, clearHostDraftAttachments, flushPendingHostAborts, setHostAbortCall } from '../screens/chat/draft-attachments.ts'
 import { clearAllChatDrafts, clearHostDrafts } from '../screens/chat/draft-state.ts'
 import { clearAllDraftText } from '../screens/chat/draft-text.ts'
@@ -143,20 +143,22 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       setForegroundLinkOnline(computer.hostDeviceId, false)
       void syncBackgroundConnectionSubtitle(false, computer.name)
     },
-    onBeforeClose: (hostId, rawCall, reason) => {
+    onBeforeClose: (hostId, rawCall, reason, info) => {
       setHostAbortCall(hostId, undefined)
       if (reason === 'reconnect') return
       if (reason === 'cloud-auth') {
         return hydrateLastCloudAccount().then(() => loadCloudSession()).then(session => {
           if (session === null) {
             // Passive cloud-auth expiry: record that expiry occurred while keeping any
-            // previously persisted account key intact. Skip aborting unrelated direct LAN
-            // hosts, and on cloud-auth relays only abort remote staged entries without
-            // wiping local draft entries, outbox rows, or cached files.
+            // previously persisted account key intact. Skip aborting unrelated hosts whose
+            // connection does not use cloud auth (direct LAN or self-hosted wss:// relays
+            // without trusted cloud auth), and on cloud-auth relays only abort remote staged
+            // entries without wiping local draft entries, outbox rows, or cached files.
             // Explicit sign-out in Account.tsx / Pair.tsx performs the full cross-host + outbox wipe.
             cloudAuthExpiredOrUnknown = true
             if (lastCloudAccountKey === undefined) persistLastCloudAccount(UNKNOWN_CLOUD_ACCOUNT)
-            if (!canSendCloudTokenToRelay(computer.server)) {
+            const usesCloudAuth = info?.usesCloudAuth ?? isOfficialRelayUrl(computer.server)
+            if (!usesCloudAuth) {
               if (rawCall !== undefined) return flushPendingHostAborts(hostId, rawCall)
               return
             }

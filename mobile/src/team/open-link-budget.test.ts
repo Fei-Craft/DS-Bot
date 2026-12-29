@@ -51,10 +51,24 @@ class SilentRelay {
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let openLinkFn: typeof import('../connection.ts').openLink
+let linkUsesCloudAuthFn: typeof import('../connection.ts').linkUsesCloudAuth
 const realWebSocket = globalThis.WebSocket
 const relays: SilentRelay[] = []
 
+interface AuthMockState {
+  canSendCloudTokenToRelay: (url: string) => boolean
+  loadCloudSession: () => Promise<{ issuer: string } | null>
+  resolveRelayTokenIssuer: (url: string) => Promise<string | null>
+}
+
+const authMock: AuthMockState = {
+  canSendCloudTokenToRelay: () => false,
+  loadCloudSession: async () => null,
+  resolveRelayTokenIssuer: async () => null,
+}
+
 before(async () => {
+  ;(globalThis as Record<string, unknown>).__openLinkAuthMock = authMock
   hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === 'react-native' || specifier === './team/cloud-auth.ts') {
@@ -71,10 +85,10 @@ before(async () => {
           format: 'module',
           shortCircuit: true,
           source: `
-            export const canSendCloudTokenToRelay = () => false
-            export const loadCloudSession = async () => null
-            export const resolveRelayTokenIssuer = async () => null
-            export const getCloudAccessToken = async () => ''
+            export const canSendCloudTokenToRelay = (...args) => globalThis.__openLinkAuthMock.canSendCloudTokenToRelay(...args)
+            export const loadCloudSession = (...args) => globalThis.__openLinkAuthMock.loadCloudSession(...args)
+            export const resolveRelayTokenIssuer = (...args) => globalThis.__openLinkAuthMock.resolveRelayTokenIssuer(...args)
+            export const getCloudAccessToken = async () => 'tok'
             export const isAccountAuthError = () => false
             export const invalidateRelayAuthInfo = () => {}
           `,
@@ -83,12 +97,15 @@ before(async () => {
       return nextLoad(url, context)
     },
   })
-  openLinkFn = (await import('../connection.ts')).openLink
+  const mod = await import('../connection.ts')
+  openLinkFn = mod.openLink
+  linkUsesCloudAuthFn = mod.linkUsesCloudAuth
 })
 
 after(() => {
   for (const relay of relays) relay.close()
   hooks?.deregister()
+  delete (globalThis as Record<string, unknown>).__openLinkAuthMock
   globalThis.WebSocket = realWebSocket
   relays.length = 0
 })
@@ -161,4 +178,45 @@ test('openLink bounds the encrypted handshake too', async () => {
   assert.ok(elapsed < 1_500, `gave up after ${elapsed}ms`)
   // The encrypted handshake step 1 did leave the phone, so the wait was the host, not the Relay.
   assert.ok(relays.at(-1)?.sent.some(frame => JSON.parse(frame).type === 'secure.handshake'))
+})
+
+test('openLink records linkUsesCloudAuth from resolveRelayTokenIssuer for self-hosted wss:// relays', async () => {
+  withSilentRelay()
+  const selfNoAuth: SavedComputer = {
+    server: 'wss://selfhosted-off.example.com/v1/link',
+    hostDeviceId: 'host-self-off',
+    hostKey: 'a'.repeat(43),
+    name: 'Self Off',
+  }
+  const selfWithAuth: SavedComputer = {
+    server: 'wss://selfhosted-auth.example.com/v1/link',
+    hostDeviceId: 'host-self-auth',
+    hostKey: 'a'.repeat(43),
+    name: 'Self Auth',
+  }
+  const prev = { ...authMock }
+  try {
+    authMock.canSendCloudTokenToRelay = (url) => url.startsWith('wss://')
+    authMock.loadCloudSession = async () => ({ issuer: 'https://auth.example.com' })
+
+    // 1. Self-hosted wss:// where resolveRelayTokenIssuer returns null (authMode: 'off', 404, or untrusted issuer).
+    authMock.resolveRelayTokenIssuer = async () => null
+    await assert.rejects(openLinkFn(selfNoAuth, identity, undefined, { handshakeTimeoutMs: 40 }), { code: 'SERVER_UNREACHABLE' })
+    assert.equal(linkUsesCloudAuthFn(undefined, selfNoAuth.hostDeviceId, selfNoAuth.server), false)
+
+    // 2. Self-hosted wss:// where resolveRelayTokenIssuer returns a trusted issuer.
+    authMock.resolveRelayTokenIssuer = async () => 'https://auth.example.com'
+    await assert.rejects(openLinkFn(selfWithAuth, identity, undefined, { handshakeTimeoutMs: 40 }), { code: 'SERVER_UNREACHABLE' })
+    assert.equal(linkUsesCloudAuthFn(undefined, selfWithAuth.hostDeviceId, selfWithAuth.server), true)
+
+    // 3. Subsequent failed dial after session becomes null must not clobber the cached `true`.
+    authMock.loadCloudSession = async () => null
+    await assert.rejects(openLinkFn(selfWithAuth, identity, undefined, { handshakeTimeoutMs: 40 }), { code: 'SERVER_UNREACHABLE' })
+    assert.equal(linkUsesCloudAuthFn(undefined, selfWithAuth.hostDeviceId, selfWithAuth.server), true)
+
+    // 4. Different server URL for the same hostDeviceId does not reuse stale cached state.
+    assert.equal(linkUsesCloudAuthFn(undefined, selfWithAuth.hostDeviceId, 'wss://other.example.com/v1/link'), undefined)
+  } finally {
+    Object.assign(authMock, prev)
+  }
 })
