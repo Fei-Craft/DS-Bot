@@ -29,10 +29,11 @@ async function start() {
   writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
   const ctx = fakeContext()
   const followups = []
+  const followupOptions = []
   let flushResult
   Object.assign(ctx, {
     workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} },
-    sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async sessionId => ({ agent: { session: { id: sessionId }, followup: message => followups.push(message) } }), selectModel: async () => {} },
+    sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async sessionId => ({ agent: { session: { id: sessionId }, followup: (message, options) => { followups.push(message); followupOptions.push(options) } } }), selectModel: async () => {} },
     sessionTitle: { rename: async () => {} },
     sessions: { flush: async () => flushResult },
   })
@@ -60,7 +61,7 @@ async function start() {
   // Loading once fills the Session-owner indexes turns.js filters events by.
   await rt.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: { id: 'chief' } })
   return {
-    home, emit, ask, call, questions, followups,
+    home, emit, ask, call, questions, followups, followupOptions,
     setFlushResult(value) { flushResult = value },
     stop: async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) },
   }
@@ -153,7 +154,7 @@ test('a card carried from an earlier segment closes as dismissed even when the n
 })
 
 test('answering a question with sessions.flush() === false restores the open card and skips resolution', async (t) => {
-  const { home, emit, ask, call, questions, followups, setFlushResult, stop } = await start()
+  const { home, emit, ask, call, questions, followups, followupOptions, setFlushResult, stop } = await start()
   t.after(stop)
   emit('writer', 'turn/start', { turn: 1 })
   emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
@@ -174,4 +175,89 @@ test('answering a question with sessions.flush() === false restores the open car
   assert.equal(answered.ok, true)
   assert.equal((await questions()).writer, undefined)
   assert.equal(followups.length, 2)
+  assert.deepEqual(followupOptions.map(options => options?.idempotencyKey), [
+    `card:question:writer:${asked.id}`,
+    `card:question:writer:${asked.id}`,
+  ], 'the initial attempt and the retry share the deterministic card idempotency key')
+})
+
+test('IM question flush failure keeps the claim without saving or settling until user/message confirms', async (t) => {
+  const { home, emit, ask, followups, followupOptions, setFlushResult, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
+  await ask('writer', 'call-1')
+  const asked = rt.state.questions.writer
+  assert.ok(asked)
+  const requestId = `im:telegram:c1:action:bot1:act-q-${asked.id}`
+  const resolvedWaits = []
+  const questionWait = {
+    waitId: 'wt-im-question',
+    workId: 'fg-writer',
+    kind: 'user_question',
+    status: 'open',
+    targetId: `question:${asked.id}`,
+    required: true,
+  }
+  const previousExistingCoordDb = rt.existingCoordDb
+  rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => (cardId === asked.id && questionWait.status === 'open' ? [questionWait] : []),
+    getWork: workId => (workId === questionWait.workId ? { workId: questionWait.workId, kind: 'foreground', status: 'waiting' } : undefined),
+    getForegroundWork: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      questionWait.status = status
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { rt.existingCoordDb = previousExistingCoordDb })
+
+  setFlushResult(false)
+  const originalSave = rt.save
+  let saveCalls = 0
+  rt.save = async () => {
+    saveCalls += 1
+    throw new Error('simulated save failure while the session flush is false')
+  }
+  let failure
+  try {
+    failure = await rt.answerQuestion('writer', asked.id, { selected: ['Lookout'] }, requestId).then(() => null, error => error)
+  } finally {
+    rt.save = originalSave
+  }
+  assert.equal(failure?.code, 'session/flush-failed')
+  assert.equal(failure?.durable, false, 'a failing save must not mask durable: false')
+  assert.equal(saveCalls, 0, 'the failed flush catch must not save the card deletion')
+  assert.equal(rt.state.questions.writer, undefined, 'the in-memory claim is kept while the flush is unconfirmed')
+  assert.equal(followups.length, 1)
+  assert.deepEqual(followupOptions.map(options => options?.idempotencyKey), [requestId])
+  const onDisk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(onDisk.questions.writer.id, asked.id, 'state.json keeps the open card for crash recovery')
+  assert.equal(resolvedWaits.length, 0, 'the user_question wait stays open until confirmation')
+  assert.equal(questionWait.status, 'open')
+
+  let confirmedSave
+  const confirmedSaved = new Promise((resolve, reject) => { confirmedSave = { resolve, reject } })
+  const savedBeforeConfirm = rt.save
+  rt.save = async (...args) => {
+    try {
+      const result = await savedBeforeConfirm.apply(rt, args)
+      confirmedSave.resolve()
+      return result
+    } catch (error) {
+      confirmedSave.reject(error)
+      throw error
+    }
+  }
+  t.after(() => { rt.save = savedBeforeConfirm })
+  emit('writer', 'user/message', { content: text('Lookout'), source: { kind: 'user', rpcId: requestId } })
+  assert.equal(questionWait.status, 'resolved', 'the observed user/message settles the pending wait')
+  assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-im-question'])
+  await confirmedSaved
+  const savedAfterConfirm = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(savedAfterConfirm.questions.writer, undefined, 'the confirmed IM answer persists the card deletion')
 })

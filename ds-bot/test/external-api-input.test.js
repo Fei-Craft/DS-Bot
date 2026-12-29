@@ -81,7 +81,11 @@ test('external API view answer rejects and restores the view when sessions.flush
     id: 'b1',
     session: { id: 'b1' },
     followups: [],
-    followup(message) { this.followups.push(message) },
+    followupOptions: [],
+    followup(message, options) {
+      this.followups.push(message)
+      this.followupOptions.push(options)
+    },
   }
   const bot = { id: 'b1', name: 'Worker', sessionId: 'b1' }
   const state = { bots: { b1: bot }, rooms: {}, exchanges: [], works: {}, questions: {}, views: {} }
@@ -165,12 +169,13 @@ test('external API view answer rejects and restores the view when sessions.flush
   kicks = 0
   await assert.rejects(
     () => runs.respondToRun(runId, principal, { actionId: 'v_1', action: 'pick', values: { selected: ['A'] } }),
-    err => err?.code === 'session/flush-failed' && err?.delivered === true && err?.sessionId === 'b1',
+    err => err?.code === 'session/flush-failed' && err?.delivered === true && err?.durable === false && err?.sessionId === 'b1',
   )
   assert.equal(state.views.b1?.id, 'v_1', 'failed flush must restore the pending view')
   assert.equal(saves, 0, 'failed flush must skip rt.save()')
   assert.equal(kicks, 0, 'failed flush must skip scheduler kick')
   assert.equal(agent.followups.length, followupsBefore + 1, 'reply was enqueued before flush returned false')
+  assert.equal(agent.followupOptions.at(-1)?.idempotencyKey, 'card:view:b1:v_1')
   const stillWaiting = runs.getRunForPrincipal(runId, principal)
   assert.equal(stillWaiting.run.status, 'waiting_human', 'failed flush must keep the run waiting_human')
   assert.equal(stillWaiting.run.pendingAction?.actionId, 'v_1')
@@ -180,6 +185,11 @@ test('external API view answer rejects and restores the view when sessions.flush
   assert.equal(answered.ok, true)
   assert.equal(state.views.b1, undefined)
   assert.equal(saves, 1)
+  assert.deepEqual(
+    agent.followupOptions.slice(followupsBefore).map(options => options?.idempotencyKey),
+    ['card:view:b1:v_1', 'card:view:b1:v_1'],
+    'initial attempt and retry share the deterministic card idempotency key',
+  )
 })
 
 test('upload image MIME comes from bytes, never client declarations', async t => {

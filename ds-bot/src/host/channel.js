@@ -2656,9 +2656,48 @@ export function install(rt) {
   }
 
   // IM card answers carry deterministic receipts and are redelivered by the IM
-  // adapter until their flush confirms. Keep the old consumed-card behavior for
-  // them on flush failure instead of restoring a card the receipt will settle.
+  // adapter until their flush confirms. Keep the in-memory claim on a failed
+  // flush without persisting or settling until the answer is observed as a
+  // user/message, so a crash keeps the card open instead of losing the answer.
   const isImCardAction = requestId => typeof requestId === 'string' && requestId.startsWith('im:')
+  const IM_CARD_PENDING_MAX = 100
+  const pendingImCardClaims = new Map()
+  const rememberImCardClaim = (requestId, claim) => {
+    pendingImCardClaims.delete(requestId)
+    pendingImCardClaims.set(requestId, claim)
+    while (pendingImCardClaims.size > IM_CARD_PENDING_MAX) {
+      pendingImCardClaims.delete(pendingImCardClaims.keys().next().value)
+    }
+  }
+  const forgetImCardClaim = requestId => {
+    if (typeof requestId === 'string') pendingImCardClaims.delete(requestId)
+  }
+  const settleImCardClaim = claim => {
+    resolveUserQuestionWait({
+      sessionId: claim.sessionId,
+      kind: claim.kind,
+      cardId: claim.cardId,
+      callId: claim.callId,
+      status: 'resolved',
+      resolution: claim.resolution,
+    })
+    void Promise.resolve().then(() => rt.save()).catch(error => {
+      rt.warn?.('ds-bot: saving a confirmed IM card answer (%s) failed: %s', claim.cardId ?? claim.sessionId, error?.message ?? error)
+    })
+  }
+  const offImCardConfirmed = typeof ctx.on === 'function'
+    ? ctx.on('session/event', (session, event) => {
+      if (event?.type !== 'user/message') return
+      const rpcId = event.data?.source?.rpcId
+      if (typeof rpcId !== 'string' || rpcId === '') return
+      const claim = pendingImCardClaims.get(rpcId)
+      if (claim === undefined) return
+      const sessionId = typeof session === 'string' ? session : (session?.id ?? event.sessionId)
+      if (sessionId !== claim.sessionId) return
+      pendingImCardClaims.delete(rpcId)
+      settleImCardClaim(claim)
+    })
+    : undefined
 
   // The user's answer to an ask_user card, from the web or an IM chat. A Bot id or an
   // earlier part of its own chat means the current one.
@@ -2679,9 +2718,19 @@ export function install(rt) {
     })
     // Claim the question before queueing so a second answer is refused.
     delete state.questions[sessionId]
+    const idempotencyKey = requestId || `card:question:${sessionId}:${questionId}`
     try {
       const content = [{ type: 'text', text: reply.text }]
       const source = { ...reply.source, ...coordinationSource, ...(requestId === undefined ? {} : { rpcId: requestId }) }
+      if (isImCardAction(requestId)) {
+        rememberImCardClaim(requestId, {
+          sessionId,
+          kind: 'question',
+          cardId: questionId,
+          callId: question.callId,
+          resolution: { answer },
+        })
+      }
       if (coordinationSource.coordDirectContinuation === true && typeof rt.sendDirectContinuation === 'function') {
         await rt.sendDirectContinuation({
           sessionId,
@@ -2695,18 +2744,19 @@ export function install(rt) {
         await rt.ensureCapabilities(sessionId, { visible: true })
         const agent = await rt.resolveAgent(sessionId)
         await rt.drainPendingNotes?.(sessionId, { agent })
-        agent.followup(createUserMessage({ content, source }))
+        agent.followup(createUserMessage({ content, source }), { idempotencyKey })
         await flushReplySession(sessionId, agent)
       }
     } catch (error) {
       if (isImCardAction(requestId) && error?.code === 'session/flush-failed') {
-        settleQuestionWait()
-        await rt.save()
+        // Keep the in-memory claim; confirmation observes the user/message.
       } else {
+        forgetImCardClaim(requestId)
         state.questions[sessionId] ??= question
       }
       throw error
     }
+    forgetImCardClaim(requestId)
     settleQuestionWait()
     await rt.save()
     return true
@@ -2733,6 +2783,7 @@ export function install(rt) {
     delete state.views[sessionId]
     let consumed = false
     let issueReportResult
+    const idempotencyKey = requestId || `card:view:${sessionId}:${viewId}`
     try {
       await rt.ensureCapabilities(sessionId, { visible: true })
       const agent = await rt.resolveAgent(sessionId)
@@ -2745,6 +2796,15 @@ export function install(rt) {
       }
       const content = [{ type: 'text', text: reply.text }]
       const source = { ...reply.source, ...coordinationSource, ...(requestId === undefined ? {} : { rpcId: requestId }) }
+      if (!consumed && isImCardAction(requestId)) {
+        rememberImCardClaim(requestId, {
+          sessionId,
+          kind: 'view',
+          cardId: viewId,
+          callId: pending.callId,
+          resolution: { action, ...(values !== undefined ? { values } : {}) },
+        })
+      }
       if (coordinationSource.coordDirectContinuation === true && typeof rt.sendDirectContinuation === 'function') {
         await rt.sendDirectContinuation({
           sessionId,
@@ -2756,20 +2816,21 @@ export function install(rt) {
         })
       } else {
         await rt.drainPendingNotes?.(sessionId, { agent })
-        agent.followup(createUserMessage({ content, source }))
+        agent.followup(createUserMessage({ content, source }), { idempotencyKey })
         await flushReplySession(sessionId, agent)
       }
     } catch (error) {
       if (consumed) {
-        settleViewWait()
+        if (error?.code === 'session/flush-failed') settleViewWait()
       } else if (isImCardAction(requestId) && error?.code === 'session/flush-failed') {
-        settleViewWait()
-        await rt.save()
+        // Keep the in-memory claim; confirmation observes the user/message.
       } else {
+        forgetImCardClaim(requestId)
         state.views[sessionId] ??= pending
       }
       throw error
     }
+    forgetImCardClaim(requestId)
     settleViewWait()
     await rt.save()
     return issueReportResult === undefined ? true : { issueReportResult }
@@ -3035,6 +3096,8 @@ export function install(rt) {
       offLiveHolds?.()
       offLiveInbox?.()
       offCardClosed?.()
+      offImCardConfirmed?.()
+      pendingImCardClaims.clear()
       clearInterval(timer)
       void stagedUploads.dispose()
       staged.clear()

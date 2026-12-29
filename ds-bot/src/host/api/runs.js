@@ -2956,15 +2956,19 @@ export function createRunCoordinator(rt, auth, { maxMemRuns = MAX_MEM_RUNS } = {
         return { ok: false, status: 400, code: 'api/invalid', message: 'Invalid view response' }
       }
       delete state.views[action.sessionId]
+      const idempotencyKey = `card:view:${action.sessionId}:${action.actionId}`
       try {
         await rt.ensureCapabilities(action.sessionId, { visible: true })
         const agent = await rt.resolveAgent(action.sessionId)
-        agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source: { ...reply.source, rpcId: `api:${principal.keyId}:${record.runId}:v` } }))
+        agent.followup(
+          createUserMessage({ content: [{ type: 'text', text: reply.text }], source: { ...reply.source, rpcId: `api:${principal.keyId}:${record.runId}:v` } }),
+          { idempotencyKey },
+        )
         const flushed = await ctx.sessions.flush(agent.session)
         if (flushed === false) {
           throw Object.assign(
             new Error(`Session flush for ${action.sessionId} returned false`),
-            { code: 'session/flush-failed', delivered: true, sessionId: action.sessionId },
+            { code: 'session/flush-failed', delivered: true, durable: false, sessionId: action.sessionId },
           )
         }
       } catch (error) {

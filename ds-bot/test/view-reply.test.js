@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -43,7 +43,7 @@ async function start() {
     workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {}, unarchiveSession: async () => {} },
     sessionController: {
       create: async () => ({ sessionId: 's1' }),
-      resolveAgent: async sessionId => ({ agent: { session: { id: sessionId }, followup(message) { sent.push({ sessionId, message }) } } }),
+      resolveAgent: async sessionId => ({ agent: { session: { id: sessionId }, followup(message, options) { sent.push({ sessionId, message, options }) } } }),
       selectModel: async () => {},
     },
     sessionTitle: { rename: async () => {} },
@@ -76,7 +76,7 @@ async function start() {
   }))).json()
   const team = async () => (await call('state', {})).value
   return {
-    ctx, emit, show, call, team, sent,
+    home, ctx, emit, show, call, team, sent,
     failFlush(error) { flushError = error },
     stop: async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) },
   }
@@ -479,6 +479,7 @@ test('view-reply claims the card, refuses a stale or invalid answer, and restore
   assert.equal(failed.ok, false)
   assert.match(failed.error.message, /flush failed/)
   assert.equal(sent.length, 1)
+  assert.equal(sent[0].options?.idempotencyKey, `card:view:writer-now:${pending.id}`)
   assert.equal((await team()).views['writer-now'].id, pending.id)
   sent.length = 0
 
@@ -490,6 +491,7 @@ test('view-reply claims the card, refuses a stale or invalid answer, and restore
   // The question card is a different store; answering the view does not claim it.
   assert.equal((await team()).questions['writer-now'].question, 'Keep me')
   assert.equal(sent.length, 1)
+  assert.equal(sent[0].options?.idempotencyKey, `card:view:writer-now:${pending.id}`)
   assert.equal(sent[0].sessionId, 'writer-now')
   const message = sent[0].message
   assert.equal(message.source.kind, 'user-question-reply')
@@ -863,6 +865,7 @@ test('view-reply restores the card when sessions.flush() returns false, and a co
     isClosed: () => false,
     findUserQuestionWaitsByCard: ({ cardId }) => (cardId === issuePending.id && issueWait.status === 'open' ? [issueWait] : []),
     getWork: workId => (workId === issueWait.workId ? { workId: issueWait.workId, kind: 'foreground', status: 'waiting' } : undefined),
+    getForegroundWork: () => undefined,
     transaction: fn => fn(),
     resolveWait: ({ waitId, status, resolution }) => {
       resolvedWaits.push({ waitId, status, resolution })
@@ -894,4 +897,153 @@ test('view-reply restores the card when sessions.flush() returns false, and a co
   assert.equal(retry.ok, false)
   assert.equal(retry.error.code, 'bot/stale')
   assert.equal(writes, 1)
+})
+
+test('a consumed PUBLISH_ISSUE wait stays open when publishing throws before any reply is enqueued', async (t) => {
+  const { call, show, team, sent, stop } = await start()
+  t.after(stop)
+  const draft = await prepareIssue()
+  assert.equal((await show('writer-now', draft)).concluded, true)
+  const issuePending = (await team()).views['writer-now']
+  const resolvedWaits = []
+  const issueWait = {
+    waitId: 'wt-view-publish-error',
+    workId: 'fg-writer-now',
+    kind: 'user_question',
+    status: 'open',
+    targetId: `view:${issuePending.id}`,
+    required: true,
+  }
+  const previousExistingCoordDb = rt.existingCoordDb
+  rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => (cardId === issuePending.id && issueWait.status === 'open' ? [issueWait] : []),
+    getWork: workId => (workId === issueWait.workId ? { workId: issueWait.workId, kind: 'foreground', status: 'waiting' } : undefined),
+    getForegroundWork: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      issueWait.status = status
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  const originalSettleIssueReport = rt.settleIssueReport
+  let settleCalls = 0
+  rt.settleIssueReport = async () => {
+    settleCalls += 1
+    throw Object.assign(new Error('publish failed before reply'), { code: 'issue/publish-failed' })
+  }
+  let reply
+  try {
+    reply = await call('view-reply', {
+      sessionId: 'writer-now',
+      viewId: issuePending.id,
+      action: draft.view.children.at(-1).id,
+      values: { confirmed: true },
+    })
+  } finally {
+    rt.existingCoordDb = previousExistingCoordDb
+    rt.settleIssueReport = originalSettleIssueReport
+  }
+  assert.equal(reply.ok, false)
+  assert.match(reply.error.message, /publish failed before reply/)
+  assert.equal(settleCalls, 1)
+  assert.equal(sent.length, 0, 'no reply message was enqueued before the publish threw')
+  assert.equal(resolvedWaits.length, 0, 'the wait must stay open when publishing throws before any reply is delivered')
+  assert.equal(issueWait.status, 'open')
+  assert.equal((await team()).views['writer-now'], undefined, 'the consumed card is not restored')
+})
+
+test('IM view flush failure keeps the claim without saving or settling until user/message confirms', async (t) => {
+  const { home, ctx, emit, show, team, sent, stop } = await start()
+  t.after(stop)
+  await show('writer-now', { title: 'Pick', view: CHOICES }, 'call-view')
+  const pending = (await team()).views['writer-now']
+  const requestId = `im:telegram:c1:action:bot1:act-v-${pending.id}`
+  const resolvedWaits = []
+  const viewWait = {
+    waitId: 'wt-im-view',
+    workId: 'fg-writer-now',
+    kind: 'user_question',
+    status: 'open',
+    targetId: `view:${pending.id}`,
+    required: true,
+  }
+  const previousExistingCoordDb = rt.existingCoordDb
+  rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => (cardId === pending.id && viewWait.status === 'open' ? [viewWait] : []),
+    getWork: workId => (workId === viewWait.workId ? { workId: viewWait.workId, kind: 'foreground', status: 'waiting' } : undefined),
+    getForegroundWork: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      viewWait.status = status
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  let restoredCoordDb = false
+  const restoreCoordDb = () => {
+    if (restoredCoordDb) return
+    restoredCoordDb = true
+    rt.existingCoordDb = previousExistingCoordDb
+  }
+  t.after(restoreCoordDb)
+
+  ctx.sessions.flush = async () => false
+  const originalSave = rt.save
+  let saveCalls = 0
+  rt.save = async () => {
+    saveCalls += 1
+    throw new Error('simulated save failure while the session flush is false')
+  }
+  let failure
+  try {
+    failure = await rt.answerView('writer-now', pending.id, 'pick', { selected: ['A'] }, requestId).then(() => null, error => error)
+  } finally {
+    rt.save = originalSave
+  }
+  assert.equal(failure?.code, 'session/flush-failed')
+  assert.equal(failure?.delivered, true)
+  assert.equal(failure?.durable, false, 'a failing save must not mask durable: false')
+  assert.equal(failure?.sessionId, 'writer-now')
+  assert.equal(saveCalls, 0, 'the failed flush catch must not save the card deletion')
+  assert.equal(rt.state.views['writer-now'], undefined, 'the in-memory claim is kept while the flush is unconfirmed')
+  const duplicate = await rt.answerView('writer-now', pending.id, 'pick', { selected: ['A'] }, requestId).then(() => null, error => error)
+  assert.equal(duplicate?.code, 'bot/stale', 'the in-memory claim refuses a same-process double click')
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].options?.idempotencyKey, requestId)
+  const onDisk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(onDisk.views['writer-now'].id, pending.id, 'state.json keeps the open view for crash recovery')
+  assert.equal(resolvedWaits.length, 0, 'the user_question wait stays open until confirmation')
+  assert.equal(viewWait.status, 'open')
+
+  let confirmedSave
+  const confirmedSaved = new Promise((resolve, reject) => { confirmedSave = { resolve, reject } })
+  const savedBeforeConfirm = rt.save
+  rt.save = async (...args) => {
+    try {
+      const result = await savedBeforeConfirm.apply(rt, args)
+      confirmedSave.resolve()
+      return result
+    } catch (error) {
+      confirmedSave.reject(error)
+      throw error
+    }
+  }
+  try {
+    emit('writer-now', 'user/message', { content: text('A'), source: { kind: 'user', rpcId: requestId } })
+    assert.equal(viewWait.status, 'resolved', 'the observed user/message settles the pending wait')
+    assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-im-view'])
+    await confirmedSaved
+  } finally {
+    rt.save = savedBeforeConfirm
+    restoreCoordDb()
+  }
+  const savedAfterConfirm = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(savedAfterConfirm.views['writer-now'], undefined, 'the confirmed IM answer persists the card deletion')
 })
