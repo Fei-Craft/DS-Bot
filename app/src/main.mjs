@@ -384,6 +384,7 @@ const copyAbort = new AbortController()
 let modulesLoading
 let browserGuests
 let botViews
+let screenCapture
 let activeShortcuts = []
 const pendingCloseActions = new Map()
 const pendingReloadActions = new Map()
@@ -407,6 +408,8 @@ const shell = createShell({
   window: () => mainWindow,
   build: () => rebuildWindow(),
   reveal: (target) => {
+    screenCapture?.clearPendingRestore(target)
+    if (screenCapture?.isActive()) screenCapture.cancelActive({ restore: true })
     if (startWindow?.focus() || failed) return
     if (showPendingRecoveryFailure?.(target)) return
     // macOS: the application menu's Hide hides the app itself, so it comes back first.
@@ -1410,7 +1413,7 @@ function handleIpc() {
     if (!fromWindow(event)) return
     void computerCursor.update(entry)
   })
-  const screenCapture = createScreenCapture({
+  screenCapture = createScreenCapture({
     BrowserWindow,
     desktopCapturer,
     screen,
@@ -1431,10 +1434,18 @@ function handleIpc() {
   const syncSystemPaused = () => {
     botViews?.setSystemPaused(systemSuspended || systemLocked)
   }
-  const onSuspend = () => { systemSuspended = true; computerCursor.pause(); screenCapture.cancelActive({ restore: false }); syncSystemPaused() }
-  const onResume = () => { systemSuspended = false; syncSystemPaused() }
-  const onLockScreen = () => { systemLocked = true; computerCursor.pause(); screenCapture.cancelActive({ restore: false }); syncSystemPaused() }
-  const onUnlockScreen = () => { systemLocked = false; syncSystemPaused() }
+  const maybeRestoreScreenCapture = () => {
+    if (systemSuspended || systemLocked) return
+    if (mainWindow && shell.isHidden(mainWindow)) {
+      screenCapture.clearPendingRestore(mainWindow)
+      return
+    }
+    screenCapture.restorePending()
+  }
+  const onSuspend = () => { systemSuspended = true; computerCursor.pause(); screenCapture.cancelActive({ restore: false, deferRestore: true }); syncSystemPaused() }
+  const onResume = () => { systemSuspended = false; syncSystemPaused(); maybeRestoreScreenCapture() }
+  const onLockScreen = () => { systemLocked = true; computerCursor.pause(); screenCapture.cancelActive({ restore: false, deferRestore: true }); syncSystemPaused() }
+  const onUnlockScreen = () => { systemLocked = false; syncSystemPaused(); maybeRestoreScreenCapture() }
   powerMonitor.on('suspend', onSuspend)
   powerMonitor.on('lock-screen', onLockScreen)
   powerMonitor.on('resume', onResume)
@@ -2615,6 +2626,8 @@ function createWindow() {
     app.off('before-quit', flushBounds)
     boundsWatcher.dispose()
     if (mainWindow !== win) return
+    screenCapture?.clearPendingRestore(win)
+    screenCapture?.cancelActive({ restore: false })
     mainWindow = undefined
     mainReady = false
     mainHadRenderer = false
@@ -2726,6 +2739,7 @@ function createWindow() {
   })
   contents.on('did-start-navigation', (event, _url, isInPlace, isMainFrame) => {
     if (mainWindow !== win || !(event.isMainFrame ?? isMainFrame) || (event.isSameDocument ?? isInPlace)) return
+    screenCapture?.cancelActive({ restore: true })
     const navUrl = typeof event?.url === 'string' ? event.url : (typeof _url === 'string' ? _url : '')
     if (!navUrl.startsWith('chrome-error:')) {
       clearTimeout(recoveryBackoffTimer)
@@ -2819,6 +2833,7 @@ function createWindow() {
   }
   contents.on('render-process-gone', (_event, details) => {
     if (mainWindow !== win) return
+    screenCapture?.cancelActive({ restore: true })
     const wasReady = mainReady
     const uptimeMs = recovery.uptimeMs(wasReady)
     if (mainReady) { recoveryFailure = undefined; recoveryCause = undefined }
@@ -3071,6 +3086,7 @@ function createWindow() {
   // The window that is shown again asks for the update that waited for it. A window that was
   // minimized asks for it when it comes back.
   win.on('show', () => {
+    screenCapture?.clearPendingRestore(win)
     if (mainReady) botViews?.setWindowHidden(false)
     showRecoveryFailure()
     void flushDeferredUpdate().catch((error) => { console.error(error) })

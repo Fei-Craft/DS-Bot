@@ -130,7 +130,12 @@ export function createScreenCapture({
 }) {
   let active = null
   let disposed = false
+  let macOsScreenPrompted = false
+  let pendingRestore = null
   let cancelDeferredFullScreenRestore = null
+  const clearPendingRestore = (win) => {
+    if (!win || pendingRestore?.mainWin === win) pendingRestore = null
+  }
   const clearDeferredFullScreenRestore = () => {
     const fn = cancelDeferredFullScreenRestore
     cancelDeferredFullScreenRestore = null
@@ -269,6 +274,7 @@ export function createScreenCapture({
   async function capture(options = {}) {
     if (disposed || isQuitting?.()) return { ok: false, canceled: true }
     if (active !== null) return { ok: false, busy: true }
+    clearPendingRestore()
     clearDeferredFullScreenRestore()
 
     const labels = sanitizeCaptureLabels(options?.labels)
@@ -368,7 +374,7 @@ export function createScreenCapture({
           try { entry.win.showInactive ? entry.win.showInactive() : entry.win.show?.() } catch {}
         }
       },
-      finish(result, { restore = true } = {}) {
+      finish(result, { restore = true, deferRestore = false } = {}) {
         if (settled) return
         settled = true
         clearInitTimer()
@@ -410,6 +416,16 @@ export function createScreenCapture({
               }
             }
           }
+        } else if (deferRestore && !disposed && !isQuitting?.() && mainWin && !mainWin.isDestroyed?.()) {
+          const needHideRestore = didHideMain
+          const needFullScreenRestore = didExitFullScreen || requestedFullScreenExit
+          if (needHideRestore || needFullScreenRestore) {
+            pendingRestore = {
+              mainWin,
+              wasHidden: needHideRestore,
+              wasFullScreen: needFullScreenRestore,
+            }
+          }
         }
         resolveSession(result)
       },
@@ -431,21 +447,26 @@ export function createScreenCapture({
       if (platform === 'darwin' && typeof systemPreferences?.getMediaAccessStatus === 'function') {
         const initialStatus = systemPreferences.getMediaAccessStatus('screen')
         if (initialStatus !== 'granted') {
+          const alreadyPrompted = macOsScreenPrompted
           // On macOS, getMediaAccessStatus('screen') wraps CGPreflightScreenCaptureAccess()
-          // and returns only 'granted' or 'denied' (never 'not-determined'). Issue a 1x1
-          // desktopCapturer.getSources() probe first so macOS registers DS Bot in TCC and
-          // presents the native Screen Recording consent prompt on fresh installs.
-          try {
-            await raceWithSession(desktopCapturer.getSources({
-              types: ['screen'],
-              thumbnailSize: { width: 1, height: 1 },
-              fetchWindowIcons: false,
-            }))
-          } catch {}
-          if (settled) return await sessionPromise
+          // and returns 'denied' even on fresh installs. Probe once via a 1x1
+          // desktopCapturer.getSources() call so macOS registers DS Bot in TCC and presents
+          // its native consent alert without immediately burying it behind System Settings;
+          // on subsequent denied attempts, open System Settings directly.
+          if (!alreadyPrompted) {
+            try {
+              await raceWithSession(desktopCapturer.getSources({
+                types: ['screen'],
+                thumbnailSize: { width: 1, height: 1 },
+                fetchWindowIcons: false,
+              }))
+            } catch {}
+            if (settled) return await sessionPromise
+            macOsScreenPrompted = true
+          }
           const afterProbeStatus = systemPreferences.getMediaAccessStatus('screen')
           if (afterProbeStatus !== 'granted') {
-            if (initialStatus !== 'not-determined') {
+            if (alreadyPrompted) {
               try { await raceWithSession(openExternal(MACOS_SCREEN_RECORDING_URL)) } catch {}
               if (settled) return await sessionPromise
             }
@@ -927,11 +948,25 @@ export function createScreenCapture({
   return {
     capture,
     isActive: () => active !== null,
-    cancelActive({ restore = true } = {}) {
-      active?.finish({ ok: false, canceled: true }, { restore })
+    cancelActive({ restore = true, deferRestore = false } = {}) {
+      active?.finish({ ok: false, canceled: true }, { restore, deferRestore })
     },
+    restorePending() {
+      const pending = pendingRestore
+      pendingRestore = null
+      if (!pending || disposed || isQuitting?.() || active !== null) return false
+      const { mainWin, wasHidden, wasFullScreen } = pending
+      if (!mainWin || mainWin.isDestroyed?.()) return false
+      const needsShow = Boolean(wasHidden && !mainWin.isVisible?.())
+      const needsFullScreen = Boolean(wasFullScreen && !mainWin.isFullScreen?.())
+      if (!needsShow && !needsFullScreen) return false
+      restoreMainWindow(mainWin, needsShow, needsFullScreen)
+      return true
+    },
+    clearPendingRestore,
     dispose() {
       disposed = true
+      clearPendingRestore()
       clearDeferredFullScreenRestore()
       active?.finish({ ok: false, canceled: true }, { restore: false })
     },

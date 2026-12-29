@@ -404,10 +404,12 @@ test('concurrent capture calls return busy immediately while a session is active
   assert.equal(env.mainWin.focuses, 1)
 })
 
-test('macOS Screen Recording permission denied probes TCC, returns structured error, and opens System Settings', async () => {
+test('macOS Screen Recording permission denied probes TCC on first attempt and opens System Settings on subsequent attempts', async () => {
   const env = makeFakeEnv({ platform: 'darwin', mediaAccessStatus: 'denied' })
-  const result = await env.controller.capture()
-  assert.deepEqual(result, {
+
+  // 1. First denied attempt: issues 1x1 TCC probe without burying native consent prompt behind System Settings
+  const first = await env.controller.capture()
+  assert.deepEqual(first, {
     ok: false,
     error: 'permission-denied',
     status: 'denied',
@@ -417,10 +419,23 @@ test('macOS Screen Recording permission denied probes TCC, returns structured er
     types: ['screen'],
     thumbnailSize: { width: 1, height: 1 },
     fetchWindowIcons: false,
-  }], 'macOS denied status must issue a 1x1 getSources probe first to register DS Bot in TCC')
-  assert.deepEqual(env.openedUrls, [MACOS_SCREEN_RECORDING_URL])
+  }], 'first macOS denied attempt must issue a 1x1 getSources probe to register DS Bot in TCC')
+  assert.deepEqual(env.openedUrls, [], 'first denied attempt must not immediately open System Settings over the native TCC alert')
   assert.equal(env.windows.length, 0)
   assert.equal(env.mainWin.hides, 0, 'main window must not be hidden when permission is denied')
+
+  // 2. Subsequent denied attempt: auto-opens System Settings without duplicating the TCC probe
+  const second = await env.controller.capture()
+  assert.deepEqual(second, {
+    ok: false,
+    error: 'permission-denied',
+    status: 'denied',
+    platform: 'darwin',
+  })
+  assert.equal(env.getSourceOptionsHistory().length, 1, 'subsequent denied attempt must not repeat the 1x1 TCC probe')
+  assert.deepEqual(env.openedUrls, [MACOS_SCREEN_RECORDING_URL])
+  assert.equal(env.windows.length, 0)
+  assert.equal(env.mainWin.hides, 0)
 })
 
 test('closing an overlay window externally cancels cleanly and restores main window', async () => {
@@ -1977,6 +1992,11 @@ test('macOS permission-denied holds active capture lock while openExternal is pe
     hideDelayMs: 0,
     log: { warn() {} },
   })
+  const probeAttempt = await ctrl1.capture()
+  assert.deepEqual(probeAttempt, { ok: false, error: 'permission-denied', status: 'denied', platform: 'darwin' })
+  assert.equal(probeCalls1, 1)
+  assert.equal(openCalls1, 0, 'first denied attempt probes TCC without immediately opening System Settings')
+
   const first1 = ctrl1.capture()
   await new Promise(r => setImmediate(r))
   assert.equal(openCalls1, 1)
@@ -2079,7 +2099,8 @@ test('Wayland empty display_id infers and resizes when multiple same-aspect disp
   assert.deepEqual(await capturePromise, { ok: false, canceled: true })
 })
 
-test('cancelActive({ restore: false }) tears down overlays on suspend/lock-screen without restoring or focusing main window', async () => {
+test('cancelActive({ restore: false, deferRestore: true }) defers mainWindow restoration until restorePending() on resume/unlock', async () => {
+  // 1. Suspend/lock during capture on macOS fullscreen hides mainWin, then resume/unlock restores show + focus + fullscreen
   const env = makeFakeEnv({
     platform: 'darwin',
     mainFullScreen: true,
@@ -2089,27 +2110,44 @@ test('cancelActive({ restore: false }) tears down overlays on suspend/lock-scree
   await new Promise(r => setImmediate(r))
   assert.equal(env.windows.length, 1)
   assert.equal(env.mainWin.hides, 1)
+  assert.equal(env.mainWin.visible, false)
 
-  env.controller.cancelActive({ restore: false })
+  // Simulate suspend followed by lock-screen: first cancels and records pendingRestore, second preserves it
+  env.controller.cancelActive({ restore: false, deferRestore: true })
+  env.controller.cancelActive({ restore: false, deferRestore: true })
   assert.deepEqual(await capturePromise, { ok: false, canceled: true })
   assert.equal(env.controller.isActive(), false)
   assert.equal(env.windows[0].destroyed, true)
-  assert.equal(env.mainWin.shows, 0, 'suspend/lock-screen cancel must not re-show main window')
-  assert.equal(env.mainWin.focuses, 0, 'suspend/lock-screen cancel must not focus main window')
-  assert.deepEqual(env.mainWin.fullScreenCalls, [false], 'suspend/lock-screen cancel must not re-enter fullscreen')
-})
+  assert.equal(env.mainWin.shows, 0, 'suspend/lock-screen cancel must not re-show main window immediately')
+  assert.equal(env.mainWin.focuses, 0, 'suspend/lock-screen cancel must not focus main window immediately')
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false], 'suspend/lock-screen cancel must not re-enter fullscreen immediately')
 
-test('macOS Screen Recording not-determined status probes TCC without immediately opening System Settings', async () => {
-  const env = makeFakeEnv({ platform: 'darwin', mediaAccessStatus: 'not-determined' })
-  const result = await env.controller.capture()
-  assert.deepEqual(result, {
-    ok: false,
-    error: 'permission-denied',
-    status: 'not-determined',
-    platform: 'darwin',
-  })
-  assert.equal(env.getSourceOptionsHistory().length, 1, 'must still issue 1x1 TCC probe')
-  assert.deepEqual(env.openedUrls, [], 'must not bury native TCC prompt behind System Settings when status is not-determined')
-  assert.equal(env.mainWin.hides, 0)
+  // Simulate resume + unlock calling restorePending()
+  assert.equal(env.controller.restorePending(), true)
+  assert.equal(env.mainWin.visible, true)
+  assert.equal(env.mainWin.shows, 1)
+  assert.equal(env.mainWin.focuses, 1)
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false, true], 'restorePending must restore native fullscreen')
+  assert.equal(env.controller.restorePending(), false, 'subsequent restorePending call must be a no-op')
+
+  // 2. clearPendingRestore(mainWin) prevents stale restore when window was already shown or hidden to tray
+  const env2 = makeFakeEnv({ platform: 'linux' })
+  const p2 = env2.controller.capture()
+  await new Promise(r => setImmediate(r))
+  env2.controller.cancelActive({ restore: false, deferRestore: true })
+  assert.deepEqual(await p2, { ok: false, canceled: true })
+  env2.controller.clearPendingRestore(env2.mainWin)
+  assert.equal(env2.controller.restorePending(), false)
+  assert.equal(env2.mainWin.shows, 0)
+
+  // 3. dispose() clears pendingRestore so quitting while suspended never restores mainWin
+  const env3 = makeFakeEnv({ platform: 'linux' })
+  const p3 = env3.controller.capture()
+  await new Promise(r => setImmediate(r))
+  env3.controller.cancelActive({ restore: false, deferRestore: true })
+  assert.deepEqual(await p3, { ok: false, canceled: true })
+  env3.controller.dispose()
+  assert.equal(env3.controller.restorePending(), false)
+  assert.equal(env3.mainWin.shows, 0)
 })
 
