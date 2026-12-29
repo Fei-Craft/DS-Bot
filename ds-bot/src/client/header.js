@@ -845,19 +845,28 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       mo?.disconnect()
     }
   }, [sessionId, showIsland, podRows, islandExpanded, memoryNotice])
-  // Restore focus to the adjacent primary .bt-pill if the memory chip unmounts
-  // while still holding keyboard focus (e.g. navigating away or clearing notice).
+  // Clear memoryHold whenever the memory chip unmounts or remounts (notice clears,
+  // container switches between GoalIsland and .bt-pill-shell, or session changes)
+  // because onMouseLeave does not fire on unmount, and restore focus to the primary
+  // .bt-pill if the chip unmounted while holding keyboard focus.
+  const hasMemoryHold = memoryHold.focused || memoryHold.hovered
   const prevMemoryFocusedRef = useRef(false)
+  const prevShowIslandRef = useRef(showIsland)
   useIsomorphicLayoutEffect(() => {
     const wasFocused = prevMemoryFocusedRef.current
-    prevMemoryFocusedRef.current = memoryNotice && memoryFocused
-    if (!memoryNotice && wasFocused) {
+    const containerChanged = prevShowIslandRef.current !== showIsland
+    const sessionChanged = memoryHold.sessionId !== null && memoryHold.sessionId !== sessionId
+    prevShowIslandRef.current = showIsland
+    prevMemoryFocusedRef.current = memoryNotice && !containerChanged && memoryFocused
+    if ((!memoryNotice || containerChanged || sessionChanged) && hasMemoryHold) {
       setMemoryHold({ sessionId: null, focused: false, hovered: false })
+    }
+    if ((!memoryNotice || containerChanged) && wasFocused) {
       if (typeof document !== 'undefined' && (!document.activeElement || document.activeElement === document.body)) {
         pillRef.current?.focus?.()
       }
     }
-  }, [memoryNotice, memoryFocused])
+  }, [sessionId, memoryNotice, memoryFocused, hasMemoryHold, memoryHold.sessionId, showIsland])
   // Track narrow .bt-head inline widths only while MemoryNotice is visible so
   // .bt-pill-mem-btn compacts to icon-only in narrow desktop panes without putting
   // container-type:inline-size on .bt-head (which creates a stacking context that

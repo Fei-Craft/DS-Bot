@@ -133008,17 +133008,24 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       mo?.disconnect();
     };
   }, [sessionId, showIsland, podRows, islandExpanded, memoryNotice]);
+  const hasMemoryHold = memoryHold.focused || memoryHold.hovered;
   const prevMemoryFocusedRef = (0, import_react141.useRef)(false);
+  const prevShowIslandRef = (0, import_react141.useRef)(showIsland);
   useIsomorphicLayoutEffect(() => {
     const wasFocused = prevMemoryFocusedRef.current;
-    prevMemoryFocusedRef.current = memoryNotice && memoryFocused;
-    if (!memoryNotice && wasFocused) {
+    const containerChanged = prevShowIslandRef.current !== showIsland;
+    const sessionChanged = memoryHold.sessionId !== null && memoryHold.sessionId !== sessionId;
+    prevShowIslandRef.current = showIsland;
+    prevMemoryFocusedRef.current = memoryNotice && !containerChanged && memoryFocused;
+    if ((!memoryNotice || containerChanged || sessionChanged) && hasMemoryHold) {
       setMemoryHold({ sessionId: null, focused: false, hovered: false });
+    }
+    if ((!memoryNotice || containerChanged) && wasFocused) {
       if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
         pillRef.current?.focus?.();
       }
     }
-  }, [memoryNotice, memoryFocused]);
+  }, [sessionId, memoryNotice, memoryFocused, hasMemoryHold, memoryHold.sessionId, showIsland]);
   useIsomorphicLayoutEffect(() => {
     const head = headRef.current;
     if (!head?.dataset) return void 0;

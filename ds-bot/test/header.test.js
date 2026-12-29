@@ -1072,6 +1072,57 @@ test('HeaderPill splits MemoryNotice into its own click target and keeps main pi
   assert.equal(document.activeElement, mainPill, 'primary pill keeps keyboard focus when memory notice disappears')
   assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'memory chip unmounts after notice clears')
   assert.equal(document.querySelector('.bt-pill-shell')?.hasAttribute('data-memory'), false, 'shell has no data-memory after notice clears')
+
+  // Hovering (without focusing) pauses expiry, but unmounting via notice clear
+  // without firing mouseleave must reset hovered so subsequent notices in the
+  // same session still auto-dismiss.
+  const hoverUnmountedNow = Date.now()
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: hoverUnmountedNow, changed: hoverUnmountedNow } }))) })
+  const hoveredMemBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.ok(hoveredMemBtn, 'memory button renders for hover-unmount check')
+  await act(async () => { hoveredMemBtn.dispatchEvent(new win.MouseEvent('mouseover', { bubbles: true })) })
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...baseProps({ a: { seen: hoverUnmountedNow, changed: hoverUnmountedNow } }),
+      useRoster: hook({ ...memRoster, memory: false }),
+    }))
+  })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'hovered memory button unmounts when notice clears')
+  const nextNearlyExpired = Date.now() - 3_140
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: nextNearlyExpired, changed: nextNearlyExpired } }))) })
+  assert.ok(document.querySelector('button.bt-pill-mem-btn'), 'subsequent memory notice renders')
+  await act(async () => { await delay(100) })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'subsequent memory notice auto-dismisses after hovered unmount')
+
+  // Switching showIsland (remounting between .bt-pill-shell and GoalIsland) while
+  // hovered without firing mouseleave must also clear hovered so expiry resumes.
+  const islandSwitchNow = Date.now() - 3_140
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: islandSwitchNow, changed: islandSwitchNow } }))) })
+  const shellHoverBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.ok(shellHoverBtn, 'memory button renders in .bt-pill-shell')
+  await act(async () => { shellHoverBtn.dispatchEvent(new win.MouseEvent('mouseover', { bubbles: true })) })
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...baseProps({ a: { seen: islandSwitchNow, changed: islandSwitchNow } }),
+      useConnection: hook({ status: 'reconnecting' }),
+    }))
+  })
+  await act(async () => { await delay(100) })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'memory notice auto-dismisses after showIsland remount clears hovered')
+
+  // Switching sessions while hovered and returning to the original session must
+  // not retain stale hovered state.
+  const sessionHoverNow = Date.now()
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: sessionHoverNow, changed: sessionHoverNow } }))) })
+  const sessHoverBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.ok(sessHoverBtn, 'memory button renders before session switch')
+  await act(async () => { sessHoverBtn.dispatchEvent(new win.MouseEvent('mouseover', { bubbles: true })) })
+  await act(async () => { root.render(h(RealHeaderPill, { ...baseProps({}), sessionId: 'b' })) })
+  const returnNearlyExpired = Date.now() - 3_140
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: returnNearlyExpired, changed: returnNearlyExpired } }))) })
+  assert.ok(document.querySelector('button.bt-pill-mem-btn'), 'memory notice renders on return to session a')
+  await act(async () => { await delay(100) })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'memory notice auto-dismisses on return to session a')
 })
 
 test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with overflow tray, and publishes --bt-island-height via ResizeObserver ignoring open panels', async (t) => {
