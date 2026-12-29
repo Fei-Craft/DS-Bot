@@ -1261,8 +1261,8 @@ export function install(rt) {
       else if (body.runningEnter === 'queue' || body.runningEnter === null) delete state.prefs.runningEnter
     }
     if (body.settingsExpanded !== undefined) {
-      if (body.settingsExpanded === true) state.prefs.settingsExpanded = true
-      else if (body.settingsExpanded === false || body.settingsExpanded === null) delete state.prefs.settingsExpanded
+      if (body.settingsExpanded === false) state.prefs.settingsExpanded = false
+      else if (body.settingsExpanded === true || body.settingsExpanded === null) delete state.prefs.settingsExpanded
     }
     if (body.backgroundAfterSec !== undefined) {
       const seconds = body.backgroundAfterSec
