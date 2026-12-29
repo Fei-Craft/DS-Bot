@@ -42,6 +42,7 @@ const CARD_OPTION_BYTES = 120
 const CARD_REGISTRY_MAX = 200
 // S5 (W34): the placeholder copy for streams opened by a card submission.
 const STREAM_PLACEHOLDER = '正在处理您的选择，请稍候...'
+const STREAM_EMPTY_COPY = 'Done.'
 // Real-time typing: a stream frame no sooner than this many ms per chat, and
 // only after this many new characters — a trade-off between liveliness and the
 // gateway's rate budgets. The final content always goes out whole in the
@@ -933,7 +934,7 @@ export default {
       // it explicitly or WeCom shows the placeholder forever.
       if (held?.state !== 'OPEN' || held.reqId === undefined || stopped || stopping.signal.aborted) return
       if (retiredReqIds.has(held.reqId)) return
-      const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: streamEmptyCopy } }
+      const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: STREAM_EMPTY_COPY } }
       if (body.msgtype !== 'stream') return
       void serializePassive(held.reqId, () => {
         if (stopped || stopping.signal.aborted || retiredReqIds.has(held.reqId)) return Promise.resolve()
@@ -971,7 +972,7 @@ export default {
       if (reqId === undefined) return
       void (async () => {
         try {
-          const content = String(text ?? '').trim() === '' ? streamEmptyCopy : String(text ?? '')
+          const content = String(text ?? '').trim() === '' ? STREAM_EMPTY_COPY : String(text ?? '')
           const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: byteTruncate(content, STREAM_CONTENT_MAX) } }
           if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
           await serializePassive(reqId, () => {
