@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createSource } from '../src/client/sources.js'
 import { teamActions } from '../src/client/team-actions.js'
+import { createBrowserController, createTeamStore } from '../src/client/team-core/index.js'
 import { openHost, team } from './inbox-team.js'
 import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 
@@ -371,6 +372,7 @@ test('Take over on a handoff card closes the inbox and focuses the Bot panel; ap
     openSession: id => events.push(`openSession:${id}`),
     openBrowser: id => events.push(`openBrowser:${id}`),
     browserTakeover: async id => { events.push(`takeover:${id}`) },
+    browserGiveBack: async () => {},
     answerApproval: () => { answerCalls += 1; return new Promise((resolve, reject) => { resolveAnswer = resolve; rejectAnswer = reject }) },
     reportError: (err) => { reported.push(err) },
   }
@@ -413,6 +415,132 @@ test('Take over on a handoff card closes the inbox and focuses the Bot panel; ap
   button(rowOf(tree, 'handoff:bh-1'), 'Take over').props.onClick()
   await sleep(10)
   assert.deepEqual(events, ['takeover:writer', 'openSession:writer', 'closeInbox', 'openBrowser:writer'])
+})
+
+test('browser handoff in the inbox answers the host when the desktop bridge has no views', async (t) => {
+  const restore = withDom()
+  const { harness, InboxPane } = await load()
+  t.after(() => { harness.unmount(); restore() })
+  const storage = new Map()
+  const store = createTeamStore({
+    storage: {
+      getItem: key => (storage.has(key) ? storage.get(key) : null),
+      setItem: (key, value) => { storage.set(key, String(value)) },
+      removeItem: (key) => { storage.delete(key) },
+    },
+  })
+  const calls = []
+  const reported = []
+  // DSH Desktop 0.4.0-rc.1 exposes acquire, release and onOpenRequested only.
+  const bridge = {
+    acquire: async key => ({ partition: `persist:${key}` }),
+    release: async () => {},
+    onOpenRequested: () => () => {},
+  }
+  const controller = createBrowserController({
+    call: async (endpoint, body) => {
+      calls.push([endpoint, body])
+      return true
+    },
+    store,
+    bridge,
+  })
+  const actions = {
+    ...controller.actions,
+    closeInbox: () => {},
+    openSession: () => {},
+    reportError: (error, where) => { reported.push([where, error.message]) },
+  }
+  const writer = { id: 'writer', name: 'Writer', sessionId: 'writer', createdAt: 1 }
+  const hold = { by: 'bot', id: 'hold-1', reason: 'login', note: 'Sign in', callId: 'bh-1' }
+  const draw = () => harness.render(harness.React.createElement(InboxPane, {
+    paneLeft: 280,
+    roster: {
+      bots: [writer], rooms: [], byId: { writer }, roomsById: {},
+      inbox: {
+        count: 1, counts: { decide: 1, fix: 0, suggest: 0 },
+        items: [{ id: 'handoff:bh-1', kind: 'handoff', group: 'decide', ref: 'bh-1', at: 10, botId: 'writer', sessionId: 'writer', surface: 'browser', text: 'Sign in' }],
+      },
+    },
+    actions,
+    useWork: pick => pick({ approvals: [], paused: [] }),
+    useComputer: pick => pick({ asks: {}, holds: {} }),
+    useBrowserHolds: pick => pick({ writer: hold }),
+    useBrowserTabs: pick => pick({ writer: { active: 'tab-1' } }),
+    useBrowserPages: pick => pick({ 'tab-1': { url: 'https://shop.example.com/login', title: 'Sign in', loading: false } }),
+    useSessionStatus: pick => pick(new Map()),
+    useBotCompletions: pick => pick({}),
+  }))
+
+  button(rowOf(draw(), 'handoff:bh-1'), "I'm done").props.onClick()
+  await sleep(10)
+  assert.deepEqual(calls, [['browser-give-back', { botId: 'writer', callId: 'bh-1', holdId: 'hold-1', outcome: 'done' }]])
+  assert.deepEqual(reported, [])
+
+  calls.length = 0
+  button(rowOf(draw(), 'handoff:bh-1'), 'Take over').props.onClick()
+  await sleep(10)
+  assert.deepEqual(calls, [['browser-takeover', { botId: 'writer' }]])
+  assert.deepEqual(reported, [])
+})
+
+test('browser handoff in the inbox offers no handoff buttons when the client has no browser bridge', async (t) => {
+  const restore = withDom()
+  const { harness, InboxPane } = await load()
+  t.after(() => { harness.unmount(); restore() })
+  const storage = new Map()
+  const store = createTeamStore({
+    storage: {
+      getItem: key => (storage.has(key) ? storage.get(key) : null),
+      setItem: (key, value) => { storage.set(key, String(value)) },
+      removeItem: (key) => { storage.delete(key) },
+    },
+  })
+  const calls = []
+  const controller = createBrowserController({
+    call: async (endpoint, body) => {
+      calls.push([endpoint, body])
+      return true
+    },
+    store,
+    bridge: null,
+  })
+  const opened = []
+  const actions = {
+    ...controller.actions,
+    openSession: id => opened.push(id),
+    openBrowser: id => opened.push(`browser:${id}`),
+    closeInbox: () => {},
+    reportError: (error, where) => { calls.push(['error', { where, message: error.message }]) },
+  }
+  const writer = { id: 'writer', name: 'Writer', sessionId: 'writer', createdAt: 1 }
+  const hold = { by: 'bot', id: 'hold-1', reason: 'login', note: 'Sign in', callId: 'bh-1' }
+  const draw = () => harness.render(harness.React.createElement(InboxPane, {
+    paneLeft: 280,
+    roster: {
+      bots: [writer], rooms: [], byId: { writer }, roomsById: {},
+      inbox: {
+        count: 1, counts: { decide: 1, fix: 0, suggest: 0 },
+        items: [{ id: 'handoff:bh-1', kind: 'handoff', group: 'decide', ref: 'bh-1', at: 10, botId: 'writer', sessionId: 'writer', surface: 'browser', text: 'Sign in' }],
+      },
+    },
+    actions,
+    useWork: pick => pick({ approvals: [], paused: [] }),
+    useComputer: pick => pick({ asks: {}, holds: {} }),
+    useBrowserHolds: pick => pick({ writer: hold }),
+    useBrowserTabs: pick => pick({}),
+    useBrowserPages: pick => pick({}),
+    useSessionStatus: pick => pick(new Map()),
+    useBotCompletions: pick => pick({}),
+  }))
+
+  const row = rowOf(draw(), 'handoff:bh-1')
+  assert.equal(button(row, 'Skip'), undefined)
+  assert.equal(button(row, 'Take over'), undefined)
+  assert.equal(button(row, "I'm done"), undefined)
+  button(row, 'Open in chat').props.onClick()
+  assert.deepEqual(opened, ['writer'])
+  assert.deepEqual(calls, [])
 })
 
 test('Inbox suppresses bare option letter shortcuts across mixed question/view cards and respects defaultPrevented arrow keys', async (t) => {
