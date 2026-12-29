@@ -35331,8 +35331,6 @@ function SidebarRailPreview({ columnRef }) {
   const [shown, leaving] = useLinger(active2, FADE_MS);
   const id = React2.useId();
   const card = React2.useRef(null);
-  const dismiss = React2.useRef(null);
-  const escapeRegistered = React2.useRef(false);
   const handlers = React2.useRef(null);
   const [group] = React2.useState(() => createHoverGroup());
   const hover = useHoverIntent({
@@ -35343,10 +35341,6 @@ function SidebarRailPreview({ columnRef }) {
       if (reason === "leave") handlers.current?.hide();
     }
   });
-  useEscape(() => dismiss.current?.(), active2 !== null, { priority: ESCAPE_PRIORITY.INLINE_ACTION });
-  React2.useEffect(() => {
-    escapeRegistered.current = active2 !== null;
-  }, [active2]);
   React2.useEffect(() => {
     const column = columnRef.current;
     if (!column) return void 0;
@@ -35379,8 +35373,11 @@ function SidebarRailPreview({ columnRef }) {
       hide();
     };
     const overlayOpen = () => !settingsOwnsKeyboard(null, column.ownerDocument) || Array.from(column.ownerDocument.querySelectorAll('[role="menu"]')).some((menu) => !menu.closest("[data-leaving],[hidden]") && menu.getClientRects().length > 0);
-    const overlayObserver = new view.MutationObserver(() => {
-      if (overlayOpen()) close();
+    const railOverlaySelector = '[aria-modal="true"],[role="alertdialog"],[role="menu"]';
+    const containsRailOverlay = (node) => node.nodeType === 1 && (node.matches(railOverlaySelector) || node.querySelector(railOverlaySelector));
+    const overlayObserver = new view.MutationObserver((records) => {
+      const relevant = records.some((record) => record.type === "attributes" ? containsRailOverlay(record.target) : Array.from(record.addedNodes).some(containsRailOverlay));
+      if (relevant && overlayOpen()) close();
     });
     const refresh = () => {
       const row2 = anchor;
@@ -35455,11 +35452,10 @@ function SidebarRailPreview({ columnRef }) {
         close();
         return;
       }
-      if (!escapeRegistered.current) {
-        event.preventDefault();
-        event.stopPropagation();
-        close();
-      }
+      if (topEscapePriority() >= ESCAPE_PRIORITY.INLINE_ACTION) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
     };
     const controller = new view.AbortController();
     const { signal } = controller;
@@ -35468,17 +35464,20 @@ function SidebarRailPreview({ columnRef }) {
     column.addEventListener("pointerout", leave, { signal });
     column.addEventListener("focusout", blur, { signal });
     document.addEventListener("focusin", focus, { signal });
-    document.addEventListener("keydown", cancelPending, capture);
+    view.addEventListener("keydown", cancelPending, capture);
     document.addEventListener("pointerdown", close, capture);
     document.addEventListener("click", close, capture);
     window.addEventListener("scroll", ({ target }) => {
+      if (input === "keyboard" && anchor && document.activeElement === anchor && target?.contains?.(anchor)) {
+        if (visible) refresh();
+        return;
+      }
       if (target === window || target === column.ownerDocument || anchor && target.contains(anchor)) close();
     }, { ...capture, passive: true });
     window.addEventListener("resize", close, { signal });
     window.addEventListener("blur", close, { signal });
     window.visualViewport?.addEventListener("scroll", close, { signal });
     window.visualViewport?.addEventListener("resize", close, { signal });
-    dismiss.current = close;
     const focused = rowAt(document.activeElement);
     if (focused?.matches(":focus-visible")) choose(focused, "keyboard");
     else if (!noHover()) {
@@ -35492,7 +35491,6 @@ function SidebarRailPreview({ columnRef }) {
       overlayObserver.disconnect();
       handlers.current = null;
       group.reset();
-      dismiss.current = null;
     };
   }, [columnRef, group, hover]);
   const row = active2?.row;

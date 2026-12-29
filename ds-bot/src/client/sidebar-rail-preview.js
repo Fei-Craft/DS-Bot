@@ -2,7 +2,7 @@ import * as React from 'react'
 import * as ReactDOM from 'react-dom'
 import { AgentBadge } from './agent-badge.js'
 import { noHover, useLinger, viewBottom } from './motion.js'
-import { ESCAPE_PRIORITY, settingsOwnsKeyboard, useEscape } from './overlay-hooks.js'
+import { ESCAPE_PRIORITY, settingsOwnsKeyboard, topEscapePriority } from './overlay-hooks.js'
 import { createHoverGroup, HOVER_TIMING, TIP_EXIT_MS, useHoverIntent } from './ui/hover.js'
 
 const FADE_MS = TIP_EXIT_MS
@@ -13,8 +13,6 @@ export function SidebarRailPreview({ columnRef }) {
   const [shown, leaving] = useLinger(active, FADE_MS)
   const id = React.useId()
   const card = React.useRef(null)
-  const dismiss = React.useRef(null)
-  const escapeRegistered = React.useRef(false)
   const handlers = React.useRef(null)
   const [group] = React.useState(() => createHoverGroup())
   const hover = useHoverIntent({
@@ -23,12 +21,6 @@ export function SidebarRailPreview({ columnRef }) {
     onOpen: () => handlers.current?.open(),
     onClose: reason => { if (reason === 'leave') handlers.current?.hide() },
   })
-  useEscape(() => dismiss.current?.(), active !== null, { priority: ESCAPE_PRIORITY.INLINE_ACTION })
-
-  React.useEffect(() => {
-    escapeRegistered.current = active !== null
-  }, [active])
-
   React.useEffect(() => {
     const column = columnRef.current
     if (!column) return undefined
@@ -65,8 +57,15 @@ export function SidebarRailPreview({ columnRef }) {
         !menu.closest('[data-leaving],[hidden]') && menu.getClientRects().length > 0)
     // A dialog or context menu can mount without moving focus. Observe only while a rail hover
     // or focus preview is pending or visible, and cancel any delayed open.
-    const overlayObserver = new view.MutationObserver(() => {
-      if (overlayOpen()) close()
+    const railOverlaySelector = '[aria-modal="true"],[role="alertdialog"],[role="menu"]'
+    const containsRailOverlay = node => node.nodeType === 1 &&
+      (node.matches(railOverlaySelector) || node.querySelector(railOverlaySelector))
+    const overlayObserver = new view.MutationObserver(records => {
+      // Streamed text changes cannot introduce a dialog or menu.
+      const relevant = records.some(record => record.type === 'attributes'
+        ? containsRailOverlay(record.target)
+        : Array.from(record.addedNodes).some(containsRailOverlay))
+      if (relevant && overlayOpen()) close()
     })
     const refresh = () => {
       const row = anchor
@@ -128,12 +127,11 @@ export function SidebarRailPreview({ columnRef }) {
     const cancelPending = (event) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
       if (!visible || overlayOpen()) { close(); return }
-      // A focus handler can open the preview before the Escape stack commits.
-      if (!escapeRegistered.current) {
-        event.preventDefault()
-        event.stopPropagation()
-        close()
-      }
+      // Check the live row synchronously, even between a close and React's next commit.
+      if (topEscapePriority() >= ESCAPE_PRIORITY.INLINE_ACTION) return
+      event.preventDefault()
+      event.stopPropagation()
+      close()
     }
     const controller = new view.AbortController()
     const { signal } = controller
@@ -142,18 +140,21 @@ export function SidebarRailPreview({ columnRef }) {
     column.addEventListener('pointerout', leave, { signal })
     column.addEventListener('focusout', blur, { signal })
     document.addEventListener('focusin', focus, { signal })
-    document.addEventListener('keydown', cancelPending, capture)
+    view.addEventListener('keydown', cancelPending, capture)
     document.addEventListener('pointerdown', close, capture)
     document.addEventListener('click', close, capture)
     // Streaming chat can scroll independently without moving the fixed rail.
     window.addEventListener('scroll', ({ target }) => {
+      if (input === 'keyboard' && anchor && document.activeElement === anchor && target?.contains?.(anchor)) {
+        if (visible) refresh()
+        return
+      }
       if (target === window || target === column.ownerDocument || (anchor && target.contains(anchor))) close()
     }, { ...capture, passive: true })
     window.addEventListener('resize', close, { signal })
     window.addEventListener('blur', close, { signal })
     window.visualViewport?.addEventListener('scroll', close, { signal })
     window.visualViewport?.addEventListener('resize', close, { signal })
-    dismiss.current = close
     // A desktop rail can receive focus or hover while its preview chunk loads.
     const focused = rowAt(document.activeElement)
     if (focused?.matches(':focus-visible')) choose(focused, 'keyboard')
@@ -168,7 +169,6 @@ export function SidebarRailPreview({ columnRef }) {
       overlayObserver.disconnect()
       handlers.current = null
       group.reset()
-      dismiss.current = null
     }
   }, [columnRef, group, hover])
 
