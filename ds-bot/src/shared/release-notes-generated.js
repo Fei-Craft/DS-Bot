@@ -6,7 +6,7 @@ export const RELEASE_NOTES = [
     "notes": {
       "zh": {
         "items": [
-          "全新设置窗支持直接输入想改的设置，也随时可切回完整设置页",
+          "设置页顶部支持直接输入想改的设置，默认保持完整设置页，也可切为简洁输入条",
           "代码模式默认开启，复杂多步任务更快更省额度",
           "插件与连接器整合为统一扩展目录，新增多家内置连接器",
           "提供 Alpha 抢先版更新通道，可在「关于」中随时切换体验新功能",
@@ -87,7 +87,7 @@ export const RELEASE_NOTES = [
       },
       "en": {
         "items": [
-          "Type what you want to change in the new Settings bar, or switch back to full settings anytime",
+          "Type what you want to change at the top of Settings, or switch to the compact Settings bar anytime",
           "Code Mode is now on by default for faster, lower-cost multi-step work",
           "Plugins and Connectors share one Extensions hub with new built-in connectors",
           "Alpha preview channel is available in About to try upcoming features early",

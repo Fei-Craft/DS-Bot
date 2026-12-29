@@ -481,8 +481,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       if (prefs !== null && typeof prefs === 'object' && ('settingsExpanded' in prefs || 'enterToSend' in prefs || 'memoryAutoRecall' in prefs)) {
         roster.set((state) => {
           const nextPrefs = { ...state.prefs }
-          if (prefs.settingsExpanded === true) nextPrefs.settingsExpanded = true
-          else if (prefs.settingsExpanded === false || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded
+          if (prefs.settingsExpanded === false) nextPrefs.settingsExpanded = false
+          else if (prefs.settingsExpanded === true || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded
           if (prefs.enterToSend === false) nextPrefs.enterToSend = false
           else if (prefs.enterToSend === true || prefs.enterToSend === null) delete nextPrefs.enterToSend
           if (prefs.memoryAutoRecall === false) nextPrefs.memoryAutoRecall = false
