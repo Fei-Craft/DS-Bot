@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { setLang } from '../ui/i18n.ts'
 import {
   androidNotificationStatus,
+  androidNotificationTag,
   buildOpenChatUrl,
   classifyNotice,
   effectiveNotifyPrefs,
@@ -10,8 +11,11 @@ import {
   formatNoticePublicBody,
   iosNotificationId,
   iosNotificationStatus,
+  isFinalResultOnlyDone,
+  isFinalResultOnlyProgress,
   isSilentSystemNotification,
   parseOpenChatUrl,
+  progressNotificationTag,
   readNotifyPrefsFromRecord,
   shouldPostSystemNotification,
   shouldShowInAppBanner,
@@ -201,7 +205,8 @@ test('finalResultOnly silences intermediate 1:1 messages, alerts on 1:1 done wit
   assert.equal(shouldPostSystemNotification(dmDone, off, { appActive: false, activeChat: null, hostId: 'h1' }), null)
   assert.ok(shouldPostSystemNotification(groupDone, off, { appActive: false, activeChat: null, hostId: 'h1' }))
 
-  // Final-result-only mode: 1:1 message is delivered silently; 1:1 done alerts loudly with the same tag/iOS id.
+  // Final-result-only mode: 1:1 message is delivered silently under a dedicated `:progress`
+  // tag/id so a later turn's silent message can never overwrite an unread final `done` alert.
   const msgSilent = shouldPostSystemNotification(dmMsg, on, { appActive: false, activeChat: null, hostId: 'h1' })
   const doneAudible = shouldPostSystemNotification(dmDone, on, { appActive: false, activeChat: null, hostId: 'h1' })
   assert.ok(msgSilent)
@@ -211,26 +216,48 @@ test('finalResultOnly silences intermediate 1:1 messages, alerts on 1:1 done wit
   assert.equal(isSilentSystemNotification(dmDone, on), false)
   assert.equal(isSilentSystemNotification(groupMsg, on), false)
   assert.equal(isSilentSystemNotification(approval, on), false)
-  assert.equal(iosNotificationId(msgSilent, dmMsg, on), 'h1:bot:b1')
-  assert.equal(iosNotificationId(doneAudible, dmDone, on), 'h1:bot:b1')
+  assert.equal(isFinalResultOnlyProgress(msgSilent, dmMsg, on), true)
+  assert.equal(isFinalResultOnlyProgress(doneAudible, dmDone, on), false)
+  assert.equal(isFinalResultOnlyDone(doneAudible, dmDone, on), true)
+  assert.equal(isFinalResultOnlyDone(msgSilent, dmMsg, on), false)
+  assert.equal(progressNotificationTag('h1:bot:b1'), 'h1:bot:b1:progress')
+  assert.equal(androidNotificationTag(msgSilent, dmMsg, on), 'h1:bot:b1:progress')
+  assert.equal(androidNotificationTag(doneAudible, dmDone, on), 'h1:bot:b1')
+  assert.equal(androidNotificationTag(msgDefault, dmMsg, off), 'h1:bot:b1')
+  assert.equal(iosNotificationId(msgSilent, dmMsg, on), 'h1:bot:b1:progress')
+  assert.equal(iosNotificationId(doneAudible, dmDone, on), 'h1:bot:b1:11')
   assert.equal(iosNotificationId(msgDefault, dmMsg, off), 'h1:bot:b1:10')
 
-  // In-app banners mirror deduplication so single-message turns never flash twice.
-  assert.equal(shouldShowInAppBanner(dmMsg, off), true)
-  assert.equal(shouldShowInAppBanner(dmDone, off), false)
-  assert.equal(shouldShowInAppBanner(dmMsg, on), false)
-  assert.equal(shouldShowInAppBanner(dmDone, on), true)
-  assert.equal(shouldShowInAppBanner(groupMsg, on), true)
-  assert.equal(shouldShowInAppBanner(groupDone, off), true)
-  assert.equal(shouldShowInAppBanner(approval, on), true)
+  // In-app banners mirror deduplication so single-message turns never flash twice on chat-done hosts.
+  assert.equal(shouldShowInAppBanner(dmMsg, off, true), true)
+  assert.equal(shouldShowInAppBanner(dmDone, off, true), false)
+  assert.equal(shouldShowInAppBanner(dmMsg, on, true), false)
+  assert.equal(shouldShowInAppBanner(dmDone, on, true), true)
+  assert.equal(shouldShowInAppBanner(groupMsg, on, true), true)
+  assert.equal(shouldShowInAppBanner(groupDone, off, true), true)
+  assert.equal(shouldShowInAppBanner(approval, on, true), true)
 
-  // Older hosts without the chat-done capability fall back to normal audible replies and banners.
-  const olderHostPrefs = effectiveNotifyPrefs(on, false)
-  assert.equal(olderHostPrefs.finalResultOnly, false)
-  assert.equal(isSilentSystemNotification(dmMsg, olderHostPrefs), false)
-  assert.equal(shouldShowInAppBanner(dmMsg, on, false), true)
-  assert.equal(shouldShowInAppBanner(dmDone, on, false), false)
+  // Older hosts without chat-done AND hosts with unknown capability fail closed to audible replies and normal banners.
+  for (const cap of [false, undefined] as const) {
+    const fallbackPrefs = effectiveNotifyPrefs(on, cap)
+    assert.equal(fallbackPrefs.finalResultOnly, false)
+    assert.equal(isSilentSystemNotification(dmMsg, fallbackPrefs), false)
+    assert.equal(shouldShowInAppBanner(dmMsg, on, cap), true)
+    assert.equal(shouldShowInAppBanner(dmDone, on, cap), false)
+  }
   assert.equal(effectiveNotifyPrefs(on, true).finalResultOnly, true)
+
+  // When parent Notifications or Replies switches hide Final result only in Settings,
+  // the hidden preference must not alter foreground in-app banners or effective prefs.
+  const repliesOff = readNotifyPrefsFromRecord({ notifyFinalResultOnly: 'on', notifyReplies: 'off' })
+  assert.equal(effectiveNotifyPrefs(repliesOff, true).finalResultOnly, false)
+  assert.equal(shouldShowInAppBanner(dmMsg, repliesOff, true), true)
+  assert.equal(shouldShowInAppBanner(dmDone, repliesOff, true), false)
+
+  const notificationsOff = readNotifyPrefsFromRecord({ notifyFinalResultOnly: 'on', notifyEnabled: 'off' })
+  assert.equal(effectiveNotifyPrefs(notificationsOff, true).finalResultOnly, false)
+  assert.equal(shouldShowInAppBanner(dmMsg, notificationsOff, true), true)
+  assert.equal(shouldShowInAppBanner(dmDone, notificationsOff, true), false)
 
   // Done notice carries final reply text when preview is enabled, falling back to Finished when empty or hidden.
   setLang('en')

@@ -930,6 +930,7 @@ export function install(rt, {
     const envelope = sealPushEnvelope(hostIdentity.privateKey, hostIdentity.publicKey, device.identityKey, {
       hostName: trimUtf8(hostname(), PUSH_HOST_MAX_BYTES),
       ...(typeof boot === 'string' ? { boot } : {}),
+      chatDone: true,
       notice: compactNotice,
     })
     if (registration?.kind === 'unifiedpush') {

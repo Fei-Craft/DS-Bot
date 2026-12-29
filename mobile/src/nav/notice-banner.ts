@@ -54,6 +54,55 @@ export function noticeAccessibilityLabel(copy: NoticeCopy): string {
   return [copy.title, copy.body].map(part => part.trim()).filter(Boolean).join('. ')
 }
 
+export interface NoticeHostHello {
+  boot?: string
+  capabilities?: readonly string[]
+}
+
+export interface NoticeHostState {
+  hostId: string
+  boot: string | undefined
+  supportsChatDone: boolean | undefined
+  lastRenderHello: NoticeHostHello | null | undefined
+}
+
+export function createNoticeHostState(hostId = ''): NoticeHostState {
+  return {
+    hostId,
+    boot: undefined,
+    supportsChatDone: undefined,
+    lastRenderHello: undefined,
+  }
+}
+
+export function applyNoticeHostHello(state: NoticeHostState, hello: NoticeHostHello | null | undefined): void {
+  if (hello && typeof hello === 'object') {
+    state.boot = typeof hello.boot === 'string' && hello.boot.length > 0 ? hello.boot : undefined
+    state.supportsChatDone = Array.isArray(hello.capabilities) && hello.capabilities.includes('chat-done')
+  } else {
+    state.boot = undefined
+    state.supportsChatDone = undefined
+  }
+}
+
+export function syncNoticeHostRender(
+  state: NoticeHostState,
+  hostId: string,
+  hello: NoticeHostHello | null | undefined,
+): void {
+  if (state.hostId !== hostId) {
+    state.hostId = hostId
+    state.lastRenderHello = hello
+    state.boot = undefined
+    state.supportsChatDone = undefined
+    return
+  }
+  if (hello !== state.lastRenderHello) {
+    state.lastRenderHello = hello
+    applyNoticeHostHello(state, hello)
+  }
+}
+
 // A newer notice replaces the one on screen; an older timer must not clear it.
 export function dismissNotice(current: BannerNotice | null, seq: number): BannerNotice | null {
   return current?.seq === seq ? null : current

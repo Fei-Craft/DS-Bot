@@ -53,6 +53,7 @@ export interface PushNoticeEntry {
 export interface PushNoticePayload {
   hostName?: string
   boot?: string
+  chatDone?: boolean
   notice: PushNoticeEntry
 }
 
@@ -300,6 +301,7 @@ export function openPushEnvelope(
     payload: {
       ...(typeof parsed.hostName === 'string' ? { hostName: parsed.hostName } : {}),
       ...(typeof parsed.boot === 'string' && parsed.boot.length > 0 && parsed.boot.length <= 128 ? { boot: parsed.boot } : {}),
+      ...(typeof parsed.chatDone === 'boolean' ? { chatDone: parsed.chatDone } : {}),
       notice: parsed.notice,
     },
   }

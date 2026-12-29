@@ -12,7 +12,18 @@ import { useAppUpdate } from '../team/app-update-store.ts'
 import { useLiveActivitySync } from '../team/live-activity-bridge.ts'
 import { clearChatNotifications, deliverSystemNotice } from '../team/notification-bridge.ts'
 import { ALL_NOTICE_KINDS, readNotifyPrefsFromRecord, shouldShowInAppBanner, type NoticeEntry, type NotifyPrefs, type OpenChatLink } from '../team/notifications.ts'
-import { bannerNotice, dismissNotice, noticeAccessibilityLabel, noticeSender, noticeTarget, type BannerNotice } from './notice-banner.ts'
+import {
+  applyNoticeHostHello,
+  bannerNotice,
+  createNoticeHostState,
+  dismissNotice,
+  noticeAccessibilityLabel,
+  noticeSender,
+  noticeTarget,
+  syncNoticeHostRender,
+  type BannerNotice,
+  type NoticeHostState,
+} from './notice-banner.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
 import { BottomSheet, SheetRow } from '../ui/bottom-sheet.tsx'
 import { Button, ErrorNote } from '../ui/form.tsx'
@@ -392,16 +403,12 @@ function NoticeBanner() {
   const banners = useRef(true)
   const notifyPrefsRef = useRef<NotifyPrefs>(readNotifyPrefsFromRecord({}))
   const fallbackRef = useRef<string | undefined>(undefined)
-  const hostIdRef = useRef<string>('')
   const hostNameRef = useRef<string | undefined>(undefined)
-  const bootRef = useRef<string | undefined>(undefined)
-  const supportsChatDoneRef = useRef<boolean | undefined>(undefined)
+  const hostStateRef = useRef<NoticeHostState>(createNoticeHostState(computer?.hostDeviceId ?? ''))
   const fallbackId = (team?.bots?.find(b => b.id === team?.mainBotId) ?? team?.bots?.[0])?.id
   fallbackRef.current = fallbackId
-  hostIdRef.current = computer?.hostDeviceId ?? ''
   hostNameRef.current = computer?.name
-  bootRef.current = hello?.boot
-  supportsChatDoneRef.current = hello ? hello.capabilities.includes('chat-done') : undefined
+  syncNoticeHostRender(hostStateRef.current, computer?.hostDeviceId ?? '', hello)
   useEffect(() => {
     const read = () => void readPrefs().then(prefs => {
       const parsed = readNotifyPrefsFromRecord(prefs)
@@ -415,7 +422,7 @@ function NoticeBanner() {
     const clearActive = () => {
       if (AppState.currentState !== 'active') return
       const active = activeChatTarget(navigation.getState(), fallbackRef.current)
-      void clearChatNotifications(hostIdRef.current, active)
+      void clearChatNotifications(hostStateRef.current.hostId, active)
     }
     clearActive()
     const offNav = navigation.addListener('state', clearActive)
@@ -425,6 +432,10 @@ function NoticeBanner() {
   useEffect(() => {
     if (onFeed === undefined) return
     return onFeed((event, data) => {
+      if (event === 'hello') {
+        applyNoticeHostHello(hostStateRef.current, data)
+        return
+      }
       if (event !== 'notice' || !ALL_NOTICE_KINDS.has(String(data?.kind ?? ''))) return
       const entry = data as NoticeEntry
       const target = noticeTarget(entry)
@@ -433,20 +444,20 @@ function NoticeBanner() {
       if (AppState.currentState !== 'active') {
         const entryBoot = typeof (entry as { boot?: unknown }).boot === 'string' && (entry as { boot: string }).boot.length > 0
           ? (entry as { boot: string }).boot
-          : bootRef.current
+          : hostStateRef.current.boot
         void deliverSystemNotice(entry, {
-          hostId: hostIdRef.current,
+          hostId: hostStateRef.current.hostId,
           hostName: hostNameRef.current,
           boot: entryBoot,
           activeChat: active,
           appActive: false,
           dedupe: true,
-          supportsChatDone: supportsChatDoneRef.current,
+          supportsChatDone: hostStateRef.current.supportsChatDone,
         })
         return
       }
       if (!banners.current) return
-      if (!shouldShowInAppBanner(entry, notifyPrefsRef.current, supportsChatDoneRef.current)) return
+      if (!shouldShowInAppBanner(entry, notifyPrefsRef.current, hostStateRef.current.supportsChatDone)) return
       // The chat on screen already shows its own messages and cards.
       if (active?.kind === target.kind && active.id === target.id) return
       const mine = ++noticeSeq.current

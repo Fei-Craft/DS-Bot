@@ -1053,7 +1053,7 @@ test('when a teammate or a group reports back, the Bot can set what wakes it nex
 test('a phone hears of what a Bot did by itself when it is done, and nothing of a look that came to nothing', async (t) => {
   const host = await start(t, { bot: CARES })
   const { boot } = await host.api('hello')
-  const heard = async () => (await host.api('notices', { boot, since: 0 })).notices.map(({ text }) => text)
+  const heard = async () => (await host.api('notices', { boot, since: 0 })).notices.map(({ kind, text }) => [kind, text])
   await host.look()
   host.say('b', 'Let me see what is open.', 'read')
   host.say('b', 'Nothing new.\n[PASS]')
@@ -1073,20 +1073,20 @@ test('a phone hears of what a Bot did by itself when it is done, and nothing of 
   assert.deepEqual(await heard(), [])
   host.say('b', 'The links are fixed.')
   host.end('b')
-  assert.deepEqual(await heard(), ['The links are fixed.'])
+  assert.deepEqual(await heard(), [['message', 'The links are fixed.'], ['done', 'The links are fixed.']])
   // A try that failed is made again, and says it then. Where the user writes, they hear it at once.
   await host.look()
   host.say('b', 'Let me see.', 'bash')
   host.end('b', { kind: 'error', error: { message: 'x' } })
-  assert.equal((await heard()).length, 1)
+  assert.equal((await heard()).length, 2)
   host.bot().pace.look.at = Date.now()
   await host.look()
   host.say('b', UNFINISHED_CALL); host.end('b')
   assert.equal((await host.look()).source.retried, true)
   host.say('b', '[PASS]'); host.end('b')
-  assert.equal((await heard()).length, 1)
+  assert.equal((await heard()).length, 2)
   host.open('b', host.userWrites('b')); host.say('b', 'On it.')
-  assert.deepEqual((await heard()).slice(1), ['On it.'])
+  assert.deepEqual((await heard()).slice(2), [['message', 'On it.']])
 })
 
 test('a watch set in a Bot\'s own time wakes only itself', async (t) => {

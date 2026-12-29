@@ -211,6 +211,8 @@ test('offline phone receives host-authenticated E2E sealed UnifiedPush notices a
     return openPushEnvelope(link.keys.privateKey, link.keys.publicKey, offer.hostKey, env)
   })
   assert.deepEqual(decoded.map(d => d.payload.notice.kind), ['approval', 'secret', 'connector', 'learning', 'mail', 'computer', 'paused', 'message'])
+  assert.equal(decoded[0].payload.chatDone, true)
+  assert.equal(decoded[7].payload.chatDone, true)
   assert.equal(decoded[0].payload.notice.text, 'write_file')
   assert.equal(decoded[1].payload.notice.text, 'GITHUB_TOKEN')
   assert.equal(decoded[2].payload.notice.text, 'Gmail')

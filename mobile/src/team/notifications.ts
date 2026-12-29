@@ -157,7 +157,10 @@ export function shouldPostSystemNotification(
 }
 
 export function effectiveNotifyPrefs(prefs: NotifyPrefs, supportsChatDone?: boolean): NotifyPrefs {
-  if (supportsChatDone === false && prefs.finalResultOnly) {
+  if (!prefs.finalResultOnly) return prefs
+  // Fail closed whenever the host's `chat-done` capability is unknown or absent, or when
+  // the parent Notifications / Replies switches hide the Final result only toggle in Settings.
+  if (supportsChatDone !== true || !prefs.enabled || !prefs.replies) {
     return { ...prefs, finalResultOnly: false }
   }
   return prefs
@@ -177,11 +180,31 @@ export function shouldShowInAppBanner(notice: NoticeEntry, prefs: NotifyPrefs, s
   return true
 }
 
+export function progressNotificationTag(tag: string): string {
+  return `${tag}:progress`
+}
+
+export function isFinalResultOnlyProgress(classified: ClassifiedNotice, notice: NoticeEntry, prefs: NotifyPrefs): boolean {
+  return prefs.finalResultOnly && classified.target.kind === 'bot' && notice.kind === 'message'
+}
+
+export function isFinalResultOnlyDone(classified: ClassifiedNotice, notice: NoticeEntry, prefs: NotifyPrefs): boolean {
+  return prefs.finalResultOnly && classified.target.kind === 'bot' && notice.kind === 'done'
+}
+
+export function androidNotificationTag(classified: ClassifiedNotice, notice: NoticeEntry, prefs: NotifyPrefs): string {
+  // Keep silent intermediate progress on its own tag so a later turn's silent message
+  // never overwrites an unread final-result `done` notification in the shade.
+  return isFinalResultOnlyProgress(classified, notice, prefs)
+    ? progressNotificationTag(classified.tag)
+    : classified.tag
+}
+
 export function iosNotificationId(classified: ClassifiedNotice, notice: NoticeEntry, prefs: NotifyPrefs): string {
-  // Reuse the chat tag in final-result-only mode so the turn-end `done` alert replaces
-  // any silent intermediate `message` banner in place (including single-message turns).
-  if (prefs.finalResultOnly && classified.target.kind === 'bot' && (notice.kind === 'message' || notice.kind === 'done')) {
-    return classified.tag
+  // Keep silent intermediate progress on a dedicated per-chat identifier so Turn 2's
+  // silent progress never removes Turn 1's unread audible `done` alert.
+  if (isFinalResultOnlyProgress(classified, notice, prefs)) {
+    return progressNotificationTag(classified.tag)
   }
   return `${classified.tag}:${typeof notice.seq === 'number' ? notice.seq : Date.now()}`
 }

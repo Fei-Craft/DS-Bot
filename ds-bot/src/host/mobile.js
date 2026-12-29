@@ -644,7 +644,20 @@ export function install(rt) {
   // one notice. The kind names what waits; the text is the item's own summary, and the
   // phone decides how much of it a notification shows.
   const offInbox = rt.onInboxAdded?.((item) => {
-    if ((item.kind === 'question' || item.kind === 'view') && item.sessionId) chatTurns.delete(item.sessionId)
+    if ((item.kind === 'question' || item.kind === 'view') && item.sessionId) {
+      const tracked = chatTurns.get(item.sessionId)
+      const suppressedTurn = tracked?.turn ?? rt.live?.get(item.sessionId)?.turn
+      if (suppressedTurn !== undefined) {
+        chatTurns.set(item.sessionId, {
+          botId: tracked?.botId ?? item.botId,
+          turn: suppressedTurn,
+          lastText: '',
+          suppressed: true,
+        })
+      } else {
+        chatTurns.delete(item.sessionId)
+      }
+    }
     const kind = INBOX_NOTICE_KIND[item.kind] ?? 'alert'
     const room = item.roomId === undefined ? undefined : rt.roomOf(item.roomId)
     const text = item.kind === 'approval' ? item.tool ?? '' : item.text ?? ''
@@ -666,23 +679,28 @@ export function install(rt) {
     const id = session?.id
     if (id === undefined) return
     if (event.type === 'turn/end') {
-      const held = heldNotices.get(id)
-      heldNotices.delete(id)
-      const tracked = chatTurns.get(id)
-      chatTurns.delete(id)
       const { turn, reason } = event.data ?? {}
       const reasonKind = reason?.kind
       const retrying = rt.live?.get(id)?.retrying === true
       const isExchange = t => t !== undefined && (state.exchangeTurns[id] ?? []).includes(t)
-      if (held !== undefined && !['error', 'aborted'].includes(reasonKind) && !retrying && !isExchange(turn)) botNotice(...held)
-      if (
-        tracked !== undefined
-        && !retrying
-        && (turn === undefined || tracked.turn === undefined || turn === tracked.turn)
-        && !isExchange(turn ?? tracked.turn)
-        && reasonKind !== 'aborted' && reasonKind !== 'error' && reasonKind !== 'yielded'
-      ) {
-        botNotice(tracked.botId, { kind: 'done', sessionId: id, text: tracked.lastText })
+      const tracked = chatTurns.get(id)
+      const turnMatches = tracked !== undefined && (turn === undefined || tracked.turn === undefined || turn === tracked.turn)
+      const turnSupersedes = tracked !== undefined && typeof turn === 'number' && typeof tracked.turn === 'number' && turn > tracked.turn
+      const staleOlderTurn = tracked !== undefined && !turnMatches && !turnSupersedes
+      if (!staleOlderTurn) {
+        const held = heldNotices.get(id)
+        heldNotices.delete(id)
+        if (tracked !== undefined) chatTurns.delete(id)
+        if (held !== undefined && !['error', 'aborted'].includes(reasonKind) && !retrying && !isExchange(turn)) botNotice(...held)
+        if (
+          turnMatches
+          && tracked.suppressed !== true
+          && !retrying
+          && !isExchange(turn ?? tracked.turn)
+          && reasonKind !== 'aborted' && reasonKind !== 'error' && reasonKind !== 'yielded'
+        ) {
+          botNotice(tracked.botId, { kind: 'done', sessionId: id, text: tracked.lastText })
+        }
       }
       return
     }
@@ -730,7 +748,10 @@ export function install(rt) {
       heldNotices.delete(id)
       botNotice(...notice)
     }
-    chatTurns.set(id, { botId, turn: event.data?.turn, lastText: text })
+    const prevTurn = chatTurns.get(id)
+    const msgTurn = event.data?.turn
+    const suppressed = prevTurn?.suppressed === true && prevTurn.turn !== undefined && msgTurn !== undefined && prevTurn.turn === msgTurn
+    chatTurns.set(id, { botId, turn: msgTurn, lastText: text, suppressed })
   })
 
   let liveTimer

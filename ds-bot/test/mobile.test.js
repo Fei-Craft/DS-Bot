@@ -472,16 +472,20 @@ test('a 1:1 Bot turn emits a turn-end done notice carrying the final message tex
   await emit(chat, { type: 'assistant/message', data: { turn: 17, message: { content: [{ type: 'text', text: 'Need your choice' }] } } })
   await emit(chat, { type: 'turn/end', data: { turn: 17, reason: { kind: 'yielded' } } })
 
-  // A turn that opens a question card via ask_user and ends via fallback 'completed' does not emit a false done.
+  // A turn that opens a question card via ask_user and ends via fallback 'completed' does not emit a false done,
+  // even if the Bot sends a trailing text message in the same turn.
   for (const def of rt.teamTools) ctx.tools.register(def)
   await emit(chat, { type: 'assistant/message', data: { turn: 18, message: { content: [{ type: 'text', text: 'Opening card now' }] } } })
   await ctx.registeredTools.get('ask_user').execute({ question: 'Pick A or B', options: [{ label: 'A' }, { label: 'B' }] }, { agent: { id: chat }, callId: 'q18' })
+  await emit(chat, { type: 'assistant/message', data: { turn: 18, message: { content: [{ type: 'text', text: 'Waiting for your pick' }] } } })
   await emit(chat, { type: 'turn/end', data: { turn: 18, reason: { kind: 'completed' } } })
 
   // A later completed turn (e.g. scheduled wake) still emits done even if an older card is open,
+  // a late turn/end from an earlier turn does not erase the newer turn's tracking,
   // and a non-aborted/non-error/non-yielded stop (e.g. token limit) still alerts with its text.
   rt.state.questions[chat] = { id: 'q-1', question: 'Old question?' }
   await emit(chat, { type: 'assistant/message', data: { turn: 19, message: { content: [{ type: 'text', text: 'Scheduled summary' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 18, reason: { kind: 'completed' } } })
   await emit(chat, { type: 'turn/end', data: { turn: 19, reason: { kind: 'completed' } } })
   delete rt.state.questions[chat]
 
@@ -499,6 +503,7 @@ test('a 1:1 Bot turn emits a turn-end done notice carrying the final message tex
     ['message', writer.id, chat, 'Need your choice'],
     ['message', writer.id, chat, 'Opening card now'],
     ['question', writer.id, chat, 'Pick A or B'],
+    ['message', writer.id, chat, 'Waiting for your pick'],
     ['message', writer.id, chat, 'Scheduled summary'],
     ['done', writer.id, chat, 'Scheduled summary'],
     ['message', writer.id, chat, 'Partial output at limit'],

@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { Platform } from 'react-native'
 import type { PhoneIdentity, SavedComputer } from '../store.ts'
-import { listComputers, onPrefsChange, readPrefs } from '../store.ts'
+import { listComputers, onPrefsChange, readPrefs, setComputerSupportsChatDone } from '../store.ts'
 import * as SecureStore from '../storage'
 import type { TeamState } from '../connection.ts'
 import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
@@ -65,6 +65,7 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       setForegroundLinkOnline(computer.hostDeviceId, true)
       void syncBackgroundConnectionSubtitle(true, computer.name)
       void syncPushEndpointWithHost(computer.hostDeviceId, rawCall, hello.capabilities)
+      void setComputerSupportsChatDone(computer.hostDeviceId, hello.capabilities.includes('chat-done')).catch(() => {})
     },
     onDisconnected: () => {
       setForegroundLinkOnline(computer.hostDeviceId, false)
