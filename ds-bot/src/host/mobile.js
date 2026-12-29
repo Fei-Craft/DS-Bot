@@ -370,6 +370,7 @@ function replyItem(reply, id, extra = {}) {
     ...(reply.status !== undefined ? { status: reply.status } : {}),
     ...(reply.requestId ? { requestId: reply.requestId } : {}),
     ...(reply.transcriptProgress === undefined ? {} : { transcriptProgress: reply.transcriptProgress }),
+    ...(reply.kind === 'done' && reply.changes !== undefined ? { changes: reply.changes } : {}),
     time, ...extra,
   }
 }

@@ -371,6 +371,16 @@ test('room-chat persists display-only progress markers for the corresponding suc
   assert.notEqual(other?.transcriptProgress?.id, progress.transcriptProgress.id)
 })
 
+test('room-chat keeps the change summary on a progress completion without reply text', () => {
+  const changes = { files: [{ path: 'summary.md' }] }
+  const transcriptProgress = { id: 'summary', phase: 'complete' }
+  const { items } = roomItems([
+    relayCall(1, 'report'),
+    relayResult(2, 'report', [{ kind: 'done', botId: 'writer', time: 2, changes, transcriptProgress }]),
+  ])
+  assert.deepEqual(items.map(item => [item.event, item.changes, item.transcriptProgress]), [['done', changes, transcriptProgress]])
+})
+
 test('room-chat preserves source.rpcId on top-level user/message and live mid-round drained user rows', async (t) => {
   const { call, emit, relay, answer, sent, history, ctx, rt, inboxOf, stop } = start()
   t.after(stop)
