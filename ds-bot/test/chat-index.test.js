@@ -439,6 +439,41 @@ test('fallback scans skip purged sessions instead of returning cleared content',
 })
 
 
+test('browseOwnChat returns an empty page for a session whose purge is still pending', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-browse-purge-'))
+  const disposers = []
+  const events = Array.from({ length: 6 }, (_, seq) => imEvent(seq, 'telegram', `CANARY_BROWSE_PURGE hello ${seq}`))
+  const { historyEntry } = await import('../src/host/parts.js')
+  const rt = {
+    home,
+    ctx: {
+      effect: fn => disposers.push(fn()),
+      sessionController: { page: async () => ({ records: events.map(event => ({ event })), hasMore: false }) },
+    },
+    partsOf: () => [{ sessionId: 's1', number: 1, startedAt: 0 }],
+    resolveAgent: async () => ({ session: { seq: events.length } }),
+    historyEntry: (event, group) => historyEntry(event, group),
+    clock: time => String(time),
+    warn: () => {},
+  }
+  install(rt)
+  const disposeAll = () => Promise.all(disposers.splice(0).map(close => close()))
+  t.after(async () => { await disposeAll(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  assert.ok((await rt.browseOwnChat('b', { limit: 10 })).lines.length > 0, 'indexed browse reads the session before the clear')
+  const lock = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  lock.exec('BEGIN IMMEDIATE')
+  const failed = await rt.purgeChatIndexSessions(['s1'])
+  lock.exec('ROLLBACK')
+  lock.close()
+  assert.deepEqual(failed, ['s1'], 'the purge could not delete rows yet')
+  const browse = await rt.browseOwnChat('b', { limit: 10 })
+  assert.deepEqual(browse.lines, [], 'indexed browse must not return content from a session awaiting purge')
+  assert.equal(browse.hasEarlier, false)
+  assert.equal(browse.hasLater, false)
+  assert.equal(browse.firstSeq, undefined)
+  assert.equal(browse.lastSeq, undefined)
+})
+
 test('a purge that cannot delete rows is persisted and retried on the next load', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-purge-retry-'))
   const disposers = []

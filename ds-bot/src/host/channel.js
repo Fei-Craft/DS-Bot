@@ -2444,7 +2444,9 @@ export function install(rt) {
     const transition = rt.workModeTransition?.(rt.chatOwners.get(resolveTarget()))
     if (transition) await transition
     const sessionId = resolveTarget()
-    if (rt.isClearingSession?.(sessionId) === true) {
+    const clearingBotId = rt.chatOwners?.get?.(sessionId) ?? (typeof ref === 'string' ? rt.botOf?.(ref)?.id : undefined)
+    if (rt.isClearingSession?.(sessionId) === true
+      || (clearingBotId !== undefined && rt.isClearingBot?.(clearingBotId) === true)) {
       throw Object.assign(new Error('This chat is being cleared. Send the message again after it finishes.'), { code: 'bot/busy' })
     }
     const reconcileCommittedRoomRetry = async (sid, { skipColdRecovery = false } = {}) => {

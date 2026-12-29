@@ -11344,6 +11344,8 @@ export function install(rt) {
       let freshId
       try {
         freshId = await rt.createSession(bot.name, { dir, bot })
+        clearingSessions.add(freshId)
+        markedSids = [...oldSids, freshId]
         const picked = await freshRoute(bot, agent?.session, freshId, dir)
         if (picked !== undefined) await selectRoute({ name: bot.name }, freshId, picked)
         await rt.applyPermission(bot, freshId, undefined)
@@ -11516,6 +11518,75 @@ export function install(rt) {
         throw staleError()
       }
       const cleanupFailed = (label, error) => rt.warn('ds-bot: clearing chat history of %s: %s failed: %s', bot.name, label, error)
+      let memoryCleared = false
+      if (clearMemory === true) {
+        // A private Bot's memory must never sit unregistered in the shared archive: hold
+        // the archive root closed while the move runs, then pin the path on the Bot so the
+        // privacy guard keeps treating the moved directory as its region. Earlier clear
+        // archives stay registered in `archivePaths`: a second clear must not orphan the
+        // first archive's protection. The guard is persisted before the move, so a crash
+        // between the rename and the final save keeps the root closed until the retry.
+        const hadMemory = (await rt.botMemoryEntryCount?.(bot.id).catch(() => 0)) > 0
+          || existsSync(join(rt.home, 'memory', 'bots', memoryId(bot.id)))
+        let cleared = false
+        let moved = false
+        let registrationSaved = true
+        let guardFailed = false
+        if (bot.private === true) {
+          bot.archiving = true
+          try {
+            await rt.save({ required: true })
+          } catch (error) {
+            guardFailed = true
+            delete bot.archiving
+            rt.warn('ds-bot: archive guard for %s not saved; the memory stays in place: %s', bot.name, error)
+          }
+        }
+        // The Bot leaves `state.bots` only through deleteBot, which refuses to run while
+        // this clear holds `clearingBots`; should the Bot still have moved to
+        // `state.privateArchives`, the archive path is registered there instead of on the
+        // detached object so the privacy guard keeps the moved directory closed.
+        const archiveOwner = () => (rt.botOf(bot.id) === bot
+          ? bot
+          : (state.privateArchives ?? []).find(entry => entry.id === bot.id))
+        if (!guardFailed) {
+          try {
+            const memoryArchivePath = await rt.archiveBotMemory?.(bot.id, { sessions: oldSids })
+            moved = typeof memoryArchivePath === 'string' && memoryArchivePath !== ''
+            if (moved && bot.private === true) {
+              const owner = archiveOwner()
+              if (owner === undefined) {
+                registrationSaved = false
+                rt.warn('ds-bot: cleared memory archive of %s has nowhere to register: %s', bot.name, memoryArchivePath)
+              } else {
+                owner.archivePath = memoryArchivePath
+                owner.archivePaths = [...new Set([...(Array.isArray(owner.archivePaths) ? owner.archivePaths : []), memoryArchivePath])]
+              }
+            }
+            cleared = !hadMemory || moved
+          } catch (error) {
+            rt.warn('ds-bot: memory of %s not cleared: %s', bot.name, error)
+          } finally {
+            if (bot.private === true) {
+              const owner = archiveOwner()
+              if (owner !== undefined) delete owner.archiving
+              else delete bot.archiving
+              try {
+                await rt.save({ required: true })
+              } catch (error) {
+                registrationSaved = false
+                if (moved) {
+                  const closed = archiveOwner()
+                  if (closed !== undefined) closed.archiving = true
+                  else bot.archiving = true
+                }
+                rt.warn('ds-bot: cleared memory registration of %s not saved: %s', bot.name, error)
+              }
+            }
+          }
+        }
+        memoryCleared = cleared && registrationSaved
+      }
       try {
         rt.retireForegroundNotes?.(bot.id, freshId)
       } catch (error) {
@@ -11597,75 +11668,6 @@ export function install(rt) {
         } catch (error) {
           rt.warn('ds-bot: pending %s of cleared part %s not resolved: %s', kind, sessionId, error)
         }
-      }
-      let memoryCleared = false
-      if (clearMemory === true) {
-        // A private Bot's memory must never sit unregistered in the shared archive: hold
-        // the archive root closed while the move runs, then pin the path on the Bot so the
-        // privacy guard keeps treating the moved directory as its region. Earlier clear
-        // archives stay registered in `archivePaths`: a second clear must not orphan the
-        // first archive's protection. The guard is persisted before the move, so a crash
-        // between the rename and the final save keeps the root closed until the retry.
-        const hadMemory = (await rt.botMemoryEntryCount?.(bot.id).catch(() => 0)) > 0
-          || existsSync(join(rt.home, 'memory', 'bots', memoryId(bot.id)))
-        let cleared = false
-        let moved = false
-        let registrationSaved = true
-        let guardFailed = false
-        if (bot.private === true) {
-          bot.archiving = true
-          try {
-            await rt.save({ required: true })
-          } catch (error) {
-            guardFailed = true
-            delete bot.archiving
-            rt.warn('ds-bot: archive guard for %s not saved; the memory stays in place: %s', bot.name, error)
-          }
-        }
-        // The Bot leaves `state.bots` only through deleteBot, which refuses to run while
-        // this clear holds `clearingBots`; should the Bot still have moved to
-        // `state.privateArchives`, the archive path is registered there instead of on the
-        // detached object so the privacy guard keeps the moved directory closed.
-        const archiveOwner = () => (rt.botOf(bot.id) === bot
-          ? bot
-          : (state.privateArchives ?? []).find(entry => entry.id === bot.id))
-        if (!guardFailed) {
-          try {
-            const memoryArchivePath = await rt.archiveBotMemory?.(bot.id, { sessions: oldSids })
-            moved = typeof memoryArchivePath === 'string' && memoryArchivePath !== ''
-            if (moved && bot.private === true) {
-              const owner = archiveOwner()
-              if (owner === undefined) {
-                registrationSaved = false
-                rt.warn('ds-bot: cleared memory archive of %s has nowhere to register: %s', bot.name, memoryArchivePath)
-              } else {
-                owner.archivePath = memoryArchivePath
-                owner.archivePaths = [...new Set([...(Array.isArray(owner.archivePaths) ? owner.archivePaths : []), memoryArchivePath])]
-              }
-            }
-            cleared = !hadMemory || moved
-          } catch (error) {
-            rt.warn('ds-bot: memory of %s not cleared: %s', bot.name, error)
-          } finally {
-            if (bot.private === true) {
-              const owner = archiveOwner()
-              if (owner !== undefined) delete owner.archiving
-              else delete bot.archiving
-              try {
-                await rt.save({ required: true })
-              } catch (error) {
-                registrationSaved = false
-                if (moved) {
-                  const closed = archiveOwner()
-                  if (closed !== undefined) closed.archiving = true
-                  else bot.archiving = true
-                }
-                rt.warn('ds-bot: cleared memory registration of %s not saved: %s', bot.name, error)
-              }
-            }
-          }
-        }
-        memoryCleared = cleared && registrationSaved
       }
       rt.notifyLive?.()
       return { sessionId: freshId, memoryCleared, clearedParts: oldSids.length }

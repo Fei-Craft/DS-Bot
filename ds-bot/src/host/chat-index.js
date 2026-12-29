@@ -1154,6 +1154,9 @@ export function install(rt) {
       return { error: `${taskId !== undefined ? `Background task "${taskId}"` : roomId !== undefined ? 'Your history in that group' : 'Your own chat'} has no part ${targetNumber}.`, failedParts: [] }
     }
     const { index, hidden, failedParts } = await indexedParts(botId, askingId, { roomId, taskId, includeTools, partNumber: targetNumber })
+    if (purgedSessions.has(part.sessionId)) {
+      return { part, totalParts: parts.length, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater: false, failedParts }
+    }
     const maxSeq = maxVisibleSeqOf(part, hidden)
     if (maxSeq < 0) return { part, totalParts: parts.length, lines: [], hasEarlier: false, hasLater: false, failedParts }
 
@@ -1200,7 +1203,7 @@ export function install(rt) {
     }
 
     await backfillImVia(index, entries.filter(item => item.kind === 'message').map(item => item.row))
-    if (disposed || index !== chatIndex) {
+    if (disposed || index !== chatIndex || purgedSessions.has(part.sessionId)) {
       return {
         part,
         totalParts: parts.length,

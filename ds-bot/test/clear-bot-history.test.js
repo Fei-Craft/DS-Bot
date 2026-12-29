@@ -263,6 +263,42 @@ test('sends to the old chat are refused while the clear runs, and the marker cle
   assert.equal(rt.isClearingSession(reply.value.sessionId), false)
 })
 
+test('sends are refused while the fresh part is still being cleaned up, and memory archives before cleanup', async (t) => {
+  const h = openClearingHost(t)
+  const { rt } = h
+  await rt.load()
+  assert.equal((await rt.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_MEM_OWN_B1 Keep me' })).ok, true)
+  let entered
+  const started = new Promise(resolve => { entered = resolve })
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const origClear = rt.clearBotSideChats
+  rt.clearBotSideChats = async (...args) => {
+    entered()
+    await gate
+    return origClear(...args)
+  }
+  const clearing = rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  await started
+  const freshId = rt.chatOf('b1')
+  assert.notEqual(freshId, 'dm-2', 'the fresh part is already committed')
+  assert.equal(rt.isClearingSession(freshId), true, 'the fresh part stays fenced during post-commit cleanup')
+  assert.equal(rt.isClearingBot('b1'), true)
+  assert.equal(existsSync(join(h.home, 'memory', 'bots', 'b1')), false, 'own memory moved to the archive before side/post cleanup')
+  for (const sessionRef of [freshId, 'b1']) {
+    const refused = await rt.sendUser({ sessionId: sessionRef, content: [{ type: 'text', text: 'late message' }] })
+      .then(() => null, error => error)
+    assert.notEqual(refused, null, `sends to ${sessionRef} are refused while the clear runs`)
+    assert.equal(refused.code, 'bot/busy')
+    assert.match(refused.message, /being cleared/)
+  }
+  release()
+  const reply = await clearing
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(rt.isClearingSession(freshId), false)
+  await rt.sendUser({ sessionId: freshId, content: [{ type: 'text', text: 'after clear' }] }).then(() => true, () => false)
+})
+
 test('cleared question and view cards close their waiters without writing card history', async (t) => {
   const h = openClearingHost(t)
   const { rt } = h
