@@ -41,7 +41,7 @@ import { HoverTip, createHoverGroup } from './ui/hover.js'
 import { measureScrollFade } from './ui/scroll-fade-measure.js'
 import { BtwCardView } from './btw.js'
 import { partIndexOf, withBtwRows } from './btw-model.js'
-import { EarlierUserAttachments, ViaTag } from './user-message.js'
+import { EarlierUserAttachments, PresentedFiles, ViaTag } from './user-message.js'
 import { botReactionIdentity, firstPendingLegacyKey, postReactionIdentity, readReactionsFor } from './reaction-key.js'
 import { layoutOf, thinkingShown } from './themes.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
@@ -1214,7 +1214,7 @@ const sameGroupMessageProps = (a, b) => a.bot === b.bot
   && layoutOf(a.roster?.prefs) === layoutOf(b.roster?.prefs)
   && sameMentionBots(a.roster?.bots, b.roster?.bots)
 const MemoEarlierUser = memo(EarlierUser, undefined, 'EarlierUser')
-export const GroupMessage = createGroupMessage(Bubbles)
+export const GroupMessage = createGroupMessage(Bubbles, PresentedFiles)
 const MemoGroupMessage = memo(GroupMessage, sameGroupMessageProps, 'GroupMessage')
 const MemoGroupPostRow = memo(function GroupPostRow({ row, sessionId, roster, actions, useUi, hasUi, claimedPostKeys, openFile, locale }) {
   const partSessionId = row.sessionId ?? sessionId
@@ -1416,7 +1416,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       const partSessionId = row.sessionId ?? items[0]?.sessionId ?? sessionId
       const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }
       const progress = row.kind === 'progress-group'
-      return h(EventGroup, {
+      return h(progressFolding?.EventGroup ?? EventGroup, {
         key,
         groupKey: `${sessionId}:${key}`,
         items,
@@ -1426,7 +1426,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         align: roster?.roomsById?.[sessionId] ? 'center' : 'start',
         dataAttrs: partSessionId ? { 'data-bt-row-session': partSessionId } : null,
         ...(progress ? {
-          bots: [roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), row.color ?? 'gray')],
+          progressBot: roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), row.color ?? 'gray'),
           reveal: progressFolding?.progressContainsJump(items, messageJump, sessionId),
         } : {}),
       },
@@ -1573,7 +1573,8 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
   let prevBotRun = null
   const seenKeys = new Map()
   const progressFolding = useProgressFolding(rows.some(row => row.transcriptProgress !== undefined))
-  const displayed = useMemo(() => progressFolding?.foldRoomProgress(rows, stableChatRowBaseKey) ?? rows, [rows, progressFolding])
+  const displayed = useMemo(() => progressFolding?.foldRoomProgress(rows, stableChatRowBaseKey,
+    row => unseenSince(visit, row.time)) ?? rows, [rows, progressFolding, visit?.seen, visit?.entered])
   return displayed.flatMap((row) => {
     // Keys stay stable across both prepends (earlier pages) and appends (new live messages).
     const baseKey = stableChatRowBaseKey(row)
@@ -1598,8 +1599,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     // omitting it on current-part rows preserves `MemoGroupPostRow` memoization on appends.
     const rowClaimedKeys = row.sessionId !== undefined && row.sessionId !== sessionId ? claimedPostKeys : undefined
     const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, messageJump, progressFolding })
-    const showNew = clock && !newShown && (unseenSince(visit, row.time)
-      || (row.kind === 'progress-group' && row.items.some(item => unseenSince(visit, item.time))))
+    const showNew = clock && !newShown && unseenSince(visit, row.time)
     if (showNew) newShown = true
     const out = []
     if (showNew) out.push(h(NewDivider, { key: `${key}:new` }))

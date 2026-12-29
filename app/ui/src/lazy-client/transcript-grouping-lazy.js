@@ -12,8 +12,8 @@ const GroupMessageView = createCompactLazy({
   chunkPattern: GROUPING_RE,
   pick: m => m.GroupMessageView,
 })
-export const createGroupMessage = Bubbles => function GroupMessage(props) {
-  return h(GroupMessageView, { ...props, Bubbles })
+export const createGroupMessage = (Bubbles, PresentedFiles) => function GroupMessage(props) {
+  return h(progressFolding?.GroupMessageView ?? GroupMessageView, { ...props, Bubbles, PresentedFiles })
 }
 
 const loadProgress = createChunkLoader(loadGrouping, GROUPING_RE)
@@ -26,7 +26,7 @@ export function useProgressFolding(enabled) {
     loadProgress().catch(() => loadProgress(1)).then(value => {
       progressFolding = value
       if (live) setMod(value)
-    }, () => {})
+    }, () => { if (live) setMod(null) })
     return () => { live = false }
   }, [enabled, mod])
   return mod

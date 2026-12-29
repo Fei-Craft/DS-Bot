@@ -1,14 +1,21 @@
 import { sessionEventMessageId } from './message-jump.js'
-import { CARD_TOOLS, EVENT_TOOLS } from './transcript-compaction.js'
+import { CARD_TOOLS, EVENT_TOOLS, GAP_MS } from './transcript-compaction.js'
 
 // A disclosure owns only its progress messages. Other rows keep their position,
-// and a real user message or a part divider always ends the visible segment.
-function foldProgress(rows, progressKey, rowKey, firstUnreadKey) {
+// and no item can move across a user message, part, clock or unread divider.
+function foldProgress(rows, progressKey, rowKey, isUnread) {
   const groups = new Map()
   let output = null
+  let previousTime
+  let unread = false
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]
-    if (row.kind === 'user' || row.kind === 'divider' || row.kind === 'part-start') groups.clear()
+    const unreadHere = !unread && isUnread(row)
+    if (unreadHere) unread = true
+    if (unreadHere || row.kind === 'user' || row.kind === 'divider' || row.kind === 'part-start'
+      || (Number.isFinite(row.time) && row.time - previousTime >= GAP_MS)) groups.clear()
+    const end = row.endTime ?? row.end ?? row.time
+    if (Number.isFinite(end)) previousTime = end
     const key = progressKey(row)
     if (key === null) {
       output?.push(row)
@@ -25,7 +32,8 @@ function foldProgress(rows, progressKey, rowKey, firstUnreadKey) {
       output.push(group)
     }
     group.items.push(row)
-    if (firstUnreadKey != null && row.key === firstUnreadKey) group.unreadHere = true
+    if (Number.isFinite(end)) group[row.kind === 'post' ? 'end' : 'endTime'] = end
+    if (unreadHere) group.unreadHere = true
   }
   return output ?? rows
 }
@@ -73,7 +81,7 @@ export function foldBotProgress(rows, events, firstUnreadKey) {
     && !row.texts.some(hasLink)
     && row.seq < lastReply.get(row.turn)?.seq
     && toolsByStep.get(`${row.turn}:${row.step}`) === true ? row.turn : null
-  ), row => row.key, firstUnreadKey)
+  ), row => row.key, row => row.unreadHere === true || (firstUnreadKey != null && row.key === firstUnreadKey))
 }
 
 function roomProgressKey(row) {
@@ -84,7 +92,7 @@ function roomProgressKey(row) {
     : null
 }
 
-export function foldRoomProgress(rows, rowKey) {
+export function foldRoomProgress(rows, rowKey, isUnread = () => false) {
   const complete = new Set()
   const eligible = new WeakMap()
   // Look backward so a completion only folds progress published before it.
@@ -100,7 +108,7 @@ export function foldRoomProgress(rows, rowKey) {
       eligible.set(row, key)
     }
   }
-  return foldProgress(rows, row => eligible.get(row) ?? null, rowKey)
+  return foldProgress(rows, row => eligible.get(row) ?? null, rowKey, isUnread)
 }
 
 export function progressContainsJump(items, jump, sessionId) {
@@ -119,9 +127,13 @@ export function progressAnchorIndex(rows, key) {
     && row.items.some(item => item.key === key || sessionEventMessageId(item.seq) === key))
 }
 
-export function mountedProgressAnchor(flow, key) {
-  const el = Array.from(flow.children ?? []).find(child => child.getAttribute?.('data-bt-vrow') === key)
-  return el?.getBoundingClientRect().height > 0 ? { found: true, el, offset: 0 } : null
+export function mountedProgressAnchor(flow, key, sessionId) {
+  for (const el of flow.querySelectorAll('[data-bt-vrow], [data-bt-row-key]')) {
+    if ((el.getAttribute('data-bt-vrow') ?? el.getAttribute('data-bt-row-key')) !== key) continue
+    if (el.getAttribute('data-bt-row-session') !== sessionId) continue
+    if (el.getBoundingClientRect().height > 0) return { found: true, el, offset: 0 }
+  }
+  return null
 }
 
 const progressFolding = { foldBotProgress, foldRoomProgress, progressContainsJump, progressAnchorIndex, mountedProgressAnchor }

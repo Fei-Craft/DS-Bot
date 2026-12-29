@@ -12947,7 +12947,8 @@ export function install(rt) {
       const askedBy = info.role === 'room' ? info.askedBy : (info.askedBy ?? work?.meta?.callerBotId)
       const waitingSecret = (rt.state.secretRequests?.[member.id] ?? []).some(request =>
         request.roomId === room.id && request.sessionId === sessionId && request.status === 'pending')
-      const transcriptProgress = reasonKind === 'completed' && !waitingSecret ? roomTurnProgress(info?.exchangeId, 'complete') : undefined
+      const transcriptProgress = reasonKind === 'completed' && !waitingSecret && !pendingNow && unreadNow.length === 0
+        ? roomTurnProgress(info?.exchangeId, 'complete') : undefined
       if (askedBy === room.admin && (!isPass(text) || shown || hasFiles)) rt.goalTaskReported?.(room.id, member.id)
       if (workId !== undefined && work !== undefined) {
         let postedSeq

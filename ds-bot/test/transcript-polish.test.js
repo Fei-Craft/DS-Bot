@@ -185,6 +185,15 @@ test('Bot DM folds only text followed by work in a completed turn', () => {
   assert.equal(display[1].unreadHere, true)
   assert.ok(progressContainsJump(display[1].items, { sessionId: 'dm', turn: 1, role: 'reply' }, 'dm'))
   assert.deepEqual([display[0], ...display.slice(2)], [user, independent, cardLeadIn, final, failedStep])
+
+  const between = { kind: 'event', key: 'note', time: 1000 }
+  const steps = [{ ...stepText, time: 0 }, between, { ...independent, time: 2000 }, final]
+  const withWork = [...events, event('tool/call', 13, { turn: 1, step: 2, name: 'read_file' })]
+  const split = foldBotProgress(steps, withWork, independent.key)
+  assert.deepEqual(split.map(r => r.key), ['progress:text:2', 'note', 'progress:text:4', final.key])
+  assert.equal(split[2].unreadHere, true)
+  assert.deepEqual(foldBotProgress(steps, withWork, between.key).map(r => r.key), split.map(r => r.key))
+  assert.equal(foldBotProgress(steps, withWork)[0].endTime, 2000)
 })
 
 test('group progress uses its own Bot, exchange and part, preserving unrelated speech and deliverables', () => {
@@ -211,6 +220,16 @@ test('group progress uses its own Bot, exchange and part, preserving unrelated s
   assert.deepEqual(display[5].items, [latest])
   assert.ok(progressContainsJump(display[1].items, { sessionId: 'room', messageId: next.messageId, role: 'reply' }))
   assert.equal(progressContainsJump(display[1].items, { sessionId: 'room-old', messageId: next.messageId, role: 'reply' }), false)
+
+  const minute = 60_000
+  const timeline = [{ ...first, time: 0 }, { ...regular, time: minute }, { ...next, time: 20 * minute },
+    { ...latest, time: 40 * minute }, { ...end, time: 41 * minute }]
+  const split = foldRoomProgress(timeline, row => row.key, row => row.time > minute)
+  assert.deepEqual(split.map(row => row.key), ['progress:Inspecting', regular.key, 'progress:Comparing', end.key])
+  assert.equal(split[2].end, 40 * minute)
+  assert.equal(split[2].items.length, 2)
+  const pause = foldRoomProgress([timeline[0], { ...next, time: 30 * minute }, end], row => row.key)
+  assert.deepEqual(pause.map(row => row.key), ['progress:Inspecting', 'progress:Comparing', end.key])
 })
 
 test('EventGroup summarizes participating bots and latest preview, and toggles aria-expanded on click', () => {

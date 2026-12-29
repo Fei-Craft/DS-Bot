@@ -11,6 +11,7 @@ import { noteScrollTop, reducedMotion } from '../../../ds-bot/src/client/motion.
 import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
+import { useProgressFolding } from './lazy-client/transcript-grouping-lazy.js'
 import { EMPTY_AUTO_FILL_PAGE_SIZE, SessionTranscript, UserAttachments, baseTurnTailKey, rowSessionOf, useSessionFollow } from './session-chat.js'
 import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
@@ -1409,11 +1410,20 @@ export const Transcript = memo(function Transcript({
   const running = sessionRunning || dmWriting
 
   const contentRevision = isRoom ? roomChat.view.items : dmChat.log.revision
-  const contentLoading = isRoom ? roomChat.view.loading : dmChat.loading
+  // Resolve completed progress before the first anchor capture or search hit.
+  // A failed chunk falls back to the full transcript, so navigation still works.
+  const progressFolding = useProgressFolding(isRoom ? roomChat.view.items.length > 0 : !isClassic && dmChat.log.events.length > 0)
+  const progressPending = progressFolding === undefined && (isRoom
+    ? roomChat.view.items.some(item => item.transcriptProgress?.phase === 'complete')
+      && roomChat.view.items.some(item => item.transcriptProgress?.phase === 'step')
+    : !isClassic && dmChat.log.events.some(e => e.type === 'turn/end' && e.data?.reason?.kind === 'completed')
+      && dmChat.log.events.some(e => e.type === 'tool/call' || (e.type === 'assistant/message'
+        && Array.isArray(e.data?.message?.content) && e.data.message.content.some(block => block?.type === 'tool-call'))))
+  const contentLoading = progressPending || (isRoom ? roomChat.view.loading : dmChat.loading)
   const dmHeaderPresent = dmChat.log.header !== null
-  const contentMatches = isRoom
+  const contentMatches = !progressPending && (isRoom
     ? (Boolean(room?.id) && roomChat.view.sessionId === room.id)
-    : (dmChat.displaySessionId === viewedSessionId && dmHeaderPresent)
+    : (dmChat.displaySessionId === viewedSessionId && dmHeaderPresent))
   const contentLoadingRef = useRef(contentLoading)
   contentLoadingRef.current = contentLoading
   const locateAnchorInLoaded = useCallback((anchor) => {
@@ -1896,10 +1906,10 @@ export const Transcript = memo(function Transcript({
 
   const roomMatches = Boolean(room?.id) && roomChat.view.sessionId === room.id
   const dmMatches = dmChat.displaySessionId === viewedSessionId
-  const busy = isRoom ? roomChat.view.loading : (dmChat.loading || dmChat.paging)
-  const canAutoLoadEarlier = isRoom
+  const busy = contentLoading || (!isRoom && dmChat.paging)
+  const canAutoLoadEarlier = !progressPending && (isRoom
     ? Boolean(roomMatches && roomChat.view.cursor && !roomChat.view.loading && !roomChat.refreshing && !roomChat.view.failed)
-    : Boolean(dmMatches && dmChat.hasMore && !dmChat.loading && !dmChat.paging && !dmChat.pageFailed)
+    : Boolean(dmMatches && dmChat.hasMore && !dmChat.loading && !dmChat.paging && !dmChat.pageFailed))
   const earlierCursorKey = isRoom
     ? (roomMatches ? roomCursorKey(roomChat.view.cursor) : null)
     : (dmMatches && pageBefore(dmChat.log) !== undefined ? String(pageBefore(dmChat.log)) : null)
@@ -2540,10 +2550,11 @@ export const Transcript = memo(function Transcript({
           onKeyDownCapture: onFlowKeyDownCapture,
         },
           !isRoom && dmChat.historyReloaded ? h('div', { key: 'history-reloaded', className: 'bt-time-sep', role: 'separator', 'data-bt-history-reloaded': '' }, t('Conversation history was reloaded')) : null,
-          isRoom
+          progressPending ? null : isRoom
             ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
             : h(SessionTranscript, {
               log: dmChat.log,
+              progressFolding,
               sessionId: dmChat.displaySessionId ?? viewedSessionId,
               parent: viewingSubagent?.parentSessionId,
               mode: viewingSubagent?.mode,

@@ -1393,6 +1393,8 @@ export const ES = {
   'Paused delegation to': 'Delegación pausada para',
   'Delegated to': 'Delegado a',
   '{count} activity updates': '{count} actualizaciones de actividad',
+  '1 progress update': '1 actualización de progreso',
+  '{count} progress updates': '{count} actualizaciones de progreso',
   'Updated {count} Bots': '{count} Bots actualizados',
   'Created {count} Bots': '{count} Bots creados',
   'Messaged {count} Bots': 'Mensaje enviado a {count} Bots',

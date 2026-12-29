@@ -9,7 +9,6 @@ import { BotMark, colorOf } from './mark.js'
 import { messageAnchor } from './message-jump.js'
 import { clockLabel, elapsedLabel } from './text.js'
 import { layoutOf } from './themes.js'
-import { PresentedFiles } from './user-message.js'
 
 const pendingFlows = new WeakSet()
 function scheduleGroupChains(flow) {
@@ -21,15 +20,16 @@ function scheduleGroupChains(flow) {
   })
 }
 
-export const createGroupMessage = Bubbles => function GroupMessage(props) {
-  return useGroupMessage(props, Bubbles)
+// The transcript chunk is also used without the host's message primitives.
+export const createGroupMessage = (Bubbles, PresentedFiles) => function GroupMessage(props) {
+  return useGroupMessage(props, Bubbles, PresentedFiles)
 }
 
-export function GroupMessageView({ Bubbles, ...props }) {
-  return useGroupMessage(props, Bubbles)
+export function GroupMessageView({ Bubbles, PresentedFiles, ...props }) {
+  return useGroupMessage(props, Bubbles, PresentedFiles)
 }
 
-function useGroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, locale, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }, Bubbles) {
+function useGroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, locale, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }, Bubbles, PresentedFiles) {
   const safeBot = bot && typeof bot === 'object' ? bot : { id: '', name: t('a Bot'), color: 'gray' }
   const ref = useRef(null)
   useLayoutEffect(() => {

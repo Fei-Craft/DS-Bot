@@ -330,7 +330,18 @@ function revealExpandedGroup(root) {
   return stop
 }
 
-export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, preview, className = '', dataAttrs = null, reveal = false, children }) {
+function summarizeProgress(items, bot) {
+  const last = items.at(-1)
+  const text = (last?.texts?.join(' ') ?? last?.text ?? '').trim().replace(/\s+/g, ' ')
+  return {
+    bots: [bot],
+    headline: items.length === 1 ? t('1 progress update') : t('{count} progress updates', { count: items.length }),
+    // Repeating a single short message would defeat the purpose of folding it.
+    batchPreview: text.length > 60 ? `${text.slice(0, 59)}…` : items.length > 1 ? text : '',
+  }
+}
+
+export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, progressBot, preview, className = '', dataAttrs = null, reveal = false, children }) {
   const [expanded, setOpen] = useState(() => Boolean(groupKey && expandedEventGroups.has(groupKey)))
   const open = expanded || reveal
   const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration)
@@ -341,7 +352,7 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
   const closingRef = useRef({ width: 0, headHeight: 28 })
   const list = Array.isArray(items) ? items : null
   const derived = list !== null && bots === undefined && preview === undefined
-    ? summarizeEventGroup(list, { roster, sessionId })
+    ? (progressBot ? summarizeProgress(list, progressBot) : summarizeEventGroup(list, { roster, sessionId }))
     : null
   const shown = Array.isArray(derived ? derived.bots : bots) ? (derived ? derived.bots : bots).slice(0, 3) : []
   const total = count ?? list?.length ?? 0

@@ -1458,6 +1458,8 @@ export const ZH = {
   'Paused delegation to': '已暂停派活给',
   'Delegated to': '已派活给',
   '{count} activity updates': '{count} 条动态',
+  '1 progress update': '1 条进度更新',
+  '{count} progress updates': '{count} 条进度更新',
   'Updated {count} Bots': '已更新 {count} 个 Bot',
   'Created {count} Bots': '已创建 {count} 个 Bot',
   'Messaged {count} Bots': '已向 {count} 个 Bot 发消息',

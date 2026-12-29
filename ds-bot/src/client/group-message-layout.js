@@ -1,10 +1,10 @@
 import { syncHostAncestors } from './chat-room.js'
 import { t } from './i18n.js'
 
-const CHAIN_BREAK_SEL = '.bt-group-msg, .bt-umsg, .bt-urow, [data-bt-flow-kind=user], [data-bt-flow-kind=command-input], .bt-q-inline, .bt-event, .bt-time-sep, .bt-new-sep, .bt-part-line, .bt-btw-card, .bt-learn-card'
+const CHAIN_BREAK_SEL = '.bt-group-msg, .bt-umsg, .bt-urow, [data-bt-flow-kind=user], [data-bt-flow-kind=command-input], .bt-q-inline, .bt-event, .bt-event-group, .bt-time-sep, .bt-new-sep, .bt-part-line, .bt-btw-card, .bt-learn-card'
 
 export function syncGroupChains(flow) {
-  const items = [...flow.querySelectorAll(CHAIN_BREAK_SEL)]
+  const items = [...flow.querySelectorAll(CHAIN_BREAK_SEL)].filter(el => !el.closest('.bt-event-group-list'))
   for (let i = 0; i < items.length; i += 1) {
     const curr = items[i]
     if (!curr.classList.contains('bt-group-msg')) continue

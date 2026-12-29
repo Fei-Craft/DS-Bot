@@ -1393,6 +1393,8 @@ export const KO = {
   'Paused delegation to': '위임 일시 중지됨:',
   'Delegated to': '작업 위임함:',
   '{count} activity updates': '활동 업데이트 {count}개',
+  '1 progress update': '진행 상황 업데이트 1개',
+  '{count} progress updates': '진행 상황 업데이트 {count}개',
   'Updated {count} Bots': 'Bot {count}개 업데이트됨',
   'Created {count} Bots': 'Bot {count}개 생성됨',
   'Messaged {count} Bots': 'Bot {count}개에 메시지 전송',

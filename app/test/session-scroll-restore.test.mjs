@@ -321,12 +321,60 @@ test('Bot DM keeps live narration visible and folds it after the final answer co
   await page.getByText('All checks passed.', { exact: true }).waitFor()
   await toggle.waitFor()
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await toggle.locator('.bt-event-group-label').textContent(), '1 progress update')
+  assert.equal(await toggle.locator('.bt-event-group-mark').count(), 1)
   await progress.waitFor({ state: 'hidden' })
-  await page.evaluate(() => window.jumpTo('event:3', 'reply'))
+  await page.evaluate(() => window.jumpTo('event:3', 'response'))
   await progress.waitFor()
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
   await toggle.click()
   await progress.waitFor({ state: 'hidden' })
+
+  // A short transcript has no virtual row wrappers. Save a deep offset in the
+  // narration, then return after it has collapsed while another chat was open.
+  const tall = structuredClone(records)
+  tall[0].event.data.content[0].text = 'Review these results. '.repeat(80)
+  tall[2].event.data.message.content[0].text = 'Reading the next set of results. '.repeat(350)
+  tall[5].event.data.message.content[0].text = 'Here are the detailed results. '.repeat(350)
+  await openChat(page, 'progress-scroll', true)
+  await deliver(page, tall.slice(0, -2))
+  await position(page)
+  assert.equal(await page.locator('[data-bt-virtual]').count(), 0)
+  await page.locator('[data-bt-message-id="event:3"]').evaluate(el => {
+    const node = el.closest('.dsb-scroll')
+    node.scrollTop += el.getBoundingClientRect().top - node.getBoundingClientRect().top + 100
+  })
+  await position(page)
+  await openChat(page, 'another-chat', true)
+  await deliver(page, historyOf(2))
+  const saved = await page.evaluate(() => window.cached('progress-scroll'))
+  assert.equal(saved.anchor.key, 'event:3')
+  await openChat(page, 'progress-scroll', true)
+  await deliver(page, tall)
+  await toggle.waitFor()
+  await position(page)
+  const offset = await toggle.evaluate(el => el.closest('.bt-event-group').getBoundingClientRect().top
+    - el.closest('.dsb-scroll').getBoundingClientRect().top)
+  assert.ok(Math.abs(offset) < 3, `expected the disclosure at the top, got ${offset}`)
+
+  // Hold the very first grouping chunk past the jump's two animation frames.
+  const cold = await fixture(t)
+  const gate = cold.__chunkGate
+  gate.match = /transcript-grouping/
+  gate.mode = 'hold'
+  await cold.evaluate(() => document.body.setAttribute('data-ds-dark-theme', ''))
+  await openChat(cold, 'progress-cold', true)
+  const request = cold.waitForRequest(gate.match, { timeout: 10000 })
+  await cold.evaluate(data => { window.jumpTo('event:3', 'response'); window.deliver(data) }, records)
+  await request
+  await position(cold)
+  assert.equal(await cold.locator('[data-bt-message-id="event:3"]').count(), 0)
+  gate.mode = 'allow'
+  for (const route of gate.held.splice(0)) {
+    await route.fulfill({ body: files.get(new URL(route.request().url()).pathname), contentType: 'text/javascript' })
+  }
+  await cold.waitForSelector('.bt-event-group [data-bt-message-id="event:3"].bt-message-jump', { timeout: 10000 })
+  assert.equal(await cold.locator('.bt-event-group-toggle').getAttribute('aria-expanded'), 'true')
 })
 
 test('group completion collapses only its Bot’s narration in the desktop transcript', async t => {
@@ -350,13 +398,15 @@ test('group completion collapses only its Bot’s narration in the desktop trans
   const progress = page.getByText('I’m reading the test results.', { exact: true })
   await toggle.waitFor()
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await toggle.locator('.bt-event-group-label').textContent(), '2 progress updates')
+  assert.equal(await toggle.locator('.bt-event-group-preview').textContent(), 'I’m comparing the two runs.')
   for (const text of ['Summarize the test results.', 'I’m checking the release notes.', 'Here is an independent observation.', 'All checks passed.']) {
     await page.getByText(text, { exact: true }).waitFor()
   }
   await progress.waitFor({ state: 'hidden' })
   await toggle.click()
   await progress.waitFor()
-  await page.getByText('I’m comparing the two runs.', { exact: true }).waitFor()
+  await page.locator('.bt-event-group-list').getByText('I’m comparing the two runs.', { exact: true }).waitFor()
 })
 
 // Allow scroll events and ResizeObservers to settle across successive animation frames.
