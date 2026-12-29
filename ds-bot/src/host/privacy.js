@@ -538,6 +538,7 @@ const SHELL_GLOB_RE = /[*?[{`$]/
 const SHELL_VAR_UNSET = Symbol('shell-var-unset')
 const SHELL_VAR_INDETERMINATE = Symbol('shell-var-indeterminate')
 const PS_ENV_VAR_STICKY_RE = /env:([A-Za-z_][A-Za-z0-9_]*)/iy
+const TOP_UNCLOSED_ASSIGN_STICKY_RE = /([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/y
 const BARE_VAR_STICKY_RE = /[A-Za-z_][A-Za-z0-9_]*/y
 const WIN_VAR_STICKY_RE = /%([A-Za-z_][A-Za-z0-9_]*)%/y
 const CD_COMMANDS = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl'])
@@ -1205,7 +1206,7 @@ function findBalancedSubscriptEnd(text, openIdx) {
   return -1
 }
 
-function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
+function expandBracedShellParam(inner, vars, pwd, localVars, depth, options = {}) {
   if (inner === '') return undefined
   // Unmodeled positional ${N} (and operators), non-identifier indirect ${!...} and special $*/$@: INDET.
   if (/^\d/.test(inner) || (inner.startsWith('!') && !/^![A-Za-z_][A-Za-z0-9_]*$/.test(inner)) || /^[*@]/.test(inner)) return [SHELL_VAR_INDETERMINATE]
@@ -1249,7 +1250,7 @@ function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   }
   if (rest === '') return vals
 
-  const expandWord = word => expandShellExprVariantsWithMeta(word, vars, pwd, localVars, depth + 1)
+  const expandWord = word => expandShellExprVariantsWithMeta(word, vars, pwd, localVars, depth + 1, 4096, options)
   const hasUnset = vals === undefined || vals.includes(SHELL_VAR_UNSET)
   const hasIndeterminate = vals !== undefined && vals.includes(SHELL_VAR_INDETERMINATE)
   const strVals = vals ? vals.filter(v => typeof v === 'string') : []
@@ -1377,6 +1378,57 @@ function scanBalancedArithParens(text, openIdx, hasDollar) {
     }
   }
   return null
+}
+
+function extractArithNestedSubstBodies(text) {
+  const out = []
+  if (typeof text !== 'string' || text.length === 0) return out
+  let j = 0
+  while (j < text.length) {
+    const c = text[j]
+    if (c === '\\') { j += 2; continue }
+    if (c === "'") {
+      const q = text.indexOf("'", j + 1)
+      j = q === -1 ? text.length : q + 1
+      continue
+    }
+    if (c === '`') {
+      let k = j + 1
+      while (k < text.length && text[k] !== '`') {
+        if (text[k] === '\\') k += 1
+        k += 1
+      }
+      const body = text.slice(j + 1, k)
+      if (body.trim() !== '') out.push(body)
+      j = k < text.length ? k + 1 : text.length
+      continue
+    }
+    if (c === '$' && text[j + 1] === '(') {
+      if (text[j + 2] === '(') { j += 1; continue }
+      let depth = 1
+      let quote = null
+      let k = j + 2
+      for (; k < text.length && depth > 0; k += 1) {
+        const ch = text[k]
+        if (quote === "'") { if (ch === "'") quote = null; continue }
+        if (quote === '"') {
+          if (ch === '\\' || ch === '`') { k += 1; continue }
+          if (ch === '"') quote = null
+          continue
+        }
+        if (ch === '\\') { k += 1; continue }
+        if (ch === "'" || ch === '"') { quote = ch; continue }
+        if (ch === '(') depth += 1
+        else if (ch === ')') depth -= 1
+      }
+      const body = text.slice(j + 2, depth === 0 ? k - 1 : text.length)
+      if (body.trim() !== '') out.push(body)
+      j = k
+      continue
+    }
+    j += 1
+  }
+  return out
 }
 
 // Small bounded integer constant evaluator for `$((...))` result values. Supports ONLY decimal
@@ -1760,6 +1812,8 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
 
   const segments = []
   let litStart = 0
+  let scannedUnclosedAssigns = false
+  let noMoreArithClose = false
   const pushVarSegment = (start, end, vals, rawBindKey) => {
     if (start > litStart) segments.push({ kind: 'lit', text: text.slice(litStart, start), end: start })
     segments.push({ kind: 'var', vals, rawBindKey, fallback: text.slice(start, end), end })
@@ -1772,7 +1826,7 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
       // model it as a first-class value segment producing exact constant values or INDET, and
       // collect its `++`/`--`/`=`/subscript mutations into word-local overlay + postVars. Inside a
       // POSIX `$(...)` subshell `sideEffect` is false so postVars never leak to the outer shell.
-      if (!powerShell && text[i + 1] === '(' && text[i + 2] === '(') {
+      if (!powerShell && !noMoreArithClose && text[i + 1] === '(' && text[i + 2] === '(') {
         const ar = scanBalancedArithParens(text, i + 1, true)
         if (ar !== null) {
           const inPosixSubst = posixSubstSpans.some(([s, e]) => i > s && i < e)
@@ -1783,27 +1837,32 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
           i = ar.end - 1
           continue
         }
+        noMoreArithClose = true
       }
       if (text[i + 1] === '{') {
         const closeIdx = findMatchingCloseBrace(i + 1)
         if (closeIdx !== -1) {
           const inner = text.slice(i + 2, closeIdx)
           const rawBindKey = rawBindKeyForBraced(inner)
-          const vals = expandBracedShellParam(inner, vars, pwd, effectiveVars, depth)
+          const vals = expandBracedShellParam(inner, vars, pwd, effectiveVars, depth, options)
           const inPosixSubst = !powerShell && posixSubstSpans.some(([s, e]) => i > s && i < e)
           recordBracedMutations(inner, vals, 0, !inPosixSubst)
           if (vals !== undefined) pushVarSegment(i, closeIdx + 1, vals, rawBindKey)
           i = closeIdx
         } else {
-          const restText = text.slice(i + 2)
-          const topUnclosed = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/.exec(restText)
+          TOP_UNCLOSED_ASSIGN_STICKY_RE.lastIndex = i + 2
+          const topUnclosed = TOP_UNCLOSED_ASSIGN_STICKY_RE.exec(text)
           if (topUnclosed !== null) {
             mutatedBindKeys.add(`sh:${topUnclosed[1]}`)
             addInlineAssigned(topUnclosed[1], [SHELL_VAR_INDETERMINATE])
           }
-          for (const m of restText.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/g)) {
-            mutatedBindKeys.add(`sh:${m[1]}`)
-            addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
+          if (!scannedUnclosedAssigns) {
+            scannedUnclosedAssigns = true
+            const restText = text.slice(i + 2)
+            for (const m of restText.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/g)) {
+              mutatedBindKeys.add(`sh:${m[1]}`)
+              addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
+            }
           }
         }
         continue
@@ -3751,7 +3810,8 @@ function detectInlineInterpreterHostAccess(code, vars, { homeRoot, dshRoots = []
 // Parses shell command text into a flow of simple-command token arrays plus subshell
 // push/pop markers and trailing separators (`&&`, `||`, `|`, `;`, etc.) so callers can
 // track `cd` / `pushd` / `Set-Location` across chains and subshells accurately.
-export function parseShellFlow(text) {
+export function parseShellFlow(text, options = {}) {
+  const powerShell = options?.powerShell === true
   const events = []
   let current = []
   let buf = ''
@@ -3759,12 +3819,15 @@ export function parseShellFlow(text) {
   let tokenRedir = false
   let tokenQuoted = false
   let tokenUnquotedHash = false
+  let tokenNestedCmds = []
   let tokenAtCmdStart = true
   let nextRedir = false
   let quote = null
   let atCmdStart = true
   let groupDepth = 0 // nesting depth of emitted subshell/substitution push events
   let timeOptPending = false // immediately after unquoted command-position `time` (one optional `-p`)
+  const pendingHeredocs = [] // { delim, stripTabs } queued until next newline
+  let noMoreArithClose = false
   const caseStack = [] // { depth: groupDepth at case start, phase: 'head'|'pattern'|'action', leadingParenSkipped: boolean }
   const frames = [] // { kind: '$(' | '`', outerQuote: '"' | null }
 
@@ -3782,6 +3845,7 @@ export function parseShellFlow(text) {
   const flushToken = () => {
     if (!hasToken) return
     const tok = { value: buf, redir: tokenRedir, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash }
+    if (tokenNestedCmds.length > 0) tok.nestedCmds = tokenNestedCmds
     const value = tok.value
     const unquoted = !tok.quoted
     buf = ''
@@ -3789,22 +3853,39 @@ export function parseShellFlow(text) {
     tokenRedir = false
     tokenQuoted = false
     tokenUnquotedHash = false
+    tokenNestedCmds = []
     current.push(tok)
 
-    const topCase = caseStack.length > 0 ? caseStack[caseStack.length - 1] : null
+    const topCase = !powerShell && caseStack.length > 0 ? caseStack[caseStack.length - 1] : null
     const inTopCase = topCase !== null && topCase.depth === groupDepth
 
-    // Case grammar state machine (never add case/in to SHELL_COMPOUND_PREFIX_KEYWORDS):
-    // head test word -> `in` -> pattern words (not commands) -> pattern `)` (handled at char level)
-    // -> action list -> top-level `;;`/`;&`/`;;&` (char level) or `esac` here.
-    if (inTopCase && topCase.phase === 'head' && unquoted && value === 'in') {
-      topCase.phase = 'pattern'
-      topCase.leadingParenSkipped = false
-      current.length = 0
-      nextRedir = false
-      atCmdStart = false
-      timeOptPending = false
-      return
+    // Case grammar state machine: buffer head subject until `in` confirms structure; malformed
+    // heads (newline/`;`/second word before `in`/EOF without `in`) pop back to normal cmd tokens.
+    if (inTopCase && topCase.phase === 'head') {
+      if (unquoted && value === 'in') {
+        if (topCase.headWords.length === 1) {
+          const subj = topCase.headWords[0]
+          events.push({ kind: 'case-word', text: subj.value, role: 'subject', tokens: [], nextSep: '', endOffset: text.length })
+          topCase.phase = 'pattern'
+          topCase.leadingParenSkipped = false
+          topCase.headWords = []
+          current.length = 0
+          nextRedir = false
+          atCmdStart = false
+          timeOptPending = false
+          return
+        }
+        caseStack.pop()
+      } else {
+        topCase.headWords.push(tok)
+        if (topCase.headWords.length === 1) {
+          atCmdStart = false
+          timeOptPending = false
+          return
+        }
+        // Second non-`in` word in head: fail closed to normal command flow without dropping words.
+        caseStack.pop()
+      }
     }
     if (inTopCase && topCase.phase !== 'head' && unquoted && value === 'esac') {
       current.length = 0
@@ -3815,14 +3896,11 @@ export function parseShellFlow(text) {
       timeOptPending = false
       return
     }
-    if (inTopCase && (topCase.phase === 'pattern' || topCase.phase === 'head')) {
-      // Case subject/pattern words are grammar tokens (never simple-command tokens or path args),
-      // but their word expansions have current-shell side effects: emit one role-tagged case-word
-      // event per flushed word so analyzeShellFlow merges ONLY expansion postVars in source order.
+    if (inTopCase && topCase.phase === 'pattern') {
       events.push({
         kind: 'case-word',
         text: value,
-        role: topCase.phase === 'head' ? 'subject' : 'pattern',
+        role: 'pattern',
         tokens: [],
         nextSep: '',
         endOffset: text.length,
@@ -3834,10 +3912,10 @@ export function parseShellFlow(text) {
       return
     }
 
-    if (tokenAtCmdStart && unquoted && value === 'case') {
+    if (!powerShell && tokenAtCmdStart && unquoted && value === 'case') {
       // Emit `case` alone so stripShellCompoundKeywords accounts branchDepth (+1); test word follows.
       emitCurrentTokensOnly()
-      caseStack.push({ depth: groupDepth, phase: 'head', leadingParenSkipped: false })
+      caseStack.push({ depth: groupDepth, phase: 'head', headWords: [], leadingParenSkipped: false })
       atCmdStart = false
       timeOptPending = false
       return
@@ -3864,6 +3942,10 @@ export function parseShellFlow(text) {
     if (tokenAtCmdStart && unquoted && SHELL_COMPOUND_PREFIX_KEYWORDS.has(value)) {
       atCmdStart = true
     }
+  }
+  const popInvalidHeadCase = () => {
+    const tc = !powerShell && caseStack.length > 0 ? caseStack[caseStack.length - 1] : null
+    if (tc && tc.depth === groupDepth && tc.phase === 'head') caseStack.pop()
   }
   const flushSegment = (nextSep = '', endOffset = text.length) => {
     flushToken()
@@ -3906,12 +3988,14 @@ export function parseShellFlow(text) {
       } else if (ch === '$' && text[i + 1] === '(' && text[i + 2] === '(') {
         // Adjacent `$((` inside double quotes is an arithmetic expansion, NOT a `$(` subshell:
         // keep the complete raw `$((...))` verbatim in the current token/scope.
-        const ar = scanBalancedArithParens(text, i + 1, true)
+        const ar = noMoreArithClose ? null : scanBalancedArithParens(text, i + 1, true)
         if (ar !== null) {
           startToken()
           buf += text.slice(i, ar.end)
+          for (const sub of extractArithNestedSubstBodies(ar.body)) if (!tokenNestedCmds.includes(sub)) tokenNestedCmds.push(sub)
           i = ar.end - 1
         } else {
+          noMoreArithClose = true
           frames.push({ kind: '$(', outerQuote: '"' })
           quote = null
           flushSegment('$(', i)
@@ -3944,16 +4028,18 @@ export function parseShellFlow(text) {
       quote = ch
       continue
     }
-    if (ch === '$' && text[i + 1] === '(' && text[i + 2] === '(') {
+    if (ch === '$' && !noMoreArithClose && text[i + 1] === '(' && text[i + 2] === '(') {
       // Adjacent `$((` is an atomic arithmetic expansion in the CURRENT shell: keep it whole in
       // the current simple-command token so scope push/pop and LHS assignment see real tokens.
       const ar = scanBalancedArithParens(text, i + 1, true)
       if (ar !== null) {
         startToken()
         buf += text.slice(i, ar.end)
+        for (const sub of extractArithNestedSubstBodies(ar.body)) if (!tokenNestedCmds.includes(sub)) tokenNestedCmds.push(sub)
         i = ar.end - 1
         continue
       }
+      noMoreArithClose = true
     }
     if (ch === '$' && text[i + 1] === '(') {
       frames.push({ kind: '$(', outerQuote: null })
@@ -3971,7 +4057,7 @@ export function parseShellFlow(text) {
       atCmdStart = false
       continue
     }
-    if (ch === '(' && text[i + 1] === '(' && atCmdStart) {
+    if (ch === '(' && !noMoreArithClose && text[i + 1] === '(' && atCmdStart) {
       // Command-position `((...))` is a bash arithmetic compound command evaluated in the CURRENT
       // shell (not a nested subshell). Represent it as a synthetic arithmetic-expansion cmd event
       // marked `arithCommand` so flow collects its mutations without push/pop overlay loss.
@@ -3994,11 +4080,13 @@ export function parseShellFlow(text) {
           endOffset: ar.end,
           arithCommand: true,
           arithBody: ar.body,
+          ...(extractArithNestedSubstBodies(ar.body).length > 0 ? { nestedCmds: extractArithNestedSubstBodies(ar.body) } : {}),
         })
         atCmdStart = false
         i = ar.end - 1
         continue
       }
+      noMoreArithClose = true
     }
     if (ch === '(' || ch === ')') {
       if (hasToken) {
@@ -4069,6 +4157,7 @@ export function parseShellFlow(text) {
       continue
     }
     if (ch === '&' && text[i + 1] === '&') {
+      popInvalidHeadCase()
       timeOptPending = false
       flushSegment('&&', i)
       atCmdStart = true
@@ -4076,6 +4165,7 @@ export function parseShellFlow(text) {
       continue
     }
     if (ch === '|' && text[i + 1] === '|') {
+      popInvalidHeadCase()
       timeOptPending = false
       flushSegment('||', i)
       atCmdStart = true
@@ -4083,6 +4173,7 @@ export function parseShellFlow(text) {
       continue
     }
     if (ch === ';') {
+      popInvalidHeadCase()
       // Top-level case action terminator (`;;`, `;&`, `;;&`) starts the next pattern list (only when
       // outside inner subshells/paren groups: groupDepth === topCase.depth).
       const topCase = caseStack.length > 0 ? caseStack[caseStack.length - 1] : null
@@ -4106,11 +4197,59 @@ export function parseShellFlow(text) {
     }
     if (ch === '\n' || ch === '\r' || ch === '|' || ch === '&') {
       timeOptPending = false
+      popInvalidHeadCase()
       flushSegment(ch, i)
       atCmdStart = true
+      if ((ch === '\n' || ch === '\r') && !powerShell && pendingHeredocs.length > 0) {
+        let pos = i + 1
+        if (ch === '\r' && text[pos] === '\n') pos += 1
+        for (const h of pendingHeredocs.splice(0)) {
+          while (pos < text.length) {
+            let le = pos
+            while (le < text.length && text[le] !== '\n' && text[le] !== '\r') le += 1
+            const rawLine = text.slice(pos, le)
+            let nextPos = le
+            if (text[nextPos] === '\r') nextPos += 1
+            if (text[nextPos] === '\n') nextPos += 1
+            pos = nextPos
+            const check = h.stripTabs ? rawLine.replace(/^\t+/, '') : rawLine
+            if (check === h.delim) break
+          }
+        }
+        pendingHeredocs.length = 0
+        i = pos - 1
+      }
+      continue
+    }
+    if (!powerShell && ch === '#' && !hasToken && (i === 0 || /[\s;|&()<>]/.test(text[i - 1]))) {
+      while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i += 1
+      continue
+    }
+    if (powerShell && ch === '#' && !hasToken && (i === 0 || /[\s;|&()]/.test(text[i - 1]))) {
+      while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i += 1
+      continue
+    }
+    if (powerShell && ch === '<' && text[i + 1] === '#') {
+      const closeIdx = text.indexOf('#>', i + 2)
+      i = closeIdx === -1 ? text.length - 1 : closeIdx + 1
       continue
     }
     if (ch === '<' || ch === '>') {
+      if (ch === '<' && !powerShell && text[i + 1] === '<' && text[i + 2] !== '<') {
+        let p = i + 2
+        let stripTabs = false
+        if (text[p] === '-') { stripTabs = true; p += 1 }
+        while (p < text.length && (text[p] === ' ' || text[p] === '\t')) p += 1
+        let delim = ''
+        if (text[p] === "'" || text[p] === '"') {
+          const qc = text[p]
+          p += 1
+          while (p < text.length && text[p] !== qc && text[p] !== '\n') { delim += text[p]; p += 1 }
+        } else {
+          while (p < text.length && !/[\s;|&<>()]/.test(text[p])) { delim += text[p]; p += 1 }
+        }
+        if (delim !== '') pendingHeredocs.push({ delim, stripTabs })
+      }
       if (hasToken && /^\d+$/.test(buf)) {
         buf = ''
         hasToken = false
@@ -4130,6 +4269,7 @@ export function parseShellFlow(text) {
     if (ch === '#') tokenUnquotedHash = true
     buf += ch
   }
+  while (caseStack.length > 0 && caseStack[caseStack.length - 1].phase === 'head' && caseStack[caseStack.length - 1].depth === groupDepth) caseStack.pop()
   flushSegment('', text.length)
   return events
 }
@@ -4137,7 +4277,22 @@ export function parseShellFlow(text) {
 // Splits shell command text into simple-command token arrays. Breaks on unquoted
 // `;`, `\n`, `|`, `&`, `(`, `)`, `` ` ``, and `$(` (even inside double quotes) so
 // subshells and command substitutions are inspected independently.
-const splitShellCommands = text => parseShellFlow(text).filter(event => event.kind === 'cmd').map(event => event.tokens)
+const splitShellCommands = (text, options = {}) => {
+  const out = []
+  for (const event of parseShellFlow(text, options)) {
+    if (event.kind !== 'cmd') continue
+    out.push(event.tokens)
+    if (Array.isArray(event.nestedCmds)) {
+      for (const sub of event.nestedCmds) out.push(...splitShellCommands(sub, options))
+    }
+    for (const tok of event.tokens) {
+      if (Array.isArray(tok.nestedCmds)) {
+        for (const sub of tok.nestedCmds) out.push(...splitShellCommands(sub, options))
+      }
+    }
+  }
+  return out
+}
 
 function normalizeCommandName(raw) {
   return raw.replace(/\\/g, '/').replace(/^.*\//, '').replace(/\.exe$/i, '').toLowerCase()
@@ -5509,10 +5664,17 @@ function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdSta
         }
         continue
       }
+      const bases = curCwds.size > 0 ? [...curCwds] : [undefined]
+      if (ev.kind === 'case-word') {
+        for (const baseDir of bases) {
+          const meta = expandShellTokenVariantsWithMeta(ev.text, vars, baseDir, curVars)
+          if (meta.postVars) mergeExpandSideEffects(curVars, meta.postVars)
+        }
+        continue
+      }
       const rawTokens = ev.tokens
       const stripped = stripShellCompoundKeywords(rawTokens, 1, 1)
       const tokens = stripped.tokens
-      const bases = curCwds.size > 0 ? [...curCwds] : [undefined]
       if (rawTokens.length >= 4 && !rawTokens[0].quoted && !rawTokens[0].redir
         && rawTokens[0].value.toLowerCase() === 'for'
         && /^[A-Za-z_][A-Za-z0-9_]*$/.test(rawTokens[1].value)
@@ -5786,10 +5948,22 @@ export function analyzeShellFlow(rawText, initialBase, vars, {
     }
   }
 
+  const addNestedCmdCandidates = (nestedList, activeVars, baseDirs) => {
+    if (!Array.isArray(nestedList) || nestedList.length === 0 || depth >= 8) return
+    for (const subBody of nestedList) {
+      if (!subBody) continue
+      for (const baseDir of baseDirs) {
+        for (const nested of collectShellPathCandidates(subBody, baseDir, vars, { initialLocalVars: activeVars, depth: depth + 1, powerShell: false })) {
+          addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search)
+        }
+      }
+    }
+  }
+
   // `$((...))` is kept atomically inside its real simple-command tokens by parseShellFlow (no
   // subshell push/pop and no cross-boundary span remapping); `((...))` command-position arithmetic
   // emits a single `arithCommand` event. Side effects and values flow through the normal expander.
-  const events = parseShellFlow(rawText)
+  const events = parseShellFlow(rawText, { powerShell })
   for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
     const event = events[evIdx]
     if (event.kind === 'push') {
@@ -5876,6 +6050,7 @@ export function analyzeShellFlow(rawText, initialBase, vars, {
       const baseDir0 = bases.length > 0 ? bases[0] : initialBase
       const mAr = expandShellExprVariantsWithMeta(`$(( ${event.arithBody} ))`, vars, baseDir0, localVars, 0, 4096, { powerShell: false })
       if (mAr.postVars) mergeExpandSideEffects(localVars, mAr.postVars)
+      addNestedCmdCandidates(event.nestedCmds, localVars, bases)
       prevSep = nextSep
       continue
     }
@@ -5983,6 +6158,10 @@ export function analyzeShellFlow(rawText, initialBase, vars, {
           }
         }
       }
+    }
+
+    for (const tok of tokens) {
+      if (Array.isArray(tok.nestedCmds) && tok.nestedCmds.length > 0) addNestedCmdCandidates(tok.nestedCmds, cmdVars, bases)
     }
 
     for (let i = 0; i < tokens.length; i += 1) {
@@ -6465,18 +6644,18 @@ export function install(rt) {
     const baseList = initialBases !== undefined && initialBases.length > 0
       ? initialBases
       : [effectiveBase]
-    const expandWithVars = (activeVars) => {
-      for (const baseDir of baseList) {
-        add(expandShellText(rawText, activeVars, baseDir, initialLocalVars))
+    const expandWithVars = (activeVars, targetRaw = rawText, basesList = baseList, seedLocalVars = initialLocalVars) => {
+      for (const baseDir of basesList) {
+        add(expandShellText(targetRaw, activeVars, baseDir, seedLocalVars))
       }
       if (isCode) return
-      let localVars = createLocalVarOverlay(initialLocalVars)
+      let localVars = createLocalVarOverlay(seedLocalVars)
       const varStack = []
       let branchDepth = 0
       let loopDepth = 0
       const branchStack = []
       let prevSep = ''
-      const events = parseShellFlow(rawText)
+      const events = parseShellFlow(targetRaw, { powerShell })
       for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
         const event = events[evIdx]
         if (event.kind === 'push') {
@@ -6496,6 +6675,17 @@ export function install(rt) {
           prevSep = ''
           continue
         }
+        if (event.kind === 'case-word') {
+          for (const baseDir of basesList) {
+            const meta = expandShellTokenVariantsWithMeta(event.text, activeVars, baseDir, localVars, 0, { powerShell })
+            if (meta.postVars) mergeExpandSideEffects(localVars, meta.postVars)
+          }
+          prevSep = ''
+          continue
+        }
+        if (Array.isArray(event.nestedCmds)) {
+          for (const subText of event.nestedCmds) expandWithVars(localVars, subText, basesList, localVars)
+        }
         const { tokens: rawTokens, nextSep } = event
         const prevLoopDepth = loopDepth
         const stripped = stripShellCompoundKeywords(rawTokens, branchDepth, loopDepth)
@@ -6504,7 +6694,7 @@ export function install(rt) {
         loopDepth = stripped.loopDepth
         if (prevLoopDepth === 0 && stripped.openedLoop) {
           const loopEndIdx = findMatchingLoopEnd(events, evIdx)
-          widenLoopBody(events, evIdx, loopEndIdx, activeVars, localVars, new Set(baseList.filter(Boolean)), varStack.length)
+          widenLoopBody(events, evIdx, loopEndIdx, activeVars, localVars, new Set(basesList.filter(Boolean)), varStack.length)
         }
         const conditional = prevSep === '&&' || prevSep === '||' || prevSep === '|' || branchDepth > 0
         if (rawTokens.length >= 4 && !rawTokens[0].quoted && !rawTokens[0].redir
@@ -6515,7 +6705,7 @@ export function install(rt) {
           const expandedWords = []
           for (let wi = 3; wi < rawTokens.length; wi += 1) {
             if (rawTokens[wi].redir) continue
-            for (const baseDir of baseList) {
+            for (const baseDir of basesList) {
               const meta = expandShellTokenVariantsWithMeta(rawTokens[wi].value, activeVars, baseDir, localVars)
               expandedWords.push(...meta.values)
               if (meta.indeterminate) expandedWords.push(SHELL_VAR_INDETERMINATE)
@@ -6523,25 +6713,25 @@ export function install(rt) {
           }
           recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
         }
-        const { cmdVars } = applyShellAssignments(tokens, activeVars, baseList, localVars, { conditional, powerShell })
-        for (const baseDir of baseList) {
+        const { cmdVars } = applyShellAssignments(tokens, activeVars, basesList, localVars, { conditional, powerShell })
+        for (const baseDir of basesList) {
           const expandedLine = []
-          const linePostVars = []
           for (const tok of tokens) {
+            if (Array.isArray(tok.nestedCmds)) {
+              for (const subText of tok.nestedCmds) expandWithVars(cmdVars, subText, basesList, localVars)
+            }
             if (!tok.value) continue
             const metaTok = expandShellTokenVariantsWithMeta(tok.value, activeVars, baseDir, cmdVars, 0, { powerShell })
             const variants = metaTok.values
-            if (metaTok.postVars) linePostVars.push(metaTok.postVars)
+            // Flush per-token postVars immediately so later tokens on the same line see mutations.
+            if (metaTok.postVars) {
+              mergeExpandSideEffects(localVars, metaTok.postVars)
+              if (cmdVars !== localVars) mergeExpandSideEffects(cmdVars, metaTok.postVars)
+            }
             for (const variant of variants) {
               if (variant !== tok.value) add(variant)
             }
             expandedLine.push(variants[0] ?? tok.value)
-          }
-          // Apply word side effects after this baseDir pass so subsequent tokens/commands
-          // in the flat model see them without perturbing current line expansion order.
-          for (const pv of linePostVars) {
-            mergeExpandSideEffects(localVars, pv)
-            if (cmdVars !== localVars) mergeExpandSideEffects(cmdVars, pv)
           }
           if (expandedLine.length > 0) add(expandedLine.join(' '))
         }

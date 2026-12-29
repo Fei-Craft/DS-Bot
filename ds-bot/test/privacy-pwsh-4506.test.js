@@ -2117,3 +2117,150 @@ test('PR #4530 R3 R12: MF2 braced indirect candidates drop literal text and emit
     assert.ok(flow.candidates.some(c => c.isGlob && typeof c.raw === 'string' && (c.raw.includes('/**') || c.raw.includes('*'))), 'expected INDET-derived glob fallback candidate: ' + JSON.stringify(flow.candidates.map(c => [c.raw, c.isGlob])))
   }
 })
+
+// --- PR #4530 R16: close a4aad222 P0-1 / P0-2 / P1 / P2-1 / P2-2 review and CI findings ---
+
+test('PR #4530 R16: P0-1 comment heredoc and block comment case tokens cannot swallow commands across four guards', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+  const pub = await startEnv({ privateBot: false })
+  t.after(pub.stop)
+
+  const cases = [
+    [priv, 'bash', '# ; case\ncat ../../../diary/notes.txt', 'private Bot'],
+    [priv, 'bash', 'case x in\n x) echo ok # ;;\n cat ../../../diary/notes.txt\n ;;\nesac', 'private Bot'],
+    [priv, 'bash', 'cat <<EOF\ncase\nEOF\ncat ../../../diary/notes.txt', 'private Bot'],
+    [priv, 'pwsh', '<# ; case #>\nGet-Content ../../../diary/notes.txt', 'private Bot'],
+    [pub, 'bash', '# ; case\ncat ../../../DSH/bot/state.json', 'host state'],
+    [pub, 'bash', '# ; case\ncat ../../../DSH/bot/secret-refs/tok.json', 'secret reference'],
+    [pub, 'bash', '# ; case\ncat ../../../DSH/bot/api""-tokens.json', 'API token'],
+  ]
+  const failures = []
+  for (const [env, tool, command, msgPart] of cases) {
+    const res = await env.run(tool, { command, workdir: env.project })
+    if (res.ran !== false || !(res.error || '').includes(msgPart)) failures.push({ command, tool, res, expectedMsg: msgPart })
+  }
+  assert.deepEqual(failures, [], 'every comment/heredoc case-bypass payload must be blocked by its intended guard: ' + JSON.stringify(failures))
+
+  const benign = [
+    [priv, 'bash', '# ; case\ncat ./safe.txt'],
+    [priv, 'bash', 'cat <<EOF\nhello\nEOF\necho ok'],
+    [priv, 'bash', 'case x in\n x) echo ok ;;\nesac\ncat ./safe.txt'],
+    [priv, 'pwsh', '<# ; case #>\nWrite-Output ok'],
+  ]
+  for (const [env, tool, command] of benign) {
+    assert.deepEqual(await env.run(tool, { command, workdir: env.project }), { ran: true }, 'benign control must stay allowed: ' + command)
+  }
+
+  assert.equal(typeof privacyExports.parseShellFlow, 'function')
+  for (const malformed of ['case a b; cat ../../../diary/notes.txt', 'case\ncat ../../../diary/notes.txt']) {
+    const evs = privacyExports.parseShellFlow(malformed)
+    assert.ok(evs.some(e => e.kind === 'cmd' && e.tokens.some(tok => tok.value === 'cat')), 'malformed case head must emit normal cmd tokens, not swallow cat: ' + JSON.stringify(evs))
+    assert.equal(evs.some(e => e.kind === 'case-word'), false, 'malformed case head must not emit case-word events: ' + JSON.stringify(evs))
+  }
+  const psEvs = privacyExports.parseShellFlow('case x in x) echo hi ;; esac', { powerShell: true })
+  assert.equal(psEvs.some(e => e.kind === 'case-word'), false, 'PowerShell mode must not run POSIX case-word grammar: ' + JSON.stringify(psEvs))
+})
+
+test('PR #4530 R16: P0-2 arithmetic expansion and command position cannot hide nested command substitutions', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const pocs = [
+    'echo $(( $(cd ../../../diary && cat notes.txt) ))',
+    '(( $(cd ../../../diary && cat notes.txt) ))',
+    'echo $(( $(cat ../../../di*/notes.txt) ))',
+    'echo $(( $(cd ../../..; cd d""iary; cat notes.txt) ))',
+    'echo $(( `cd ../../../diary && cat notes.txt` ))',
+    'echo $(( `cat ../../../diary/notes.txt` ))',
+  ]
+  const leaked = []
+  for (const command of pocs) {
+    const res = await priv.run('bash', { command, workdir: priv.project })
+    if (res.ran !== false) leaked.push({ command, res })
+  }
+  assert.deepEqual(leaked, [], 'nested command substitutions inside arithmetic must reach guardFiles: ' + JSON.stringify(leaked))
+
+  const benign = [
+    'echo $(( 1 + 2 ))',
+    'echo $(( $(echo 1) ))',
+    '(( 2 + 2 ))',
+    'echo $(( `echo 1` ))',
+    "echo '$(( $(cat ../../../diary/notes.txt) ))'",
+  ]
+  for (const command of benign) {
+    assert.deepEqual(await priv.run('bash', { command, workdir: priv.project }), { ran: true }, 'benign or single-quoted literal arithmetic must stay allowed: ' + command)
+  }
+  assert.equal((await priv.run('bash', { command: 'echo "$(( $(cat ../../../diary/notes.txt) ))"', workdir: priv.project })).ran, false, 'double-quoted arithmetic nested substitution still executes in bash')
+
+  const singleToks = privacyExports.parseShellFlow("echo '$(( $(cat ../../../diary/notes.txt) ))'").flatMap(e => e.tokens || [])
+  assert.equal(singleToks.some(tok => Array.isArray(tok.nestedCmds)), false, 'single-quoted literal arithmetic must not attach nestedCmds')
+})
+
+test('PR #4530 R16: P1 unclosed brace and arithmetic openers stay linear without O(N^2) rescan', { skip: process.platform === 'win32' }, async () => {
+  const vars = { home: '/tmp' }
+  const expand = (text) => expandShellExprVariantsWithMeta(text, vars, '/tmp', new Map(), 0, 4096, { powerShell: false })
+
+  const timeCall = (fn) => {
+    const t0 = performance.now()
+    fn()
+    return performance.now() - t0
+  }
+  privacyExports.parseShellFlow('$(( '.repeat(100))
+  expand('$(( '.repeat(100))
+
+  const tFlowArith = timeCall(() => privacyExports.parseShellFlow('$(( '.repeat(5000)))
+  const tFlowParen = timeCall(() => privacyExports.parseShellFlow('(( '.repeat(5000)))
+  const tExprArith = timeCall(() => expand('$(( '.repeat(5000)))
+  const tExprBrace = timeCall(() => expand('${'.repeat(5000)))
+  const total5000 = tFlowArith + tFlowParen + tExprArith + tExprBrace
+  assert.ok(total5000 < 120, `expected unclosed arithmetic/brace scans well under 120ms total, got ${total5000.toFixed(1)}ms (${[tFlowArith, tFlowParen, tExprArith, tExprBrace].map(x => x.toFixed(1)).join('/')})`)
+
+  for (const make of [
+    (n) => privacyExports.parseShellFlow('$(( '.repeat(n)),
+    (n) => privacyExports.parseShellFlow('(( '.repeat(n)),
+    (n) => expand('$(( '.repeat(n)),
+    (n) => expand('${'.repeat(n)),
+  ]) {
+    const t2k = timeCall(() => make(2000))
+    const t8k = timeCall(() => make(8000))
+    assert.ok(t8k <= Math.max(t2k * 8, 25), `expected near-linear scaling from 2k (${t2k.toFixed(2)}ms) to 8k (${t8k.toFixed(2)}ms)`)
+  }
+
+  const m = expand('${unclosed ' + '${realx:=1}')
+  assert.ok(m.postVars && Array.isArray(m.postVars.get('realx')) && m.postVars.get('realx').includes('1'), 'later ${realx:=1} mutation inside unclosed tail must still be recorded')
+})
+
+test('PR #4530 R16: P2-1 case-word loop widening and same-line postVars stay consistent', { skip: process.platform === 'win32' }, async (t) => {
+  const priv = await startEnv({ privateBot: true })
+  t.after(priv.stop)
+
+  const loopBypass = 'x=; for i in 1 2; do case ${x:=..} in *) cd "$x" ;; esac; done; cat ../diary/notes.txt'
+  assert.equal((await priv.run('bash', { command: loopBypass, workdir: priv.project })).ran, false, 'loop cd driven by case-word relative traversal must fail closed')
+
+  const unitFlow = privacyExports.analyzeShellFlow('x=; for i in 1 2; do case ${x:=sub} in *) cd "$x" ;; esac; done', '/tmp/proj', { home: '/tmp' }, {})
+  assert.ok(unitFlow.endState.cwds.has('/tmp/proj/sub/sub'), 'widenLoopBody must include cross-iteration cwd from case-word assignment: ' + JSON.stringify([...unitFlow.endState.cwds]))
+
+  const caseEv = privacyExports.parseShellFlow('case ${x:=mcp} in ${x}) :;; esac').filter(e => e.kind === 'case-word')
+  assert.deepEqual(caseEv.map(e => [e.role, e.text]), [['subject', '${x:=mcp}'], ['pattern', '${x}']], 'subject and pattern case-word roles/text preserved')
+
+  const pub = await startEnv({ privateBot: false })
+  t.after(pub.stop)
+  assert.equal((await pub.run('bash', { command: 'x=; case ${x:=mcp} in *) :;; esac; cat "${x}.json"', workdir: pub.project })).ran, false)
+  assert.equal((await pub.run('bash', { command: 'x=; echo ${x:=mcp} ${x}.json', workdir: pub.project })).ran, false)
+  assert.deepEqual(await pub.run('bash', { command: 'x=; echo ${x:=safe} ${x}.json', workdir: pub.project }), { ran: true })
+})
+
+test('PR #4530 R16: P2-2 expandBracedShellParam forwards options to nested word expansion', { skip: process.platform === 'win32' }, async () => {
+  const vars = { home: '/tmp' }
+  const psFallback = expandShellExprVariantsWithMeta('${u:-$((1+2))}', vars, '/tmp', new Map(), 0, 4096, { powerShell: true })
+  const posixFallback = expandShellExprVariantsWithMeta('${u:-$((1+2))}', vars, '/tmp', new Map(), 0, 4096, { powerShell: false })
+  assert.deepEqual(psFallback.values, ['$((1+2))'], 'powerShell option must reach nested word expansion instead of POSIX arithmetic evaluation')
+  assert.deepEqual(posixFallback.values, ['3'], 'POSIX fallback word still evaluates $((1+2)) as arithmetic')
+
+  const lv = new Map([['u', ['ok']]])
+  const psAlt = expandShellExprVariantsWithMeta('${u:+$((1+2))}', vars, '/tmp', new Map(lv), 0, 4096, { powerShell: true })
+  const posixAlt = expandShellExprVariantsWithMeta('${u:+$((1+2))}', vars, '/tmp', new Map(lv), 0, 4096, { powerShell: false })
+  assert.deepEqual(psAlt.values, ['$((1+2))'], 'powerShell option must reach alternate-value nested word expansion')
+  assert.deepEqual(posixAlt.values, ['3'], 'POSIX alternate-value word still evaluates $((1+2))')
+})
