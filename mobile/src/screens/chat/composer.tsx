@@ -133,6 +133,8 @@ export function Composer({
   const enterReleasePendingRef = useRef(false)
   const [awaitEnterRelease, setAwaitEnterRelease] = useState(false)
   const mountedRef = useRef(true)
+  const transportRef = useRef({ call, callBinary, canChunkUpload })
+  transportRef.current = { call, callBinary, canChunkUpload }
 
   const insets = useSafeAreaInsets()
   const bottom = Math.max(floorOf(insets.bottom), 10)
@@ -157,16 +159,14 @@ export function Composer({
     }
     const hostId = hostIdOfChatKey(chatKey)
     if (hasPendingOrInflightHostAborts(hostId)) {
-      await flushAndAwaitHostAborts(hostId, call)
+      await flushAndAwaitHostAborts(hostId, transportRef.current.call)
       if (!mountedRef.current) {
         for (const item of items) item.cleanup?.()
         return
       }
     }
     const { error } = enqueueDraftAttachments(chatKey, items, {
-      call,
-      callBinary,
-      canChunkUpload,
+      ...transportRef.current,
       canAttachImages,
       canAttachFiles,
       maxImageBytes,
@@ -174,7 +174,7 @@ export function Composer({
       translate: t,
     })
     if (error !== null) setPickError(error)
-  }, [call, callBinary, canAttachFiles, canAttachImages, canChunkUpload, chatKey, maxFileBytes, maxImageBytes])
+  }, [canAttachFiles, canAttachImages, chatKey, maxFileBytes, maxImageBytes])
 
   // Web remote: clipboard paste (Cmd/Ctrl+V screenshots & files) and drag-and-drop.
   useEffect(() => {
@@ -391,16 +391,16 @@ export function Composer({
   }
 
   const retryAttachment = (entry: DraftAttachment) => {
-    const transport = { call, callBinary, canChunkUpload }
     const hostId = hostIdOfChatKey(chatKey)
     if (hasPendingOrInflightHostAborts(hostId)) {
-      void flushAndAwaitHostAborts(hostId, call).then(() => {
-        const result = retryDraftAttachment(chatKey, entry.item.id, transport, t)
-        if (mountedRef.current) setPickError(result.error)
+      void flushAndAwaitHostAborts(hostId, transportRef.current.call).then(() => {
+        if (!mountedRef.current) return
+        const result = retryDraftAttachment(chatKey, entry.item.id, transportRef.current, t)
+        setPickError(result.error)
       })
       return
     }
-    const result = retryDraftAttachment(chatKey, entry.item.id, transport, t)
+    const result = retryDraftAttachment(chatKey, entry.item.id, transportRef.current, t)
     setPickError(result.error)
   }
 
