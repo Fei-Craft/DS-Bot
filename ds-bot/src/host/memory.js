@@ -4175,6 +4175,13 @@ export function install(rt) {
       } finally {
         await Promise.all(streams.map(stream => stream.iter.return?.()))
       }
+      // A scope's archive row can surface after the scope's older rows when the
+      // logs are read in reverse together, so the enqueue-time cutoff misses them;
+      // the final map filters the page before it is sliced.
+      for (let index = collected.length - 1; index >= 0; index -= 1) {
+        const cutoff = archivedAt.get(collected[index].row.scope)
+        if (cutoff !== undefined && cmpTime(String(collected[index].row.time ?? ''), cutoff) <= 0) collected.splice(index, 1)
+      }
       const slice = sliceAfterBefore() ?? []
       return {
         page: slice.slice(0, HISTORY_PAGE).map(item => item.row),

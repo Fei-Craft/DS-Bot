@@ -344,6 +344,45 @@ test('input that reaches the old chat during the clear aborts it and recycles th
   assert.equal(rt.isClearingSession('dm-2'), false, 'the marker clears after the abort')
 })
 
+test('a model saved while the fresh part is prepared is the route the fresh part takes', async (t) => {
+  const h = openClearingHost(t)
+  const { rt } = h
+  await rt.load()
+  const selections = []
+  const origSelect = rt.selectSessionModel
+  rt.selectSessionModel = (sessionId, selection, options) => {
+    selections.push({ sessionId, selection })
+    return origSelect(sessionId, selection, options)
+  }
+  let saved = false
+  const origDesiredModel = rt.desiredModel
+  rt.desiredModel = async bot => {
+    const ref = bot?.model
+    if (!saved && ref === 'deepseek/deepseek-chat') {
+      saved = true
+      // updateBot writes a model and level saved mid-preparation onto this same
+      // Bot object, which no staleness check of the clear compares.
+      rt.state.bots.b1.model = 'deepseek/v4'
+      rt.state.bots.b1.effort = 'low'
+    }
+    return ref
+  }
+  const origDesiredEffort = rt.desiredEffort
+  rt.desiredEffort = async bot => bot?.effort
+  t.after(() => {
+    rt.desiredModel = origDesiredModel
+    rt.desiredEffort = origDesiredEffort
+  })
+
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  const freshId = reply.value.sessionId
+  const applied = selections.filter(entry => entry.sessionId === freshId)
+  assert.deepEqual(applied.map(entry => entry.selection), [
+    { provider: 'deepseek', model: 'v4', reasoningEffort: 'low' },
+  ], 'the fresh part takes the route the Bot runs on now, not the one from before the save landed')
+})
+
 test('a cleared Bot stays empty and unsearchable after the host restarts', async (t) => {
   const h = openClearingHost(t, { keep: true })
   const { rt, home } = h

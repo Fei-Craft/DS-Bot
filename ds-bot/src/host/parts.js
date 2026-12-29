@@ -6529,6 +6529,18 @@ export function install(rt) {
   // earlier part's route. That route is what its last request used, which misses a model
   // the user picked since. A group's own Session has no Bot: see selectRoomSession.
   async function freshRoute(bot, session, sessionId, cwd) {
+    const wantedModel = bot.model
+    const wantedEffort = bot.effort
+    const picked = await routeFor(bot, session, sessionId, cwd)
+    // A model or level saved while the lookups above ran lands on this same Bot
+    // object, which no staleness check compares; resolve once more against what
+    // the Bot holds now, as the recovery path does after the switch.
+    const live = rt.botOf(bot.id)
+    if (live === undefined || (live.model === wantedModel && live.effort === wantedEffort)) return picked
+    return (await routeFor(live, session, sessionId, cwd)) ?? picked
+  }
+
+  async function routeFor(bot, session, sessionId, cwd) {
     const desired = await rt.desiredModel(bot)
     const inherited = desired === undefined ? session?.requestHeader?.()?.config : undefined
     const ref = desired ?? (inherited?.provider && inherited?.model ? `${inherited.provider}/${inherited.model}` : undefined)
@@ -11964,6 +11976,15 @@ export function install(rt) {
         throw staleError()
       }
       const cleanupFailed = (label, error) => rt.warn('ds-bot: clearing chat history of %s: %s failed: %s', bot.name, label, error)
+      // The review state of every session that writes this Bot's own memory goes
+      // before the memory itself moves: an in-flight review must be dead and its
+      // cursor gone before the wipe, or it writes cleared-chat findings into the
+      // fresh memory afterwards. Task sessions write the same memory but are not
+      // part of the cleared chat, so they only join when the memory is cleared too.
+      const forgetSids = clearMemory === true
+        ? [...new Set([...oldSids, ...(bot.tasks ?? []).map(task => task?.sessionId)].filter(id => typeof id === 'string' && id !== ''))]
+        : oldSids
+      try { rt.forgetBotReview?.(forgetSids) } catch (error) { cleanupFailed('memory review', error) }
       let memoryCleared = false
       if (clearMemory === true) {
         // A private Bot's memory must never sit unregistered in the shared archive: hold
@@ -12047,7 +12068,6 @@ export function install(rt) {
       try { await rt.deleteSegmentNotes?.(oldSids) } catch (error) { cleanupFailed('segment notes', error) }
       try { await rt.clearBotChatCards?.(bot.id) } catch (error) { cleanupFailed('aside cards', error) }
       try { await rt.clearBotSideChats?.(bot.id) } catch (error) { cleanupFailed('side chats', error) }
-      try { rt.forgetBotReview?.(oldSids) } catch (error) { cleanupFailed('memory review', error) }
       let changed = false
       for (const oldSid of oldSids) {
         try { await rt.moveSilentNotes?.(oldSid, freshId) } catch (error) { rt.warn('ds-bot: silent notes of cleared part %s not moved: %s', oldSid, error) }

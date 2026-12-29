@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { CANARY, baseTeam, dmEvents, openHost, seedArtifacts } from './clear-bot-history-helpers.js'
@@ -384,4 +384,30 @@ test('a memory archive whose Bot left state.bots registers its path on the priva
   assert.deepEqual(archived.archivePaths, [movedPath])
   assert.equal(archived.archiving, undefined, 'the archive root reopens now that the path is registered')
   assert.equal(rt.state.bots.b1, undefined, 'no detached Bot record is written back')
+})
+
+test('history drops pre-archive rows that surface after the archive row in a second log', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home } = h
+  await rt.load()
+  rt.state.bots.b1.private = true
+  assert.equal((await rt.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_HIST_LEGACY private period note' })).ok, true)
+  rt.state.bots.b1.private = false
+  assert.equal((await rt.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_HIST_SHARED public note' })).ok, true)
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b1', 'journal.jsonl')), true, 'the earlier private period left its own log')
+
+  // An archive row for this memory, then enough newer rows of another scope to
+  // push the archive row past the first reverse chunk of the shared log, so the
+  // second log is read while the cutoff is not known yet.
+  const at = Date.now()
+  const rows = [{ id: 'hist-arc-1', time: new Date(at + 1000).toISOString(), op: 'archive', scope: 'bot:b1', actor: 'user', actorName: 'user' }]
+  for (let index = 0; index < 600; index += 1) {
+    rows.push({ id: `hist-filler-${index}`, time: new Date(at + 2000 + index).toISOString(), op: 'add', scope: 'bot:b2', actor: 'user', actorName: 'user', after: `- filler note ${index} with enough text to weigh the log down` })
+  }
+  appendFileSync(join(home, 'memory', 'journal.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+
+  const history = await rt.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(history.ok, true, JSON.stringify(history).slice(0, 300))
+  assert.equal(history.value.rows.some(row => String(row.text ?? '').includes('CANARY_HIST_LEGACY')), false, 'the archived memory own-log rows leave the page')
+  assert.equal(history.value.rows.some(row => String(row.text ?? '').includes('CANARY_HIST_SHARED')), false, 'the archived memory shared-log rows leave the page')
 })
