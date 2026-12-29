@@ -143,6 +143,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     if (full) throw new Error(`Close a file tab first: a panel holds at most ${FILE_TABS_MAX}.`)
     return tab
   }
+  const get = ep => () => call(ep)
+  const getAfter = ep => () => after(call(ep))
+  const post = ep => body => call(ep, body)
+  const postAfter = ep => body => after(call(ep, body))
+  const byId = ep => id => after(call(ep, { id }))
   return {
     // The pane starts at the rail's edge, so a floating drawer would stick out from under it.
     openNewChat: (mode, sectionId = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), newChat: mode, newChatSection: sectionId ?? null, inbox: false, inboxTarget: null, menu: null, palette: null, leftDrawer: false })) },
@@ -408,51 +413,43 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     resumeRoomPause: roomId => after(call('resume-room-pause', { roomId })),
     refreshModels: () => after(call('models')).catch(() => {}),
     // The Agent presets of the profile: the directory the Agent preset picker shows.
-    presets: () => call('presets'),
+    presets: get('presets'),
     // One local agent's models: the first look starts its CLI, later ones read what it said.
     // A forced refresh keeps its error so the menu can report it; a normal read stays quiet.
-    agentModels: (route, options = {}) => {
+    agentModels: (route, options) => {
       const refresh = options?.refresh === true
       const workDir = options?.workDir
-      const withWorkspaceMeta = (options?.withWorkspaceMeta === true || typeof options?.onWorkspaceKey === 'function') && workDir !== undefined
-      const response = call('local-agent-models', {
-        route,
-        ...(refresh ? { refresh: true } : {}),
-        ...(workDir !== undefined ? { workDir } : {}),
-        ...(withWorkspaceMeta ? { withWorkspaceMeta: true } : {}),
-      }).then((raw) => {
-        if (withWorkspaceMeta && raw !== null && typeof raw === 'object' && !Array.isArray(raw) && Array.isArray(raw.models)) {
-          if (raw.workspaceKey !== undefined) {
-            Object.defineProperty(raw.models, Symbol.for('ds-bot.workspaceKey'), { value: raw.workspaceKey })
-          }
-          return raw.models
-        }
-        return raw
-      })
-      const request = workDir === undefined ? after(response) : response
-      return refresh ? request : request.catch(() => {})
+      const body = { route }
+      if (refresh) body.refresh = true
+      if (workDir !== undefined) {
+        body.workDir = workDir
+        if (options.withWorkspaceMeta === true || typeof options.onWorkspaceKey === 'function') body.withWorkspaceMeta = true
+      }
+      const res = call('local-agent-models', body)
+      const req = workDir === undefined ? after(res) : res
+      return refresh ? req : req.catch(() => {})
     },
-    efforts: (ref, workDir) => call('efforts', { ref, ...(workDir !== undefined ? { workDir } : {}) }),
-    workspaceModelKeys: (workDir) => call('local-agent-workspace-keys', workDir === undefined ? undefined : { workDir }),
+    efforts: (ref, workDir) => call('efforts', workDir === undefined ? { ref } : { ref, workDir }),
+    workspaceModelKeys: workDir => call('local-agent-workspace-keys', workDir === undefined ? undefined : { workDir }),
     // Model providers and their API keys; DSH keeps them, and a key only travels to the host.
-    providers: () => call('providers'),
-    chatgpt: () => call('chatgpt'),
-    chatgptSignIn: body => call('chatgpt-sign-in', body),
-    chatgptCancel: () => call('chatgpt-cancel'),
-    chatgptSignOut: () => call('chatgpt-sign-out'),
-    chatgptModels: () => call('chatgpt-models'),
-    xaiPlan: () => call('xai-plan'),
-    xaiPlanSignIn: body => call('xai-plan-sign-in', body),
-    xaiPlanCode: body => call('xai-plan-code', body),
-    xaiPlanCancel: () => call('xai-plan-cancel'),
-    xaiPlanSignOut: () => call('xai-plan-sign-out'),
-    xaiPlanModels: () => call('xai-plan-models'),
+    providers: get('providers'),
+    chatgpt: get('chatgpt'),
+    chatgptSignIn: post('chatgpt-sign-in'),
+    chatgptCancel: get('chatgpt-cancel'),
+    chatgptSignOut: get('chatgpt-sign-out'),
+    chatgptModels: get('chatgpt-models'),
+    xaiPlan: get('xai-plan'),
+    xaiPlanSignIn: post('xai-plan-sign-in'),
+    xaiPlanCode: post('xai-plan-code'),
+    xaiPlanCancel: get('xai-plan-cancel'),
+    xaiPlanSignOut: get('xai-plan-sign-out'),
+    xaiPlanModels: get('xai-plan-models'),
     setProviderKey: (provider, value) => after(call('provider-key', { provider, value })),
-    addProvider: body => after(call('provider-add', body)),
-    providerModels: body => call('provider-models', body),
-    testProvider: body => call('provider-test', body),
+    addProvider: postAfter('provider-add'),
+    providerModels: post('provider-models'),
+    testProvider: post('provider-test'),
     providerDetail: (provider, options) => call('provider-detail', { provider, ...options }),
-    saveProvider: body => after(call('provider-save', body)),
+    saveProvider: postAfter('provider-save'),
     removeProvider: provider => after(call('provider-remove', { provider })),
     // After a failed turn: the Bot answers the user's last unanswered message, which is never sent again.
     resume: (botId, target) => {
@@ -628,7 +625,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     openApproval: roomId => ui.set(state => ({ ...state, approvalOpen: roomId, goalOpen: null, goalCompose: null, taskDeck: null })),
     closeApproval: () => ui.set(state => (state.approvalOpen ? { ...state, approvalOpen: null } : state)),
     // Values go out in these requests and never come back in a response.
-    secretSet: payload => after(call('secret-set', payload)),
+    secretSet: postAfter('secret-set'),
     secretAllow: requestId => after(call('secret-allow', { requestId })),
     secretCancel: requestId => after(call('secret-cancel', { requestId })),
     secretUpdate: (name, { scope, purpose } = {}) => after(call('secret-update', { name, scope, purpose })),
@@ -638,42 +635,42 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     secretDecrypt: passphrase => after(call('secret-decrypt', { passphrase })),
     secretRefreshExternal: (providerId, resolve = false) => after(call('secret-refresh-external', { ...(providerId ? { providerId } : {}), ...(resolve ? { resolve: true } : {}) })),
     connectorConnect: (id, payload = {}) => call('connector-connect', { id, ...payload }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
-    connectorDisconnect: id => after(call('connector-disconnect', { id })),
+    connectorDisconnect: byId('connector-disconnect'),
     connectorRetry: id => call('connector-retry', { id }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
     connectorSignInCode: (id, input) => after(call('connector-sign-in-code', { id, input })),
     connectorCancel: (id, which = {}) => after(call('connector-cancel', { ...which, id })),
     connectorClient: (id, clientId, clientSecret) => after(call('connector-client', { id, clientId, clientSecret })),
     connectorSet: (id, patch) => after(call('connector-set', { id, ...patch })),
-    connectorAdd: spec => after(call('connector-add', spec)),
-    connectorRemove: id => after(call('connector-remove', { id })),
+    connectorAdd: postAfter('connector-add'),
+    connectorRemove: byId('connector-remove'),
     connectorImportScan: () => call('connector-import-scan', {}),
     connectorImport: items => after(call('connector-import', { items })),
     connectorRequestCancel: requestId => after(call('connector-request-cancel', { requestId })),
-    mailAccountAdd: payload => after(call('mail-account-add', payload)),
-    mailAccountRemove: id => after(call('mail-account-remove', { id })),
-    mailRuleSet: payload => after(call('mail-rule-set', payload)),
+    mailAccountAdd: postAfter('mail-account-add'),
+    mailAccountRemove: byId('mail-account-remove'),
+    mailRuleSet: postAfter('mail-rule-set'),
     mailSendAnswer: (requestId, choice, extra = {}) => after(call('mail-send-answer', { requestId, choice, ...extra })),
-    mailSignInCode: payload => after(call('mail-sign-in-code', payload)),
+    mailSignInCode: postAfter('mail-sign-in-code'),
     // DeepSeek's own document and speech services (api.deepseek.com/v1/tools/*), each
     // off until enabled. The status answer names the credential ref, never its value.
-    deepseekServices: () => call('deepseek-services'),
+    deepseekServices: get('deepseek-services'),
     // absent keeps a field, null resets it; the full status comes back with the roster.
-    setDeepseekServices: patch => after(call('deepseek-services-config', patch)),
+    setDeepseekServices: postAfter('deepseek-services-config'),
     // One short piece of speech; the caller queues and plays the WAV it gets back.
     synthesizeSpeech: (body, signal) => call('deepseek-synthesize', body, signal),
     // Unified multi-provider voice settings, TTS synthesis, and OpenAI ASR.
     voiceStatus: () => call('voice-status', {}),
-    setVoiceConfig: patch => after(call('voice-config', patch)),
+    setVoiceConfig: postAfter('voice-config'),
     synthesizeVoice: (body, signal) => call('voice-synthesize', body, signal),
     transcribeVoice: (body, signal) => call('voice-transcribe', body, signal),
     // Live Realtime front-end availability & ephemeral token / WS relay ticket minting (keys stay on host).
     liveRealtimeStatus: () => call('live-realtime-status', {}),
     createRealtimeSession: (body, signal) => call('live-realtime-session', body ?? {}, signal),
-    phoneSet: settings => after(call('phone-set', settings)),
-    phonePair: () => after(call('phone-pair')),
-    phonePairCancel: () => after(call('phone-pair-cancel')),
-    phoneRemove: id => after(call('phone-remove', { id })),
-    phoneProbe: () => after(call('phone-probe')),
+    phoneSet: postAfter('phone-set'),
+    phonePair: getAfter('phone-pair'),
+    phonePairCancel: getAfter('phone-pair-cancel'),
+    phoneRemove: byId('phone-remove'),
+    phoneProbe: getAfter('phone-probe'),
     phoneTest: server => call('phone-test', server === undefined ? {} : { server }),
     cloudAuthStatus: (refresh = false) => call('cloud-auth-status', { refresh }),
     cloudAuthStart: (provider, opts) => after(call('cloud-auth-start', {
@@ -682,47 +679,47 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       ...(opts?.mode ? { mode: opts.mode } : {}),
     })),
     cloudAuthComplete: callbackUrl => after(call('cloud-auth-complete', { callbackUrl })),
-    cloudAuthCancel: () => after(call('cloud-auth-cancel')),
-    cloudAuthSignOut: () => after(call('cloud-auth-signout')),
-    apiSet: settings => after(call('api-set', settings)),
-    apiTokenCreate: payload => after(call('api-token-create', payload)),
+    cloudAuthCancel: getAfter('cloud-auth-cancel'),
+    cloudAuthSignOut: getAfter('cloud-auth-signout'),
+    apiSet: postAfter('api-set'),
+    apiTokenCreate: postAfter('api-token-create'),
     apiTokenUpdate: (keyId, patch) => after(call('api-token-update', { keyId, ...patch })),
     apiTokenRevoke: keyId => after(call('api-token-revoke', { keyId })),
     apiAudit: (options = {}) => after(call('api-audit', options)),
     apiAuditClear: () => call('api-audit-clear', {}),
-    imAdd: payload => after(call('im-add', payload)),
+    imAdd: postAfter('im-add'),
     imUpdate: (id, patch) => after(call('im-update', { id, ...patch })),
-    imRemove: id => after(call('im-remove', { id })),
+    imRemove: byId('im-remove'),
     imPair: (id, senderId, allow) => after(call('im-pair', { id, senderId, allow })),
     imUnpair: (id, senderId) => after(call('im-unpair', { id, senderId })),
     imChat: (id, body) => after(call('im-chat', { id, ...body })),
-    imRetry: id => after(call('im-retry', { id })),
-    imLoginStart: payload => call('im-login-start', payload),
-    imLoginWait: payload => call('im-login-wait', payload),
-    saveCapability: capability => after(call('capability-save', capability)),
+    imRetry: byId('im-retry'),
+    imLoginStart: post('im-login-start'),
+    imLoginWait: post('im-login-wait'),
+    saveCapability: postAfter('capability-save'),
     deleteCapability: name => after(call('capability-delete', { name })),
     approveCapability: name => after(call('capability-approve', { name })),
     setBotCapability: (botId, name, attached, mode = 'always') => after(call('bot-capability', { botId, name, attached, mode })),
     pluginsList: (refresh = false) => call('plugins-list', { refresh }),
     pluginsCatalogRefresh: () => call('plugins-catalog-refresh', {}),
-    pluginsInstall: body => after(call('plugins-install', body)),
+    pluginsInstall: postAfter('plugins-install'),
     pluginsToggle: (id, enabled) => after(call('plugins-toggle', { id, enabled })),
-    pluginsRemove: id => after(call('plugins-remove', { id })),
+    pluginsRemove: byId('plugins-remove'),
     pluginsUpdate: (id, version) => after(call('plugins-update', { id, ...(version ? { version } : {}) })),
-    pluginsConsent: id => after(call('plugins-consent', { id })),
+    pluginsConsent: byId('plugins-consent'),
     pluginsSlotSet: (slot, id) => after(call('plugins-slot-set', { slot, id })),
     pluginsBotToggle: (id, botId, enabled) => after(call('plugins-bot-toggle', { id, botId, enabled })),
-    pluginsCustomSave: body => after(call('plugins-custom-save', body)),
-    pluginsSourceSave: body => after(call('plugins-source-save', body)),
-    pluginsSourceRemove: id => after(call('plugins-source-remove', { id })),
+    pluginsCustomSave: postAfter('plugins-custom-save'),
+    pluginsSourceSave: postAfter('plugins-source-save'),
+    pluginsSourceRemove: byId('plugins-source-remove'),
     pluginsRetry: () => after(call('plugins-retry', {})),
-    schedules: () => call('schedules'),
-    scheduleEnable: () => call('schedule-enable'),
-    scheduleCreate: task => call('schedule-create', task),
+    schedules: get('schedules'),
+    scheduleEnable: get('schedule-enable'),
+    scheduleCreate: post('schedule-create'),
     scheduleDelete: (sessionId, id) => call('schedule-delete', { sessionId, id }),
     schedulePause: (sessionId, id, active) => call('schedule-pause', { sessionId, id, active }),
     scheduleRun: (id, dryRun = false) => call('schedule-run', { id, dryRun }),
-    scheduleTest: draft => call('schedule-test', draft),
+    scheduleTest: post('schedule-test'),
     exchange: (a, b) => call('exchange', { a, b }).catch(() => []),
     exchangeText: (id, a, b) => call('exchange-text', { id, ...(a !== undefined && b !== undefined ? { a, b } : {}) }).catch(() => undefined),
     fileText: file => call('file-text', { file }).catch(() => undefined),

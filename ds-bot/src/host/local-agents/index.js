@@ -1403,7 +1403,10 @@ export function install(rt, {
   // `refresh: true` waits for a fresh probe (used for an unknown model).
   const localAgentModels = (route, options) => {
     if (!registeredRoutes.has(route)) return Promise.resolve([])
-    return options?.refresh === true ? adapter.readModels(route, { refresh: true }) : adapter.probeModels(route)
+    if (options?.read === true || options?.refresh === true) {
+      return adapter.readModels(route, { refresh: options?.refresh === true })
+    }
+    return adapter.probeModels(route)
   }
   // Where a Session without a custom workDir runs: createSession falls back to
   // ensureWorkspace(), which registers and creates defaultTeamFolder() when the
@@ -1580,12 +1583,13 @@ export function install(rt, {
         if (body.workDir !== undefined && adapter.specOf(route)?.modelScopedThoughtLevels) {
           const cwd = await rt.cleanWorkDir(body.workDir) ?? await defaultWorkspaceCwd()
           const stale = adapter.isWorkspaceModelCacheStale(route, cwd) === true
+          const beforeRefresh = (refresh || stale) ? revalidate : undefined
           if (body.withWorkspaceMeta === true) {
-            return adapter.selectableModelsInWorkspaceWithKey(route, cwd, { refresh, beforeRefresh: stale ? revalidate : undefined })
+            return adapter.selectableModelsInWorkspaceWithKey(route, cwd, { refresh, beforeRefresh })
           }
-          return adapter.selectableModelsInWorkspace(route, cwd, { refresh, beforeRefresh: stale ? revalidate : undefined })
+          return adapter.selectableModelsInWorkspace(route, cwd, { refresh, beforeRefresh })
         }
-        if (adapter.isModelCacheStale(route) === true && revalidate !== undefined) {
+        if ((refresh || adapter.isModelCacheStale(route) === true) && revalidate !== undefined) {
           return adapter.readModels(route, { refresh, beforeRefresh: revalidate })
         }
         return adapter.readModels(route, { refresh })

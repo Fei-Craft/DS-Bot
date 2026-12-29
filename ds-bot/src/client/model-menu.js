@@ -368,10 +368,11 @@ export function useAgentModels(actions) {
       (value) => {
         if (tokensRef.current[route] !== token) return value
         if (options.workDir !== undefined) {
-          if (Array.isArray(value)) {
-            const rawKey = value[WORKSPACE_KEY_META]
+          const models = Array.isArray(value) ? value : (Array.isArray(value?.models) ? value.models : undefined)
+          if (models !== undefined) {
+            const rawKey = Array.isArray(value) ? value[WORKSPACE_KEY_META] : value.workspaceKey
             const workspaceKey = rawKey !== undefined ? parseWorkspaceKey(rawKey) : undefined
-            setWorkspaceModels(previous => ({ ...previous, [route]: { workDir: options.workDir, models: value, ...(workspaceKey !== undefined ? { workspaceKey } : {}) } }))
+            setWorkspaceModels(previous => ({ ...previous, [route]: { workDir: options.workDir, models, ...(workspaceKey !== undefined ? { workspaceKey } : {}) } }))
             if (workspaceKey !== undefined && options.onWorkspaceKey !== undefined) options.onWorkspaceKey(route, workspaceKey)
           } else if (options.clearWorkspace === true) {
             // A normal read reports a failed probe as a fulfilled undefined:
@@ -445,7 +446,11 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
     ...options,
     workDir,
     onWorkspaceKey: (resolvedRoute, workspaceKey) => {
-      if (workspaceScopeRef.current === workDir) workspaceKeysRef.current[resolvedRoute] = workspaceKey
+      if (workspaceScopeRef.current !== workDir) return
+      const prev = workspaceKeysRef.current[resolvedRoute] ?? { revision: 0, drop: 0 }
+      if (workspaceKey.drop > prev.drop || (workspaceKey.drop === prev.drop && workspaceKey.revision > prev.revision)) {
+        workspaceKeysRef.current[resolvedRoute] = workspaceKey
+      }
     },
   } : options)
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some(model => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref))
@@ -528,8 +533,10 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
         if (!entry || entry.workDir !== workDir || !scopedRoute(route)) continue
         const { revision, drop } = parseWorkspaceKey(keys[route])
         const known = workspaceKeysRef.current[route] ?? { revision: 0, drop: 0 }
-        if (known.revision === revision && known.drop === drop) continue
-        const identityDrop = drop !== known.drop
+        // Monotonic comparison prevents out-of-order stale workspaceModelKeys replies
+        // from preempting an active manual refresh or rolling back the local cursor.
+        if (drop < known.drop || (drop === known.drop && revision <= known.revision)) continue
+        const identityDrop = drop > known.drop
         let dispatched = false
         void readModels(route, {
           ...(identityDrop ? { clearWorkspace: true } : { syncWorkspace: true }),
@@ -542,7 +549,11 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
     }).catch(() => {})
     return () => { live = false }
   }, [modelsKey, isOpen, workDir, loadedWorkspaceKey, workspaceSeeded])
-  const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`
+  // Built-in routes re-trigger useEfforts via clearEffortCache()'s globalVersion and
+  // non-scoped local routes via useAgentModels' revisions[route]; only scoped routes
+  // (or mounts without agentModels) need `opening` in effortVersion to avoid double
+  // queries on a single menu open.
+  const effortVersion = `${local && (scoped || actions?.agentModels === undefined) ? opening : 0}:${revisions?.[currentRoute] ?? 0}`
   // A passive OpenCode probe failure answers with only `default`; keep `current`
   // for `useEfforts` in that case so an already-shown level slider is not wiped.
   const reasoning = useEfforts(served, withEfforts && (!scoped || (scopedResultFor(currentRoute) === undefined || scopedModels.length <= 1 ? current !== `${currentRoute}/default` : served !== undefined)) ? current : undefined, actions, effortVersion, scoped ? workDir : undefined)

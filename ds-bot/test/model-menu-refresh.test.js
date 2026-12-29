@@ -1602,3 +1602,63 @@ test('atomic workspaceKey metadata prevents a late seed from absorbing an SWR bu
   assert.equal(local().props.rosterModels.some(m => m.ref === `${opencode}/old`), false)
   view.unmount()
 })
+
+test('out-of-order stale workspaceModelKeys response does not preempt manual refresh or roll back cursor', async () => {
+  const opencode = 'local-opencode'
+  const staleKeys = deferred()
+  const manualRefresh = deferred()
+  let keyCalls = 0
+  const calls = []
+  const actions = teamActions({
+    call: async (endpoint, payload) => {
+      if (endpoint === 'local-agent-workspace-keys') {
+        keyCalls += 1
+        if (keyCalls === 1) return { [opencode]: { revision: 1, drop: 0 } }
+        if (keyCalls === 2) return staleKeys.promise
+        return { [opencode]: { revision: 2, drop: 1 } }
+      }
+      if (endpoint === 'local-agent-models') {
+        calls.push(payload)
+        if (payload.refresh) return manualRefresh.promise
+        return payload.withWorkspaceMeta
+          ? { models: [{ id: 'default' }, { id: 'v2' }], workspaceKey: { revision: 2, drop: 1 } }
+          : [{ id: 'default' }, { id: 'v2' }]
+      }
+      return []
+    },
+    reload: async () => {},
+  })
+  const roster = {
+    models: [{ ref: `${opencode}/v2`, provider: opencode, providerName: 'OpenCode', id: 'v2', name: 'V2' }],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: `${opencode}/v2`, workDir: '/repo' },
+    roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  // Initial load landed with workspaceKey { revision: 2, drop: 1 }.
+  assert.equal(calls.length, 1)
+
+  // Trigger watch effect (keyCalls === 2 stays in flight) and start a manual refresh.
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  local().props.onRefresh(opencode)
+  await settle()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].refresh, true)
+
+  // Out-of-order stale workspaceModelKeys { revision: 1, drop: 0 } settles while manual refresh is active.
+  staleKeys.resolve({ [opencode]: { revision: 1, drop: 0 } })
+  await settle()
+  assert.equal(calls.length, 2, 'stale workspaceModelKeys must not dispatch clearWorkspace or preempt manual refresh')
+  assert.ok(local().props.readingRoutes[opencode] !== undefined, 'manual refresh keeps its busy spinner')
+
+  manualRefresh.resolve({ models: [{ id: 'default' }, { id: 'v3' }], workspaceKey: { revision: 3, drop: 1 } })
+  await settle()
+  assert.ok(local().props.rosterModels.some(m => m.ref === `${opencode}/v3`))
+  view.unmount()
+})

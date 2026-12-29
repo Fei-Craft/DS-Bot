@@ -551,7 +551,9 @@ test('local-agent-models validates refresh strictly and reports manual failures'
   await assert.rejects(rt.localAgentsEndpoint('local-agent-models', { route: 'nope', refresh: true }), { code: 'LOCAL_AGENT_MODELS_UNAVAILABLE' })
   const value = await rt.localAgentsEndpoint('local-agent-models', { route: 'local-devin-cli', refresh: true })
   assert.deepEqual(value.map(model => model.id), ['default', 'm-one'])
-  assert.deepEqual(seen.at(-1), ['local-devin-cli', { refresh: true }])
+  assert.equal(seen.at(-1)?.[0], 'local-devin-cli')
+  assert.equal(seen.at(-1)?.[1]?.refresh, true)
+  assert.equal(typeof seen.at(-1)?.[1]?.beforeRefresh, 'function')
   await rt.localAgentsEndpoint('local-agent-models', { route: 'local-devin-cli' })
   assert.deepEqual(seen.at(-1), ['local-devin-cli', { refresh: false }])
   fail = true
@@ -1915,4 +1917,123 @@ test('probeEntryVersion retains lastConfirmedVersion across a transient failure 
   assert.equal(adapterInstance.isModelCacheStale(route), true, 'upgraded version after transient failure must expire model cache')
   await rt.localAgentsEndpoint('local-agent-models', { route })
   await until(async () => (await llm.listModels(route)).some(m => m.id === 'm-v2'), 'models refreshed after version-change expiry')
+})
+
+test('targeted Claude Code probeModels(route, model) clears identityInvalidated for pinned non-alias refs', async (t) => {
+  const pinnedRef = 'claude-sonnet-4-5-20250929'
+  const { adapter } = makeAdapter(t, {
+    usedModels: route => (route === 'local-claude-code' ? [pinnedRef] : []),
+    engines: {
+      'local-claude-code': async () => [
+        { id: 'opus', name: 'Opus' },
+        { id: 'sonnet', name: 'Sonnet' },
+        { id: 'haiku', name: 'Haiku' },
+      ],
+    },
+  })
+  adapter.dropModelCache('local-claude-code')
+  assert.equal((await adapter.listModels('local-claude-code')).some(m => m.id === pinnedRef), false)
+
+  // resolveModel invokes targeted probeModels(route, pinnedRef) where catalogProbe === false.
+  await adapter.resolveModel('local-claude-code', pinnedRef)
+  assert.equal(adapter.identityInvalidated.has('local-claude-code'), false, 'targeted Claude probe must clear identityInvalidated')
+  assert.ok((await adapter.listModels('local-claude-code')).some(m => m.id === pinnedRef), 'pinned Claude model must be served after targeted probe')
+})
+
+test('confirmedEmptyReasoning updates incrementally on partial scoped probes and parameterless dropModelCache invalidates all routes', async (t) => {
+  const route = 'local-opencode'
+  const probedIds = new Set(['tierless-a'])
+  const liveEvents = []
+  const { adapter } = makeAdapter(t, {
+    hasProbedThoughtOptions: (_cwd, ids) => ids.every(id => probedIds.has(id)),
+    engines: {
+      [route]: async ({ publishModels }) => {
+        const list = [{ id: 'tierless-a', name: 'A' }, { id: 'tierless-b', name: 'B' }]
+        publishModels?.(list)
+        return list
+      },
+    },
+  })
+  adapter.deps.rt.publishFeed = (kind, payload) => liveEvents.push({ kind, payload })
+  await adapter.readModels(route, { refresh: true })
+  assert.equal(adapter.confirmedEmptyReasoning.get(route)?.has('tierless-a'), true)
+  assert.equal(adapter.confirmedEmptyReasoning.get(route)?.has('tierless-b'), false)
+
+  // Second partial probe only inspected tierless-b: tierless-a must remain confirmed empty.
+  probedIds.clear()
+  probedIds.add('tierless-b')
+  await adapter.readModels(route, { refresh: true })
+  assert.equal(adapter.confirmedEmptyReasoning.get(route)?.has('tierless-a'), true, 'prior confirmed empty-effort model survives partial scoped probe')
+  assert.equal(adapter.confirmedEmptyReasoning.get(route)?.has('tierless-b'), true)
+
+  // Parameterless dropModelCache() must invalidate identity, bump workspaceIdentityRevisions, and notify live feed.
+  liveEvents.length = 0
+  const keyBefore = adapter.workspaceModelKeys('/repo')[route] ?? { revision: 0, drop: 0 }
+  adapter.dropModelCache()
+  assert.equal(adapter.identityInvalidated.has(route), true, 'parameterless dropModelCache must set identityInvalidated')
+  assert.ok(adapter.workspaceModelKeys('/repo')[route].drop > keyBefore.drop, 'parameterless dropModelCache must bump drop revision')
+  assert.equal(liveEvents.some(event => event.kind === 'live'), true, 'parameterless dropModelCache must publish live feed notification')
+})
+
+test('manual refresh: true inside TTL revalidates CLI version and selectSessionModel probes invalidated local-agent routes', async (t) => {
+  const saved = { ...ENGINES }
+  for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+  const route = 'local-devin-cli'
+  ENGINES[route] = { ...saved[route], command: process.execPath, commands: [process.execPath] }
+  const owner = new Context()
+  const llm = new LlmRuntime(owner)
+  const selected = []
+  const fakeAgent = { model: { select: value => selected.push(value), current: () => selected.at(-1) } }
+  const ctx = fakeContext({
+    services: {
+      llm,
+      agents: { get: () => fakeAgent },
+    },
+  })
+  t.after(async () => {
+    await ctx.dispose()
+    await owner.fiber.dispose()
+    for (const r of Object.keys(ENGINES)) delete ENGINES[r]
+    Object.assign(ENGINES, saved)
+  })
+  let versionCalls = 0
+  let currentVersion = '1.0.0'
+  const rt = {
+    ctx,
+    state: { bots: { b1: { id: 'b1', model: `${route}/m-v1` } }, localAgents: { custom: [], sessions: {} }, sessionModelSelections: {} },
+    readOnly: () => undefined,
+    save: async () => {},
+  }
+  t.mock.method(AcpEngine.prototype, 'listModels', async () => [{ id: 'm-v1', name: 'V1' }])
+  let adapterInstance
+  const origReadModels = LocalAgentAdapter.prototype.readModels
+  t.mock.method(LocalAgentAdapter.prototype, 'readModels', function (...args) {
+    adapterInstance = this
+    return origReadModels.apply(this, args)
+  })
+  installModels(rt)
+  installLocalAgents(rt, {
+    findExecutable: () => process.execPath,
+    refreshSearchDirs: async () => {},
+    probeSignIn: async () => true,
+    probeVersion: async () => {
+      versionCalls += 1
+      return { version: currentVersion }
+    },
+  })
+  await rt.localAgentsEndpoint('local-agents')
+  await rt.localAgentsEndpoint('local-agent-models', { route })
+  const callsBeforeManual = versionCalls
+  currentVersion = '2.0.0'
+  // Cache is fresh (inside 15-min TTL), yet manual refresh: true must still revalidate CLI version.
+  await rt.localAgentsEndpoint('local-agent-models', { route, refresh: true })
+  assert.ok(versionCalls > callsBeforeManual, 'manual refresh: true inside TTL must revalidate CLI version')
+
+  // After dropModelCache (identityInvalidated + empty modelCache), selecting an existing Bot's
+  // named model without opening a model menu must probe the route and succeed.
+  adapterInstance.dropModelCache(route)
+  assert.equal((await llm.listModels(route)).some(m => m.id === 'm-v1'), false)
+  const result = await rt.selectSessionModel('sess-1', { provider: route, model: 'm-v1' })
+  assert.equal(result?.selected?.model, 'm-v1', 'selectSessionModel must probe invalidated route instead of throwing model-unavailable')
+  assert.equal(selected.at(-1)?.model, 'm-v1')
 })

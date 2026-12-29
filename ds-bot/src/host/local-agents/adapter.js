@@ -1199,6 +1199,12 @@ export class LocalAgentAdapter extends LlmAdapter {
         && !this.disposed
         && !this.hasRouteGate(route)
         && !this.closingRoutes.has(route)
+      // Claude Code serves a complete static model list on every probe (even targeted
+      // `probeModels(route, model)` from `resolveModel`), so clear `identityInvalidated`
+      // as soon as its static models are populated so pinned non-alias refs stay usable.
+      if (valid && this.specOf(route)?.kind === 'claude' && (this.modelCache.get(route)?.length ?? 0) > 0) {
+        this.identityInvalidated.delete(route)
+      }
       let succeeded = false
       if (catalogProbe && valid) {
         const real = (models ?? []).filter(model => model !== null && typeof model === 'object' && typeof model.id === 'string' && model.id !== '' && model.id !== 'default')
@@ -1207,12 +1213,20 @@ export class LocalAgentAdapter extends LlmAdapter {
           // Record confirmed empty-effort models separately so modelCache / probeModels /
           // listModels keep `reasoning: undefined` for tierless models while both narrow
           // syncDiscoveredModels and full readCatalog project identical `{ efforts: [] }`
-          // entries without periodic modelsKey flapping.
+          // entries without periodic modelsKey flapping. Update incrementally so partial
+          // scoped probes never wipe previously confirmed empty-effort models.
           const cached = this.modelCache.get(route)
           if (cached !== undefined) {
-            const confirmed = new Set()
+            const confirmed = new Set(this.confirmedEmptyReasoning.get(route))
+            const present = new Set(cached.map(model => model.id))
+            for (const id of confirmed) {
+              if (!present.has(id)) confirmed.delete(id)
+            }
             for (const model of cached) {
-              if (model.reasoning !== undefined) continue
+              if (model.reasoning !== undefined) {
+                confirmed.delete(model.id)
+                continue
+              }
               if (scoped && !engine?.hasProbedThoughtOptions?.(workspace, [model.id])) continue
               confirmed.add(model.id)
             }
@@ -1287,7 +1301,20 @@ export class LocalAgentAdapter extends LlmAdapter {
   dropModelCache(route) {
     if (route === undefined) {
       this.globalModelEpoch = ++this.nextModelEpoch
-      for (const known of new Set([...this.workspaceModelProbes.keys(), ...this.workspaceModelRevisions.keys(), ...this.workspaceCwdRevisions.keys()])) {
+      const routes = new Set([
+        ...this.modelCache.keys(),
+        ...this.confirmedEmptyReasoning.keys(),
+        ...this.modelFreshness.keys(),
+        ...this.modelCatalogCwds.keys(),
+        ...this.workspaceModelProbes.keys(),
+        ...this.workspaceModelRevisions.keys(),
+        ...this.workspaceIdentityRevisions.keys(),
+        ...this.workspaceCwdRevisions.keys(),
+        ...this.probes.keys(),
+        ...this.engines.keys(),
+      ])
+      for (const known of routes) {
+        this.identityInvalidated.add(known)
         this.bumpWorkspaceInvalidationGen(known, undefined)
         this.workspaceModelRevisions.set(known, (this.workspaceModelRevisions.get(known) ?? 0) + 1)
         this.workspaceIdentityRevisions.set(known, (this.workspaceIdentityRevisions.get(known) ?? 0) + 1)
@@ -1299,6 +1326,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.workspaceModelProbes.clear()
       this.probes.clear()
       for (const engine of this.engines.values()) engine.invalidateListed?.()
+      if (routes.size > 0) this.deps.rt?.publishFeed?.('live', {})
     } else {
       this.bumpModelEpoch(route)
       this.identityInvalidated.add(route)

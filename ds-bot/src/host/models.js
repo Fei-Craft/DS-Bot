@@ -1708,6 +1708,14 @@ export function install(rt) {
       const defaults = ctx.get?.('agentDefaultModel')
       const before = defaults?.currentSelection?.()
       selectedSessions.add(sessionId)
+      if (modelScope === undefined && isLocal(`${provider}/${model}`) && model !== 'default' && typeof rt.localAgentModels === 'function') {
+        const currentModels = await llm()?.listModels(provider).catch(() => [])
+        if (Array.isArray(currentModels) && !currentModels.some(entry => entry.id === model)) {
+          await rt.localAgentModels(provider, { read: true }).catch(() => undefined)
+          if (llm() === undefined || readOnly()) return
+          if (guard !== undefined && !guard()) return undefined
+        }
+      }
       let direct = false
       const select = async () => {
         try {
