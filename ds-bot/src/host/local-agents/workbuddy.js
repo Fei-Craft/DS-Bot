@@ -312,8 +312,9 @@ export function ensureOverlay(productId, {
     // version follows the product id, so matching it keeps one product's id
     // from being a prefix of another's (workbuddy-desktop vs workbuddy-desktop-ai).
     const sameProduct = new RegExp(`^${productId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-\\d`)
+    const targetName = `${productId}-${install.version}-${digest}.overlay.json`
     for (const stale of readdirSync(targetDir)) {
-      if (sameProduct.test(stale) && stale !== `${productId}-${install.version}-${digest}.overlay.json`) {
+      if (sameProduct.test(stale) && stale.endsWith('.overlay.json') && stale !== targetName) {
         try { rmSync(join(targetDir, stale), { force: true }) } catch {}
       }
     }

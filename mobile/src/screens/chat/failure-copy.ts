@@ -45,6 +45,8 @@ export function failureText(code: string, name: string, provider: string, status
     case 'LOCAL_AGENT_ERROR': return t('The local agent ran into an error.')
     case 'LOCAL_AGENT_MODEL': return t('The local agent could not switch to that model. Pick another model.')
     case 'LOCAL_AGENT_MODE': return t('The local agent could not switch to the selected permission mode.')
+    case 'LOCAL_AGENT_SETUP': return t('The local agent setup is incomplete. Check its configuration or pick another model.')
+    case 'LOCAL_AGENT_PROTOCOL': return t('The local agent returned an incompatible protocol response. Update it or pick another model.')
     case 'LOCAL_AGENT_SESSION_LOST': return t('The local agent session could not be resumed')
     case 'NO_ADAPTER': return t('The model service this Bot is set to no longer exists')
     case 'MODEL_SWITCH_COMPACTION_FAILED': return t('The conversation could not be compacted for this model. Try again or choose another model.')
@@ -80,8 +82,9 @@ export function blockedActions(blocked: { code: string; provider?: string }, _pr
 const MODEL_FIX_CODES = new Set([
   'NO_ADAPTER', 'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED', 'UNSUPPORTED_CONTENT',
   'UNSUPPORTED_REASONING_EFFORT', 'UNSUPPORTED_OPTION', 'INVALID_CONFIG',
-  'MODEL_SWITCH_COMPACTION_FAILED', 'LOCAL_AGENT_MISSING', 'LOCAL_AGENT_MODEL',
-  'LOCAL_AGENT_MODE', 'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_QUOTA',
+  'MODEL_SWITCH_COMPACTION_FAILED', 'LOCAL_AGENT_MISSING', 'LOCAL_AGENT_SETUP',
+  'LOCAL_AGENT_PROTOCOL', 'LOCAL_AGENT_MODEL', 'LOCAL_AGENT_MODE',
+  'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_QUOTA',
 ])
 
 export const offersModelFix = (code?: string): boolean => code !== undefined && MODEL_FIX_CODES.has(code)

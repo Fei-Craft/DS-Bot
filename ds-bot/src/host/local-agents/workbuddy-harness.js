@@ -123,25 +123,104 @@ const inputOf = call => {
   return input !== null && typeof input === 'object' ? input : {}
 }
 
+const nonEmptyStrings = (...values) => values
+  .filter(value => typeof value === 'string' && value.trim() !== '')
+  .map(value => value.trim())
+
+const uniqueNonEmpty = (...values) => {
+  const unique = [...new Set(nonEmptyStrings(...values))]
+  return unique.length === 0 ? undefined : unique.length === 1 ? unique[0] : null
+}
+
+const callMcpServerNames = (call, input, args) => nonEmptyStrings(
+  input.ServerName,
+  input.serverName,
+  input.mcpServer,
+  input.providerIdentifier,
+  args.ServerName,
+  args.serverName,
+  args.mcpServer,
+  args.providerIdentifier,
+  call?._meta?.mcpServer,
+  call?._meta?.serverName,
+)
+
+const metaServerNames = call => nonEmptyStrings(call?._meta?.mcpServer, call?._meta?.serverName)
+
+const configOptionKey = entry => entry?.category ?? entry?.configId ?? entry?.id
+
+function currentModelOf(options) {
+  if (!Array.isArray(options)) return undefined
+  const value = options.find(entry => configOptionKey(entry) === 'model')?.currentValue
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+function mergeConfigOptions(previous, incoming) {
+  if (!Array.isArray(incoming) || incoming.length === 0) return Array.isArray(previous) ? previous : []
+  const isComplete = incoming.some(entry => configOptionKey(entry) === 'model')
+    && incoming.some(entry => configOptionKey(entry) === 'mode')
+  if (isComplete || !Array.isArray(previous) || previous.length === 0) return incoming
+  const replacements = new Map()
+  const anonymous = []
+  for (const entry of incoming) {
+    const key = configOptionKey(entry)
+    if (key === undefined) anonymous.push(entry)
+    else replacements.set(key, entry)
+  }
+  const prevModel = currentModelOf(previous)
+  const incomingModel = currentModelOf(incoming)
+  // `thought_level` belongs to the active model: a model switch whose config
+  // update omits `thought_level` drops the previous model's thinking levels.
+  const dropPriorThought = incomingModel !== undefined
+    && prevModel !== undefined
+    && incomingModel !== prevModel
+    && !replacements.has('thought_level')
+  const seen = new Set()
+  const merged = []
+  for (const entry of previous) {
+    const key = configOptionKey(entry)
+    if (dropPriorThought && key === 'thought_level') continue
+    if (key !== undefined && replacements.has(key)) {
+      if (!seen.has(key)) {
+        seen.add(key)
+        merged.push(replacements.get(key))
+      }
+    } else {
+      merged.push(entry)
+    }
+  }
+  for (const [key, entry] of replacements) {
+    if (!seen.has(key)) merged.push(entry)
+  }
+  return anonymous.length > 0 ? [...merged, ...anonymous] : merged
+}
+
 // v2 tool calls carry a programmatic `name`; v1 CLIs often only titled them.
-// Never trust arbitrary rawInput keys on non-MCP-dispatcher tools (or any
-// state-changing kind) so model-controlled inputs cannot auto-approve non-dsbot
-// tool calls.
+// Align strictly with AcpEngine's ownToolCall: reject state-changing kinds,
+// require `name`/`toolName` to agree when both are present, and require every
+// present server identity field to match `dsbot` (never allowing conflicting
+// server names to auto-approve non-dsbot tool calls).
 const ownToolCall = (call) => {
   if (CHANGE_KINDS.has(call?.kind)) return false
+  const resolvedName = uniqueNonEmpty(call?.name, call?.toolName)
+  if (resolvedName === null) return false
+  const name = resolvedName ?? ''
   const input = inputOf(call)
   const args = call?.args !== null && typeof call?.args === 'object' ? call.args : {}
-  const name = String(call?.name ?? call?.toolName ?? '')
-  return call?._meta?.mcpServer === MCP_SERVER
-    || call?._meta?.serverName === MCP_SERVER
+  if (name === 'call_mcp_tool' || name === 'use_mcp_tool') {
+    const serverNames = callMcpServerNames(call, input, args)
+    return serverNames.length > 0 && serverNames.every(value => value === MCP_SERVER)
+  }
+  const metaServers = metaServerNames(call)
+  if (metaServers.some(value => value !== MCP_SERVER)) return false
+  if (callMcpServerNames(call, input, args).some(value => value !== MCP_SERVER)) return false
+  return metaServers.includes(MCP_SERVER)
     || name.startsWith(`mcp__${MCP_SERVER}__`)
     || name.startsWith(`mcp_${MCP_SERVER}_`)
     || name.startsWith(`${MCP_SERVER}__`)
     || name.startsWith(`${MCP_SERVER}:`)
     || name.startsWith(`${MCP_SERVER}/`)
     || name.startsWith(`${MCP_SERVER} `)
-    || ((name === 'call_mcp_tool' || name === 'use_mcp_tool')
-      && (input.ServerName === MCP_SERVER || input.serverName === MCP_SERVER || input.mcpServer === MCP_SERVER || args.ServerName === MCP_SERVER))
 }
 
 function describeCall(call) {
@@ -550,7 +629,7 @@ export class WorkbuddyHarnessEngine {
       const update = params?.update ?? {}
       if (update.sessionUpdate === 'config_option_update') {
         if (Array.isArray(update.configOptions)) {
-          session.configOptions = update.configOptions
+          session.configOptions = mergeConfigOptions(session.configOptions, update.configOptions)
           this.rememberConfig(update.configOptions)
         }
         return
@@ -617,7 +696,7 @@ export class WorkbuddyHarnessEngine {
         break
       case 'config_option_update': {
         if (Array.isArray(update.configOptions)) {
-          session.configOptions = update.configOptions
+          session.configOptions = mergeConfigOptions(session.configOptions, update.configOptions)
           this.rememberConfig(update.configOptions)
           // A session that leaves its configured permission preset mid-turn
           // has the turn stopped, not run on wider than the Session allows.
@@ -837,7 +916,7 @@ export class WorkbuddyHarnessEngine {
       value,
     }, { timeout: 30_000, signal })
     if (Array.isArray(reply?.configOptions)) {
-      session.configOptions = reply.configOptions
+      session.configOptions = mergeConfigOptions(session.configOptions, reply.configOptions)
       this.rememberConfig(reply.configOptions)
     }
     return reply
@@ -900,7 +979,10 @@ export class WorkbuddyHarnessEngine {
     const { cwd, mcp, resumeId, forkSession = false, resumeOnly = false, preset, model, signal, onAttach } = openArgs
     signal?.throwIfAborted()
     const peer = await this.ensure()
-    signal?.throwIfAborted()
+    if (signal?.aborted) {
+      this.rearmIdleClose()
+      signal.throwIfAborted()
+    }
     const session = this.sessionFor(dshSessionId)
     session._peer = peer
     session.preset = preset
@@ -946,11 +1028,13 @@ export class WorkbuddyHarnessEngine {
     } catch (error) {
       session.dead = true
       if (this.sessions.get(String(dshSessionId)) === session) this.sessions.delete(String(dshSessionId))
+      this.rearmIdleClose()
       throw error
     }
     if (session.acpSessionId === undefined || session.acpSessionId === null) {
       session.dead = true
       if (this.sessions.get(String(dshSessionId)) === session) this.sessions.delete(String(dshSessionId))
+      this.rearmIdleClose()
       throw Object.assign(new Error(`${this.name} did not return a session id`), { code: 'LOCAL_AGENT_PROTOCOL' })
     }
     session.mcpAttached = mcpAttached
@@ -960,6 +1044,7 @@ export class WorkbuddyHarnessEngine {
     }
     session.cwd = cwd
     session.resumed = loaded
+    session.forked = forked
     // Turns ran before this process held the conversation; its cumulative usage
     // is not a turn of ours until a later frame shows a delta. A fork inherits
     // the source conversation's history and likewise starts from a baseline.
@@ -1030,8 +1115,8 @@ export class WorkbuddyHarnessEngine {
       this.scheduleIdleClose()
       return session
     } catch (error) {
-      await this.closeSession(session, { forget: true }).catch(() => {})
-      onAttach?.(undefined, { unloaded: true })
+      const unloaded = await this.closeSession(session, { forget: true }).catch(() => false)
+      if (unloaded === true) onAttach?.(undefined, { unloaded: true })
       throw error
     }
   }
@@ -1046,30 +1131,42 @@ export class WorkbuddyHarnessEngine {
     return serversFor(mcp, mode, this.deps.stdioBridgePath?.() ?? stdioBridgePath())
   }
 
-  // Send session/new, session/resume, or session/fork WITHOUT passing caller
-  // AbortSignal into peer.request(): aborting the wire RPC directly drops late
-  // replies in JsonRpcPeer and leaks an open remote attachment on the shared
-  // child. Instead, race caller abort against the wire RPC and close any late
-  // attachment in the background.
+  // Send session/new, session/resume, or session/fork with `timeout: 0` and
+  // WITHOUT passing caller AbortSignal into peer.request(): timing out or
+  // aborting the wire RPC directly drops late replies in JsonRpcPeer and leaks
+  // an open remote attachment on the shared child. Instead, race caller abort
+  // and local timeout against the wire RPC and close any late attachment in the
+  // background.
   async requestOpenRpc(peer, method, params, { timeout, signal, attachedSessionId, forkSourceId } = {}) {
     signal?.throwIfAborted()
-    const rpcPromise = peer.request(method, params, { timeout })
-    if (signal === undefined) return await rpcPromise
+    const hasTimeout = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0
+    const rpcPromise = peer.request(method, params, { timeout: 0 })
+    if (signal === undefined && !hasTimeout) return await rpcPromise
     let onAbort
-    let callerAborted = false
+    let timer
+    let leftInFlight = false
+    const racers = [rpcPromise]
+    if (signal !== undefined) {
+      racers.push(new Promise((_, reject) => {
+        onAbort = () => {
+          leftInFlight = true
+          reject(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' }))
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }))
+    }
+    if (hasTimeout) {
+      racers.push(new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          leftInFlight = true
+          reject(new Error(`${method} timed out`))
+        }, timeout)
+      }))
+    }
     try {
-      return await Promise.race([
-        rpcPromise,
-        new Promise((_, reject) => {
-          onAbort = () => {
-            callerAborted = true
-            reject(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' }))
-          }
-          signal.addEventListener('abort', onAbort, { once: true })
-        }),
-      ])
+      return await Promise.race(racers)
     } catch (error) {
-      if (callerAborted && peer.closeError === undefined) {
+      if (leftInFlight && peer.closeError === undefined) {
         const provisionalResume = attachedSessionId !== undefined && this.unconfirmedCloses.get(attachedSessionId) !== peer
         if (provisionalResume && this.peer === peer) this.unconfirmedCloses.set(attachedSessionId, peer)
         void rpcPromise.then(
@@ -1096,7 +1193,8 @@ export class WorkbuddyHarnessEngine {
       }
       throw error
     } finally {
-      signal.removeEventListener('abort', onAbort)
+      if (timer !== undefined) clearTimeout(timer)
+      if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort)
     }
   }
 
@@ -1469,8 +1567,9 @@ export class WorkbuddyHarnessEngine {
     for (const event of session?.drainQueue?.() ?? []) {
       if (event?.type === 'permission') event.reply?.(null)
     }
-    if (session?.acpSessionId !== undefined && this.peer !== undefined && this.peer.closeError === undefined) {
-      this.peer.notify('session/cancel', { sessionId: session.acpSessionId })
+    const peer = session?._peer ?? this.peer
+    if (session?.acpSessionId !== undefined && peer !== undefined && peer === this.peer && peer.closeError === undefined) {
+      peer.notify('session/cancel', { sessionId: session.acpSessionId })
     }
   }
 

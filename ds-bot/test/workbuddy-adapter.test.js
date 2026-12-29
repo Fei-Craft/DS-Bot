@@ -82,12 +82,13 @@ async function boot(options = {}) {
   await mountAgentLoopTestDependencies(ctx)
   const adapter = makeAdapter(ctx, {}, options)
   ctx.llm.registerAdapter(['local-workbuddy-desktop'], adapter)
-  await mountAgentLoopTestHarness(ctx)
-  const agent = await ctx.agentLoop.create(SessionId('s1'), { provider: 'local-workbuddy-desktop', model: 'default' })
+  const harness = await mountAgentLoopTestHarness(ctx)
+  const agent = await harness.create(SessionId('s1'), { provider: 'local-workbuddy-desktop', model: 'default' })
   return { ctx, agent, adapter }
 }
 
 async function finish(ctx, adapter) {
+  await adapter.dispose?.().catch(() => {})
   for (const engine of adapter.engines?.values?.() ?? []) {
     await engine.close?.({ forceKillAfterMs: 200 }).catch(() => {})
   }
@@ -220,4 +221,84 @@ test('LOCAL_AGENT_SIGNIN error on a harness route omits generic CLI login hint',
   assert.deepEqual(chunks, [])
   assert.equal(caught?.code, 'LOCAL_AGENT_SIGNIN')
   assert.equal(caught.message.includes('Sign in with:'), false, `unexpected CLI login hint in: ${caught.message}`)
+})
+
+test('toLlmError preserves LOCAL_AGENT_SETUP and LOCAL_AGENT_PROTOCOL even when message contains ENOENT or auth text', async (t) => {
+  const ctx = new Context()
+  await mountAgentLoopTestDependencies(ctx)
+  const cases = [
+    ['LOCAL_AGENT_SETUP', 'WorkBuddy: could not read overlay: ENOENT: no such file or directory'],
+    ['LOCAL_AGENT_SETUP', 'WorkBuddy: auth overlay setup missing'],
+    ['LOCAL_AGENT_PROTOCOL', 'WorkBuddy: protocol frame failed after spawn ENOENT'],
+    ['LOCAL_AGENT_MODE', 'WorkBuddy: unauthorized mode switch rejected'],
+    ['LOCAL_AGENT_MODEL', 'WorkBuddy: quota model switch rejected'],
+  ]
+  for (let i = 0; i < cases.length; i += 1) {
+    const [expectedCode, message] = cases[i]
+    const adapter = makeAdapter(ctx, {}, {
+      spawnEngine: (_kind, _route, spec) => ({
+        spec,
+        open: async () => { throw Object.assign(new Error(message), { code: expectedCode }) },
+        close: async () => {},
+      }),
+    })
+    t.after(() => finish(ctx, adapter))
+    let caught
+    const chunks = []
+    try {
+      for await (const chunk of adapter.stream({
+        provider: 'local-workbuddy-desktop',
+        model: 'default',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+        sessionId: `s-code-${i}`,
+      })) chunks.push(chunk)
+    } catch (error) {
+      caught = error
+    }
+    assert.deepEqual(chunks, [])
+    assert.equal(caught?.code, expectedCode, `must preserve ${expectedCode} for "${message}"`)
+  }
+})
+
+test('adapter.forkSession stages deferred WorkBuddy fork and falls back with forkFallbackContext when unsupported', async (t) => {
+  const recordFile = join(tempDir('dsb-wba-dfork-'), 'wire.jsonl')
+  const ctx = new Context()
+  await mountAgentLoopTestDependencies(ctx)
+  const records = {}
+  const adapter = makeAdapter(ctx, records, { fixtureArgs: ['--record', recordFile] })
+  t.after(() => finish(ctx, adapter))
+
+  const sourceLive = await adapter.liveFor({ sessionId: 'parent', provider: 'local-workbuddy-desktop', model: 'default' })
+  await adapter.openLiveSession(sourceLive, 'parent', { provider: 'local-workbuddy-desktop', model: 'default', messages: [] }, { allowFork: true })
+  const sourceCliId = sourceLive.cliSessionId
+  assert.ok(sourceCliId)
+
+  const staged = await adapter.forkSession('parent', 'task-1', { fallbackContext: 'Parent summary' })
+  assert.deepEqual(staged, { cliSessionId: sourceCliId, deferred: true })
+  assert.equal(records['task-1']?.forkFrom, true)
+  assert.equal(records['task-1']?.forkFallbackContext, 'Parent summary')
+
+  const taskLive = await adapter.liveFor({ sessionId: 'task-1', provider: 'local-workbuddy-desktop', model: 'default' })
+  await adapter.openLiveSession(taskLive, 'task-1', { provider: 'local-workbuddy-desktop', model: 'default', messages: [] }, { allowFork: true })
+  assert.notEqual(taskLive.cliSessionId, sourceCliId)
+  assert.equal(taskLive.forkFrom, false)
+  assert.equal(taskLive.forkFallbackContext, undefined, 'successful fork clears fallbackContext')
+
+  // When the harness reports fork unsupported, openLiveSession marks the route unsupported and enables forkFallbackContext.
+  const noForkRecords = {}
+  const noForkAdapter = makeAdapter(ctx, noForkRecords, { fixtureArgs: ['--no-fork'] })
+  t.after(() => finish(ctx, noForkAdapter))
+  const nfParent = await noForkAdapter.liveFor({ sessionId: 'nf-parent', provider: 'local-workbuddy-desktop', model: 'default' })
+  await noForkAdapter.openLiveSession(nfParent, 'nf-parent', { provider: 'local-workbuddy-desktop', model: 'default', messages: [] }, { allowFork: true })
+  // Fake harness with --no-fork reports forkSupported=false after initialize; simulate a cold staged fork before init discovered it.
+  noForkAdapter.forkUnsupportedRoutes.delete('local-workbuddy-desktop')
+  nfParent.engine.forkSupported = true
+  const nfStaged = await noForkAdapter.forkSession('nf-parent', 'nf-task', { fallbackContext: 'Fallback summary' })
+  assert.equal(nfStaged?.deferred, true)
+  const nfTask = await noForkAdapter.liveFor({ sessionId: 'nf-task', provider: 'local-workbuddy-desktop', model: 'default' })
+  const opened = await noForkAdapter.openLiveSession(nfTask, 'nf-task', { provider: 'local-workbuddy-desktop', model: 'default', messages: [] }, { allowFork: true })
+  assert.equal(opened.resumeDropped, true)
+  assert.equal(nfTask.applyForkFallback, true)
+  assert.equal(nfTask.forkFallbackContext, 'Fallback summary')
+  assert.equal(noForkAdapter.isForkUnsupported('local-workbuddy-desktop'), true)
 })

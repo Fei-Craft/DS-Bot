@@ -57,6 +57,8 @@ test('a harness route is found through its probe with the pseudo-path', async (t
   }
   assert.equal(rt.isLocalAgentInstalled('local-workbuddy-desktop'), true)
   assert.equal(rt.isLocalAgentAvailable('local-workbuddy-desktop'), true)
+  assert.equal(rt.localAgentSupportsFork('local-workbuddy-desktop'), true)
+  assert.equal(await rt.ensureLocalAgentForkCapability('local-workbuddy-desktop'), true)
 })
 
 test('an unpinned harness package is reported, not refused', async (t) => {

@@ -370,13 +370,16 @@ test('the managed overlay cleanup keeps the other product and removes only its o
     // product's own overlay must survive the Chinese product's cleanup.
     const aiCopy = join(targetDir, 'workbuddy-desktop-ai-5.12.3-0123456789abcdef.overlay.json')
     const staleCn = join(targetDir, 'workbuddy-desktop-5.12.0-fedcba9876543210.overlay.json')
+    const inFlightTmp = join(targetDir, 'workbuddy-desktop-5.12.3-abcdef0123456789.overlay.json.99999.aabbcc.tmp')
     writeFileSync(aiCopy, '{}')
     writeFileSync(staleCn, '{}')
+    writeFileSync(inFlightTmp, '{"partial":true}')
     const install = { install: join(base, 'WorkBuddy'), version: '5.12.3', productJson: join(cliDir, 'product.json') }
     const result = ensureOverlay('workbuddy-desktop', { env: {}, managedDir: managed, install })
     assert.equal(result.error, undefined)
     assert.equal(existsSync(aiCopy), true, 'the other product keeps its managed overlay')
     assert.equal(existsSync(staleCn), false, "this product's own stale copy is still removed")
+    assert.equal(existsSync(inFlightTmp), true, 'concurrent writer .tmp files must not be deleted by stale cleanup')
   } finally {
     rmSync(base, { recursive: true, force: true })
     rmSync(managed, { recursive: true, force: true })

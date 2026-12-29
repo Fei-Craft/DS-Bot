@@ -2331,12 +2331,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
       }
     }
-    if (specReady.kind === 'claude') {
+    if (specReady.kind === 'claude' || specReady.harness === true) {
       if (isRouteInvalidated()) return undefined
       // Claude forks lazily on first spawn via `--resume <sourceCliId> --fork-session`,
-      // receiving a fresh `cliSessionId` on `system/init`. Retain optional `fallbackContext`
-      // only until init succeeds so if `--fork-session` is rejected, we fall back to a
-      // fresh CLI session with parent context instead of failing or resuming the parent.
+      // and harness routes (WorkBuddy) fork lazily on first open via `session/fork`,
+      // receiving a fresh session id. Retain optional `fallbackContext` until the fork
+      // succeeds so if the runtime rejects forking, we fall back to a fresh session
+      // with parent context instead of failing or resuming the parent.
       const trimmedFallback = typeof fallbackContext === 'string' ? fallbackContext.trim() : ''
       this.deps.saveRecord(toId, {
         route,
@@ -6318,7 +6319,23 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         if (reportedId !== undefined) {
           live.cliSessionId = reportedId
-          if (isForkOpen) live.forkFrom = false
+          if (isForkOpen) {
+            live.forkFrom = false
+            if (live.engineSession.forked === false) {
+              if (live.engine.forkSupported === false) this.forkUnsupportedRoutes.add(live.route)
+              resumeDropped = true
+              inflight.resumeDropped = true
+              live.context = live.context?.size === undefined ? undefined : { size: live.context.size }
+              live.compactions = 0
+              live.promptHash = undefined
+              if (typeof live.forkFallbackContext === 'string' && live.forkFallbackContext !== '') {
+                live.applyForkFallback = true
+              }
+              refreshMemory()
+            } else if (live.applyForkFallback !== true) {
+              live.forkFallbackContext = undefined
+            }
+          }
         }
         if (live.spec.kind === 'acp') {
           if (live.engineSession.defaultEffort !== undefined) live.defaultEffort = live.engineSession.defaultEffort
@@ -7229,6 +7246,14 @@ function repairCode(code, inputBlocked) {
       return 'CONTEXT_WINDOW_EXCEEDED'
     case 'local_agent_session_lost':
       return 'LOCAL_AGENT_SESSION_LOST'
+    case 'local_agent_setup':
+      return 'LOCAL_AGENT_SETUP'
+    case 'local_agent_protocol':
+      return 'LOCAL_AGENT_PROTOCOL'
+    case 'local_agent_mode':
+      return 'LOCAL_AGENT_MODE'
+    case 'local_agent_model':
+      return 'LOCAL_AGENT_MODEL'
     default:
       return undefined
   }

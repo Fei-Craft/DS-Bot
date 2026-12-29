@@ -320,7 +320,14 @@ export function install(rt, {
         found.delete(route)
         clearEngineProfileProbes(route)
       } else {
-        found.set(route, { route, name: spec.name, path, version, signIn: signInFor(spec, path, { platform }) })
+        found.set(route, {
+          route,
+          name: spec.name,
+          path,
+          version,
+          ...(spec.harness === true ? { supportsFork: true } : {}),
+          signIn: signInFor(spec, path, { platform }),
+        })
       }
     }
     applyRoutes()
@@ -340,7 +347,10 @@ export function install(rt, {
     const spec = ENGINES[entry.route]
     // Harness entries carry their package version from discovery; there is no
     // CLI binary to probe.
-    if (spec?.harness === true) return entry.version
+    if (spec?.harness === true) {
+      entry.supportsFork = true
+      return entry.version
+    }
     const cached = cachedVersionOf(entry)
     // A failed probe keeps the last confirmed version usable for ordinary
     // consumers when the executable on disk is unchanged. Retry it after the

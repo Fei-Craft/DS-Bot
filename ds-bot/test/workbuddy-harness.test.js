@@ -777,6 +777,15 @@ test('forget closes remote session attachment, spawnIsolatedWorker isolates cata
     const worker = engine.spawnIsolatedWorker(cwd)
     assert.notEqual(worker, engine)
     assert.ok(Array.isArray(worker.listed.models))
+    const parentModesBefore = JSON.stringify(engine.listed.modes)
+    const parentConfigBefore = JSON.stringify(engine.listed.configOptions)
+    worker.rememberConfig([
+      { configId: 'mode', category: 'mode', type: 'select', currentValue: 'isolatedOnly', options: [{ value: 'isolatedOnly', name: 'Isolated Only' }] },
+      { configId: 'extra', category: 'extra', type: 'select', currentValue: 'v1', options: [{ value: 'v1', name: 'V1' }] },
+    ])
+    assert.equal(JSON.stringify(engine.listed.modes), parentModesBefore, 'worker rememberConfig must not pollute parent modes')
+    assert.equal(JSON.stringify(engine.listed.configOptions), parentConfigBefore, 'worker rememberConfig must not pollute parent configOptions')
+    assert.ok(worker.commands.has('__inherited__'), 'isolated worker inherits parent command snapshot')
     await engine.forget('s1', { expectedSession: session })
     const lines = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))
     assert.equal(lines.some(m => m.method === 'session/close'), true, 'forget closes remote attachment on shared child')
@@ -1508,14 +1517,23 @@ test('stale idleTimer after child crash cannot kill a newly starting child', asy
     assert.equal(engine.idleTimer, undefined, 'child exit must clear leftover idleTimer')
     assert.equal(s1.dead, true)
 
-    // Re-open slowly while an old timer window would have elapsed.
+    // Re-open slowly while an active short idleTimer fires during `this.starting`:
+    // exercise the `this.starting !== undefined` guard directly inside scheduleIdleClose.
     const origStart = engine.startPeer.bind(engine)
+    let closeCalls = 0
+    const origClose = engine.close.bind(engine)
+    engine.close = async (...args) => { closeCalls += 1; return origClose(...args) }
     engine.startPeer = async (epoch) => {
-      await delay(90)
-      return origStart(epoch)
+      const peer = await origStart(epoch)
+      // Simulate a timer callback firing while `this.starting` is still active.
+      engine.scheduleIdleClose()
+      assert.equal(engine.idleTimer, undefined, 'scheduleIdleClose must not arm a timer while starting is active')
+      await delay(80)
+      return peer
     }
     const s2 = await engine.open('s2', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
     assert.equal(s2.dead, false)
+    assert.equal(closeCalls, 0, 'idle close must not fire while starting a child')
   } finally {
     await closeEngine(engine)
   }
@@ -1533,5 +1551,183 @@ test('LOCAL_AGENT_SETUP and LOCAL_AGENT_PROTOCOL are registered in shared failur
     assert.equal(isConsecutiveRecoverableCode(code), false, `${code} must not trigger clean-part consecutive recovery`)
     assert.notEqual(failureText(code, {}), 'This turn failed.', `${code} must have dedicated copy`)
     assert.deepEqual(fixesFor(code, {}), ['model'], `${code} offers model switch`)
+  }
+})
+
+test('open() failure does not report unloaded: true when closeSession() cannot confirm close', async () => {
+  const engine = makeEngine({ deps: { idleCloseMs: 0 } })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const attachCalls = []
+    engine.holdMode = async () => {
+      throw Object.assign(new Error('mode rejected'), { code: 'LOCAL_AGENT_MODE' })
+    }
+    engine.closeSession = async () => false
+    await assert.rejects(
+      engine.open('s-unconfirmed', {
+        cwd,
+        mcp: { url: 'http://127.0.0.1:9999/mcp', token: 'tok' },
+        preset: 'workspace-write',
+        requiredPreset: () => 'workspace-write',
+        onAttach: (meta, opts) => attachCalls.push({ meta, opts }),
+      }),
+      error => error?.code === 'LOCAL_AGENT_MODE',
+    )
+    assert.equal(attachCalls.some(call => call.opts?.unloaded === true), false, 'unconfirmed close must not report unloaded: true')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('open() rearms idleTimer when failing immediately after ensure() spawns the child', async () => {
+  const engine = makeEngine({ deps: { idleCloseMs: 60_000 } })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    engine.newSession = async () => { throw new Error('unauthorized: 401') }
+    await assert.rejects(
+      engine.open('s-early-fail', { cwd, preset: 'workspace-write', requiredPreset: () => undefined }),
+      /unauthorized: 401/,
+    )
+    assert.ok(engine.peer !== undefined, 'child started via ensure()')
+    assert.ok(engine.idleTimer !== undefined, 'early open() failure must rearm idleTimer so child cannot leak')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('cancel(session) never sends session/cancel onto a replacement peer', async () => {
+  const engine = makeEngine({ deps: { idleCloseMs: 0 } })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const oldSession = await engine.open('s-cancel', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    const oldPeer = engine.peer
+    assert.equal(oldSession._peer, oldPeer)
+
+    const replacementNotifies = []
+    const replacementPeer = {
+      closeError: undefined,
+      notify: (method, params) => replacementNotifies.push({ method, params }),
+    }
+    engine.peer = replacementPeer
+    engine.cancel(oldSession)
+    assert.deepEqual(replacementNotifies, [], 'cancel(oldSession) must not send session/cancel to replacement this.peer')
+    engine.peer = oldPeer
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('requestOpenRpc() records unconfirmedCloses and closes late replies on RPC timeout without caller abort', async () => {
+  const engine = makeEngine({ deps: { idleCloseMs: 0 } })
+  let resolveLateResume
+  let resolveLateNew
+  const closedIds = []
+  const fakePeer = {
+    closeError: undefined,
+    request: (method, _params, opts) => {
+      assert.equal(opts?.timeout, 0, 'requestOpenRpc must keep wire pending with timeout: 0')
+      if (method === 'session/resume') return new Promise(resolve => { resolveLateResume = resolve })
+      if (method === 'session/new') return new Promise(resolve => { resolveLateNew = resolve })
+      return Promise.resolve({})
+    },
+  }
+  engine.peer = fakePeer
+  engine.requestRemoteClose = async (peer, id) => {
+    closedIds.push({ peer, id })
+    if (engine.unconfirmedCloses.get(id) === peer) engine.unconfirmedCloses.delete(id)
+    return true
+  }
+
+  // 1. session/resume timeout records unconfirmedCloses and closes the late reply.
+  await assert.rejects(
+    engine.requestOpenRpc(fakePeer, 'session/resume', { sessionId: 'wb-slow-res' }, { timeout: 25, attachedSessionId: 'wb-slow-res' }),
+    /session\/resume timed out/,
+  )
+  assert.equal(engine.unconfirmedCloses.get('wb-slow-res'), fakePeer, 'timeout must record unconfirmedCloses for attachedSessionId')
+  resolveLateResume({ sessionId: 'wb-slow-res' })
+  await delay(10)
+  assert.deepEqual(closedIds, [{ peer: fakePeer, id: 'wb-slow-res' }])
+  assert.equal(engine.unconfirmedCloses.has('wb-slow-res'), false)
+
+  // 2. session/new timeout closes the late-created sessionId when the reply arrives.
+  await assert.rejects(
+    engine.requestOpenRpc(fakePeer, 'session/new', {}, { timeout: 25 }),
+    /session\/new timed out/,
+  )
+  resolveLateNew({ sessionId: 'wb-late-new' })
+  await delay(10)
+  assert.deepEqual(closedIds, [
+    { peer: fakePeer, id: 'wb-slow-res' },
+    { peer: fakePeer, id: 'wb-late-new' },
+  ])
+})
+
+test('partial config_option_update merges into session.configOptions without dropping mode or sandbox', async () => {
+  const engine = makeEngine({ deps: { idleCloseMs: 0 } })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s-partial-cfg', { cwd, preset: 'workspace-write', requiredPreset: () => 'workspace-write' })
+    session.running = true
+    assert.equal(engine.modeHeld(session), true)
+    engine.onNotice('session/update', {
+      sessionId: session.acpSessionId,
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [
+          { configId: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+        ],
+      },
+    }, engine.peer)
+    assert.equal(engine.modeHeld(session), true, 'partial config_option_update must preserve mode and sandbox entries')
+    const thought = session.configOptions.find(opt => opt.category === 'thought_level')
+    assert.equal(thought?.currentValue, 'high')
+    assert.ok(session.configOptions.some(opt => opt.category === 'mode'))
+    assert.ok(session.configOptions.some(opt => opt.category === 'sandbox'))
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('onRequest ownToolCall auto-allows genuine dsbot MCP calls and refuses conflicting server fields or CHANGE_KINDS', async () => {
+  const engine = makeEngine({ deps: { idleCloseMs: 0 } })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s-perm-strict', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    const options = [
+      { optionId: 'allow-1', kind: 'allow_once', name: 'Allow once' },
+      { optionId: 'reject-1', kind: 'reject_once', name: 'Reject once' },
+    ]
+    const reqFor = toolCall => engine.onRequest('session/request_permission', {
+      sessionId: session.acpSessionId,
+      options,
+      subject: { type: 'tool_call', toolCall },
+    }, engine.peer)
+
+    // 1. Genuine dsbot MCP call (`_meta.serverName: 'dsbot'`, `kind: 'other'`) auto-allows without queuing a permission event.
+    const auto1 = await reqFor({ name: 'mcp__dsbot__list_bots', kind: 'other', _meta: { serverName: 'dsbot' }, rawInput: {} })
+    assert.deepEqual(auto1, { outcome: { outcome: 'selected', optionId: 'allow-1' } })
+    assert.deepEqual(session.drainQueue(), [])
+
+    const auto2 = await reqFor({ name: 'call_mcp_tool', kind: 'other', rawInput: { serverName: 'dsbot', toolName: 'list_bots' } })
+    assert.deepEqual(auto2, { outcome: { outcome: 'selected', optionId: 'allow-1' } })
+    assert.deepEqual(session.drainQueue(), [])
+
+    // 2. State-changing kind (`execute`), conflicting `ServerName`/`serverName`, and conflicting `name`/`toolName` MUST ask permission.
+    for (const [label, toolCall] of [
+      ['change-kind', { name: 'mcp__dsbot__bash', kind: 'execute', _meta: { serverName: 'dsbot' }, rawInput: {} }],
+      ['conflict-server', { name: 'call_mcp_tool', kind: 'other', rawInput: { ServerName: 'other-server', serverName: 'dsbot', ToolName: 'run' } }],
+      ['conflict-use-mcp', { name: 'use_mcp_tool', kind: 'other', rawInput: { serverName: 'dsbot', mcpServer: 'evil-server' } }],
+      ['conflict-name-toolName', { name: 'mcp__dsbot__list', toolName: 'other_tool', kind: 'other', rawInput: {} }],
+      ['conflict-meta', { name: 'mcp__dsbot__list', kind: 'other', _meta: { serverName: 'other-server' }, rawInput: {} }],
+    ]) {
+      const pending = reqFor(toolCall)
+      const event = await session.next()
+      assert.equal(event.type, 'permission', `${label} must emit a permission event`)
+      event.reply('reject-1')
+      const outcome = await pending
+      assert.deepEqual(outcome, { outcome: { outcome: 'selected', optionId: 'reject-1' } })
+    }
+  } finally {
+    await closeEngine(engine)
   }
 })
