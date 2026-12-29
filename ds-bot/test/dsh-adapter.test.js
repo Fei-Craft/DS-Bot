@@ -4298,6 +4298,81 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     ctx.dispose()
   })
 
+  it('Worker results from different chats run in their own turns with their own reply address; one chat shares a turn', async () => {
+    const chat = { connId: 'c1', chatKey: 'dm-1' }
+    for (const [origins, turns] of [
+      [[chat, undefined], [chat, undefined]],
+      [[chat, { ...chat, chatKey: 'dm-2' }], [chat, { ...chat, chatKey: 'dm-2' }]],
+      [[chat, chat], [chat]],
+      [[undefined, undefined], [undefined]],
+    ]) {
+      const home = makeHome()
+      const fgAgent = makeFakeAgent('sess-fg')
+      const ctx = makeFakeCtx({ agentsMap: new Map([['sess-fg', fgAgent]]) })
+      const rt = {
+        ctx, home, readOnly: () => undefined, warn: () => {},
+        resolveAgent: async id => ctx.get('agents').get(id),
+        localAgentCapability: () => ({ isLocalAgent: false, supportsSteer: true, serialPerSession: false, exclusiveWorkspace: false }),
+      }
+      installCoordDb(rt)
+      installAdapter(rt)
+      const { work: fg } = rt.coordDb.ensureForegroundWork({ botId: 'botA', sessionId: 'sess-fg' })
+      for (const [i, imOrigin] of origins.entries()) {
+        rt.coordDb.receiveMessage({
+          workId: fg.workId, kind: 'result', wake: true, dedupKey: `worker:${i}`,
+          payload: { role: 'reply', senderName: `Job ${i}`, workRef: `ws_${i}`, renderedText: `result-${i}`, ...(imOrigin ? { imOrigin } : {}) },
+        })
+      }
+      for (const [i, origin] of turns.entries()) {
+        await rt.kickScheduler()
+        assert.equal(fgAgent.followups.length, i + 1)
+        const { source, content } = fgAgent.followups[i].msg
+        assert.deepEqual(source.imOrigin, origin)
+        assert.deepEqual(content[0].text.match(/result-\d/g), turns.length === 1 ? ['result-0', 'result-1'] : [`result-${i}`])
+        rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-fg', turn: i + 1 })
+        rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-fg', turn: i + 1, source })
+        rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-fg', turn: i + 1, info: source, hadUserMessage: true })
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      assert.equal(rt.coordDb.listInbox(fg.workId, { unreadOnly: true, includeNotes: false }).length, 0)
+      ctx.dispose()
+    }
+  })
+
+  it('a card receipt runs before Worker results that arrived first', async () => {
+    const home = makeHome()
+    const fgAgent = makeFakeAgent('sess-fg')
+    const ctx = makeFakeCtx({ agentsMap: new Map([['sess-fg', fgAgent]]) })
+    const rt = {
+      ctx, home, readOnly: () => undefined, warn: () => {},
+      resolveAgent: async id => ctx.get('agents').get(id),
+      localAgentCapability: () => ({ isLocalAgent: false, supportsSteer: true, serialPerSession: false, exclusiveWorkspace: false }),
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+    const { work: fg } = rt.coordDb.ensureForegroundWork({ botId: 'botA', sessionId: 'sess-fg' })
+    rt.coordDb.receiveMessage({
+      workId: fg.workId, kind: 'result', wake: true, dedupKey: 'worker:0',
+      payload: { role: 'reply', senderName: 'Job', workRef: 'ws_0', renderedText: 'worker-result' },
+    })
+    rt.coordDb.receiveMessage({
+      workId: fg.workId, kind: 'answer', wake: true, dedupKey: 'secret:0',
+      payload: { role: 'secret', callId: 'call-1', rootCallId: 'call-1', renderedText: 'card-receipt' },
+    })
+    for (const [i, expected] of ['card-receipt', 'worker-result'].entries()) {
+      await rt.kickScheduler()
+      assert.equal(fgAgent.followups.length, i + 1)
+      const { source, content } = fgAgent.followups[i].msg
+      assert.equal(content[0].text, expected)
+      rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-fg', turn: i + 1 })
+      rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-fg', turn: i + 1, source })
+      rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-fg', turn: i + 1, info: source, hadUserMessage: true })
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    assert.equal(rt.coordDb.listInbox(fg.workId, { unreadOnly: true, includeNotes: false }).length, 0)
+    ctx.dispose()
+  })
+
   it('coordination delivery keeps a delegated request carrying its coordination callId batched with the answer that follows it', async () => {
     const home = makeHome()
     const fgAgent = makeFakeAgent('sess-fg')
