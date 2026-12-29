@@ -47636,8 +47636,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       if (prefs !== null && typeof prefs === "object" && ("settingsExpanded" in prefs || "enterToSend" in prefs || "memoryAutoRecall" in prefs)) {
         roster.set((state) => {
           const nextPrefs = { ...state.prefs };
-          if (prefs.settingsExpanded === true) nextPrefs.settingsExpanded = true;
-          else if (prefs.settingsExpanded === false || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded;
+          if (prefs.settingsExpanded === false) nextPrefs.settingsExpanded = false;
+          else if (prefs.settingsExpanded === true || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded;
           if (prefs.enterToSend === false) nextPrefs.enterToSend = false;
           else if (prefs.enterToSend === true || prefs.enterToSend === null) delete nextPrefs.enterToSend;
           if (prefs.memoryAutoRecall === false) nextPrefs.memoryAutoRecall = false;
@@ -117345,7 +117345,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
       (0, import_react119.createElement)(
         SettingRow,
         { label: t("Always open full settings"), settingId: "settings-expanded" },
-        (0, import_react119.createElement)(Switch, { label: t("Always open full settings"), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: (settingsExpanded) => run2(actions.setPrefs({ settingsExpanded })) })
+        (0, import_react119.createElement)(Switch, { label: t("Always open full settings"), on: prefs.settingsExpanded !== false, disabled: readOnly, onChange: (settingsExpanded) => run2(actions.setPrefs({ settingsExpanded })) })
       )
     ),
     (0, import_react119.createElement)(
@@ -119765,7 +119765,7 @@ var SEARCH_ENTRIES = [
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
-  { id: "settings-expanded", label: "Always open full settings", group: "General", section: "Basics", page: "general", icon: "general", settingId: "settings-expanded", keywords: "classic full expanded traditional settings window default open 传统 完整 展开 设置页 默认 传统模式" },
+  { id: "settings-expanded", label: "Always open full settings", group: "General", section: "Basics", page: "general", icon: "general", settingId: "settings-expanded", keywords: "classic full expanded traditional compact intent bar settings window default open 传统 完整 展开 设置页 默认 传统模式 新版 新版设置 简洁 输入框" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
   { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
   { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
@@ -120329,7 +120329,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
   if (!(dsh?.items ?? []).some((item) => item.id === "composer-enter")) {
     pref("enter-while-running", "Enter while running", "General", { kind: "choice", value: runningEnterMode(prefs), options: [["queue", t("Queue")], ["steer", t("Steer")]] }, (runningEnter) => ({ runningEnter }));
   }
-  pref("settings-expanded", "Always open full settings", "General", { kind: "switch", value: prefs.settingsExpanded === true }, (settingsExpanded) => ({ settingsExpanded }));
+  pref("settings-expanded", "Always open full settings", "General", { kind: "switch", value: prefs.settingsExpanded !== false }, (settingsExpanded) => ({ settingsExpanded }));
   pref("default-model", "Default model", "New Bots", { kind: "model", value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, (defaultBotModel) => ({ defaultBotModel }));
   pref("approval-model", "Approval model", "Approvals", { kind: "model", value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, (approvalModel) => ({ approvalModel }));
   pref("memory", "Bring up related memory", "Memory", { kind: "switch", value: prefs.memoryAutoRecall !== false }, (memoryAutoRecall) => ({ memoryAutoRecall }));
@@ -121567,7 +121567,7 @@ var MemoSettingsPages = /* @__PURE__ */ memoize(SettingsPages);
 var isFrontPage = (page, id) => (page === void 0 || page === null || page === "overview" || page === "guide") && !id;
 function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh }) {
   const direct = !isFrontPage(page, id);
-  const [opened, setOpened] = (0, import_react124.useState)(() => direct || roster?.prefs?.settingsExpanded === true);
+  const [opened, setOpened] = (0, import_react124.useState)(() => direct || roster?.prefs?.settingsExpanded !== false);
   if (direct && !opened) setOpened(true);
   const [arrival, setArrival] = (0, import_react124.useState)(null);
   const frameRef = (0, import_react124.useRef)(null);
@@ -121628,7 +121628,7 @@ var RELEASE_NOTES = [
     "notes": {
       "zh": {
         "items": [
-          "全新设置窗支持直接输入想改的设置，也随时可切回完整设置页",
+          "设置页顶部支持直接输入想改的设置，默认保持完整设置页，也可切为简洁输入条",
           "代码模式默认开启，复杂多步任务更快更省额度",
           "插件与连接器整合为统一扩展目录，新增多家内置连接器",
           "提供 Alpha 抢先版更新通道，可在「关于」中随时切换体验新功能",
@@ -121709,7 +121709,7 @@ var RELEASE_NOTES = [
       },
       "en": {
         "items": [
-          "Type what you want to change in the new Settings bar, or switch back to full settings anytime",
+          "Type what you want to change at the top of Settings, or switch to the compact Settings bar anytime",
           "Code Mode is now on by default for faster, lower-cost multi-step work",
           "Plugins and Connectors share one Extensions hub with new built-in connectors",
           "Alpha preview channel is available in About to try upcoming features early",
@@ -123196,7 +123196,7 @@ init_controls();
 var FEATURE_ACTION_REGISTRY = Object.freeze({
   settingsLayout: {
     kind: "choice",
-    read: (ctx) => ctx?.prefs?.settingsExpanded === true ? "legacy" : "intent",
+    read: (ctx) => ctx?.prefs?.settingsExpanded === false ? "intent" : "legacy",
     source: (ctx) => ctx?.prefs,
     isAvailable: () => true,
     canWrite: (_ctx, actions) => typeof actions?.setPrefs === "function",
