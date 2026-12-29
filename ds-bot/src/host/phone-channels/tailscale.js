@@ -93,6 +93,9 @@ export function createTailscaleProvider({
         }
       }
 
+      let activeStopPromise = null
+      let startPromise = null
+
       const resolveEndpointUrl = () => {
         if (config.publicUrl) return config.publicUrl
         const info = lastInfo ?? getProbeSnapshot?.()?.tailscale ?? null
@@ -109,122 +112,155 @@ export function createTailscaleProvider({
       }
 
       return {
-        async start(signal) {
+        start(signal) {
           stopped = false
           retryable = false
           state = 'connecting'
           error = undefined
           notify()
 
-          let createdListener = null
-          let createdBridge = null
-          try {
-            const probed = runProbe
-              ? await runProbe()
-              : { tailscale: await (probeTailscaleFn ?? probeTailscale)(execFileFn ? { execFileFn } : undefined) }
-            if (stopped || signal?.aborted) return
-            const info = probed?.tailscale
-            lastInfo = info ?? null
-            if (!info?.running) {
-              state = 'offline'
-              error = info?.error ?? 'Tailscale is not running on this computer'
-              retryable = true
-              notify()
-              return
-            }
-            if (config.useServe) {
-              if (!info.cliPath) {
+          const run = (async () => {
+            let createdListener = null
+            let createdBridge = null
+            try {
+              const probed = runProbe
+                ? await runProbe()
+                : { tailscale: await (probeTailscaleFn ?? probeTailscale)(execFileFn ? { execFileFn } : undefined) }
+              if (stopped || signal?.aborted) return
+              const info = probed?.tailscale
+              lastInfo = info ?? null
+              if (!info?.running) {
                 state = 'offline'
-                error = 'Tailscale CLI not found; switch off Tailscale HTTPS to bind the Tailscale IP directly'
+                error = info?.error ?? 'Tailscale is not running on this computer'
+                retryable = true
                 notify()
                 return
               }
-              if (!info.dnsName) {
+              if (config.useServe) {
+                if (!info.cliPath) {
+                  state = 'offline'
+                  error = 'Tailscale CLI not found; switch off Tailscale HTTPS to bind the Tailscale IP directly'
+                  notify()
+                  return
+                }
+                if (!info.dnsName) {
+                  state = 'offline'
+                  error = 'Tailscale MagicDNS is not enabled on this Tailnet'
+                  notify()
+                  return
+                }
+                if (info.httpsEnabled === false) {
+                  state = 'offline'
+                  error = 'Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS'
+                  notify()
+                  return
+                }
+              } else if (!info.ip) {
                 state = 'offline'
-                error = 'Tailscale MagicDNS is not enabled on this Tailnet'
+                error = 'No Tailscale IPv4 address detected on this computer'
                 notify()
                 return
               }
-              if (info.httpsEnabled === false) {
-                state = 'offline'
-                error = 'Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS'
-                notify()
-                return
-              }
-            } else if (!info.ip) {
-              state = 'offline'
-              error = 'No Tailscale IPv4 address detected on this computer'
-              notify()
-              return
-            }
 
-            const bindHost = config.useServe ? '127.0.0.1' : info.ip
-            createdListener = await ctx.createLocalDirectListener({
-              host: bindHost,
-              port: config.localPort,
-            })
-            if (stopped || signal?.aborted) {
-              await createdListener.stop().catch(() => {})
-              return
-            }
-            listener = createdListener
-
-            if (config.useServe) {
-              const previousTargets = serveOwnedStore?.getPreviousTargets?.(config.servePort) ?? []
-              createdBridge = new TailscaleServeBridge({
-                cliPath: info.cliPath,
-                servePort: config.servePort,
-                localPort: createdListener.port,
-                ...(execFileFn ? { execFileFn } : {}),
-                previousTargets,
-                onBeforeWrite: (target) => {
-                  serveOwnedStore?.persistForPort?.(config.servePort, [...previousTargets, target])
-                },
-                onWriteSucceeded: (target) => {
-                  serveOwnedStore?.persistForPort?.(config.servePort, [target])
-                },
-                onRouteRemoved: () => {
-                  serveOwnedStore?.persistForPort?.(config.servePort, [])
-                },
+              const bindHost = config.useServe ? '127.0.0.1' : info.ip
+              createdListener = await ctx.createLocalDirectListener({
+                host: bindHost,
+                port: config.localPort,
               })
-              await createdBridge.start()
               if (stopped || signal?.aborted) {
-                await createdBridge.stop().catch(() => {})
                 await createdListener.stop().catch(() => {})
                 return
               }
-              bridge = createdBridge
-            }
+              listener = createdListener
 
-            state = 'online'
-            error = undefined
-            retryable = false
-            notify()
-          } catch (err) {
-            await createdBridge?.stop().catch(() => {})
-            await createdListener?.stop().catch(() => {})
-            if (listener === createdListener) listener = null
-            if (bridge === createdBridge) bridge = null
-            if (stopped || signal?.aborted) return
-            state = 'offline'
-            error = err?.message ?? String(err)
-            retryable = true
-            notify()
-          }
+              if (config.useServe) {
+                const previousTargets = serveOwnedStore?.getPreviousTargets?.(config.servePort) ?? []
+                let bridgeRef = null
+                createdBridge = new TailscaleServeBridge({
+                  cliPath: info.cliPath,
+                  servePort: config.servePort,
+                  localPort: createdListener.port,
+                  ...(execFileFn ? { execFileFn } : {}),
+                  previousTargets,
+                  onBeforeWrite: (target) => {
+                    if (stopped || signal?.aborted || bridge !== bridgeRef) return
+                    return serveOwnedStore?.persistForPort?.(config.servePort, [...previousTargets, target])
+                  },
+                  onWriteSucceeded: (target) => {
+                    if (stopped || signal?.aborted || bridge !== bridgeRef) return
+                    return serveOwnedStore?.persistForPort?.(config.servePort, [target])
+                  },
+                  onRouteRemoved: () => serveOwnedStore?.persistForPort?.(config.servePort, []),
+                })
+                bridgeRef = createdBridge
+                // Publish bridge BEFORE awaiting start() so concurrent stop() awaits
+                // TailscaleServeBridge.stop() (writePromise + teardownOwnedRoute) before resolving.
+                bridge = createdBridge
+                await createdBridge.start()
+                if (stopped || signal?.aborted || bridge !== createdBridge) {
+                  await createdBridge.stop().catch(() => {})
+                  if (bridge === createdBridge) bridge = null
+                  if (listener === createdListener) {
+                    await createdListener.stop().catch(() => {})
+                    listener = null
+                  }
+                  return
+                }
+              }
+
+              state = 'online'
+              error = undefined
+              retryable = false
+              notify()
+            } catch (err) {
+              await createdBridge?.stop().catch(() => {})
+              await createdListener?.stop().catch(() => {})
+              if (listener === createdListener) listener = null
+              if (bridge === createdBridge) bridge = null
+              if (stopped || signal?.aborted) return
+              state = 'offline'
+              error = err?.message ?? String(err)
+              retryable = true
+              notify()
+            } finally {
+              if (startPromise === run) startPromise = null
+            }
+          })()
+          startPromise = run
+          return run
         },
 
         async stop() {
+          if (activeStopPromise !== null) return activeStopPromise
           stopped = true
           retryable = false
           const currentBridge = bridge
           const currentListener = listener
+          const pendingStart = startPromise
           bridge = null
           listener = null
-          await currentBridge?.stop().catch(() => {})
-          await currentListener?.stop().catch(() => {})
-          state = 'off'
-          error = undefined
-          notify()
+          const promise = (async () => {
+            await currentBridge?.stop().catch(() => {})
+            await pendingStart?.catch(() => {})
+            const lateBridge = bridge
+            const lateListener = listener
+            bridge = null
+            listener = null
+            await lateBridge?.stop().catch(() => {})
+            await currentListener?.stop().catch(() => {})
+            if (lateListener !== null && lateListener !== currentListener) {
+              await lateListener.stop().catch(() => {})
+            }
+            state = 'off'
+            error = undefined
+            notify()
+          })()
+          activeStopPromise = promise
+          try {
+            await promise
+          } finally {
+            if (activeStopPromise === promise) activeStopPromise = null
+          }
         },
 
         status() {

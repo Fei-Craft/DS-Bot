@@ -7,7 +7,7 @@ import { setTimeout as realDelay } from 'node:timers/promises'
 import { Context, Service, symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createRuntime } from '../index.js'
 import { install as installSteer } from '../src/host/steer.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
@@ -184,7 +184,7 @@ async function createSteerLoopRig(t, {
 
   root.llm.registerAdapter(['steer-test'], new SteerTestAdapter())
   await mountAgentLoopTestHarness(root)
-  const agent = await root.agentLoop.create(SessionId('dm-a'), { provider: 'steer-test', model: 'test', cwd: workDir })
+  const agent = await createTestAgent(root, SessionId('dm-a'), { provider: 'steer-test', model: 'test', cwd: workDir })
 
   // Minimal real-contract sessionController exposing prompt() and updateQueue()
   // with the exact same agent.steer() / agent.followup() semantics as DSH.

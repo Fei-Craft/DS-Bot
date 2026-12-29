@@ -1,20 +1,18 @@
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import qrcode from 'qrcode-generator'
 import {
-  Collapse,
-  Dialog,
-  MaskedInput,
-  PopoverMenu,
   SelectMenu,
   SettingRow,
   SettingSection,
   StatusAlert,
   Switch,
   SwitchRow,
-  useAnchoredMenu,
-  useLinger,
   useStableBusyWidth,
-} from './ui/index.js'
+} from './ui/controls.js'
+import { MaskedInput } from './ui/deep-view-blocks.js'
+import { Dialog } from './ui/dialog.js'
+import { Collapse, PopoverMenu, useAnchoredMenu } from './ui/popover.js'
+import { useLinger } from './motion.js'
 import { ChevronDownIcon, ChevronUpIcon, PlusIcon } from './icons.js'
 import { dateLocale, hostText, t } from './i18n.js'
 import { browserPairingUrl } from './phone-browser.js'
@@ -129,7 +127,7 @@ function phoneErrorText(source) {
 
 function globalStatusText(phone) {
   if (phone.error) return phoneErrorText(phone)
-  if (!phone.on) return t('Off')
+  if (!phone.on) return null
   if (phone.status === 'online') {
     return (phone.phones ?? []).some(entry => entry.connected) ? t('Phone online') : t('Ready')
   }
@@ -559,7 +557,8 @@ function ChannelItem({
     const myGen = ++testGen.current
     setTesting(true)
     setTestResult(null)
-    void Promise.resolve(onTest(channel.id, draft))
+    const draftConfig = dirty && provider ? serializeDraftConfig(provider, draft) : undefined
+    void Promise.resolve(onTest(channel.id, draftConfig))
       .then((res) => {
         if (testGen.current !== myGen) return
         setTestResult(res ?? { ok: false, error: t('Could not reach the Server') })
@@ -904,7 +903,7 @@ export function PhonePage({ roster, actions, Section = SettingSection, Row = Set
   }
 
   const testChannel = actions.phoneChannelTest
-    ? (id => actions.phoneChannelTest(id))
+    ? ((id, draft) => actions.phoneChannelTest(draft !== undefined ? { id, config: draft } : id))
     : (actions.phoneTest ? ((_id, draft) => actions.phoneTest(draft?.server)) : null)
 
   const confirmRemoveChannel = () => {

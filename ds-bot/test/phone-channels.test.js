@@ -36,6 +36,8 @@ import {
 import {
   HostChannelRegistry,
   channelSecretKey,
+  createDirectLanProvider,
+  createTailscaleProvider,
   declaredSecretFieldKeys,
 } from '../src/host/phone-channels/index.js'
 import { SECRET_NAME } from '../src/host/secrets.js'
@@ -1403,4 +1405,421 @@ test('audit P2-4 & P2-5: cold-boot secret load avoids double-start, ssh.commands
   await rt.phoneEndpoint('phone-channel-update', { id: 'ssh', config: { managed: true, localPort: 0 } })
   const afterSshUpdate = await rt.phoneEndpoint('phone-channel-update', { id: 'ssh', config: { managed: false } })
   assert.equal(afterSshUpdate.channels.find(c => c.id === 'ssh').config.localPort, 8789)
+})
+
+test('PR #4822 review fixes: direct-lan/tailscale stop coalescing, plugin: namespace enforcement, serialized channel CRUD + secret rollback, loadSecrets error retry, persistent version, and phone-pair official-relay preference', async (t) => {
+  // 1. P1 #1: direct-lan stop() coalesces concurrent abort + explicit stop() until TCP listener finishes closing.
+  let releaseDirectStop
+  let directStopped = false
+  const lanProvider = createDirectLanProvider({
+    refreshMs: 0,
+    networkInterfacesFn: () => ({
+      en0: [{ address: '192.168.50.10', family: 'IPv4', internal: false, netmask: '255.255.255.0' }],
+    }),
+  })
+  const lanInst = lanProvider.create(
+    {
+      createLocalDirectListener: async ({ host, port }) => ({
+        host,
+        port: port || 8789,
+        stop: () => new Promise(resolve => {
+          releaseDirectStop = () => {
+            directStopped = true
+            resolve()
+          }
+        }),
+      }),
+    },
+    { bindMode: 'auto', port: 8789 },
+  )
+  const abortCtrl = new AbortController()
+  await lanInst.start(abortCtrl.signal)
+  let secondStopResolved = false
+  abortCtrl.abort()
+  const stop2 = lanInst.stop().then(() => { secondStopResolved = true })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(directStopped, false)
+  assert.equal(secondStopResolved, false, 'second concurrent stop() must await in-flight DirectHostLink.stop()')
+  releaseDirectStop()
+  await stop2
+  assert.equal(directStopped, true)
+  assert.equal(secondStopResolved, true)
+
+  // 2. P1 #2: tailscale assigns bridge BEFORE awaiting createdBridge.start() so stop() awaits teardown cleanly.
+  let releaseServeCmd
+  let serveActive = false
+  const serveCmds = []
+  const persistedTargets = []
+  const tsProvider = createTailscaleProvider({
+    probeTailscaleFn: async () => ({
+      running: true,
+      ip: '100.64.1.2',
+      dnsName: 'studio.tail1234.ts.net',
+      cliPath: '/usr/bin/tailscale',
+      httpsEnabled: true,
+    }),
+    execFileFn: async (_file, args) => {
+      serveCmds.push(args.join(' '))
+      if (args.includes('status') && args.includes('--json')) {
+        return {
+          stdout: JSON.stringify({
+            Web: serveActive
+              ? { 'studio.tail1234.ts.net:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:41234' } } } }
+              : {},
+          }),
+          stderr: '',
+        }
+      }
+      if (args.includes('--bg')) {
+        await new Promise(resolve => { releaseServeCmd = resolve })
+        serveActive = true
+        return { stdout: '', stderr: '' }
+      }
+      if (args.includes('off')) serveActive = false
+      return { stdout: '', stderr: '' }
+    },
+    serveOwnedStore: {
+      getPreviousTargets: () => [],
+      persistForPort: (_port, targets) => { persistedTargets.push(targets) },
+    },
+  })
+  const tsInst = tsProvider.create(
+    {
+      createLocalDirectListener: async ({ host }) => ({
+        host,
+        port: 41234,
+        stop: async () => {},
+      }),
+    },
+    { useServe: true, servePort: 8443, localPort: 0, publicUrl: '' },
+  )
+  const tsAbort = new AbortController()
+  const tsStartPromise = tsInst.start(tsAbort.signal)
+  await until(() => releaseServeCmd, fn => typeof fn === 'function')
+  let tsStopResolved = false
+  tsAbort.abort()
+  const tsStopPromise = tsInst.stop().then(() => { tsStopResolved = true })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(tsStopResolved, false, 'tailscale stop() must await in-flight serve --bg write before resolving')
+  releaseServeCmd()
+  await Promise.all([tsStartPromise, tsStopPromise])
+  assert.equal(tsStopResolved, true)
+  assert.ok(serveCmds.some(cmd => cmd.includes('off')), 'aborted TailscaleServeBridge must tear down route before stop() resolves')
+
+  // 3. P2 #2: HostChannelRegistry rejects non-builtin provider types outside the plugin: prefix.
+  const reg = new HostChannelRegistry()
+  assert.throws(
+    () => reg.registerProvider({
+      type: 'acme:tunnel',
+      name: 'Acme',
+      defaultScope: 'wan',
+      fields: [],
+      validateConfig: () => ({}),
+      create: () => ({ start: async () => {}, stop: async () => {}, status: () => ({ state: 'off' }), endpoints: () => [] }),
+    }),
+    /must start with "plugin:"/,
+  )
+
+  // 4. P1 #3 + P2 #1 + P2 #3 + P2 #4 + P2 #5 + P2 #6 + P2 #7 on real installPhone runtime.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-pr4822-fixes-'))
+  const ctx = fakeContext()
+  const vault = new Map()
+  let vaultLocked = false
+  let failSetCount = 0
+  let failDeleteCount = 0
+  let failLoadSecrets = false
+  const rt = {
+    home,
+    ctx,
+    state: { revision: 1 },
+    load: async () => {},
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+    notifyLive: () => {},
+    loadSecrets: async () => {
+      if (failLoadSecrets) throw new Error('Vault I/O corrupt')
+      await new Promise(resolve => setTimeout(resolve, 15))
+    },
+    secretStoreStatus: () => ({ mode: 'plain', locked: vaultLocked, source: 'user' }),
+    secretValue: name => vault.get(name),
+    secretEndpoint: async (ep, body) => {
+      await new Promise(resolve => setTimeout(resolve, 10))
+      if (ep === 'secret-set') {
+        if (failSetCount > 0) {
+          failSetCount -= 1
+          if (failSetCount === 0) throw new Error('Vault disk full on key 2')
+        }
+        vault.set(body.name, body.value)
+        return { name: body.name }
+      }
+      if (ep === 'secret-delete') {
+        if (failDeleteCount > 0) {
+          failDeleteCount -= 1
+          if (failDeleteCount === 0) throw new Error('Vault delete failed on key 2')
+        }
+        if (!vault.has(body.name)) throw new Error('No such key')
+        vault.delete(body.name)
+        return true
+      }
+      return null
+    },
+  }
+  installPhone(rt, {
+    channelRetryBaseMs: 25,
+    channelRetryMaxMs: 50,
+  })
+  rt.phoneServe(async () => ({ ok: true, value: {} }))
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  rt.phoneChannels.registerProvider({
+    type: 'plugin:two-secrets',
+    name: 'Two Secrets',
+    multiInstance: false,
+    defaultScope: 'wan',
+    fields: [
+      { key: 'hostname', label: 'Host', type: 'text', required: true },
+      { key: 'keyA', label: 'Key A', type: 'secret', secret: true, required: true },
+      { key: 'keyB', label: 'Key B', type: 'secret', secret: true, required: true },
+    ],
+    validateConfig: raw => ({ hostname: String(raw.hostname ?? '').trim() }),
+    create: (_chCtx, config) => ({
+      async start() {},
+      async stop() {},
+      status: () => ({ state: 'online' }),
+      endpoints: () => [{ driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: `wss://${config.hostname}/v1/link` } }],
+    }),
+  })
+
+  // P2 #3a: locked vault rejects phone-channel-add cleanly before writing secrets.
+  vaultLocked = true
+  await assert.rejects(
+    () => rt.phoneEndpoint('phone-channel-add', {
+      id: 'ts-locked',
+      type: 'plugin:two-secrets',
+      config: { hostname: 'a.example' },
+      secrets: { keyA: 'valA', keyB: 'valB' },
+    }),
+    /Unlock Secrets vault/,
+  )
+  vaultLocked = false
+
+  // P2 #3b: partial multi-secret failure on phone-channel-add rolls back keyA cleanly (no orphan).
+  failSetCount = 2 // keyA succeeds, keyB throws
+  await assert.rejects(
+    () => rt.phoneEndpoint('phone-channel-add', {
+      id: 'ts-partial',
+      type: 'plugin:two-secrets',
+      config: { hostname: 'partial.example' },
+      secrets: { keyA: 'valA', keyB: 'valB' },
+    }),
+    /Vault disk full on key 2/,
+  )
+  assert.equal(vault.has(channelSecretKey('ts-partial', 'keyA')), false, 'keyA must be rolled back on keyB write failure')
+  assert.equal(rt.phoneView().channels.some(c => c.id === 'ts-partial'), false)
+
+  // P1 #3 + P2 #1: concurrent phone-channel-add for singleton provider serializes cleanly -> exactly 1 succeeds!
+  const [add1, add2] = await Promise.allSettled([
+    rt.phoneEndpoint('phone-channel-add', {
+      id: 'ts-one',
+      type: 'plugin:two-secrets',
+      config: { hostname: 'one.example' },
+      secrets: { keyA: 'alpha', keyB: 'beta' },
+    }),
+    rt.phoneEndpoint('phone-channel-add', {
+      id: 'ts-two',
+      type: 'plugin:two-secrets',
+      config: { hostname: 'two.example' },
+      secrets: { keyA: 'gamma', keyB: 'delta' },
+    }),
+  ])
+  assert.equal([add1, add2].filter(r => r.status === 'fulfilled').length, 1, 'concurrent singleton adds must allow exactly one')
+  assert.equal([add1, add2].filter(r => r.status === 'rejected').length, 1)
+  assert.equal(rt.phoneView().channels.filter(c => c.type === 'plugin:two-secrets').length, 1)
+
+  // P2 #4: partial multi-secret delete failure on phone-channel-remove restores keyA back into Vault!
+  const liveTwoSec = rt.phoneView().channels.find(c => c.type === 'plugin:two-secrets')
+  const origA = vault.get(channelSecretKey(liveTwoSec.id, 'keyA'))
+  const origB = vault.get(channelSecretKey(liveTwoSec.id, 'keyB'))
+  failDeleteCount = 2 // keyA deletes, keyB throws
+  await assert.rejects(
+    () => rt.phoneEndpoint('phone-channel-remove', { id: liveTwoSec.id }),
+    /Vault delete failed on key 2/,
+  )
+  assert.equal(vault.get(channelSecretKey(liveTwoSec.id, 'keyA')), origA, 'deleted keyA must be restored on keyB delete failure')
+  assert.equal(vault.get(channelSecretKey(liveTwoSec.id, 'keyB')), origB)
+  assert.equal(rt.phoneView().channels.some(c => c.id === liveTwoSec.id), true)
+
+  // P2 #5: rt.loadSecrets() rejection transitions channel to error and schedules retry (recovers when vault heals).
+  failLoadSecrets = true
+  await rt.phoneEndpoint('phone-channel-update', { id: 'official-relay', enabled: false })
+  await rt.phoneEndpoint('phone-set', { on: true })
+  await until(async () => rt.phoneView(), v => v.channels.find(c => c.id === liveTwoSec.id)?.status === 'error', 2_000)
+  assert.match(rt.phoneView().channels.find(c => c.id === liveTwoSec.id)?.error ?? '', /Vault I\/O corrupt/)
+  failLoadSecrets = false
+  await until(async () => rt.phoneView(), v => v.channels.find(c => c.id === liveTwoSec.id)?.status === 'online', 2_000)
+
+  // P2 #6: link-channels persists monotonic channelSyncVersion to phone.json across restarts.
+  const snapBeforeRestart = await rt.phoneEndpoint('link-channels', {})
+  const persistedJson = JSON.parse(readFileSync(join(home, 'phone.json'), 'utf8'))
+  assert.ok(persistedJson.channelSyncVersion >= snapBeforeRestart.version, 'served link-channels version must persist across restart')
+
+  // P2 #7: phone-pair prefers builtin:official-relay over Tailscale Serve (*.ts.net) and packs other channels in alt.
+  const pairHome = mkdtempSync(join(tmpdir(), 'dsb-pair-order-'))
+  const pairCtx = fakeContext()
+  const relay = await startRelayServer()
+  t.after(async () => {
+    await pairCtx.dispose()
+    await relay.close()
+    rmSync(pairHome, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const pairRt = {
+    home: pairHome,
+    ctx: pairCtx,
+    state: { revision: 1 },
+    load: async () => {},
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+    notifyLive: () => {},
+  }
+  installPhone(pairRt, {
+    createSocketFn: () => new WebSocket(relay.url),
+    networkInterfacesFn: () => ({
+      en0: [{ address: '127.0.0.1', family: 'IPv4', internal: false, netmask: '255.0.0.0' }],
+    }),
+    probeTailscaleFn: async () => ({
+      running: true,
+      ip: '100.64.9.9',
+      dnsName: 'office-mac.tail9999.ts.net',
+      cliPath: '/usr/bin/tailscale',
+      httpsEnabled: true,
+    }),
+    execFileFn: async (_file, args) => {
+      if (args.includes('status') && args.includes('--json')) return { stdout: JSON.stringify({ Web: {} }), stderr: '' }
+      return { stdout: '', stderr: '' }
+    },
+  })
+  pairRt.phoneServe(async () => ({ ok: true, value: {} }))
+  await pairRt.phoneEndpoint('phone-channel-add', { id: 'tailscale', type: 'builtin:tailscale', enabled: true, priority: 10, config: { useServe: true, servePort: 8443, localPort: 0, publicUrl: '' } })
+  await pairRt.phoneEndpoint('phone-channel-update', { id: 'official-relay', enabled: true, priority: 50 })
+  await pairRt.phoneEndpoint('phone-set', { on: true })
+  await until(async () => pairRt.phoneView(), v => (
+    v.channels.find(c => c.id === 'tailscale')?.status === 'online'
+    && v.channels.find(c => c.id === 'official-relay')?.status === 'online'
+  ), 5_000)
+  const pairedView = await pairRt.phoneEndpoint('phone-pair', {})
+  const parsedPair = parsePairingUri(pairedView.pairing.uri)
+  assert.equal(parsedPair.server, DEFAULT_SERVER, 'phone-pair must prefer official-relay as primary server over *.ts.net')
+  assert.ok(parsedPair.alt?.includes('wss://office-mac.tail9999.ts.net:8443/v1/link'), 'Tailscale Serve URL stays in alt')
+})
+
+test('PR #4824 review fixes: third-party loopback listener boundary, phone-channel-test draft config & cleanup, SSH localPort schema default, and authError/diagnostic redaction', async (t) => {
+  const { createSshProvider } = await import('../src/host/phone-channels/index.js')
+
+  // 1. P2 #3: SSH schema localPort default is 0; managed keeps 0, manual falls back 0 -> 8789.
+  const sshProvider = createSshProvider({})
+  const localPortField = sshProvider.fields.find(f => f.key === 'localPort')
+  assert.equal(localPortField.default, 0)
+  assert.equal(sshProvider.validateConfig({ managed: true, localPort: 0 }).localPort, 0)
+  assert.equal(sshProvider.validateConfig({ managed: false, localPort: 0 }).localPort, 8789)
+  assert.equal(sshProvider.validateConfig({ managed: false, localPort: 9123 }).localPort, 9123)
+
+  // 2. P1 #3 + P2 #2 + P2 #4 on real installPhone runtime.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-pr4824-fixes-'))
+  const ctx = fakeContext()
+  const secretToken = ['top', 'secret', 'diag', 'tok99'].join('-')
+  const vault = new Map([[channelSecretKey('third-party', 'apiKey'), secretToken]])
+  const rt = {
+    home,
+    ctx,
+    state: { revision: 1 },
+    load: async () => {},
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+    notifyLive: () => {},
+    loadSecrets: async () => {},
+    secretStoreStatus: () => ({ mode: 'plain', locked: false, source: 'user' }),
+    secretValue: name => vault.get(name),
+    secretEndpoint: async () => null,
+    redactSecrets: text => String(text).replaceAll(secretToken, '[secret:REDACTED]'),
+  }
+  installPhone(rt)
+  rt.phoneServe(async () => ({ ok: true, value: {} }))
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  let nonLoopbackErr = null
+  let testStopCalled = false
+  let testedDraftHost = null
+  rt.phoneChannels.registerProvider({
+    type: 'plugin:strict-boundary',
+    name: 'Strict Boundary',
+    defaultScope: 'wan',
+    fields: [
+      { key: 'hostname', label: 'Host', type: 'text', required: true },
+      { key: 'apiKey', label: 'API Key', type: 'secret', secret: true },
+    ],
+    validateConfig: raw => ({ hostname: String(raw?.hostname ?? '').trim() }),
+    create: (chCtx, config) => ({
+      async start() {
+        try {
+          await chCtx.createLocalDirectListener({ host: '192.168.1.99', port: 0 })
+        } catch (err) {
+          nonLoopbackErr = err
+        }
+      },
+      async stop() { testStopCalled = true },
+      status: () => ({
+        state: 'offline',
+        error: `failed with ${secretToken}`,
+        authError: `bearer ${secretToken}`,
+        diagnostic: { detail: `leak=${secretToken}`, closeReason: `token=${secretToken}` },
+      }),
+      endpoints: () => [],
+      async test() {
+        testedDraftHost = config.hostname
+        await assert.rejects(
+          () => chCtx.createLocalDirectListener({ host: '192.168.1.99', port: 0 }),
+          /loopback address/,
+        )
+        // Creating a valid loopback listener inside test() must be cleaned up automatically in finally.
+        const okListener = await chCtx.createLocalDirectListener({ host: '127.0.0.1', port: 0 })
+        assert.ok(okListener.port > 0)
+        return { ok: true, host: config.hostname }
+      },
+    }),
+  })
+
+  await rt.phoneEndpoint('phone-channel-update', { id: 'official-relay', enabled: false })
+  await rt.phoneEndpoint('phone-channel-add', {
+    id: 'third-party',
+    type: 'plugin:strict-boundary',
+    enabled: true,
+    config: { hostname: 'saved.example.com' },
+  })
+  await rt.phoneEndpoint('phone-set', { on: true })
+  await until(() => nonLoopbackErr !== null, Boolean, 2_000)
+  assert.match(nonLoopbackErr.message, /loopback address/, 'third-party provider start() must be blocked from non-loopback binds')
+
+  // P2 #4: syncRuntimeFromInstance redacts authError and diagnostic strings!
+  const view = rt.phoneView()
+  const chView = view.channels.find(c => c.id === 'third-party')
+  assert.equal(chView.error.includes(secretToken), false)
+  assert.equal(chView.authError.includes(secretToken), false, 'authError must be redacted')
+  assert.ok(view.diagnostic, 'diagnostic should be projected on phoneView')
+  assert.equal(view.diagnostic.detail.includes(secretToken), false, 'diagnostic.detail must be redacted')
+  assert.equal(view.diagnostic.closeReason.includes(secretToken), false, 'diagnostic.closeReason must be redacted')
+
+  // P2 #2 + P1 #3: phone-channel-test with draft config validates & tests draft without mutating saved config,
+  // blocks non-loopback listener binds, and calls tempInstance.stop() + listener cleanup in finally!
+  const draftTestRes = await rt.phoneEndpoint('phone-channel-test', {
+    id: 'third-party',
+    config: { hostname: 'unsaved-draft.example.com' },
+  })
+  assert.equal(draftTestRes.ok, true)
+  assert.equal(testedDraftHost, 'unsaved-draft.example.com')
+  assert.equal(testStopCalled, true, 'phone-channel-test must call tempInstance.stop() in finally')
+  assert.equal(
+    rt.phoneView().channels.find(c => c.id === 'third-party').config.hostname,
+    'saved.example.com',
+    'draft test must never mutate saved config',
+  )
 })

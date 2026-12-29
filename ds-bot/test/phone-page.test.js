@@ -537,7 +537,10 @@ test('PhonePage expands declarative fields (secret MaskedInput, select SelectMen
       testBtn.props.onClick()
       await flush()
       tree = draw()
-      assert.deepEqual(calls.find(c => c[0] === 'channel-test'), ['channel-test', 'cf-1'])
+      assert.deepEqual(calls.find(c => c[0] === 'channel-test'), [
+        'channel-test',
+        { id: 'cf-1', config: { hostname: 'edge.example.com', port: 8789 } },
+      ])
       assert.match(textOf(tree), /Reachable \(18 ms\)/)
 
       // Per-channel Remove opens canonical confirm Dialog warning about stored secrets before deleting.
@@ -820,6 +823,58 @@ test('PhonePage restores localPort 8789 when disabling Tailscale Serve or manage
         'channel-update',
         'ssh',
         { config: { managed: false, localPort: 8789, publicUrl: '' } },
+      ])
+    } finally {
+      unmount()
+    }
+  })
+})
+
+test('PR #4824 review fix: Test button sends unsaved draft config to phoneChannelTest before Save', async () => {
+  await withFakeDom(async () => {
+    const testPayloads = []
+    const phone = {
+      on: true,
+      status: 'online',
+      channels: [
+        {
+          id: 'custom-relay',
+          type: 'builtin:custom-relay',
+          label: 'Custom relay',
+          enabled: true,
+          priority: 40,
+          status: 'online',
+          config: { server: 'wss://saved-old.example/v1/link' },
+          endpoints: [],
+        },
+      ],
+      availableProviders: BUILTIN_PROVIDERS,
+      phones: [],
+      pairing: null,
+    }
+    const { draw, unmount } = mountPhonePage({
+      phone,
+      actions: {
+        phoneChannelTest: async (payload) => {
+          testPayloads.push(payload)
+          return { ok: true, message: 'OK' }
+        },
+      },
+    })
+    try {
+      let tree = draw()
+      const row = findAll(tree, n => n.props?.['data-channel-id'] === 'custom-relay')[0]
+      findAll(row, n => n.type === 'button' && n.props?.className === 'bt-phone-ch-main')[0].props.onClick()
+      tree = draw()
+      const expanded = findAll(tree, n => n.props?.['data-channel-id'] === 'custom-relay')[0]
+      const urlInput = findAll(expanded, n => n.type === 'input' && n.props?.value === 'wss://saved-old.example/v1/link')[0]
+      urlInput.props.onChange({ target: { value: 'wss://draft-new.example/v1/link' } })
+      tree = draw()
+      const updated = findAll(tree, n => n.props?.['data-channel-id'] === 'custom-relay')[0]
+      findAll(updated, n => n.type === 'button' && textOf(n) === 'Test')[0].props.onClick()
+      await flush()
+      assert.deepEqual(testPayloads, [
+        { id: 'custom-relay', config: { server: 'wss://draft-new.example/v1/link' } },
       ])
     } finally {
       unmount()

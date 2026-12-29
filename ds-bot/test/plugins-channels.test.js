@@ -1223,3 +1223,153 @@ test('audit hardening: custom channel-preset rejects shadowing IDs, host createL
   assert.notEqual(connectedPhone.channelId, 'official-relay', 'plugin must never spoof another channelId on HostLinkHub')
   assert.match(connectedPhone.channelId, /^plugin:ext_spoof-listener:\d+$/)
 })
+
+test('PR #4823 review fixes: tailscale async persistForPort abort & startPromise stop, third-party namespace alignment, and custom-relay allowCloudAuth=false', async () => {
+  const {
+    createCustomRelayProvider,
+    createSshProvider,
+    createTailscaleProvider,
+  } = await import('../src/host/phone-channels/index.js')
+  const { validateChannelProvider, validateChannelPreset } = await import('../src/host/plugins/channel-sdk.js')
+  const { sanitizeChannelDescriptor, parsePairingUri, pairingUri, generateKeyPair, deviceIdFor } = await import('../link.js')
+
+  // 1. P2 #1: tailscale onBeforeWrite returns persistForPort promise -> async rejection aborts tailscale serve --bg write!
+  const serveCmds = []
+  const tsFailPersist = createTailscaleProvider({
+    probeTailscaleFn: async () => ({
+      running: true,
+      ip: '100.64.2.3',
+      dnsName: 'desk.tail55.ts.net',
+      cliPath: '/usr/bin/tailscale',
+      httpsEnabled: true,
+    }),
+    execFileFn: async (_file, args) => {
+      serveCmds.push(args.join(' '))
+      if (args.includes('status') && args.includes('--json')) return { stdout: JSON.stringify({ Web: {} }), stderr: '' }
+      return { stdout: '', stderr: '' }
+    },
+    serveOwnedStore: {
+      getPreviousTargets: () => [],
+      persistForPort: async () => { throw new Error('disk persist failed') },
+    },
+  })
+  const tsInst1 = tsFailPersist.create(
+    { createLocalDirectListener: async ({ host }) => ({ host, port: 44444, stop: async () => {} }) },
+    { useServe: true, servePort: 8443, localPort: 0, publicUrl: '' },
+  )
+  await tsInst1.start(new AbortController().signal)
+  assert.equal(tsInst1.status().state, 'offline')
+  assert.equal(serveCmds.some(cmd => cmd.includes('--bg')), false, 'rejected async onBeforeWrite must abort tailscale serve --bg')
+
+  // 2. P1 #1: ssh stop() awaits in-flight createLocalDirectListener before resolving!
+  let releaseSshListener
+  let sshListenerStopped = false
+  const sshProvider = createSshProvider({})
+  const sshInst = sshProvider.create(
+    {
+      createLocalDirectListener: () => new Promise(resolve => {
+        releaseSshListener = () => resolve({
+          host: '127.0.0.1',
+          port: 45555,
+          stop: async () => { sshListenerStopped = true },
+        })
+      }),
+    },
+    { managed: false, localPort: 0, target: '', sshPort: 22, identityFile: '', remoteBind: '127.0.0.1', remotePort: 8787, publicUrl: '' },
+  )
+  const sshStart = sshInst.start(new AbortController().signal)
+  await until(() => typeof releaseSshListener === 'function', Boolean)
+  let sshStopDone = false
+  const sshStop = sshInst.stop().then(() => { sshStopDone = true })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(sshStopDone, false, 'ssh stop() must await in-flight createLocalDirectListener')
+  releaseSshListener()
+  await Promise.all([sshStart, sshStop])
+  assert.equal(sshStopDone, true)
+  assert.equal(sshListenerStopped, true)
+
+  // 3. P2 #2: validateChannelProvider requires plugin:, validateChannelPreset requires preset:/plugin:,
+  //    and client sanitizeChannelDescriptor / parsePairingUri block loopback for ALL non-builtin/non-local types.
+  assert.throws(
+    () => validateChannelProvider({
+      type: 'acme:tunnel',
+      name: 'Acme',
+      defaultScope: 'wan',
+      fields: [],
+      validateConfig: () => ({}),
+      create: () => ({ start: async () => {}, stop: async () => {}, status: () => ({ state: 'off' }), endpoints: () => [] }),
+    }),
+    /must start with "plugin:"/,
+  )
+  assert.throws(
+    () => validateChannelPreset({
+      type: 'corp-relay',
+      defaultScope: 'wan',
+      fields: [],
+      staticUrl: 'wss://relay.example.com/v1/link',
+    }),
+    /must start with "preset:" or "plugin:"/,
+  )
+  for (const thirdPartyType of ['preset:evil', 'acme:tunnel', 'plugin:evil']) {
+    assert.equal(
+      sanitizeChannelDescriptor({
+        id: 'ch-1',
+        type: thirdPartyType,
+        label: 'Loopback',
+        priority: 10,
+        enabled: true,
+        driver: 'ws-link',
+        scope: 'lan',
+        dial: { driver: 'ws-link', url: 'ws://127.0.0.1:8789/v1/link' },
+      }),
+      null,
+      `sanitizeChannelDescriptor must reject loopback for third-party type ${thirdPartyType}`,
+    )
+  }
+  const kp = generateKeyPair()
+  const hostKeys = { ...kp, deviceId: deviceIdFor(kp.publicKey) }
+  const v2Payload = Buffer.from(JSON.stringify([
+    { id: 'c1', type: 'acme:tunnel', driver: 'ws-link', scope: 'lan', dial: { driver: 'ws-link', url: 'ws://127.0.0.1:8789/v1/link' } },
+  ])).toString('base64url')
+  const badV2Query = new URLSearchParams({
+    v: '2',
+    ch: v2Payload,
+    host: hostKeys.deviceId,
+    key: hostKeys.publicKey,
+    code: '123456',
+    name: 'PC',
+  })
+  const badV2Uri = `dsbot://pair?${badV2Query}`
+  assert.throws(() => parsePairingUri(badV2Uri), /invalid channel descriptors/)
+  assert.ok(pairingUri({ server: 'wss://relay.example.com/v1/link', hostDeviceId: hostKeys.deviceId, hostKey: hostKeys.publicKey, code: '123456', name: 'PC' }).startsWith('dsbot://'))
+
+  // 4. P2 #3: builtin:custom-relay declares usesCloudAuth: false AND never invokes resolveCloudToken at runtime.
+  let tokenLookups = 0
+  const hubStub = {
+    hostDeviceId: hostKeys.deviceId,
+    hostPublicKey: hostKeys.publicKey,
+    acceptCarrierSession: () => ({ accepted: false, code: 'STOPPED', message: 'stopped' }),
+  }
+  const customProvider = createCustomRelayProvider({
+    defaultServer: 'wss://relay.dsbot.app/v1/link',
+    getHostIdentity: () => hostKeys,
+    getAccessToken: () => 'tok-host',
+    getHostName: () => 'TestPC',
+    resolveCloudToken: async () => { tokenLookups += 1; return 'tok-should-never-be-fetched' },
+    createSocketFn: () => {
+      const sock = {
+        readyState: 0,
+        binaryType: 'arraybuffer',
+        close() { this.readyState = 3 },
+      }
+      queueMicrotask(() => { sock.onclose?.({ code: 1006, reason: '' }) })
+      return sock
+    },
+  })
+  assert.equal(customProvider.usesCloudAuth, false)
+  const customInst = customProvider.create({ channelId: 'custom-relay', hub: hubStub }, { server: 'wss://self-hosted.example.com/v1/link' })
+  await customInst.start(new AbortController().signal)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  await customInst.stop()
+  assert.equal(tokenLookups, 0, 'builtin:custom-relay must never resolve Cloud Auth tokens')
+})
