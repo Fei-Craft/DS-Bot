@@ -1,27 +1,6 @@
 import { answerKeepsCard } from './learning-answer.js'
 
-export { answerKeepsCard } from './learning-answer.js'
-
-// A waiting card goes after the last turn that ended before it was proposed, else
-// after the latest turn, else to the dock. An answered card stays where it was
-// answered: when no turn ended before it was proposed, after the last one that
-// ended before the answer; it never goes to the dock.
-export function proposalPlacement(proposal, turns) {
-  const settled = proposal?.outcome !== undefined
-  if (!Number.isFinite(proposal?.at) || typeof turns?.values !== 'function') return { kind: settled ? 'none' : 'dock' }
-  const lastBy = (time) => {
-    let found
-    for (const location of turns.values()) {
-      const end = location?.end?.time
-      if (location?.status !== 'closed' || !Number.isFinite(end) || end > time) continue
-      if (found === undefined || end > found.end.time || (end === found.end.time && location.turn > found.turn)) found = location
-    }
-    return found
-  }
-  const turn = (lastBy(proposal.at) ?? lastBy(settled ? proposal.settledAt ?? proposal.at : Infinity))?.turn
-  if (turn === undefined) return { kind: settled ? 'none' : 'dock' }
-  return { kind: 'turn', turn }
-}
+export { answerKeepsCard, proposalPlacement } from './learning-answer.js'
 
 export function fileLines(text) {
   const body = String(text ?? '').replace(/\n+$/, '')

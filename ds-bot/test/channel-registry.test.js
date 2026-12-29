@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
+import * as acorn from 'acorn'
 import { apply } from '../index.js'
 import { INLINE_CHANNEL_ROUTES, PREFIX_CHANNEL_ROUTES } from '../src/host/channel.js'
 import { createChannelRegistry } from '../src/host/channel-registry.js'
@@ -27,23 +26,22 @@ const TEAM = {
   questions: {},
 }
 
-function loadParsers() {
-  const candidates = [
-    process.env.DSH_HARNESS,
-    join(PLUGIN_ROOT, 'dev', 'harness'),
-    join(PLUGIN_ROOT, '..', 'deepseek-harness'),
-  ]
-  try {
-    const common = execFileSync('git', ['-C', PLUGIN_ROOT, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim()
-    candidates.push(join(dirname(common), 'deepseek-harness'))
-  } catch {}
-  const harness = candidates.find(dir => dir && existsSync(join(dir, 'node_modules', 'acorn', 'package.json')))
-  if (!harness) throw new Error('Could not locate acorn in DSH_HARNESS or dev/harness; run `npm run harness` first')
-  const req = createRequire(join(harness, 'package.json'))
-  return { acorn: req('acorn'), walk: req('acorn-walk') }
+function walkSimple(node, visitors) {
+  if (!node || typeof node !== 'object') return
+  if (Array.isArray(node)) {
+    for (const item of node) walkSimple(item, visitors)
+    return
+  }
+  if (typeof node.type === 'string') {
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end') continue
+      if (value && typeof value === 'object') walkSimple(value, visitors)
+    }
+    visitors[node.type]?.(node)
+  }
 }
 
-const { acorn, walk } = loadParsers()
+const walk = { simple: walkSimple }
 
 function parseFile(relPath) {
   const source = readFileSync(join(PLUGIN_ROOT, relPath), 'utf8')
