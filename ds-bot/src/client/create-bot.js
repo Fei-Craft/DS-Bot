@@ -166,12 +166,10 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         !chosen ? h('span', { className: 'bt-note' }, modelsFor(roster.models).length > 0
           ? t('Pick a model here, or the Bot asks for one in its chat.')
           : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.')) : null) : null,
-      !local ? h('div', { className: 'bt-field' },
-        h('span', { className: 'bt-field-label' }, t('Work mode')),
-        h(WorkMode, {
-          mode: routing.workMode, model: routing.workerModel, actions, roster, portalRef, disabled: busy,
-          change: patch => setRouting(prev => ({ ...prev, ...patch })),
-        })) : null,
+      !local ? h(WorkMode, {
+        mode: routing.workMode, model: routing.workerModel, actions, roster, portalRef, disabled: busy,
+        change: patch => setRouting(prev => ({ ...prev, ...patch })),
+      }) : null,
       !local ? h('div', { className: 'bt-field' },
         h('span', { className: 'bt-field-label' }, t('Agent preset')),
         h(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
