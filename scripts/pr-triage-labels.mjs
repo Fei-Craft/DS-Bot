@@ -245,29 +245,44 @@ export function parseReviewComment(text) {
   }
 }
 
-export function inferPrTypeLabel({ title = '', headRef = '' } = {}) {
+const CONVENTIONAL_TITLE_RE =
+  /^(?:\[[^\]]+\]\s*)?([a-z][a-z0-9-]*)(?:\([^)]*\))?!?\s*(?::\s+|：\s*)\S/i
+
+function isReleaseOrBackmergeRef(cleanRef) {
+  return (
+    /^(?:chore\/)?(?:release|merge-main)(?:[/-]|$)/i.test(cleanRef) ||
+    /^revert(?:[/-]|$)/i.test(cleanRef)
+  )
+}
+
+export function isExcludedTriagePr({ title = '', headRef = '' } = {}) {
   const cleanTitle = String(title || '').trim()
   const cleanRef = String(headRef || '').trim()
   if (
     /^(?:release|revert)(?:[\s:(：]|$)/i.test(cleanTitle) ||
     /^chore\((?:release|merge-main)\)!?\s*(?::|：)/i.test(cleanTitle)
   ) {
-    return null
+    return true
   }
-  const isReleaseOrBackmergeRef =
-    /^(?:chore\/)?(?:release|merge-main)(?:[/-]|$)/i.test(cleanRef) ||
-    /^revert(?:[/-]|$)/i.test(cleanRef)
-  const titleMatch = /^(?:\[[^\]]+\]\s*)?([a-z][a-z0-9-]*)(?:\([^)]*\))?!?\s*(?::\s+|：\s*)\S/i.exec(cleanTitle)
+  if (!isReleaseOrBackmergeRef(cleanRef)) return false
+  const titleMatch = CONVENTIONAL_TITLE_RE.exec(cleanTitle)
   if (titleMatch) {
     const rawPrefix = titleMatch[1].toLowerCase()
     const mapped = TYPE_PREFIX_MAP[rawPrefix]
-    if (mapped) {
-      if (rawPrefix === 'chore' && isReleaseOrBackmergeRef) return null
-      return mapped
-    }
+    if (mapped && rawPrefix !== 'chore') return false
   }
+  return true
+}
 
-  if (isReleaseOrBackmergeRef) return null
+export function inferPrTypeLabel({ title = '', headRef = '' } = {}) {
+  if (isExcludedTriagePr({ title, headRef })) return null
+  const cleanTitle = String(title || '').trim()
+  const cleanRef = String(headRef || '').trim()
+  const titleMatch = CONVENTIONAL_TITLE_RE.exec(cleanTitle)
+  if (titleMatch) {
+    const mapped = TYPE_PREFIX_MAP[titleMatch[1].toLowerCase()]
+    if (mapped) return mapped
+  }
   const refMatch = /^([a-z][a-z0-9-]*)\//i.exec(cleanRef)
   if (refMatch) {
     return TYPE_PREFIX_MAP[refMatch[1].toLowerCase()] || null
@@ -400,9 +415,12 @@ export function inferPrAreaLabels(changedFiles = []) {
 export function planPrAreaLabelDiff({
   currentLabels = [],
   changedFiles = [],
+  title = '',
+  headRef = '',
   action = 'opened',
 } = {}) {
   if (action !== 'opened') return { toAdd: [], toRemove: [] }
+  if (isExcludedTriagePr({ title, headRef })) return { toAdd: [], toRemove: [] }
   const currentSet = new Set(currentLabels)
   if (PR_AREA_LABELS.some((label) => currentSet.has(label))) {
     return { toAdd: [], toRemove: [] }

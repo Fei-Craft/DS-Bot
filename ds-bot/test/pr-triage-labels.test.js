@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import {
   inferPrAreaLabels,
   inferPrTypeLabel,
+  isExcludedTriagePr,
   parseAgentLine,
   parseReviewComment,
   planPrAreaLabelDiff,
@@ -274,6 +275,54 @@ describe('inferPrAreaLabels and planPrAreaLabelDiff', () => {
         action: 'edited',
       }),
       { toAdd: [], toRemove: [] },
+    )
+  })
+
+  it('skips area labels for release-cut, main->dev backmerge, and revert PRs', () => {
+    const releaseFiles = [
+      { filename: 'CHANGELOG.md' },
+      { filename: 'ds-bot/package.json' },
+      { filename: 'ds-bot/src/shared/release-notes-generated.js' },
+    ]
+    const hostFiles = [{ filename: 'ds-bot/src/host/events/router.js' }]
+
+    for (const [label, prMeta, files] of [
+      ['release: v0.5.0 on chore/release-*', { title: 'release: v0.5.0', headRef: 'chore/release-0.5.0' }, releaseFiles],
+      ['chore(release): v0.5.0 on chore/release-*', { title: 'chore(release): v0.5.0', headRef: 'chore/release-0.5.0' }, releaseFiles],
+      ['plain prose release title on chore/release-*', { title: 'Prepare v0.5.0 release', headRef: 'chore/release-v0.5.0' }, releaseFiles],
+      ['cut-release backmerge PR on chore/merge-main-*', { title: 'chore: merge v0.5.0 from main into dev', headRef: 'chore/merge-main-0.5.0' }, releaseFiles],
+      ['chore(merge-main): backmerge title', { title: 'chore(merge-main): sync v0.5.0 into dev', headRef: 'sync-main' }, hostFiles],
+      ['GitHub revert PR title', { title: 'Revert "fix(events): keep watch running"', headRef: 'fix/revert-watch' }, hostFiles],
+      ['revert/* branch without conventional prefix', { title: 'Undo broken change', headRef: 'revert/4780-events' }, hostFiles],
+    ]) {
+      assert.equal(isExcludedTriagePr(prMeta), true, `expected excluded: ${label}`)
+      assert.deepEqual(
+        planPrAreaLabelDiff({
+          currentLabels: [],
+          changedFiles: files,
+          title: prMeta.title,
+          headRef: prMeta.headRef,
+          action: 'opened',
+        }),
+        { toAdd: [], toRemove: [] },
+        `must not add area/* for: ${label}`,
+      )
+    }
+
+    // Explicit non-chore Conventional Commit title on a release-* branch still gets area/* labels.
+    assert.equal(
+      isExcludedTriagePr({ title: 'docs: document release flow', headRef: 'chore/release-docs' }),
+      false,
+    )
+    assert.deepEqual(
+      planPrAreaLabelDiff({
+        currentLabels: [],
+        changedFiles: [{ filename: 'docs/release.md' }],
+        title: 'docs: document release flow',
+        headRef: 'chore/release-docs',
+        action: 'opened',
+      }),
+      { toAdd: ['area/docs'], toRemove: [] },
     )
   })
 })

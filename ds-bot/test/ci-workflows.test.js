@@ -363,6 +363,7 @@ describe('CI workflow separation and path classification', () => {
     assert.match(String(triageWf.concurrency?.group || ''), /pr-triage-retarget-/, 'pr-triage-labels.yml must isolate base-retarget concurrency lane')
     const triageScript = triageWf.jobs['sync-labels'].steps.find((s) => s.with?.script)?.with?.script || ''
     assert.match(triageScript, /base_ref_changed/, 'pr-triage-labels.yml must durably reject approvals predating base_ref_changed')
+    assert.match(triageScript, /planPrAreaLabelDiff\(\{[^}]*\btitle:[^}]*\bheadRef:/u, 'pr-triage-labels.yml must pass title and headRef into planPrAreaLabelDiff')
     assert.equal(triageWf.jobs['pr-merge-guard'], undefined, 'pr-merge-guard must live in its own workflow file')
 
     // Isolated pr-merge-guard.yml: no issue_comment/pull_request_review triggers, handles all milestone lifecycle events (including deleted), distinct job vs status context names.
@@ -1333,6 +1334,7 @@ describe('CI workflow separation and path classification', () => {
     const fixtureOnlyAppMentions = new Set([
       'host-cycles.test.js',
       'into-transcript.test.js',
+      'pr-triage-labels.test.js',
       'release-milestone.test.js',
       'start-script.test.js',
       'test-changed.test.js',

@@ -383,7 +383,13 @@ jobs:
 
                 if (helper && action === 'opened') {
                   const hasExistingArea = helper.PR_AREA_LABELS.some((l) => current.has(l));
-                  if (!hasExistingArea) {
+                  const excludedFromArea =
+                    typeof helper.isExcludedTriagePr === 'function' &&
+                    helper.isExcludedTriagePr({
+                      title: pr.title || '',
+                      headRef: pr.head?.ref || '',
+                    });
+                  if (!hasExistingArea && !excludedFromArea) {
                     try {
                       const [{ data: livePr }, prFiles] = await Promise.all([
                         github.rest.pulls.get({
@@ -408,6 +414,8 @@ jobs:
                         const areaDiff = helper.planPrAreaLabelDiff({
                           currentLabels: [...current],
                           changedFiles: prFiles,
+                          title: livePr?.title || pr.title || '',
+                          headRef: livePr?.head?.ref || pr.head?.ref || '',
                           action,
                         });
                         if (areaDiff.toAdd.length > 0) {
