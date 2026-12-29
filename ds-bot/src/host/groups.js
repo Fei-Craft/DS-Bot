@@ -8439,6 +8439,7 @@ export function install(rt) {
         for (let j = i; j < idleColdRooms.length; j += 1) schedulePendingRoomLedgerRetry(idleColdRooms[j].id)
         return
       }
+      const stopGen = roomStopGen.get(room.id) ?? 0
       const pending = recoverRoom(room)
       let timer
       const outcome = await Promise.race([
@@ -8452,7 +8453,7 @@ export function install(rt) {
         void pending.catch((error) => {
           if (disposed || rt.readOnly?.() !== undefined || rt.roomOf(room.id) !== room) return
           rt.warn?.('ds-bot: background cold room recovery for %s failed: %s', room.id, error?.message ?? error)
-          schedulePendingRoomLedgerRetry(room.id)
+          schedulePendingRoomLedgerRetry(room.id, { stopGen })
         })
         for (let j = i + 1; j < idleColdRooms.length; j += 1) schedulePendingRoomLedgerRetry(idleColdRooms[j].id)
         return
@@ -9012,7 +9013,7 @@ export function install(rt) {
               finalizeLateTurnDelivery(exchangeId)
             }
             if (ledgerDispatchSeqs.length > 0) {
-              schedulePendingRoomLedgerRetry(room.id, { resetBackoff: true })
+              schedulePendingRoomLedgerRetry(room.id, { stopGen: round.stopGen, resetBackoff: true })
             }
           },
           shouldEnqueue: (agent) => {

@@ -2041,3 +2041,71 @@ test('R7: a late reconstructed inbox write cannot retry a parked row', async t =
   assert.equal(reads.mock.callCount(), 0, 'a late inbox write must respect the failed Stop')
   assert.ok(!delivered.some(text => text.includes('pending 20')))
 })
+
+async function lateFlushAfterFailedStop(t) {
+  const harness = await retryRoom(t)
+  const { rt, append, recover } = harness
+  const flush = Promise.withResolvers()
+  t.after(() => flush.resolve())
+  const deliver = rt.deliver
+  let settled
+  rt.deliver = async args => {
+    if (settled) return deliver(args)
+    // Delivery can time out before the member session finishes flushing.
+    assert.deepEqual(args.ledgerDispatchSeqs, [1])
+    settled = flush.promise.then(() => args.onFlushSettled({ ok: true, rejected: false }))
+    await flush.promise
+    return { ok: true }
+  }
+  await append(1)
+  await recover()
+  await waitForLedgerEffect(() => settled)
+  assert.ok(settled, 'the ledger dispatch reached the member flush')
+  await append(2)
+  await rejectRoomCancellation(t)
+  await assert.rejects(rt.stopRoomWork('r1'), /cancel write failed/)
+  assert.ok(!rt.ledger.records('group-r1').some(row => row.cancelled === true))
+  const timers = t.mock.method(globalThis, 'setTimeout')
+  flush.resolve()
+  await settled
+  const armed = timers.mock.callCount()
+  timers.mock.restore()
+  await Promise.allSettled(rt.roomRounds('r1'))
+  await loopTurn(5)
+  return { ...harness, armed }
+}
+
+test('late flush: a pre-stop settlement cannot rearm a failed cancellation', async t => {
+  const { rt, ctx, tick, emit, delivered, armed } = await lateFlushAfterFailedStop(t)
+  const reads = t.mock.method(rt, 'readSessionEvidence')
+  const { agent } = await ctx.sessionController.resolveAgent('r1')
+  await emit('agent/status', { agent, status: 'idle' })
+  await tick(2)
+  assert.deepEqual({ armed, reads: reads.mock.callCount(), delivered },
+    { armed: 0, reads: 0, delivered: [] }, 'late flush and idle must leave the room parked')
+})
+
+test('late flush: explicit recovery can still wake the parked room', async t => {
+  const { recover, delivered, tick } = await lateFlushAfterFailedStop(t)
+  await recover()
+  await tick(2)
+  await waitForLedgerEffect(() => delivered.some(text => text.includes('pending 2')))
+  assert.ok(delivered.some(text => text.includes('pending 2')), 'explicit recovery must reach the pending row')
+})
+
+test('late startup: a cold scan rejection cannot retry after a failed Stop', async t => {
+  const { rt, append, tick, delivered, warnings } = await retryRoom(t)
+  const hold = suspendOnce(t, rt.ledger, 'hasBookAsync', book => book === 'group-r1')
+  const startup = rt.settleRoomBatches()
+  await Promise.race([hold.started, startup.then(() => assert.fail('expected the idle room scan'))])
+  t.mock.timers.tick(maxLedgerRetryMs)
+  await startup
+  await append(1)
+  await rejectRoomCancellation(t)
+  await assert.rejects(rt.stopRoomWork('r1'), /cancel write failed/)
+  hold.fail(new Error('late startup read failed'))
+  await loopTurn(5)
+  assert.ok(warnings.some(line => line.includes('late startup read failed')))
+  await tick(2)
+  assert.deepEqual(delivered, [], 'a background scan failure must respect Stop')
+})
