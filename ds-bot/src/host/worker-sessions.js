@@ -8,6 +8,7 @@ import { splitRef } from './text.js'
 import { WORKER_REF_PREFIX } from '../shared/worker-source.js'
 import { WORKER_LIMITS, activeWorker, checkBatchSize, waitingWorker } from './worker-journal.js'
 import { compactResult, workerEnvelope, workerHistory, workerJobOutcome, workerReceipt, workerTurn } from './worker-receipt.js'
+import { workerLive } from './worker-live.js'
 import { workerRoute } from './worker-routing.js'
 
 const workerOnly = new Set(['worker_report', 'worker_ask_router'])
@@ -28,9 +29,14 @@ const workerId = required('Exact worker_id from worker_start or worker_list.')
 const wakesTurn = message => !isContextOnlySource(message?.source) && message?.source?.role !== 'task-handoff'
 const needsRouter = w => w.report.askRouter === true || (w.delivery === 'synthesize' && w.status !== 'stopped' && !waitingWorker(w))
 const output = { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: value }] }
+const RECEIPT_STATES = {
+  partial: 'partial result', needs_verification: 'needs checking', failed: 'failed', stopped: 'stopped',
+  needs_input: 'waiting for an answer', blocked: 'blocked',
+}
 const receiptText = w => {
+  const state = RECEIPT_STATES[w.status]
   const result = compactResult(w)
-  return [`${result.title} (${w.status})`, result.summary, result.gap, result.artifacts, result.worker_check].filter(Boolean).join('\n')
+  return [state ? `${result.title} (${state})` : result.title, result.summary, result.gap, result.artifacts, result.worker_check].filter(Boolean).join('\n')
 }
 const briefOf = w => ({
   id: w.id, botId: w.botId, roomId: w.roomId, title: w.title, status: w.status, model: w.model,
@@ -75,9 +81,12 @@ export function install(rt) {
     return !peerTurn(id, info)
   }
   const workerOf = id => owners.get(id)
-  const redact = (w, value) => w.roomId && rt.redactGroupVaultScope
+  const redact = (w, value) => w?.roomId && rt.redactGroupVaultScope
     ? rt.redactGroupVaultScope(w, value) : rt.redactSecrets?.(value) ?? value
   let disposed = false
+  const describe = (w, entry) => rt.doingOf?.(entry, undefined, value => redact(w, value)) ?? {}
+  // A Worker's own Session never reaches the feed, so its steps push the view themselves.
+  const live = workerLive({ describe, changed: () => (rt.notifyLive ?? rt.bumpLive)?.('work') })
 
   function remember(w) {
     // The first visible turn is provisional until DSH has classified it.
@@ -103,6 +112,7 @@ export function install(rt) {
     clearTimeout(scheduleRetry)
     off?.()
     owners.clear()
+    live.clear()
     awaitingFirstTurn.clear()
     for (const { timer } of jobChecks.values()) clearTimeout(timer)
     jobChecks.clear()
@@ -206,7 +216,7 @@ export function install(rt) {
     }
     const instruction = w.report.askRouter ? 'A Worker needs your decision. Answer via worker_send with expected_revision from this request, only from the authorized brief or known facts. If the revision changed, discard this decision. If unclear, ask the user. Do not grant permissions or send secrets.'
       : wake ? 'Synthesize one concise answer for the user from these Worker receipts. Preserve uncertainty. Do not dispatch more work.'
-      : w.delivery === 'silent' ? 'Silent Worker receipt. No response requested.' : 'Worker result already shown to the user.'
+      : w.delivery === 'silent' ? 'Silent Worker receipt. No response requested.' : `${w.fromUser ? 'The user started this Worker directly. ' : ''}Worker result already shown to the user.`
     db.receiveMessage({
       workId: work.workId, kind: wake ? 'result' : 'note', wake, dedupKey: key, dshIdempotencyKey: key,
       payload: {
@@ -218,6 +228,8 @@ export function install(rt) {
       },
     })
   }
+  // A chat that has not run since the app started only has its saved tail.
+  const lastTurnOf = id => rt.latestTurnOf?.(id) ?? rt.chatTail?.(id)?.latestTurn
   function visibleTurn(sessionId, turn) {
     if (!Number.isInteger(turn) || turn < 1) return null
     const hidden = rt.state?.exchangeTurns?.[sessionId]
@@ -287,7 +299,7 @@ export function install(rt) {
       // Display late results at the current conversation edge, not on a
       // request the user may have scrolled past. Keep the original provenance.
       const sessionId = !w.roomId && rt.chatOf(w.botId)
-      const turn = sessionId && visibleTurn(sessionId, rt.latestTurnOf?.(sessionId))
+      const turn = sessionId && visibleTurn(sessionId, lastTurnOf(sessionId))
       const anchor = sessionId && (sessionId !== w.parentSessionId || turn > (w.parentTurn ?? -1))
         ? { sessionId, turn: Number.isInteger(turn) ? turn : null } : undefined
       // settle checks the run and Session in its transaction. A separate read
@@ -306,6 +318,7 @@ export function install(rt) {
       return
     }
     if (!settled) return
+    live.forget(settled)
     clearTimeout(jobChecks.get(w.runId)?.timer)
     jobChecks.delete(w.runId)
     clearTimeout(settlementRetries.get(w.runId))
@@ -406,6 +419,7 @@ export function install(rt) {
     }
     const w = workerOf(session.id)
     if (!w) return
+    if (w.status === 'running') live.event(w, event)
     const jobEnded = event.type === 'job/settled' && jobChecks.has(w.runId)
     if (!jobEnded && (event.type !== 'turn/end' || w.status !== 'running')) return
     const run = w.runId
@@ -480,7 +494,7 @@ export function install(rt) {
         await rt.ensureCapabilities?.(sid)
         await checkWorkerFolder(w)
         if (!current(w)) return
-        const running = journal().change(w, ['starting'], { status: 'running' })
+        const running = journal().change(w, ['starting'], { status: 'running', startedAt: Date.now() })
         if (!running) return
         w = running
         changed(w)
@@ -626,9 +640,12 @@ export function install(rt) {
       const evidence = await rt.readSessionEvidence(sid)
       if (access(botId, id, roomId).runId !== w.runId) throw new Error('Worker changed; check its status first')
       if (evidence?.status !== 'ok') throw new Error('Worker history is unavailable')
-      lines.push(...workerHistory(evidence.events, text => redact(w, text)))
+      // An earlier Session keeps its own vault and redaction scope.
+      const scope = { ...w, sessionId: sid }
+      lines.push(...workerHistory(evidence.events, text => redact(scope, text), call => describe(scope, { calls: new Map([['', call]]) })))
     }
-    for (const edit of w.unapplied ?? []) lines.push({ role: 'unapplied', text: `Not executed: ${redact(w, edit)}` })
+    if (activeWorker(w)) lines.push(...live.steps(w))
+    for (const edit of w.unapplied ?? []) lines.push({ role: 'unapplied', text: redact(w, edit) })
     return lines
   }
   async function retireWorkers(botId, roomId) {
@@ -653,6 +670,7 @@ export function install(rt) {
         const row = ledger.retire(latest)
         if (!row) continue
         remember(row)
+        live.forget(row)
         retired.push(row)
       }
       await archiveRetired(ledger, retired)
@@ -756,6 +774,25 @@ export function install(rt) {
     }
     return { worker_id: worker.id, ...briefOf(worker) }
   }
+  /** The user's own order, from the panel: any configured model, and a result card in the chat. */
+  function startUserWorker(botId, { goal, model, profile, effort }, key) {
+    const bot = rt.botOf(botId)
+    if (!bot || retiringOwner(botId)) throw new Error('Unknown Bot')
+    requireRouter(botId)
+    if (typeof goal !== 'string' || !goal.trim()) throw new Error('A Worker needs a goal')
+    const parentSessionId = rt.chatOf(botId)
+    const { worker, created } = journal().accept({
+      botId, ...workerRoute(model ? { ...bot, workerModel: model } : bot, rt.state?.prefs?.workerConfig, profile ? { profile, model, effort } : { effort }),
+      answerOnly: false, fromUser: true, delivery: 'direct', parentSessionId, parentTurn: lastTurnOf(parentSessionId),
+      title: redact({ botId }, goal.trim()).split('\n')[0].slice(0, 120),
+      workDir: rt.workDirOf({ botId }) ?? rt.teamFolder(), input: [goal.trim()], attachments: [],
+    }, key)
+    if (created) {
+      changed(worker)
+      schedule()
+    }
+    return publicRow(worker)
+  }
   function tool(name, description, parameters, run) {
     rt.teamTools.push(defineTool({
       name, description, parameters, output,
@@ -833,7 +870,7 @@ export function install(rt) {
   tool('worker_report', 'Report the result to the Router, then end this turn. Never claim unchecked success.', {
     status: required('completed, partial, failed, blocked or needs_input'), summary: required('One concise factual result or specific question'),
     gap: { type: 'string', description: 'Anything missing or not verified' },
-    artifacts: { type: 'string', description: 'Paths or references of actual deliverables' },
+    artifacts: { type: 'string', description: 'Paths or references of actual deliverables, one path per line in backticks' },
     verification: { type: 'string', description: 'Checks actually performed, with results' },
   })
   tool('worker_ask_router', 'Pause for one decision from the Router, then end the turn. In groups, the question goes to the original room.', {
@@ -843,23 +880,45 @@ export function install(rt) {
   function publicWorkersOf(botId, roomId, before) {
     const members = roomId ? rt.roomOf(roomId)?.members ?? [] : undefined
     const page = rt.existingCoordDb?.()?.workers?.page(botId, roomId, before, members) ?? []
-    return page.map(w => {
-      const row = briefOf(w)
-      // A turn may only become hidden at turn/end, after the receipt landed.
-      if (!roomId && w.report) {
-        const sid = w.resultSessionId ?? w.parentSessionId
-        const turn = w.resultSessionId ? w.resultTurn : w.parentTurn
-        if (sid && rt.state?.exchangeTurns?.[sid]?.includes(turn)) {
-          row.resultSessionId = sid
-          row.resultTurn = visibleTurn(sid, turn)
-        }
+    return page.map(w => publicRow(w))
+  }
+  /** One Worker of a chat, however old: a card can point past the pages the roster carries. */
+  function publicWorkerOf(botId, roomId, id) {
+    const w = rt.existingCoordDb?.()?.workers?.get(id)
+    if (!w || w.status === 'retired' || w.roomId !== roomId || (!roomId && w.botId !== botId) || !hasOwner(w)) throw new Error('Unknown Worker')
+    return publicRow(w)
+  }
+  function publicRow(w) {
+    const row = { ...briefOf(w), effort: w.effort, startedAt: w.startedAt, workDir: w.workDir }
+    // A turn may only become hidden at turn/end, after the receipt landed.
+    if (!w.roomId && w.report) {
+      const sid = w.resultSessionId ?? w.parentSessionId
+      const turn = w.resultSessionId ? w.resultTurn : w.parentTurn
+      if (sid && rt.state?.exchangeTurns?.[sid]?.includes(turn)) {
+        row.resultSessionId = sid
+        row.resultTurn = visibleTurn(sid, turn)
       }
-      return row
-    })
+    }
+    return row
+  }
+  // The run of every Worker that holds an execution slot, by Worker ID.
+  function workerWorkView() {
+    const view = {}
+    for (const w of owners.values()) {
+      if (!['running', 'stopping'].includes(w.status) || !hasOwner(w)) continue
+      view[w.id] = { since: w.startedAt, ...live.of(w) }
+    }
+    return view
+  }
+  function noteWorkerActivity(sessionId, doing, keepWaiting, step) {
+    const w = workerOf(sessionId)
+    if (w?.status === 'running') live.local(w, doing, keepWaiting, step && redact(w, step))
   }
   Object.assign(rt, {
+    workerWorkView, noteWorkerActivity,
+    redactWorkerText: (sessionId, text) => redact(workerOf(sessionId), text),
     isRouterPrimarySession: router, workerToolAllowed: allowed, recoverWorkers,
-    stopWorker, stopRoomWorkers, sendWorker, retireWorkers, inspectWorker,
-    publicWorkersOf,
+    startUserWorker, stopWorker, stopRoomWorkers, sendWorker, retireWorkers, inspectWorker,
+    publicWorkersOf, publicWorkerOf,
   })
 }
