@@ -7401,8 +7401,13 @@ export function install(rt) {
         return next()
       }
       // A cancelled step or a spent compaction pass stops before condense; the
-      // pruning above still ran.
-      if (payload.signal?.aborted || softCondenseSpent.has(agent.id)) return next()
+      // pruning above still ran. Keep the grown() throttle meaningful: record the
+      // post-prune base so an unchanged step does not rescan pruning every time.
+      if (payload.signal?.aborted) return next()
+      if (softCondenseSpent.has(agent.id)) {
+        partBase.set(agent.id, afterPrune ?? tokens)
+        return next()
+      }
       let condensed = false
       if (canCompact) {
         condensed = await condense(agent, lines, { inTurn: true, signal: payload.signal, outcome: { overflow: false } })
@@ -10487,6 +10492,7 @@ export function install(rt) {
     hardPreStepBackoff.delete(sessionId)
     midTurnCondensed.delete(sessionId)
     softCondenseSpent.delete(sessionId)
+    softCondenseSignature.delete(sessionId)
     deferredSwitch.delete(sessionId)
     deferredPrune.delete(sessionId)
     folderRetry.delete(sessionId)

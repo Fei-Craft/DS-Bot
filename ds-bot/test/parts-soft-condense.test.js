@@ -261,6 +261,33 @@ test('an aborted soft step skips condense and does not latch; a later live step 
   assert.equal(host.getTokens(), 14_000)
 })
 
+test('a spent soft latch still advances partBase after pruning so grown() throttles retries', async () => {
+  let pruneCalls = 0
+  const host = buildSoftHost({
+    tokens: 38_000,
+    warm: true,
+    onCompact: () => null,
+    pruner: {
+      pruneContent: () => [{ type: 'text', text: '[pruned]' }],
+      pruneSession: () => {
+        pruneCalls += 1
+        return { pruned: [], charsRemoved: 0 }
+      },
+    },
+  })
+  // Step 1: warm cache, condense fails and latches; fallback pruning yields nothing.
+  assert.equal(await host.runStep(2), host.next)
+  assert.equal(host.counts().condenseCalls, 1)
+  const callsAfterFirst = pruneCalls
+  // Step 2: grown past check/4 (3k) above partBase 38k -> the spent branch prunes.
+  host.setTokens(41_500)
+  assert.equal(await host.runStep(3), host.next)
+  assert.equal(pruneCalls, callsAfterFirst + 1, 'the spent latch still runs pruning when grown')
+  // Step 3: same tokens -> partBase was advanced to 41.5k, so grown() throttles the rescan.
+  assert.equal(await host.runStep(4), host.next)
+  assert.equal(pruneCalls, callsAfterFirst + 1, 'unchanged tokens must not rescan pruning every pre-step')
+})
+
 test('a cancellation during soft condense is not recorded as a failure', async () => {
   let first = true
   let cancel
