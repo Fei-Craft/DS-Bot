@@ -40,9 +40,16 @@ const lastFailedChunkUrls = new Map()
 const localeAttempts = new Map()
 let localeTestHooks = null
 let customChunkLoader = null
+let chunkLoaderGen = 0
+const pendingRetryCancels = new Set()
 
 export function setLocaleChunkLoader(loader) {
-  customChunkLoader = typeof loader === 'function' ? loader : null
+  const next = typeof loader === 'function' ? loader : null
+  if (next === customChunkLoader) return
+  customChunkLoader = next
+  chunkLoaderGen += 1
+  pendingLoads.clear()
+  for (const cancel of Array.from(pendingRetryCancels)) cancel()
 }
 
 function bustLocaleUrl(url, attempt) {
@@ -196,25 +203,38 @@ export function ensureLocale(tag, options = {}) {
   if (!loader) return Promise.resolve(null)
   const retries = options.retries ?? localeTestHooks?.retries ?? DEFAULT_LOCALE_RETRIES
   const retryDelayMs = options.retryDelayMs ?? localeTestHooks?.retryDelayMs ?? DEFAULT_LOCALE_RETRY_DELAY_MS
+  const startGen = chunkLoaderGen
   const promise = (async () => {
     let lastErr
     for (let tries = 0; tries <= retries; tries += 1) {
+      if (chunkLoaderGen !== startGen) return null
       const attempt = localeAttempts.get(lang) ?? 0
       try {
         const pack = await loader(attempt)
+        if (chunkLoaderGen !== startGen) return null
         registerLocalePack(lang, pack)
         return loadedPacks.get(lang) ?? pack
       } catch (err) {
+        if (chunkLoaderGen !== startGen) return null
         lastErr = err
         localeAttempts.set(lang, attempt + 1)
         if (tries < retries && retryDelayMs > 0) {
-          await new Promise(resolve => setTimeout(resolve, retryDelayMs * (tries + 1)))
+          await new Promise((resolve) => {
+            const finish = () => {
+              clearTimeout(timer)
+              pendingRetryCancels.delete(finish)
+              resolve()
+            }
+            const timer = setTimeout(finish, retryDelayMs * (tries + 1))
+            pendingRetryCancels.add(finish)
+          })
+          if (chunkLoaderGen !== startGen) return null
         }
       }
     }
     throw lastErr
   })().finally(() => {
-    pendingLoads.delete(lang)
+    if (pendingLoads.get(lang) === promise) pendingLoads.delete(lang)
   })
   pendingLoads.set(lang, promise)
   return promise
@@ -316,6 +336,7 @@ export function installLocale(locale, options = {}) {
     const lang = resolveLangKey(active)
     if (lang !== 'en' && !loadedPacks.has(lang)) {
       void ensureLocale(lang).catch((err) => {
+        if (disposed) return
         console.error(`ds-bot: failed to load locale "${lang}"`, err)
         onLoadError?.(lang, err)
       })

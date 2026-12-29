@@ -2114,6 +2114,11 @@ describe('CI workflow separation and path classification', () => {
     for (const rel of expectedAllowlist) {
       assert.ok(publishReleaseRuns.includes(rel), `publish-release must explicitly allowlist ${rel}`)
     }
+    assert.match(
+      publishReleaseRuns,
+      /if \[ -f ds-bot\/src\/shared\/locale-assets\.js \]; then\s+allowlisted_files\+=\("\$\{locale_allowlisted_files\[@\]\}"\)/u,
+      'publish-release must require split locale artifacts only on trees that define ds-bot/src/shared/locale-assets.js',
+    )
 
     const prepareMergeRun = (prepareJob.steps || []).map((s) => String(s.run || '')).join('\n')
     assert.match(prepareMergeRun, /git merge --no-edit "\$BASE_SHA" -m "Merge \$BASE_REF into \$TARGET_BRANCH"/u)

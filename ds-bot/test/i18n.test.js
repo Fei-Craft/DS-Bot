@@ -889,3 +889,43 @@ test('plugin slot availability host errors and Use Bot Browser translate across 
     off()
   }
 })
+
+test('setLocaleChunkLoader(null) cancels pending ensureLocale retries during teardown without falling back to default import', async () => {
+  i18nMod.setLocaleTestHooks({ resetLangs: ['ja'] })
+  try {
+    let calls = 0
+    i18nMod.setLocaleChunkLoader(async () => {
+      calls += 1
+      throw new Error('transient network failure')
+    })
+
+    const start = Date.now()
+    const pending = ensureLocale('ja', { retries: 2, retryDelayMs: 5000 })
+    // Let attempt 0 reject and enter the retry delay window.
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(calls, 1)
+
+    // Unmount clears the plugin chunk loader during the retry delay.
+    i18nMod.setLocaleChunkLoader(null)
+    const result = await pending
+    assert.equal(result, null)
+    assert.ok(Date.now() - start < 2000, 'teardown must cancel retry timer immediately instead of waiting')
+    assert.equal(isLocaleLoaded('ja'), false, 'cancelled load must not fall back to default import or register ja')
+    assert.equal(calls, 1)
+
+    // Remount with a working loader succeeds cleanly.
+    i18nMod.setLocaleChunkLoader(async () => ({
+      JA: { Settings: '設定' },
+      HOST_ERRORS_JA: [],
+      DSH_JA: {},
+    }))
+    const reloaded = await ensureLocale('ja', { retries: 0 })
+    assert.equal(reloaded?.dict?.Settings, '設定')
+    assert.equal(isLocaleLoaded('ja'), true)
+  } finally {
+    i18nMod.setLocaleChunkLoader(null)
+    i18nMod.setLocaleTestHooks({ resetLangs: ['ja'] })
+    i18nMod.setLocaleTestHooks(null)
+  }
+})
+

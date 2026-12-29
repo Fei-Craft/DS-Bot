@@ -484,6 +484,9 @@ jobs:
             README.zh.md
             CHANGELOG.md
             ds-bot/client.js
+            ds-bot/src/shared/release-notes-generated.js
+          )
+          locale_allowlisted_files=(
             ds-bot/assets/locales/zh.js
             ds-bot/assets/locales/zh-tw.js
             ds-bot/assets/locales/ja.js
@@ -491,8 +494,10 @@ jobs:
             ds-bot/assets/locales/es.js
             ds-bot/assets/locales/fr.js
             ds-bot/assets/locales/de.js
-            ds-bot/src/shared/release-notes-generated.js
           )
+          if [ -f ds-bot/src/shared/locale-assets.js ]; then
+            allowlisted_files+=("${locale_allowlisted_files[@]}")
+          fi
           for rel in "${allowlisted_files[@]}"; do
             src="$RUNNER_TEMP/release-files/$rel"
             if [ ! -f "$src" ] || [ -L "$src" ]; then

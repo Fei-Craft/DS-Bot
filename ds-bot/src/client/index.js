@@ -153,8 +153,9 @@ export function apply(ctx) {
     })
     return () => {
       releaseInitial()
+      const disposedFiber = fiber.dispose()
       setLocaleChunkLoader(null)
-      return fiber.dispose()
+      return disposedFiber
     }
   }, 'ds-bot: interface copy lifecycle')
   const sessionStatus = createSessionStatusSource(ctx)

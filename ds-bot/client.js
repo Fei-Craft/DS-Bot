@@ -97,7 +97,12 @@ var require_de = __commonJS({
 
 // src/client/i18n.js
 function setLocaleChunkLoader(loader) {
-  customChunkLoader = typeof loader === "function" ? loader : null;
+  const next = typeof loader === "function" ? loader : null;
+  if (next === customChunkLoader) return;
+  customChunkLoader = next;
+  chunkLoaderGen += 1;
+  pendingLoads.clear();
+  for (const cancel of Array.from(pendingRetryCancels)) cancel();
 }
 function bustLocaleUrl(url, attempt) {
   if (typeof url !== "string" || !url) return url;
@@ -205,25 +210,38 @@ function ensureLocale(tag, options = {}) {
   if (!loader) return Promise.resolve(null);
   const retries = options.retries ?? localeTestHooks?.retries ?? DEFAULT_LOCALE_RETRIES;
   const retryDelayMs = options.retryDelayMs ?? localeTestHooks?.retryDelayMs ?? DEFAULT_LOCALE_RETRY_DELAY_MS;
+  const startGen = chunkLoaderGen;
   const promise = (async () => {
     let lastErr;
     for (let tries = 0; tries <= retries; tries += 1) {
+      if (chunkLoaderGen !== startGen) return null;
       const attempt = localeAttempts.get(lang) ?? 0;
       try {
         const pack = await loader(attempt);
+        if (chunkLoaderGen !== startGen) return null;
         registerLocalePack(lang, pack);
         return loadedPacks.get(lang) ?? pack;
       } catch (err) {
+        if (chunkLoaderGen !== startGen) return null;
         lastErr = err;
         localeAttempts.set(lang, attempt + 1);
         if (tries < retries && retryDelayMs > 0) {
-          await new Promise((resolve2) => setTimeout(resolve2, retryDelayMs * (tries + 1)));
+          await new Promise((resolve2) => {
+            const finish = () => {
+              clearTimeout(timer3);
+              pendingRetryCancels.delete(finish);
+              resolve2();
+            };
+            const timer3 = setTimeout(finish, retryDelayMs * (tries + 1));
+            pendingRetryCancels.add(finish);
+          });
+          if (chunkLoaderGen !== startGen) return null;
         }
       }
     }
     throw lastErr;
   })().finally(() => {
-    pendingLoads.delete(lang);
+    if (pendingLoads.get(lang) === promise) pendingLoads.delete(lang);
   });
   pendingLoads.set(lang, promise);
   return promise;
@@ -312,6 +330,7 @@ function installLocale(locale, options = {}) {
     const lang = resolveLangKey(active);
     if (lang !== "en" && !loadedPacks.has(lang)) {
       void ensureLocale(lang).catch((err) => {
+        if (disposed) return;
         console.error(`ds-bot: failed to load locale "${lang}"`, err);
         onLoadError?.(lang, err);
       });
@@ -419,7 +438,7 @@ function mdLabels() {
   }
   return labels;
 }
-var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, SUPPORTED_LOCALES, DATE_LOCALES, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, customChunkLoader, dshLocaleLoader, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, localeChangeListeners, zhTwTools, fill, service, bound, inReaderScript, dateLocale, labels;
+var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, SUPPORTED_LOCALES, DATE_LOCALES, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, customChunkLoader, chunkLoaderGen, pendingRetryCancels, dshLocaleLoader, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, localeChangeListeners, zhTwTools, fill, service, bound, inReaderScript, dateLocale, labels;
 var init_i18n = __esm({
   "src/client/i18n.js"() {
     NAMESPACE = "ds-bot";
@@ -452,6 +471,8 @@ var init_i18n = __esm({
     localeAttempts = /* @__PURE__ */ new Map();
     localeTestHooks = null;
     customChunkLoader = null;
+    chunkLoaderGen = 0;
+    pendingRetryCancels = /* @__PURE__ */ new Set();
     dshLocaleLoader = (key, load) => async (attempt = 0) => {
       const k = key.toUpperCase();
       const mod = await importLocaleChunk(key, load, attempt);
@@ -117798,8 +117819,9 @@ function apply(ctx) {
     });
     return () => {
       releaseInitial();
+      const disposedFiber = fiber.dispose();
       setLocaleChunkLoader(null);
-      return fiber.dispose();
+      return disposedFiber;
     };
   }, "ds-bot: interface copy lifecycle");
   const sessionStatus = createSessionStatusSource(ctx);
