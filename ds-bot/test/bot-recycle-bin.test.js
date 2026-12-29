@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -4383,14 +4383,14 @@ test('restoreBotMemory rejects symlinked memory/bots parent even when target dir
   assert.equal(ok, false, 'restoreBotMemory must reject symlinked memory/bots parent even when target dir does not exist')
   assert.equal(existsSync(join(outside, 'vault')), false)
 
-  // Restore real memory/bots dir and verify privacy protects leftover .purging-* staging dir.
+  // Restore real memory/bots dir and verify privacy protects a leftover .purging-* staging dir
+  // even when privateArchives has archivePath cleared after purge.
   rmSync(join(host.home, 'memory', 'bots'), { recursive: true, force: true })
   mkdirSync(join(host.home, 'memory', 'bots'), { recursive: true })
+  await host.rt.purgeDeletedBot('vault')
   const purgingDir = join(host.home, 'memory', 'archive', '.purging-vault-leftover')
   mkdirSync(purgingDir, { recursive: true })
   writeFileSync(join(purgingDir, 'MEMORY.md'), '# Leftover secret\n')
-  // Simulate privateArchives having archivePath cleared after purge.
-  await host.rt.purgeDeletedBot('vault')
   const directOwner = await host.rt.privateOwnerOf(join(purgingDir, 'MEMORY.md'), { self: 'chief' })
   assert.ok(directOwner, 'direct read of .purging-* staging dir must stay blocked by privacy')
   const searchOwner = await host.rt.privateOwnerOf(join(host.home, 'memory', 'archive'), { self: 'chief', search: true })
@@ -5060,6 +5060,120 @@ test('releaseArchive blocks releasing a private Bot while it is still in state.p
   assert.equal((host.rt.state.pendingPurges ?? []).length, 0)
   await host.rt.releaseArchive('vault')
   assert.equal(host.rt.state.privateArchives.some(item => item.id === 'vault'), false, 'releaseArchive should succeed after pendingPurge finishes')
+})
+
+test('purgeDeletedBot fails closed and preserves privacy protection when removing staged archive fails', async (t) => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-staged-rm-fail-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      vault: { id: 'vault', name: 'Vault', role: 'Secret', instructions: 'Private', private: true, workDir, capabilities: [], packs: [] },
+    },
+  })
+  let lockedDir
+  t.after(async () => {
+    if (lockedDir) {
+      try { chmodSync(lockedDir, 0o700) } catch { /* ignore */ }
+    }
+    await host.stop()
+  })
+  await host.rt.load()
+
+  const activeMemDir = join(host.home, 'memory', 'bots', 'vault')
+  mkdirSync(join(activeMemDir, 'nested'), { recursive: true })
+  writeFileSync(join(activeMemDir, 'MEMORY.md'), '# Secret\n')
+  writeFileSync(join(activeMemDir, 'nested', 'secret.md'), '# Nested secret\n')
+
+  await host.rt.deleteBot('vault')
+  const deleted = host.rt.state.deletedBots.find(item => item.id === 'vault')
+  assert.ok(deleted?.archivePath && existsSync(deleted.archivePath))
+
+  // Lock the nested directory so renaming targetArchive -> .purging-* succeeds,
+  // but recursive rm(stagedArchive) fails with EACCES.
+  lockedDir = join(deleted.archivePath, 'nested')
+  chmodSync(lockedDir, 0o500)
+
+  await assert.rejects(
+    () => host.rt.purgeDeletedBot('vault'),
+    /Could not permanently delete archived memory/,
+    'purgeDeletedBot must fail closed when rm(stagedArchive) throws',
+  )
+
+  // Archive must be restored back from .purging-*, and deletedBots + privateArchives must stay intact.
+  assert.equal(existsSync(deleted.archivePath), true, 'failed staged archive rm must rename archive back to targetArchive')
+  const archiveNames = readdirSync(join(host.home, 'memory', 'archive'))
+  assert.equal(archiveNames.some(name => name.startsWith('.purging-')), false, 'no leftover .purging-* directory should remain when rename-back succeeds')
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'vault'), true, 'vault must remain in deletedBots after failed purge')
+  assert.equal(host.rt.state.privateArchives.some(item => item.id === 'vault' && item.archivePath === deleted.archivePath), true, 'privateArchives.archivePath must stay protected after failed purge')
+  const owner = await host.rt.privateOwnerOf(join(deleted.archivePath, 'MEMORY.md'), { self: 'chief' })
+  assert.ok(owner, 'private archived memory must stay protected after failed purge')
+
+  // Restore permissions and verify retry succeeds cleanly.
+  chmodSync(lockedDir, 0o700)
+  lockedDir = undefined
+  await host.rt.purgeDeletedBot('vault')
+  assert.equal(existsSync(deleted.archivePath), false, 'retry after unlocking must remove archived memory')
+  assert.equal(host.rt.state.deletedBots.length, 0)
+  assert.equal(host.rt.state.privateArchives.find(item => item.id === 'vault')?.archivePath, undefined)
+})
+
+test('purgeDeletedBot fails closed while a leftover .purging-* directory for that Bot cannot be removed', async (t) => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-leftover-purging-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      vault: { id: 'vault', name: 'Vault', role: 'Secret', instructions: 'Private', private: true, workDir, capabilities: [], packs: [] },
+    },
+  })
+  let lockedDir
+  t.after(async () => {
+    if (lockedDir) {
+      try { chmodSync(lockedDir, 0o700) } catch { /* ignore */ }
+    }
+    await host.stop()
+  })
+  await host.rt.load()
+
+  const activeMemDir = join(host.home, 'memory', 'bots', 'vault')
+  mkdirSync(join(activeMemDir, 'nested'), { recursive: true })
+  writeFileSync(join(activeMemDir, 'nested', 'secret.md'), '# Secret\n')
+
+  await host.rt.deleteBot('vault')
+  const deleted = host.rt.state.deletedBots.find(item => item.id === 'vault')
+  assert.ok(deleted?.archivePath && existsSync(deleted.archivePath))
+
+  // Simulate a previous attempt where targetArchive was renamed to .purging-vault-*
+  // and both rm and rename-back failed.
+  const leftoverStaged = join(host.home, 'memory', 'archive', '.purging-vault-leftover')
+  renameSync(deleted.archivePath, leftoverStaged)
+  lockedDir = join(leftoverStaged, 'nested')
+  chmodSync(lockedDir, 0o500)
+
+  await assert.rejects(
+    () => host.rt.purgeDeletedBot('vault'),
+    /Could not permanently delete archived memory/,
+    'purgeDeletedBot must not report success while a leftover .purging-<bot>-* directory cannot be removed',
+  )
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'vault'), true, 'vault must stay in deletedBots while leftover .purging-* exists')
+  assert.equal(host.rt.state.privateArchives.some(item => item.id === 'vault' && item.archivePath === deleted.archivePath), true, 'privateArchives must stay protected while leftover .purging-* exists')
+  const owner = await host.rt.privateOwnerOf(join(leftoverStaged, 'nested', 'secret.md'), { self: 'chief' })
+  assert.ok(owner, 'leftover .purging-* secret file must remain protected by privacy')
+
+  // Unlock and verify retry removes the leftover .purging-* directory and completes cleanup.
+  chmodSync(lockedDir, 0o700)
+  lockedDir = undefined
+  await host.rt.purgeDeletedBot('vault')
+  assert.equal(existsSync(leftoverStaged), false, 'retry must remove leftover .purging-* directory')
+  assert.equal(host.rt.state.deletedBots.length, 0)
+  assert.equal(host.rt.state.privateArchives.find(item => item.id === 'vault')?.archivePath, undefined)
 })
 
 

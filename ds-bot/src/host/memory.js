@@ -294,10 +294,41 @@ export function install(rt) {
     return true
   }
 
+  const purgeStagedDirsForBot = async (parentDir, isArchive, botId, lease) => {
+    const prefix = `.purging-${safeId(botId)}-`
+    let names
+    try {
+      const info = await lstat(parentDir)
+      if (info.isSymbolicLink() || !info.isDirectory()) return
+      names = await readdir(parentDir)
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return
+      throw error
+    }
+    for (const name of names) {
+      if (!name.startsWith(prefix)) continue
+      const stagedPath = join(parentDir, name)
+      const ok = isArchive
+        ? await assertRealArchiveDir(stagedPath, { allowMissing: true })
+        : await assertRealBotDir(stagedPath, { allowMissing: true })
+      if (!ok) continue
+      assertWriteLease(lease, 'memory/purge')
+      try {
+        await rm(stagedPath, { recursive: true, force: true })
+      } catch (rmError) {
+        scheduleStagedPurgeRetry()
+        throw rmError
+      }
+    }
+  }
+
   // Atomically stages any leftover `activeDir` and `targetArchive` to sibling `.purging-*`
   // directories BEFORE running non-atomic recursive `rm`. Both paths are validated first;
   // `activeDir` is staged and removed before touching `targetArchive` (renaming `stagedActive`
   // back on `rm` failure) so an `activeDir` permission/lock error leaves `targetArchive` intact.
+  // If removing `stagedArchive` fails, restore `targetArchive` (when possible), schedule a
+  // runtime cleanup retry for any leftover `.purging-*` dir, and rethrow so the caller keeps
+  // `deletedBots`/`pendingPurges`/`privateArchives` protection intact until removal succeeds.
   const purgeBotMemoryDirs = async (activeDir, targetArchive, botId, lease, onActiveRemoved) => {
     const activeExists = await assertRealBotDir(activeDir, { allowMissing: true })
     if (activeExists && !isDeletedWithoutActiveBot(botId)) return false
@@ -313,6 +344,7 @@ export function install(rt) {
       } catch (rmError) {
         await rename(stagedActive, activeDir).catch((restoreErr) => {
           safeWarn('ds-bot: could not restore staged active memory %s after purge failure: %s', stagedActive, restoreErr)
+          scheduleStagedPurgeRetry()
         })
         throw rmError
       }
@@ -325,9 +357,15 @@ export function install(rt) {
       try {
         await rm(stagedArchive, { recursive: true, force: true })
       } catch (rmError) {
-        safeWarn('ds-bot: staged purge directory %s could not be fully removed yet (will retry on cleanup): %s', stagedArchive, rmError)
+        await rename(stagedArchive, targetArchive).catch((restoreErr) => {
+          safeWarn('ds-bot: could not restore staged archive %s after purge failure: %s', stagedArchive, restoreErr)
+          scheduleStagedPurgeRetry()
+        })
+        throw rmError
       }
     }
+    await purgeStagedDirsForBot(dirname(activeDir), false, botId, lease)
+    await purgeStagedDirsForBot(resolve(join(root, 'archive')), true, botId, lease)
     return true
   }
 
@@ -425,8 +463,43 @@ export function install(rt) {
     return true
   }
 
+  async function sweepStagedPurgeDirs() {
+    if (disposed || !canWriteNow()) return
+    const targets = [
+      { parentDir: resolve(join(root, 'archive')), isArchive: true },
+      { parentDir: resolve(join(root, 'bots')), isArchive: false },
+    ]
+    for (const { parentDir, isArchive } of targets) {
+      if (disposed || !canWriteNow()) return
+      let names
+      try {
+        const info = await lstat(parentDir)
+        if (info.isSymbolicLink() || !info.isDirectory()) continue
+        names = await readdir(parentDir)
+      } catch {
+        continue
+      }
+      for (const name of names) {
+        if (disposed || !canWriteNow()) return
+        if (!name.startsWith('.purging-')) continue
+        const stagedPath = join(parentDir, name)
+        await queued(async () => {
+          if (disposed || !canWriteNow()) return
+          const lease = captureWriteLease('memory/reconcile-purge')
+          const ok = isArchive
+            ? await assertRealArchiveDir(stagedPath, { allowMissing: true })
+            : await assertRealBotDir(stagedPath, { allowMissing: true })
+          if (!ok) return
+          assertWriteLease(lease, 'memory/reconcile-purge')
+          await rm(stagedPath, { recursive: true, force: true })
+        }).catch(error => safeWarn('ds-bot: could not clean staged purge directory %s: %s', stagedPath, error))
+      }
+    }
+  }
+
   async function reconcileDeletedBotArchives(onReconciled) {
     if (disposed || !canWriteNow()) return
+    await sweepStagedPurgeDirs()
     const entries = [...(state.deletedBots ?? [])]
     for (const entry of entries) {
       if (disposed) return
@@ -472,19 +545,6 @@ export function install(rt) {
       return
     }
     if (!Array.isArray(archiveNames) || archiveNames.length === 0) return
-    // Sweep any leftover `.purging-*` staging directories left after a partial `rm` or crash.
-    for (const name of archiveNames) {
-      if (disposed || !canWriteNow()) return
-      if (!name.startsWith('.purging-')) continue
-      const stagedPath = join(archiveRoot, name)
-      await queued(async () => {
-        if (disposed || !canWriteNow()) return
-        const lease = captureWriteLease('memory/reconcile-purge')
-        if (!await assertRealArchiveDir(stagedPath, { allowMissing: true })) return
-        assertWriteLease(lease, 'memory/reconcile-purge')
-        await rm(stagedPath, { recursive: true, force: true })
-      }).catch(error => safeWarn('ds-bot: could not clean staged purge directory %s: %s', stagedPath, error))
-    }
     const referencedArchives = new Set()
     for (const item of state.deletedBots ?? []) {
       const checked = archivedPathInside(item?.archivePath, item?.id)
@@ -521,34 +581,12 @@ export function install(rt) {
         onReconciled?.(dir)
       }).catch(error => safeWarn('ds-bot: could not reconcile orphaned archive for live Bot %s: %s', botId, error))
     }
-
-    // Also sweep any leftover `.purging-*` staging directories under `memory/bots/`.
-    if (disposed || !canWriteNow()) return
-    const botsRoot = resolve(join(root, 'bots'))
-    let botDirNames
-    try {
-      const botsRootInfo = await lstat(botsRoot)
-      if (botsRootInfo.isSymbolicLink() || !botsRootInfo.isDirectory()) return
-      botDirNames = await readdir(botsRoot)
-    } catch {
-      return
-    }
-    for (const name of botDirNames) {
-      if (disposed || !canWriteNow()) return
-      if (!name.startsWith('.purging-')) continue
-      const stagedPath = join(botsRoot, name)
-      await queued(async () => {
-        if (disposed || !canWriteNow()) return
-        const lease = captureWriteLease('memory/reconcile-purge')
-        if (!await assertRealBotDir(stagedPath, { allowMissing: true })) return
-        assertWriteLease(lease, 'memory/reconcile-purge')
-        await rm(stagedPath, { recursive: true, force: true })
-      }).catch(error => safeWarn('ds-bot: could not clean staged purge directory %s: %s', stagedPath, error))
-    }
   }
 
   const RECYCLE_BIN_SWEEP_MS = 24 * 60 * 60 * 1000
+  const STAGED_PURGE_RETRY_MS = 60 * 1000
   let disposed = false
+  let stagedPurgeRetryTimer
   /** @type {Set<Promise<unknown>>} */
   const activeSweeps = new Set()
   const safeWarn = (...args) => {
@@ -558,9 +596,28 @@ export function install(rt) {
       // Ignore warnings emitted after the host context has already been disposed.
     }
   }
+  const clearStagedPurgeRetry = () => {
+    if (stagedPurgeRetryTimer !== undefined) {
+      clearTimeout(stagedPurgeRetryTimer)
+      stagedPurgeRetryTimer = undefined
+    }
+  }
+  const scheduleStagedPurgeRetry = () => {
+    if (disposed || stagedPurgeRetryTimer !== undefined) return
+    stagedPurgeRetryTimer = setTimeout(() => {
+      stagedPurgeRetryTimer = undefined
+      if (disposed) return
+      const run = sweepStagedPurgeDirs()
+        .catch(error => safeWarn('ds-bot: staged purge retry failed: %s', error?.message ?? error))
+        .finally(() => activeSweeps.delete(run))
+      activeSweeps.add(run)
+    }, STAGED_PURGE_RETRY_MS)
+    stagedPurgeRetryTimer.unref?.()
+  }
   const sweepRecycleBin = () => {
     if (disposed) return Promise.resolve()
-    const run = Promise.resolve(rt.purgeExpiredDeletedBots?.({ background: true }))
+    const run = sweepStagedPurgeDirs()
+      .then(() => rt.purgeExpiredDeletedBots?.({ background: true }))
       .catch(error => safeWarn('ds-bot: recycle bin cleanup failed: %s', error?.message ?? error))
       .finally(() => activeSweeps.delete(run))
     activeSweeps.add(run)
@@ -582,6 +639,7 @@ export function install(rt) {
       return async () => {
         disposed = true
         recycleStopped = true
+        clearStagedPurgeRetry()
         clearInterval(recycleTimer)
         await Promise.allSettled([...activeSweeps, writing])
         if (activeSweeps.size > 0) {
@@ -1919,6 +1977,7 @@ export function install(rt) {
       offSessionReleased = undefined
       snapshotPruneStopped = true
       offSessionForgotten?.()
+      clearStagedPurgeRetry()
       clearInterval(timer)
       clearInterval(recycleTimer)
       await Promise.allSettled([...activePrunes, ...snapshotOps.values(), ...activeSweeps, writing])
