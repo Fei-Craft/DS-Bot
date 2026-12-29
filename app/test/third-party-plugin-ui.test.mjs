@@ -3118,3 +3118,366 @@ test('DSH 0.3 client seeds materialize inline chunks and stylesheets and keep Ow
   assert.doesNotMatch(fallbackHtml, /data-fallback="undefined"/, 'a host stub must leave OwnPrimitives in place')
   mod.resetExternalUiPluginsForTest()
 })
+
+test('unattributed seed replay survives invalidation of the in-flight load context', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let seedRegister = null
+  let enteredResolve = null
+  let releaseGate = null
+  const entered = new Promise((resolve) => { enteredResolve = resolve })
+  let got = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    seedLoaders: {
+      '@deepseek-ai/dsh-client-ui-slots': async ({ register }) => {
+        seedRegister = register
+        return { useSlot: () => {} }
+      },
+      '@deepseek-ai/dsh-client-ui-primitives': async () => ({ Button: () => null }),
+    },
+    scriptLoader: async (url) => {
+      if (url === '/api/alpha/client.js') {
+        enteredResolve()
+        await new Promise((resolve) => { releaseGate = resolve })
+        seedRegister({ id: 'seed-kit', factory: () => ({ kit: true }) }, { unattributed: true })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() {} }) })
+      }
+      if (url === '/api/probe/client.js') {
+        sandbox.__ModuleLoader__.load({
+          id: 'probe',
+          factory: (require) => {
+            got = require('seed-kit')
+            return { apply() {} }
+          },
+        })
+      }
+    },
+  })
+  const pending = loader.loadDshClientPlugin(
+    { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' },
+    {},
+  )
+  const rejection = assert.rejects(pending, /invalidated while loading/)
+  await entered
+  loader.invalidate('alpha')
+  releaseGate()
+  await rejection
+
+  await loader.loadDshClientPlugin(
+    { id: 'dsh:probe', packageName: 'probe', url: '/api/probe/client.js', kind: 'dsh-client', dshInject: ['seed-kit'] },
+    {},
+  )
+  assert.equal(got?.kit, true, 'the unattributed seed registered during the invalidated load is still available')
+  loader.dispose()
+})
+
+test('an unattributed registration in a single in-flight load context is not adopted by its owner', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let seedRegister = null
+  let enteredResolve = null
+  let releaseGate = null
+  const entered = new Promise((resolve) => { enteredResolve = resolve })
+  let got = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    seedLoaders: {
+      '@deepseek-ai/dsh-client-ui-slots': async ({ register }) => {
+        seedRegister = register
+        return { useSlot: () => {} }
+      },
+      '@deepseek-ai/dsh-client-ui-primitives': async () => ({ Button: () => null }),
+    },
+    scriptLoader: async (url) => {
+      if (url === '/api/alpha/client.js') {
+        enteredResolve()
+        await new Promise((resolve) => { releaseGate = resolve })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() {} }) })
+      }
+      if (url === '/api/probe/client.js') {
+        sandbox.__ModuleLoader__.load({
+          id: 'probe',
+          factory: (require) => {
+            got = require('seed-kit')
+            return { apply() {} }
+          },
+        })
+      }
+    },
+  })
+  const pending = loader.loadDshClientPlugin(
+    { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' },
+    {},
+  )
+  await entered
+  // No AsyncLocalStorage store here: alpha is the single in-flight load context.
+  seedRegister({ id: 'seed-kit', factory: () => ({ kit: true }) }, { unattributed: true })
+  releaseGate()
+  await pending
+  loader.invalidate('alpha')
+  await loader.loadDshClientPlugin(
+    { id: 'dsh:probe', packageName: 'probe', url: '/api/probe/client.js', kind: 'dsh-client', dshInject: ['seed-kit'] },
+    {},
+  )
+  assert.equal(got?.kit, true, 'the seed registered unattributed is not owned by the in-flight plugin')
+  loader.dispose()
+})
+
+test('a theme injection that throws during factory evaluation releases the theme state it set', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'leaky-theme',
+        factory: (require) => {
+          const theme = require('@deepseek-ai/dsh-client-ui-theme')
+          theme.setTheme('dark')
+          theme.setFontSize('text', 16)
+          theme.setFontFamily('text', 'Inter')
+          throw new Error('boom')
+        },
+      })
+    },
+  })
+  const base = loader.themeBridge.service.getTheme()
+  await assert.rejects(
+    loader.loadDshClientPlugin({ id: 'dsh:leaky-theme', packageName: 'leaky-theme', url: '/api/leaky/client.js', kind: 'dsh-client', dshInject: ['@deepseek-ai/dsh-client-ui-theme'] }, {}),
+    /boom/,
+  )
+  const after = loader.themeBridge.service.getTheme()
+  assert.equal(after.preference, base.preference)
+  assert.equal(after.active.id, base.active.id)
+  assert.deepEqual({ ...after.fontSizes }, { ...base.fontSizes })
+  assert.deepEqual({ ...after.fontFamilies }, { ...base.fontFamilies })
+  assert.equal(after.fontSizes.text, 14)
+  loader.dispose()
+})
+
+test('a theme injection whose factory returns no plugin also releases the theme state it set', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'no-plugin-theme',
+        factory: (require) => {
+          const theme = require('@deepseek-ai/dsh-client-ui-theme')
+          theme.setTheme('dark')
+          return {}
+        },
+      })
+    },
+  })
+  await assert.rejects(
+    loader.loadDshClientPlugin({ id: 'dsh:no-plugin-theme', packageName: 'no-plugin-theme', url: '/api/no-plugin-theme/client.js', kind: 'dsh-client', dshInject: ['@deepseek-ai/dsh-client-ui-theme'] }, {}),
+    /did not export an apply function/,
+  )
+  assert.equal(loader.themeBridge.service.getTheme().preference, 'system')
+  loader.dispose()
+})
+
+test('invalidate releases theme state an owner set through the theme inject module', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'theme-owner',
+        factory: (require) => {
+          const theme = require('@deepseek-ai/dsh-client-ui-theme')
+          theme.setTheme('dark')
+          theme.setFontSize('text', 16)
+          return { apply() {} }
+        },
+      })
+    },
+  })
+  await loader.loadDshClientPlugin(
+    { id: 'dsh:theme-owner', packageName: 'theme-owner', url: '/api/theme-owner/client.js', kind: 'dsh-client', dshInject: ['@deepseek-ai/dsh-client-ui-theme'] },
+    {},
+  )
+  assert.equal(loader.themeBridge.service.getTheme().preference, 'dark')
+  assert.equal(loader.themeBridge.service.getTheme().fontSizes.text, 16)
+  loader.invalidate('theme-owner')
+  const restored = loader.themeBridge.service.getTheme()
+  assert.equal(restored.preference, 'system')
+  assert.equal(restored.fontSizes.text, 14)
+  loader.dispose()
+})
+
+test('syncExternalUiPlugins invalidates a removed dsh-client plugin so re-adding it runs a fresh factory', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  let factoryRuns = 0
+  let injected = null
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'removed-readd',
+        factory: (require) => {
+          factoryRuns += 1
+          return {
+            apply() {
+              try { injected = require('@deepseek-ai/dsh-client-ui-theme') } catch { injected = null }
+            },
+          }
+        },
+      })
+    },
+  })
+  let present = true
+  let dshInject
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      uiPluginsDir: '/tmp/ui-plugins',
+      plugins: present ? [{
+        id: 'dsh-removed-readd',
+        name: 'Removed Readd',
+        source: 'dsh-bundle',
+        kind: 'dsh-client',
+        packageName: 'removed-readd',
+        url: '/api/ui-plugins/files/removed-readd/client.js',
+        pages: [],
+        inject: [],
+        ...(dshInject === undefined ? {} : { dshInject }),
+      }] : [],
+    }),
+  })
+  const settle = async (check) => {
+    for (let i = 0; i < 100 && !check(); i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.ok(check(), 'the plugin did not reach the expected state')
+  }
+
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  await settle(() => factoryRuns === 1 && runtime.getSnapshot().find(p => p.id === 'dsh-removed-readd')?.status === 'active')
+  assert.equal(injected, null)
+
+  present = false
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+
+  present = true
+  dshInject = ['@deepseek-ai/dsh-client-ui-theme']
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  await settle(() => factoryRuns === 2 && typeof injected?.useTheme === 'function')
+  assert.equal(factoryRuns, 2, 're-adding a removed plugin must not reuse its old factory')
+  assert.equal(typeof injected?.useTheme, 'function', 'the changed dshInject re-materializes the plugin')
+
+  mod.resetExternalUiPluginsForTest()
+  dshLoader.dispose()
+})
+
+test('syncExternalUiPlugins invalidates a dsh-client plugin on a targeted retry that no longer matches', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  let factoryRuns = 0
+  let injected = null
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'removed-readd',
+        factory: (require) => {
+          factoryRuns += 1
+          return {
+            apply() {
+              try { injected = require('@deepseek-ai/dsh-client-ui-theme') } catch { injected = null }
+            },
+          }
+        },
+      })
+    },
+  })
+  let present = true
+  let dshInject
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      uiPluginsDir: '/tmp/ui-plugins',
+      plugins: present ? [{
+        id: 'dsh-removed-readd',
+        name: 'Removed Readd',
+        source: 'dsh-bundle',
+        kind: 'dsh-client',
+        packageName: 'removed-readd',
+        url: '/api/ui-plugins/files/removed-readd/client.js',
+        pages: [],
+        inject: [],
+        ...(dshInject === undefined ? {} : { dshInject }),
+      }] : [],
+    }),
+  })
+  const settle = async (check) => {
+    for (let i = 0; i < 100 && !check(); i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.ok(check(), 'the plugin did not reach the expected state')
+  }
+
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  await settle(() => factoryRuns === 1 && runtime.getSnapshot().find(p => p.id === 'dsh-removed-readd')?.status === 'active')
+
+  present = false
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader, onlyId: 'dsh-removed-readd' })
+
+  present = true
+  dshInject = ['@deepseek-ai/dsh-client-ui-theme']
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  await settle(() => factoryRuns === 2 && typeof injected?.useTheme === 'function')
+  assert.equal(factoryRuns, 2, 'a targeted retry that no longer matches must invalidate the removed plugin')
+
+  mod.resetExternalUiPluginsForTest()
+  dshLoader.dispose()
+})
+
+test('createDshClientLoader.dispose detaches its global loader listener', () => {
+  const { mod, sandbox } = loadBundleModule()
+  const first = mod.createDshClientLoader({ targetGlobal: sandbox, scriptLoader: async () => {} })
+  first.installGlobalLoader()
+  first.dispose()
+  assert.doesNotThrow(
+    () => sandbox.__ModuleLoader__.load({ id: 'leaked-after-dispose' }),
+    'a disposed loader must not keep receiving global module registrations',
+  )
+  const second = mod.createDshClientLoader({ targetGlobal: sandbox, scriptLoader: async () => {} })
+  second.installGlobalLoader()
+  assert.doesNotThrow(() => sandbox.__ModuleLoader__.load({ id: 'second-live', factory: () => ({ apply() {} }) }))
+  second.dispose()
+})
+
+test("forgetOwner drops a removed owner's sibling registrar so require.async does not reload the old bundle", async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let engineRuns = 0
+  let alphaLoads = 0
+  let beta = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      if (url.includes('alpha')) {
+        alphaLoads += 1
+        sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', factory: () => { engineRuns += 1; return { render: () => 'rendered' } } })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: (require) => ({ apply() { require('dsh-shared-engine') } }) })
+      }
+      if (url.includes('beta')) {
+        sandbox.__ModuleLoader__.load({ id: 'beta', factory: (require) => { beta = { loadShared: () => require.async('dsh-shared-engine') }; return { apply() {} } } })
+      }
+    },
+  })
+  const installAlpha = await loader.loadDshClientPlugin({ id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }, {})
+  installAlpha(makeFakeCtx('alpha'))
+  assert.equal(engineRuns, 1)
+  const installBeta = await loader.loadDshClientPlugin({ id: 'dsh:beta', packageName: 'beta', url: '/api/beta/client.js', kind: 'dsh-client' }, {})
+  installBeta(makeFakeCtx('beta'))
+
+  loader.invalidate('alpha')
+  loader.forgetOwner('alpha')
+  const loadsBefore = alphaLoads
+  await assert.rejects(beta.loadShared(), /dsh-shared-engine/)
+  assert.equal(alphaLoads, loadsBefore, 'forgetOwner stops require.async from re-requesting the removed bundle')
+  loader.dispose()
+})

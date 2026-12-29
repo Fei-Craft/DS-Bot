@@ -153,6 +153,18 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
   const myGen = resetGeneration
   const targetId = typeof onlyId === 'string' && onlyId.trim() !== '' ? onlyId.trim() : null
 
+  // A manifest removal must invalidate the DSH client bridge as well: without it
+  // its cached factory would be reused when the same plugin is added again, and
+  // its sibling registrar would keep pointing at the removed bundle URL.
+  const invalidateRemovedDshClient = async (entry) => {
+    if (!entry?.dshClient) return
+    const bridge = dshLoader ?? await loadDshBridge()
+    bridge.invalidateDshClientPlugin?.(entry.ownerId)
+    bridge.invalidate?.(entry.ownerId)
+    bridge.forgetDshClientPlugin?.(entry.ownerId)
+    bridge.forgetOwner?.(entry.ownerId)
+  }
+
   const run = async () => {
     if (myGen !== resetGeneration) return metaSnapshot
     try {
@@ -186,6 +198,7 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
         if (!match) {
           if (prev) {
             try { prev.dispose() } catch { /* ignore */ }
+            await invalidateRemovedDshClient(prev)
             mounted.delete(targetId)
           }
           pluginEpochs.delete(targetId)
@@ -199,7 +212,12 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
           mounted.delete(targetId)
         }
         const dispose = registerDescriptor(runtime, match, nextEpoch, importer, dshLoader)
-        mounted.set(targetId, { sig: descriptorSignature(match, nextEpoch), dispose })
+        mounted.set(targetId, {
+          sig: descriptorSignature(match, nextEpoch),
+          dispose,
+          ownerId: match.packageName || match.id,
+          dshClient: match.kind === 'dsh-client' && Boolean(match.url),
+        })
         emitMeta()
         return metaSnapshot
       }
@@ -219,11 +237,17 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
           mounted.delete(desc.id)
         }
         const dispose = registerDescriptor(runtime, desc, epoch, importer, dshLoader, Boolean(prev))
-        mounted.set(desc.id, { sig, dispose })
+        mounted.set(desc.id, {
+          sig,
+          dispose,
+          ownerId: desc.packageName || desc.id,
+          dshClient: desc.kind === 'dsh-client' && Boolean(desc.url),
+        })
       }
       for (const [id, entry] of Array.from(mounted.entries())) {
         if (!nextIds.has(id)) {
           try { entry.dispose() } catch { /* ignore */ }
+          await invalidateRemovedDshClient(entry)
           mounted.delete(id)
           pluginEpochs.delete(id)
         }

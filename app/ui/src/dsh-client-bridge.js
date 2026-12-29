@@ -1126,7 +1126,6 @@ export function createDshClientLoader({
       : null
     if (bound) return bound
     if (loadContexts.size === 0) return null
-    if (loadContexts.size === 1) return loadContexts.values().next().value
     // No element attribution (e.g. a custom scriptLoader): fall back to the
     // script URL, but refuse multiple same-URL candidates instead of guessing.
     let src = ''
@@ -1281,7 +1280,7 @@ export function createDshClientLoader({
     }
   }
 
-  const register = (registration) => {
+  const register = (registration, options = {}) => {
     if (!registration || typeof registration.id !== 'string' || typeof registration.factory !== 'function') {
       throw new TypeError('dsh-bridge: __ModuleLoader__.load requires { id, factory }')
     }
@@ -1289,7 +1288,9 @@ export function createDshClientLoader({
     if (registration.chunk !== undefined && !CLIENT_CHUNK_RE.test(registration.chunk)) {
       throw new Error(`dsh-bridge: invalid package-local chunk ${JSON.stringify(registration.chunk)}`)
     }
-    const context = contextForRegistration()
+    // Bundled seed registrations arrive outside any tracked script load; never
+    // attribute them to whichever load context happens to be in flight.
+    const context = options.unattributed === true ? null : contextForRegistration()
     if (context === AMBIGUOUS_LOAD_CONTEXT) return
     if (context) {
       // A load whose owner was invalidated (or superseded) must not write
@@ -1341,7 +1342,7 @@ export function createDshClientLoader({
         for (const reg of loaded.registrations) {
           const ownerId = stripClientSuffix(reg.id)
           const key = reg.chunk === undefined ? ownerId : `${ownerId}/${reg.chunk}`
-          if (!factories.has(key)) register(reg)
+          if (!factories.has(key)) register(reg, { unattributed: true })
         }
       }
     } catch {
@@ -1621,6 +1622,20 @@ export function createDshClientLoader({
       seedsPromise = null
     }
     clearPluginStyles(normalized)
+    sharedThemeBridge.releaseOwner(normalized)
+  }
+
+  // invalidate() must keep siblingRegistrars so a hot reload can replay the bundle
+  // that registered a sibling. A manifest removal ends the owner for good: drop
+  // its sibling attribution so require.async never re-requests the removed bundle.
+  const forgetOwner = (packageName) => {
+    const normalized = stripClientSuffix(packageName)
+    if (!normalized) return
+    for (const [moduleId, registrar] of Array.from(siblingRegistrars.entries())) {
+      if (registrar.ownerId === normalized) siblingRegistrars.delete(moduleId)
+    }
+    ownerSiblings.delete(normalized)
+    siblingCaches.delete(normalized)
   }
 
   const createDshContext = (ctx, runtime, ownerId) => {
@@ -1887,13 +1902,21 @@ export function createDshClientLoader({
       }
     }
 
-    const mod = materialize(ownerId, ownerId, seeds, inject)
-    const plugin = resolveClientPlugin(mod)
-    if (!plugin || plugin.needsForms) {
-      // The factory may have installed styles, but other clients can still require its exports.
-      clearPluginStyles(ownerId)
-      if (!plugin) throw new TypeError(`DSH client plugin "${ownerId}" did not export an apply function`)
-      throw new Error(`DSH client plugin "${ownerId}" requires configForms, which is unavailable in DS Bot Desktop`)
+    let plugin
+    try {
+      const mod = materialize(ownerId, ownerId, seeds, inject)
+      plugin = resolveClientPlugin(mod)
+      if (!plugin || plugin.needsForms) {
+        // The factory may have installed styles, but other clients can still require its exports.
+        clearPluginStyles(ownerId)
+        if (!plugin) throw new TypeError(`DSH client plugin "${ownerId}" did not export an apply function`)
+        throw new Error(`DSH client plugin "${ownerId}" requires configForms, which is unavailable in DS Bot Desktop`)
+      }
+    } catch (error) {
+      // No context exists yet to run the ctx.effect cleanup: drop any theme state
+      // the factory registered before it failed.
+      sharedThemeBridge.releaseOwner(ownerId)
+      throw error
     }
 
     const applyFn = plugin.apply
@@ -1907,9 +1930,16 @@ export function createDshClientLoader({
   return {
     loadDshClientPlugin,
     invalidate,
+    forgetOwner,
     installGlobalLoader,
     themeBridge: sharedThemeBridge,
-    dispose() { sharedThemeBridge.dispose() },
+    dispose() {
+      if (detachGlobalLoader !== null) {
+        detachGlobalLoader()
+        detachGlobalLoader = null
+      }
+      sharedThemeBridge.dispose()
+    },
   }
 }
 
@@ -1941,4 +1971,8 @@ export function loadDshClientPlugin(descriptor, options) {
 
 export function invalidateDshClientPlugin(packageName) {
   defaultBridge?.invalidate(packageName)
+}
+
+export function forgetDshClientPlugin(packageName) {
+  defaultBridge?.forgetOwner(packageName)
 }
