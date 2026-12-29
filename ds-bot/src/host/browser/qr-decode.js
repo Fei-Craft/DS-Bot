@@ -826,6 +826,29 @@ export function decodeQrFromRgba(image) {
   return null
 }
 
+const MAX_QR_IMAGE_BYTES = 4 * 1024 * 1024
+const MAX_QR_DATA_URL_CHARS = Math.ceil((MAX_QR_IMAGE_BYTES * 4) / 3) + 256
+const MAX_QR_IMAGE_DIMENSION = 4096
+const MAX_QR_IMAGE_PIXELS = 4_000_000
+
+function hasSafeDimensions(width, height) {
+  return Number.isInteger(width) && Number.isInteger(height)
+    && width > 0 && height > 0
+    && width <= MAX_QR_IMAGE_DIMENSION && height <= MAX_QR_IMAGE_DIMENSION
+    && width * height <= MAX_QR_IMAGE_PIXELS
+}
+
+function hasValidPngHeader(buf) {
+  // 8-byte PNG signature + 4-byte IHDR length + 4-byte 'IHDR' + 4-byte width + 4-byte height.
+  if (buf.length < 24) return false
+  if (buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47
+    || buf[4] !== 0x0d || buf[5] !== 0x0a || buf[6] !== 0x1a || buf[7] !== 0x0a) {
+    return false
+  }
+  if (buf[12] !== 0x49 || buf[13] !== 0x48 || buf[14] !== 0x44 || buf[15] !== 0x52) return false
+  return hasSafeDimensions(buf.readUInt32BE(16), buf.readUInt32BE(20))
+}
+
 /**
  * Decode a QR code from a PNG or JPEG Buffer (or data URL).
  * @param {Buffer | Uint8Array | string} input
@@ -834,7 +857,9 @@ export function decodeQrFromRgba(image) {
 export function decodeQrFromImageBuffer(input) {
   let buf = input
   if (typeof input === 'string') {
-    const match = /^data:image\/(?:png|jpeg|jpg);base64,([A-Za-z0-9+/=\s]+)$/i.exec(input.trim())
+    const trimmed = input.trim()
+    if (trimmed.length > MAX_QR_DATA_URL_CHARS) return null
+    const match = /^data:image\/(?:png|jpeg|jpg);base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed)
     if (!match) return null
     buf = Buffer.from(match[1], 'base64')
   }
@@ -842,20 +867,23 @@ export function decodeQrFromImageBuffer(input) {
     if (buf instanceof Uint8Array) buf = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength)
     else return null
   }
-  if (buf.length < 8) return null
-  // PNG magic header
+  if (buf.length < 8 || buf.length > MAX_QR_IMAGE_BYTES) return null
+  // PNG magic header (validate IHDR dimensions before zlib decompression to prevent PNG bombs)
   if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    if (!hasValidPngHeader(buf)) return null
     try {
       const png = PNG.sync.read(buf)
+      if (!hasSafeDimensions(png.width, png.height)) return null
       return decodeQrFromRgba({ width: png.width, height: png.height, data: png.data })
     } catch {
       return null
     }
   }
-  // JPEG magic header
+  // JPEG magic header (bound resolution and decoder memory usage)
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
     try {
-      const img = jpeg.decode(buf, { useTArray: true })
+      const img = jpeg.decode(buf, { useTArray: true, maxResolutionInMP: 16, maxMemoryUsageInMB: 64 })
+      if (!hasSafeDimensions(img.width, img.height)) return null
       return decodeQrFromRgba({ width: img.width, height: img.height, data: img.data })
     } catch {
       return null

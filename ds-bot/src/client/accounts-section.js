@@ -1081,7 +1081,23 @@ function AccountRow({
     : null)
 }
 
-export function AccountsSection({ roster, actions, run, Section, readOnly = false }) {
+function resolveVaultActions(raw) {
+  if (!raw || typeof raw.vaultRpc !== 'function') return raw
+  const rpc = raw.vaultRpc
+  return {
+    ...raw,
+    vaultAccountsList: raw.vaultAccountsList ?? (() => rpc('accounts-list', {})),
+    vaultAccountCreate: raw.vaultAccountCreate ?? (payload => rpc('account-create', payload, true)),
+    vaultAccountUpdate: raw.vaultAccountUpdate ?? (payload => rpc('account-update', payload, true)),
+    vaultAccountDelete: raw.vaultAccountDelete ?? (id => rpc('account-delete', { id }, true)),
+    vaultAccountReveal: raw.vaultAccountReveal ?? ((id, field) => rpc('account-reveal', { id, field })),
+    vaultGeneratePassword: raw.vaultGeneratePassword ?? ((policy = {}) => rpc('account-generate-password', policy)),
+    vaultSignupRuleDelete: raw.vaultSignupRuleDelete ?? (payload => rpc('signup-rule-delete', typeof payload === 'string' ? { id: payload } : payload, true)),
+  }
+}
+
+export function AccountsSection({ roster, actions: rawActions, run, Section, readOnly = false }) {
+  const actions = useMemo(() => resolveVaultActions(rawActions), [rawActions])
   const [data, setData] = useState({ locked: false, accounts: [], signupRules: [] })
   const [loadError, setLoadError] = useState('')
   const [openId, setOpenId] = useState(null)

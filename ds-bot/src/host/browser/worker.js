@@ -416,6 +416,10 @@ async function handleCall(message) {
     abortController = new AbortController()
     callAborts.set(id, abortController)
     callArgs[3] = abortController.signal
+  } else if (method === 'captureTotp' || method === 'captureRecovery') {
+    abortController = new AbortController()
+    callAborts.set(id, abortController)
+    callArgs[1] = abortController.signal
   }
   try {
     const value = await callIdScope.run(id, () => gateScope.run(remoteGate, () => session[method](...callArgs)))

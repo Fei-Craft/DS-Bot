@@ -581,7 +581,6 @@ export function install(rt) {
     }
     assertWriteLease(activeLease, 'user-profile')
     await appendFile(filePath, `${prefix}${JSON.stringify(row)}\n`, { encoding: 'utf8', flush: true })
-    assertWriteLease(activeLease, 'user-profile')
     await syncDir(dirname(filePath))
   }
 
@@ -752,7 +751,12 @@ export function install(rt) {
         actor: { ...actor },
         reason,
       }
-      await appendJsonl(journalPath, journalEntry, lease)
+      try {
+        await appendJsonl(journalPath, journalEntry, lease)
+      } catch (error) {
+        await saveEntriesMap(map, lease).catch(() => {})
+        throw error
+      }
       return { entry: cloneEntry(next), journalEntry }
     })
   }
@@ -796,7 +800,12 @@ export function install(rt) {
         actor: { ...actor },
         reason,
       }
-      await appendJsonl(journalPath, journalEntry, lease)
+      try {
+        await appendJsonl(journalPath, journalEntry, lease)
+      } catch (error) {
+        await saveEntriesMap(map, lease).catch(() => {})
+        throw error
+      }
       return { deleted: true, journalEntry }
     })
   }
@@ -971,7 +980,12 @@ export function install(rt) {
         reason: `Undo ${target.op} (${id.slice(0, 8)})`,
         undoes: id,
       }
-      await appendJsonl(journalPath, journalEntry, lease)
+      try {
+        await appendJsonl(journalPath, journalEntry, lease)
+      } catch (error) {
+        await saveEntriesMap(map, lease).catch(() => {})
+        throw error
+      }
       return { undone: true, entry: restored ? cloneEntry(restored) : null, journalEntry }
     })
   }
@@ -1274,9 +1288,16 @@ export function install(rt) {
       }
 
       if (expired > 0 || merged > 0) {
-        await saveEntriesMap(draft, lease)
+        // Persist retired archive rows BEFORE removing them from profile.json so a crash
+        // or ENOSPC never loses the only archival copy of expired entries.
         for (const row of retiredRows) await appendJsonl(retiredPath, row, lease)
-        for (const row of journalRows) await appendJsonl(journalPath, row, lease)
+        await saveEntriesMap(draft, lease)
+        try {
+          for (const row of journalRows) await appendJsonl(journalPath, row, lease)
+        } catch (error) {
+          await saveEntriesMap(map, lease).catch(() => {})
+          throw error
+        }
       }
       return { expired, merged }
     })

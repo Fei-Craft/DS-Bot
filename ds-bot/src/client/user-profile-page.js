@@ -52,6 +52,26 @@ const KIND_LABELS = {
   note: 'Note',
 }
 
+const PROFILE_KEY_MAX_LENGTH = 100
+const PROFILE_SEGMENT_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
+const PROFILE_FORBIDDEN_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
+const ALLOWED_NAMESPACE_IDS = new Set(NAMESPACES.map(ns => ns.id))
+
+function isValidProfileKey(raw) {
+  if (typeof raw !== 'string') return false
+  const trimmed = raw.trim().toLowerCase().replace(/\s+/g, '_')
+  if (trimmed === '' || trimmed.length > PROFILE_KEY_MAX_LENGTH) return false
+  const parts = trimmed.split('.')
+  if (parts.length < 2 || parts.length > 4) return false
+  if (!ALLOWED_NAMESPACE_IDS.has(parts[0])) return false
+  return parts.every(part => PROFILE_SEGMENT_RE.test(part) && !PROFILE_FORBIDDEN_SEGMENTS.has(part))
+}
+
+function alwaysLineChars(key, value) {
+  const rendered = Array.isArray(value) ? value.join(', ') : String(value ?? '')
+  return `- ${String(key ?? '')}: ${rendered}`.length
+}
+
 const namespaceOf = (key) => {
   const dot = String(key ?? '').indexOf('.')
   const head = dot > 0 ? String(key).slice(0, dot) : ''
@@ -145,14 +165,17 @@ function ProfileEntryEditor({
 
   const parsedValue = kind === 'list' ? parseListValue(valueText) : valueText.trim()
   const hasValue = kind === 'list' ? parsedValue.length > 0 : parsedValue !== ''
-  const keyReady = isNew ? /^[a-z][a-z0-9_]*\.[a-z0-9_.-]+$/i.test(fullKey) : true
+  const keyReady = isNew ? isValidProfileKey(fullKey) : true
   const untilTrimmed = until.trim()
   const untilValid = untilTrimmed === '' || /^\d{4}-\d{2}-\d{2}$/.test(untilTrimmed)
   const ready = keyReady && hasValue && untilValid && !busy && !disabled
 
+  const projectedLineChars = alwaysLineChars(fullKey, parsedValue)
   const atAlwaysCap = !initial?.always
     && !always
-    && alwaysStats.count >= alwaysStats.maxCount
+    && (alwaysStats.count >= alwaysStats.maxCount
+      || alwaysStats.chars >= alwaysStats.maxChars
+      || alwaysStats.chars + projectedLineChars > alwaysStats.maxChars)
 
   const pickNamespace = (nextNs) => {
     setNs(nextNs)
@@ -319,7 +342,10 @@ function ProfileEntryRow({
   const actor = actorInfo(entry.updatedBy, roster)
   const expired = isExpired(entry.until)
   const tags = Array.isArray(entry.tags) ? entry.tags : []
-  const atAlwaysCap = !entry.always && alwaysStats.count >= alwaysStats.maxCount
+  const atAlwaysCap = !entry.always
+    && (alwaysStats.count >= alwaysStats.maxCount
+      || alwaysStats.chars >= alwaysStats.maxChars
+      || alwaysStats.chars + alwaysLineChars(entry.key, entry.value) > alwaysStats.maxChars)
 
   const toggle = async (field, nextValue) => {
     if (readOnly || busyField) return
@@ -548,7 +574,21 @@ function HistoryDrawer({ open, onClose, roster, actions, readOnly, onUndone }) {
               : null)))
 }
 
-export function UserProfilePage({ roster, actions, run, Section = SettingSection }) {
+function resolveProfileActions(raw) {
+  if (!raw || typeof raw.userProfileRpc !== 'function') return raw
+  const rpc = raw.userProfileRpc
+  return {
+    ...raw,
+    userProfileList: raw.userProfileList ?? ((query = {}) => rpc('list', query)),
+    userProfileSet: raw.userProfileSet ?? (payload => rpc('set', payload)),
+    userProfileDelete: raw.userProfileDelete ?? ((key, reason) => rpc('delete', { key, ...(reason ? { reason } : {}) })),
+    userProfileHistory: raw.userProfileHistory ?? ((opts = {}) => rpc('history', opts)),
+    userProfileUndo: raw.userProfileUndo ?? (journalId => rpc('undo', { journalId })),
+  }
+}
+
+export function UserProfilePage({ roster, actions: rawActions, run, Section = SettingSection }) {
+  const actions = useMemo(() => resolveProfileActions(rawActions), [rawActions])
   const readOnly = Boolean(roster?.readOnly)
   const [entries, setEntries] = useState([])
   const [allTags, setAllTags] = useState([])

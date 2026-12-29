@@ -605,7 +605,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
         if (getHold?.(botId)?.by === 'user') {
           return { ok: false, message: 'The user has taken over this browser. Wait for them to give it back.' }
         }
-        return session[method](callOptions)
+        return session[method](callOptions, signal)
       })
       pendingCalls.set(botId, running)
       try {

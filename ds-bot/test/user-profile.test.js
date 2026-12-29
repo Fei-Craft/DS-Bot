@@ -946,3 +946,30 @@ test('Private Bot user_profile(set) preserves a user until edit made while appro
   assert.equal(saved.value, 'alpha')
   assert.equal(saved.until, '2027-06-30', 'user until date edited during approval wait must not be overwritten with stale null')
 })
+
+test('setEntry and deleteEntry roll back profile.json when journal.jsonl append fails', async (t) => {
+  const bench = start()
+  t.after(() => bench.stop())
+
+  await bench.callRoute('user-profile-set', { key: 'identity.language', value: 'English' })
+  assert.equal(bench.readJson('profile.json').entries['identity.language'].value, 'English')
+
+  // Replace journal.jsonl with a directory so appendFile fails (EISDIR).
+  const journalFile = join(bench.home, 'user-profile', 'journal.jsonl')
+  rmSync(journalFile, { force: true })
+  mkdirSync(journalFile, { recursive: true })
+
+  await assert.rejects(() => bench.callRoute('user-profile-set', { key: 'identity.language', value: 'Japanese' }))
+  assert.equal(
+    bench.readJson('profile.json').entries['identity.language'].value,
+    'English',
+    'profile.json must roll back to previous value when journal append fails on setEntry',
+  )
+
+  await assert.rejects(() => bench.callRoute('user-profile-delete', { key: 'identity.language' }))
+  assert.equal(
+    bench.readJson('profile.json').entries['identity.language'].value,
+    'English',
+    'profile.json must roll back to previous value when journal append fails on deleteEntry',
+  )
+})

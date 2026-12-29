@@ -48300,19 +48300,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     secretEncrypt: (passphrase) => after(call2("secret-encrypt", { passphrase })),
     secretDecrypt: (passphrase) => after(call2("secret-decrypt", { passphrase })),
     secretRefreshExternal: (providerId, resolve2 = false) => after(call2("secret-refresh-external", { ...providerId ? { providerId } : {}, ...resolve2 ? { resolve: true } : {} })),
-    vaultAccountsList: () => call2("vault-accounts-list", {}),
-    vaultAccountCreate: (payload) => after(call2("vault-account-create", payload)),
-    vaultAccountUpdate: (payload) => after(call2("vault-account-update", payload)),
-    vaultAccountDelete: (id) => after(call2("vault-account-delete", { id })),
-    vaultAccountReveal: (id, field) => call2("vault-account-reveal", { id, field }),
-    vaultGeneratePassword: (policy = {}) => call2("vault-account-generate-password", policy),
     vaultSignupAnswer: (id, choice) => after(call2("vault-signup-answer", { id, choice })),
-    vaultSignupRuleDelete: (payload) => after(call2("vault-signup-rule-delete", typeof payload === "string" ? { id: payload } : payload)),
-    userProfileList: (query = {}) => call2("user-profile-list", query),
-    userProfileSet: (payload) => call2("user-profile-set", payload),
-    userProfileDelete: (key, reason) => call2("user-profile-delete", { key, ...reason ? { reason } : {} }),
-    userProfileHistory: (opts = {}) => call2("user-profile-history", opts),
-    userProfileUndo: (journalId) => call2("user-profile-undo", { journalId }),
+    vaultRpc: (ep, body, sync) => sync ? after(call2(`vault-${ep}`, body)) : call2(`vault-${ep}`, body),
+    userProfileRpc: (ep, body) => call2(`user-profile-${ep}`, body),
     connectorConnect: (id, payload = {}) => call2("connector-connect", { id, ...payload }).then((value) => after(Promise.resolve(value)), async (error) => {
       await after(Promise.resolve()).catch(() => {
       });
@@ -77270,7 +77260,22 @@ function AccountRow({
     ) : null
   );
 }
-function AccountsSection({ roster, actions, run: run2, Section: Section2, readOnly = false }) {
+function resolveVaultActions(raw) {
+  if (!raw || typeof raw.vaultRpc !== "function") return raw;
+  const rpc = raw.vaultRpc;
+  return {
+    ...raw,
+    vaultAccountsList: raw.vaultAccountsList ?? (() => rpc("accounts-list", {})),
+    vaultAccountCreate: raw.vaultAccountCreate ?? ((payload) => rpc("account-create", payload, true)),
+    vaultAccountUpdate: raw.vaultAccountUpdate ?? ((payload) => rpc("account-update", payload, true)),
+    vaultAccountDelete: raw.vaultAccountDelete ?? ((id) => rpc("account-delete", { id }, true)),
+    vaultAccountReveal: raw.vaultAccountReveal ?? ((id, field) => rpc("account-reveal", { id, field })),
+    vaultGeneratePassword: raw.vaultGeneratePassword ?? ((policy = {}) => rpc("account-generate-password", policy)),
+    vaultSignupRuleDelete: raw.vaultSignupRuleDelete ?? ((payload) => rpc("signup-rule-delete", typeof payload === "string" ? { id: payload } : payload, true))
+  };
+}
+function AccountsSection({ roster, actions: rawActions, run: run2, Section: Section2, readOnly = false }) {
+  const actions = (0, import_react51.useMemo)(() => resolveVaultActions(rawActions), [rawActions]);
   const [data, setData] = (0, import_react51.useState)({ locked: false, accounts: [], signupRules: [] });
   const [loadError, setLoadError] = (0, import_react51.useState)("");
   const [openId, setOpenId] = (0, import_react51.useState)(null);
@@ -78273,7 +78278,7 @@ function SecretsPage({ roster, actions, run: run2, Section: Section2 }) {
       secrets.map((secret) => (0, import_react52.createElement)(SecretRow, { key: secret.name, secret, roster, actions, run: run2, readOnly, open: open === secret.name, onToggle: () => setOpen(open === secret.name ? null : secret.name) })),
       adding && !readOnly ? (0, import_react52.createElement)(AddSecret, { actions, run: run2, onDone: () => setAdding(false) }) : null
     ),
-    typeof actions?.vaultAccountsList === "function" || Array.isArray(roster?.accounts) ? (0, import_react52.createElement)(AccountsSection, { key: "accounts", roster, actions, run: run2, Section: Section2, readOnly }) : null,
+    typeof actions?.vaultAccountsList === "function" || typeof actions?.vaultRpc === "function" || Array.isArray(roster?.accounts) ? (0, import_react52.createElement)(AccountsSection, { key: "accounts", roster, actions, run: run2, Section: Section2, readOnly }) : null,
     (0, import_react52.createElement)(SecretOptionsCard, { key: "options", prefs: roster.prefs, hasExternal, actions, run: run2, Section: Section2, readOnly })
   ];
 }
@@ -117008,6 +117013,23 @@ var KIND_LABELS = {
   list: "List",
   note: "Note"
 };
+var PROFILE_KEY_MAX_LENGTH = 100;
+var PROFILE_SEGMENT_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+var PROFILE_FORBIDDEN_SEGMENTS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+var ALLOWED_NAMESPACE_IDS = new Set(NAMESPACES.map((ns) => ns.id));
+function isValidProfileKey(raw) {
+  if (typeof raw !== "string") return false;
+  const trimmed2 = raw.trim().toLowerCase().replace(/\s+/g, "_");
+  if (trimmed2 === "" || trimmed2.length > PROFILE_KEY_MAX_LENGTH) return false;
+  const parts = trimmed2.split(".");
+  if (parts.length < 2 || parts.length > 4) return false;
+  if (!ALLOWED_NAMESPACE_IDS.has(parts[0])) return false;
+  return parts.every((part) => PROFILE_SEGMENT_RE.test(part) && !PROFILE_FORBIDDEN_SEGMENTS.has(part));
+}
+function alwaysLineChars(key, value) {
+  const rendered = Array.isArray(value) ? value.join(", ") : String(value ?? "");
+  return `- ${String(key ?? "")}: ${rendered}`.length;
+}
 var namespaceOf = (key) => {
   const dot2 = String(key ?? "").indexOf(".");
   const head = dot2 > 0 ? String(key).slice(0, dot2) : "";
@@ -117080,11 +117102,12 @@ function ProfileEntryEditor({
   const fullKey = isNew ? suffix.trim().includes(".") && NAMESPACES.some((item) => suffix.trim().startsWith(item.prefix)) ? suffix.trim() : `${ns}.${suffix.trim().replace(/^\.+/, "")}` : initial.key;
   const parsedValue = kind === "list" ? parseListValue(valueText2) : valueText2.trim();
   const hasValue = kind === "list" ? parsedValue.length > 0 : parsedValue !== "";
-  const keyReady = isNew ? /^[a-z][a-z0-9_]*\.[a-z0-9_.-]+$/i.test(fullKey) : true;
+  const keyReady = isNew ? isValidProfileKey(fullKey) : true;
   const untilTrimmed = until.trim();
   const untilValid = untilTrimmed === "" || /^\d{4}-\d{2}-\d{2}$/.test(untilTrimmed);
   const ready = keyReady && hasValue && untilValid && !busy && !disabled;
-  const atAlwaysCap = !initial?.always && !always && alwaysStats.count >= alwaysStats.maxCount;
+  const projectedLineChars = alwaysLineChars(fullKey, parsedValue);
+  const atAlwaysCap = !initial?.always && !always && (alwaysStats.count >= alwaysStats.maxCount || alwaysStats.chars >= alwaysStats.maxChars || alwaysStats.chars + projectedLineChars > alwaysStats.maxChars);
   const pickNamespace = (nextNs) => {
     setNs(nextNs);
     const spec = NAMESPACES.find((item) => item.id === nextNs);
@@ -117293,7 +117316,7 @@ function ProfileEntryRow({
   const actor = actorInfo(entry.updatedBy, roster);
   const expired2 = isExpired(entry.until);
   const tags = Array.isArray(entry.tags) ? entry.tags : [];
-  const atAlwaysCap = !entry.always && alwaysStats.count >= alwaysStats.maxCount;
+  const atAlwaysCap = !entry.always && (alwaysStats.count >= alwaysStats.maxCount || alwaysStats.chars >= alwaysStats.maxChars || alwaysStats.chars + alwaysLineChars(entry.key, entry.value) > alwaysStats.maxChars);
   const toggle = async (field, nextValue) => {
     if (readOnly || busyField) return;
     setBusyField(field);
@@ -117575,7 +117598,20 @@ function HistoryDrawer({ open, onClose, roster, actions, readOnly, onUndone }) {
     )
   );
 }
-function UserProfilePage({ roster, actions, run: run2, Section: Section2 = SettingSection }) {
+function resolveProfileActions(raw) {
+  if (!raw || typeof raw.userProfileRpc !== "function") return raw;
+  const rpc = raw.userProfileRpc;
+  return {
+    ...raw,
+    userProfileList: raw.userProfileList ?? ((query = {}) => rpc("list", query)),
+    userProfileSet: raw.userProfileSet ?? ((payload) => rpc("set", payload)),
+    userProfileDelete: raw.userProfileDelete ?? ((key, reason) => rpc("delete", { key, ...reason ? { reason } : {} })),
+    userProfileHistory: raw.userProfileHistory ?? ((opts = {}) => rpc("history", opts)),
+    userProfileUndo: raw.userProfileUndo ?? ((journalId) => rpc("undo", { journalId }))
+  };
+}
+function UserProfilePage({ roster, actions: rawActions, run: run2, Section: Section2 = SettingSection }) {
+  const actions = (0, import_react117.useMemo)(() => resolveProfileActions(rawActions), [rawActions]);
   const readOnly = Boolean(roster?.readOnly);
   const [entries3, setEntries] = (0, import_react117.useState)([]);
   const [allTags, setAllTags] = (0, import_react117.useState)([]);
@@ -120131,7 +120167,7 @@ var dshItem = (dsh, id) => (0, import_react121.createElement)(
 );
 function settingsPageAvailable({ actions, dsh }) {
   const ownWindow = dsh?.ownWindow ?? dsh === void 0;
-  return (key) => (key !== "models" || actions.providers !== void 0) && (key !== "deepseek-services" || actions.deepseekServices !== void 0) && (key !== "voice" || actions.voiceStatus !== void 0) && (key !== "account" || hasSection(dsh, "account") || typeof actions.cloudAuthStatus === "function") && (key !== "user-profile" || typeof actions.userProfileList === "function") && (key !== "web-search" || hasSection(dsh, "web-search")) && (key !== "shortcuts" || ownWindow);
+  return (key) => (key !== "models" || actions.providers !== void 0) && (key !== "deepseek-services" || actions.deepseekServices !== void 0) && (key !== "voice" || actions.voiceStatus !== void 0) && (key !== "account" || hasSection(dsh, "account") || typeof actions.cloudAuthStatus === "function") && (key !== "user-profile" || typeof actions.userProfileList === "function" || typeof actions.userProfileRpc === "function") && (key !== "web-search" || hasSection(dsh, "web-search")) && (key !== "shortcuts" || ownWindow);
 }
 var dshPages = (dsh) => (dsh?.sections ?? []).filter((row) => row.id !== "" && !MERGED_SECTIONS.has(row.id));
 var MEMORY_SIZES = [
@@ -121197,7 +121233,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const hasServices = actions.deepseekServices !== void 0;
   const hasVoice = actions.voiceStatus !== void 0;
   const hasAnyAccount = hasSection(dsh, "account") || typeof actions.cloudAuthStatus === "function";
-  const hasUserProfile = typeof actions.userProfileList === "function";
+  const hasUserProfile = typeof actions.userProfileList === "function" || typeof actions.userProfileRpc === "function";
   const hasWebSearch = hasSection(dsh, "web-search");
   const ownWindow = dsh?.ownWindow ?? dsh === void 0;
   const pageAvailable = settingsPageAvailable({ actions, dsh });

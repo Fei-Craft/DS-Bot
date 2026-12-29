@@ -364,7 +364,7 @@ const BASE32_CONTINUOUS_RE = /(?<![A-Za-z0-9/_-])([A-Za-z2-7]{16,128}=*)(?![A-Za
  * Extract a TOTP otpauth:// URI or Base32 setup key from text.
  * Returns `{ kind: 'uri', parsed }` or `{ kind: 'text', secret }` or null.
  */
-export function extractTotpFromText(rawText, { strict = false } = {}) {
+export function extractTotpFromText(rawText) {
   if (typeof rawText !== 'string' || !rawText.trim()) return null
   const uriMatch = OTPAUTH_URI_RE.exec(rawText)
   if (uriMatch) {
@@ -372,13 +372,17 @@ export function extractTotpFromText(rawText, { strict = false } = {}) {
     if (parsed) return { kind: 'uri', parsed }
   }
   // Check grouped 4-char Base32 setup keys first (e.g. "JBSW Y3DP EHPK 3PXP").
+  // Require both Base32 letters and digits (2-7), or uppercase Base32 with explicit '=' padding,
+  // so ordinary ALL-CAPS phrases like "CODE BREAK TEST UNIT" are never captured as 2FA seeds.
   for (const match of rawText.matchAll(BASE32_GROUPED_RE)) {
     const raw = match[1]
     const clean = raw.replace(/[\s-]+/g, '').toUpperCase()
     if (!/^[A-Z2-7]{16,128}=*$/.test(clean)) continue
     const hasDigit = /[2-7]/.test(clean)
+    const hasLetter = /[A-Z]/.test(clean)
+    const hasPadding = clean.endsWith('=')
     const isUpper = raw === raw.toUpperCase()
-    if (!strict || hasDigit || isUpper) {
+    if ((hasDigit && hasLetter) || (hasPadding && isUpper)) {
       return { kind: 'text', secret: clean }
     }
   }
@@ -391,11 +395,7 @@ export function extractTotpFromText(rawText, { strict = false } = {}) {
     const hasLetter = /[A-Z]/.test(clean)
     const hasPadding = clean.endsWith('=')
     const isUpper = raw === raw.toUpperCase()
-    if (strict) {
-      if ((hasDigit && hasLetter) || (hasPadding && isUpper)) {
-        return { kind: 'text', secret: clean }
-      }
-    } else if (hasDigit || isUpper || hasPadding) {
+    if ((hasDigit && hasLetter) || (hasPadding && isUpper)) {
       return { kind: 'text', secret: clean }
     }
   }
@@ -581,12 +581,19 @@ export async function inspectTotpElement(el) {
       } catch {}
     }
     if (!barcodeText && vTag === 'canvas') {
-      try { imageDataUrl = visual.toDataURL('image/png') } catch {}
+      if (visual.width > 0 && visual.height > 0 && visual.width <= 4096 && visual.height <= 4096 && visual.width * visual.height <= 4_000_000) {
+        try {
+          const url = visual.toDataURL('image/png')
+          if (url.length <= 5_600_000) imageDataUrl = url
+        } catch {}
+      }
     } else if (!barcodeText && vTag === 'img') {
       const src = String(visual.getAttribute('src') || visual.currentSrc || '').trim()
       if (/^data:image\/(?:png|jpeg|jpg);base64,/i.test(src)) {
-        imageDataUrl = src
-      } else if (visual.complete && visual.naturalWidth > 0 && visual.naturalHeight > 0) {
+        if (src.length <= 5_600_000) imageDataUrl = src
+      } else if (visual.complete && visual.naturalWidth > 0 && visual.naturalHeight > 0
+        && visual.naturalWidth <= 4096 && visual.naturalHeight <= 4096
+        && visual.naturalWidth * visual.naturalHeight <= 4_000_000) {
         try {
           const c = document.createElement('canvas')
           c.width = visual.naturalWidth
@@ -596,7 +603,8 @@ export async function inspectTotpElement(el) {
             ctx2d.fillStyle = '#ffffff'
             ctx2d.fillRect(0, 0, c.width, c.height)
             ctx2d.drawImage(visual, 0, 0)
-            imageDataUrl = c.toDataURL('image/png')
+            const url = c.toDataURL('image/png')
+            if (url.length <= 5_600_000) imageDataUrl = url
           }
         } catch {}
       }
@@ -683,12 +691,19 @@ export async function scanPageForTotp() {
       } catch {}
     }
     if (!barcodeText && tag === 'canvas') {
-      try { imageDataUrl = el.toDataURL('image/png') } catch {}
+      if (el.width > 0 && el.height > 0 && el.width <= 4096 && el.height <= 4096 && el.width * el.height <= 4_000_000) {
+        try {
+          const url = el.toDataURL('image/png')
+          if (url.length <= 5_600_000) imageDataUrl = url
+        } catch {}
+      }
     } else if (!barcodeText && tag === 'img') {
       const src = String(el.getAttribute('src') || el.currentSrc || '').trim()
       if (/^data:image\/(?:png|jpeg|jpg);base64,/i.test(src)) {
-        imageDataUrl = src
-      } else if (el.complete && el.naturalWidth > 0 && el.naturalHeight > 0) {
+        if (src.length <= 5_600_000) imageDataUrl = src
+      } else if (el.complete && el.naturalWidth > 0 && el.naturalHeight > 0
+        && el.naturalWidth <= 4096 && el.naturalHeight <= 4096
+        && el.naturalWidth * el.naturalHeight <= 4_000_000) {
         try {
           const c = document.createElement('canvas')
           c.width = el.naturalWidth
@@ -698,7 +713,8 @@ export async function scanPageForTotp() {
             ctx2d.fillStyle = '#ffffff'
             ctx2d.fillRect(0, 0, c.width, c.height)
             ctx2d.drawImage(el, 0, 0)
-            imageDataUrl = c.toDataURL('image/png')
+            const url = c.toDataURL('image/png')
+            if (url.length <= 5_600_000) imageDataUrl = url
           }
         } catch {}
       }

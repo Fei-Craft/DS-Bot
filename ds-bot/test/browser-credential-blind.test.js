@@ -1700,3 +1700,116 @@ test('recovery_code fillCredential commits reservation before submit write-appro
   assert.match(out, /Warning: recovery code was filled into the page, but marking it used in Account Vault failed.*Vault locked during commit/i)
   await warnSession.close()
 })
+
+test('P1 defense: snapshotText query/waitFor/from-slicing redacts via Host BEFORE matching or slicing', async () => {
+  const secretSeed = TEST_B32_SEED
+  const longPrefix = 'A'.repeat(300)
+  const aria = [
+    `- heading "2FA Setup ${secretSeed}" [level=1]`,
+    `- text "${longPrefix} KEY=${secretSeed} TAIL"`,
+    '- button "Continue" [ref=e1]',
+  ].join('\n')
+  const redact = text => text.replaceAll(secretSeed, '[REDACTED:TOTP]')
+  const { page, context } = mockCredentialPage({
+    url: `https://auth.example.test/setup?token=${secretSeed}`,
+    domInfo: { ok: true, tag: 'div', effectiveType: '', docOrigin: 'https://auth.example.test', docUrl: 'https://auth.example.test/setup' },
+  })
+  page.ariaSnapshot = async () => aria
+  page.title = async () => `Setup ${secretSeed}`
+  const origEval = page.evaluate
+  page.evaluate = async (fn, ...args) => {
+    const src = String(fn)
+    if (src.includes('document.body?.innerText')) return `Your setup key is ${secretSeed}`
+    return origEval(fn, ...args)
+  }
+  const session = createSession({
+    context,
+    page,
+    botId: 'b1',
+    downloadGraceMs: 10,
+    redactScriptText: async text => redact(text),
+  })
+
+  // 1. Direct browser_snapshot({ query }) must not match redacted secret prefixes (no oracle).
+  const queryHit = await session.snapshotText({ query: secretSeed.slice(0, 6) })
+  assert.match(queryHit, /no lines matched/i, 'query against a secret prefix must not match pre-redaction text')
+  assert.equal(queryHit.includes(secretSeed), false)
+  assert.equal(queryHit.includes('[REDACTED:TOTP]'), true, 'Title/URL should already be redacted')
+
+  // 2. Direct browser_snapshot({ from }) slicing right into the middle of the secret must not expose fragments.
+  const sliceStart = aria.indexOf(secretSeed) + 4
+  const sliced = await session.snapshotText({ from: sliceStart })
+  assert.equal(sliced.includes(secretSeed.slice(4)), false, 'from-slicing must operate on already-redacted YAML')
+
+  // 3. waitBeforeSnapshot({ waitFor }) must not match redacted secret prefixes (no timing/boolean oracle).
+  const t0 = Date.now()
+  await session.snapshotText({ waitFor: secretSeed.slice(0, 6), waitMs: 120 })
+  assert.ok(Date.now() - t0 >= 80, 'waitFor on a redacted secret prefix must not return immediately as a match')
+
+  // 4. Inside browser_exec (inScriptDepth > 0), snapshot({ query }) cannot oracle-probe secrets either.
+  const execRes = await session.runScript(`
+    const hit = await snapshot({ query: ${JSON.stringify(secretSeed.slice(0, 6))} });
+    return { matched: !/no lines matched/i.test(hit), hasFullSecret: hit.includes(${JSON.stringify(secretSeed)}) };
+  `, 'test')
+  assert.match(execRes, /"matched":\s*false/)
+  assert.match(execRes, /"hasFullSecret":\s*false/)
+  await session.close()
+})
+
+test('P2 defense: decodeQrFromImageBuffer rejects PNG IHDR dimension bombs and oversized inputs before decompression', () => {
+  // Construct a tiny 33-byte PNG header claiming 20000x20000 dimensions (1.6 GB RGBA if decompressed).
+  const bomb = Buffer.alloc(33)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bomb, 0)
+  bomb.writeUInt32BE(13, 8)
+  bomb.write('IHDR', 12, 'ascii')
+  bomb.writeUInt32BE(20000, 16)
+  bomb.writeUInt32BE(20000, 20)
+  assert.equal(decodeQrFromImageBuffer(bomb), null, '20000x20000 PNG IHDR bomb must be rejected before PNG.sync.read')
+  assert.equal(decodeQrFromImageBuffer(`data:image/png;base64,${bomb.toString('base64')}`), null)
+
+  // Oversized buffer (> 4 MiB) is rejected without decoding.
+  const huge = Buffer.alloc(4 * 1024 * 1024 + 16)
+  huge[0] = 0x89; huge[1] = 0x50; huge[2] = 0x4e; huge[3] = 0x47
+  assert.equal(decodeQrFromImageBuffer(huge), null, 'inputs above 4 MiB must be rejected')
+})
+
+test('P2 defense: captureTotp and captureRecovery abort immediately when caller signal cancels mid-capture', async () => {
+  const { page, context } = mockCredentialPage({
+    url: 'https://trusted.example.test/2fa',
+    domInfo: { ok: true, tag: 'div', effectiveType: '', docOrigin: 'https://trusted.example.test', docUrl: 'https://trusted.example.test/2fa' },
+    onTotpEval: () => new Promise(() => {}),
+    onRecoveryEval: () => new Promise(() => {}),
+  })
+  const session = createSession({ context, page, botId: 'b1', actionTimeout: 10_000, downloadGraceMs: 10 })
+
+  const ctrl1 = new AbortController()
+  const totpPending = session.captureTotp({ ref: 'e1' }, ctrl1.signal)
+  setTimeout(() => ctrl1.abort(new Error('turn stopped')), 30)
+  const t0 = Date.now()
+  const totpRes = await totpPending
+  assert.equal(totpRes.ok, false)
+  assert.match(totpRes.message, /cancelled/i)
+  assert.ok(Date.now() - t0 < 2000, 'captureTotp must abort promptly without waiting for actionTimeout')
+
+  const ctrl2 = new AbortController()
+  const recPending = session.captureRecovery({ ref: 'e1' }, ctrl2.signal)
+  setTimeout(() => ctrl2.abort(new Error('turn stopped')), 30)
+  const t1 = Date.now()
+  const recRes = await recPending
+  assert.equal(recRes.ok, false)
+  assert.match(recRes.message, /cancelled/i)
+  assert.ok(Date.now() - t1 < 2000, 'captureRecovery must abort promptly without waiting for actionTimeout')
+  await session.close()
+})
+
+test('extractTotpFromText rejects ordinary ALL-CAPS words and grouped phrases without digits or padding', () => {
+  const paddedAlpha = 'ABCDEFGHIJKLMNOP===='
+  for (const strict of [true, false]) {
+    assert.equal(extractTotpFromText('BLACKFRIDAYSALES', { strict }), null)
+    assert.equal(extractTotpFromText('CODE BREAK TEST UNIT', { strict }), null)
+    assert.equal(extractTotpFromText('SECURITY SETTINGS PAGE', { strict }), null)
+    assert.deepEqual(extractTotpFromText(`Setup key: ${TEST_B32_SPACED}`, { strict }), { kind: 'text', secret: TEST_B32_SEED })
+    assert.deepEqual(extractTotpFromText(TEST_B32_SEED, { strict }), { kind: 'text', secret: TEST_B32_SEED })
+    assert.deepEqual(extractTotpFromText(paddedAlpha, { strict }), { kind: 'text', secret: paddedAlpha })
+  }
+})
