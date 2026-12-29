@@ -131,7 +131,7 @@ before(async () => {
   getHarness()
   hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (specifier === 'react-native' || specifier === './team/cloud-auth.ts') {
+      if (specifier === 'react-native' || specifier === './team/cloud-auth.ts' || specifier === './team/dsh-auth.ts') {
         return { url: `mock:conn:${specifier}`, shortCircuit: true }
       }
       return nextResolve(specifier, context)
@@ -147,6 +147,20 @@ before(async () => {
               get OS() { return harness.platformOs },
               constants: {},
             }
+          `,
+        }
+      }
+      if (url === 'mock:conn:./team/dsh-auth.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export function isDshComputer(computer) { return computer?.protocol === 'dsh-remote' }
+            export async function loadDshSession() { return null }
+            export async function resolveDshClientIdentity(_server, identity) { return identity }
+            export async function clearDshSession() {}
+            export async function getDshAccessToken() { return null }
+            export function getDshSessionEpoch() { return 0 }
           `,
         }
       }

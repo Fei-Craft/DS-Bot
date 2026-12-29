@@ -148,6 +148,61 @@ test('executePairAttempt triggers cloud sign-in fallback on isAccountAuthError a
   assert.equal(authIssuer, 'https://current.auth')
 })
 
+test('executePairAttempt routes DSH Remote account auth failures to DSH sign-in state', async () => {
+  const dshOffer: PairingOffer = {
+    protocol: 'dsh-remote',
+    server: 'https://dsh.r2049.cn',
+    hostDeviceId: 'host-dsh',
+    hostKey: 'e'.repeat(43),
+    name: 'DSH Mac',
+    code: '123456',
+  }
+  let needsSignIn = true
+  let dshNeedsSignIn = false
+  let dshServer = ''
+  let link = ''
+  let error: string | null = null
+  let fetchedRelayAuthInfo = false
+
+  const outcome = await executePairAttempt('dsbot://pair?dsh=1', {
+    isWeb: false,
+    identity,
+    parseWebPairingInput: () => dshOffer,
+    parsePhonePairingInput: () => dshOffer,
+    isDshComputer: offer => offer.protocol === 'dsh-remote',
+    openLink: async () => {
+      throw Object.assign(new Error('Sign in with your DS Bot account'), {
+        code: 'ACCOUNT_AUTH_REQUIRED',
+        dshServer: 'https://dsh.r2049.cn',
+      })
+    },
+    addComputer: async () => { throw new Error('should not save') },
+    isAccountAuthError: failure => (failure as { code?: string })?.code === 'ACCOUNT_AUTH_REQUIRED',
+    fetchRelayAuthInfo: async () => {
+      fetchedRelayAuthInfo = true
+      return { authIssuer: 'https://unexpected.auth' }
+    },
+    errorText: failure => (failure as Error).message,
+    getCurrentLink: () => link,
+    setLink: value => { link = value },
+    setLastOffer: () => {},
+    setNeedsSignIn: value => { needsSignIn = value },
+    setDshServer: value => { dshServer = value },
+    setDshNeedsSignIn: value => { dshNeedsSignIn = value },
+    setAuthIssuer: () => {},
+    setError: value => { error = value },
+    onPaired: () => { throw new Error('should not pair') },
+  })
+
+  assert.equal(outcome, 'needs-sign-in')
+  assert.equal(needsSignIn, false)
+  assert.equal(dshNeedsSignIn, true)
+  assert.equal(dshServer, 'https://dsh.r2049.cn')
+  assert.equal(link, 'dsbot://pair?dsh=1')
+  assert.equal(fetchedRelayAuthInfo, false)
+  assert.equal(error, 'Sign in with your DS Bot account')
+})
+
 test('executePairAttempt reports non-auth errors without entering cloud sign-in fallback', async () => {
   let needsSignIn = false
   let error: string | null = null
