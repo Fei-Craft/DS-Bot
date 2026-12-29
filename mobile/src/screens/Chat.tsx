@@ -37,7 +37,7 @@ import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
 import { draftTextOf, keepDraftText } from './chat/draft-text.ts'
 import type { QueueUpdateAction, QueueUpdateOutcome } from './chat/queued-messages.tsx'
-import { dedupeClaimedQueueRows, filterQueuedPendingInboxItems, filterUserQueueRows, isQueueSessionRunning, markObservedQueuedOutbox, mergeWithdrawnDraft, reconcileQueuedOutbox, resolveQueueSessionId, retireDroppedQueuedOutbox } from './chat/queued-messages-model.ts'
+import { dedupeClaimedQueueRows, filterQueuedPendingInboxItems, filterUserQueueRows, hasDroppedRoomPendingInbox, isQueueSessionRunning, markObservedQueuedOutbox, mergeWithdrawnDraft, prunePendingInboxItem, reconcileQueuedOutbox, resolveQueueSessionId, retireDroppedQueuedOutbox } from './chat/queued-messages-model.ts'
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
@@ -889,6 +889,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       itemId,
       action,
     }) as QueueUpdateOutcome | undefined
+    const accepted = result?.accepted !== false
     const removeRacingNotFound = action.kind === 'remove' && result?.code === 'session/queue-item-not-found'
     const retireLocalOutbox = () => {
       if (typeof targetRpcId !== 'string' || targetRpcId === '') return
@@ -899,38 +900,56 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         return next
       })
     }
-    if (typeof targetRpcId === 'string' && targetRpcId !== '') {
-      if (action.kind === 'remove' && result?.accepted !== false) {
-        // Retire the local outbox entry when the user deletes or withdraws the queued row
-        // so it does not resurface as a ghost local bubble after leaving `sessionQueues`.
-        retireLocalOutbox()
-      } else if (action.kind === 'edit' && result?.accepted !== false) {
-        setOutbox(chatKey, list => {
-          let changed = false
-          const next = list.map(entry => {
-            if (entry.item.localId !== targetRpcId) return entry
-            changed = true
-            return { ...entry, item: { ...entry.item, text: action.text } }
-          })
-          return changed ? next : list
-        })
+    if (action.kind === 'remove' && accepted) {
+      // Retire the local outbox entry when the user deletes or withdraws the queued row
+      // so it does not resurface as a ghost local bubble after leaving `sessionQueues`.
+      retireLocalOutbox()
+      // In group rooms, `room-chat` embeds pending `nextTurn` rows as `live: true`
+      // `inbox:*` items in `page.items`. Optimistically prune the removed row so it
+      // cannot resurface as a ghost transcript bubble if `refreshTeam` lands before
+      // `room-chat` completes.
+      if (kind === 'room') {
+        const prunePage = (prev: { key: string; page: ChatPage | null; older: ChatItem[]; cursor: unknown }) => {
+          if (prev.key !== chatKey || prev.page === null) return prev
+          const pruned = prunePendingInboxItem(prev.page.items, itemId, targetRpcId)
+          return pruned === prev.page.items ? prev : { ...prev, page: { ...prev.page, items: pruned } }
+        }
+        pageStateRef.current = prunePage(pageStateRef.current)
+        setPageState(prunePage)
       }
+    } else if (action.kind === 'edit' && accepted && typeof targetRpcId === 'string' && targetRpcId !== '') {
+      setOutbox(chatKey, list => {
+        let changed = false
+        const next = list.map(entry => {
+          if (entry.item.localId !== targetRpcId) return entry
+          changed = true
+          return { ...entry, item: { ...entry.item, text: action.text } }
+        })
+        return changed ? next : list
+      })
     }
-    if (((action.kind === 'steer' || action.kind === 'send') && result?.accepted !== false) || removeRacingNotFound) {
-      // Refresh the chat transcript before team state (and before retiring a racing
-      // `remove` not-found outbox entry) so an already-claimed or steered/sent message
-      // appears in the transcript before its local bubble / queued row disappears.
+    const needsTranscriptRefresh = (
+      ((action.kind === 'steer' || action.kind === 'send') && accepted)
+      || (kind === 'room' && (action.kind === 'remove' || action.kind === 'edit') && accepted)
+      || removeRacingNotFound
+    )
+    if (needsTranscriptRefresh) {
+      // Refresh the chat transcript before team state so steered/sent/racing items
+      // appear in the transcript before leaving `sessionQueues`, and group-room
+      // `inbox:*` items stay synced with `room-chat`. For `removeRacingNotFound`,
+      // leave local outbox retirement to `reconcileOutbox` (on echo) or
+      // `retireDroppedQueuedOutbox` (on idle `page.read` advancement) so a
+      // `next-step` item or failed/superseded refresh never drops the bubble early.
       try {
         await latest.current(gen)
       } finally {
-        if (removeRacingNotFound) retireLocalOutbox()
         refreshTeam?.()
       }
     } else {
       refreshTeam?.()
     }
     return result ?? { accepted: true }
-  }, [call, chatKey, queueSessionId, rawQueueRows, refreshTeam])
+  }, [call, chatKey, kind, queueSessionId, rawQueueRows, refreshTeam])
   const handleQueueWithdraw = useCallback((text: string) => {
     keepDraftText(chatKey, mergeWithdrawnDraft(draftTextOf(chatKey), text))
   }, [chatKey])
@@ -980,6 +999,21 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     droppedQueueProbeRef.current = maxDroppedAt
     void latest.current(generation.current)
   }, [visiblePending])
+  const prevRoomQueueRef = useRef<{ key: string; rows: typeof rawQueueRows }>({ key: chatKey, rows: [] })
+  useEffect(() => {
+    if (kind !== 'room') {
+      prevRoomQueueRef.current = { key: chatKey, rows: [] }
+      return
+    }
+    const prev = prevRoomQueueRef.current
+    const prevRows = prev.key === chatKey ? prev.rows : []
+    prevRoomQueueRef.current = { key: chatKey, rows: rawQueueRows }
+    const currentPage = pageStateRef.current.key === chatKey ? pageStateRef.current.page : null
+    if (prev.key !== chatKey || currentPage === null) return
+    if (hasDroppedRoomPendingInbox(currentPage.items, prevRows, rawQueueRows)) {
+      void latest.current(generation.current)
+    }
+  }, [kind, chatKey, rawQueueRows])
   const messageRows = useMemo<Row[]>(() => {
     // Hide local bubbles at render time while the same `rpcId` is shown in `queueRows`;
     // if steered out of `next-turn` into `next-step`, the local bubble reappears until committed.

@@ -9,11 +9,13 @@ import {
   filterQueuedPendingInboxItems,
   filterUserQueueRows,
   formatQueuePreview,
+  hasDroppedRoomPendingInbox,
   isQueueListVisible,
   isQueueSessionRunning,
   isSilentQueueError,
   markObservedQueuedOutbox,
   mergeWithdrawnDraft,
+  prunePendingInboxItem,
   queueAttachments,
   queueRowText,
   reconcileQueuedOutbox,
@@ -315,4 +317,55 @@ test('markObservedQueuedOutbox and retireDroppedQueuedOutbox retire cross-device
   // req-1 is retired cleanly while never-observed req-2 remains in the outbox.
   const retiredAfterRead = retireDroppedQueuedOutbox(stamped, [], false, { pageRead: 6, currentRead: 6, pageAligned: true })
   assert.deepEqual(retiredAfterRead.map(o => o.item.localId), ['req-2'])
+})
+
+test('prunePendingInboxItem removes deleted live room inbox row without touching committed rows', () => {
+  const items = [
+    { id: 'u1', kind: 'user', requestId: 'req-1' },
+    { id: 'inbox:q1', kind: 'user', requestId: 'req-1', live: true },
+    { id: 'inbox:q2', kind: 'user', requestId: 'req-2', live: true },
+    { id: 'inbox:q3', kind: 'user', live: true },
+    { id: 'b1', kind: 'bot', live: true },
+  ]
+  // Removes matching live inbox row by itemId/rpcId, preserving committed user row with same requestId.
+  const afterQ1 = prunePendingInboxItem(items, 'q1', 'req-1')
+  assert.deepEqual(afterQ1.map(i => i.id), ['u1', 'inbox:q2', 'inbox:q3', 'b1'])
+
+  // Removes live inbox row matched by rpcId even if itemId differs.
+  const afterReq2 = prunePendingInboxItem(items, 'other-id', 'req-2')
+  assert.deepEqual(afterReq2.map(i => i.id), ['u1', 'inbox:q1', 'inbox:q3', 'b1'])
+
+  // Removes live inbox row without requestId when matched by itemId.
+  const afterQ3 = prunePendingInboxItem(items, 'q3')
+  assert.deepEqual(afterQ3.map(i => i.id), ['u1', 'inbox:q1', 'inbox:q2', 'b1'])
+
+  // Returns original array reference when nothing matches.
+  assert.equal(prunePendingInboxItem(items, 'missing'), items)
+})
+
+test('hasDroppedRoomPendingInbox detects room queue drops while stale live inbox row remains', () => {
+  const q1: QueuedMessage = { id: 'q1', content: [{ type: 'text', text: 'first' }], source: { kind: 'user', rpcId: 'req-1' } }
+  const q2: QueuedMessage = { id: 'q2', content: [{ type: 'text', text: 'second' }], source: { kind: 'user' } }
+  const itemsWithLive = [
+    { id: 'u0', kind: 'user', requestId: 'req-0' },
+    { id: 'inbox:q1', kind: 'user', requestId: 'req-1', live: true },
+    { id: 'inbox:q2', kind: 'user', live: true },
+  ]
+
+  // No drop when rows remain unchanged.
+  assert.equal(hasDroppedRoomPendingInbox(itemsWithLive, [q1, q2], [q1, q2]), false)
+
+  // Drop of q1 (with rpcId) while inbox:q1 is still live triggers refresh.
+  assert.equal(hasDroppedRoomPendingInbox(itemsWithLive, [q1, q2], [q2]), true)
+
+  // Drop of q2 (without rpcId) while inbox:q2 is still live triggers refresh.
+  assert.equal(hasDroppedRoomPendingInbox(itemsWithLive, [q1, q2], [q1]), true)
+
+  // Once room-chat refreshes and removes inbox:q1 (or commits it as non-live), returns false.
+  const itemsAfterRefresh = [
+    { id: 'u0', kind: 'user', requestId: 'req-0' },
+    { id: 'u1', kind: 'user', requestId: 'req-1' },
+    { id: 'inbox:q2', kind: 'user', live: true },
+  ]
+  assert.equal(hasDroppedRoomPendingInbox(itemsAfterRefresh, [q1, q2], [q2]), false)
 })

@@ -836,6 +836,40 @@ export function phoneRoutes(rt) {
   }
 }
 
+export function isAgentSessionInRuntime(rt, raw) {
+  if (typeof raw !== 'string') return false
+  const trimmed = raw.trim()
+  if (trimmed === '') return false
+  if (rt?.agentOf?.(raw) !== undefined || (trimmed !== raw && rt?.agentOf?.(trimmed) !== undefined)) return true
+  const agents = rt?.state?.agents
+  if (isPlainObject(agents)) {
+    for (const agent of Object.values(agents)) {
+      if (!agent || typeof agent !== 'object') continue
+      if (Array.isArray(agent.sessions) && (agent.sessions.includes(raw) || (trimmed !== raw && agent.sessions.includes(trimmed)))) return true
+    }
+  }
+  return false
+}
+
+export function isRemoteQueueSession(rt, raw) {
+  const id = typeof raw === 'string' ? raw.trim() : ''
+  if (id === '') return false
+  if (rt?.groupOwners?.has?.(id) === true || rt?.taskOwners?.has?.(id) === true || rt?.pastOwners?.has?.(id) === true) return false
+  if (isAgentSessionInRuntime(rt, id)) return true
+  const botId = rt?.chatOwners?.get?.(id)
+  if (botId !== undefined && (typeof rt.chatOf !== 'function' || rt.chatOf(botId) === id)) return true
+  const directBot = rt?.botOf?.(id)
+  if (directBot !== undefined && (typeof rt.chatOf !== 'function' || rt.chatOf(directBot.id ?? id) === id)) return true
+  const roomId = rt?.roomOwners?.get?.(id)
+  if (roomId !== undefined) {
+    const room = rt.roomOf?.(roomId)
+    if (room !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(room) === id)) return true
+  }
+  const directRoom = rt?.roomOf?.(id)
+  if (directRoom !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(directRoom) === id)) return true
+  return false
+}
+
 export function install(rt, {
   fetchFn,
   probeTailscaleFn,
@@ -1007,20 +1041,7 @@ export function install(rt, {
       : undefined
   )
   const allowBrowserAgents = () => isDesktopAppHost(rt)
-  const isAgentSession = (raw) => {
-    if (typeof raw !== 'string') return false
-    const trimmed = raw.trim()
-    if (trimmed === '') return false
-    if (rt.agentOf?.(raw) !== undefined || (trimmed !== raw && rt.agentOf?.(trimmed) !== undefined)) return true
-    const agents = rt.state?.agents
-    if (isPlainObject(agents)) {
-      for (const agent of Object.values(agents)) {
-        if (!agent || typeof agent !== 'object') continue
-        if (Array.isArray(agent.sessions) && (agent.sessions.includes(raw) || (trimmed !== raw && agent.sessions.includes(trimmed)))) return true
-      }
-    }
-    return false
-  }
+  const isAgentSession = (raw) => isAgentSessionInRuntime(rt, raw)
   const isAgentId = (raw) => {
     if (typeof raw !== 'string') return false
     const trimmed = raw.trim()
@@ -1077,30 +1098,13 @@ export function install(rt, {
     if (!hasTeamOwnershipIndex()) return false
     return !isBrowserAllowedChatTarget(raw)
   }
-  const isRemoteQueueSession = (raw) => {
-    const id = typeof raw === 'string' ? raw.trim() : ''
-    if (id === '') return false
-    if (rt.groupOwners?.has?.(id) === true || rt.taskOwners?.has?.(id) === true || rt.pastOwners?.has?.(id) === true) return false
-    if (isAgentSession(id)) return true
-    const botId = rt.chatOwners?.get?.(id)
-    if (botId !== undefined && (typeof rt.chatOf !== 'function' || rt.chatOf(botId) === id)) return true
-    const directBot = rt.botOf?.(id)
-    if (directBot !== undefined && (typeof rt.chatOf !== 'function' || rt.chatOf(directBot.id ?? id) === id)) return true
-    const roomId = rt.roomOwners?.get?.(id)
-    if (roomId !== undefined) {
-      const room = rt.roomOf?.(roomId)
-      if (room !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(room) === id)) return true
-    }
-    const directRoom = rt.roomOf?.(id)
-    if (directRoom !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(directRoom) === id)) return true
-    return false
-  }
+  const isRemoteQueueSessionForRt = (raw) => isRemoteQueueSession(rt, raw)
   const remoteStateOpts = (browser) => ({
     browser,
     allowBrowserAgents: browser && allowBrowserAgents(),
     isAgentSession,
     isAgentId,
-    ...(hasTeamOwnershipIndex() ? { isTeamSession, isKnownBot, isKnownRoom, isQueueSession: isRemoteQueueSession } : {}),
+    ...(hasTeamOwnershipIndex() ? { isTeamSession, isKnownBot, isKnownRoom, isQueueSession: isRemoteQueueSessionForRt } : {}),
   })
 
   const sanitizeHelloForBrowser = (value) => {

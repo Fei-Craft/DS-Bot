@@ -182,19 +182,32 @@ export function QueuedMessagesBody({
                   <View style={styles.contentWrap}>
                     {attachments.length > 0 ? (
                       <View style={styles.attachments}>
-                        {attachments.map((item, idx) => (
-                          <View
-                            key={`${item.attachment.attachmentId ?? item.attachment.name ?? idx}:${idx}`}
-                            style={[styles.chip, { backgroundColor: p.main, borderColor: p.line }]}
-                          >
-                            {item.type === 'image'
-                              ? <ImageIcon size={13} color={p.ink3} />
-                              : <FileIcon size={13} color={p.ink3} />}
-                            <Text numberOfLines={1} style={[typeScale.caption, { color: p.ink2, maxWidth: 92 }]}>
-                              {item.type === 'image' ? t('Queued image') : (item.attachment.name ?? t('Files'))}
-                            </Text>
-                          </View>
-                        ))}
+                        {(() => {
+                          const first = attachments[0]
+                          const extraCount = attachments.length - 1
+                          return (
+                            <>
+                              <View
+                                key={`${first.attachment.attachmentId ?? first.attachment.name ?? 0}:0`}
+                                style={[styles.chip, { backgroundColor: p.main, borderColor: p.line }]}
+                              >
+                                {first.type === 'image'
+                                  ? <ImageIcon size={13} color={p.ink3} />
+                                  : <FileIcon size={13} color={p.ink3} />}
+                                <Text numberOfLines={1} style={[typeScale.caption, styles.chipLabel, { color: p.ink2 }]}>
+                                  {first.type === 'image' ? t('Queued image') : (first.attachment.name ?? t('Files'))}
+                                </Text>
+                              </View>
+                              {extraCount > 0 ? (
+                                <View style={[styles.chip, styles.chipExtra, { backgroundColor: p.main, borderColor: p.line }]}>
+                                  <Text numberOfLines={1} style={[typeScale.caption, { color: p.ink2 }]}>
+                                    +{extraCount}
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </>
+                          )
+                        })()}
                       </View>
                     ) : null}
                     {preview !== '' ? (
@@ -319,6 +332,7 @@ const styles = StyleSheet.create({
   contentWrap: {
     flex: 1,
     minWidth: 0,
+    overflow: 'hidden',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -328,16 +342,26 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    flexShrink: 0,
+    flexShrink: 1,
+    minWidth: 0,
   },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+    flexShrink: 1,
+    minWidth: 0,
     height: 24,
     paddingHorizontal: 6,
     borderRadius: 6,
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  chipLabel: {
+    flexShrink: 1,
+    maxWidth: 92,
+  },
+  chipExtra: {
+    flexShrink: 0,
   },
   editInput: {
     flex: 1,

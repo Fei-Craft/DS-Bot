@@ -195,6 +195,71 @@ export function filterQueuedPendingInboxItems<T extends { id?: string; kind?: st
 }
 
 /**
+ * Optimistically removes a deleted/withdrawn group-room pending inbox row
+ * (`kind: 'user'`, `live: true`, `id: 'inbox:*'`) from cached `page.items`
+ * matched by `inbox:${itemId}` or `requestId === rpcId`, preventing it from
+ * resurfacing as a ghost transcript bubble if `team.sessionQueues` updates
+ * before `room-chat` refreshes.
+ */
+export function prunePendingInboxItem<T extends { id?: string; kind?: string; requestId?: string; live?: boolean }>(
+  items: readonly T[],
+  itemId: string,
+  rpcId?: string,
+): T[] {
+  if (items.length === 0) return items as T[]
+  const inboxId = itemId !== '' ? `inbox:${itemId}` : ''
+  const targetRpcId = typeof rpcId === 'string' && rpcId !== '' ? rpcId : ''
+  if (inboxId === '' && targetRpcId === '') return items as T[]
+  const filtered = items.filter(item => {
+    if (item.kind !== 'user' || item.live !== true) return true
+    if (typeof item.id !== 'string' || !item.id.startsWith('inbox:')) return true
+    if (inboxId !== '' && item.id === inboxId) return false
+    if (targetRpcId !== '' && item.requestId === targetRpcId) return false
+    return true
+  })
+  return filtered.length === items.length ? (items as T[]) : filtered
+}
+
+/**
+ * Detects whether a group-room queue row dropped between `prevQueueRows` and
+ * `nextQueueRows` (e.g. deleted from desktop) while a matching `live: true`
+ * `inbox:*` row still remains in `page.items`, signaling that `room-chat`
+ * should refresh so the stale inbox row does not resurface as a ghost bubble.
+ */
+export function hasDroppedRoomPendingInbox(
+  items: readonly { id?: string; kind?: string; requestId?: string; live?: boolean }[],
+  prevQueueRows: readonly QueuedMessage[],
+  nextQueueRows: readonly QueuedMessage[],
+): boolean {
+  if (items.length === 0 || prevQueueRows.length === 0) return false
+  const nextIds = new Set<string>()
+  const nextRpcIds = new Set<string>()
+  for (const row of nextQueueRows) {
+    if (typeof row.id === 'string' && row.id !== '') nextIds.add(row.id)
+    const rpcId = row.source?.rpcId
+    if (typeof rpcId === 'string' && rpcId !== '') nextRpcIds.add(rpcId)
+  }
+  const droppedInboxIds = new Set<string>()
+  const droppedRpcIds = new Set<string>()
+  for (const row of prevQueueRows) {
+    const id = typeof row.id === 'string' ? row.id : ''
+    const rpcId = typeof row.source?.rpcId === 'string' ? row.source.rpcId : ''
+    const stillPresent = (id !== '' && nextIds.has(id)) || (rpcId !== '' && nextRpcIds.has(rpcId))
+    if (stillPresent) continue
+    if (id !== '') droppedInboxIds.add(`inbox:${id}`)
+    if (rpcId !== '') droppedRpcIds.add(rpcId)
+  }
+  if (droppedInboxIds.size === 0 && droppedRpcIds.size === 0) return false
+  return items.some(item => (
+    item.kind === 'user'
+    && item.live === true
+    && typeof item.id === 'string'
+    && item.id.startsWith('inbox:')
+    && (droppedInboxIds.has(item.id) || (typeof item.requestId === 'string' && item.requestId !== '' && droppedRpcIds.has(item.requestId)))
+  ))
+}
+
+/**
  * Resolves the user-facing error message for a non-silent queue action failure.
  * Preserves specific host/transport error messages (e.g. permission refused,
  * read-only, offline) and falls back to the action-specific concurrency message

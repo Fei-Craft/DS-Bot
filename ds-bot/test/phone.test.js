@@ -10,7 +10,7 @@ import { startRelayServer } from '../../link/server/server.ts'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { PNG } from 'pngjs'
 import { makeFakeTailscale, rejectServeWrites } from './fake-tailscale.js'
-import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, DEFAULT_SERVER, STATE_VIEW_ENDPOINTS, install as installPhone, isDesktopAppHost, remoteAccessError, remoteState, resolveRelayCloudIssuer, sanitizeUsageForBrowser } from '../src/host/phone.js'
+import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, DEFAULT_SERVER, STATE_VIEW_ENDPOINTS, install as installPhone, isDesktopAppHost, isRemoteQueueSession, remoteAccessError, remoteState, resolveRelayCloudIssuer, sanitizeUsageForBrowser } from '../src/host/phone.js'
 import { COMPUTER_ONLY_ENDPOINTS, COMPUTER_ONLY_PREFIXES, TEAM_COMPUTER_PREFIX_EXCEPTIONS, TEAM_ENDPOINTS, isClassifiedEndpoint, isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 
 const TEAM = {
@@ -3267,4 +3267,46 @@ test('P2-18: plugin-mode paired browsers filter Classic DSH Agent owners and row
     assert.deepEqual({ ...res.value.dailyTotals }, { '2026-06-01': 700, '2026-11-15': 500 })
     await browserLink.client.close()
   }
+})
+
+test('shared isRemoteQueueSession enforces unified foreground scope across phone.js and channel.js', () => {
+  const rt = {
+    state: {
+      agents: {
+        a1: { id: 'a1', sessions: ['agent-state-only'] },
+      },
+    },
+    groupOwners: new Set(['group-member-1']),
+    taskOwners: new Set(['task-1']),
+    pastOwners: new Set(['past-1']),
+    chatOwners: new Map([['bot-chat-1', 'm1'], ['bot-old-chat', 'm1']]),
+    roomOwners: new Map([['room-active-1', 'g1'], ['room-old-1', 'g1']]),
+    agentOf: (sid) => (sid === 'agent-direct-1' ? { id: 'a0' } : undefined),
+    botOf: (sid) => (sid === 'bot-direct-only' ? { id: 'm2' } : undefined),
+    chatOf: (botId) => (botId === 'm1' ? 'bot-chat-1' : botId === 'm2' ? 'bot-direct-only' : undefined),
+    roomOf: (id) => (id === 'g1' || id === 'room-direct-1' ? { id, sessionId: id === 'g1' ? 'room-active-1' : 'room-direct-1' } : undefined),
+    sessionOfRoom: (room) => room.sessionId,
+  }
+
+  // Trims whitespace and rejects non-strings / empty strings.
+  assert.equal(isRemoteQueueSession(rt, ''), false)
+  assert.equal(isRemoteQueueSession(rt, '   '), false)
+  assert.equal(isRemoteQueueSession(rt, null), false)
+  assert.equal(isRemoteQueueSession(rt, ['bot-chat-1']), false)
+  assert.equal(isRemoteQueueSession(rt, '  bot-chat-1  '), true)
+
+  // Allows foreground Bot (via chatOwners or botOf), foreground room, and Classic Agents (via agentOf or state.agents).
+  assert.equal(isRemoteQueueSession(rt, 'bot-direct-only'), true)
+  assert.equal(isRemoteQueueSession(rt, 'room-active-1'), true)
+  assert.equal(isRemoteQueueSession(rt, 'room-direct-1'), true)
+  assert.equal(isRemoteQueueSession(rt, 'agent-direct-1'), true)
+  assert.equal(isRemoteQueueSession(rt, 'agent-state-only'), true)
+
+  // Refuses non-foreground sessions (groupOwners, taskOwners, pastOwners, stale bot/room parts, unknown).
+  assert.equal(isRemoteQueueSession(rt, 'group-member-1'), false)
+  assert.equal(isRemoteQueueSession(rt, 'task-1'), false)
+  assert.equal(isRemoteQueueSession(rt, 'past-1'), false)
+  assert.equal(isRemoteQueueSession(rt, 'bot-old-chat'), false)
+  assert.equal(isRemoteQueueSession(rt, 'room-old-1'), false)
+  assert.equal(isRemoteQueueSession(rt, 'unknown-session'), false)
 })

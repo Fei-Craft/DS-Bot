@@ -19,7 +19,7 @@ import { createStagedUploads } from './staged-uploads.js'
 import { createChannelRegistry } from './channel-registry.js'
 import { cloudAuthRoutes } from './cloud-auth.js'
 import { diagnosticsRoutes } from './diagnostics.js'
-import { phoneRoutes } from './phone.js'
+import { isRemoteQueueSession, phoneRoutes } from './phone.js'
 import { providerRoutes } from './providers.js'
 import { telemetryRoutes } from './telemetry.js'
 import { announcementRoutes } from './announcements.js'
@@ -910,29 +910,13 @@ export function install(rt) {
     return value
   }
 
-  const isRemoteQueueSession = (sid) => {
-    if (sid === '') return false
-    if (rt.groupOwners?.has?.(sid) || rt.taskOwners?.has?.(sid) || rt.pastOwners?.has?.(sid)) return false
-    if (rt.agentOf?.(sid) !== undefined) return true
-    const botId = rt.chatOwners?.get?.(sid)
-    if (botId !== undefined && (typeof rt.chatOf !== 'function' || rt.chatOf(botId) === sid)) return true
-    const roomId = rt.roomOwners?.get?.(sid)
-    if (roomId !== undefined) {
-      const room = rt.roomOf?.(roomId)
-      if (room !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(room) === sid)) return true
-    }
-    const directRoom = rt.roomOf?.(sid)
-    if (directRoom !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(directRoom) === sid)) return true
-    return false
-  }
-
   const redactDomainValue = (domain, value, remote) => {
     if (!remote) return value
     if (domain === 'sessionQueues') {
       const sanitized = sanitizeSessionQueues(value)
       const out = {}
       for (const [sid, rows] of Object.entries(sanitized)) {
-        if (isRemoteQueueSession(sid)) out[sid] = rows
+        if (isRemoteQueueSession(rt, sid)) out[sid] = rows
       }
       return out
     }
@@ -1118,7 +1102,7 @@ export function install(rt) {
         if (!REMOTE_QUEUE_ACTIONS.has(kind)) {
           throw Object.assign(new Error('That queue action is only available on the computer'), { code: 'bot/refused' })
         }
-        if (!isRemoteQueueSession(sid)) {
+        if (!isRemoteQueueSession(rt, sid)) {
           throw Object.assign(new Error('Queue actions are only available for active foreground chats'), { code: 'bot/refused' })
         }
         return await rt.sessionControlsEndpoint('queue-update', { ...body, sessionId: sid }, signal)
