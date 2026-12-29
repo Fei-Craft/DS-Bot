@@ -13,7 +13,18 @@ import { t } from '../i18n.js'
 // Transient horizontal stretch notice inside the main capsule (e.g. "Memory updated").
 // When `onClick` is provided, renders as an independent focusable button chip beside
 // the primary conversation button instead of hijacking its click target.
-export function IslandNotice({ shown, icon = null, label, onClick = null, ariaLabel = null, className = '' }) {
+export function IslandNotice({
+  shown,
+  icon = null,
+  label,
+  onClick = null,
+  ariaLabel = null,
+  className = '',
+  onFocus = null,
+  onBlur = null,
+  onMouseEnter = null,
+  onMouseLeave = null,
+}) {
   const inner = useRef(null)
   const [width, setWidth] = useState(0)
   const interactive = typeof onClick === 'function'
@@ -30,6 +41,10 @@ export function IslandNotice({ shown, icon = null, label, onClick = null, ariaLa
         'aria-label': ariaLabel || label,
         title: ariaLabel || label,
         onClick,
+        onFocus: onFocus || undefined,
+        onBlur: onBlur || undefined,
+        onMouseEnter: onMouseEnter || undefined,
+        onMouseLeave: onMouseLeave || undefined,
       },
       icon ? h('span', { className: 'bt-pill-mem-ico', 'aria-hidden': true }, icon) : null,
       h('span', { className: 'bt-pill-mem-lbl' }, label)))

@@ -35171,7 +35171,18 @@ button.bt-q-opt:disabled:not([aria-busy]){opacity:.5;transition:opacity .15s eas
 });
 
 // src/client/ui/island.js
-function IslandNotice({ shown, icon: icon4 = null, label, onClick = null, ariaLabel = null, className = "" }) {
+function IslandNotice({
+  shown,
+  icon: icon4 = null,
+  label,
+  onClick = null,
+  ariaLabel = null,
+  className = "",
+  onFocus = null,
+  onBlur = null,
+  onMouseEnter = null,
+  onMouseLeave = null
+}) {
   const inner = (0, import_react14.useRef)(null);
   const [width, setWidth] = (0, import_react14.useState)(0);
   const interactive = typeof onClick === "function";
@@ -35191,7 +35202,11 @@ function IslandNotice({ shown, icon: icon4 = null, label, onClick = null, ariaLa
           className: className ? `bt-pill-mem-btn ${className}` : "bt-pill-mem-btn",
           "aria-label": ariaLabel || label,
           title: ariaLabel || label,
-          onClick
+          onClick,
+          onFocus: onFocus || void 0,
+          onBlur: onBlur || void 0,
+          onMouseEnter: onMouseEnter || void 0,
+          onMouseLeave: onMouseLeave || void 0
         },
         icon4 ? (0, import_react14.createElement)("span", { className: "bt-pill-mem-ico", "aria-hidden": true }, icon4) : null,
         (0, import_react14.createElement)("span", { className: "bt-pill-mem-lbl" }, label)
@@ -51092,10 +51107,10 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-pill-name{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .bt-pill-shell{pointer-events:none;display:inline-flex;align-items:center;min-width:0;max-width:70%;height:40px;box-sizing:border-box}
 .bt-pill-shell .bt-pill{max-width:100%}
-.bt-pill-shell[data-memory]{pointer-events:auto;overflow:hidden;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
-.bt-pill-shell[data-memory] .bt-pill{flex:0 1 auto;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none}
-.bt-pill-shell[data-memory] .bt-pill:hover{background:var(--bt-hover)}
-.bt-pill-shell[data-memory] .bt-pill:active{transform:none}
+.bt-pill-shell:has(>.bt-pill-mem-btn){pointer-events:auto;overflow:hidden;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
+.bt-pill-shell:has(>.bt-pill-mem-btn) .bt-pill{flex:0 1 auto;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none}
+.bt-pill-shell:has(>.bt-pill-mem-btn) .bt-pill:hover{background:var(--bt-hover)}
+.bt-pill-shell:has(>.bt-pill-mem-btn) .bt-pill:active{transform:none}
 .bt-pill-mem-sep{flex:none;width:1px;height:14px;margin:0 6px 0 2px;background:var(--bt-line-2)}
 .bt-pill-mem-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:28px;height:28px;margin-right:6px;padding:0 10px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, "scale")}}
 .bt-pill-mem-btn:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
@@ -132203,25 +132218,38 @@ var MEMORY_NOTICE_MS = 3200;
 var useIsomorphicLayoutEffect = typeof document !== "undefined" ? import_react139.useLayoutEffect : import_react139.useEffect;
 var noNews = (select) => select({});
 var noConn = () => null;
-function useMemoryNotice(ids, useMemoryNews) {
+function useMemoryNotice(ids, useMemoryNews, paused = false) {
   const seen = useMemoryNews((map) => Math.max(0, ...ids.map((id) => map?.[id]?.seen ?? 0)));
   const [shown, setShown] = (0, import_react139.useState)(false);
   (0, import_react139.useEffect)(() => {
+    if (seen === 0) {
+      setShown(false);
+      return void 0;
+    }
     const left = seen + MEMORY_NOTICE_MS - Date.now();
-    setShown(seen > 0 && left > 0);
-    if (seen === 0 || left <= 0) return void 0;
-    const timer3 = setTimeout(() => setShown(false), left);
-    return () => clearTimeout(timer3);
-  }, [seen]);
+    if (left > 0) {
+      setShown(true);
+      if (paused) return void 0;
+      const timer3 = setTimeout(() => setShown(false), left);
+      return () => clearTimeout(timer3);
+    }
+    if (paused) return void 0;
+    setShown(false);
+    return void 0;
+  }, [seen, paused]);
   return shown;
 }
-function MemoryNotice({ shown, targetName, onOpen }) {
+function MemoryNotice({ shown, targetName, onOpen, onFocus, onBlur, onMouseEnter, onMouseLeave }) {
   return (0, import_react139.createElement)(IslandNotice, {
     shown,
     icon: (0, import_react139.createElement)(MemoryIcon),
     label: t("Memory updated"),
     ariaLabel: t("Memory updated. Open {name}'s memory", { name: targetName }),
-    onClick: onOpen
+    onClick: onOpen,
+    onFocus,
+    onBlur,
+    onMouseEnter,
+    onMouseLeave
   });
 }
 function ConnectionIslandPod({ status, onReconnect, announce = true }) {
@@ -132627,7 +132655,10 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const name = bot?.name ?? room2?.name ?? "";
   const useNews = useMemoryNews ?? noNews;
   const memoryIds = bot ? [bot.id] : room2 ? [room2.id, ...room2.members] : [];
-  const notice = useMemoryNotice(memoryIds, useNews);
+  const [memoryHold, setMemoryHold] = (0, import_react139.useState)({ sessionId: null, focused: false, hovered: false });
+  const memoryFocused = memoryHold.sessionId === sessionId && memoryHold.focused;
+  const memoryHovered = memoryHold.sessionId === sessionId && memoryHold.hovered;
+  const notice = useMemoryNotice(memoryIds, useNews, memoryFocused || memoryHovered);
   const changed = useNews((map) => latestMemoryChange(map, memoryIds));
   const placeholderText = name ? t("Message {name}", { name }) : t("Message");
   (0, import_react139.useEffect)(() => {
@@ -132868,6 +132899,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     };
   }, [podRows]);
   const headRef = (0, import_react139.useRef)(null);
+  const pillRef = (0, import_react139.useRef)(null);
+  const measuredSessionRef = (0, import_react139.useRef)(null);
   const islandExpanded = goalOpen || goalCompose || approvalOpen || extraOpen;
   (0, import_react139.useEffect)(() => {
     if (typeof document === "undefined" || typeof ResizeObserver !== "function") return void 0;
@@ -132875,6 +132908,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     const body = document.body;
     if (!head || !body?.style) return void 0;
     const clearMeasured = () => {
+      measuredSessionRef.current = null;
       body.style.removeProperty("--bt-island-height");
       if (body.dataset) delete body.dataset.btIslandMeasured;
     };
@@ -132890,17 +132924,23 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         return;
       }
       if (island.hasAttribute("data-open") || island.hasAttribute("data-morph") || island.querySelector?.(".bt-island-slot[data-closing]")) {
+        if (measuredSessionRef.current !== sessionId) clearMeasured();
         return;
       }
       if (podRows > 0 && typeof island.querySelectorAll === "function") {
         const visiblePodItems = Array.from(island.querySelectorAll(".bt-island-pod-item:not([hidden])"));
         if (visiblePodItems.length === 0 || visiblePodItems.some((item) => item.childElementCount === 0 && !item.textContent)) {
+          if (measuredSessionRef.current !== sessionId) clearMeasured();
           return;
         }
       }
       const targetHeight = island.getBoundingClientRect?.().height ?? 0;
       const height = Math.ceil(targetHeight);
-      if (height <= 0) return;
+      if (height <= 0) {
+        if (measuredSessionRef.current !== sessionId) clearMeasured();
+        return;
+      }
+      measuredSessionRef.current = sessionId;
       const next = `${height}px`;
       if (body.style.getPropertyValue?.("--bt-island-height") !== next) {
         body.style.setProperty("--bt-island-height", next);
@@ -132936,7 +132976,18 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       ro.disconnect();
       mo?.disconnect();
     };
-  }, [showIsland, podRows, islandExpanded, memoryNotice]);
+  }, [sessionId, showIsland, podRows, islandExpanded, memoryNotice]);
+  const prevMemoryFocusedRef = (0, import_react139.useRef)(false);
+  useIsomorphicLayoutEffect(() => {
+    const wasFocused = prevMemoryFocusedRef.current;
+    prevMemoryFocusedRef.current = memoryNotice && memoryFocused;
+    if (!memoryNotice && wasFocused) {
+      setMemoryHold({ sessionId: null, focused: false, hovered: false });
+      if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+        pillRef.current?.focus?.();
+      }
+    }
+  }, [memoryNotice, memoryFocused]);
   useIsomorphicLayoutEffect(() => {
     const head = headRef.current;
     if (!head?.dataset) return void 0;
@@ -132969,6 +133020,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     };
   }, [memoryNotice]);
   (0, import_react139.useEffect)(() => () => {
+    measuredSessionRef.current = null;
     if (typeof document === "undefined") return;
     document.body?.style?.removeProperty?.("--bt-island-height");
     if (document.body?.dataset) delete document.body.dataset.btIslandMeasured;
@@ -132976,6 +133028,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const pill = (0, import_react139.createElement)(
     "button",
     {
+      ref: pillRef,
       type: "button",
       className: "bt-pill",
       "data-panel-opener": "",
@@ -132991,10 +133044,14 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const memoryAction = memoryNotice ? (0, import_react139.createElement)(MemoryNotice, {
     shown: true,
     targetName: roster.byId[changed]?.name ?? name,
-    onOpen: () => actions.openMemory(changed)
+    onOpen: () => actions.openMemory(changed),
+    onFocus: () => setMemoryHold((prev) => ({ sessionId, focused: true, hovered: prev.sessionId === sessionId && prev.hovered })),
+    onBlur: () => setMemoryHold((prev) => ({ sessionId, focused: false, hovered: prev.sessionId === sessionId && prev.hovered })),
+    onMouseEnter: () => setMemoryHold((prev) => ({ sessionId, focused: prev.sessionId === sessionId && prev.focused, hovered: true })),
+    onMouseLeave: () => setMemoryHold((prev) => ({ sessionId, focused: prev.sessionId === sessionId && prev.focused, hovered: false }))
   }) : null;
   const approvalPod = showApprovals ? (0, import_react139.createElement)(ApprovalIslandPod, { approvals, open: approvalOpen, room: room2, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null;
-  const primaryHeader = showIsland ? (0, import_react139.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction, resetKey: sessionId }) : (0, import_react139.createElement)("div", { className: "bt-pill-shell", "data-memory": memoryAction ? "updated" : void 0 }, pill, memoryAction);
+  const primaryHeader = showIsland ? (0, import_react139.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction, resetKey: sessionId }) : (0, import_react139.createElement)("div", { className: "bt-pill-shell" }, pill, memoryAction);
   return (0, import_react139.createElement)(
     "div",
     { ref: headRef, className: "bt-head", "data-bt-session": sessionId || void 0 },

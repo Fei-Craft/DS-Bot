@@ -35,27 +35,42 @@ const noNews = select => select({})
 const noConn = () => null
 
 // True while the latest memory change of the Bots in this conversation is news.
-function useMemoryNotice(ids, useMemoryNews) {
+// Pauses expiry while the independent memory chip holds focus or hover so keyboard
+// users never lose focus mid-interaction.
+function useMemoryNotice(ids, useMemoryNews, paused = false) {
   const seen = useMemoryNews(map => Math.max(0, ...ids.map(id => map?.[id]?.seen ?? 0)))
   const [shown, setShown] = useState(false)
   useEffect(() => {
+    if (seen === 0) {
+      setShown(false)
+      return undefined
+    }
     const left = seen + MEMORY_NOTICE_MS - Date.now()
-    setShown(seen > 0 && left > 0)
-    if (seen === 0 || left <= 0) return undefined
-    const timer = setTimeout(() => setShown(false), left)
-    return () => clearTimeout(timer)
-  }, [seen])
+    if (left > 0) {
+      setShown(true)
+      if (paused) return undefined
+      const timer = setTimeout(() => setShown(false), left)
+      return () => clearTimeout(timer)
+    }
+    if (paused) return undefined
+    setShown(false)
+    return undefined
+  }, [seen, paused])
   return shown
 }
 
 // Independent memory action chip rendered beside the primary conversation button.
-function MemoryNotice({ shown, targetName, onOpen }) {
+function MemoryNotice({ shown, targetName, onOpen, onFocus, onBlur, onMouseEnter, onMouseLeave }) {
   return h(IslandNotice, {
     shown,
     icon: h(MemoryIcon),
     label: t('Memory updated'),
     ariaLabel: t('Memory updated. Open {name}\'s memory', { name: targetName }),
     onClick: onOpen,
+    onFocus,
+    onBlur,
+    onMouseEnter,
+    onMouseLeave,
   })
 }
 
@@ -485,7 +500,10 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const name = bot?.name ?? room?.name ?? ''
   const useNews = useMemoryNews ?? noNews
   const memoryIds = bot ? [bot.id] : room ? [room.id, ...room.members] : []
-  const notice = useMemoryNotice(memoryIds, useNews)
+  const [memoryHold, setMemoryHold] = useState({ sessionId: null, focused: false, hovered: false })
+  const memoryFocused = memoryHold.sessionId === sessionId && memoryHold.focused
+  const memoryHovered = memoryHold.sessionId === sessionId && memoryHold.hovered
+  const notice = useMemoryNotice(memoryIds, useNews, memoryFocused || memoryHovered)
   // While the notice shows, the MemoryNotice chip opens the memory that changed: a Bot's, or the group's.
   const changed = useNews(map => latestMemoryChange(map, memoryIds))
   // The composer placeholder is not localizable per Session, so DSH plugin CSS reads it from here.
@@ -739,6 +757,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     return () => { delete document.body.dataset.btGoal }
   }, [podRows])
   const headRef = useRef(null)
+  const pillRef = useRef(null)
+  const measuredSessionRef = useRef(null)
   const islandExpanded = goalOpen || goalCompose || approvalOpen || extraOpen
   // Observe the collapsed .bt-island height and publish --bt-island-height so transcript
   // padding and top fade track the real island height without jumping when panels open.
@@ -750,6 +770,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     const body = document.body
     if (!head || !body?.style) return undefined
     const clearMeasured = () => {
+      measuredSessionRef.current = null
       body.style.removeProperty('--bt-island-height')
       if (body.dataset) delete body.dataset.btIslandMeasured
     }
@@ -765,6 +786,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         return
       }
       if (island.hasAttribute('data-open') || island.hasAttribute('data-morph') || island.querySelector?.('.bt-island-slot[data-closing]')) {
+        if (measuredSessionRef.current !== sessionId) clearMeasured()
         return
       }
       // While a lazy pod chunk is still suspended (<Suspense fallback={null}>),
@@ -774,12 +796,17 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       if (podRows > 0 && typeof island.querySelectorAll === 'function') {
         const visiblePodItems = Array.from(island.querySelectorAll('.bt-island-pod-item:not([hidden])'))
         if (visiblePodItems.length === 0 || visiblePodItems.some(item => item.childElementCount === 0 && !item.textContent)) {
+          if (measuredSessionRef.current !== sessionId) clearMeasured()
           return
         }
       }
       const targetHeight = island.getBoundingClientRect?.().height ?? 0
       const height = Math.ceil(targetHeight)
-      if (height <= 0) return
+      if (height <= 0) {
+        if (measuredSessionRef.current !== sessionId) clearMeasured()
+        return
+      }
+      measuredSessionRef.current = sessionId
       const next = `${height}px`
       if (body.style.getPropertyValue?.('--bt-island-height') !== next) {
         body.style.setProperty('--bt-island-height', next)
@@ -819,7 +846,20 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       ro.disconnect()
       mo?.disconnect()
     }
-  }, [showIsland, podRows, islandExpanded, memoryNotice])
+  }, [sessionId, showIsland, podRows, islandExpanded, memoryNotice])
+  // Restore focus to the adjacent primary .bt-pill if the memory chip unmounts
+  // while still holding keyboard focus (e.g. navigating away or clearing notice).
+  const prevMemoryFocusedRef = useRef(false)
+  useIsomorphicLayoutEffect(() => {
+    const wasFocused = prevMemoryFocusedRef.current
+    prevMemoryFocusedRef.current = memoryNotice && memoryFocused
+    if (!memoryNotice && wasFocused) {
+      setMemoryHold({ sessionId: null, focused: false, hovered: false })
+      if (typeof document !== 'undefined' && (!document.activeElement || document.activeElement === document.body)) {
+        pillRef.current?.focus?.()
+      }
+    }
+  }, [memoryNotice, memoryFocused])
   // Track narrow .bt-head inline widths only while MemoryNotice is visible so
   // .bt-pill-mem-btn compacts to icon-only in narrow desktop panes without putting
   // container-type:inline-size on .bt-head (which creates a stacking context that
@@ -854,11 +894,13 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     }
   }, [memoryNotice])
   useEffect(() => () => {
+    measuredSessionRef.current = null
     if (typeof document === 'undefined') return
     document.body?.style?.removeProperty?.('--bt-island-height')
     if (document.body?.dataset) delete document.body.dataset.btIslandMeasured
   }, [])
   const pill = h('button', {
+    ref: pillRef,
     type: 'button', className: 'bt-pill', 'data-panel-opener': '', 'aria-expanded': away ? undefined : detailsOpen,
     'aria-label': away ? t('Back to chat') : t('View conversation details'),
     title: away ? name : undefined,
@@ -873,12 +915,16 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       shown: true,
       targetName: roster.byId[changed]?.name ?? name,
       onOpen: () => actions.openMemory(changed),
+      onFocus: () => setMemoryHold(prev => ({ sessionId, focused: true, hovered: prev.sessionId === sessionId && prev.hovered })),
+      onBlur: () => setMemoryHold(prev => ({ sessionId, focused: false, hovered: prev.sessionId === sessionId && prev.hovered })),
+      onMouseEnter: () => setMemoryHold(prev => ({ sessionId, focused: prev.sessionId === sessionId && prev.focused, hovered: true })),
+      onMouseLeave: () => setMemoryHold(prev => ({ sessionId, focused: prev.sessionId === sessionId && prev.focused, hovered: false })),
     })
     : null
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals, open: approvalOpen, room, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null
   const primaryHeader = showIsland
     ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction, resetKey: sessionId })
-    : h('div', { className: 'bt-pill-shell', 'data-memory': memoryAction ? 'updated' : undefined }, pill, memoryAction)
+    : h('div', { className: 'bt-pill-shell' }, pill, memoryAction)
   return h('div', { ref: headRef, className: 'bt-head', 'data-bt-session': sessionId || undefined },
     primaryHeader,
     cleanHistory ? h(CleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,

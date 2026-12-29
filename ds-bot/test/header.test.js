@@ -1022,7 +1022,7 @@ test('HeaderPill splits MemoryNotice into its own click target and keeps main pi
   const memBtn = document.querySelector('button.bt-pill-mem-btn')
   assert.equal(pillDuringNotice, mainPill, 'primary pill button is not remounted when memory notice appears')
   assert.equal(document.activeElement, mainPill, 'primary pill keeps keyboard focus when memory notice appears')
-  assert.equal(document.querySelector('.bt-pill-shell')?.getAttribute('data-memory'), 'updated', 'shell activates glass capsule while memory chip is shown')
+  assert.equal(document.querySelector('.bt-pill-shell')?.hasAttribute('data-memory'), false, 'shell relies on :has(>.bt-pill-mem-btn) rather than data-memory attribute')
   assert.ok(memBtn, 'independent Memory updated button renders')
   assert.equal(mainPill.contains(memBtn), false, 'Memory updated button is not nested inside primary pill button')
   assert.equal(mainPill.getAttribute('aria-label'), 'View conversation details')
@@ -1035,11 +1035,43 @@ test('HeaderPill splits MemoryNotice into its own click target and keeps main pi
     ['openMemory', 'a'],
   ])
 
+  // Focusing the memory button pauses expiry so keyboard users never lose focus
+  // mid-interaction; blurring after expiry lets it dismiss cleanly.
+  const nearlyExpired = Date.now() - 3_140
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: nearlyExpired, changed: nearlyExpired } }))) })
+  const focusedMemBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.ok(focusedMemBtn, 'memory button is rendered near expiry')
+  await act(async () => { focusedMemBtn.focus() })
+  assert.equal(document.activeElement, focusedMemBtn, 'memory button holds keyboard focus')
+  await act(async () => { await delay(100) })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), focusedMemBtn, 'focused memory button stays mounted past expiry')
+  assert.equal(document.activeElement, focusedMemBtn, 'keyboard focus stays on memory button past expiry')
+  await act(async () => { mainPill.focus() })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'memory button dismisses once blurred after expiry')
+  assert.equal(document.activeElement, mainPill, 'focus stays on newly focused element after blur')
+
+  // If the memory notice clears while the memory button still holds focus (e.g. memory disabled or navigating away),
+  // focus is handed back to the adjacent primary .bt-pill instead of dropping to document.body.
+  const freshNow = Date.now()
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: freshNow, changed: freshNow } }))) })
+  const awayMemBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.ok(awayMemBtn, 'memory button renders for focus-restore check')
+  await act(async () => { awayMemBtn.focus() })
+  assert.equal(document.activeElement, awayMemBtn)
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...baseProps({ a: { seen: freshNow, changed: freshNow } }),
+      useRoster: hook({ ...memRoster, memory: false }),
+    }))
+  })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'memory button unmounts when memory notice clears')
+  assert.equal(document.activeElement, mainPill, 'focus restores to primary .bt-pill instead of dropping to body')
+
   await act(async () => { root.render(h(RealHeaderPill, baseProps({}))) })
   assert.equal(document.querySelector('button.bt-pill'), mainPill, 'primary pill button is not remounted when memory notice disappears')
   assert.equal(document.activeElement, mainPill, 'primary pill keeps keyboard focus when memory notice disappears')
   assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'memory chip unmounts after notice clears')
-  assert.equal(document.querySelector('.bt-pill-shell')?.hasAttribute('data-memory'), false, 'shell clears data-memory after notice clears')
+  assert.equal(document.querySelector('.bt-pill-shell')?.hasAttribute('data-memory'), false, 'shell has no data-memory after notice clears')
 })
 
 test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with overflow tray, and publishes --bt-island-height via ResizeObserver ignoring open panels', async (t) => {
@@ -1476,6 +1508,40 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   assert.equal(onePodIsland.hasAttribute('data-open'), false)
   assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px', 're-measures updated 2-row collapsed height once panel closes')
 
+  // Switching directly to a DIFFERENT session (r1 -> r2) where the destination island mounts
+  // already expanded (data-open) must clear session r1's stale 108px inline --bt-island-height
+  // so r2's body[data-bt-goal] fallback takes over cleanly until r2 collapses.
+  const room2Roster = {
+    ...teamRoster,
+    roomsById: {
+      ...teamRoster.roomsById,
+      r2: { ...room, id: 'r2', name: 'Launch Room 2' },
+    },
+  }
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...onePodProps({ goalOpen: 'r2' }),
+      sessionId: 'r2',
+      useRoster: hook(room2Roster),
+    }))
+  })
+  assert.ok(document.querySelector('.bt-island[data-open]'), 'destination session r2 mounts expanded')
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '', 'switching sessions into an expanded island clears previous session inline height')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), false, 'switching sessions into an expanded island clears data-bt-island-measured')
+  // Once r2 collapses, it measures its own 1-row height cleanly.
+  const r2Island = document.querySelector('.bt-island')
+  r2Island.getBoundingClientRect = () => ({ height: 74 })
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...onePodProps({}),
+      sessionId: 'r2',
+      useRoster: hook(room2Roster),
+    }))
+    await delay(0)
+  })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '74px', 'destination session r2 measures its own collapsed height after closing')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), true)
+
   // Narrow .bt-head width tracking sets data-bt-head-width only while memoryNotice is active.
   let headWidth = 520
   headForZero.getBoundingClientRect = () => ({ height: 40, width: headWidth })
@@ -1758,7 +1824,8 @@ test('ConnectionIslandPod retains ARIA live attrs by default and widened collaps
   assert.match(GOAL_CSS, /\.bt-goal-label>\.bt-goal-stage::before\{/, 'GoalBar .bt-goal-stage::before rule is scoped to .bt-goal-label')
   assert.doesNotMatch(GOAL_CSS, /\n\.bt-goal-stage(?:\{|::before)/, 'no unscoped .bt-goal-stage rule collides with GoalPanel rows')
   assert.doesNotMatch(SHELL_CSS, /\.bt-head\{[^}]*container-type:/, '.bt-head must not set container-type (would trap .bt-island underneath DSH headerLeading)')
-  assert.match(SHELL_CSS, /\.bt-pill-shell\[data-memory\]\{[^}]*overflow:hidden/, '.bt-pill-shell[data-memory] clips overflow cleanly')
+  assert.match(SHELL_CSS, /\.bt-pill-shell:has\(>\.bt-pill-mem-btn\)\{[^}]*overflow:hidden/, '.bt-pill-shell:has(>.bt-pill-mem-btn) clips overflow cleanly only when chip is mounted')
+  assert.doesNotMatch(SHELL_CSS, /\.bt-pill-shell\[data-memory\]/, '.bt-pill-shell chrome does not depend on data-memory before lazy IslandNotice mounts')
   assert.match(SHELL_CSS, /\.bt-head\[data-bt-head-width=xs\] \.bt-pill-shell \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'narrow header width compacts MemoryNotice chip inside .bt-pill-shell')
   assert.match(SHELL_CSS, /@media \(max-width:420px\)\{\.bt-pill-shell \.bt-pill-mem-btn\{width:28px;padding:0\}\.bt-pill-shell \.bt-pill-mem-lbl\{display:none\}\}/, 'narrow viewport fallback compacts MemoryNotice chip inside .bt-pill-shell')
   assert.match(GOAL_CSS, /\.bt-head:is\(\[data-bt-head-width=sm\],\[data-bt-head-width=xs\]\) \.bt-island:has\(\.bt-island-more\) \.bt-pill-mem-btn/, 'narrow header width compacts MemoryNotice chip so +N more stays unclipped')
