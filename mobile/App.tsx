@@ -82,21 +82,19 @@ function useLang(): string | undefined {
       // and do not overwrite Android KEY_LOCALE before the in-flight selection settles.
       if (isSelectLangInFlight()) {
         if (!hydrated) {
+          lastPrefsLang = next
           hydrated = true
           syncDisplay(false)
         }
         return
       }
-      const target = resolveTargetLocale(next)
-      const err = getLangLoadError()
-      if (
-        hydrated &&
-        next === lastPrefsLang &&
-        ((getLang() === next && isLangLoaded(target) && lastDisplayedKey === `${next}:${target}`) ||
-          (err !== null && err.pref === next && err.locale === target))
-      ) {
+      // Once hydrated, only react when prefs.lang itself changes in storage;
+      // unrelated pref writes (e.g. theme/enterToSend) must not revert an
+      // unpersisted manual language selection or clear its persist error banner.
+      if (hydrated && next === lastPrefsLang) {
         return
       }
+      const target = resolveTargetLocale(next)
       lastPrefsLang = next
       hydrated = true
       if (isLangLoaded(target)) {

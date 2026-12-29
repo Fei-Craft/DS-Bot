@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -54,7 +56,14 @@ test('scaleCss safely transforms app/ui/src/*.css while preserving @keyframes, @
   assert.match(materialCss, /\.dsb-main\[data-classic\] \.dsb-classic-bar:not\(\[data-blank\]\)/)
 
   // Verify the built Vite CSS output actually ran the scaleAppCss plugin.
-  const builtCssFiles = readdirSync(new URL('../ui/dist/assets', import.meta.url)).filter(f => /^index-.*\.css$/.test(f))
+  const distAssetsDir = new URL('../ui/dist/assets', import.meta.url)
+  if (!existsSync(distAssetsDir)) {
+    execFileSync(process.execPath, [join(APP_DIR, 'node_modules/vite/bin/vite.js'), 'build'], {
+      cwd: APP_DIR,
+      stdio: 'pipe',
+    })
+  }
+  const builtCssFiles = readdirSync(distAssetsDir).filter(f => /^index-.*\.css$/.test(f))
   assert.ok(builtCssFiles.length >= 1, 'built index CSS asset exists')
   const builtCss = builtCssFiles.map(f => readFileSync(new URL(`../ui/dist/assets/${f}`, import.meta.url), 'utf8')).join('\n')
   assert.match(builtCss, /var\(--bt-r,1\)/)
@@ -62,14 +71,16 @@ test('scaleCss safely transforms app/ui/src/*.css while preserving @keyframes, @
   assert.match(builtCss, /var\(--bt-content-fs,14px\)/)
 })
 
-test('createLocale exposes .dicts and registerBuiltinPresetLocales localizes built-in presets in en, zh, zh-TW, and ja', async () => {
-  await Promise.all([ensureLocale('zh'), ensureLocale('zh-TW'), ensureLocale('ja')])
+test('createLocale exposes .dicts and registerBuiltinPresetLocales localizes built-in presets across all 8 locales regardless of registration order', async () => {
+  await Promise.all(['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'].map(lang => ensureLocale(lang)))
+  const bare = ['standard', 'ptc', 'minimal', 'cordis'].map(id => ({ id }))
+
+  // Order 1: registerBuiltinPresetLocales before installLocale
   const locale = createLocale('en-US', { storage: null, target: null })
   assert.ok(locale.dicts instanceof Map, 'locale exposes dicts Map')
   registerBuiltinPresetLocales(locale)
   const off = installLocale(locale)
   try {
-    const bare = ['standard', 'ptc', 'minimal', 'cordis'].map(id => ({ id }))
     assert.deepEqual(presetRows(null, bare).slice(1).map(r => r.name), ['Standard mode', 'PTC mode', 'Minimal mode', 'Creator mode'])
 
     locale.setLocale('zh')
@@ -83,9 +94,27 @@ test('createLocale exposes .dicts and registerBuiltinPresetLocales localizes bui
     locale.setLocale('zh-TW')
     assert.equal(presetState('standard', bare).name, '標準模式')
     assert.equal(presetState('minimal', bare).name, '極簡模式')
+
+    for (const lang of ['ko', 'es', 'fr', 'de']) {
+      locale.setLocale(lang)
+      assert.notEqual(presetState('standard', bare).name, 'Standard mode', `${lang} standard preset name must not fall back to English`)
+      assert.notEqual(presetState('standard', bare).description, 'Work with code, files, and information. Suitable for most tasks, with search, editing, terminal commands, and other tools available as needed.', `${lang} standard preset description must not fall back to English`)
+    }
   } finally {
     off()
     locale.dispose()
+  }
+
+  // Order 2: installLocale before async registerBuiltinPresetLocales (matches app/ui/src/main.js)
+  const asyncLocale = createLocale('ja-JP', { storage: null, target: null })
+  const offAsync = installLocale(asyncLocale)
+  try {
+    registerBuiltinPresetLocales(asyncLocale)
+    assert.equal(presetState('standard', bare).name, '標準モード')
+    assert.equal(presetState('cordis', bare).name, 'クリエイターモード')
+  } finally {
+    offAsync()
+    asyncLocale.dispose()
   }
 })
 
