@@ -2172,6 +2172,9 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-agent-act code{font-family:var(--bt-mono);font-size:12px;background:var(--bt-hover);border-radius:4px;padding:1px 5px;color:var(--bt-ink)}
 .bt-part-line{display:flex;align-items:center;gap:10px;margin:10px 0 6px;font-size:11px;line-height:14px;color:var(--bt-ink-3)}
 .bt-part-line::before,.bt-part-line::after{content:"";flex:1;height:1px;background:var(--bt-line)}
+/* The time stamp right under the line already says when the new part began. */
+:is(.bt-part-line:has(+.bt-time-sep),.bt-earlier:has(+.bt-time-sep)>.bt-part-line:last-child){gap:0}
+:is(.bt-part-line:has(+.bt-time-sep),.bt-earlier:has(+.bt-time-sep)>.bt-part-line:last-child)>span{display:none}
 .bt-btw-stack{display:flex;flex-direction:column;gap:6px;width:100%;max-width:var(--bt-chat-w,748px)}
 .bt-btw-compact{--bt-q-py:8px;--bt-q-px:12px}
 .bt-btw-meta{display:inline-flex;align-items:center;gap:6px;flex:none}
