@@ -837,7 +837,7 @@ export const FOLDER_CSS = `
 .bt-folder-menu .bt-folder-view button:disabled{cursor:default;color:var(--bt-ink-3);background:none;opacity:.6}
 .bt-folder-menu .bt-folder-view{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .bt-folder-menu .bt-folder-view>*{flex:none}
-.bt-folder-limit{flex:none;padding:6px 8px 4px;font-size:12px;line-height:16px;color:var(--bt-ink-2);background:var(--bt-card);border-top:1px solid var(--bt-line-2)}
+.bt-folder-limit{flex:none;padding:6px 8px 4px;font-size:12px;line-height:16px;color:var(--bt-ink-2);background:inherit;border-top:1px solid var(--bt-line-2)}
 .bt-folder-browse-head{display:flex;align-items:center;justify-content:space-between;gap:4px}
 .bt-menu .bt-folder-browse-head>.bt-folder-back{flex:none;width:auto}
 .bt-folder-browse-tools{display:inline-flex;align-items:center;gap:4px;flex:none}

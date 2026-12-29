@@ -3,7 +3,7 @@
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
 import { checkServerIdentity, connect as tlsConnect } from 'node:tls'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants, statSync } from 'node:fs'
@@ -11,6 +11,7 @@ import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { dirname, posix, win32 } from 'node:path'
 import { isBlockedEngineBundle } from '../../shared/engine-bundles.js'
 import { replaceFile } from '../files.js'
+import { buildProxyConnectConfig, isPrivateIp, resolveExplicitHttpProxyUrl } from '../net-safety.js'
 import { readBoundedText } from '../../shared/http-bounded-text.js'
 import { childPathEntry, transportPathEnv, userPathDirs } from './user-path.js'
 import { BUNDLED_PLUGIN_CATALOG, defaultRegistryUrl } from './registry-url.js'
@@ -19,7 +20,10 @@ import { normalizeExecutionWithImplied } from './tiers.js'
 import { validateKillListDocument } from './kill-list.js'
 
 const CATALOG_CACHE_TTL_MS = 60 * 60 * 1000
+export const CATALOG_RETRY_TTL_MS = 20 * 1000
 const FETCH_TIMEOUT_MS = 10_000
+const PROXY_LOCAL_DNS_TIMEOUT_MS = 1_000
+const PROXY_DNS_FALLBACK_CODES = new Set(['ENOTFOUND', 'EAI_NONAME', 'ENODATA', 'ETIMEDOUT', 'EAI_AGAIN', 'EAI_FAIL'])
 const MAX_REGISTRY_BYTES = 8 * 1024 * 1024
 const MAX_REGISTRY_MB_LABEL = `${Math.round(MAX_REGISTRY_BYTES / (1024 * 1024))} MB`
 const MAX_REDIRECTS = 3
@@ -33,6 +37,33 @@ const NPM_PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
 const EXACT_SEMVER_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/
 const GIT_SHA40_RE = /^[0-9a-f]{40}$/i
 const SUBPATH_SEG_RE = /^[A-Za-z0-9._-]+$/
+const RESERVED_HOST_TOOL_NAMES = new Set([
+  'bash',
+  'read',
+  'read_file',
+  'read_image',
+  'write',
+  'write_file',
+  'edit',
+  'edit_file',
+  'apply_patch',
+  'grep',
+  'glob',
+  'working_directory',
+  'web_search',
+  'web_fetch',
+  'skill',
+  'run_code',
+  'plugin_manager',
+  'dsh_plugins',
+  'dsh_docs',
+  'present',
+  'schedule_create',
+  'schedule_edit',
+  'schedule_delete',
+  'schedule_list',
+  'schedule_view',
+])
 const FORMAT1_EXCLUDED_PACKAGES = new Set([
   'ds-bot',
   '@deepseek-ai/ds-bot',
@@ -69,39 +100,8 @@ const FORMAT1_CATEGORY_MAP = Object.freeze(Object.assign(Object.create(null), {
   im: 'tools',
 }))
 
-function isPrivateIpv4(host) {
-  const parts = host.split('.').map(Number)
-  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true
-  const [a, b] = parts
-  if (a === 0 || a === 10 || a === 127) return true
-  if (a === 169 && b === 254) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  if (a >= 224) return true
-  return false
-}
-
-function isPrivateIpv6(raw) {
-  const host = raw.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0]
-  if (host === '::' || host === '::1') return true
-  if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb') || host.startsWith('ff')) return true
-  const mapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
-  if (mapped) return isPrivateIpv4(mapped[1])
-  const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
-  if (mappedHex) {
-    const hi = parseInt(mappedHex[1], 16)
-    const lo = parseInt(mappedHex[2], 16)
-    return isPrivateIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`)
-  }
-  return false
-}
-
-function isPrivateIpAddress(address) {
-  const version = isIP(address)
-  if (version === 4) return isPrivateIpv4(address)
-  if (version === 6) return isPrivateIpv6(address)
-  return true
+function isPrivateIpAddress(address, { allowBenchmark = false } = {}) {
+  return isPrivateIp(address, { allowBenchmarkIp: allowBenchmark })
 }
 
 /**
@@ -123,17 +123,17 @@ export function validateRegistryUrl(rawUrl, { allowHttp = false } = {}) {
   if (parsed.username || parsed.password) {
     throw new Error('Plugin registry URLs must not contain embedded credentials.')
   }
-  const host = parsed.hostname.toLowerCase().replace(/\.$/, '')
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/u, '')
   const bare = host.replace(/^\[|\]$/g, '')
   if (!allowHttp) {
-    if (!bare || bare === 'localhost' || bare.endsWith('.localhost') || bare.endsWith('.local') || bare.endsWith('.internal')) {
+    if (!bare || bare.includes('%') || bare === 'localhost' || bare.endsWith('.localhost') || bare.endsWith('.local') || bare.endsWith('.internal')) {
       throw new Error('Plugin registry URLs cannot target local or private hosts.')
     }
     const ipVersion = isIP(bare)
-    if (ipVersion === 4 && isPrivateIpv4(bare)) {
+    if (ipVersion === 4 && isPrivateIpAddress(bare)) {
       throw new Error('Plugin registry URLs cannot target private IP addresses.')
     }
-    if (ipVersion === 6 && isPrivateIpv6(bare)) {
+    if (ipVersion === 6 && isPrivateIpAddress(bare)) {
       throw new Error('Plugin registry URLs cannot target private IPv6 addresses.')
     }
     if (/^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}$/i.test(bare)) {
@@ -144,7 +144,7 @@ export function validateRegistryUrl(rawUrl, { allowHttp = false } = {}) {
 }
 
 async function assertPublicDns(urlText, { dnsLookup = lookup } = {}) {
-  const host = new URL(urlText).hostname.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '')
+  const host = new URL(urlText).hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/u, '')
   if (isIP(host)) {
     if (isPrivateIpAddress(host)) throw new Error('Plugin registry URLs cannot target private IP addresses.')
     return
@@ -748,6 +748,114 @@ function format1InstallSpec(pkgName, versions) {
   return null
 }
 
+function isTrustedKillListSource(sourceId) {
+  return sourceId === 'official' || sourceId === 'bundled'
+}
+
+function isAllowedRegistryDshPackageName(name) {
+  const pkgName = String(name ?? '').trim()
+  if (!pkgName || pkgName.length > 214 || pkgName.includes('..') || !NPM_PACKAGE_NAME_RE.test(pkgName)) return false
+  const lower = pkgName.toLowerCase()
+  if (FORMAT1_EXCLUDED_PACKAGES.has(lower) || isBlockedEngineBundle(lower, { desktop: false })) return false
+  return true
+}
+
+function isValidPinnedGitRefAndPath(refAndPath) {
+  if (!refAndPath || refAndPath.includes('?') || refAndPath.includes('#')) return false
+  const pathMarker = '&path:'
+  const pathIdx = refAndPath.indexOf(pathMarker)
+  if (pathIdx === -1) {
+    return GIT_SHA40_RE.test(refAndPath)
+  }
+  const commit = refAndPath.slice(0, pathIdx)
+  if (!GIT_SHA40_RE.test(commit)) return false
+  const rawSubpath = refAndPath.slice(pathIdx + pathMarker.length)
+  if (!rawSubpath || rawSubpath.includes('&')) return false
+  return cleanSafeSubpath(rawSubpath) !== null
+}
+
+// Validate a remote DSH `install.spec` delivered by a schemaVersion: 1 registry document.
+// Blocks local paths (`file:`, `link:`, relative/absolute paths), CLI flag injection (`-...`),
+// `npm:` alias smuggling, private/non-HTTPS URLs, and unpinned git specs.
+function plainNpmSpecPackageName(rawSpec) {
+  const spec = String(rawSpec ?? '').trim()
+  if (!spec || spec.startsWith('-') || spec.startsWith('.') || spec.startsWith('/')) return ''
+  if (/^[a-z][a-z0-9+.-]*:/i.test(spec)) return ''
+  const at = spec.startsWith('@') ? spec.indexOf('@', 1) : spec.indexOf('@')
+  return (at === -1 ? spec : spec.slice(0, at)).trim()
+}
+
+function isValidRemoteDshSpec(rawSpec) {
+  const spec = String(rawSpec ?? '').trim()
+  if (!spec || spec.length > 512 || spec.startsWith('-')) return false
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x20\x7f]/.test(spec)) return false
+  if (spec.includes('..') || spec.includes('\\')) return false
+
+  if (spec.startsWith('github:')) {
+    const rest = spec.slice('github:'.length)
+    const hashIdx = rest.indexOf('#')
+    if (hashIdx <= 0) return false
+    const repoPart = rest.slice(0, hashIdx)
+    const refAndPath = rest.slice(hashIdx + 1)
+    const parts = repoPart.split('/')
+    if (
+      parts.length !== 2
+      || !GITHUB_SLUG_RE.test(parts[0]) || parts[0] === '.' || parts[0] === '..'
+      || !GITHUB_SLUG_RE.test(parts[1]) || parts[1] === '.' || parts[1] === '..'
+    ) {
+      return false
+    }
+    return isValidPinnedGitRefAndPath(refAndPath)
+  }
+
+  if (spec.startsWith('git+https://')) {
+    const rest = spec.slice('git+'.length)
+    const hashIdx = rest.indexOf('#')
+    if (hashIdx <= 0) return false
+    const urlPart = rest.slice(0, hashIdx)
+    const refAndPath = rest.slice(hashIdx + 1)
+    if (urlPart.includes('?')) return false
+    try {
+      validateRegistryUrl(urlPart)
+    } catch {
+      return false
+    }
+    return isValidPinnedGitRefAndPath(refAndPath)
+  }
+
+  // Reject any other protocol scheme (file:, link:, workspace:, portal:, npm:, http:, https:, ssh:, git:, etc.)
+  // and local/Windows path forms.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(spec) || spec.startsWith('.') || spec.startsWith('/')) {
+    return false
+  }
+
+  // Plain npm package spec: `<pkg>` or `<pkg>@<version-or-tag>`.
+  const at = spec.startsWith('@') ? spec.indexOf('@', 1) : spec.indexOf('@')
+  const pkgPart = (at === -1 ? spec : spec.slice(0, at)).trim()
+  if (!isAllowedRegistryDshPackageName(pkgPart)) return false
+  if (at === -1) return true
+  const versionPart = spec.slice(at + 1).trim()
+  if (!versionPart || versionPart.startsWith('-') || /[:\\/?#\s]/.test(versionPart)) return false
+  return true
+}
+
+function cleanRegistryToolPrefixes(value, max, { trusted = false } = {}) {
+  const cleaned = cleanStringList(value, max)
+  return cleaned.filter((prefix) => {
+    // Broad prefixes of `mcp__` (e.g. "m", "mc", "mcp", "mcp_", "mcp__") would mask every MCP server.
+    if ('mcp__'.startsWith(prefix)) return false
+    if (trusted) return true
+    // Reject overly short prefixes (< 3 chars) and prefixes matching built-in DSH host tools
+    // (e.g. "w", "web", "write", "read", "bash") from third-party/community registries.
+    if (prefix.length < 3) return false
+    for (const builtin of RESERVED_HOST_TOOL_NAMES) {
+      if (builtin.startsWith(prefix)) return false
+    }
+    return true
+  })
+}
+
 function parseDshFormat1Registry(doc, { sourceId = 'custom', sourceName = 'Community', sourceUrl = null } = {}) {
   const plugins = []
   const seen = new Set()
@@ -785,7 +893,9 @@ function parseDshFormat1Registry(doc, { sourceId = 'custom', sourceName = 'Commu
       featured: false,
       verified: false,
       tags: cleanStringList(raw.metadata?.keywords, 12),
-      toolPrefixes: cleanStringList(raw.toolPrefixes ?? raw.metadata?.toolPrefixes, 16),
+      toolPrefixes: cleanRegistryToolPrefixes(raw.toolPrefixes ?? raw.metadata?.toolPrefixes, 16, {
+        trusted: isTrustedKillListSource(sourceId),
+      }),
       install: {
         packageName: pkgName,
         spec: resolved.spec,
@@ -812,7 +922,7 @@ function parseDshFormat1Registry(doc, { sourceId = 'custom', sourceName = 'Commu
  * Parse and validate a DS Bot plugin registry document (schemaVersion: 1)
  * or a DSH standard plugin index document (format: 1).
  */
-export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = 'Official', sourceUrl = null } = {}) {
+export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = 'Official', sourceUrl = null, allowKillList = isTrustedKillListSource(sourceId) } = {}) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
     throw new Error('Registry document must be a JSON object.')
   }
@@ -844,8 +954,10 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
     const install = {}
     if (kind === 'dsh') {
       const spec = String(raw.install?.spec ?? raw.install?.packageName ?? '').trim()
-      const packageName = String(raw.install?.packageName ?? spec).trim()
+      const explicitPkg = String(raw.install?.packageName ?? '').trim()
+      const packageName = explicitPkg || plainNpmSpecPackageName(spec)
       if (!spec || !packageName) continue
+      if (!isAllowedRegistryDshPackageName(packageName) || !isValidRemoteDshSpec(spec)) continue
       install.spec = spec
       install.packageName = packageName
       if (raw.install?.registry !== undefined && String(raw.install.registry).trim() !== '') {
@@ -856,6 +968,7 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
         }
       }
       const aliases = cleanStringList(raw.install?.aliases, 10)
+      if (aliases.some(alias => !isAllowedRegistryDshPackageName(alias))) continue
       if (aliases.length > 0) install.aliases = aliases
     } else {
       let mcp
@@ -891,7 +1004,9 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
       featured: (sourceId === 'official' || sourceId === 'bundled') && raw.featured === true,
       verified: (sourceId === 'official' || sourceId === 'bundled') && raw.verified === true,
       tags: cleanStringList(raw.tags, 12),
-      toolPrefixes: cleanStringList(raw.toolPrefixes, 24),
+      toolPrefixes: cleanRegistryToolPrefixes(raw.toolPrefixes, 24, {
+        trusted: isTrustedKillListSource(sourceId),
+      }),
       install,
       replaces: cleanStringList(raw.replaces, 8),
       homepage: cleanSafeHttpUrl(raw.homepage),
@@ -902,11 +1017,10 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
       sourceUrl,
     })
   }
-  // Optional embedded kill list. It is validated structurally here and applied by the
-  // plugin runtime's kill-list store, which enforces per-source anti-rollback; an
-  // invalid kill list never invalidates the registry document it rides in.
+  // Optional embedded kill list. Only official/bundled registries may carry global
+  // kill-list revocations so third-party custom sources cannot DoS official or host plugins.
   let killList = null
-  if (doc.killList != null) {
+  if (doc.killList != null && allowKillList === true) {
     try {
       killList = validateKillListDocument(doc.killList)
     } catch { /* a malformed kill list is inert */ }
@@ -919,58 +1033,8 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
   }
 }
 
-function shouldBypassProxy(hostname, port, noProxyRaw) {
-  const raw = String(noProxyRaw ?? '').trim()
-  if (!raw) return false
-  const host = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  const targetPort = String(port || '443')
-  for (const part of raw.split(',')) {
-    const token = part.trim().toLowerCase()
-    if (!token) continue
-    if (token === '*') return true
-    let patternHost = token
-    let patternPort = ''
-    if (token.startsWith('[')) {
-      const end = token.indexOf(']')
-      if (end !== -1) {
-        patternHost = token.slice(1, end)
-        if (token[end + 1] === ':') patternPort = token.slice(end + 2)
-      }
-    } else {
-      const colon = token.lastIndexOf(':')
-      if (colon > 0 && token.indexOf(':') === colon) {
-        patternHost = token.slice(0, colon)
-        patternPort = token.slice(colon + 1)
-      }
-    }
-    if (patternPort && patternPort !== targetPort) continue
-    const clean = patternHost.replace(/^\.+/, '').replace(/\.$/, '')
-    if (!clean) continue
-    if (host === clean || host.endsWith(`.${clean}`)) return true
-  }
-  return false
-}
-
 export function resolveProxyForUrl(urlText, env = process.env) {
-  if (!env || typeof env !== 'object') return null
-  const parsed = new URL(urlText)
-  if (shouldBypassProxy(parsed.hostname, parsed.port || (parsed.protocol === 'https:' ? '443' : '80'), envLookup(env, 'NO_PROXY'))) {
-    return null
-  }
-  const candidates = parsed.protocol === 'https:'
-    ? ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY']
-    : ['HTTP_PROXY', 'ALL_PROXY']
-  for (const key of candidates) {
-    const raw = String(envLookup(env, key) ?? '').trim()
-    if (!raw) continue
-    try {
-      const proxyUrl = new URL(raw)
-      if ((proxyUrl.protocol === 'http:' || proxyUrl.protocol === 'https:') && proxyUrl.hostname) {
-        return proxyUrl
-      }
-    } catch { /* ignore malformed proxy string */ }
-  }
-  return null
+  return resolveExplicitHttpProxyUrl(urlText, env, { allowHttpTarget: true })
 }
 
 function collectHttpsResponse(res, maxBytes, finish) {
@@ -1010,43 +1074,68 @@ function collectHttpsResponse(res, maxBytes, finish) {
   res.on('error', err => finish(err))
 }
 
-function safeDecodeUriComponent(value) {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
+function raceWithSignal(promise, signal) {
+  if (!signal) return promise
+  if (signal.aborted) {
+    void Promise.resolve(promise).catch(() => {})
+    return Promise.reject(signal.reason ?? new Error('Aborted'))
   }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('Aborted'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    Promise.resolve(promise).then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      (error) => { signal.removeEventListener('abort', onAbort); reject(error) },
+    )
+  })
 }
 
 // Perform an HTTPS GET through an explicit HTTP(S) CONNECT proxy (such as DS Bot desktop's
 // local proxy-bridge or a corporate proxy). Target URL validation (HTTPS-only, public host)
 // has already run before this function is called; if local DNS resolves the target to a
 // private IP, fail closed before asking the proxy to connect.
-async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES } = {}) {
+async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES, tlsOptions } = {}) {
   const parsed = new URL(urlText)
   const targetPort = Number(parsed.port) || 443
   const bareHost = parsed.hostname.replace(/^\[|\]$/g, '')
-  const targetAuthority = `${parsed.hostname}:${targetPort}`
-  if (!isIP(bareHost)) {
+  const normalizedHost = bareHost.toLowerCase().replace(/\.+$/u, '')
+  const isLiteralIp = isIP(normalizedHost) !== 0
+  const targetHost = isLiteralIp ? normalizedHost : bareHost
+  const authorityHost = targetHost.includes(':') ? `[${targetHost}]` : targetHost
+  const targetAuthority = `${authorityHost}:${targetPort}`
+  if (!isLiteralIp) {
+    if (signal?.aborted) throw signal.reason ?? new Error('Aborted')
+    const localDnsCtrl = new AbortController()
+    const localDnsTimer = setTimeout(() => {
+      localDnsCtrl.abort(Object.assign(new Error('Local DNS pre-check timed out'), { code: 'ETIMEDOUT' }))
+    }, PROXY_LOCAL_DNS_TIMEOUT_MS)
+    localDnsTimer.unref?.()
+    const precheckSignal = signal ? AbortSignal.any([signal, localDnsCtrl.signal]) : localDnsCtrl.signal
     try {
-      const records = await dnsLookup(bareHost, { all: true })
-      if (Array.isArray(records)) {
-        for (const rec of records) {
-          if (isPrivateIpAddress(rec.address)) {
-            throw new Error(`Registry host "${bareHost}" resolved to a private IP address.`)
-          }
+      const rawRecords = await raceWithSignal(dnsLookup(bareHost, { all: true }), precheckSignal)
+      const records = Array.isArray(rawRecords)
+        ? rawRecords
+        : (rawRecords && typeof rawRecords === 'object' && typeof rawRecords.address === 'string' ? [rawRecords] : [])
+      for (const rec of records) {
+        // Allow RFC 2544 (198.18.0.0/15) on explicit proxy routes so mixed-mode TUN fake-IP
+        // resolvers do not break proxied registry fetches, while still rejecting real private IPs.
+        if (isPrivateIpAddress(rec.address, { allowBenchmark: true })) {
+          throw new Error(`Registry host "${bareHost}" resolved to a private IP address.`)
         }
       }
     } catch (err) {
+      if (signal?.aborted) throw err
       if (err?.message?.includes('private IP')) throw err
-      // Ignore local DNS lookup misses (e.g. corporate proxies resolving external DNS on behalf of host).
+      if (!localDnsCtrl.signal.aborted && !PROXY_DNS_FALLBACK_CODES.has(err?.code)) {
+        throw err
+      }
+      // Fall back to remote proxy DNS on bounded local timeout or explicit not-found/transient codes.
+    } finally {
+      clearTimeout(localDnsTimer)
     }
   }
-  const servername = isIP(bareHost) ? undefined : bareHost
-  const proxyPort = Number(proxyUrl.port) || (proxyUrl.protocol === 'https:' ? 443 : 80)
-  const proxyAuth = (proxyUrl.username || proxyUrl.password)
-    ? `Basic ${Buffer.from(`${safeDecodeUriComponent(proxyUrl.username)}:${safeDecodeUriComponent(proxyUrl.password)}`).toString('base64')}`
-    : null
+  const servername = isLiteralIp ? undefined : normalizedHost
+  const { hostname: connectProxyHost, port: proxyPort, proxyAuth, caOption, proxyTlsOptions } = buildProxyConnectConfig(proxyUrl, tlsOptions)
   const connectImpl = proxyUrl.protocol === 'https:' ? httpsRequest : httpRequest
 
   return new Promise((resolve, reject) => {
@@ -1057,10 +1146,12 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
     let settled = false
     let activeTunnel = null
     let activeTls = null
+    let activeAgent = null
     let activeReq = null
     let connectReq = null
     const cleanup = () => {
       try { activeReq?.destroy() } catch { /* ignore */ }
+      try { activeAgent?.destroy() } catch { /* ignore */ }
       try { activeTls?.destroy() } catch { /* ignore */ }
       try { activeTunnel?.destroy() } catch { /* ignore */ }
       try { connectReq?.destroy() } catch { /* ignore */ }
@@ -1076,64 +1167,111 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
     }
     signal?.addEventListener?.('abort', onAbort, { once: true })
 
-    connectReq = connectImpl({
-      hostname: proxyUrl.hostname.replace(/^\[|\]$/g, ''),
-      port: proxyPort,
-      method: 'CONNECT',
-      path: targetAuthority,
-      agent: false,
-      headers: {
-        Host: targetAuthority,
-        ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
-      },
-      signal,
-    })
+    try {
+      connectReq = connectImpl({
+        hostname: connectProxyHost,
+        port: proxyPort,
+        method: 'CONNECT',
+        path: targetAuthority,
+        agent: false,
+        headers: {
+          Host: targetAuthority,
+          ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
+        },
+        signal,
+        ...proxyTlsOptions,
+      })
+    } catch (err) {
+      finish(err)
+      return
+    }
 
     connectReq.once('response', (proxyRes) => {
+      proxyRes.on?.('error', () => {})
       proxyRes.resume()
       finish(new Error(`Proxy refused CONNECT tunnel (HTTP ${proxyRes.statusCode ?? 0}).`))
     })
 
     connectReq.once('connect', (proxyRes, tunnelSocket, head) => {
       if (settled || signal?.aborted) {
+        try { tunnelSocket.on?.('error', () => {}) } catch { /* ignore */ }
         try { tunnelSocket.destroy() } catch { /* ignore */ }
         finish(signal?.reason ?? new Error('Aborted'))
         return
       }
       activeTunnel = tunnelSocket
       tunnelSocket.on('error', err => finish(err))
+      tunnelSocket.once('close', () => {
+        if (!settled) finish(new Error('Proxy tunnel closed before response.'))
+      })
       if (proxyRes.statusCode !== 200) {
         finish(new Error(`Proxy refused CONNECT tunnel (HTTP ${proxyRes.statusCode ?? 0}).`))
         return
       }
       if (head && head.length > 0) tunnelSocket.unshift(head)
-      const tlsSocket = tlsConnect({
-        socket: tunnelSocket,
-        ...(servername
-          ? { servername }
-          : { host: bareHost, checkServerIdentity: (_host, cert) => checkServerIdentity(bareHost, cert) }),
-      })
+      let tlsSocket
+      try {
+        tlsSocket = tlsConnect({
+          socket: tunnelSocket,
+          rejectUnauthorized: true,
+          ...caOption,
+          ...(servername
+            ? { servername }
+            : { host: targetHost, checkServerIdentity: (_host, cert) => checkServerIdentity(targetHost, cert) }),
+        })
+      } catch (err) {
+        finish(err)
+        return
+      }
       activeTls = tlsSocket
       tlsSocket.on('error', err => finish(err))
-      // Omit `agent` (do NOT pass `agent: false`, which Node.js replaces with a new `https.Agent()`
-      // that ignores `createConnection` and bypasses the CONNECT tunnel).
-      activeReq = httpsRequest({
-        protocol: 'https:',
-        hostname: bareHost,
-        port: targetPort,
-        path: `${parsed.pathname}${parsed.search}`,
-        method: 'GET',
-        createConnection: () => tlsSocket,
-        headers: {
-          Host: parsed.host,
-          Accept: 'application/json',
-          Connection: 'close',
-          'User-Agent': 'DS-Bot-Plugin-Catalog/1',
-        },
-        signal,
-      }, res => collectHttpsResponse(res, maxBytes, finish))
-      activeReq.on('error', err => finish(err))
-      activeReq.end()
+      tlsSocket.once('close', () => {
+        if (!settled) finish(new Error('TLS connection over proxy closed before response.'))
+      })
+      tlsSocket.once('secureConnect', () => {
+        if (settled || signal?.aborted) {
+          finish(signal?.reason ?? new Error('Aborted'))
+          return
+        }
+        if (!tlsSocket.authorized) {
+          finish(tlsSocket.authorizationError instanceof Error
+            ? tlsSocket.authorizationError
+            : new Error(`TLS verification failed: ${String(tlsSocket.authorizationError ?? 'unauthorized')}`))
+          return
+        }
+        const tunnelAgent = new HttpsAgent({ keepAlive: false })
+        tunnelAgent.createConnection = () => tlsSocket
+        activeAgent = tunnelAgent
+        try {
+          activeReq = httpsRequest({
+            protocol: 'https:',
+            hostname: targetHost,
+            port: targetPort,
+            path: `${parsed.pathname}${parsed.search}`,
+            method: 'GET',
+            agent: tunnelAgent,
+            headers: {
+              Host: parsed.host,
+              Accept: 'application/json',
+              Connection: 'close',
+              'User-Agent': 'DS-Bot-Plugin-Catalog/1',
+            },
+            signal,
+          }, (res) => {
+            if ((res.socket ?? activeReq.socket) !== tlsSocket) {
+              res.destroy()
+              finish(new Error('Refused registry response because proxy tunnel was bypassed.'))
+              return
+            }
+            collectHttpsResponse(res, maxBytes, finish)
+          })
+        } catch (err) {
+          finish(err)
+          return
+        }
+        activeReq.on('error', err => finish(err))
+        activeReq.end()
+      })
     })
 
     connectReq.on('error', err => finish(err))
@@ -1143,9 +1281,14 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
 
 // Perform an HTTPS GET whose TCP socket connects strictly to a DNS-validated public IP
 // (eliminating the DNS rebinding TOCTOU window between validation and connection).
-function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES } = {}) {
+export function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES, tlsOptions, requestImpl = httpsRequest } = {}) {
   const parsed = new URL(urlText)
+  const caOption = tlsOptions?.ca !== undefined ? { ca: tlsOptions.ca } : {}
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('Aborted'))
+      return
+    }
     let settled = false
     const finish = (err, value) => {
       if (settled) return
@@ -1155,7 +1298,7 @@ function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_RE
     }
 
     const pinnedLookup = (hostname, options, cb) => {
-      const bare = String(hostname ?? '').toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '')
+      const bare = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/u, '')
       const ipVer = isIP(bare)
       if (ipVer) {
         if (isPrivateIpAddress(bare)) {
@@ -1186,13 +1329,16 @@ function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_RE
       }, err => cb(err))
     }
 
-    const req = httpsRequest({
+    const normalizedHostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/u, '')
+    const req = requestImpl({
       protocol: parsed.protocol,
-      hostname: parsed.hostname,
+      hostname: normalizedHostname,
       port: parsed.port || undefined,
       path: `${parsed.pathname}${parsed.search}`,
       method: 'GET',
-      servername: parsed.hostname,
+      rejectUnauthorized: true,
+      ...caOption,
+      ...(isIP(normalizedHostname) === 0 ? { servername: normalizedHostname } : {}),
       lookup: pinnedLookup,
       agent: false,
       headers: {
@@ -1208,7 +1354,7 @@ function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_RE
   })
 }
 
-async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLookup = lookup, signal, allowHttp = false, env = process.env } = {}) {
+async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLookup = lookup, signal, allowHttp = false, env = process.env, tlsOptions } = {}) {
   let currentUrl = validateRegistryUrl(rawUrl, { allowHttp })
   for (let hops = 0; hops <= MAX_REDIRECTS; hops += 1) {
     const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS)
@@ -1219,8 +1365,8 @@ async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLoo
     if (!allowHttp && fetchImpl === globalThis.fetch) {
       const proxyUrl = resolveProxyForUrl(currentUrl, env)
       const res = proxyUrl
-        ? await httpsGetViaProxy(currentUrl, proxyUrl, { dnsLookup, signal: combined, maxBytes: MAX_REGISTRY_BYTES })
-        : await httpsGetPinned(currentUrl, { dnsLookup, signal: combined, maxBytes: MAX_REGISTRY_BYTES })
+        ? await httpsGetViaProxy(currentUrl, proxyUrl, { dnsLookup, signal: combined, maxBytes: MAX_REGISTRY_BYTES, tlsOptions })
+        : await httpsGetPinned(currentUrl, { dnsLookup, signal: combined, maxBytes: MAX_REGISTRY_BYTES, tlsOptions })
       if (res.status >= 300 && res.status < 400) {
         if (!res.location || hops === MAX_REDIRECTS) throw new Error('Too many redirects while fetching plugin registry.')
         currentUrl = validateRegistryUrl(new URL(res.location, currentUrl).toString(), { allowHttp })
@@ -1257,12 +1403,52 @@ async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLoo
   throw new Error('Could not fetch plugin registry.')
 }
 
-export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, dnsLookup = lookup, env = process.env, allowHttp = false, now = Date.now, writable = true, bundledCatalog = BUNDLED_PLUGIN_CATALOG } = {}) {
+export function createCatalogManager({
+  cachePath,
+  fetchImpl = globalThis.fetch,
+  dnsLookup = lookup,
+  env = process.env,
+  allowHttp = false,
+  now = Date.now,
+  writable = true,
+  captureWriteLease = null,
+  assertWriteLease = null,
+  bundledCatalog = BUNDLED_PLUGIN_CATALOG,
+  tlsOptions,
+} = {}) {
   const isWritable = typeof writable === 'function' ? writable : () => writable !== false
+  const hasLeaseFence = typeof captureWriteLease === 'function' && typeof assertWriteLease === 'function'
   const bundledIds = new Set(bundledCatalog.map(entry => entry.id))
   let memoryCache = null
+  let fallbackBundledSnapshot = null
+  let writeChain = Promise.resolve()
+  let loadSeq = 0
+  let latestCommittedSeq = 0
   const inFlightLoads = new Map()
   const inFlightForcedLoads = new Map()
+
+  // Attach non-enumerable lookup indexes so hot-path denial rule checks avoid
+  // linear catalog scans without polluting disk cache JSON serialization.
+  function attachSnapshotIndexes(snapshot, reuseFrom = null) {
+    if (!snapshot || typeof snapshot !== 'object') return snapshot
+    const entries = Array.isArray(snapshot.entries) ? snapshot.entries : []
+    let byId = reuseFrom?.entries === entries && reuseFrom.byId instanceof Map ? reuseFrom.byId : null
+    let dshSlotEntries = reuseFrom?.entries === entries && Array.isArray(reuseFrom.dshSlotEntries) ? reuseFrom.dshSlotEntries : null
+    if (!byId || !dshSlotEntries) {
+      byId = new Map()
+      dshSlotEntries = []
+      for (const entry of entries) {
+        if (!entry) continue
+        if (entry.id && !byId.has(entry.id)) byId.set(entry.id, entry)
+        if (entry.slot && entry.kind === 'dsh') dshSlotEntries.push(entry)
+      }
+    }
+    Object.defineProperties(snapshot, {
+      byId: { value: byId, enumerable: false, configurable: true },
+      dshSlotEntries: { value: dshSlotEntries, enumerable: false, configurable: true },
+    })
+    return snapshot
+  }
 
   // Upgrades that retire bundled presets must not resurrect them from a pre-upgrade
   // disk catalog cache (including offline restarts). User-installed plugins remain
@@ -1291,7 +1477,7 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
     try {
       const text = await readFile(cachePath, 'utf8')
       const parsed = JSON.parse(text)
-      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.entries)) return pruneRetiredBundled(parsed)
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.entries)) return attachSnapshotIndexes(pruneRetiredBundled(parsed))
     } catch { /* missing or corrupt cache falls back */ }
     return null
   }
@@ -1299,32 +1485,52 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
   // Atomic write through a unique sibling temp file: `replaceFile` moves a real
   // temp path over the destination (it takes `(temp, path)`, not `(path, content)`),
   // and the temp file is cleaned up whatever happens so a failed write never leaves debris.
-  async function writeDiskCache(payload) {
+  async function writeDiskCache(payload, expectedSeq = null) {
     if (!cachePath) return
-    const ensureWritable = () => {
-      if (!isWritable()) throw new Error('catalog cache is read-only')
-    }
-    // Read-only windows share the team's data directory: the cache belongs to the
-    // writable window, so they never write it (mirroring the kill-list store contract).
-    if (!isWritable()) return
     // An incomplete snapshot must never overwrite a good persisted remote catalog:
     // bundled-only offline entries are a strict subset of a healthy cache, and a
     // partial multi-source refresh is missing whichever source failed. The surviving
     // complete cache is what offline restarts hydrate from.
     if (payload?.offline === true || (Array.isArray(payload?.errors) && payload.errors.length > 0)) return
-    const temp = `${cachePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
-    try {
-      await mkdir(dirname(cachePath), { recursive: true })
-      await writeFile(temp, JSON.stringify(payload, null, 2), 'utf8')
-      // Writability can change while the temp file is being written (the writable
-      // window can close and hand the team to a read-only one). Re-check at the
-      // commit boundary so the read-only window never replaces the shared cache.
-      ensureWritable()
-      await replaceFile(temp, cachePath, ensureWritable)
-    } catch {
-      await unlink(temp).catch(() => {})
-      // cache write is best-effort
+    // Read-only windows share the team's data directory: the cache belongs to the
+    // continuous write-lease owner, so stale writers never replace it (mirroring kill-list).
+    let lease
+    if (hasLeaseFence) {
+      lease = captureWriteLease()
+      if (!lease) return
+    } else if (!isWritable()) {
+      return
     }
+    const ensureWritable = () => {
+      if (expectedSeq !== null && expectedSeq < latestCommittedSeq) {
+        throw new Error('catalog cache write superseded by newer load')
+      }
+      if (hasLeaseFence) {
+        assertWriteLease(lease)
+      } else if (!isWritable()) {
+        throw new Error('catalog cache is read-only')
+      }
+    }
+    const payloadText = JSON.stringify(payload, null, 2)
+    const op = writeChain.then(async () => {
+      const temp = `${cachePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+      try {
+        ensureWritable()
+        await mkdir(dirname(cachePath), { recursive: true })
+        ensureWritable()
+        await writeFile(temp, payloadText, 'utf8')
+        // Writability or lease ownership can change while the temp file is being written
+        // (including ABA lock loss + reclaim). Re-check at the commit boundary so a stale
+        // writer never replaces the shared cache.
+        ensureWritable()
+        await replaceFile(temp, cachePath, ensureWritable, { sync: hasLeaseFence })
+      } catch {
+        await unlink(temp).catch(() => {})
+        // cache write is best-effort
+      }
+    }).catch(() => {})
+    writeChain = op
+    return op
   }
 
   function bundledEntries() {
@@ -1359,11 +1565,18 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
     if (completeSnapshotFor(signature, snapshot)) completeSnapshots.set(signature, snapshot)
   }
 
+  const RESERVED_SOURCE_IDS = new Set(['official', 'bundled'])
+
   function activeSourcesFor(sources = []) {
     const officialUrl = defaultRegistryUrl(env)
     return [
       { id: 'official', name: 'DS Bot Official Registry', url: officialUrl, enabled: true, official: true },
-      ...(Array.isArray(sources) ? sources : []).filter(s => s && s.enabled !== false && typeof s.url === 'string' && s.url.trim()),
+      ...(Array.isArray(sources) ? sources : [])
+        .filter(s => s
+          && s.enabled !== false
+          && typeof s.url === 'string' && s.url.trim()
+          && !RESERVED_SOURCE_IDS.has(String(s.id ?? '').trim().toLowerCase()))
+        .map(s => ({ ...s, official: false })),
     ]
   }
 
@@ -1372,14 +1585,25 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
   }
 
   function signatureFor(sources = []) {
+    if (!Array.isArray(sources) || sources.length === 0) {
+      return `official:${defaultRegistryUrl(env)}`
+    }
     return signatureOf(activeSourcesFor(sources))
   }
+
+  const isHealthySnapshot = snapshot => Boolean(
+    snapshot
+    && snapshot.offline !== true
+    && (!Array.isArray(snapshot.errors) || snapshot.errors.length === 0),
+  )
 
   async function load({ sources = [], force = false, signal } = {}) {
     const activeSources = activeSourcesFor(sources)
     const sourceSignature = signatureOf(activeSources)
 
-    if (!force && memoryCache && memoryCache.signature === sourceSignature && now() - memoryCache.fetchedAt < CATALOG_CACHE_TTL_MS) {
+    const cacheTtl = isHealthySnapshot(memoryCache) ? CATALOG_CACHE_TTL_MS : CATALOG_RETRY_TTL_MS
+    const cachedAt = memoryCache ? (memoryCache.checkedAt ?? memoryCache.fetchedAt ?? 0) : 0
+    if (!force && memoryCache && memoryCache.signature === sourceSignature && now() - cachedAt < cacheTtl) {
       return memoryCache
     }
     const existing = force
@@ -1393,6 +1617,7 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
     }
 
     const bucket = force ? inFlightForcedLoads : inFlightLoads
+    const mySeq = ++loadSeq
     const task = (async () => {
       let diskRead = false
       let diskSnapshot = null
@@ -1405,9 +1630,12 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
       }
       if (!force && memoryCache?.signature !== sourceSignature) {
         const disk = await readDiskOnce()
-        if (disk && disk.signature === sourceSignature && now() - (disk.fetchedAt ?? 0) < CATALOG_CACHE_TTL_MS) {
+        if (disk && disk.signature === sourceSignature && isHealthySnapshot(disk) && now() - (disk.fetchedAt ?? 0) < CATALOG_CACHE_TTL_MS) {
           rememberCompleteSnapshot(sourceSignature, disk)
-          if (memoryCache?.signature !== sourceSignature) memoryCache = disk
+          if (mySeq >= latestCommittedSeq) {
+            latestCommittedSeq = mySeq
+            memoryCache = disk
+          }
           return disk
         }
       }
@@ -1425,8 +1653,13 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
       let reachedSources = 0
       const results = await Promise.all(activeSources.map(async (src) => {
         try {
-          const json = await fetchJsonWithGuard(src.url, { fetchImpl, dnsLookup, allowHttp, env })
-          const parsed = parsePluginRegistry(json, { sourceId: src.id, sourceName: src.name || src.id, sourceUrl: src.url })
+          const json = await fetchJsonWithGuard(src.url, { fetchImpl, dnsLookup, allowHttp, env, tlsOptions })
+          const parsed = parsePluginRegistry(json, {
+            sourceId: src.id,
+            sourceName: src.name || src.id,
+            sourceUrl: src.url,
+            allowKillList: src.official === true,
+          })
           return { src, ok: true, parsed }
         } catch (error) {
           return { src, ok: false, error }
@@ -1441,7 +1674,9 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
           } else {
             customLists.push(item.parsed.plugins)
           }
-          if (item.parsed.killList) killLists.push({ sourceId: item.src.id, killList: item.parsed.killList })
+          if (item.parsed.killList && item.src.official === true) {
+            killLists.push({ sourceId: item.src.id, killList: item.parsed.killList })
+          }
         } else {
           errors.push({ sourceId: item.src.id, url: item.src.url, message: item.error?.message ?? String(item.error) })
         }
@@ -1454,14 +1689,16 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
       const entries = officialReached
         ? mergeEntries([officialList, ...customLists])
         : mergeEntries([bundledEntries(), ...customLists])
-      let snapshot = {
-        fetchedAt: now(),
+      const checkedAt = now()
+      let snapshot = attachSnapshotIndexes({
+        fetchedAt: checkedAt,
+        checkedAt,
         signature: sourceSignature,
         entries,
         errors,
         offline: reachedSources === 0,
         killLists,
-      }
+      })
       if (snapshot.offline) {
         const diskFallback = completeSnapshotFor(sourceSignature, await readDiskOnce())
         const fallback = completeSnapshotFor(sourceSignature, memoryCache)
@@ -1469,18 +1706,22 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
           ?? diskFallback
         if (fallback) {
           rememberCompleteSnapshot(sourceSignature, fallback)
-          snapshot = {
+          snapshot = attachSnapshotIndexes({
             ...fallback,
+            checkedAt,
             errors,
             offline: true,
             killLists: fallback.killLists ?? [],
-          }
+          }, fallback)
         }
       } else {
         rememberCompleteSnapshot(sourceSignature, snapshot)
       }
-      memoryCache = snapshot
-      await writeDiskCache(snapshot)
+      if (mySeq >= latestCommittedSeq) {
+        latestCommittedSeq = mySeq
+        memoryCache = snapshot
+        await writeDiskCache(snapshot, mySeq)
+      }
       return snapshot
     })().finally(() => {
       if (bucket.get(sourceSignature) === task) bucket.delete(sourceSignature)
@@ -1502,17 +1743,24 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
     return peek({ sources })
   }
 
+  function getFallbackBundledSnapshot() {
+    if (!fallbackBundledSnapshot) {
+      fallbackBundledSnapshot = attachSnapshotIndexes({
+        fetchedAt: 0,
+        signature: '',
+        entries: bundledEntries(),
+        errors: [],
+        offline: true,
+        killLists: [],
+      })
+    }
+    return fallbackBundledSnapshot
+  }
+
   function peek({ sources = [] } = {}) {
     const sourceSignature = signatureFor(sources)
     if (memoryCache && memoryCache.signature === sourceSignature) return memoryCache
-    return {
-      fetchedAt: 0,
-      signature: '',
-      entries: bundledEntries(),
-      errors: [],
-      offline: true,
-      killLists: [],
-    }
+    return getFallbackBundledSnapshot()
   }
 
   return { load, peek, hydrate }
