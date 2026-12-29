@@ -500,6 +500,15 @@ export default {
     // action twice, so each event msgid is answered once. Bounded like the
     // other ledgers.
     const seenEventIds = new Map()
+    // Events still being handled: a concurrent redelivery is dropped, but a
+    // replay after a failed action or an unacknowledged grey-out is processed
+    // again. Only a settled, fully handled event earns its place in seenEventIds.
+    const eventInFlight = new Set()
+    const rememberEvent = (eventMsgId) => {
+      if (eventMsgId === '') return
+      seenEventIds.set(eventMsgId, Date.now())
+      while (seenEventIds.size >= LAST_EVENT_ID_MAX) seenEventIds.delete(seenEventIds.keys().next().value)
+    }
     const onEvent = async (headers, body) => {
       if (stopped) return
       // The wire puts the card event fields FLAT on body.event and names the
@@ -514,10 +523,16 @@ export default {
       const card = evt.template_card_event ?? evt
       const eventMsgId = String(body.msgid ?? '')
       if (eventMsgId !== '') {
-        if (seenEventIds.has(eventMsgId)) return
-        seenEventIds.set(eventMsgId, Date.now())
-        while (seenEventIds.size >= LAST_EVENT_ID_MAX) seenEventIds.delete(seenEventIds.keys().next().value)
+        if (seenEventIds.has(eventMsgId) || eventInFlight.has(eventMsgId)) return
+        eventInFlight.add(eventMsgId)
       }
+      try {
+        await handleCardEvent(headers, body, card, eventMsgId, evt)
+      } finally {
+        if (eventMsgId !== '') eventInFlight.delete(eventMsgId)
+      }
+    }
+    const handleCardEvent = async (headers, body, card, eventMsgId, evt) => {
       const key = chatKeyOf(body, card)
       // Checkbox votes answer with selected_items, whose option ids are this
       // adapter's button data payloads; button taps answer with event_key.
@@ -544,6 +559,7 @@ export default {
             body: { msgtype: 'markdown', markdown: { content: EMPTY_PICK_HINT } },
           })
         }
+        rememberEvent(eventMsgId)
         return
       }
       if (actionData === '') actionData = eventKey
@@ -560,7 +576,10 @@ export default {
         id: eventMsgId,
         messageId: eventMsgId,
       }) === true
-      if (!accepted || headers?.req_id === undefined || ids.length === 0) return
+      if (!accepted || headers?.req_id === undefined || ids.length === 0) {
+        rememberEvent(eventMsgId)
+        return
+      }
       const eventReqId = headers.req_id
       const greyTaskId = card.task_id ?? evt.task_id
       const reg = greyTaskId !== undefined ? cardRegistry.get(greyTaskId) : undefined
@@ -632,8 +651,14 @@ export default {
       if (greyed && greyTaskId !== undefined) cardRegistry.delete(greyTaskId)
       // S5 (W34): the accepted action opens a typing stream on the event's
       // req_id — the answer for this submission grows in the chat. Only once
-      // the grey-out is settled, so one req_id carries one unacked frame.
-      if (greyed) openEventStream(key, eventReqId)
+      // the grey-out is settled, so one req_id carries one unacked frame. An
+      // unacknowledged grey-out is not remembered as handled: the gateway's
+      // replay retries the grey-out (the core returns the cached acceptance)
+      // instead of being dropped by the dedupe ledger.
+      if (greyed) {
+        rememberEvent(eventMsgId)
+        openEventStream(key, eventReqId)
+      }
     }
 
     const open = async () => {
@@ -902,7 +927,12 @@ export default {
     }
     const stopTyping = (chatKey) => {
       const held = typing.get(chatKey)
-      if (held?.timer !== undefined) clearTimeout(held.timer)
+      if (held === undefined) return
+      // Mark the entry closed before removing it: an in-flight flush() for this
+      // entry must not re-arm its timer or treat a failure as the chat's
+      // current stream (a newer turn may already own typing.get(chatKey)).
+      held.closed = true
+      if (held.timer !== undefined) clearTimeout(held.timer)
       typing.delete(chatKey)
     }
     // P1-2: turn/end / abort / session-release closure — the core asks the
@@ -910,9 +940,11 @@ export default {
     // reqId the stream was opened on: if onCallback has rotated the req_id
     // (a newer turn started), the stale state is dropped instead of written
     // over the newer bubble.
-    const onReplyStreamEnd = (chatKey, text) => {
+    const onReplyStreamEnd = (chatKey, text, turnKey) => {
       const held = typing.get(chatKey)
       if (held === undefined || held.closed) return
+      // Another session's turn ending must not close the bubble this one owns.
+      if (turnKey !== undefined && held.owner !== undefined && held.owner !== turnKey) return
       held.closed = true
       if (held.timer !== undefined) clearTimeout(held.timer)
       typing.delete(chatKey)
@@ -946,7 +978,7 @@ export default {
       // can open a fresh stream.
       stopTyping(chatKey)
       if (typingThrottled.has(chatKey)) return
-      const held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId, state: 'OPEN', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
+      const held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId, owner: undefined, state: 'OPEN', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
       typing.set(chatKey, held)
       void (async () => {
         try {
@@ -959,15 +991,22 @@ export default {
         }
       })()
     }
-    const onReplyStream = (chatKey, text, phase) => {
+    const onReplyStream = (chatKey, text, phase, turnKey) => {
       const nextText = String(text ?? '')
       const reason = (!typingConfig.enabled ? 'disabled' : stopped || stopping.signal.aborted ? 'stopped' : typingThrottled.has(chatKey) ? 'throttled' : (typing.get(chatKey)?.reqId ?? passiveReqId(chatKey)) === undefined ? 'no-reqid' : undefined)
       if (reason) return
       let held = typing.get(chatKey)
       if (held?.closed === true) return
+      if (held !== undefined) {
+        // A second session streaming into the same chat (a group with more
+        // than one Bot): the first stream owns the chat's bubble, the other
+        // reply goes out through the ordinary chunk loop when its send() runs.
+        if (turnKey !== undefined && held.owner !== undefined && held.owner !== turnKey) return
+        if (held.owner === undefined && turnKey !== undefined) held.owner = turnKey
+      }
       if (held === undefined) {
         if (phase === 'end') return
-        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId: passiveReqId(chatKey), state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false, inFlight: false }
+        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId: passiveReqId(chatKey), owner: turnKey, state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false, inFlight: false }
         typing.set(chatKey, held)
       }
       // A new attempt after a tool call restarts the accumulator from zero:
@@ -978,6 +1017,9 @@ export default {
       const flush = async () => {
         held.timer = undefined
         if (held.closed || stopped || stopping.signal.aborted || held.inFlight) return
+        // The entry was replaced or removed (turn boundary, card stream, send):
+        // this flush belongs to a dead stream and must not send or re-arm.
+        if (typing.get(chatKey) !== held) return
         if (held.text === '' && held.lastLen === 0) return
         const reqId = held.reqId ?? passiveReqId(chatKey)
         if (reqId === undefined) { stopTyping(chatKey); return }
@@ -1001,9 +1043,16 @@ export default {
           // frame. The content is read under the lock so deltas that arrived
           // during the previous round trip are coalesced into one latest frame.
           await serializePassive(reqId, () => {
-            if (held.closed || stopped || stopping.signal.aborted) return Promise.resolve()
+            if (held.closed || typing.get(chatKey) !== held || stopped || stopping.signal.aborted) return Promise.resolve()
             if ((held.reqId ?? passiveReqId(chatKey)) !== reqId) return Promise.resolve()
             const content = held.text
+            // Deltas that arrived while the lock was held may have pushed the
+            // text past the cap: stop typing, keep the entry for send()'s
+            // truncated finish frame.
+            if (Buffer.byteLength(content, 'utf8') > STREAM_CONTENT_MAX) {
+              typingThrottled.add(chatKey)
+              return Promise.resolve()
+            }
             const body = { msgtype: 'stream', stream: { id: held.id, state: 'TYPING', finish: false, content } }
             if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
             return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true }).then((result) => {
@@ -1018,13 +1067,17 @@ export default {
         } catch {
           // Rate limit, retired req_id, lost socket: stop typing for this chat
           // at once — the reply itself still goes out through the ordinary loop.
-          typingThrottled.add(chatKey)
-          stopTyping(chatKey)
+          // Only when this entry still owns the chat: a failure of a superseded
+          // stream must not tear down the newer turn's bubble.
+          if (typing.get(chatKey) === held) {
+            typingThrottled.add(chatKey)
+            stopTyping(chatKey)
+          }
           held.inFlight = false
           return
         }
         held.inFlight = false
-        if (!sent || held.closed) return
+        if (!sent || held.closed || typing.get(chatKey) !== held) return
         // Text that arrived while the frame was in flight still needs a frame:
         // wait out the rest of the throttle window, then send the latest text.
         if (held.text.length > held.lastLen && held.timer === undefined) {
@@ -1090,6 +1143,11 @@ export default {
       )
       if (cutAt > 10) cardTitle = plain.slice(0, cutAt + 1).trim()
       const isApproval = buttons.some(b => String(b.data ?? '').startsWith('a:'))
+      // The markdown cleanup above strips characters that are meaningful in a
+      // shell command (redirection, pipes, wildcards, backticks). An approval
+      // whose command would lose them must show the untouched text in the
+      // plain detail message first.
+      const shellSensitive = isApproval && /[#*>|`]/.test(chunk)
       let cardDesc = ''
       let descTruncated = false
       const headAt = plain.search(/[:：]/)
@@ -1111,7 +1169,15 @@ export default {
         // repeated arguments like `cp data1 data1`, and the escalation
         // strip above already removes the phrase it was guarding.
         const shortPath = typeof buttons.approvalPath === 'string' && buttons.approvalPath !== '' ? buttons.approvalPath : ''
-        cardDesc = [shortPath, ...packed.split(/\s+—\s+/).filter(Boolean)].filter(Boolean).join(' ｜ ')
+        // The short path is already shown on the card: drop the raw command
+        // body that carries the same path/command from the rest of the desc
+        // (the untouched full text stays in the detail message when needed).
+        let descBody = packed
+        if (shortPath !== '') {
+          const escaped = shortPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+          descBody = packed.replace(new RegExp(`\\S*${escaped}\\S*`, 'g'), ' ').replace(/\s+/g, ' ').trim()
+        }
+        cardDesc = [shortPath, ...descBody.split(/\s+—\s+/).filter(Boolean)].filter(Boolean).join(' ｜ ')
         if (cardDesc.length > CARD_DESC_MAX) {
           cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
           descTruncated = true
@@ -1151,7 +1217,7 @@ export default {
           || buttons.length > 20
           || descTruncated
           || bodyLines.some(l => l.trim().length > CARD_DETAIL_LINE_CHARS))
-        : (descTruncated || plain.length > 120))
+        : (descTruncated || plain.length > 120 || shellSensitive))
       if (needDetail) {
         try { await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chatKey }) } catch { /* best effort */ }
       }
@@ -1239,7 +1305,16 @@ export default {
         // boundary itself is enforced in onCallback: a NEW inbound message
         // closes the previous stream (watchdog included) before this send
         // runs, so a stale stream can never be closed by a LATER turn's send.
-        typingThrottled.delete(chat.key)
+        // Exception: a reply from a different session than the one that owns
+        // the streaming bubble (another Bot in the same group) leaves that
+        // bubble alone and goes out through the ordinary chunk loop.
+        const typingHeld = typing.get(chat.key)
+        const replySession = typeof message === 'object' && message !== null && typeof message.replyOfSession === 'string'
+          ? message.replyOfSession
+          : ''
+        const foreignStream = typingHeld !== undefined && typingHeld.closed === false
+          && replySession !== '' && typingHeld.owner !== undefined && typingHeld.owner !== replySession
+        if (!foreignStream) typingThrottled.delete(chat.key)
         const chunks = chunkMarkdown(fullText, TEXT_LIMIT)
         // The core retries the same message object when a chunk fails, so the
         // chunks already out must not go again — the chat would read them twice.
@@ -1255,8 +1330,7 @@ export default {
         // duplicate the stream). Any failure here falls back to the ordinary
         // loop below, which is exactly the pre-typing behavior; the card still
         // rides its own template_card frame either way.
-        const typingHeld = typing.get(chat.key)
-        if (typingHeld !== undefined && typingHeld.closed === false) {
+        if (typingHeld !== undefined && typingHeld.closed === false && !foreignStream) {
           typingHeld.closed = true
           if (typingHeld.timer !== undefined) clearTimeout(typingHeld.timer)
           let finished = false
@@ -1285,8 +1359,13 @@ export default {
                   delivered.set(message, { chatKey: chat.key, text: fullText, count: chunks.length - 1, messageId, streamed: true })
                   throw cardError
                 }
+                return { messageId }
               }
-              return { messageId }
+              // No card to send after the ambiguous finish: report the same
+              // unknown-delivery outcome sendChunk gives the core (it drops
+              // rather than retrying, so the possibly delivered reply is not
+              // duplicated); the ledger above keeps an explicit retry a no-op.
+              throw error
             }
             finished = false
           }
@@ -1348,6 +1427,7 @@ export default {
         // Deleting the current entry while a Map iterates is safe.
         for (const chatKey of typing.keys()) stopTyping(chatKey)
         seenEventIds.clear()
+        eventInFlight.clear()
         // An interrupted send is indistinguishable from a socket close: its frame
         // may or may not have left. The rejection stays retryable — without the
         // stopped marker the core hands it to the replacement runner on a

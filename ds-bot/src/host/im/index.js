@@ -2452,15 +2452,15 @@ export function install(rt) {
   // onReplyStream.
   const streamTyping = new Map() // sessionId → { attemptId, text, connId?, chatKey? }
   const STREAM_TYPING_MAX = 200
-  const finishPendingTyping = (held) => {
+  const finishPendingTyping = (held, sessionId) => {
     if (held === undefined || held.connId === undefined || held.chatKey === undefined) return
-    try { runners.get(held.connId)?.handle?.onReplyStreamEnd?.(held.chatKey, held.text) } catch { /* isolate adapter faults */ }
+    try { runners.get(held.connId)?.handle?.onReplyStreamEnd?.(held.chatKey, held.text, sessionId) } catch { /* isolate adapter faults */ }
   }
   const closeTypingStream = (sessionId) => {
     const held = streamTyping.get(sessionId)
     if (held === undefined) return
     streamTyping.delete(sessionId)
-    finishPendingTyping(held)
+    finishPendingTyping(held, sessionId)
   }
   const replyStreamTap = (event, data) => {
     if (event !== 'stream' || data === undefined) return
@@ -2494,7 +2494,7 @@ export function install(rt) {
     // already be cleared, and the closure needs the chat to finish the bubble.
     held.connId = origin.conn.id
     held.chatKey = origin.chatKey
-    try { runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk') } catch { /* isolate adapter faults */ }
+    try { runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk', sessionId) } catch { /* isolate adapter faults */ }
   }
   // The feed tap exists only while a running adapter can actually stream
   // replies: feed.listening() stays false for deployments without such an IM
@@ -3315,7 +3315,7 @@ export function install(rt) {
       const mediaCount = prepared.images.length + prepared.files.length
       const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
       if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText, replyOfSession: sessionId })
-      else finishPendingTyping(pendingTyping)
+      else finishPendingTyping(pendingTyping, sessionId)
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
     })
