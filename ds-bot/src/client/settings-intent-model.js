@@ -124,6 +124,7 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
   }
   pref('settings-expanded', 'Always open full settings', 'General', { kind: 'switch', value: prefs.settingsExpanded !== false }, settingsExpanded => ({ settingsExpanded }))
   pref('default-model', 'Default model', 'New Bots', { kind: 'model', value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, defaultBotModel => ({ defaultBotModel }))
+  pref('default-work-mode', 'Default work mode', 'New Bots', { kind: 'choice', value: prefs.defaultWorkMode === 'router' ? 'router' : 'direct', options: [['direct', t('Work directly')], ['router', t('Router')]] }, defaultWorkMode => ({ defaultWorkMode }))
   pref('approval-model', 'Approval model', 'Approvals', { kind: 'model', value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, approvalModel => ({ approvalModel }))
   pref('memory', 'Bring up related memory', 'Memory', { kind: 'switch', value: prefs.memoryAutoRecall !== false }, memoryAutoRecall => ({ memoryAutoRecall }))
   if (roster.memoryReviewAvailable === true) {
