@@ -424,7 +424,7 @@ export function createTeam({ onPluginsChange } = {}) {
   // chats, and tasks inside one shared `BotPanel` strip.
   const WORKSPACE_TABS_STORAGE_KEY = 'dsb.workspace.tabs.v1'
   const MAX_SAVED_WORKSPACE_SESSIONS = 30
-  const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, collapsedPreviewTabs: [], file: null, fileLine: null, fileEndLine: null, fileSessionId: null, fileRoot: null, fileFallback: null, revealDir: null, revealNonce: 0, changes: null, terminalNonce: 0 }
+  const EMPTY_RIGHT_PANEL = { tabs: [], tab: 'files', previews: {}, collapsedPreviewTabs: [], file: null, fileLine: null, fileEndLine: null, fileSessionId: null, fileBotId: null, fileRoot: null, fileResolvedRoot: null, fileFallback: null, revealDir: null, revealNonce: 0, changes: null, terminalNonce: 0 }
   const isPreviewTabId = id => id === 'preview' || (typeof id === 'string' && id.startsWith('preview:'))
   const loadSavedWorkspaceMap = () => {
     const out = new Map()
@@ -447,6 +447,7 @@ export function createTeam({ onPluginsChange } = {}) {
             sessionId: typeof meta.sessionId === 'string' && meta.sessionId !== '' ? meta.sessionId : null,
             botId: typeof meta.botId === 'string' && meta.botId !== '' ? meta.botId : null,
             root: typeof meta.root === 'string' && meta.root !== '' ? meta.root : null,
+            resolvedRoot: typeof meta.resolvedRoot === 'string' && meta.resolvedRoot !== '' ? meta.resolvedRoot : null,
             fallback: null,
           }
         }
@@ -498,6 +499,7 @@ export function createTeam({ onPluginsChange } = {}) {
         sessionId: typeof entry.sessionId === 'string' && entry.sessionId !== '' ? entry.sessionId : null,
         botId: typeof entry.botId === 'string' && entry.botId !== '' ? entry.botId : null,
         root: typeof entry.root === 'string' && entry.root !== '' ? entry.root : null,
+        resolvedRoot: typeof entry.resolvedRoot === 'string' && entry.resolvedRoot !== '' ? entry.resolvedRoot : null,
         fallback: null,
       }
     }
@@ -582,9 +584,9 @@ export function createTeam({ onPluginsChange } = {}) {
     if (!normRoot) return normTarget
     return normalizePreviewPosix(`${normRoot}/${normTarget}`)
   }
-  const previewTabIdFor = (path, sessionId, root) => {
+  const previewTabIdFor = (path, sessionId, root, { forceScope = false } = {}) => {
     const canon = canonicalPreviewPath(path, root)
-    if (canon.startsWith('/') || /^[a-z]:\//.test(canon)) return `preview:${canon}`
+    if (!forceScope && (canon.startsWith('/') || /^[a-z]:\//.test(canon))) return `preview:${canon}`
     return `preview:${sessionId ?? ''}:${root ?? ''}:${canon || path}`
   }
   const syncActivePreviewFields = (panel) => {
@@ -596,7 +598,9 @@ export function createTeam({ onPluginsChange } = {}) {
         fileLine: activePreview.line ?? null,
         fileEndLine: activePreview.endLine ?? null,
         fileSessionId: activePreview.sessionId ?? null,
+        fileBotId: activePreview.botId ?? null,
         fileRoot: activePreview.root ?? null,
+        fileResolvedRoot: activePreview.resolvedRoot ?? null,
         fileFallback: activePreview.fallback ?? null,
       }
     }
@@ -608,7 +612,9 @@ export function createTeam({ onPluginsChange } = {}) {
       fileLine: fallbackPreview?.line ?? null,
       fileEndLine: fallbackPreview?.endLine ?? null,
       fileSessionId: fallbackPreview?.sessionId ?? null,
+      fileBotId: fallbackPreview?.botId ?? null,
       fileRoot: fallbackPreview?.root ?? null,
+      fileResolvedRoot: fallbackPreview?.resolvedRoot ?? null,
       fileFallback: fallbackPreview?.fallback ?? null,
     }
   }
@@ -625,7 +631,9 @@ export function createTeam({ onPluginsChange } = {}) {
         line: prev.fileLine ?? null,
         endLine: prev.fileEndLine ?? null,
         sessionId: prev.fileSessionId ?? null,
+        botId: prev.fileBotId ?? null,
         root: prev.fileRoot ?? null,
+        resolvedRoot: prev.fileResolvedRoot ?? null,
         fallback: prev.fileFallback ?? null,
       }
     }
@@ -645,7 +653,9 @@ export function createTeam({ onPluginsChange } = {}) {
       || prev.fileLine !== null
       || prev.fileEndLine !== null
       || prev.fileSessionId !== null
+      || prev.fileBotId !== null
       || prev.fileRoot !== null
+      || prev.fileResolvedRoot !== null
       || prev.revealDir !== null
       || prev.changes !== null
     if (!changed) return prev
@@ -659,7 +669,9 @@ export function createTeam({ onPluginsChange } = {}) {
       fileLine: null,
       fileEndLine: null,
       fileSessionId: null,
+      fileBotId: null,
       fileRoot: null,
+      fileResolvedRoot: null,
       fileFallback: null,
       revealDir: null,
       changes: null,
@@ -816,7 +828,13 @@ export function createTeam({ onPluginsChange } = {}) {
               }
               skippedAttempts.delete(key)
               if (!isReplay) {
-                listener('stream', { sessionId, attemptId: data.attemptId, phase: 'start' })
+                listener('stream', {
+                  sessionId,
+                  attemptId: data.attemptId,
+                  phase: 'start',
+                  ...(Number.isInteger(data.turn) ? { turn: data.turn } : {}),
+                  ...(Number.isInteger(data.step) ? { step: data.step } : {}),
+                })
               }
               return
             }
@@ -824,7 +842,13 @@ export function createTeam({ onPluginsChange } = {}) {
               if (skippedAttempts.delete(key)) return
               if (!attemptBuffers.has(key)) return
               attemptBuffers.delete(key)
-              listener('stream', { sessionId, attemptId: data.attemptId, phase: 'end' })
+              listener('stream', {
+                sessionId,
+                attemptId: data.attemptId,
+                phase: 'end',
+                ...(Number.isInteger(data.turn) ? { turn: data.turn } : {}),
+                ...(Number.isInteger(data.step) ? { step: data.step } : {}),
+              })
               return
             }
             if (typeof data.text === 'string' && data.text !== '') {
@@ -868,8 +892,21 @@ export function createTeam({ onPluginsChange } = {}) {
       openFile: (path) => {
         const target = typeof path === 'string' ? path : (typeof path?.path === 'string' ? path.path : '')
         if (target === '') return
-        const fileSessionId = typeof path?.sessionId === 'string' && path.sessionId !== '' ? path.sessionId : null
-        const fileBotId = typeof path?.botId === 'string' && path.botId !== '' ? path.botId : null
+        const explicitSessionId = typeof path?.sessionId === 'string' && path.sessionId !== '' ? path.sessionId : null
+        const explicitBotId = typeof path?.botId === 'string' && path.botId !== '' ? path.botId : null
+        const uiSnap = ui.getSnapshot()
+        const shownSid = shown.getSnapshot?.()
+        const detailsSid = typeof uiSnap?.details === 'string' && uiSnap.details !== '' ? uiSnap.details : null
+        const fileSessionId = explicitSessionId ?? (typeof shownSid === 'string' && shownSid !== '' ? shownSid : detailsSid)
+        const rosterSnap = roster.getSnapshot?.() ?? null
+        const resolveOwningBotId = (sid) => {
+          if (!sid || !rosterSnap) return null
+          const direct = rosterSnap.byId?.[sid]
+          if (direct?.id) return direct.id
+          const found = (rosterSnap.bots ?? []).find(item => item?.id === sid || item?.sessionId === sid || (Array.isArray(item?.parts) && item.parts.includes(sid)))
+          return found?.id ?? null
+        }
+        const fileBotId = explicitBotId ?? resolveOwningBotId(fileSessionId)
         const isDir = path?.isDir === true || (/[\\/]$/.test(target) && target !== '/' && !/^[A-Za-z]:[\\/]$/.test(target))
         if (isDir) {
           actions.revealFolder({ path: target, sessionId: fileSessionId })
@@ -879,12 +916,11 @@ export function createTeam({ onPluginsChange } = {}) {
         const fileLine = Number.isInteger(path?.line) && path.line > 0 ? path.line : null
         const fileEndLine = Number.isInteger(path?.endLine) && path.endLine > 0 ? path.endLine : null
         const fileFallback = typeof path?.onUnavailable === 'function' ? path.onUnavailable : null
-        const currentPanel = ui.getSnapshot().rightPanel
+        const currentPanel = uiSnap?.rightPanel
         const existingEntries = Object.values(currentPanel?.previews ?? {})
         const normTarget = normalizePreviewPosix(target)
         const targetIsAbs = normTarget.startsWith('/') || /^[a-z]:\//.test(normTarget)
-        const activeSid = fileSessionId ?? currentPanel?.sessionId ?? ui.getSnapshot().subject ?? null
-        const rosterSnap = roster.getSnapshot?.() ?? null
+        const activeSid = fileSessionId ?? currentPanel?.sessionId ?? uiSnap?.subject ?? null
         const resolvePrimaryRootFor = (sid, botId) => {
           if (!sid || !rosterSnap) return null
           const room = rosterSnap.roomsById?.[sid]
@@ -907,18 +943,34 @@ export function createTeam({ onPluginsChange } = {}) {
         const targetCanon = canonicalPreviewPath(target, effectiveRoot)
         const matchedExisting = existingEntries.find((entry) => {
           if (!entry) return false
+          if ((entry.sessionId ?? null) !== fileSessionId) return false
+          if ((entry.botId ?? null) !== fileBotId) return false
           const entryNorm = normalizePreviewPosix(entry.path)
           const entryIsAbs = entryNorm.startsWith('/') || /^[a-z]:\//.test(entryNorm)
           const entryPrimaryRoot = resolvePrimaryRootFor(entry.sessionId ?? activeSid, entry.botId ?? null)
           const entryRoot = entry.root ?? (entryIsAbs ? null : entryPrimaryRoot)
           if (!targetIsAbs && effectiveRoot === null && entryRoot !== null) return false
-          if (!targetIsAbs && effectiveRoot === null && entryRoot === null && (entry.botId ?? null) !== fileBotId) return false
           const entryCanon = canonicalPreviewPath(entry.path, entryRoot)
           return entryCanon !== '' && entryCanon === targetCanon
         })
-        const tabId = matchedExisting?.id ?? previewTabIdFor(target, fileBotId ? `${fileSessionId ?? activeSid ?? ''}:${fileBotId}` : fileSessionId, effectiveRoot)
+        const baseTabId = previewTabIdFor(target, explicitBotId ? `${explicitSessionId ?? activeSid ?? ''}:${explicitBotId}` : explicitSessionId, effectiveRoot)
+        const occupying = currentPanel?.previews?.[baseTabId] ?? null
+        const occupiedByOther = occupying !== null && (
+          (occupying.sessionId ?? null) !== fileSessionId
+          || (occupying.botId ?? null) !== fileBotId
+        )
+        const tabId = matchedExisting?.id ?? (
+          occupiedByOther
+            ? previewTabIdFor(target, `${fileSessionId ?? ''}|${fileBotId ?? ''}`, effectiveRoot, { forceScope: true })
+            : baseTabId
+        )
         openWorkspaceTab(tabId, (prev) => {
-          const prevEntry = prev.previews?.[tabId] ?? null
+          const rawPrev = prev.previews?.[tabId] ?? null
+          const prevEntry = rawPrev !== null
+            && (rawPrev.sessionId ?? null) === fileSessionId
+            && (rawPrev.botId ?? null) === fileBotId
+            ? rawPrev
+            : null
           const nextLineNonce = fileLine !== null ? ((prevEntry?.lineNonce ?? 0) + 1) : (prevEntry?.lineNonce ?? 0)
           const nextPreviews = {
             ...prev.previews,
@@ -931,6 +983,7 @@ export function createTeam({ onPluginsChange } = {}) {
               sessionId: fileSessionId ?? prevEntry?.sessionId ?? null,
               botId: fileBotId ?? prevEntry?.botId ?? null,
               root: fileRoot ?? (matchedExisting ? (prevEntry?.root ?? null) : null),
+              resolvedRoot: effectiveRoot ?? (matchedExisting ? (prevEntry?.resolvedRoot ?? null) : null),
               fallback: fileFallback ?? prevEntry?.fallback ?? null,
             },
           }
@@ -941,7 +994,26 @@ export function createTeam({ onPluginsChange } = {}) {
         if (typeof content !== 'string' || content.trim() === '') return
         const label = typeof title === 'string' && title.trim() !== '' ? title.trim() : t('Plan')
         const rawId = typeof id === 'string' && id.trim() !== '' ? id.trim() : label
-        const tabId = `preview:doc:${rawId}`
+        const baseTabId = `preview:doc:${rawId}`
+        const uiSnap = ui.getSnapshot()
+        const shownSid = shown.getSnapshot?.()
+        const detailsSid = typeof uiSnap?.details === 'string' && uiSnap.details !== '' ? uiSnap.details : null
+        const ownerSessionId = (typeof docSessionId === 'string' && docSessionId !== '' ? docSessionId : null)
+          ?? (typeof shownSid === 'string' && shownSid !== '' ? shownSid : detailsSid)
+        const rosterSnap = roster.getSnapshot?.() ?? null
+        const ownerBot = ownerSessionId && rosterSnap
+          ? (rosterSnap.byId?.[ownerSessionId] ?? (rosterSnap.bots ?? []).find(item => item?.id === ownerSessionId || item?.sessionId === ownerSessionId || (Array.isArray(item?.parts) && item.parts.includes(ownerSessionId))))
+          : null
+        const ownerBotId = ownerBot?.id ?? null
+        const currentPanel = uiSnap?.rightPanel ?? null
+        const occupying = currentPanel?.previews?.[baseTabId] ?? null
+        const occupiedByOther = occupying !== null && (
+          (occupying.sessionId ?? null) !== ownerSessionId
+          || (occupying.botId ?? null) !== ownerBotId
+        )
+        const tabId = occupiedByOther
+          ? `preview:doc:${ownerSessionId ?? ''}|${ownerBotId ?? ''}:${rawId}`
+          : baseTabId
         openWorkspaceTab(tabId, (prev) => {
           const nextPreviews = {
             ...prev.previews,
@@ -951,11 +1023,12 @@ export function createTeam({ onPluginsChange } = {}) {
               virtual: true,
               kind: 'markdown',
               text: content,
-              sessionId: docSessionId ?? prev.sessionId ?? null,
+              sessionId: ownerSessionId ?? prev.sessionId ?? null,
+              botId: ownerBotId,
             },
           }
           return syncActivePreviewFields({ ...prev, previews: nextPreviews })
-        }, docSessionId)
+        }, ownerSessionId)
       },
       consumeTerminalNonce: (nonce) => {
         if (!nonce) return
