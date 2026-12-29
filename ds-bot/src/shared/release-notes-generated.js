@@ -1,6 +1,174 @@
 // Generated from src/shared/release-notes.json and ../CHANGELOG.md by `npm run build` (scripts/build-client.mjs). Do not edit by hand.
 export const RELEASE_NOTES = [
   {
+    "version": "0.5.0",
+    "date": "2026-12-25",
+    "notes": {
+      "zh": {
+        "items": [
+          "全新设置窗支持直接输入想改的设置，也随时可切回完整设置页",
+          "代码模式默认开启，复杂多步任务更快更省额度",
+          "插件与连接器整合为统一扩展目录，新增多家内置连接器",
+          "提供 Alpha 抢先版更新通道，可在「关于」中随时切换体验新功能",
+          "MCP 工具改为按需加载，大幅降低日常对话上下文开销",
+          "桌面端与长会话全面提速，修复多项稳定性和界面细节问题"
+        ],
+        "intro": "全新设置窗、扩展目录升级与代码模式进化，整体更轻更快。",
+        "cards": [
+          {
+            "id": "settings-layout",
+            "title": "全新设置页",
+            "preview": "settings-layout",
+            "summary": "输入想改的内容，确认后生效。",
+            "platforms": [
+              "desktop",
+              "plugin"
+            ],
+            "action": {
+              "type": "choice",
+              "key": "settingsLayout",
+              "options": [
+                {
+                  "value": "legacy",
+                  "label": "保留旧版",
+                  "statusLabel": "已保留旧版"
+                },
+                {
+                  "value": "intent",
+                  "label": "默认用新版",
+                  "statusLabel": "已启用新版"
+                }
+              ]
+            }
+          },
+          {
+            "id": "extensions-hub",
+            "title": "扩展中心升级",
+            "preview": "extensions-hub",
+            "summary": "插件和连接器放在一起，按名称就能找到。",
+            "platforms": [
+              "desktop",
+              "plugin"
+            ],
+            "action": {
+              "type": "navigate",
+              "page": "plugins",
+              "label": "打开扩展页"
+            }
+          },
+          {
+            "id": "alpha-channel",
+            "title": "Alpha 抢先版",
+            "preview": "alpha-channel",
+            "summary": "提前体验新功能，可在「关于」切回稳定版。",
+            "platforms": [
+              "desktop",
+              "plugin",
+              "mobile"
+            ],
+            "action": {
+              "type": "choice",
+              "key": "updateChannel",
+              "options": [
+                {
+                  "value": "stable",
+                  "label": "保持稳定版",
+                  "statusLabel": "当前稳定版"
+                },
+                {
+                  "value": "alpha",
+                  "label": "切换 Alpha 版",
+                  "statusLabel": "已切至 Alpha"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "en": {
+        "items": [
+          "Type what you want to change in the new Settings bar, or switch back to full settings anytime",
+          "Code Mode is now on by default for faster, lower-cost multi-step work",
+          "Plugins and Connectors share one Extensions hub with new built-in connectors",
+          "Alpha preview channel is available in About to try upcoming features early",
+          "MCP tools now load on demand to keep everyday conversations lighter",
+          "Faster desktop rendering and long-session performance with stability fixes"
+        ],
+        "intro": "Redesigned Settings, unified Extensions, and faster Code Mode.",
+        "cards": [
+          {
+            "id": "settings-layout",
+            "title": "Redesigned settings",
+            "preview": "settings-layout",
+            "summary": "Type what you want to change or open the full settings page.",
+            "platforms": [
+              "desktop",
+              "plugin"
+            ],
+            "action": {
+              "type": "choice",
+              "key": "settingsLayout",
+              "options": [
+                {
+                  "value": "legacy",
+                  "label": "Keep classic",
+                  "statusLabel": "Classic active"
+                },
+                {
+                  "value": "intent",
+                  "label": "Use new by default",
+                  "statusLabel": "New active"
+                }
+              ]
+            }
+          },
+          {
+            "id": "extensions-hub",
+            "title": "Unified Extensions",
+            "preview": "extensions-hub",
+            "summary": "Plugins and Connectors now live together with instant search.",
+            "platforms": [
+              "desktop",
+              "plugin"
+            ],
+            "action": {
+              "type": "navigate",
+              "page": "plugins",
+              "label": "Open Extensions"
+            }
+          },
+          {
+            "id": "alpha-channel",
+            "title": "Alpha preview",
+            "preview": "alpha-channel",
+            "summary": "Try new features early, and switch back to Stable anytime.",
+            "platforms": [
+              "desktop",
+              "plugin",
+              "mobile"
+            ],
+            "action": {
+              "type": "choice",
+              "key": "updateChannel",
+              "options": [
+                {
+                  "value": "stable",
+                  "label": "Stay on Stable",
+                  "statusLabel": "On Stable"
+                },
+                {
+                  "value": "alpha",
+                  "label": "Switch to Alpha",
+                  "statusLabel": "On Alpha"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
     "version": "0.4.15",
     "date": "2026-12-20",
     "notes": {

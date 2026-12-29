@@ -195,3 +195,34 @@ test('a long role keeps its full text on hover and the stylesheet caps it before
   // A long name still has its own ellipsis to fall back on.
   assert.match(SHELL_CSS, /\.bt-row-title\{[^}]*min-width:0[^}]*text-overflow:ellipsis/)
 })
+
+test('custom ACP and named-profile AgentBadges expose engineName as hover title without duplicating aria-label', () => {
+  const customRow = botRow({
+    id: 'acp', name: 'Builder', createdAt: 1, role: 'CI',
+    engine: 'local-acp-agent-abc123', engineName: 'Build Reviewer',
+  })
+  const [customBadge] = badgesOf(customRow)
+  const customSvg = customBadge.type(customBadge.props)
+  assert.equal(customSvg.props['aria-hidden'], true)
+  const customTitles = walk(customSvg, node => node.type === 'title')
+  assert.deepEqual(customTitles.map(textOf), ['Build Reviewer'])
+
+  const namelessRow = botRow({
+    id: 'acp2', name: 'Builder', createdAt: 1,
+    engine: 'local-acp-agent-abc123',
+  })
+  const [namelessBadge] = badgesOf(namelessRow)
+  const namelessSvg = namelessBadge.type(namelessBadge.props)
+  assert.deepEqual(walk(namelessSvg, node => node.type === 'title'), [])
+
+  const profileTile = botRow({
+    id: 'pro', name: 'Coder', createdAt: 1,
+    engine: 'local-claude-code@work', engineName: 'Work Claude',
+  }, { mainBotId: 'pro' })
+  const [profileBadge] = badgesOf(profileTile)
+  const profileEl = profileBadge.type(profileBadge.props)
+  const profileTitle = profileEl.type === 'img'
+    ? profileEl.props.title
+    : walk(profileEl, node => node.type === 'title').map(textOf)[0]
+  assert.equal(profileTitle, 'Work Claude')
+})
