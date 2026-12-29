@@ -685,11 +685,29 @@ export const isZh = (): boolean => {
   return active === 'zh' || active === 'zh-TW'
 }
 
+async function loadLocalePack(target: LocaleId): Promise<void> {
+  if (target === 'en' || target === 'zh' || loadedPacks.has(target)) return
+  let job = pendingLoads.get(target)
+  if (job === undefined) {
+    const loader = PACK_LOADERS[target]
+    job = loader().then(pack => {
+      loadedPacks.set(target, pack)
+      pendingLoads.delete(target)
+      return pack
+    }, error => {
+      pendingLoads.delete(target)
+      throw error
+    })
+    pendingLoads.set(target, job)
+  }
+  await job
+}
+
 export async function ensureLang(pref: LangPref = langOverride, systemLocale?: string): Promise<LocaleId> {
   const normalized = normalizeMobileLangPref(pref) as LangPref
   const target = resolveTargetLocale(normalized, systemLocale)
   if (target === 'en' || target === 'zh') {
-    if (langOverride === normalized) {
+    if (!isSelectLangInFlight() && langOverride === normalized) {
       const changed = displayLocale !== target
       committedPref = normalized
       displayLocale = target
@@ -697,23 +715,8 @@ export async function ensureLang(pref: LangPref = langOverride, systemLocale?: s
     }
     return target
   }
-  if (!loadedPacks.has(target)) {
-    let job = pendingLoads.get(target)
-    if (job === undefined) {
-      const loader = PACK_LOADERS[target]
-      job = loader().then(pack => {
-        loadedPacks.set(target, pack)
-        pendingLoads.delete(target)
-        return pack
-      }, error => {
-        pendingLoads.delete(target)
-        throw error
-      })
-      pendingLoads.set(target, job)
-    }
-    await job
-  }
-  if (resolveTargetLocale(langOverride, systemLocale) === target) {
+  await loadLocalePack(target)
+  if (!isSelectLangInFlight() && resolveTargetLocale(langOverride, systemLocale) === target) {
     const changed = displayLocale !== target || langLoadError !== null
     committedPref = langOverride
     displayLocale = target
@@ -779,7 +782,7 @@ export async function selectLang(lang: LangPref): Promise<boolean> {
   }
   activeSelectionSeq = seq
   try {
-    await ensureLang(normalized)
+    await loadLocalePack(target)
   } catch (err) {
     if (langSelectionSeq !== seq) return false
     if (!isLangLoaded(resolveTargetLocale(langOverride))) {

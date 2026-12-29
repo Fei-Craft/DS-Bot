@@ -81,8 +81,8 @@ function useLang(): string | undefined {
       // Never cancel a user-initiated async selectLang() in LanguageSettings,
       // and do not overwrite Android KEY_LOCALE before the in-flight selection settles.
       if (isSelectLangInFlight()) {
+        lastPrefsLang = next
         if (!hydrated) {
-          lastPrefsLang = next
           hydrated = true
           syncDisplay(false)
         }

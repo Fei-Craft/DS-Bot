@@ -629,6 +629,38 @@ test('abandoned manual selection error does not block refreshSystemLang when OS 
   assert.equal(fresh.getLangLoadError(), null, 'refreshSystemLang must clear stale abandoned manual error on commit')
 })
 
+test('selectLang for explicit unloaded locale matching OS locale emits a single notification with no premature system key', async ctx => {
+  const origDateTimeFormat = Intl.DateTimeFormat
+  Intl.DateTimeFormat = function () {
+    return { resolvedOptions: () => ({ locale: 'ja-JP' }) }
+  } as unknown as typeof Intl.DateTimeFormat
+  ctx.after(() => {
+    Intl.DateTimeFormat = origDateTimeFormat
+  })
+
+  const fresh = await import(`./i18n.ts?explicit-matches-os=${Date.now()}`) as typeof import('./i18n.ts')
+  assert.equal(fresh.getLang(), 'system')
+  assert.equal(fresh.isLangLoaded('ja'), false)
+
+  const emitted: Array<{ key: string; inFlight: boolean }> = []
+  const off = fresh.onLangChange(() => {
+    emitted.push({
+      key: `${fresh.getLang()}:${fresh.resolvedLang()}`,
+      inFlight: fresh.isSelectLangInFlight(),
+    })
+  })
+  ctx.after(off)
+
+  // Also start a concurrent ensureLang('ja') while selectLang('ja') is in flight to verify
+  // ensureLang() does not emit a premature 'system:ja' notification either.
+  const sel = fresh.selectLang('ja')
+  const ens = fresh.ensureLang('ja')
+  const [committed, target] = await Promise.all([sel, ens])
+  assert.equal(committed, true)
+  assert.equal(target, 'ja')
+  assert.deepEqual(emitted, [{ key: 'ja:ja', inFlight: false }])
+})
+
 
 
 
