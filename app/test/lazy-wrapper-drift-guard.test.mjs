@@ -157,12 +157,17 @@ function resolveModuleExports(repoRelPath, stack, cache, analyze) {
     if (child.truncated) truncated = true
     if (child.exported.has(imported)) exported.add(exportedName)
   }
+  const starSources = new Map()
   for (const target of info.exportAll) {
     const child = resolveModuleExports(target, stack, cache, analyze)
     if (child.truncated) truncated = true
     for (const name of child.exported) {
-      if (name !== 'default' && !info.explicitExports.has(name)) exported.add(name)
+      if (name === 'default' || info.explicitExports.has(name)) continue
+      starSources.set(name, (starSources.get(name) ?? 0) + 1)
     }
+  }
+  for (const [name, count] of starSources) {
+    if (count === 1) exported.add(name)
   }
   stack.delete(repoRelPath)
   if (!truncated) cache.set(repoRelPath, exported)
@@ -173,7 +178,7 @@ function getModuleExports(repoRelPath, stack = new Set(), cache = new Map(), ana
   return resolveModuleExports(repoRelPath, stack, cache, analyze).exported
 }
 
-function reexportsFrom(info, symbol, targetModel, modelExports) {
+function reexportsFrom(info, symbol, targetModel, modelExports, analyze = analyzeModule) {
   if (modelExports && !modelExports.has(symbol)) return false
   const entries = info.reexports.get(symbol)
   if (entries) {
@@ -182,7 +187,14 @@ function reexportsFrom(info, symbol, targetModel, modelExports) {
       && entries[0].imported === symbol
   }
   if (info.explicitExports.has(symbol)) return false
-  if (info.exportAll.has(targetModel) && !info.localDecls.has(symbol)) return true
+  if (info.exportAll.has(targetModel) && !info.localDecls.has(symbol)) {
+    const cache = new Map()
+    for (const other of info.exportAll) {
+      if (other === targetModel) continue
+      if (getModuleExports(other, new Set(), cache, analyze).has(symbol)) return false
+    }
+    return true
+  }
   return false
 }
 
@@ -442,6 +454,27 @@ test('drift guard AST analyzer recognizes export *, import-then-export, mismatch
     rel,
   )
   assert.equal(reexportsFrom(starShadowedByLocalAlias, 'helper', model, modelExports), false)
+
+  // Multiple `export *` exporting the same symbol must be rejected as ambiguous, while
+  // disjoint `export *` targets remain valid.
+  const starConflictModules = new Map([
+    [model, 'export const helper = 1\nexport const other = 2\n'],
+    ['ds-bot/src/client/conflict-model.js', 'export const helper = 99\n'],
+    ['ds-bot/src/client/disjoint-model.js', 'export const unrelated = 3\n'],
+  ])
+  const analyzeStarVirtual = p => analyzeSource(starConflictModules.get(p), p)
+  const starConflict = analyzeSource(
+    "export * from '../../../../ds-bot/src/client/sample-model.js'\nexport * from '../../../../ds-bot/src/client/conflict-model.js'\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(starConflict, 'helper', model, modelExports, analyzeStarVirtual), false)
+  assert.equal(reexportsFrom(starConflict, 'other', model, modelExports, analyzeStarVirtual), true)
+
+  const starDisjoint = analyzeSource(
+    "export * from '../../../../ds-bot/src/client/sample-model.js'\nexport * from '../../../../ds-bot/src/client/disjoint-model.js'\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(starDisjoint, 'helper', model, modelExports, analyzeStarVirtual), true)
 
   const importOnly = analyzeSource(
     "import { helper } from '../../../../ds-bot/src/client/sample-model.js'\nexport const other = () => helper()\n",
@@ -771,6 +804,70 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     assert.equal(cr1.code, 'version-conflict')
     assert.equal(cr2.ok, true)
     assert.deepEqual(seenSubmitVersions.slice(-2), [null, 9])
+
+    // 5. Commit-to-passive-effect race: switching sessionId must never hit the previous
+    // session's controller when submit/retract is invoked during useLayoutEffect before
+    // the new session's passive useEffect runs.
+    const oldSessionSubmitCalls = []
+    const s5OldLoader = wrapRpc(() => Promise.resolve({
+      listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
+      submitSessionFeedbackRpc: async (sid, mid) => {
+        oldSessionSubmitCalls.push([sid, mid])
+        return { ok: true, item: { messageId: mid, rating: 'up', version: 1 } }
+      },
+      retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+    }))
+    let layoutSubmitPromise = null
+    function LayoutRaceHarness({ sessionId, enabled, loadController, invokeInLayout }) {
+      const api = useSessionFeedbackState(sessionId, enabled, loadController)
+      latest = api
+      React.useLayoutEffect(() => {
+        if (invokeInLayout && !layoutSubmitPromise) {
+          layoutSubmitPromise = api.submit('m-layout-race', { rating: 'up' })
+        }
+      }, [invokeInLayout, api])
+      return null
+    }
+    await React.act(async () => {
+      root.render(React.createElement(LayoutRaceHarness, {
+        sessionId: 's5-old',
+        enabled: true,
+        loadController: s5OldLoader,
+        invokeInLayout: false,
+      }))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    assert.equal(latest.available, true)
+
+    await React.act(async () => {
+      root.render(React.createElement(LayoutRaceHarness, {
+        sessionId: 's5-new',
+        enabled: true,
+        loadController: s5OldLoader,
+        invokeInLayout: true,
+      }))
+    })
+    const layoutRes = await layoutSubmitPromise
+    assert.deepEqual(layoutRes, { ok: false, stale: true })
+    assert.deepEqual(oldSessionSubmitCalls, [])
+
+    // 6. Effect-generation race: when sessionId stays the same but enabled flips from true
+    // to false while submit/retract is awaiting loadController, the in-flight call must
+    // resolve to { ok: false, stale: true } rather than { ok: false, message: fallback }.
+    let resolveDeferredMod
+    const deferredModLoader = () => new Promise((resolveMod) => { resolveDeferredMod = resolveMod })
+    await React.act(async () => {
+      root.render(React.createElement(Harness, { sessionId: 's6', enabled: true, loadController: deferredModLoader }))
+    })
+    const inFlightSubmit = latest.submit('m-gen-race', { rating: 'up' })
+    const inFlightRetract = latest.retract('m-gen-race')
+    await React.act(async () => {
+      root.render(React.createElement(Harness, { sessionId: 's6', enabled: false, loadController: deferredModLoader }))
+    })
+    resolveDeferredMod({ createSessionFeedbackController })
+    const [genSubmitRes, genRetractRes] = await Promise.all([inFlightSubmit, inFlightRetract])
+    assert.deepEqual(genSubmitRes, { ok: false, stale: true })
+    assert.deepEqual(genRetractRes, { ok: false, stale: true })
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()

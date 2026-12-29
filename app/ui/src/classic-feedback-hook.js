@@ -12,35 +12,46 @@ const EMPTY_STATE = Object.freeze({ available: false, items: new Map(), pendingI
  */
 export function useSessionFeedbackState(sessionId, enabled, loadController) {
   const [state, setState] = useState(EMPTY_STATE)
-  const ctrlRef = useRef(null)
-  const readyRef = useRef(null)
+  const slotRef = useRef(null)
+  const genRef = useRef(0)
   const idRef = useRef(sessionId)
   idRef.current = sessionId
 
   useEffect(() => {
     setState(EMPTY_STATE)
-    ctrlRef.current = readyRef.current = null
+    const gen = ++genRef.current
+    const slot = { id: sessionId, enabled, load: loadController, gen, ctrl: null, ready: null }
+    slotRef.current = slot
     if (!enabled || !sessionId) return undefined
     let alive = true
-    let ctrl = null
-    const ready = Promise.resolve()
+    slot.ready = Promise.resolve()
       .then(loadController)
-      .then(mod => (alive ? (ctrlRef.current = ctrl = mod.createSessionFeedbackController(sessionId, next => alive && setState(next))) : null))
+      .then(mod => (alive ? (slot.ctrl = mod.createSessionFeedbackController(sessionId, next => alive && setState(next))) : null))
       .catch(() => (alive && setState(EMPTY_STATE), null))
-    readyRef.current = ready
     return () => {
       alive = false
-      ctrl?.dispose()
-      if (ctrl && ctrlRef.current === ctrl) ctrlRef.current = null
-      if (readyRef.current === ready) readyRef.current = null
+      genRef.current += 1
+      slot.ctrl?.dispose()
+      slot.ctrl = slot.ready = null
     }
   }, [sessionId, enabled, loadController])
 
   const run = useCallback(async (method, fallback, a, b) => {
-    const ctrl = ctrlRef.current ?? await readyRef.current
-    if (idRef.current !== sessionId) return { ok: false, stale: true }
+    const slot = slotRef.current
+    if (
+      idRef.current !== sessionId
+      || !slot
+      || slot.id !== sessionId
+      || slot.enabled !== enabled
+      || slot.load !== loadController
+      || slot.gen !== genRef.current
+    ) {
+      return { ok: false, stale: true }
+    }
+    const ctrl = slot.ctrl ?? await slot.ready
+    if (idRef.current !== sessionId || genRef.current !== slot.gen) return { ok: false, stale: true }
     return ctrl ? ctrl[method](a, b) : { ok: false, message: fallback }
-  }, [sessionId])
+  }, [sessionId, enabled, loadController])
 
   const submit = useCallback((id, payload) => run('submit', t('Could not submit feedback'), id, payload), [run])
   const retract = useCallback(id => run('retract', t('Could not remove feedback'), id), [run])

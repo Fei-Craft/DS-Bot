@@ -451,10 +451,10 @@ export function createOwnPrimitivesPlugin(paths = {}) {
 
 const ownPrimitives = createOwnPrimitivesPlugin()
 
-// `turn-error-text.js` contains only a pure `failureText` function declaration (guarded by
-// `app/test/lazy-wrapper-drift-guard.test.mjs`). Marking it side-effect-free lets Rolldown
-// keep the ~5 KiB failure copy switch out of the eager cold-start bundle while `turn-error-lazy.js`
-// still re-exports the real `failureText` via `turn-error-model.js`.
+// `turn-error-text.js` contains only pure `failureFacts` and `failureText` function declarations
+// (guarded by `app/test/lazy-wrapper-drift-guard.test.mjs`). Marking it side-effect-free lets
+// Rolldown keep the ~5 KiB failure copy switch out of the eager cold-start bundle while
+// `turn-error-lazy.js` still re-exports the real `failureFacts` and `failureText` via `turn-error-model.js`.
 const PURE_TURN_ERROR_TEXT_RE = /ds-bot[\\/]src[\\/]client[\\/]turn-error-text\.js$/
 
 const pureTurnErrorText = {
