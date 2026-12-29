@@ -14,7 +14,7 @@ import { Segmented, Switch } from './ui/controls.js'
 export const FEATURE_ACTION_REGISTRY = Object.freeze({
   settingsLayout: {
     kind: 'choice',
-    read: ctx => (ctx?.prefs?.settingsExpanded === true ? 'legacy' : 'intent'),
+    read: ctx => (ctx?.prefs?.settingsExpanded === false ? 'intent' : 'legacy'),
     source: ctx => ctx?.prefs,
     isAvailable: () => true,
     canWrite: (_ctx, actions) => typeof actions?.setPrefs === 'function',
