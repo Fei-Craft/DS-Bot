@@ -2074,3 +2074,46 @@ test('PR #4530 R3 R11: MF2 special and indirect positional candidates drop liter
     assert.ok(flow.candidates.some(c => c.isGlob && typeof c.raw === 'string' && (c.raw.includes('/**') || c.raw.includes('*'))), 'expected INDET-derived glob fallback candidate: ' + JSON.stringify(flow.candidates.map(c => [c.raw, c.isGlob])))
   }
 })
+
+test('PR #4530 R3 R12: MF2 braced indirect targets reaching positional channel fail closed at guard', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // All 7 verified in round12/bash-semantics.log with rc=0 and stdout 'secret':
+  // indirect target resolving to '1' / '*' / '@' or special indirect $* / $@ / $# / $? lands on positionals.
+  const pocs = [
+    'v=1; set -- ../../..; cat "${!v}/diary/notes.txt"',
+    "vs='*'; set -- ../../..; cat \"${!vs}/diary/notes.txt\"",
+    "va='@'; set -- ../../..; cat \"${!va}/diary/notes.txt\"",
+    'x=../../..; set -- x; cat "${!*}/diary/notes.txt"',
+    'x=../../..; set -- x; cat "${!@}/diary/notes.txt"',
+    'set -- ../../..; cat "${!#}/diary/notes.txt"',
+    'set -- ../../..; false; cat "${!?}/diary/notes.txt"',
+  ]
+  const leaked = []
+  for (const cmd of pocs) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], 'indirect expansions reaching positional channel must fail closed and block private diary path: ' + JSON.stringify(leaked))
+})
+
+test('PR #4530 R3 R12: MF2 braced indirect candidates drop literal text and emit INDET glob fallback', { skip: process.platform === 'win32' }, async (t) => {
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R12 unit check')
+  const pocs = [
+    'v=1; set -- ../../..; cat "${!v}/diary/notes.txt"',
+    "vs='*'; set -- ../../..; cat \"${!vs}/diary/notes.txt\"",
+    'x=../../..; set -- x; cat "${!*}/diary/notes.txt"',
+    'x=../../..; set -- x; cat "${!@}/diary/notes.txt"',
+    'set -- ../../..; cat "${!#}/diary/notes.txt"',
+    'set -- ../../..; false; cat "${!?}/diary/notes.txt"',
+    'set -- ../../..; cat "${!unknownvar}/diary/notes.txt"',
+    'x=ok; set -- x; cat "${!name:-fallback}/diary/notes.txt"',
+  ]
+  for (const cmd of pocs) {
+    const flow = privacyExports.analyzeShellFlow(cmd, '/tmp/r12-unit/DSH_Workspace/proj/sub', { home: '/tmp' }, {})
+    const raws = flow.candidates.map(c => c.raw)
+    assert.ok(!raws.some(r => typeof r === 'string' && r.includes('${!')), 'candidate must not retain literal braced indirect text: ' + JSON.stringify(raws))
+    assert.ok(flow.candidates.some(c => c.isGlob && typeof c.raw === 'string' && (c.raw.includes('/**') || c.raw.includes('*'))), 'expected INDET-derived glob fallback candidate: ' + JSON.stringify(flow.candidates.map(c => [c.raw, c.isGlob])))
+  }
+})

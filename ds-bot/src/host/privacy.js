@@ -1207,9 +1207,8 @@ function findBalancedSubscriptEnd(text, openIdx) {
 
 function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   if (inner === '') return undefined
-  // Unmodeled positional parameter ${N} (including operators like ${1:-x}, ${1:+x}, ${1#x}),
-  // indirect numeric ${!N} and special positional $*/$@ (and operators): fail closed to INDET.
-  if (/^\d/.test(inner) || /^!\d/.test(inner) || /^[*@]/.test(inner)) return [SHELL_VAR_INDETERMINATE]
+  // Unmodeled positional ${N} (and operators), non-identifier indirect ${!...} and special $*/$@: INDET.
+  if (/^\d/.test(inner) || (inner.startsWith('!') && !/^![A-Za-z_][A-Za-z0-9_]*$/.test(inner)) || /^[*@]/.test(inner)) return [SHELL_VAR_INDETERMINATE]
   if (depth >= MAX_EXPAND_DEPTH) return [SHELL_VAR_INDETERMINATE]
   const psMatch = /^env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(inner)
   if (psMatch !== null) {
@@ -1222,19 +1221,20 @@ function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   const indirectMatch = /^!([A-Za-z_][A-Za-z0-9_]*)$/.exec(inner)
   if (indirectMatch !== null) {
     const targets = resolveShellVarValues(indirectMatch[1], vars, pwd, localVars)
-    if (!targets) return undefined
+    if (!targets || targets.length === 0) return [SHELL_VAR_INDETERMINATE]
     const out = []
-    let indet = targets.includes(SHELL_VAR_INDETERMINATE)
+    let indet = false
     for (const target of targets) {
-      if (typeof target !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(target)) continue
-      const resolved = resolveShellVarValues(target, vars, pwd, localVars)
-      if (resolved) {
-        if (resolved.includes(SHELL_VAR_INDETERMINATE)) indet = true
-        out.push(...resolved)
+      if (typeof target !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(target)) {
+        return [SHELL_VAR_INDETERMINATE]
       }
+      const resolved = resolveShellVarValues(target, vars, pwd, localVars)
+      if (!resolved || resolved.length === 0) return [SHELL_VAR_INDETERMINATE]
+      if (resolved.includes(SHELL_VAR_INDETERMINATE)) indet = true
+      out.push(...resolved)
     }
     const packed = packShellVarValues(out, indet)
-    return packed.length > 0 ? packed : undefined
+    return packed.length > 0 ? packed : [SHELL_VAR_INDETERMINATE]
   }
   const nameMatch = /^([A-Za-z_][A-Za-z0-9_]*)(.*)$/s.exec(inner)
   if (nameMatch === null) return undefined
