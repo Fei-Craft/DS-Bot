@@ -534,6 +534,10 @@ function projectClassicRows(source, isVisible, initialTime) {
 // Prepending steps inside a clipped process can move them without moving the transcript.
 const processFits = body => body.scrollHeight <= body.clientHeight + 1
 
+function findClassicRow(flow, key) {
+  return Array.from(flow?.children ?? []).find(el => (el.dataset.btVrow ?? el.dataset.btClassicRow) === key)
+}
+
 export function prepareClassicTranscript(committed, liveTurn, isVisible) {
   const { settled, trailing } = splitClassicTrailingOpenTurn(committed, liveTurn)
   const timeline = projectClassicRows(settled, isVisible)
@@ -549,7 +553,7 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
       if (index < 0) return null
       // The exact message is absent. Restore the group's header, including
       // when a shorter reloaded history has no virtual spacers.
-      const el = Array.from(flow.children).find(child => (child.dataset.btVrow ?? child.dataset.btClassicRow) === rows[index].key)
+      const el = findClassicRow(flow, rows[index].key)
       if (el?.getBoundingClientRect().height > 0) return { found: true, el, offset: 0 }
       return layout ? { found: true, top: originTop(scroller, flow, gap) + layout.offsets[index] } : null
     },
@@ -592,17 +596,36 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
         index,
         rowViewportTop,
         restore(node, nextFlow, applyScrollDrift) {
-          const row = Array.from(nextFlow?.children ?? []).find(el => el.dataset.btVrow === anchorKey)
+          const row = findClassicRow(nextFlow, anchorKey)
           if (!row) return false
           // The new page can turn a previously fitting process into a separate scroll area.
           const keepInner = row.contains(anchor.el) && (!processBody || processFits(processBody))
           const target = keepInner ? anchor.el : row
-          const rect = target.getBoundingClientRect()
-          if (rect.height <= 0) return false
           const viewportTop = keepInner ? anchor.viewportTop : rowViewportTop
-          const drift = rect.top - node.getBoundingClientRect().top - viewportTop
-          if (Math.abs(drift) > 0.5) applyScrollDrift(node, drift)
-          return true
+          const session = row.dataset.btRowSession
+          let stableFrames = 0
+          const align = remaining => {
+            const rect = target.getBoundingClientRect()
+            if (rect.height <= 0) return false
+            const drift = rect.top - node.getBoundingClientRect().top - viewportTop
+            if (Math.abs(drift) > 0.5) {
+              applyScrollDrift(node, drift)
+              stableFrames = 0
+            } else {
+              stableFrames += 1
+            }
+            // Leaving the virtual window restores content-visibility: auto.
+            // Let intrinsic heights settle, but never undo a subsequent scroll.
+            if (remaining > 0 && stableFrames < 3) {
+              const top = node.scrollTop
+              requestAnimationFrame(() => {
+                if (target.isConnected && row.dataset.btClassicRow === anchorKey
+                  && row.dataset.btRowSession === session && node.scrollTop === top) align(remaining - 1)
+              })
+            }
+            return true
+          }
+          return align(row.dataset.btClassicRow ? 12 : 0)
         },
       }
     },

@@ -1448,8 +1448,13 @@ export const Transcript = memo(function Transcript({
       if (found.found) {
         let nextTop
         if (found.el) {
-          const currentOffset = found.el.getBoundingClientRect().top - node.getBoundingClientRect().top
-          nextTop = (node.scrollTop ?? 0) + currentOffset - (found.offset ?? anchorOffsetForElement(found.el, target.anchor))
+          const rect = found.el.getBoundingClientRect()
+          const currentOffset = rect.top - node.getBoundingClientRect().top
+          const offset = found.offset ?? anchorOffsetForElement(found.el, target.anchor)
+          // An expanded process may reopen folded. Keep its header in view if
+          // the old reading offset would scroll past the entire row.
+          const pastProcess = isClassic && target.anchor.key.startsWith('turn-process:') && -offset >= rect.height
+          nextTop = (node.scrollTop ?? 0) + currentOffset - (pastProcess ? 0 : offset)
         } else if (Number.isFinite(found.top)) {
           nextTop = found.top
         }
