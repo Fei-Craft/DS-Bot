@@ -2690,7 +2690,7 @@ test('R5-1a: single pending subagent stays non-sticky aux until tools/result act
 })
 
 test('R5-1a2: parallel pending subagents stay non-sticky aux until respective tools/result activations promote them (#3823)', t => {
-  const { rt, hold, state, store, emitScoped } = delegationHost(t, [
+  const { rt, hold, state, emitScoped } = delegationHost(t, [
     { type: 'tool/call', data: { name: 'subagent', callId: 'sync-p1' } },
     { type: 'tool/call', data: { name: 'subagent_fork', callId: 'sync-p2' } },
   ])
