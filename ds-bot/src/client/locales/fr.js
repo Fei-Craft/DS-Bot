@@ -1098,6 +1098,8 @@ export const FR = {
   "Clear chat history?": "Effacer l’historique du chat ?",
   "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "Cela supprime définitivement tous les messages de ce chat, y compris les parties précédentes, les appels d’outils et les pièces jointes. Action irréversible.",
   "Also clear long-term memory": "Effacer aussi la mémoire à long terme",
+  "Chat history cleared": "Historique du chat effacé",
+  "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "Le chat a été effacé, mais sa mémoire à long terme n’a pas pu être supprimée. La mémoire reste en place ; gérez-la depuis la page de mémoire de ce Bot.",
   "Also delete this Bot's saved notes and long-term memory.": "Supprime aussi les notes enregistrées et la mémoire à long terme de ce Bot.",
   "Clearing…": "Effacement…",
   "This chat is already being cleared": "Ce chat est déjà en cours d’effacement",

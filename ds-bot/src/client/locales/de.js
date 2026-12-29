@@ -1115,6 +1115,8 @@ export const DE = {
   'Clear chat history?': 'Chatverlauf löschen?',
   'This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.': 'Dadurch werden alle Nachrichten in diesem Chat dauerhaft gelöscht, einschließlich früherer Teile, Tool-Aufrufe und Anhänge. Dies kann nicht rückgängig gemacht werden.',
   'Also clear long-term memory': 'Auch Langzeitgedächtnis löschen',
+  'Chat history cleared': 'Chatverlauf gelöscht',
+  "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": 'Der Chat wurde gelöscht, aber sein Langzeitgedächtnis konnte nicht gelöscht werden. Das Gedächtnis bleibt bestehen; verwalten Sie es über die Gedächtnisseite dieses Bots.',
   "Also delete this Bot's saved notes and long-term memory.": "Löscht auch die gespeicherten Notizen und das Langzeitgedächtnis dieses Bots.",
   'Clearing…': 'Wird gelöscht…',
   'This chat is already being cleared': 'Dieser Chat wird bereits gelöscht',

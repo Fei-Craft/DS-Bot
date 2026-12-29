@@ -1001,6 +1001,8 @@ export const ZH = {
   'Clear chat history?': '清空聊天记录？',
   'This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.': '这会永久删除此聊天中的所有消息，包括更早的段落、工具调用和附件。此操作无法撤销。',
   'Also clear long-term memory': '同时清空长期记忆',
+  'Chat history cleared': '聊天记录已清空',
+  "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": '聊天已清空，但其长期记忆没能删除。记忆保留在原处，可在该 Bot 的记忆页管理。',
   "Also delete this Bot's saved notes and long-term memory.": "同时删除该 Bot 保存的笔记和长期记忆。",
   'Clearing…': '正在清空…',
   'This chat is already being cleared': '这个聊天正在清空',

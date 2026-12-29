@@ -432,6 +432,7 @@ export function install(rt) {
   const findUserQuestionWaits = ({ kind, cardId, callId, includeClosed = false, exactCardOnly = false }) => {
     const db = existingCoord()
     if (!db || db.readonly || db.isClosed?.()) return { db, matches: [] }
+    if (typeof db.findUserQuestionWaitsByCard !== 'function') return { db, matches: [] }
     const matches = db.findUserQuestionWaitsByCard({
       cardKind: kind,
       cardId,

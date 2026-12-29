@@ -1044,6 +1044,8 @@ var init_zh = __esm({
       "Clear chat history?": "清空聊天记录？",
       "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "这会永久删除此聊天中的所有消息，包括更早的段落、工具调用和附件。此操作无法撤销。",
       "Also clear long-term memory": "同时清空长期记忆",
+      "Chat history cleared": "聊天记录已清空",
+      "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "聊天已清空，但其长期记忆没能删除。记忆保留在原处，可在该 Bot 的记忆页管理。",
       "Also delete this Bot's saved notes and long-term memory.": "同时删除该 Bot 保存的笔记和长期记忆。",
       "Clearing…": "正在清空…",
       "This chat is already being cleared": "这个聊天正在清空",
@@ -5624,6 +5626,8 @@ var init_ja = __esm({
       "Clear chat history?": "チャット履歴を消去しますか？",
       "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "このチャットのすべてのメッセージ（以前のパート、ツール呼び出し、添付ファイルを含む）が完全に削除されます。元に戻すことはできません。",
       "Also clear long-term memory": "長期記憶も消去",
+      "Chat history cleared": "チャット履歴を消去しました",
+      "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "チャットは消去されましたが、長期記憶を削除できませんでした。記憶はそのまま残り、この Bot のメモリページから管理できます。",
       "Also delete this Bot's saved notes and long-term memory.": "この Bot の保存済みメモと長期記憶も削除します。",
       "Clearing…": "消去中…",
       "This chat is already being cleared": "このチャットはすでに消去中です",
@@ -10521,6 +10525,8 @@ var init_ko = __esm({
       "Clear chat history?": "채팅 기록을 지울까요?",
       "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "이 채팅의 모든 메시지(이전 단계, 도구 호출, 첨부 파일 포함)가 영구적으로 삭제됩니다. 되돌릴 수 없습니다.",
       "Also clear long-term memory": "장기 기억도 지우기",
+      "Chat history cleared": "채팅 기록이 삭제되었습니다",
+      "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "채팅은 삭제되었지만 장기 기억을 삭제하지 못했습니다. 기억은 그대로 남아 있으며 이 Bot의 기억 페이지에서 관리할 수 있습니다.",
       "Also delete this Bot's saved notes and long-term memory.": "이 Bot이 저장한 메모와 장기 기억도 삭제합니다.",
       "Clearing…": "지우는 중…",
       "This chat is already being cleared": "이 채팅은 이미 지우는 중입니다",
@@ -15452,6 +15458,8 @@ var init_es = __esm({
       "Clear chat history?": "¿Borrar el historial del chat?",
       "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "Esto borra permanentemente todos los mensajes de este chat, incluidas las partes anteriores, llamadas a herramientas y adjuntos. No se puede deshacer.",
       "Also clear long-term memory": "Borrar también la memoria a largo plazo",
+      "Chat history cleared": "Historial del chat borrado",
+      "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "El chat se borró, pero su memoria a largo plazo no se pudo eliminar. La memoria permanece; gestiónala desde la página de memoria de este Bot.",
       "Also delete this Bot's saved notes and long-term memory.": "También elimina las notas guardadas y la memoria a largo plazo de este Bot.",
       "Clearing…": "Borrando…",
       "This chat is already being cleared": "Este chat ya se está borrando",
@@ -20372,6 +20380,8 @@ var init_fr = __esm({
       "Clear chat history?": "Effacer l’historique du chat ?",
       "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "Cela supprime définitivement tous les messages de ce chat, y compris les parties précédentes, les appels d’outils et les pièces jointes. Action irréversible.",
       "Also clear long-term memory": "Effacer aussi la mémoire à long terme",
+      "Chat history cleared": "Historique du chat effacé",
+      "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "Le chat a été effacé, mais sa mémoire à long terme n’a pas pu être supprimée. La mémoire reste en place ; gérez-la depuis la page de mémoire de ce Bot.",
       "Also delete this Bot's saved notes and long-term memory.": "Supprime aussi les notes enregistrées et la mémoire à long terme de ce Bot.",
       "Clearing…": "Effacement…",
       "This chat is already being cleared": "Ce chat est déjà en cours d’effacement",
@@ -25269,6 +25279,8 @@ var init_de = __esm({
       "Clear chat history?": "Chatverlauf löschen?",
       "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "Dadurch werden alle Nachrichten in diesem Chat dauerhaft gelöscht, einschließlich früherer Teile, Tool-Aufrufe und Anhänge. Dies kann nicht rückgängig gemacht werden.",
       "Also clear long-term memory": "Auch Langzeitgedächtnis löschen",
+      "Chat history cleared": "Chatverlauf gelöscht",
+      "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "Der Chat wurde gelöscht, aber sein Langzeitgedächtnis konnte nicht gelöscht werden. Das Gedächtnis bleibt bestehen; verwalten Sie es über die Gedächtnisseite dieses Bots.",
       "Also delete this Bot's saved notes and long-term memory.": "Löscht auch die gespeicherten Notizen und das Langzeitgedächtnis dieses Bots.",
       "Clearing…": "Wird gelöscht…",
       "This chat is already being cleared": "Dieser Chat wird bereits gelöscht",
@@ -82326,11 +82338,13 @@ function ClearHistoryDialog({ open, bot, actions, onClose }) {
   const [busy, setBusy] = (0, import_react66.useState)(false);
   const [clearMemory, setClearMemory] = (0, import_react66.useState)(false);
   const [error, setError] = (0, import_react66.useState)("");
+  const [partial, setPartial] = (0, import_react66.useState)(false);
   (0, import_react66.useEffect)(() => {
     if (!open) return;
     setBusy(false);
     setClearMemory(false);
     setError("");
+    setPartial(false);
   }, [open]);
   const close = () => {
     if (!busy) onClose?.();
@@ -82344,7 +82358,7 @@ function ClearHistoryDialog({ open, bot, actions, onClose }) {
       setBusy(false);
       if (clearMemory && result?.memoryCleared === false) {
         actions.openSession?.(result?.sessionId ?? bot.id);
-        setError(t("The memory could not be changed"));
+        setPartial(true);
         return;
       }
       onClose?.();
@@ -82361,17 +82375,22 @@ function ClearHistoryDialog({ open, bot, actions, onClose }) {
       open,
       variant: "confirm",
       portal: true,
-      title: t("Clear chat history?"),
+      title: partial ? t("Chat history cleared") : t("Clear chat history?"),
       onClose: close,
       busy,
-      footer: [
+      footer: partial ? [
+        (0, import_react66.createElement)("button", { key: "close", type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+          onClose?.();
+          actions.closeSettings?.();
+        } }, t("Close"))
+      ] : [
         (0, import_react66.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: close }, t("Cancel")),
         (0, import_react66.createElement)("button", { key: "confirm", type: "button", className: "bt-soft bt-soft-sm bt-danger-btn", disabled: busy, onClick: () => {
           void confirm();
         } }, busy ? t("Clearing…") : t("Clear chat history"))
       ]
     },
-    (0, import_react66.createElement)(
+    partial ? (0, import_react66.createElement)("p", { style: { margin: 0 } }, t("The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.")) : (0, import_react66.createElement)(
       "div",
       { style: { padding: "10px 16px 0", display: "flex", flexDirection: "column", gap: 12 } },
       (0, import_react66.createElement)("p", { style: { margin: 0 } }, t("This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.")),

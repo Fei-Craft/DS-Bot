@@ -214,11 +214,13 @@ export function ClearHistoryDialog({ open, bot, actions, onClose }) {
   const [busy, setBusy] = useState(false)
   const [clearMemory, setClearMemory] = useState(false)
   const [error, setError] = useState('')
+  const [partial, setPartial] = useState(false)
   useEffect(() => {
     if (!open) return
     setBusy(false)
     setClearMemory(false)
     setError('')
+    setPartial(false)
   }, [open])
   const close = () => { if (!busy) onClose?.() }
   const confirm = async () => {
@@ -229,10 +231,10 @@ export function ClearHistoryDialog({ open, bot, actions, onClose }) {
       const result = await actions.clearBotHistory(bot.id, { clearMemory })
       setBusy(false)
       if (clearMemory && result?.memoryCleared === false) {
-        // The chat is already wiped: land the user in the fresh session instead of
-        // stranding them in settings, and keep the memory warning visible here.
+        // The chat is already wiped: land the user in the fresh session and say so,
+        // instead of leaving the destructive confirm above the untouched memory.
         actions.openSession?.(result?.sessionId ?? bot.id)
-        setError(t('The memory could not be changed'))
+        setPartial(true)
         return
       }
       onClose?.()
@@ -247,24 +249,28 @@ export function ClearHistoryDialog({ open, bot, actions, onClose }) {
     open,
     variant: 'confirm',
     portal: true,
-    title: t('Clear chat history?'),
+    title: partial ? t('Chat history cleared') : t('Clear chat history?'),
     onClose: close,
     busy,
-    footer: [
+    footer: partial ? [
+      h('button', { key: 'close', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { onClose?.(); actions.closeSettings?.() } }, t('Close')),
+    ] : [
       h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: close }, t('Cancel')),
       h('button', { key: 'confirm', type: 'button', className: 'bt-soft bt-soft-sm bt-danger-btn', disabled: busy, onClick: () => { void confirm() } }, busy ? t('Clearing…') : t('Clear chat history')),
     ],
   },
-  h('div', { style: { padding: '10px 16px 0', display: 'flex', flexDirection: 'column', gap: 12 } },
-    h('p', { style: { margin: 0 } }, t('This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.')),
-    h(SwitchRow, {
-      label: t('Also clear long-term memory'),
-      hint: t("Also delete this Bot's saved notes and long-term memory."),
-      on: clearMemory,
-      disabled: busy,
-      onChange: setClearMemory,
-    }),
-    error !== '' ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null))
+  partial
+    ? h('p', { style: { margin: 0 } }, t("The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page."))
+    : h('div', { style: { padding: '10px 16px 0', display: 'flex', flexDirection: 'column', gap: 12 } },
+      h('p', { style: { margin: 0 } }, t('This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.')),
+      h(SwitchRow, {
+        label: t('Also clear long-term memory'),
+        hint: t("Also delete this Bot's saved notes and long-term memory."),
+        on: clearMemory,
+        disabled: busy,
+        onChange: setClearMemory,
+      }),
+      error !== '' ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null))
 }
 
 // A Bot's settings as grouped cards: who it is (avatar, name, label), what it runs on

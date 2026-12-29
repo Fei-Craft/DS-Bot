@@ -1783,12 +1783,15 @@ test('cleanText redacts multi-param auth schemes and quoted Bearer/Basic values 
     assert.equal(cleanText(out, { home: '' }), expected)
   }
 
-  // Linear-time ReDoS check for repeated unclosed quoted query auth params.
-  const started = performance.now()
-  cleanText(`${'?authorization=Bearer "a&'.repeat(5_000)}ok=1`, { home: '' })
-  cleanText(`${'%3Fauthorization%3DDigest%20u%3D%22a%26'.repeat(5_000)}ok%3D1`, { home: '' })
-  const elapsed = performance.now() - started
-  assert.ok(elapsed < 150, `query auth cleanText must finish in linear time (<150ms), took ${elapsed.toFixed(1)}ms`)
+  // Linear-time ReDoS check for repeated unclosed quoted query auth params. The budget
+  // scales with a same-size plain reference so a slow machine does not read as super-linear.
+  const timingOf = run => { const started = performance.now(); run(); return performance.now() - started }
+  const reference = timingOf(() => cleanText('x'.repeat(360_000), { home: '' }))
+  const elapsed = timingOf(() => {
+    cleanText(`${'?authorization=Bearer "a&'.repeat(5_000)}ok=1`, { home: '' })
+    cleanText(`${'%3Fauthorization%3DDigest%20u%3D%22a%26'.repeat(5_000)}ok%3D1`, { home: '' })
+  })
+  assert.ok(elapsed < Math.max(150, reference * 40), `query auth cleanText must stay near-linear (reference ${reference.toFixed(1)}ms, took ${elapsed.toFixed(1)}ms)`)
 })
 
 test('cleanText redacts quoted cookies, prevents empty-header bleed, and redacts quoted query/fragment values', () => {

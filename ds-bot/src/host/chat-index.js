@@ -1091,14 +1091,20 @@ export function install(rt) {
       let tools = null
       let errors = null
       if (index !== null && !disposed && index === chatIndex) {
-        messages = msgCap < 0 ? 0 : (index.countMessages.get(part.sessionId, msgCap)?.n ?? 0)
-        if (toolCap < 0) {
+        if (purgedSessions.has(part.sessionId)) {
+          messages = 0
           tools = 0
           errors = 0
         } else {
-          const counts = index.countTools.get(part.sessionId, toolCap)
-          tools = counts?.total ?? 0
-          errors = counts?.errors ?? 0
+          messages = msgCap < 0 ? 0 : (index.countMessages.get(part.sessionId, msgCap)?.n ?? 0)
+          if (toolCap < 0) {
+            tools = 0
+            errors = 0
+          } else {
+            const counts = index.countTools.get(part.sessionId, toolCap)
+            tools = counts?.total ?? 0
+            errors = counts?.errors ?? 0
+          }
         }
       }
       const notePreview = part.endedAt !== undefined ? notePreviewOf(part) : undefined
@@ -1396,7 +1402,7 @@ export function install(rt) {
     const scopedParts = Number.isInteger(partNumber) ? parts.filter(part => part.number === partNumber) : parts
     if (scopedParts.length === 0) return { lines: [], every: true, error: `No part ${partNumber}.`, failedParts }
     const sessions = scopedParts.map(part => part.sessionId)
-    await backfillSessionsImVia(index, sessions)
+    await backfillSessionsImVia(index, sessions.filter(sessionId => !purgedSessions.has(sessionId)))
     if (disposed || index !== chatIndex) {
       const scanned = await scanOwnChat(botId, query, cappedLimit, askingId, { roomId, taskId, partNumber })
       return { lines: scanned.lines, every: true, failedParts: [...new Set([...failedParts, ...scanned.failedParts])] }

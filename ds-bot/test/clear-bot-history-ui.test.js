@@ -236,7 +236,7 @@ test('the Clear row sits between Duplicate and Delete Bot and opens the dialog w
   }
 })
 
-test('a cleared chat with a failed memory archive opens the fresh session and keeps the warning', async () => {
+test('a cleared chat with a failed memory archive opens the fresh session and closes without a destructive retry', async () => {
   const { hooks, calls, actions, render, closed } = setupDialog()
   actions.clearBotHistory = (botId, options) => {
     calls.push(['clear', botId, options])
@@ -252,13 +252,22 @@ test('a cleared chat with a failed memory archive opens the fresh session and ke
       ['clear', 'b1', { clearMemory: true }],
       ['openSession', 'fresh-11'],
     ], 'the user lands in the fresh session even when the memory archive failed')
-    assert.equal(closed(), 0, 'the dialog stays up with the memory warning')
+    assert.equal(closed(), 0, 'the dialog stays up to explain the partial result')
     nodes = render()
-    const alert = nodes.find(node => node.props?.role === 'alert')
-    assert.ok(alert, 'the memory warning is shown')
-    assert.match(textOf(alert), /memory could not be changed/i)
-    const retry = buttonWith(nodes, 'Clear chat history')
-    assert.equal(retry.props.disabled, false, 'the user can retry the memory archive')
+    const paragraph = nodes.find(node => node.type === 'p')
+    assert.match(textOf(paragraph), /chat was cleared/)
+    assert.match(textOf(paragraph), /memory could not be deleted/)
+    assert.match(textOf(paragraph), /memory stays in place/)
+    assert.equal(switchRowOf(nodes), undefined, 'the memory switch is gone once the clear is done')
+    assert.equal(buttonWith(nodes, 'Clear chat history'), undefined, 'the destructive confirm is replaced')
+    assert.equal(nodes.some(node => node.props?.role === 'alert'), false)
+    buttonWith(nodes, 'Close').props.onClick()
+    assert.deepEqual(plain(calls), [
+      ['clear', 'b1', { clearMemory: true }],
+      ['openSession', 'fresh-11'],
+      ['closeSettings'],
+    ], 'Close leaves the settings while the fresh session stays open')
+    assert.equal(closed(), 1)
   } finally {
     hooks.restore()
   }

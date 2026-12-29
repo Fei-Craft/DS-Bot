@@ -1098,6 +1098,8 @@ export const JA = {
   "Clear chat history?": "チャット履歴を消去しますか？",
   "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "このチャットのすべてのメッセージ（以前のパート、ツール呼び出し、添付ファイルを含む）が完全に削除されます。元に戻すことはできません。",
   "Also clear long-term memory": "長期記憶も消去",
+  "Chat history cleared": "チャット履歴を消去しました",
+  "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "チャットは消去されましたが、長期記憶を削除できませんでした。記憶はそのまま残り、この Bot のメモリページから管理できます。",
   "Also delete this Bot's saved notes and long-term memory.": "この Bot の保存済みメモと長期記憶も削除します。",
   "Clearing…": "消去中…",
   "This chat is already being cleared": "このチャットはすでに消去中です",

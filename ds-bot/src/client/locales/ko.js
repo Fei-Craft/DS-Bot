@@ -1115,6 +1115,8 @@ export const KO = {
   'Clear chat history?': '채팅 기록을 지울까요?',
   'This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.': '이 채팅의 모든 메시지(이전 단계, 도구 호출, 첨부 파일 포함)가 영구적으로 삭제됩니다. 되돌릴 수 없습니다.',
   'Also clear long-term memory': '장기 기억도 지우기',
+  'Chat history cleared': '채팅 기록이 삭제되었습니다',
+  "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": '채팅은 삭제되었지만 장기 기억을 삭제하지 못했습니다. 기억은 그대로 남아 있으며 이 Bot의 기억 페이지에서 관리할 수 있습니다.',
   "Also delete this Bot's saved notes and long-term memory.": "이 Bot이 저장한 메모와 장기 기억도 삭제합니다.",
   'Clearing…': '지우는 중…',
   'This chat is already being cleared': '이 채팅은 이미 지우는 중입니다',

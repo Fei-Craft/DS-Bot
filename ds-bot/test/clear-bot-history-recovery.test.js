@@ -608,7 +608,7 @@ test('a permission change during the clear aborts it instead of publishing a sta
 
 test('a lost session with open delegated waits is refused instead of silently cleared', async (t) => {
   const h = openClearingHost(t)
-  const { rt } = h
+  const { rt, warnings } = h
   await rt.load()
   const origResolve = rt.resolveAgent
   rt.resolveAgent = async (sessionId, ...rest) => {
@@ -637,6 +637,8 @@ test('a lost session with open delegated waits is refused instead of silently cl
   const reply = await rt.clearBotHistory('b1')
   assert.equal(reply.sessionId !== undefined, true, 'with no open waits a lost session can still be cleared')
   assert.equal(rt.state.bots.b1.retiredChatSessions.includes('dm-2'), true)
+  assert.equal(warnings.some(line => line.includes('findUserQuestionWaitsByCard')), false, 'the card wait lookup tolerates a coordination db without the card query')
+  assert.equal(warnings.some(line => line.includes('card closed listener failed')), false)
 })
 
 test('a turn that starts while the clear save is queued aborts it before commit', async (t) => {

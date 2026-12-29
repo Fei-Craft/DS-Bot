@@ -657,3 +657,74 @@ test('a read-only host neither retries pending purges nor writes the pending fil
   assert.deepEqual(await rt2.purgeChatIndexSessions([]), ['s1'], 'the read-only purge reports the pending id and writes nothing')
   assert.deepEqual(JSON.parse(readFileSync(pendingFile, 'utf8')), ['s1'])
 })
+
+test('overviewOwnChat reports cleared parts as empty while their purge is still pending', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-overview-purge-'))
+  const disposers = []
+  const events = Array.from({ length: 4 }, (_, seq) => imEvent(seq, 'telegram', `CANARY_OVERVIEW_PURGE hello ${seq}`))
+  const { historyEntry } = await import('../src/host/parts.js')
+  const rt = {
+    home,
+    ctx: {
+      effect: fn => disposers.push(fn()),
+      sessionController: { page: async () => ({ records: events.map(event => ({ event })), hasMore: false }) },
+    },
+    partsOf: () => [{ sessionId: 's1', number: 1, startedAt: 0 }],
+    resolveAgent: async () => ({ session: { seq: events.length } }),
+    historyEntry: (event, group) => historyEntry(event, group),
+    clock: time => String(time),
+    warn: () => {},
+  }
+  install(rt)
+  t.after(async () => {
+    await Promise.all(disposers.splice(0).map(close => close()))
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const before = await rt.overviewOwnChat('b')
+  assert.ok(before.parts[0].messages > 0, 'the part is counted before the clear')
+  const lock = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  lock.exec('BEGIN IMMEDIATE')
+  assert.deepEqual(await rt.purgeChatIndexSessions(['s1']), ['s1'])
+  lock.exec('ROLLBACK')
+  lock.close()
+  const after = await rt.overviewOwnChat('b')
+  assert.deepEqual([after.parts[0].messages, after.parts[0].tools, after.parts[0].errors], [0, 0, 0], 'a part whose purge is pending reads as empty, not as its residual rows')
+})
+
+test('searchOwnChat does not backfill IM channels for a session whose purge is pending', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-backfill-purge-'))
+  const disposers = []
+  const events = Array.from({ length: 4 }, (_, seq) => imEvent(seq, 'telegram', `CANARY_BACKFILL_PURGE hello ${seq}`))
+  const { historyEntry } = await import('../src/host/parts.js')
+  const rt = {
+    home,
+    ctx: {
+      effect: fn => disposers.push(fn()),
+      sessionController: { page: async () => ({ records: events.map(event => ({ event })), hasMore: false }) },
+    },
+    partsOf: () => [{ sessionId: 's1', number: 1, startedAt: 0 }],
+    resolveAgent: async () => ({ session: { seq: events.length } }),
+    historyEntry: (event, group) => historyEntry(event, group),
+    clock: time => String(time),
+    warn: () => {},
+  }
+  install(rt)
+  t.after(async () => {
+    await Promise.all(disposers.splice(0).map(close => close()))
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  assert.ok((await rt.searchOwnChat('b', 'CANARY_BACKFILL_PURGE')).lines.length > 0, 'the telegram lines are indexed')
+  const raw = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  raw.exec("UPDATE messages SET via = NULL WHERE session = 's1'")
+  raw.close()
+  const lock = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  lock.exec('BEGIN IMMEDIATE')
+  assert.deepEqual(await rt.purgeChatIndexSessions(['s1']), ['s1'])
+  lock.exec('ROLLBACK')
+  lock.close()
+  assert.deepEqual((await rt.searchOwnChat('b', 'CANARY_BACKFILL_PURGE')).lines, [], 'the pending purge keeps the session hidden')
+  const after = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  try {
+    assert.equal(after.prepare("SELECT count(*) AS n FROM messages WHERE session = 's1' AND via IS NOT NULL").get().n, 0, 'no via backfill touches a purged session')
+  } finally { after.close() }
+})
