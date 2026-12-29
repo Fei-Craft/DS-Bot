@@ -68,7 +68,7 @@ In the standalone desktop app, you can sign in to a **ChatGPT** or **SpaceXSI** 
 
 ### Bot
 
-Each bot is a long-lived identity with one continuous conversation—no session lists or manual session switching. When context fills up, DS Bot condenses or rolls to a fresh part automatically while earlier history stays readable and searchable. Each bot keeps its own saved profile (model, thinking level, instructions, working folder and permission preset), separate from the host's DSH profile.
+Each bot is a long-lived identity with one continuous conversation—no session lists or manual session switching. When context fills up, DS Bot condenses or rolls to a fresh part automatically while earlier history stays readable and searchable. Come back after a long break with something new, and the Bot opens a fresh part by itself; go on with earlier work, and it stays where it is (8 hours by default, in **Settings → General → Advanced**). Each bot keeps its own saved profile (model, thinking level, instructions, working folder and permission preset), separate from the host's DSH profile.
 
 **Work mode** defaults to **Work directly**. Select **Router** on a built-in model Bot to keep talking while independent tasks run in separate Worker Sessions. Confirming a mode change starts a fresh part and keeps earlier history. In **Settings → General → Worker routing**, choose a team default and name profiles for different models or local agents. A Bot can override the default.
 
