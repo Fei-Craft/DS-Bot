@@ -589,6 +589,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
+  const workerOwner = room ?? bot
+  const workersList = !away && workerOwner?.workers?.length && (room || bot.sessionId === sessionId)
+    ? workerOwner.workers
+    : null
+  const showWorkers = Boolean(workersList)
   useEffect(() => {
     if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null)
   }, [openExtraPod, sessionId])
@@ -598,7 +603,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
     else if (activeExtraPod === 'live-voice' && !showLiveVoice) setOpenExtraPod(null)
     else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable])
+    else if (activeExtraPod === 'workers' && !showWorkers) setOpenExtraPod(null)
+  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable, showWorkers])
   useEffect(() => {
     if (externalPodOpen) setOpenExtraPod(null)
   }, [externalPodOpen])
@@ -616,11 +622,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const computerOpen = activeExtraPod === 'computer' && showComputer
   const liveVoiceOpen = activeExtraPod === 'live-voice' && showLiveVoice
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
-  const workerOpen = activeExtraPod === 'workers'
-  const workerOwner = room ?? bot
-  const workersList = !away && workerOwner?.workers?.length && (room || bot.sessionId === sessionId)
-    ? workerOwner.workers
-    : null
+  const workerOpen = activeExtraPod === 'workers' && showWorkers
   const workerCount = workersList
     ? (workersList.filter(w => ['needs_input', 'blocked', 'queued', 'starting', 'running', 'stopping'].includes(w.status)).length
       || (workersList.some(w => w.hasOlder) ? `${workersList.length}+` : workersList.length))

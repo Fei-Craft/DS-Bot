@@ -5036,5 +5036,9 @@ test('PR #4285: island-lazy isolates chunk load failures in local compact ChatEr
   const noticeEl = callWithHooks(IslandNotice, { shown: true, label: 'Memory updated' }, [])
   assert.equal(noticeEl.props.name, 'island-notice')
   assert.equal(noticeEl.props.variant, 'compact')
+  assert.equal(noticeEl.props.silent, true)
   assert.equal(typeof noticeEl.props.onRetry, 'function')
+  const noticeBoundary = new noticeEl.type(noticeEl.props)
+  noticeBoundary.state = { ...noticeBoundary.state, failed: true, error: new Error('IslandChunkError') }
+  assert.equal(noticeBoundary.render(), null, 'silent IslandNotice boundary degrades to null instead of clipping compact error bar inside 40px header pill')
 })

@@ -1248,6 +1248,29 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="computer"]')?.hidden, true, 'computer overflows behind workers')
   assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="member-work"]')?.hidden, true, 'member-work overflows behind workers')
 
+  // Opening workers pod sets data-open; if workersList disappears while other pods remain,
+  // workerOpen must clear so data-open drops and height measurement resumes.
+  const workerBarBtn = document.querySelector('.bt-island-pod-item[data-pod-id="workers"] button')
+  assert.ok(workerBarBtn, 'workers pod toggle button renders')
+  await act(async () => { workerBarBtn.click() })
+  assert.equal(island.hasAttribute('data-open'), true, 'opening workers pod sets data-open on island')
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...props({}),
+      useRoster: hook(teamRoster),
+      useConnection: hook({ status: 'connected' }),
+      useWork: hook({
+        bots: {},
+        rooms: { r1: [{ botId: 'b', since: 300, tool: 'edit' }] },
+        approvals: [],
+      }),
+    }))
+  })
+  assert.equal(island.hasAttribute('data-open'), false, 'island clears data-open when workersList disappears')
+  island.getBoundingClientRect = () => ({ height: 84 })
+  await act(async () => { roInstances.forEach(ro => ro.trigger()) })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '84px', 'height measurement resumes after workersList disappears')
+
   // Restore original 5-pod state (connection + approvals + goal + computer + member-work) for overflow interaction checks.
   await act(async () => { root.render(h(RealHeaderPill, props({ approvalOpen: 'r1' }))) })
 
@@ -1634,6 +1657,8 @@ test('ConnectionIslandPod retains ARIA live attrs by default and widened collaps
   assert.match(GOAL_CSS, /\.bt-goal-label>\.bt-goal-stage::before\{/, 'GoalBar .bt-goal-stage::before rule is scoped to .bt-goal-label')
   assert.doesNotMatch(GOAL_CSS, /\n\.bt-goal-stage(?:\{|::before)/, 'no unscoped .bt-goal-stage rule collides with GoalPanel rows')
   assert.match(SHELL_CSS, /\.bt-head\{[^}]*container-type:inline-size/, '.bt-head establishes an inline-size container for narrow desktop pane compaction')
+  assert.match(SHELL_CSS, /\.bt-pill-shell\[data-memory\]\{[^}]*overflow:hidden/, '.bt-pill-shell[data-memory] clips overflow cleanly')
+  assert.match(SHELL_CSS, /@container \(max-width:420px\)\{\.bt-pill-shell \.bt-pill-mem-btn\{width:28px;padding:0\}\.bt-pill-shell \.bt-pill-mem-lbl\{display:none\}\}/, 'narrow header containers also compact MemoryNotice chip inside .bt-pill-shell')
   assert.match(GOAL_CSS, /@container \(max-width:560px\)\{\.bt-island:has\(\.bt-island-more\) \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'narrow header containers compact MemoryNotice chip so +N more stays unclipped')
   assert.match(GOAL_CSS, /@container \(max-width:420px\)\{\.bt-island \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'very narrow header containers compact MemoryNotice chip')
   assert.match(ISLAND_CSS, /:where\(\.bt-island-pod-item:has\(~ \.bt-island-pod-item:not\(\[hidden\]\)\)>\.bt-island-slot\[data-closing\]\)\{display:none\}/, 'closing slot hidden when followed by a visible sibling pod item')

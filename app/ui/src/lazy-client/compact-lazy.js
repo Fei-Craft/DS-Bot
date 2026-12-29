@@ -9,6 +9,7 @@ export function createCompactLazy({
   load,
   chunkPattern,
   pick,
+  silent = false,
   shouldRender = null,
   getFallback = null,
 }) {
@@ -40,7 +41,7 @@ export function createCompactLazy({
     const fallback = getFallback ? getFallback(props) : null
     return h(
       ChatErrorBoundary,
-      { name, variant: 'compact', onRetry: reset, ...(fallback ? { fallback } : {}) },
+      { name, variant: 'compact', ...(silent ? { silent: true } : {}), onRetry: reset, ...(fallback ? { fallback } : {}) },
       h(Suspense, { fallback }, h(LazyComponent, props)),
     )
   }

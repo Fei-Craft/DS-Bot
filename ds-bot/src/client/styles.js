@@ -182,7 +182,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-pill-name{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .bt-pill-shell{pointer-events:none;display:inline-flex;align-items:center;min-width:0;max-width:70%;height:40px;box-sizing:border-box}
 .bt-pill-shell .bt-pill{max-width:100%}
-.bt-pill-shell[data-memory]{pointer-events:auto;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
+.bt-pill-shell[data-memory]{pointer-events:auto;overflow:hidden;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
 .bt-pill-shell[data-memory] .bt-pill{flex:0 1 auto;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none}
 .bt-pill-shell[data-memory] .bt-pill:hover{background:var(--bt-hover)}
 .bt-pill-shell[data-memory] .bt-pill:active{transform:none}
@@ -193,6 +193,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-pill-mem-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .bt-pill-mem-btn .bt-pill-mem-ico{width:14px;height:14px;animation:bt-mem-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} both}
 .bt-pill-mem-btn .bt-pill-mem-ico svg{width:14px;height:14px}
+@container (max-width:420px){.bt-pill-shell .bt-pill-mem-btn{width:28px;padding:0}.bt-pill-shell .bt-pill-mem-lbl{display:none}}
 .bt-pill-mem{flex:none;display:inline-flex;width:0;margin-left:-8px;overflow:hidden;transition:${spring(SPRING_SHAPE, 'width', 'margin-left')}}
 .bt-pill[data-memory=updated] .bt-pill-mem{width:var(--bt-mem-w);margin-left:0;transition:${spring(SPRING_SHAPE, 'width', 'margin-left')}}
 .bt-pill-mem-in{flex:none;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:var(--bt-ink-2);font-size:13px;font-weight:500;opacity:0;filter:blur(6px);transform:translateX(-8px);transition:opacity .14s ease,filter .18s ease,${spring(SPRING_SHAPE, 'transform')}}

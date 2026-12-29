@@ -25,5 +25,6 @@ export const IslandNotice = createCompactLazy({
   load: loadIsland,
   chunkPattern: 'island',
   pick: m => m.IslandNotice,
+  silent: true,
   shouldRender: props => Boolean(props?.shown),
 })
