@@ -47693,6 +47693,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     phoneRemove: (id) => after(call2("phone-remove", { id })),
     phoneProbe: () => after(call2("phone-probe")),
     phoneTest: (server) => call2("phone-test", server === void 0 ? {} : { server }),
+    phoneAuthStart: () => after(call2("phone-auth-start")),
+    phoneAuthCancel: () => after(call2("phone-auth-cancel")),
+    phoneAuthSignOut: () => after(call2("phone-auth-signout")),
     cloudAuthStatus: (refresh = false) => call2("cloud-auth-status", { refresh }),
     cloudAuthStart: (provider, opts) => after(call2("cloud-auth-start", {
       provider,
@@ -48328,22 +48331,24 @@ function createBrowserController({
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
       browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
       browserClearErrors: (tabId) => ensureBrowsers()?.clearConsoleErrors(tabId),
-      browserTakeover: bridge3.views ? async (botId) => {
+      // The handoff lives on the host; the bridge's view hold is optional because
+      // DSH Desktop's browser bridge has no `views` object.
+      browserTakeover: async (botId) => {
         const result = await call2("browser-takeover", { botId });
-        await bridge3.views.hold(botId, true);
+        await bridge3.views?.hold?.(botId, true);
         return result;
-      } : void 0,
-      browserStop: bridge3.views ? async (botId) => {
+      },
+      browserStop: async (botId) => {
         const result = await call2("browser-stop", { botId });
-        await bridge3.views.hold(botId, true);
+        await bridge3.views?.hold?.(botId, true);
         return result;
-      } : void 0,
+      },
       // `answer` is a handoff card's { callId, holdId, outcome }; the panel's Give back sends none.
-      browserGiveBack: bridge3.views ? async (botId, answer = {}) => {
+      browserGiveBack: async (botId, answer = {}) => {
         const result = await call2("browser-give-back", { botId, ...answer });
-        await bridge3.views.hold(botId, false);
+        await bridge3.views?.hold?.(botId, false);
         return result;
-      } : void 0,
+      },
       // Cookie imports, only where the bridge offers them (the desktop app): an installed
       // browser profile, a file, or pasted cookies/cURL is previewed, then applied into
       // the Bot's storage key.
@@ -103517,7 +103522,8 @@ function browserPairingUrl(server, browserUri) {
 var import_react101 = require("react");
 init_controls();
 init_i18n();
-var OFFICIAL_RELAY = "wss://relay.dsbot.app/v1/link";
+var OFFICIAL_RELAY = "https://dsh.r2049.cn";
+var LEGACY_OFFICIAL_RELAY = "wss://relay.dsbot.app/v1/link";
 var DEFAULT_TS = { useServe: true, servePort: 8443, localPort: 8789, publicUrl: "" };
 var DEFAULT_SSH = {
   managed: false,
@@ -103539,7 +103545,7 @@ var OFF2 = {
   customServer: "",
   on: false,
   status: "off",
-  webSupported: true,
+  webSupported: false,
   tailscale: DEFAULT_TS,
   ssh: DEFAULT_SSH,
   phones: [],
@@ -103556,7 +103562,7 @@ function effectiveMode(phone) {
   if (phone.mode === "official" || phone.mode === "custom-relay" || phone.mode === "tailscale" || phone.mode === "ssh") {
     return phone.mode;
   }
-  return phone.server && phone.server !== OFFICIAL_RELAY ? "custom-relay" : "official";
+  return phone.server && phone.server !== OFFICIAL_RELAY && phone.server !== LEGACY_OFFICIAL_RELAY ? "custom-relay" : "official";
 }
 var CAPACITY_ERROR_COPY = {
   RATE_LIMITED: "The relay server is busy right now due to high traffic. Please try again later.",
@@ -103639,8 +103645,11 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const ssh = { ...DEFAULT_SSH, ...phone.ssh ?? {}, commands: { ...DEFAULT_SSH.commands, ...phone.ssh?.commands ?? {} } };
   const cloudAuth = roster.cloudAuth ?? null;
   const cloudSignedIn = Boolean(cloudAuth?.signedIn && cloudAuth?.user);
-  const showCloudRow = Boolean(actions.openSettings) && (mode === "official" || mode === "custom-relay" && (cloudSignedIn || phone.authRequired));
-  const savedCustomServer = phone.customServer ?? (phone.server && phone.server !== OFFICIAL_RELAY ? phone.server : "");
+  const dshAuth = phone.dshAuth ?? null;
+  const dshSignedIn = Boolean(dshAuth?.signedIn);
+  const dshPending = dshAuth?.pending ?? null;
+  const showCustomCloudRow = Boolean(actions.openSettings) && mode === "custom-relay" && (cloudSignedIn || phone.authRequired);
+  const savedCustomServer = phone.customServer ?? (phone.server && phone.server !== OFFICIAL_RELAY && phone.server !== LEGACY_OFFICIAL_RELAY ? phone.server : "");
   const [server, setServer] = (0, import_react101.useState)(savedCustomServer);
   const [tsServePort, setTsServePort] = (0, import_react101.useState)(String(ts.servePort));
   const [tsLocalPort, setTsLocalPort] = (0, import_react101.useState)(String(ts.localPort));
@@ -103792,6 +103801,15 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       }
     }));
   };
+  const startOfficialAuth = () => {
+    if (readOnly || busy || !actions.phoneAuthStart) return;
+    void run2(Promise.resolve(actions.phoneAuthStart()).then((next) => {
+      const scanUrl = next?.dshAuth?.pending?.scanUrl ?? next?.phone?.dshAuth?.pending?.scanUrl;
+      if (typeof scanUrl === "string" && scanUrl !== "") {
+        window.open(scanUrl, "_blank", "noopener,noreferrer");
+      }
+    }));
+  };
   const startPair = () => {
     if (readOnly || busy) return;
     if (phone.on && phone.status === "online") {
@@ -103837,7 +103855,11 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     mode === "tailscale" && ts.useServe && tsProbe?.running && tsProbe.cliPath !== null && Boolean(tsProbe.dnsName) && tsProbe.httpsEnabled === false
   );
   const sshNeedsPublicUrl = mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server;
+  const officialNeedsSignIn = mode === "official" && dshAuth !== null && !dshSignedIn;
+  const officialPending = mode === "official" && Boolean(dshPending) && !dshSignedIn;
   const qrHint = sshNeedsPublicUrl ? t("Set a wss:// Public address first") : tsNoHttps && !online ? t("Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS") : null;
+  const accessHint = officialPending ? t("Connecting…") : officialNeedsSignIn && phone.on && phone.authRequired ? t("Not signed in") : statusText3(phone, mode);
+  const accessWarn = !officialPending && !(officialNeedsSignIn && phone.authRequired) && Boolean(phone.error || phone.status === "offline");
   return (0, import_react101.createElement)(
     "div",
     { className: "bt-phone" },
@@ -103846,7 +103868,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       {},
       (0, import_react101.createElement)(
         Row4,
-        { label: t("Phone access"), settingId: "phone-access", hint: statusText3(phone, mode), className: phone.error || phone.status === "offline" ? "bt-phone-warn" : "" },
+        { label: t("Phone access"), settingId: "phone-access", hint: accessHint, className: accessWarn ? "bt-phone-warn" : "" },
         (0, import_react101.createElement)(Switch, {
           on: phone.on,
           label: t("Phone access"),
@@ -103876,8 +103898,50 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
           }, t(label)))
         )
       ),
-      // Official relay details
-      showCloudRow ? (0, import_react101.createElement)(
+      // Official relay details (DSH Remote via DS Bot OAuth)
+      mode === "official" && actions.phoneAuthStart ? (0, import_react101.createElement)(
+        Row4,
+        {
+          label: t("DS Bot"),
+          hint: dshSignedIn ? dshAuth.account || t("Signed in") : dshPending ? t("Complete sign-in in your browser") : dshAuth?.error ? hostText(dshAuth.error) : phone.authRequired ? t("Sign in required for this Relay Server") : t("Not signed in"),
+          className: !dshSignedIn && !dshPending && (phone.authRequired || dshAuth?.error) ? "bt-phone-warn" : ""
+        },
+        dshSignedIn ? (0, import_react101.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: busy || readOnly || !actions.phoneAuthSignOut,
+          onClick: () => void run2(actions.phoneAuthSignOut())
+        }, t("Sign out")) : dshPending ? (0, import_react101.createElement)(
+          "div",
+          { className: "bt-cloud-actions" },
+          (0, import_react101.createElement)("a", {
+            className: "bt-send bt-soft-sm",
+            href: dshPending.scanUrl,
+            target: "_blank",
+            rel: "noopener noreferrer"
+          }, t("Open browser")),
+          (0, import_react101.createElement)("button", {
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            disabled: busy,
+            onClick: () => copyText("dsh-auth", dshPending.scanUrl)
+          }, copiedKey === "dsh-auth" ? t("Copied") : t("Copy link")),
+          (0, import_react101.createElement)("button", {
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            disabled: busy || readOnly || !actions.phoneAuthCancel,
+            onClick: () => void run2(actions.phoneAuthCancel())
+          }, t("Cancel"))
+        ) : (0, import_react101.createElement)("button", {
+          type: "button",
+          className: phone.authRequired ? "bt-send bt-soft-sm" : "bt-soft bt-soft-sm",
+          disabled: busy || readOnly,
+          onClick: startOfficialAuth
+        }, t("Sign in"))
+      ) : null,
+      mode === "official" ? (0, import_react101.createElement)(Row4, { label: t("Server"), hint: serverHost(phone.server || OFFICIAL_RELAY) }) : null,
+      // Custom relay cloud-auth details
+      showCustomCloudRow ? (0, import_react101.createElement)(
         Row4,
         {
           label: t("DS Bot"),
@@ -103890,7 +103954,6 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
           onClick: () => actions.openSettings("account")
         }, cloudSignedIn ? t("Manage") : t("Sign in"))
       ) : null,
-      mode === "official" ? (0, import_react101.createElement)(Row4, { label: t("Server"), hint: serverHost(OFFICIAL_RELAY) }) : null,
       // Custom relay details
       mode === "custom-relay" ? (0, import_react101.createElement)(
         "div",
@@ -104305,9 +104368,9 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         ] : (0, import_react101.createElement)("button", {
           type: "button",
           className: "bt-send bt-soft-sm",
-          disabled: busy || readOnly || phone.on && phone.status === "offline" || online && !phone.server,
+          disabled: busy || readOnly || officialNeedsSignIn || phone.on && phone.status === "offline" || online && !phone.server,
           onClick: startPair
-        }, online ? t("Show QR code") : phone.on ? t("Connecting…") : t("Turn on & pair"))
+        }, online ? t("Show QR code") : officialNeedsSignIn ? t("Show QR code") : phone.on ? t("Connecting…") : t("Turn on & pair"))
       ),
       (0, import_react101.createElement)(
         Row4,
@@ -137121,6 +137184,7 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
       if (item.surface === "computer") {
         return (0, import_react151.createElement)(PendingComputerHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold: payload, actions: guardedActions, inline: true });
       }
+      if (typeof actions.browserGiveBack !== "function" || typeof actions.browserTakeover !== "function") return openFallback();
       return (0, import_react151.createElement)(PendingHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold: payload, hooks: hooks.browser, actions: guardedActions, inline: true });
     case "room-paused":
       return compact2("Continue", () => {
@@ -146990,13 +147054,15 @@ ${rules.join("\n")}` : rules.join("\n");
   });
   ctx.effect(() => {
     const reader = async (sessionId, src, _opts, signal) => {
+      if (!sessionId || !src || signal?.aborted) return { ok: false };
       try {
-        const url = await ctx.uiConversation.imageUrl(sessionId, { path: src });
-        if (!url) return { ok: false };
-        const res = await fetch(url, signal ? { signal } : void 0);
-        if (!res.ok) return { ok: false };
-        const buf = await res.arrayBuffer();
-        return { ok: true, value: { data: new Uint8Array(buf) } };
+        const result = await call("markdown-image", { sessionId, path: src }, signal);
+        const bytes = result?.bytes;
+        if (signal?.aborted || typeof bytes !== "string" || !bytes) return { ok: false };
+        const binary2 = atob(bytes);
+        const data = new Uint8Array(binary2.length);
+        for (let i = 0; i < binary2.length; i += 1) data[i] = binary2.charCodeAt(i);
+        return { ok: true, value: { data } };
       } catch {
         return { ok: false };
       }
