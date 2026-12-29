@@ -1084,6 +1084,10 @@ export interface HostRuntime {
   isUsable: any
   /** @owner src/host/bot-tasks.js */
   isUserMessageDurable: any
+  /** @owner src/host/dsh-adapter.js */
+  isWorkDispatching: any
+  /** @owner src/host/dsh-adapter.js */
+  isWorkStopping: any
   /** @owner src/host/jobs.js */
   jobEndpoint: any
   /** @owner src/host/handoffs.js */
@@ -1584,6 +1588,8 @@ export interface HostRuntime {
   recoverNewPart: any
   /** @owner src/host/groups.js */
   recoverPendingRoomLedgerDispatches: any
+  /** @owner src/host/dsh-adapter.js */
+  recoverStrandedForegroundWork: any
   /** @owner src/host/dsh-adapter.js */
   recoverStrandedRunningWork: any
   /** @owner src/host/dsh-adapter.js */

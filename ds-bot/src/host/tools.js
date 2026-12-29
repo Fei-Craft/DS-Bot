@@ -772,8 +772,21 @@ export function install(rt) {
 
     if (writableCoordDb() && typeof rt.kickScheduler === 'function') {
       if (toUser) {
-        const fgTarget = rt.ensureForegroundWorkForBot?.(target.id)
+        let fgTarget = rt.ensureForegroundWorkForBot?.(target.id)
         if (fgTarget === undefined) throw markUnsent(new Error(`Unknown Bot ${target.name}.`))
+        if (fgTarget.status === 'stopping') {
+          const stopRec = typeof rt.recoverStrandedForegroundWork === 'function'
+            ? rt.recoverStrandedForegroundWork(fgTarget.workId, { reason: 'user_delegation', allowStopping: true })
+            : undefined
+          if (stopRec?.reason === 'delivery_unverified' && typeof rt.recoverStrandedRunningWorkAsync === 'function') {
+            await rt.recoverStrandedRunningWorkAsync(fgTarget.workId, { reason: 'user_delegation', allowStopping: true })
+          }
+          fgTarget = rt.coordDb?.getWork?.(fgTarget.workId) ?? fgTarget
+          if (fgTarget.status === 'stopping') {
+            if (request !== undefined) request.unsent = true
+            return `Not sent: ${target.name}'s chat is stopping. Retry after it stops.`
+          }
+        }
         const userPayload = {
           role: 'request',
           audience: 'user',
@@ -795,6 +808,7 @@ export function install(rt) {
           pairExchange: { id: exchangeId, from: sender.id, to: target.id },
         }
         let admittedSeq
+        let trackedSeq
         if (typeof rt.admitUserDelegation === 'function') {
           const admitted = rt.admitUserDelegation({
             callerBotId: sender.id,
@@ -809,6 +823,7 @@ export function install(rt) {
             payload: userPayload,
             fgWorkId: fgTarget.workId,
           })
+          trackedSeq = admitted?.seq
           if (admitted?.deduplicated !== true) admittedSeq = admitted?.seq
         } else {
           const received = rt.coordDb.receiveMessage({
@@ -822,11 +837,24 @@ export function install(rt) {
             priority: 'foreground',
             wake: true,
           })
+          trackedSeq = received?.message?.seq
           if (received?.deduplicated !== true) admittedSeq = received?.message?.seq
         }
 
         let userDispatchError
         try {
+          if (fgTarget.status === 'running' && trackedSeq !== undefined) {
+            const fgRecovered = typeof rt.recoverStrandedForegroundWork === 'function'
+              ? rt.recoverStrandedForegroundWork(fgTarget.workId, { reason: 'user_delegation' })
+              : undefined
+            if (fgRecovered?.recovered !== true) {
+              if (typeof rt.recoverStrandedRunningWorkAsync === 'function') {
+                await rt.recoverStrandedRunningWorkAsync(fgTarget.workId, { reason: 'user_delegation' })
+              } else {
+                rt.recoverStrandedRunningWork?.(fgTarget.workId, { reason: 'user_delegation' })
+              }
+            }
+          }
           await rt.kickScheduler({ botId: target.id, workId: fgTarget.workId, throwOnError: true })
         } catch (error) {
           userDispatchError = error
@@ -847,7 +875,7 @@ export function install(rt) {
         const finalFg = rt.coordDb?.getWork?.(fgTarget.workId)
         const finalFgStatus = finalFg?.status
         const userDeliveredNow = userDispatchError?.delivered === true
-          || (userDispatchError === undefined && admittedSeq !== undefined && finalFgStatus === 'running' && (finalFg?.lastDeliveredSeq ?? 0) >= admittedSeq)
+          || (userDispatchError === undefined && trackedSeq !== undefined && finalFgStatus === 'running' && (finalFg?.lastDeliveredSeq ?? 0) >= trackedSeq)
 
         void Promise.resolve(rt.recordPairExchange?.({
           id: exchangeId,
@@ -874,6 +902,12 @@ export function install(rt) {
         }
         if (transientUserIo && finalFgStatus === 'queued') {
           return `Delegated to ${target.name} (queued for retry after ${userRetryReason}; not delivered yet). Once delivered, it will answer the user in its own chat and nothing comes back to you; do not re-send it.`
+        }
+        if (finalFgStatus === 'stopping' && trackedSeq !== undefined && !userDeliveredNow) {
+          return `Queued for ${target.name}, whose chat is currently stopping (not delivered yet; do not re-send it).`
+        }
+        if (finalFgStatus === 'running' && trackedSeq !== undefined && !userDeliveredNow) {
+          return `Queued for ${target.name}, whose chat is still busy (not delivered yet; do not re-send it).`
         }
         return `Delegated to ${target.name}. It will answer the user in its own chat; nothing comes back to you, so point the user to ${target.name}'s chat instead of relaying.`
       }
