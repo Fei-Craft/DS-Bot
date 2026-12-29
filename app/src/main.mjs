@@ -1431,9 +1431,9 @@ function handleIpc() {
   const syncSystemPaused = () => {
     botViews?.setSystemPaused(systemSuspended || systemLocked)
   }
-  const onSuspend = () => { systemSuspended = true; computerCursor.pause(); screenCapture.cancelActive(); syncSystemPaused() }
+  const onSuspend = () => { systemSuspended = true; computerCursor.pause(); screenCapture.cancelActive({ restore: false }); syncSystemPaused() }
   const onResume = () => { systemSuspended = false; syncSystemPaused() }
-  const onLockScreen = () => { systemLocked = true; computerCursor.pause(); screenCapture.cancelActive(); syncSystemPaused() }
+  const onLockScreen = () => { systemLocked = true; computerCursor.pause(); screenCapture.cancelActive({ restore: false }); syncSystemPaused() }
   const onUnlockScreen = () => { systemLocked = false; syncSystemPaused() }
   powerMonitor.on('suspend', onSuspend)
   powerMonitor.on('lock-screen', onLockScreen)

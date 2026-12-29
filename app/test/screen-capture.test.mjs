@@ -324,8 +324,12 @@ test('multi-display HiDPI capture with negative coordinates crops accurately and
   assert.deepEqual(winPrimary.workspacesArgs, [true, { visibleOnFullScreen: true, skipTransformProcessType: true }])
   assert.deepEqual(winSecondary.bounds, { x: -1920, y: -120, width: 1920, height: 1080 })
 
-  // Overlay ready handshake delivers frozen screenshot dataUrl and labels
+  // Overlay ready + preview-ready handshake delivers frozen screenshot dataUrl and labels
   env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: winSecondary.webContents,
+    senderFrame: winSecondary.webContents.mainFrame,
+  })
+  env.ipcListeners.get('ds-bot:screen-capture:preview-ready')({
     sender: winSecondary.webContents,
     senderFrame: winSecondary.webContents.mainFrame,
   })
@@ -578,6 +582,10 @@ test('Linux Wayland detection and portal cancel/fullscreen lifecycle', async () 
     sender: win.webContents,
     senderFrame: win.webContents.mainFrame,
   })
+  okEnv.ipcListeners.get('ds-bot:screen-capture:preview-ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
   assert.equal(win.sent[0][1].theme, 'dark')
 
   // Selecting 400x300 DIP on Display 2 (1920x1080@1.5x) must crop unstretched 600x450 physical pixels
@@ -611,6 +619,10 @@ test('uses JPEG preview dataUrl when toJPEG is available while keeping lossless 
     sender: win.webContents,
     senderFrame: win.webContents.mainFrame,
   })
+  env.ipcListeners.get('ds-bot:screen-capture:preview-ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
   assert.match(win.sent[0][1].dataUrl, /^data:image\/jpeg;base64,/)
 
   env.ipcListeners.get('ds-bot:screen-capture:confirm')(
@@ -620,7 +632,13 @@ test('uses JPEG preview dataUrl when toJPEG is available while keeping lossless 
   const res = await promise
   assert.equal(res.ok, true)
   assert.equal(res.mime, 'image/png')
-  assert.deepEqual(Array.from(res.bytes.slice(0, 8)), Array.from(pngBytes))
+  assert.equal(res.width, 400)
+  assert.equal(res.height, 300)
+  assert.deepEqual(sources[0].thumbnail.crops, [{ x: 200, y: 200, width: 400, height: 300 }])
+  assert.deepEqual(
+    Buffer.from(res.bytes),
+    Buffer.concat([pngBytes, Buffer.from(':200,200,400x300')]),
+  )
 })
 
 test('macOS native fullscreen main window exits fullscreen before hide and restores fullscreen on finish', async () => {
@@ -1083,7 +1101,7 @@ test('overlay init handshake timeout cleans up stuck overlay, releases busy lock
   assert.equal(env.mainWin.focuses, 1)
 
   // 2. Completing ready handshake clears the timeout so user can select after timeout window
-  const okEnv = makeFakeEnv({ initTimeoutMs: 25 })
+  const okEnv = makeFakeEnv({ initTimeoutMs: 120 })
   const okPromise = okEnv.controller.capture()
   await new Promise(r => setImmediate(r))
   const win = okEnv.windows[0]
@@ -1091,7 +1109,7 @@ test('overlay init handshake timeout cleans up stuck overlay, releases busy lock
     sender: win.webContents,
     senderFrame: win.webContents.mainFrame,
   })
-  await new Promise(r => setTimeout(r, 45))
+  await new Promise(r => setTimeout(r, 160))
   assert.equal(okEnv.controller.isActive(), true, 'session must remain active after init handshake completes')
   okEnv.ipcListeners.get('ds-bot:screen-capture:cancel')({
     sender: win.webContents,
@@ -1117,7 +1135,7 @@ test('overlay init-send failure, uninitialized confirm, and overlay preview erro
   assert.equal(failWin.destroyed, true)
   assert.equal(failEnv.mainWin.shows, 1)
 
-  // 2. Confirm before ready is ignored; overlay error IPC tears down session
+  // 2. Confirm before ready or before preview-ready is ignored; overlay error IPC tears down session
   const errEnv = makeFakeEnv()
   const errPromise = errEnv.controller.capture()
   await new Promise(r => setImmediate(r))
@@ -1127,6 +1145,16 @@ test('overlay init-send failure, uninitialized confirm, and overlay preview erro
     { x: 10, y: 10, width: 100, height: 100, viewportWidth: 1280, viewportHeight: 800 },
   )
   assert.equal(errEnv.controller.isActive(), true, 'confirm before ready must be ignored')
+
+  errEnv.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: errWin.webContents,
+    senderFrame: errWin.webContents.mainFrame,
+  })
+  errEnv.ipcListeners.get('ds-bot:screen-capture:confirm')(
+    { sender: errWin.webContents, senderFrame: errWin.webContents.mainFrame },
+    { x: 10, y: 10, width: 100, height: 100, viewportWidth: 1280, viewportHeight: 800 },
+  )
+  assert.equal(errEnv.controller.isActive(), true, 'confirm before preview-ready must be ignored')
 
   // Unauthorized sender on error channel is ignored
   errEnv.ipcListeners.get('ds-bot:screen-capture:error')({ sender: {} }, 'overlay-preview-failed')
@@ -1598,6 +1626,10 @@ test('Linux X11 multi-monitor combined single screen source crops each display f
     sender: rightWin.webContents,
     senderFrame: rightWin.webContents.mainFrame,
   })
+  env.ipcListeners.get('ds-bot:screen-capture:preview-ready')({
+    sender: rightWin.webContents,
+    senderFrame: rightWin.webContents.mainFrame,
+  })
   env.ipcListeners.get('ds-bot:screen-capture:confirm')(
     { sender: rightWin.webContents, senderFrame: rightWin.webContents.mainFrame },
     { x: 100, y: 50, width: 300, height: 200, viewportWidth: 1920, viewportHeight: 1080 },
@@ -2045,5 +2077,39 @@ test('Wayland empty display_id infers and resizes when multiple same-aspect disp
 
   env.controller.cancelActive()
   assert.deepEqual(await capturePromise, { ok: false, canceled: true })
+})
+
+test('cancelActive({ restore: false }) tears down overlays on suspend/lock-screen without restoring or focusing main window', async () => {
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: true,
+  })
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(env.windows.length, 1)
+  assert.equal(env.mainWin.hides, 1)
+
+  env.controller.cancelActive({ restore: false })
+  assert.deepEqual(await capturePromise, { ok: false, canceled: true })
+  assert.equal(env.controller.isActive(), false)
+  assert.equal(env.windows[0].destroyed, true)
+  assert.equal(env.mainWin.shows, 0, 'suspend/lock-screen cancel must not re-show main window')
+  assert.equal(env.mainWin.focuses, 0, 'suspend/lock-screen cancel must not focus main window')
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false], 'suspend/lock-screen cancel must not re-enter fullscreen')
+})
+
+test('macOS Screen Recording not-determined status probes TCC without immediately opening System Settings', async () => {
+  const env = makeFakeEnv({ platform: 'darwin', mediaAccessStatus: 'not-determined' })
+  const result = await env.controller.capture()
+  assert.deepEqual(result, {
+    ok: false,
+    error: 'permission-denied',
+    status: 'not-determined',
+    platform: 'darwin',
+  })
+  assert.equal(env.getSourceOptionsHistory().length, 1, 'must still issue 1x1 TCC probe')
+  assert.deepEqual(env.openedUrls, [], 'must not bury native TCC prompt behind System Settings when status is not-determined')
+  assert.equal(env.mainWin.hides, 0)
 })
 

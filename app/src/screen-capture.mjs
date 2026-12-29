@@ -207,7 +207,7 @@ export function createScreenCapture({
 
   ipcMain?.on?.('ds-bot:screen-capture:confirm', (event, payload) => {
     const entry = senderEntryOf(event)
-    if (!entry || !active || !entry.initialized) return
+    if (!entry || !active || !entry.initialized || !entry.previewReady) return
     try {
       const imgSize = entry.image.getSize()
       const viewport = {
@@ -445,8 +445,10 @@ export function createScreenCapture({
           if (settled) return await sessionPromise
           const afterProbeStatus = systemPreferences.getMediaAccessStatus('screen')
           if (afterProbeStatus !== 'granted') {
-            try { await raceWithSession(openExternal(MACOS_SCREEN_RECORDING_URL)) } catch {}
-            if (settled) return await sessionPromise
+            if (initialStatus !== 'not-determined') {
+              try { await raceWithSession(openExternal(MACOS_SCREEN_RECORDING_URL)) } catch {}
+              if (settled) return await sessionPromise
+            }
             session.finish({ ok: false, error: 'permission-denied', status: afterProbeStatus, platform: 'darwin' })
             return await sessionPromise
           }
@@ -925,8 +927,8 @@ export function createScreenCapture({
   return {
     capture,
     isActive: () => active !== null,
-    cancelActive() {
-      active?.finish({ ok: false, canceled: true })
+    cancelActive({ restore = true } = {}) {
+      active?.finish({ ok: false, canceled: true }, { restore })
     },
     dispose() {
       disposed = true
