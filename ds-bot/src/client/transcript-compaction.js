@@ -228,7 +228,7 @@ export function turnErrorSignature(e) {
 
 export const groupFailureSignature = r => (!r || typeof r !== 'object' ? '' : `${r.botId ?? ''}\0${turnErrorSignature({ code: r.code, status: r.status, message: r.text })}`)
 export const isFoldableRelay = r => Boolean(r && typeof r === 'object' && FOLD_RELAYS.has(r.kind) && !(r.kind === 'done' && r.changes !== undefined) && !(r.kind === 'schedule' && isScheduleChangeText(r.text)))
-export const isFoldableChatEventRow = r => Boolean(r && typeof r === 'object' && (
+export const isFoldableChatEventRow = r => Boolean(r && typeof r === 'object' && !r.transcriptProgress && (
   (r.kind === 'event'
     && FOLD_EVENTS.has(r.role)
     && !(r.role === 'schedule' && ((typeof r.text === 'string' && r.text.trim() !== '') || (typeof r.fullText === 'string' && r.fullText.trim() !== ''))))

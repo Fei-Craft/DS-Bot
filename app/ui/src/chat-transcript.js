@@ -393,6 +393,7 @@ export function adaptRoomItem(item) {
       name: item.name,
       color: item.color,
       text: item.text,
+      ...(item.transcriptProgress === undefined ? {} : { transcriptProgress: item.transcriptProgress }),
       ...(item.mentionRefs === undefined ? {} : { mentionRefs: item.mentionRefs }),
       time: item.time,
       ...(Number.isFinite(item.duration) ? { duration: item.duration } : {}),
@@ -415,6 +416,7 @@ export function adaptRoomItem(item) {
       id: item.id,
       kind: 'relay',
       time: item.time,
+      ...(item.transcriptProgress === undefined ? {} : { transcriptProgress: item.transcriptProgress }),
       reply: {
         kind: item.event,
         botId: item.botId,
@@ -1419,6 +1421,7 @@ export const Transcript = memo(function Transcript({
     const el = findAnchorElement(node, anchor)
     if (el) return { found: true, el }
     const resolved = resolveAnchorRef.current?.(anchor)
+    if (resolved?.el) return resolved
     if (resolved?.found) return { found: true, top: resolved.top, virtual: true }
     if (resolved?.collapsed) return { found: false, collapsed: true }
     return { found: false }
@@ -1446,7 +1449,7 @@ export const Transcript = memo(function Transcript({
         let nextTop
         if (found.el) {
           const currentOffset = found.el.getBoundingClientRect().top - node.getBoundingClientRect().top
-          nextTop = (node.scrollTop ?? 0) + currentOffset - anchorOffsetForElement(found.el, target.anchor)
+          nextTop = (node.scrollTop ?? 0) + currentOffset - (found.offset ?? anchorOffsetForElement(found.el, target.anchor))
         } else if (Number.isFinite(found.top)) {
           nextTop = found.top
         }
@@ -1465,10 +1468,10 @@ export const Transcript = memo(function Transcript({
           }
           keep.current = null
           if (found.el) {
-            // Non-virtualized rows use `content-visibility: auto`, so re-verify once after
-            // paint before clearing `pendingRestoreRef` in case real bubble heights expand.
+            // A redirected anchor or content visibility can change geometry after the first paint.
             const virtualized = Boolean(node.hasAttribute?.('data-bt-virtual'))
-            if (!virtualized && typeof requestAnimationFrame === 'function' && (!target.paintVerified || moved)) {
+            if ((!virtualized || found.offset !== undefined)
+              && typeof requestAnimationFrame === 'function' && (!target.paintVerified || moved)) {
               // Count frames, not calls: several layout callbacks can land here within one frame.
               if (restoreSettleRafRef.current) return 'positioned'
               target.positionAttempts = (target.positionAttempts ?? 0) + 1
@@ -2564,6 +2567,7 @@ export const Transcript = memo(function Transcript({
               hasMore: dmChat.hasMore,
               quietSeq: dmChat.quietSeq,
               reloadEpoch: dmChat.reloadEpoch,
+              messageJump,
               forceFullMount: Boolean(messageJump) || jumpPinned,
               forceEarlierParts,
               scrollerRef,

@@ -328,8 +328,9 @@ function revealExpandedGroup(root) {
   return stop
 }
 
-export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, preview, className = '', dataAttrs = null, children }) {
-  const [open, setOpen] = useState(() => Boolean(groupKey && expandedEventGroups.has(groupKey)))
+export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, preview, className = '', dataAttrs = null, reveal = false, children }) {
+  const [expanded, setOpen] = useState(() => Boolean(groupKey && expandedEventGroups.has(groupKey)))
+  const open = expanded || reveal
   const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration)
   const rootRef = useRef(null)
   const toggleRef = useRef(null)
@@ -351,6 +352,8 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
   const selfId = roster?.byId?.[sessionId]?.id ?? sessionId
 
   useMorph(rootRef, open, { width: true, curve: SPRING_SLIDE, preserveScroll: true })
+
+  useEffect(() => { if (reveal) setOpen(true) }, [reveal])
 
   useEffect(() => {
     if (!open || !justOpenedRef.current) return undefined

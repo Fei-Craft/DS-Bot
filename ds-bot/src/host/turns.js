@@ -5771,7 +5771,7 @@ export function install(rt) {
           roomWaiters.delete(info.exchangeId)
           waiter.fail(failure)
         } else {
-          waiter.setTurn?.(turn)
+          waiter.setTurn?.(turn, reason?.kind)
           const abortedTurn = reason?.kind === 'aborted'
           // The waiter must still be registered when the held steps post: `postStep`
           // reads it to deliver them as in-round step lines instead of falling back
@@ -5787,7 +5787,7 @@ export function install(rt) {
         if (failure !== undefined) void Promise.resolve(rt.lateRoomFailure?.(id, info, failure)).catch(error => rt.warn('ds-bot: a late failure in %s was lost: %s', id, error))
         else {
           const split = groupReply()
-          void Promise.resolve(rt.lateRoomReply?.(id, info, split.reply, { shown, toolCount: workToolCount, turn, duration, steps: split.steps }))
+          void Promise.resolve(rt.lateRoomReply?.(id, info, split.reply, { shown, toolCount: workToolCount, turn, reasonKind: reason?.kind, duration, steps: split.steps }))
             .catch(error => rt.warn('ds-bot: a late reply in %s was lost: %s', id, error))
         }
       } else {
@@ -5843,7 +5843,7 @@ export function install(rt) {
         }
       } else if (reason?.kind !== 'aborted') {
         const split = groupReply()
-        void Promise.resolve(rt.lateRoomReply?.(id, info ?? {}, split.reply, { shown, toolCount: workToolCount, turn, duration, steps: split.steps }))
+        void Promise.resolve(rt.lateRoomReply?.(id, info ?? {}, split.reply, { shown, toolCount: workToolCount, turn, reasonKind: reason?.kind, duration, steps: split.steps }))
           .catch(error => rt.warn('ds-bot: a late reply in %s was lost: %s', id, error))
       } else {
         rt.clearGroupPresented?.(id)

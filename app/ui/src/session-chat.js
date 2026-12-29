@@ -35,6 +35,7 @@ import { ClassicFeedbackActions, ClassicFeedbackDialog, useSessionFeedback } fro
 import { AssistantImages, UserImageThumb } from './delivered-image.js'
 import { WorkerTurnTail } from './lazy-client/worker-lazy.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
+import { useProgressFolding } from '../../../ds-bot/src/client/progress-folding.js'
 import { getAppLocale } from './locale.js'
 import { MarkdownImageSession } from './markdown-image.js'
 import { ClassicGroupedRows, CompactionRow, ContextInjectionRow, DeliverablesRow, ModelRetryRow, SessionChangesRow, SessionEventGroupRow, SessionEventRow, TurnErrorRow, TurnProcessBar, TurnStatusRow, TurnTriggerRow } from './session-rare-rows.js'
@@ -1623,7 +1624,7 @@ function FastSlotFallback({ render }) {
 
 function renderTranscriptRows(props) {
   const {
-    rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, omitRowKey = false, skipLeadingPartStartKey = null, inlineEarlierRowKey = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false, timeSeparators = true,
+    rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, omitRowKey = false, skipLeadingPartStartKey = null, inlineEarlierRowKey = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false, timeSeparators = true, messageJump, progressFolding,
     sessionId, bot, roster, mentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, thinkingAt, registry, hasChatNodeSlot = true, lang,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
@@ -1734,6 +1735,7 @@ function renderTranscriptRows(props) {
           useComputer: resolvedUseComputer,
         })
         case 'compaction': return h(CompactionRow, { row, sessionId, lang, rowKey })
+        case 'progress-group':
         case 'event-group': {
           const items = Array.isArray(row.items) ? row.items : []
           const inner = renderTranscriptRows({
@@ -1746,7 +1748,8 @@ function renderTranscriptRows(props) {
             omitRowKey: true,
             firstUnreadKey: null,
           })
-          return h(SessionEventGroupRow, { groupKey: `${sessionId}:${row.key}`, rowKey, items, roster: safeRoster, sessionId, actions: toolActions, align: 'start', lang }, inner)
+          const reveal = row.kind === 'progress-group' && progressFolding?.progressContainsJump(items, messageJump, sessionId)
+          return h(SessionEventGroupRow, { groupKey: `${sessionId}:${row.key}`, rowKey, items, roster: safeRoster, sessionId, actions: toolActions, align: 'start', lang, reveal }, inner)
         }
         case 'event': return h(SessionEventRow, { row, selfId, sessionId, roster, actions, lang, classic, rowKey })
         case 'turn-trigger': return h(TurnTriggerRow, { row, sessionId, lang, rowKey })
@@ -1953,6 +1956,7 @@ function estimateCommittedRowHeight(row, { classic, showThinking, roster, sessio
       base = 72 + imgFiles * 320
       break
     }
+    case 'progress-group':
     case 'event-group': base = 34; break
     case 'event': base = 40; break
     case 'part-start': base = 44; break
@@ -2292,7 +2296,7 @@ export function SessionTranscript({
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
   thinkingAt, hasMore = false, quietSeq = -1, reloadEpoch = 0, forceFullMount = false, forceEarlierParts = false,
   scrollerRef, following = true, initialScrollTop, followRef, beforeBreakFollowRef, reconcileAnchorRef,
-  onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots, resolveAnchorRef = null,
+  onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots, resolveAnchorRef = null, messageJump,
   earlierRestoreRef = null, onEarlierState = null,
 }) {
   // The memoized rows read `t()` at render time, so the language travels as a prop:
@@ -2368,8 +2372,9 @@ export function SessionTranscript({
       : firstUnreadIn(rowParts.live)),
     [committedFirstUnreadKey, classic, visit?.seen, visit?.entered, rowParts.live, showThinking, roster, sessionId],
   )
-  const displayCommitted = useMemo(
-    () => compactSessionRows(rowParts.committed, {
+  const progressFolding = useProgressFolding(!classic && rowParts.committed.length > 0)
+  const displayCommitted = useMemo(() => {
+    const compacted = compactSessionRows(rowParts.committed, {
       classic,
       roster,
       sessionId,
@@ -2377,9 +2382,9 @@ export function SessionTranscript({
       firstUnreadKey,
       separatorGapMs: SEPARATOR_GAP_MS,
       turns: turnFacts.turns,
-    }),
-    [rowParts.committed, classic, roster, sessionId, showThinking, firstUnreadKey, turnFacts.turns, failedLearningVersion],
-  )
+    })
+    return classic ? compacted : progressFolding?.foldBotProgress(compacted, log?.events ?? [], firstUnreadKey) ?? compacted
+  }, [rowParts.committed, log?.events, classic, roster, sessionId, showThinking, firstUnreadKey, turnFacts.turns, failedLearningVersion, progressFolding])
   const totalCommitted = displayCommitted.length
 
   // True bidirectional windowed virtualization for long Bot transcripts (#3002):
@@ -3000,6 +3005,8 @@ export function SessionTranscript({
         || row.key === anchor.key
       ))
     }
+    const redirected = index < 0
+    if (redirected) index = progressFolding?.progressAnchorIndex(displayCommitted, anchor.key) ?? -1
     if (index < 0) return null
     // Zero-height rows (e.g. thinking-only rows hidden when showThinking toggles off) are skipped
     // by `findAnchorElement`, so signal collapsed instead of paging or stalling on `positionAttempts`.
@@ -3007,13 +3014,17 @@ export function SessionTranscript({
     const scroller = scrollerRef?.current
     const flow = scroller?.querySelector?.('[data-bt-flow]')
     if (!scroller || !flow) return null
+    if (redirected) {
+      const target = progressFolding?.mountedProgressAnchor(flow, displayCommitted[index].key)
+      if (target) return target
+    }
     const rowSpan = Math.max(0, virtualLayout.offsets[index + 1] - virtualLayout.offsets[index])
-    const offset = Number.isFinite(anchor.offset) ? anchor.offset : 0
+    const offset = !redirected && Number.isFinite(anchor.offset) ? anchor.offset : 0
     // Clamp negative intra-row offset to the current (possibly estimated) row span so an
     // unmeasured tall row always mounts inside the virtual window before exact DOM positioning.
     const seekOffset = offset < 0 ? Math.max(-Math.max(0, rowSpan - 1), offset) : offset
     return { found: true, top: computeVirtualOriginTop(scroller, flow) + virtualLayout.offsets[index] - seekOffset }
-  }, [displayCommitted, virtualActive, virtualLayout, scrollerRef, sessionId])
+  }, [displayCommitted, virtualActive, virtualLayout, scrollerRef, sessionId, progressFolding])
   resolveRestoreAnchor.clearRestorePending = () => {
     restorePendingRef.current = false
   }
@@ -3619,7 +3630,7 @@ export function SessionTranscript({
     onProgrammaticScroll,
   }), [sessionId, roster, actions, openSessionFile, resolvedUseUi, renderEarlierUserAttachments, renderEarlierUserText, renderEarlierDeliverables, earlierRestoreRef, handleEarlierState, onProgrammaticScroll])
   const baseRowProps = useMemo(() => ({
-    canLoadEarlierParts, inlineEarlierRowKey, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, mentionBots: earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, registry, hasChatNodeSlot, lang,
+    canLoadEarlierParts, inlineEarlierRowKey, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, mentionBots: earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, registry, hasChatNodeSlot, lang, messageJump, progressFolding,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
     selfId, cwd, showThinking,
@@ -3627,7 +3638,7 @@ export function SessionTranscript({
     onSelectFeedback: handleSelectFeedback, onRetractFeedback: handleRetractFeedback, earlierPartsProps,
     parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
   }), [
-    canLoadEarlierParts, inlineEarlierRowKey, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, registry, hasChatNodeSlot, lang,
+    canLoadEarlierParts, inlineEarlierRowKey, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, registry, hasChatNodeSlot, lang, messageJump, progressFolding,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
     selfId, cwd, showThinking,

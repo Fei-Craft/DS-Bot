@@ -98,8 +98,8 @@ export const SessionEventRow = memo(function SessionEventRow({ row, selfId, sess
   }
 })
 
-export const SessionEventGroupRow = memo(function SessionEventGroupRow({ groupKey, rowKey, items, roster, sessionId, actions, align = 'start', children }) {
-  return h(EventGroup, { groupKey, items, roster, sessionId, actions, align, dataAttrs: rowKeyAttrs(rowKey, sessionId) }, children)
+export const SessionEventGroupRow = memo(function SessionEventGroupRow({ groupKey, rowKey, items, roster, sessionId, actions, align = 'start', reveal, children }) {
+  return h(EventGroup, { groupKey, items, roster, sessionId, actions, align, reveal, dataAttrs: rowKeyAttrs(rowKey, sessionId) }, children)
 })
 
 function triggerTitle(row) {

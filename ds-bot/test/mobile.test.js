@@ -111,11 +111,11 @@ function start(config = {}) {
   }
   const relay = (roomId, callId) => ctx.registeredTools.get('group_relay')
     .execute({}, { agent: { id: roomId, inbox: inboxOf(roomId) }, callId, signal: new AbortController().signal })
-  const answer = async (sessionId, exchangeId, text, turn) => {
+  const answer = async (sessionId, exchangeId, text, turn, reason = 'stop') => {
     await emit(sessionId, { type: 'turn/start', data: { turn } })
     await emit(sessionId, { type: 'user/message', data: { source: { kind: 'bot', role: 'room', exchangeId }, content: [{ type: 'text', text: 'your turn' }] } })
     await emit(sessionId, { type: 'assistant/message', data: { turn, message: { content: [{ type: 'text', text }] } } })
-    await emit(sessionId, { type: 'turn/end', data: { reason: { kind: 'stop' } } })
+    await emit(sessionId, { type: 'turn/end', data: { reason: { kind: reason } } })
   }
   const stop = async () => {
     await ctx.dispose()
@@ -340,6 +340,35 @@ test('a group round logs notices a returning client reads back, and the feed say
   for (let at = 0; at < 40 && !(seen.some(event => event.event === 'room') && seen.filter(event => event.event === 'notice' && event.data.kind === 'group').length === 2); at += 1) seen.push(await next())
   assert.ok(seen.some(event => event.event === 'room' && event.data.roomId === room.id))
   assert.deepEqual(seen.filter(event => event.event === 'notice' && event.data.kind === 'group').map(event => event.data.text), ['Chief here.', 'Writer here.'])
+})
+
+test('room-chat persists display-only progress markers for the corresponding successful reply', async (t) => {
+  const { call, emit, relay, answer, stop, sent, history, ctx, rt } = start()
+  t.after(stop)
+  const { room } = await team(call)
+  sent.length = 0
+  for (const def of rt.teamTools) ctx.tools.register(def)
+  const callId = 'relay-progress'
+  history[room.id] = [user(1, 'Summarize the test results'), relayCall(2, callId)]
+  await emit(room.id, history[room.id][0])
+  const running = relay(room.id, callId)
+  const first = await turnFor(sent)
+  const info = first.message.source
+  await rt.roomStepText(first.sessionId, info, 'Reading the test results.', true)
+  const live = (await call('room-chat', { roomId: room.id })).value
+  const progress = live.items.find(item => item.text === 'Reading the test results.')
+  assert.equal(progress?.transcriptProgress?.phase, 'step')
+  await answer(first.sessionId, info.exchangeId, 'All checks passed.', 1, 'completed')
+  const second = await turnFor(sent, first)
+  await answer(second.sessionId, second.message.source.exchangeId, 'The release notes are ready.', 1)
+  history[room.id].push(relayResult(3, callId, await running))
+  const items = (await call('room-chat', { roomId: room.id })).value.items
+  const final = items.find(item => item.text === 'All checks passed.')
+  const other = items.find(item => item.text === 'The release notes are ready.')
+  assert.ok(progress.transcriptProgress.id)
+  assert.deepEqual(items.find(item => item.text === progress.text)?.transcriptProgress, progress.transcriptProgress)
+  assert.deepEqual(final?.transcriptProgress, { id: progress.transcriptProgress.id, phase: 'complete' })
+  assert.notEqual(other?.transcriptProgress?.id, progress.transcriptProgress.id)
 })
 
 test('room-chat preserves source.rpcId on top-level user/message and live mid-round drained user rows', async (t) => {

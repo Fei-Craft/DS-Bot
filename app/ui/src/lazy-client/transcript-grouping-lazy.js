@@ -1,9 +1,33 @@
-// Desktop-only lazy wrappers for ds-bot/src/client/transcript-grouping.js:
-// keeps EventGroup, RelayEvent, MemoryEvent, and GroupReplies out of the eager cold-start bundle.
+// Keep group message rendering and transcript disclosures out of the eager desktop bundle.
+import { useEffect, useState } from 'react'
+import { createChunkLoader } from '../retryable-lazy.js'
 import { createCompactLazy } from './compact-lazy.js'
 
 const loadGrouping = () => import('../../../../ds-bot/src/client/transcript-grouping.js')
 const GROUPING_RE = /\/transcript-grouping(?:-[^/?#]+)?\.js(?:$|[?#])/i
+
+export const GroupMessage = createCompactLazy({
+  name: 'group-message',
+  load: () => import('../../../../ds-bot/src/client/group-message.js'),
+  chunkPattern: 'group-message',
+  pick: m => m.GroupMessage,
+})
+
+const loadProgress = createChunkLoader(() => import('../../../../ds-bot/src/client/progress-folding.js'), 'progress-folding')
+let progressFolding
+export function useProgressFolding(enabled) {
+  const [mod, setMod] = useState(() => progressFolding)
+  useEffect(() => {
+    if (!enabled || mod) return
+    let live = true
+    loadProgress().catch(() => loadProgress(1)).then(value => {
+      progressFolding = value
+      if (live) setMod(value)
+    }, () => {})
+    return () => { live = false }
+  }, [enabled, mod])
+  return mod
+}
 
 export const EventGroup = createCompactLazy({
   name: 'event-group',

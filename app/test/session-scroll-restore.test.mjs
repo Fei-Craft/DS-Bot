@@ -102,9 +102,11 @@ const entry = `
     const id = parsed.searchParams.get('id')
     return new Response(new ReadableStream({
       start(controller) {
+        const send = frame => controller.enqueue(new TextEncoder().encode('event: frame\\ndata: ' + JSON.stringify(frame) + '\\n\\n'))
+        window.deliverEvent = event => send({ type: 'event', event })
         window.deliver = (records, extra = {}) => {
           const frame = { type: 'snapshot', header: { id }, records, cursor: records.length, hasMore: false, ...extra }
-          controller.enqueue(new TextEncoder().encode('event: frame\\ndata: ' + JSON.stringify(frame) + '\\n\\n'))
+          send(frame)
           window.deliver = null
         }
       },
@@ -183,7 +185,7 @@ const entry = `
       remountKey: opts.remount ? id : 'transcript',
       actions,
     }
-    window.jumpTo = messageId => { jump = { sessionId: id, messageId, role: 'prompt' }; renderCurrent() }
+    window.jumpTo = (messageId, role = 'prompt') => { jump = { sessionId: id, messageId, role }; renderCurrent() }
     window.setThinking = value => { roster = { ...roster, prefs: { ...roster.prefs, thinking: Boolean(value) } }; renderCurrent() }
     renderCurrent()
   }
@@ -293,6 +295,69 @@ async function deliver(page, records, extra = {}) {
   await page.evaluate(([data, opts]) => window.deliver(data, opts), [records, extra])
   await page.waitForSelector('.dsb-flow[aria-busy="false"] .bt-umsg, .dsb-flow[aria-busy="false"] .dsb-dsh-user')
 }
+
+test('Bot DM keeps live narration visible and folds it after the final answer completes', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const records = []
+  const push = (type, data) => {
+    const seq = records.length + 1
+    records.push({ type: 'event', event: { type, data, seq, time: 1700000000000 + seq * 1000 } })
+  }
+  push('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Summarize the test results.' }] })
+  push('turn/start', { turn: 1 })
+  push('assistant/message', { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'I’m reading the test results.' }] } })
+  push('tool/call', { turn: 1, step: 1, callId: 'read', name: 'read_file', arguments: '{}' })
+  push('tool/result', { turn: 1, step: 1, message: { toolCallId: 'read', content: [{ type: 'text', text: 'All passed.' }] } })
+  await openChat(page, 'progress-dm', true)
+  await deliver(page, records)
+  const progress = page.getByText('I’m reading the test results.', { exact: true })
+  await progress.waitFor()
+  const toggle = page.locator('.bt-event-group-toggle')
+  assert.equal(await toggle.count(), 0)
+  push('assistant/message', { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'All checks passed.' }] } })
+  push('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await page.evaluate(events => events.forEach(window.deliverEvent), records.slice(-2).map(record => record.event))
+  await page.getByText('All checks passed.', { exact: true }).waitFor()
+  await toggle.waitFor()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  await progress.waitFor({ state: 'hidden' })
+  await page.evaluate(() => window.jumpTo('event:3', 'reply'))
+  await progress.waitFor()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+  await toggle.click()
+  await progress.waitFor({ state: 'hidden' })
+})
+
+test('group completion collapses only its Bot’s narration in the desktop transcript', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const bot = (seq, botId, text, id, phase) => ({
+    id: `item-${seq}`, messageId: `line:${seq}`, kind: 'bot', botId, name: botId === 'b1' ? 'Analyst' : 'Reviewer',
+    time: 1700000000000 + seq * 1000, text, ...(id ? { transcriptProgress: { id, phase } } : {}),
+  })
+  const items = [
+    { id: 'user', kind: 'user', text: 'Summarize the test results.', time: 1700000000000 },
+    bot(1, 'b1', 'I’m reading the test results.', 'analysis', 'step'),
+    bot(2, 'b2', 'I’m checking the release notes.', 'review', 'step'),
+    bot(3, 'b1', 'Here is an independent observation.'),
+    bot(4, 'b1', 'I’m comparing the two runs.', 'analysis', 'step'),
+    bot(5, 'b1', 'All checks passed.', 'analysis', 'complete'),
+  ]
+  await openChat(page, 'progress-room', true, { isRoom: true })
+  await page.evaluate(data => window.deliverRoom(data), items)
+  const toggle = page.locator('.bt-event-group-toggle')
+  const progress = page.getByText('I’m reading the test results.', { exact: true })
+  await toggle.waitFor()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  for (const text of ['Summarize the test results.', 'I’m checking the release notes.', 'Here is an independent observation.', 'All checks passed.']) {
+    await page.getByText(text, { exact: true }).waitFor()
+  }
+  await progress.waitFor({ state: 'hidden' })
+  await toggle.click()
+  await progress.waitFor()
+  await page.getByText('I’m comparing the two runs.', { exact: true }).waitFor()
+})
 
 // Allow scroll events and ResizeObservers to settle across successive animation frames.
 async function position(page, messageId) {

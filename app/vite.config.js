@@ -193,6 +193,8 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['ui/dialog.js', lazyTarget('dialog-lazy.js')],
   ['voice.js', lazyTarget('voice-lazy.js')],
   ['transcript-grouping.js', lazyTarget('transcript-grouping-lazy.js')],
+  ['progress-folding.js', lazyTarget('transcript-grouping-lazy.js')],
+  ['group-message.js', lazyTarget('transcript-grouping-lazy.js')],
   ['turn-error.js', lazyTarget('turn-error-lazy.js')],
 ])
 const UI_LAZY_ALIASES = new Map([

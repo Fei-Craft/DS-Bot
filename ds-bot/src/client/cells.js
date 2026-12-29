@@ -1,18 +1,15 @@
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
-import { inkText } from '../shared/inks.js'
 import { stripLiveVoiceHeader } from '../shared/live-voice-header.js'
 import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunFromIndex, commRunIndex, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, SELF_START_ROLES, selfStartLabel } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
 import { speechController } from './speech.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
-import { ChangesCard } from './changes-card.js'
 import { SideAppCard } from './side-app-card.js'
-import { colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
+import { toolState, BotMark, RoomAvatar } from './mark.js'
 import { CellEmpty } from './cell-empty.js'
-import { syncHostAncestors } from './chat-room.js'
 import { AskUserCell, SettledQuestion } from './questions.js'
 import { callMarks, closedOutcome, isWaitingCall, requestOfCall } from '../shared/closed-cards.js'
 import { useShownCards } from './card-hold.js'
@@ -37,12 +34,14 @@ import { ReplyGuide } from './reading.js'
 import { consumeEarlierPages, peekEarlierPage, peekEarlierPages, primeEarlierPage, primeEarlierPages } from './earlier-cache.js'
 import { noHover, useViewport, viewBottom } from './motion.js'
 import { CARD_TOOLS, EVENT_TOOLS, compactChatRows, isCua as isComputerCall, walkCalls } from './transcript-compaction.js'
+import { GroupMessage } from './group-message.js'
 import { EventGroup, GroupReplies, MemoryEvent, RelayEvent } from './transcript-grouping.js'
+import { useProgressFolding } from './progress-folding.js'
 import { HoverTip, createHoverGroup } from './ui/hover.js'
 import { measureScrollFade } from './ui/scroll-fade-measure.js'
 import { BtwCardView } from './btw.js'
 import { partIndexOf, withBtwRows } from './btw-model.js'
-import { EarlierUserAttachments, PresentedFiles, ViaTag } from './user-message.js'
+import { EarlierUserAttachments, ViaTag } from './user-message.js'
 import { botReactionIdentity, firstPendingLegacyKey, postReactionIdentity, readReactionsFor } from './reaction-key.js'
 import { layoutOf, thinkingShown } from './themes.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
@@ -51,6 +50,8 @@ import { lruGet, lruSet, memo, useRosterPick } from './memo.js'
 import { safeRenderCard, wrapCellBoundary } from './error-boundary.js'
 
 export { clockLabel }
+export { GroupMessage }
+export { claimLines, syncGroupChains } from './group-message-layout.js'
 
 // -------------------------------------------------------------------------
 // Chat cells
@@ -708,102 +709,6 @@ function SpeakerHead({ bot, time }) {
     h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name)
 }
 
-const CHAIN_BREAK_SEL = '.bt-group-msg, .bt-umsg, .bt-urow, [data-bt-flow-kind=user], [data-bt-flow-kind=command-input], .bt-q-inline, .bt-event, .bt-time-sep, .bt-new-sep, .bt-part-line, .bt-btw-card, .bt-learn-card'
-export function syncGroupChains(flow) {
-  const items = [...flow.querySelectorAll(CHAIN_BREAK_SEL)]
-  for (let i = 0; i < items.length; i += 1) {
-    const curr = items[i]
-    if (!curr.classList.contains('bt-group-msg')) continue
-    const prev = items[i - 1]
-    const next = items[i + 1]
-    const botId = curr.dataset.botId
-    const chainPrev = Boolean(botId && prev?.classList.contains('bt-group-msg') && prev.dataset.botId === botId)
-    const chainNext = Boolean(botId && next?.classList.contains('bt-group-msg') && next.dataset.botId === botId)
-    if (chainPrev) curr.dataset.chainPrev = ''; else delete curr.dataset.chainPrev
-    if (chainNext) curr.dataset.chainNext = ''; else delete curr.dataset.chainNext
-    // Only stamp host ancestors when the turn wrapper is missing `data-bt-group-key`
-    // (avoid O(M^2) full-scroller queries across every existing message on each append).
-    let turn = curr.closest('[data-bt-group-key]')
-    if (!turn) {
-      syncHostAncestors(curr)
-      turn = curr.closest('[data-bt-group-key]')
-    }
-    if (turn) {
-      if (chainPrev) turn.dataset.btChainPrev = ''; else delete turn.dataset.btChainPrev
-      if (chainNext) turn.dataset.btChainNext = ''; else delete turn.dataset.btChainNext
-    }
-  }
-}
-
-const pendingFlows = new WeakSet()
-function scheduleGroupChains(flow) {
-  if (!flow || pendingFlows.has(flow)) return
-  pendingFlows.add(flow)
-  queueMicrotask(() => {
-    pendingFlows.delete(flow)
-    if (flow.isConnected !== false) syncGroupChains(flow)
-  })
-}
-
-// One Bot message inside a group chat: avatar, name (with its group role), when it ran
-// and how long it took, bubble. The flat layout moves the avatar from beside the last
-// bubble to the head of the name row, so the text below runs the whole width.
-// The host's checks on a final reply, as lines under it. A marker only tells the
-// reader; it never asks the Bot to do anything again.
-export function claimLines(claims) {
-  if (claims === undefined || claims === null) return []
-  const lines = []
-  if (claims.inProgress === true) {
-    lines.push({
-      kind: 'inProgress',
-      text: t('No background work detected'),
-      detail: t('DS Bot has no recorded tool call or active background task for this reply.'),
-    })
-  }
-  for (const path of claims.missingFiles ?? []) lines.push({ kind: 'file', text: t('File not found: {path}', { path }) })
-  return lines
-}
-
-export function GroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, locale, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }) {
-  const safeBot = bot && typeof bot === 'object' ? bot : { id: '', name: t('a Bot'), color: 'gray' }
-  const ref = useRef(null)
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el?.closest) return undefined
-    syncHostAncestors(el)
-    const flow = el.closest('[data-bt-flow]')
-    if (!flow) return undefined
-    scheduleGroupChains(flow)
-    return () => scheduleGroupChains(flow)
-  }, [safeBot.id])
-  const lead = useMemo(
-    () => h('button', { type: 'button', className: 'bt-lead', 'aria-label': t("Open {name}'s chat", { name: safeBot.name }), onClick: () => safeBot.id && actions.openSession(safeBot.id) },
-      h(BotMark, { bot: safeBot, size: 22 })),
-    [safeBot.id, safeBot.name, safeBot.color, safeBot.avatar?.shape, safeBot.avatar?.color, safeBot.avatar?.image, actions, locale],
-  )
-  const flat = layoutOf(roster?.prefs) === 'flat'
-  const took = Number.isFinite(duration) && duration >= 1000 ? elapsedLabel(duration) : undefined
-  // The Reply tool quotes into the composer of the chat on screen: a group that has split
-  // its public chat keeps going in a new Session, while its room id stays the same.
-  const quoteSession = sessionId ?? room?.sessionId ?? room?.id
-  const visibleTexts = (Array.isArray(texts) ? texts : []).filter(entry => typeof entry === 'string' && entry !== '')
-  const safeFiles = Array.isArray(files) ? files.filter(file => file !== null && typeof file === 'object') : []
-  const fileList = presentedFiles(safeFiles).filter(file => file !== null && typeof file === 'object')
-  const filesOnly = visibleTexts.length === 0 && fileList.length > 0
-  const fileCards = fileList.length > 0 ? h(PresentedFiles, { files: fileList, openFile, actions }) : null
-  return h('div', { ref, className: 'bt-group-msg', 'data-bot-id': safeBot.id, ...messageAnchor(anchorSessionId, turn, 'response', messageId, messageIds) },
-    h('span', { className: 'bt-group-name', title: Number.isFinite(time) ? clockLabel(time) : undefined, style: flat ? undefined : { color: inkText(colorOf(safeBot)) } }, flat ? lead : null, safeBot.name,
-      room?.admin === safeBot.id ? h('span', { className: 'bt-group-role' }, t('Admin')) : null,
-      took ? h('span', { className: 'bt-group-took', title: t('Ran for {duration}', { duration: took }) }, took) : null),
-    filesOnly
-      ? (flat ? fileCards : h('div', { className: 'bt-pfiles-row' }, lead, fileCards))
-      : h(Fragment, null,
-        h(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === undefined, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole, tooltipTime: Number.isFinite(time) ? time : undefined, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === undefined ? undefined : [mentionRefs]), textInteractionSource: true }),
-        fileCards),
-    changes === undefined ? null : h(ChangesCard, { changes, actions }),
-    claimLines(claims).map(line => h('div', { key: line.kind + line.text, className: `bt-claim bt-claim-${line.kind}`, role: 'status', title: line.detail ?? undefined }, line.text)))
-}
-
 // A centered event line that names a group chat and opens it.
 function GroupEvent({ prefix, room, name, roster, actions }) {
   return h('div', { className: 'bt-event' },
@@ -1270,6 +1175,7 @@ function stableChatRowBaseKey(row) {
     case 'bot': return `${seg}bot:${safeKeyPart(row.seq) || safeKeyPart(row.time)}`
     case 'relay': return `${seg}relay:${safeKeyPart(row.reply?.botId)}:${safeKeyPart(row.reply?.kind)}:${safeKeyPart(row.time) || safeKeyPart(row.reply?.time)}`
     case 'event': return `${seg}event:${safeKeyPart(row.role)}:${safeKeyPart(row.botId) || safeKeyPart(row.roomId)}:${safeKeyPart(row.time)}`
+    case 'progress-group': return row.key
     case 'event-group': return `${seg}event-group:${stableChatRowBaseKey(row.items?.[0])}`
     case 'user': return `${seg}user:${safeKeyPart(row.seq) || safeKeyPart(row.time)}`
     default: return `${seg}${kind}:${safeKeyPart(row.seq) || safeKeyPart(row.time)}`
@@ -1418,7 +1324,7 @@ const stableEventOpen = (row, selfId, otherId, actions) => {
 // `useUi` gives a block its reactions and its Reply tool.
 // Each row component is individually memoized with stable keys and stable props so
 // appending a new group message (or prepending an earlier page) skips unchanged rows.
-function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker = true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }) {
+function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker = true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, messageJump, progressFolding }) {
   if (!row || typeof row !== 'object') return null
   const cardBoundary = (name, element) => wrapCellBoundary(element, {
     key,
@@ -1504,10 +1410,12 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       const speaker = roster?.byId?.[reply.botId] ?? stableFallbackBot(row, reply.botId, reply.name ?? t('a Bot'), reply.color ?? 'gray')
       return h(MemoRelayEvent, { key, reply, bot: speaker, sessionId, actions, locale })
     }
-    case 'event-group': {
+    case 'event-group':
+    case 'progress-group': {
       const items = Array.isArray(row.items) ? row.items : []
       const partSessionId = row.sessionId ?? items[0]?.sessionId ?? sessionId
       const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }
+      const progress = row.kind === 'progress-group'
       return h(EventGroup, {
         key,
         groupKey: `${sessionId}:${key}`,
@@ -1517,6 +1425,10 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         actions,
         align: roster?.roomsById?.[sessionId] ? 'center' : 'start',
         dataAttrs: partSessionId ? { 'data-bt-row-session': partSessionId } : null,
+        ...(progress ? {
+          bots: [roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), row.color ?? 'gray')],
+          reveal: progressFolding?.progressContainsJump(items, messageJump, sessionId),
+        } : {}),
       },
       items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, innerProps)))
     }
@@ -1541,6 +1453,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
   const selfId = roster?.byId?.[sessionId]?.id
   const hasUi = typeof useUi === 'function' && useUi !== NOOP_UI
   const visit = useUi(state => state?.visits?.[sessionId])
+  const messageJump = useUi(state => state?.messageJump?.sessionId === sessionId ? state?.messageJump : null)
   const locale = localeKey()
   // Preserve merged `bot` row object identity across appends/prepends so memoized rows stay hit.
   const botRunCacheRef = useRef(new Map())
@@ -1659,7 +1572,9 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
   let newShown = false
   let prevBotRun = null
   const seenKeys = new Map()
-  return rows.flatMap((row) => {
+  const progressFolding = useProgressFolding(rows.some(row => row.transcriptProgress !== undefined))
+  const displayed = useMemo(() => progressFolding?.foldRoomProgress(rows, stableChatRowBaseKey) ?? rows, [rows, progressFolding])
+  return displayed.flatMap((row) => {
     // Keys stay stable across both prepends (earlier pages) and appends (new live messages).
     const baseKey = stableChatRowBaseKey(row)
     const count = seenKeys.get(baseKey) ?? 0
@@ -1682,8 +1597,9 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     // `claimedPostKeys` is only consulted for earlier-part rows (see reaction-key.js);
     // omitting it on current-part rows preserves `MemoGroupPostRow` memoization on appends.
     const rowClaimedKeys = row.sessionId !== undefined && row.sessionId !== sessionId ? claimedPostKeys : undefined
-    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })
-    const showNew = clock && !newShown && unseenSince(visit, row.time)
+    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, messageJump, progressFolding })
+    const showNew = clock && !newShown && (unseenSince(visit, row.time)
+      || (row.kind === 'progress-group' && row.items.some(item => unseenSince(visit, item.time))))
     if (showNew) newShown = true
     const out = []
     if (showNew) out.push(h(NewDivider, { key: `${key}:new` }))
