@@ -381,12 +381,13 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
         dom.window.document.body,
       )
     }
+    const compactRoster = { ...baseRoster, prefs: { ...baseRoster.prefs, settingsExpanded: false } }
     const renderTour = (shortcutsOpen) => act(() => {
       root.render(React.createElement(React.Fragment, null,
         React.createElement(SettingsDialog, {
           page: 'overview',
           id: null,
-          roster: baseRoster,
+          roster: compactRoster,
           actions,
           useUpdate: sel => sel({}),
         }),
@@ -394,7 +395,7 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
       ))
     })
 
-    // Going on to the pages without TOUR_SEEN_KEY must NOT auto-start SettingsTour or inert background siblings.
+    // Going on to the pages from compact input mode without TOUR_SEEN_KEY must NOT auto-start SettingsTour or inert background siblings.
     renderTour(false)
     assert.equal(dom.window.document.querySelector('.bt-tour-card'), null)
     act(() => { dom.window.document.querySelector('.bt-intent-go').click() })
@@ -544,9 +545,8 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
   })
 
   try {
-    // 1. Open the settings pages -> no auto-start tour and background stays interactive until user clicks Guide.
+    // 1. Default full settings opens directly on the pages -> no auto-start tour and background stays interactive until user clicks Guide.
     renderAll()
-    act(() => { dom.window.document.querySelector('.bt-intent-go').click() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     assert.equal(dom.window.document.querySelector('.bt-tour-card'), null, 'SettingsTour does not auto-start on open')
     assert.equal(Boolean(bgShell.inert), false, 'main shell stays interactive on first open')
