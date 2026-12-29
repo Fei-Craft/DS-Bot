@@ -4927,9 +4927,27 @@ test('PR #4285: island-lazy isolates chunk load failures in local compact ChatEr
     },
     bundle: true,
     format: 'cjs',
-    platform: 'node',
+    platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
     write: false,
-    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'island-lazy-stubs',
+      setup(bundler) {
+        bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
+        bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
+        bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
+          const name = args.path.split('/').pop()
+          return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'stub' }
+        })
+        bundler.onResolve({ filter: /^\.\/(cells|widget-cell|model-menu)\.js$/ }, (args) => {
+          if (!args.resolveDir.replace(/\\/g, '/').endsWith('/ds-bot/src/client')) return null
+          return { path: args.path.slice(2), namespace: 'stub' }
+        })
+        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, args => ({ contents: stubs[args.path], loader: 'js' }))
+      },
+    }],
   })
   const lazyReact = {
     ...React,
@@ -4952,7 +4970,6 @@ test('PR #4285: island-lazy isolates chunk load failures in local compact ChatEr
     require: (name) => {
       if (name === 'react') return lazyReact
       if (name === 'react-dom') return { createPortal: n => n }
-      if (name === '@deepseek-ai/dsh-client-ui-primitives') return {}
       throw new Error(`unexpected require: ${name}`)
     },
   }
