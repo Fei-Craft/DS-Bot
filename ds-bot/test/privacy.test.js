@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { sanitizeLogSegment } from '../src/host/code-mode/output.js'
 import { plainPowerShellAsPosix, referencesApiFile } from '../src/host/privacy.js'
 import { manualDirectory } from '../src/host/manual-skills.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
@@ -5547,5 +5548,41 @@ test('privacy hook fails closed when parent chain exceeds 32 hops, cycles, abort
         assert.deepEqual(hostRes, { ran: true }, `${label} skips Bot-only guards when no private Bots exist`)
       }
     }
+  }
+})
+
+test('private Bot script-logs isolation fences hashed >80-byte and non-ASCII sessionId directories (#4884)', async (t) => {
+  const { rt, run, home, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const longSessionId = `session-private-${'p'.repeat(120)}`
+  const nonAsciiSessionId = 'session-私密-1'
+  rt.state.bots[P].tasks = [
+    { id: 't-priv-long', sessionId: longSessionId, status: 'done' },
+    { id: 't-priv-cjk', sessionId: nonAsciiSessionId, status: 'done' },
+  ]
+  const longDir = join(home, 'script-logs', sanitizeLogSegment(longSessionId, 'session'))
+  const cjkDir = join(home, 'script-logs', sanitizeLogSegment(nonAsciiSessionId, 'session'))
+  mkdirSync(longDir, { recursive: true })
+  mkdirSync(cjkDir, { recursive: true })
+  const longLog = join(longDir, 'call_1.log')
+  const cjkLog = join(cjkDir, 'call_2.log')
+  writeFileSync(longLog, 'private spilled output')
+  writeFileSync(cjkLog, 'private cjk spilled output')
+
+  for (const [label, targetDir, targetFile] of [
+    ['long >80B sessionId', longDir, longLog],
+    ['non-ASCII sessionId', cjkDir, cjkLog],
+  ]) {
+    for (const [toolName, args] of [
+      ['read', { file_path: targetFile }],
+      ['glob', { path: targetDir, pattern: '*.log' }],
+      ['bash', { command: `cat ${JSON.stringify(targetFile)}` }],
+    ]) {
+      const blocked = await run(toolName, args, 'b', agentOf('b'))
+      assert.equal(blocked.ran, false, `other Bot must be blocked from ${label} script-logs via ${toolName}`)
+      assert.match(blocked.error ?? '', /is a private Bot/)
+    }
+    const ownRead = await run('read', { file_path: targetFile }, P, agentOf(P))
+    assert.equal(ownRead.ran, true, `private Bot must remain able to read its own ${label} script log`)
   }
 })
