@@ -7,7 +7,7 @@ import { setTimeout as realDelay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createRuntime } from '../index.js'
 import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { answerSender } from '../src/host/turns.js'
@@ -113,7 +113,7 @@ async function createLoopRig(t, seed = baseSeed()) {
     const bot = seed.bots[id]
     const sessions = [bot.sessionId, ...(bot.openParts ?? []).map(part => part.sessionId)]
     for (const sessionId of sessions) {
-      agents.set(sessionId, await root.agentLoop.create(SessionId(sessionId), { provider: 'dedup-test', model: 'test' }))
+      agents.set(sessionId, await createTestAgent(root, SessionId(sessionId), { provider: 'dedup-test', model: 'test' }))
     }
   }
 

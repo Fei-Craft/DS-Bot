@@ -123,6 +123,7 @@ async function finishTurn(ctx, id = 'b2') {
   ctx.emit('agent/status', { agent, status: 'idle' })
 }
 
+// Compare against realpathSync.native: on Windows the JS realpath keeps 8.3 short names.
 function projectFolder(t, { agents = '# Project\n- Keep PRs small.\n' } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'ds-bot-learn-proj-'))
   mkdirSync(join(folder, '.git'))
@@ -796,9 +797,9 @@ test('pending AGENTS.md edits respect private folder authorization, default team
   const privFolder = projectFolder(t, { agents: '# Private Repo\n- PRIVATE_FILE_RULE_DO_NOT_LEAK\n' })
   const midPassFolder = projectFolder(t, { agents: '# Midpass Repo\n- MIDPASS_FILE_RULE_DO_NOT_LEAK\n' })
   const missingAgentsFolder = projectFolder(t, { agents: null })
-  const realPriv = realpathSync(privFolder)
-  const realMidPass = realpathSync(midPassFolder)
-  const realMissing = realpathSync(missingAgentsFolder)
+  const realPriv = realpathSync.native(privFolder)
+  const realMidPass = realpathSync.native(midPassFolder)
+  const realMissing = realpathSync.native(missingAgentsFolder)
 
   const seedPriv = JSON.parse(JSON.stringify(TEAM))
   seedPriv.bots.b4 = { id: 'b4', name: 'VaultBot', role: 'Private', private: true, workDir: privFolder, model: 'deepseek/v4' }
@@ -958,7 +959,7 @@ test('pending AGENTS.md edits respect private folder authorization, default team
   assert.match(envTeam.requests[0].system, /COMPACTION \/ SUBTRACTION MODE ACTIVE/)
   const proposals = Object.values(envTeam.learningState().proposals)
   assert.equal(proposals.length, 1)
-  assert.equal(proposals[0].folder, realpathSync(teamWs))
+  assert.equal(proposals[0].folder, realpathSync.native(teamWs))
 })
 
 test('Git subdir resolves root AGENTS.md, cross-pass substantive steering and multilingual rules pass signal gate, and privacy-blocked hygiene backs off without rewriting state', async (t) => {
@@ -1053,7 +1054,7 @@ test('Git subdir resolves root AGENTS.md, cross-pass substantive steering and mu
   // 5. Tightening folder privacy DURING async learningMemoryLines read drops AGENTS.md and pending edits before dispatch,
   // AND a transient LLM failure on the 3rd cumulative signal turn preserves signalCarry so retry still fires!
   const raceFolder = projectFolder(t, { agents: '# Race Repo\n- RACE_PRIV_FILE_RULE\n' })
-  const realRace = realpathSync(raceFolder)
+  const realRace = realpathSync.native(raceFolder)
   let raceLocked = false
   const envRace = start({
     seed: JSON.parse(JSON.stringify(TEAM)),
@@ -1195,7 +1196,7 @@ test('deep review hardening: deleted/migrated private Bot isolation, locked-vaul
   // and a private Bot with a stale queued sharedDir outside its private workDir is dropped in Phase 2!
   const privDir = projectFolder(t, { agents: '# Private\n- Private rule\n' })
   const sharedDir = projectFolder(t, { agents: '# Shared\n- Shared rule\n' })
-  const sharedReal = realpathSync(sharedDir)
+  const sharedReal = realpathSync.native(sharedDir)
   const seedPrivLeak = JSON.parse(JSON.stringify(TEAM))
   seedPrivLeak.bots.p4 = { id: 'p4', sessionId: 'p4', name: 'Private', role: 'Secret', model: 'deepseek/v4', instructions: '', capabilities: [], private: true, workDir: privDir, createdAt: 5 }
   seedPrivLeak.bots.b2.workDir = privDir
@@ -1295,7 +1296,7 @@ test('deep review hardening: deleted/migrated private Bot isolation, locked-vaul
   // 3. Vault locked statically OR concurrently mid-flight (Phase 2 / Phase 4) must preserve queues,
   // never stamp lastRun, and never silence 7-day hygiene!
   const vaultFolder = projectFolder(t, { agents: '# Vault Repo\n- Dead helper `scripts/missing-vault.mjs` from 2024-01-01.\n' })
-  const vaultFolderReal = realpathSync(vaultFolder)
+  const vaultFolderReal = realpathSync.native(vaultFolder)
   const seedVault = JSON.parse(JSON.stringify(TEAM))
   seedVault.bots.b2.workDir = vaultFolder
   let lockVault = true
@@ -1430,7 +1431,7 @@ test('deep review hardening: deleted/migrated private Bot isolation, locked-vaul
   // 6. Nested root+leaf AGENTS.md: (a) leaf-first budget preserves specific leaf rules even when root > 16 KB,
   // and (b) root open AGENTS.md pending edit is passed (and secret-scrubbed) to leaf Phase 3 skill review!
   const hugeRoot = projectFolder(t, { agents: `# Huge Root\n${Array.from({ length: 400 }, (_, i) => `- Root boilerplate rule ${i} ${'r'.repeat(45)}`).join('\n')}\n` })
-  const hugeRootReal = realpathSync(hugeRoot)
+  const hugeRootReal = realpathSync.native(hugeRoot)
   const leafDir = join(hugeRoot, 'packages', 'leaf')
   mkdirSync(leafDir, { recursive: true })
   writeFileSync(join(leafDir, 'AGENTS.md'), '# Leaf Package\n- CRITICAL_LEAF_RULE_MUST_SURVIVE_BUDGET\n')

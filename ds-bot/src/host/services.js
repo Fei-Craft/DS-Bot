@@ -63,6 +63,37 @@ export function markSessionInboxDirty(session) {
   return true
 }
 
+// DSH removed the deprecated `sessionController.page()` alias in favour of the
+// identical `events()`. Read a history page through whichever API the running host
+// provides: prefer `events()` (DSH 0.4+ and newer hosts), fall back to `page()`
+// for older DSH releases and test doubles. Calling as a method keeps the receiver,
+// which Cordis service Proxies need.
+export function hasSessionEventsReader(controller) {
+  return typeof controller?.events === 'function' || typeof controller?.page === 'function'
+}
+
+export function readSessionEventsPage(controller, request, signal) {
+  if (typeof controller?.events === 'function') return controller.events(request, signal)
+  if (typeof controller?.page === 'function') return controller.page(request, signal)
+  return Promise.reject(new TypeError('sessionController.events is not a function'))
+}
+
+// DSH 0.4.0 replaced `Workspace.path` with `Workspace.defaultEnvironmentId` resolved
+// through `workspaceRegistry.environments.mainDirectory(id)`. Support both 0.4.0 and
+// legacy / test-double workspaces exposing `.path`.
+export function workspacePathOf(registry, workspace) {
+  if (workspace === null || workspace === undefined) return undefined
+  if (typeof workspace.path === 'string' && workspace.path !== '') return workspace.path
+  if (workspace.defaultEnvironmentId !== undefined && typeof registry?.environments?.mainDirectory === 'function') {
+    try {
+      return registry.environments.mainDirectory(workspace.defaultEnvironmentId)
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
 // Per-session durability barrier for in-memory inbox mutations (e.g., removing
 // cancelled relays or tool-job notices, or `agent.cancel` clearing the inbox,
 // before acknowledging stop). Tracks a monotonic dirty generation vs. durably
