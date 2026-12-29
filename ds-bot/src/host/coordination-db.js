@@ -1309,7 +1309,7 @@ export function openCoordinationDb({
       "SELECT * FROM works WHERE logical_address = ? ORDER BY CASE WHEN status NOT IN ('done', 'failed', 'stopped') THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
     ),
     listInterruptedWorks: db.prepare(
-      "SELECT * FROM works WHERE status = 'running' OR active_delivery_key IS NOT NULL ORDER BY updated_at ASC",
+      "SELECT * FROM works WHERE status IN ('running', 'stopping') OR active_delivery_key IS NOT NULL ORDER BY updated_at ASC",
     ),
     insertWork: db.prepare(`
       INSERT INTO works (
@@ -3253,7 +3253,7 @@ export function openCoordinationDb({
           .run(ts, workId)
         return { action: 'keep_paused', work: mapWork(stmt.getWork.get(workId)) }
       }
-      if (work.status === 'stopping') {
+      if (work.status === 'stopping' && work.kind !== 'foreground') {
         const stopped = settleWork({
           workId,
           outcome: 'stopped',
@@ -3331,7 +3331,8 @@ export function openCoordinationDb({
         const nextConsumed = consumed ? consumeDelivered() : work.last_consumed_seq
         prepareCached(`
           UPDATE works
-          SET active_turn = COALESCE(?, active_turn),
+          SET status = CASE WHEN status = 'stopping' AND kind = 'foreground' THEN 'running' ELSE status END,
+              active_turn = COALESCE(?, active_turn),
               last_consumed_seq = MAX(last_consumed_seq, ?),
               updated_at = ?
           WHERE work_id = ?
@@ -3352,6 +3353,21 @@ export function openCoordinationDb({
       }
 
       if (status === 'not_found' || (status === 'aborted' && !consumed)) {
+        if (work.kind === 'foreground') {
+          if (work.status === 'stopping') {
+            return recoverStrandedForegroundInternal(work, { reason: 'restart_stopping_foreground', ts })
+          }
+          const blockingReqWaits = blockingRequiredWaitsFor(work)
+          const hasDispatched = Array.isArray(fromJson(work.meta_json)?.dispatchedSessions)
+            && fromJson(work.meta_json).dispatchedSessions.length > 0
+          const ackBound = Math.max(0, Number.isInteger(work.last_consumed_seq) ? work.last_consumed_seq : 0)
+          const hasUnread = (blockingReqWaits > 0 || hasDispatched)
+            ? stmt.hasUnreadForegroundInterruptingAfter.get(work.work_id, ackBound) !== undefined
+            : stmt.hasUnreadWakingAfter.get(work.work_id, ackBound) !== undefined
+          if (!hasUnread) {
+            return recoverStrandedForegroundInternal(work, { reason: 'reconcile_empty_foreground', ts })
+          }
+        }
         const nextMetaJson = withRequeuedClaimMeta(work)
         prepareCached(`
           UPDATE works
@@ -3386,6 +3402,22 @@ export function openCoordinationDb({
             },
           })
           return { action: 'needs_verification', work: paused.work }
+        }
+        if (work.kind === 'foreground') {
+          const updatedWork = stmt.getWork.get(workId)
+          if (updatedWork.status === 'stopping') {
+            return recoverStrandedForegroundInternal(updatedWork, { reason: 'restart_stopping_foreground', ts })
+          }
+          const blockingReqWaits = blockingRequiredWaitsFor(updatedWork)
+          const hasDispatched = Array.isArray(fromJson(updatedWork.meta_json)?.dispatchedSessions)
+            && fromJson(updatedWork.meta_json).dispatchedSessions.length > 0
+          const consumedBound = Math.max(0, Number.isInteger(updatedWork.last_consumed_seq) ? updatedWork.last_consumed_seq : 0)
+          const hasUnread = (blockingReqWaits > 0 || hasDispatched)
+            ? stmt.hasUnreadForegroundInterruptingAfter.get(workId, consumedBound) !== undefined
+            : stmt.hasUnreadWakingAfter.get(workId, consumedBound) !== undefined
+          if (!hasUnread) {
+            return recoverStrandedForegroundInternal(updatedWork, { reason: 'reconcile_aborted_foreground', ts })
+          }
         }
         const nextMetaJson = withRequeuedClaimMeta(work)
         prepareCached(`
@@ -4680,6 +4712,59 @@ export function openCoordinationDb({
     })
   }
 
+  function recoverStrandedForegroundInternal(work, { reason, ts }) {
+    clearPendingSessionBindMeta(work, ts)
+    const current = stmt.getWork.get(work.work_id)
+    const nextMetaJson = withoutRequeuedClaimMeta(current.meta_json)
+    const openReqWaits = stmt.countOpenRequiredWaits.get(work.work_id).n
+    const hasDispatched = Array.isArray(fromJson(nextMetaJson)?.dispatchedSessions)
+      && fromJson(nextMetaJson).dispatchedSessions.length > 0
+    const blockingReqWaits = blockingRequiredWaitsFor(current)
+    const ackBound = Math.max(0, Number.isInteger(current.last_consumed_seq) ? current.last_consumed_seq : 0)
+    const hasUnread = (blockingReqWaits > 0 || hasDispatched)
+      ? stmt.hasUnreadForegroundInterruptingAfter.get(work.work_id, ackBound) !== undefined
+      : stmt.hasUnreadWakingAfter.get(work.work_id, ackBound) !== undefined
+    const nextStatus = hasUnread ? 'queued' : ((openReqWaits > 0 || hasDispatched) ? 'waiting' : 'idle')
+    prepareCached(`
+      UPDATE works
+      SET status = ?,
+          claim_token = NULL,
+          claim_owner = NULL,
+          claimed_at = NULL,
+          active_delivery_key = NULL,
+          active_turn = NULL,
+          meta_json = ?,
+          updated_at = ?
+      WHERE work_id = ?
+    `).run(nextStatus, nextMetaJson, ts, work.work_id)
+    const refreshed = stmt.getWork.get(work.work_id)
+    if (hasUnread) {
+      enqueueReadyInternal(refreshed, 'foreground', reason, ts)
+      return { action: 'requeue', recovered: true, work: mapWork(refreshed) }
+    }
+    return { action: 'yielded', recovered: true, work: mapWork(refreshed) }
+  }
+
+  // Recovers a permanent foreground work left in `running` (or `stopping` when no
+  // stop is active) without an unverified activeDeliveryKey or activeTurn: requeues
+  // if eligible unread waking input awaits, otherwise yields to `waiting` (when open
+  // required waits or dispatched sessions remain) or `idle`.
+  function recoverStrandedForegroundWork(workId, { reason = 'stranded_foreground_recovery', allowStopping = false } = {}) {
+    nonEmptyString(workId, 'workId')
+    return transaction(() => {
+      const work = stmt.getWork.get(workId)
+      if (!work) return { recovered: false, reason: 'not_found' }
+      if (work.kind !== 'foreground') return { recovered: false, reason: 'not_foreground', work: mapWork(work) }
+      if (work.status !== 'running' && !(allowStopping && work.status === 'stopping')) {
+        return { recovered: false, reason: 'not_stranded', work: mapWork(work) }
+      }
+      if ((typeof work.active_delivery_key === 'string' && work.active_delivery_key !== '') || work.active_turn !== null) {
+        return { recovered: false, reason: 'delivery_unverified', work: mapWork(work) }
+      }
+      return recoverStrandedForegroundInternal(work, { reason, ts: now() })
+    })
+  }
+
   // Requeues a non-group `running` work whose host turn is confirmed gone (no live turn,
   // no parked inbox delivery, no in-flight dispatch) while unread waking inbox input
   // (such as an `answer_work` reply) sits unconsumed with zero blocking required waits.
@@ -4801,7 +4886,7 @@ export function openCoordinationDb({
     `).get() !== undefined
   }
 
-  function sweepStarvedWaitingWorks({ reason = 'startup_invariant_sweep', includeStrandedIdleChildren = true, busySessionIds, pendingSecretTargetIds } = {}) {
+  function sweepStarvedWaitingWorks({ reason = 'startup_invariant_sweep', includeStrandedIdleChildren = true, busySessionIds, pendingSecretTargetIds, pendingQuestionCards } = {}) {
     if (!includeStrandedIdleChildren && !hasRuntimeReconcileCandidates()) {
       return { swept: 0, cancelledWaits: 0, archivedCalls: 0, results: [] }
     }
@@ -4841,6 +4926,33 @@ export function openCoordinationDb({
       let cancelledWaits = stmt.cancelActiveWorksStaleRequiredCallWaits.run(ts, ts).changes
         + stmt.cancelActiveWorksOrphanedCallWaits.run(ts, ts).changes
         + stmt.cancelActiveWorksStaleAskWaits.run(ts, ts).changes
+      if (Array.isArray(pendingQuestionCards)) {
+        const liveQuestionWaitIds = new Set()
+        const liveQuestionTargetIds = new Set()
+        for (const card of pendingQuestionCards) {
+          if (card === null || typeof card !== 'object') continue
+          if (typeof card.targetId === 'string' && card.targetId !== '') liveQuestionTargetIds.add(card.targetId)
+          if (typeof card.cardKind !== 'string' || card.cardKind === '') continue
+          for (const liveWait of findUserQuestionWaitsByCard({ cardKind: card.cardKind, cardId: card.cardId, callId: card.callId })) {
+            liveQuestionWaitIds.add(liveWait.waitId)
+          }
+        }
+        const openQuestionWaits = prepareCached(`
+          SELECT w.wait_id, w.target_id FROM waits w
+          JOIN works k ON k.work_id = w.work_id
+          WHERE w.kind = 'user_question' AND w.status = 'open' AND k.kind = 'foreground'
+        `).all()
+        for (const wait of openQuestionWaits) {
+          if (liveQuestionWaitIds.has(wait.wait_id) || liveQuestionTargetIds.has(wait.target_id)) continue
+          prepareCached(`
+            UPDATE waits
+            SET status = 'cancelled', resolution_json = json_object('reason', 'orphan_user_question'),
+                updated_at = ?, resolved_at = ?
+            WHERE wait_id = ? AND status = 'open'
+          `).run(ts, ts, wait.wait_id)
+          cancelledWaits += 1
+        }
+      }
       const pendingSecrets = pendingSecretTargetIds instanceof Set || Array.isArray(pendingSecretTargetIds)
         ? JSON.stringify([...pendingSecretTargetIds])
         : null
@@ -6221,6 +6333,7 @@ export function openCoordinationDb({
     setCallDeliveryStatus,
     requeueInterruptedWork,
     requeueStrandedRunningWork,
+    recoverStrandedForegroundWork,
     unstarveWaitingWork,
     sweepStarvedWaitingWorks,
     reconcileRuntimeInvariants,
