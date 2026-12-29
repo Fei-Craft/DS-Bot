@@ -5,7 +5,7 @@ import { BASE_KEYS, contrast, READABLE, THEME_KEYS } from '../shared/appearance.
 import { FONT_RANGES, FONT_ROUTE, REPLY_FACES, REPLY_FAMILY } from '../shared/reply-fonts.js'
 import { accentInk, bubbleFollows, bubbleTint, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, lightAccent, rgba, resolveThemes } from '../shared/theme-palette.js'
 
-export { accentIn, botTintStyle, darkAccent } from '../shared/theme-palette.js'
+export { accentIn, botTintStyle, BUILT_IN_THEMES, DANGER_DARK, darkAccent, derivePaletteTokens, rgba } from '../shared/theme-palette.js'
 
 // -------------------------------------------------------------------------
 // Themes. A theme names eight colors per mode; every `--bt-*` variable and the shell
