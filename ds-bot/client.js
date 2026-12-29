@@ -99481,6 +99481,12 @@ var randomLook = (avoid = {}) => {
   const colors = DEFAULT_COLORS.filter((color) => color !== avoid.color);
   return { shape: pick(shapes), color: pick(colors) };
 };
+var isUsableApiModel = (models2, ref) => Boolean(ref) && modelsFor(models2).some((item) => item.ref === ref && item.needsKey !== true);
+var withoutWorkerModel = (value) => {
+  const next = { ...value };
+  delete next.workerModel;
+  return next;
+};
 function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCreated, inline = false, modal = true, initialDraft: initialDraft2 = null, onDraftChange = null }) {
   const [look, setLook] = (0, import_react96.useState)(() => initialDraft2?.look ?? randomLook());
   const [image, setImage] = (0, import_react96.useState)(() => initialDraft2?.image ?? null);
@@ -99489,28 +99495,35 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const moreId = (0, import_react96.useId)();
   const [name, setName] = (0, import_react96.useState)(() => initialDraft2?.name ?? start?.name ?? "");
   const [mode, setMode] = (0, import_react96.useState)(() => initialDraft2?.mode ?? "model");
-  const [routing, setRouting] = (0, import_react96.useState)(() => initialDraft2?.routing ?? { workMode: "direct" });
-  const defaultModel = startModel(roster);
-  const [model, setModel] = (0, import_react96.useState)(() => {
-    const draftModel = initialDraft2?.model;
-    if (draftModel && modelsFor(roster.models).some((item) => item.ref === draftModel && item.needsKey !== true)) return draftModel;
-    return defaultModel;
+  const [routing, setRouting] = (0, import_react96.useState)(() => {
+    const draftRouting = initialDraft2?.routing;
+    if (!draftRouting) return { workMode: "direct" };
+    if (draftRouting.workerModel && !isLocalRoute(draftRouting.workerModel) && !isUsableApiModel(roster.models, draftRouting.workerModel)) {
+      return withoutWorkerModel(draftRouting);
+    }
+    return draftRouting;
   });
+  const defaultModel = startModel(roster);
+  const draftModelValid = isUsableApiModel(roster.models, initialDraft2?.model);
+  const [model, setModel] = (0, import_react96.useState)(() => draftModelValid ? initialDraft2.model : defaultModel);
   const [agentModel, setAgentModel] = (0, import_react96.useState)(() => initialDraft2?.agentModel ?? "");
   const [ownLook, setOwnLook] = (0, import_react96.useState)(() => Boolean(initialDraft2?.ownLook));
-  const [effort, setEffort] = (0, import_react96.useState)(() => initialDraft2?.effort);
+  const [effort, setEffort] = (0, import_react96.useState)(() => draftModelValid ? initialDraft2?.effort : void 0);
   const [agentEffort, setAgentEffort] = (0, import_react96.useState)(() => initialDraft2?.agentEffort);
   const [pickedPreset, setPickedPreset] = (0, import_react96.useState)(() => initialDraft2?.pickedPreset);
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
+  const pickedPresetState = typeof pickedPreset === "string" && pickedPreset !== "" ? presetState(pickedPreset, presets, dsBotDefault) : null;
+  const invalidPickedPreset = Boolean(pickedPresetState && !pickedPresetState.pending && (pickedPresetState.missing || pickedPresetState.broken !== void 0));
+  const validPickedPreset = invalidPickedPreset ? void 0 : pickedPreset;
   const inheritedPreset = presetState(roster.prefs?.defaultBotPreset, presets, dsBotDefault);
   const usableInheritedPreset = !inheritedPreset.pending && !inheritedPreset.missing && inheritedPreset.broken === void 0;
-  const agentPreset = pickedPreset === void 0 ? usableInheritedPreset ? inheritedPreset.id : null : pickedPreset;
+  const agentPreset = validPickedPreset === void 0 ? usableInheritedPreset ? inheritedPreset.id : null : validPickedPreset;
   const [busy, setBusy] = (0, import_react96.useState)(false);
   const [error, setError] = (0, import_react96.useState)("");
   const fileRef = (0, import_react96.useRef)(null);
   const dialogRef = (0, import_react96.useRef)(null);
   const portalRef = inline ? void 0 : dialogRef;
-  const localAgents = useLocalAgents(mode === "local");
+  const localAgents = useLocalAgents(mode === "local" || routing.workMode === "router" && isLocalRoute(routing.workerModel));
   const [reading, readModels] = useAgentModels(actions);
   const [role, setRole] = (0, import_react96.useState)(() => initialDraft2?.role ?? "");
   const [instructions, setInstructions] = (0, import_react96.useState)(() => initialDraft2?.instructions ?? "");
@@ -99520,9 +99533,27 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     if (inline && initialDraft2) onDraftChange?.(null);
   }, []);
   const local = mode === "local";
+  const invalidAgentModel = agentModel !== "" && localAgents.known && !localAgents.agents.some((agent) => agent.route === routeOf(agentModel));
+  const validAgentModel = invalidAgentModel ? "" : agentModel;
+  const invalidWorkerModel = Boolean(routing.workerModel) && (isLocalRoute(routing.workerModel) ? localAgents.known && !localAgents.agents.some((agent) => agent.route === routeOf(routing.workerModel)) : !isUsableApiModel(roster.models, routing.workerModel));
+  const activeRouting = invalidWorkerModel ? withoutWorkerModel(routing) : routing;
+  (0, import_react96.useEffect)(() => {
+    if (invalidAgentModel) {
+      setAgentModel("");
+      setAgentEffort(void 0);
+    }
+  }, [invalidAgentModel]);
+  (0, import_react96.useEffect)(() => {
+    if (invalidPickedPreset) setPickedPreset(void 0);
+  }, [invalidPickedPreset]);
+  (0, import_react96.useEffect)(() => {
+    if (invalidWorkerModel) {
+      setRouting((prev) => prev.workerModel ? withoutWorkerModel(prev) : prev);
+    }
+  }, [invalidWorkerModel]);
   const activeModel = model || defaultModel;
-  const chosen = local ? agentModel : activeModel;
-  const chosenEffort = local ? agentEffort : effort;
+  const chosen = local ? validAgentModel : activeModel;
+  const chosenEffort = local ? validAgentModel ? agentEffort : void 0 : effort;
   const cancel = () => {
     onDraftChange?.(null);
     onBack?.();
@@ -99547,8 +99578,8 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     setError("");
     setBusy(true);
     try {
-      const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId });
-      const bot = await actions.createBot(local || routing.workMode !== "router" ? payload : { ...payload, ...routing });
+      const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? void 0 : validPickedPreset, ownLook, sectionId: start?.sectionId });
+      const bot = await actions.createBot(local || activeRouting.workMode !== "router" ? payload : { ...payload, ...activeRouting });
       onDraftChange?.(null);
       onCreated(bot);
     } catch (failure) {
@@ -99577,7 +99608,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   };
   const defaultInfo = defaultPreset(presets, dsBotDefault);
   const createPresetError = Boolean(presetError) || agentPreset === null && defaultInfo.error;
-  const createPresetNote = presetError ? t("The preset list could not be loaded.") : pickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : !agentPreset && (defaultInfo.fallback || defaultInfo.error) ? defaultInfo.description : null;
+  const createPresetNote = presetError ? t("The preset list could not be loaded.") : validPickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : !agentPreset && (defaultInfo.fallback || defaultInfo.error) ? defaultInfo.description : null;
   const worn = local && chosen !== "" && !ownLook ? agentAvatar(routeOf(chosen))?.image : void 0;
   const previewLook = image ? { ...look, image } : worn ? { ...look, image: worn } : look;
   const hasApiModels = modelsFor(roster.models).length > 0;
@@ -99589,13 +99620,13 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     moreOpen,
     name,
     mode,
-    routing,
+    routing: activeRouting,
     model: activeModel,
-    agentModel,
+    agentModel: validAgentModel,
     ownLook,
     effort,
-    agentEffort,
-    pickedPreset,
+    agentEffort: validAgentModel ? agentEffort : void 0,
+    pickedPreset: validPickedPreset,
     role,
     instructions,
     workDir,
@@ -99637,7 +99668,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   }) : actions, [actions, hasOpenModels]);
   const collapsedLocalScanning = !moreOpen && local && chosen === "" && (!localAgents.known || localAgents.scanning);
   const collapsedLocalNote = !moreOpen && local && chosen === "" ? collapsedLocalScanning ? t("Looking for agent CLIs…") : localAgents.agents.length === 0 ? t("No agent CLIs found") : t("Select a local agent in More options.") : null;
-  const presetSummary = pickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : presetState(agentPreset, presets, dsBotDefault).name;
+  const presetSummary = validPickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : presetState(agentPreset, presets, dsBotDefault).name;
   const selectedAgent = local && chosen !== "" ? localAgents.agents.find((agent) => agent.route === routeOf(chosen))?.name ?? (roster.models ?? []).find((item) => routeOf(item.ref) === routeOf(chosen))?.providerName : void 0;
   const moreSummary = local ? selectedAgent ? `${t("Local agent")} · ${selectedAgent}` : t("Local agent") : `${t("Model API")} · ${presetSummary}`;
   const modelMenu = (0, import_react96.createElement)(ModelMenu, {
@@ -99820,8 +99851,8 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
           { className: "bt-field" },
           (0, import_react96.createElement)("span", { className: "bt-field-label" }, t("Work mode")),
           (0, import_react96.createElement)(WorkMode, {
-            mode: routing.workMode,
-            model: routing.workerModel,
+            mode: activeRouting.workMode,
+            model: activeRouting.workerModel,
             actions: modelMenuActions,
             roster,
             portalRef,

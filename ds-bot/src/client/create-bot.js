@@ -12,7 +12,7 @@ import { defaultPreset, presetState } from './agent-preset.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu, manageModels, useAgentModels } from './model-menu.js'
 import { CliList, ReadingModels, RunModeSwitch, useLocalAgents } from './agent-cards.js'
-import { agentAvatar, modelsFor, routeOf } from '../shared/agent-routes.js'
+import { agentAvatar, isLocalRoute, modelsFor, routeOf } from '../shared/agent-routes.js'
 import { hostText, t } from './i18n.js'
 import { nameProblem } from '../shared/mentions.js'
 import { WorkMode } from './work-mode.js'
@@ -22,6 +22,12 @@ const randomLook = (avoid = {}) => {
   const shapes = DEFAULT_SHAPES.filter(shape => shape !== avoid.shape)
   const colors = DEFAULT_COLORS.filter(color => color !== avoid.color)
   return { shape: pick(shapes), color: pick(colors) }
+}
+const isUsableApiModel = (models, ref) => Boolean(ref) && modelsFor(models).some(item => item.ref === ref && item.needsKey !== true)
+const withoutWorkerModel = (value) => {
+  const next = { ...value }
+  delete next.workerModel
+  return next
 }
 
 // The new-Bot form: look, identity, workspace, then engine and model. Nothing exists until Create.
@@ -34,28 +40,35 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const moreId = useId()
   const [name, setName] = useState(() => initialDraft?.name ?? start?.name ?? '')
   const [mode, setMode] = useState(() => initialDraft?.mode ?? 'model')
-  const [routing, setRouting] = useState(() => initialDraft?.routing ?? { workMode: 'direct' })
-  const defaultModel = startModel(roster)
-  const [model, setModel] = useState(() => {
-    const draftModel = initialDraft?.model
-    if (draftModel && modelsFor(roster.models).some(item => item.ref === draftModel && item.needsKey !== true)) return draftModel
-    return defaultModel
+  const [routing, setRouting] = useState(() => {
+    const draftRouting = initialDraft?.routing
+    if (!draftRouting) return { workMode: 'direct' }
+    if (draftRouting.workerModel && !isLocalRoute(draftRouting.workerModel) && !isUsableApiModel(roster.models, draftRouting.workerModel)) {
+      return withoutWorkerModel(draftRouting)
+    }
+    return draftRouting
   })
+  const defaultModel = startModel(roster)
+  const draftModelValid = isUsableApiModel(roster.models, initialDraft?.model)
+  const [model, setModel] = useState(() => (draftModelValid ? initialDraft.model : defaultModel))
   const [agentModel, setAgentModel] = useState(() => initialDraft?.agentModel ?? '')
   const [ownLook, setOwnLook] = useState(() => Boolean(initialDraft?.ownLook))
-  const [effort, setEffort] = useState(() => initialDraft?.effort)
+  const [effort, setEffort] = useState(() => (draftModelValid ? initialDraft?.effort : undefined))
   const [agentEffort, setAgentEffort] = useState(() => initialDraft?.agentEffort)
   const [pickedPreset, setPickedPreset] = useState(() => initialDraft?.pickedPreset)
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
+  const pickedPresetState = typeof pickedPreset === 'string' && pickedPreset !== '' ? presetState(pickedPreset, presets, dsBotDefault) : null
+  const invalidPickedPreset = Boolean(pickedPresetState && !pickedPresetState.pending && (pickedPresetState.missing || pickedPresetState.broken !== undefined))
+  const validPickedPreset = invalidPickedPreset ? undefined : pickedPreset
   const inheritedPreset = presetState(roster.prefs?.defaultBotPreset, presets, dsBotDefault)
   const usableInheritedPreset = !inheritedPreset.pending && !inheritedPreset.missing && inheritedPreset.broken === undefined
-  const agentPreset = pickedPreset === undefined ? (usableInheritedPreset ? inheritedPreset.id : null) : pickedPreset
+  const agentPreset = validPickedPreset === undefined ? (usableInheritedPreset ? inheritedPreset.id : null) : validPickedPreset
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const fileRef = useRef(null)
   const dialogRef = useRef(null)
   const portalRef = inline ? undefined : dialogRef
-  const localAgents = useLocalAgents(mode === 'local')
+  const localAgents = useLocalAgents(mode === 'local' || (routing.workMode === 'router' && isLocalRoute(routing.workerModel)))
   const [reading, readModels] = useAgentModels(actions)
   const [role, setRole] = useState(() => initialDraft?.role ?? '')
   const [instructions, setInstructions] = useState(() => initialDraft?.instructions ?? '')
@@ -67,9 +80,31 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     if (inline && initialDraft) onDraftChange?.(null)
   }, [])
   const local = mode === 'local'
+  const invalidAgentModel = agentModel !== '' && localAgents.known && !localAgents.agents.some(agent => agent.route === routeOf(agentModel))
+  const validAgentModel = invalidAgentModel ? '' : agentModel
+  const invalidWorkerModel = Boolean(routing.workerModel) && (
+    isLocalRoute(routing.workerModel)
+      ? (localAgents.known && !localAgents.agents.some(agent => agent.route === routeOf(routing.workerModel)))
+      : !isUsableApiModel(roster.models, routing.workerModel)
+  )
+  const activeRouting = invalidWorkerModel ? withoutWorkerModel(routing) : routing
+  useEffect(() => {
+    if (invalidAgentModel) {
+      setAgentModel('')
+      setAgentEffort(undefined)
+    }
+  }, [invalidAgentModel])
+  useEffect(() => {
+    if (invalidPickedPreset) setPickedPreset(undefined)
+  }, [invalidPickedPreset])
+  useEffect(() => {
+    if (invalidWorkerModel) {
+      setRouting(prev => (prev.workerModel ? withoutWorkerModel(prev) : prev))
+    }
+  }, [invalidWorkerModel])
   const activeModel = model || defaultModel
-  const chosen = local ? agentModel : activeModel
-  const chosenEffort = local ? agentEffort : effort
+  const chosen = local ? validAgentModel : activeModel
+  const chosenEffort = local ? (validAgentModel ? agentEffort : undefined) : effort
   const cancel = () => {
     onDraftChange?.(null)
     onBack?.()
@@ -94,8 +129,8 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setError('')
     setBusy(true)
     try {
-      const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId })
-      const bot = await actions.createBot(local || routing.workMode !== 'router' ? payload : { ...payload, ...routing })
+      const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : validPickedPreset, ownLook, sectionId: start?.sectionId })
+      const bot = await actions.createBot(local || activeRouting.workMode !== 'router' ? payload : { ...payload, ...activeRouting })
       onDraftChange?.(null)
       onCreated(bot)
     } catch (failure) {
@@ -121,7 +156,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const createPresetError = Boolean(presetError) || (agentPreset === null && defaultInfo.error)
   const createPresetNote = presetError
     ? t('The preset list could not be loaded.')
-    : pickedPreset === undefined && inheritedPreset.pending
+    : validPickedPreset === undefined && inheritedPreset.pending
       ? t('Loading…')
       : !agentPreset && (defaultInfo.fallback || defaultInfo.error)
         ? defaultInfo.description
@@ -132,8 +167,8 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const openModels = manageModels(actions)
   const showConfigureModel = !local && !chosen && !hasApiModels && Boolean(openModels)
   const snapshotDraft = () => ({
-    look, image, moreOpen, name, mode, routing, model: activeModel, agentModel, ownLook,
-    effort, agentEffort, pickedPreset, role, instructions, workDir, extraDirs,
+    look, image, moreOpen, name, mode, routing: activeRouting, model: activeModel, agentModel: validAgentModel, ownLook,
+    effort, agentEffort: validAgentModel ? agentEffort : undefined, pickedPreset: validPickedPreset, role, instructions, workDir, extraDirs,
   })
   const openSettingsForModel = (page = 'models', id = null) => {
     if (inline) {
@@ -185,7 +220,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
           ? t('No agent CLIs found')
           : t('Select a local agent in More options.'))
     : null
-  const presetSummary = pickedPreset === undefined && inheritedPreset.pending
+  const presetSummary = validPickedPreset === undefined && inheritedPreset.pending
     ? t('Loading…')
     : presetState(agentPreset, presets, dsBotDefault).name
   const selectedAgent = local && chosen !== ''
@@ -295,7 +330,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         !local ? h('div', { className: 'bt-field' },
           h('span', { className: 'bt-field-label' }, t('Work mode')),
           h(WorkMode, {
-            mode: routing.workMode, model: routing.workerModel, actions: modelMenuActions, roster, portalRef, disabled: busy,
+            mode: activeRouting.workMode, model: activeRouting.workerModel, actions: modelMenuActions, roster, portalRef, disabled: busy,
             change: patch => setRouting(prev => ({ ...prev, ...patch })),
           })) : null,
         !local ? h('div', { className: 'bt-field' },

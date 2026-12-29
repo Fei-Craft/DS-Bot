@@ -572,8 +572,230 @@ test('inline draft restoration falls back to defaultModel when the stashed model
   ]
   render({ models: both, defaultModel: 'providerB/m1' }, {
     inline: true,
-    initialDraft: { name: 'Recovered', model: 'providerA/m1' },
+    initialDraft: { name: 'Recovered', model: 'providerA/m1', effort: 'high' },
   })
   assert.equal(modelMenuProps.bot.model, 'providerA/m1')
+  assert.equal(modelMenuProps.bot.effort, 'high')
+
+  // When stashed model falls back to defaultModel, its effort is dropped too.
+  render({ models: remaining, defaultModel: 'providerB/m1' }, {
+    inline: true,
+    initialDraft: { name: 'Recovered', model: 'providerA/m1', effort: 'high' },
+  })
+  assert.equal(modelMenuProps.bot.model, 'providerB/m1')
+  assert.equal(modelMenuProps.bot.effort, undefined)
+
+  // Stale or needsKey API workerModel in routing is dropped while preserving workMode: 'router'.
+  render({ models: remaining, defaultModel: 'providerB/m1' }, {
+    inline: true,
+    initialDraft: { name: 'RouterBot', moreOpen: true, routing: { workMode: 'router', workerModel: 'providerA/m1' } },
+  })
+  assert.equal(workerMenuProps.bot.model, undefined)
+
+  render({ models: remaining, defaultModel: 'providerB/m1' }, {
+    inline: true,
+    initialDraft: { name: 'RouterBot', moreOpen: true, routing: { workMode: 'router', workerModel: 'providerC/m2' } },
+  })
+  assert.equal(workerMenuProps.bot.model, undefined)
+
+  // Usable API workerModel is preserved.
+  render({ models: both, defaultModel: 'providerB/m1' }, {
+    inline: true,
+    initialDraft: { name: 'RouterBot', moreOpen: true, routing: { workMode: 'router', workerModel: 'providerA/m1' } },
+  })
+  assert.equal(workerMenuProps.bot.model, 'providerA/m1')
+})
+
+test('restored inline drafts clear unavailable agentModel, pickedPreset, and local workerModel once async discovery resolves', async () => {
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+  const runWithEffects = async ({ roster, initialDraft, actions = {}, fetchImpl }) => {
+    const localSlots = new Map()
+    const effectSlots = new Map()
+    const pendingEffects = []
+    let path = 'root'
+    let i = 0
+    let tree = null
+    let lastWorkerMenu = null
+    const walk = (node, p = 'root') => {
+      if (node === null || node === undefined || node === false || node === true) return node
+      if (Array.isArray(node)) return node.map((child, idx2) => walk(child, `${p}[${idx2}]`))
+      if (typeof node !== 'object') return node
+      if (typeof node.type === 'function') {
+        const prevPath = path
+        const prevI = i
+        path = `${p}/${node.type.name || 'fn'}:${node.props?.key ?? ''}`
+        i = 0
+        const out = walk(node.type(node.props), path)
+        path = prevPath
+        i = prevI
+        return out
+      }
+      return { ...node, props: { ...node.props, children: walk(node.props?.children, p) } }
+    }
+    const draw = () => {
+      path = 'root/CreateBot'
+      i = 0
+      tree = walk(localMod.exports.CreateBot({ roster: { bots: [], rooms: [], prefs: {}, ...roster }, actions, onBack() {}, onCreated() {}, inline: true, initialDraft }), path)
+      while (pendingEffects.length > 0) {
+        const run = pendingEffects.shift()
+        run()
+      }
+    }
+    const localReact = {
+      createElement: (type, p, ...children) => {
+        if (typeof type === 'function' && type.name === 'ModelMenu' && p.bot.id === 'worker-model') lastWorkerMenu = p
+        return { type, props: { ...p, children } }
+      },
+      Fragment: 'fragment',
+      useCallback: (fn, deps) => {
+        const key = `${path}#${i++}`
+        const prev = localSlots.get(key)
+        if (prev && Array.isArray(deps) && Array.isArray(prev.deps) && deps.length === prev.deps.length && deps.every((v, k) => Object.is(v, prev.deps[k]))) return prev.value
+        localSlots.set(key, { deps, value: fn })
+        return fn
+      },
+      useId: () => 'bt-id-async',
+      useMemo: (make, deps) => {
+        const key = `${path}#${i++}`
+        const prev = localSlots.get(key)
+        if (prev && Array.isArray(deps) && Array.isArray(prev.deps) && deps.length === prev.deps.length && deps.every((v, k) => Object.is(v, prev.deps[k]))) return prev.value
+        const value = make()
+        localSlots.set(key, { deps, value })
+        return value
+      },
+      useEffect: (fn, deps) => {
+        const key = `${path}#${i++}`
+        const prev = effectSlots.get(key)
+        const changed = !prev || !Array.isArray(deps) || !Array.isArray(prev.deps) || deps.length !== prev.deps.length || deps.some((v, k) => !Object.is(v, prev.deps[k]))
+        if (changed) {
+          effectSlots.set(key, { deps, cleanup: prev?.cleanup })
+          pendingEffects.push(() => {
+            prev?.cleanup?.()
+            const cleanup = fn()
+            effectSlots.set(key, { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined })
+          })
+        }
+      },
+      useLayoutEffect: fn => { fn() },
+      useState: (init) => {
+        const key = `${path}#${i++}`
+        if (!localSlots.has(key)) localSlots.set(key, typeof init === 'function' ? init() : init)
+        return [localSlots.get(key), (value) => {
+          const prev = localSlots.get(key)
+          const next = typeof value === 'function' ? value(prev) : value
+          if (Object.is(next, prev)) return
+          localSlots.set(key, next)
+          draw()
+        }]
+      },
+      useRef: (current) => {
+        const key = `${path}#${i++}`
+        if (!localSlots.has(key)) localSlots.set(key, { current })
+        return localSlots.get(key)
+      },
+    }
+    const localMod = { exports: {} }
+    runInNewContext(outputFiles[0].text, {
+      module: localMod, exports: localMod.exports, btoa, atob, TextEncoder, fetch: fetchImpl,
+      setTimeout, clearTimeout,
+      document: dom.window.document,
+      window: { matchMedia: () => ({ matches: false }), addEventListener() {}, removeEventListener() {} },
+      require: name => (name === 'react' ? localReact : name === 'react-dom' ? { createPortal: node => node } : {}),
+    })
+    draw()
+    await flush()
+    await flush()
+    const find = (match) => {
+      const out = []
+      const visit = (node) => {
+        if (node === null || node === undefined || node === false || node === true) return
+        if (Array.isArray(node)) { node.forEach(visit); return }
+        if (typeof node !== 'object') return
+        if (match(node)) out.push(node)
+        visit(node.props?.children)
+      }
+      visit(tree)
+      return out
+    }
+    return {
+      button: text => find(n => n.type === 'button' && flatten(n).join('') === text)[0],
+      alerts: () => find(n => n.props?.role === 'alert').map(n => flatten(n).join(' ')),
+      workerModel: () => lastWorkerMenu?.bot?.model,
+    }
+  }
+
+  // 1. Deleted custom local agent falls back to '' once local-agents resolves -> Create disabled + collapsed alert.
+  const deletedAgentView = await runWithEffects({
+    roster: { models: MODELS },
+    initialDraft: { name: 'LocalBot', mode: 'local', agentModel: 'local-acp-gone/default', agentEffort: 'high', moreOpen: false },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true, value: { detected: [{ route: 'local-codex-cli', name: 'Codex' }], profiles: [], custom: [] } }) }),
+  })
+  assert.equal(deletedAgentView.button('Create').props.disabled, true)
+  assert.match(deletedAgentView.alerts().join(' '), /Select a local agent in More options\./)
+
+  // 2. Failed local-agents scan resolves known=true with empty agents -> Create disabled + No agent CLIs found.
+  const failedScanView = await runWithEffects({
+    roster: { models: MODELS },
+    initialDraft: { name: 'LocalBot', mode: 'local', agentModel: 'local-acp-gone/default', moreOpen: false },
+    fetchImpl: async () => { throw new Error('offline') },
+  })
+  assert.equal(failedScanView.button('Create').props.disabled, true)
+  assert.match(failedScanView.alerts().join(' '), /No agent CLIs found/)
+
+  // 3. Existing custom local agent stays enabled and submits its route.
+  const createdLocal = []
+  const liveAgentView = await runWithEffects({
+    roster: { models: MODELS },
+    initialDraft: { name: 'LiveLocal', mode: 'local', agentModel: 'local-acp-live/default', moreOpen: false },
+    actions: { createBot: async payload => { createdLocal.push(payload); return { id: 'b1' } } },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true, value: { detected: [], profiles: [], custom: [{ route: 'local-acp-live', name: 'My ACP', available: true }] } }) }),
+  })
+  assert.equal(liveAgentView.button('Create').props.disabled, false)
+  liveAgentView.button('Create').props.onClick()
+  await flush()
+  assert.equal(createdLocal.length, 1)
+  assert.equal(createdLocal[0].model, 'local-acp-live/default')
+
+  // 4. Missing or broken pickedPreset falls back to undefined (omitted from payload) once presets load,
+  // and deleted local routing.workerModel is dropped from the payload while workMode: 'router' stays.
+  const createdRouter = []
+  const stalePresetAndWorker = await runWithEffects({
+    roster: { models: MODELS },
+    initialDraft: {
+      name: 'RouterDraft',
+      mode: 'model',
+      moreOpen: true,
+      pickedPreset: 'deleted-preset',
+      routing: { workMode: 'router', workerModel: 'local-acp-gone/default' },
+    },
+    actions: {
+      presets: async () => ({ presets: [{ id: 'standard' }, { id: 'broken-one', broken: 'missing tool' }] }),
+      createBot: async payload => { createdRouter.push(payload); return { id: 'b2' } },
+    },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true, value: { detected: [], profiles: [], custom: [] } }) }),
+  })
+  assert.equal(stalePresetAndWorker.workerModel(), undefined)
+  stalePresetAndWorker.button('Create').props.onClick()
+  await flush()
+  assert.equal(createdRouter.length, 1)
+  assert.equal('agentPreset' in createdRouter[0], false)
+  assert.equal(createdRouter[0].workMode, 'router')
+  assert.equal('workerModel' in createdRouter[0], false)
+
+  // 5. Broken pickedPreset also falls back to undefined once presets load.
+  const createdBrokenPreset = []
+  const brokenPresetView = await runWithEffects({
+    roster: { models: MODELS },
+    initialDraft: { name: 'BrokenPresetDraft', mode: 'model', pickedPreset: 'broken-one' },
+    actions: {
+      presets: async () => ({ presets: [{ id: 'standard' }, { id: 'broken-one', broken: 'missing tool' }] }),
+      createBot: async payload => { createdBrokenPreset.push(payload); return { id: 'b3' } },
+    },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true, value: { detected: [], profiles: [], custom: [] } }) }),
+  })
+  brokenPresetView.button('Create').props.onClick()
+  await flush()
+  assert.equal(createdBrokenPreset.length, 1)
+  assert.equal('agentPreset' in createdBrokenPreset[0], false)
 })
 
