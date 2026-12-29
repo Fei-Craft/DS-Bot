@@ -52374,18 +52374,22 @@ function DynamicIsland({
         role: showOverflowPanel ? "region" : void 0,
         "aria-label": showOverflowPanel ? t("More status items") : void 0
       },
-      visiblePods.map((entry, idx) => {
-        const isOverflow = idx >= cap;
-        const isHidden = isOverflow && !showOverflowPanel;
-        return (0, import_react17.createElement)("div", {
-          key: entry.id ?? idx,
-          className: "bt-island-pod-item",
-          "data-pod-id": entry.id,
-          "data-overflow": isOverflow ? "" : void 0,
-          hidden: isHidden || void 0,
-          "aria-hidden": isHidden || void 0
-        }, entry.node);
-      })
+      (() => {
+        const lastVisibleIdx = showOverflowPanel ? visiblePods.length - 1 : Math.min(cap, visiblePods.length) - 1;
+        return visiblePods.map((entry, idx) => {
+          const isOverflow = idx >= cap;
+          const isHidden = isOverflow && !showOverflowPanel;
+          return (0, import_react17.createElement)("div", {
+            key: entry.id ?? idx,
+            className: "bt-island-pod-item",
+            "data-pod-id": entry.id,
+            "data-overflow": isOverflow ? "" : void 0,
+            "data-last-visible": idx === lastVisibleIdx ? "" : void 0,
+            hidden: isHidden || void 0,
+            "aria-hidden": isHidden || void 0
+          }, entry.node);
+        });
+      })()
     )
   );
 }
@@ -125783,9 +125787,10 @@ function useIslandStretch(id) {
     const text = island?.querySelector(".bt-island-fit");
     if (!text || typeof ResizeObserver === "undefined") return void 0;
     const head = island.parentElement;
+    const top = island.querySelector(".bt-island-top");
     const label = text.parentElement;
     const fit3 = () => {
-      const rest = island.querySelector(".bt-island-top").offsetWidth + label.parentElement.offsetWidth - label.offsetWidth;
+      const rest = (top?.offsetWidth ?? 0) + label.parentElement.offsetWidth - label.offsetWidth;
       const room2 = Math.min(STRETCH_MAX, (head.clientWidth - rest) / 2 - HEAD_EDGE);
       island.style.setProperty("--bt-fit-w", `${Math.max(0, Math.min(text.offsetWidth, room2))}px`);
       island.toggleAttribute("data-fit-cut", text.offsetWidth > room2);
@@ -125793,6 +125798,7 @@ function useIslandStretch(id) {
     const observer2 = new ResizeObserver(fit3);
     observer2.observe(text);
     observer2.observe(head);
+    if (top) observer2.observe(top);
     return () => observer2.disconnect();
   }, [id]);
   return ref;
@@ -125926,10 +125932,10 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island[data-inline]
 .bt-goal-pod{display:flex;flex-direction:column;min-width:0}
 /* Every row lights up as one capsule: 32px high, 4px in from the rim, on the rim's own
    center (20 - 4 = 16). So no row meets the rim's curve or a line between rows. */
-.bt-goal-pod:not(:has(>.bt-island-slot:last-child:not([data-closing]))){padding-bottom:4px}
+.bt-goal-pod:not(:has(>.bt-island-slot:last-child:not([data-closing]),>.bt-island-pod-item[data-last-visible]>.bt-island-slot:last-child:not([data-closing]))){padding-bottom:4px}
 .bt-island[data-no-pill] .bt-goal-pod{padding-top:4px}
 .bt-goal-pod>*+:not(.bt-island-slot){margin-top:2px}
-.bt-goal-pod>.bt-island-slot:not([data-closing]){margin-top:4px}
+.bt-goal-pod>.bt-island-slot:not([data-closing]),.bt-goal-pod>.bt-island-pod-item>.bt-island-slot:not([data-closing]){margin-top:4px}
 .bt-island .bt-pill{position:relative;z-index:0}
 :is(.bt-island .bt-pill,.bt-goal-bar,.bt-apv-bar,button.bt-island-pod-bar)::before{content:"";position:absolute;z-index:-1;inset:0 4px;border-radius:16px;pointer-events:none;transition:background-color .12s ease}
 .bt-island .bt-pill::before{inset:4px}
@@ -132931,7 +132937,24 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   }, [podRows]);
   const headRef = (0, import_react141.useRef)(null);
   const pillRef = (0, import_react141.useRef)(null);
+  const restorePillFocusRef = (0, import_react141.useRef)(false);
   const measuredSessionRef = (0, import_react141.useRef)(null);
+  const setPillNode = (0, import_react141.useCallback)((node) => {
+    pillRef.current = node;
+    if (!node || !restorePillFocusRef.current) return;
+    if (typeof document !== "undefined") {
+      const active = document.activeElement;
+      if (!active || active === document.body) {
+        node.focus?.();
+      } else if (active !== node) {
+        restorePillFocusRef.current = false;
+        return;
+      }
+    }
+    if (node.closest?.(".bt-island")) {
+      restorePillFocusRef.current = false;
+    }
+  }, []);
   const islandExpanded = goalOpen || goalCompose || approvalOpen || extraOpen;
   (0, import_react141.useEffect)(() => {
     if (typeof document === "undefined" || typeof ResizeObserver !== "function") return void 0;
@@ -133011,18 +133034,27 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const hasMemoryHold = memoryHold.focused || memoryHold.hovered;
   const prevMemoryFocusedRef = (0, import_react141.useRef)(false);
   const prevShowIslandRef = (0, import_react141.useRef)(showIsland);
+  const prevSessionIdRef = (0, import_react141.useRef)(sessionId);
   useIsomorphicLayoutEffect(() => {
     const wasFocused = prevMemoryFocusedRef.current;
     const containerChanged = prevShowIslandRef.current !== showIsland;
+    const roomChanged = prevSessionIdRef.current !== sessionId;
     const sessionChanged = memoryHold.sessionId !== null && memoryHold.sessionId !== sessionId;
     prevShowIslandRef.current = showIsland;
+    prevSessionIdRef.current = sessionId;
     prevMemoryFocusedRef.current = memoryNotice && !containerChanged && memoryFocused;
+    if (!showIsland || roomChanged) {
+      restorePillFocusRef.current = false;
+    }
     if ((!memoryNotice || containerChanged || sessionChanged) && hasMemoryHold) {
       setMemoryHold({ sessionId: null, focused: false, hovered: false });
     }
     if ((!memoryNotice || containerChanged) && wasFocused) {
       if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
         pillRef.current?.focus?.();
+        if (showIsland && !headRef.current?.querySelector?.(".bt-island")) {
+          restorePillFocusRef.current = true;
+        }
       }
     }
   }, [sessionId, memoryNotice, memoryFocused, hasMemoryHold, memoryHold.sessionId, showIsland]);
@@ -133066,7 +133098,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const pill = (0, import_react141.createElement)(
     "button",
     {
-      ref: pillRef,
+      ref: setPillNode,
       type: "button",
       className: "bt-pill",
       "data-panel-opener": "",

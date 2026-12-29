@@ -1886,4 +1886,259 @@ test('ConnectionIslandPod retains ARIA live attrs by default and widened collaps
   assert.match(GOAL_CSS, /@media \(max-width:560px\)\{\.bt-island:has\(\.bt-island-more\) \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'narrow viewport fallback compacts MemoryNotice chip when +N more is shown')
   assert.match(GOAL_CSS, /@media \(max-width:420px\)\{\.bt-island \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'very narrow viewport fallback compacts MemoryNotice chip')
   assert.match(ISLAND_CSS, /:where\(\.bt-island-pod-item:has\(~ \.bt-island-pod-item:not\(\[hidden\]\)\)>\.bt-island-slot\[data-closing\]\)\{display:none\}/, 'closing slot hidden when followed by a visible sibling pod item')
+  assert.match(GOAL_CSS, /\.bt-goal-pod:not\(:has\(>\.bt-island-slot:last-child:not\(\[data-closing\]\),>\.bt-island-pod-item\[data-last-visible\]>\.bt-island-slot:last-child:not\(\[data-closing\]\)\)\)\{padding-bottom:4px\}/, 'GOAL_CSS drops padding-bottom when last visible pod item has an open slot')
+  assert.match(GOAL_CSS, /\.bt-goal-pod>\.bt-island-slot:not\(\[data-closing\]\),\.bt-goal-pod>\.bt-island-pod-item>\.bt-island-slot:not\(\[data-closing\]\)\{margin-top:4px\}/, 'GOAL_CSS keeps 4px margin-top for open slots inside .bt-island-pod-item')
+})
+
+test('DynamicIsland marks data-last-visible and GoalIsland useIslandStretch observes .bt-island-top', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} })
+  win.Element.prototype.getAnimations = () => []
+  win.Element.prototype.animate = () => ({ cancel() {}, finished: Promise.resolve(), onfinish: null })
+  const roInstances = []
+  win.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; this.targets = []; roInstances.push(this) }
+    observe(el) { this.targets.push(el) }
+    unobserve(el) { this.targets = this.targets.filter(item => item !== el) }
+    disconnect() { this.targets = [] }
+    trigger() { this.cb(this.targets.map(target => ({ target }))) }
+  }
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'ResizeObserver', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    ResizeObserver: win.ResizeObserver, getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const goalBundle = await build({
+    entryPoints: [fileURLToPath(new URL('../src/client/goal.js', import.meta.url))],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'browser',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const islandBundle = await build({
+    entryPoints: [fileURLToPath(new URL('../src/client/ui/island.js', import.meta.url))],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'browser',
+    external: ['react', 'react-dom'],
+  })
+  const goalMod = { exports: {} }
+  const islandMod = { exports: {} }
+  const ctx = {
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, ResizeObserver: win.ResizeObserver,
+    getComputedStyle: win.getComputedStyle.bind(win), URL, URLSearchParams,
+    setTimeout, clearTimeout, queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+      throw new Error(`unexpected module: ${name}`)
+    },
+  }
+  runInNewContext(goalBundle.outputFiles[0].text, { ...ctx, module: goalMod, exports: goalMod.exports })
+  runInNewContext(islandBundle.outputFiles[0].text, { ...ctx, module: islandMod, exports: islandMod.exports })
+  const { GoalIsland } = goalMod.exports
+  const { DynamicIsland } = islandMod.exports
+
+  root = createRoot(document.getElementById('mount'))
+  const pods = [
+    { id: 'p1', node: h('div', null, 'One') },
+    { id: 'p2', node: h('div', null, 'Two') },
+    { id: 'p3', node: h('div', null, 'Three') },
+  ]
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Room'),
+      pods,
+      maxVisiblePods: 2,
+      morphKey: 'closed',
+    }))
+  })
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="p2"]')?.hasAttribute('data-last-visible'), true, 'second pod is marked data-last-visible when collapsed with overflow')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="p3"]')?.hasAttribute('data-last-visible'), false, 'hidden overflow pod is not marked data-last-visible')
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="p2"]')?.hasAttribute('data-last-visible'), false, 'second pod clears data-last-visible when overflow expands')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="p3"]')?.hasAttribute('data-last-visible'), true, 'last overflow pod gets data-last-visible when overflow expands')
+
+  // Single inline pod observes .bt-island-top so transient topActions (MemoryNotice)
+  // immediately recalculate --bt-fit-w.
+  roInstances.length = 0
+  await act(async () => {
+    root.render(h('div', { className: 'bt-head' },
+      h(GoalIsland, {
+        room: null,
+        goal: null,
+        view: null,
+        open: false,
+        composing: false,
+        approvalPod: h('button', { type: 'button', className: 'bt-apv-bar' },
+          h('span', { className: 'bt-apv-label' }, h('span', { className: 'bt-island-fit' }, 'Waiting for approval'))),
+        approvalOpen: false,
+        approvalsCount: 1,
+        roster: { byId: {}, roomsById: {}, bots: [] },
+        actions: {},
+        pill: h('button', { type: 'button', className: 'bt-pill' }, 'Chief'),
+      })))
+  })
+  const head = document.querySelector('.bt-head')
+  const island = document.querySelector('.bt-island')
+  const top = document.querySelector('.bt-island-top')
+  const bar = document.querySelector('.bt-apv-bar')
+  const label = document.querySelector('.bt-apv-label')
+  const text = document.querySelector('.bt-island-fit')
+  assert.ok(island?.hasAttribute('data-inline'), 'single inline pod enables data-inline')
+  const stretchRo = roInstances.find(ro => ro.targets.includes(text))
+  assert.ok(stretchRo, 'useIslandStretch creates ResizeObserver')
+  assert.ok(stretchRo.targets.includes(top), 'useIslandStretch observes .bt-island-top')
+  let topWidth = 140
+  Object.defineProperty(head, 'clientWidth', { configurable: true, get: () => 500 })
+  Object.defineProperty(top, 'offsetWidth', { configurable: true, get: () => topWidth })
+  Object.defineProperty(bar, 'offsetWidth', { configurable: true, get: () => 30 })
+  Object.defineProperty(label, 'offsetWidth', { configurable: true, get: () => 0 })
+  Object.defineProperty(text, 'offsetWidth', { configurable: true, get: () => 180 })
+  stretchRo.trigger()
+  assert.equal(island.style.getPropertyValue('--bt-fit-w'), '109px', 'initial --bt-fit-w uses narrow top width')
+  topWidth = 260
+  stretchRo.trigger()
+  assert.equal(island.style.getPropertyValue('--bt-fit-w'), '49px', '--bt-fit-w shrinks when .bt-island-top widens for MemoryNotice')
+})
+
+test('HeaderPill restores focus to .bt-pill across lazy GoalIsland Suspense fallback-to-island swap', async (t) => {
+  let resolveGoal = null
+  const goalReady = new Promise((resolveFn) => { resolveGoal = resolveFn })
+  const lazyGoalPlugin = {
+    name: 'lazy-goal-stub',
+    setup(build) {
+      build.onResolve({ filter: /^\.\/goal\.js$/ }, () => ({ path: 'virtual:lazy-goal', namespace: 'lazy-goal' }))
+      build.onLoad({ filter: /.*/, namespace: 'lazy-goal' }, () => ({
+        contents: `
+          import { createElement as h, lazy, Suspense } from 'react'
+          export const goalView = () => null
+          const LazyInner = lazy(() => __testLazyGoalPromise)
+          export function GoalIsland(props) {
+            return h(Suspense, { fallback: props.pill ?? null }, h(LazyInner, props))
+          }
+        `,
+        loader: 'js',
+      }))
+    },
+  }
+  const lazyHeaderBundle = await build({
+    entryPoints: [fileURLToPath(new URL('../src/client/header.js', import.meta.url))],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'browser',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+    plugins: [lazyGoalPlugin],
+  })
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div><button id="other" type="button">Other</button></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} })
+  win.Element.prototype.getAnimations = () => []
+  win.Element.prototype.animate = () => ({ cancel() {}, finished: Promise.resolve(), onfinish: null })
+  win.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  const timeouts = new Set()
+  const trackTimeout = (fn, ms) => { const id = setTimeout(() => { timeouts.delete(id); fn() }, ms); timeouts.add(id); return id }
+  const untrackTimeout = (id) => { timeouts.delete(id); clearTimeout(id) }
+  win.requestAnimationFrame = (fn) => trackTimeout(() => fn(performance.now()), 0)
+  win.cancelAnimationFrame = (id) => untrackTimeout(id)
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    KeyboardEvent: win.KeyboardEvent, MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const id of timeouts) clearTimeout(id)
+    timeouts.clear()
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const localMod = { exports: {} }
+  runInNewContext(lazyHeaderBundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win), __testLazyGoalPromise: goalReady,
+    URL, URLSearchParams, setTimeout: trackTimeout, clearTimeout: untrackTimeout, queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+      throw new Error(`unexpected module: ${name}`)
+    },
+  })
+  const { HeaderPill: LazyHeaderPill } = localMod.exports
+  const now = Date.now()
+  const props = (conn) => ({
+    sessionId: 'a',
+    useRoster: hook({ byId: { a: { id: 'a', name: 'Chief', sessionId: 'a' } }, roomsById: {}, bots: [], exchangeTurns: {}, questions: {} }),
+    useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()),
+    useSession: hook({}),
+    useActivity: hook({}),
+    useMemoryNews: hook({ a: { seen: now, changed: now } }),
+    useTurnClock: hook({}),
+    useUi: hook({}),
+    useLive: hook({}),
+    useConnection: hook(conn),
+    actions: { beginVisit() {}, endVisit() {}, clearLive() {}, toggleDetails() {}, openMemory() {} },
+  })
+  root = createRoot(document.getElementById('mount'))
+  await act(async () => { root.render(h(LazyHeaderPill, props(null))) })
+  const memBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.ok(memBtn, 'memory button renders inside .bt-pill-shell')
+  await act(async () => { memBtn.focus() })
+  assert.equal(document.activeElement, memBtn)
+
+  // Pod arrives while GoalIsland lazy chunk is still suspended -> Suspense renders fallback pill.
+  await act(async () => { root.render(h(LazyHeaderPill, props({ status: 'reconnecting' }))) })
+  const fallbackPill = document.querySelector('button.bt-pill')
+  assert.ok(fallbackPill, 'Suspense fallback pill renders')
+  assert.equal(document.querySelector('.bt-island'), null, 'island is still suspended')
+  assert.equal(document.activeElement, fallbackPill, 'focus moves to fallback pill immediately')
+
+  // Lazy chunk resolves -> Suspense unmounts fallback pill and mounts .bt-island with new pill.
+  await act(async () => {
+    resolveGoal({
+      default: ({ pill, topActions }) => h('div', { className: 'bt-island' },
+        h('div', { className: 'bt-island-top' }, pill, topActions)),
+    })
+    await goalReady
+  })
+  const islandPill = document.querySelector('.bt-island button.bt-pill')
+  assert.ok(islandPill, 'resolved island renders new pill button')
+  assert.notEqual(islandPill, fallbackPill, 'resolved island mounted a distinct button element')
+  assert.equal(document.activeElement, islandPill, 'focus restores to resolved island .bt-pill instead of dropping to body')
 })

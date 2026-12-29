@@ -231,9 +231,10 @@ function useIslandStretch(id) {
     const text = island?.querySelector('.bt-island-fit')
     if (!text || typeof ResizeObserver === 'undefined') return undefined
     const head = island.parentElement
+    const top = island.querySelector('.bt-island-top')
     const label = text.parentElement
     const fit = () => {
-      const rest = island.querySelector('.bt-island-top').offsetWidth + label.parentElement.offsetWidth - label.offsetWidth
+      const rest = (top?.offsetWidth ?? 0) + label.parentElement.offsetWidth - label.offsetWidth
       const room = Math.min(STRETCH_MAX, (head.clientWidth - rest) / 2 - HEAD_EDGE)
       island.style.setProperty('--bt-fit-w', `${Math.max(0, Math.min(text.offsetWidth, room))}px`)
       island.toggleAttribute('data-fit-cut', text.offsetWidth > room)
@@ -241,6 +242,7 @@ function useIslandStretch(id) {
     const observer = new ResizeObserver(fit)
     observer.observe(text)
     observer.observe(head)
+    if (top) observer.observe(top)
     return () => observer.disconnect()
   }, [id])
   return ref
@@ -379,10 +381,10 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island[data-inline]
 .bt-goal-pod{display:flex;flex-direction:column;min-width:0}
 /* Every row lights up as one capsule: 32px high, 4px in from the rim, on the rim's own
    center (20 - 4 = 16). So no row meets the rim's curve or a line between rows. */
-.bt-goal-pod:not(:has(>.bt-island-slot:last-child:not([data-closing]))){padding-bottom:4px}
+.bt-goal-pod:not(:has(>.bt-island-slot:last-child:not([data-closing]),>.bt-island-pod-item[data-last-visible]>.bt-island-slot:last-child:not([data-closing]))){padding-bottom:4px}
 .bt-island[data-no-pill] .bt-goal-pod{padding-top:4px}
 .bt-goal-pod>*+:not(.bt-island-slot){margin-top:2px}
-.bt-goal-pod>.bt-island-slot:not([data-closing]){margin-top:4px}
+.bt-goal-pod>.bt-island-slot:not([data-closing]),.bt-goal-pod>.bt-island-pod-item>.bt-island-slot:not([data-closing]){margin-top:4px}
 .bt-island .bt-pill{position:relative;z-index:0}
 :is(.bt-island .bt-pill,.bt-goal-bar,.bt-apv-bar,button.bt-island-pod-bar)::before{content:"";position:absolute;z-index:-1;inset:0 4px;border-radius:16px;pointer-events:none;transition:background-color .12s ease}
 .bt-island .bt-pill::before{inset:4px}

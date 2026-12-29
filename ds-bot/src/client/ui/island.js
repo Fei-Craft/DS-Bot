@@ -398,18 +398,22 @@ export function DynamicIsland({
       role: showOverflowPanel ? 'region' : undefined,
       'aria-label': showOverflowPanel ? t('More status items') : undefined,
     },
-    visiblePods.map((entry, idx) => {
-      const isOverflow = idx >= cap
-      const isHidden = isOverflow && !showOverflowPanel
-      return h('div', {
-        key: entry.id ?? idx,
-        className: 'bt-island-pod-item',
-        'data-pod-id': entry.id,
-        'data-overflow': isOverflow ? '' : undefined,
-        hidden: isHidden || undefined,
-        'aria-hidden': isHidden || undefined,
-      }, entry.node)
-    })))
+    (() => {
+      const lastVisibleIdx = showOverflowPanel ? visiblePods.length - 1 : Math.min(cap, visiblePods.length) - 1
+      return visiblePods.map((entry, idx) => {
+        const isOverflow = idx >= cap
+        const isHidden = isOverflow && !showOverflowPanel
+        return h('div', {
+          key: entry.id ?? idx,
+          className: 'bt-island-pod-item',
+          'data-pod-id': entry.id,
+          'data-overflow': isOverflow ? '' : undefined,
+          'data-last-visible': idx === lastVisibleIdx ? '' : undefined,
+          hidden: isHidden || undefined,
+          'aria-hidden': isHidden || undefined,
+        }, entry.node)
+      })
+    })()))
 }
 
 export const ISLAND_CSS = `

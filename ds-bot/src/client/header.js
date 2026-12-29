@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { interactionApprovalOf, isApprovalDrawnInAny } from './approval-match.js'
 import { ComputerIslandPod, computerLeasesOf } from './computer.js'
@@ -756,7 +756,24 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   }, [podRows])
   const headRef = useRef(null)
   const pillRef = useRef(null)
+  const restorePillFocusRef = useRef(false)
   const measuredSessionRef = useRef(null)
+  const setPillNode = useCallback((node) => {
+    pillRef.current = node
+    if (!node || !restorePillFocusRef.current) return
+    if (typeof document !== 'undefined') {
+      const active = document.activeElement
+      if (!active || active === document.body) {
+        node.focus?.()
+      } else if (active !== node) {
+        restorePillFocusRef.current = false
+        return
+      }
+    }
+    if (node.closest?.('.bt-island')) {
+      restorePillFocusRef.current = false
+    }
+  }, [])
   const islandExpanded = goalOpen || goalCompose || approvalOpen || extraOpen
   // Observe the collapsed .bt-island height and publish --bt-island-height so transcript
   // padding and top fade track the real island height without jumping when panels open.
@@ -852,18 +869,27 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const hasMemoryHold = memoryHold.focused || memoryHold.hovered
   const prevMemoryFocusedRef = useRef(false)
   const prevShowIslandRef = useRef(showIsland)
+  const prevSessionIdRef = useRef(sessionId)
   useIsomorphicLayoutEffect(() => {
     const wasFocused = prevMemoryFocusedRef.current
     const containerChanged = prevShowIslandRef.current !== showIsland
+    const roomChanged = prevSessionIdRef.current !== sessionId
     const sessionChanged = memoryHold.sessionId !== null && memoryHold.sessionId !== sessionId
     prevShowIslandRef.current = showIsland
+    prevSessionIdRef.current = sessionId
     prevMemoryFocusedRef.current = memoryNotice && !containerChanged && memoryFocused
+    if (!showIsland || roomChanged) {
+      restorePillFocusRef.current = false
+    }
     if ((!memoryNotice || containerChanged || sessionChanged) && hasMemoryHold) {
       setMemoryHold({ sessionId: null, focused: false, hovered: false })
     }
     if ((!memoryNotice || containerChanged) && wasFocused) {
       if (typeof document !== 'undefined' && (!document.activeElement || document.activeElement === document.body)) {
         pillRef.current?.focus?.()
+        if (showIsland && !headRef.current?.querySelector?.('.bt-island')) {
+          restorePillFocusRef.current = true
+        }
       }
     }
   }, [sessionId, memoryNotice, memoryFocused, hasMemoryHold, memoryHold.sessionId, showIsland])
@@ -907,7 +933,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     if (document.body?.dataset) delete document.body.dataset.btIslandMeasured
   }, [])
   const pill = h('button', {
-    ref: pillRef,
+    ref: setPillNode,
     type: 'button', className: 'bt-pill', 'data-panel-opener': '', 'aria-expanded': away ? undefined : detailsOpen,
     'aria-label': away ? t('Back to chat') : t('View conversation details'),
     title: away ? name : undefined,
