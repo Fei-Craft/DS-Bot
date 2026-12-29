@@ -247,6 +247,7 @@ export const MOBILE_KO: Record<string, string> = {
   'APK file is not in the update cache': 'APK 파일이 업데이트 캐시에 없습니다',
   'An update download is already in progress': '업데이트 다운로드가 이미 진행 중입니다',
   'Invalid relay server address': '릴레이 서버 주소가 올바르지 않습니다',
+  'Sign in with DS Bot': 'DS Bot으로 로그인',
   'Sign in required': '로그인 필요',
   'No sign-in methods are configured on this server.': '이 서버에 설정된 로그인 방식이 없습니다.',
   'Sign in with your DS Bot account to use this Relay Server.': '이 릴레이 서버를 사용하려면 DS Bot 계정으로 로그인하세요.',

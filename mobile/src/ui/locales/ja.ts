@@ -247,6 +247,7 @@ export const MOBILE_JA: Record<string, string> = {
   'APK file is not in the update cache': 'APK ファイルが更新キャッシュに見つかりません',
   'An update download is already in progress': '更新のダウンロードはすでに進行中です',
   'Invalid relay server address': 'リレーサーバーのアドレスが無効です',
+  'Sign in with DS Bot': 'DS Bot でサインイン',
   'Sign in required': 'サインインが必要です',
   'No sign-in methods are configured on this server.': 'このサーバーにはサインイン方法が設定されていません。',
   'Sign in with your DS Bot account to use this Relay Server.': 'このリレーサーバーを使用するには DS Bot アカウントでサインインしてください。',

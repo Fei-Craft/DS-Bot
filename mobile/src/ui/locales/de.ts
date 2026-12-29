@@ -247,6 +247,7 @@ export const MOBILE_DE: Record<string, string> = {
   'APK file is not in the update cache': 'Die APK-Datei befindet sich nicht im Update-Cache',
   'An update download is already in progress': 'Ein Update-Download läuft bereits',
   'Invalid relay server address': 'Ungültige Relay-Server-Adresse',
+  'Sign in with DS Bot': 'Mit DS Bot anmelden',
   'Sign in required': 'Anmeldung erforderlich',
   'No sign-in methods are configured on this server.': 'Auf diesem Server sind keine Anmeldemethoden konfiguriert.',
   'Sign in with your DS Bot account to use this Relay Server.': 'Melde dich mit deinem DS Bot-Konto an, um diesen Relay-Server zu nutzen.',
