@@ -330,6 +330,8 @@ if (startPage !== undefined) {
     else run()
   }
   loaded(reportLook)
+  // The frameless titlebar marker is shared with macOS. Only the Windows team view needs this guard.
+  if (process.platform === 'win32') loaded(() => { document.documentElement.dataset.dsbWindows = '' })
   // The app's own questions (the tray notice, an update, a data move), on a card over the page.
   ipcRenderer.on('ds-bot:app-card', (_event, card) => { loaded(() => { showCard(card) }) })
   ipcRenderer.on('ds-bot:app-picker', (_event, request) => { loaded(() => { showPicker(request) }) })

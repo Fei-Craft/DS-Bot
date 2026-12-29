@@ -503,6 +503,89 @@ test('team-core browser and computer controllers manage tabs, retains, cursor ab
   assert.equal(cursorAborted, true)
 })
 
+test('browser handoff actions call the host and resolve without a views bridge', async () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const calls = []
+  // DSH Desktop 0.4.0-rc.1 exposes acquire, release and onOpenRequested only.
+  const bridge = {
+    acquire: async key => ({ partition: `persist:${key}` }),
+    release: async () => {},
+    onOpenRequested: () => () => {},
+  }
+  const ctrl = createBrowserController({
+    call: async (endpoint, body) => {
+      calls.push([endpoint, body])
+      return { endpoint }
+    },
+    store,
+    bridge,
+  })
+  for (const name of ['browserTakeover', 'browserStop', 'browserGiveBack']) {
+    assert.equal(typeof ctrl.actions[name], 'function', `${name} must be callable without bridge.views`)
+  }
+  assert.deepEqual(await ctrl.actions.browserTakeover('bot-a'), { endpoint: 'browser-takeover' })
+  assert.deepEqual(await ctrl.actions.browserStop('bot-a'), { endpoint: 'browser-stop' })
+  assert.deepEqual(
+    await ctrl.actions.browserGiveBack('bot-a', { callId: 'call-1', holdId: 'hold-1', outcome: 'done' }),
+    { endpoint: 'browser-give-back' },
+  )
+  assert.deepEqual(calls, [
+    ['browser-takeover', { botId: 'bot-a' }],
+    ['browser-stop', { botId: 'bot-a' }],
+    ['browser-give-back', { botId: 'bot-a', callId: 'call-1', holdId: 'hold-1', outcome: 'done' }],
+  ])
+})
+
+test('browser handoff actions hold the desktop view after a successful host call', async () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const events = []
+  const bridge = {
+    acquire: async key => ({ partition: `persist:${key}` }),
+    release: async () => {},
+    onOpenRequested: () => () => {},
+    views: {
+      hold: async (botId, held) => { events.push(`hold:${botId}:${held}`) },
+      subscribe: () => () => {},
+    },
+  }
+  const ctrl = createBrowserController({
+    call: async (endpoint, body) => {
+      events.push(`call:${endpoint}:${JSON.stringify(body)}`)
+      return true
+    },
+    store,
+    bridge,
+  })
+  assert.equal(await ctrl.actions.browserTakeover('bot-a'), true)
+  assert.equal(await ctrl.actions.browserStop('bot-a'), true)
+  assert.equal(await ctrl.actions.browserGiveBack('bot-a', { callId: 'call-1', holdId: 'hold-1', outcome: 'skip' }), true)
+  assert.deepEqual(events, [
+    'call:browser-takeover:{"botId":"bot-a"}',
+    'hold:bot-a:true',
+    'call:browser-stop:{"botId":"bot-a"}',
+    'hold:bot-a:true',
+    'call:browser-give-back:{"botId":"bot-a","callId":"call-1","holdId":"hold-1","outcome":"skip"}',
+    'hold:bot-a:false',
+  ])
+})
+
+test('browser handoff actions are absent when no browser bridge is present', async () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const calls = []
+  const ctrl = createBrowserController({
+    call: async (endpoint, body) => {
+      calls.push([endpoint, body])
+      return true
+    },
+    store,
+    bridge: null,
+  })
+  for (const name of ['browserTakeover', 'browserStop', 'browserGiveBack']) {
+    assert.equal(ctrl.actions[name], undefined, `${name} must stay hidden without a browser bridge`)
+  }
+  assert.deepEqual(calls, [])
+})
+
 test('team-core assembleTeamActions orchestrates openChanges, steerQueued, openSession, and host hooks uniformly', async () => {
   const storage = makeStorage()
   const store = createTeamStore({ storage })
